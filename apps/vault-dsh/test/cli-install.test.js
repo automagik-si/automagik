@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -64,3 +64,85 @@ test('a verified managed executable is published once and reused', async t => {
   assert.deepEqual(readdirSync(join(home, 'clis', 'bws')), ['2.1.0'])
   assert.equal(hash(readFileSync(first.launch.file)), hash(executable))
 })
+
+const bwArchiveCases = [
+  {
+    name: 'allows a bare package directory',
+    members: [['d', 'package'], ['-', 'package/package.json']],
+    lastCall: 'version',
+  },
+  {
+    name: 'allows an alternate consistent root',
+    members: [['-', 'alternate/package.json'], ['d', 'alternate/']],
+    lastCall: 'version',
+  },
+  {
+    name: 'refuses mixed roots',
+    members: [['-', 'package/package.json'], ['-', 'alternate/README.md']],
+    lastCall: '-tzf',
+  },
+  {
+    name: 'refuses a parent segment',
+    members: [['-', 'package/package.json'], ['-', 'package/../README.md']],
+    lastCall: '-tzf',
+  },
+  {
+    name: 'refuses a link member',
+    members: [['-', 'package/package.json'], ['l', 'package/shortcut', ' -> package.json']],
+    lastCall: '-tvzf',
+  },
+]
+
+for (const { name, members, lastCall } of bwArchiveCases) {
+  test(`managed bw archive ${name}`, async t => {
+    const home = mkdtempSync(join(tmpdir(), 'managed-vault-cli-'))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const archive = Buffer.from('fixture bytes for bw package listing')
+    const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
+    const packageName = '@bitwarden/cli'
+    const version = '2026.10.1'
+    const bin = 'node_modules/@bitwarden/cli/build/bw.js'
+    const expectedCalls = ['fetch', '-tzf', '-tvzf', '-xzf', 'version']
+    const calls = []
+    const result = await ensureCli('bw', {
+      home,
+      platform: 'linux',
+      pins: { bw: { version, bin } },
+      bwLock: { version, packages: { [packageName]: [`${packageName}@${version}`, integrity] } },
+      fetch: async () => {
+        calls.push('fetch')
+        return new Response(archive)
+      },
+      runPackageTool: async (_tool, [action, , ...args]) => {
+        calls.push(action)
+        if (action === '-tzf') return { stdout: members.map(([, path]) => path + '\n').join('') }
+        if (action === '-tvzf') return { stdout: members.map(([type, path, suffix = '']) =>
+          `${type}rw-r--r-- 0/0 0 2026-01-01 00:00 ${path}${suffix}\n`).join('') }
+        assert.equal(lastCall, 'version', 'refused members must never reach extraction')
+        assert.equal(action, '-xzf')
+        const target = args[1]
+        assert.deepEqual(args, ['-C', target, '--strip-components', '1', '--no-same-owner', '--no-same-permissions'])
+        writeFileSync(join(target, 'package.json'), JSON.stringify({ name: packageName, version }))
+        mkdirSync(join(target, 'build'))
+        writeFileSync(join(target, 'build', 'bw.js'), 'fixture executable for bw')
+        return { stdout: '' }
+      },
+      run: async (launch, args, { cwd }) => {
+        calls.push('version')
+        assert.deepEqual(args, ['--version'])
+        assert.deepEqual(launch.prefix, [join(cwd, bin)])
+        assert.equal(existsSync(launch.prefix[0]), true)
+        return { code: 0, stdout: version + '\n', stderr: '' }
+      },
+    })
+    if (lastCall === 'version') {
+      assert.equal(result.ok, true, JSON.stringify(result))
+      assert.deepEqual(result.launch.prefix, [join(home, 'clis', 'bw', version, bin)])
+      assert.equal(readFileSync(join(home, 'clis', 'bw', version, '.installed'), 'utf8'), version)
+    } else {
+      assert.deepEqual(result, { ok: false, code: 'checksum' })
+      assert.deepEqual(readdirSync(join(home, 'clis', 'bw')), [])
+    }
+    assert.deepEqual(calls, expectedCalls.slice(0, expectedCalls.indexOf(lastCall) + 1))
+  })
+}

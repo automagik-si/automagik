@@ -106,10 +106,20 @@ async function unpackPackage(slot, [spec, integrity], index, { stage, fetchAsset
   try {
     const options = { signal, windowsHide: true, timeout: 30000, maxBuffer: 12 * 1024 * 1024 }
     const { stdout } = await runPackageTool(tar, ['-tzf', archive], options)
-    if (!stdout.trim() || stdout.trimEnd().split(/\r?\n/).some(path => !path.startsWith('package/')
-      || path.includes('\\') || path.includes(':') || path.split('/').includes('..'))) fail('checksum')
+    const paths = stdout.replace(/\r?\n$/, '').split(/\r?\n/)
+    const [root] = paths[0].split('/', 1)
+    if (!stdout.trim() || !root || root === '.' || root === '..') fail('checksum')
+    const rootEntries = new Set()
+    for (const [position, path] of paths.entries()) {
+      const [memberRoot, ...components] = path.split('/')
+      if (memberRoot !== root || path.includes('\\') || path.includes(':') || components.includes('..')) fail('checksum')
+      // A trailing slash or dot component does not put the entry beneath the root.
+      if (components.every(component => component === '' || component === '.')) rootEntries.add(position)
+    }
     const listing = await runPackageTool(tar, ['-tvzf', archive], options)
-    if (listing.stdout.trimEnd().split(/\r?\n/).some(line => !/^[-d]/.test(line))) fail('checksum')
+    const types = listing.stdout.replace(/\r?\n$/, '').split(/\r?\n/)
+    if (types.length !== paths.length || types.some((line, position) =>
+      rootEntries.has(position) ? !line.startsWith('d') : !/^[-d]/.test(line))) fail('checksum')
     await mkdir(target, { recursive: true, mode: 0o700 })
     await runPackageTool(tar, ['-xzf', archive, '-C', target, '--strip-components', '1', '--no-same-owner', '--no-same-permissions'], options)
     const manifest = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'))
