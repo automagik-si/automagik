@@ -30,7 +30,7 @@ export function classify(version, result, { itemGet = false } = {}) {
   const [, status, reason, body] = responses[0]
   if (status === '401') return 'auth'
   // Match the item request's await site, never the common HTTP error alone.
-  if (itemGet && status === '404' && reason === 'Not Found' && report.location === 'command/secret.rs:130') return 'absent'
+  if (itemGet && status === '404' && reason === 'Not Found' && report.location === 'command/secret.rs:133') return 'absent'
   if (status !== '400' || reason !== 'Bad Request') return 'unavailable'
   try {
     const error = JSON.parse(body)?.error
