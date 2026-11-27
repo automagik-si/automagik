@@ -241,11 +241,10 @@ function importTeam(home, from, warn) {
   checkImportedCredentials(stateBytes, sourceKey)
   const copySkills = prepareSkillImport(home, from, skillSources.length !== 0)
   const checkSecretStage = prepareSecretStoreImport(home, from, stateBytes)
-  const stageState = !sourceKey.missing || copySkills !== undefined || checkSecretStage !== undefined
   const copyHome = () => cpSync(from, home, { recursive: true, force: false, filter: source => {
     const relativePath = relative(from, source)
     if (storeFileName(relativePath)) return false
-    if (checkSecretStage && fs.lstatSync(source).isSymbolicLink()) {
+    if (fs.lstatSync(source).isSymbolicLink()) {
       let target
       try { target = fs.realpathSync(source) } catch {}
       if (target !== undefined && storeFileName(target)) return false
@@ -266,15 +265,14 @@ function importTeam(home, from, warn) {
       ![skillLibrary.SKILL_REVIEW_KEY, skillLibrary.SKILL_IMPORT_MARK, 'state.json'].some(name => isHostPublicationTemp(alias, name)) &&
       !/^\.write-[a-f0-9-]{36}\.tmp$/.test(alias) &&
       // The destination may treat a distinct source entry as the state file.
-      !keyFileName(name) && name !== CONNECTOR_KEY_ORIGINS && (!stageState || alias !== 'state.json')
+      !keyFileName(name) && name !== CONNECTOR_KEY_ORIGINS && alias !== 'state.json'
   } })
 
   const publishState = () => {
     copySkills?.()
     try {
-      checkSecretStage?.()
-      if (copySkills || checkSecretStage) publishHostFile(destinationState, stateBytes)
-      else writeBytesAtomic(destinationState, stateBytes, { exclusive: true })
+      checkSecretStage()
+      publishHostFile(destinationState, stateBytes)
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
       return false
@@ -283,7 +281,7 @@ function importTeam(home, from, warn) {
   }
   if (sourceKey.missing) {
     copyHome()
-    return stageState ? publishState() : true
+    return publishState()
   }
   if (sourceKey.bytes === undefined) throw new Error('The imported Bot team needs a readable connector key.')
 

@@ -50,26 +50,36 @@ function storeKeyRecord(blob, keyId) {
 
 export function createStoreKeys(keychain) {
   return {
-    async storeKey({ keyId, create = false, home, signal } = {}) {
+    async storeKey({ keyId, create = false, recover = false, home, signal } = {}) {
       const id = storeKeyIdentity(keyId)
       if (id === undefined || !keychain.available || signal?.aborted) return unavailable()
-      if (!create) {
+      const owner = storeKeyOwner(home)
+      if (home !== undefined && owner === undefined) return unavailable()
+      const uncertain = () => ({ ok: false, code: 'keychain-uncertain' })
+      const read = async () => {
         const saved = await keychain.lookup(id, signal)
-        if (signal?.aborted || !saved.ok) return unavailable()
+        if (signal?.aborted || !saved.ok) return uncertain()
         if (saved.blob === undefined) return { ok: true, absent: true }
         const record = storeKeyRecord(saved.blob, keyId)
-        return record === undefined ? unavailable() : { ok: true, bytes: record.bytes }
+        return record === undefined || owner !== undefined && !record.owner.equals(owner)
+          ? uncertain() : { ok: true, bytes: record.bytes }
       }
-      const owner = storeKeyOwner(home)
+      if (!create) return read()
       if (owner === undefined) return unavailable()
       const existing = await keychain.present(id, signal)
-      if (signal?.aborted || !existing.ok || existing.present) return unavailable()
+      if (signal?.aborted || !existing.ok) return unavailable()
+      if (existing.present) {
+        if (!recover) return uncertain()
+        const saved = await read()
+        return saved.bytes === undefined ? uncertain() : saved
+      }
       const bytes = randomBytes(32)
       const blob = Buffer.concat([owner, Buffer.from(keyId, 'hex'), bytes]).toString('base64')
       const stored = await keychain.store(id, blob, signal)
-      if (!stored.ok || signal?.aborted) return unavailable()
+      if (!stored.ok) return stored.committed ? uncertain() : unavailable()
+      if (signal?.aborted) return uncertain()
       const checked = await stored.confirm(signal)
-      return checked.ok && checked.blob === blob && !signal?.aborted ? { ok: true, bytes } : unavailable()
+      return checked.ok && checked.blob === blob && !signal?.aborted ? { ok: true, bytes } : uncertain()
     },
     async dropStoreKey({ keyId, home, check, signal } = {}) {
       const id = storeKeyIdentity(keyId)

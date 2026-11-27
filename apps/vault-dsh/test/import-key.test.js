@@ -89,3 +89,48 @@ test('store-key-custody-and-readback', async t => {
   assert.equal((await service.storeKey({ home, keyId, create: true })).ok, false)
   assert.equal(calls.length, before)
 })
+
+test('initial-key-recovery-requires-owner-and-confirmed-absence', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'd5a-key-recovery-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, 'team')
+  const another = join(root, 'another')
+  mkdirSync(home)
+  mkdirSync(another)
+  const keyId = randomBytes(16).toString('hex')
+  const saved = new Map()
+  let writes = 0
+  let answers = true
+  let confirm = false
+  const keychain = {
+    available: true,
+    present: async id => answers ? { ok: true, present: saved.has(id) } : { ok: false },
+    lookup: async id => ({ ok: answers, blob: saved.get(id) }),
+    async store(id, blob) {
+      writes++
+      saved.set(id, blob)
+      return { ok: true, confirm: async () => ({ ok: confirm, blob }) }
+    },
+  }
+  const service = createStoreKeys(keychain)
+  const attempt = { home, keyId, create: true }
+  assert.equal((await service.storeKey(attempt)).code, 'keychain-uncertain')
+  assert.equal(writes, 1)
+  assert.equal((await service.storeKey({ ...attempt, home: another, recover: true })).ok, false)
+  assert.equal((await service.storeKey(attempt)).ok, false)
+  answers = false
+  assert.equal((await service.storeKey({ ...attempt, recover: true })).ok, false)
+  assert.equal(writes, 1)
+  answers = true
+  const recovered = await service.storeKey({ ...attempt, recover: true })
+  assert.equal(recovered.ok && recovered.bytes.length === 32, true)
+  assert.equal(writes, 1)
+  assert.equal((await service.storeKey({ keyId, home })).bytes.equals(recovered.bytes), true)
+  assert.equal((await service.storeKey({ keyId, home: another })).ok, false)
+
+  confirm = true
+  const emptyId = randomBytes(16).toString('hex')
+  assert.equal((await service.storeKey({ ...attempt, keyId: emptyId, recover: true })).ok, true)
+  assert.equal(saved.has(storeKeyIdentity(emptyId)), true)
+  assert.equal(writes, 2)
+})

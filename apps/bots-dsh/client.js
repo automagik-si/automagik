@@ -8239,14 +8239,18 @@ var storeProof = (roster) => {
   if (store === void 0) return void 0;
   return { teamTag: store.teamTag, storeId: store.storeId, storeRev: store.storeRev };
 };
-var updateSecret = (roster, actions, name, change) => {
-  const store = storeProof(roster);
-  return store === void 0 ? actions.secretUpdate(name, change) : call("secret-update", { name, ...change, store });
-};
-var deleteSecret = (roster, actions, name) => {
-  const store = storeProof(roster);
-  return store === void 0 ? actions.secretDelete(name) : call("secret-delete", { name, store });
-};
+var reviewedKey = (roster, ...target) => JSON.stringify([storeProof(roster), ...target]);
+var requestKey = (roster, sessionId, request) => request.source === "vault" ? JSON.stringify([sessionId, request.id, request.kind]) : reviewedKey(
+  roster,
+  sessionId,
+  request.id,
+  request.kind,
+  request.name,
+  request.status,
+  request.purpose,
+  request.askedAt,
+  (roster.secrets ?? []).find((row2) => row2.name === request.name)?.scope
+);
 var KeyIcon = () => (0, import_react11.createElement)(
   "svg",
   { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
@@ -8581,7 +8585,7 @@ function SettledSecret({ bot, request, roster }) {
   );
 }
 function RequestView({ sessionId, bot, request, roster, actions }) {
-  return request.status === "pending" ? (0, import_react11.createElement)(SecretCard, { key: JSON.stringify([sessionId, request.id, request.kind]), sessionId, bot, request, roster, actions, inline: true }) : (0, import_react11.createElement)(SettledSecret, { bot, request, roster });
+  return request.status === "pending" ? (0, import_react11.createElement)(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions, inline: true }) : (0, import_react11.createElement)(SettledSecret, { bot, request, roster });
 }
 function SecretToolCell({ sessionId, callId, name, done, content, roster, actions, heldCards = NONE }) {
   const bot = roster.byId[sessionId];
@@ -8606,7 +8610,7 @@ function SecretDock({ sessionId, useRoster, useCards, useHeldCards, actions }) {
   const drawn2 = (entry) => entry.callId && entry.sessionId === sessionId && shown2[entry.callId] > 0 && !(held[heldCardKey("secret", entry.id)] > 0);
   const waiting = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn2(entry));
   if (waiting.length === 0) return null;
-  return (0, import_react11.createElement)("div", { className: "bt-q-dock bt-secret-dock" }, waiting.map((request) => (0, import_react11.createElement)(SecretCard, { key: JSON.stringify([sessionId, request.id, request.kind]), sessionId, bot, request, roster, actions })));
+  return (0, import_react11.createElement)("div", { className: "bt-q-dock bt-secret-dock" }, waiting.map((request) => (0, import_react11.createElement)(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions })));
 }
 function ScopeEditor({ secret, roster, onSave, onChange }) {
   const [mode, setMode] = (0, import_react11.useState)(secret.scope === "all" ? "all" : "some");
@@ -8697,9 +8701,10 @@ function ValueEditor({ secret, onSave }) {
   );
 }
 function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
-  const [confirm, setConfirm] = (0, import_react11.useState)(false);
+  const [confirm, setConfirm] = (0, import_react11.useState)(null);
+  const store = storeProof(roster);
   (0, import_react11.useEffect)(() => {
-    if (!open) setConfirm(false);
+    if (!open) setConfirm(null);
   }, [open]);
   const asker = secret.requestedBy ? roster.byId[secret.requestedBy]?.name ?? t("a deleted Bot") : t("you");
   const allowed2 = secret.scope === "all" ? [] : secret.scope.map((id) => roster.byId[id]).filter(Boolean);
@@ -8735,8 +8740,8 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
     open ? (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-edit" },
-      !secret.conflict ? (0, import_react11.createElement)(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, onSave: (scope) => run3(updateSecret(roster, actions, secret.name, { scope })) }) : null,
-      !secret.conflict && !secret.unavailable ? (0, import_react11.createElement)(PurposeEditor, { key: secret.purpose ?? "", secret, onSave: (purpose) => run3(updateSecret(roster, actions, secret.name, { purpose })) }) : null,
+      !secret.conflict ? (0, import_react11.createElement)(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, onSave: (scope) => run3(actions.secretUpdate(secret.name, { scope, store })) }) : null,
+      !secret.conflict && !secret.unavailable ? (0, import_react11.createElement)(PurposeEditor, { key: secret.purpose ?? "", secret, onSave: (purpose) => run3(actions.secretUpdate(secret.name, { purpose, store })) }) : null,
       held ? (0, import_react11.createElement)(
         "div",
         { className: "bt-secret-warn", role: "note" },
@@ -8746,15 +8751,15 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
           { count: MIN_VALUE }
         )
       ) : null,
-      secret.importedFrom && !secret.conflict ? (0, import_react11.createElement)("div", { className: "bt-set-hint" }, t("This secret is a copy from Bitwarden. Change it there and press Update.")) : !secret.unavailable || secret.conflict ? (0, import_react11.createElement)(ValueEditor, { secret, onSave: (value) => run3(actions.secretSet({ name: secret.name, value, store: storeProof(roster) })) }) : null,
+      secret.importedFrom && !secret.conflict ? (0, import_react11.createElement)("div", { className: "bt-set-hint" }, t("This secret is a copy from Bitwarden. Change it there and press Update.")) : !secret.unavailable || secret.conflict ? (0, import_react11.createElement)(ValueEditor, { secret, onSave: (value) => run3(actions.secretSet({ name: secret.name, value, store })) }) : null,
       (0, import_react11.createElement)(
         "div",
         { className: "bt-secret-row-actions" },
         confirm ? [
           (0, import_react11.createElement)("span", { key: "q", className: "bt-set-hint" }, t("Delete {name}? Bots lose it at once.", { name: secret.name })),
-          (0, import_react11.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirm(false) }, t("Keep")),
-          (0, import_react11.createElement)("button", { key: "yes", type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", onClick: () => run3(deleteSecret(roster, actions, secret.name)) }, t("Delete"))
-        ] : (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", onClick: () => setConfirm(true) }, (0, import_react11.createElement)(TrashIcon), t("Delete"))
+          (0, import_react11.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirm(null) }, t("Keep")),
+          (0, import_react11.createElement)("button", { key: "yes", type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", onClick: () => run3(actions.secretDelete(confirm.name, confirm.store)) }, t("Delete"))
+        ] : (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", onClick: () => setConfirm({ name: secret.name, store }) }, (0, import_react11.createElement)(TrashIcon), t("Delete"))
       )
     ) : null
   );
@@ -8765,7 +8770,7 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
   (0, import_react11.useEffect)(() => {
     setConfirm(null);
   }, [open, definedTwice]);
-  const remove = () => run3(confirm === "clear" ? actions.secretSourceClear(name) : deleteSecret(roster, actions, name)).then((ok) => {
+  const remove = () => run3(confirm.kind === "clear" ? actions.secretSourceClear(name) : actions.secretDelete(confirm.name, confirm.store)).then((ok) => {
     if (ok) setConfirm(null);
   });
   return (0, import_react11.createElement)(
@@ -8803,22 +8808,22 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
         confirm === null ? [
           (0, import_react11.createElement)(
             "button",
-            { key: "clear", type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirm("clear") },
+            { key: "clear", type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirm({ kind: "clear" }) },
             definedTwice ? t("Remove the vault mapping") : t("Remove the mapping")
           ),
           definedTwice ? (0, import_react11.createElement)(
             "button",
-            { key: "delete", type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", onClick: () => setConfirm("delete") },
+            { key: "delete", type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", onClick: () => setConfirm({ kind: "delete", name, store: storeProof(roster) }) },
             (0, import_react11.createElement)(TrashIcon),
             t("Delete the typed key")
           ) : null
         ] : [
-          (0, import_react11.createElement)("span", { key: "q", className: "bt-set-hint" }, confirm === "clear" ? t("Remove the mapping for {name}?", { name }) : t("Delete {name}? Bots lose it at once.", { name })),
+          (0, import_react11.createElement)("span", { key: "q", className: "bt-set-hint" }, confirm.kind === "clear" ? t("Remove the mapping for {name}?", { name }) : t("Delete {name}? Bots lose it at once.", { name })),
           (0, import_react11.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirm(null) }, t("Keep")),
           (0, import_react11.createElement)(
             "button",
             { key: "yes", type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", onClick: remove },
-            confirm === "clear" ? t("Remove the mapping") : t("Delete")
+            confirm.kind === "clear" ? t("Remove the mapping") : t("Delete")
           )
         ]
       )
@@ -9381,7 +9386,7 @@ function ImportBitwarden({ roster, actions, run: run3, onDone }) {
   const copy2 = async () => {
     setBusy(true);
     try {
-      const ok = await run3(call("secret-import", { store: reviewed, connection: status.connection, items: selected }).then((answer) => {
+      const ok = await run3(actions.secretImport({ store: reviewed, connection: status.connection, items: selected }).then((answer) => {
         setRefused(answer.refused);
         setSelected([]);
         if (answer.refused === 0) onDone();
@@ -9427,13 +9432,14 @@ function ImportBitwarden({ roster, actions, run: run3, onDone }) {
     ) : null
   );
 }
-function CopiedSource({ source, roster, run: run3 }) {
-  const [confirm, setConfirm] = (0, import_react11.useState)(false);
+function CopiedSource({ source, roster, actions, run: run3 }) {
+  const [confirm, setConfirm] = (0, import_react11.useState)(null);
   const [busy, setBusy] = (0, import_react11.useState)(false);
-  const change = async (verb) => {
+  const reviewed = { store: storeProof(roster), sourceId: source.id };
+  const change = async (action) => {
     setBusy(true);
     try {
-      if (await run3(call("secret-import-" + verb, { store: storeProof(roster), sourceId: source.id }))) setConfirm(false);
+      if (await run3(action())) setConfirm(null);
     } finally {
       setBusy(false);
     }
@@ -9455,13 +9461,13 @@ function CopiedSource({ source, roster, run: run3 }) {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled: busy || roster.readOnly != null,
-        onClick: confirm ? () => setConfirm(false) : () => change("update")
+        onClick: confirm ? () => setConfirm(null) : () => change(() => actions.secretImportUpdate(reviewed))
       }, t(confirm ? "Cancel" : "Update")),
       (0, import_react11.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm bt-secret-danger",
         disabled: busy || roster.readOnly != null,
-        onClick: confirm ? () => change("remove") : () => setConfirm(true)
+        onClick: confirm ? () => change(() => actions.secretImportRemove(confirm)) : () => setConfirm(reviewed)
       }, t("Remove"))
     )
   );
@@ -9514,16 +9520,16 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {
         t("The vault mapping file could not be read; no secret can be used until it is fixed.")
       ) : null,
       count === 0 && !adding ? (0, import_react11.createElement)("div", { className: "bt-set-row" }, (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("No keys yet. When a Bot needs one, it shows a card in its chat."))) : null,
-      secrets.map((secret) => (0, import_react11.createElement)(SecretRow, { key: secret.name, secret, roster, actions, run: run3, open: open === secret.name, onToggle: toggle(secret.name) })),
-      sources.map((source) => (0, import_react11.createElement)(VaultSourceRow, { key: source.name, source, present: roster.secretSourcesPresent, roster, actions, run: run3, open: open === source.name, onToggle: toggle(source.name) })),
-      adding ? (0, import_react11.createElement)(AddSecret, { roster, actions, run: run3, onDone: () => setAdding(false) }) : null
+      secrets.map((secret) => (0, import_react11.createElement)(SecretRow, { key: reviewedKey(roster, secret.name, secret.conflict, secret.unavailable), secret, roster, actions, run: run3, open: open === secret.name, onToggle: toggle(secret.name) })),
+      sources.map((source) => (0, import_react11.createElement)(VaultSourceRow, { key: reviewedKey(roster, source.name, source.definedTwice), source, present: roster.secretSourcesPresent, roster, actions, run: run3, open: open === source.name, onToggle: toggle(source.name) })),
+      adding ? (0, import_react11.createElement)(AddSecret, { key: reviewedKey(roster), roster, actions, run: run3, onDone: () => setAdding(false) }) : null
     ),
     adding ? null : (0, import_react11.createElement)("div", { key: "add", className: "bt-actions" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setAdding(true) }, t("Add a key"))),
     store && (roster.secretSourcesPresent || store.sources?.length > 0) ? (0, import_react11.createElement)(
       Section3,
       { key: "copies", title: t("Bitwarden copies") },
       store.sources?.length > 0 ? (0, import_react11.createElement)("p", { className: "bt-set-hint" }, t("Copies keep their saved values until you press Update.")) : null,
-      store.sources?.map((source) => (0, import_react11.createElement)(CopiedSource, { key: source.id, source, roster, run: run3 })),
+      store.sources?.map((source) => (0, import_react11.createElement)(CopiedSource, { key: reviewedKey(roster, source.id), source, roster, actions, run: run3 })),
       importing ? (0, import_react11.createElement)(ImportBitwarden, { roster, actions, run: run3, onDone: () => setImporting(false) }) : roster.secretSourcesPresent && roster.readOnly == null ? (0, import_react11.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
@@ -26452,8 +26458,11 @@ function teamActions({
     }),
     secretSourceSet: (mapping) => after(call2("secret-source-set", mapping)),
     secretCancel: (requestId) => after(call2("secret-cancel", { requestId })),
-    secretUpdate: (name, { scope, purpose } = {}) => after(call2("secret-update", { name, scope, purpose })),
-    secretDelete: (name) => after(call2("secret-delete", { name })),
+    secretUpdate: (name, { scope, purpose, store } = {}) => after(call2("secret-update", { name, scope, purpose, ...store === void 0 ? {} : { store } })),
+    secretDelete: (name, store) => after(call2("secret-delete", { name, ...store === void 0 ? {} : { store } })),
+    secretImport: (payload) => after(call2("secret-import", payload)),
+    secretImportUpdate: (payload) => after(call2("secret-import-update", payload)),
+    secretImportRemove: (payload) => after(call2("secret-import-remove", payload)),
     secretSourceClear: (name) => after(call2("secret-source-clear", { name })),
     connectorConnect: (id, payload = {}) => after(call2("connector-connect", { id, ...payload })),
     connectorDisconnect: (id) => after(call2("connector-disconnect", { id })),

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -233,4 +235,135 @@ test('keychain-appears-and-pending-key-delete-retries', async t => {
   assert.equal(empty.doc, undefined)
   assert.equal(empty.storeId.startsWith('empty:'), true)
   assert.equal(keys.size, 0)
+})
+
+test('empty-team-import-verifies-both-homes', async t => {
+  const root = homes(t)
+  const from = join(root, 'from')
+  fs.mkdirSync(from)
+  const statePath = join(from, 'state.json')
+  fs.writeFileSync(statePath, JSON.stringify({ version: 1, revision: 0, rooms: {}, mainBotIds: ['first'],
+    bots: { first: { id: 'first', name: 'Fixture', sessionId: 'first', role: 'Developer', lab: 'deepseek', instructions: '', createdAt: 1 } } }))
+  const importInto = (home, ctx = fakeContext()) => createRuntime(ctx, { home, importHome: from, github: false })
+  const unpublished = home => assert.equal(fs.existsSync(join(home, 'state.json')), false)
+  const fixtureDirectory = name => {
+    const path = join(root, name)
+    fs.mkdirSync(path)
+    return path
+  }
+
+  for (const file of [STORE_FILE, STORE_KEY, STORE_PENDING, STORE_IMPORT, STORE_IMPORT + '-intent']) {
+    const occupied = fixtureDirectory('occupied-' + file)
+    fs.writeFileSync(join(occupied, file), 'foreign artifact', { mode: 0o600 })
+    assert.throws(() => importInto(occupied), /could not be staged safely/)
+    unpublished(occupied)
+    assert.equal(fs.readFileSync(join(occupied, file), 'utf8'), 'foreign artifact')
+  }
+  const staged = join(from, STORE_IMPORT)
+  const intent = join(from, STORE_IMPORT + '-intent')
+  fs.mkdirSync(staged, { mode: 0o700 })
+  fs.writeFileSync(intent, '{}', { mode: 0o600 })
+  const pending = fixtureDirectory('pending-source')
+  assert.throws(() => importInto(pending), /could not be staged safely/)
+  unpublished(pending)
+  assert.equal(fs.existsSync(staged) && fs.existsSync(intent), true)
+  fs.unlinkSync(intent)
+  fs.rmdirSync(staged)
+
+  const sourceKey = join(from, STORE_KEY)
+  fs.writeFileSync(sourceKey, randomBytes(32), { mode: 0o600 })
+  assert.throws(() => importInto(pending), /could not be staged safely/)
+  unpublished(pending)
+  fs.unlinkSync(sourceKey)
+  const sourceJournal = join(from, STORE_PENDING)
+  const epoch = randomBytes(16).toString('hex')
+  fs.writeFileSync(sourceJournal, JSON.stringify({ version: 1, rev: 1, epoch,
+    entries: [{ kind: 'legacy-delete', name, legacyStamp: 'fixture-stamp' }] }), { mode: 0o600 })
+  assert.throws(() => importInto(pending), /could not be staged safely/)
+  unpublished(pending)
+  fs.writeFileSync(sourceJournal, JSON.stringify({ version: 1, rev: 2, epoch, entries: [] }), { mode: 0o600 })
+
+  const changed = fixtureDirectory('changed')
+  const copy = fs.cpSync
+  const arrival = t.mock.method(fs, 'cpSync', (...args) => {
+    const result = copy(...args)
+    if (args[0] === from && args[1] === changed) fs.writeFileSync(join(changed, STORE_KEY), randomBytes(32), { mode: 0o600 })
+    return result
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => importInto(changed), /could not be staged safely/)
+    unpublished(changed)
+    assert.equal(fs.existsSync(join(changed, STORE_KEY)), true)
+  } finally {
+    arrival.mock.restore()
+    syncBuiltinESMExports()
+  }
+
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose())
+  const empty = join(root, 'empty-destination')
+  importInto(empty, ctx)
+  assert.equal(fs.readFileSync(join(empty, 'state.json')).equals(fs.readFileSync(statePath)), true)
+  assert.equal([STORE_FILE, STORE_KEY, STORE_PENDING, STORE_IMPORT].some(file => fs.existsSync(join(empty, file))), false)
+})
+
+test('initial-keychain-reservation-survives-first-write-interruption', async t => {
+  const home = homes(t)
+  const keys = new Map()
+  const tries = []
+  let silent = false
+  let creates = 0
+  const service = {
+    async storeKey({ keyId, create, home: owner, recover }) {
+      if (silent) return { ok: false, code: 'keychain' }
+      if (!create) return { ok: true, bytes: keys.get(keyId)?.bytes }
+      tries.push({ keyId, recover })
+      const existing = keys.get(keyId)
+      if (existing !== undefined) return recover && owner === existing.owner
+        ? { ok: true, bytes: existing.bytes } : { ok: false, code: 'keychain-uncertain' }
+      creates++
+      const bytes = randomBytes(32)
+      keys.set(keyId, { owner, bytes })
+      return { ok: true, bytes }
+    },
+  }
+  const openStore = () => createSecretStore(home, { canWrite() {}, service: () => service })
+  const first = openStore()
+  const target = join(home, STORE_FILE)
+  const rename = fsPromises.rename
+  const failure = t.mock.method(fsPromises, 'rename', (temp, path) => {
+    if (path === target) throw Object.assign(new Error('fixture first sealed write interrupted'), { code: 'EIO' })
+    return rename(temp, path)
+  })
+  syncBuiltinESMExports()
+  const value = canary()
+  const rows = map([typed(value)])
+  try {
+    await assert.rejects(first.save(first.snapshot(), rows), { code: 'EIO' })
+    assert.equal(fs.existsSync(target), false)
+    assert.equal(fs.existsSync(join(home, STORE_KEY)), false)
+    assert.equal(creates, 1)
+  } finally {
+    failure.mock.restore()
+    syncBuiltinESMExports()
+  }
+  const restarted = openStore()
+  const pending = restarted.snapshot()
+  assert.equal(pending.journal.initial.keyId, tries[0].keyId)
+  assert.equal(pending.journal.initial.teamTag, pending.teamTag)
+  assert.equal(pending.journal.initial.epoch, pending.storeId)
+  assert.equal(restarted.view(pending).rows.size, 0)
+  silent = true
+  await assert.rejects(restarted.save(pending, rows), /Unlock the system keychain/)
+  assert.equal(restarted.snapshot().storeRev, pending.storeRev)
+  assert.equal(fs.existsSync(join(home, STORE_KEY)), false)
+  silent = false
+
+  const recovered = await restarted.save(pending, rows)
+  assert.equal(creates, 1)
+  assert.deepEqual(tries, [{ keyId: recovered.doc.keyId, recover: false }, { keyId: recovered.doc.keyId, recover: true }])
+  assert.equal(recovered.doc.keyStore, 'keychain')
+  assert.equal(recovered.journal.initial, undefined)
+  assert.equal(restarted.view(recovered).rows.get(name).value === value, true)
 })

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fsSync, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { captureWaterfall } from './support/capture-waterfall.js'
@@ -76,7 +78,7 @@ function provider(backend) {
   return { service, items, keys, reads: () => reads, clears: () => clears }
 }
 
-async function host(home, service, window) {
+async function host(home, service, window, { lifecycle = false, observeRuntime } = {}) {
   let route, shellEnv
   const history = []
   const serviceSet = {
@@ -84,6 +86,14 @@ async function host(home, service, window) {
     shellEnv: { register(entry) { shellEnv = entry; return () => { shellEnv = undefined } } },
   }
   const ctx = fakeContext({ services: serviceSet })
+  let attachVault, detachVault
+  if (lifecycle) ctx.inject = (names, attach) => {
+    if (names.length !== 1) return
+    if (names[0] === 'secretSources') {
+      attachVault = current => attach({ secretSources: current, effect(setup) { detachVault = setup() } })
+      if (service !== undefined) attachVault(service)
+    } else if (names[0] === 'shellEnv') attach({ shellEnv: serviceSet.shellEnv, effect: ctx.effect })
+  }
   ctx.registry = new Map()
   ctx.workspaceRegistry = { get: () => ({ path: home }) }
   const tools = captureWaterfall(ctx, 'tools/execute')
@@ -100,6 +110,7 @@ async function host(home, service, window) {
   })
   apply(ctx, { home, github: false, diagnosticsFile: false })
   const rt = ctx.get('omniTeam')
+  observeRuntime?.(rt)
   const close = () => ctx.dispose()
   await rt.load()
   await rt.loadSecrets()
@@ -129,7 +140,8 @@ async function host(home, service, window) {
   }
   const ask = name => rt.teamTools.find(tool => tool.name === 'request_secret')
     .execute({ name, purpose: 'Fixture operation' }, { agent: engine(main), callId: 'fixture-secret-request', concludeTurn() {} })
-  return { rt, call, view, proof, env, shell, ask, history, warnings, requests, close }
+  return { rt, call, view, proof, env, shell, ask, history, warnings, requests, close,
+    ...(lifecycle ? { attachVault, detachVault: () => detachVault() } : {}) }
 }
 
 const pause = () => {
@@ -352,4 +364,341 @@ test('failed-write-typed-save', async t => {
   assert.equal(existsSync(target), false)
   assert.equal(Object.hasOwn(hostRun.env(main), envName('NEW_TYPED')), false)
   assert.equal((await hostRun.view()).secretRequests[main].find(card => card.id === request.id).status, 'pending')
+})
+
+function teamFixture(t) {
+  const home = mkdtempSync(join(tmpdir(), 'd5a-protect-'))
+  const window = admission(t)
+  const hosts = []
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+  t.after(async () => {
+    for (const running of hosts.reverse()) await running.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  return { home, async start(service, options) {
+    const running = await host(home, service, window, options)
+    hosts.push(running)
+    return running
+  } }
+}
+
+function failFileOp(t, operation, target, pathOf) {
+  const actual = fs[operation]
+  const mocked = t.mock.method(fs, operation, (...args) => {
+    if (pathOf(args) === target) throw Object.assign(new Error('fixture publication interrupted'), { code: 'EIO' })
+    return actual(...args)
+  })
+  syncBuiltinESMExports()
+  let active = true
+  const restore = () => {
+    if (!active) return
+    active = false
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  }
+  t.after(restore)
+  return restore
+}
+
+function separateWriterPid(t, home) {
+  // Each fake runtime shares the test process. Give the existing lock a live,
+  // separate reader-visible pid while preserving its real writer token.
+  const read = fsSync.readFileSync
+  const lockPath = join(home, 'state.lock')
+  const lockReader = t.mock.method(fsSync, 'readFileSync', (path, ...args) => {
+    const result = read(path, ...args)
+    if (path !== lockPath) return result
+    return JSON.stringify({ ...JSON.parse(result), pid: process.ppid })
+  })
+  syncBuiltinESMExports()
+  t.after(() => { lockReader.mock.restore(); syncBuiltinESMExports() })
+}
+
+test('read-only-secret-reconciliation-follows-real-changes', async t => {
+  const { home, start } = teamFixture(t)
+  const writer = await start()
+  const name = 'RECONCILE_CANARY'
+  const value = canary()
+  await writer.rt.secretEndpoint('secret-set', { name, value, scope: [main, second] })
+  separateWriterPid(t, home)
+
+  const notificationBudget = 8
+  let notificationsLeft = notificationBudget
+  let reconciliations = 0
+  const reader = await start(undefined, { observeRuntime(rt) {
+    // Forward a bounded number of notifications so the old feedback loop can drain.
+    const notify = rt.secretsChanged
+    rt.secretsChanged = () => {
+      if (notificationsLeft === 0) return
+      notificationsLeft--
+      return notify()
+    }
+    const secretValue = rt.secretValue
+    rt.secretValue = name => {
+      // With an empty connector configuration, each catalog sweep asks for this token once.
+      if (name === 'CONNECTOR_NOTION_TOKEN') reconciliations++
+      return secretValue(name)
+    }
+  } })
+  assert.equal(reader.rt.holdsLock(), false)
+  assert.equal(reader.rt.canUseSecret(name, main), true)
+  await nextTurn()
+
+  const beforeReads = reconciliations
+  notificationsLeft = notificationBudget
+  for (let i = 0; i < 4; i++) assert.equal(reader.rt.secretValue(name) === value, true)
+  await nextTurn()
+  t.diagnostic(`reconciliations after four unchanged reads: ${reconciliations - beforeReads}`)
+  assert.equal(reconciliations - beforeReads, 0, 'unchanged read-only reads enqueue no reconciliation')
+
+  await writer.rt.secretEndpoint('secret-update', { name, scope: [second] })
+  const beforeWithdrawal = reconciliations
+  assert.equal(reader.rt.canUseSecret(name, main), false)
+  assert.equal(reader.rt.canUseSecret(name, second), true)
+  assert.equal(reader.rt.secretValue(name) === value, true, 'scope withdrawal leaves the same stored value')
+  await nextTurn()
+  t.diagnostic(`reconciliations after scope withdrawal: ${reconciliations - beforeWithdrawal}`)
+  assert.equal(reconciliations - beforeWithdrawal, 1, 'the real scope withdrawal notifies once')
+})
+
+test('legacy-delete-withheld-until-verified-cleanup', async t => {
+  const { home, start } = teamFixture(t)
+  const fixture = provider('file')
+  const writer = await start(fixture.service)
+  const name = 'LEGACY_DELETE'
+  const legacyPath = join(home, 'secrets.json')
+  const storePath = join(home, 'secret-store.json')
+  const pendingPath = join(home, 'secret-store-pending.json')
+  await writer.rt.secretEndpoint('secret-set', { name, value: canary(), scope: [] })
+  const at = JSON.parse(readFileSync(storePath, 'utf8')).items[name].updatedAt
+  writeFileSync(legacyPath, JSON.stringify({ version: 1, secrets: [
+    { ...row(name, canary(), at, [main]), session: 'fixture-session' },
+  ] }), { mode: 0o600 })
+  separateWriterPid(t, home)
+  const warm = await start(fixture.service)
+  assert.equal(warm.rt.holdsLock(), false)
+  assert.equal((await warm.view()).secretSources.store.conflicts.includes(name), true)
+
+  const restore = failFileOp(t, 'unlink', legacyPath, ([path]) => path)
+  const deletion = await writer.call('secret-delete', { name, store: await writer.proof() })
+  assert.equal(deletion.ok, false)
+  assert.match(deletion.error.message, /Not saved; it applies until the app restarts/)
+  assert.equal(existsSync(storePath), false, 'the last sealed row and its document were removed')
+  assert.equal(existsSync(legacyPath), true, 'interruption hit the legacy cleanup boundary')
+  assert.equal(JSON.parse(readFileSync(pendingPath, 'utf8')).entries.some(entry => entry.kind === 'legacy-delete' && entry.name === name), true)
+  const restarted = await start(fixture.service)
+  for (const reader of [warm, restarted]) {
+    assert.equal(reader.rt.secretValue(name) === undefined, true)
+    assert.equal(Object.hasOwn(reader.env(main), envName(name)), false)
+    assert.deepEqual(await reader.rt.sessionSecretNames('fixture-session', { stored: true }), [])
+  }
+
+  await restarted.close()
+  await warm.close()
+  await writer.close()
+  restore()
+  const changed = canary()
+  writeFileSync(legacyPath, JSON.stringify({ version: 1, secrets: [row(name, changed, at + 1, [main])] }), { mode: 0o600 })
+  const owner = await start(fixture.service)
+  assert.equal((await owner.view()).secretSources.store.conflicts.includes(name), true)
+  assert.equal(owner.rt.secretValue(name) === undefined, true)
+  assert.equal(readFileSync(legacyPath, 'utf8').includes(changed), true, 'changed generation remains intact')
+  assert.equal((await owner.call('secret-delete', { name, store: await owner.proof() })).ok, true)
+  assert.equal(existsSync(legacyPath), false)
+  assert.equal(JSON.parse(readFileSync(pendingPath, 'utf8')).entries.some(entry => entry.name === name), false)
+  const successor = canary()
+  assert.equal((await owner.call('secret-set', { name, value: successor, scope: [second], store: await owner.proof() })).ok, true)
+  assert.equal(Object.hasOwn(owner.env(main), envName(name)), false)
+  assert.equal(owner.env(second)[envName(name)] === successor, true)
+
+  const legacyOnly = 'LEGACY_ONLY'
+  writeFileSync(legacyPath, JSON.stringify({ version: 1, secrets: [row(legacyOnly, canary(), at, [main])] }), { mode: 0o600 })
+  const restoreLegacy = failFileOp(t, 'unlink', legacyPath, ([path]) => path)
+  assert.equal((await owner.call('secret-delete', { name: legacyOnly, store: await owner.proof() })).ok, false)
+  const mark = JSON.parse(readFileSync(pendingPath, 'utf8')).entries.find(entry => entry.name === legacyOnly)
+  assert.equal(mark.kind, 'legacy-delete')
+  assert.equal(Object.hasOwn(mark, 'rowId'), false)
+  assert.equal(owner.rt.secretValue(legacyOnly) === undefined, true)
+  restoreLegacy()
+  assert.equal((await owner.call('secret-delete', { name: legacyOnly, store: await owner.proof() })).ok, true)
+})
+
+test('settings-metadata-and-conflict-consent', async t => {
+  const { home, start } = teamFixture(t)
+  const legacyPath = join(home, 'secrets.json')
+  const storePath = join(home, 'secret-store.json')
+  const sessionId = 'fixture-session'
+  const sessionName = 'MIGRATED_SESSION'
+  const conflict = 'VALUE_CONFLICT'
+  const first = canary()
+  writeFileSync(legacyPath, JSON.stringify({ version: 1, secrets: [
+    { ...row(sessionName, first, 1, [main]), session: sessionId },
+  ] }), { mode: 0o600 })
+  const writer = await start(provider('file').service)
+  await until(() => !existsSync(legacyPath), 'Session migration finished')
+  const operation = async (endpoint, data) => writer.call(endpoint, { ...data, store: await writer.proof() })
+  assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), true)
+  assert.equal((await operation('secret-update', { name: sessionName, purpose: 'Updated purpose' })).ok, true)
+  for (const bot of [main, second]) assert.equal(Object.hasOwn(writer.env(bot), envName(sessionName)), false)
+  assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), true)
+  assert.equal(writer.rt.canUseSecretInSession(sessionName, 'another-fixture-session'), false)
+  const next = canary()
+  assert.equal((await operation('secret-set', { name: sessionName, value: next })).ok, true)
+  assert.equal(writer.rt.secretValue(sessionName) === next && writer.rt.canUseSecretInSession(sessionName, sessionId), true)
+  assert.equal(Object.hasOwn(writer.env(main), envName(sessionName)), false)
+
+  await writer.rt.secretEndpoint('secret-set', { name: conflict, value: canary(), scope: [main] })
+  const at = JSON.parse(readFileSync(storePath, 'utf8')).items[conflict].updatedAt
+  writeFileSync(legacyPath, JSON.stringify({ version: 1, secrets: [row(conflict, canary(), at, [second])] }), { mode: 0o600 })
+  assert.equal((await writer.view()).secretSources.store.conflicts.includes(conflict), true)
+  const replacement = canary()
+  assert.equal((await operation('secret-set', { name: conflict, value: replacement })).ok, true)
+  assert.equal(writer.rt.secretValue(conflict) === replacement, true)
+  assert.equal(writer.rt.canUseSecretInSession(conflict, sessionId), false)
+  for (const bot of [main, second]) assert.equal(Object.hasOwn(writer.env(bot), envName(conflict)), false)
+  assert.equal((await operation('secret-update', { name: sessionName, scope: [second] })).ok, true)
+  assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), false)
+  assert.equal(writer.env(second)[envName(sessionName)] === next, true)
+})
+
+test('restrictive-effects-compose-until-durable', async t => {
+  const { home, start } = teamFixture(t)
+  const writer = await start()
+  const name = 'TWO_BOTS'
+  const sessionName = 'WITHDRAW_SESSION'
+  const sessionId = 'fixture-session'
+  const value = canary()
+  await writer.rt.secretEndpoint('secret-set', { name, value, scope: [main, second] })
+  await writer.rt.secretEndpoint('secret-set', { name: sessionName, value: canary(), scope: [] })
+  await writer.rt.bindSessionSecrets([sessionName], sessionId)
+  assert.equal(writer.env(main)[envName(name)] === value && writer.env(second)[envName(name)] === value, true)
+  assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), true)
+  const restore = failFileOp(t, 'rename', join(home, 'secret-store-pending.json'), ([, target]) => target)
+  const withdrawal = await writer.call('secret-update', { name, scope: [second], store: await writer.proof() })
+  assert.equal(withdrawal.ok, false)
+  assert.match(withdrawal.error.message, /Not saved; it applies until the app restarts/)
+  await assert.rejects(writer.rt.releaseSessionSecrets([sessionName], sessionId), /Not saved; it applies until the app restarts/)
+  assert.equal(Object.hasOwn(writer.env(main), envName(name)), false)
+  assert.equal(writer.env(second)[envName(name)] === value, true)
+  assert.deepEqual(await writer.rt.sessionSecretNames(sessionId), [])
+  restore()
+
+  await writer.rt.forgetBotSecrets(second)
+  assert.equal(Object.hasOwn(writer.env(main), envName(name)), false)
+  assert.equal(Object.hasOwn(writer.env(second), envName(name)), false)
+  assert.deepEqual(await writer.rt.sessionSecretNames(sessionId), [])
+  await writer.close()
+  const restarted = await start()
+  assert.equal(Object.hasOwn(restarted.env(main), envName(name)), false)
+  assert.equal(Object.hasOwn(restarted.env(second), envName(name)), false)
+  assert.deepEqual(await restarted.rt.sessionSecretNames(sessionId), [])
+})
+
+test('update-authenticates-before-provider-reads', async t => {
+  const { home, start } = teamFixture(t)
+  const fixture = provider('keychain')
+  const target = join(home, 'secret-store.json')
+  let owner = await start(fixture.service)
+  await fixture.service.unlock()
+  assert.equal((await owner.call('secret-import', {
+    store: await owner.proof(), connection, items: selected(fixture),
+  })).ok, true)
+  const sourceId = (await owner.view()).secretSources.store.sources[0].id
+  const base = await owner.proof()
+  const reads = fixture.reads()
+  const update = async (store = undefined) => owner.call('secret-import-update', { sourceId, store: store ?? await owner.proof() })
+  await owner.close()
+
+  fixture.service.silent = true
+  owner = await start(fixture.service)
+  const locked = await update()
+  assert.equal(locked.ok, false)
+  assert.match(locked.error.message, /Unlock the system keychain/)
+  assert.equal(fixture.reads(), reads)
+
+  await owner.close()
+  fixture.service.silent = false
+  const original = readFileSync(target)
+  const changed = JSON.parse(original)
+  changed.items.COPY_A.item = changed.items.COPY_B.item
+  writeFileSync(target, JSON.stringify(changed), { mode: 0o600 })
+  owner = await start(fixture.service)
+  const damaged = await update()
+  assert.equal(damaged.ok, false)
+  assert.match(damaged.error.message, /encrypted secrets could not be read/)
+  assert.equal(fixture.reads(), reads)
+  const stale = await update(base)
+  assert.equal(stale.ok, false)
+  assert.match(stale.error.message, /secrets changed/)
+  assert.equal(fixture.reads(), reads)
+
+  writeFileSync(target, original, { mode: 0o600 })
+  const recovered = await update()
+  assert.equal(recovered.ok && recovered.value.copied === 2, true)
+  assert.equal(fixture.reads(), reads + 2)
+  const read = fixture.service.read
+  const blocked = pause(), release = pause()
+  fixture.service.read = async (...args) => {
+    blocked.resolve()
+    await release.ready
+    return read(...args)
+  }
+  const updating = update()
+  await blocked.ready
+  try {
+    const edited = JSON.parse(readFileSync(target))
+    edited.items.COPY_B.field = 'login.username'
+    writeFileSync(target, JSON.stringify(edited), { mode: 0o600 })
+  } finally { release.resolve() }
+  assert.equal((await updating).ok, false)
+  assert.equal(fixture.reads(), reads + 3, 'a changed snapshot stops the next prepared read')
+
+  await owner.close()
+  fixture.service.silent = true
+  owner = await start(fixture.service)
+  const removed = await owner.call('secret-import-remove', { sourceId, store: await owner.proof() })
+  assert.equal(removed.ok && removed.value.removed === 2, true)
+  assert.equal(fixture.reads(), reads + 3)
+  assert.equal((await owner.view()).secretSources.store.sources.length, 0)
+})
+
+test('detach-withdraws-file-backed-projections', async t => {
+  const { start } = teamFixture(t)
+  const { service } = provider('file')
+  const writer = await start(service, { lifecycle: true })
+  const shellName = 'DETACH_SHELL'
+  const sessionName = 'DETACH_SESSION'
+  const sessionId = 'fixture-session'
+  const value = canary()
+  await writer.rt.secretEndpoint('secret-set', { name: shellName, value, scope: [main] })
+  await writer.rt.secretEndpoint('secret-set', { name: sessionName, value: canary(), scope: [] })
+  await writer.rt.bindSessionSecrets([sessionName], sessionId)
+  assert.equal(writer.env(main)[envName(shellName)] === value, true)
+  assert.deepEqual(await writer.rt.sessionSecretNames(sessionId), [sessionName])
+  const exposed = pause(), release = pause()
+  const outcome = writer.shell(main, async values => {
+    const carried = values[envName(shellName)]
+    exposed.resolve()
+    await release.ready
+    return textTool(carried)
+  })
+  await exposed.ready
+  try {
+    writer.detachVault()
+    assert.equal(Object.hasOwn(writer.env(main), envName(shellName)), false)
+    assert.deepEqual(await writer.rt.sessionSecretNames(sessionId, { stored: true }), [])
+    assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), false)
+    assert.equal(writer.rt.redactModelFields({ system: value }).system.includes(value), false)
+  } finally { release.resolve() }
+  assert.equal(JSON.stringify(await outcome).includes(value), false)
+  assert.equal(writer.rt.redactModelFields({ system: value }).system === value, true)
+  assert.equal((await writer.view()).secretSources.store.keyStore, 'file')
+  writer.attachVault(service)
+  await until(() => Object.hasOwn(writer.env(main), envName(shellName)), 'shell registration refreshes after Vault reattach')
+  assert.equal(writer.env(main)[envName(shellName)] === value, true)
+  assert.deepEqual(await writer.rt.sessionSecretNames(sessionId), [sessionName])
+  await writer.close()
+  const fresh = await start()
+  assert.equal(fresh.env(main)[envName(shellName)] === value, true)
+  assert.deepEqual(await fresh.rt.sessionSecretNames(sessionId), [sessionName])
 })
