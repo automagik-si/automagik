@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
-import { renderVaultSettings, text } from './fixtures/vault-settings-render.mjs'
+import { renderVaultSettings, text, visit } from './fixtures/vault-settings-render.mjs'
 
 function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 'http:', initial = 'locked' } = {}) {
   let state = initial
@@ -75,6 +75,34 @@ test('unlock clears the uncontrolled password on failure and success, then lock 
   await h.ready()
   assert.deepEqual(h.calls, ['lock'])
   assert.equal(h.button('Import from Bitwarden'), undefined)
+})
+
+test('Secrets Manager Connect keeps a typed token when Region changes to EU', async () => {
+  const provider = 'bitwarden-secrets'
+  const token = randomBytes(32).toString('hex')
+  const requests = []
+  const h = renderVaultSettings({
+    roster: { byId: {}, bots: [], secretSourcesPresent: true, secretSources: { providers: [provider], rows: [] } },
+    async call(endpoint, payload) {
+      if (endpoint === 'vault-status') return { provider, state: 'unauthenticated', connected: false }
+      requests.push({ endpoint, provider: payload.provider, server: payload.server, tokenMatches: payload.token === token })
+      return true
+    },
+    run: promise => promise,
+  })
+  await h.ready()
+  const label = 'Bitwarden Secrets Manager access token'
+  h.input(label).props.ref.current.value = token
+  h.fill('Region', 'eu')
+  assert.equal(h.input('Region').props.value, 'eu')
+  assert.ok(h.input(label).props.ref.current.value === token, 'Region change cleared the typed token')
+
+  const form = h.find(node => node.type === 'form')
+  const [connect] = visit(form, node => node.type === 'button' && text(node) === 'Connect')
+  assert.equal(connect.props.type, 'submit')
+  assert.equal(connect.props.disabled, false)
+  await form.props.onSubmit({ preventDefault() {}, submitter: connect })
+  assert.deepEqual(requests, [{ endpoint: 'vault-token-set', provider, server: 'eu', tokenMatches: true }])
 })
 
 test('the picker imports only the selected exact field and gives new keys empty access', async () => {

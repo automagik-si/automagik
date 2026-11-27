@@ -9589,7 +9589,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const unlocked = status?.state === "unlocked" && status.identity !== void 0;
   const connected = status?.connected === true;
   const proof = storeProof(roster);
-  const credentialVersion = JSON.stringify([status?.state, status?.identity, status?.credentialRevision, server]);
+  const credentialVersion = JSON.stringify([status?.state, status?.identity, status?.credentialRevision]);
   (0, import_react11.useEffect)(() => {
     if (credential.current) credential.current.value = "";
   }, [credentialVersion]);

@@ -945,7 +945,7 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
   const unlocked = status?.state === 'unlocked' && status.identity !== undefined
   const connected = status?.connected === true
   const proof = storeProof(roster)
-  const credentialVersion = JSON.stringify([status?.state, status?.identity, status?.credentialRevision, server])
+  const credentialVersion = JSON.stringify([status?.state, status?.identity, status?.credentialRevision])
 
   useEffect(() => {
     if (credential.current) credential.current.value = ''
