@@ -3,6 +3,7 @@ import { accessSync, constants, statSync } from 'node:fs'
 import { url as inspectorUrl } from 'node:inspector'
 import { delimiter, isAbsolute, join, win32 } from 'node:path'
 import { debuglog } from 'node:util'
+import { managedPath, vaultHome } from '../clis/managed.js'
 import { isUnlockVariable } from './unlock-env.js'
 
 const debugChild = debuglog('child_process')
@@ -47,6 +48,8 @@ export function windowsPath(env) {
 }
 
 export function resolveBw({ platform = process.platform, env = process.env, exists = isFile, execPath = process.execPath } = {}) {
+  const managed = managedPath('bw', { platform, home: vaultHome(env), execPath })
+  if (managed !== undefined) return managed
   if (platform !== 'win32') return { file: 'bw', prefix: [] }
   for (const dir of windowsPath(env)) {
     const standalone = win32.join(dir, 'bw.exe')
@@ -56,11 +59,12 @@ export function resolveBw({ platform = process.platform, env = process.env, exis
   }
 }
 
-export function runBw(args, { password, session, response = true, ...limits } = {}, options) {
-  return runChild(args, limits, options, childEnv, resolveBw, {
+export function runBw(args, { password, session, response = true, dataDir, ...limits } = {}, options) {
+  return runChild(args, limits, options, childEnv, options?.resolveHelper ?? resolveBw, {
     ...(password === undefined ? {} : { BW_PASSWORD: password }),
     ...(session === undefined ? {} : { BW_SESSION: session }),
   }, (env, launch) => {
+    if (dataDir !== undefined) env.BITWARDENCLI_APPDATA_DIR = dataDir
     if (response) env.BW_RESPONSE = 'true'
     if (launch.node) env.ELECTRON_RUN_AS_NODE = '1'
   })
@@ -91,13 +95,15 @@ export function runSensitive(args, { stdin, credentials = {}, sensitive = true, 
 }
 
 export function resolveBws({ platform, env, exists }) {
+  const managed = managedPath('bws', { platform, home: vaultHome(env) })
+  if (managed !== undefined) return managed
   const file = platform === 'win32' ? windowsPath(env).map(dir => win32.join(dir, 'bws.exe')).find(exists)
     : resolveExecutable('bws', env)
   if (file !== undefined) return { file, prefix: [] }
 }
 
 export function runChild(args, { timeout, signal, stdin, sensitive, onDispatch, maxOutput = MAX_OUTPUT, stdoutPresence = false },
-  { platform = process.platform, parent = process.env, spawnChild = spawn, exists = isFile, execPath = process.execPath } = {},
+  { platform = process.platform, parent = process.env, spawnChild = spawn, exists = isFile, execPath = process.execPath, cwd } = {},
   cleanEnv, resolveCli, credentials, configureEnv) {
   if (signal?.aborted) return Promise.resolve({ failure: 'cancelled' })
   if ((sensitive || stdin !== undefined || Object.keys(credentials).length > 0) && tracing()) {
@@ -113,7 +119,8 @@ export function runChild(args, { timeout, signal, stdin, sensitive, onDispatch, 
     let child
     try {
       child = spawnChild(launch.file, [...launch.prefix, ...args], {
-        env, shell: false, windowsHide: true, stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+        env, ...(cwd === undefined ? {} : { cwd }), shell: false, windowsHide: true,
+        stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       })
     } catch {
       resolve({ failure: 'unavailable' })
