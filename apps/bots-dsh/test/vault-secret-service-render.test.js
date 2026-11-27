@@ -58,7 +58,7 @@ function setup({ hostname = 'localhost', card = false, invalidDetail = false } =
     location: { protocol: 'http:', hostname }, URL, URLSearchParams, AbortController,
     setTimeout() {}, clearTimeout() {},
   })
-  const roster = { byId: {}, bots: [], secrets: [], secretSourcesPresent: true, secretSources: { rows: [] } }
+  const roster = { byId: {}, bots: [], secrets: [], secretSourcesPresent: true, secretSources: { providers: [], rows: card ? [] : [{ name: 'FIXTURE_KEY', provider, scope: 'all', unavailable: true }] } }
   const bot = { id: 'fixture', name: 'Fixture' }
   const request = { id: 'fixture-request', sessionId: 'fixture', name: 'FIXTURE_KEY', purpose: 'Use the fixture', source: 'vault',
     shell: 'bash', workdir: '/fixture', command: 'fixture-command', commandDigest: 'a'.repeat(64), kind: 'allow', status: 'pending' }
@@ -123,34 +123,19 @@ function setup({ hostname = 'localhost', card = false, invalidDetail = false } =
   }
 }
 
-test('local Settings opens without a credential, distinguishes duplicate labels and saves only a handle', async () => {
-  const h = setup()
-  await h.choose()
-  assert.equal(find(h.render(), node => node.type === 'input').length, 0)
-  await h.button('Unlock').props.onClick()
-  await h.ready()
-  h.button('Add a vault key').props.onClick()
-  h.fill('Key name', 'FIXTURE_KEY')
-  await h.search()
-  const options = find(h.input('Vault item'), node => node.type === 'option')
-  const labels = options.filter(option => text(option).includes(h.label))
-  assert.equal(labels.length, 2)
-  assert.equal(labels.every(option => text(option).includes(h.collection) && /Created: /.test(text(option))), true)
-  assert.equal(text(labels[0]) !== text(labels[1]), true)
-  assert.equal(options.some(option => option.props.disabled && text(option).includes(h.locked)), true)
-  assert.equal(h.button('Save key').props.disabled, true)
-  await h.fill('Vault item', h.handle)
-  assert.equal(h.input('Vault field'), undefined)
-  await h.button('Save key').props.onClick()
-  await h.button('Lock').props.onClick()
-  assert.deepEqual(h.calls.filter(call => call !== 'vault-status'), ['vault-unlock', 'vault-items', 'secret-source-set', 'vault-lock'])
-})
-
-test('remote Settings renders local-only guidance without an unlock button', async () => {
-  const h = setup({ hostname: 'example.invalid' })
-  await h.choose()
-  assert.equal(h.button('Unlock'), undefined)
-  assert.match(text(h.render()), /Unlock the vault in Settings on this computer/)
+test('Secret Service (GNOME Keyring) is unavailable in Settings and saved mappings can be deleted', async () => {
+  for (const hostname of ['localhost', 'example.invalid']) {
+    const h = setup({ hostname })
+    const page = await h.ready()
+    assert.equal(h.button('Unlock'), undefined)
+    assert.equal(h.button('Add a vault key'), undefined)
+    assert.match(text(page), /Unavailable/)
+    const row = find(page, node => node.type === 'button' && node.props.className?.includes('bt-secret-summary'))[0]
+    row.props.onClick()
+    assert.equal(text(h.render()).includes('Secret Service (GNOME Keyring) is not available in this version.'), true)
+    assert.ok(h.button('Delete'))
+    assert.deepEqual(h.calls, [])
+  }
 })
 
 test('card renders person-only item details and approves the displayed snapshot', async () => {

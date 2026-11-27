@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -22,8 +22,11 @@ export function managedPath(id, options) {
   const target = cliTarget(id, options)
   if (target === undefined) return undefined
   try {
-    if (!lstatSync(target.dir).isDirectory() || !lstatSync(join(target.dir, target.bin)).isFile()) return undefined
-    if (readFileSync(join(target.dir, '.installed'), 'utf8') !== target.version) return undefined
+    const binary = join(target.dir, target.bin)
+    const receipt = join(target.dir, '.installed')
+    if (!lstatSync(target.dir).isDirectory() || !lstatSync(binary).isFile() || !lstatSync(receipt).isFile()
+      || realpathSync(binary) !== join(realpathSync(target.dir), target.bin)) return undefined
+    if (readFileSync(receipt, 'utf8') !== target.version) return undefined
     return launchCli(id, target, target.dir, options?.execPath)
   } catch { return undefined }
 }

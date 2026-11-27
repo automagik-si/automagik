@@ -13,6 +13,7 @@
     "@automagik/omni-canvas-dsh": "*",
     "@automagik/welcome-dsh": "*",
     "@automagik/acp-dsh": "*",
+    "@automagik/vault-dsh": "*",
     "@goodandready/dsh-subscriptions": "github:automagik-genie/dsh-subscriptions#2eff034ede95c9d06ecee290517101e6419c7fee"
   },
   "dsh": {
@@ -26,6 +27,7 @@
         "@automagik/omni-canvas-dsh",
         "@automagik/welcome-dsh",
         "@automagik/acp-dsh",
+        "@automagik/vault-dsh",
         "@goodandready/dsh-subscriptions"
       ]
     }

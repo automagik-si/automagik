@@ -69,7 +69,7 @@ function fixture() {
   let state = 'locked'
   let items = [selection]
   const calls = []
-  const roster = { byId: {}, bots: [], secretSourcesPresent: true, secretSources: { rows: [] } }
+  const roster = { byId: {}, bots: [], secretSourcesPresent: true, secretSources: { providers: [], rows: [{ name: 'FIXTURE_KEY', provider, scope: 'all', unavailable: true }] } }
   const actions = {
     async vaultStatus(_signal, choice = 'bitwarden') {
       return { provider: choice, providers: ['bitwarden', provider], connection: choice, state }
@@ -136,40 +136,17 @@ function fixture() {
   }
 }
 
-test('Proton Settings use translated controls, grouped items and fixed field labels', async () => {
+test('Proton settings omit the panel and saved mappings are unavailable and deletable', async () => {
   const h = fixture()
-  await h.ready()
-  h.fill('Vault provider', provider)
-  assert.match(text(await h.ready()), /leitura a um cofre.*110 minutos/)
-  const tokenInput = h.enter()
-  await h.button('Set token').props.onClick()
-  assert.equal(tokenInput.value === '', true)
-  await h.ready()
-  const replacement = h.enter()
-  await h.button('Replace token').props.onClick()
-  assert.equal(replacement.value === '', true)
-  await h.ready()
-  h.button('Add a vault key').props.onClick()
-  h.fill('Key name', 'fixture-key')
-  h.fill('Search the vault', 'Fixture')
-  const search = () => h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
-  await search()
-  assert.equal(h.find(node => node.type === 'optgroup').props.label, 'Fixture vault')
-  h.fill('Vault item', h.item)
-  assert.match(text(h.render()), /Número do cartão.*Código de segurança/)
-  h.fill('Vault field', 'number')
-  await h.button('Save key').props.onClick()
-  h.button('Add a vault key').props.onClick()
-  h.empty()
-  await search()
-  assert.match(text(h.render()), /Nenhum item correspondente no cofre/)
-  assert.equal(h.button('Clear token'), undefined)
-  await h.button('Lock').props.onClick()
-  await h.ready()
+  const page = await h.ready()
+  assert.equal(h.button('Set token'), undefined)
   assert.equal(h.button('Add a vault key'), undefined)
-  assert.deepEqual(h.calls, [['set', provider, provider, true], ['set', provider, provider, true],
-    ['items', 'Fixture', provider], ['mapping', provider, provider, 'number', true], ['items', 'Fixture', provider],
-    ['lock', provider]])
+  const row = walk(page, node => node.type === 'button' && node.props.className?.includes('bt-secret-summary'))[0]
+  row.props.onClick()
+  const open = text(h.render())
+  assert.match(open, /Proton Pass não está disponível nesta versão/)
+  assert.ok(h.button('Delete'))
+  assert.deepEqual(h.calls, [])
 })
 
 test('Proton approval card shows the provider name', async () => {

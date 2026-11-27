@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
@@ -18,11 +18,25 @@ const installs = new Map()
 const refused = code => ({ ok: false, code })
 const fail = code => { throw Object.assign(new Error(code), { installCode: code }) }
 const lockFile = new URL('./bw-lock.json', import.meta.url)
+const redirectCodes = new Set([301, 302, 303, 307, 308])
+
+async function request(url, fetchAsset, signal) {
+  let target = new URL(url)
+  for (let redirects = 0; redirects <= 5; redirects++) {
+    if (target.protocol !== 'https:' || target.username || target.password) fail('network')
+    const response = await fetchAsset(target.href, { signal, credentials: 'omit', redirect: 'manual' })
+    if (!redirectCodes.has(response.status)) return response
+    const next = response.headers.get('location')
+    await response.body?.cancel()
+    if (next === null) fail('network')
+    target = new URL(next, target)
+  }
+  fail('network')
+}
 
 async function download(url, fetchAsset, signal) {
-  if (new URL(url).protocol !== 'https:') fail('network')
   try {
-    const response = await fetchAsset(url, { signal, credentials: 'omit' })
+    const response = await request(url, fetchAsset, signal)
     if (!response.ok || response.url && new URL(response.url).protocol !== 'https:' || response.body === null
       || Number(response.headers.get('content-length')) > maximumArchive) fail('network')
     const chunks = []
@@ -77,7 +91,7 @@ function packagePath(slot) {
   return names.join('/node_modules/')
 }
 
-async function unpackPackage(slot, [spec, integrity], index, { stage, fetchAsset, signal, platform }) {
+async function unpackPackage(slot, [spec, integrity], index, { stage, fetchAsset, signal, platform, runPackageTool = runFile }) {
   const split = spec.lastIndexOf('@')
   const name = spec.slice(0, split)
   const version = spec.slice(split + 1)
@@ -91,13 +105,13 @@ async function unpackPackage(slot, [spec, integrity], index, { stage, fetchAsset
   await writeFile(archive, bytes, { flag: 'wx', mode: 0o600 })
   try {
     const options = { signal, windowsHide: true, timeout: 30000, maxBuffer: 12 * 1024 * 1024 }
-    const { stdout } = await runFile(tar, ['-tzf', archive], options)
+    const { stdout } = await runPackageTool(tar, ['-tzf', archive], options)
     if (!stdout.trim() || stdout.trimEnd().split(/\r?\n/).some(path => !path.startsWith('package/')
       || path.includes('\\') || path.includes(':') || path.split('/').includes('..'))) fail('checksum')
-    const listing = await runFile(tar, ['-tvzf', archive], options)
+    const listing = await runPackageTool(tar, ['-tvzf', archive], options)
     if (listing.stdout.trimEnd().split(/\r?\n/).some(line => !/^[-d]/.test(line))) fail('checksum')
     await mkdir(target, { recursive: true, mode: 0o700 })
-    await runFile(tar, ['-xzf', archive, '-C', target, '--strip-components', '1', '--no-same-owner', '--no-same-permissions'], options)
+    await runPackageTool(tar, ['-xzf', archive, '-C', target, '--strip-components', '1', '--no-same-owner', '--no-same-permissions'], options)
     const manifest = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'))
     if (manifest.name !== name || manifest.version !== version) fail('checksum')
   } finally {
@@ -106,7 +120,7 @@ async function unpackPackage(slot, [spec, integrity], index, { stage, fetchAsset
 }
 
 async function installBw(target, options) {
-  const lock = JSON.parse(await readFile(lockFile, 'utf8'))
+  const lock = options.bwLock ?? JSON.parse(await readFile(lockFile, 'utf8'))
   if (lock.version !== target.version || lock.packages['@bitwarden/cli']?.[0] !== '@bitwarden/cli@' + target.version) fail('checksum')
   // Each depth finishes before any nested node_modules directory is populated.
   const depths = Map.groupBy(Object.entries(lock.packages), ([slot]) => packagePath(slot).split('/node_modules/').length)
@@ -135,26 +149,34 @@ function runVersion(launch, args, { signal, cwd }) {
 }
 
 async function claim(path, signal) {
-  for (;;) {
-    try {
-      const owner = await open(path, 'wx', 0o600)
-      try { await owner.writeFile(String(process.pid)) } finally { await owner.close() }
-      return () => unlink(path)
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error
-      const before = await lstat(path).catch(() => undefined)
-      if (!before?.isFile()) { await delay(100, undefined, { signal }); continue }
-      const pid = Number(await readFile(path, 'utf8').catch(() => ''))
-      if (Number.isSafeInteger(pid) && pid > 0) {
-        try { process.kill(pid, 0) }
-        catch (failure) {
-          const after = await lstat(path).catch(() => undefined)
-          if (failure.code === 'ESRCH' && before.dev === after?.dev && before.ino === after?.ino) await unlink(path)
+  const dir = await mkdtemp(join(dirname(path), '.claim-'))
+  const file = join(dir, 'owner')
+  try {
+    await writeFile(file, String(process.pid), { mode: 0o600, flag: 'wx' })
+    for (;;) {
+      try {
+        await link(file, path)
+        const owner = await lstat(file)
+        return async () => {
+          const current = await lstat(path)
+          if (owner.dev === current.dev && owner.ino === current.ino) await unlink(path)
         }
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+        const before = await lstat(path).catch(() => undefined)
+        if (!before?.isFile()) { await delay(100, undefined, { signal }); continue }
+        const pid = Number(await readFile(path, 'utf8').catch(() => ''))
+        if (Number.isSafeInteger(pid) && pid > 0) {
+          try { process.kill(pid, 0) }
+          catch (failure) {
+            const after = await lstat(path).catch(() => undefined)
+            if (failure.code === 'ESRCH' && before.dev === after?.dev && before.ino === after?.ino) await unlink(path)
+          }
+        }
+        await delay(100, undefined, { signal })
       }
-      await delay(100, undefined, { signal })
     }
-  }
+  } finally { await rm(dir, { recursive: true, force: true }) }
 }
 
 async function install(id, target, options) {
@@ -170,7 +192,7 @@ async function install(id, target, options) {
     const previous = managedPath(id, options)
     if (previous !== undefined) return { ok: true, launch: previous }
     stage = await mkdtemp(join(folder, '.install-'))
-    if (id === 'bw') await installBw(target, { stage, fetchAsset, signal, platform })
+    if (id === 'bw') await installBw(target, { stage, fetchAsset, signal, platform, bwLock: options.bwLock, runPackageTool: options.runPackageTool })
     else {
       const bytes = await download(target.asset.url, fetchAsset, signal)
       digest(bytes, 'sha256', 'hex', target.asset.sha256)

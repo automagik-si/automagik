@@ -1,3 +1,4 @@
+import { createVault } from '../src/bw/adapter.js'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -145,7 +146,9 @@ test('probe copies no value, Find returns metadata only, and a target resolves i
 
 function mount(t, runner, options = {}) {
   let service
-  apply({ provide(_key, value) { service = value }, effect() {} }, {}, { windows: { runner, ...options } })
+  apply({ provide(_key, value) { service = value }, effect() {} })
+  service.register('bitwarden', createVault())
+  service.register(provider, createWindowsCredential({}, { runner, ...options }))
   t.after(() => service.prepareQuit())
   return service
 }

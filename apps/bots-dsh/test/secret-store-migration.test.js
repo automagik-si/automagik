@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
 import { canUse, canUseInSession } from '../src/host/secrets.js'
-import { createSecretStore, inventoryLegacy, mergeLegacy, STORE_FILE, STORE_IMPORT, STORE_KEY, STORE_PENDING } from '../src/host/secret-store.js'
+import { copySourceId, createSecretStore, inventoryLegacy, mergeLegacy, STORE_FILE, STORE_IMPORT, STORE_KEY, STORE_PENDING } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 
 const name = 'SESSION_KEY'
@@ -286,9 +286,8 @@ test('empty-team-import-verifies-both-homes', async t => {
   const changed = fixtureDirectory('changed')
   const copy = fs.cpSync
   const arrival = t.mock.method(fs, 'cpSync', (...args) => {
-    const result = copy(...args)
     if (args[0] === from && args[1] === changed) fs.writeFileSync(join(changed, STORE_KEY), randomBytes(32), { mode: 0o600 })
-    return result
+    return copy(...args)
   })
   syncBuiltinESMExports()
   try {
@@ -366,4 +365,96 @@ test('initial-keychain-reservation-survives-first-write-interruption', async t =
   assert.equal(recovered.doc.keyStore, 'keychain')
   assert.equal(recovered.journal.initial, undefined)
   assert.equal(restarted.view(recovered).rows.get(name).value === value, true)
+})
+
+test('connection-only and mixed stores retain the proper keys on rewrite, promotion, removal and sign-out', async t => {
+  const home = homes(t)
+  const fake = fakeKeys()
+  let service
+  let store = createSecretStore(home, { canWrite() {}, service: () => service })
+  const credential = canary()
+  const value = canary()
+  const connection = 'bitwarden-secrets'
+  const saved = { account: 'bws:https://api.bitwarden.com#' + randomUUID() + '#1234567890abcdef',
+    value: { token: credential, server: 'us' }, updatedAt: 1 }
+  let snapshot = await store.writeConnection(store.snapshot(), connection, saved)
+  assert.equal(snapshot.doc.keyStore, 'file')
+  assert.equal(Object.keys(snapshot.doc.items).length, 0)
+  assert.equal(store.view(snapshot).rows.size, 0)
+  snapshot = await store.save(snapshot, map([typed(value)]))
+  assert.equal((await store.connection(snapshot, connection)).value.token === credential, true)
+  service = fake.service
+  snapshot = await store.save(snapshot, store.view(snapshot).rows, { promote: true })
+  assert.equal(snapshot.doc.keyStore, 'keychain')
+  assert.equal(fs.existsSync(join(home, STORE_KEY)), false)
+  store = createSecretStore(home, { canWrite() {}, service: () => service })
+  snapshot = store.snapshot()
+  assert.equal((await store.connection(snapshot, connection)).value.token === credential, true)
+  snapshot = await store.remove(snapshot, new Set([name]))
+  assert.equal(snapshot.doc.keyStore, 'keychain')
+  assert.equal(fake.keys.size, 1)
+  assert.equal((await store.connection(snapshot, connection)).value.token === credential, true)
+  snapshot = await store.save(snapshot, map([typed(value)]))
+  snapshot = await store.writeConnection(snapshot, connection, undefined)
+  assert.equal((await store.connection(snapshot, connection)), undefined)
+  assert.equal(fake.keys.size, 1)
+  assert.equal(canUse(store.view(snapshot).rows.get(name), 'first') && store.view(snapshot).rows.get(name).value === value, true)
+  assert.equal(fs.readFileSync(join(home, STORE_FILE), 'utf8').includes(credential), false)
+})
+
+for (const backend of ['file', 'keychain']) test('mixed team import strips provider connections and retains a pending withdrawal through retry: ' + backend, async t => {
+  const root = homes(t)
+  const from = join(root, 'from')
+  const to = join(root, 'to')
+  fs.mkdirSync(from)
+  const team = { version: 1, revision: 0, rooms: {}, mainBotIds: ['first'],
+    bots: { first: { id: 'first', name: 'Fixture', sessionId: 'first', role: 'Developer', lab: 'deepseek', instructions: '', createdAt: 1 } } }
+  fs.writeFileSync(join(from, 'state.json'), JSON.stringify(team))
+  const { service } = fakeKeys()
+  const vault = backend === 'keychain' ? service : undefined
+  const storage = createSecretStore(from, { canWrite() {}, service: () => vault })
+  const value = canary()
+  const connection = { account: 'bw:https://vault.bitwarden.com#' + randomUUID(), updatedAt: 1, value: { data: canary() } }
+  const bwsConnection = { account: 'bws:https://api.bitwarden.com#' + randomUUID() + '#1234567890abcdef',
+    updatedAt: 1, value: { token: canary(), server: 'us' } }
+  const sources = Object.fromEntries([['bitwarden', connection], ['bitwarden-secrets', bwsConnection]].map(([provider, record]) => {
+    const src = { provider, connection: record.account, updatedAt: 1 }
+    return [copySourceId(src), src]
+  }))
+  const copied = Object.entries(sources).map(([source, { provider }], index) => typed(canary(), {
+    name: 'COPIED_' + index, source, item: randomUUID(), field: provider === 'bitwarden' ? 'login.password' : 'value', scope: ['first'],
+  }))
+  let base = await storage.save(storage.snapshot(), map([typed(value), ...copied]), { sources,
+    connectionChanges: [['bitwarden', connection], ['bitwarden-secrets', bwsConnection]] })
+  base = await storage.restrict(base, [{ name, rowId: base.doc.items[name].rowId, keyId: base.doc.keyId, kind: 'scope', scope: [] }])
+  const sourceBytes = fs.readFileSync(join(from, STORE_FILE))
+  const link = fs.linkSync
+  const crash = t.mock.method(fs, 'linkSync', (temporary, target) => {
+    if (target === join(to, 'state.json')) throw Object.assign(new Error('fixture interrupted'), { code: 'EIO' })
+    return link(temporary, target)
+  })
+  const failed = fakeContext({ services: { secretSources: vault } })
+  assert.throws(() => createRuntime(failed, { home: to, importHome: from, github: false }), /fixture interrupted/)
+  crash.mock.restore()
+  await failed.dispose()
+  const staged = JSON.parse(fs.readFileSync(join(to, STORE_IMPORT, STORE_FILE), 'utf8'))
+  const journal = JSON.parse(fs.readFileSync(join(to, STORE_IMPORT, STORE_PENDING), 'utf8'))
+  assert.equal(Object.keys(staged.connections ?? {}).length, 0)
+  assert.equal(journal.entries.length, 1)
+  const ctx = fakeContext({ services: { secretSources: vault } })
+  t.after(() => ctx.dispose())
+  const runtime = createRuntime(ctx, { home: to, importHome: from, github: false })
+  await runtime.load()
+  const store = createSecretStore(to, { canWrite() {}, service: () => vault })
+  for (let attempt = 0; attempt < 100 && fs.existsSync(join(to, STORE_IMPORT)); attempt++) await delay(10)
+  const next = store.snapshot()
+  await store.acquire(next)
+  assert.notEqual(next.doc.keyId, base.doc.keyId)
+  assert.equal(Object.keys(next.doc.connections ?? {}).length, 0)
+  const rows = store.view(next).rows
+  const digest = text => createHash('sha256').update(text).digest('hex')
+  assert.equal(digest(rows.get(name).value), digest(value))
+  assert.equal(canUse(rows.get(name), 'first'), false)
+  assert.deepEqual(copied.map(row => digest(rows.get(row.name).value)), copied.map(row => digest(row.value)))
+  assert.equal(fs.readFileSync(join(from, STORE_FILE)).equals(sourceBytes), true)
 })

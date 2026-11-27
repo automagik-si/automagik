@@ -1,21 +1,19 @@
 import Schema from '@deepseek-ai/schemastery'
-import { createVault } from './src/bw/adapter.js'
-import { createOnePassword } from './src/onepassword/adapter.js'
-import { cloudProfile, createHashicorpVault } from './src/hashicorp-vault/adapter.js'
+import { createHash, randomUUID } from 'node:crypto'
+import { sweepBitwardenScratch } from './src/bw/connect.js'
+import { cloudProfile } from './src/hashicorp-vault/adapter.js'
 import { endpointOf, provider as hashicorp, validMount, validToken } from './src/hashicorp-vault/parse.js'
-import { createSecretService } from './src/secret-service/adapter.js'
 import { provider as secretService } from './src/secret-service/parse.js'
-import { cloudProfile as protonCloud, createProtonPass } from './src/proton-pass/adapter.js'
+import { cloudProfile as protonCloud } from './src/proton-pass/adapter.js'
 import { protonPass, validConnection as validProtonConnection, validToken as validProtonToken } from './src/proton-pass/parse.js'
-import { checkSetToken, createBitwardenSecrets } from './src/bws/adapter.js'
+import { checkSetToken, decodeLegacyToken } from './src/bws/adapter.js'
 import { createKeychain, createStoreKeys, keychainIdentity } from './src/keychain/index.js'
-import { createMacosKeychain } from './src/macos-keychain/adapter.js'
 import { provider as macosKeychain } from './src/macos-keychain/parse.js'
-import { createWindowsCredential } from './src/windows-credential/adapter.js'
 import { provider as windowsCredential } from './src/windows-credential/parse.js'
-import { createRunner as createWindowsRunner } from './src/windows-credential/run.js'
 
 const secretsManager = 'bitwarden-secrets'
+const managed = new Set(['bitwarden', secretsManager])
+const bitwardenSelection = Object.freeze({ provider: 'bitwarden', generation: 0 })
 
 export const name = 'vault-dsh'
 export const Config = Schema.object({
@@ -23,21 +21,14 @@ export const Config = Schema.object({
     .description('Minutes after unlocking or reading a field before the vault locks.'),
 })
 
-export function apply(ctx, config = {}, { keychain = createKeychain(), windows } = {}) {
+export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
   const storeKeys = createStoreKeys(keychain)
-  const adapters = new Map([
-    ['bitwarden', createVault(config)],
-    ['onepassword', createOnePassword(config)],
-    [hashicorp, createHashicorpVault(config)],
-    [secretService, createSecretService(config)],
-    [protonPass, createProtonPass(config)],
-    [secretsManager, createBitwardenSecrets(config, { identity: keychainIdentity(ctx), keychain })],
-    [macosKeychain, createMacosKeychain(config)],
-    [windowsCredential, createWindowsCredential(config, windows ?? {
-      runner: createWindowsRunner({ profileDir: () => ctx.get?.('profileContext')?.dir }),
-    })],
-  ])
-  let selection = Object.freeze({ provider: 'bitwarden', generation: 0 })
+  const legacyIdentity = keychainIdentity(ctx)
+  const adapters = new Map()
+  const registrations = new Map()
+  let bitwardenStorage
+  void sweepBitwardenScratch().catch(() => {})
+  let selection
   let generation = 0
   let secretServiceRevision = 0
   let managerLockRevision = 0
@@ -48,6 +39,7 @@ export function apply(ctx, config = {}, { keychain = createKeychain(), windows }
   async function enter(provider, options, operation) {
     const adapter = adapters.get(provider)
     if (adapter === undefined || disposed) return refused()
+    options.admit?.()
     if (provider === secretService || provider === macosKeychain) {
       const code = adapter.availability()
       if (code !== undefined) return { ok: false, code }
@@ -83,21 +75,27 @@ export function apply(ctx, config = {}, { keychain = createKeychain(), windows }
     }
     const revision = secretServiceRevision
     const managerRevision = managerLockRevision
-    const switching = provider !== selection.provider
+    const switching = provider !== selection?.provider
     const current = switching || retiring !== undefined ? ++generation : generation
     if (switching) {
       if (provider !== windowsCredential) windowsEntry?.abort()
-      retiring ??= adapters.get(selection.provider).retire().catch(() => false).finally(() => { retiring = undefined })
+      const previous = adapters.get(selection?.provider)
+      if (previous && !(previous.managed && adapter.managed && managed.has(selection.provider) && managed.has(provider))) {
+        retiring ??= previous.retire().catch(() => false).finally(() => { retiring = undefined })
+      }
     }
     const retired = await retiring
     if (disposed || current !== generation || options.signal?.aborted
       || (provider === secretService && revision !== secretServiceRevision)
       || (provider === secretsManager && managerRevision !== managerLockRevision)
       || (gateBound && binding !== adapter.binding) || windowsSignal?.aborted) return { ok: false, code: 'locked' }
+    options.admit?.()
     if (switching) {
-      if (retired !== true) return { ok: false, code: 'unavailable' }
+      if (retired === false) return { ok: false, code: 'unavailable' }
       selection = Object.freeze({ provider, generation: current })
     }
+    if (adapters.get(provider) !== adapter || typeof adapter[operation] !== 'function') return refused()
+    registrations.get(provider).generation++
     return adapter[operation](options)
   }
   const service = {
@@ -117,7 +115,9 @@ export function apply(ctx, config = {}, { keychain = createKeychain(), windows }
       else if (provider !== macosKeychain && provider !== windowsCredential) generation++
       if (provider === undefined || provider === windowsCredential) windowsEntry?.abort()
       if (provider !== undefined && !adapters.has(provider)) return false
-      const targets = provider === undefined ? [...adapters.values()] : [adapters.get(provider)]
+      const ids = provider === undefined ? [...adapters.keys()] : [provider]
+      for (const id of ids) registrations.get(id).generation++
+      const targets = ids.map(id => adapters.get(id))
       const results = await Promise.allSettled(targets.map(adapter => adapter.retire()))
       return results.every(result => result.status === 'fulfilled' && result.value === true)
     },
@@ -136,16 +136,69 @@ export function apply(ctx, config = {}, { keychain = createKeychain(), windows }
     },
   }
   // Capability metadata is discovered directly. Keep the enumerable v1 method surface.
-  Object.defineProperty(service, 'providers', { value: Object.freeze([...adapters.keys()]) })
+  Object.defineProperty(service, 'providers', { get: () => Object.freeze([...adapters.keys()]) })
+  Object.defineProperty(service, 'register', { value: (provider, adapter) => {
+    if (disposed || typeof provider !== 'string' || adapters.has(provider)) throw new Error('The provider is already registered.')
+    const current = { id: randomUUID(), generation: 0 }
+    adapters.set(provider, adapter)
+    registrations.set(provider, current)
+    bitwardenStorage?.providersChanged?.()
+    return () => {
+      if (registrations.get(provider) !== current) return
+      adapters.delete(provider)
+      registrations.delete(provider)
+      bitwardenStorage?.providersChanged?.()
+      if (selection?.provider === provider) {
+        selection = undefined
+        generation++
+      }
+      return adapter.prepareQuit?.() ?? adapter.retire()
+    }
+  } })
+  Object.defineProperties(service, {
+    config: { value: config },
+    bindBitwardenStorage: { value: storage => {
+      bitwardenStorage = storage
+      return () => { if (bitwardenStorage === storage) bitwardenStorage = undefined }
+    } },
+    bitwardenStorage: { get: () => bitwardenStorage },
+    legacyToken: { value: async ({ connection, signal }) => {
+      if (disposed || legacyIdentity === undefined || !keychain.available) return { ok: false, code: 'keychain' }
+      const saved = await keychain.lookup(legacyIdentity.item(connection), signal)
+      if (!saved.ok || saved.blob === undefined) return saved
+      const credential = decodeLegacyToken(saved.blob)
+      if (credential === undefined) return { ok: false, code: 'keychain' }
+      return { ok: true, credential, expect: createHash('sha256').update(saved.blob).digest('hex') }
+    } },
+    retireLegacyToken: { value: async ({ connection, expect, signal }) => {
+      if (disposed || legacyIdentity === undefined || !keychain.available) return { ok: false, code: 'keychain' }
+      const item = legacyIdentity.item(connection)
+      const saved = await keychain.lookup(item, signal)
+      if (!saved.ok || saved.blob === undefined) return saved
+      const current = createHash('sha256').update(saved.blob).digest('hex')
+      if (expect !== current) return { ok: true, changed: true }
+      return keychain.clear(item, signal)
+    } },
+    connectionOf: { value: provider => {
+      const identity = adapters.get(provider)?.identity
+      const registration = registrations.get(provider)
+      return typeof identity === 'string' && registration
+        ? { identity, registration: registration.id, generation: registration.generation } : undefined
+    } },
+    login: { value: ({ provider, ...options }) => enter(provider, options, 'login') },
+    signout: { value: ({ provider, ...options }) => enter(provider, options, 'signout') },
+    activate: { value: ({ provider, ...options }) => enter(provider, options, 'activate') },
+    freshProviderRead: { value: provider => ['bitwarden', secretsManager].includes(provider) && adapters.has(provider) ? 1 : undefined },
+  })
   Object.defineProperty(service, 'checkSetToken', { value: checkSetToken })
   Object.defineProperties(service, {
     freshBitwardenRead: { value: 1 },
     storeKey: { value: options => disposed ? refused() : storeKeys.storeKey(options) },
     dropStoreKey: { value: options => disposed ? refused() : storeKeys.dropStoreKey(options) },
     activationId: { value: ({ provider } = {}) =>
-      provider === secretsManager ? adapters.get(provider).activationId : undefined },
+      provider === secretsManager ? adapters.get(provider)?.activationId : undefined },
     checkAvailability: { value: ({ provider } = {}) =>
-      provider === secretsManager ? adapters.get(provider).availability() : undefined },
+      provider === secretsManager ? adapters.get(provider)?.availability() : undefined },
   })
   Object.defineProperty(service, 'setToken', { value: ({ provider, ...options } = {}) => {
     if (provider !== secretsManager || !checkSetToken(options)) return refused()
@@ -154,23 +207,23 @@ export function apply(ctx, config = {}, { keychain = createKeychain(), windows }
   Object.defineProperty(service, 'clearToken', { value: ({ provider, connection } = {}) => {
     if (provider !== secretsManager || disposed) return refused()
     managerLockRevision++
-    return adapters.get(provider).clearToken({ connection })
+    return adapters.get(provider)?.clearToken({ connection }) ?? refused()
   } })
   // Publish the selection only after the old adapter has been retired.
-  Object.defineProperty(service, 'providerSelection', { get: () => selection })
+  Object.defineProperty(service, 'providerSelection', { get: () => selection ?? (adapters.has('bitwarden') ? bitwardenSelection : undefined) })
   Object.defineProperty(service, 'activeConnection', { value: () => {
-    const { provider } = selection
-    const connection = adapters.get(provider).connection
+    const provider = selection?.provider
+    const connection = adapters.get(provider)?.connection
     return connection === undefined ? undefined : { provider, connection }
   } })
   Object.defineProperties(service, {
     connectionFor: { value: ({ provider, address, namespace }) =>
       provider === hashicorp ? endpointOf(address, namespace)?.connection : undefined },
     providerBinding: { value: provider =>
-      provider === secretService || provider === macosKeychain || provider === windowsCredential ? adapters.get(provider).binding : undefined },
+      provider === secretService || provider === macosKeychain || provider === windowsCredential ? adapters.get(provider)?.binding : undefined },
     resolveHandle: { value: ({ provider, ...options }) => adapters.get(provider)?.resolveHandle?.(options) ?? refused() },
     itemDetail: { value: ({ provider, ...options }) => adapters.get(provider)?.detail?.(options) ?? refused() },
-    sessionOf: { value: ({ provider } = {}) => provider === protonPass ? adapters.get(provider).session : undefined },
+    sessionOf: { value: ({ provider } = {}) => provider === protonPass ? adapters.get(provider)?.session : undefined },
     listFields: { value: ({ provider, ...options }) => adapters.get(provider)?.listFields?.(options) ?? refused() },
   })
   ctx.provide('secretSources', service)

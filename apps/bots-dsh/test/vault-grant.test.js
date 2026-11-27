@@ -206,6 +206,8 @@ test('vault request refusal order and audits before any status check', async t =
   h.writeTyped([typed(NAME, VALUE)])
   await denyAsk(h, `${NAME} is defined both in secrets.json and in vault-sources.json, so it cannot be used. The user must delete one of them in Settings › Secrets.`)
   h.writeTyped()
+  const storage = createSecretStore(h.home, { canWrite() {}, service: () => undefined })
+  await storage.remove(storage.snapshot(), new Set([NAME]))
   h.stopAdapter()
   await denyAsk(h, OFF, { command: undefined }, MAIN)
   h.attachAdapter(h.services.secretSources)

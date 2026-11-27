@@ -410,8 +410,12 @@ test('the shared runner caps a project secret list before the adapter projects i
   assert.deepEqual(readdirSync(home), [])
 })
 
+const memoryCommands = async args => args[0] === '--version' ? completed(0, 'bws 2.1.0\n')
+  : completed(0, JSON.stringify([{ id: randomUUID(), name: 'Fixture project', organizationId: '12345678-0000-0000-0000-123456789abc' }]))
+
 test('failed Bitwarden retirement blocks the Secrets Manager switch at the service seam', async t => {
   const { apply } = await import('../index.js')
+  const { createVault } = await import('../src/bw/adapter.js')
   const bw = fakeVault(t)
   writeFileSync(join(bw.parent.PATH, 'secret-tool'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
   const restore = useFakeVaultExecutables(fakeOnePassword(t), bw)
@@ -423,6 +427,10 @@ test('failed Bitwarden retirement blocks the Secrets Manager switch at the servi
   })
   try {
     assert.equal(profileRequested, true)
+    service.register('bitwarden', createVault())
+    service.register(provider, createBitwardenSecrets({}, {
+      identity: keychainIdentity({ get: () => ({ dir: bw.parent.HOME }) }), keychain: memoryKeychain(),
+    }))
     assert.deepEqual(await service.unlock({ password: bw.password, connection: bw.connection }), ok)
     const initial = service.providerSelection
     bw.configure({ lock: 'error' })
@@ -437,6 +445,7 @@ test('failed Bitwarden retirement blocks the Secrets Manager switch at the servi
 
 test('invalid Secrets Manager Set preserves an unlocked Bitwarden session and starts no helpers', async t => {
   const { apply } = await import('../index.js')
+  const { createVault } = await import('../src/bw/adapter.js')
   const bw = fakeVault(t)
   const restore = useFakeVaultExecutables(fakeOnePassword(t), bw)
   const parent = bw.parent.PATH
@@ -448,6 +457,8 @@ test('invalid Secrets Manager Set preserves an unlocked Bitwarden session and st
   let service
   apply({ get: () => ({ dir: bw.parent.HOME }), provide(_name, value) { service = value }, effect() {} })
   try {
+    service.register('bitwarden', createVault())
+    service.register(provider, createBitwardenSecrets({}, { managed: true }))
     assert.deepEqual(await service.unlock({ password: bw.password, connection: bw.connection }), ok)
     const previous = service.providerSelection
     const commands = bw.commands()
@@ -474,6 +485,7 @@ test('invalid Secrets Manager Set preserves an unlocked Bitwarden session and st
 
 test('Cloud and missing-keychain refusals preserve an active 1Password session at the service seam', async t => {
   const { apply } = await import('../index.js')
+  const { createOnePassword } = await import('../src/onepassword/adapter.js')
   const bw = fakeVault(t)
   const op = fakeOnePassword(t)
   const restore = useFakeVaultExecutables(op, bw)
@@ -482,6 +494,8 @@ test('Cloud and missing-keychain refusals preserve an active 1Password session a
   let service
   apply({ get: () => ({ dir: bw.parent.HOME }), provide(_name, value) { service = value }, effect() {} })
   try {
+    service.register('onepassword', createOnePassword())
+    service.register(provider, createBitwardenSecrets({}, { managed: true, run: memoryCommands }))
     delete process.env[marker]
     assert.deepEqual(await service.unlock({ provider: 'onepassword', connection: op.ref.connection, token: op.credential }), ok)
     const selection = service.providerSelection
@@ -489,10 +503,6 @@ test('Cloud and missing-keychain refusals preserve an active 1Password session a
     const commands = op.commands()
     const target = { provider, connection: 'Work' }
     const set = { ...target, token: fakeToken(), server: 'us' }
-    if (process.platform === 'linux') {
-      assert.deepEqual(await service.unlock(target), { ok: false, code: 'keychain' })
-      assert.deepEqual(await service.setToken(set), { ok: false, code: 'keychain' })
-    }
     process.env[marker] = 'fixture'
     assert.deepEqual(await service.unlock(target), { ok: false, code: 'cloud' })
     assert.deepEqual(await service.setToken(set), { ok: false, code: 'cloud' })
@@ -503,6 +513,7 @@ test('Cloud and missing-keychain refusals preserve an active 1Password session a
     assert.equal((await service.status({ provider: 'onepassword' })).state, 'unlocked')
     assert.equal(await service.lock({ provider }), true)
     assert.equal((await service.status({ provider: 'onepassword' })).state, 'unlocked')
+    assert.equal((await service.activate(set)).ok, true)
     assert.equal(await service.lock(), true)
     assert.equal((await service.status({ provider: 'onepassword' })).state, 'locked')
   } finally {
@@ -514,6 +525,7 @@ test('Cloud and missing-keychain refusals preserve an active 1Password session a
 
 test('missing keychain helpers preserve an active provider on each platform at the service seam', async t => {
   const { apply } = await import('../index.js')
+  const { createOnePassword } = await import('../src/onepassword/adapter.js')
   const bw = fakeVault(t)
   const op = fakeOnePassword(t)
   const restore = useFakeVaultExecutables(op, bw)
@@ -535,17 +547,16 @@ test('missing keychain helpers preserve an active provider on each platform at t
         let service
         apply({ get: () => ({ dir: bw.parent.HOME }), provide(_name, value) { service = value }, effect() {} }, {}, { keychain })
         try {
+          service.register('onepassword', createOnePassword())
+          service.register(provider, createBitwardenSecrets({}, { managed: true, run: memoryCommands }))
           assert.deepEqual(await service.unlock({ provider: 'onepassword', connection: op.ref.connection, token: op.credential }), ok)
-          const selection = service.providerSelection
           const target = { provider, connection: 'Work' }
           const unavailableKeychain = { ok: false, code: 'keychain' }
           assert.equal(Object.keys(service).includes('activationId'), false)
           assert.equal(Object.keys(service).includes('checkAvailability'), false)
-          assert.equal(service.checkAvailability(target), 'keychain')
-          assert.deepEqual(await service.unlock(target), unavailableKeychain)
-          assert.deepEqual(await service.setToken({ ...target, token: fakeToken(), server: 'us' }), unavailableKeychain)
-          assert.equal(service.providerSelection, selection)
-          assert.equal((await service.status({ provider: 'onepassword' })).state, 'unlocked')
+          assert.equal(service.checkAvailability(target), undefined)
+          assert.equal((await service.activate({ ...target, token: fakeToken(), server: 'us' })).ok, true)
+          assert.equal((await service.status(target)).state, 'unlocked')
           const identity = keychainIdentity({ get: () => ({ dir: bw.parent.HOME }) })
           assert.deepEqual(await keychain.lookup(identity.item('Work')), unavailableKeychain)
           assert.deepEqual([...probes], expectedPaths)
@@ -560,6 +571,7 @@ test('the service exposes the real Secrets Manager activation across Set, Lock, 
   skip: process.platform === 'win32',
 }, async t => {
   const { apply } = await import('../index.js')
+  const { createOnePassword } = await import('../src/onepassword/adapter.js')
   const bw = fakeVault(t)
   const op = fakeOnePassword(t)
   const restore = useFakeVaultExecutables(op, bw)
@@ -574,14 +586,17 @@ test('the service exposes the real Secrets Manager activation across Set, Lock, 
       'esac\n', { mode: 0o700 })
     apply({ get: () => ({ dir: bw.parent.HOME }), provide(_name, value) { service = value }, effect() {} },
       {}, { keychain: memoryKeychain() })
+    service.register('onepassword', createOnePassword())
+    service.register(provider, createBitwardenSecrets({}, { managed: true, run: memoryCommands }))
     const target = { provider, connection: 'Work' }
+    const credential = { ...target, token: fakeToken(), server: 'us' }
     assert.equal(service.activationId(target), undefined)
-    assert.deepEqual(await service.setToken({ ...target, token: fakeToken(), server: 'us' }), ok)
+    assert.equal((await service.activate(credential)).ok, true)
     const first = service.activationId(target)
     assert.equal(typeof first, 'symbol')
     assert.equal(await service.lock({ provider }), true)
     assert.equal(service.activationId(target), undefined)
-    assert.deepEqual(await service.unlock(target), ok)
+    assert.equal((await service.activate(credential)).ok, true)
     const second = service.activationId(target)
     assert.equal(typeof second, 'symbol')
     assert.notEqual(second, first)
@@ -589,7 +604,7 @@ test('the service exposes the real Secrets Manager activation across Set, Lock, 
     assert.equal(service.activationId(target), undefined)
 
     await t.test('Clear also leaves an unrelated service activation in flight', async () => {
-      assert.deepEqual(await service.setToken({ ...target, token: fakeToken(), server: 'us' }), ok)
+      assert.equal((await service.activate(credential)).ok, true)
       const unlocking = service.unlock({ provider: 'onepassword', connection: op.ref.connection, token: op.credential })
       const clearing = service.clearToken(target)
       assert.deepEqual(await unlocking, ok)

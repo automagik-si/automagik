@@ -64,7 +64,7 @@ function setup({ hostname = 'localhost', platform = 'darwin', card = false } = {
     id: 'fixture-request', sessionId: 'fixture-chat', name: 'FIXTURE_KEY', purpose: 'Use the fixture', source: 'vault',
     shell: 'bash', workdir: '/fixture', command: 'fixture-command', commandDigest: 'a'.repeat(64), kind: 'allow', status: 'pending',
   }
-  const roster = { byId: {}, bots: [], secrets: [], secretSourcesPresent: true, secretSources: { rows: [] } }
+  const roster = { byId: {}, bots: [], secrets: [], secretSourcesPresent: true, secretSources: { providers: [], rows: [{ name: 'FIXTURE_KEY', provider, scope: 'all', unavailable: true }] } }
   const actions = module.exports.teamActions({
     after: promise => promise,
     async call(endpoint, body) {
@@ -127,27 +127,16 @@ function setup({ hostname = 'localhost', platform = 'darwin', card = false } = {
   }
 }
 
-test('Settings unlocks without a password and maps exact service and account for the private card', async () => {
+test('macOS Keychain keeps the private card and shows an unavailable Settings row', async () => {
   const h = setup()
-  const settings = await h.choose()
-  assert.ok(text(settings).includes('macOS may ask on this Mac. Choose “Allow”, not “Always Allow”.'))
-  assert.equal(find(settings, node => node.type === 'input' && node.props.type === 'password').length, 0)
-  await h.button('Unlock').props.onClick()
-  await h.ready()
-  h.button('Add a vault key').props.onClick()
-  h.fill('Key name', 'FIXTURE_KEY')
-  assert.equal(h.button('Find').props.disabled, true)
-  h.fill('Service', service, 'input')
-  h.fill('Account', account, 'input')
-  assert.equal(h.label('Service', 'input').props.value, service)
-  assert.equal(h.label('Account', 'input').props.value, account)
-  assert.equal(h.button('Save key').props.disabled, true)
-  await h.submit()
-  assert.equal(h.label('Vault field').props.value, 'password')
-  assert.equal(h.button('Save key').props.disabled, false)
-  await h.button('Save key').props.onClick()
-  await h.button('Lock').props.onClick()
-  assert.deepEqual(h.calls, ['vault-unlock', 'vault-items', 'secret-source-set', 'vault-lock'])
+  const settings = await h.ready()
+  assert.equal(h.button('Unlock'), undefined)
+  assert.equal(h.button('Add a vault key'), undefined)
+  const row = find(settings, node => node.type === 'button' && node.props.className?.includes('bt-secret-summary'))[0]
+  row.props.onClick()
+  assert.match(text(h.render()), /macOS Keychain is not available in this version/)
+  assert.ok(h.button('Delete'))
+  assert.deepEqual(h.calls, [])
 
   const card = await h.viewCard()
   assert.ok(text(card).includes('Provider: macOS Keychain'))
@@ -162,20 +151,11 @@ test('Settings unlocks without a password and maps exact service and account for
   assert.deepEqual(h.calls.slice(-2), ['secret-source-detail', 'secret-allow'])
 })
 
-test('Linux lists the provider with its reason and remote Settings cannot open the gate', async () => {
-  const linux = setup({ platform: 'linux' })
-  const settings = await linux.choose()
-  assert.ok(text(settings).includes('macOS Keychain'))
-  assert.ok(text(settings).includes('macOS Keychain needs macOS.'))
-  // The reason is the readable hint off macOS; the Mac-only dialog advice is not shown.
-  assert.ok(text(settings).includes('Unavailable'))
-  assert.ok(!text(settings).includes('Always Allow'))
-  assert.equal(linux.button('Unlock'), undefined)
-  assert.deepEqual(linux.calls, [])
-
-  const remote = setup({ hostname: 'fixture.invalid' })
-  const page = await remote.choose()
-  assert.ok(text(page).includes('Unlock the vault in Settings on this computer.'))
-  assert.equal(remote.button('Unlock'), undefined)
-  assert.deepEqual(remote.calls, [])
+test('Linux and remote Settings do not expose the macOS Keychain gate', async () => {
+  for (const options of [{ platform: 'linux' }, { hostname: 'fixture.invalid' }]) {
+    const h = setup(options)
+    assert.match(text(await h.ready()), /Unavailable/)
+    assert.equal(h.button('Unlock'), undefined)
+    assert.deepEqual(h.calls, [])
+  }
 })

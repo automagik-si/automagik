@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -50,5 +50,17 @@ test('a verified managed executable is published once and reused', async t => {
     unpack: () => assert.fail('an archive must authenticate before unpacking'),
   })
   assert.deepEqual(bad, { ok: false, code: 'checksum' })
+  const nextPin = { bws: { ...options.pins.bws, version: '2.1.1' } }
+  assert.deepEqual(await ensureCli('bws', { ...options, pins: nextPin }), { ok: false, code: 'version' })
+  const stopped = new AbortController()
+  const interrupted = await ensureCli('bws', {
+    ...options, pins: nextPin, signal: stopped.signal,
+    run: async () => {
+      stopped.abort()
+      return { code: 0, stdout: 'bws 2.1.1\n', stderr: '' }
+    },
+  })
+  assert.deepEqual(interrupted, { ok: false, code: 'cancelled' })
+  assert.deepEqual(readdirSync(join(home, 'clis', 'bws')), ['2.1.0'])
   assert.equal(hash(readFileSync(first.launch.file)), hash(executable))
 })

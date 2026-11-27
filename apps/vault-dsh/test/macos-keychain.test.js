@@ -239,6 +239,9 @@ test('mounted Linux preflight leaves an open provider, selection and child count
   let mounted
   apply({ provide(_name, service) { mounted = service }, effect() {} })
   try {
+    const { createVault } = await import('../src/bw/adapter.js')
+    mounted.register('bitwarden', createVault())
+    mounted.register(provider, createMacosKeychain())
     equalPrivate(await mounted.unlock({ connection: bw.connection, password: bw.password }), ok)
     const selection = mounted.providerSelection
     const before = bw.commands().length
@@ -275,6 +278,9 @@ test('an invalid Keychain connection cannot retire an open provider', async t =>
   Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
   try {
     apply({ provide(_name, service) { mounted = service }, effect() {} })
+    const { createVault } = await import('../src/bw/adapter.js')
+    mounted.register('bitwarden', createVault())
+    mounted.register(provider, createMacosKeychain())
     equalPrivate(await mounted.unlock({ connection: bw.connection, password: bw.password }), ok)
     const selection = mounted.providerSelection
     const binding = mounted.providerBinding(provider)

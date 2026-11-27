@@ -21,7 +21,7 @@ const text = node => Array.isArray(node) ? node.map(text).join('')
   : typeof node === 'object' && node !== null ? text(node.props.children) : String(node ?? '')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
-function fixture({ hostname = 'localhost', mapped = false, cloud = false, machineAccount = false, manager } = {}) {
+function fixture({ hostname = 'localhost', mapped = false, cloud = false, machineAccount = false, manager, managed = false } = {}) {
   const module = { exports: {} }
   const slots = new Map()
   const inputs = new Map()
@@ -31,6 +31,7 @@ function fixture({ hostname = 'localhost', mapped = false, cloud = false, machin
   let polledPair
   let onePassword = 'locked'
   let acceptsToken = false
+  let savedManager = manager?.state === 'unlocked'
   const token = randomBytes(24).toString('hex')
   const calls = []
   const observed = []
@@ -69,12 +70,19 @@ function fixture({ hostname = 'localhost', mapped = false, cloud = false, machin
     clearTimeout: callback => { if (poll === callback) poll = undefined },
   })
   const roster = { byId: {}, bots: [], secretSourcesPresent: true,
-    secretSources: { rows: mapped ? [{ name: 'SERVICE_KEY' }] : [] } }
+    secretSources: {
+      ...(managed ? { providers: machineAccount ? ['bitwarden', secretsManager] : [], store: {} } : {}),
+      rows: mapped ? [{ name: 'SERVICE_KEY', provider: 'onepassword', scope: 'all', unavailable: managed }] : [],
+    } }
   const actions = {
     async vaultStatus(_signal, choice) {
-      const provider = polledPair?.provider ?? (mapped ? 'onepassword' : choice ?? 'bitwarden')
+      const provider = polledPair?.provider ?? (mapped && !managed ? 'onepassword' : choice ?? 'bitwarden')
       const state = provider === 'bitwarden' ? 'locked' : cloud ? 'unavailable'
         : provider === secretsManager && manager ? manager.state : onePassword
+      if (managed) return { provider, state, identity: 'bws:fixture', connection: 'bws:fixture', registration: 'fixture',
+        generation: manager?.revision ?? 1, credentialRevision: manager?.revision,
+        connected: provider === secretsManager ? savedManager : false,
+        ...(cloud && provider === secretsManager ? { reason: 'Bitwarden Secrets Manager is unavailable in Automagik Cloud.' } : {}) }
       return { provider, providers: ['bitwarden', 'onepassword', ...(machineAccount ? [secretsManager] : [])],
         connection: polledPair?.connection ?? provider, state,
         ...(provider === secretsManager ? { connectionKnown: polledPair !== undefined || state === 'unlocked' } : {}),
@@ -91,6 +99,7 @@ function fixture({ hostname = 'localhost', mapped = false, cloud = false, machin
         manager.state = 'unlocked'
         manager.revision = randomUUID()
       }
+      savedManager = provider === secretsManager
       onePassword = 'unlocked'
     },
     async vaultUnlock(value, connection) {
@@ -107,11 +116,17 @@ function fixture({ hostname = 'localhost', mapped = false, cloud = false, machin
       if (provider === secretsManager) observed.push(['clear', connection, revision])
       onePassword = 'locked'
     },
+    async vaultSignout({ provider, credentialRevision }) {
+      observed.push(['signout', provider, credentialRevision])
+      savedManager = false
+      onePassword = 'locked'
+    },
     async vaultItems(query, provider, selected) {
       if (provider === secretsManager) {
         calls.push(['project', selected])
-        return selected === undefined ? { projects: [{ id: project, name: 'Fixture project' }] }
-          : { items: [{ id: projectItem, name: 'Fixture key', fields: [{ selector: 'value', label: 'Value' }] }] }
+        const proof = { identity: 'bws:fixture', registration: 'fixture', generation: manager?.revision ?? 1 }
+        return selected === undefined ? { ...proof, projects: [{ id: project, name: 'Fixture project' }] }
+          : { ...proof, items: [{ id: projectItem, name: 'Fixture key', fields: [{ selector: 'value', label: 'Value' }] }] }
       }
       calls.push(['items', query, provider])
       return { items: [{ id: item, name: 'Fixture item', vault: 'Fixture vault', fields: [
@@ -172,99 +187,59 @@ function fixture({ hostname = 'localhost', mapped = false, cloud = false, machin
     async poll() { await poll(); render() } }
 }
 
-test('Settings sets, replaces and clears an uncontrolled local token and clears the input on refusal', async () => {
-  const h = fixture()
-  await h.choose()
-  assert.equal(h.label('Bitwarden master password'), undefined)
-  const refused = h.enter()
-  await h.button('Set token').props.onClick()
-  assert.equal(refused.value === '', true)
+test('OnePassword has no panel and a saved key shows Delete', async () => {
+  const h = fixture({ managed: true, mapped: true })
   await h.ready()
-  h.accept()
-  const entered = h.enter()
-  await h.button('Set token').props.onClick()
-  assert.equal(entered.value === '', true)
-  await h.ready()
-  const replaced = h.enter()
-  await h.button('Replace token').props.onClick()
-  assert.equal(replaced.value === '', true)
-  await h.ready()
-  await h.button('Clear token').props.onClick()
-  await h.ready()
-  assert.equal(h.button('Add a vault key'), undefined)
-  assert.deepEqual(h.calls, [['set', 'onepassword', true], ['set', 'onepassword', true],
-    ['set', 'onepassword', true], ['clear', 'onepassword']])
+  assert.equal(h.label('1Password service account token'), undefined)
+  assert.equal(h.button('Set token'), undefined)
+  h.find(node => node.type === 'button' && node.props.className?.includes('bt-secret-summary')).props.onClick()
+  assert.match(text(h.render()), /1Password is not available in this version/)
+  assert.ok(h.button('Delete'))
+  assert.deepEqual(h.calls, [])
 })
 
-test('Secrets Manager binds typed input to the server and polled connection, and requires a project choice', async () => {
-  const h = fixture({ machineAccount: true })
-  await h.choose()
-  const first = h.enter()
-  h.fill('Server (us, eu, or HTTPS URL)', 'eu')
-  assert.equal(first.value === '', true)
-  h.enter()
-  await h.pollAs('bitwarden-secrets', 'other')
-  const after = h.label('Bitwarden Secrets Manager access token').props
-  assert.equal(after.ref.current.value === '', true)
+test('Secrets Manager connects with the selected region, then requires a project for Import', async () => {
+  const h = fixture({ machineAccount: true, managed: true })
+  await h.ready()
+  h.fill('Region', 'eu')
+  const input = h.enter()
   h.accept()
-  h.fill('Server (us, eu, or HTTPS URL)', 'eu')
-  h.enter()
-  await h.button('Set token').props.onClick()
-  assert.deepEqual(h.credentialPairs, [['bitwarden-secrets', 'other', 'eu']])
+  await h.find(node => node.type === 'form' && walk(node, field => field.props['aria-label'] === 'Bitwarden Secrets Manager access token').length > 0)
+    .props.onSubmit({ preventDefault() {} })
+  assert.equal(input.value, '')
+  assert.deepEqual(h.credentialPairs, [['bitwarden-secrets', undefined, 'eu']])
   await h.ready()
-  assert.match(text(h.render()), /Vault connection · other/)
-  await h.button('Clear token').props.onClick()
+  h.button('Import from Bitwarden Secrets Manager').props.onClick()
   await h.ready()
-  await h.button('Unlock').props.onClick()
-  await h.ready()
-  h.button('Add a vault key').props.onClick()
-  assert.deepEqual(h.calls.slice(-2), [['clear', 'bitwarden-secrets'], ['saved', 'bitwarden-secrets', 'other']])
-  assert.deepEqual(h.observed, [['clear', 'other', undefined], ['saved', 'other', undefined]])
   await h.button('List projects').props.onClick()
   await tick()
   assert.deepEqual(h.calls.at(-1), ['project', undefined])
   h.fill('Vault project', h.project)
   await tick()
   assert.deepEqual(h.calls.at(-1), ['project', h.project])
+  await h.button('Sign out').props.onClick()
+  assert.deepEqual(h.observed, [['signout', 'bitwarden-secrets', undefined]])
 })
 
-test('a second Secrets Manager window submits the observed picker revision and drops stale input on poll', async () => {
+test('a second Secrets Manager window drops its stale token input on poll', async () => {
   const revision = randomUUID()
   const manager = { state: 'unlocked', revision }
-  const a = fixture({ machineAccount: true, manager })
-  const b = fixture({ machineAccount: true, manager })
-  await Promise.all([a.choose(), b.choose()])
-  b.button('Add a vault key').props.onClick()
-  await b.button('List projects').props.onClick()
-  b.fill('Vault project', b.project)
-  await tick()
-  assert.equal(b.label('Vault project').props.value, b.project)
-  b.fill('Key name', 'fixture_key')
-  b.fill('Vault item', b.projectItem)
-  b.fill('Vault field', 'value')
-  const stale = b.enter()
-
-  a.accept()
-  a.fill('Server (us, eu, or HTTPS URL)', 'eu')
-  a.enter()
-  await a.button('Replace token').props.onClick()
-  assert.deepEqual(a.observed, [['set', 'bitwarden-secrets', revision]])
+  const first = fixture({ machineAccount: true, manager, managed: true })
+  const second = fixture({ machineAccount: true, manager, managed: true })
+  await Promise.all([first.ready(), second.ready()])
+  first.button('Replace token').props.onClick()
+  second.button('Replace token').props.onClick()
+  const stale = second.enter()
+  first.accept()
+  first.fill('Region', 'eu')
+  first.enter()
+  await first.find(node => node.type === 'form' && walk(node, field => field.props['aria-label'] === 'Bitwarden Secrets Manager access token').length > 0)
+    .props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(first.observed, [['set', undefined, revision]])
   assert.notEqual(manager.revision, revision)
-  await b.button('Save key').props.onClick()
-  assert.deepEqual(b.observed, [['mapping', 'bitwarden-secrets', revision]])
-  assert.equal(b.label('Vault project').props.value, b.project)
-  await b.poll()
-  const input = b.label('Bitwarden Secrets Manager access token').props.ref.current
-  assert.equal(input !== stale && input.value === '', true)
-  assert.equal(b.label('Vault project'), undefined)
-  await b.button('Replace token').props.onClick()
-  assert.deepEqual(b.credentialPairs, [])
-
-  manager.state = 'locked'
-  b.enter()
-  await b.poll()
-  assert.equal(b.label('Bitwarden Secrets Manager access token').props.ref.current.value, '')
-  assert.ok(b.button('Set token'))
+  await second.poll()
+  assert.equal(stale.value, '', true)
+  assert.deepEqual(second.credentialPairs, [])
 })
 
 for (const [provider, connection, label] of [
@@ -289,33 +264,13 @@ for (const [provider, connection, label] of [
   })
 }
 
-test('the picker groups items by vault and distinguishes duplicate field labels by section', async () => {
-  const h = fixture()
-  await h.choose()
-  h.accept()
-  h.enter()
-  await h.button('Set token').props.onClick()
-  await h.ready()
-  h.button('Add a vault key').props.onClick()
-  h.fill('Key name', 'service-key')
-  await h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
-  assert.equal(h.find(node => node.type === 'optgroup').props.label, 'Fixture vault')
-  h.fill('Vault item', h.item)
-  assert.match(text(h.render()), /Password \(Fixture section\)/)
-  h.fill('Vault field', h.sectionField)
-  await h.button('Save key').props.onClick()
-  assert.deepEqual(h.calls.slice(-2), [['items', '', 'onepassword'],
-    ['mapping', 'onepassword', 'onepassword', 'SERVICE_KEY', true, true]])
-})
-
-test('a mapped provider cannot be switched and a remote or Cloud page hides token entry', async () => {
-  const remote = fixture({ hostname: 'fixture.invalid', mapped: true })
-  await remote.ready()
-  assert.equal(remote.label('Vault provider').props.disabled, true)
-  assert.equal(remote.label('Vault provider').props.value, 'onepassword')
-  assert.equal(remote.label('1Password service account token'), undefined)
-  assert.equal(remote.button('Set token'), undefined)
-  const cloud = fixture({ cloud: true, mapped: true })
-  assert.match(text(await cloud.ready()), /1Password is unavailable in Automagik Cloud\./)
-  assert.equal(cloud.label('1Password service account token'), undefined)
+test('removed providers are absent and remote and Cloud windows hide BWS token entry', async () => {
+  for (const options of [{ hostname: 'fixture.invalid' }, { cloud: true }]) {
+    const h = fixture({ ...options, machineAccount: true, managed: true, mapped: true })
+    await h.ready()
+    assert.equal(h.label('Vault provider'), undefined)
+    assert.equal(h.label('Bitwarden Secrets Manager access token'), undefined)
+    if (options.hostname !== undefined) assert.equal(h.button('Connect'), undefined)
+    assert.match(text(h.render()), /Bitwarden Secrets Manager/)
+  }
 })

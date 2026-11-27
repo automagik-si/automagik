@@ -69,6 +69,8 @@
       "vault-fields",
       "vault-items",
       "vault-lock",
+      "vault-login",
+      "vault-signout",
       "vault-status",
       "vault-token-clear",
       "vault-token-set",

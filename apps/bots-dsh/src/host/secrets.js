@@ -13,7 +13,7 @@ import { GITHUB_TOKEN_DAYS, GITHUB_WORK, cleanGitHubWork, githubPermissions, isG
 import { replaceFile, syncDirectory } from './files.js'
 import { windowEndpoint } from './extend.js'
 import { fromWindow } from './desktop-window.js'
-import { bitwardenCopyRef, copySourceId, createSecretStore, intersectScope, inventoryLegacy, legacyDeletes, mergeLegacy, secretsChanged, storeStamp, writePrivate } from './secret-store.js'
+import { copyRef, copySourceId, createSecretStore, intersectScope, inventoryLegacy, legacyDeletes, mergeLegacy, secretsChanged, storeStamp, writePrivate } from './secret-store.js'
 import { output } from './tools.js'
 import { envSecretOf } from './connectors/catalog.js'
 import { credentialParts } from './connectors/credential-fields.js'
@@ -110,7 +110,21 @@ const validVaultReference = ({ provider, connection, item, field }) =>
   && (provider !== macosKeychain || (connection === keychainConnection && field === 'password' && keychainItem(item) !== undefined))
   && (provider !== windowsCredential || (connection === windowsConnection && field === 'password' && windowsTarget(item)))
 const sameConnection = (a, b) => a.provider === b.provider && a.connection === b.connection
+const managedProviders = new Set(['bitwarden', secretsManager])
+const supportsManagedProviders = service => typeof service?.connectionOf === 'function'
+const sameProviderProof = (left, right) => left !== undefined && right !== undefined
+  && left.identity === right.identity && left.registration === right.registration && left.generation === right.generation
+
+export function boundVaultReference(service, mapping) {
+  if (mapping === undefined || !managedProviders.has(mapping.provider) || !supportsManagedProviders(service)) return mapping
+  const active = service.connectionOf(mapping.provider)
+  if (active === undefined || mapping.account !== active.identity) return undefined
+  return { provider: mapping.provider, connection: active.identity, item: mapping.item, field: mapping.field }
+}
+
 const matchesLiveConnection = (service, mapping) => {
+  if (mapping === undefined) return false
+  if (managedProviders.has(mapping.provider) && supportsManagedProviders(service)) return boundVaultReference(service, mapping) !== undefined
   const active = service.activeConnection?.()
   return active === undefined || sameConnection(active, mapping)
 }
@@ -148,7 +162,7 @@ const changedMapping = name => `The vault mapping for ${name} changed; ask again
 const outsideScope = name => `You may not ask for ${name}; the user did not let you ask for it.`
 const hash = data => createHash('sha256').update(JSON.stringify(data), 'utf8').digest('hex')
 const commandDigestOf = (tool, workdir, command) => hash({ v: 1, tool, workdir, command })
-const fingerprintOf = ({ provider, connection, item, field, scope }) => hash({ provider, connection, item, field, scope })
+const fingerprintOf = ({ provider, connection, item, field, scope, account }) => hash({ provider, connection, item, field, scope, account })
 const shellTool = name => name === 'bash' || name === 'pwsh'
 const grantKey = (botId, sessionId) => JSON.stringify([botId, sessionId])
 
@@ -798,6 +812,7 @@ export function install(rt) {
   let sourcesBroken = false
   let sourcesPresent = false
   let secretSources
+  let detachProviderStorage
   let vaultDetached = false
   let credentialGeneration = new AbortController()
   const typedGateEntries = new Map([macosKeychain, windowsCredential].map(provider => [provider, new AbortController()]))
@@ -901,6 +916,7 @@ export function install(rt) {
       team: storeState?.teamTag, store: storeState?.storeId, revision: storeState?.storeRev,
       valid: storeState?.valid, typedStamp, blocked, readOnly: loadedReadOnly,
       sourcesPresent, vaultDetached, sourcesBroken, sources: [...sources],
+      providers: supportsManagedProviders(secretSources) ? secretSources.providers : undefined,
       storeBlocked, unavailable: [...storeUnavailable], conflicts: [...legacyConflict], secrets: [...secrets],
     })
     if (current === notifiedState) return
@@ -944,16 +960,50 @@ export function install(rt) {
   function attachVault(service) {
     if (service === undefined) return
     if (secretSources !== service) {
+      detachProviderStorage?.()
       storage.clear()
       cancelTypedGateEntry(windowsCredential)
       advanceCredentialGeneration()
       credentialSelection = service.providerSelection
     }
     secretSources = service
+    detachProviderStorage = service.bindBitwardenStorage?.({
+      checkout: review => mutate(async () => {
+        await loadSecrets()
+        if (service !== secretSources) throw secretsChanged()
+        const base = storeState
+        const record = await storage.connection(base, 'bitwarden', publicationFence())
+        if (review !== undefined && (base.storeId !== review.storeId || base.storeRev !== review.storeRev
+          || hash(record ?? null) !== review.fingerprint)) throw secretsChanged()
+        return { record, storeId: base.storeId, review }
+      }),
+      commit: (expected, value, signal) => mutate(async () => {
+        await loadSecrets()
+        const base = storeState
+        const fence = publicationFence()
+        const check = () => {
+          fence()
+          if (signal?.aborted || service !== secretSources) throw secretsChanged()
+        }
+        check()
+        if (base.storeId !== expected.storeId) return false
+        if (expected.review !== undefined && base.storeRev !== expected.review.storeRev) return false
+        const record = await storage.connection(base, 'bitwarden', check)
+        if (hash(record ?? null) !== hash(expected.record ?? null)) return false
+        await storage.writeConnection(base, 'bitwarden', value, check)
+        refreshSecrets(true)
+        return true
+      }),
+      providersChanged: () => {
+        queueMicrotask(notifyIfSecretsChanged)
+        queueProviderMaintenance(service)
+      },
+    })
     vaultDetached = false
     loaded = null
     sourcesPresent = true
     queueMicrotask(queueStoreMaintenance)
+    queueProviderMaintenance(service)
     // Keep the handoff on the host once a grant can be issued, even if the adapter
     // later goes away. An existing grant still consumes and refuses the next attempt.
     if (!vaultExecutionInstalled) {
@@ -969,6 +1019,8 @@ export function install(rt) {
         if (service === undefined || secretSources !== service) return
         cancelTypedGateEntry(windowsCredential)
         advanceCredentialGeneration()
+        detachProviderStorage?.()
+        detachProviderStorage = undefined
         secretSources = undefined
         sourcesPresent = false
         vaultDetached = true
@@ -1025,6 +1077,7 @@ export function install(rt) {
         connection: row.connection,
         item: row.item,
         field: row.field,
+        ...(typeof row.account === 'string' && row.account.length <= 512 ? { account: row.account } : {}),
         scope: row.scope,
         purpose: row.purpose,
         requestedBy: typeof row.requestedBy === 'string' ? row.requestedBy : null,
@@ -1510,10 +1563,17 @@ export function install(rt) {
   const sourceView = (name, row) => ({
     name, purpose: row.purpose, scope: row.scope, requestedBy: row.requestedBy,
     createdAt: row.createdAt, updatedAt: row.updatedAt, definedTwice: hasStored(name),
+    ...(supportsManagedProviders(secretSources) ? {
+      provider: row.provider,
+      confirmation: row.provider === 'bitwarden' && row.account === undefined && supportedProvider(secretSources, row.provider)
+        ? fingerprintOf(row) : undefined,
+      unavailable: !supportedProvider(secretSources, row.provider) || !matchesLiveConnection(secretSources, row),
+    } : {}),
   })
   const secretSourcesView = () => ({
     broken: Boolean(sourcesBroken),
     rows: [...sources.keys()].sort().map(name => sourceView(name, sources.get(name))),
+    ...(supportsManagedProviders(secretSources) ? { providers: secretSources.providers.filter(id => managedProviders.has(id)) } : {}),
   })
   const exactName = (name) => {
     if (typeof name !== 'string' || !SECRET_NAME.test(name)) throw refusal('A name uses capitals, digits, and underscores, and starts with a letter')
@@ -1801,6 +1861,27 @@ export function install(rt) {
     },
     async 'secret-source-set'(body) {
       checkSourceWrite()
+      if (supportsManagedProviders(secretSources) && managedProviders.has(body.provider ?? 'bitwarden')) {
+        if (body.confirm !== true) throw refusal('Use Import to add a Bitwarden key.')
+        const base = reviewedStore(body)
+        const name = exactName(body.name)
+        const previous = sources.get(name)
+        const service = secretSources
+        const account = service.connectionOf('bitwarden')
+        if (previous?.provider !== 'bitwarden' || previous.account !== undefined || account === undefined
+          || body.confirmation !== fingerprintOf(previous) || !sameProviderProof(body, account)) throw secretsChanged()
+        const fence = publicationFence()
+        const check = () => {
+          storage.check(base, fence)
+          if (service !== secretSources || !sameProviderProof(account, service.connectionOf('bitwarden'))) throw secretsChanged()
+        }
+        const row = { ...previous, account: account.identity }
+        const next = new Map(sources).set(name, row)
+        await persistSources(next, check)
+        sources = next
+        notifyIfSecretsChanged()
+        return sourceView(name, row)
+      }
       if (!sourcesPresent) throw refusal('The vault plugin is not on.')
       const name = exactName(body.name)
       if (blocked !== undefined) throw blockedWrite(blocked)
@@ -1938,6 +2019,7 @@ export function install(rt) {
   const storeMutations = new Set(['secret-set', 'secret-allow', 'secret-update', 'secret-delete'])
   function dispatchSecret(endpoint, body, person) {
     const dispatch = async () => {
+      if (endpoint === 'secret-source-set' && body.confirm === true && !person) throw refusal('Open Settings in the desktop window to confirm this key.')
       refreshSecrets()
       const storedMutation = storeMutations.has(endpoint)
         && !(['secret-set', 'secret-allow'].includes(endpoint) && findRequest(String(body.requestId ?? ''))?.request.source === 'vault')
@@ -2096,8 +2178,10 @@ export function install(rt) {
   }
 
   async function freshCopies(vault, refs, signal, checkPrepared) {
-    if (vault?.freshBitwardenRead !== 1 || typeof vault.read !== 'function') throw refusal('Bitwarden fresh reads are unavailable.')
-    if (!refs.every(({ ref }) => bitwardenCopyRef(ref))) throw refusal('Choose a valid Bitwarden item and field.')
+    const provider = refs[0]?.ref.provider
+    const fresh = supportsManagedProviders(vault) ? vault.freshProviderRead?.(provider) : vault?.freshBitwardenRead
+    if (fresh !== 1 || typeof vault.read !== 'function') throw refusal('The provider cannot refresh these copies.')
+    if (!refs.every(({ ref }) => copyRef(ref))) throw refusal('Choose a valid vault item and field.')
     const reads = []
     for (const { name, ref } of refs) {
       if (signal?.aborted || vault !== secretSources) throw secretsChanged()
@@ -2109,7 +2193,7 @@ export function install(rt) {
           reads.push({ name, ref, value: answer.value })
           continue
         }
-        if (answer.ok === false && (answer.code === 'revoked' || answer.code === 'field')) {
+        if (answer.ok === false && (answer.code === 'revoked' || provider === 'bitwarden' && answer.code === 'field')) {
           reads.push({ name, ref, missing: true })
           continue
         }
@@ -2119,13 +2203,25 @@ export function install(rt) {
     return reads
   }
 
+  function copiesRevision(base) {
+    const { connections: _connections, ...ordinary } = base.doc ?? {}
+    return hash([base.storeId, base.keyStamp, base.stageStamp, base.journal, ordinary])
+  }
+
   async function copies(endpoint, body, signal, proof) {
     if (!fromWindow(proof)) throw refusal('Open Settings in the desktop window to change Bitwarden copies.')
     const prepared = await mutate(async () => {
       refreshSecrets()
       const base = reviewedStore(body)
       const vault = secretSources
+      const managed = supportsManagedProviders(vault)
       const check = publicationFence()
+      const checkAccount = source => {
+        if (!managed) return
+        if (!sameProviderProof(body, vault.connectionOf(source.provider)) || body.identity !== source.connection) {
+          throw refusal('The provider changed. Open Import again.')
+        }
+      }
       if (endpoint !== 'secret-import') {
         const source = base.doc?.sources[body.sourceId]
         if (!Object.hasOwn(base.doc?.sources ?? {}, body.sourceId) || !source) throw refusal('No such Bitwarden source.')
@@ -2137,10 +2233,12 @@ export function install(rt) {
           for (const name of names) await auditStore('import', name, body.sourceId, 'removed')
           return { done: { removed: names.length } }
         }
+        checkAccount(source)
         const generation = credentialGeneration
         const checkCurrent = () => {
           check()
           if (generation !== credentialGeneration || signal?.aborted || vault !== secretSources) throw secretsChanged()
+          checkAccount(source)
         }
         const rows = await storage.authenticate(base, checkCurrent)
         const refs = [...rows.values()].filter(row => row.source === body.sourceId)
@@ -2150,7 +2248,9 @@ export function install(rt) {
       if (sourcesBroken || storeBlocked) throw refusal('Check the saved secrets and try again.')
       if (!Array.isArray(body.items) || body.items.length === 0) throw refusal('Choose the Bitwarden items to copy.')
       if (typeof body.connection !== 'string' || body.connection === '') throw refusal('Choose a valid Bitwarden connection.')
-      const source = { provider: 'bitwarden', connection: body.connection }
+      const source = { provider: managed ? body.provider : 'bitwarden', connection: body.connection }
+      if (!managedProviders.has(source.provider)) throw refusal('Choose a provider to import from.')
+      checkAccount(source)
       const sourceId = copySourceId(source)
       const names = new Set()
       const refs = body.items.map(item => {
@@ -2159,15 +2259,23 @@ export function install(rt) {
           throw refusal('Choose a name that is not already saved.')
         }
         names.add(name)
-        return { name, ref: { ...source, item: item.item, field: item.field }, scope: cleanScope(item.scope ?? []), purpose: purposeOf(item.purpose) }
+        return { name, ref: { ...source, item: item.item, field: item.field }, scope: managed ? [] : cleanScope(item.scope ?? []), purpose: purposeOf(item.purpose) }
       })
-      return { base, vault, refs, check, sourceId, source }
+      return { base, vault, refs, check: () => { check(); checkAccount(source) }, sourceId, source }
     })
     if (prepared.done) return prepared.done
-    const { base, vault, refs, sourceId, source, check } = prepared
+    const { base: reviewed, vault, refs, sourceId, source, check } = prepared
+    const currentBase = () => {
+      if (!supportsManagedProviders(vault)) return reviewed
+      const current = storage.snapshot()
+      // A successful bw command may reseal only its connection bytes. Every
+      // ordinary row, source, key and restrictive journal entry stays fenced.
+      if (copiesRevision(current) !== copiesRevision(reviewed)) throw secretsChanged()
+      return current
+    }
     let reads
     try {
-      const checkPrepared = endpoint === 'secret-import-update' ? () => storage.check(base, check) : undefined
+      const checkPrepared = () => storage.check(currentBase(), check)
       reads = await freshCopies(vault, refs, signal, checkPrepared)
     }
     catch (error) {
@@ -2175,6 +2283,7 @@ export function install(rt) {
       throw error
     }
     return mutate(async () => {
+      const base = currentBase()
       const stillCurrent = () => {
         if (signal?.aborted || secretSources !== vault) throw secretsChanged()
         check()
@@ -2564,7 +2673,258 @@ export function install(rt) {
   let managerRevision
   let managerReplacing = false
   let providerSwitch
+
+  function managerFence(service, signal) {
+    const fence = publicationFence()
+    return () => {
+      fence()
+      if (service !== secretSources || signal?.aborted || !supportedProvider(service, secretsManager)) throw secretsChanged()
+    }
+  }
+
+  function managerLabel() {
+    return [...sources.values()].find(row => row.provider === secretsManager)?.connection ?? secretsManager
+  }
+
+  async function bindManagerLegacy(base, legacy, account, check) {
+    const bound = new Map(sources)
+    let changed = false
+    for (const [name, row] of bound) if (row.provider === secretsManager && row.connection === legacy.connection && row.account === undefined) {
+      bound.set(name, { ...row, account })
+      changed = true
+    }
+    if (!changed) return
+    await persistSources(bound, () => storage.check(base, check))
+    sources = bound
+  }
+
+  async function setManagerConnection(service, base, credential, signal, legacy) {
+    const check = managerFence(service, signal)
+    const preview = await service.activate({ provider: secretsManager, ...credential, verifyOnly: true, signal })
+    if (!preview?.ok) throw managerRefusal(preview, 'The Bitwarden Secrets Manager access token could not be set.')
+    const account = preview.identity ?? service.connectionOf(secretsManager)?.identity
+    if (typeof account !== 'string') throw secretsChanged()
+    const value = { ...credential, ...(legacy === undefined ? {} : { migrated: legacy }) }
+    const next = await storage.writeConnection(base, secretsManager, { account, value, updatedAt: Date.now() }, check)
+    if (next.journal.signout?.[secretsManager]?.pending) {
+      throw refusal('Finish signing out in Settings before connecting again.')
+    }
+    if (preview.identity !== undefined) {
+      const active = await service.activate({ provider: secretsManager, ...credential, signal })
+      if (!active?.ok || active.identity !== account) {
+        await service.lock({ provider: secretsManager })
+        throw managerRefusal(active, 'The vault could not be unlocked.')
+      }
+    }
+    storage.check(next, check)
+    if (legacy !== undefined) {
+      await bindManagerLegacy(next, legacy, account, check)
+      await service.retireLegacyToken({ ...legacy, signal })
+    }
+    managerRevision = randomUUID()
+    refreshSecrets(true)
+    return true
+  }
+
+  async function finishManagerSignout(service, base, check) {
+    const intent = base.journal.signout?.[secretsManager]
+    if (!intent?.pending) return base
+    const next = await storage.writeConnection(base, secretsManager, undefined, check)
+    if (intent.inspect === true) {
+      const inspected = await service.legacyToken?.({ connection: intent.label })
+      if (!inspected?.ok) return next
+      // A value first seen after sign-out is unreviewed. Preserve it and keep
+      // migration suppressed, even across subsequent starts.
+    }
+    const retired = intent.expect === null ? { ok: true }
+      : await service.retireLegacyToken?.({ connection: intent.label, expect: intent.expect })
+    if (!retired?.ok) return next
+    return storage.writeJournal(next, { ...next.journal, rev: next.journal.rev + 1,
+      signout: { ...next.journal.signout, [secretsManager]: { label: intent.label, expect: intent.expect, pending: false } } }, check)
+  }
+
+  function queueProviderMaintenance(service) {
+    if (!supportsManagedProviders(service)) return
+    void Promise.resolve().then(() => mutate(async () => {
+      if (stopped || service !== secretSources || !supportedProvider(service, secretsManager)) return
+      await rt.load()
+      await loadSecrets()
+      if (!storeState?.valid || !rt.holdsLock() || rt.readOnly() !== undefined) return
+      const signal = managerEntry.signal
+      const check = managerFence(service, signal)
+      const base = storeState
+      if (base.journal.signout?.[secretsManager]?.pending) {
+        await finishManagerSignout(service, base, check)
+        refreshSecrets(true)
+        return
+      }
+      const record = await storage.connection(base, secretsManager, check)
+      if (record !== undefined) {
+        if (service.connectionOf(secretsManager)?.identity !== record.account) {
+          const activated = await service.activate({ provider: secretsManager, token: record.value.token, server: record.value.server, signal })
+          if (activated?.identity !== record.account) await service.lock({ provider: secretsManager })
+        }
+        if (record.value.migrated !== undefined && service.connectionOf(secretsManager)?.identity === record.account) {
+          await bindManagerLegacy(base, record.value.migrated, record.account, check)
+          await service.retireLegacyToken?.({ ...record.value.migrated, signal })
+          refreshSecrets(true)
+        }
+        return
+      }
+      if (base.journal.signout?.[secretsManager] !== undefined) return
+      const connection = managerLabel()
+      const legacy = await service.legacyToken?.({ connection, signal })
+      if (!legacy?.ok || legacy.credential === undefined || signal.aborted) return
+      await setManagerConnection(service, base, legacy.credential, signal, { connection, expect: legacy.expect })
+    })).catch(() => {})
+  }
+
+  async function reviewBitwardenAction(service, body) {
+    return mutate(async () => {
+      await loadSecrets()
+      const base = reviewedStore(body)
+      const fence = publicationFence()
+      const expected = service.connectionOf('bitwarden')
+      if (body.identity !== undefined && !sameProviderProof(body, expected)) throw secretsChanged()
+      const check = () => {
+        fence()
+        const active = service.connectionOf('bitwarden')
+        if (service !== secretSources || !supportedProvider(service, 'bitwarden')
+          || (expected !== undefined ? !sameProviderProof(expected, active) : active !== undefined)) throw secretsChanged()
+      }
+      const record = await storage.connection(base, 'bitwarden', check)
+      const admit = () => storage.check(base, check)
+      return { admit, review: { storeId: base.storeId, storeRev: base.storeRev, fingerprint: hash(record ?? null) } }
+    })
+  }
+
+  function reviewManagerAction(service, body) {
+    refreshSecrets()
+    if (service !== secretSources) throw secretsChanged()
+    checkManagerRevision(body)
+    if (body.identity !== undefined && !sameProviderProof(body, service.connectionOf(secretsManager))) throw secretsChanged()
+    return reviewedStore(body)
+  }
+
+  async function managedVaultEndpoint(service, endpoint, body, refresh) {
+    if (refresh) await rt.refresh()
+    await loadSecrets()
+    if (secretSources !== service || rt.readOnly() !== undefined) throw secretsChanged()
+    const provider = body.provider ?? service.providers[0] ?? 'bitwarden'
+    const providers = service.providers.filter(id => managedProviders.has(id))
+    const available = providers.includes(provider)
+    if (endpoint === 'vault-status') {
+      if (!available) return { present: true, provider, providers, state: 'unavailable' }
+      if (service.checkAvailability?.({ provider }) === 'cloud') {
+        return { present: true, provider, providers, state: 'unavailable', reason: cloudSecretsManager }
+      }
+      const answer = await (async () => service.status({ provider }))().catch(() => undefined)
+      const proof = service.connectionOf(provider)
+      return { present: true, provider, providers, state: answer?.state ?? 'unavailable',
+        connected: proof !== undefined || storeState?.doc?.connections?.[provider] !== undefined,
+        ...(proof === undefined ? {} : { ...proof, connection: proof.identity }),
+        ...(provider === secretsManager ? { credentialRevision: managerRevision } : {}) }
+    }
+    if (!available) throw refusal('The vault plugin is not on.')
+    if (endpoint === 'vault-items') {
+      const proof = service.connectionOf(provider)
+      if (proof === undefined) throw refusal(vaultLocked)
+      const result = await service.listItems({ provider, connection: proof.identity, search: body.search, project: body.project })
+      if (!result?.ok || secretSources !== service || !sameProviderProof(proof, service.connectionOf(provider))) throw refusal(vaultLocked)
+      const items = []
+      for (const item of result.items ?? []) {
+        if (!VAULT_ITEM_ID.test(item?.id) || typeof item.name !== 'string' || !Array.isArray(item.fields)) continue
+        const fields = provider === secretsManager ? item.fields.filter(row => row?.id === 'value').slice(0, 1)
+          .map(() => ({ selector: 'value', label: 'Value' })) : item.fields.map(pickerField).filter(Boolean)
+        if (fields.length) items.push({ id: item.id, name: item.name, fields })
+      }
+      return { ...proof, ...(Array.isArray(result.projects) ? { projects: result.projects } : {}), items }
+    }
+    if (endpoint === 'vault-lock') {
+      if (provider === secretsManager) cancelManagerEntry()
+      return service.lock({ provider })
+    }
+    if (provider === 'bitwarden') {
+      if (endpoint === 'vault-login') {
+        const admission = await reviewBitwardenAction(service, body)
+        const result = await service.login({ provider, email: body.email, password: body.password, code: body.code, method: body.method, ...admission })
+        if (!result?.ok) throw refusal(result?.code === 'code' ? 'Enter the Bitwarden verification code.' : 'Bitwarden could not sign in.')
+        return true
+      }
+      if (endpoint === 'vault-unlock') {
+        const status = await service.status({ provider })
+        if (status.account?.identity === undefined || !(await service.unlock({ provider, connection: status.account.identity, password: body.password }))?.ok) {
+          throw refusal('The vault could not be unlocked.')
+        }
+        return true
+      }
+      if (endpoint === 'vault-signout') {
+        const admission = await reviewBitwardenAction(service, body)
+        const result = await service.signout({ provider, ...admission })
+        if (!result?.ok) throw refusal('Bitwarden could not sign out.')
+        return true
+      }
+    } else {
+      if (endpoint === 'vault-token-set') {
+        reviewManagerAction(service, body)
+        cancelManagerEntry()
+        const signal = managerEntry.signal
+        return mutate(async () => {
+          await loadSecrets()
+          const base = reviewManagerAction(service, body)
+          if (base.journal.signout?.[secretsManager]?.pending) throw refusal('Finish signing out in Settings before connecting again.')
+          if (!service.checkSetToken?.({ token: body.token, server: body.server, connection: secretsManager })) {
+            throw refusal('Enter a valid Bitwarden Secrets Manager access token.')
+          }
+          return setManagerConnection(service, base, { token: body.token, server: body.server }, signal)
+        })
+      }
+      if (endpoint === 'vault-token-clear' || endpoint === 'vault-signout') {
+        reviewManagerAction(service, body)
+        cancelManagerEntry()
+        const signal = managerEntry.signal
+        return mutate(async () => {
+          await loadSecrets()
+          let base = reviewManagerAction(service, body)
+          const check = managerFence(service, signal)
+          await service.lock({ provider })
+          storage.check(base, check)
+          if (!base.journal.signout?.[secretsManager]?.pending) {
+            const record = await storage.connection(base, secretsManager, check)
+            const connection = record?.value.migrated?.connection ?? managerLabel()
+            const legacy = record?.value.migrated ?? await service.legacyToken?.({ connection, signal })
+            const inspect = legacy?.ok !== true && legacy?.expect === undefined
+            const intent = { label: connection, expect: legacy?.expect ?? null, pending: true, ...(inspect ? { inspect: true } : {}) }
+            base = await storage.writeJournal(base, { ...base.journal, rev: base.journal.rev + 1,
+              signout: { ...base.journal.signout, [secretsManager]: intent } }, check)
+          }
+          const next = await finishManagerSignout(service, base, check)
+          managerRevision = randomUUID()
+          refreshSecrets(true)
+          if (next.journal.signout[secretsManager].pending) throw refusal('Signed out. Legacy cleanup will retry.')
+          return true
+        })
+      }
+      if (endpoint === 'vault-unlock') {
+        return mutate(async () => {
+          await loadSecrets()
+          const signal = managerEntry.signal
+          if (storeState.journal.signout?.[secretsManager]?.pending) throw refusal(vaultLocked)
+          const record = await storage.connection(storeState, provider, managerFence(service, signal))
+          if (!record || !(await service.activate({ provider, token: record.value.token, server: record.value.server, signal }))?.ok) {
+            throw refusal(vaultLocked)
+          }
+          return true
+        })
+      }
+    }
+    throw refusal('Unknown vault operation.')
+  }
+
   function vaultEndpoint(endpoint, body = {}, refresh = false) {
+    if (supportsManagedProviders(secretSources) && (body.provider === undefined || managedProviders.has(body.provider))) {
+      return managedVaultEndpoint(secretSources, endpoint, body, refresh)
+    }
     const entry = endpoint === 'vault-unlock' || endpoint === 'vault-token-set'
     const typedGateEntry = endpoint === 'vault-unlock' && typedGateProvider(body.provider)
     const clear = endpoint === 'vault-token-clear'

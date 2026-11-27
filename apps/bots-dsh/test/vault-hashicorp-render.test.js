@@ -63,7 +63,7 @@ function setup({ hostname = 'localhost', card = false } = {}) {
     setTimeout: callback => { poll = callback; return callback },
     clearTimeout: callback => { if (poll === callback) poll = undefined },
   })
-  const roster = { byId: {}, bots: [], secrets: [], secretSourcesPresent: true, secretSources: { rows: [] } }
+  const roster = { byId: {}, bots: [], secrets: [], secretSourcesPresent: true, secretSources: { providers: [], rows: card ? [] : [{ name: 'FIXTURE_KEY', provider, scope: 'all', unavailable: true }] } }
   const bot = { id: 'fixture', name: 'Fixture' }
   const request = { id: 'fixture-request', sessionId: 'fixture', name: 'FIXTURE_KEY', purpose: 'Use the fixture', source: 'vault',
     shell: 'bash', workdir: '/fixture', command: 'fixture-command', commandDigest: 'a'.repeat(64), kind: 'allow', status: 'pending' }
@@ -149,39 +149,19 @@ function setup({ hostname = 'localhost', card = false } = {}) {
   }
 }
 
-test('Settings connects locally and maps an exact field by browsing mount and folder', async () => {
-  const h = setup()
-  await h.choose()
-  assert.equal(h.label('Vault token').props.type, 'password')
-  const inputs = h.enter()
-  await h.button('Connect').props.onClick()
-  assert.equal(inputs.every(input => input.value === ''), true)
-  await h.ready()
-  h.button('Add a vault key').props.onClick()
-  h.fill('Key name', 'FIXTURE_KEY')
-  h.fill('Vault mount', h.input.mount)
-  h.browse()
-  await setImmediate()
-  await h.fill('Vault item', 'folder/')
-  assert.equal(h.label('Vault folder (optional)').props.value === 'folder', true)
-  await h.fill('Vault item', 'folder/' + h.input.path)
-  const field = ' ' + h.input.field + ' '
-  assert.equal(find(h.label('Vault field'), node => node.type === 'option').some(node => node.props.value === field), true)
-  h.fill('Vault field', field)
-  await h.button('Save key').props.onClick()
-  assert.deepEqual(h.calls.filter(op => op !== 'vault-status'), ['vault-token-set', 'vault-items', 'vault-items', 'vault-fields', 'secret-source-set'])
-  await h.pollMismatch()
-  assert.match(text(h.render()), /belongs to another Vault server/)
-  assert.equal(h.button('Add a vault key'), undefined)
-  await h.button('Lock').props.onClick()
-  assert.equal(h.calls.includes('vault-lock'), true)
-})
-
-test('remote UI leaves Vault credential entry to the local browser', async () => {
-  const h = setup({ hostname: 'example.invalid' })
-  await h.choose()
-  assert.equal(h.label('Vault token'), undefined)
-  assert.match(text(h.render()), /Unlock the vault in Settings on this computer/)
+test('HashiCorp Vault is unavailable in Settings and saved mappings can be deleted', async () => {
+  for (const hostname of ['localhost', 'example.invalid']) {
+    const h = setup({ hostname })
+    const page = await h.ready()
+    assert.equal(h.label('Vault token'), undefined)
+    assert.equal(h.button('Add a vault key'), undefined)
+    assert.match(text(page), /Unavailable/)
+    const row = find(page, node => node.type === 'button' && node.props.className?.includes('bt-secret-summary'))[0]
+    row.props.onClick()
+    assert.equal(text(h.render()).includes('HashiCorp Vault is not available in this version.'), true)
+    assert.ok(h.button('Delete'))
+    assert.deepEqual(h.calls, [])
+  }
 })
 
 test('approval shows HashiCorp Vault and mount/path only in the person-facing card', async () => {

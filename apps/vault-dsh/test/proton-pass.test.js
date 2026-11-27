@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { apply } from '../index.js'
 import { createProtonPass } from '../src/proton-pass/adapter.js'
+import { createOnePassword } from '../src/onepassword/adapter.js'
 import { runPass } from '../src/proton-pass/run.js'
 import { FIELDS, pickerFields, selectField, validToken } from '../src/proton-pass/parse.js'
 import { equalPrivate, fakeClock } from './fixtures/harness.mjs'
@@ -84,6 +85,8 @@ function fixture(t, { timers, idleLockMinutes, runner, mounted = false } = {}) {
       }
     }
     apply({ provide: (_name, value) => { service = value }, effect: install => { dispose = install() } })
+    service.register(provider, createProtonPass({ idleLockMinutes }, { root, timers, run }))
+    service.register('onepassword', createOnePassword())
     return service
   }
   t.after(async () => {

@@ -2939,6 +2939,13 @@ var ZH2 = {
   "Bitwarden copies": "Bitwarden 副本",
   "Copies keep their saved values until you press Update.": "点击“更新”之前，副本会保留已保存的值。",
   "Import from Bitwarden": "从 Bitwarden 导入",
+  "Import from Bitwarden Secrets Manager": "从 Bitwarden 机密管理器导入",
+  "Imported secrets": "已导入的密钥",
+  "The provider changed. Open Import again.": "提供方已更改。请重新打开导入。",
+  "{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.": "此版本不支持 {manager}。请保留此密钥，等待其以插件形式恢复，或删除此密钥。",
+  "Needs confirmation": "需要确认",
+  "Confirm Bitwarden account": "确认 Bitwarden 账号",
+  "Does {name} belong to {account}?": "{name} 是否属于 {account}？",
   "All Bots": "所有 Bot",
   "No Bot": "没有 Bot",
   "Paste or type the key": "粘贴或输入密钥",
@@ -3068,6 +3075,15 @@ var ZH2 = {
   "Who may ask": "谁可以请求",
   "The vault plugin is not on.": "保管库插件未启用。",
   "Enter your Bitwarden master password.": "请输入 Bitwarden 主密码。",
+  "Connect an account": "连接账号",
+  "Bitwarden verification code": "Bitwarden 验证码",
+  "Verification method": "验证方式",
+  "Authenticator app": "身份验证器应用",
+  "Bitwarden could not sign in.": "无法登录 Bitwarden。",
+  "Bitwarden could not sign out.": "无法退出 Bitwarden。",
+  "Enter the Bitwarden verification code.": "请输入 Bitwarden 验证码。",
+  "Finish signing out in Settings before connecting again.": "请先在设置中完成退出，再重新连接。",
+  "Signed out. Legacy cleanup will retry.": "已退出登录。将重试清理旧数据。",
   "Vault provider": "保管库提供方",
   "Bitwarden": "Bitwarden",
   "1Password": "1Password",
@@ -3075,6 +3091,7 @@ var ZH2 = {
   "Bitwarden Secrets Manager access token": "Bitwarden 机密管理器访问令牌",
   "Bitwarden Secrets Manager is unavailable in Automagik Cloud.": "Bitwarden 机密管理器无法在 Automagik 云端使用。",
   "Enter your Bitwarden Secrets Manager access token.": "请输入 Bitwarden 机密管理器访问令牌。",
+  "Enter a valid Bitwarden Secrets Manager access token.": "请输入有效的 Bitwarden 机密管理器访问令牌。",
   "Install Bitwarden Secrets Manager CLI 2.x.": "请安装 Bitwarden 机密管理器 CLI 2.x。",
   "The Bitwarden Secrets Manager access token could not be set.": "无法设置 Bitwarden 机密管理器访问令牌。",
   "The Bitwarden Secrets Manager access token could not be cleared.": "无法清除 Bitwarden 机密管理器访问令牌。",
@@ -8783,10 +8800,29 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
 function VaultSourceRow({ source, present, roster, actions, run: run3, open, onToggle }) {
   const [confirm, setConfirm] = (0, import_react11.useState)(null);
   const { name, purpose, definedTwice } = source;
+  const needsConfirmation = source.confirmation !== void 0;
+  const unavailable2 = source.unavailable === true && !needsConfirmation;
   (0, import_react11.useEffect)(() => {
     setConfirm(null);
   }, [open, definedTwice]);
-  const remove = () => run3(confirm.kind === "clear" ? actions.secretSourceClear(name) : actions.secretDelete(confirm.name, confirm.store)).then((ok) => {
+  const account = async () => {
+    const store = storeProof(roster);
+    await run3(actions.vaultStatus(void 0, "bitwarden").then((status) => {
+      if (status.state !== "unlocked" || !status.identity) throw new Error(t("Unlock Bitwarden in Settings and try again."));
+      const { identity, registration, generation } = status;
+      setConfirm({ kind: "bind", store, identity, registration, generation, confirmation: source.confirmation });
+    }));
+  };
+  const remove = () => run3(confirm.kind === "clear" ? actions.secretSourceClear(name) : confirm.kind === "bind" ? actions.secretSourceSet({
+    name,
+    provider: "bitwarden",
+    confirmation: confirm.confirmation,
+    confirm: true,
+    identity: confirm.identity,
+    registration: confirm.registration,
+    generation: confirm.generation,
+    store: confirm.store
+  }) : actions.secretDelete(confirm.name, confirm.store)).then((ok) => {
     if (ok) setConfirm(null);
   });
   return (0, import_react11.createElement)(
@@ -8805,7 +8841,7 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
           (0, import_react11.createElement)("code", { className: "bt-secret-name" }, name),
           purpose ? (0, import_react11.createElement)("span", { className: "bt-secret-purpose" }, purpose) : null
         ),
-        (0, import_react11.createElement)("span", { className: "bt-set-hint" }, definedTwice ? t("Defined twice") : present ? t("Each use asks you first, in the Bot's chat.") : t("Unavailable: the vault plugin cannot serve it yet"))
+        (0, import_react11.createElement)("span", { className: "bt-set-hint" }, definedTwice ? t("Defined twice") : needsConfirmation ? t("Needs confirmation") : unavailable2 ? t("Unavailable") : present ? t("Each use asks you first, in the Bot's chat.") : t("Unavailable: the vault plugin cannot serve it yet"))
       ),
       (0, import_react11.createElement)("span", { className: "bt-set-control" }, (0, import_react11.createElement)("span", { className: "bt-tag" }, t("From a vault")))
     ),
@@ -8818,6 +8854,11 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
         (0, import_react11.createElement)(WarnIcon),
         t("Defined twice: this name is also mapped to a vault item, so no Bot can use it. Delete one of them.")
       ) : null,
+      unavailable2 && !["bitwarden", "bitwarden-secrets"].includes(source.provider) ? (0, import_react11.createElement)(
+        "p",
+        { className: "bt-set-hint" },
+        t("{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.", { manager: t(vaultProviders[source.provider]) })
+      ) : null,
       (0, import_react11.createElement)(
         "div",
         { className: "bt-secret-row-actions" },
@@ -8825,8 +8866,14 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
           (0, import_react11.createElement)(
             "button",
             { key: "clear", type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirm({ kind: "clear" }) },
-            definedTwice ? t("Remove the vault mapping") : t("Remove the mapping")
+            definedTwice ? t("Remove the vault mapping") : unavailable2 || needsConfirmation ? t("Delete") : t("Remove the mapping")
           ),
+          needsConfirmation && !insecure() && roster.readOnly == null ? (0, import_react11.createElement)("button", {
+            key: "bind",
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            onClick: account
+          }, t("Confirm Bitwarden account")) : null,
           definedTwice ? (0, import_react11.createElement)(
             "button",
             { key: "delete", type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", onClick: () => setConfirm({ kind: "delete", name, store: storeProof(roster) }) },
@@ -8834,12 +8881,12 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
             t("Delete the typed key")
           ) : null
         ] : [
-          (0, import_react11.createElement)("span", { key: "q", className: "bt-set-hint" }, confirm.kind === "clear" ? t("Remove the mapping for {name}?", { name }) : t("Delete {name}? Bots lose it at once.", { name })),
+          (0, import_react11.createElement)("span", { key: "q", className: "bt-set-hint" }, confirm.kind === "clear" ? t("Remove the mapping for {name}?", { name }) : confirm.kind === "bind" ? t("Does {name} belong to {account}?", { name, account: confirm.identity }) : t("Delete {name}? Bots lose it at once.", { name })),
           (0, import_react11.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirm(null) }, t("Keep")),
           (0, import_react11.createElement)(
             "button",
             { key: "yes", type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", onClick: remove },
-            confirm.kind === "clear" ? t("Remove the mapping") : t("Delete")
+            confirm.kind === "bind" ? t("Confirm") : confirm.kind === "clear" && !unavailable2 && !needsConfirmation ? t("Remove the mapping") : t("Delete")
           )
         ]
       )
@@ -8888,7 +8935,7 @@ var protonFieldLabels = {
   ssid: "Wi-Fi name",
   private_key: "Private key"
 };
-function AddVaultKey({ actions, provider, connection, credentialRevision, roster, run: run3, onDone, onPick }) {
+function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, roster, run: run3, onDone, onPick }) {
   const [name, setName] = (0, import_react11.useState)("");
   const [purpose, setPurpose] = (0, import_react11.useState)("");
   const [search, setSearch] = (0, import_react11.useState)("");
@@ -8905,6 +8952,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, roster
   const [service2, setService] = (0, import_react11.useState)("");
   const [account, setAccount] = (0, import_react11.useState)("");
   const [target, setTarget] = (0, import_react11.useState)("");
+  const [proof, setProof] = (0, import_react11.useState)(null);
   const keyring = provider === GNOME_PROVIDER_ID;
   const item = items?.find((row2) => itemId !== "" && (keyring ? row2.handle : row2.id) === itemId && !row2.folder);
   const onePassword = provider === "onepassword";
@@ -8949,14 +8997,16 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, roster
     setItemId("");
     setField("");
     setFields([]);
+    setProof(null);
   };
   const find = async (next = hashicorp ? folder : project) => {
     if (busy || keychain && (!service2 || !account) || windows && target.length < 4) return;
     setBusy(true);
     resetItems();
     try {
-      const listed = windows ? actions.vaultItems({ target }, provider) : keychain ? actions.vaultItems({ service: service2, account }, provider) : hashicorp ? actions.vaultItems({ mount, folder: next }, provider) : machineAccount ? actions.vaultItems(search, provider, next || void 0) : namedSearch || proton ? actions.vaultItems(search, provider) : actions.vaultItems(search);
+      const listed = windows ? actions.vaultItems({ target }, provider) : keychain ? actions.vaultItems({ service: service2, account }, provider) : hashicorp ? actions.vaultItems({ mount, folder: next }, provider) : machineAccount ? actions.vaultItems(search, provider, next || void 0) : managed || namedSearch || proton ? actions.vaultItems(search, provider) : actions.vaultItems(search);
       await run3(listed.then((answer) => {
+        if (managed) setProof({ identity: answer.identity, registration: answer.registration, generation: answer.generation });
         if (machineAccount && !next) setProjects(answer.projects);
         else setItems(answer.items);
         if ((keychain || windows) && answer.items.length === 1) {
@@ -9005,7 +9055,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, roster
       if (onePassword || hashicorp || proton || machineAccount || keychain || windows) mapping.provider = provider;
       if (machineAccount) mapping.credentialRevision = credentialRevision;
       if (onPick) {
-        onPick(mapping);
+        onPick(mapping, proof);
         return;
       }
       if (await run3(actions.secretSourceSet(mapping))) onDone();
@@ -9370,24 +9420,25 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
     state2 === "unlocked" && !status?.mismatch && !roster.secretSources?.broken ? adding ? (0, import_react11.createElement)(AddVaultKey, { key: managerStatusKey ?? provider + "/" + connection, actions, provider, connection, credentialRevision, roster, run: run3, onDone: () => setAdding(false) }) : (0, import_react11.createElement)("div", { className: "bt-set-row" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setAdding(true) }, t("Add a vault key"))) : null
   );
 }
-function ImportBitwarden({ roster, actions, run: run3, onDone }) {
+function ImportBitwarden({ provider = "bitwarden", managed = false, roster, actions, run: run3, onDone }) {
   const [status, setStatus] = (0, import_react11.useState)(null);
   const [selected, setSelected] = (0, import_react11.useState)([]);
   const [picker, setPicker] = (0, import_react11.useState)(true);
   const [busy, setBusy] = (0, import_react11.useState)(false);
   const [refused, setRefused] = (0, import_react11.useState)(0);
+  const [pickerProof, setPickerProof] = (0, import_react11.useState)(null);
   const [reviewed] = (0, import_react11.useState)(() => storeProof(roster));
   (0, import_react11.useEffect)(() => {
     const controller = new AbortController();
-    void actions.vaultStatus(controller.signal).then((answer) => {
+    void actions.vaultStatus(controller.signal, managed ? provider : void 0).then((answer) => {
       if (!controller.signal.aborted) setStatus(answer);
     }, () => {
       if (!controller.signal.aborted) setStatus({ state: "unavailable" });
     });
     return () => controller.abort();
-  }, [actions]);
+  }, [actions, managed, provider]);
   if (status === null) return (0, import_react11.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Checking vault status…"));
-  if (status.state !== "unlocked" || (status.provider ?? "bitwarden") !== "bitwarden" || !status.connection) {
+  if (status.state !== "unlocked" || (status.provider ?? "bitwarden") !== provider || !status.connection) {
     return (0, import_react11.createElement)(
       "div",
       { className: "bt-set-row" },
@@ -9395,14 +9446,29 @@ function ImportBitwarden({ roster, actions, run: run3, onDone }) {
       (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel"))
     );
   }
-  const add = (row2) => {
-    setSelected((items) => [...items.filter((item) => item.name !== row2.name), row2]);
+  const add = (row2, proof) => {
+    if (managed && (proof?.identity === void 0 || proof.identity !== status.identity || proof.registration !== status.registration || proof.generation !== status.generation)) {
+      void run3(Promise.reject(new Error(t("The provider changed. Open Import again."))));
+      return;
+    }
+    setPickerProof(proof);
+    setSelected((items) => [...managed ? items : items.filter((item) => item.name !== row2.name), row2]);
     setPicker(false);
   };
+  const occupied = /* @__PURE__ */ new Set([
+    ...(roster.secrets ?? []).map((row2) => row2.name),
+    ...(roster.secretSources?.rows ?? []).map((row2) => row2.name),
+    ...(roster.secretSources?.store?.unavailable ?? []).map((row2) => row2.name),
+    ...roster.secretSources?.store?.conflicts ?? []
+  ]);
+  const collides = (row2, index) => occupied.has(row2.name) || selected.some((other, i) => i !== index && row2.name === other.name);
+  const invalid = managed && selected.some((row2, index) => collides(row2, index) || !typedKeyName.test(row2.name));
   const copy2 = async () => {
+    if (invalid) return;
     setBusy(true);
     try {
-      const ok = await run3(actions.secretImport({ store: reviewed, connection: status.connection, items: selected }).then((answer) => {
+      const proof = managed ? { provider, ...pickerProof } : {};
+      const ok = await run3(actions.secretImport({ store: reviewed, connection: status.connection, ...proof, items: selected }).then((answer) => {
         setRefused(answer.refused);
         setSelected([]);
         if (answer.refused === 0) onDone();
@@ -9415,10 +9481,17 @@ function ImportBitwarden({ roster, actions, run: run3, onDone }) {
   return (0, import_react11.createElement)(
     "div",
     { className: "bt-secret-edit" },
-    selected.map((row2) => (0, import_react11.createElement)(
+    selected.map((row2, index) => (0, import_react11.createElement)(
       "div",
-      { className: "bt-set-row", key: row2.name },
-      (0, import_react11.createElement)("code", { className: "bt-secret-name" }, row2.name),
+      { className: "bt-set-row", key: managed ? index : row2.name },
+      managed ? (0, import_react11.createElement)("input", {
+        className: "bt-input",
+        value: row2.name,
+        "aria-label": t("Key name"),
+        spellCheck: false,
+        onChange: (event) => setSelected((items) => items.map((item, i) => i === index ? { ...item, name: event.target.value.toUpperCase() } : item))
+      }) : (0, import_react11.createElement)("code", { className: "bt-secret-name" }, row2.name),
+      managed && collides(row2, index) ? (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t("Choose a name that is not already saved.")) : null,
       (0, import_react11.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
@@ -9428,7 +9501,8 @@ function ImportBitwarden({ roster, actions, run: run3, onDone }) {
     )),
     picker || refused > 0 ? (0, import_react11.createElement)("p", { className: "bt-set-hint", role: refused > 0 ? "status" : void 0 }, refused > 0 ? t("Some selected items could not be copied.") : t("Choose only the Bitwarden items you want to copy.")) : null,
     picker ? (0, import_react11.createElement)(AddVaultKey, {
-      provider: "bitwarden",
+      provider,
+      managed,
       connection: status.connection,
       actions,
       roster,
@@ -9444,13 +9518,14 @@ function ImportBitwarden({ roster, actions, run: run3, onDone }) {
       { className: "bt-secret-row-actions" },
       (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onDone }, t("Cancel")),
       (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setPicker(true) }, t("Select another item")),
-      (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || selected.length === 0, onClick: copy2 }, t("Import selected items"))
+      (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || selected.length === 0 || invalid, onClick: copy2 }, t("Import selected items"))
     ) : null
   );
 }
 function CopiedSource({ source, roster, actions, run: run3 }) {
   const [confirm, setConfirm] = (0, import_react11.useState)(null);
   const [busy, setBusy] = (0, import_react11.useState)(false);
+  const managed = Array.isArray(roster.secretSources?.providers);
   const reviewed = { store: storeProof(roster), sourceId: source.id };
   const change = async (action) => {
     setBusy(true);
@@ -9460,13 +9535,20 @@ function CopiedSource({ source, roster, actions, run: run3 }) {
       setBusy(false);
     }
   };
+  const update = async () => {
+    if (!managed) return actions.secretImportUpdate(reviewed);
+    const status = await actions.vaultStatus(void 0, source.provider);
+    if (status.state !== "unlocked" || !status.identity) throw new Error(t("The provider changed. Open Import again."));
+    const { identity, registration, generation } = status;
+    return actions.secretImportUpdate({ ...reviewed, identity, registration, generation });
+  };
   return (0, import_react11.createElement)(
     "div",
     { className: "bt-set-row" },
     (0, import_react11.createElement)(
       "span",
       { className: "bt-set-copy" },
-      (0, import_react11.createElement)("span", { className: "bt-secret-title" }, t("Bitwarden")),
+      (0, import_react11.createElement)("span", { className: "bt-secret-title" }, t(vaultProviders[source.provider] ?? "Bitwarden")),
       (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("{count} copies · Updated {time}", { count: source.count, time: when(source.updatedAt) }))
     ),
     (0, import_react11.createElement)(
@@ -9477,7 +9559,7 @@ function CopiedSource({ source, roster, actions, run: run3 }) {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled: busy || roster.readOnly != null,
-        onClick: confirm ? () => setConfirm(null) : () => change(() => actions.secretImportUpdate(reviewed))
+        onClick: confirm ? () => setConfirm(null) : () => change(update)
       }, t(confirm ? "Cancel" : "Update")),
       (0, import_react11.createElement)("button", {
         type: "button",
@@ -9488,12 +9570,169 @@ function CopiedSource({ source, roster, actions, run: run3 }) {
     )
   );
 }
+function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Section3 }) {
+  const [status, setStatus] = (0, import_react11.useState)(null);
+  const [busy, setBusy] = (0, import_react11.useState)(false);
+  const [importing, setImporting] = (0, import_react11.useState)(false);
+  const [replacing, setReplacing] = (0, import_react11.useState)(false);
+  const [statusVersion, setStatusVersion] = (0, import_react11.useState)(0);
+  const [server, setServer] = (0, import_react11.useState)("us");
+  const [method, setMethod] = (0, import_react11.useState)(0);
+  const credential = (0, import_react11.useRef)(null);
+  const email = (0, import_react11.useRef)(null);
+  const code = (0, import_react11.useRef)(null);
+  const machine = provider === "bitwarden-secrets";
+  const readOnly = roster.readOnly != null;
+  const local = !insecure() && !readOnly;
+  const unlocked = status?.state === "unlocked" && status.identity !== void 0;
+  const connected = status?.connected === true;
+  const proof = storeProof(roster);
+  const credentialVersion = JSON.stringify([status?.state, status?.identity, status?.credentialRevision, server]);
+  (0, import_react11.useEffect)(() => {
+    if (credential.current) credential.current.value = "";
+  }, [credentialVersion]);
+  (0, import_react11.useEffect)(() => {
+    if (busy || readOnly) return;
+    const control2 = new AbortController();
+    let timer;
+    const poll = async () => {
+      try {
+        const answer = await actions.vaultStatus(control2.signal, provider);
+        if (!control2.signal.aborted) setStatus(answer);
+      } catch {
+        if (!control2.signal.aborted) setStatus({ state: "unavailable" });
+      }
+      if (!control2.signal.aborted) timer = setTimeout(poll, 5e3);
+    };
+    void poll();
+    return () => {
+      control2.abort();
+      clearTimeout(timer);
+    };
+  }, [actions, busy, provider, readOnly, statusVersion]);
+  const perform = async (action) => {
+    if (!local || busy) return;
+    setBusy(true);
+    try {
+      await run3(action());
+    } finally {
+      setBusy(false);
+      setStatusVersion((version) => version + 1);
+    }
+  };
+  const submit = (event) => {
+    event.preventDefault();
+    const input = credential.current;
+    const entered = input?.value;
+    const verification = code.current?.value;
+    const address = email.current?.value;
+    if (!entered || !machine && !connected && !address) return;
+    input.value = "";
+    if (code.current) code.current.value = "";
+    return perform(() => machine ? actions.vaultTokenSet(provider, entered, void 0, server, status?.credentialRevision, proof) : connected ? actions.vaultUnlock(entered, void 0, provider) : actions.vaultLogin({
+      provider,
+      email: address,
+      password: entered,
+      store: proof,
+      ...verification ? { code: verification, method } : {}
+    })).then(() => setReplacing(false));
+  };
+  const signout = () => {
+    setImporting(false);
+    const account = status?.identity === void 0 ? {} : {
+      identity: status.identity,
+      registration: status.registration,
+      generation: status.generation
+    };
+    return perform(() => actions.vaultSignout({ provider, ...account, credentialRevision: status?.credentialRevision, store: proof }));
+  };
+  const unavailable2 = status?.state === "unavailable";
+  const statusText4 = status === null ? "Checking vault status…" : status.reason ?? (connected ? vaultStates[status.state] : unavailable2 ? vaultStates.unavailable : "Connect an account");
+  const entry = machine ? "Import from Bitwarden Secrets Manager" : "Import from Bitwarden";
+  return (0, import_react11.createElement)(
+    Section3,
+    { title: t(vaultProviders[provider]) },
+    (0, import_react11.createElement)("p", { className: "bt-set-hint", role: "status" }, t(statusText4)),
+    !local && !readOnly ? (0, import_react11.createElement)("p", { className: "bt-set-hint" }, t("Unlock the vault in Settings on this computer.")) : null,
+    local && status !== null && !unavailable2 && (replacing || !unlocked && (!machine || !connected)) ? (0, import_react11.createElement)(
+      "form",
+      { className: "bt-secret-inline", onSubmit: submit },
+      !machine && !connected ? (0, import_react11.createElement)("input", {
+        ref: email,
+        type: "email",
+        className: "bt-input",
+        required: true,
+        autoComplete: "off",
+        "aria-label": t("Email"),
+        placeholder: t("Email")
+      }) : null,
+      (0, import_react11.createElement)("input", {
+        ref: credential,
+        type: "password",
+        className: "bt-input",
+        required: true,
+        autoComplete: "new-password",
+        "aria-label": t(machine ? "Bitwarden Secrets Manager access token" : "Bitwarden master password"),
+        placeholder: t(machine ? "Bitwarden Secrets Manager access token" : "Bitwarden master password")
+      }),
+      !machine && !connected ? (0, import_react11.createElement)("input", {
+        ref: code,
+        className: "bt-input",
+        inputMode: "numeric",
+        autoComplete: "off",
+        "aria-label": t("Bitwarden verification code"),
+        placeholder: t("Bitwarden verification code")
+      }) : null,
+      !machine && !connected ? (0, import_react11.createElement)("select", {
+        className: "bt-input",
+        "aria-label": t("Verification method"),
+        value: method,
+        onChange: (event) => setMethod(Number(event.target.value))
+      }, [[0, "Authenticator app"], [1, "Email"], [3, "YubiKey"]].map(([value, label]) => (0, import_react11.createElement)("option", { key: value, value }, t(label)))) : null,
+      machine ? (0, import_react11.createElement)(
+        "select",
+        { className: "bt-input", "aria-label": t("Region"), value: server, onChange: (event) => setServer(event.target.value) },
+        (0, import_react11.createElement)("option", { value: "us" }, "US"),
+        (0, import_react11.createElement)("option", { value: "eu" }, "EU")
+      ) : null,
+      (0, import_react11.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: busy }, t(replacing ? "Set token" : connected ? "Unlock" : "Connect"))
+    ) : null,
+    local && machine && connected && !replacing && !unavailable2 ? (0, import_react11.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy,
+      onClick: () => {
+        setImporting(false);
+        setReplacing(true);
+      }
+    }, t("Replace token")) : null,
+    local && machine && connected && !unlocked && !unavailable2 ? (0, import_react11.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy,
+      onClick: () => perform(() => actions.vaultUnlockSaved(provider, void 0, status.credentialRevision))
+    }, t("Unlock")) : null,
+    local && connected ? (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: signout }, t("Sign out")) : null,
+    local && unlocked ? (0, import_react11.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy,
+      onClick: () => {
+        setImporting(false);
+        return perform(() => actions.vaultLock(provider));
+      }
+    }, t("Lock")) : null,
+    local && unlocked ? importing ? (0, import_react11.createElement)(ImportBitwarden, { provider, managed: true, roster, actions, run: run3, onDone: () => setImporting(false) }) : (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setImporting(true) }, t(entry)) : null
+  );
+}
 function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {
   const [open, setOpen] = (0, import_react11.useState)(null);
   const [adding, setAdding] = (0, import_react11.useState)(false);
   const [importing, setImporting] = (0, import_react11.useState)(false);
   const sources = roster.secretSources?.rows ?? [];
   const store = roster.secretSources?.store;
+  const providers = roster.secretSources?.providers;
+  const managed = Array.isArray(providers);
   const mapped = new Set(sources.map((source) => source.name));
   const rows2 = new Map((roster.secrets ?? []).map((secret) => [secret.name, secret]));
   for (const entry of store?.unavailable ?? []) rows2.set(entry.name, { ...entry, unavailable: true });
@@ -9541,18 +9780,18 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {
       adding ? (0, import_react11.createElement)(AddSecret, { key: reviewedKey(roster), roster, actions, run: run3, onDone: () => setAdding(false) }) : null
     ),
     adding ? null : (0, import_react11.createElement)("div", { key: "add", className: "bt-actions" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setAdding(true) }, t("Add a key"))),
-    store && (roster.secretSourcesPresent || store.sources?.length > 0) ? (0, import_react11.createElement)(
+    store && (!managed && roster.secretSourcesPresent || store.sources?.length > 0) ? (0, import_react11.createElement)(
       Section3,
-      { key: "copies", title: t("Bitwarden copies") },
+      { key: "copies", title: t(managed ? "Imported secrets" : "Bitwarden copies") },
       store.sources?.length > 0 ? (0, import_react11.createElement)("p", { className: "bt-set-hint" }, t("Copies keep their saved values until you press Update.")) : null,
       store.sources?.map((source) => (0, import_react11.createElement)(CopiedSource, { key: reviewedKey(roster, source.id), source, roster, actions, run: run3 })),
-      importing ? (0, import_react11.createElement)(ImportBitwarden, { roster, actions, run: run3, onDone: () => setImporting(false) }) : roster.secretSourcesPresent && roster.readOnly == null ? (0, import_react11.createElement)("button", {
+      !managed && importing ? (0, import_react11.createElement)(ImportBitwarden, { roster, actions, run: run3, onDone: () => setImporting(false) }) : !managed && roster.secretSourcesPresent && roster.readOnly == null ? (0, import_react11.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         onClick: () => setImporting(true)
       }, t("Import from Bitwarden")) : null
     ) : null,
-    roster.secretSourcesPresent ? (0, import_react11.createElement)(VaultSection, { key: "vault", roster, actions, run: run3, Section: Section3 }) : null
+    ...managed ? providers.map((provider) => (0, import_react11.createElement)(ManagedVaultSection, { key: provider, provider, roster, actions, run: run3, Section: Section3 })) : roster.secretSourcesPresent ? [(0, import_react11.createElement)(VaultSection, { key: "vault", roster, actions, run: run3, Section: Section3 })] : []
   ];
 }
 var SECRET_CSS = `
@@ -26443,6 +26682,8 @@ function teamActions({
     secretAllow: (requestId, approval) => after(call2("secret-allow", { ...approval, requestId })),
     secretSourceDetail: (requestId) => call2("secret-source-detail", { requestId }),
     vaultStatus: (signal, provider) => call2("vault-status", provider === void 0 ? void 0 : { provider }, signal),
+    vaultLogin: (payload) => after(call2("vault-login", payload)),
+    vaultSignout: (payload) => after(call2("vault-signout", payload)),
     vaultUnlock: (password, connection, provider = "bitwarden") => call2(
       "vault-unlock",
       provider === "macos-keychain" || provider === "windows-credential" ? { provider } : { provider, password, connection }
@@ -26460,13 +26701,17 @@ function teamActions({
       ...project === void 0 ? {} : { project }
     }),
     vaultFields: (provider, mount, path2) => call2("vault-fields", { provider, mount, path: path2 }),
-    vaultTokenSet: (provider, token, connection, server, credentialRevision) => call2("vault-token-set", provider === "hashicorp-vault" ? { provider, token, ...connection } : {
-      provider,
-      token,
-      connection,
-      ...server === void 0 ? {} : { server },
-      ...credentialRevision === void 0 ? {} : { credentialRevision }
-    }),
+    vaultTokenSet: (provider, token, connection, server, credentialRevision, store) => {
+      const result = call2("vault-token-set", provider === "hashicorp-vault" ? { provider, token, ...connection } : {
+        provider,
+        token,
+        connection,
+        ...server === void 0 ? {} : { server },
+        ...credentialRevision === void 0 ? {} : { credentialRevision },
+        ...store === void 0 ? {} : { store }
+      });
+      return store === void 0 ? result : after(result);
+    },
     vaultTokenClear: (provider, connection, credentialRevision) => call2("vault-token-clear", {
       provider,
       ...connection === void 0 ? {} : { connection },

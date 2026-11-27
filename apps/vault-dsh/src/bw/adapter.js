@@ -1,6 +1,7 @@
 import { classifySync, envelope, isAuthFailure, supportedVersion } from './classify.js'
 import { guid, itemFields } from './fields.js'
 import { runBw, tracing } from './run.js'
+import { bitwardenAccount, loginBitwarden, sessionKey } from './connect.js'
 import { createLifecycle, untilAbort } from '../lifecycle.js'
 
 const fail = code => ({ ok: false, code })
@@ -9,19 +10,13 @@ const validConnection = value => typeof value === 'string' && value.length > 0
 const validField = field => ['login.username', 'login.password', 'notes'].includes(field)
   || (typeof field === 'string' && field.startsWith('field:') && field.length > 6 && field.length <= 512)
 const isoDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
-const timeouts = { version: 5000, status: 5000, sync: 10000, get: 10000, list: 10000, unlock: 30000, lock: 5000 }
+const timeouts = { version: 5000, status: 5000, sync: 10000, get: 10000, list: 10000, unlock: 30000, lock: 5000, logout: 10000 }
 
 function raw(result) {
   if (result.failure === undefined && result.code === 0 && result.stderr === '') return result.stdout.replace(/\r?\n$/, '')
 }
 
-function sessionKey(result) {
-  const key = raw(result)
-  if (key === undefined || !/^(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{86}==)$/.test(key)) return undefined
-  if (Buffer.from(key, 'base64').toString('base64') === key) return key
-}
-
-export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers = globalThis } = {}) {
+export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers = globalThis, managed = false } = {}) {
   let needsLock = false
   const lifetime = createLifecycle({ idleLockMinutes, timers, run, timeouts, cleanup })
   const { child, invalidate, finish, lock: lockSession, lifecycle, reads, renewIdle } = lifetime
@@ -53,7 +48,41 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
     return {
       ok: true, state: state === 'unlocked' && lifetime.credential === undefined ? 'locked' : state,
       ...(Number.isFinite(lastSync) ? { lastSync } : {}),
+      ...(managed ? { account: bitwardenAccount(result) } : {}),
     }
+  }
+
+  function login(options = {}) {
+    if (!managed || lifetime.disposed || options.signal?.aborted) return Promise.resolve(fail('locked'))
+    const closing = invalidate()
+    const signal = options.signal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, options.signal])
+    return lifecycle(async () => {
+      await closing
+      if (signal.aborted) return fail('locked')
+      let account
+      const answer = await loginBitwarden({ ...options, signal }, async (args, limits) => {
+        const result = await child(args, 'unlock', signal, { ...limits, review: options.review })
+        account = result.account
+        return result
+      })
+      if (!answer.ok || signal.aborted || account === undefined) return answer.ok ? fail('locked') : answer
+      needsLock = true
+      lifetime.set(answer.session, account.identity)
+      return { ok: true }
+    })
+  }
+
+  function signout(options = {}) {
+    if (!managed || lifetime.disposed) return Promise.resolve(fail('locked'))
+    const closing = invalidate()
+    const signal = lifetime.signal
+    return lifecycle(async () => {
+      await closing
+      if (signal.aborted) return fail('locked')
+      const result = await child(['logout'], 'logout', signal, { review: options.review })
+      needsLock = false
+      return result.failure === undefined ? { ok: true } : fail('unavailable')
+    })
   }
 
   async function status() {
@@ -104,6 +133,7 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
         await finish(invalidate())
         return fail(checked.code === 'version' ? 'version' : 'unavailable')
       }
+      if (managed && (await cliStatus(signal)).account?.identity !== label) return fail('refused')
       if (needsLock) {
         const switchConnection = label !== lifetime.connection
         const closing = invalidate()
@@ -161,6 +191,7 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
         await lockSession()
         return fail('locked')
       }
+      if (managed && before.account?.identity !== lifetime.connection) return fail('refused')
       const sync = await child(['sync', '--force'], 'sync', signal, { session: lifetime.credential })
       if (signal.aborted) return cancelled()
       const freshness = classifySync(checked.value, sync)
@@ -226,8 +257,9 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
   }
 
   return {
-    version: 1, status, unlock, async lock() { await lockSession() }, read, listItems,
+    version: 1, managed, status, unlock, login, signout, async lock() { await lockSession() }, read, listItems,
     retire: lockSession, get connection() { return lifetime.connection },
+    get identity() { return managed ? lifetime.connection : undefined },
     prepareQuit: lifetime.dispose, dispose: lifetime.dispose,
   }
 }

@@ -443,7 +443,7 @@ export function install(rt) {
     'cli-login-noticed', 'cli-login-switch', 'cli-login-signout', 'cli-login-reset',
     'cli-login-reserve', 'cli-login-release',
   ])
-  const VAULT_LOCAL = new Set(['vault-unlock', 'vault-token-set', 'vault-token-clear'])
+  const VAULT_LOCAL = new Set(['vault-unlock', 'vault-token-set', 'vault-token-clear', 'vault-login', 'vault-signout'])
   const VAULT = new Set(['vault-status', 'vault-lock', 'vault-items', 'vault-fields', ...VAULT_LOCAL])
   // The endpoints whose text reaches a Bot or a model: one that carries a Claude sign-in state
   // acp-dsh showed is refused before anything is queued (cli-login.js, loginTextMatches).
@@ -1736,7 +1736,8 @@ export function install(rt) {
       const desktopWindow = proof !== false
       const ticket = endpoint === 'grant-approval' ? mint(request, body?.payload) : undefined
       const dispatch = () => {
-        if (VAULT_LOCAL.has(endpoint)) {
+        const confirmingVaultSource = endpoint === 'secret-source-set' && body?.payload?.confirm === true
+        if (VAULT_LOCAL.has(endpoint) || confirmingVaultSource) {
           // DSH rebuilds the request on an internal URL (http://dsh.internal), so the page's own
           // origin is read from what the browser sent: Origin, else Host. Neither means refuse.
           let page
@@ -1748,12 +1749,12 @@ export function install(rt) {
           // RFC 0034 Q10: Pocket and remote may approve but never unlock, so HTTPS from another host is
           // refused too; only the desktop's own window or a page on this computer unlocks.
           // The server gate rewrites its upstream Origin and Host to loopback.
-          if (request.headers.has('x-automagik-principal')
+          if (request.headers.has('x-automagik-principal') || (confirmingVaultSource && !desktopWindow)
             || (!desktopWindow && (page === undefined || !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(page.hostname)))) {
             return fail('Unlock the vault in Settings on this computer.', 'bot/refused')
           }
           // Clear must reach the adapter to end the activation even when deletion is unavailable.
-          if (endpoint !== 'vault-token-clear' && body?.payload?.provider === 'bitwarden-secrets'
+          if (endpoint !== 'vault-token-clear' && endpoint !== 'vault-signout' && body?.payload?.provider === 'bitwarden-secrets'
             && process.env.AUTOMAGIK_GATE_CLOUD_WORKSPACE?.trim()) {
             return fail('Bitwarden Secrets Manager is unavailable in Automagik Cloud.', 'bot/refused')
           }
@@ -1772,6 +1773,7 @@ export function install(rt) {
         revokeWindowProof(proof)
       }
       const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || VOICE_ACTIONS.has(endpoint) || keyringDetail
+        || endpoint === 'secret-source-set' && body?.payload?.confirm === true
         || ['automations-entry', 'accounts-codex'].includes(endpoint)
         || ['secret-source-detail', 'secret-import', 'secret-import-update', 'secret-import-remove'].includes(endpoint)
         || ['accounts-claude', 'accounts-claude-use', 'accounts-claude-add', 'accounts-claude-remove'].includes(endpoint)

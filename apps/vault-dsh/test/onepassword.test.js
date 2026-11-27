@@ -258,9 +258,12 @@ test('the mounted v1 service dispatches explicitly, locks the previous provider 
   try {
     const enabled = await ctx.plugin(plugin)
     const service = ctx.get('secretSources')
+    const { createVault } = await import('../src/bw/adapter.js')
+    service.register('bitwarden', createVault())
+    service.register('onepassword', createOnePassword())
     const onepassword = { provider: 'onepassword', connection: op.ref.connection, token: op.credential }
     const bitwarden = { connection: bw.connection, password: bw.password }
-    assert.deepEqual(service.providers, ['bitwarden', 'onepassword', 'hashicorp-vault', 'secret-service', 'proton-pass', 'bitwarden-secrets', 'macos-keychain', 'windows-credential'])
+    assert.deepEqual(service.providers, ['bitwarden', 'onepassword'])
     equalPrivate(await service.unlock(bitwarden), ok)
     assert.equal((await service.status()).state, 'unlocked')
     equalPrivate(await service.unlock(onepassword), ok)
@@ -275,6 +278,7 @@ test('the mounted v1 service dispatches explicitly, locks the previous provider 
     await enabled.dispose()
     equalPrivate(await service.read(op.ref), { ok: false, code: 'locked' })
     const enabledAgain = await ctx.plugin(plugin)
+    ctx.get('secretSources').register('onepassword', createOnePassword())
     equalPrivate(await ctx.get('secretSources').status({ provider: 'onepassword' }), { state: 'locked' })
     await enabledAgain.dispose()
   } finally {
@@ -291,6 +295,9 @@ test('failed bw retirement refuses the provider switch before any authenticated 
   try {
     await ctx.plugin(plugin)
     const service = ctx.get('secretSources')
+    const { createVault } = await import('../src/bw/adapter.js')
+    service.register('bitwarden', createVault())
+    service.register('onepassword', createOnePassword())
     equalPrivate(await service.unlock({ connection: bw.connection, password: bw.password }), ok)
     bw.configure({ lock: 'error' })
     const tokenEntry = { provider: 'onepassword', connection: op.ref.connection, token: op.credential }

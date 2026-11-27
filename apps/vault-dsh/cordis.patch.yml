@@ -1,3 +1,9 @@
 - insert:
     - id: vault-dsh
       name: '@automagik/vault-dsh'
+    - id: vault-bitwarden
+      name: '@automagik/vault-dsh/bitwarden'
+      disabled: true
+    - id: vault-bitwarden-secrets
+      name: '@automagik/vault-dsh/bitwarden-secrets'
+      disabled: true

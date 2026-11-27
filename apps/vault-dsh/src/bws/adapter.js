@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createLifecycle, untilAbort } from '../lifecycle.js'
 import { createKeychain, validBlob } from '../keychain/index.js'
 import { tracing } from '../bw/run.js'
@@ -28,6 +29,13 @@ function setRecord(input) {
 }
 export const checkSetToken = input => setRecord(input) !== undefined
 
+export function decodeLegacyToken(blob) {
+  if (!validBlob(blob)) return undefined
+  const value = parse(Buffer.from(blob, 'base64').toString('utf8'))
+  return value?.v === 1 && validToken(value.token) && typeof value.server === 'string'
+    && normalizeServer(value.server) === value.server ? { token: value.token, server: value.server } : undefined
+}
+
 const validId = id => typeof id === 'string' && id.length === 36 && uuid.test(id)
 const timeouts = { version: 4500, list: 10000, read: 10000 }
 const fail = code => ({ ok: false, code })
@@ -39,12 +47,12 @@ function parse(text) {
 }
 
 export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
-  identity, keychain = createKeychain(), run = runBws, timers = globalThis,
+  identity, keychain = createKeychain(), run = runBws, timers = globalThis, managed = false,
 } = {}) {
   const state = createLifecycle({ idleLockMinutes, timers, run, timeouts })
   const { child, invalidate, lifecycle, lock, reads } = state
   const configured = () => identity !== undefined && keychain.available
-  const availability = () => cloudProfile() ? 'cloud' : !configured() ? 'keychain' : undefined
+  const availability = () => cloudProfile() ? 'cloud' : !managed && !configured() ? 'keychain' : undefined
   let activationId
   let keychainUnavailable = false
   let picker
@@ -70,7 +78,9 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
 
   async function request(args, signal, credential, checked, kind = 'list') {
     const result = await child(args, kind, signal, { ...credential, launch: checked.launch })
-    if (result.failure !== undefined || result.code !== 0 || result.stderr !== '') return fail(classify(checked.value, result))
+    if (result.failure !== undefined || result.code !== 0 || result.stderr !== '') {
+      return fail(classify(checked.value, result, { itemGet: args[0] === 'secret' && args[1] === 'get' }))
+    }
     return { ok: true, value: parse(result.stdout) }
   }
 
@@ -79,7 +89,35 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
     if (!result.ok) return result
     if (!Array.isArray(result.value)
       || !result.value.every(row => validId(row?.id) && typeof row.name === 'string')) return fail('unavailable')
-    return { ok: true, projects: result.value.map(({ id, name }) => ({ id, name })) }
+    const organizations = new Set(result.value.map(row => row.organizationId))
+    const [organization] = organizations
+    return { ok: true, projects: result.value.map(({ id, name }) => ({ id, name })),
+      ...(organizations.size === 1 && validId(organization) ? { organization: organization.toLowerCase() } : {}) }
+  }
+
+  function activateMemory({ token, server, signal: caller, verifyOnly = false } = {}) {
+    if (cloudProfile()) return Promise.resolve(fail('cloud'))
+    const record = setRecord({ token, server, connection: provider })
+    if (record === undefined || tracing()) return Promise.resolve(fail('refused'))
+    const closing = invalidate()
+    const signal = caller === undefined ? state.signal : AbortSignal.any([caller, state.signal])
+    return lifecycle(async () => {
+      await closing
+      if (signal.aborted || state.disposed) return fail('locked')
+      const checked = await version(signal)
+      if (!checked.ok || signal.aborted) return signal.aborted ? fail('locked') : checked
+      const result = await projects(signal, record.credential, checked)
+      if (!result.ok || signal.aborted) return signal.aborted ? fail('locked') : result
+      if (result.organization === undefined) return fail('unavailable')
+      const { server } = record.credential
+      const origin = server === 'us' ? 'https://api.bitwarden.com' : server === 'eu' ? 'https://api.bitwarden.eu' : new URL(server).origin
+      const tokenId = createHash('sha256').update(record.credential.token.split('.')[1].toLowerCase()).digest('hex').slice(0, 16)
+      const identity = 'bws:' + origin + '#' + result.organization + '#' + tokenId
+      if (verifyOnly) return { ok: true, identity }
+      activationId = Symbol()
+      state.set({ ...record.credential, organization: result.organization }, identity)
+      return { ok: true, identity }
+    })
   }
 
   function activate({ token, connection, server, signal: caller } = {}, store = false) {
@@ -171,15 +209,20 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
     return answer === undefined || (answer.ok && signal.aborted) ? cancelled() : answer
   }
 
-  function read(ref, { signal } = {}) {
+  function read(ref, { signal, fresh = false } = {}) {
     if (ref?.provider !== provider || !validId(ref.item)) return fail('refused')
     if (ref.field !== 'value') return fail('field')
     return authenticated(ref.connection, signal, async (childSignal, credential, checked) => {
+      if (fresh) {
+        const listed = await projects(childSignal, credential, checked)
+        if (!listed.ok || listed.organization === undefined || listed.organization !== credential.organization) return fail('unavailable')
+      }
       const result = await request(['secret', 'get', ref.item], childSignal, credential, checked, 'read')
-      if (!result.ok) return result
+      if (!result.ok) return fresh && result.code === 'absent' ? { ok: false, code: 'revoked', fresh: true } : result
       const { value } = result
       return validId(value?.id) && value.id.toLowerCase() === ref.item.toLowerCase() && typeof value.value === 'string'
-        ? { ok: true, value: value.value } : fail('unavailable')
+        && (!fresh || value.organizationId?.toLowerCase() === credential.organization)
+        ? { ok: true, value: value.value, ...(fresh ? { fresh: true } : {}) } : fail('unavailable')
     }, true)
   }
 
@@ -211,9 +254,12 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
   }
 
   return {
-    availability, status, unlock: activate, setToken: options => activate(options, true), clearToken,
+    managed, availability, status, activate: activateMemory, unlock: managed ? activateMemory : activate,
+    setToken: managed ? activateMemory : options => activate(options, true),
+    clearToken: managed ? async () => ({ ok: await lock() }) : clearToken,
     lock, retire: lock, read, listItems, prepareQuit: state.dispose,
     get connection() { return state.connection },
+    get identity() { return managed ? state.connection : undefined },
     get activationId() { return state.credential === undefined ? undefined : activationId },
   }
 }
