@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { ensureCli } from '../src/clis/install.js'
 
@@ -93,56 +93,113 @@ const bwArchiveCases = [
   },
 ]
 
+const bwVersion = '2026.10.1'
+const bwBin = 'node_modules/@bitwarden/cli/build/bw.js'
+
+function bwFixture(t, { members, calls, lastCall = 'version', run }) {
+  const home = mkdtempSync(join(tmpdir(), 'managed-vault-cli-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const archive = Buffer.from('fixture bytes for bw package listing')
+  const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
+  const packageName = '@bitwarden/cli'
+  return {
+    home,
+    platform: 'linux',
+    pins: { bw: { version: bwVersion, bin: bwBin } },
+    bwLock: { version: bwVersion, packages: { [packageName]: [`${packageName}@${bwVersion}`, integrity] } },
+    fetch: async () => {
+      calls.push('fetch')
+      return new Response(archive)
+    },
+    runPackageTool: async (_tool, [action, , ...args]) => {
+      calls.push(action)
+      if (action === '-tzf') return { stdout: members.map(([, path]) => path + '\n').join('') }
+      if (action === '-tvzf') return { stdout: members.map(([type, path, suffix = '']) =>
+        `${type}rw-r--r-- 0/0 0 2026-01-01 00:00 ${path}${suffix}\n`).join('') }
+      assert.equal(lastCall, 'version', 'refused members must never reach extraction')
+      assert.equal(action, '-xzf')
+      const target = args[1]
+      assert.deepEqual(args, ['-C', target, '--strip-components', '1', '--no-same-owner', '--no-same-permissions'])
+      writeFileSync(join(target, 'package.json'), JSON.stringify({ name: packageName, version: bwVersion }))
+      mkdirSync(join(target, 'build'))
+      writeFileSync(join(target, 'build', 'bw.js'), 'fixture executable for bw')
+      return { stdout: '' }
+    },
+    run,
+  }
+}
+
 for (const { name, members, lastCall } of bwArchiveCases) {
   test(`managed bw archive ${name}`, async t => {
-    const home = mkdtempSync(join(tmpdir(), 'managed-vault-cli-'))
-    t.after(() => rmSync(home, { recursive: true, force: true }))
-    const archive = Buffer.from('fixture bytes for bw package listing')
-    const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
-    const packageName = '@bitwarden/cli'
-    const version = '2026.10.1'
-    const bin = 'node_modules/@bitwarden/cli/build/bw.js'
     const expectedCalls = ['fetch', '-tzf', '-tvzf', '-xzf', 'version']
     const calls = []
-    const result = await ensureCli('bw', {
-      home,
-      platform: 'linux',
-      pins: { bw: { version, bin } },
-      bwLock: { version, packages: { [packageName]: [`${packageName}@${version}`, integrity] } },
-      fetch: async () => {
-        calls.push('fetch')
-        return new Response(archive)
-      },
-      runPackageTool: async (_tool, [action, , ...args]) => {
-        calls.push(action)
-        if (action === '-tzf') return { stdout: members.map(([, path]) => path + '\n').join('') }
-        if (action === '-tvzf') return { stdout: members.map(([type, path, suffix = '']) =>
-          `${type}rw-r--r-- 0/0 0 2026-01-01 00:00 ${path}${suffix}\n`).join('') }
-        assert.equal(lastCall, 'version', 'refused members must never reach extraction')
-        assert.equal(action, '-xzf')
-        const target = args[1]
-        assert.deepEqual(args, ['-C', target, '--strip-components', '1', '--no-same-owner', '--no-same-permissions'])
-        writeFileSync(join(target, 'package.json'), JSON.stringify({ name: packageName, version }))
-        mkdirSync(join(target, 'build'))
-        writeFileSync(join(target, 'build', 'bw.js'), 'fixture executable for bw')
-        return { stdout: '' }
-      },
+    const options = bwFixture(t, {
+      members, calls, lastCall,
       run: async (launch, args, { cwd }) => {
         calls.push('version')
         assert.deepEqual(args, ['--version'])
-        assert.deepEqual(launch.prefix, [join(cwd, bin)])
+        assert.deepEqual(launch.prefix, [join(cwd, bwBin)])
         assert.equal(existsSync(launch.prefix[0]), true)
-        return { code: 0, stdout: version + '\n', stderr: '' }
+        return { code: 0, stdout: bwVersion + '\n', stderr: '' }
       },
     })
+    const result = await ensureCli('bw', options)
+    const { home } = options
     if (lastCall === 'version') {
       assert.equal(result.ok, true, JSON.stringify(result))
-      assert.deepEqual(result.launch.prefix, [join(home, 'clis', 'bw', version, bin)])
-      assert.equal(readFileSync(join(home, 'clis', 'bw', version, '.installed'), 'utf8'), version)
+      assert.deepEqual(result.launch.prefix, [join(home, 'clis', 'bw', bwVersion, bwBin)])
+      assert.equal(readFileSync(join(home, 'clis', 'bw', bwVersion, '.installed'), 'utf8'), bwVersion)
     } else {
       assert.deepEqual(result, { ok: false, code: 'checksum' })
       assert.deepEqual(readdirSync(join(home, 'clis', 'bw')), [])
     }
     assert.deepEqual(calls, expectedCalls.slice(0, expectedCalls.indexOf(lastCall) + 1))
+  })
+}
+
+const firstRunNotice = dir => `Could not find data file, "${join(dir, 'data.json')}"; creating it instead.\n`
+const bwVersionCases = [
+  { name: 'accepts the exact first-run notice and discards probe data', ok: true },
+  { name: 'refuses unrelated stderr', overrides: () => ({ stderr: 'unexpected stderr\n' }) },
+  { name: 'refuses the first-run notice for another path', overrides: dir => ({ stderr: firstRunNotice(dir + '-other') }) },
+  { name: 'refuses a nonzero exit', overrides: () => ({ code: 1 }) },
+  { name: 'refuses prefixed stdout', overrides: () => ({ stdout: `bw ${bwVersion}\n` }) },
+]
+
+for (const { name, overrides, ok = false } of bwVersionCases) {
+  test(`managed bw version ${name}`, async t => {
+    const calls = []
+    let stage
+    let probeDir
+    let mode
+    const options = bwFixture(t, {
+      members: [['d', 'package'], ['-', 'package/package.json']],
+      calls,
+      run: async (_launch, args, { cwd, appDataDir = cwd }) => {
+        calls.push('version')
+        assert.deepEqual(args, ['--version'])
+        stage = cwd
+        probeDir = appDataDir
+        mode = statSync(probeDir).mode & 0o777
+        writeFileSync(join(probeDir, 'data.json'), '{}')
+        return { code: 0, stdout: bwVersion + '\n', stderr: firstRunNotice(probeDir), ...overrides?.(probeDir) }
+      },
+    })
+    const result = await ensureCli('bw', options)
+    const folder = join(options.home, 'clis', 'bw')
+    assert.deepEqual(calls, ['fetch', '-tzf', '-tvzf', '-xzf', 'version'])
+    if (ok) {
+      assert.equal(result.ok, true, JSON.stringify(result))
+      assert.notEqual(probeDir, stage)
+      assert.equal(dirname(probeDir), dirname(stage))
+      if (process.platform !== 'win32') assert.equal(mode, 0o700)
+      const managed = join(folder, bwVersion)
+      assert.equal(readFileSync(join(managed, '.installed'), 'utf8'), bwVersion)
+      assert.equal(existsSync(join(managed, 'data.json')), false)
+    } else {
+      assert.deepEqual(result, { ok: false, code: 'version' })
+      assert.deepEqual(readdirSync(folder), [])
+    }
+    assert.equal(existsSync(probeDir), false)
   })
 }

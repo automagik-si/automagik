@@ -147,14 +147,25 @@ async function installBw(target, options) {
 
 async function checkVersion(id, target, stage, signal, run) {
   const launch = launchCli(id, target, stage)
-  const result = await run(launch, ['--version'], { signal, cwd: stage })
-  return id === 'bw'
-    ? result.code === 0 && result.stderr === '' && result.stdout.trim() === target.version && supportsBw(target.version)
-    : supportsBws(result) === target.version
+  if (id !== 'bw') {
+    const result = await run(launch, ['--version'], { signal, cwd: stage })
+    return supportsBws(result) === target.version
+  }
+
+  // The first bw invocation creates data.json even for --version.
+  const appDataDir = await mkdtemp(join(dirname(stage), '.version-'))
+  try {
+    const result = await run(launch, ['--version'], { signal, cwd: stage, appDataDir })
+    const notice = `Could not find data file, "${join(appDataDir, 'data.json')}"; creating it instead.\n`
+    return result.code === 0 && (result.stderr === '' || result.stderr === notice)
+      && result.stdout.trim() === target.version && supportsBw(target.version)
+  } finally {
+    await rm(appDataDir, { recursive: true, force: true })
+  }
 }
 
-function runVersion(launch, args, { signal, cwd }) {
-  const parent = { ...process.env, ...(launch.node ? { ELECTRON_RUN_AS_NODE: '1', BITWARDENCLI_APPDATA_DIR: cwd } : {}) }
+function runVersion(launch, args, { signal, cwd, appDataDir }) {
+  const parent = { ...process.env, ...(launch.node ? { ELECTRON_RUN_AS_NODE: '1', BITWARDENCLI_APPDATA_DIR: appDataDir } : {}) }
   return runSensitive(args, { timeout: 15000, sensitive: false, signal }, () => launch, { parent, cwd })
 }
 
