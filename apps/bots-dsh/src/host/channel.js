@@ -375,7 +375,7 @@ export function install(rt) {
     learning: rt.learningView(),
     learningSettled: rt.learningSettledView(),
     connectors: rt.connectorsView(),
-    secretSources: rt.secretSourcesView(),
+    secretSources: { ...rt.secretSourcesView(), store: rt.secretStoreView?.() },
     secretSourcesPresent: rt.secretSourcesPresent(),
     capabilityStatuses: rt.capabilityStatusesView(),
     ...rt.extended.live(),
@@ -1141,7 +1141,7 @@ export function install(rt) {
         case 'secret-source-clear':
         case 'secret-source-detail':
           await rt.load()
-          return ok(await rt.secretEndpoint(endpoint, body))
+          return ok(await rt.settingsSecretEndpoint(endpoint, body))
         case 'connector-connect':
         case 'connector-disconnect':
         case 'connector-retry':
@@ -1773,7 +1773,7 @@ export function install(rt) {
       }
       const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || VOICE_ACTIONS.has(endpoint) || keyringDetail
         || ['automations-entry', 'accounts-codex'].includes(endpoint)
-        || endpoint === 'secret-source-detail'
+        || ['secret-source-detail', 'secret-import', 'secret-import-update', 'secret-import-remove'].includes(endpoint)
         || ['accounts-claude', 'accounts-claude-use', 'accounts-claude-add', 'accounts-claude-remove'].includes(endpoint)
         || ['role-settings', 'role-settings-set'].includes(endpoint)
         || ['agent-access', 'agent-token-create', 'agent-token-revoke'].includes(body?.endpoint)

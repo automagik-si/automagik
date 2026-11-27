@@ -731,7 +731,11 @@ When a Bot needs an API key, token or password, it calls `request_secret`, and a
 - **Use**: the value goes into the Bot's shell environment as `DSH_SECRET_<NAME>` (`$DSH_SECRET_NAME` in bash, `$env:DSH_SECRET_NAME` in PowerShell). `list_secrets` lists the names a Bot can use. An MCP capability can also take `$DSH_SECRET_<NAME>` in its env, its headers and its URL (path or query); in the URL the value is URL-encoded. Use headers when the server accepts them.
 - **Masking**: before a tool result is saved and before each request goes to the model, every copy of a secret value that the redactor recognizes is replaced with `[secret:<NAME>]`.
 - **Manage**: Settings → Secrets lists every secret by name, purpose, the Bot that asked and the last use. You can change who may use it, replace the value, delete it or add one. Deleting a Bot removes it from every secret.
-- **Storage**: `<DSH_HOME>/bot/secrets.json`, file mode 600, written atomically. Values are never in `state.json` or logs.
+- **Storage**: typed keys and Bitwarden copies use `<DSH_HOME>/bot/secret-store.json`, encrypted and written atomically. The team key is in the system keychain when available. Otherwise Settings warns that the team folder also holds a private `secret-store-key` file, which is weaker. The old `secrets.json` is removed after the encrypted migration is verified. Settings names unresolved entries so you can save or delete them again. Older app versions cannot read the encrypted secrets.
+
+In the desktop window, unlock Bitwarden under **Vault**, then use **Import from Bitwarden** to select individual item fields. Copies start with no Bot access unless you choose Bots. You can allow a Bot later on its usual secret card. **Update** requires a fresh Bitwarden sync. It refreshes the source's copies and withdraws items or fields confirmed missing. A locked or offline vault leaves the copies as they were. **Remove** withdraws all copies from that source even if Bitwarden is locked. An imported value can only be changed at its source, then refreshed with **Update**.
+
+A copied team gets a new encryption key when imported through the app. A manual folder copy can share the source team's key. If the system keychain locks while the app runs, saved secrets can keep working until the next key acquisition, including after restart or when Vault reconnects. The Bot team's shell bridge works with DSH native, Claude Code and Codex when they use the DSH shell. Antigravity has no bridge for these secrets.
 
 HashiCorp Vault uses a supported Vault CLI to browse KV v1 and v2 mounts. In local Settings › Secrets › Vault, connect with the server address, token and optional namespace. Enter them again after restarting. The mapping binds to the address and namespace through a hash, and replacement cancels pending approvals and grants. Reads assume a direct Vault server or a non-caching Vault Proxy that forwards the supplied token. Caching cannot be detected. The CLI uses OS TLS trust with no forward proxy, custom CA or redirect support. Before rolling back to a Bot team version that predates this provider, remove the HashiCorp Vault mappings.
 
@@ -798,7 +802,10 @@ Files in `ui/`:
 | `browser-downloads/` | A folder per Bot that its browser may also upload from |
 | `update.json` | Left by an update that reinstalled the plugin, for the start that follows it |
 | `workspace` | The team workspace: the working folder of every Bot without one of its own (`config.workspace` changes it) |
-| `secrets.json` | Saved secrets. Treat backups of it like passwords. |
+| `secret-store.json` | Encrypted typed secrets and imported copies. |
+| `secret-store-key` | Team encryption key when the system keychain is unavailable. Keep it private. |
+| `secret-store-pending.json` | Pending restrictions and store generation information. |
+| `secrets.json` | Legacy secrets and any unresolved migration entries. Treat old backups like passwords. |
 | `omni.json` | The Omni this UI is linked to (kept by the channels plugin): its URL and the key pairing minted (0600). Treat backups of it like passwords. |
 | `logs/diagnostics.jsonl` | Recent errors and warnings, with keys, tokens, saved secrets and the home folder removed. It moves to `diagnostics.jsonl.1` past 1 MB. Safe to delete. |
 

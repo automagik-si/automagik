@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 import { adapters } from '../src/host/im/platforms/index.js'
 import { install as installIm } from '../src/host/im/index.js'
@@ -618,16 +619,16 @@ test('im-add keeps secrets out of state, im-remove deletes them and the runtime 
   const one = s.rt.state.im.connections[conn.id]
   const secretNames = Object.values(one.secrets)
   assert.equal(secretNames.length, 1)
-  const saved = JSON.parse((await import('node:fs')).readFileSync(join(s.home, 'secrets.json'), 'utf8'))
-  assert.equal(saved.secrets[0].name, secretNames[0])
-  assert.deepEqual(saved.secrets[0].scope, [])
+  const storage = createSecretStore(s.home, { service: () => undefined })
+  const saved = [...storage.view(storage.snapshot()).rows.values()]
+  assert.equal(saved[0].name, secretNames[0])
+  assert.deepEqual(saved[0].scope, [])
   const view = s.rt.imView()
   assert.equal(view.connections[0].id, conn.id)
   assert.ok(!JSON.stringify(view).includes('tok-1234'))
   await s.rt.imEndpoint('im-remove', { id: conn.id })
   assert.equal(s.rt.state.im.connections[conn.id], undefined)
-  const after = JSON.parse((await import('node:fs')).readFileSync(join(s.home, 'secrets.json'), 'utf8'))
-  assert.equal(after.secrets.length, 0)
+  assert.equal(storage.view(storage.snapshot()).rows.size, 0)
   const { existsSync } = await import('node:fs')
   assert.equal(existsSync(join(s.home, 'im', `${conn.id}.json`)), false)
 })

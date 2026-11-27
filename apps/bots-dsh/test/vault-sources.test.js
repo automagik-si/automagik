@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { keySecretOf, tokenSecretOf } from '../src/host/connectors/catalog.js'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 
 const MAIN = 'primary-fixture'
@@ -75,9 +77,11 @@ async function start(t, home, { service = false, inject = false, services = {} }
   t.after(() => ctx.dispose())
   await rt.load()
   await rt.loadSecrets()
-  const call = async (endpoint, payload = {}) => (await route.fetch(new Request('http://localhost/api/omni-ui', {
+  const request = async (endpoint, payload = {}) => (await route.fetch(new Request('http://localhost/api/omni-ui', {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
+  const call = (endpoint, payload = {}) => request(endpoint,
+    ['secret-set', 'secret-allow', 'secret-update', 'secret-delete'].includes(endpoint) ? { store: rt.secretStoreView(), ...payload } : payload)
   const view = async payload => {
     const answer = await call('state', payload)
     assert.equal(answer.ok, true, JSON.stringify(answer.error))
@@ -325,7 +329,9 @@ test('failed typed deletion followed by queued mapping set checks the typed file
   const home = tempHome(t)
   setTyped(home, [typed(NAME, fresh())])
   const h = await start(t, home, { service: true })
-  const path = join(home, 'secrets.json')
+  const path = join(home, 'secret-store.json')
+  for (let attempt = 0; attempt < 100 && (!existsSync(path) || existsSync(join(home, 'secrets.json'))); attempt++) await delay(10)
+  assert.equal(existsSync(join(home, 'secrets.json')), false)
   const before = readFileSync(path)
   await intercept(t, fsPromises, 'rename', failRenameTo(path), async () => {
     const removal = h.rt.secretEndpoint('secret-delete', { name: NAME })
@@ -429,7 +435,8 @@ test('disconnect retains an unmapped held credential and removes a dual credenti
   assert.equal(h.rt.secretStored(heldName), false)
   assert.equal(h.rt.secretStored(dualName), true)
   assert.equal((await h.call('connector-disconnect', { id })).ok, true)
-  const keys = JSON.parse(readFileSync(join(home, 'secrets.json'), 'utf8')).secrets
+  const storage = createSecretStore(home, { service: () => undefined })
+  const keys = [...storage.view(storage.snapshot()).rows.values()]
   assert.deepEqual(keys.map(row => row.name), [heldName])
   assert.equal(h.rt.secretSourceReason(dualName), off(dualName))
 })

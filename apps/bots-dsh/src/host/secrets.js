@@ -1,5 +1,4 @@
-// Secrets: keys the user types into a card for a Bot. A value lives only in
-// secrets.json (mode 600) and in this process; Bots use it as $DSH_SECRET_<NAME> in
+// Secrets are sealed in the team store and opened in this process. Bots use them as $DSH_SECRET_<NAME> in
 // their shell, tool results lose it before they are saved, and every model request
 // has it replaced by [secret:<NAME>] before it leaves.
 import { createHash, randomUUID } from 'node:crypto'
@@ -11,7 +10,10 @@ import { isAbsolute, join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { GITHUB_TOKEN_DAYS, GITHUB_WORK, cleanGitHubWork, githubPermissions, isGitHubTokenName } from '../shared/github-token.js'
-import { replaceFile } from './files.js'
+import { replaceFile, syncDirectory } from './files.js'
+import { windowEndpoint } from './extend.js'
+import { fromWindow } from './desktop-window.js'
+import { bitwardenCopyRef, copySourceId, createSecretStore, inventoryLegacy, mergeLegacy, secretsChanged, writePrivate } from './secret-store.js'
 import { output } from './tools.js'
 import { envSecretOf } from './connectors/catalog.js'
 import { credentialParts } from './connectors/credential-fields.js'
@@ -817,12 +819,30 @@ export function install(rt) {
   let savedRedactionEntries = []
   let outputRedaction
   let refreshEnv = () => {}
+  let learningScrub
   let stopped = false
+  let storeState
+  let storeUnavailable = new Set()
+  let legacyInventory
+  let legacyConflict = new Set()
+  let storeBlocked = false
+  let backupStamp
+  const restrictedLocally = new Map()
+  const inFlight = new Set()
+  const retired = new Map()
+  const storage = createSecretStore(home, {
+    service: () => secretSources,
+    canWrite() {
+      const reader = rt.readOnly()
+      if (stopped || reader !== undefined || !rt.holdsLock()) throw refusal(reader ?? 'This host cannot save the Bot team.')
+    },
+  })
 
-  const redactorForOutput = () => {
+  const redactorForOutput = token => {
     const connectorFields = Object.entries(state.connectors ?? {}).map(([id, saved]) => [id, saved?.custom?.headers, saved?.custom?.env])
     const connectorKey = JSON.stringify(connectorFields)
-    if (outputRedaction !== undefined && outputRedaction.connectorKey === connectorKey) return outputRedaction.redact
+    const retiredEntries = [...retired.values()].filter(entry => token === undefined || entry.tokens.has(token))
+    if (retiredEntries.length === 0 && outputRedaction?.connectorKey === connectorKey) return outputRedaction.redact
     // Credential-like connector fields are only used to mask tool and model output.
     const entries = []
     for (const [id, headers, env] of connectorFields) {
@@ -835,8 +855,9 @@ export function install(rt) {
         }
       }
     }
+    entries.push(...retiredEntries)
     const mask = entries.length > 0 ? redactor([...savedRedactionEntries, ...entries]) : savedRedactionEntries.length > 0 ? redact : undefined
-    outputRedaction = { connectorKey, redact: mask }
+    if (retiredEntries.length === 0) outputRedaction = { connectorKey, redact: mask }
     return mask
   }
 
@@ -846,6 +867,14 @@ export function install(rt) {
       if (entry !== undefined && !dualValues.has(entry.value)) dualValues.set(entry.value, name)
     }
     const entries = [...secrets.values()]
+    if (inFlight.size > 0) {
+      for (const { name, value } of savedRedactionEntries) {
+        if (secrets.get(name)?.value === value) continue
+        const entry = retired.get(value) ?? { name, value, tokens: new Set() }
+        for (const token of inFlight) entry.tokens.add(token)
+        retired.set(value, entry)
+      }
+    }
     for (const [value, name] of dualValues) {
       if (secrets.get(name)?.value !== value) entries.push({ name, value })
     }
@@ -854,24 +883,31 @@ export function install(rt) {
     savedRedactionEntries = entries
     outputRedaction = undefined
     refreshEnv()
-    return rt.secretsChanged?.()
+    learningScrub = rt.secretsChanged?.()
+    void learningScrub?.catch(() => {})
   }
 
   // Error messages from JSON.parse quote the file, so only the code or name is logged.
   const reason = error => error?.code ?? error?.name ?? 'error'
-  const unavailable = name => sourcesBroken || sources.has(name)
+  const unavailable = name => sourcesBroken || sources.has(name) || storeBlocked || storeUnavailable.has(name) || legacyConflict.has(name)
   const sourceReason = (name) => {
     if (sourcesBroken) return brokenSources
     if (!sources.has(name)) return undefined
-    if (secrets.has(name)) return dualSource(name)
+    if (hasStored(name)) return dualSource(name)
     return sourcesPresent
       ? `${name} comes from a vault, and this version of the Bot team cannot use vault secrets yet.`
       : `${name} is unavailable because the vault plugin is off.`
   }
-  const secretHeldReason = name => sourceReason(name) ?? (held(secrets.get(name)) ? heldReason(name) : undefined)
+  const storedReason = name => storeBlocked || storeUnavailable.has(name) || legacyConflict.has(name)
+    ? `${name} is unavailable. Check Settings › Secrets.` : undefined
+  const secretHeldReason = name => sourceReason(name) ?? storedReason(name) ?? (held(secrets.get(name)) ? heldReason(name) : undefined)
   const refuseTypedWrite = (name) => {
-    if (unavailable(name)) throw refusal(sourcesBroken ? brokenSources : mappedWrite(name))
+    if (sourcesBroken || sources.has(name)) throw refusal(sourcesBroken ? brokenSources : mappedWrite(name))
+    if (storeState?.doc?.items[name]?.source && storeState.doc.items[name].source !== 'typed' && !legacyConflict.has(name)) {
+      throw refusal('This secret is a copy from Bitwarden. Change it there and press Update.')
+    }
   }
+  const hasStored = name => secrets.has(name) || Object.hasOwn(storeState?.doc?.items ?? {}, name) || legacyInventory?.rows.has(name) === true
   function advanceCredentialGeneration() {
     const previous = credentialGeneration
     credentialGeneration = new AbortController()
@@ -886,12 +922,14 @@ export function install(rt) {
   function attachVault(service) {
     if (service === undefined) return
     if (secretSources !== service) {
+      storage.clear()
       cancelTypedGateEntry(windowsCredential)
       advanceCredentialGeneration()
       credentialSelection = service.providerSelection
     }
     secretSources = service
     sourcesPresent = true
+    queueMicrotask(queueStoreMaintenance)
     // Keep the handoff on the host once a grant can be issued, even if the adapter
     // later goes away. An existing grant still consumes and refuses the next attempt.
     if (!vaultExecutionInstalled) {
@@ -909,6 +947,9 @@ export function install(rt) {
         advanceCredentialGeneration()
         secretSources = undefined
         sourcesPresent = false
+        storage.clear()
+        loaded = null
+        void loadSecrets()
       })
     })
   } else attachVault(ctx.get?.('secretSources'))
@@ -976,17 +1017,30 @@ export function install(rt) {
   // mapping bytes and the team's revision stay the same.
   function typedFileStamp() {
     try {
-      const { dev, ino, size, mtimeNs } = statSync(path, { bigint: true })
-      return `${dev}:${ino}:${size}:${mtimeNs}`
+      const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true })
+      return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`
     } catch (error) { return reason(error) }
   }
 
   const loadSecrets = () => {
-    const first = readSourceFile()
-    if (loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
-      || sourcesBroken || !sameSourceFile(sourcesSnapshot, first)
-      || (sources.size > 0 && typedStamp !== typedFileStamp())) loaded = readSecrets(first)
+    refreshSecrets()
+    const base = storeState
+    if (base?.valid && base.doc?.keyStore === 'keychain' && !base.doc.keyDelete && storeUnavailable.size > 0) {
+      return storage.acquire(base).then(() => refreshSecrets(true)).catch(() => {})
+    }
     return loaded
+  }
+
+  function refreshSecrets(force = false) {
+    let base
+    try { base = storage.snapshot() } catch {}
+    const first = readSourceFile()
+    if (force || loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
+      || sourcesBroken || !sameSourceFile(sourcesSnapshot, first) || base?.stamp !== storeState?.stamp
+      || base?.valid !== storeState?.valid || typedStamp !== typedFileStamp()) {
+      readSecrets(first, base)
+      loaded ??= Promise.resolve()
+    }
   }
 
   function readTypedFile() {
@@ -994,7 +1048,7 @@ export function install(rt) {
     try {
       contents = readFileSync(path, 'utf8')
     } catch (error) {
-      if (error?.code === 'ENOENT') return { entries: [] }
+      if (error?.code === 'ENOENT') return { entries: [], missing: true }
       const code = reason(error)
       rt.warn('ds-bot: unreadable secrets file %s (%s)', path, code)
       return { error: code }
@@ -1008,11 +1062,15 @@ export function install(rt) {
     if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.secrets)) {
       // A file that is not a secrets file is kept aside, like a broken state.json, then
       // the store goes on with an empty one.
+      const stamp = typedFileStamp()
       const backup = `${path}.broken-${Date.now()}`
+      if (backupStamp === stamp || rt.readOnly() !== undefined) return { entries: [], malformed: true }
       try {
         copyFileSync(path, backup)
+        chmodSync(backup, 0o600)
+        backupStamp = stamp
         rt.warn('ds-bot: unreadable secrets file %s; backed up as %s', path, backup)
-        return { entries: [] }
+        return { entries: [], malformed: true }
       } catch (error) {
         rt.warn('ds-bot: unreadable secrets file %s; backup failed: %s', path, error)
         return { error: reason(error) }
@@ -1021,32 +1079,9 @@ export function install(rt) {
     return { entries: parsed.secrets, valid: true }
   }
 
-  function collectTyped(entries) {
-    const rows = new Map()
-    const heldNames = []
-    for (const entry of entries) {
-      if (!SECRET_NAME.test(entry?.name ?? '') || typeof entry.value !== 'string') continue
-      // Named, not silently dropped: the entry stays in the map (and the file) but is used
-      // nowhere until a value of at least MIN_VALUE characters is saved.
-      if (held(entry)) heldNames.push(entry.name)
-      rows.set(entry.name, {
-        name: entry.name,
-        value: entry.value,
-        purpose: typeof entry.purpose === 'string' ? entry.purpose : '',
-        scope: entry.scope === 'all' ? 'all' : Array.isArray(entry.scope) ? entry.scope.filter(id => typeof id === 'string') : 'all',
-        ...(typeof entry.session === 'string' && entry.session !== '' ? { session: entry.session } : {}),
-        requestedBy: typeof entry.requestedBy === 'string' ? entry.requestedBy : null,
-        createdAt: Number(entry.createdAt) || Date.now(),
-        updatedAt: Number(entry.updatedAt) || Date.now(),
-        ...(Number.isFinite(entry.lastUsedAt) ? { lastUsedAt: entry.lastUsedAt } : {}),
-      })
-    }
-    return { rows, heldNames }
-  }
-
   // A shell resolves synchronously. Read around the typed file and retry once if
   // another host changes the mapping, before publishing either store.
-  const readSecrets = async (first) => {
+  function readSecrets(first, base) {
     const readOnly = rt.readOnly() !== undefined
     let stamp = typedFileStamp()
     let typed = readTypedFile()
@@ -1058,21 +1093,43 @@ export function install(rt) {
       last = readSourceFile()
     }
     const mapping = sameSourceFile(first, last) ? parseSources(last) : { error: 'CHANGED_DURING_READ' }
-    const next = typed.error === undefined ? collectTyped(typed.entries) : undefined
+    const inventory = typed.valid ? inventoryLegacy(typed.entries) : undefined
+    const opened = base ? storage.view(base) : { rows: new Map(), unavailable: new Set() }
+    const alongsideStore = base?.doc !== undefined || (base && base.stageStamp !== 'missing')
+    const merge = inventory === undefined ? undefined : mergeLegacy(inventory, opened.rows, opened.unavailable)
+    const next = alongsideStore ? opened.rows : inventory?.rows ?? new Map()
     if (mapping.error !== undefined && (sourcesBroken !== mapping.error || !sameSourceFile(sourcesSnapshot, last))) {
       rt.warn('ds-bot: unreadable vault mapping file (%s)', mapping.error)
     }
-    if (typed.valid && !readOnly) try { chmodSync(path, 0o600) } catch {}
     loadedReadOnly = readOnly
     typedStamp = stamp
     blocked = typed.error
     sourcesSnapshot = last
     sourcesBroken = mapping.error ?? false
     sources = mapping.rows ?? new Map()
-    if (next !== undefined) {
-      secrets = next.rows
-      reportHeld(next.heldNames)
+    storeState = base
+    legacyInventory = inventory
+    legacyConflict = merge?.unresolved ?? new Set()
+    storeUnavailable = opened.unavailable
+    storeBlocked = !base?.valid || alongsideStore && (base.stageStamp !== 'missing' || typed.malformed
+      || typed.error !== undefined || inventory?.unidentified) || typedFileStamp() !== stamp
+    if (alongsideStore) {
+      for (const [name, row] of merge?.rows ?? []) if (row !== opened.rows.get(name)) storeUnavailable.add(name)
     }
+    for (const [name, restriction] of restrictedLocally) {
+      const row = next.get(name)
+      if (row === undefined || row.rowId !== restriction.rowId || restriction.teamTag !== base?.teamTag) continue
+      if (restriction.remove) next.delete(name)
+      else if (restriction.session !== undefined && restriction.session === row.session) {
+        const { session, ...rest } = row
+        next.set(name, { ...rest, scope: [] })
+      } else if (restriction.scope !== undefined && restriction.scope !== 'all') {
+        const scope = row.scope === 'all' ? restriction.scope : row.scope.filter(botId => restriction.scope.includes(botId))
+        next.set(name, { ...row, scope })
+      }
+    }
+    secrets = next
+    reportHeld([...next.values()].filter(held).map(row => row.name))
     changed()
   }
 
@@ -1104,9 +1161,82 @@ export function install(rt) {
     writing = job.catch(error => rt.warn('ds-bot: secrets write failed (%s)', reason(error)))
     return job
   }
-  // Resolves once secrets.json holds the current map; rejects when the write failed.
-  const persist = () => blocked !== undefined ? Promise.reject(blockedWrite(blocked))
-    : writeStore(path, JSON.stringify({ version: 1, secrets: [...secrets.values()] }, null, 2), () => { typedStamp = typedFileStamp() })
+  function legacyFence(stamp = typedStamp) {
+    return () => { if (typedFileStamp() !== stamp) throw secretsChanged() }
+  }
+
+  function publicationFence() {
+    const legacy = legacyFence()
+    const mapping = sourcesSnapshot
+    return () => {
+      legacy()
+      if (!sameSourceFile(mapping, readSourceFile())) throw secretsChanged()
+    }
+  }
+
+  async function clearLegacy(base, remaining, check) {
+    if (!legacyInventory || remaining.length === legacyInventory.entries.length && remaining.length > 0) return
+    if (remaining.length > 0) {
+      await writePrivate(path, JSON.stringify({ version: 1, secrets: remaining }), () => storage.check(base, check))
+    } else {
+      storage.check(base, check)
+      await unlink(path)
+      await syncDirectory(home)
+    }
+  }
+
+  async function draftRows(base, { person = false } = {}) {
+    const check = publicationFence()
+    storage.check(base, check)
+    if (blocked !== undefined) throw blockedWrite(blocked)
+    await storage.acquire(base, { force: person })
+    storage.check(base, check)
+    refreshSecrets(true)
+    const opened = storage.view(base)
+    if (opened.unavailable.size > 0) throw refusal(base.doc?.keyStore === 'keychain'
+      ? 'Unlock the system keychain and try again.' : 'The encrypted secrets could not be read. Restore the matching store and key and reload.')
+    for (const [name, row] of opened.rows) {
+      if (restrictedLocally.has(name) && !secrets.has(name)) opened.rows.delete(name)
+      else if (restrictedLocally.has(name) && secrets.get(name)?.rowId === row.rowId) opened.rows.set(name, secrets.get(name))
+    }
+    const inventory = legacyInventory
+    return { check, inventory, ...(inventory ? mergeLegacy(inventory, opened.rows, opened.unavailable)
+      : { rows: opened.rows, remaining: [], decisions: new Map() }) }
+  }
+
+  async function saveDraft(base, draft, { resolved, person, sources: copiedSources } = {}) {
+    const next = await storage.save(base, draft.rows, { extra: draft.check, promote: person, sources: copiedSources })
+    await clearLegacy(next, resolved === undefined ? draft.remaining : draft.remaining.filter(entry => entry?.name !== resolved), draft.check)
+    if (resolved !== undefined) restrictedLocally.delete(resolved)
+    refreshSecrets(true)
+    for (const [name, decision] of draft.decisions) await auditStore('migration', name, 'typed', decision)
+    return next
+  }
+
+  function queueStoreMaintenance() {
+    if (stopped) return
+    void rt.load().then(() => mutate(async () => {
+      await loadSecrets()
+      if (!storeState?.valid || rt.readOnly() !== undefined || !rt.holdsLock()) return
+      await storage.maintain(storeState)
+      refreshSecrets(true)
+      if (secretSources === undefined || !legacyInventory || legacyInventory.unidentified || blocked !== undefined) return
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const base = storeState
+          const draft = await draftRows(base)
+          if (draft.remaining.length === legacyInventory.entries.length && draft.remaining.length > 0) break
+          await saveDraft(base, draft)
+          break
+        } catch (error) {
+          if (attempt !== 0 || error.message !== secretsChanged().message) throw error
+          refreshSecrets(true)
+          if (!legacyInventory) break
+        }
+      }
+    })).catch(error => rt.warn('ds-bot: encrypted secrets maintenance deferred (%s)', reason(error)))
+  }
+
   const persistSources = (rows, check) => {
     const bytes = Buffer.from(JSON.stringify({ version: 1, sources: Object.fromEntries(rows) }, null, 2))
     return writeStore(sourcesPath, bytes, () => { sourcesSnapshot = { bytes } }, check)
@@ -1117,11 +1247,14 @@ export function install(rt) {
     if (!anonymousRefusal && (typeof name !== 'string' || !SECRET_NAME.test(name))) {
       return Promise.reject(new Error('Invalid vault audit name.'))
     }
-    const line = JSON.stringify({
+    return writeVaultAudit({
       time: Date.now(), name, botId, consumer: 'shell',
       ...(typeof commandDigest === 'string' && /^[0-9a-f]{64}$/.test(commandDigest) ? { commandDigest } : {}),
       decision, result,
-    }) + '\n'
+    })
+  }
+  function writeVaultAudit(record) {
+    const line = JSON.stringify(record) + '\n'
     const check = () => {
       if (!rt.holdsLock()) throw refusal(rt.readOnly() ?? 'This host cannot record vault activity.')
     }
@@ -1156,14 +1289,32 @@ export function install(rt) {
   const auditVault = (entry, decision, result) => rt.holdsLock()
     ? appendVaultAudit(entry, decision, result).catch(() => {})
     : Promise.resolve()
+  const auditStore = (consumer, name, source, decision) => rt.holdsLock()
+    ? writeVaultAudit({ time: Date.now(), consumer, name, ...(consumer === 'import' ? { sourceId: source } : { source }), decision }).catch(() => {})
+    : Promise.resolve()
 
   let usedTimer = null
+  const lastUses = new Map()
   const noteUsed = () => {
     if (usedTimer !== null) return
     usedTimer = setTimeout(() => {
       usedTimer = null
       if (loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined) return
-      void persist().then(() => rt.save()).catch(() => {})
+      void mutate(async () => {
+        await loadSecrets()
+        if (!storeState?.doc || storeState.doc.keyDelete) return
+        const base = storeState
+        const view = storage.view(base)
+        if (view.unavailable.size > 0) return
+        for (const [name, used] of lastUses) {
+          const row = view.rows.get(name)
+          if (row?.rowId === used.rowId) view.rows.set(name, { ...row, lastUsedAt: used.time })
+        }
+        lastUses.clear()
+        await storage.save(base, view.rows, { extra: publicationFence() })
+        refreshSecrets(true)
+        await rt.save()
+      }).catch(() => {})
     }, USED_SAVE_MS)
     usedTimer.unref?.()
   }
@@ -1197,7 +1348,8 @@ export function install(rt) {
   }
   const stillListed = (botId, request) => state.secretRequests?.[botId]?.includes(request) === true
   const vaultAuditOf = (botId, request) => vaultRequests.get(request.id) ?? { botId, name: request.name }
-  const mappingFor = name => sourcesBroken || secrets.has(name) ? undefined : sources.get(name)
+  const mappingFor = name => unavailableForMapping(name) ? undefined : sources.get(name)
+  const unavailableForMapping = name => sourcesBroken || hasStored(name) || legacyConflict.has(name) || storeBlocked
   // Keep the service instance and token captured when the request was made.
   const providerGateOf = (service, provider) => ({ service, provider,
     token: provider === GNOME_PROVIDER_ID ? gateOf(service) : service?.providerBinding?.(provider) })
@@ -1279,10 +1431,9 @@ export function install(rt) {
   }
 
   async function commit(notes) {
-    const learningScrub = changed()
-    await persist()
+    const cleanup = learningScrub
     await rt.save()
-    await learningScrub
+    await cleanup
     for (const [botId, text] of notes) await tell(botId, text)
   }
 
@@ -1315,11 +1466,30 @@ export function install(rt) {
     updatedAt: secret.updatedAt,
     ...(secret.lastUsedAt !== undefined ? { lastUsedAt: secret.lastUsedAt } : {}),
     ...(held(secret) ? { held: true } : {}),
+    ...(secret.source && secret.source !== 'typed' ? { importedFrom: secret.source } : {}),
   })
   const secretsView = () => [...secrets.values()].sort((a, b) => a.name.localeCompare(b.name)).map(secretView)
+  const viewProof = base => ({ ...storage.clientProof(base), storeRev: hash([base.storeRev, typedStamp]) })
+  function secretStoreView() {
+    const doc = storeState?.doc
+    return {
+      ...(storeState?.valid ? viewProof(storeState) : {}),
+      keyStore: doc?.keyStore,
+      keyUnavailable: Boolean(storeBlocked || doc?.keyStore === 'keychain' && storeUnavailable.size > 0),
+      conflicts: [...legacyConflict].sort(),
+      unavailable: [...storeUnavailable].sort().map(name => {
+        const entry = doc?.items[name]
+        const source = entry?.source
+        const scope = entry?.scope === 'all' ? 'all' : Array.isArray(entry?.scope) ? entry.scope.filter(id => rt.botOf(id) !== undefined) : []
+        return { name, scope, ...(Object.hasOwn(doc?.sources ?? {}, source) ? { importedFrom: source } : {}) }
+      }),
+      sources: Object.entries(doc?.sources ?? {}).map(([id, { provider, updatedAt }]) => ({ id, provider, updatedAt,
+        count: Object.values(doc.items).filter(row => row?.source === id).length })),
+    }
+  }
   const sourceView = (name, row) => ({
     name, purpose: row.purpose, scope: row.scope, requestedBy: row.requestedBy,
-    createdAt: row.createdAt, updatedAt: row.updatedAt, definedTwice: secrets.has(name),
+    createdAt: row.createdAt, updatedAt: row.updatedAt, definedTwice: hasStored(name),
   })
   const secretSourcesView = () => ({
     broken: Boolean(sourcesBroken),
@@ -1454,7 +1624,7 @@ export function install(rt) {
 
   const endpoints = {
     // From a card (requestId) or from the settings page (name).
-    async 'secret-set'(body) {
+    async 'secret-set'(body, base, person) {
       const now = Date.now()
       const notes = []
       if (sourcesBroken) throw refusal(brokenSources)
@@ -1463,13 +1633,21 @@ export function install(rt) {
         const { botId, request } = pendingRequest(body.requestId)
         refuseTypedWrite(request.name)
         const value = cleanValue(body.value)
-        const existing = secrets.get(request.name)
+        const draft = await draftRows(base, { person })
+        const existing = draft.rows.get(request.name)
+        const checked = draft.check
+        draft.check = () => {
+          checked()
+          if (!stillListed(botId, request) || request.status !== 'pending') throw secretsChanged()
+        }
         if (existing?.session !== undefined) throw refusal(sessionOnly(request.name))
         let scope
         if (existing === undefined || request.kind === 'fill') scope = body.scope === 'bot' ? [botId] : 'all'
         else scope = existing.scope === 'all' ? 'all' : [...new Set([...existing.scope, botId])]
-        secrets.set(request.name, {
+        draft.rows.set(request.name, {
           name: request.name,
+          source: 'typed',
+          rowId: existing?.rowId,
           value,
           purpose: existing?.purpose || request.purpose,
           scope,
@@ -1478,6 +1656,7 @@ export function install(rt) {
           updatedAt: now,
           ...(existing?.lastUsedAt !== undefined ? { lastUsedAt: existing.lastUsedAt } : {}),
         })
+        await saveDraft(base, draft, { resolved: request.name, person })
         settle(botId, request, 'saved')
         notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`)])
         reconcile(request.name, notes, request)
@@ -1488,12 +1667,15 @@ export function install(rt) {
       refuseTypedWrite(name)
       const value = cleanValue(body.value)
       if (!SECRET_NAME.test(name)) throw refusal('A name uses capitals, digits, and underscores, and starts with a letter')
-      const existing = secrets.get(name)
+      const draft = await draftRows(base, { person })
+      const existing = legacyConflict.has(name) ? undefined : draft.rows.get(name)
       const scope = body.scope !== undefined ? cleanScope(body.scope) : existing?.scope ?? 'all'
       // A new value keeps a Session's scope; handing the key to Bots goes through secret-update.
       if (existing?.session !== undefined && !forNoBot({ scope })) throw refusal(`${sessionOnly(name)} Change who may use it under Who may use it.`)
-      secrets.set(name, {
+      draft.rows.set(name, {
         name,
+        source: 'typed',
+        rowId: existing?.rowId,
         value,
         purpose: typeof body.purpose === 'string' && body.purpose.trim() !== '' ? body.purpose.trim().slice(0, 300) : existing?.purpose ?? '',
         scope,
@@ -1503,11 +1685,12 @@ export function install(rt) {
         updatedAt: now,
         ...(existing?.lastUsedAt !== undefined ? { lastUsedAt: existing.lastUsedAt } : {}),
       })
+      await saveDraft(base, draft, { resolved: name, person })
       reconcile(name, notes)
       await commit(notes)
-      return secretView(secrets.get(name))
+      return secretView(draft.rows.get(name))
     },
-    async 'secret-allow'(body) {
+    async 'secret-allow'(body, base, person) {
       const found = findRequest(String(body.requestId ?? ''))
       const previous = found?.request
       if (previous?.source === 'vault' && previous.status === 'canceled') {
@@ -1519,14 +1702,24 @@ export function install(rt) {
       }
       const { botId, request } = pendingRequest(body.requestId)
       if (request.source === 'vault') return allowVault(botId, request, body)
-      const unavailableReason = sourceReason(request.name)
+      const unavailableReason = sourceReason(request.name) ?? storedReason(request.name)
       if (unavailableReason !== undefined) throw refusal(unavailableReason)
-      const secret = secrets.get(request.name)
+      const draft = await draftRows(base, { person })
+      const secret = draft.rows.get(request.name)
       if (secret === undefined) throw refusal(`${request.name} is not saved yet`)
       if (held(secret)) throw refusal(heldReason(request.name))
       if (secret.session !== undefined) throw refusal(sessionOnly(request.name))
-      if (!canUse(secret, botId)) secret.scope = [...new Set([...secret.scope, botId])]
+      if (!canUse(secret, botId)) {
+        secret.scope = [...new Set([...secret.scope, botId])]
+        if (base.journal.entries.some(entry => entry.rowId === secret.rowId)) delete secret.rowId
+      }
+      const checked = draft.check
+      draft.check = () => {
+        checked()
+        if (!stillListed(botId, request) || request.status !== 'pending') throw secretsChanged()
+      }
       secret.updatedAt = Date.now()
+      await saveDraft(base, draft, { person })
       settle(botId, request, 'allowed')
       const notes = [[botId, savedNote(request.name, `The user let you use ${request.name}.`)]]
       reconcile(request.name, notes, request)
@@ -1543,28 +1736,39 @@ export function install(rt) {
       await tell(botId, `The user canceled your request for ${request.name}. Do not ask for it again unless the user brings it up; carry on without it, or tell the user what you cannot do without it.`)
       return true
     },
-    async 'secret-update'(body) {
+    async 'secret-update'(body, base, person) {
       const name = normalizeName(body.name)
       const unavailableReason = sourceReason(name)
       if (unavailableReason !== undefined) throw refusal(unavailableReason)
-      const secret = secrets.get(name)
+      const entry = base.doc?.items[name]
+      const candidate = secrets.get(name) ?? entry
+      if (candidate === undefined) throw refusal('No such key')
+      const scope = body.scope === undefined ? candidate.scope : cleanScope(body.scope)
+      const purpose = typeof body.purpose === 'string' ? body.purpose.trim().slice(0, 300) : candidate.purpose
+      if (entry && candidate.session === undefined && purpose === candidate.purpose && Array.isArray(scope)
+        && (candidate.scope === 'all' || Array.isArray(candidate.scope) && scope.every(botId => candidate.scope.includes(botId)))) {
+        await restrictRows(base, [{ name, rowId: entry.rowId, keyId: base.doc.keyId, kind: 'scope', scope }])
+        return secrets.has(name) ? secretView(secrets.get(name)) : { name, scope }
+      }
+      const draft = await draftRows(base, { person })
+      const secret = draft.rows.get(name)
       if (secret === undefined) throw refusal('No such key')
-      if (body.scope !== undefined) secret.scope = cleanScope(body.scope)
+      secret.scope = scope
+      if (body.scope !== undefined && base.journal.entries.some(entry => entry.rowId === secret.rowId)) delete secret.rowId
       // The person who gives the key to Bots ends its Session scope.
       if (!forNoBot(secret)) delete secret.session
-      if (typeof body.purpose === 'string') secret.purpose = body.purpose.trim().slice(0, 300)
+      secret.purpose = purpose
       secret.updatedAt = Date.now()
       const notes = []
+      await saveDraft(base, draft, { person })
       reconcile(secret.name, notes)
       await commit(notes)
       return secretView(secret)
     },
-    async 'secret-delete'(body) {
+    async 'secret-delete'(body, base) {
       const name = normalizeName(body.name)
-      if (!secrets.delete(name)) throw refusal('No such key')
-      const notes = []
-      reconcile(name, notes)
-      await commit(notes)
+      if (!hasStored(name) && !legacyConflict.has(name)) throw refusal('No such key')
+      await removeRows(base, new Set([name]))
       return true
     },
     async 'secret-source-set'(body) {
@@ -1583,7 +1787,7 @@ export function install(rt) {
       // A failed typed write can leave the in-memory store different from disk.
       const typed = readTypedFile()
       if (typed.error !== undefined) throw blockedWrite(typed.error)
-      if (typed.entries.some(entry => entry?.name === name)) {
+      if (typed.entries.some(entry => entry?.name === name) || hasStored(name)) {
         throw refusal(`The name ${name} is already a typed secret. Delete it in Settings › Secrets first, or map the vault item under another name.`)
       }
       if (provider === secretsManager) checkManagerRevision(body)
@@ -1694,14 +1898,212 @@ export function install(rt) {
     mutations = settled
     return job
   }
-  const secretEndpoint = (endpoint, body) => {
+  function reviewedStore(body) {
+    const base = storeState
+    const reviewed = body.store
+    const expected = base?.valid ? viewProof(base) : undefined
+    if (!expected || reviewed?.teamTag !== expected.teamTag || reviewed.storeId !== expected.storeId || reviewed.storeRev !== expected.storeRev) throw secretsChanged()
+    storage.check(base, publicationFence())
+    return base
+  }
+
+  const storeMutations = new Set(['secret-set', 'secret-allow', 'secret-update', 'secret-delete'])
+  function dispatchSecret(endpoint, body, person) {
     const dispatch = async () => {
+      refreshSecrets()
+      const storedMutation = storeMutations.has(endpoint)
+        && !(['secret-set', 'secret-allow'].includes(endpoint) && findRequest(String(body.requestId ?? ''))?.request.source === 'vault')
+      if (!storedMutation) {
+        await loadSecrets()
+        return endpoints[endpoint](body)
+      }
+      const base = person ? reviewedStore(body) : storeState
+      if (!base?.valid) throw secretsChanged()
       await loadSecrets()
-      return endpoints[endpoint](body ?? {})
+      return endpoints[endpoint](body, base, person)
     }
     // This lookup waits on the keyring. A cancel or mapping edit may proceed meanwhile.
     return endpoint === 'secret-source-detail' && vaultRequests.get(String(body?.requestId ?? ''))?.providerGate?.provider === GNOME_PROVIDER_ID
       ? dispatch() : mutate(dispatch)
+  }
+  const secretEndpoint = (endpoint, body = {}) => dispatchSecret(endpoint, body, false)
+  const settingsSecretEndpoint = (endpoint, body = {}) => dispatchSecret(endpoint, body, true)
+
+  function cancelStoredCards(names) {
+    for (const list of Object.values(state.secretRequests ?? {})) {
+      for (const request of list) {
+        if (!names.has(request.name) || request.status !== 'pending' || request.source === 'vault') continue
+        request.status = 'canceled'
+        request.settledAt = Date.now()
+      }
+    }
+  }
+
+  const unsavedRestriction = () => refusal('Not saved; it applies until the app restarts.')
+
+  async function restrictRows(base, entries) {
+    const check = publicationFence()
+    storage.check(base, check)
+    const names = new Set()
+    for (const entry of entries) {
+      names.add(entry.name)
+      restrictedLocally.set(entry.name, { ...entry, teamTag: base.teamTag })
+    }
+    refreshSecrets(true)
+    cancelStoredCards(names)
+    try {
+      await storage.restrict(base, entries, check)
+      for (const name of names) restrictedLocally.delete(name)
+      refreshSecrets(true)
+      await commit([])
+    } catch { throw unsavedRestriction() }
+  }
+
+  async function removeRows(base, names, copiedSources) {
+    const check = publicationFence()
+    storage.check(base, check)
+    if (blocked !== undefined) throw blockedWrite(blocked)
+    for (const name of names) {
+      restrictedLocally.set(name, { teamTag: base.teamTag, rowId: base.doc?.items[name]?.rowId, remove: true })
+    }
+    refreshSecrets(true)
+    cancelStoredCards(names)
+    try {
+      if (base.doc) {
+        const next = await storage.remove(base, names, { sources: copiedSources, extra: check })
+        await clearLegacy(next, legacyInventory?.entries.filter(entry => !names.has(entry?.name)) ?? [], check)
+      } else if (legacyInventory) {
+        const draft = await draftRows(base)
+        for (const name of names) draft.rows.delete(name)
+        draft.remaining = draft.remaining.filter(entry => !names.has(entry?.name))
+        const next = await saveDraft(base, draft)
+        if (draft.rows.size === 0) await storage.remove(next, names)
+      }
+      for (const name of names) restrictedLocally.delete(name)
+      refreshSecrets(true)
+      await commit([])
+    } catch (error) { throw Object.assign(unsavedRestriction(), { code: error?.code }) }
+  }
+
+  const providerErrors = {
+    locked: 'Unlock Bitwarden in Settings and try again.',
+    auth: 'Sign in to Bitwarden again and try again.',
+    stale: 'Bitwarden could not sync. Your saved copies are unchanged.',
+  }
+
+  async function freshCopies(vault, refs, signal) {
+    if (vault?.freshBitwardenRead !== 1 || typeof vault.read !== 'function') throw refusal('Bitwarden fresh reads are unavailable.')
+    if (!refs.every(({ ref }) => bitwardenCopyRef(ref))) throw refusal('Choose a valid Bitwarden item and field.')
+    const reads = []
+    for (const { name, ref } of refs) {
+      if (signal?.aborted || vault !== secretSources) throw secretsChanged()
+      const answer = await Promise.resolve().then(() => vault.read(ref, { fresh: true, signal })).catch(() => undefined)
+      if (signal?.aborted || vault !== secretSources) throw secretsChanged()
+      if (answer?.fresh === true && answer.stale !== true) {
+        if (answer.ok === true && typeof answer.value === 'string' && answer.value.length > 0) {
+          reads.push({ name, ref, value: answer.value })
+          continue
+        }
+        if (answer.ok === false && (answer.code === 'revoked' || answer.code === 'field')) {
+          reads.push({ name, ref, missing: true })
+          continue
+        }
+      }
+      throw refusal(Object.hasOwn(providerErrors, answer?.code) ? providerErrors[answer.code] : 'Bitwarden could not read the selected items.')
+    }
+    return reads
+  }
+
+  async function copies(endpoint, body, signal, proof) {
+    if (!fromWindow(proof)) throw refusal('Open Settings in the desktop window to change Bitwarden copies.')
+    const prepared = await mutate(async () => {
+      refreshSecrets()
+      const base = reviewedStore(body)
+      const vault = secretSources
+      const check = publicationFence()
+      if (endpoint !== 'secret-import') {
+        const source = base.doc?.sources[body.sourceId]
+        if (!Object.hasOwn(base.doc?.sources ?? {}, body.sourceId) || !source) throw refusal('No such Bitwarden source.')
+        const refs = Object.entries(base.doc.items).filter(([, row]) => row?.source === body.sourceId)
+          .map(([name, row]) => ({ name, ref: { provider: source.provider, connection: source.connection, item: row.item, field: row.field } }))
+        if (endpoint === 'secret-import-remove') {
+          const sources = { ...base.doc.sources }
+          delete sources[body.sourceId]
+          await removeRows(base, new Set(refs.map(({ name }) => name)), sources)
+          for (const { name } of refs) await auditStore('import', name, body.sourceId, 'removed')
+          return { done: { removed: refs.length } }
+        }
+        return { base, vault, refs, check, sourceId: body.sourceId, source }
+      }
+      if (sourcesBroken || storeBlocked) throw refusal('Check the saved secrets and try again.')
+      if (!Array.isArray(body.items) || body.items.length === 0) throw refusal('Choose the Bitwarden items to copy.')
+      if (typeof body.connection !== 'string' || body.connection === '') throw refusal('Choose a valid Bitwarden connection.')
+      const source = { provider: 'bitwarden', connection: body.connection }
+      const sourceId = copySourceId(source)
+      const names = new Set()
+      const refs = body.items.map(item => {
+        const name = exactName(item?.name)
+        if (names.has(name) || hasStored(name) || sources.has(name) || legacyConflict.has(name) || legacyInventory?.rows.has(name)) {
+          throw refusal('Choose a name that is not already saved.')
+        }
+        names.add(name)
+        return { name, ref: { ...source, item: item.item, field: item.field }, scope: cleanScope(item.scope ?? []), purpose: purposeOf(item.purpose) }
+      })
+      return { base, vault, refs, check, sourceId, source }
+    })
+    if (prepared.done) return prepared.done
+    const { base, vault, refs, sourceId, source, check } = prepared
+    let reads
+    try { reads = await freshCopies(vault, refs, signal) }
+    catch (error) {
+      for (const { name } of refs) await auditStore('import', name, sourceId, 'refused')
+      throw error
+    }
+    return mutate(async () => {
+      const stillCurrent = () => {
+        if (signal?.aborted || secretSources !== vault) throw secretsChanged()
+        check()
+      }
+      storage.check(base, stillCurrent)
+      const draft = await draftRows(base, { person: true })
+      draft.check = stillCurrent
+      const now = Date.now()
+      const removed = new Set()
+      let copied = 0
+      for (const [index, read] of reads.entries()) {
+        const { name, ref, value } = read
+        if (read.missing) {
+          if (endpoint === 'secret-import-update') { draft.rows.delete(name); removed.add(name) }
+          continue
+        }
+        const current = draft.rows.get(name)
+        if (endpoint === 'secret-import-update' && current?.source !== sourceId) throw secretsChanged()
+        draft.rows.set(name, current ? { ...current, value, updatedAt: now } : {
+          name, value, source: sourceId, item: ref.item, field: ref.field, scope: refs[index].scope, purpose: refs[index].purpose,
+          requestedBy: null, createdAt: now, updatedAt: now, importedAt: now,
+        })
+        copied++
+      }
+      if (copied > 0 || removed.size > 0) {
+        const nextSources = { ...base.doc?.sources }
+        if ([...draft.rows.values()].some(row => row.source === sourceId)) nextSources[sourceId] = { ...source, updatedAt: now }
+        else delete nextSources[sourceId]
+        const next = await saveDraft(base, draft, { person: true, sources: nextSources })
+        if (draft.rows.size === 0) await storage.remove(next, removed, { extra: stillCurrent })
+        refreshSecrets(true)
+        cancelStoredCards(new Set(endpoint === 'secret-import-update' ? refs.map(({ name }) => name) : removed))
+        await commit([])
+      }
+      for (const { name, missing } of reads) {
+        await auditStore('import', name, sourceId, missing ? removed.has(name) ? 'removed' : 'refused'
+          : endpoint === 'secret-import-update' ? 'updated' : 'imported')
+      }
+      return { copied, removed: removed.size, refused: reads.length - copied - removed.size }
+    })
+  }
+
+  for (const endpoint of ['secret-import', 'secret-import-update', 'secret-import-remove']) {
+    windowEndpoint(rt, endpoint, (body, signal, proof) => copies(endpoint, body, signal, proof))
   }
 
   const knownManagerConnection = active => {
@@ -2170,12 +2572,12 @@ export function install(rt) {
   // across secretEndpoint's load await. The existing commit owns durable writes.
   async function deleteSecretIfUnchanged(name, expectedValue) {
     if (stopped || typeof name !== 'string' || !SECRET_NAME.test(name) || typeof expectedValue !== 'string') return false
-    try {
+    return mutate(async () => {
       await loadSecrets()
-      if (stopped || blocked !== undefined || loadedReadOnly || rt.readOnly() !== undefined) return false
-    } catch { return false }
-    if (secrets.get(name)?.value !== expectedValue) return false
-    return endpoints['secret-delete']({ name })
+      if (stopped || blocked !== undefined || loadedReadOnly || rt.readOnly() !== undefined || !storeState?.valid) return false
+      if (secrets.get(name)?.value !== expectedValue) return false
+      return endpoints['secret-delete']({ name }, storeState)
+    })
   }
 
   // Scopes each named secret to one Session, for a Session mount (capabilities.js). A secret
@@ -2183,33 +2585,27 @@ export function install(rt) {
   // one scoped to another Session is refused. The scope is saved, so it outlives a restart.
   // Checks and changes run in one synchronous stretch after loading, so two mounts cannot both
   // take one secret.
-  async function bindSessionSecrets(names, sessionId) {
+  const bindSessionSecrets = (names, sessionId) => mutate(async () => {
     if (typeof sessionId !== 'string' || sessionId === '') throw refusal('Name the Session the secrets are for.')
     await loadSecrets()
-    const bind = []
+    const base = storeState
+    const draft = await draftRows(base)
+    let touched = false
     for (const name of new Set(names)) {
       const unavailableReason = secretHeldReason(name)
       if (unavailableReason !== undefined) throw refusal(unavailableReason)
-      const secret = secrets.get(name)
+      const secret = draft.rows.get(name)
       if (secret === undefined) throw refusal(`No secret named ${name}. Save it in Settings → Secrets for no Bot first.`)
       if (secret.session === sessionId) continue
       if (secret.session !== undefined) throw refusal(`${name} is scoped to another Session.`)
       if (!forNoBot(secret)) throw refusal(`${name} is for ${scopeText(secret.scope)}. A Session's secret is one no Bot may use: in Settings → Secrets, choose Chosen Bots with none picked.`)
-      bind.push(secret)
+      const row = { ...secret, session: sessionId }
+      if (base.journal.entries.some(entry => entry.rowId === row.rowId)) delete row.rowId
+      draft.rows.set(name, row)
+      touched = true
     }
-    if (bind.length === 0) return
-    const readOnly = rt.readOnly()
-    if (readOnly !== undefined) throw refusal(readOnly)
-    for (const secret of bind) secret.session = sessionId
-    try {
-      changed()
-      await persist()
-    } catch (error) {
-      for (const secret of bind) if (secret.session === sessionId) delete secret.session
-      changed()
-      throw error
-    }
-  }
+    if (touched) await saveDraft(base, draft)
+  })
   async function sessionSecretNames(sessionId, { stored = false } = {}) {
     await loadSecrets()
     return [...secrets.values()].filter(secret => canUseInSession(secret, sessionId)
@@ -2217,26 +2613,28 @@ export function install(rt) {
   }
   // Ends the Session scope of each named secret still scoped to that Session: it is no Bot's
   // and no Session's again until a mount scopes it anew.
-  async function releaseSessionSecrets(names, sessionId) {
+  const releaseSessionSecrets = (names, sessionId) => mutate(async () => {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
     await loadSecrets()
-    const released = []
-    for (const name of new Set(names)) {
-      const secret = secrets.get(name)
-      if (secret?.session !== sessionId) continue
-      delete secret.session
-      released.push(secret)
-    }
+    const base = storeState
+    const released = [...new Set(names)].filter(name => {
+      const row = secrets.get(name) ?? base?.doc?.items[name]
+      return row?.session === sessionId && !base.journal.entries.some(entry => entry.kind === 'session'
+        && entry.name === name && entry.rowId === row.rowId && entry.session === sessionId)
+    })
     if (released.length === 0) return false
-    try {
-      changed()
-      await persist()
-    } catch (error) {
-      for (const secret of released) if (secret.session === undefined) secret.session = sessionId
-      changed()
-      throw error
+    if (base.doc) {
+      await restrictRows(base, released.map(name => ({ name, rowId: base.doc.items[name].rowId, keyId: base.doc.keyId, kind: 'session', session: sessionId })))
+    } else {
+      const draft = await draftRows(base)
+      for (const name of released) {
+        const { session, ...row } = draft.rows.get(name)
+        draft.rows.set(name, { ...row, scope: [] })
+      }
+      await saveDraft(base, draft)
     }
     return true
-  }
+  })
 
   // A deleted Bot leaves every list it was on, and its cards go with it.
   const forgetBotSecrets = botId => mutate(async () => {
@@ -2244,16 +2642,15 @@ export function install(rt) {
     for (const request of state.secretRequests?.[botId] ?? []) forgetVaultRequest(request)
     if (state.secretRequests !== undefined) delete state.secretRequests[botId]
     for (const [key, grant] of grants) if (grant.botId === botId) grants.delete(key)
-    let touched = false
-    for (const secret of secrets.values()) {
-      if (Array.isArray(secret.scope) && secret.scope.includes(botId)) {
-        secret.scope = secret.scope.filter(id => id !== botId)
-        touched = true
-      }
-    }
-    if (touched) {
-      changed()
-      await persist().catch(() => {})
+    const base = storeState
+    if (base?.doc) {
+      const removed = Object.entries(base.doc.items).filter(([, row]) => Array.isArray(row?.scope) && row.scope.includes(botId))
+        .map(([name, row]) => ({ name, rowId: row.rowId, keyId: base.doc.keyId, kind: 'scope', scope: row.scope.filter(id => id !== botId) }))
+      if (removed.length > 0) await restrictRows(base, removed).catch(() => {})
+    } else if ([...secrets.values()].some(row => Array.isArray(row.scope) && row.scope.includes(botId))) {
+      const draft = await draftRows(base)
+      for (const row of draft.rows.values()) if (Array.isArray(row.scope)) row.scope = row.scope.filter(id => id !== botId)
+      await saveDraft(base, draft).catch(() => {})
     }
     const next = new Map(sources)
     for (const [name, row] of sources) {
@@ -2286,7 +2683,7 @@ export function install(rt) {
     const session = exec.agent?.session
     const sessionId = session?.header?.id ?? exec.agent?.id
     const check = () => {
-      if (sourcesBroken || secrets.has(name)) return sourceReason(name)
+      if (unavailableForMapping(name)) return sourceReason(name) ?? storedReason(name)
       if (service === undefined || secretSources !== service) return `${name} is unavailable because the vault plugin is off.`
       const mapping = mappingFor(name)
       if (!canUse(mapping, botId)) return outsideScope(name)
@@ -2435,6 +2832,8 @@ export function install(rt) {
       const name = normalizeName(args.name)
       if (!SECRET_NAME.test(name)) return 'Name the key with capitals, digits, and underscores, starting with a letter (for example GITHUB_TOKEN).'
       if (sourcesBroken || sources.has(name)) return requestVault(name, bot.id, args, exec)
+      const unavailableReason = storedReason(name)
+      if (unavailableReason !== undefined) return unavailableReason
       const { work, unknown } = cleanGitHubWork(args.github)
       if (unknown.length > 0) return `Unknown GitHub work: ${unknown.join(', ')}. Pass github with ${Object.keys(GITHUB_WORK).join(', ')}.`
       const stored = secrets.get(name)
@@ -2492,7 +2891,7 @@ export function install(rt) {
       if (sourcesBroken) return brokenSources
       // A Session's secret is never offered to a Bot: not listed here, and a Bot that names it
       // in request_secret is only told it cannot have it. A collision is still reported.
-      const listed = secretsView().filter(secret => secret.session === undefined || sources.has(secret.name))
+      const listed = secretsView().filter(secret => (secret.session === undefined && !unavailable(secret.name)) || sources.has(secret.name))
       for (const [name, row] of sources) if (!secrets.has(name)) listed.push(sourceView(name, row))
       if (listed.length === 0) return 'No keys are saved yet. Ask for one with request_secret.'
       const service = secretSources
@@ -2552,10 +2951,23 @@ export function install(rt) {
   // result (its `content`, `meta`, and `additionalContexts` too), and the registry
   // re-renders a changed success result from its redacted value.
   ctx.on('tools/execute', async function redactToolResult(exec, next) {
-    const result = await next()
-    if (result === null || typeof result !== 'object') return result
-    const mask = redactorForOutput()
-    return mask === undefined ? result : redactDeep(result, mask)
+    const token = {}
+    inFlight.add(token)
+    const sanitize = result => {
+      const mask = redactorForOutput(token)
+      return mask === undefined ? result : redactDeep(result, mask)
+    }
+    try {
+      return sanitize(await next())
+    } catch (error) {
+      throw sanitize(error)
+    } finally {
+      inFlight.delete(token)
+      for (const [value, { tokens }] of retired) {
+        tokens.delete(token)
+        if (tokens.size === 0) retired.delete(value)
+      }
+    }
   })
 
   // Anything that still carries a value (the user pasted it, an earlier part kept it)
@@ -2597,6 +3009,7 @@ export function install(rt) {
       values[envName(secret.name)] = secret.value
       if (command.includes(envName(secret.name))) {
         secret.lastUsedAt = Date.now()
+        if (secret.rowId !== undefined) lastUses.set(secret.name, { time: secret.lastUsedAt, rowId: secret.rowId })
         used = true
       }
     }
@@ -2645,29 +3058,34 @@ export function install(rt) {
 
   ctx.effect(() => {
     void loadSecrets()
+    queueMicrotask(queueStoreMaintenance)
     return () => {
       stopped = true
       grants.clear()
       vaultRequests.clear()
       snapshots.clear()
+      storage.clear()
+      lastUses.clear()
       if (usedTimer !== null) clearTimeout(usedTimer)
     }
   }, 'ds-bot: load secrets')
 
   Object.assign(rt, {
     secretsView,
+    secretStoreView,
     secretSourcesView,
     secretSourcesPresent: () => sourcesPresent,
-    secretStored: name => secrets.has(name) && !held(secrets.get(name)),
-    secretValue: name => (unavailable(name) || held(secrets.get(name)) ? undefined : secrets.get(name)?.value),
-    canUseSecret: (name, botId) => !unavailable(name) && !held(secrets.get(name)) && canUse(secrets.get(name), botId),
-    canUseSecretInSession: (name, sessionId) => !unavailable(name) && !held(secrets.get(name)) && canUseInSession(secrets.get(name), sessionId),
+    secretStored: name => { refreshSecrets(); return hasStored(name) && !held(secrets.get(name)) },
+    secretValue: name => { refreshSecrets(); return unavailable(name) || held(secrets.get(name)) ? undefined : secrets.get(name)?.value },
+    canUseSecret: (name, botId) => { refreshSecrets(); return !unavailable(name) && !held(secrets.get(name)) && canUse(secrets.get(name), botId) },
+    canUseSecretInSession: (name, sessionId) => { refreshSecrets(); return !unavailable(name) && !held(secrets.get(name)) && canUseInSession(secrets.get(name), sessionId) },
     bindSessionSecrets,
     releaseSessionSecrets,
     sessionSecretNames,
     secretHeldReason,
     secretSourceReason: sourceReason,
     secretEndpoint,
+    settingsSecretEndpoint,
     secretServiceDetail: requestId => vaultRequests.get(String(requestId ?? ''))?.providerGate?.provider === GNOME_PROVIDER_ID,
     vaultEndpoint,
     deleteSecretIfUnchanged,

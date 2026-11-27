@@ -9,8 +9,14 @@ import { isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { EDGE_MIN } from '../src/host/secrets.js'
 import { apply } from '../index.js'
 import { canUse, encodeUrlComponent, normalizeName, redactDeep, redactor, SECRET_NAME } from '../src/host/secrets.js'
+import { createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 import { captureWaterfall } from './support/capture-waterfall.js'
+
+function storeRows(home) {
+  const storage = createSecretStore(home, { service: () => undefined })
+  return [...storage.view(storage.snapshot()).rows.values()]
+}
 
 // Test values are random on every run, so a leak can only come from this run.
 const fresh = () => `t-${randomBytes(12).toString('hex')}`
@@ -390,9 +396,15 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
   ctx.connection.fetch.register = (options) => { route = options; return () => {} }
   apply(ctx, { home })
   rt = ctx.provided.get('omniTeam')
-  const call = async (endpoint, payload) => {
+  const request = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/omni-ui', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
+  }
+  const call = async (endpoint, payload) => {
+    if (!['secret-set', 'secret-allow', 'secret-update', 'secret-delete'].includes(endpoint)) return request(endpoint, payload)
+    const current = await request('state', {})
+    const { teamTag, storeId, storeRev } = current.value?.secretSources.store ?? {}
+    return request(endpoint, { store: { teamTag, storeId, storeRev }, ...payload })
   }
   const tool = (name, args, agentId, extra = {}) => {
     let concluded = false
@@ -410,6 +422,23 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
 }
 
 // Bootstrap would create a Main Bot when none exists; this team has one, so it only loads.
+test('reviewed-secret-store-proof-is-required', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const { teamTag, storeId, storeRev } = (await bench.view()).secretSources.store
+  const value = fresh()
+  const missing = await bench.call('secret-set', { name: 'PROOF_KEY', value, store: undefined })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error.message, /secrets changed/)
+  assert.equal(storeRows(bench.home).length, 0)
+  await bench.ctx.get('omniTeam').secretEndpoint('secret-set', { name: 'INTERNAL_KEY', value, scope: [] })
+  assert.equal(storeRows(bench.home).some(row => row.name === 'INTERNAL_KEY' && row.value === value), true)
+  const stale = await bench.call('secret-set', { name: 'PROOF_KEY', value, store: { teamTag, storeId, storeRev } })
+  assert.equal(stale.ok, false)
+  assert.match(stale.error.message, /secrets changed/)
+  assert.equal(storeRows(bench.home).some(row => row.name === 'PROOF_KEY'), false)
+})
+
 test('a card saves a key the Bot never sees, and the shell gets it', async (t) => {
   const bench = start()
   t.after(bench.stop)
@@ -433,10 +462,10 @@ test('a card saves a key the Bot never sees, and the shell gets it', async (t) =
   assert.equal(saved.value.requestedBy, 'b2')
   assert.match((await bench.call('secret-set', { requestId: request.id, value })).error.message, /already answered/)
 
-  const file = join(bench.home, 'secrets.json')
+  const file = join(bench.home, 'secret-store.json')
   // Windows has no POSIX mode bits: a writable file always stats as 0o666 there.
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
-  assert.equal(JSON.parse(readFileSync(file, 'utf8')).secrets[0].value, value)
+  assert.equal(storeRows(bench.home)[0].value === value, true)
   assert.deepEqual(readdirSync(bench.home).filter(name => name.endsWith('.tmp')), [])
   team = await bench.view()
   assert.equal(team.secretRequests.b2[0].status, 'saved')
@@ -517,7 +546,7 @@ test('a Bot outside the scope gets an allow card, and allowing resolves it', asy
   assert.deepEqual(team.secrets, [])
   assert.equal(team.secretRequests.c3.at(-1).kind, 'fill')
   assert.equal(bench.contributors.filter(entry => entry.live).length, 0)
-  assert.deepEqual(JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets, [])
+  assert.deepEqual(storeRows(bench.home), [])
 })
 
 test('a key\'s purpose can be changed or cleared on its own', async (t) => {
@@ -536,7 +565,7 @@ test('a key\'s purpose can be changed or cleared on its own', async (t) => {
   const both = await bench.call('secret-update', { name: 'DEMO_TOKEN', scope: 'all', purpose: 'kept' })
   assert.equal(both.value.scope, 'all')
   assert.equal(both.value.purpose, 'kept')
-  const saved = JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets[0]
+  const saved = storeRows(bench.home)[0]
   assert.equal(saved.purpose, 'kept')
   assert.equal(saved.scope, 'all')
 })
@@ -570,7 +599,7 @@ test('a deleted Bot leaves every scope list and takes its cards along', async (t
   const team = await bench.view()
   assert.deepEqual(team.secrets[0].scope, ['b2'])
   assert.equal(team.secretRequests.c3, undefined)
-  assert.deepEqual(JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets[0].scope, ['b2'])
+  assert.deepEqual(storeRows(bench.home)[0].scope, ['b2'])
 })
 
 test('tool results and model requests lose the values', async (t) => {
@@ -888,8 +917,8 @@ test('a hand-edited secret below the floor is held with a warning, and never sil
   // Saving another key rewrites the file with the held entry intact: no silent drop.
   const other = fresh()
   assert.equal((await bench.call('secret-set', { name: 'OTHER_KEY', value: other })).ok, true)
-  const file = JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets
-  assert.equal(file.find(secret => secret.name === 'SHORT_KEY').value, short)
+  const file = storeRows(bench.home)
+  assert.equal(file.find(secret => secret.name === 'SHORT_KEY').value === short, true)
 
   // A longer value for the held name lifts the hold and reaches the shell.
   const next = fresh()
@@ -972,7 +1001,7 @@ test('internal conditional secret deletion keeps a replacement made during its a
   assert.ok(rt.secretValue('SAMPLE_TOKEN') === previous, 'the direct replacement is still awaiting load when conditional deletion starts')
   const results = await Promise.allSettled([rt.deleteSecretIfUnchanged('SAMPLE_TOKEN', previous), replacing])
   assert.ok(rt.secretValue('SAMPLE_TOKEN') === replacement, 'the replacement remains in the actual secret map')
-  const stored = JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets
+  const stored = storeRows(bench.home)
   assert.ok(stored.find(entry => entry.name === 'SAMPLE_TOKEN')?.value === replacement, 'the replacement remains on disk')
   assert.equal(results[0].status, 'fulfilled')
   assert.equal(results[0].value, false)
@@ -992,7 +1021,7 @@ test('internal conditional secret deletion commits only a matching known value a
   assert.ok(rt.secretValue('SAMPLE_TOKEN') === value)
   assert.equal(await rt.deleteSecretIfUnchanged('SAMPLE_TOKEN', value), true)
   assert.equal(rt.secretValue('SAMPLE_TOKEN'), undefined)
-  assert.deepEqual(JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets, [])
+  assert.deepEqual(storeRows(bench.home), [])
   assert.equal((await bench.call('secret-delete-if-unchanged', { name: 'SAMPLE_TOKEN', expectedValue: value })).ok, false)
 })
 
@@ -1007,7 +1036,7 @@ test('internal conditional secret deletion retains keys when the store is read-o
   rt.readOnly = writable
   await bench.ctx.dispose()
   assert.equal(await rt.deleteSecretIfUnchanged('SAMPLE_TOKEN', value), false)
-  assert.ok(JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets[0].value === value)
+  assert.ok(storeRows(bench.home)[0].value === value)
 })
 
 test('internal conditional secret deletion keeps an unreadable store untouched', async t => {

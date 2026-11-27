@@ -8,7 +8,7 @@ import { provider as secretService } from './src/secret-service/parse.js'
 import { cloudProfile as protonCloud, createProtonPass } from './src/proton-pass/adapter.js'
 import { protonPass, validConnection as validProtonConnection, validToken as validProtonToken } from './src/proton-pass/parse.js'
 import { checkSetToken, createBitwardenSecrets } from './src/bws/adapter.js'
-import { keychainIdentity } from './src/keychain/index.js'
+import { createKeychain, createStoreKeys, keychainIdentity } from './src/keychain/index.js'
 import { createMacosKeychain } from './src/macos-keychain/adapter.js'
 import { provider as macosKeychain } from './src/macos-keychain/parse.js'
 import { createWindowsCredential } from './src/windows-credential/adapter.js'
@@ -23,7 +23,8 @@ export const Config = Schema.object({
     .description('Minutes after unlocking or reading a field before the vault locks.'),
 })
 
-export function apply(ctx, config = {}, { keychain, windows } = {}) {
+export function apply(ctx, config = {}, { keychain = createKeychain(), windows } = {}) {
+  const storeKeys = createStoreKeys(keychain)
   const adapters = new Map([
     ['bitwarden', createVault(config)],
     ['onepassword', createOnePassword(config)],
@@ -138,6 +139,9 @@ export function apply(ctx, config = {}, { keychain, windows } = {}) {
   Object.defineProperty(service, 'providers', { value: Object.freeze([...adapters.keys()]) })
   Object.defineProperty(service, 'checkSetToken', { value: checkSetToken })
   Object.defineProperties(service, {
+    freshBitwardenRead: { value: 1 },
+    storeKey: { value: options => disposed ? refused() : storeKeys.storeKey(options) },
+    dropStoreKey: { value: options => disposed ? refused() : storeKeys.dropStoreKey(options) },
     activationId: { value: ({ provider } = {}) =>
       provider === secretsManager ? adapters.get(provider).activationId : undefined },
     checkAvailability: { value: ({ provider } = {}) =>

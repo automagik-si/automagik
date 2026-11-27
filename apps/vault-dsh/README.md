@@ -23,6 +23,8 @@ Each approved read forces a sync before retrieving the selected field. The exact
 failures in [RFC 0034](../../docs/rfcs/0034-vault-plugin-bitwarden-first.md) permit a stale
 read from the CLI's local vault. Other sync failures refuse the read and lock the session.
 
+**Import from Bitwarden** in the Bot team's desktop Settings copies selected fields to its encrypted store. Copy creation and Update accept definite results only after a successful sync. The same keychain integration stores the team's encryption key when available. The Bitwarden session key stays in memory. Locking Bitwarden closes provider access while existing copies stay usable under their saved Bot grants.
+
 ## 1Password service accounts
 
 Install 1Password CLI 2.39.0 or a later 2.x version on the host. Give a service account read

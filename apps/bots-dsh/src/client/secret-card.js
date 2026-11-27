@@ -12,10 +12,24 @@ import { useDockHold } from './card-hold.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
 import { GITHUB_FIELDS, githubPermissions, githubTokenUrl } from '../shared/github-token.js'
+import { call } from './api.js'
 
 const MIN_VALUE = 4
 const NONE = {}
 const typedKeyName = /^[A-Za-z][\w-]{0,63}$/
+const storeProof = roster => {
+  const store = roster?.secretSources?.store
+  if (store === undefined) return undefined
+  return { teamTag: store.teamTag, storeId: store.storeId, storeRev: store.storeRev }
+}
+const updateSecret = (roster, actions, name, change) => {
+  const store = storeProof(roster)
+  return store === undefined ? actions.secretUpdate(name, change) : call('secret-update', { name, ...change, store })
+}
+const deleteSecret = (roster, actions, name) => {
+  const store = storeProof(roster)
+  return store === undefined ? actions.secretDelete(name) : call('secret-delete', { name, store })
+}
 
 export const KeyIcon = () => h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
   h('path', { d: 'M7 9.5a3.5 3.5 0 1 1 0 .01z' }), h('path', { d: 'M10.4 10.6L17 10.6M14.5 10.6v2.4M16.6 10.6v1.8' }))
@@ -220,8 +234,8 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
         h('button', { type: 'button', className: 'bt-q-submit', disabled: busy || !item, onClick: allow }, busy ? t('Allowing…') : t('Allow'))))
   }
   const long = value.trim().length >= MIN_VALUE
-  const save = () => { if (long && !busy) void run(() => actions.secretSet({ requestId: request.id, value, scope })) }
-  const allow = () => { if (!busy) void run(() => actions.secretAllow(request.id)) }
+  const save = () => { if (long && !busy) void run(() => actions.secretSet({ requestId: request.id, value, scope, store: storeProof(roster) })) }
+  const allow = () => { if (!busy) void run(() => actions.secretAllow(request.id, { store: storeProof(roster) })) }
   const filling = request.kind === 'fill' || replacing
   const warn = insecure() ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon), t('This page is not on HTTPS: the key crosses the network unencrypted.')) : null
   return h('div', { className: 'bt-q bt-secret', role: 'group', 'aria-describedby': noteId, 'data-kind': request.kind, onFocusCapture: hold, onPointerDownCapture: hold },
@@ -243,7 +257,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     warn,
     error ? h('div', { className: 'bt-secret-error', role: 'alert' }, error) : null,
     h('div', { className: 'bt-q-foot' },
-      request.kind === 'allow' && !replacing ? h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: () => { hold(); setReplacing(true) } }, t('Replace value')) : null,
+      request.kind === 'allow' && !replacing && !secret?.importedFrom ? h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: () => { hold(); setReplacing(true) } }, t('Replace value')) : null,
       h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: cancel }, t('Cancel')),
       filling
         ? h('button', { type: 'button', className: 'bt-q-submit', disabled: !long || busy, onClick: save }, busy ? t('Saving…') : t('Save'))
@@ -393,27 +407,28 @@ export function SecretRow({ secret, roster, actions, run, open, onToggle }) {
           : allowed.length === 0 ? h('span', { className: 'bt-tag' }, t('No Bot'))
             : h('span', { className: 'bt-secret-faces', title: allowed.map(bot => bot.name).join(', ') }, allowed.slice(0, 5).map(bot => h(BotAvatar, { key: bot.id, bot, size: 20, badge: false, live: false }))))),
     open ? h('div', { className: 'bt-secret-edit' },
-      h(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, onSave: scope => run(actions.secretUpdate(secret.name, { scope })) }),
-      h(PurposeEditor, { key: secret.purpose ?? '', secret, onSave: purpose => run(actions.secretUpdate(secret.name, { purpose })) }),
+      !secret.conflict ? h(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, onSave: scope => run(updateSecret(roster, actions, secret.name, { scope })) }) : null,
+      !secret.conflict && !secret.unavailable ? h(PurposeEditor, { key: secret.purpose ?? '', secret, onSave: purpose => run(updateSecret(roster, actions, secret.name, { purpose })) }) : null,
       held ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon),
         t('Held: nothing uses this key until you save a value of at least {count} characters.',
           { count: MIN_VALUE })) : null,
-      h(ValueEditor, { secret, onSave: value => run(actions.secretSet({ name: secret.name, value })) }),
+      secret.importedFrom && !secret.conflict ? h('div', { className: 'bt-set-hint' }, t('This secret is a copy from Bitwarden. Change it there and press Update.'))
+        : !secret.unavailable || secret.conflict ? h(ValueEditor, { secret, onSave: value => run(actions.secretSet({ name: secret.name, value, store: storeProof(roster) })) }) : null,
       h('div', { className: 'bt-secret-row-actions' },
         confirm
           ? [
               h('span', { key: 'q', className: 'bt-set-hint' }, t('Delete {name}? Bots lose it at once.', { name: secret.name })),
               h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirm(false) }, t('Keep')),
-              h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: () => run(actions.secretDelete(secret.name)) }, t('Delete')),
+              h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: () => run(deleteSecret(roster, actions, secret.name)) }, t('Delete')),
             ]
           : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: () => setConfirm(true) }, h(TrashIcon), t('Delete')))) : null)
 }
 
-function VaultSourceRow({ source, present, actions, run, open, onToggle }) {
+function VaultSourceRow({ source, present, roster, actions, run, open, onToggle }) {
   const [confirm, setConfirm] = useState(null)
   const { name, purpose, definedTwice } = source
   useEffect(() => { setConfirm(null) }, [open, definedTwice])
-  const remove = () => run(confirm === 'clear' ? actions.secretSourceClear(name) : actions.secretDelete(name))
+  const remove = () => run(confirm === 'clear' ? actions.secretSourceClear(name) : deleteSecret(roster, actions, name))
     .then(ok => { if (ok) setConfirm(null) })
   return h('div', { className: 'bt-secret-item', 'data-open': open ? '' : undefined },
     h('button', { type: 'button', className: 'bt-set-row bt-secret-summary', 'aria-expanded': open, onClick: onToggle },
@@ -441,14 +456,14 @@ function VaultSourceRow({ source, present, actions, run, open, onToggle }) {
         ])) : null)
 }
 
-function AddSecret({ actions, run, onDone }) {
+function AddSecret({ roster, actions, run, onDone }) {
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
   const [value, setValue] = useState('')
   const ready = typedKeyName.test(name.trim()) && value.trim().length >= MIN_VALUE
   const save = () => {
     if (!ready) return
-    void run(actions.secretSet({ name, purpose, value, scope: 'all' })).then(ok => { if (ok) { setValue(''); onDone() } })
+    void run(actions.secretSet({ name, purpose, value, scope: 'all', store: storeProof(roster) })).then(ok => { if (ok) { setValue(''); onDone() } })
   }
   return h('div', { className: 'bt-set-row bt-set-paste bt-secret-add' },
     h('input', { className: 'bt-input', 'aria-label': t('Key name'), placeholder: t('NAME, e.g. GITHUB_TOKEN'), value: name, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: event => setName(event.target.value.toUpperCase()) }),
@@ -466,14 +481,14 @@ const protonFieldLabels = {
   pin: 'PIN', ssid: 'Wi-Fi name', private_key: 'Private key',
 }
 
-function AddVaultKey({ actions, provider, connection, credentialRevision, roster, run, onDone }) {
+function AddVaultKey({ actions, provider, connection, credentialRevision, roster, run, onDone, onPick }) {
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
   const [search, setSearch] = useState('')
   const [items, setItems] = useState(null)
   const [itemId, setItemId] = useState('')
   const [field, setField] = useState('')
-  const [scope, setScope] = useState('all')
+  const [scope, setScope] = useState(onPick ? [] : 'all')
   const [busy, setBusy] = useState(false)
   const [mount, setMount] = useState('')
   const [folder, setFolder] = useState('')
@@ -549,6 +564,14 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, roster
     const id = event.target.value
     setItemId(id)
     setField('')
+    if (onPick) {
+      const row = items.find(row => row.id === id)
+      if (row) {
+        const suggested = row.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^[^A-Z]+/, '').slice(0, 64)
+        if (suggested) setName(suggested)
+        setField(row.fields.some(field => field.selector === 'login.password') ? 'login.password' : row.fields[0]?.selector ?? '')
+      }
+    }
     if (!hashicorp) return
     setFields([])
     const row = items.find(item => optionId(item) === id)
@@ -571,6 +594,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, roster
         : { name: key, purpose, connection, item: hashicorp ? JSON.stringify([mount, itemId]) : itemId, field, scope }
       if (onePassword || hashicorp || proton || machineAccount || keychain || windows) mapping.provider = provider
       if (machineAccount) mapping.credentialRevision = credentialRevision
+      if (onPick) { onPick(mapping); return }
       if (await run(actions.secretSourceSet(mapping))) onDone()
     } finally { setBusy(false) }
   }
@@ -612,10 +636,10 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, roster
     hashicorp ? fields.map(id => h('option', { key: id, value: id },
       /^\s|\s$|[\t\r\n]| {2}/.test(id) ? JSON.stringify(id).replace(/ /g, '\u00a0') : id))
       : item.fields.map(row => h('option', { key: row.selector, value: row.selector }, fieldLabel(row)))) : null,
-    h(ScopeEditor, { secret: { scope: 'all' }, roster, onChange: setScope }),
+    h(ScopeEditor, { secret: { scope: onPick ? [] : 'all' }, roster, onChange: setScope }),
     h('div', { className: 'bt-secret-row-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t('Save key'))))
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t(onPick ? 'Select item' : 'Save key'))))
 }
 
 const vaultStates = {
@@ -787,12 +811,87 @@ function VaultSection({ roster, actions, run, Section }) {
       : null)
 }
 
+function ImportBitwarden({ roster, actions, run, onDone }) {
+  const [status, setStatus] = useState(null)
+  const [selected, setSelected] = useState([])
+  const [picker, setPicker] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [refused, setRefused] = useState(0)
+  const [reviewed] = useState(() => storeProof(roster))
+  useEffect(() => {
+    const controller = new AbortController()
+    void actions.vaultStatus(controller.signal).then(answer => {
+      if (!controller.signal.aborted) setStatus(answer)
+    }, () => { if (!controller.signal.aborted) setStatus({ state: 'unavailable' }) })
+    return () => controller.abort()
+  }, [actions])
+  if (status === null) return h('p', { className: 'bt-set-hint', role: 'status' }, t('Checking vault status…'))
+  if (status.state !== 'unlocked' || (status.provider ?? 'bitwarden') !== 'bitwarden' || !status.connection) {
+    return h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Unlock Bitwarden in Settings and try again.')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel')))
+  }
+  const add = row => {
+    setSelected(items => [...items.filter(item => item.name !== row.name), row])
+    setPicker(false)
+  }
+  const copy = async () => {
+    setBusy(true)
+    try {
+      const ok = await run(call('secret-import', { store: reviewed, connection: status.connection, items: selected }).then(answer => {
+        setRefused(answer.refused)
+        setSelected([])
+        if (answer.refused === 0) onDone()
+      }))
+      if (!ok) setRefused(0)
+    } finally { setBusy(false) }
+  }
+  return h('div', { className: 'bt-secret-edit' },
+    selected.map(row => h('div', { className: 'bt-set-row', key: row.name },
+      h('code', { className: 'bt-secret-name' }, row.name),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+        onClick: () => setSelected(items => items.filter(item => item !== row)) }, t('Remove')))),
+    picker || refused > 0 ? h('p', { className: 'bt-set-hint', role: refused > 0 ? 'status' : undefined }, refused > 0
+      ? t('Some selected items could not be copied.') : t('Choose only the Bitwarden items you want to copy.')) : null,
+    picker ? h(AddVaultKey, { provider: 'bitwarden', connection: status.connection, actions, roster, run, onPick: add,
+      onDone: () => { if (selected.length > 0) setPicker(false); else onDone() } }) : null,
+    !picker ? h('div', { className: 'bt-secret-row-actions' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onDone }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setPicker(true) }, t('Select another item')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || selected.length === 0, onClick: copy }, t('Import selected items'))) : null)
+}
+
+function CopiedSource({ source, roster, run }) {
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const change = async verb => {
+    setBusy(true)
+    try {
+      if (await run(call('secret-import-' + verb, { store: storeProof(roster), sourceId: source.id }))) setConfirm(false)
+    } finally { setBusy(false) }
+  }
+  return h('div', { className: 'bt-set-row' },
+    h('span', { className: 'bt-set-copy' },
+      h('span', { className: 'bt-secret-title' }, t('Bitwarden')),
+      h('span', { className: 'bt-set-hint' }, t('{count} copies · Updated {time}', { count: source.count, time: when(source.updatedAt) }))),
+    h('div', { className: 'bt-secret-row-actions' },
+      confirm ? h('span', { className: 'bt-set-hint' }, t('Remove every copy from this source?')) : null,
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || roster.readOnly != null,
+        onClick: confirm ? () => setConfirm(false) : () => change('update') }, t(confirm ? 'Cancel' : 'Update')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', disabled: busy || roster.readOnly != null,
+        onClick: confirm ? () => change('remove') : () => setConfirm(true) }, t('Remove'))))
+}
+
 export function SecretsPage({ roster, actions, run, Section }) {
   const [open, setOpen] = useState(null)
   const [adding, setAdding] = useState(false)
+  const [importing, setImporting] = useState(false)
   const sources = roster.secretSources?.rows ?? []
+  const store = roster.secretSources?.store
   const mapped = new Set(sources.map(source => source.name))
-  const secrets = (roster.secrets ?? []).filter(secret => !mapped.has(secret.name))
+  const rows = new Map((roster.secrets ?? []).map(secret => [secret.name, secret]))
+  for (const entry of store?.unavailable ?? []) rows.set(entry.name, { ...entry, unavailable: true })
+  for (const name of store?.conflicts ?? []) rows.set(name, { ...rows.get(name), name, scope: [], conflict: true })
+  const secrets = [...rows.values()].filter(secret => !mapped.has(secret.name))
   const count = secrets.length + sources.length
   const toggle = name => () => setOpen(open === name ? null : name)
   return [
@@ -800,13 +899,25 @@ export function SecretsPage({ roster, actions, run, Section }) {
       t('Keys your Bots asked for. Bots never see the values: they use them as '), h('code', null, '$DSH_SECRET_NAME'),
       t(' in their shell, and every value is replaced by '), h('code', null, '[secret:NAME]'), t(' before anything goes to a model.')),
     h(Section, { key: 'list', title: t('Secrets · {count}', { count }) },
+      store?.keyStore === 'file' ? h('p', { className: 'bt-set-hint', role: 'status' },
+        t('No system keychain found. Your secrets are encrypted with a key file in the Bot team folder, which is weaker.')) : null,
+      store?.keyUnavailable ? h('p', { className: 'bt-set-hint', role: 'status' },
+        t('The system keychain that holds the key for your secrets is not answering. Unlock it and reload.')) : null,
+      store?.conflicts?.length > 0 ? h('p', { className: 'bt-set-hint', role: 'status' },
+        t('Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.', { names: store.conflicts.join(', ') })) : null,
       roster.secretSources?.broken ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon),
         t('The vault mapping file could not be read; no secret can be used until it is fixed.')) : null,
       count === 0 && !adding ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No keys yet. When a Bot needs one, it shows a card in its chat.'))) : null,
       secrets.map(secret => h(SecretRow, { key: secret.name, secret, roster, actions, run, open: open === secret.name, onToggle: toggle(secret.name) })),
-      sources.map(source => h(VaultSourceRow, { key: source.name, source, present: roster.secretSourcesPresent, actions, run, open: open === source.name, onToggle: toggle(source.name) })),
-      adding ? h(AddSecret, { actions, run, onDone: () => setAdding(false) }) : null),
+      sources.map(source => h(VaultSourceRow, { key: source.name, source, present: roster.secretSourcesPresent, roster, actions, run, open: open === source.name, onToggle: toggle(source.name) })),
+      adding ? h(AddSecret, { roster, actions, run, onDone: () => setAdding(false) }) : null),
     adding ? null : h('div', { key: 'add', className: 'bt-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setAdding(true) }, t('Add a key'))),
+    store && (roster.secretSourcesPresent || store.sources?.length > 0) ? h(Section, { key: 'copies', title: t('Bitwarden copies') },
+      store.sources?.length > 0 ? h('p', { className: 'bt-set-hint' }, t('Copies keep their saved values until you press Update.')) : null,
+      store.sources?.map(source => h(CopiedSource, { key: source.id, source, roster, run })),
+      importing ? h(ImportBitwarden, { roster, actions, run, onDone: () => setImporting(false) })
+        : roster.secretSourcesPresent && roster.readOnly == null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
+          onClick: () => setImporting(true) }, t('Import from Bitwarden')) : null) : null,
     roster.secretSourcesPresent ? h(VaultSection, { key: 'vault', roster, actions, run, Section }) : null,
   ]
 }

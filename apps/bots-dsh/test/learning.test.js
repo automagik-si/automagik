@@ -5,7 +5,13 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { agentsAnswer, agentsProblem, agentsRequest, agentsSystem, applyEdits, hashOf, LEARNING, parseJson, skillProblem, withoutReviewedAgentsRecords } from '../src/host/learning.js'
+import { createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
+
+function storeRows(home) {
+  const storage = createSecretStore(home, { service: () => undefined })
+  return [...storage.view(storage.snapshot()).rows.values()]
+}
 
 const TEAM = {
   version: 1,
@@ -93,6 +99,11 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-learning-')), replies
   }
   const rt = createRuntime(ctx, { home, ...settings })
   const call = async (endpoint, payload = {}) => {
+    if (endpoint === 'secret-set') {
+      await rt.load()
+      await rt.loadSecrets()
+      payload = { store: rt.secretStoreView(), ...payload }
+    }
     const response = await route.fetch(new Request('http://localhost/api/omni-ui', {
       method: 'POST',
       body: JSON.stringify({ endpoint, payload }),
@@ -662,7 +673,7 @@ test('saving a secret scrubs an unopened learning file and retries a failed clea
     const temp = `${runtime.learningPath}.${process.pid}.tmp`
     if (failWrite) mkdirSync(temp)
     const result = await runtime.call('secret-set', { name: 'LEARNING_TEST', value })
-    assert.ok(readFileSync(join(runtime.home, 'secrets.json'), 'utf8').includes(value))
+    assert.ok(storeRows(runtime.home).some(row => row.value === value))
     if (failWrite) {
       assert.equal(result.ok, false)
       assert.match(result.error.message, /EISDIR|EPERM|EACCES/)
@@ -696,7 +707,7 @@ test('a learning file read failure is reported on secret save and retried on the
   const result = await runtime.call('secret-set', { name: 'LEARNING_TEST', value })
   assert.equal(result.ok, false)
   assert.match(result.error.message, /learning state.*EISDIR/i)
-  assert.ok(readFileSync(join(runtime.home, 'secrets.json'), 'utf8').includes(value))
+  assert.ok(storeRows(runtime.home).some(row => row.value === value))
   rmSync(runtime.learningPath, { recursive: true })
   renameSync(backup, runtime.learningPath)
   assert.equal((await runtime.call('state')).ok, true)

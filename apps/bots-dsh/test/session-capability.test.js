@@ -17,6 +17,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-executor-native'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { createRuntime } from '../index.js'
+import { createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 
 const SERVER = fileURLToPath(new URL('./fixtures/mcp-key-server.mjs', import.meta.url))
@@ -53,7 +54,12 @@ function makeHome(secrets = [secret('PERSON_KEY', KEY, []), secret('OTHER_KEY', 
   writeFileSync(join(home, 'secrets.json'), JSON.stringify({ secrets }))
   return home
 }
-const savedSecret = (home, name) => JSON.parse(readFileSync(join(home, 'secrets.json'), 'utf8')).secrets.find(entry => entry.name === name)
+function savedSecret(home, name) {
+  const storage = createSecretStore(home, { service: () => undefined })
+  const snapshot = storage.snapshot()
+  if (snapshot.doc === undefined) return JSON.parse(readFileSync(join(home, 'secrets.json'), 'utf8')).secrets.find(entry => entry.name === name)
+  return storage.view(snapshot).rows.get(name)
+}
 
 // DSH's tool registry and native executor, with its Session store.
 async function realDsh(t) {
@@ -462,7 +468,7 @@ test('the Session scope ends only by the person\'s choice or for its own Session
   await assert.rejects(env.rt.secretEndpoint('secret-allow', { requestId: 'allow-card' }), /scoped to one Session/)
   await assert.rejects(env.rt.secretEndpoint('secret-set', { requestId: 'fill-card', value: 'another-value-1234', scope: 'bot' }), /scoped to one Session/)
   assert.deepEqual(savedSecret(home, 'PERSON_KEY').scope, [])
-  assert.equal(savedSecret(home, 'PERSON_KEY').value, KEY)
+  assert.equal(savedSecret(home, 'PERSON_KEY').value === KEY, true)
   assert.equal(env.rt.canUseSecret('PERSON_KEY', 'support'), false)
   // Giving it to Bots under Who may use it ends the Session scope.
   await env.rt.secretEndpoint('secret-update', { name: 'PERSON_KEY', scope: ['support'] })

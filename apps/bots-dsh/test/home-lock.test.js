@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { homeLock } from '../src/host/home-lock.js'
+import { createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 
 const tempHome = (t) => {
@@ -194,7 +195,9 @@ test('a reading host follows the other host\'s keys, never writes them, and keep
   // After taking over, a new key joins both instead of replacing the file with an old copy.
   writeKeys([key('FIRST_KEY', 'first-value-1'), key('SECOND_KEY', 'second-value-2'), key('THIRD_KEY', 'third-value-3')], 9)
   rmSync(join(home, 'state.lock'))
-  assert.equal((await call('secret-set', { name: 'MINE', value: 'mine-value-1' })).ok, true)
-  const saved = JSON.parse(readFileSync(secretsPath, 'utf8')).secrets.map(secret => secret.name).sort()
+  const store = (await call('state', {})).value.secretSources.store
+  assert.equal((await call('secret-set', { name: 'MINE', value: 'mine-value-1', store })).ok, true)
+  const storage = createSecretStore(home, { service: () => undefined })
+  const saved = [...storage.view(storage.snapshot()).rows.keys()].sort()
   assert.deepEqual(saved, ['FIRST_KEY', 'MINE', 'SECOND_KEY', 'THIRD_KEY'])
 })

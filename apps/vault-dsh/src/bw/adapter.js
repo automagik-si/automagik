@@ -132,7 +132,7 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
   }
 
   const failedChild = result => fail(result.failure === 'refused' ? 'refused' : 'unavailable')
-  async function read(ref, { signal: caller } = {}) {
+  async function read(ref, { signal: caller, fresh = false } = {}) {
     if (ref?.provider !== 'bitwarden' || !validConnection(ref.connection) || !guid(ref.item)) return fail('refused')
     if (lifetime.credential === undefined) return fail('locked')
     if (ref.connection !== lifetime.connection) return fail('refused')
@@ -168,6 +168,8 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
         await lockSession()
         return fail(freshness === 'auth' ? 'auth' : 'refused')
       }
+      if (fresh && freshness !== 'ok') return fail('stale')
+      const definitive = answer => fresh ? { ...answer, fresh: true } : answer
       const got = await child(['get', 'item', id], 'get', signal, { session: lifetime.credential })
       if (signal.aborted) return cancelled()
       const result = envelope(got)
@@ -175,19 +177,19 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
         await lockSession()
         return fail('auth')
       }
-      if (result?.message === 'Not found.') return fail('revoked')
+      if (result?.message === 'Not found.') return definitive(fail('revoked'))
       const item = result?.data
       if (!guid(item?.id) || item.id.toLowerCase() !== id) return failedChild(got)
-      if (item.deletedDate != null) return fail('revoked')
+      if (item.deletedDate != null) return definitive(fail('revoked'))
       const value = itemFields(item).get(selector)
-      if (value === undefined) return fail('field')
-      return freshness === 'stale-network' ? { ok: true, value, stale: true } : { ok: true, value }
+      if (value === undefined) return definitive(fail('field'))
+      return freshness === 'stale-network' ? { ok: true, value, stale: true } : definitive({ ok: true, value })
     }
     // Race the user's cancellation only. A refusal that itself locks the session
     // still reports its original reason after the lock finishes.
     const job = reads(work)
     const answer = await (caller === undefined ? job : untilAbort(job, caller, undefined))
-    if (answer === undefined || (answer.ok && signal.aborted)) return cancelled()
+    if (answer === undefined || ((answer.ok || answer.fresh === true) && signal.aborted)) return cancelled()
     if (answer.ok) renewIdle()
     return answer
   }

@@ -77,6 +77,7 @@ import * as sharedUploads from './src/host/shared-uploads.js'
 import * as browserPlugins from './src/host/browser-plugins.js'
 import * as computer from './src/host/computer/index.js'
 import * as secrets from './src/host/secrets.js'
+import { prepareSecretStoreImport, storeFileName } from './src/host/secret-store.js'
 import { dropUnlockVariables } from './src/host/unlock-env.js'
 import * as connectors from './src/host/connectors/index.js'
 import * as capabilities from './src/host/capabilities.js'
@@ -239,9 +240,17 @@ function importTeam(home, from, warn) {
   const sourceKey = readConnectorKey(join(from, CONNECTOR_KEY))
   checkImportedCredentials(stateBytes, sourceKey)
   const copySkills = prepareSkillImport(home, from, skillSources.length !== 0)
-  const stageState = !sourceKey.missing || copySkills !== undefined
+  const checkSecretStage = prepareSecretStoreImport(home, from, stateBytes)
+  const stageState = !sourceKey.missing || copySkills !== undefined || checkSecretStage !== undefined
   const copyHome = () => cpSync(from, home, { recursive: true, force: false, filter: source => {
-    const [first, second] = relative(from, source).split(sep)
+    const relativePath = relative(from, source)
+    if (storeFileName(relativePath)) return false
+    if (checkSecretStage && fs.lstatSync(source).isSymbolicLink()) {
+      let target
+      try { target = fs.realpathSync(source) } catch {}
+      if (target !== undefined && storeFileName(target)) return false
+    }
+    const [first, second] = relativePath.split(sep)
     if (skillAlias(first) === 'skills') {
       if (second !== undefined && skillAlias(second) === '.bots') return false
       if (second === undefined && !fs.lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) {
@@ -263,7 +272,8 @@ function importTeam(home, from, warn) {
   const publishState = () => {
     copySkills?.()
     try {
-      if (copySkills) publishHostFile(destinationState, stateBytes)
+      checkSecretStage?.()
+      if (copySkills || checkSecretStage) publishHostFile(destinationState, stateBytes)
       else writeBytesAtomic(destinationState, stateBytes, { exclusive: true })
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
@@ -273,7 +283,7 @@ function importTeam(home, from, warn) {
   }
   if (sourceKey.missing) {
     copyHome()
-    return copySkills ? publishState() : true
+    return stageState ? publishState() : true
   }
   if (sourceKey.bytes === undefined) throw new Error('The imported Bot team needs a readable connector key.')
 
