@@ -566,3 +566,141 @@ test('importing an ordinary team works without hard-link support', async (t) => 
   await imported.load()
   assert.equal(onDisk(imported.statePath).version, 2)
 })
+
+function caseFoldedStateImport(t, { occupied = false, variantOnly = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-connector-import-'))
+  const home = join(root, 'source')
+  const insensitive = join(root, 'case-insensitive')
+  const sensitive = join(root, 'case-sensitive')
+  const canonical = 'state.json'
+  const variant = 'STATE.JSON'
+  const siblingFile = 'sibling.fixture'
+  const reviewed = '{"revision":1}'
+  const sibling = '{"revision":2}'
+  const existing = '{"revision":3}'
+  mkdirSync(home)
+  writeFileSync(join(home, canonical), reviewed)
+  if (!variantOnly) writeFileSync(join(home, siblingFile), sibling)
+  const ctx = fakeContext()
+  t.after(async () => { await ctx.dispose(); rmSync(root, { recursive: true, force: true }) })
+
+  // Keep differently spelled logical entries distinct on any runner filesystem.
+  const backingPath = path => {
+    if (path === join(home, variant)) return join(home, variantOnly ? canonical : siblingFile)
+    if (path === join(insensitive, variant)) return join(insensitive, canonical)
+    if (path === join(sensitive, variant)) return join(sensitive, siblingFile)
+    return path
+  }
+  const visited = []
+  const copy = fs.cpSync
+  const stat = fs.lstatSync
+  const list = fs.readdirSync
+  const mocks = [
+    t.mock.method(fs, 'lstatSync', (path, options) => stat(backingPath(path), options)),
+    t.mock.method(fs, 'readdirSync', (path, options) => {
+      const entries = list(path, options)
+      if (path !== home && path !== sensitive) return entries
+      const spelling = name => name === siblingFile || (variantOnly && path === home && name === canonical) ? variant : name
+      return entries.map(entry => {
+        if (typeof entry === 'string') return spelling(entry)
+        entry.name = spelling(entry.name)
+        return entry
+      })
+    }),
+    t.mock.method(fs, 'cpSync', (source, destination, options) => {
+      if (source !== home) return copy(source, destination, options)
+      if (!options.filter(source, destination)) return
+      // A competing writer arrives after the initial guards, before the state entries.
+      if (occupied && destination === insensitive) writeFileSync(join(destination, canonical), existing)
+      const order = variantOnly ? [variant] : destination === insensitive ? [variant, canonical] : [canonical, variant]
+      for (const name of order) {
+        const input = join(source, name)
+        const output = join(destination, name)
+        visited.push(name)
+        if (options.filter(input, output)) copy(backingPath(input), backingPath(output), { force: options.force })
+      }
+    }),
+  ]
+  syncBuiltinESMExports()
+  const restore = () => {
+    for (const mock of mocks) mock.mock.restore()
+    syncBuiltinESMExports()
+  }
+  return { insensitive, sensitive, canonical, variant, reviewed, sibling, existing, visited, restore,
+    importInto: destination => createRuntime(ctx, { home: destination, importHome: home }),
+    readState: (destination, name) => readFileSync(backingPath(join(destination, name)), 'utf8'),
+  }
+}
+
+test('ordinary team import rechecks case-equivalent destination state', (t) => {
+  const h = caseFoldedStateImport(t, { occupied: true })
+  try {
+    assert.throws(() => h.importInto(h.insensitive), /could not be staged safely/)
+    assert.deepEqual(h.visited, [h.variant], 'the import must refuse at the case-equivalent state entry')
+    assert.equal(h.readState(h.insensitive, h.canonical), h.existing)
+
+    h.importInto(h.sensitive)
+    assert.equal(h.readState(h.sensitive, h.canonical), h.reviewed)
+    assert.equal(h.readState(h.sensitive, h.variant), h.sibling)
+  } finally { h.restore() }
+})
+
+test('ordinary team import publishes reviewed state into an empty case-insensitive destination', (t) => {
+  const h = caseFoldedStateImport(t)
+  try {
+    let refusal
+    try { h.importInto(h.insensitive) } catch (error) { refusal = error }
+    assert.equal(h.readState(h.insensitive, h.canonical), h.reviewed, 'canonical destination state must contain the reviewed source bytes')
+    assert.ifError(refusal)
+  } finally { h.restore() }
+
+  const aliasOnly = caseFoldedStateImport(t, { variantOnly: true })
+  try {
+    aliasOnly.importInto(aliasOnly.sensitive)
+    assert.equal(aliasOnly.readState(aliasOnly.sensitive, aliasOnly.canonical), aliasOnly.reviewed)
+    assert.throws(() => aliasOnly.readState(aliasOnly.sensitive, aliasOnly.variant), { code: 'ENOENT' })
+  } finally { aliasOnly.restore() }
+})
+
+test('ordinary team import removes only its incomplete state after a write failure', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-connector-import-'))
+  const home = join(root, 'source')
+  const retryHome = join(root, 'retry-destination')
+  const competingHome = join(root, 'competing-destination')
+  const stateBytes = Buffer.from('{"revision":1}')
+  const competingBytes = Buffer.from('{"revision":2}')
+  mkdirSync(home)
+  writeFileSync(join(home, 'state.json'), stateBytes)
+  const ctx = fakeContext()
+  t.after(async () => { await ctx.dispose(); rmSync(root, { recursive: true, force: true }) })
+
+  const importInto = destination => createRuntime(ctx, { home: destination, importHome: home })
+  const write = fs.writeFileSync
+  const failWrite = (destination, afterPartialWrite = () => {}) => {
+    const path = join(destination, 'state.json')
+    const injected = Object.assign(new Error('injected state write failure'), { code: 'EIO' })
+    const failure = t.mock.method(fs, 'writeFileSync', (target, bytes, options) => {
+      if ((target === path || typeof target === 'number') && Buffer.isBuffer(bytes) && bytes.equals(stateBytes)) {
+        write(target, bytes.subarray(0, 3), options)
+        afterPartialWrite(path)
+        throw injected
+      }
+      return write(target, bytes, options)
+    })
+    try { assert.throws(() => importInto(destination), error => error === injected) }
+    finally { failure.mock.restore() }
+  }
+
+  failWrite(retryHome)
+  const retryState = join(retryHome, 'state.json')
+  assert.equal(existsSync(retryState), false, 'failed import must remove its incomplete destination state')
+  importInto(retryHome)
+  assert.deepEqual(readFileSync(retryState), stateBytes)
+
+  failWrite(competingHome, path => {
+    const replacement = join(competingHome, 'replacement.fixture')
+    write(replacement, competingBytes)
+    renameSync(replacement, path)
+  })
+  assert.deepEqual(readFileSync(join(competingHome, 'state.json')), competingBytes)
+})

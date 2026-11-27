@@ -204,7 +204,7 @@ test('typed Allow submits the reviewed store proof and keeps the replace option'
   assert.ok(button(tree, 'Replace value'))
   button(tree, 'Allow').props.onClick()
   await setImmediate()
-  assert.deepEqual(h.calls, [['secret-allow', { requestId: card.id, store }]])
+  assert.deepEqual(structuredClone(h.calls), [['secret-allow', { requestId: card.id, store }]])
 })
 
 test('the mapped-only settings hint follows service presence without overriding the dual hint', () => {

@@ -234,7 +234,8 @@ function importTeam(home, from, warn) {
   const sourceState = join(from, 'state.json')
   const destinationState = join(home, 'state.json')
   if (existsSync(destinationState) || !existsSync(sourceState)) return false
-  const skillSources = fs.readdirSync(from, { withFileTypes: true }).filter(entry => skillAlias(entry.name) === skillLibraryName)
+  const sourceEntries = fs.readdirSync(from, { withFileTypes: true })
+  const skillSources = sourceEntries.filter(entry => skillAlias(entry.name) === skillLibraryName)
   if (skillSources.some(entry => entry.name !== skillLibraryName || !entry.isDirectory())) throw skillImportFailure()
   const stateBytes = fs.readFileSync(sourceState)
   const sourceKey = readConnectorKey(join(from, CONNECTOR_KEY))
@@ -242,14 +243,19 @@ function importTeam(home, from, warn) {
   const copySkills = prepareSkillImport(home, from, skillSources.length !== 0)
   const { staged: stagedSecrets, check: checkSecretStage } = prepareSecretStoreImport(home, from, stateBytes)
   const stageState = !sourceKey.missing || copySkills !== undefined || stagedSecrets
-  const copyHome = () => cpSync(from, home, { recursive: true, force: false, filter: source => {
+  const entryAt = path => fs.lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  const sameEntry = (left, right) => left !== undefined && right !== undefined && left.dev === right.dev && left.ino === right.ino
+  const linksToSecretStore = (path, info) => {
+    if (!info.isSymbolicLink()) return false
+    let target
+    try { target = fs.realpathSync(path) } catch {}
+    return target !== undefined && storeFileName(target)
+  }
+  let publishedStateName
+  const copyHome = () => cpSync(from, home, { recursive: true, force: false, filter: (source, destination) => {
     const relativePath = relative(from, source)
     if (storeFileName(relativePath)) return false
-    if (fs.lstatSync(source).isSymbolicLink()) {
-      let target
-      try { target = fs.realpathSync(source) } catch {}
-      if (target !== undefined && storeFileName(target)) return false
-    }
+    if (linksToSecretStore(source, fs.lstatSync(source))) return false
     const [first, second] = relativePath.split(sep)
     if (skillAlias(first) === 'skills') {
       if (second !== undefined && skillAlias(second) === '.bots') return false
@@ -262,7 +268,38 @@ function importTeam(home, from, warn) {
     if (dirname(source) !== from) return true
     const name = basename(source)
     const alias = skillAlias(name)
-    if (!stageState && name === 'state.json') checkSecretStage()
+    if (!stageState && alias === 'state.json') {
+      if (publishedStateName === undefined) {
+        const reviewed = fs.lstatSync(sourceState, { bigint: true })
+        if (linksToSecretStore(sourceState, reviewed)) return false
+        let reviewedName = 'state.json'
+        if (!sourceEntries.some(entry => entry.name === reviewedName)) {
+          const matches = sourceEntries.filter(entry => skillAlias(entry.name) === reviewedName &&
+            sameEntry(entryAt(join(from, entry.name)), reviewed))
+          if (matches.length !== 1) throw new Error('The imported Bot team has an ambiguous source state file.')
+          reviewedName = matches[0].name
+        }
+        const mode = fs.statSync(sourceState).mode & 0o777
+        // Establish the canonical state before copying any differently spelled sibling.
+        checkSecretStage()
+        const fd = fs.openSync(destinationState, 'wx', mode)
+        try {
+          fs.writeFileSync(fd, stateBytes)
+        } catch (error) {
+          // Keep the descriptor open so the created inode stays identifiable during cleanup.
+          const incomplete = fs.fstatSync(fd, { bigint: true })
+          if (sameEntry(incomplete, entryAt(destinationState))) fs.unlinkSync(destinationState)
+          throw error
+        } finally { fs.closeSync(fd) }
+        publishedStateName = reviewedName
+      }
+      if (name === publishedStateName) return false
+      const target = entryAt(destination)
+      const names = fs.readdirSync(home)
+      const canonicalTarget = entryAt(destinationState)
+      if (canonicalTarget === undefined || !names.includes('state.json')) return false
+      if (target !== undefined && (!names.includes(name) || sameEntry(target, canonicalTarget))) return false
+    }
     return !skillImportNames.has(alias) && !alias.startsWith('.skill-import-') &&
       ![skillLibrary.SKILL_REVIEW_KEY, skillLibrary.SKILL_IMPORT_MARK, 'state.json'].some(name => isHostPublicationTemp(alias, name)) &&
       !/^\.write-[a-f0-9-]{36}\.tmp$/.test(alias) &&
