@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
+import { createSecretStore, inventoryLegacy, STORE_FILE } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 
 const MAIN = 'primary-fixture'
@@ -43,16 +44,16 @@ const typed = (name, value, scope = 'all') => ({ name, value, scope, purpose: 'T
 const json = (path, data) => writeFileSync(path, JSON.stringify(data))
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 
-async function fixture(t, { present = true, headerCwd = true } = {}) {
+async function fixture(t, { present = true, headerCwd = true, sealed = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'vault-grant-'))
-  const paths = Object.fromEntries(['state.json', 'secrets.json', 'vault-sources.json', 'vault-audit.jsonl', 'vault-audit.jsonl.1']
-    .map((file, index) => [['state', 'typed', 'sources', 'audit', 'rotated'][index], join(home, file)]))
+  const paths = Object.fromEntries(['state.json', 'secrets.json', 'vault-sources.json', 'vault-audit.jsonl', 'vault-audit.jsonl.1', STORE_FILE]
+    .map((file, index) => [['state', 'typed', 'sources', 'audit', 'rotated', 'store'][index], join(home, file)]))
   const cwd = join(home, 'committed-folder')
   const header = headerCwd ? join(home, 'header-folder') : undefined
   const writeSources = (rows = { [NAME]: MAPPING }) => json(paths.sources, { version: 1, sources: rows })
   const writeTyped = (rows = [typed(TYPED, VALUE, [MAIN])]) => json(paths.typed, { version: 1, secrets: rows })
   writeSources()
-  writeTyped()
+  if (!sealed) writeTyped()
   json(paths.state, {
     version: 1, revision: 1, mainBotIds: [MAIN], exchanges: [], questions: {},
     bots: {
@@ -62,6 +63,10 @@ async function fixture(t, { present = true, headerCwd = true } = {}) {
     },
     rooms: { room: { id: 'room', name: 'Group Fixture', members: [MAIN, MEMBER], sessions: { [MEMBER]: GROUP } } },
   })
+  if (sealed) {
+    const storage = createSecretStore(home, { canWrite() {}, service: () => undefined })
+    await storage.save(storage.snapshot(), inventoryLegacy([typed(TYPED, VALUE, [MAIN])]).rows)
+  }
   let folder = cwd
   let status = () => ({ state: 'unlocked' })
   let statusCalls = 0
@@ -133,8 +138,13 @@ async function fixture(t, { present = true, headerCwd = true } = {}) {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
   const view = async payload => (await call('state', payload)).value
+  const reviewedStore = async () => {
+    const { teamTag, storeId, storeRev } = (await view()).secretSources.store
+    return { teamTag, storeId, storeRev }
+  }
   const rows = () => Object.values(rt.state.secretRequests ?? {}).flat()
   const audit = (path = paths.audit) => existsSync(path) ? readFileSync(path, 'utf8').trimEnd().split('\n').map(JSON.parse) : []
+  const shellAudit = () => audit().filter(entry => entry.consumer === 'shell')
   const detail = request => call('secret-source-detail', { requestId: request.id })
   const allow = (request, details = {}) => call('secret-allow', { requestId: request.id, commandDigest: details.commandDigest, snapshot: details.snapshot })
   const allowed = async (args, sessionId) => {
@@ -151,7 +161,7 @@ async function fixture(t, { present = true, headerCwd = true } = {}) {
   const assertNoGrant = async () => assert.deepEqual(await execute(), TOOL_BODY)
   return {
     home, paths, cwd, header, rt, ctx, notes, warnings, services, writeTyped, writeSources, ask, tool, list, call, view, rows,
-    audit, detail, allow, allowed, agent, execute, shell, assertNoGrant, fileGuard,
+    audit, shellAudit, reviewedStore, detail, allow, allowed, agent, execute, shell, assertNoGrant, fileGuard,
     readCalls: () => reads, statusCalls: () => statusCalls, connectorLoads: () => connectorLoads,
     setStatus: next => { status = typeof next === 'function' ? next : () => next },
     setFolder: next => { folder = next },
@@ -174,19 +184,18 @@ const denyAsk = async (h, message, args, sessionId) => {
 }
 
 test('typed requests and approvals ignore both optional strings', async t => {
-  const h = await fixture(t)
   for (const args of [{}, { command: 'ignored', shell: 'any-shell' }]) {
-    h.writeTyped([typed(TYPED, VALUE, [MAIN])])
+    const h = await fixture(t, { sealed: true })
     assert.equal((await h.tool('request_secret', { name: TYPED, purpose: PURPOSE, ...args })).concluded, true)
     const row = h.rows().at(-1)
     assert.equal(row.kind, 'allow')
     for (const key of ['source', 'shell', 'workdir', 'command', 'commandDigest']) assert.equal(Object.hasOwn(row, key), false)
-    const answer = await h.call('secret-allow', { requestId: row.id })
+    const answer = await h.call('secret-allow', { requestId: row.id, store: await h.reviewedStore() })
     assert.equal(answer.ok, true)
     assert.deepEqual(answer.value.scope, [MAIN, MEMBER])
+    assert.equal(h.statusCalls(), 0)
+    assert.deepEqual(h.audit(), [])
   }
-  assert.equal(h.statusCalls(), 0)
-  assert.deepEqual(h.audit(), [])
 })
 
 test('vault request refusal order and audits before any status check', async t => {
@@ -252,10 +261,17 @@ test('status is bounded to five seconds', async t => {
 })
 
 test('live presence and the pending row expose only the approved command context', async t => {
-  const h = await fixture(t)
+  const h = await fixture(t, { sealed: true })
   const before = await h.view()
   assert.equal(before.secretSourcesPresent, true)
-  assert.deepEqual(Object.keys(before.secretSources).sort(), ['broken', 'rows'])
+  assert.deepEqual(Object.keys(before.secretSources).sort(), ['broken', 'rows', 'store'])
+  const { teamTag, storeId, storeRev } = before.secretSources.store
+  assert.match(teamTag, /^[a-f0-9]{32}$/)
+  assert.match(storeId, /^[a-f0-9]{32}$/)
+  assert.match(storeRev, /^[a-f0-9]{64}$/)
+  assert.deepEqual(before.secretSources.store, {
+    teamTag, storeId, storeRev, keyStore: 'file', keyUnavailable: false, conflicts: [], unavailable: [], sources: [],
+  })
   const result = await h.ask()
   assert.match(result.text, /approve the exact command/)
   assert.equal(result.concluded, true)
@@ -264,7 +280,7 @@ test('live presence and the pending row expose only the approved command context
     id: row.id, callId: 'fixture-call', sessionId: CHAT, name: NAME, purpose: PURPOSE, kind: 'allow', source: 'vault',
     command: COMMAND, shell: 'bash', workdir: h.cwd, commandDigest: digest(h.cwd), status: 'pending', askedAt: row.askedAt,
   })
-  assert.deepEqual(h.audit().map(({ time, ...rest }) => rest), [
+  assert.deepEqual(h.shellAudit().map(({ time, ...rest }) => rest), [
     { name: NAME, botId: MEMBER, consumer: 'shell', commandDigest: digest(h.cwd), decision: 'asked', result: 'ok' },
   ])
   const answer = await h.detail(row)
@@ -284,7 +300,9 @@ test('live presence and the pending row expose only the approved command context
   h.stopAdapter()
   const unchanged = await h.view({ since: full.revision, live: full.liveKey })
   assert.equal(unchanged.secretSourcesPresent, false)
-  assert.deepEqual(unchanged.secretSources, full.secretSources)
+  assert.deepEqual(unchanged.secretSources, {
+    ...full.secretSources, store: { ...full.secretSources.store, unavailable: [{ name: TYPED, scope: [MAIN] }] },
+  })
 })
 
 test('a header-only absolute folder works and a missing folder refuses', async t => {
@@ -299,11 +317,12 @@ test('a header-only absolute folder works and a missing folder refuses', async t
 })
 
 test('literal typed, retained dual and mapping material never reaches the card or diagnostics', async t => {
-  const h = await fixture(t)
+  const h = await fixture(t, { sealed: true })
+  await h.rt.forgetBotSecrets('unused-fixture-bot')
   h.writeSources({ [NAME]: MAPPING, [SECOND]: MAPPING })
-  h.writeTyped([typed(TYPED, VALUE), typed(SECOND, RETAINED)])
+  h.writeTyped([typed(SECOND, RETAINED)])
   await h.rt.loadSecrets()
-  h.writeTyped([typed(TYPED, VALUE)])
+  h.writeTyped([])
   for (const marker of [VALUE, RETAINED, REFERENCE.item]) {
     await denyAsk(h, UNSAFE, { command: `before ${marker} after` })
     await denyAsk(h, UNSAFE, { purpose: `${'x'.repeat(300)}${marker}` })
@@ -339,9 +358,11 @@ test('detail and approval reject changes to every live card binding field', asyn
       await h.ask()
       const [row] = h.rows()
       const { value: details } = await h.detail(row)
+      const store = field === 'source' ? await h.reviewedStore() : undefined
       row[field] = value
       await refused(h.detail(row), /vault mapping.*changed/)
-      await refused(h.allow(row, details), field === 'source' ? /comes from a vault/ : /vault mapping.*changed/)
+      const approval = store === undefined ? h.allow(row, details) : h.call('secret-allow', { requestId: row.id, ...details, store })
+      await refused(approval, field === 'source' ? /comes from a vault/ : /vault mapping.*changed/)
       assert.equal(h.audit().some(entry => entry.decision === 'allowed'), false)
       await h.assertNoGrant()
     })
@@ -395,14 +416,14 @@ test('approval refuses when the mapping changes, collides or becomes unreadable'
 })
 
 test('approval revalidates service, writer, typed store and current chat', async t => {
-  for (const [change, expected] of [
+  for (const [change, expected, sealed] of [
     [h => h.stopAdapter(), OFF],
     [h => { h.rt.holdsLock = () => false }, /cannot approve vault requests/],
-    [h => { rmSync(h.paths.typed); mkdirSync(h.paths.typed) }, /The secrets file could not be read/],
+    [h => writeFileSync(h.paths.store, '{'), CHANGED, true],
     [h => { h.rt.state.bots[MEMBER].sessionId = 'rotated-chat-fixture' }, 'This card belongs to an earlier chat; ask again.'],
   ]) {
     await t.test(String(expected), async t => {
-      const h = await fixture(t)
+      const h = await fixture(t, { sealed })
       await h.ask()
       const [row] = h.rows()
       const { value: details } = await h.detail(row)
@@ -548,15 +569,15 @@ test('save failure restores a retryable pending card and audit failure cancels t
 })
 
 test('approval writes the allowed audit, keeps typed bytes and refuses the handoff once', async t => {
-  const h = await fixture(t)
-  const typedBytes = readFileSync(h.paths.typed)
+  const h = await fixture(t, { sealed: true })
+  const typedBytes = readFileSync(h.paths.store)
   const row = await h.allowed()
-  assert.deepEqual(readFileSync(h.paths.typed), typedBytes)
+  assert.ok(readFileSync(h.paths.store).equals(typedBytes))
   assert.equal(row.status, 'allowed')
   assert.equal(Object.hasOwn(row, 'scope'), false)
   assert.equal(readJson(h.paths.state).secretRequests[MEMBER][0].status, 'allowed')
   assert.match(h.notes.at(-1).text, /approved this exact command once.*running it will be refused/)
-  assert.deepEqual(h.audit().map(entry => entry.decision), ['asked', 'allowed'])
+  assert.deepEqual(h.shellAudit().map(entry => entry.decision), ['asked', 'allowed'])
   await refused(h.detail(row), CHANGED)
   assert.deepEqual(h.env(), {})
   let executions = 0
@@ -594,7 +615,7 @@ test('expiry and a denied pre-execute attempt only consume at tools/execute', as
   const denied = replyOf('fixture policy declined')
   const preExecute = async () => denied
   assert.deepEqual(await preExecute(h.shell(), () => assert.fail('denied attempt reached tools/execute')), denied)
-  assert.deepEqual(h.audit().map(entry => entry.decision), ['asked', 'allowed'])
+  assert.deepEqual(h.shellAudit().map(entry => entry.decision), ['asked', 'allowed'])
   assert.deepEqual(await h.execute(), replyOf(HANDOFF))
   await h.allowed()
   t.mock.timers.tick(10 * 60_000)
@@ -608,7 +629,7 @@ test('other Bots, Sessions and non-shell tools leave a grant untouched', async t
   for (const exec of [
     { agent: h.agent(MAIN) }, { agent: h.agent(EARLIER) }, { agent: h.agent(GROUP) }, { name: 'fixture-tool' },
   ]) assert.deepEqual(await h.execute(exec), TOOL_BODY)
-  assert.deepEqual(h.audit().map(entry => entry.decision), ['asked', 'allowed'])
+  assert.deepEqual(h.shellAudit().map(entry => entry.decision), ['asked', 'allowed'])
   assert.deepEqual(await h.execute({ name: 'pwsh' }), replyOf(HANDOFF))
 })
 
@@ -617,7 +638,7 @@ test('a new grant replaces the unused grant for the same Bot and Session', async
   h.writeSources({ [NAME]: MAPPING, [SECOND]: MAPPING })
   const old = await h.allowed()
   const next = await h.allowed({ name: SECOND, command: 'another-fixture-command' })
-  assert.deepEqual(h.audit().map(({ name, commandDigest, decision }) => [name, commandDigest, decision]), [
+  assert.deepEqual(h.shellAudit().map(({ name, commandDigest, decision }) => [name, commandDigest, decision]), [
     [NAME, old.commandDigest, 'asked'], [NAME, old.commandDigest, 'allowed'],
     [SECOND, next.commandDigest, 'asked'], [SECOND, next.commandDigest, 'allowed'], [NAME, old.commandDigest, 'canceled'],
   ])

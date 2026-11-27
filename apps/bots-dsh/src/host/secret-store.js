@@ -303,7 +303,7 @@ export function prepareSecretStoreImport(home, from, stateBytes) {
         || pending.stamp !== 'missing' && (journal.epoch === undefined || journal.entries.length !== 0)) throw importError()
     }
     checkEmpty()
-    return checkEmpty
+    return { staged: false, check: checkEmpty }
   }
   const doc = readJSON(store)
   if (!validStore(doc) || doc.keyDelete) throw importError()
@@ -347,7 +347,7 @@ export function prepareSecretStoreImport(home, from, stateBytes) {
   }
   writeStaged(join(intent.stage, STAGE_COMPLETE), json(snapshot))
   syncDirectorySync(intent.stage)
-  return () => {
+  const check = () => {
     checkHomes()
     checkSource()
     if (parseIntent(destination)?.attempt !== intent.attempt
@@ -355,6 +355,7 @@ export function prepareSecretStoreImport(home, from, stateBytes) {
       || key.bytes !== undefined && readConnectorKey(join(source, STORE_KEY)).identity !== key.identity) throw importError()
     verifyStagedFiles(intent)
   }
+  return { staged: true, check }
 }
 
 export function inventoryLegacy(entries) {

@@ -865,21 +865,25 @@ export function install(rt) {
   }
 
   const changed = () => {
-    for (const name of sources.keys()) {
-      const entry = secrets.get(name)
-      if (entry !== undefined && !dualValues.has(entry.value)) dualValues.set(entry.value, name)
-    }
+    // A withheld legacy row still needs masking, even while it cannot be used.
     const entries = [...secrets.values()]
+    for (const [name, row] of legacyInventory?.rows ?? []) {
+      if (secrets.get(name)?.value !== row.value) entries.push(row)
+    }
+    const isCurrent = (name, value) => secrets.get(name)?.value === value || legacyInventory?.rows.get(name)?.value === value
+    for (const { name, value } of entries) {
+      if (sources.has(name) && !dualValues.has(value)) dualValues.set(value, name)
+    }
     if (inFlight.size > 0) {
       for (const { name, value } of savedRedactionEntries) {
-        if (secrets.get(name)?.value === value) continue
+        if (isCurrent(name, value)) continue
         const entry = retired.get(value) ?? { name, value, tokens: new Set() }
         for (const token of inFlight) entry.tokens.add(token)
         retired.set(value, entry)
       }
     }
     for (const [value, name] of dualValues) {
-      if (secrets.get(name)?.value !== value) entries.push({ name, value })
+      if (!isCurrent(name, value)) entries.push({ name, value })
     }
     redact = redactor(entries)
     redactAnywhere = redactor(entries, { wholeWords: false })

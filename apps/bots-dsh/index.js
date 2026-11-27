@@ -240,7 +240,8 @@ function importTeam(home, from, warn) {
   const sourceKey = readConnectorKey(join(from, CONNECTOR_KEY))
   checkImportedCredentials(stateBytes, sourceKey)
   const copySkills = prepareSkillImport(home, from, skillSources.length !== 0)
-  const checkSecretStage = prepareSecretStoreImport(home, from, stateBytes)
+  const { staged: stagedSecrets, check: checkSecretStage } = prepareSecretStoreImport(home, from, stateBytes)
+  const stageState = !sourceKey.missing || copySkills !== undefined || stagedSecrets
   const copyHome = () => cpSync(from, home, { recursive: true, force: false, filter: source => {
     const relativePath = relative(from, source)
     if (storeFileName(relativePath)) return false
@@ -261,18 +262,20 @@ function importTeam(home, from, warn) {
     if (dirname(source) !== from) return true
     const name = basename(source)
     const alias = skillAlias(name)
+    if (!stageState && name === 'state.json') checkSecretStage()
     return !skillImportNames.has(alias) && !alias.startsWith('.skill-import-') &&
       ![skillLibrary.SKILL_REVIEW_KEY, skillLibrary.SKILL_IMPORT_MARK, 'state.json'].some(name => isHostPublicationTemp(alias, name)) &&
       !/^\.write-[a-f0-9-]{36}\.tmp$/.test(alias) &&
       // The destination may treat a distinct source entry as the state file.
-      !keyFileName(name) && name !== CONNECTOR_KEY_ORIGINS && alias !== 'state.json'
+      !keyFileName(name) && name !== CONNECTOR_KEY_ORIGINS && (!stageState || alias !== 'state.json')
   } })
 
   const publishState = () => {
     copySkills?.()
     try {
       checkSecretStage()
-      publishHostFile(destinationState, stateBytes)
+      if (copySkills || stagedSecrets) publishHostFile(destinationState, stateBytes)
+      else writeBytesAtomic(destinationState, stateBytes, { exclusive: true })
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
       return false
@@ -280,8 +283,9 @@ function importTeam(home, from, warn) {
     return true
   }
   if (sourceKey.missing) {
+    if (!stageState) checkSecretStage()
     copyHome()
-    return publishState()
+    return stageState ? publishState() : true
   }
   if (sourceKey.bytes === undefined) throw new Error('The imported Bot team needs a readable connector key.')
 

@@ -196,13 +196,15 @@ test('locked and settled vault cards show their outcome without detail fetches o
   }
 })
 
-test('typed Allow keeps its original payload and replace option', async () => {
+test('typed Allow submits the reviewed store proof and keeps the replace option', async () => {
   const h = fixture({ ...card, source: undefined })
+  const store = { teamTag: 'a'.repeat(32), storeId: 'b'.repeat(32), storeRev: 'c'.repeat(64) }
+  h.roster.secretSources = { store: { ...store, keyStore: 'file' } }
   const tree = h.render()
   assert.ok(button(tree, 'Replace value'))
   button(tree, 'Allow').props.onClick()
   await setImmediate()
-  assert.deepEqual(h.calls, [['secret-allow', { requestId: card.id }]])
+  assert.deepEqual(h.calls, [['secret-allow', { requestId: card.id, store }]])
 })
 
 test('the mapped-only settings hint follows service presence without overriding the dual hint', () => {
