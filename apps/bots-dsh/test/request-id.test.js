@@ -310,6 +310,8 @@ for (const version of [2, 4]) test(`stopping during request admission delivers a
   }
   const args = { to: 'Writer', message: 'do the thing', request_id: 'r-1' }
   const attempt = first.tool('message_bot', args, 'a')
+  let firstAnswer = 'pending'
+  attempt.then(() => { firstAnswer = 'resolved' }, () => { firstAnswer = 'rejected' })
   await Promise.race([admission.promise, attempt.then(() => assert.fail('request finished before shutdown'))])
   await first.stop()
   const next = await boot(home)
@@ -319,7 +321,10 @@ for (const version of [2, 4]) test(`stopping during request admission delivers a
     if (firstDeliveries || saved.some(record => record.outcome === 'pending')) {
       await assert.rejects(retry, /outcome of request_id "r-1" is not known/)
     } else {
+      // Nothing went out and no receipt was kept: the first caller was told it failed.
+      assert.equal(firstAnswer, 'rejected')
       await retry
+      assert.equal(freshSends(next.agentOf('b')).length, 1)
     }
     assert.ok(firstDeliveries + freshSends(next.agentOf('b')).length <= 1)
   } finally {
