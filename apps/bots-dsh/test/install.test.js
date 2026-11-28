@@ -211,7 +211,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     if (send === undefined) delete process.send
     else process.send = send
   })
-  const { ctx, stop } = start()
+  const { ctx, stop, rt } = start()
   t.after(stop)
   assert.deepEqual(ctx.calls, [
     'effect ds-bot: diagnostics log',
@@ -414,6 +414,12 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET /api/omni-ui/genui-media',
     'effect omni-ui: role runtime',
     'on session/event',
+    ...(typeof rt.refreshPositionTools === 'function' ? [
+      'on internal/service',
+      'on tools/execute',
+      'on agent/created',
+      'effect ds-bot: Omni task masks',
+    ] : []),
     'effect ds-bot: agent access',
     'effect ds-bot: pet route',
     'route GET /api/omni-ui/pet',
