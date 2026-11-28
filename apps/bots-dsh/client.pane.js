@@ -9044,6 +9044,9 @@ var addsAcpToolDeny = (before, next) => deniesAcpTool(next) && !deniesAcpTool(be
 var ownToolsRefused = (bot, entry) => entry?.ownTools === true && deniesAcpTool(bot?.denyTools) && entry.ref !== (bot.model ?? bot.appliedModel);
 var ownToolsNotice = (bot) => bot?.ownTools === true && deniesAcpTool(bot.denyTools);
 
+// src/shared/windows-names.js
+var isWindowsReservedName = (name) => /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
+
 // src/shared/roles.js
 var BUILTIN_ROLES = Object.freeze({
   genie: Object.freeze({
@@ -9059,7 +9062,6 @@ var GENIE_ATTACH_REFUSAL = "Genie can be given to another Bot after the next Gen
 var ROLES_OFF_REASON = "roles-off";
 var rolesOn = (prefs) => prefs?.roles !== false;
 var RESERVED_ROLE_IDS = Object.freeze(["data"]);
-var isWindowsReservedName = (name) => /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
 var isRoleId = (id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,40}$/.test(id) && !RESERVED_ROLE_IDS.includes(id) && !isWindowsReservedName(id);
 var isRoleVersion = (version) => typeof version === "string" && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version);
 var isPackageRoleId = (id) => isRoleId(id) && !Object.hasOwn(BUILTIN_ROLES, id);
@@ -9070,20 +9072,19 @@ function attachedRoleIds(bot) {
   if (!Object.hasOwn(bot ?? {}, "roles") || !Array.isArray(bot.roles)) return [];
   return bot.roles.flatMap((entry) => typeof entry?.id === "string" && Object.hasOwn(entry, "id") ? [entry.id] : []);
 }
-var ownPackageId = (entry) => Object.hasOwn(entry ?? {}, "id") && isPackageRoleId(entry.id);
-var singlePackageRole = (bot) => Object.hasOwn(bot ?? {}, "roles") && Array.isArray(bot.roles) && bot.roles.length === 1 && ownPackageId(bot.roles[0]) ? bot.roles[0] : void 0;
-function packageAttachment(bot) {
-  const entry = singlePackageRole(bot);
-  if (entry && ["version", "attachedAt", "grants"].every((key) => Object.hasOwn(entry, key)) && isRoleVersion(entry.version) && typeof entry.attachedAt === "string" && Array.isArray(entry.grants)) {
-    return { id: entry.id, version: entry.version, attachedAt: entry.attachedAt };
-  }
-}
+var ownPackageId = (entry) => Object.hasOwn(entry ?? {}, "id") && isPackageRoleId(entry.id) && !Object.hasOwn(entry, "source");
+var rawRoles = (bot) => Object.hasOwn(bot ?? {}, "roles") && Array.isArray(bot.roles) ? bot.roles : [];
+var validPin = (entry) => ["id", "version", "attachedAt", "grants"].every((key) => Object.hasOwn(entry ?? {}, key)) && isRoleId(entry.id) && isRoleVersion(entry.version) && typeof entry.attachedAt === "string" && Array.isArray(entry.grants);
+var registryAttachment = (entry) => validPin(entry) && Object.hasOwn(entry, "source") && entry.source === "registry";
+var attachedRoles = (bot) => rawRoles(bot).filter((entry) => validPin(entry) && (registryAttachment(entry) || !Object.hasOwn(entry, "source")));
+var packageAttachments = (bot) => attachedRoles(bot).filter(ownPackageId).map(({ id, version, attachedAt }) => ({ id, version, attachedAt }));
+var packageAttachment = (bot, id) => packageAttachments(bot).find((pin) => id === void 0 || pin.id === id);
 var SOLVER_DESCRIPTION = "Solver";
 var SOLVER_ROLE_ID = "solver";
-var hasSolverRole = (bot) => packageAttachment(bot)?.id === SOLVER_ROLE_ID;
+var hasSolverRole = (bot) => packageAttachment(bot, SOLVER_ROLE_ID) !== void 0;
 var isSolverBot = (bot) => bot?.role === SOLVER_DESCRIPTION || hasSolverRole(bot);
-var sameRolePin = (a, b2) => Boolean(a && b2 && a.id === b2.id && a.version === b2.version && a.attachedAt === b2.attachedAt);
-var packageRecoveryId = (bot) => singlePackageRole(bot)?.id;
+var sameRolePin = (a, b2) => Boolean(a && b2 && a.id === b2.id && a.version === b2.version && a.attachedAt === b2.attachedAt && a.source === b2.source);
+var packageRecoveryId = (bot) => rawRoles(bot).length === 1 ? rawRoles(bot).find(ownPackageId)?.id : rawRoles(bot).every((pin) => registryAttachment(pin) || validPin(pin) && ownPackageId(pin)) && new Set(attachedRoleIds(bot)).size === rawRoles(bot).length ? packageAttachment(bot)?.id : void 0;
 function attachmentStatus(attachment, records) {
   if (!Object.hasOwn(records ?? {}, attachment.id)) return "missing";
   const record = records[attachment.id];
@@ -9099,7 +9100,7 @@ function packageDeclarations({ id, version }, roster) {
   const row = roster.roleCatalog?.roles?.find((role) => role.id === id && role.version === version);
   if (row) return { ...catalog, name: row.name, capabilities: row.capabilities, fromCatalog: true };
 }
-var isAttachment = (entry) => typeof entry?.id === "string" && Object.hasOwn(BUILTIN_ROLES, entry.id) && typeof entry.version === "string" && entry.version.length > 0 && typeof entry.attachedAt === "string" && Array.isArray(entry.grants);
+var isAttachment = (entry) => !Object.hasOwn(entry ?? {}, "source") && typeof entry?.id === "string" && Object.hasOwn(BUILTIN_ROLES, entry.id) && typeof entry.version === "string" && entry.version.length > 0 && typeof entry.attachedAt === "string" && Array.isArray(entry.grants);
 var storedRoles = (bot) => {
   if (!Object.hasOwn(bot ?? {}, "roles")) return void 0;
   const entry = Array.isArray(bot.roles) ? bot.roles.find(isAttachment) : void 0;
@@ -9108,6 +9109,9 @@ var storedRoles = (bot) => {
 function effectiveRoleIds(bot, prefs) {
   const stored = rolesOn(prefs) ? storedRoles(bot) : void 0;
   return stored?.map((entry) => entry.id) ?? (bot?.kind === "genie" ? ["genie"] : []);
+}
+function hasRole(bot, id, prefs) {
+  return attachedRoles(bot).some((pin) => pin.id === id && (registryAttachment(pin) || rolesOn(prefs))) || effectiveRoleIds(bot, prefs).includes(id);
 }
 var genieDetached = (bot, prefs) => bot?.kind === "genie" && rolesOn(prefs) && !effectiveRoleIds(bot, prefs).includes("genie");
 function roleTagOf(bot, prefs, roster, localize = (name) => name) {
@@ -10928,6 +10932,14 @@ var ZH2 = {
   "Its tools arrive with the role runtime.": "角色运行环境推出后，这些工具即可使用。",
   "Detach it from every Bot, uninstall, then install again.": "从所有 Bot 移除此角色后，卸载并重新安装。",
   "Detach": "移除角色",
+  "Add a role": "添加角色",
+  "Attach {name}": "添加 {name}",
+  "Detach {name}": "移除 {name}",
+  "{label} ({name})": "{label}（{name}）",
+  "Attach it from the Bot’s settings.": "请在 Bot 的设置中添加此角色。",
+  "Attach Genie first to keep it, or detach it before choosing another role.": "要保留 Genie，请先添加 Genie，也可以先移除 Genie，再选择其他角色。",
+  "This role cannot be attached.": "无法添加此角色。",
+  "Tool {tool} is already supplied by {name}.": "工具 {tool} 已由 {name} 提供。",
   "Missing": "缺失",
   "Version mismatch": "版本不匹配",
   "Choose None first.": "请先选择“无”。",
@@ -13482,6 +13494,7 @@ var HOST_TEMPLATES = [
   "The name {name} is reserved for the /{name} command. Choose another name.",
   { template: "{name} is held: {reason} Open it on the Skills screen and save it again.", host: ["reason"] },
   "Detach {name} first.",
+  "Tool {tool} is already supplied by {name}.",
   "{name} is already moving to a new conversation.",
   "{name} is still handing on earlier messages; try again shortly.",
   "Answer or dismiss {name}'s open card first.",
