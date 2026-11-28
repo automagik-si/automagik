@@ -83,8 +83,9 @@ sorted into what can go and what stays.
 **Workspace** on its own is Herdr's: the thing with an ID that you can close.
 Closing one is the gesture that cancels a run. History keeps the reason and
 screen for a failed run after its terminal is removed (ADR 0015). Worktree
-`cleanup` is manual (ADR 0001). `close_workspace: on-success` is the automation's author saying its
-done runs need no reading (ADR 0012).
+`cleanup` is manual (ADR 0001). Agent runs default to `close_workspace: on-success`.
+Use `close_workspace: never` to leave a done run open for review when it
+finishes (ADRs 0012 and 0016).
 
 **Catch-up window** is how late an occurrence may still start.
 `catch_up_minutes: -1` means "only on time", not "never at all".

@@ -87,7 +87,7 @@ func TestPutCarriesCloseWorkspace(t *testing.T) {
     repo: /x
     prompt: p
 `
-	with := base + "    close_workspace: on-success\n"
+	with := base + "    close_workspace: never\n"
 	given := []string{"name", "cron", "repo", "prompt", "close_workspace"}
 	entry := func(close CloseWorkspace) Automation {
 		return Automation{Name: "triage", Cron: "0 9 * * 1-5", Repo: "/x", Prompt: "p", CloseWorkspace: close}
@@ -97,6 +97,9 @@ func TestPutCarriesCloseWorkspace(t *testing.T) {
 		withConfig(t, base)
 		if res, err := Put("triage", entry(CloseOnSuccess), given, false); err != nil || res.Problem != "" {
 			t.Fatalf("put: %v %q", err, res.Problem)
+		}
+		if !strings.Contains(fileText(t), "close_workspace: on-success") {
+			t.Fatalf("put did not write close_workspace:\n%s", fileText(t))
 		}
 		cfg, err := Load()
 		if err != nil {
@@ -116,7 +119,7 @@ func TestPutCarriesCloseWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.Find("triage").CloseWorkspace != CloseOnSuccess {
+		if cfg.Find("triage").CloseWorkspace != CloseNever {
 			t.Fatalf("hand-written close_workspace lost:\n%s", fileText(t))
 		}
 	})
@@ -133,8 +136,8 @@ func TestPutCarriesCloseWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.Find("triage").CloseWorkspace != CloseNever {
-			t.Fatalf("the removed key does not read as never: %+v", cfg.Find("triage"))
+		if cfg.Find("triage").CloseWorkspace != CloseOnSuccess {
+			t.Fatalf("the removed key does not read as on-success: %+v", cfg.Find("triage"))
 		}
 	})
 
@@ -844,7 +847,7 @@ automations:
 }
 
 // The panel sends the defaults it shows (timeout 60, catch-up 120, worktree,
-// never): a child that inherits the edited entry runs the same before and
+// on-success): a child that inherits the edited entry runs the same before and
 // after, so the edit goes through.
 func TestPutAcceptsAnEditWhoseChildRunsTheSame(t *testing.T) {
 	withConfig(t, `automations:
@@ -852,7 +855,7 @@ func TestPutAcceptsAnEditWhoseChildRunsTheSame(t *testing.T) {
   - {<<: *base, name: child, cron: "@hourly"}
 `)
 	a := Automation{Name: "base", Cron: "@weekly", Repo: "/x", Workspace: WorkspaceWorktree, Agent: "claude",
-		Prompt: "p", TimeoutMinutes: 60, CatchUpMinutes: 120, AgentArgs: []string{}, CloseWorkspace: CloseNever}
+		Prompt: "p", TimeoutMinutes: 60, CatchUpMinutes: 120, AgentArgs: []string{}, CloseWorkspace: CloseOnSuccess}
 	given := []string{"name", "cron", "repo", "workspace", "workspace_id", "agent", "template", "model", "prompt",
 		"mcp_config", "timeout_minutes", "catch_up_minutes", "disabled", "agent_args", "close_workspace"}
 	for _, dry := range []bool{true, false} {
