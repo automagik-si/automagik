@@ -311,6 +311,29 @@ test('a deferred migration recomputes once against the team the matching healthy
   assert.equal(decoded(statePath).prefs.appliedTo, 'Restored Fixture')
 })
 
+test('a protected activation that needs a new key in memory retries when the trial commits', async t => {
+  const source = rosterBytes(2)
+  const { rt, home, statePath } = runtime(t, source.toString(), installProtected)
+  let safe = false
+  rt.stateWriteProof = ({ compare } = {}) => safe ? 'steady' : compare ? 'compare' : 'held'
+  await rt.load()
+  rt.state.connectors = structuredClone(protectedTeam.connectors)
+  const afterWrite = t.mock.fn(data => { rt.botOf('a').roles = data.bots.a.roles })
+
+  assert.equal(await rt.commitStateActivation([activationIds.registry], addRegistry, { retry: true, afterWrite }), false)
+  assert.equal(fs.existsSync(join(home, 'connector-key')), false)
+  assert.deepEqual(fs.readFileSync(statePath), source)
+  assert.equal(afterWrite.mock.callCount(), 0)
+
+  safe = true
+  await rt.committedUpdate()
+  assert.equal(afterWrite.mock.callCount(), 1)
+  const saved = fs.readFileSync(statePath)
+  assert.equal(JSON.parse(saved).version, 5)
+  assert.equal(savedToken(saved).enc, 'v1')
+  assert.deepEqual(fs.readFileSync(statePath + '.pre-roles-' + sha256(source)), source)
+})
+
 test('a protected activation with unsealed source bytes waits for a separate authorized save', async t => {
   const source = JSON.parse(rosterBytes(2))
   source.connectors = structuredClone(protectedTeam.connectors)
