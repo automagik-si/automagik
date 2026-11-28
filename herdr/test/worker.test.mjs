@@ -723,6 +723,7 @@ function doneScene(t) {
   };
   const amHome = join(s.root, "am-home");
   patch({ pid: 7001 });
+  hcStateExtra(s, { pid: 7000 });
   const loginEnv = {
     HC_SOCKET: s.env.HC_SOCKET, HC_FAKE_STATE: s.env.HC_FAKE_STATE,
     HC_FAKE_LOG: s.env.HC_FAKE_LOG, HERDR_APP_HOME: s.app, AM_HOME: amHome,
@@ -730,7 +731,7 @@ function doneScene(t) {
     GIT_CEILING_DIRECTORIES: s.root,
     NODE_OPTIONS: "--import=" + FAKE_REPORT_PS,
     HC_FAKE_REPORT_PROCESSES: [
-      "7001 1 Ss worker shell", "7002 7001 S node am worker done",
+      "7001 7000 Ss worker shell", "7002 7001 S node am worker done",
       "7003 7002 S node -e process.stdin.resume() <token>",
     ].join("\n"),
   };
@@ -749,8 +750,10 @@ function doneScene(t) {
     s.cli(["worker", "done", "--report", file, ...(state ? ["--state", state] : []), "--json"],
       { from, cwd: worktree, env, coreEnv: {} });
   const retirement = () => s.calls().filter(([verb]) => ["send", "kill", "rm"].includes(verb));
+  const secret = randomUUID();
+  const callerToken = createHash("sha256").update(secret).digest("hex");
   return { ...s, terminal, worktree, branch, pane, patch, name, amHome, reports, report, input,
-    done, retirement, helperEnv, loginEnv, callerToken: randomUUID() };
+    done, retirement, helperEnv, loginEnv, secret, callerToken };
 }
 
 // Talk to the outside helper directly so the CLI's input checks can't mask a missing guard.
@@ -771,7 +774,7 @@ function startReportHelper(s, { callerToken = s.callerToken, contents = Buffer.f
   header = {} } = {}) {
   const identity = ["fakecore0000", s.terminal, s.pane().created_ms, callerToken];
   const metadata = { state: "done", source: s.input, identity: "fixture",
-    bytes: contents.length, ...header };
+    bytes: contents.length, secret: s.secret, ...header };
   const input = Buffer.concat([Buffer.from(JSON.stringify(metadata) + "\n"), contents]);
   return reportExec(s, "startWorkerRetirement", identity, input);
 }
@@ -779,7 +782,7 @@ function startReportHelper(s, { callerToken = s.callerToken, contents = Buffer.f
 const confirmReportHelper = (s, ticket, retire) =>
   reportExec(s, "confirmWorkerRetirement",
     ["fakecore0000", s.terminal, s.pane().created_ms, s.callerToken],
-    JSON.stringify({ ticket, retire }));
+    JSON.stringify({ ticket, retire, secret: s.secret }));
 
 for (const [guard, input] of [
   ["source-extension", (s) => ({ header: { source: join(s.root, "report.txt") } })],
@@ -814,7 +817,7 @@ test("worker report helper bounds stdin before EOF", async (t) => {
   child.stdout.on("data", (chunk) => { out += chunk; });
   child.stdin.on("error", () => {});
   // Leave the pipe open while the reader hits its cap.
-  child.stdin.write(Buffer.alloc(96 * 1024 + 1));
+  child.stdin.write(Buffer.concat([Buffer.from('{"bytes":66560}\n'), Buffer.alloc(65 * 1024)]));
   const [status] = await once(child, "close");
   assert.equal(status, 0, "the helper must refuse an oversized stream before EOF");
   assert.match(JSON.parse(out).error, /readable .md file up to 64 KiB/);
@@ -855,6 +858,37 @@ test("worker report helper ignores the repository's fsmonitor program", (t) => {
   assert.equal(existsSync(hit), false, "the helper must not run the configured fsmonitor");
 });
 
+test("worker report retirement disables configured and late Git clean filters", (t) => {
+  const s = doneScene(t);
+  const hit = join(s.root, "clean-filter-ran");
+  const late = join(s.root, "late-filter-ran");
+  const files = ["filtered.md", "late.md"];
+  writeFileSync(join(s.worktree, ".gitattributes"),
+    "filtered.md filter=report\nlate.md filter=late\n");
+  for (const file of files) writeFileSync(join(s.worktree, file), "# Tracked\n");
+  git(s.worktree, "add", ".gitattributes", ...files);
+  git(s.worktree, "commit", "-m", "track filtered files");
+  git(s.project, "config", "filter.report.clean", `touch "${hit}"; cat`);
+  for (const file of files) utimesSync(join(s.worktree, file), 1, 1);
+  exe(join(s.root, "bin", "git"), `#!/bin/sh
+for arg; do
+  if [ "$arg" = status ]; then
+    (
+      unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE
+      "${gitBin}" -C "${s.project}" config filter.late.clean 'touch "${late}"; cat'
+    ) || exit 89
+    break
+  fi
+done
+exec "${gitBin}" "$@"
+`);
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(s.pane(), undefined);
+  assert.equal(existsSync(hit), false, "Git executed a configured clean filter");
+  assert.equal(existsSync(late), false, "Git executed a clean filter added during status startup");
+});
+
 test("worker report helper waits for acknowledgement before killing", (t) => {
   const s = doneScene(t);
   const { data, ticket } = startReportHelper(s);
@@ -882,6 +916,29 @@ test("worker report helper rejects a symlinked reports folder", (t) => {
   assert.deepEqual(s.retirement(), []);
 });
 
+test("worker report helper secures owned report directories before notifying", (t) => {
+  const s = doneScene(t);
+  const dirs = [s.amHome, join(s.amHome, "projects"), dirname(s.reports), s.reports];
+  mkdirSync(s.reports, { recursive: true });
+  for (const dir of dirs) chmodSync(dir, 0o770);
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
+  for (const dir of dirs) assert.equal(statSync(dir).mode & 0o777, 0o700, dir);
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+});
+
+test("worker report helper rejects a writable ancestor of its state home", (t) => {
+  const s = doneScene(t);
+  const parent = join(s.root, "shared");
+  mkdirSync(parent);
+  chmodSync(parent, 0o770);
+  const state = join(parent, "state");
+  s.helperEnv({ AM_HOME: state });
+  assert.match(startReportHelper(s).error ?? "", /verify report folder ancestor/);
+  assert.equal(existsSync(state), false);
+  assert.deepEqual(s.retirement(), []);
+});
+
 test("worker report helper rejects a public project marker", (t) => {
   const s = doneScene(t);
   const projectHome = dirname(s.reports);
@@ -903,7 +960,7 @@ test("worker done rejects K1 when one worker names another worker's pane", (t) =
   state.terminals.find((pane) => pane.address === terminal).pid = 8001;
   writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
   s.helperEnv({ HC_FAKE_REPORT_PROCESSES:
-    s.loginEnv.HC_FAKE_REPORT_PROCESSES + "\n8001 1 Ss other worker shell" });
+    s.loginEnv.HC_FAKE_REPORT_PROCESSES + "\n8001 7000 Ss other worker shell" });
   const ledger = s.ledger();
   const refused = s.done(s.input, { from: terminal, state: "blocked" });
   assert.equal(refused.code, 2, refused.err);
@@ -919,7 +976,7 @@ test("worker done rejects K1 when one worker names another worker's pane", (t) =
 test("worker done requires its exact token in a live descendant's last argument", (t) => {
   const s = doneScene(t);
   s.helperEnv({ HC_FAKE_REPORT_PROCESSES: [
-    "7001 1 Ss worker shell", "7002 7001 S node x<token>",
+    "7001 7000 Ss worker shell", "7002 7001 S node x<token>",
     "7003 7001 Z node <token>", "7004 1 S node <token>",
     "7005 7001 S node <token> another-word",
   ].join("\n") });
@@ -928,6 +985,26 @@ test("worker done requires its exact token in a live descendant's last argument"
   assert.match(refused.err, /^am: Only a verified am worker/);
   assert.equal(existsSync(s.reports), false);
   assert.deepEqual(s.retirement(), []);
+});
+
+test("worker report helper rejects an outsider replaying the visible witness token", (t) => {
+  const s = doneScene(t);
+  const before = s.ledger();
+  const reply = startReportHelper(s, { header: { secret: randomUUID() } });
+  assert.match(reply.error ?? "", /Only a verified am worker/);
+  assert.deepEqual(s.ledger(), before);
+  assert.equal(existsSync(s.report), false);
+  assert.deepEqual(s.retirement(), []);
+});
+
+test("worker report confirmation refuses a witness with a different process birth", (t) => {
+  const s = doneScene(t);
+  const { ticket } = startReportHelper(s);
+  assert.ok(ticket);
+  s.helperEnv({ HC_FAKE_REPORT_BIRTH: "101" });
+  assert.match(confirmReportHelper(s, ticket, true).error ?? "", /Only a verified am worker/);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
 });
 
 test("worker report helper refuses a caller token with the wrong shape", (t) => {
@@ -981,7 +1058,7 @@ test("worker caller proof uses real ps to find its descendant (skips only withou
     t.after(() => { child.kill(); unrelated.kill(); });
     await Promise.all([once(child, "spawn"), once(unrelated, "spawn")]);
     const helperPid = process.ppid;
-    assert.equal(await workerCallerProven(process.pid, token, helperPid), true);
+    assert.ok(await workerCallerProven(process.pid, token, helperPid));
     assert.equal(await workerCallerProven(unrelated.pid, token, helperPid), false);
   });
 
@@ -1106,7 +1183,7 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
   const [core, terminal, created, token] = JSON.parse(coreExec.at(-1));
   assert.deepEqual([core, terminal, created], ["fakecore0000", s.terminal,
     s.ledger().find((row) => row.event === "start" && row.terminal === s.terminal).created_ms]);
-  assert.match(token, /^[a-f0-9-]{36}$/);
+  assert.match(token, /^[a-f0-9]{64}$/);
 });
 
 test("worker done hands over 64 KiB with TCP refused and neither side listening", (t) => {
@@ -1163,8 +1240,48 @@ fi
     call.at(-2)?.includes("import { runWorkerReportRetirement }"));
   assert.deepEqual(watchers.map((call) => call.slice(1, 6)),
     [["--bg", "--json", "--rm", "--no-parent", "--"]]);
+  assert.ok(watchers[0].includes(`HC_SOCKET=${s.env.HC_SOCKET}`),
+    "the core-owned watcher needs an explicit override for the verified socket");
   assert.deepEqual(s.ledger().filter(({ event }) => event === "end").map(({ terminal }) =>
     terminal), [s.terminal]);
+});
+
+test("worker report lease survives an eleven-second watcher startup", (t) => {
+  const s = doneScene(t);
+  hcStateExtra(s, { runDelayBeforeMs: 11_000 });
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(s.pane(), undefined);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.equal(s.ledger().filter(({ event }) => event === "end").length, 1);
+});
+
+test("worker report preparation reaps an abandoned launch's expired files", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  mkdirSync(dir, { recursive: true });
+  const abandoned = "worker-done-tabc-123.lock";
+  for (const name of [abandoned, `${abandoned}.receipt`, `${abandoned}.${randomUUID()}.result`]) {
+    const path = join(dir, name);
+    writeFileSync(path, "abandoned", { mode: 0o600 });
+    utimesSync(path, 1, 1);
+  }
+  const { ticket } = startReportHelper(s);
+  assert.ok(ticket);
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("worker report watcher startup failure releases its lock and receipt", (t) => {
+  const s = doneScene(t);
+  exe(join(s.root, "bin/hc"), `#!/bin/sh
+if [ "$1" = run ]; then exit 89; fi
+exec "${process.execPath}" "${FAKE_HC}" "$@"
+`);
+  const r = s.done();
+  assert.match(r.err, /Couldn't start report retirement/);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(readdirSync(join(s.app, "automagik-herdr/locks")), []);
 });
 
 test("worker done says why the outside helper cannot start and keeps the report and pane", (t) => {
@@ -1297,7 +1414,7 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
 
 test("worker done refuses when the source equals the save destination", (t) => {
   const s = doneScene(t);
-  const amHome = join(s.worktree, "reports-home");
+  const amHome = join(s.root, "reports-home");
   const projectHome = join(amHome, "projects", "proj");
   const report = join(projectHome, "reports", s.name + ".md");
   mkdirSync(dirname(report), { recursive: true });
@@ -1593,8 +1710,8 @@ test("worker done replaces and expires reports, wakes once and records the end",
   }
   chmodSync(s.report, 0o644);
   writeFileSync(join(s.root, "gh.json"), '{"number":42}');
-  const summary = "é".repeat(120);
-  const body = `${summary}end\r\nSecond line\n`;
+  const summary = "# " + "é".repeat(120);
+  const body = `Draft note\r\n${summary}end\r\nSecond line\n`;
   writeFileSync(s.input, body);
   const bin = join(s.root, "bin/hc");
   const ledger = join(s.app, "automagik-herdr/workers.jsonl");
@@ -1750,20 +1867,20 @@ test("worker done strips terminal controls and bidi characters from the wake fie
   const rows = s.ledger();
   rows.find((row) => row.terminal === s.terminal).branch = "fix/re\u202eport";
   writeFileSync(ledger, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
-  writeFileSync(s.input, "Re\x1bport\u2069 ready\u2028another line");
+  writeFileSync(s.input, "# Re\x1bport\u2069 ready\u2028another line");
   const amHome = join(s.root, "am-\u200fhome");
   s.helperEnv({ AM_HOME: amHome });
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   const path = join(s.root, "am-home/projects/proj/reports", s.name + ".md");
   assert.deepEqual(s.hcState().sent, [{ to: "t1",
-    text: `[am] worker ${s.name} done · branch fix/report · report ${path} · Report ready` }]);
+    text: `[am] worker ${s.name} done · branch fix/report · report ${path} · # Report ready` }]);
 });
 
-for (const summary of ["A result", undefined]) {
+for (const summary of ["# A result", undefined]) {
   test(`worker done skips blank lines in the summary (${summary ?? "empty"})`, (t) => {
     const s = doneScene(t);
-    writeFileSync(s.input, `\n \r\n\u2069\n${summary ?? ""}\n`);
+    writeFileSync(s.input, `\n \r\n\u2069\nDraft note\n${summary ?? ""}\n`);
     const r = s.done();
     assert.equal(r.code, 0, r.err);
     assert.equal(r.json().summary, summary);

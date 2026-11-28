@@ -11,7 +11,8 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync,
-  readSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+  readSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
+  writeSync } from "node:fs";
 import { homedir, hostname, tmpdir, uptime } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative as relativePath,
   resolve as resolvePath, sep } from "node:path";
@@ -12828,6 +12829,10 @@ const workerReportError = (error) => ({
   code: error instanceof CliError ? error.code : 1,
 });
 const isWorkerReportToken = (token) => typeof token === "string" && /^[a-f0-9-]{36}$/.test(token);
+// The witness's argv is public. Only the worker and its core exec receive the preimage.
+const workerReportCallerToken = (secret) => createHash("sha256").update(secret).digest("hex");
+const hasWorkerReportSecret = (token, secret) =>
+  isWorkerReportToken(secret) && workerReportCallerToken(secret) === token;
 
 async function workerDoneCore() {
   const { HC_TERMINAL_ID: terminal, HC_TERMINAL_SOCKET: endpoint, HC_SOCKET: socketPath } =
@@ -12888,9 +12893,25 @@ function readWorkerProjectMarker(marker) {
 }
 
 function ensureWorkerReportDir(dir) {
-  try { ensurePrivateStateDir(dir); } catch (error) {
+  let fd;
+  try {
+    ensurePrivateStateDir(dir);
+    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const info = fstatSync(fd);
+    if (info.uid !== process.getuid()) throw new Error(`Report folder ${dir} is not owned.`);
+    // Older report folders could inherit group access. Seal the owned directory before using
+    // any entry in it. Work from its descriptor so a replacement symlink is never chmodded.
+    if ((info.mode & 0o7777) !== 0o700) fchmodSync(fd, 0o700);
+    const current = lstatSync(dir);
+    if (!current.isDirectory() || current.dev !== info.dev || current.ino !== info.ino
+        || current.uid !== process.getuid() || (current.mode & 0o7777) !== 0o700) {
+      throw new Error(`Report folder ${dir} changed while being verified.`);
+    }
+  } catch (error) {
     if (!error.code) throw error;
     throw new Error(`Couldn't create report folder ${dir}.`);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -12925,6 +12946,24 @@ function workerReportsDir(project, name, source) {
     throw new Error("Reports belong outside Herdr's managed folders.");
   }
   if (canonical !== state) throw new Error("AM_HOME contains a symlink.");
+  const owners = [statSync(sep).uid, process.getuid()];
+  const parents = [];
+  for (let parent = dirname(state); parent !== dirname(parent); parent = dirname(parent)) {
+    parents.unshift(parent);
+  }
+  for (const parent of parents) {
+    if (!lstatSync(parent, { throwIfNoEntry: false })) {
+      try { mkdirSync(parent, { mode: 0o700 }); } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+    }
+    const info = lstatSync(parent);
+    if (!info.isDirectory() || !owners.includes(info.uid)
+        || ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)) {
+      throw new Error(`Couldn't verify report folder ancestor ${parent}.`);
+    }
+  }
+  ensureWorkerReportDir(state);
   const projects = join(state, "projects");
   ensureWorkerReportDir(projects);
   let projectHome = join(projects, slug);
@@ -12964,16 +13003,81 @@ const workerReportGitConfig = [
   ["core.fsmonitor", "false"], ["core.hooksPath", "/dev/null"],
   ["diff.external", ""], ["credential.helper", ""],
 ];
-const workerReportGit = (args, cwd) => git([
-  "--no-pager", ...workerReportGitConfig.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
-  ...args,
-], cwd);
+const workerReportGitEnv = () => ({
+  ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "",
+});
+async function workerReportGit(args, cwd, env = {}) {
+  const result = await runProgram("git", [
+    "--no-pager", ...workerReportGitConfig.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+    ...args,
+  ], { cwd, env: { ...workerReportGitEnv(), ...env } });
+  return result.code === 0 ? result.stdout : null;
+}
+
+const workerReportStatusError = () => new CliError("Couldn't read git status. Nothing was ended.");
+const workerReportStatusSettings = new Set([
+  "core.repositoryformatversion", "core.filemode", "core.symlinks", "core.ignorecase",
+  "core.precomposeunicode", "core.trustctime", "core.checkstat", "core.excludesfile",
+  "core.attributesfile", "core.autocrlf", "core.eol", "core.safecrlf",
+  "core.sparsecheckout", "core.sparsecheckoutcone", "extensions.objectformat",
+  "extensions.refstorage",
+]);
+
+async function workerReportGitStatus(worktree) {
+  const [gitDir, commonDir, config] = await Promise.all([
+    workerReportGit(["rev-parse", "--absolute-git-dir"], worktree),
+    workerReportGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree),
+    workerReportGit(["config", "--includes", "--null", "--list"], worktree,
+      { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL }),
+  ]);
+  if (!gitDir || !commonDir || config === null) throw workerReportStatusError();
+  // Keep the real HEAD, index and objects, but read only a private, allowlisted configuration.
+  // Even a config change during status cannot introduce a filter, hook or fsmonitor command.
+  const view = mkdtempSync(join(tmpdir(), "am-report-git-"));
+  try {
+    for (const name of ["objects", "refs", "packed-refs", "info", "shallow", "reftable"]) {
+      const path = join(commonDir.slice(0, -1), name);
+      if (existsSync(path)) symlinkSync(path, join(view, name));
+    }
+    const settings = [];
+    for (const entry of config.split("\0")) {
+      const newline = entry.indexOf("\n");
+      const key = newline < 0 ? entry : entry.slice(0, newline);
+      const value = newline < 0 ? "true" : entry.slice(newline + 1);
+      if (!workerReportStatusSettings.has(key) || /[\r\n]/.test(value)) continue;
+      const [section, name] = key.split(".");
+      const escaped = value.replace(/[\\"]/g, "\\$&");
+      settings.push(`[${section}]\n${name} = "${escaped}"\n`);
+    }
+    writeFileSync(join(view, "config"), settings.join(""), { mode: 0o600, flag: "wx" });
+    return await workerReportGit(
+      ["--no-optional-locks", "status", "--porcelain", "--ignore-submodules=dirty"], worktree,
+      { GIT_DIR: gitDir.slice(0, -1), GIT_COMMON_DIR: view, GIT_WORK_TREE: worktree });
+  } finally {
+    for (const name of readdirSync(view)) unlinkSync(join(view, name));
+    rmdirSync(view);
+  }
+}
+
+async function workerReportDirty(worktree) {
+  const status = await workerReportGitStatus(worktree);
+  if (status === null) throw workerReportStatusError();
+  if (status !== "") return true;
+  // Check submodule edits separately so Git never runs status with a submodule's own config.
+  const index = await workerReportGit(["ls-files", "--stage", "-z"], worktree);
+  if (index === null) throw workerReportStatusError();
+  for (const entry of index.split("\0")) {
+    if (!entry.startsWith("160000 ")) continue;
+    const nested = realDir(join(worktree, entry.slice(entry.indexOf("\t") + 1)));
+    if (!insideReportRoot(nested ?? worktree, worktree) || !existsSync(join(nested, ".git"))) continue;
+    if (await workerReportDirty(nested)) return true;
+  }
+  return false;
+}
 
 async function checkWorkerReportStatus(worktree, state) {
-  // Git status may refresh its index unless told to keep this check read-only.
-  const status = await workerReportGit(["--no-optional-locks", "status", "--porcelain"], worktree);
-  if (status === null) throw new CliError("Couldn't read git status. Nothing was ended.");
-  if (status !== "" && state !== "blocked") {
+  if (await workerReportDirty(worktree) && state !== "blocked") {
     throw new CliError("The worktree has uncommitted changes. Commit or discard them, move any "
       + "untracked report to the system temp folder, or run am worker done with --state blocked.");
   }
@@ -13025,6 +13129,23 @@ function expireWorkerReports(dir, path) {
 
 const cutNotice = (text, length) => text.slice(0, length).replace(/[\uD800-\uDBFF]$/u, "");
 
+function workerReportSummary(contents) {
+  const lines = contents.toString("utf8").split(/\r\n?|\n|\u2028|\u2029/u).map(workerReportText);
+  let fence = null;
+  for (const [i, line] of lines.entries()) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker && (!fence || (marker[1].startsWith(fence) && !marker[2].trim()))) {
+      fence = fence ? null : marker[1];
+      continue;
+    }
+    if (fence) continue;
+    if (/^ {0,3}#{1,6}(?: +\S| *$)/.test(line)
+        || (/^ {0,3}\S/.test(line) && /^ {0,3}(?:=+|-+) *$/.test(lines[i + 1] ?? ""))) {
+      return cutNotice(line.trim(), 240);
+    }
+  }
+}
+
 function workerWakeLine({ worker, state, branch, pr, report, summary }) {
   const start = `[am] worker ${workerReportText(worker)} ${state} · branch `;
   const reportField = `${pr ? ` · PR #${pr}` : ""} · report `;
@@ -13045,7 +13166,8 @@ async function workerReportPr(branch, worktree) {
   const gh = programPath("gh");
   if (!gh) return null;
   // Apply the same overrides to Git subprocesses started by gh.
-  const env = { ...process.env, GIT_PAGER: "cat", GIT_CONFIG_COUNT: workerReportGitConfig.length };
+  const env = { ...workerReportGitEnv(), GIT_PAGER: "cat",
+    GIT_CONFIG_COUNT: workerReportGitConfig.length };
   workerReportGitConfig.forEach(([key, value], i) => {
     env[`GIT_CONFIG_KEY_${i}`] = key;
     env[`GIT_CONFIG_VALUE_${i}`] = value;
@@ -13066,15 +13188,17 @@ async function workerReportLead({ row, bindings, pane }, core) {
   return lead.address;
 }
 
-async function prepareWorkerReport(core, address, created, callerToken, request) {
+async function prepareWorkerReport(core, address, created, callerToken, proof, request) {
   if (await freshCoreId() !== core) throw workerDoneRefusal();
   const { pane: { name } } = await workerDonePane(core, address, created);
   const lock = workerReportLock(address, created);
   ensurePrivateStateDir(dirname(lock));
+  reapWorkerReportReceipts(dirname(lock));
   const token = await takeLockAsync(lock, LOCK_WAIT, "this worker's report");
   const stop = keepFresh(lock, token);
   let saved, handedOver = false;
   try {
+    unlinkReportFile(workerReportReceiptPath(lock));
     const context = await workerDonePane(core, address, created);
     const { row } = context;
     const { state, source, identity, contents } = request;
@@ -13089,14 +13213,12 @@ async function prepareWorkerReport(core, address, created, callerToken, request)
     }
     const pr = await workerReportPr(row.branch, worktree);
     const lead = await workerReportLead(context, core);
-    if (await freshCoreId() !== core) throw workerDoneRefusal();
-    await workerDonePane(core, address, created);
-    if (readText(lock) !== token) throw workerDoneRefusal();
+    const { pane } = await workerDonePane(core, address, created);
+    if (await proveWorkerCaller(core, address, created, callerToken, pane) !== proof
+        || readText(lock) !== token) throw workerDoneRefusal();
     const dir = workerReportsDir(row.project, name, source);
     const path = join(dir, `${name}.md`);
-    const firstLine = contents.toString("utf8").split(/\r\n?|\n|\u2028|\u2029/u)
-      .map((line) => workerReportText(line).trim()).find(Boolean);
-    const summary = firstLine && cutNotice(firstLine, 240);
+    const summary = workerReportSummary(contents);
     const data = { worker: name, state, branch: row.branch,
       ...(pr ? { pr } : {}), report: path, ...(summary ? { summary } : {}) };
     const line = workerWakeLine(data);
@@ -13130,11 +13252,11 @@ async function prepareWorkerReport(core, address, created, callerToken, request)
     if (readText(lock) !== token) throw workerDoneRefusal();
     const ticket = randomUUID();
     writePrivateStateFile(workerReportReceiptPath(lock), JSON.stringify({
-      core, callerToken, ticket, token, path, worktree, state, source, identity,
+      core, callerToken, proof, ticket, token, path, worktree, state, source, identity,
     }));
-    // The next exec takes over the same lock. An unacknowledged hand-over goes stale.
-    const now = new Date();
-    utimesSync(lock, now, now);
+    // Leave one exec window for acknowledgement, then allow an abandoned hand-over to be reaped.
+    const now = Date.now();
+    utimesSync(lock, new Date(now), new Date(now + WORKER_REPORT_EXEC_SECONDS * 1000 - LOCK_STALE));
     handedOver = true;
     return { data, notice, ticket };
   } catch (error) {
@@ -13146,44 +13268,80 @@ async function prepareWorkerReport(core, address, created, callerToken, request)
   }
 }
 
-export async function workerCallerProven(terminalPid, token, helperPid) {
-  if (terminalPid === 1 || terminalPid === helperPid) return false;
-  // Both Linux and macOS ps support these columns. Use the host's ps with untruncated argv.
-  const columns = ["-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "command="];
-  const result = await runProgram("/bin/ps", ["-axww", ...columns], { timeout: 5000 });
-  if (result.code !== 0) return false;
-  const parents = new Map();
-  const candidates = [];
+async function liveProcesses() {
+  // The restart --self ancestry walk uses the host process table and the core's own PID.
+  const columns = ["-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart=", "-o", "command="];
+  const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
+  const result = await runProgram("/bin/ps", ["-axww", ...columns], { env, timeout: 5000 });
+  const processes = new Map();
+  if (result.code !== 0) return processes;
   for (const line of result.stdout.split("\n")) {
-    const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
-    if (!row || /^[ZX]/.test(row[3])) continue;
-    const pid = Number(row[1]);
-    parents.set(pid, Number(row[2]));
-    if (row[4].trimEnd().split(/\s+/).at(-1) === token) candidates.push(pid);
+    const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.{24})\s+(.*)$/.exec(line);
+    if (!row || /^[ZXx]/.test(row[3])) continue;
+    processes.set(Number(row[1]), { parent: Number(row[2]), birth: row[4], command: row[5] });
   }
-  if (!parents.has(terminalPid)) return false;
-  const hasTerminalAncestor = (pid) => {
-    const seen = new Set([pid]);
-    let parent = parents.get(pid);
-    while (parent && !seen.has(parent)) {
-      if (parent === terminalPid) return true;
-      seen.add(parent);
-      parent = parents.get(parent);
-    }
-    return false;
-  };
-  return !hasTerminalAncestor(helperPid) && candidates.some(hasTerminalAncestor);
+  return processes;
 }
 
-async function proveWorkerCaller(core, terminal, created, token) {
+function descendsFrom(processes, pid, ancestor) {
+  if (!processes.has(ancestor)) return false;
+  const seen = new Set([pid]);
+  let parent = processes.get(pid)?.parent;
+  while (parent && !seen.has(parent)) {
+    if (parent === ancestor) return true;
+    seen.add(parent);
+    parent = processes.get(parent)?.parent;
+  }
+  return false;
+}
+
+function workerProcessBirth(processes, pid) {
+  const entry = processes.get(pid);
+  if (!entry || !Number.isFinite(Date.parse(entry.birth + " UTC"))) throw workerDoneRefusal();
+  if (process.platform !== "linux") return `${pid}:${entry.birth}`;
+  const stat = parseProcStat(readText(`/proc/${pid}/stat`) ?? "", pid);
+  if (!stat || !liveProc(stat) || stat.ppid !== entry.parent) throw workerDoneRefusal();
+  return `${pid}:${stat.starttime}`;
+}
+
+export async function workerCallerProven(terminalPid, token, helperPid, coreStatus) {
+  if (!Number.isSafeInteger(terminalPid) || terminalPid <= 1 || terminalPid === helperPid) {
+    return false;
+  }
+  const processes = await liveProcesses();
+  if (descendsFrom(processes, helperPid, terminalPid)) return false;
+  const corePid = coreStatus?.pid;
+  let holder;
+  if (coreStatus) {
+    if (!Number.isSafeInteger(corePid) || corePid <= 1) return false;
+    const holders = Array.isArray(coreStatus.holders) ? coreStatus.holders : [];
+    const owners = [corePid, ...holders.map((entry) => entry?.pid)]
+      .filter((pid) => Number.isSafeInteger(pid) && pid > 1);
+    // A holder can outlive the core that started it. Trust only holders named by this core.
+    holder = owners.find((pid) => descendsFrom(processes, terminalPid, pid));
+    if (!holder || !owners.some((pid) => descendsFrom(processes, helperPid, pid))
+        || owners.some((pid) => pid === terminalPid
+          || descendsFrom(processes, pid, terminalPid))) return false;
+  }
+  const witnesses = [...processes].filter(([pid, { command }]) =>
+    command.trimEnd().split(/\s+/).at(-1) === token && descendsFrom(processes, pid, terminalPid));
+  if (witnesses.length !== 1) return false;
+  const [[witnessPid, { parent }]] = witnesses;
+  return [...new Set([corePid, holder, terminalPid, parent, witnessPid])]
+    .filter((pid) => pid !== undefined).map((pid) => workerProcessBirth(processes, pid)).join("/");
+}
+
+async function proveWorkerCaller(core, terminal, created, token, pane) {
   if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
-      || !isWorkerReportToken(token)) throw workerDoneRefusal();
+      || typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) throw workerDoneRefusal();
   const route = await localCoreStatus();
-  if (!route.socket || route.status?.core?.id !== core) throw workerDoneRefusal();
+  if (!route.socket || route.status?.core?.id !== core
+      || !Number.isSafeInteger(route.status.pid)) throw workerDoneRefusal();
   discoveredCoreSocket = pinnedCoreSocket = route.socket;
-  const pane = await workerDoneLivePane(terminal, created);
-  if (!Number.isSafeInteger(pane.pid) || pane.pid <= 0
-      || !await workerCallerProven(pane.pid, token, process.pid)) throw workerDoneRefusal();
+  const target = pane ?? await workerDoneLivePane(terminal, created);
+  const proof = await workerCallerProven(target.pid, token, process.pid, route.status);
+  if (!proof) throw workerDoneRefusal();
+  return proof;
 }
 
 const workerReportLock = (address, created) =>
@@ -13191,10 +13349,40 @@ const workerReportLock = (address, created) =>
 const workerReportReceiptPath = (lock) => `${lock}.receipt`;
 const workerReportResultPath = (lock, nonce) => `${lock}.${nonce}.result`;
 
-async function readWorkerReportStdin(limit) {
+function unlinkReportFile(path) {
+  try { unlinkSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+
+function reapWorkerReportReceipts(dir) {
+  for (const name of readdirSync(dir)) {
+    const match = /^(worker-done-t[0-9a-z]+-[0-9]+\.lock)\.(?:receipt|[a-f0-9-]{36}\.result)$/
+      .exec(name);
+    if (!match) continue;
+    const receipt = join(dir, name);
+    if (!stale(receipt)) continue;
+    const lock = join(dir, match[1]);
+    takeOverStale(lock);
+    const { token } = waiter(0);
+    try { writeFileSync(lock, token, { flag: "wx" }); } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      continue;
+    }
+    try { unlinkReportFile(receipt); } finally { dropLock(lock, token); }
+  }
+}
+
+async function readWorkerReportStdin(limit, framed = false) {
   let bytes = 0;
+  let header = framed;
   const chunks = [];
   for await (const chunk of process.stdin) {
+    if (header) {
+      const newline = chunk.indexOf(10);
+      if (newline >= 0 && bytes + newline < WORKER_REPORT_HEADER_BYTES) {
+        limit = bytes + newline + 1 + WORKER_REPORT_BYTES;
+        header = false;
+      } else if (bytes + chunk.length >= WORKER_REPORT_HEADER_BYTES) throw reportInputError();
+    }
     bytes += chunk.length;
     if (bytes > limit) throw reportInputError();
     chunks.push(chunk);
@@ -13203,21 +13391,21 @@ async function readWorkerReportStdin(limit) {
 }
 
 async function readWorkerReportRequest() {
-  const frame = await readWorkerReportStdin(WORKER_REPORT_HEADER_BYTES + WORKER_REPORT_BYTES);
+  const frame = await readWorkerReportStdin(WORKER_REPORT_HEADER_BYTES, true);
   const newline = frame.indexOf(10);
   if (newline < 0 || newline >= WORKER_REPORT_HEADER_BYTES) throw reportInputError();
   let header;
   try {
     header = JSON.parse(frame.toString("utf8", 0, newline));
   } catch { throw reportInputError(); }
-  const { state, source, identity, bytes } = header ?? {};
+  const { state, source, identity, bytes, secret } = header ?? {};
   const contents = frame.subarray(newline + 1);
   if (contents.length !== bytes || contents.length > WORKER_REPORT_BYTES
       || !["done", "blocked"].includes(state) || typeof identity !== "string"
       || typeof source !== "string" || !isAbsolute(source) || extname(source) !== ".md") {
     throw reportInputError();
   }
-  return { state, source, identity, contents };
+  return { state, source, identity, contents, secret };
 }
 
 const writeReportReceipt = (stream, line) => new Promise((done, reject) => {
@@ -13233,16 +13421,17 @@ const writeReportReceipt = (stream, line) => new Promise((done, reject) => {
 export async function startWorkerRetirement(core, terminal, created, callerToken) {
   let result;
   try {
-    const request = await readWorkerReportRequest();
-    await proveWorkerCaller(core, terminal, created, callerToken);
-    result = await prepareWorkerReport(core, terminal, created, callerToken, request);
+    const { secret, ...request } = await readWorkerReportRequest();
+    if (!hasWorkerReportSecret(callerToken, secret)) throw workerDoneRefusal();
+    const proof = await proveWorkerCaller(core, terminal, created, callerToken);
+    result = await prepareWorkerReport(core, terminal, created, callerToken, proof, request);
   } catch (error) {
     result = workerReportError(error);
   }
   await writeReportReceipt(process.stdout, JSON.stringify(result));
 }
 
-function claimWorkerReport(lock, core, callerToken, ticket) {
+function readWorkerReportHandover(lock, core, callerToken, proof) {
   const receipt = workerReportReceiptPath(lock);
   const info = lstatSync(receipt, { throwIfNoEntry: false });
   if (!info?.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
@@ -13250,13 +13439,16 @@ function claimWorkerReport(lock, core, callerToken, ticket) {
   }
   const handover = JSON.parse(readBoundedFile(
     receipt, 2 * WORKER_REPORT_HEADER_BYTES, { noFollow: true }));
-  if (handover.core !== core || handover.callerToken !== callerToken || handover.ticket !== ticket
+  if (handover.core !== core || handover.callerToken !== callerToken || handover.proof !== proof
       || readText(lock) !== handover.token || stale(lock)) throw workerDoneRefusal();
+  return handover;
+}
+
+function claimWorkerReport(lock) {
   // Consume the receipt once while the transferred lock still belongs to this report.
   const now = new Date();
   utimesSync(lock, now, now);
-  unlinkSync(receipt);
-  return handover;
+  unlinkSync(workerReportReceiptPath(lock));
 }
 
 async function finishWorkerReport(core, terminal, created, lock, handover) {
@@ -13271,9 +13463,9 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
     const children = await readRetirementChildren(terminal, listed, undefined,
       { workerOf: row.botId, core });
     await checkWorkerReportStatus(worktree, state);
-    if (await freshCoreId() !== core) throw workerDoneRefusal();
     const { pane } = await workerDonePane(core, terminal, created);
-    if (readText(lock) !== token) throw workerDoneRefusal();
+    if (await proveWorkerCaller(core, terminal, created, handover.callerToken, pane)
+        !== handover.proof || readText(lock) !== token) throw workerDoneRefusal();
     const killed = await hcKill(terminal, { before: pane, kind: "worker", core, children,
       say: (line) => warnings.push(line) });
     if (killed.code !== 0) {
@@ -13293,8 +13485,7 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
 }
 
 /** Like a queued restart, the core owns this background run independently of both callers. */
-export async function runWorkerReportRetirement(core, terminal, created, callerToken, ticket,
-  nonce) {
+export async function runWorkerReportRetirement(core, terminal, created, callerToken, nonce) {
   if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
       || !isWorkerReportToken(nonce)) throw workerDoneRefusal();
   const lock = workerReportLock(terminal, created);
@@ -13308,8 +13499,10 @@ export async function runWorkerReportRetirement(core, terminal, created, callerT
     unlinkSync(resultPath);
     let result;
     try {
-      await proveWorkerCaller(core, terminal, created, callerToken);
-      const handover = claimWorkerReport(lock, core, callerToken, ticket);
+      const proof = await proveWorkerCaller(core, terminal, created, callerToken);
+      const handover = readWorkerReportHandover(lock, core, callerToken, proof);
+      if (handover.nonce !== nonce) throw workerDoneRefusal();
+      claimWorkerReport(lock);
       result = await finishWorkerReport(core, terminal, created, lock, handover);
     } catch (error) {
       result = workerReportError(error);
@@ -13318,14 +13511,20 @@ export async function runWorkerReportRetirement(core, terminal, created, callerT
   } finally { closeSync(fd); }
 }
 
-async function startWorkerReportWatcher(core, terminal, created, callerToken, ticket, lock) {
+async function startWorkerReportWatcher(core, terminal, created, callerToken, lock, handover) {
   const nonce = randomUUID();
   const path = workerReportResultPath(lock, nonce);
-  const fd = openSync(path, "wx+", 0o600);
+  const receipt = workerReportReceiptPath(lock);
+  const stop = keepFresh(lock, handover.token);
+  let fd;
   try {
+    fd = openSync(path, "wx+", 0o600);
+    const now = new Date();
+    utimesSync(lock, now, now);
+    writePrivateStateFile(receipt, JSON.stringify({ ...handover, nonce }));
     const code = `import { runWorkerReportRetirement } from ${JSON.stringify(import.meta.url)};
       await runWorkerReportRetirement(...JSON.parse(process.argv[1]));`;
-    const args = JSON.stringify([core, terminal, created, callerToken, ticket, nonce]);
+    const args = JSON.stringify([core, terminal, created, callerToken, nonce]);
     // Use the core exec's app home and pinned socket. The worker supplies neither.
     const r = await hcReal(["run", "--bg", "--json", "--rm", "--no-parent", "--",
       "/usr/bin/env", `HERDR_APP_HOME=${appHome()}`, `HC_SOCKET=${pinnedCoreSocket}`,
@@ -13342,23 +13541,34 @@ async function startWorkerReportWatcher(core, terminal, created, callerToken, ti
     } while (Date.now() < until);
     throw new Error("The outside report helper did not confirm retirement.");
   } finally {
-    closeSync(fd);
-    try { unlinkSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
+    stop();
+    if (fd !== undefined) {
+      closeSync(fd);
+      unlinkReportFile(path);
+    }
+    // The watcher owns the lock after consuming the receipt. Before that, clean up a failed run.
+    if (readText(lock) === handover.token && existsSync(receipt)) {
+      unlinkReportFile(receipt);
+      dropLock(lock, handover.token);
+    }
   }
 }
 
 export async function confirmWorkerRetirement(core, terminal, created, callerToken) {
   let result;
   try {
-    const { ticket, retire } = JSON.parse(await readWorkerReportStdin(128)) ?? {};
-    if (!isWorkerReportToken(ticket) || typeof retire !== "boolean") throw workerDoneRefusal();
-    await proveWorkerCaller(core, terminal, created, callerToken);
+    const { ticket, retire, secret } = JSON.parse(await readWorkerReportStdin(128)) ?? {};
+    if (!isWorkerReportToken(ticket) || typeof retire !== "boolean"
+        || !hasWorkerReportSecret(callerToken, secret)) throw workerDoneRefusal();
+    const proof = await proveWorkerCaller(core, terminal, created, callerToken);
     const lock = workerReportLock(terminal, created);
+    const handover = readWorkerReportHandover(lock, core, callerToken, proof);
+    if (handover.ticket !== ticket || handover.nonce) throw workerDoneRefusal();
     if (retire) {
-      result = await startWorkerReportWatcher(core, terminal, created, callerToken, ticket, lock);
+      result = await startWorkerReportWatcher(core, terminal, created, callerToken, lock, handover);
     } else {
-      const { token } = claimWorkerReport(lock, core, callerToken, ticket);
-      dropLock(lock, token);
+      claimWorkerReport(lock);
+      dropLock(lock, handover.token);
       result = { warnings: [] };
     }
   } catch (error) {
@@ -13391,7 +13601,8 @@ async function cmdWorkerDone(opts, rest) {
   const worktree = realDir(pane.cwd);
   if (!worktree) throw workerDoneRefusal();
   const input = readWorkerReport(opts.report, worktree);
-  const callerToken = randomUUID();
+  const secret = randomUUID();
+  const callerToken = workerReportCallerToken(secret);
   // EOF also ends the proof when the CLI is killed with its pane.
   const witness = spawn(process.execPath, ["-e", "process.stdin.resume()", callerToken],
     { stdio: ["pipe", "ignore", "ignore"] });
@@ -13402,7 +13613,7 @@ async function cmdWorkerDone(opts, rest) {
       witness.once("error", reject);
     });
     const { contents, ...metadata } = input;
-    const header = JSON.stringify({ state, ...metadata, bytes: contents.length });
+    const header = JSON.stringify({ state, ...metadata, bytes: contents.length, secret });
     const caller = [core, pane.address, pane.created_ms, callerToken];
     const response = await workerRetirementExec("startWorkerRetirement", caller,
       Buffer.concat([Buffer.from(header + "\n"), contents]));
@@ -13417,7 +13628,7 @@ async function cmdWorkerDone(opts, rest) {
     await writeReportReceipt(process.stdout, output);
     accepted = true;
     const result = await workerRetirementExec("confirmWorkerRetirement", caller,
-      JSON.stringify({ ticket, retire: true }));
+      JSON.stringify({ ticket, retire: true, secret }));
     if (!result) throw new Error("The outside report helper did not confirm retirement.");
     if (result.warnings.length) report(result.warnings);
     return PRINTED;

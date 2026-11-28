@@ -602,7 +602,8 @@ switch (words[0]) {
     // `hc server status`: the core's permanent id (state.core, else a fixed one).
     if (words[1] === "stop") { out({ stopped: true }); break; }
     if (words[1] !== "status") fail(`fake hc: no server ${words[1]}`, 2);
-    out({ core: state.core ?? { id: "fakecore0000", name: "fake" }, live: state.terminals.filter((t) => t.state === "live").length });
+    out({ core: state.core ?? { id: "fakecore0000", name: "fake" }, pid: state.pid,
+      live: state.terminals.filter((t) => t.state === "live").length });
     break;
   }
   case "templates": {

@@ -153,8 +153,12 @@ export const ALLOWLIST = [
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(lock)", 1, "the CLI's own files: .herdr/bots.json in a project, its lock and temp files beside them"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(source)", 1,
     "a copied, untracked worker report in its worktree, outside Herdr's mods/ and layouts/"],
-  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(receipt)", 1,
+  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(workerReportReceiptPath(lock))", 1,
     "the worker hand-over receipt under <app home>/automagik-herdr/locks, consumed once"],
+  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(join(view, name))", 1,
+    "files and links inside the report status check's private mkdtemp folder"],
+  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "rmdirSync(view)", 1,
+    "the report status check's private mkdtemp folder, removed after it is empty"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(resultPath)", 1,
     "the private watcher result under <app home>/automagik-herdr/locks, once both ends open it"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(old)", 1,
@@ -165,8 +169,8 @@ export const ALLOWLIST = [
     "the CLI's .herdr/bots.json, lock and temp files, and Antigravity cache temp file (#809), "
     + "under <app home>/automagik-herdr/ where applicable. RFC 0043's own expired, stale or "
     + "committed previews and requests in automagik-herdr/accounts-previews and "
-    + "data/am-quota/plan-requests. A private worker watcher result under "
-    + "<app home>/automagik-herdr/locks when the watcher does not consume it"],
+    + "data/am-quota/plan-requests. Abandoned worker hand-over receipts and watcher results "
+    + "under <app home>/automagik-herdr/locks"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(owner)", 1, "an owner file in an Accounts lock removed only after the recorded process is proved gone"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "rmdirSync(path)", 1, "an empty Accounts lock directory, beside the plan or the Claude login record"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(staged)", 1, "the Accounts lock's staged owner file removed when its creation fails"],
