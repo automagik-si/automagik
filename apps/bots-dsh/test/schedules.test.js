@@ -3,6 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { apply as registerDshScheduleTools } from '@deepseek-ai/dsh-tool-schedule'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
@@ -1418,4 +1420,196 @@ test('verified native child can arm a fresh schedule and a live native owner kee
     target: { kind: 'session', sessionId: 'w2' } }, 'kid')
   const guard = ctx.listeners.get('schedule/resolve-agent')[0]
   assert.equal(await guard('w2', async () => 'ran'), 'ran')
+})
+
+
+test('only unloaded legacy children with proven restricted parents can use the old pause sweep', async t => {
+  const schedule = scheduleService()
+  const team = structuredClone(TEAM)
+  Object.assign(team.bots.w1, { kind: 'dsh', denyTools: ['bash'] })
+  team.bots.m1.denyTools = ['bash']
+  team.bots.other = { id: 'other', name: 'Unrestricted', sessionId: 'unrestricted' }
+  const { ctx, home, rt } = setup({ schedule }, team)
+  const host = new Context()
+  t.after(async () => {
+    await ctx.dispose()
+    await host.fiber.dispose()
+    rmSync(home, { recursive: true, force: true })
+  })
+  const backend = await host.plugin(Jsonl, { root: join(home, 'sessions') })
+  const store = host.get('sessionPersistence')
+  async function child(id, parentSession) {
+    const writer = await store.create({ version: 4, id, createdAt: 1, isSeeded: false, origin: 'subagent', parentSession })
+    await writer.flush()
+    await writer.close()
+    const { header } = await store.stat(id)
+    assert.equal(header.id, id)
+    assert.equal(header.parentSession, parentSession)
+    assert.equal(header.delegationDepth, 0)
+    return header
+  }
+  await child('native-child', 'w2')
+  await child('managed-child', 'm1')
+  await child('unrestricted-child', 'unrestricted')
+  await child('unknown-child', 'unbound-parent')
+  const conflicted = await child('conflicting-child', 'w2')
+  ctx.sessions = { get: id => id === conflicted.id
+    ? { id, header: { ...conflicted, parentSession: 'm1', delegationDepth: 1 } } : undefined }
+  ctx.provide('sessionPersistence', store)
+  await rt.load()
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  const native = await freshTask(schedule, 'native-child')
+  const managed = await freshTask(schedule, 'managed-child')
+  const unknown = await freshTask(schedule, 'unknown-child')
+  const conflicting = await freshTask(schedule, 'conflicting-child')
+  const unrestricted = await freshTask(schedule, 'unrestricted-child')
+  const bound = await schedule.create({ title: 'Bound', prompt: 'Bound', timing: { kind: 'every', every_seconds: 60 },
+    target: { kind: 'session', sessionId: 'w2' } }, 'managed-child')
+  assert.deepEqual(new Set(await rt.revokeNewSchedules()), new Set([native.id, managed.id]))
+  assert.equal(native.status, 'paused')
+  assert.deepEqual([unrestricted, unknown, conflicting, bound].map(row => row.status), ['active', 'active', 'active', 'active'])
+  await assert.rejects(guard('fresh-unresolved', assert.fail), /held until/)
+  const ambiguous = await freshTask(schedule, 'native-child')
+  rt.state.tasks ??= {}
+  rt.state.tasks.w2 = { from: 'm1' }
+  assert.deepEqual(await rt.revokeNewSchedules(), [])
+  assert.equal(ambiguous.status, 'active')
+  delete rt.state.tasks.w2
+  const detail = id => schedule.create({ title: 'Legacy', prompt: 'Legacy', timing: { kind: 'every', every_seconds: 60 },
+    target: { kind: 'new_once', sessionId: id } }, id === 'managed-destination' ? 'unrestricted-child' : 'native-child')
+  await detail('native-destination')
+  delete rt.botOf('w1').denyTools
+  assert.equal(await guard('native-destination', async () => 'ran'), 'ran')
+  await detail('managed-destination')
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let drives = 0
+  schedule.runtime = { requestDrive: () => { drives++ } }
+  await assert.rejects(guard('managed-destination', assert.fail), /blocked until/)
+  t.mock.timers.tick(45_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(drives, 0)
+  await backend.dispose()
+  ctx.sessions = undefined
+  ctx.provide('sessionPersistence', undefined)
+  const after = await freshTask(schedule, 'native-child')
+  assert.deepEqual(await rt.revokeNewSchedules(), [])
+  assert.equal(after.status, 'active')
+})
+
+test('an independent unreadable sibling does not veto an old-scope pause', async t => {
+  const schedule = scheduleService()
+  const team = structuredClone(TEAM)
+  team.bots.w1.denyTools = ['bash']
+  const { ctx, home, rt } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  ctx.sessionPersistence = { stat: async id => {
+    if (id === 'unknown-sibling') throw new Error('synthetic durable read failure')
+  } }
+  await rt.load()
+  const row = await freshTask(schedule, 'unknown-sibling')
+  row.involvedSessionIds.push('w2')
+  assert.deepEqual(await rt.revokeNewSchedules(), [row.id])
+  assert.equal(row.status, 'paused')
+})
+
+test('delivery read retries consume only the sampled holds and stop when no guard re-arms them', async t => {
+  const drive = serializedDrive()
+  const { schedule } = drive
+  const { ctx, home, rt } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  ctx.sessionPersistence = { stat: async id => {
+    if (id === 'unknown-actor') throw new Error('synthetic durable read failure')
+  } }
+  await rt.load()
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  const hold = id => assert.rejects(guard(id, assert.fail), /held until/)
+  const once = async id => schedule.create({ title: 'Synthetic', prompt: 'Synthetic',
+    timing: { kind: 'every', every_seconds: 60 }, target: { kind: 'new_once', sessionId: id } }, 'unknown-actor')
+  const first = await once('first')
+  await once('second')
+  const paused = await once('paused')
+  paused.status = 'paused'
+  await freshTask(schedule, 'standalone')
+  const before = drive.drives.length
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const tick = async (milliseconds = 15_000) => {
+    t.mock.timers.tick(milliseconds)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  await hold('first')
+  schedule.tasks.delete(first.id)
+  await tick()
+  assert.equal(drive.drives.length, before)
+
+  await hold('paused')
+  await tick()
+  await tick(30_000)
+  assert.equal(drive.drives.length, before + 1)
+
+  await hold('second')
+  await hold('paused')
+  let retried
+  schedule.onDrive = () => { retried = hold('second') }
+  await tick()
+  await retried
+  delete schedule.onDrive
+  await tick()
+  await tick(30_000)
+  assert.equal(drive.drives.length, before + 3)
+
+  // Keep a catalog read open while a different destination registers a new hold.
+  await hold('second')
+  const catalog = schedule.catalog
+  const inFlight = Promise.withResolvers()
+  const stale = await catalog()
+  schedule.catalog = () => {
+    schedule.catalog = catalog
+    return inFlight.promise
+  }
+  await tick()
+  await once('late')
+  await hold('late')
+  await tick()
+  assert.equal(drive.drives.length, before + 3)
+  inFlight.resolve(stale)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(drive.drives.length, before + 4)
+  await tick()
+  assert.equal(drive.drives.length, before + 5)
+
+  await hold('late')
+  const disposing = Promise.withResolvers()
+  schedule.catalog = () => disposing.promise
+  await tick()
+  await ctx.dispose()
+  disposing.resolve(await catalog())
+  await tick(30_000)
+  assert.equal(drive.drives.length, before + 5)
+})
+
+test('conflicting positive owner claims hold exact and fresh deliveries without recording either', async t => {
+  const schedule = scheduleService()
+  const team = structuredClone(TEAM)
+  team.bots.w1.kind = 'dsh'
+  const { ctx, home, rt } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const record = rt.recordBotSession = t.mock.fn()
+  await rt.load()
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  const reminder = (kind, sessionId) => schedule.create({
+    title: 'Synthetic', prompt: 'Synthetic', timing: { kind: 'every', every_seconds: 60 }, target: { kind, sessionId },
+  }, 'w2')
+  await reminder('session', 'w2')
+  await reminder('new_once', 'fresh-conflict')
+  assert.equal(await guard('w2', async () => 'ran'), 'ran')
+  rt.state.tasks ??= {}
+  rt.state.tasks.w2 = { from: 'm1' }
+  assert.equal(rt.sessionPolicyOf('w2').conflict, true)
+  for (const id of ['w2', 'fresh-conflict']) await assert.rejects(guard(id, assert.fail), /held until/)
+  assert.equal(record.mock.callCount(), 0)
+  assert.equal(rt.scheduledNativeOwner('fresh-conflict'), undefined)
+  delete rt.state.tasks.w2
+  assert.equal(await guard('w2', async () => 'ran'), 'ran')
+  assert.equal(await guard('fresh-conflict', async () => 'ran'), 'ran')
+  assert.equal(rt.scheduledNativeOwner('fresh-conflict'), 'w1')
 })

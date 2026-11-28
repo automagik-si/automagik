@@ -48,6 +48,13 @@ const RETRY_TRIES = 15
 // every terminal tool the profile offers now or adds later.
 const SHELL_NAMES = new Set(['bash', 'pwsh', 'powershell'])
 const SHELL_PREFIXES = ['terminal_', 'user_terminal_']
+
+export function isTerminalToolName(name) {
+  if (typeof name !== 'string') return false
+  const leaf = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name
+  return SHELL_NAMES.has(leaf) || SHELL_PREFIXES.some(prefix => name.startsWith(prefix) || leaf.startsWith(prefix))
+}
+
 // Tools that start a worker, spawn a program from outside the tool surface, or approve a
 // local agent CLI's command. They are scope-local, so the executor guard is what refuses
 // them; the restriction only hides the ones the registry lets it name.
@@ -89,9 +96,7 @@ export function reachesShell(name, definition) {
   if (typeof name !== 'string' || name === '') return false
   // An MCP tool is `mcp__<server>__<tool>`; a server may alias a shell tool under its own
   // prefix, so the last segment is checked too.
-  const leaf = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name
-  if (SHELL_NAMES.has(name) || SHELL_NAMES.has(leaf)) return rememberShell(definition, true)
-  if (SHELL_PREFIXES.some(prefix => name.startsWith(prefix) || leaf.startsWith(prefix))) return rememberShell(definition, true)
+  if (isTerminalToolName(name)) return rememberShell(definition, true)
   if (isComputerTool(name)) return rememberShell(definition, true)
   // A definition already known to run a shell, registered under one more name.
   if (shellDefinitions.has(definition) || shellExecutes.has(definition?.execute)) return true
@@ -409,7 +414,7 @@ export function install(rt) {
         const bot = direct ?? (owner === undefined ? undefined : rt.botOf(owner))
         if (!solverOnly) {
           const claims = [direct?.id, self, taskOwner, scheduledOwner, past?.botId]
-          if (new Set(claims.filter(id => id !== undefined)).size > 1) return unavailable
+          if (new Set(claims.filter(id => id !== undefined)).size > 1) return { ...unavailable, conflict: true }
         }
         if (child && (scheduled || excluded || bot !== undefined)) return unavailable
         if (scheduled || excluded) {

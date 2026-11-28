@@ -1,3 +1,5 @@
+import { apply as registerBash } from '@deepseek-ai/dsh-tool-bash-persistent'
+import { apply as registerTerminal } from '@deepseek-ai/dsh-tool-terminal'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -111,7 +113,28 @@ test('a saved Omni link reports its legacy switch limits before provider registr
   const channels = { config: { omni: { url: 'https://fixture.invalid' } } }
   ctx.provide('omniChannels', channels)
   const terminal = () => rt.effectiveBotSwitches(rt.botOf('b')).terminal
+  assert.equal(terminal(), 'unknown')
+  const agent = { id: 'b', session: { id: 'b' } }
+  ctx.provide('agents', { get: id => id === 'b' ? agent : undefined })
+  ctx.tools.schemas = viewed => {
+    assert.equal(viewed, agent)
+    return [...ctx.registeredTools.values()]
+  }
+  registerBash(ctx, {})
+  assert.equal(terminal(), false)
+  ctx.systemPrompt.getSectionOrder = () => 0
+  registerTerminal(ctx)
+  const terminalNames = [...ctx.registeredTools.keys()].filter(name => name.startsWith('terminal_'))
+  assert.ok(terminalNames.includes('terminal_send'))
   assert.equal(terminal(), 'partial')
+  await rt.updateBot('b', { denyTools: [...FILE_TOOLS, ...terminalNames] })
+  assert.equal(terminal(), false)
+  await rt.updateBot('b', { denyTools: FILE_TOOLS })
+  assert.equal(terminal(), 'partial')
+  const schemaView = ctx.tools.schemas
+  ctx.tools.schemas = () => { throw new Error('inventory unavailable') }
+  assert.equal(terminal(), 'unknown')
+  ctx.tools.schemas = schemaView
   channels.omniNamed = () => false
   assert.equal(terminal(), true)
   channels.omniNamed = () => true
@@ -119,7 +142,7 @@ test('a saved Omni link reports its legacy switch limits before provider registr
   await rt.updateBot('b', { switches: { terminal: false } })
   assert.equal(terminal(), false)
   channels.omniNamed = () => { throw new Error('link is unavailable') }
-  assert.equal(terminal(), 'unknown')
+  assert.equal(terminal(), false)
   await assert.rejects(rt.updateBot('b', { switches: { terminal: true } }), /could not confirm Omni linkage/)
   assert.equal(rt.effectiveBotSwitches(rt.botOf('b')).files, 'unknown')
   await assert.rejects(rt.updateBot('b', { switches: { files: true } }), /could not confirm Omni linkage/)

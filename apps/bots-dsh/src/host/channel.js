@@ -1,4 +1,5 @@
 // Client channel: the team view the browser renders, and the POST /api/omni-ui endpoints.
+import { isTerminalToolName } from './tool-deny.js'
 import { FILE_TOOLS, filesMirrorState, switchesOf } from '../shared/computer-settings.js'
 import { randomUUID } from 'node:crypto'
 import { createSpaceReads } from './agent-space.js'
@@ -433,10 +434,21 @@ export function install(rt) {
   rt.omniPolicyUnavailable = id => legacyOperator(id) && readOmniLink() === undefined
   rt.legacyOmniRestrictions = id => legacyOperator(id)
     && (omniLinked() || typeof rt.config?.omni?.url === 'string' || existsSync(join(rt.home, 'omni.json')))
+  const legacyTerminal = (bot, denied) => {
+    try {
+      const id = rt.chatOf(bot.id)
+      const agent = ctx.get?.('agents')?.get?.(id)
+      if (!agent || (agent.session?.id ?? agent.id) !== id) return 'unknown'
+      const schemas = ctx.tools?.schemas?.(agent)
+      if (!Array.isArray(schemas)) return 'unknown'
+      return schemas.some(({ name }) => name !== 'bash' && isTerminalToolName(name) && !denied.has(name))
+        ? 'partial' : false
+    } catch { return 'unknown' }
+  }
   rt.effectiveBotSwitches = bot => {
     const switches = switchesOf(bot)
     if (filesMirrorState(bot) === 'stale') switches.filesDiagnostic = 'Files denial provenance is stale. Review the Advanced denied tools list.'
-    if (rt.omniPolicyUnavailable(bot.id)) return { ...switches, terminal: 'unknown', files: 'unknown' }
+    if (rt.omniPolicyUnavailable(bot.id)) return { ...switches, terminal: switches.terminal ? 'unknown' : false, files: 'unknown' }
     const denied = new Set(Array.isArray(bot.denyTools) ? bot.denyTools : [])
     if (!rt.legacyOmniRestrictions(bot.id)) {
       if (filesMirrorState(bot) === 'stale' && FILE_TOOLS.some(name => !denied.has(name))) {
@@ -445,7 +457,7 @@ export function install(rt) {
       return switches
     }
     const partial = FILE_TOOLS.some(name => !LEGACY_OMNI_FILE_TRIM.has(name) && !denied.has(name))
-    return { ...switches, terminal: switches.terminal && omniLinked() ? 'partial' : switches.terminal,
+    return { ...switches, terminal: switches.terminal && omniLinked() ? legacyTerminal(bot, denied) : switches.terminal,
       files: partial ? 'partial' : false,
       ...(partial ? { filesHeldByOmni: [...LEGACY_OMNI_FILE_TRIM] } : {}) }
   }

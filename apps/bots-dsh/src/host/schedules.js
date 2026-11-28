@@ -377,14 +377,16 @@ export function install(rt) {
       return undefined
     }
   }
-  const verifiedScheduleLineage = async (sessionId, agent) => {
+  const verifiedScheduleLineage = async (sessionId, agent, { legacyRestrictedPause = false, legacyDelivery = false } = {}) => {
     const headers = new Map()
     let id = sessionId
+    let durableChain = true
     while (typeof id === 'string' && !headers.has(id) && headers.size < 32) {
       const claim = rt.botOf(id)?.id ?? rt.selfOf?.(id) ?? rt.state?.tasks?.[id]?.from
       if (claim !== undefined) break
       const stored = await headerOf(id, { strict: true, durableOnly: true })
       headers.set(id, stored)
+      durableChain &&= stored !== undefined
       const header = stored ?? ctx.sessions?.get?.(id)?.header ?? (id === sessionId ? agent?.session?.header : undefined)
       if (header !== undefined && (header === null || header.id !== id)) throw new Error('Schedule Session header mismatch')
       id = header?.origin === 'subagent' ? header.parentSession : undefined
@@ -392,6 +394,23 @@ export function install(rt) {
     }
     if (typeof id === 'string' && (headers.has(id) || headers.size >= 32)) throw new Error('Schedule Session ancestry is unverified')
     const policy = rt.sessionPolicyOf?.(sessionId, agent, headers) ?? { state: 'unavailable' }
+    if (policy.conflict) return policy
+    if (policy.state === 'unavailable' && durableChain && (legacyRestrictedPause || legacyDelivery)) {
+      // DSH reads old v4 child headers without a stored depth as zero.
+      // Recheck the saved ancestry for delivery and predecessor pauses only.
+      let legacy
+      for (const [id, header] of headers) {
+        if (header?.version === 4 && header.origin === 'subagent' && header.delegationDepth === 0
+          && ctx.sessions?.get?.(id) === undefined && ctx.get?.('agents')?.get?.(id) === undefined) {
+          legacy ??= new Map(headers)
+          legacy.set(id, { ...header, delegationDepth: undefined })
+        }
+      }
+      const owner = legacy === undefined ? undefined : rt.sessionPolicyOf?.(sessionId, agent, legacy)
+      if (owner?.conflict) return owner
+      if (legacyRestrictedPause && restricted(owner?.bot)) return { ...owner, legacyPause: true }
+      if (legacyDelivery && owner?.bot) return owner
+    }
     if (policy.state === 'unavailable' && [...headers.values()].some(header => header !== undefined)) {
       throw new Error('Schedule Session lineage could not be verified')
     }
@@ -423,18 +442,18 @@ export function install(rt) {
     }
     return { ids }
   }
-  const bindingOfTaskSession = async sessionId => {
-    if (rt.multiuserHold?.()) {
-      return { bot: (await lineageOf(sessionId)).bot, verified: true }
-    }
+  const bindingOfTaskSession = async (sessionId, options) => {
     let failed = false
     try {
-      const policy = await verifiedScheduleLineage(sessionId)
-      if (policy.state !== 'unavailable') return { bot: policy.bot, verified: true }
+      const policy = await verifiedScheduleLineage(sessionId, undefined, options)
+      if (policy.conflict) return { conflict: true, failed: true, verified: false }
+      if (!rt.multiuserHold?.() && policy.state !== 'unavailable') {
+        return { bot: policy.bot, verified: !policy.legacyPause, legacyPause: policy.legacyPause }
+      }
     } catch { failed = true }
     // A conflicting or unreadable header must not erase a known Bot's claim.
     // The old walk is a hint for holding delivery, never for authorizing it.
-    try { return { bot: (await lineageOf(sessionId, { recorded: true })).bot, verified: false, failed } }
+    try { return { bot: (await lineageOf(sessionId, { recorded: true })).bot, verified: rt.multiuserHold?.() === true, failed } }
     catch { return { bot: undefined, verified: false, failed: true } }
   }
   const botOfTaskSession = async sessionId => (await bindingOfTaskSession(sessionId)).bot
@@ -482,13 +501,8 @@ export function install(rt) {
     }
   }
   const deliveryReads = new Map()
-  const pruneDeliveryReads = catalog => {
-    const taskIds = new Set(catalog.map(entry => entry.id))
-    for (const [destination, ids] of deliveryReads) {
-      if (!ids.some(id => taskIds.has(id))) deliveryReads.delete(destination)
-    }
-  }
   let retryTimer
+  let retryInFlight = false
   const stopRetry = () => {
     if (retryTimer !== undefined) clearInterval(retryTimer)
     retryTimer = undefined
@@ -496,15 +510,29 @@ export function install(rt) {
   const scheduleRetry = () => {
     if (retryTimer !== undefined) return
     retryTimer = setInterval(() => {
+      if (retryInFlight) return
       const timer = retryTimer
+      retryInFlight = true
       void (async () => {
-        if (deliveryReads.size > 0 && service !== null) {
-          pruneDeliveryReads(await service.catalog())
-          if (retryTimer === timer && deliveryReads.size > 0) requestDrive()
+        const current = service
+        if (deliveryReads.size > 0 && current !== null) {
+          const snapshot = new Map(deliveryReads)
+          const taskIds = new Set((await current.catalog()).map(entry => entry.id))
+          if (retryTimer !== timer || service !== current) return
+          let drive = false
+          for (const [destination, ids] of snapshot) {
+            // A hold recorded during the read belongs to the next tick.
+            if (deliveryReads.get(destination) !== ids) continue
+            deliveryReads.delete(destination)
+            drive ||= ids.some(id => taskIds.has(id))
+          }
+          // A delivery still held registers its own next retry.
+          if (drive) requestDrive()
         }
         if (retryTimer === timer) await revokeNewSchedules()
         if (retryTimer === timer && stuck.size === 0 && deferred.size === 0 && deliveryReads.size === 0) stopRetry()
       })().catch(error => rt.warn('ds-bot: fresh-Session tasks were not checked: %s', error))
+        .finally(() => { retryInFlight = false })
     }, PAUSE_RETRY_MS)
     retryTimer.unref?.()
   }
@@ -547,10 +575,11 @@ export function install(rt) {
     if (scoped && bot === undefined) return []
     const sessions = scoped ? sessionsOf(bot, extra) : undefined
     const cache = new Map()
-    const botFor = async (sessionId) => {
-      if (cache.has(sessionId)) return cache.get(sessionId)
-      const resolved = await bindingOfTaskSession(sessionId)
-      cache.set(sessionId, resolved)
+    const botFor = async (sessionId, legacyRestrictedPause = false) => {
+      const key = legacyRestrictedPause ? `actor:${sessionId}` : `target:${sessionId}`
+      if (cache.has(key)) return cache.get(key)
+      const resolved = await bindingOfTaskSession(sessionId, { legacyRestrictedPause })
+      cache.set(key, resolved)
       return resolved
     }
     const belongsToBot = async (entry, scopedOnly = scoped) => {
@@ -562,7 +591,7 @@ export function install(rt) {
       let readFailed = false
       let legacyScope = false
       for (const id of entry.involvedSessionIds ?? []) {
-        const resolved = await botFor(id)
+        const resolved = await botFor(id, true)
         const owner = sessions?.has(id) && resolved.bot === undefined ? { ...resolved, bot } : resolved
         if (scopedOnly && owner.bot?.id !== bot?.id) continue
         if (owner.failed || destination?.failed) {
@@ -571,12 +600,12 @@ export function install(rt) {
         }
         const unbound = NEW_TARGETS.has(target.kind) || (target.kind === 'session' && legacyDestination === undefined)
         if (unbound && (restricted(owner.bot) || (scopedOnly && any && owner.bot !== undefined))) legacyScope = true
-        if (!managed(owner.bot)) continue
+        if (owner.legacyPause || !managed(owner.bot)) continue
         if (!owner.verified || (target.kind === 'session' && !destination?.verified)) unproven = true
         else if (targetUnsafe(owner, target, destination)) newScope = true
       }
-      if (readFailed) return
       if (legacyScope) return 'old'
+      if (readFailed) return
       if (newScope && !unproven) return 'new'
       if (unproven) return 'unproven'
     }
@@ -613,7 +642,6 @@ export function install(rt) {
     }
     const active = new Map()
     const catalog = await service.catalog()
-    pruneDeliveryReads(catalog)
     for (const entry of catalog) {
       if (entry.status === 'active') active.set(entry.id, entry)
     }
@@ -685,36 +713,39 @@ export function install(rt) {
       const target = entry.target ?? {}
       const existing = target.kind === 'session'
       if (existing && target.sessionId !== sessionId && !holding) return false
-      const destination = existing ? await bindingOfTaskSession(sessionId) : undefined
-      let unknown
-      let provisional
+      const destination = await bindingOfTaskSession(sessionId, { legacyDelivery: true })
+      let unknown = destination.conflict ? sessionId : undefined
+      let provisional = destination.conflict
+      let denied
       for (const id of entry.involvedSessionIds ?? []) {
-        const owner = existing && id === sessionId ? destination : await bindingOfTaskSession(id)
-        if (!owner.bot && (id === entry.lastDelivery?.targetSessionId
+        const owner = id === sessionId ? destination : await bindingOfTaskSession(id, { legacyDelivery: true })
+        if (!owner.bot && !owner.conflict && (id === entry.lastDelivery?.targetSessionId
           || (target.kind === 'new_once' && id === target.sessionId))) continue
         if (owner.failed) {
           unknown = id
-          provisional ||= managed(owner.bot) || restricted(owner.bot)
+          provisional ||= owner.conflict || managed(owner.bot) || restricted(owner.bot)
           continue
         }
-        if (owner.bot?.kind !== 'dsh' && rt.omniPolicyUnavailable?.(owner.bot?.id)) return true
-        if (unavailable && managed(owner.bot)) return true
-        if (existing ? targetUnsafe(owner, target, destination) : lineageRestricted(owner.bot)) return true
+        if (owner.bot?.kind !== 'dsh' && rt.omniPolicyUnavailable?.(owner.bot?.id)) denied = true
+        if (unavailable && managed(owner.bot)) denied = true
+        if (existing ? targetUnsafe(owner, target, destination) : lineageRestricted(owner.bot)) denied = true
       }
       if (unknown !== undefined && (provisional || !existing || destination?.failed)) {
         delivery.retryTasks = [entry.id]
         if (!deliveryReads.has(sessionId)) rt.warn('ds-bot: scheduled task %s is held until Session %s can be read', entry.id, unknown)
         return 'indeterminate'
       }
-      return false
+      return denied === true
     }
     const exact = entries.filter(entry => entry.target?.sessionId === sessionId || entry.lastDelivery?.targetSessionId === sessionId)
     if (exact.length > 0) {
+      let denied = false
       for (const entry of exact) {
         const decision = await checkRow(entry)
-        if (decision) return decision
+        if (decision === 'indeterminate') return decision
+        denied ||= decision
       }
-      return false
+      return denied
     }
     const pending = pendingDeliveryOf(entries, sessionId)
     if (pending === 'indeterminate') {
@@ -725,14 +756,15 @@ export function install(rt) {
       delivery.pending = pending
       return checkRow(pending)
     }
+    let denied = false
     for (const entry of entries) {
       if (entry.target?.kind === 'new' && ['active', 'paused'].includes(entry.status)) {
         const decision = await checkRow(entry)
         if (decision === 'indeterminate') return decision
-        if (decision) return 'unattributed'
+        denied ||= decision
       }
     }
-    return false
+    return denied ? 'unattributed' : false
   }
   // The waterfall reads the catalog and uses any pending task already identified by the
   // activation hook. A scheduler write here would wait on its own delivery.
