@@ -13037,9 +13037,17 @@ async function workerReportGit(args, cwd) {
 
 const workerReportStatusError = () => new CliError("Couldn't read git status. Nothing was ended.");
 
+function workerReportWorktreeEnv() {
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CEILING_DIRECTORIES",
+    "GIT_NAMESPACE"]) delete env[key];
+  return env;
+}
+
 async function* workerReportGitlinks(worktree) {
-  const index = spawn("git", ["ls-files", "--stage", "-z"], {
-    cwd: worktree, stdio: ["ignore", "pipe", "ignore"],
+  const index = spawn("git", ["-C", worktree, "ls-files", "--stage", "-z"], {
+    cwd: worktree, env: workerReportWorktreeEnv(), stdio: ["ignore", "pipe", "ignore"],
   });
   const exited = new Promise((resolve) => {
     index.once("error", () => resolve(false));
@@ -13082,8 +13090,9 @@ async function workerReportGitlinksDecodable(worktree) {
 // Run only in the worker. Git can run filters and other configured programs with the
 // worker's existing permissions. The authenticated handoff carries only the result.
 async function workerReportClean(worktree) {
-  const result = await runProgram("git", ["--no-optional-locks", "status", "--porcelain"],
-    { cwd: worktree, killSignal: "SIGKILL" });
+  const result = await runProgram("git", ["-C", worktree, "status", "--porcelain=v1", "-z",
+    "--untracked-files=normal", "--ignore-submodules=none"],
+    { cwd: worktree, env: workerReportWorktreeEnv(), killSignal: "SIGKILL" });
   if (result.code !== 0) throw workerReportStatusError();
   return result.stdout === "" && await workerReportGitlinksDecodable(worktree);
 }
@@ -13377,9 +13386,34 @@ function holdWorkerReportUntil(lock, deadline) {
   utimesSync(lock, new Date(), new Date(deadline - LOCK_STALE));
 }
 
+function workerReportProcessStart(pid) {
+  if (process.platform === "linux") return processStart(pid);
+  const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, encoding: "utf8", timeout: 1000,
+  });
+  const start = result.status === 0 ? Date.parse(result.stdout.trim() + " UTC") : NaN;
+  return Number.isFinite(start) ? String(start) : null;
+}
+
+function workerReportLockToken() {
+  const start = workerReportProcessStart(process.pid);
+  const token = `${process.pid} ${randomUUID()}`;
+  return start === null ? token : `${token} ${start}`;
+}
+
 function reclaimWorkerReportLock(lock) {
+  if (!stale(lock)) return;
+  const token = readText(lock);
   // An older CLI could die after creating an empty file and before writing its token.
-  if (stale(lock) && (lockPidGone(lockPid(lock)) || readText(lock) === "")) unlinkReportFile(lock);
+  if (token === "") {
+    unlinkReportFile(lock);
+    return;
+  }
+  const [holder, , recordedStart] = token?.split(" ") ?? [];
+  const pid = Number(holder);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
+  const start = recordedStart ? workerReportProcessStart(pid) : null;
+  if (lockPidGone(pid) || (start !== null && start !== recordedStart)) unlinkReportFile(lock);
 }
 
 function tryWorkerReportGuard(lock, action) {
@@ -13406,7 +13440,7 @@ async function withWorkerReportGuard(lock, wait, action) {
 }
 
 async function takeWorkerReportLock(lock, wait) {
-  const { token } = waiter(wait);
+  const token = workerReportLockToken();
   return withWorkerReportGuard(lock, wait, () => {
     reclaimWorkerReportLock(lock);
     if (lstatSync(lock, { throwIfNoEntry: false })) return;
@@ -13567,7 +13601,7 @@ export async function runWorkerReportRetirement(core, terminal, created, callerT
         if (pending.nonce !== nonce) throw workerDoneRefusal();
         workerReportTimeLeft(pending.deadline);
         claimWorkerReport(lock);
-        const { token } = waiter(0);
+        const token = workerReportLockToken();
         try { writePrivateStateFile(lock, token); } catch (error) {
           dropLock(lock, pending.token);
           throw error;
@@ -13646,7 +13680,7 @@ export async function confirmWorkerRetirement(core, terminal, created, callerTok
       }
       try { checkWorkerReportStatus(clean, pending.state); }
       catch (error) { throw new CliError(`Report saved at ${pending.path}. ${error.message}`); }
-      const { token } = waiter(0);
+      const token = workerReportLockToken();
       writePrivateStateFile(lock, token);
       return { ...pending, token };
     });
@@ -13709,8 +13743,10 @@ async function cmdWorkerDone(opts, rest) {
     const { data, notice } = response;
     ticket = response.ticket;
     let stillClean;
-    try { stillClean = await workerReportClean(worktree); }
-    catch (error) { throw new CliError(`Report saved at ${data.report}. ${error.message}`); }
+    try {
+      stillClean = await workerReportClean(worktree);
+      checkWorkerReportStatus(stillClean, state);
+    } catch (error) { throw new CliError(`Report saved at ${data.report}. ${error.message}`); }
     if (notice) await writeReportReceipt(process.stderr, `am: ${workerReportText(notice)}`);
     const output = opts.json ? JSON.stringify({ ...data, accepted: true })
       : `Report hand-over accepted. Saved at ${workerReportText(data.report)}.`;

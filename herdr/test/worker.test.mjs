@@ -948,6 +948,80 @@ test("worker done follows the worker's transforming Git filter", (t) => {
   assert.equal(s.pane(), undefined);
 });
 
+test("worker done detects untracked files despite worker Git configuration", (t) => {
+  const s = doneScene(t);
+  const config = join(s.root, "worker.gitconfig");
+  writeFileSync(config, "[status]\n  showUntrackedFiles = no\n");
+  writeFileSync(join(s.worktree, "untracked.txt"), "untracked\n");
+  const r = s.done(s.input, { env: { GIT_CONFIG_GLOBAL: config } });
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /uncommitted changes/);
+  assert.equal(existsSync(s.report), false);
+  assert.deepEqual(s.retirement(), []);
+  assert.equal(s.pane()?.state, "live");
+});
+
+test("worker done detects modified submodules despite Git configuration", (t) => {
+  const s = doneScene(t);
+  const repo = join(s.root, "submodule");
+  mkdirSync(repo);
+  git(repo, "init", "-q");
+  writeFileSync(join(repo, "tracked"), "clean\n");
+  git(repo, "add", "tracked");
+  git(repo, "commit", "-qm", "submodule");
+  git(s.worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", repo, "sub");
+  git(s.worktree, "commit", "-qm", "track submodule");
+  git(s.worktree, "config", "diff.ignoreSubmodules", "all");
+  writeFileSync(join(s.worktree, "sub", "tracked"), "modified\n");
+  assert.equal(git(s.worktree, "status", "--porcelain"), "");
+  const r = s.done();
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /uncommitted changes/);
+  assert.deepEqual(s.retirement(), []);
+  assert.equal(s.pane()?.state, "live");
+});
+
+function cleanSiblingGitEnv(s) {
+  const worktree = join(s.root, "clean-sibling");
+  git(s.project, "worktree", "add", "--detach", "-q", worktree);
+  const dir = git(worktree, "rev-parse", "--absolute-git-dir").trim();
+  return { GIT_DIR: dir, GIT_WORK_TREE: worktree, GIT_INDEX_FILE: join(dir, "index") };
+}
+
+test("worker done uses the pane worktree despite inherited Git repository overrides", (t) => {
+  const s = doneScene(t);
+  const tracked = join(s.worktree, "tracked.txt");
+  writeFileSync(tracked, "clean\n");
+  git(s.worktree, "add", "tracked.txt");
+  git(s.worktree, "commit", "-qm", "track worker file");
+  appendFileSync(tracked, "worker edit\n");
+  const env = cleanSiblingGitEnv(s);
+  assert.equal(execFileSync(gitBin, ["status", "--porcelain"], {
+    cwd: s.worktree, env: { ...s.env, ...env }, encoding: "utf8",
+  }), "");
+  const r = s.done(s.input, { env });
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /uncommitted changes/);
+  assert.deepEqual(s.retirement(), []);
+  assert.equal(s.pane()?.state, "live");
+});
+
+test("worker done scans pane gitlinks despite an inherited Git index override", (t) => {
+  const s = doneScene(t);
+  const oid = git(s.worktree, "rev-parse", "HEAD").trim();
+  const path = Buffer.concat([Buffer.from(join(s.worktree, "nested")), Buffer.from([0xff])]);
+  mkdirSync(path);
+  const entry = Buffer.concat([Buffer.from(`160000 ${oid}\tnested`), Buffer.from([0xff, 0])]);
+  execFileSync(gitBin, ["update-index", "-z", "--index-info"], { cwd: s.worktree, input: entry });
+  git(s.worktree, "commit", "-qm", "track gitlink");
+  assert.equal(git(s.worktree, "status", "--porcelain", "--ignore-submodules=none"), "");
+  const r = s.done(s.input, { env: cleanSiblingGitEnv(s) });
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /uncommitted changes/);
+  assert.deepEqual(s.retirement(), []);
+  assert.equal(s.pane()?.state, "live");
+});
+
 test("worker done checks for Git changes again after saving its report", (t) => {
   const s = doneScene(t);
   exe(join(s.root, "bin", "hc"), `#!/bin/sh
@@ -956,6 +1030,7 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
 `);
   const r = s.done();
   assert.equal(r.code, 1, r.err);
+  assert.equal(r.out, "", "a dirty second verdict must prevent acknowledgement");
   assert.match(r.err, /Report saved at .*\. The worktree has uncommitted changes/);
   assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
@@ -1448,6 +1523,24 @@ test("worker report cleanup preserves receipts after a live holder misses heartb
   assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
   assert.deepEqual(readdirSync(dir).sort(), [lock, receipt]);
   assert.equal(readFileSync(join(dir, receipt), "utf8"), token);
+});
+
+test("worker report reclaims an expired lock after its holder PID is reused", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, `worker-done-${s.terminal}-${s.pane().created_ms}.lock`);
+  const oldBirth = process.platform === "linux"
+    ? readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() + ":0"
+    : "0";
+  const staleToken = `${process.pid} ${randomUUID()} ${oldBirth}`;
+  writeFileSync(lock, staleToken, { mode: 0o600 });
+  utimesSync(lock, 1, 1);
+  const reply = startReportHelper(s);
+  assert.ok(reply.ticket, reply.error);
+  assert.match(readFileSync(lock, "utf8"), /^\d+ [\da-f-]+ \S+$/);
+  assert.deepEqual(confirmReportHelper(s, reply.ticket, false), { warnings: [] });
+  assert.deepEqual(readdirSync(dir), []);
 });
 
 test("worker report creation interrupted during write leaves no empty lock", (t) => {
