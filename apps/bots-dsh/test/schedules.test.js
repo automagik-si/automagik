@@ -1779,3 +1779,47 @@ test('a managed reminder retries an unreadable destination until its ownership c
   await assert.rejects(guard('other-chat', assert.fail), /blocked until its task can be paused/)
   assert.equal(row.status, 'active')
 })
+
+for (const restriction of [{ denyTools: ['bash'] }, { shell: false }]) {
+  test(`restricted native reminders retry unreadable targets with ${Object.keys(restriction)[0]}`, async t => {
+    const drive = serializedDrive()
+    const team = structuredClone(TEAM)
+    Object.assign(team.bots.w1, { kind: 'dsh' }, restriction)
+    const { ctx, home, rt } = setup({ schedule: drive.schedule }, team)
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+    await rt.load()
+    let readable = false
+    const destinations = ['kid', 'unrelated']
+    ctx.sessionPersistence = { stat: async id => {
+      if (!destinations.includes(id)) return undefined
+      if (!readable) throw new Error('synthetic header read error')
+      if (id === 'kid') return { header: { id, origin: 'subagent', parentSession: 'w2', delegationDepth: 1 } }
+    } }
+    const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    const rows = []
+    for (const sessionId of destinations) {
+      rows.push(await drive.schedule.create({ title: 'Fixture', prompt: 'Fixture',
+        timing: { kind: 'every', every_seconds: 60 }, target: { kind: 'session', sessionId },
+      }, 'w2'))
+      await assert.rejects(guard(sessionId, assert.fail), /held until its task's Sessions can be read/)
+    }
+    assert.deepEqual(rows.map(row => row.status), ['active', 'active'])
+    const before = drive.drives.length
+    let retry
+    drive.schedule.onDrive = () => {
+      retry = Promise.allSettled([guard('kid', async () => 'delivered'), guard('unrelated', assert.fail)])
+    }
+    readable = true
+    t.mock.timers.tick(15_000)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(drive.drives.length, before + 1)
+    const [own, unrelated] = await retry
+    assert.deepEqual(own, { status: 'fulfilled', value: 'delivered' })
+    assert.equal(unrelated.status, 'rejected')
+    assert.match(unrelated.reason.message, /blocked until its task can be paused/)
+    t.mock.timers.tick(15_000)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(drive.drives.length, before + 1)
+  })
+}

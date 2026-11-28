@@ -738,7 +738,7 @@ export function install(rt) {
         }
         if (owner.bot?.kind !== 'dsh' && rt.omniPolicyUnavailable?.(owner.bot?.id)) denied = true
         if (unavailable && managed(owner.bot)) denied = true
-        if (existing && destination.failed && managed(owner.bot)) {
+        if (existing && destination.failed && lineageRestricted(owner.bot)) {
           unknown = sessionId
           provisional = true
         } else if (existing ? targetUnsafe(owner, target, destination) : lineageRestricted(owner.bot)) denied = true
