@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setImmediate as immediate } from 'node:timers/promises'
 import { Service } from '@deepseek-ai/cordis'
@@ -455,8 +455,10 @@ test('P10 outside edits preserve grants in memory and withdraw on ownership chan
 })
 
 test('P10 failed migration keeps a named-only share closed even after a later save', async t => {
-  const f = fixture(t)
+  const f = fixture(t, { seed: team => { team.mainBotIds = [] } })
   await f.start()
+  assert.equal(f.saved().stateActivations, undefined)
+  assert.notEqual(f.rt.state.positions, 1)
   const part = await f.open('b', allowlist)
   const otherMember = { ...member, person: { ...member.person, subject: stranger.person.subject } }
   assert.deepEqual(f.rt.callerBots(member).map(bot => bot.id), ['b'])
@@ -476,14 +478,81 @@ test('P10 failed migration keeps a named-only share closed even after a later sa
 
   // A successful save of some other field cannot authorize the parsed grants.
   f.rt.state.exchanges = []
+  assert.equal(f.saved().stateActivations, undefined)
   await f.rt.save()
+  assert.deepEqual(f.saved().exchanges, [])
   assert.deepEqual(f.rt.callerBots(otherMember), [])
   assert.deepEqual(f.readable(), [])
   await f.edit(team => { team.prefs.accent = 'outside edit' })
   assert.deepEqual(f.rt.botOf('b').people, allowlist)
   assert.deepEqual(f.rt.callerBots(otherMember), [])
   assert.deepEqual(f.readable(), [part])
+  assert.equal(f.saved().stateActivations, undefined)
 })
+
+async function checkStrictShareRecovery(t, widen) {
+  const f = fixture(t, { seed: team => {
+    team.version = 4
+    team.stateActivations = ['w1-registry-pin-v1']
+  } })
+  await f.start()
+  assert.ok(f.saved().stateActivations?.length > 0, 'strict writer precondition')
+  const otherMember = { ...member, person: { ...member.person, subject: stranger.person.subject } }
+  const part = await f.open('b', allowlist)
+  assert.deepEqual(f.rt.callerBots(member).map(bot => bot.id), ['b'])
+  assert.deepEqual(f.rt.callerBots(otherMember), [])
+  async function assertShareClosed() {
+    assert.deepEqual(f.readable(), [])
+    for (const principal of [member, otherMember]) {
+      assert.deepEqual(f.rt.callerBots(principal), [])
+      await assert.rejects(f.rt.callerChat(principal, 'b'), code('not-found'))
+    }
+  }
+  const validBytes = readFileSync(f.statePath)
+  const next = JSON.parse(validBytes)
+  next.bots.b.people = workspace
+  next.exchanges = [null]
+  writeFileSync(f.statePath, JSON.stringify(next))
+  const corrupt = readFileSync(f.statePath)
+  await assert.rejects(f.rt.save(), { code: 'ELOCKLOST' })
+  await assert.rejects(f.rt.refresh(), TypeError)
+  assert.equal(f.rt.teamLoaded(), false)
+  await assertShareClosed()
+
+  // A later save of some other field is refused and cannot repair over the outside bytes.
+  f.rt.state.exchanges = []
+  await assert.rejects(f.rt.save(), { code: 'bot/refused', message: /team changed/ })
+  await assert.rejects(f.rt.save({ required: true }), { code: 'bot/refused', message: /team changed/ })
+  assert.deepEqual(readFileSync(f.statePath), corrupt, 'outside bytes preserved')
+  assert.equal(f.rt.teamLoaded(), false)
+  await assertShareClosed()
+
+  // Recovery is an outside restore of the last verified roster, then adoption.
+  let restore = validBytes
+  if (widen) {
+    const widened = JSON.parse(validBytes)
+    widened.bots.b.people = workspace
+    restore = Buffer.from(JSON.stringify(widened))
+  }
+  writeFileSync(f.statePath, restore)
+  await f.edit(team => { team.prefs.accent = 'outside edit' })
+  assert.equal(f.rt.teamLoaded(), true)
+  assert.deepEqual(f.rt.botOf('b').people, allowlist)
+  assert.deepEqual(f.rt.callerBots(member).map(bot => bot.id), ['b'])
+  assert.deepEqual(f.rt.callerBots(otherMember), [])
+  assert.deepEqual(f.readable(), [part])
+
+  // A later successful save still cannot open the share to anyone else.
+  f.rt.state.prefs.accent = 'host save'
+  await f.rt.save({ required: true })
+  assert.equal(f.saved().prefs.accent, 'host save')
+  assert.deepEqual(f.saved().bots.b.people, allowlist)
+  assert.deepEqual(f.rt.callerBots(otherMember), [])
+  assert.deepEqual(f.readable(), [part])
+}
+
+test('P10 strict writer preserves corrupt bytes until named-only recovery', t => checkStrictShareRecovery(t, false))
+test('P10 strict recovery refuses an outside edit that widens the restored share', t => checkStrictShareRecovery(t, true))
 
 test('P10 adding or removing any unadopted DSH Bot or Tasks claim withdraws the share', async t => {
   for (const kind of ['dsh', 'tasks']) {
