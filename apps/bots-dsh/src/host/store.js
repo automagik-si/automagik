@@ -779,22 +779,27 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     }
   }
 
-  const stageSolver = async () => {
-    if (!teamRead || !seen || !rt.holdsLock() || stopped || !allowedActivations?.includes(SOLVER_STAGE)) return false
+  const stageFailed = error => {
+    warn('ds-bot: Solver stage was not committed: %s', error)
+    return false
+  }
+  // Return no promise for unrelated teams, keeping the ordinary load and
+  // adoption path synchronous until its existing first await.
+  const stageSolver = () => {
+    if (!teamRead || !seen || !rt.holdsLock() || stopped || !allowedActivations?.includes(SOLVER_STAGE)) return
     try {
       // A takeover must not wait on the writer when the raw roster has no
       // staging work. The queued write reads and proves its own preimage.
       const raw = JSON.parse(regularBytes(statePath))
-      if (!raw?.solverMigrationV1 && !planSolverMigration(raw ?? {}, {}).bots.length) return false
+      if (!raw?.solverMigrationV1 && !planSolverMigration(raw ?? {}, {}).bots.length) return
       const backup = `solver-${pluginVersion}`
       if (!/^solver-[a-zA-Z0-9.-]{1,64}$/.test(backup)) throw refusal('Invalid Solver stage backup name.')
-      return await writeSnapshot(undefined, {
+      return writeSnapshot(undefined, {
         required: true, durable: true, admitted: rt.teamGeneration(), requested: [SOLVER_STAGE], backup,
         afterWrite: data => { state.solverMigrationV1 = data.solverMigrationV1 },
-      })
+      }).catch(stageFailed)
     } catch (error) {
-      warn('ds-bot: Solver stage was not committed: %s', error)
-      return false
+      stageFailed(error)
     }
   }
 
@@ -817,7 +822,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     if (teamPresentAtLoad === false && rt.config?.routePolicy === undefined) state.taskRoutePolicySeed = TASK_ROUTE_DEFAULT
     // A file set aside just now stays where it is: the person's bytes were copied, and the
     // fresh team reaches the disk on the next real save rather than within this read.
-    if (!await stageSolver() && (migrated || retiredSeed) && stuck === undefined && !aside) {
+    const staging = stageSolver()
+    if ((!staging || !await staging) && (migrated || retiredSeed) && stuck === undefined && !aside) {
       // A failed write must not poison `loaded`: the migrated state stays in
       // memory and the next save() writes it.
       await saveMigration(repaired || retiredSeed)
@@ -869,7 +875,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     writing = run.catch(() => {})
     let adopted = false
     const tracked = run.then(async required => {
-      const staged = await stageSolver()
+      const staging = stageSolver()
+      const staged = staging && await staging
       adopted = !required || staged || await saveMigration(true)
     })
       .finally(() => {
@@ -903,7 +910,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         warn('omni-ui: the other dsh has closed; this one now saves the Bot team')
         warnedReadOnly = false
         const { repaired, retiredSeed } = adopt(readFileState())
-        if (!await stageSolver() && (repaired || retiredSeed)) await saveMigration(true)
+        const staging = stageSolver()
+        if ((!staging || !await staging) && (repaired || retiredSeed)) await saveMigration(true)
         lockGained()
         return
       }
@@ -915,9 +923,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       claimLock()
       if (lockBroken) return
       if (holder === undefined) {
-        const pending = reclaimHeld()
+        const pending = reclaimHeld() ?? stageSolver()
         if (pending) await pending
-        else await stageSolver()
         lockGained()
         return
       }
@@ -942,7 +949,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       if (stuck === undefined && holder === undefined) return adoptAfterReclaim()
       const wasStuck = stuck !== undefined
       const { repaired, retiredSeed } = adopt(readFileState())
-      if (!await stageSolver()) {
+      const staging = stageSolver()
+      if (!staging || !await staging) {
         if (retiredSeed) await save({ required: true })
         else if (repaired && holder === undefined && !await saveMigration(true)) return
       }
@@ -976,7 +984,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       if (holder === undefined) {
         // A changed file is adopted first; the save queues behind that adopt.
         const pending = reclaimHeld() ?? stageSolver()
-        void pending.then(lockGained, () => {})
+        if (pending) void pending.then(lockGained, () => {})
+        else queueMicrotask(lockGained)
         return true
       }
     }
@@ -1160,7 +1169,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   rt.committedUpdate = async () => {
     if (!sidecarAllowed() || stopped) return
     await refresh()
-    await stageSolver()
+    const staging = stageSolver()
+    if (staging) await staging
     await rt.retryStateActivations()
   }
 
