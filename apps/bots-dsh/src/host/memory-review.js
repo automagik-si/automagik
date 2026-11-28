@@ -325,17 +325,26 @@ export function installReview(rt, memory) {
       rt.warn('omni-ui: the group log could not be read: %s', failureCode(error))
       return []
     }))
-    const members = live.members.map(id => rt.botOf(id)).filter(Boolean).map(bot => `${bot.name}${live.admin === bot.id ? ' (admin)' : ''}`)
+    const groupWho = current => {
+      const members = current.members.map(id => rt.botOf(id)).filter(Boolean)
+        .map(bot => `${bot.name}${current.admin === bot.id ? ' (admin)' : ''}`)
+      return `The group chat: "${current.name}", with the user and ${members.join(', ')}.`
+    }
+    const who = groupWho(live)
     await reviewBatch({
       key: seen.key, since, gen, batch: groupBatch(room, since),
       keeper, name: `group "${live.name}"`, home: groupScope(live.id), teamWrites: () => false, group: true,
-      who: `The group chat: "${live.name}", with the user and ${members.join(', ')}.`,
+      who,
       tag: { sessionId: live.id, kind: 'memory' },
       checkDispatch: () => {
         const current = rt.roomOf(live.id)
         if (!current?.members.includes(keeper.id) || keeperOf(current)?.id !== keeper.id
           || rt.botDeleting?.(keeper.id)) {
           throw Object.assign(new Error('The memory review keeper changed'), { code: 'bot/stale' })
+        }
+        if (groupWho(current) !== who) {
+          queueReview({ ...seen, room })
+          throw Object.assign(new Error('The group memory review membership changed'), { code: 'bot/stale' })
         }
       },
       alive: () => rt.botOf(keeper.id) !== undefined && rt.roomOf(live.id)?.members.includes(keeper.id) === true,
