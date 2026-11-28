@@ -58,6 +58,9 @@ test('only a registered provider shows its section, and insecure or read-only pa
 test('unlock clears the uncontrolled password on failure and success, then lock hides the picker', async () => {
   const h = fixture()
   await h.ready()
+  assert.equal(h.input('Bitwarden master password'), undefined)
+  h.button('Import from Bitwarden').props.onClick()
+  await h.ready()
   assert.equal(h.input('Bitwarden master password').props.value, undefined)
   h.enterPassword()
   await h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
@@ -70,11 +73,12 @@ test('unlock clears the uncontrolled password on failure and success, then lock 
   await h.ready()
   assert.equal(h.unlockCorrect() && field.value === '', true)
   assert.equal(text(h.render()).includes('Unlocked'), true)
-  assert.ok(h.button('Import from Bitwarden'))
+  assert.ok(h.input('Search the vault'))
   await h.button('Lock').props.onClick()
   await h.ready()
   assert.deepEqual(h.calls, ['lock'])
-  assert.equal(h.button('Import from Bitwarden'), undefined)
+  assert.equal(h.input('Search the vault'), undefined)
+  assert.ok(h.button('Import from Bitwarden'))
 })
 
 test('Secrets Manager Connect keeps a typed token when Region changes to EU', async () => {
@@ -90,6 +94,8 @@ test('Secrets Manager Connect keeps a typed token when Region changes to EU', as
     },
     run: promise => promise,
   })
+  await h.ready()
+  h.button('Import from Bitwarden Secrets Manager').props.onClick()
   await h.ready()
   const label = 'Bitwarden Secrets Manager access token'
   h.input(label).props.ref.current.value = token

@@ -502,7 +502,7 @@ const protonFieldLabels = {
   pin: 'PIN', ssid: 'Wi-Fi name', private_key: 'Private key',
 }
 
-function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, roster, run, onDone, onPick }) {
+function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, roster, run, onDone, onPick, fallbackName }) {
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
   const [search, setSearch] = useState('')
@@ -592,7 +592,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
       const row = items.find(row => row.id === id)
       if (row) {
         const suggested = row.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^[^A-Z]+/, '').slice(0, 64)
-        if (suggested) setName(suggested)
+        setName(suggested || fallbackName)
         setField(row.fields.some(field => field.selector === 'login.password') ? 'login.password' : row.fields[0]?.selector ?? '')
       }
     }
@@ -869,6 +869,13 @@ function ImportBitwarden({ provider = 'bitwarden', managed = false, roster, acti
     ...(roster.secrets ?? []).map(row => row.name), ...(roster.secretSources?.rows ?? []).map(row => row.name),
     ...(roster.secretSources?.store?.unavailable ?? []).map(row => row.name), ...(roster.secretSources?.store?.conflicts ?? []),
   ])
+  let fallbackName
+  if (picker) {
+    const prefix = provider === 'bitwarden-secrets' ? 'BITWARDEN_SECRETS_ITEM_' : 'BITWARDEN_ITEM_'
+    const reserved = new Set([...occupied, ...selected.map(row => row.name)])
+    let index = 1
+    do { fallbackName = prefix + index++ } while (reserved.has(fallbackName))
+  }
   const collides = (row, index) => occupied.has(row.name) || selected.some((other, i) => i !== index && row.name === other.name)
   const invalid = managed && selected.some((row, index) => collides(row, index) || !typedKeyName.test(row.name))
   const copy = async () => {
@@ -894,7 +901,7 @@ function ImportBitwarden({ provider = 'bitwarden', managed = false, roster, acti
         onClick: () => setSelected(items => items.filter(item => item !== row)) }, t('Remove')))),
     picker || refused > 0 ? h('p', { className: 'bt-set-hint', role: refused > 0 ? 'status' : undefined }, refused > 0
       ? t('Some selected items could not be copied.') : t('Choose only the Bitwarden items you want to copy.')) : null,
-    picker ? h(AddVaultKey, { provider, managed, connection: status.connection, actions, roster, run, onPick: add,
+    picker ? h(AddVaultKey, { provider, managed, connection: status.connection, actions, roster, run, onPick: add, fallbackName,
       onDone: () => { if (selected.length > 0) setPicker(false); else onDone() } }) : null,
     !picker ? h('div', { className: 'bt-secret-row-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onDone }, t('Cancel')),
@@ -940,6 +947,7 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
   const [statusVersion, setStatusVersion] = useState(0)
   const [server, setServer] = useState('us')
   const [method, setMethod] = useState(0)
+  const [needsCode, setNeedsCode] = useState(false)
   const credential = useRef(null)
   const email = useRef(null)
   const code = useRef(null)
@@ -980,6 +988,18 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
       setStatusVersion(version => version + 1)
     }
   }
+  const resetCode = () => { setNeedsCode(false); setMethod(0) }
+  const cancelImport = () => { setImporting(false); resetCode() }
+  const login = async (address, password, verification) => {
+    try {
+      await actions.vaultLogin({ provider, email: address, password, store: proof,
+        ...(verification ? { code: verification, method } : {}) })
+      resetCode()
+    } catch (error) {
+      if (error?.reason === 'code') setNeedsCode(true)
+      throw error
+    }
+  }
   const submit = event => {
     event.preventDefault()
     const input = credential.current
@@ -991,11 +1011,10 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
     if (code.current) code.current.value = ''
     return perform(() => machine ? actions.vaultTokenSet(provider, entered, undefined, server, status?.credentialRevision, proof)
       : connected ? actions.vaultUnlock(entered, undefined, provider)
-        : actions.vaultLogin({ provider, email: address, password: entered, store: proof,
-          ...(verification ? { code: verification, method } : {}) })).then(() => setReplacing(false))
+        : login(address, entered, verification)).then(() => setReplacing(false))
   }
   const signout = () => {
-    setImporting(false)
+    cancelImport()
     const account = status?.identity === undefined ? {} : {
       identity: status.identity, registration: status.registration, generation: status.generation,
     }
@@ -1005,19 +1024,22 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
   const statusText = status === null ? 'Checking vault status…' : status.reason ?? (connected
     ? vaultStates[status.state] : unavailable ? vaultStates.unavailable : 'Connect an account')
   const entry = machine ? 'Import from Bitwarden Secrets Manager' : 'Import from Bitwarden'
+  const canImport = local && status !== null && !unavailable
+  const connecting = canImport && importing && !unlocked
+  const showCode = needsCode && !machine && !connected
 
   return h(Section, { title: t(vaultProviders[provider]) },
     h('p', { className: 'bt-set-hint', role: 'status' }, t(statusText)),
     !local && !readOnly ? h('p', { className: 'bt-set-hint' }, t('Unlock the vault in Settings on this computer.')) : null,
-    local && status !== null && !unavailable && (replacing || !unlocked && (!machine || !connected)) ? h('form', { className: 'bt-secret-inline', onSubmit: submit },
+    canImport && (replacing || connecting && (!machine || !connected)) ? h('form', { className: 'bt-secret-inline', onSubmit: submit },
       !machine && !connected ? h('input', { ref: email, type: 'email', className: 'bt-input', required: true,
         autoComplete: 'off', 'aria-label': t('Email'), placeholder: t('Email') }) : null,
       h('input', { ref: credential, type: 'password', className: 'bt-input', required: true, autoComplete: 'new-password',
         'aria-label': t(machine ? 'Bitwarden Secrets Manager access token' : 'Bitwarden master password'),
         placeholder: t(machine ? 'Bitwarden Secrets Manager access token' : 'Bitwarden master password') }),
-      !machine && !connected ? h('input', { ref: code, className: 'bt-input', inputMode: 'numeric', autoComplete: 'off',
+      showCode ? h('input', { ref: code, className: 'bt-input', inputMode: 'numeric', autoComplete: 'off',
         'aria-label': t('Bitwarden verification code'), placeholder: t('Bitwarden verification code') }) : null,
-      !machine && !connected ? h('select', { className: 'bt-input', 'aria-label': t('Verification method'), value: method,
+      showCode ? h('select', { className: 'bt-input', 'aria-label': t('Verification method'), value: method,
         onChange: event => setMethod(Number(event.target.value)) }, [[0, 'Authenticator app'], [1, 'Email'], [3, 'YubiKey']]
         .map(([value, label]) => h('option', { key: value, value }, t(label)))) : null,
       machine ? h('select', { className: 'bt-input', 'aria-label': t('Region'), value: server, onChange: event => setServer(event.target.value) },
@@ -1025,13 +1047,15 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
       h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(replacing ? 'Set token' : connected ? 'Unlock' : 'Connect'))) : null,
     local && machine && connected && !replacing && !unavailable ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
       onClick: () => { setImporting(false); setReplacing(true) } }, t('Replace token')) : null,
-    local && machine && connected && !unlocked && !unavailable ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+    connecting && machine && connected && !replacing ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
       onClick: () => perform(() => actions.vaultUnlockSaved(provider, undefined, status.credentialRevision)) }, t('Unlock')) : null,
     local && connected ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: signout }, t('Sign out')) : null,
     local && unlocked ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-      onClick: () => { setImporting(false); return perform(() => actions.vaultLock(provider)) } }, t('Lock')) : null,
-    local && unlocked ? importing ? h(ImportBitwarden, { provider, managed: true, roster, actions, run, onDone: () => setImporting(false) })
-      : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setImporting(true) }, t(entry)) : null)
+      onClick: () => { cancelImport(); return perform(() => actions.vaultLock(provider)) } }, t('Lock')) : null,
+    connecting ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancelImport }, t('Cancel')) : null,
+    canImport && !replacing && !importing ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      onClick: () => setImporting(true) }, t(entry)) : null,
+    canImport && unlocked && importing ? h(ImportBitwarden, { provider, managed: true, roster, actions, run, onDone: cancelImport }) : null)
 }
 
 export function SecretsPage({ roster, actions, run, Section }) {

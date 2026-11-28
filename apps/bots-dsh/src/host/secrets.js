@@ -2937,7 +2937,8 @@ export function install(rt) {
       if (endpoint === 'vault-login') {
         const admission = await reviewBitwardenAction(service, body)
         const result = await service.login({ provider, email: body.email, password: body.password, code: body.code, method: body.method, ...admission })
-        if (!result?.ok) throw refusal(result?.code === 'code' ? 'Enter the Bitwarden verification code.' : 'Bitwarden could not sign in.')
+        if (result?.code === 'code') throw refusal('Enter the Bitwarden verification code.', { reason: 'code' })
+        if (!result?.ok) throw refusal('Bitwarden could not sign in.')
         return true
       }
       if (endpoint === 'vault-unlock') {

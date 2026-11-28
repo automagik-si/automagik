@@ -5126,7 +5126,8 @@ var call = async (endpoint, payload, signal) => {
     viewerRefused(active2, code);
     const message = hostText(result.error?.message ?? "Request failed");
     const error = Object.assign(new Error(code === "bot/internal" ? `${message} ${t("Settings → Feedback has the details.")}` : message), { code });
-    if (code === "bot/refused" && ["needs-new-conversation", "reply-running", ROLES_OFF_REASON].includes(result.error?.reason)) {
+    const reason = result.error?.reason;
+    if (code === "bot/refused" && (["needs-new-conversation", "reply-running", ROLES_OFF_REASON].includes(reason) || endpoint === "vault-login" && reason === "code")) {
       error.reason = result.error.reason;
     }
     const staleShare = code === "bot/stale" && endpoint === "update-bot" && Object.hasOwn(payload ?? {}, "people");
@@ -8944,7 +8945,7 @@ var protonFieldLabels = {
   ssid: "Wi-Fi name",
   private_key: "Private key"
 };
-function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, roster, run: run3, onDone, onPick }) {
+function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, roster, run: run3, onDone, onPick, fallbackName }) {
   const [name, setName] = (0, import_react11.useState)("");
   const [purpose, setPurpose] = (0, import_react11.useState)("");
   const [search, setSearch] = (0, import_react11.useState)("");
@@ -9035,7 +9036,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
       const row3 = items.find((row4) => row4.id === id);
       if (row3) {
         const suggested = row3.name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^[^A-Z]+/, "").slice(0, 64);
-        if (suggested) setName(suggested);
+        setName(suggested || fallbackName);
         setField(row3.fields.some((field2) => field2.selector === "login.password") ? "login.password" : row3.fields[0]?.selector ?? "");
       }
     }
@@ -9470,6 +9471,15 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
     ...(roster.secretSources?.store?.unavailable ?? []).map((row2) => row2.name),
     ...roster.secretSources?.store?.conflicts ?? []
   ]);
+  let fallbackName;
+  if (picker) {
+    const prefix = provider === "bitwarden-secrets" ? "BITWARDEN_SECRETS_ITEM_" : "BITWARDEN_ITEM_";
+    const reserved = /* @__PURE__ */ new Set([...occupied, ...selected.map((row2) => row2.name)]);
+    let index = 1;
+    do {
+      fallbackName = prefix + index++;
+    } while (reserved.has(fallbackName));
+  }
   const collides = (row2, index) => occupied.has(row2.name) || selected.some((other, i) => i !== index && row2.name === other.name);
   const invalid = managed && selected.some((row2, index) => collides(row2, index) || !typedKeyName.test(row2.name));
   const copy2 = async () => {
@@ -9517,6 +9527,7 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
       roster,
       run: run3,
       onPick: add,
+      fallbackName,
       onDone: () => {
         if (selected.length > 0) setPicker(false);
         else onDone();
@@ -9587,6 +9598,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const [statusVersion, setStatusVersion] = (0, import_react11.useState)(0);
   const [server, setServer] = (0, import_react11.useState)("us");
   const [method, setMethod] = (0, import_react11.useState)(0);
+  const [needsCode, setNeedsCode] = (0, import_react11.useState)(false);
   const credential = (0, import_react11.useRef)(null);
   const email = (0, import_react11.useRef)(null);
   const code = (0, import_react11.useRef)(null);
@@ -9629,6 +9641,29 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
       setStatusVersion((version) => version + 1);
     }
   };
+  const resetCode = () => {
+    setNeedsCode(false);
+    setMethod(0);
+  };
+  const cancelImport = () => {
+    setImporting(false);
+    resetCode();
+  };
+  const login = async (address, password, verification) => {
+    try {
+      await actions.vaultLogin({
+        provider,
+        email: address,
+        password,
+        store: proof,
+        ...verification ? { code: verification, method } : {}
+      });
+      resetCode();
+    } catch (error) {
+      if (error?.reason === "code") setNeedsCode(true);
+      throw error;
+    }
+  };
   const submit = (event) => {
     event.preventDefault();
     const input = credential.current;
@@ -9638,16 +9673,10 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     if (!entered || !machine && !connected && !address) return;
     input.value = "";
     if (code.current) code.current.value = "";
-    return perform(() => machine ? actions.vaultTokenSet(provider, entered, void 0, server, status?.credentialRevision, proof) : connected ? actions.vaultUnlock(entered, void 0, provider) : actions.vaultLogin({
-      provider,
-      email: address,
-      password: entered,
-      store: proof,
-      ...verification ? { code: verification, method } : {}
-    })).then(() => setReplacing(false));
+    return perform(() => machine ? actions.vaultTokenSet(provider, entered, void 0, server, status?.credentialRevision, proof) : connected ? actions.vaultUnlock(entered, void 0, provider) : login(address, entered, verification)).then(() => setReplacing(false));
   };
   const signout = () => {
-    setImporting(false);
+    cancelImport();
     const account = status?.identity === void 0 ? {} : {
       identity: status.identity,
       registration: status.registration,
@@ -9658,12 +9687,15 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const unavailable2 = status?.state === "unavailable";
   const statusText4 = status === null ? "Checking vault status…" : status.reason ?? (connected ? vaultStates[status.state] : unavailable2 ? vaultStates.unavailable : "Connect an account");
   const entry = machine ? "Import from Bitwarden Secrets Manager" : "Import from Bitwarden";
+  const canImport = local && status !== null && !unavailable2;
+  const connecting = canImport && importing && !unlocked;
+  const showCode = needsCode && !machine && !connected;
   return (0, import_react11.createElement)(
     Section3,
     { title: t(vaultProviders[provider]) },
     (0, import_react11.createElement)("p", { className: "bt-set-hint", role: "status" }, t(statusText4)),
     !local && !readOnly ? (0, import_react11.createElement)("p", { className: "bt-set-hint" }, t("Unlock the vault in Settings on this computer.")) : null,
-    local && status !== null && !unavailable2 && (replacing || !unlocked && (!machine || !connected)) ? (0, import_react11.createElement)(
+    canImport && (replacing || connecting && (!machine || !connected)) ? (0, import_react11.createElement)(
       "form",
       { className: "bt-secret-inline", onSubmit: submit },
       !machine && !connected ? (0, import_react11.createElement)("input", {
@@ -9684,7 +9716,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         "aria-label": t(machine ? "Bitwarden Secrets Manager access token" : "Bitwarden master password"),
         placeholder: t(machine ? "Bitwarden Secrets Manager access token" : "Bitwarden master password")
       }),
-      !machine && !connected ? (0, import_react11.createElement)("input", {
+      showCode ? (0, import_react11.createElement)("input", {
         ref: code,
         className: "bt-input",
         inputMode: "numeric",
@@ -9692,7 +9724,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         "aria-label": t("Bitwarden verification code"),
         placeholder: t("Bitwarden verification code")
       }) : null,
-      !machine && !connected ? (0, import_react11.createElement)("select", {
+      showCode ? (0, import_react11.createElement)("select", {
         className: "bt-input",
         "aria-label": t("Verification method"),
         value: method,
@@ -9715,7 +9747,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         setReplacing(true);
       }
     }, t("Replace token")) : null,
-    local && machine && connected && !unlocked && !unavailable2 ? (0, import_react11.createElement)("button", {
+    connecting && machine && connected && !replacing ? (0, import_react11.createElement)("button", {
       type: "button",
       className: "bt-soft bt-soft-sm",
       disabled: busy,
@@ -9727,11 +9759,18 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
       className: "bt-soft bt-soft-sm",
       disabled: busy,
       onClick: () => {
-        setImporting(false);
+        cancelImport();
         return perform(() => actions.vaultLock(provider));
       }
     }, t("Lock")) : null,
-    local && unlocked ? importing ? (0, import_react11.createElement)(ImportBitwarden, { provider, managed: true, roster, actions, run: run3, onDone: () => setImporting(false) }) : (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setImporting(true) }, t(entry)) : null
+    connecting ? (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: cancelImport }, t("Cancel")) : null,
+    canImport && !replacing && !importing ? (0, import_react11.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy,
+      onClick: () => setImporting(true)
+    }, t(entry)) : null,
+    canImport && unlocked && importing ? (0, import_react11.createElement)(ImportBitwarden, { provider, managed: true, roster, actions, run: run3, onDone: cancelImport }) : null
   );
 }
 function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {

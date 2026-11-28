@@ -201,6 +201,8 @@ test('OnePassword has no panel and a saved key shows Delete', async () => {
 test('Secrets Manager connects with the selected region, then requires a project for Import', async () => {
   const h = fixture({ machineAccount: true, managed: true })
   await h.ready()
+  h.button('Import from Bitwarden Secrets Manager').props.onClick()
+  await h.ready()
   h.fill('Region', 'eu')
   const input = h.enter()
   h.accept()
@@ -208,8 +210,6 @@ test('Secrets Manager connects with the selected region, then requires a project
     .props.onSubmit({ preventDefault() {} })
   assert.equal(input.value, '')
   assert.deepEqual(h.credentialPairs, [['bitwarden-secrets', undefined, 'eu']])
-  await h.ready()
-  h.button('Import from Bitwarden Secrets Manager').props.onClick()
   await h.ready()
   await h.button('List projects').props.onClick()
   await tick()
