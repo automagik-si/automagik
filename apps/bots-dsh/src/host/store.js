@@ -75,7 +75,38 @@ export function stateFormatProblem(team, contract = updateContract) {
   if (attachmentProblem(team, active)) return 'unrecognized saved Bot role attachments; restore a valid team backup'
 }
 
+// Callers have already parsed the source. Scan only strings and container
+// boundaries, and recognize member names by the colon following the string.
+function hasDuplicateMember(bytes) {
+  const source = bytes.toString('utf8')
+  const scopes = []
+  for (let i = 0; i < source.length; i++) {
+    const token = source[i]
+    if (token === '{') scopes.push(new Set())
+    else if (token === '[') scopes.push(null)
+    else if (token === '}' || token === ']') scopes.pop()
+    else if (token === '"') {
+      const start = i++
+      while (source[i] !== '"') {
+        if (source[i] === '\\') i++
+        i++
+      }
+      const end = i + 1
+      while (/[ \t\r\n]/.test(source[i + 1] ?? '')) i++
+      if (source[i + 1] !== ':') continue
+      const members = scopes.at(-1)
+      const key = JSON.parse(source.slice(start, end))
+      if (members.has(key)) return true
+      members.add(key)
+    }
+  }
+  return false
+}
+
 function savePreimage(path, bytes, backup) {
+  if (hasDuplicateMember(bytes)) {
+    throw refusal('The saved Bot team has duplicate JSON member names. Save the team and retry.', { code: 'bot/state-ambiguous' })
+  }
   const digest = createHash('sha256').update(bytes).digest('hex')
   const base = `${path}.pre-${backup ?? `roles-${digest}`}`
   const verify = target => {

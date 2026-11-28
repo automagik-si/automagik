@@ -92,6 +92,47 @@ const decoded = path => JSON.parse(fs.readFileSync(path))
 const addRegistry = copy => { copy.bots.a.roles = [pins.registry] }
 const addStack = copy => { copy.bots.a.roles = [pins.registry, pins.voice] }
 
+test('exact activation backup refuses duplicate JSON members and accepts a clean retry', async t => {
+  const roster = rosterBytes(2).toString()
+  const nested = '"sample":[[{"label":1,"\\u006cabel":2}]]'
+  for (const fields of ['"count":1,"count":2', nested]) {
+    const source = roster.replace('{', '{' + fields + ',')
+    const { rt, home, statePath } = runtime(t, source, installProtected)
+    await rt.load()
+    const before = fs.statSync(statePath)
+    const entries = fs.readdirSync(home)
+    await assert.rejects(rt.commitStateActivation([activationIds.registry], addRegistry, { afterWrite: assert.fail }), {
+      code: 'bot/state-ambiguous',
+      message: 'The saved Bot team has duplicate JSON member names. Save the team and retry.',
+    })
+    assert.deepEqual(fs.readdirSync(home), entries)
+    const after = fs.statSync(statePath)
+    for (const field of ['ino', 'mode', 'uid', 'gid', 'size', 'mtimeMs', 'ctimeMs']) {
+      assert.equal(after[field], before[field], field)
+    }
+    assert.deepEqual(fs.readFileSync(statePath), Buffer.from(source))
+    assert.deepEqual(rt.botOf('a').roles, [pins.solver])
+    await rt.save({ required: true })
+    const clean = fs.readFileSync(statePath)
+    assert.equal(await rt.commitStateActivation([activationIds.registry], addRegistry, {
+      afterWrite: data => { rt.botOf('a').roles = data.bots.a.roles },
+    }), true)
+    assert.deepEqual(fs.readFileSync(statePath + '.pre-roles-' + sha256(clean)), clean)
+  }
+})
+
+test('exact activation backup preserves bytes with the same member name in sibling objects', async t => {
+  const source = rosterBytes(2).toString().replace('{', '{' +
+    '"sample":[{"label":"a\\"b{}[]:"},[{ "\\u006cabel" : 2 }]],')
+  const { rt, statePath } = runtime(t, source, installProtected)
+  await rt.load()
+  const bytes = Buffer.from(source)
+  assert.equal(await rt.commitStateActivation([activationIds.registry], addRegistry, {
+    afterWrite: data => { rt.botOf('a').roles = data.bots.a.roles },
+  }), true)
+  assert.deepEqual(fs.readFileSync(statePath + '.pre-roles-' + sha256(bytes)), bytes)
+})
+
 for (const format of [2, 3]) {
   test('durable activation backs up the exact format ' + format + ' source and keeps IDs across ordinary saves', async t => {
     const { rt, home, statePath } = runtime(t, rosterBytes(format).toString(), installProtected)
