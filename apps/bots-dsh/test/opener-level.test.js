@@ -351,6 +351,16 @@ function nativeScheduleTeam(t, options) {
   return team(t, { ...options, bots })
 }
 
+test('a managed desktop new_once delivery is refused before changing its preset', async t => {
+  const schedule = scheduleService()
+  const h = team(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
+  await arm(schedule, { kind: 'new_once', sessionId: 'fresh-1' }, 'b2')
+  const guard = await guardOf(h)
+  h.service.set({ id: 'fresh-1' }, FULL)
+  await assert.rejects(guard('fresh-1', assert.fail), /blocked until its task can be paused/)
+  assert.deepEqual(h.presets('fresh-1'), [FULL])
+})
+
 test('a scheduled new_once Session is lowered before delivery', async (t) => {
   const schedule = scheduleService()
   const h = nativeScheduleTeam(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })

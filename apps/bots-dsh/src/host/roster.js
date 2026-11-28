@@ -1040,7 +1040,7 @@ export function install(rt) {
     } catch (cause) {
       if (!computer) throw cause
       throw refusal(computer.narrowing
-        ? 'Computer use was restricted here, but the Bot settings were not saved. Try again.'
+        ? 'Computer access was restricted here. The restriction was not saved and the other changes were not applied. Try again.'
         : 'The Bot settings were not saved. Try again.', { cause })
     } finally {
       await computer?.finish()

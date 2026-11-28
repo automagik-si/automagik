@@ -540,7 +540,7 @@ test('restricting a Bot pauses the fresh-Session tasks its Sessions armed', asyn
 // DSH's live registry holds loaded Sessions only; the durable copy keeps a child's
 // parent and subagent origin after it ends or before it reopens on a restart.
 const durableChild = async id => (id === 'child-1'
-  ? { header: { origin: 'subagent', parentSession: 'w2' } }
+  ? { header: { id, origin: 'subagent', parentSession: 'w2' } }
   : undefined)
 
 test('a subagent child that is no longer live resolves through its durable header', async (t) => {
@@ -1017,10 +1017,11 @@ test('S-e a failed lookup or a task with no Bot leaves no owner, and the deliver
   rt.selfOf = selfOf
   assert.equal(await drive('fresh-4'), 'w1')
   // A subagent child whose durable header cannot be read may be another Bot's: no owner.
+  let unreadable = true
   ctx.sessionPersistence = {
     stat: async id => {
-      if (id === 'child-unread') throw new Error('header unavailable')
-      if (id !== 'child-read') return undefined
+      if (id === 'child-unread' && unreadable) throw new Error('header unavailable')
+      if (!['child-read', 'child-unread'].includes(id)) return undefined
       return { header: { id, origin: 'subagent', parentSession: 'w2' } }
     },
   }
@@ -1032,7 +1033,7 @@ test('S-e a failed lookup or a task with no Bot leaves no owner, and the deliver
   assert.equal(rt.nativeToolsFor('fresh-6'), false)
   assert.ok(warns.some(([format, id]) =>
     /held until Session/.test(format) && id === mine.id))
-  mine.involvedSessionIds = ['w2', 'child-read']
+  unreadable = false
   assert.equal(await drive('fresh-6'), 'w1')
 })
 
@@ -1333,4 +1334,88 @@ test('a top-level own-chat schedule does not need a readable header', async t =>
   assert.deepEqual(await rt.revokeNewSchedules(), [])
   assert.equal(row.status, 'active')
   assert.equal(await guard('w2', async () => 'delivered'), 'delivered')
+})
+
+test('reservation fallback distinguishes an absent facility from a failed diagnostic read', async t => {
+  const schedule = scheduleService()
+  const { ctx, home, rt } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+  const person = await freshTask(schedule, 'person')
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  assert.equal(await guard('anonymous', async () => 'ran'), 'ran')
+  const managed = await freshTask(schedule, 'w2')
+  await assert.rejects(guard('anonymous', assert.fail), /blocked until/)
+  assert.equal(managed.status, 'active')
+  ctx.provide('storageDomain', { get: () => ({ table: () => ({
+    get: id => id === person.id ? { record: { id }, pendingDelivery: { targetSessionId: 'anonymous' } } : undefined,
+  }) }) })
+  const own = await schedule.create({ title: 'Own', prompt: 'Own', timing: { kind: 'every', every_seconds: 60 },
+    target: { kind: 'session', sessionId: 'person' } }, 'person')
+  assert.equal(await guard('person', async () => 'ran'), 'ran')
+  await assert.rejects(guard('anonymous', assert.fail), /held until/)
+  assert.equal(own.status, 'active')
+  assert.equal(managed.status, 'active')
+})
+
+test('a live child with failed durable lineage holds managed delivery and retries only while needed', async t => {
+  const drive = serializedDrive()
+  const { schedule } = drive
+  const { ctx, home, rt } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+  const header = { id: 'kid', origin: 'subagent', parentSession: 'w2', delegationDepth: 1 }
+  ctx.sessions = { get: id => id === 'kid' ? { id, header } : undefined }
+  let readable = false
+  ctx.sessionPersistence = { stat: async id => {
+    if (id !== 'kid') return undefined
+    if (!readable) throw new Error('synthetic header read error')
+    return { header }
+  } }
+  const row = await schedule.create({ title: 'Own', prompt: 'Own', timing: { kind: 'every', every_seconds: 60 },
+    target: { kind: 'session', sessionId: 'w2' } }, 'kid')
+  // Keep a previously armed row stable while evaluating provisional lineage.
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  const before = drive.drives.length
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  await assert.rejects(guard('w2', assert.fail), /held until/)
+  t.mock.timers.tick(15_000)
+  await settle(() => drive.drives.length === before + 1)
+  await assert.rejects(guard('w2', assert.fail), /held until/)
+  assert.equal(row.status, 'active')
+  readable = true
+  t.mock.timers.tick(15_000)
+  await settle(() => drive.drives.length === before + 2)
+  assert.equal(await guard('w2', async () => 'ran'), 'ran')
+  readable = false
+  await assert.rejects(guard('w2', assert.fail), /held until/)
+  schedule.tasks.delete(row.id)
+  t.mock.timers.tick(30_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(drive.drives.length, before + 2)
+  await ctx.dispose()
+  t.mock.timers.tick(30_000)
+  assert.equal(drive.drives.length, before + 2)
+})
+
+test('verified native child can arm a fresh schedule and a live native owner keeps an existing reminder', async t => {
+  const schedule = scheduleService()
+  const team = structuredClone(TEAM)
+  team.bots.w1.kind = 'dsh'
+  const { ctx, home, rt } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+  const header = { id: 'kid', origin: 'subagent', parentSession: 'w2', delegationDepth: 1 }
+  const agent = { id: 'kid', session: { id: 'kid', header } }
+  ctx.sessions = { get: id => id === 'kid' ? agent.session : undefined }
+  const policy = rt.sessionPolicyOf('kid', agent)
+  assert.equal(policy.bot?.id, 'w1')
+  await rt.assertScheduleToolTarget({ name: 'schedule_create', agent, arguments: { target: 'new_once' } }, policy)
+  ctx.sessionPersistence = { stat: async id => {
+    if (id === 'kid') throw new Error('synthetic header read error')
+  } }
+  await schedule.create({ title: 'Own', prompt: 'Own', timing: { kind: 'every', every_seconds: 60 },
+    target: { kind: 'session', sessionId: 'w2' } }, 'kid')
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  assert.equal(await guard('w2', async () => 'ran'), 'ran')
 })

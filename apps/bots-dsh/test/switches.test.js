@@ -108,7 +108,19 @@ test('a saved Omni link reports its legacy switch limits before provider registr
   assert.equal(rt.botOf('b').filesMirror, undefined)
   await rt.updateBot('b', { switches: { files: false } })
   assert.equal(rt.effectiveBotSwitches(rt.botOf('b')).files, false)
-  ctx.provide('omniChannels', { omniNamed() { throw new Error('link is unavailable') } })
+  const channels = { config: { omni: { url: 'https://fixture.invalid' } } }
+  ctx.provide('omniChannels', channels)
+  const terminal = () => rt.effectiveBotSwitches(rt.botOf('b')).terminal
+  assert.equal(terminal(), 'partial')
+  channels.omniNamed = () => false
+  assert.equal(terminal(), true)
+  channels.omniNamed = () => true
+  assert.equal(terminal(), 'partial')
+  await rt.updateBot('b', { switches: { terminal: false } })
+  assert.equal(terminal(), false)
+  channels.omniNamed = () => { throw new Error('link is unavailable') }
+  assert.equal(terminal(), 'unknown')
+  await assert.rejects(rt.updateBot('b', { switches: { terminal: true } }), /could not confirm Omni linkage/)
   assert.equal(rt.effectiveBotSwitches(rt.botOf('b')).files, 'unknown')
   await assert.rejects(rt.updateBot('b', { switches: { files: true } }), /could not confirm Omni linkage/)
 })
@@ -265,7 +277,7 @@ test('combined Computer switches contain only narrowing before a failed write an
   const save = rt.saveCopy
   rt.saveCopy = async () => { throw new Error('synthetic durable failure') }
   const requested = { switches: { terminal: false, computerUse: 'foreground' }, apps: { Other } }
-  await assert.rejects(rt.updateBot('b', requested), /restricted here.*not saved/)
+  await assert.rejects(rt.updateBot('b', requested), /restricted here.*not saved.*other changes were not applied/)
   assert.deepEqual(revoked, ['fake-editor'])
   assert.deepEqual(rt.botOf('b').computer, { level: 'background', apps: { Other } })
   assert.deepEqual(rt.botOf('c').computer.apps, { Other })
@@ -284,10 +296,69 @@ test('combined Computer switches contain only narrowing before a failed write an
   assert.equal(rt.computerStatus().state, 'ready')
   assert.deepEqual([...masked], ['bash'])
   assert.ok(registered.has('computer_handoff'))
-  await rt.updateBot('b', { switches: { computerUse: 'off' } })
+  const gate = ctx.listeners.get('tools/pre-execute').find(fn => fn.name === 'computerGate')
+  const track = ctx.listeners.get('tools/execute').find(fn => fn.name === 'computerTrack')
+  const run = async (method, args, provider) => {
+    const exec = { name: `cua_driver_native__${method}`, arguments: args, agent, callId: method }
+    const verdict = await gate(exec, async () => ({ kind: 'allow' }))
+    assert.equal(verdict.kind, 'allow')
+    return track(exec, () => provider(exec.signal))
+  }
+  const appId = 'com.example.Other'
+  await rt.updateBot('b', { apps: { [appId]: { ...Other, id: appId } } })
+  await run('list_apps', {}, async () => ({ apps: [{
+    pid: 42, name: 'Other', bundle_id: appId, launch_path: '/Applications/Other.app',
+  }] }))
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const working = run('get_window_state', { pid: 42 }, async signal => {
+    entered.resolve(signal)
+    await release.promise
+    return signal.aborted
+  })
+  const signal = await Promise.race([entered.promise, working])
+  assert.equal(signal.aborted, false)
+  try {
+    await rt.updateBot('b', { switches: { computerUse: 'off' } })
+    assert.equal(signal.aborted, true)
+  } finally {
+    release.resolve()
+  }
+  assert.equal(await working, true)
   assert.deepEqual([...masked].sort(), ['bash', 'cua'])
   assert.ok(!registered.has('computer_handoff'))
   await rt.updateBot('b', { switches: { computerUse: 'view' } })
   assert.deepEqual([...masked], ['bash'])
   assert.ok(registered.has('computer_handoff'))
+})
+
+test('explicit revoke retries the shared provider decision without changing other Bot grants', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-shared-revoke-'))
+  const shared = { name: 'Editor', grantedAt: 1 }
+  const other = { name: 'Other', grantedAt: 2 }
+  const path = join(home, 'state.json')
+  writeFileSync(path, JSON.stringify({ version: 2, revision: 1, mainBotIds: ['b'], bots: {
+    b: { id: 'b', name: 'First', sessionId: 'b', computer: { apps: { Editor: shared, Other: other } } },
+    c: { id: 'c', name: 'Second', sessionId: 'c', computer: { apps: { Editor: shared, Other: other } } },
+  } }))
+  const revoked = []
+  const ctx = fakeContext({ services: { cuaAccess: {
+    applications: async () => ({ allowedApps: [{ id: 'shared-provider', name: 'Editor' }, { id: 'other-provider', name: 'Other' }] }),
+    revoke: async id => revoked.push(id),
+  } } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+  const save = rt.save
+  rt.save = async () => { throw new Error('refused by fixture') }
+  const revoke = () => rt.computerEndpoint('revoke-app', { botId: 'b', appKey: 'Editor' })
+  await assert.rejects(revoke(), /revocation was not saved/)
+  assert.deepEqual(rt.botOf('b').computer.apps, { Other: other })
+  assert.deepEqual(revoked, ['shared-provider'])
+  rt.save = save
+  await revoke()
+  assert.deepEqual(revoked, ['shared-provider', 'shared-provider'])
+  const { bots } = JSON.parse(readFileSync(path, 'utf8'))
+  assert.deepEqual(bots.b.computer.apps, { Other: other })
+  assert.deepEqual(bots.c.computer.apps, { Editor: shared, Other: other })
 })

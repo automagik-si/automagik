@@ -1333,10 +1333,10 @@ export function install(rt) {
     }
     return true
   }
-  const containApp = (botId, appKey, grant) => {
+  const containApp = (botId, appKey, grant, { explicit = false } = {}) => {
     // The provider's own session decisions are per Session, so a revoked Bot's next
-    // getApp asks again through the card. The provider's persistent store is only
-    // touched when no other Bot holds an Always grant for that app id.
+    // getApp asks again through the card. Explicit owner revocation also clears
+    // the provider decision even when another Bot retains its own grant.
     // DSH's "Allow for this session" outlives the grant, so a revoke must deny
     // the provider's decision too or the Bot keeps using the app. Other Bots'
     // grants are unaffected: their next getApp is answered by Omni again.
@@ -1390,7 +1390,7 @@ export function install(rt) {
       // reach is the provider's saved/session-wide decision records, matched by
       // executable path (or by name when the record carries no path).
       // A provider decision can be shared even though host handles are per Bot.
-      if (Object.values(state.bots).some(bot => Object.values(grantsOf(bot)).some(matches))) return
+      if (!explicit && Object.values(state.bots).some(bot => Object.values(grantsOf(bot)).some(matches))) return
       if (access !== undefined && typeof access.applications === 'function' && typeof access.revoke === 'function') {
         try {
           const state = await access.applications()
@@ -1418,7 +1418,7 @@ export function install(rt) {
       bot.computer = { ...bot.computer, apps }
       if (Object.keys(apps).length === 0) delete bot.computer.apps
     }
-    const revoke = containApp(botId, appKey, grant)
+    const revoke = containApp(botId, appKey, grant, { explicit: true })
     try {
       await rt.save({ required: true, durable: true })
     } catch (error) {

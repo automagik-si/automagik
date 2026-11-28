@@ -481,7 +481,13 @@ export function install(rt) {
       rt.warn('ds-bot: the schedule drive was not re-requested: %s', error?.message ?? error)
     }
   }
-  const deliveryReads = new Set()
+  const deliveryReads = new Map()
+  const pruneDeliveryReads = catalog => {
+    const taskIds = new Set(catalog.map(entry => entry.id))
+    for (const [destination, ids] of deliveryReads) {
+      if (!ids.some(id => taskIds.has(id))) deliveryReads.delete(destination)
+    }
+  }
   let retryTimer
   const stopRetry = () => {
     if (retryTimer !== undefined) clearInterval(retryTimer)
@@ -490,10 +496,15 @@ export function install(rt) {
   const scheduleRetry = () => {
     if (retryTimer !== undefined) return
     retryTimer = setInterval(() => {
-      void revokeNewSchedules()
-        .catch(error => rt.warn('ds-bot: fresh-Session tasks were not checked: %s', error))
-      if (deliveryReads.size > 0) requestDrive()
-      if (stuck.size === 0 && deferred.size === 0 && deliveryReads.size === 0) stopRetry()
+      const timer = retryTimer
+      void (async () => {
+        if (deliveryReads.size > 0 && service !== null) {
+          pruneDeliveryReads(await service.catalog())
+          if (retryTimer === timer && deliveryReads.size > 0) requestDrive()
+        }
+        if (retryTimer === timer) await revokeNewSchedules()
+        if (retryTimer === timer && stuck.size === 0 && deferred.size === 0 && deliveryReads.size === 0) stopRetry()
+      })().catch(error => rt.warn('ds-bot: fresh-Session tasks were not checked: %s', error))
     }, PAUSE_RETRY_MS)
     retryTimer.unref?.()
   }
@@ -548,16 +559,24 @@ export function install(rt) {
       const legacyDestination = target.kind === 'session' ? (await lineageOf(target.sessionId)).bot : undefined
       let newScope = false
       let unproven = false
+      let readFailed = false
+      let legacyScope = false
       for (const id of entry.involvedSessionIds ?? []) {
         const resolved = await botFor(id)
         const owner = sessions?.has(id) && resolved.bot === undefined ? { ...resolved, bot } : resolved
         if (scopedOnly && owner.bot?.id !== bot?.id) continue
+        if (owner.failed || destination?.failed) {
+          readFailed = true
+          continue
+        }
         const unbound = NEW_TARGETS.has(target.kind) || (target.kind === 'session' && legacyDestination === undefined)
-        if (unbound && (restricted(owner.bot) || (scopedOnly && any && owner.bot !== undefined))) return 'old'
+        if (unbound && (restricted(owner.bot) || (scopedOnly && any && owner.bot !== undefined))) legacyScope = true
         if (!managed(owner.bot)) continue
         if (!owner.verified || (target.kind === 'session' && !destination?.verified)) unproven = true
         else if (targetUnsafe(owner, target, destination)) newScope = true
       }
+      if (readFailed) return
+      if (legacyScope) return 'old'
       if (newScope && !unproven) return 'new'
       if (unproven) return 'unproven'
     }
@@ -593,7 +612,9 @@ export function install(rt) {
       }
     }
     const active = new Map()
-    for (const entry of await service.catalog()) {
+    const catalog = await service.catalog()
+    pruneDeliveryReads(catalog)
+    for (const entry of catalog) {
       if (entry.status === 'active') active.set(entry.id, entry)
     }
     for (const entry of active.values()) {
@@ -666,16 +687,22 @@ export function install(rt) {
       if (existing && target.sessionId !== sessionId && !holding) return false
       const destination = existing ? await bindingOfTaskSession(sessionId) : undefined
       let unknown
+      let provisional
       for (const id of entry.involvedSessionIds ?? []) {
         const owner = existing && id === sessionId ? destination : await bindingOfTaskSession(id)
         if (!owner.bot && (id === entry.lastDelivery?.targetSessionId
           || (target.kind === 'new_once' && id === target.sessionId))) continue
-        if (owner.failed) { unknown = id; continue }
+        if (owner.failed) {
+          unknown = id
+          provisional ||= managed(owner.bot) || restricted(owner.bot)
+          continue
+        }
         if (owner.bot?.kind !== 'dsh' && rt.omniPolicyUnavailable?.(owner.bot?.id)) return true
         if (unavailable && managed(owner.bot)) return true
         if (existing ? targetUnsafe(owner, target, destination) : lineageRestricted(owner.bot)) return true
       }
-      if (unknown !== undefined && (!existing || destination?.failed)) {
+      if (unknown !== undefined && (provisional || !existing || destination?.failed)) {
+        delivery.retryTasks = [entry.id]
         if (!deliveryReads.has(sessionId)) rt.warn('ds-bot: scheduled task %s is held until Session %s can be read', entry.id, unknown)
         return 'indeterminate'
       }
@@ -690,7 +717,10 @@ export function install(rt) {
       return false
     }
     const pending = pendingDeliveryOf(entries, sessionId)
-    if (pending === 'indeterminate') return pending
+    if (pending === 'indeterminate') {
+      delivery.retryTasks = entries.filter(entry => entry.target?.kind === 'new').map(entry => entry.id)
+      return pending
+    }
     if (pending) {
       delivery.pending = pending
       return checkRow(pending)
@@ -907,7 +937,7 @@ export function install(rt) {
       const unavailable = rt.teamAvailable?.() === false
       const unsafe = (holding || teamLoaded) && await unsafeDelivery(sessionId, holding, unavailable, delivery)
       if (unsafe === 'indeterminate') {
-        deliveryReads.add(sessionId)
+        deliveryReads.set(sessionId, delivery.retryTasks ?? [])
         scheduleRetry()
         throw new Error("ds-bot: a scheduled delivery is held until its task's Sessions can be read")
       }

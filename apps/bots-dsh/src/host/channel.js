@@ -412,9 +412,9 @@ export function install(rt) {
     roles,
   })
   const readOmniLink = () => {
-    const channels = ctx.get?.('omniChannels')
-    if (channels === undefined || channels === null) return false
     try {
+      const channels = ctx.get?.('omniChannels')
+      if (channels === undefined || channels === null) return false
       return Boolean(channels.omniNamed?.() ?? channels.config?.omni?.url)
     } catch {
       return undefined
@@ -445,7 +445,8 @@ export function install(rt) {
       return switches
     }
     const partial = FILE_TOOLS.some(name => !LEGACY_OMNI_FILE_TRIM.has(name) && !denied.has(name))
-    return { ...switches, files: partial ? 'partial' : false,
+    return { ...switches, terminal: switches.terminal && omniLinked() ? 'partial' : switches.terminal,
+      files: partial ? 'partial' : false,
       ...(partial ? { filesHeldByOmni: [...LEGACY_OMNI_FILE_TRIM] } : {}) }
   }
   // The live fields' sources are spread across the host with no single change

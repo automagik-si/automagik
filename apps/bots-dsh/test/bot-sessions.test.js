@@ -573,7 +573,7 @@ for (const held of [true, false]) {
   })
 }
 
-test('rollback refuses session reminders targeting a recorded Bot and recovers only safe deliveries', async t => {
+test('rollback holds reminders to a recorded Bot and delivers a proven person reminder', async t => {
   const tasks = [
     { id: 'evicted-reminder', involvedSessionIds: ['evicted'], target: { kind: 'session', sessionId: 'evicted' }, status: 'paused' },
     { id: 'person-reminder', involvedSessionIds: ['person'], target: { kind: 'session', sessionId: 'person' }, status: 'active' },
