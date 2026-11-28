@@ -296,8 +296,15 @@ switch (words[0]) {
   case "wait": {
     const t = find(words[1]);
     if (!t) fail(`no terminal ${words[1]}`, 3);
+    if (state.delayWaitOnce?.terminal === t.address) {
+      const { ready, ms } = state.delayWaitOnce;
+      delete state.delayWaitOnce;
+      save();
+      writeFileSync(ready, "");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    }
     if (state.idleOnWait === t.address) { t.status = { state: "idle" }; t.screen = "❯ "; save(); }
-    out(t);
+    out(state.waitReply ?? t);
     break;
   }
   case "read": {

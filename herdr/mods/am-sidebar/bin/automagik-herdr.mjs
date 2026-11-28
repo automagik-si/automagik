@@ -38,7 +38,7 @@ import { PANE_ENV_PATH, agentOnMachine, interpreterPath, paneEnvOf } from "../ag
 import { amPartEntryPath, amPartRunnerPath, briefingFilePath, briefingPath, installHook, launchBriefingText, runnerPath, screenTail, stableBriefingPath, withExclude } from "../briefingText.mjs";
 import { gatherBriefing } from "../briefing.mjs";
 import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
-  promptByMessage, sessionIdArgs, shownModel, withAgySettings, withBriefing, withOverrides } from "../models.js";
+  promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgySettings, withBriefing, withOverrides } from "../models.js";
 import { AG_MODELS_TIMEOUT_MS, agModelsSpawnResult, refreshAgModelsSync } from "../modelCache.js";
 import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, WORKER_OF_LABEL, WORKER_ROLE_LABEL, WORKER_TEMPLATE_LABEL, WORKTREES_EXCLUDE,
   GUARD_DIR, KILL_GUARD_DIR, KILL_GUARD_NAME, SESSION_LABEL, TRANSCRIPT_LABEL, baseCandidates, branchNamesTask, branchSlug, guardPathWith,
@@ -7087,6 +7087,18 @@ async function launchSeat(project, bot, over = {}) {
   // The briefing goes into the command itself (start and restart alike), so no hook prints it every turn.
   const seatArgv = chosen ? [...source, ...sessionIdArgs(agentKey, chosen)] : source;
   const briefed = await briefedLaunch(project, bot, agentKey, agyGuarded(agentKey, withAgySettings(agentKey, seatArgv, agySettings?.path)));
+  const proxyOn = agentKey === "dsh-tui" && proxyEnabled(
+    approvedProxyState({ project: key, bot }), process.platform,
+    (warning) => briefed.warnings.push(warning));
+  const handoffInPrompt = Boolean(over.handoffText && agentKey === "dsh-tui" && !proxyOn
+    && agentKeyOfArgv(briefed.argv, agentTable()) === agentKey);
+  if (handoffInPrompt) {
+    const { args } = agentArgv(briefed.argv);
+    const cut = args.indexOf("--");
+    const at = cut < 0 ? briefed.argv.length : briefed.argv.length - args.length + cut;
+    const prompt = [...briefed.argv.slice(at + 1), handoffMessage(over.handoffText)].join("\n\n");
+    briefed.argv = [...briefed.argv.slice(0, at), ...promptArgs(agentKey, prompt)];
+  }
   if (agySettings?.warnings?.length) briefed.warnings.push(...agySettings.warnings);
   // #955: a roster that names Antigravity's auto mode on a host that can't run it is told so.
   const modeWarning = agentKey === "antigravity" ? agyModeWarning({ name: bot.name, explicit: bot.agyMode ?? null, sandbox: hostAgySandbox() }) : null;
@@ -7120,9 +7132,6 @@ async function launchSeat(project, bot, over = {}) {
   // record (#453) chooses at the same point as a start without the Bot login policy.
   const login = readerLogin?.words ?? over.login?.words ?? claudeLogin(argv, briefed.warnings);
   if (!readerLogin && over.login) briefed.warnings.push(...over.login.warnings);
-  const proxyOn = agentKey === "dsh-tui" && proxyEnabled(
-    approvedProxyState({ project: key, bot }), process.platform,
-    (warning) => briefed.warnings.push(warning));
   // #1490: a discovered agent's launch records its own home (HOME, DSH_HOME, CODEX_HOME or
   // KIMI_CODE_HOME) in its seat row, and a restart keeps the home the old launch recorded: the
   // replacement runs where that launch did, never where the reviving process happens to run. A
@@ -7147,7 +7156,7 @@ async function launchSeat(project, bot, over = {}) {
     // (the attach row is still written), never a failed start.
     ledgerLogin = launchLogin(freshLogin);
     const recover = over.localOnly ? (name) => localRunStartedByName(name, bot.id) : undefined;
-    const { address, late, get: recovered } = await hcStartRun(hc, args, name, recover);
+    const { address, late, answer, get: recovered } = await hcStartRun(hc, args, name, recover);
     if (over.localOnly && !isHcTerminalId(address)) throw localLaunchAddressRefusal(address);
     if (late) {
       const proof = await paneProof({ get: recovered, project });
@@ -7166,6 +7175,8 @@ async function launchSeat(project, bot, over = {}) {
     }
     const proof = await paneProof({ get, project });
     if (protectsChosenHome(proof)) throw new CliError(chosenSeatRefusal(address, proof));
+    over.noteReplacement?.({ terminal: address, created_ms: answer?.created_ms ?? get?.created_ms ?? null,
+      delivery: handoffInPrompt ? "launch-prompt" : "pending" });
     if (ledger) {
       if (!Number.isSafeInteger(get?.created_ms)) {
         throw new CliError(`${address} runs, but hc get gave no created_ms, so it has no attach row: attach it with am attach ${bot.id} ${address}`);
@@ -7328,7 +7339,7 @@ const later = (ms) => new Promise((go) => setTimeout(go, ms));
  * RESTART_STABLE_MS (RESTART_SETTLE_MS once it reports): { state: "live" | "ended" | "late",
  * get }. "ended": its program exited (a resume that found nothing, say).
  */
-async function agentUp(terminal, { project, reviveBot }) {
+async function agentUp(terminal, { project, reviveBot, replacement }) {
   const until = Date.now() + RESTART_WAIT_MS;
   let since = null;
   for (;;) {
@@ -7336,6 +7347,10 @@ async function agentUp(terminal, { project, reviveBot }) {
     // never read as an ended pane (#1125).
     let get;
     try { get = await hcGet(terminal); } catch { get = undefined; }
+    if (get && replacement && (get.address !== terminal || get.created_ms !== replacement.created_ms
+      || !Number.isSafeInteger(replacement.created_ms))) {
+      throw new CliError(`${terminal}'s replacement identity could not be confirmed.`);
+    }
     const proof = await paneProof({ get, project });
     if (protectsChosenHome(proof)) {
       const other = reviveBot ? await chosenReviveBinding(terminal, reviveBot, get) : null;
@@ -8331,17 +8346,33 @@ async function queuedRestarts(opts, ref) {
       for (let i = rows.length - 1; i >= 0; i -= 1) {
         const e = rows[i];
         if (project && e.project !== project) continue;
-        const state = await hcState(e.terminal);
-        // A lost watcher is terminal only for an ordinary queue entry.
-        let stale = (e.core == null || e.core === await coreId())
+        const sameCore = e.core == null || e.core === await coreId();
+        const state = e.replacement ? null : await hcState(e.terminal);
+        // Once the replacement starts, the watcher owns delivery even after the old pane ends.
+        let stale = !e.replacement && sameCore
           && (["gone", "finished"].includes(state.state) || (Number.isSafeInteger(state.get?.created_ms)
             && e.created_ms != null && state.get.created_ms !== e.created_ms));
-        if (!stale && !hasEpisode(e) && (!e.wasHeld || e.selfHandoff) && e.watcher) {
+        if (e.replacement && !sameCore) stale = true;
+        if (!stale && (e.replacement || !hasEpisode(e) && (!e.wasHeld || e.selfHandoff)) && e.watcher) {
           const wState = await hcState(e.watcher);
-          stale = ["gone", "finished"].includes(wState.state);
+          stale = ["gone", "finished"].includes(wState.state)
+            || wState.state === "live" && !matchesQueueWatcher(e, wState.get);
+        }
+        if (!stale && e.replacement && !e.watcher) {
+          const found = await findQueueWatcher(e);
+          if (found?.address) rememberQueueWatcher(e, found);
+          else stale = !found?.unknown;
         }
         if (stale) {
-          if (e.options?.handoff) {
+          if (e.replacement) {
+            const { terminal, delivery } = e.replacement;
+            const why = delivery === "pending"
+              ? `The watcher was interrupted before sending the handoff to ${terminal}.`
+              : `The watcher was interrupted before it could confirm the handoff to ${terminal}.`;
+            const { recorded } = await noteHandoffFailure({ ...e, terminal, ownerHome: e.ownerHome ?? dir },
+              "send", why, e.handoffFile, { notify: false });
+            if (!recorded) continue;
+          } else if (e.options?.handoff) {
             await noteHandoffFailure({ ...e, ownerHome: e.ownerHome ?? dir },
               "dropped", "The pane or its watcher ended before restart.",
               e.handoffFile);
@@ -8385,6 +8416,7 @@ async function queuedRestarts(opts, ref) {
     const i = rows.findIndex((e) => e.id === matches[0]?.id && e.botId === id && (!project || e.project === project));
     if (i < 0) return null;
     const e = rows[i];
+    if (e.replacement) throw new CliError(`${name}'s queued restart already started in ${e.replacement.terminal}.`);
     await closeQueuedHold(e, "its queued restart was canceled", matches[0]?.dir);
     rows.splice(i, 1);
     await killQueuedWatcher(e);
@@ -8447,7 +8479,9 @@ function readSelfHandoff(file, roots, maxAge = Infinity) {
     } });
     if (reportFileIdentity(info) !== reportFileIdentity(lstatSync(path))
         || realpathSync(path) !== real) throw refuse("changed while being read");
-    if (!bytes.toString("utf8").trim()) throw refuse("is empty");
+    const text = bytes.toString("utf8");
+    if (/[^\P{Cc}\s]/u.test(text)) throw refuse("contains a non-whitespace control character");
+    if (!text.trim()) throw refuse("is empty");
     return bytes;
   } catch (error) {
     if (error instanceof CliError) throw error;
@@ -8598,22 +8632,43 @@ async function waitForHandoff({ terminal, path, since, waitMs = HANDOFF_WAIT_MS,
   }
 }
 
+const handoffMessage = (text) => `Handoff from your previous session, written by you before the restart:\n${text}`;
+
 /**
  * Sends a written handoff as the new conversation's first message (#1556), once its agent is
  * ready (hc's own order: wait, then send; a send to a booting agent can be dropped). Never
  * throws: null, or one warning line naming the file and how to send it by hand.
  */
-async function sendHandoffMessage(terminal, handoff, path) {
-  let said;
+async function sendHandoffMessage(replacement, handoff, path, beforeSend) {
+  const { terminal } = replacement;
+  let operation = "hc wait", said;
   try {
-    await hc(["wait", terminal, "--timeout", String(FIRST_TASK_WAIT_S), "--json"], { timeout: (FIRST_TASK_WAIT_S + 10) * 1000 });
-    const text = `Handoff from your previous session, written by you before the restart:\n${handoff}`;
-    const r = await sendAutomatically(terminal, text, hc, null, (_command, [verb, target, message]) =>
-      [verb, target, "--", message]);
+    const args = ["wait", terminal, "--timeout", String(FIRST_TASK_WAIT_S), "--json"];
+    const wait = await hc(args, { timeout: (FIRST_TASK_WAIT_S + 10) * 1000 });
+    if (wait.code !== 0) throw new CliError(hcFailure(wait));
+    const ready = parsed(wait, args);
+    const answered = ready?.terminal === terminal && typeof ready.reason === "string" && ready.reason
+      || ready?.address === terminal && ready.state === "live";
+    if (!answered || ready.ended || ready.reason === "timeout") {
+      throw new CliError(ready?.reason || "terminal readiness was not confirmed");
+    }
+    operation = "hc send";
+    const run = async (args, options) => {
+      if (args[0] === "send") {
+        await beforeSend?.();
+        const live = await hcGet(terminal);
+        if (!sameLivePane(live, terminal, replacement.created_ms)) {
+          throw new CliError("Could not identify the live terminal for automatic delivery.");
+        }
+      }
+      return hc(args, options);
+    };
+    const r = await sendAutomatically(terminal, handoffMessage(handoff), run, replacement,
+      (_command, [verb, target, message]) => [verb, target, "--", message]);
     if (r.code === 0) return null;
     said = hcSaid((r.stderr || r.stdout).trim()).split("\n")[0] || `exit ${r.code}`;
   } catch (e) { said = e?.message ?? String(e); }
-  return `${path} wasn't sent to ${terminal} as its first message (hc send: ${said}); the file is still there: send it by hand with hc send ${terminal} "<handoff>".`;
+  return `${path} wasn't sent to ${terminal} as its first message (${operation}: ${said}); the file is still there: send it by hand with hc send ${terminal} "<handoff>".`;
 }
 
 const RETRY_QUEUED = Symbol("retry-queued");
@@ -8746,11 +8801,13 @@ async function noteHandoffFailure({ botId, botName, project, terminal, ownerHome
   if (notify) {
     try { notified = await reportToMainBot(project, report, ownerHome); } catch (e) { notified = { sent: null, unsent: `the report wasn't sent (${e?.message ?? e})` }; }
   }
+  let recorded = false;
   try {
     await recordHandoffFailure({ at: new Date().toISOString(), kind, botId, botName, project: project ?? null, terminal: terminal ?? null,
       handoff: handoff ?? null, why: said, report, notified }, ownerHome);
+    recorded = true;
   } catch { /* the thrown error and the queue entry already say it */ }
-  return { report, notified };
+  return { report, notified, recorded };
 }
 
 
@@ -8770,10 +8827,10 @@ async function runQueuedRestart(opts) {
   const parkPollMs = Math.max(10, envMs("AUTOMAGIK_HERDR_RATE_LIMIT_POLL_MS", 60_000));
   let helperBlockedSince = null;
   let handoff = false, handoffFile = null;
-  let dropped = false, claimedSelfHandoff = false;
+  let dropped = false, claimedSelfHandoff = false, deliverySettled = false;
   const sameKind = (row) => row && row.selfHandoff === entry?.selfHandoff;
   const drop = (why) => editRestartQueue(async rows => {
-    const i = rows.findIndex(e => owns(e) && sameKind(e));
+    const i = rows.findIndex(e => owns(e) && sameKind(e) && !e.replacement);
     if (i < 0) return;
     if (why) await closeQueuedHold(rows[i], why, dir);
     rows.splice(i, 1);
@@ -8781,6 +8838,7 @@ async function runQueuedRestart(opts) {
   }, dir);
   try {
     while ((entry = current())) {
+      if (entry.replacement) return PRINTED;
       handoff = entry.options?.handoff === true;
       handoffFile = handoff ? entry.handoffFile ?? (entry.handoffAsk
         ? legacyHandoffPath(entry.botId, entry.ownerHome ?? dir)
@@ -8947,7 +9005,8 @@ async function runQueuedRestart(opts) {
           if (result === PRINTED) {
             // cmdRestart's fire-time look can find the seat no longer its live pane. A person's
             // cancel already removed the entry, so only a surviving entry is a drop (#1556).
-            if (current()) {
+            const pending = current();
+            if (pending && !pending.replacement) {
               const now = await hcState(entry.terminal);
               const moved = Boolean(now.get && entry.created_ms != null && now.get.created_ms !== entry.created_ms);
               const why = ["gone", "finished"].includes(now.state)
@@ -8960,14 +9019,25 @@ async function runQueuedRestart(opts) {
             return PRINTED;
           }
           const terminal = typeof result === "object" && result ? result.terminal : null;
-          const warning = terminal
-            ? await sendHandoffMessage(terminal, callOpts._handoffText ?? handoffText, handoffFile)
+          const replacement = callOpts._replacement;
+          const beforeSend = entry.selfHandoff ? () => editRestartQueue(rows => {
+            const live = rows.find(owns);
+            if (!live?.replacement) throw new CliError("The queued handoff is no longer recorded.");
+            live.replacement.delivery = "sending";
+          }, dir) : undefined;
+          const warning = replacement
+            ? replacement.delivery === "launch-prompt" ? null
+              : await sendHandoffMessage(replacement, callOpts._handoffText ?? handoffText, handoffFile, beforeSend)
             : `${handoffFile} wasn't sent: the restart gave no new terminal; read it by hand.`;
           if (warning) {
             report([warning]);
-            await noteHandoffFailure(entry, "send", warning, handoffFile);
+            const { recorded } = await noteHandoffFailure(entry.selfHandoff ? { ...entry, terminal } : entry,
+              "send", warning, handoffFile, { notify: !entry.selfHandoff });
+            deliverySettled = recorded;
+            if (entry.selfHandoff) exitAfter.code = 1;
           } else {
             await clearHandoffFailure(entry.project, entry.botId, entry.ownerHome ?? dir);
+            deliverySettled = true;
           }
           return opts.json ? { ...result, handoff: handoffFile, ...(warning ? { warning } : {}) }
             : `${entry.botName}: restarted from ${handoffFile}${terminal ? ` in ${terminal}` : ""}${warning ? `; ${warning}` : ""}.`;
@@ -9009,7 +9079,11 @@ async function runQueuedRestart(opts) {
     // handoff is kept under the app home and the project's main bot is told before it exits.
     if (handoff && (dropped || claimedSelfHandoff || sameKind(current()))) {
       const kind = e?.detail?.handoffKind ?? (e instanceof CliError ? "refused" : "dropped");
-      await noteHandoffFailure(entry, kind, e?.message ?? String(e), handoffFile);
+      const replacement = current()?.replacement;
+      const { recorded } = await noteHandoffFailure(replacement ? { ...entry, terminal: replacement.terminal } : entry,
+        kind, e?.message ?? String(e), handoffFile,
+        { notify: replacement?.delivery !== "launch-prompt" });
+      deliverySettled = recorded;
     }
     throw e;
   } finally {
@@ -9018,6 +9092,7 @@ async function runQueuedRestart(opts) {
       const i = rows.findIndex(e => owns(e) && sameKind(e));
       if (i < 0) return;
       const row = rows[i];
+      if (row.replacement && !deliverySettled) return;
       if (hasEpisode(row) || row.wasHeld && !row.selfHandoff) {
         row.watcher = null;
         // Invalidate the old process immediately, even before the new watcher exists.
@@ -9106,6 +9181,7 @@ async function findQueueWatcher(entry) {
 }
 
 async function ensureQueueWatcher(rows, entry, dir) {
+  if (entry.replacement) return null;
   if (entry.watcher) {
     const state = await hcState(entry.watcher);
     if (state.state === "unknown") return "the previous watcher could not be checked";
@@ -9119,7 +9195,7 @@ async function ensureQueueWatcher(rows, entry, dir) {
       }
       // Old watchers cleared their handoff before sending and kept the ask in memory.
       // A file changed during this operation may still be its reply, even if it's empty.
-      if (entry.options?.handoff && !entry.handoffAsk) {
+      if (entry.options?.handoff && !entry.handoffAsk && !entry.selfHandoff) {
         const path = legacyHandoffPath(entry.botId, dir);
         const stamp = lstatSync(path, { throwIfNoEntry: false });
         if (stamp?.isFile() && stamp.mtimeMs >= Date.parse(entry.at)) {
@@ -9151,6 +9227,11 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
   const entry = await editRestartQueue(async (rows) => {
     botLogin(plan.argv, { agent: plan.agent, readOnly: true });
     checkHelperLogins(helpers);
+    const i = rows.findIndex((row) => row.project === key && row.botId === bot.id);
+    const previous = rows[i];
+    if (previous?.replacement) {
+      throw new CliError(`${bot.name}'s queued restart already started in ${previous.replacement.terminal}.`);
+    }
     const self = opts._selfHandoff;
     const selfFile = self ? handoffPathOf(key, bot.id, ownerHome) : null;
     if (self) {
@@ -9158,8 +9239,6 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
       if (why) throw new CliError(why);
       saveSelfHandoff(selfFile, self, ownerHome);
     }
-    const i = rows.findIndex((row) => row.project === key && row.botId === bot.id);
-    const previous = rows[i];
     const options = { fresh: Boolean(opts.fresh), agent: opts.agent ?? null,
       model: opts.model ?? null, save: Boolean(opts.save), tree: Boolean(opts.tree), freshShared: Boolean(opts["fresh-shared"]),
       cwd: wanted ?? null, space: opts.space ?? null, tab: opts.tab ?? null, force: Boolean(opts.force),
@@ -9467,6 +9546,7 @@ async function applyRateLimitObservation({ project, bot, pane, core, ownerHome, 
   if (!dialog && !expected && !attention) return null;
   return editRestartQueue(async rows => {
     let entry = rows.find(row => sameSeat(row, project, bot.id, pane, core));
+    if (entry?.replacement) return null;
     if (!queueMatches(entry, expected ?? undefined)) {
       // A newer episode or operation won the lock. A delayed healthy read cannot close it.
       return dialog && entry && hasEpisode(entry) ? { entry } : null;
@@ -9503,7 +9583,8 @@ async function applyRateLimitObservation({ project, bot, pane, core, ownerHome, 
     }
     if (!entry) {
       const stale = rows.find(row => row.project === project && row.botId === bot.id
-        && row.terminal === pane.address && row.created_ms !== pane.created_ms && (!row.core || row.core === core));
+        && !row.replacement && row.terminal === pane.address && row.created_ms !== pane.created_ms
+        && (!row.core || row.core === core));
       if (stale) {
         await closeQueuedHold(stale, "its pane was reused", dir);
         await killQueuedWatcher(stale);
@@ -9864,10 +9945,11 @@ async function restartDuePass(opts, keys, dry) {
         queued.push(queuedResult(r, await queueDue(r, pane, { since, expiresAt: since + HANDOFF_WAIT_MS })));
         continue;
       }
-      const result = await cmdRestart({ fresh: true, tree: true, handoff: true, json: true, project: r.key,
+      const callOpts = { fresh: true, tree: true, handoff: true, json: true, project: r.key,
         _ownerHome: r.ownerHome, _queueHome: r.queueHome, _handoffFile: path,
         _handoffAsk: { since, expiresAt: since + HANDOFF_WAIT_MS }, contextTokens: r.tokens, restartAt: r.threshold,
-        _targetPin: r }, [r.bot.id]);
+        _targetPin: r };
+      const result = await cmdRestart(callOpts, [r.bot.id]);
       if (result === RETRY_QUEUED) continue;
       if (result === PRINTED) {
         say.push(`${r.bot.name}: restarted in place from ${path}.`);
@@ -9878,7 +9960,8 @@ async function restartDuePass(opts, keys, dry) {
         const state = await hcState(r.terminal);
         if (["gone", "finished"].includes(state.state)) {
           await editRestartQueue(async rows => {
-            const index = rows.findIndex(row => row.watcher === result.watcher && sameSeat(row, r.key, r.bot.id, now.get, view.core));
+            const index = rows.findIndex(row => !row.replacement && row.watcher === result.watcher
+              && sameSeat(row, r.key, r.bot.id, now.get, view.core));
             if (index < 0) return;
             await closeQueuedHold(rows[index], "its pane ended", r.queueHome);
             await killQueuedWatcher(rows[index]);
@@ -9892,7 +9975,8 @@ async function restartDuePass(opts, keys, dry) {
         continue;
       }
       const terminal = result && typeof result === "object" ? result.terminal : null;
-      const warning = terminal ? await sendHandoffMessage(terminal, handoff, path) : `${path} wasn't sent: the restart gave no new terminal.`;
+      const warning = callOpts._replacement ? await sendHandoffMessage(callOpts._replacement, handoff, path)
+        : `${path} wasn't sent: the restart gave no new terminal.`;
       if (warning) {
         report([warning]);
         await noteHandoffFailure({ botId: r.bot.id, botName: r.bot.name, project: r.key, terminal, ownerHome: r.ownerHome }, "send", warning, path, { notify: false });
@@ -10909,7 +10993,8 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   checkHelperLogins(plans);
   // A queued restart claims its entry only once every check passed and the seat is about to
   // start: a cancel between the watcher's read and here wins, and nothing is launched.
-  const launch = () => launchSeat(project, bot, { grant, agent: plan.agent, model: plan.model, argv: plan.argv, cwd, place, sessionEnv,
+  const launch = (noteReplacement) => launchSeat(project, bot, { grant, agent: plan.agent, model: plan.model,
+    argv: plan.argv, cwd, place, sessionEnv, handoffText: opts._handoffText, noteReplacement,
     carry: { ...carry, ...(plan.sessionId ? { [SESSION_LABEL]: plan.sessionId } : {}) }, session: sessionOfPlan(plan, resumeId),
     replacing: old ? held.binding : null, granted: plan.granted, login });
   const targetRow = opts._queuedTarget;
@@ -10927,6 +11012,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       const i = rows.findIndex(e => e.id === targetRow.id && e.invocation === targetRow.invocation);
       if (i < 0) return PRINTED;
       const entry = rows[i];
+      if (entry.replacement) return PRINTED;
       if (hasEpisode(entry) || entry.selfHandoff !== targetRow.selfHandoff) return RETRY_QUEUED;
       if (entry.selfHandoff) {
         const now = await paneNow(entry.terminal);
@@ -10936,8 +11022,15 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
         opts._queuedRefusal = await selfRestartHelperRefusal(entry.terminal, entry.botId);
         if (opts._queuedRefusal) return RETRY_QUEUED;
         opts._handoffText = readSelfHandoff(entry.handoffFile, [entry.ownerHome]).toString("utf8");
+        return launch(replacement => {
+          // Persist before attaching or ending the old seat. The sweep can account for a watcher
+          // that dies while the new pane starts or receives the handoff.
+          entry.replacement = replacement;
+          opts._replacement = { ...replacement, ownerHome: entry.ownerHome };
+          saveRestartQueue(rows, opts._queueHome);
+        });
       }
-      if (!entry.wasHeld && !entry.selfHandoff) {
+      if (!entry.wasHeld) {
         rows.splice(i, 1);
         return true;
       }
@@ -10970,6 +11063,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
         const i = rows.findIndex((e) => sameSeat(e, key, bot.id, old, view.core));
         if (i < 0) return null;
         const e = rows[i];
+        if (e.replacement) return null;
         await closeQueuedHold(e, "its restart was superseded", queued.dir);
         await killQueuedWatcher(e);
         rows.splice(i, 1);
@@ -11018,8 +11112,14 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       reason: "replaced", children, say });
   };
   if (old) {
+    const endReplacement = async () => {
+      if (!selfHandoff) return hcKill(seat.terminal);
+      const get = await hcGet(seat.terminal).catch(() => null);
+      if (sameLivePane(get, seat.terminal, opts._replacement?.created_ms)) return hcKill(seat.terminal, { before: get });
+      return null;
+    };
     // The old pane ends only once the new one has kept its agent up: the space is never left empty.
-    let up = await agentUp(seat.terminal, { project });
+    let up = await agentUp(seat.terminal, { project, replacement: opts._replacement });
     // Codex can't resume the thread at all (its model provider is gone, #413): one new pane on a
     // new thread, the old one named in the note; any other failure stays a failure.
     const gone = up.state === "ended" ? await endedCause(seat.terminal) : null;
@@ -11045,12 +11145,15 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
         throw await exitedBefore(seat.terminal, `${old.address} still runs ${bot.name}, untouched.`
           + (plan.mode === "resume" ? ` Try am restart ${bot.id} --fresh.` : ""));
       }
-      const ended = (await hcKill(seat.terminal)).code === 0;
+      const ended = (await endReplacement())?.code === 0;
       throw new CliError(`${seat.terminal} didn't keep an agent in front within ${RESTART_WAIT_MS / 1000}s${ended ? ", so it was ended" : ` and couldn't be ended (hc kill ${seat.terminal})`}; `
           + `${old.address} still runs ${bot.name}, untouched.`);
     }
     // Up: the ledger moves the bot to the new terminal, under its lock.
     const created = Number.isSafeInteger(up.get?.created_ms) ? up.get.created_ms : seat.created_ms;
+    if (opts.handoff && !opts._replacement) {
+      opts._replacement = { terminal: seat.terminal, created_ms: seat.created_ms ?? created, ownerHome: target.dir };
+    }
     let moved;
     // Check after taking the attachment lock, before the old binding can move. A refusal
     // ends the replacement alone, just as when its agent failed to come up.
@@ -11061,6 +11164,10 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       if (!sameLivePane(now.get, old.address, old.created_ms) || !now.idle) {
         throw new CliError(`${old.address} could no longer be confirmed idle.`);
       }
+      const replacement = await hcGet(seat.terminal);
+      if (!sameLivePane(replacement, seat.terminal, created)) {
+        throw new CliError(`${seat.terminal}'s replacement identity could not be confirmed.`);
+      }
     } : managedTree ? () => checkHelperLogins(plans) : undefined;
     try {
       if (!Number.isSafeInteger(created)) throw new CliError(`hc get gave no created_ms for ${seat.terminal}`);
@@ -11068,12 +11175,12 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
         ? await commitAdoption(bot, target.adoption, seat.terminal, created, key, beforeMove)
         : await attachMoved(bot, held.binding, seat.terminal, created, key, beforeMove);
     } catch (e) {
-      await hcKill(seat.terminal);
+      await endReplacement();
       if (e instanceof CliError && e.loginCode) throw e;
       throw new CliError(`${seat.terminal} was ended and ${old.address} still runs ${bot.name}: the attach ledger wasn't written (${e?.message ?? e}).`);
     }
     if (moved.lost !== undefined) {
-      await hcKill(seat.terminal);
+      await endReplacement();
       throw new CliError(`${bot.name} was attached to ${moved.lost} while it restarted, so ${seat.terminal} was ended and nothing changed.`);
     }
     const killTree = async () => {

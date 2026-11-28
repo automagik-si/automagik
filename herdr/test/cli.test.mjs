@@ -6887,6 +6887,161 @@ test("restart --self keeps a converted due row when the replacement watcher fail
   assert.ok(retried.watcher);
 });
 
+test("restart --self R1 uses its private file when converting a legacy due watcher", async (t) => {
+  const s = selfRestartScene(t);
+  const legacy = { id: "legacy-self", botId: ID.main, botName: "Genie", project: s.project,
+    terminal: "t5", created_ms: 1, reason: "due", options: { handoff: true, fresh: true, tree: true },
+    watcher: "t88", at: new Date(Date.now() - 1000).toISOString() };
+  writeWhole(queueFileOf(s), JSON.stringify([legacy]));
+  const state = s.hcState();
+  state.terminals.push({ address: "t88", state: "live", created_ms: 88,
+    labels: { "herdr.queued-restart": ID.main },
+    argv: [RUNTIME, CLI, "restart", ID.main, "--project", s.project, "--run-queued", legacy.id] });
+  saveRateState(s, state);
+  const older = join(s.app, "automagik-herdr/handoff", `${ID.main}.md`);
+  mkdirSync(dirname(older), { recursive: true });
+  writeFileSync(older, "Earlier conversation.\n");
+  const queued = s.self();
+  assert.equal(queued.code, 0, queued.err);
+  const [entry] = savedRateQueue(s);
+  assert.notEqual(entry.id, legacy.id);
+  assert.equal(entry.handoffFile, handoffFile(s, ID.main));
+  assert.equal(entry.handoffAsk, undefined);
+  selfRestartIdle(s);
+  const fired = await s.cliAsync(["restart", "--run-queued", entry.id, "--json"]);
+  assert.equal(fired.code, 0, fired.err);
+  const { terminal } = JSON.parse(fired.out);
+  assert.deepEqual(s.hcState().sent, [
+    { to: terminal, text: deliveredHandoff(readFileSync(s.file, "utf8")) },
+  ]);
+});
+
+test("restart --self R2 rejects non-whitespace controls on both reads", async (t) => {
+  for (const [name, control] of [["NUL", "\0"], ["BEL", "\x07"]]) {
+    for (const stage of ["source", "watcher"]) {
+      await t.test(`${stage} ${name}`, async (t) => {
+        const s = selfRestartScene(t);
+        let entry;
+        if (stage === "watcher") {
+          assert.equal(s.self().code, 0);
+          [entry] = savedRateQueue(s);
+          selfRestartIdle(s);
+        }
+        writeFileSync(entry?.handoffFile ?? s.file, `# Handoff\nKeep${control} this.\n`);
+        const result = entry ? await s.cliAsync(["restart", "--run-queued", entry.id]) : s.self();
+        assert.equal(at(s.calls(), "kill", "t5"), -1, "the old pane must stay live");
+        assert.equal(result.code, 1, result.err);
+        assert.match(result.err, /non-whitespace control/);
+        assert.deepEqual(s.calls().filter(c => c[0] === "run"), watcherRuns(s));
+        if (entry) {
+          assert.deepEqual(savedRateQueue(s), []);
+          assert.match(handoffRecord(s).why, /non-whitespace control/);
+        } else {
+          assert.equal(existsSync(queueFileOf(s)), false);
+        }
+      });
+    }
+  }
+});
+
+test("restart --self R3 records interrupted delivery with the replacement identity", async (t) => {
+  const s = selfRestartScene(t);
+  assert.equal(s.self().code, 0);
+  const [queued] = savedRateQueue(s);
+  selfRestartIdle(s);
+  const ready = join(s.root, "waiting-on-replacement");
+  saveRateState(s, { ...s.hcState(), delayWaitOnce: { terminal: "t101", ready, ms: 2000 } });
+  const [run] = watcherRuns(s);
+  const watcher = startRecordedWatcher(s, run);
+  const exited = new Promise((resolve, reject) => {
+    watcher.once("exit", (_code, signal) => resolve(signal));
+    watcher.once("error", reject);
+  });
+  let pending;
+  try {
+    await waitUntil("the watcher waiting on the replacement", () => existsSync(ready));
+    [pending] = savedRateQueue(s);
+    assert.ok(at(s.calls(), "kill", "t5") >= 0);
+  } finally {
+    watcher.kill("SIGKILL");
+    assert.equal(await exited, "SIGKILL");
+  }
+  const state = s.hcState();
+  const replacement = state.terminals.find(p => p.address === "t101");
+  saveRateState(s, { ...state, terminals: state.terminals.filter(p => p.address !== queued.watcher) });
+  const sweep = s.cli(["restart", "--queued", "--json"]);
+  assert.equal(sweep.code, 0, sweep.err);
+  assert.deepEqual(sweep.json().queued, []);
+  const failure = sweep.json().handoff_failures?.[0];
+  assert.ok(failure, "the interrupted delivery must leave a failure record");
+  assert.deepEqual([failure.kind, failure.terminal, failure.handoff],
+    ["send", replacement.address, queued.handoffFile]);
+  assert.match(failure.why, /interrupt/i);
+  assert.deepEqual(pending.replacement,
+    { terminal: replacement.address, created_ms: replacement.created_ms, delivery: "pending" });
+  assert.deepEqual(s.hcState().sent ?? [], []);
+});
+
+test("restart --queued R4 drops a self restart whose watcher address was reused", (t) => {
+  const s = selfRestartScene(t);
+  assert.equal(s.self().code, 0);
+  const [queued] = savedRateQueue(s);
+  const state = s.hcState();
+  state.terminals.find(p => p.address === queued.watcher).created_ms += 1;
+  saveRateState(s, state);
+  const sweep = s.cli(["restart", "--queued", "--json"]);
+  assert.equal(sweep.code, 0, sweep.err);
+  assert.deepEqual(sweep.json().queued, []);
+  assert.equal(sweep.json().handoff_failures[0].kind, "dropped");
+  assert.equal(at(s.calls(), "kill", queued.watcher), -1);
+});
+
+test("restart --self R5 refuses delivery after a failed wait or replacement address reuse", async (t) => {
+  for (const [name, patch, why] of [
+    ["wait error", { fail: ["wait"] }, /wait/],
+    ["wait timeout", { waitReply: { terminal: "t101", ended: false, reason: "timeout", status: "working" } }, /wait.*timeout/],
+    ["empty wait reply", { waitReply: {} }, /readiness was not confirmed/],
+    ["reused replacement", { afterKill: { terminal: "t101", patch: { created_ms: 2 } } }, /identify/],
+  ]) {
+    await t.test(name, async (t) => {
+      const s = selfRestartScene(t);
+      assert.equal(s.self().code, 0);
+      const [entry] = savedRateQueue(s);
+      selfRestartIdle(s);
+      saveRateState(s, { ...s.hcState(), ...patch });
+      const fired = await s.cliAsync(["restart", "--run-queued", entry.id, "--json"]);
+      assert.deepEqual(s.hcState().sent ?? [], [], "nothing may type into the replacement");
+      assert.equal(fired.code, 1, fired.err);
+      assert.match(JSON.parse(fired.out).warning, why);
+      assert.equal(handoffRecord(s).kind, "send");
+      assert.deepEqual(savedRateQueue(s), []);
+    });
+  }
+});
+
+test("restart --self R6 gives unproxied DSH its briefing and handoff in one launch prompt", async (t) => {
+  const s = selfRestartScene(t, { paneArgv: ["dsh-tui"] });
+  const roster = s.bots();
+  roster.bots[0].agent = "dsh-tui";
+  s.seed(roster);
+  exe(join(s.root, "bin/dsh-tui"), "#!/bin/sh\nexit 0\n");
+  const queued = s.self();
+  assert.equal(queued.code, 0, queued.err);
+  const [entry] = savedRateQueue(s);
+  selfRestartIdle(s);
+  const fired = await s.cliAsync(["restart", "--run-queued", entry.id, "--json"]);
+  assert.equal(fired.code, 0, fired.err);
+  const run = s.calls().find(c => c[0] === "run" && !c.includes("--run-queued"));
+  assert.ok(!run.some(word => word.endsWith("/hcPane.mjs")), "the replacement is unproxied");
+  const [program, separator, prompt, ...rest] = agentWords(run);
+  assert.deepEqual([program, separator, rest], ["dsh-tui", "--", []]);
+  assert.match(prompt, /^Genie - <herdr-bot>/);
+  assert.ok(prompt.endsWith(deliveredHandoff(readFileSync(s.file, "utf8"))));
+  assert.deepEqual(s.hcState().sent ?? [], []);
+  assert.equal(at(s.calls(), "wait", JSON.parse(fired.out).terminal), -1);
+  assert.deepEqual(savedRateQueue(s), []);
+});
+
 test("restart --queued records a lost self watcher after reboot and tells the new main pane", (t) => {
   const s = selfRestartScene(t);
   const r = s.self();
