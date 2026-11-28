@@ -238,7 +238,7 @@ export function install(rt) {
   // one its recipient had not read, under that one's exchange. `uploads`: the person's
   // uploads of a group turn, for a member over ACP.
   // `onReplyRecorded` runs at the ledger append and can return a callback for pre-inbox loss.
-  async function deliver({ fromId, fromName: senderName, toId, sessionId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer = false, deferred = false, resumed = false, resumedByUpdate = false, retried = false, resent = false, merged = false, noReply = false, joined, abandoned = false, recordExchange = true, askedBy, fromRoomId, images = [], forwarded = false, files = [], uploads = [], skillRequests, skillRoom, skillRoomBlocks, length, work, taskSessionId, reviewReceipt, consumedResult, resultReview }, { enqueue, shouldSend, made, onReplyRecorded, closeReviewWork } = {}) {
+  async function deliver({ fromId, fromName: senderName, toId, sessionId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer = false, deferred = false, resumed = false, resumedByUpdate = false, retried = false, resent = false, merged = false, noReply = false, joined, abandoned = false, recordExchange = true, askedBy, fromRoomId, images = [], forwarded = false, files = [], uploads = [], skillRequests, skillRoom, skillRoomBlocks, length, work, taskSessionId, reviewReceipt, consumedResult, resultReview }, { enqueue, shouldSend, made, onReplyRecorded, closeReviewWork, confirmHandoff } = {}) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw new Error(`Unknown Bot ${toId}`)
@@ -302,6 +302,10 @@ export function install(rt) {
       ? queueReply(targetSessionId, toId, work, message, shouldSend) : undefined
     let lost
     try {
+      if (confirmHandoff !== undefined && !await confirmHandoff()) {
+        queued?.fail(new Error('The handed-on result was not saved.'))
+        return undefined
+      }
       if (book !== undefined) {
         const fresh = merged || !rt.ledger.records(book).some(record => record.event === undefined && record.id === exchangeId)
         if (fresh) rt.ledger.append(book, { id: exchangeId, from: fromId, to: toId, role, text, time: Date.now(), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })

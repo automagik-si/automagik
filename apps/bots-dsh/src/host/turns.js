@@ -152,11 +152,17 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
   if (durableResult) closingReviews.add(answered)
   const generation = rt.teamGeneration?.()
   let closed = false
+  let handoff
   const close = () => {
     if (durableResult && (rt.sameTeam?.(generation) === false || rt.state?.works?.[source.exchangeId] !== answered)) {
       throw new Error('The reviewer work changed before its reply was saved.')
     }
-    const parent = rt.closeWork?.(source.exchangeId, name, text)
+    let parent
+    if (durableResult) parent = rt.closeWork?.(source.exchangeId, name, text)
+    else {
+      handoff = rt.closeWork?.(source.exchangeId, name, text, undefined, { beforeReply: true })
+      parent = handoff?.parent
+    }
     closed = true
     return parent
   }
@@ -167,6 +173,14 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
   const marker = late === undefined ? '' : LATE_ANSWER
   const body = marker === '' ? (long?.text ?? text) : `${marker}${long?.text ?? text}`
   const length = long === undefined ? undefined : late === undefined ? long.length : (long.length ?? text.length) + marker.length
+  // Keep the reply in its original batch, but wait until its handed-on result
+  // is durable before the recipient can act on it.
+  const handoffSaved = handoff?.saved?.catch(error => {
+    rt.warn('omni-ui: could not save the handed-on result: %s', error)
+    return false
+  })
+  const canSend = handoffSaved === undefined ? shouldSend
+    : (...args) => rt.sameTeam?.(generation) !== false && shouldSend?.(...args) !== false
   void rt.deliver({
     fromId,
     toId: source.senderSessionId,
@@ -178,11 +192,12 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
     exchangeId,
     ...(reviewReceipt ? { reviewReceipt } : {}),
     ...(work ? { work } : {}),
-  }, { shouldSend, onReplyRecorded, ...(durableResult ? { closeReviewWork: close } : {}) }).then(sent => {
+  }, { shouldSend: canSend, onReplyRecorded, ...(handoffSaved === undefined ? {} : { confirmHandoff: () => handoffSaved }), ...(durableResult ? { closeReviewWork: close } : {}) }).then(sent => {
     if (sent === undefined && durableResult && !closed) closingReviews.delete(answered)
-  }).catch((error) => {
+  }).catch(async (error) => {
+    if (handoffSaved !== undefined && !await handoffSaved) return
     if (durableResult && !closed) closingReviews.delete(answered)
-    if (shouldSend?.() === false) return
+    if (canSend?.() === false) return
     rt.warn('omni-ui: reply delivery failed: %s', error)
     if (!closed) return
     // The reply never reached the asker: its note goes — the notice below carries
@@ -202,7 +217,7 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
       replyTo: source.exchangeId,
       ...(reviewReceipt ? { reviewReceipt } : {}),
       ...(work ? { work } : {}),
-    }, { shouldSend, ...(reviewReceipt ? { onReplyRecorded } : {}) }).catch(again => rt.warn('omni-ui: reply failure notice not delivered: %s', again))
+    }, { shouldSend: canSend, ...(reviewReceipt ? { onReplyRecorded } : {}) }).catch(again => rt.warn('omni-ui: reply failure notice not delivered: %s', again))
   })
 }
 

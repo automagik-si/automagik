@@ -2,7 +2,9 @@
 // whole result has to survive a restart, so the Bot that asked for it gets all of it.
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
@@ -163,8 +165,8 @@ const worksIn = async ({ call, home }) => {
 const keptIn = home => (existsSync(join(home, 'handoff-results')) ? readdirSync(join(home, 'handoff-results')) : [])
 
 // Chief asks Writer, which hands part of it on to Tester, which answers.
-async function handedOn({ start }, review) {
-  const first = await start(seed())
+async function prepareHandoff(start, team) {
+  const first = await start(team)
   const { agents, emit, tool } = first
   const turns = turnTaker(agents, emit)
   turns.userTurn('a', 'have Writer do it')
@@ -174,6 +176,12 @@ async function handedOn({ start }, review) {
   await tool('message_bot', { to: 'Tester', message: 'review my work' }, 'b')
   turns.end('b', 'handed it on')
   turns.take('c')
+  return { first, turns }
+}
+
+async function handedOn({ start }, review, team = seed()) {
+  const { first, turns } = await prepareHandoff(start, team)
+  const { agents } = first
   turns.end('c', review)
   await settled(() => callsOf(agents, 'b').length === 2)
   return { first, agents, result: callsOf(agents, 'b')[1][1] }
@@ -278,6 +286,91 @@ test('a result whose file is gone is reported, not passed on as if it were whole
   assert.ok(answer.includes(LONG.slice(0, 2000)))
   assert.ok(!answer.includes(LONG))
   assert.match(answer, /\[cut; 5000 characters in all, the rest was not kept\]/)
+})
+
+const strictSeed = () => ({ ...seed(), version: 4, stateActivations: ['w1-registry-pin-v1'] })
+
+for (const missing of [false, true]) {
+  test(`a strict handoff survives immediate stop with its result file ${missing ? 'missing' : 'intact'}`, async (t) => {
+    const { home, start } = bench(t)
+    const { first, result } = await handedOn({ start }, LONG, strictSeed())
+    const readState = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    const checkSaved = () => {
+      const saved = readState()
+      assert.equal(saved.version, 4)
+      assert.deepEqual(saved.stateActivations, ['w1-registry-pin-v1'])
+      const [work] = Object.values(saved.works)
+      assert.equal(work.results.length, 1)
+      assert.equal(work.results[0].text, LONG.slice(0, 2000))
+      assert.equal(work.results[0].length, LONG.length)
+      return work.results[0].file
+    }
+    const file = checkSaved()
+    assert.equal(readFileSync(join(home, 'handoff-results', file), 'utf8'), LONG)
+    if (missing) rmSync(join(home, 'handoff-results', file))
+    await first.stop()
+    assert.equal(checkSaved(), file)
+
+    const reopened = await start()
+    const turns = turnTaker(reopened.agents, reopened.emit)
+    turns.open('b', result)
+    turns.end('b', 'fixed both')
+    await settled(() => callsOf(reopened.agents, 'a').length === 1)
+    const answer = textOf(callsOf(reopened.agents, 'a')[0][1].content)
+    assert.ok(answer.includes(LONG.slice(0, 2000)))
+    assert.equal(answer.includes(LONG), !missing)
+    assert.equal(answer.includes('[cut; 5000 characters in all, the rest was not kept]'), missing)
+  })
+}
+
+test('strict handoff cannot publish through lock loss overlapping stop', async (t) => {
+  const { home, start } = bench(t)
+  const { first, turns } = await prepareHandoff(start, strictSeed())
+  await worksIn(first)
+  const statePath = join(home, 'state.json')
+  const before = readFileSync(statePath, 'utf8')
+  turns.end('c', LONG)
+  const lockPath = join(home, 'state.lock')
+  const foreign = JSON.stringify({ pid: 1, host: `${hostname()}-other`, token: 'foreign', since: Date.now() })
+  writeFileSync(lockPath, foreign)
+  await first.stop()
+  assert.equal(callsOf(first.agents, 'b').length, 1)
+  assert.equal(readFileSync(statePath, 'utf8'), before)
+  assert.equal(readFileSync(lockPath, 'utf8'), foreign)
+})
+
+test('a strict handoff with a failed directory sync leaves no reply or recovery note', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { home, start } = bench(t)
+  const { first, turns } = await prepareHandoff(start, strictSeed())
+  await worksIn(first)
+  const open = fsp.open
+  let faults = 0
+  const spy = t.mock.method(fsp, 'open', (path, ...args) => {
+    const disk = path === home && JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    if (disk && Object.values(disk.works).some(work => work.results.length > 0)) {
+      faults += 1
+      throw new Error('injected directory sync failure after strict rename')
+    }
+    return open(path, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    turns.end('c', LONG)
+    await settled(() => faults > 0)
+    assert.equal(faults, 1)
+    await first.stop()
+  } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(callsOf(first.agents, 'b').length, 1)
+  const notesPath = join(home, 'inflight.json')
+  if (existsSync(notesPath)) {
+    const notes = JSON.parse(readFileSync(notesPath, 'utf8'))
+    assert.ok(!Object.values(notes.queued ?? {}).flat().some(item => item.args.role === 'reply' && item.args.fromId === 'c'))
+  }
 })
 
 test('a result file that was cut short is reported as well', async (t) => {

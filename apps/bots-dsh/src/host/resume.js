@@ -663,6 +663,7 @@ export function install(rt) {
   rt.deliver = async (args, options) => {
     const noted = { ...args, exchangeId: args.exchangeId ?? randomUUID() }
     const releasePending = options?.onReplyRecorded?.begin?.(noted.exchangeId)
+    const handoffGeneration = options?.confirmHandoff === undefined ? undefined : rt.teamGeneration()
     try {
       const adoption = adoptIfNeeded()
       if (adoption !== undefined) await adoption
@@ -681,6 +682,13 @@ export function install(rt) {
           if (!notedReply || !await persist(true)) throw new Error('The reviewer reply could not be saved.')
           close()
         } } : {}) }
+      } else if (options?.confirmHandoff !== undefined) {
+        const confirm = options.confirmHandoff
+        options = { ...options, confirmHandoff: async () => {
+          if (!await confirm() || !rt.sameTeam(handoffGeneration)) return false
+          noteDelivery(sessionId, noted)
+          return true
+        } }
       } else noteDelivery(sessionId, noted)
       const sent = await deliver(noted, options)
       if (noted.reviewReceipt !== undefined && sent === undefined) rt.retireReviewReply?.(noted.toId, noted.exchangeId)

@@ -73,12 +73,15 @@ export function install(rt) {
     } catch {}
   }
 
-  const saveBeforeDroppingResults = (results) => {
+  const saveBeforeDroppingResults = (results, required = false) => {
     const generation = rt.teamGeneration?.()
-    void rt.save({ durable: true }).then(written => {
-      if (written !== true || rt.sameTeam?.(generation) === false) return
+    const saved = rt.save({ durable: true, required }).then(written => {
+      if (written !== true || rt.sameTeam?.(generation) === false) return false
       for (const result of results) dropResult(result.file)
-    }).catch(() => {})
+      return true
+    })
+    if (required) return saved
+    void saved.catch(() => {})
   }
 
   // What came back for a work: the whole result if it is still to be found, else the
@@ -116,7 +119,7 @@ export function install(rt) {
 
   // The answer to work `id` is on its way, with `result` from `name`. Returns the work
   // it goes on with. That work keeps waiting until a turn reads the answer (`taken`).
-  function closeWork(id, name, text, extra = {}) {
+  function closeWork(id, name, text, extra = {}, { beforeReply = false } = {}) {
     const work = works()[id]
     if (work === undefined) return undefined
     delete works()[id]
@@ -132,9 +135,11 @@ export function install(rt) {
     for (const result of work.results ?? []) whole.delete(result.id)
     // Old state can still name these files until the replacement state lands.
     // A failed save must leave them available to the next host.
-    saveBeforeDroppingResults(work.results ?? [])
-    return above === undefined ? undefined : work.parent
+    const saved = saveBeforeDroppingResults(work.results ?? [], beforeReply && above !== undefined)
+    const parent = above === undefined ? undefined : work.parent
+    return beforeReply ? { parent, saved } : parent
   }
+
   // The subagent run a settlement notice names. The notice carries only the
   // child's id, and a child's runs end one after another, so it is the earliest
   // settled run of that child not read yet, else a run of it still out.
