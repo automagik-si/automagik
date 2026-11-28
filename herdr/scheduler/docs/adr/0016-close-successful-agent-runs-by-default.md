@@ -8,11 +8,14 @@ Reverses the default of leaving successful agent runs open for review in
 
 ## Context
 
-On 28 November, about 27 successful routine sweeps still had live terminals on
-one machine. On 23 November, terminal accumulation exhausted its 511 terminal
-devices. The owner described the accumulation on 28 November.
+On 23 November, one machine exhausted its 511 terminal devices, mainly because
+failed or blocked runs accumulated at an agent's startup prompt.
+[ADR 0015](0015-retire-run-terminals-after-failure.md) handles those runs.
+Successful runs left open also count toward the same limit.
 
-> its impossible to keep up with this much polution
+On 28 November, about 27 routine sweep terminals were still live on one
+machine. Most runs had finished and their terminals stayed open because the
+default keeps successful runs open. Two runs were blocked on a question.
 
 ## Decision
 

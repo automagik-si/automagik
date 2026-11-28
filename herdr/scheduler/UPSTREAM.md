@@ -45,6 +45,8 @@ file, to be here) and prints each as patched or added; any other difference fail
 docs/adr/0012-a-successful-run-may-close-its-workspace.md — patched: existing mode closes its own tab; blocked grace
 docs/adr/0013-a-command-is-a-run-the-scheduler-does-itself.md — added: why a run may be a plain command (#938)
 docs/adr/0014-an-automation-targets-a-bot-or-a-worker.md — added: the target model, and why it is an id (#498)
+docs/adr/0015-retire-run-terminals-after-failure.md — added: failure cleanup and reconciliation
+docs/adr/0016-close-successful-agent-runs-by-default.md — added: default close on success
 automations.example.yaml       — patched: a command entry; a commented target pair (bot, worker)
 CHANGELOG.md                   — patched: the command kind and hc late starts (#1416), a target (#498), under Unreleased
 CONTEXT.md                     — patched: work has three kinds; target; command, result line, report; agent done may carry a late-start note
@@ -61,6 +63,8 @@ internal/daemon/daemon_test.go — patched: the stop ends a running command and 
 internal/hc/hc.go              — patched: hc read with a ten-second deadline; live terminals by label; pack delivery check before hc send
 internal/hc/delivery_test.go   — added: automatic delivery holds, an unavailable status, and sending to the checked address
 internal/history/history.go    — patched: a command run's exit code, result line, stderr and report; agent done may carry a late-start note
+internal/history/history_linux_test.go — added: history file permissions on Linux
+internal/history/history_test.go — patched: failure output and cleanup records
 internal/notify/bot.go         — added: a result line to a bot, by its label, through hc send (#938)
 internal/notify/bot_test.go    — added: label lookup, the terminal-name fallback, an undelivered report
 internal/runner/runner.go      — patched: a command run skips the host; true status, then the report; takes host notes on every outcome, records them only on done; a busy target is skipped
@@ -72,7 +76,11 @@ internal/host/agent_test.go    — patched: herdr blocked/blips/-1; submit misma
 internal/host/close.go         — added: read and close serialized per workspace within one scheduler process
 internal/host/close_test.go    — added: concurrent closes on two tabs leave the last visible tab
 internal/host/hc.go            — patched: blocked/close/status fixes; Codex --no-daemon (#929); confirmed startup dialogs, latched Get-working and late-start notes (#1416); target Provision/Do/Close dispatch and hc send in the seam
+internal/host/hc_cleanup.go    — added: reconcile and remove hc run terminals
+internal/host/hc_cleanup_test.go — added: hc terminal discovery and cleanup cases
 internal/host/hc_test.go       — patched: blocked/close/status rows; hc launch arguments (#929); a fake send and a scripted terminals list
+internal/host/herdr_cleanup.go — added: reconcile and close Herdr run panes
+internal/host/herdr_cleanup_test.go — added: Herdr pane cleanup and shared workspace cases
 internal/host/host.go          — patched: Session carries the run's tab, the target and its bot's name; existing mode asks only for a tab a read says is listed and not last; optional Noter returns and forgets a run's note; the target poll
 internal/host/target.go        — added: a bot target (roster, live terminal, am start, hc send, busy skip) and a worker target (am worker, wait, end) (#498)
 internal/host/target_test.go   — added: live, stopped, gone, planned, blocked, another machine, busy queue/skip, worker start/end and clear failures (#498)
@@ -89,6 +97,7 @@ internal/host/dialog_line_test.go — added: a startup dialog is a question with
 internal/host/late_start_test.go — added: late start noted, confirmed dialog fails early, no early failure from silence, Get witnesses, concurrent notes (#1416)
 internal/runner/runner_test.go — patched: the blocked failure's notice; existing mode's default; command runs and their reports; a busy target's skip
 internal/runner/note_test.go   — added: a done run carries the host's note; failure and cancellation drop it (#1416)
+internal/runner/terminals.go   — added: record failures, clean up and reconcile earlier runs
 main.go                        — patched: put copies blocked_grace_minutes, command, notify, target and target_when_busy into the entry; put gives a new automation the form's default agent args, never a command or a target; list and history show a command and a target
 main_test.go                   — added: the put wire path carries blocked_grace_minutes; existing + on-success accepted; put and a form save write the same file; a command and its bot; a target and its bot, kept and removed
 README.md                      — patched: blocked_grace_minutes, and existing mode's own-tab close; run a plain command; target a bot or a worker

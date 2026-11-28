@@ -49,6 +49,8 @@ Instead of `prompt`, an entry may delegate to a herdr-workflows workflow:
     workflow: nightly-deps        # runs `hwf run nightly-deps` in the pane
 ```
 
+Workflow delegations default to `close_workspace: never`.
+
 Or run a plain command, with no agent and no model. The scheduler starts the
 program itself, as the user, and the run is `done` on exit 0 and `failed` on
 anything else:
