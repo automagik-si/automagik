@@ -1191,6 +1191,11 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     await rt.retryStateActivations()
   }
 
+  const checkBackupCredentials = raw => {
+    const problem = credentials.preimageProblem(raw)
+    if (problem) throw refusal(problem.message, { code: problem.code })
+  }
+
   const writeSnapshot = (snapshotOf, {
     required = false, durable = false, admitted, epoch: copyEpoch, copyActivationEpoch,
     beforeCommit, afterPublish, afterWrite, requested = [], backup,
@@ -1224,7 +1229,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         if (copyActivationEpoch !== undefined && copyActivationEpoch !== activationEpoch) throw refusal(changedTeam)
         if (strict && (lockBroken || !teamRead)) throw refusal(changedTeam)
         if (!stagingSolver && activating && !activationAllowed()) throw activationError()
-        if (!stagingSolver && durable && sameGeneration(generation)) pendingDurability = generation
+        if (!stagingSolver && !activating && durable && sameGeneration(generation)) pendingDurability = generation
         await mkdir(home, { recursive: true })
         const ensureLock = () => {
           const owned = lockBroken ? !strict : lock.owns()
@@ -1265,6 +1270,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
           if (activating && !activationAllowed()) throw activationError()
           solverSource = () => identities === solverSources(planSolverMigration(state, env).bots)
           if (!solverSource()) throw refusal(changedTeam)
+          checkBackupCredentials(raw)
           const receipt = savePreimage(statePath, preimage, backup)
           ensureLock()
           const history = previous?.backups ?? []
@@ -1287,21 +1293,21 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         }
         const recovery = recoveryFields(data)
         flush ||= strict || recovery !== savedRecovery || unconfirmedState !== undefined || sameGeneration(pendingDurability)
-        if (flush) {
-          ensureLock()
-          pendingDurability = generation
-        }
+        if (flush) ensureLock()
         if (!stagingSolver && activating) {
           preimage = regularBytes(statePath, { optional: true })
           ensureLock()
           if (preimage) {
-            const revision = JSON.parse(preimage).revision ?? 0
+            const raw = JSON.parse(preimage)
+            const revision = raw.revision ?? 0
             if (!Number.isSafeInteger(data.revision) || data.revision <= revision) throw refusal(changedTeam)
+            checkBackupCredentials(raw)
             savePreimage(statePath, preimage, backup)
             ensureLock()
           }
           else if (seen !== '' || teamPresentAtLoad !== false || lstatSync(statePath, { throwIfNoEntry: false })) throw refusal(changedTeam)
         }
+        if (flush) pendingDurability = generation
         const snapshot = credentials.encode(data, { protectedState: strict })
         const savedPins = pinsIn(data)
         if (activating && snapshot.keyDeferred && !sidecarAllowed()) throw activationError()
