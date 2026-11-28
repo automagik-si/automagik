@@ -24,6 +24,7 @@ import { CLOSE_INHERITED } from './child-paths.js'
 import { hasSandboxAdapter, mergePatch, reconcileSandboxPatch, replaceProfilePatch } from './profile-patch.mjs'
 
 export const PROFILE = 'omni'
+const VAULT_PACKAGES = new Set(['@automagik/vault-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh'])
 const READY_TIMEOUT_MS = 120_000
 const STOP_GRACE_MS = 8_000
 
@@ -538,7 +539,9 @@ export function mergeProfilePackage(user, shipped) {
   const extraDependencies = ownDependencies(user, shipped)
   if (extraDependencies.length > 0) merged.dependencies = { ...shipped.dependencies, ...Object.fromEntries(extraDependencies) }
   const shippedBundles = shipped.dsh?.profile?.bundles ?? []
-  const extraBundles = (user?.dsh?.profile?.bundles ?? []).filter(name => !shippedBundles.includes(name) && !replaced.has(name))
+  const extraBundles = (user?.dsh?.profile?.bundles ?? []).filter(name =>
+    !shippedBundles.includes(name) && !replaced.has(name) &&
+    (!VAULT_PACKAGES.has(name) || !Object.hasOwn(shipped.dependencies ?? {}, name) || Object.hasOwn(user.dependencies ?? {}, name)))
   if (extraBundles.length > 0) merged.dsh.profile.bundles = [...shippedBundles, ...extraBundles]
   return `${JSON.stringify(merged, null, 2)}\n`
 }

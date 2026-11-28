@@ -63,10 +63,11 @@ export function pinPatchVersions(patches, version) {
   }))
 }
 
-// The plugins whose tests pin a DSH and whose manifest declares the range. None of Unfold's is
+// The plugins whose manifests follow the DSH range. None of Unfold's is
 // one: they are built and tested here but Unfold's own release ships them (Refs marketplace/unfold),
 // so their harness pins are not moved with the desktop's until that release carries them.
-export const PLUGINS = Object.freeze(['bots-dsh', 'welcome-dsh', 'acp-dsh', 'locale-pt-br-dsh', 'vault-dsh'])
+export const HARNESSLESS = Object.freeze(['vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh'])
+export const PLUGINS = Object.freeze(['bots-dsh', 'welcome-dsh', 'acp-dsh', 'locale-pt-br-dsh', 'vault-dsh', ...HARNESSLESS])
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const all = process.argv[2] === '--all'
@@ -88,8 +89,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (all) {
     for (const name of PLUGINS) {
       const plugin = join(desktop, '..', name)
-      const harness = pinRuntime(readJson(join(plugin, 'dev', 'harness', 'package.json')), version)
-      if (harness !== null) { writeJson(join(plugin, 'dev', 'harness', 'package.json'), harness); changed = true }
+      if (!HARNESSLESS.includes(name)) {
+        const harness = pinRuntime(readJson(join(plugin, 'dev', 'harness', 'package.json')), version)
+        if (harness !== null) { writeJson(join(plugin, 'dev', 'harness', 'package.json'), harness); changed = true }
+      }
       const manifest = pinRange(readJson(join(plugin, 'package.json')), version)
       if (manifest !== null) { writeJson(join(plugin, 'package.json'), manifest); changed = true }
     }

@@ -63,6 +63,24 @@ function applyHunks(text, hunks, label) {
   return [...out, ...lines.slice(at)].join('\n')
 }
 
+/** Apply exact splices against the original string, with a unique anchor for each edit. */
+function applySplices(text, splices, label) {
+  const edits = splices.map(({ find, replace }, index) => {
+    if (typeof find !== 'string' || !find || typeof replace !== 'string') throw new Error(`${label}: invalid splice ${index + 1}`)
+    const start = text.indexOf(find)
+    if (start === -1 || text.indexOf(find, start + 1) !== -1) throw new Error(`${label}: splice ${index + 1} must match exactly once`)
+    return { start, end: start + find.length, replace }
+  }).sort((a, b) => a.start - b.start)
+  let at = 0
+  const out = []
+  for (const edit of edits) {
+    if (edit.start < at) throw new Error(`${label}: overlapping splices`)
+    out.push(text.slice(at, edit.start), edit.replace)
+    at = edit.end
+  }
+  return [...out, text.slice(at)].join('')
+}
+
 /**
  * Patch the DSH packages under `nodeModules` as `dir`/patches.json says, all or nothing: every
  * file is checked and patched in memory before any is written.
@@ -80,9 +98,10 @@ export function patchRuntime(nodeModules, dir, { versions = true, write = true }
     if (versions && entry.dsh !== dsh) throw new Error(`${label} is for dsh ${entry.dsh}, but the runtime is dsh ${dsh}: delete it if this dsh has the change, else port it (docs/DEVELOPMENT.md)`)
     // A Windows checkout with core.autocrlf gives the patch CRLF lines (.gitattributes keeps it
     // LF in this repository's clones); the files it patches come from npm with LF.
-    const sections = parsePatch(readFileSync(join(dir, entry.patch), 'utf8').replaceAll('\r\n', '\n'), label)
+    const source = readFileSync(join(dir, entry.patch), 'utf8')
+    const sections = entry.patch.endsWith('.json') ? JSON.parse(source) : parsePatch(source.replaceAll('\r\n', '\n'), label)
     const named = entry.files.map(file => `${file.package}/${file.file}`)
-    if (sections.length !== named.length || sections.some(section => !named.includes(section.path))) throw new Error(`${label} changes ${sections.map(section => section.path).join(', ')}, but patches.json lists ${named.join(', ')}`)
+    if (sections.length !== named.length || named.some(name => sections.filter(section => section.path === name).length !== 1)) throw new Error(`${label} changes ${sections.map(section => section.path).join(', ')}, but patches.json lists ${named.join(', ')}`)
     for (const file of entry.files) {
       const name = `${file.package}/${file.file}`
       const version = readJson(join(nodeModules, ...file.package.split('/'), 'package.json')).version
@@ -92,7 +111,10 @@ export function patchRuntime(nodeModules, dir, { versions = true, write = true }
       const hash = sha256(text)
       if (hash === file.after) { results.push({ name, path, text, state: 'already patched' }); continue }
       if (hash !== file.before) throw new Error(`${label}: ${name} has sha256 ${hash}, neither the ${file.before} it was made against nor its result`)
-      const patched = applyHunks(text, sections.find(section => section.path === name).hunks, `${label}: ${name}`)
+      const section = sections.find(section => section.path === name)
+      const patched = entry.patch.endsWith('.json')
+        ? applySplices(text, section.splices, `${label}: ${name}`)
+        : applyHunks(text, section.hunks, `${label}: ${name}`)
       if (sha256(patched) !== file.after) throw new Error(`${label}: ${name} patched to sha256 ${sha256(patched)}, not ${file.after}`)
       results.push({ name, path, text: patched, state: 'patched' })
     }

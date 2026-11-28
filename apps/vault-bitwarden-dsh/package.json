@@ -1,0 +1,38 @@
+{
+  "name": "@automagik/vault-bitwarden-dsh",
+  "version": "3.178.5",
+  "description": "Connect a Bitwarden account and import selected vault fields.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "carrier.js",
+  "exports": {
+    ".": "./carrier.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "carrier.js",
+    "cordis.patch.yml",
+    "locale/",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.2 <0.3.0-0",
+    "node": ">=24.9"
+  },
+  "peerDependencies": {
+    "@automagik/vault-dsh": "*"
+  },
+  "peerDependenciesMeta": {
+    "@automagik/vault-dsh": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -92,7 +92,7 @@ const MAX_ROLE_COUNT = 200;
 // attach no tarball of any and its lane names none. Whoever installed one keeps it.
 /** Released tarballs listed in plugins.json and omitted from desktop builds, profiles and lane readers. */
 export const SERVER_PLUGINS = ['multiuser-dsh'];
-const PLUGINS = ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-dsh', 'welcome-dsh'];
+const PLUGINS = ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-dsh', 'vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'welcome-dsh'];
 const PROFILE = 'apps/desktop/profile/package.json';
 // The add-ons the desktop profile pins that the lane carries too, so a pin move is a patch: each
 // a reviewed fork with no dependencies of its own (its folder alone is the add-on) that declares

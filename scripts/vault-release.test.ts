@@ -12,7 +12,7 @@ const root = resolve(import.meta.dir, '..');
 const vault = '@automagik/vault-dsh';
 const revision = 'a'.repeat(40);
 
-test('Vault ships an archive, appears in the desktop lane and is verified without becoming a server default', () => {
+test('Vault ships an archive, appears in the desktop lane and is installed OFF among the server defaults', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vault-release-'));
   try {
     const folder = CHECKOUT_PACKAGES[vault];
@@ -43,7 +43,9 @@ test('Vault ships an archive, appears in the desktop lane and is verified withou
     const verified = verifyCheckoutDirectory(dir, options);
     expect(verified.assets.has(file)).toBe(true);
     expect(Object.keys(verified.plugins).sort()).toEqual([...DEFAULT_PACKAGES].sort());
-    expect(verified.plugins).not.toHaveProperty(vault);
+    expect(Object.keys(verified.plugins)).toHaveLength(7);
+    expect(verified.plugins).toHaveProperty(vault);
+    expect(JSON.parse(readFileSync(join(root, 'server/profile/package.json'), 'utf8')).dsh.profile.bundles).not.toContain(vault);
     writeFileSync(join(dir, file), Buffer.alloc(archive.length));
     expect(() => verifyCheckoutDirectory(dir, options)).toThrow();
   } finally { rmSync(dir, { recursive: true, force: true }); }

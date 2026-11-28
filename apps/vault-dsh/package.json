@@ -27,11 +27,13 @@
     "./bitwarden/locale/*": "./providers/bitwarden/locale/*",
     "./bitwarden-secrets": "./providers/bitwarden-secrets.js",
     "./bitwarden-secrets/locale/*": "./providers/bitwarden-secrets/locale/*",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
     "providers/",
+    "locale/",
     "src/",
     "cordis.patch.yml",
     "README.md",

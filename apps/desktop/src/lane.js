@@ -49,7 +49,7 @@ export const LANE_URL = 'https://github.com/automagik-si/automagik/releases/down
 // no more than this: a dependency whose package folder was found from the plugin's folder before
 // the swap is still found after it, or the swap is undone (lostDependencies). What a carried
 // package holds is not looked at again: it is a copy of the one that worked.
-export const AUTOMAGIK_PLUGINS = Object.freeze(['@automagik/bots-dsh', '@automagik/welcome-dsh', '@automagik/acp-dsh', '@automagik/locale-pt-br-dsh', '@automagik/vault-dsh'])
+export const AUTOMAGIK_PLUGINS = Object.freeze(['@automagik/bots-dsh', '@automagik/welcome-dsh', '@automagik/acp-dsh', '@automagik/locale-pt-br-dsh', '@automagik/vault-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh'])
 export const PUBLISHERS = Object.freeze([
   { publisher: 'automagik', url: LANE_URL, keys: LANE_KEYS.automagik, sameLine: true, plugins: AUTOMAGIK_PLUGINS },
   { publisher: 'genie', url: 'https://raw.githubusercontent.com/automagik-si/genie/lane/lane.json', keys: LANE_KEYS.genie, sameLine: false, plugins: ['@automagik/genie-dsh'] },

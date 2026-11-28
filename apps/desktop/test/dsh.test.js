@@ -320,11 +320,12 @@ test('a profile without node_modules yet still gets the store, and the layout fo
 test('the shipped profile bundles the Bot team first, Omni\'s plugins, the welcome, ACP agents and the plugin market, and switches DSH\'s own onboarding off', () => {
   const profile = JSON.parse(readFileSync(new URL('../profile/package.json', import.meta.url), 'utf8'))
   // ACP agents (RFC 0003) are on by default here: Claude Code and Codex as models when their CLIs are installed.
-  const omni = ['@automagik/bots-dsh', '@automagik/omni-channels-dsh', '@automagik/omni-canvas-dsh', '@automagik/welcome-dsh', '@automagik/acp-dsh', '@automagik/vault-dsh']
+  const omni = ['@automagik/bots-dsh', '@automagik/omni-channels-dsh', '@automagik/omni-canvas-dsh', '@automagik/welcome-dsh', '@automagik/acp-dsh']
+  const vaults = ['@automagik/vault-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh']
   // Omni's plugins first, then the add-ons that connect AI subscriptions, each a reviewed fork at
   // a pinned commit (the build checks it holds the version addonVersions names), bundled after.
   const addons = Object.keys(profile.omni.addonVersions)
-  assert.deepEqual(Object.keys(profile.dependencies), [...omni, ...addons])
+  assert.deepEqual(Object.keys(profile.dependencies), [...omni, ...vaults, ...addons])
   for (const name of addons) assert.match(profile.dependencies[name], /^github:automagik-genie\/[\w.-]+#[0-9a-f]{40}$/)
   assert.deepEqual(profile.dsh.profile.bundles.filter(name => name.startsWith('@automagik/')), omni)
   assert.deepEqual(profile.dsh.profile.bundles.slice(-addons.length), addons)
@@ -338,6 +339,29 @@ test('the shipped profile bundles the Bot team first, Omni\'s plugins, the welco
   assert.match(patch, /^- id: plugin-market\n {2}config:\n {4}indexes:\n {6}- https:\/\/raw\.githubusercontent\.com\/automagik-si\/dsh-marketplace\/main\/index\.json$/m)
   // Omni's dsh-subscriptions has no local-Ollama fallback to switch off.
   assert.doesNotMatch(patch, /ollamaFallback/)
+})
+
+test('a desktop update installs missing vault packages OFF and keeps genuine selections', () => {
+  const vault = '@automagik/vault-dsh'
+  const bitwarden = '@automagik/vault-bitwarden-dsh'
+  const secrets = '@automagik/vault-bitwarden-secrets-dsh'
+  const unrelated = '@example/ordinary'
+  const shipped = JSON.parse(readFileSync(new URL('../profile/package.json', import.meta.url), 'utf8'))
+  for (const { dependencies, bundles, kept } of [
+    { dependencies: {}, bundles: [vault], kept: [] },
+    { dependencies: { [vault]: 'file:vendor/old-vault.tgz' }, bundles: [], kept: [] },
+    { dependencies: { [vault]: '1.0.0', [bitwarden]: '1.0.0', [secrets]: '1.0.0' },
+      bundles: [vault, secrets], kept: [vault, secrets] },
+  ]) {
+    const user = {
+      dependencies: { [unrelated]: '1.0.0', ...dependencies },
+      dsh: { profile: { bundles: [unrelated, ...bundles] } },
+    }
+    const merged = JSON.parse(mergeProfilePackage(user, shipped))
+    for (const name of [vault, bitwarden, secrets]) assert.equal(merged.dependencies[name], shipped.dependencies[name])
+    assert.equal(merged.dependencies[unrelated], '1.0.0')
+    assert.deepEqual(merged.dsh.profile.bundles, [...shipped.dsh.profile.bundles, unrelated, ...kept])
+  }
 })
 
 test('the launch URL is read from dsh\'s output, only for the port it was given', () => {

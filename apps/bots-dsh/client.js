@@ -33973,7 +33973,10 @@ var PLUGIN_NAMES = {
   "@automagik/welcome-dsh": () => t("Welcome"),
   "@automagik/acp-dsh": () => t("ACP agents"),
   "@automagik/genie-dsh": () => "Genie",
-  "@automagik/locale-pt-br-dsh": () => "Português (Brasil)"
+  "@automagik/locale-pt-br-dsh": () => "Português (Brasil)",
+  "@automagik/vault-dsh": () => "Vault",
+  "@automagik/vault-bitwarden-dsh": () => "Bitwarden",
+  "@automagik/vault-bitwarden-secrets-dsh": () => "Bitwarden Secrets Manager"
 };
 function pluginName(name) {
   return PLUGIN_NAMES[name]?.() ?? String(name ?? "").replace(/^@[^/]+\//, "");

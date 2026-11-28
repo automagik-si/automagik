@@ -1,6 +1,6 @@
 import { compareVersions } from '../lane-verify.js'
 
-export const PLUGINS = ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-dsh', 'welcome-dsh'].map(name => `@automagik/${name}`)
+export const PLUGINS = ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-dsh', 'vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'welcome-dsh'].map(name => `@automagik/${name}`)
 export const isLaneVersion = value => typeof value === 'string' && value.trim() === value && compareVersions(value, value) === 0
 
 // The saved check proves exact equality. Only the signed release identity crosses to the supervisor.

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { INDEX_PATH, LEGACY_REPO_URL, REPO_URL, REPO_URLS, VETTED, checkIndex, pinIndex, unlisted } from './marketplace';
 import { pluginNames } from './release-plugins';
 
+const providers = ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh'];
 const repoDir = join(import.meta.dir, '..');
 const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
 const team = JSON.parse(readFileSync(join(repoDir, 'apps/bots-dsh/package.json'), 'utf8'));
@@ -24,7 +25,7 @@ describe('market index', () => {
     // A plugin not released yet is listed by its first release's pin, from its automagik.market.
     for (const name of pluginNames().filter((name) => !listed.includes(name))) {
       const manifest = JSON.parse(readFileSync(join(repoDir, 'apps', name.replace('@automagik/', ''), 'package.json'), 'utf8'));
-      if (!manifest.dsh) {
+      if (!manifest.dsh || providers.includes(name)) {
         expect(manifest.automagik?.market).toBeUndefined();
         continue;
       }
@@ -34,6 +35,10 @@ describe('market index', () => {
       expect(Object.keys(index.metadata.categories)).toContain(market.category);
     }
     expect(listed.filter((name: string) => !pluginNames().includes(name))).toEqual([]);
+    for (const name of providers) {
+      expect(unlisted(name)).toBe(true);
+      expect(index.plugins.some((plugin: IndexPlugin) => plugin.name === name)).toBe(false);
+    }
     for (const plugin of ours) {
       for (const entry of plugin.versions) {
         expect(REPO_URLS).toContain(entry.source.url);
@@ -71,8 +76,9 @@ describe('market index', () => {
     for (const name of pluginNames()) {
       const folder = join(repoDir, 'apps', name.replace('@automagik/', ''));
       const range = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')).engines?.dsh;
-      const tested = JSON.parse(readFileSync(join(folder, 'dev/harness/package.json'), 'utf8')).dependencies['@deepseek-ai/dsh'];
       expect(typeof range).toBe('string');
+      if (providers.includes(name)) continue;
+      const tested = JSON.parse(readFileSync(join(folder, 'dev/harness/package.json'), 'utf8')).dependencies['@deepseek-ai/dsh'];
       expect(Bun.semver.satisfies(tested, range)).toBe(true);
     }
   });

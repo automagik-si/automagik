@@ -90,6 +90,8 @@ Automagik's plugins for [DeepSeek Harness](https://github.com/deepseek-ai/deepse
 | [`apps/locale-pt-br-dsh`](apps/locale-pt-br-dsh/README.md) | `@automagik/locale-pt-br-dsh` | Português: the Bot team's Brazilian Portuguese under DSH's own Portuguese entry. Adds no language of its own, so Settings › General › Language keeps one Portuguese row; a pt-BR choice saved by an older pack moves to DSH's pt. |
 | [`apps/multiuser-dsh`](apps/multiuser-dsh/README.md) | `@automagik/multiuser-dsh` | Server-side caller admission and attribution for gated workspaces (RFC 0038). |
 | [`apps/vault-dsh`](apps/vault-dsh/README.md) | `@automagik/vault-dsh` | Bitwarden fields for approved Bot commands, with unlock and mapping in Settings › Secrets (RFC 0034). |
+| [`apps/vault-bitwarden-dsh`](apps/vault-bitwarden-dsh/README.md) | `@automagik/vault-bitwarden-dsh` | Bitwarden import into Vault. |
+| [`apps/vault-bitwarden-secrets-dsh`](apps/vault-bitwarden-secrets-dsh/README.md) | `@automagik/vault-bitwarden-secrets-dsh` | Bitwarden Secrets Manager import into Vault. |
 | [`apps/desktop`](apps/desktop/README.md) | (the app) | The Automagik desktop app: DSH of its own with the Bot team, the welcome and Omni's channels and canvases. `omni desktop` opens it with Omni preloaded, `genie desktop` with Genie. |
 
 Omni's own plugins (its channels and canvases) live with Omni, in [automagik-si/omni](https://github.com/automagik-si/omni) (`apps/omni-channels-dsh`, `apps/omni-canvas-dsh`), and carry Omni's version.

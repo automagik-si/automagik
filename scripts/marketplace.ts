@@ -42,7 +42,8 @@ export const VETTED = [
  * A name the index never lists: Unfold's, which only Unfold's own instance carries and Unfold's
  * own repository publishes (RFC 0020). A name guard, so the index never offers a second source.
  */
-export const unlisted = (name: string) => name.startsWith('@automagik/unfold-');
+export const unlisted = (name: string) => name.startsWith('@automagik/unfold-')
+  || ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh'].includes(name);
 
 interface GitSource {
   type: 'git';

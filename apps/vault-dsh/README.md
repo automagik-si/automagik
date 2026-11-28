@@ -1,5 +1,7 @@
 # Vault for DeepSeek Harness
 
+Vault provides the encrypted store. Bitwarden and Bitwarden Secrets Manager are separate plugins that connect to it. In Automagik, turn on Vault before choosing a provider in Settings → Plugins.
+
 Install and enable `@automagik/vault-dsh` from the Automagik market. Install Bitwarden CLI
 2026.10.1 or a later 2026.10 patch separately and sign in on the host. For Vaultwarden or a
 self-hosted Bitwarden server, set the server with `bw config server` before signing in.

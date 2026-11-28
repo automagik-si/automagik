@@ -14,11 +14,18 @@ import { fakeSpawn } from './fixtures/bws.mjs'
 import { runBws } from '../src/bws/run.js'
 
 test('a real core runs with both providers off and only Secrets Manager can register', async t => {
-  const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
   const profile = JSON.parse(readFileSync(new URL('../../desktop/profile/package.json', import.meta.url), 'utf8'))
-  assert.equal(profile.dsh.profile.bundles.includes('@automagik/vault-dsh'), true)
-  assert.match(patch, /id: vault-bitwarden\s+name: .*\/bitwarden'\s+disabled: true/)
-  assert.match(patch, /id: vault-bitwarden-secrets\s+name: .*\/bitwarden-secrets'\s+disabled: true/)
+  assert.ok(Object.hasOwn(profile.dependencies, '@automagik/vault-dsh'))
+  assert.equal(profile.dsh.profile.bundles.includes('@automagik/vault-dsh'), false)
+  for (const id of ['vault-bitwarden', 'vault-bitwarden-secrets']) {
+    const name = `@automagik/${id}-dsh`
+    assert.ok(Object.hasOwn(profile.dependencies, name))
+    assert.equal(profile.dsh.profile.bundles.includes(name), false)
+    const patch = readFileSync(new URL(`../../${id}-dsh/cordis.patch.yml`, import.meta.url), 'utf8')
+    assert.equal(patch, `- insert:\n    - id: ${id}\n      name: '${name}'\n`)
+  }
+  const locale = JSON.parse(readFileSync(new URL('../locale/en.json', import.meta.url), 'utf8'))
+  assert.equal(locale.meta.title, 'Vault')
   assert.deepEqual(bitwarden.inject, ['secretSources'])
   assert.deepEqual(secretsManager.inject, ['secretSources'])
   const ctx = new Context()

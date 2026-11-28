@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { PLUGINS, acceptsHarness, pinPatchVersions, pinRange, pinRuntime, rangeFor } from '../scripts/follow-dsh.mjs'
+import { HARNESSLESS, PLUGINS, acceptsHarness, pinPatchVersions, pinRange, pinRuntime, rangeFor } from '../scripts/follow-dsh.mjs'
 
 const runtime = { name: 'omni-desktop-runtime', private: true, dependencies: { '@deepseek-ai/dsh': '0.2.1-rc.2', pnpm: '10.34.6' } }
 
@@ -35,7 +35,8 @@ test('a plugin tested on a dsh declares it up to the next minor, its prereleases
 test('the plugins it moves are the ones that declare the range, and their range is the one it writes', () => {
   for (const name of PLUGINS) {
     const manifest = JSON.parse(readFileSync(new URL(`../../${name}/package.json`, import.meta.url), 'utf8'))
-    const tested = JSON.parse(readFileSync(new URL(`../../${name}/dev/harness/package.json`, import.meta.url), 'utf8')).dependencies['@deepseek-ai/dsh']
+    const harness = HARNESSLESS.includes(name) ? 'vault-dsh' : name
+    const tested = JSON.parse(readFileSync(new URL(`../../${harness}/dev/harness/package.json`, import.meta.url), 'utf8')).dependencies['@deepseek-ai/dsh']
     assert.equal(manifest.engines?.dsh, rangeFor(tested), name)
   }
 })
@@ -138,10 +139,11 @@ test('all runtime patch version guards track the desktop DSH pin', () => {
 })
 
 test('all shipped plugin harnesses track the exact desktop DSH pin', () => {
-  assert.deepEqual([...PLUGINS].sort(), ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-dsh', 'welcome-dsh'])
+  assert.deepEqual([...PLUGINS].sort(), ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'vault-dsh', 'welcome-dsh'])
   const pinned = JSON.parse(readFileSync(new URL('../runtime/package.json', import.meta.url), 'utf8')).dependencies['@deepseek-ai/dsh']
   for (const name of PLUGINS) {
-    const tested = JSON.parse(readFileSync(new URL(`../../${name}/dev/harness/package.json`, import.meta.url), 'utf8')).dependencies['@deepseek-ai/dsh']
+    const harness = HARNESSLESS.includes(name) ? 'vault-dsh' : name
+    const tested = JSON.parse(readFileSync(new URL(`../../${harness}/dev/harness/package.json`, import.meta.url), 'utf8')).dependencies['@deepseek-ai/dsh']
     assert.equal(tested, pinned, name)
   }
 })
