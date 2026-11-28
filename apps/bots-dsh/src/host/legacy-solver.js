@@ -180,7 +180,9 @@ export function planSolverMigration(state, { attachedAt, version = ORCHESTRATOR_
     const inputs = { roles: bot.roles, waitingRole: bot.waitingRole, instructions: bot.instructions, role: bot.role }
     const source = createHash('sha256').update(JSON.stringify(inputs)).digest('hex')
     let reason
-    if (orchestrators.length > 1 || orchestrators.some(({ pin }) => !registryAttachment(pin))) {
+    if (Object.hasOwn(bot, 'roles') && !Array.isArray(bot.roles)) {
+      reason = 'solver-shape'
+    } else if (orchestrators.length > 1 || orchestrators.some(({ pin }) => !registryAttachment(pin))) {
       reason = 'orchestrator-ambiguous'
     } else if (solver.some(({ pin }) => Object.hasOwn(pin, 'source') || !attachedRoles({ roles: [pin] }).length)) {
       reason = 'solver-shape'

@@ -19,7 +19,7 @@ test('early import waits for a live no-RUN trial to commit, even after a healthy
   const profileDir = join(root, 'dsh', 'profiles', 'web')
   mkdirSync(profileDir, { recursive: true })
   mkdirSync(from)
-  const source = rosterBytes(2)
+  const source = rosterBytes(2, { roles: [pins.voice] })
   writeFileSync(join(from, 'state.json'), source)
   const store = prepareStore(profileDir)
   const bootId = 'fixture-import-boot'

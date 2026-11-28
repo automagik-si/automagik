@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
@@ -9,6 +9,8 @@ import { format as formatLog } from 'node:util'
 import { createRuntime } from '../index.js'
 import { isWrittenSolverMethod, planSolverMigration } from '../src/host/legacy-solver.js'
 import plugin from '../package.json' with { type: 'json' }
+import { prepareStore, writeJsonAtomic } from '../src/host/self-update.js'
+import { effectiveRoleIds } from '../src/shared/roles.js'
 import { install as installStore, stateFormatProblem } from '../src/host/store.js'
 import { fakeContext } from './fake-ctx.js'
 import { activationIds, rosterBytes, scratch } from './fixtures/w1-format-profile.mjs'
@@ -730,3 +732,164 @@ test('retry after a version bump backs up the original bytes under the new versi
   assert.deepEqual(readFileSync(next), original)
   assert.deepEqual(readFileSync(old), original)
 })
+
+test('early Solver import stages only after the live trial commits', async t => {
+  const root = scratch(t)
+  const home = join(root, 'dest')
+  const from = join(root, 'source')
+  const profileDir = join(root, 'dsh', 'profiles', 'web')
+  mkdirSync(profileDir, { recursive: true })
+  mkdirSync(from)
+  const source = rosterBytes(2)
+  writeFileSync(join(from, 'state.json'), source)
+  const store = prepareStore(profileDir)
+  const bootId = 'fixture-import-boot'
+  const runId = 'fixture-import-run'
+  const stamp = new Date().toISOString()
+  const env = {
+    AUTOMAGIK_BOTS_HOME: home, AUTOMAGIK_SUPERVISOR_BOOT: bootId, AUTOMAGIK_SUPERVISOR_VERSION: '3.178.8',
+    AUTOMAGIK_SUPERVISOR_RUN: undefined,
+  }
+  for (const [key, value] of Object.entries(env)) {
+    const before = process.env[key]
+    t.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before })
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  const write = (name, data) => writeJsonAtomic(join(store, name), { version: 1, ...data }, { profileDir })
+  const run = { bootId, runId, from: '3.178.5', to: '3.178.8', sequence: 23, startedAt: stamp, updatedAt: stamp }
+  write('supervisor.json', { bootId, runId })
+  write('state.json', { ...run, phase: 'health', reason: null })
+  const ctx = fakeContext({ services: { profileContext: { dir: profileDir } } })
+  t.after(() => ctx.dispose())
+  const rt = createRuntime(ctx, { home, importHome: from })
+  await rt.load()
+  assert.equal(rt.updateHold.closed, true)
+  assert.equal(rt.teamHealth().present, false)
+  assert.equal(existsSync(rt.statePath), false)
+  assert.deepEqual(existsSync(home) ? backupsIn(home) : [], [])
+  assert.equal(existsSync(join(home, 'connector-key')), false)
+  write('state.json', { ...run, phase: 'healthy', reason: 'health-check-finished' })
+  await rt.committedUpdate()
+  assert.equal(existsSync(rt.statePath), false)
+  assert.deepEqual(existsSync(home) ? backupsIn(home) : [], [])
+  write('current.json', { live: { version: run.to, sequence: run.sequence },
+    kept: { version: run.from }, lastSequence: run.sequence })
+  await rt.committedUpdate()
+  const stagedBytes = readFileSync(rt.statePath)
+  const stage = JSON.parse(stagedBytes)
+  assert.equal(stage.version, 4)
+  assert.deepEqual(stage.stateActivations, [stageId])
+  assert.deepEqual(stage.bots, JSON.parse(source).bots)
+  assert.deepEqual(backupsIn(home), [backupFile])
+  const backup = join(home, backupFile)
+  assert.deepEqual(readFileSync(backup), source)
+  if (process.platform !== 'win32') assert.equal(statSync(backup).mode & 0o777, 0o600)
+  assert.deepEqual(stage.solverMigrationV1.bots.map(({ id, status }) => [id, status]), [['a', 'ready']])
+  writeFileSync(join(from, 'state.json'), rosterBytes(2, { roles: [] }))
+  await rt.committedUpdate()
+  assert.deepEqual(readFileSync(rt.statePath), stagedBytes)
+  assert.deepEqual(backupsIn(home), [backupFile])
+  assert.deepEqual(readFileSync(backup), source)
+})
+
+test('present malformed roles hold, while absent roles remain eligible', async t => {
+  const raw = JSON.parse(rosterBytes(2))
+  raw.bots.a.roles = { future: ['preserve exactly'] }
+  raw.bots.a.waitingRole = { id: 'solver' }
+  raw.bots.b.waitingRole = { id: 'solver' }
+  const bytes = Buffer.from(JSON.stringify(raw))
+  const f = fixture(t, bytes)
+  const { rt } = f.open()
+  await rt.load()
+  const [held, ready] = f.saved().solverMigrationV1.bots
+  assert.deepEqual(held, { id: 'a', source: held.source, status: 'held', reason: 'solver-shape' })
+  assert.equal(ready.status, 'ready')
+  assert.deepEqual(f.saved().bots.a.roles, raw.bots.a.roles)
+  assert.deepEqual(rt.botOf('a').roles, raw.bots.a.roles)
+  assert.deepEqual(ready.roles[0].grants, [])
+  assert.equal(Object.hasOwn(f.saved().bots.b, 'roles'), false)
+  assert.deepEqual(readFileSync(join(f.home, backupFile)), bytes)
+})
+
+for (const roles of ['future-shape', { future: true }, null]) {
+  test(`planner holds the qualifying present ${JSON.stringify(roles)} roles shape`, () => {
+    const bot = { roles, waitingRole: { id: 'solver' } }
+    const [hold] = planSolverMigration({ bots: { a: bot } }, { attachedAt }).bots
+    assert.deepEqual(hold, { id: 'a', source: hold.source, status: 'held', reason: 'solver-shape' })
+  })
+}
+
+test('an exact written method qualifies a Bot with malformed roles for a hold', () => {
+  const history = JSON.parse(readFileSync(new URL('./fixtures/solver-method-history.json', import.meta.url)))
+  const [hold] = planSolverMigration({
+    bots: { a: { roles: null, instructions: history.fresh.combined } },
+  }, { attachedAt }).bots
+  assert.equal(hold.status, 'held')
+  assert.equal(hold.reason, 'solver-shape')
+})
+
+test('a malformed roles hold alone leaves the roster bytes and backup directory unchanged', async t => {
+  const raw = JSON.parse(rosterBytes(2))
+  raw.bots.a.roles = null
+  raw.bots.a.waitingRole = { id: 'solver' }
+  const source = Buffer.from(JSON.stringify(raw))
+  const f = fixture(t, source)
+  const { rt, warnings } = f.open()
+  await rt.load()
+  assert.ok(warnings.some(line => /Solver staging held for Bot a: solver-shape/.test(line)))
+  assert.equal(rt.botOf('a').roles, null)
+  assert.equal(rt.state.solverMigrationV1, undefined)
+  assert.deepEqual(readFileSync(f.path), source)
+  assert.deepEqual(backupsIn(f.home), [])
+})
+
+for (const format of [0, 1, 2, 3]) {
+  test(`steady format ${format} stages, saves, detaches and reopens with exact backups`, async t => {
+    const source = rosterBytes(format)
+    const original = JSON.parse(source)
+    const f = fixture(t, source)
+    const first = f.open()
+    await first.rt.load()
+    const stage = f.saved()
+    const expected = format === 3 ? 5 : 4
+    assert.equal(stage.version, expected)
+    assert.equal(stage.revision, original.revision + 1)
+    assert.deepEqual(stage.stateActivations, [stageId])
+    const base = join(f.home, backupFile)
+    assert.deepEqual(readFileSync(base), source)
+    if (process.platform !== 'win32') assert.equal(statSync(base).mode & 0o777, 0o600)
+    assert.equal(first.rt.readOnly(), undefined)
+    assert.equal(first.rt.hasCommittedRole('a', 'solver'), true)
+    assert.equal(first.rt.hasRole('a', 'orchestrator'), false)
+    assert.equal(first.rt.roleRuntime.grantOf('a', 'task-start'), undefined)
+    assert.deepEqual(effectiveRoleIds(first.rt.botOf('b'), first.rt.state.prefs), ['genie'])
+    assert.equal(await first.rt.save({ required: true, durable: true }), true)
+    assert.equal(f.saved().version, expected)
+    assert.deepEqual(f.saved().solverMigrationV1, stage.solverMigrationV1)
+    assert.deepEqual(f.saved().connectors, original.connectors)
+    await first.rt.detachRole('b')
+    assert.deepEqual(f.saved().bots.b.roles, [])
+    await first.rt.detachRole('a')
+    const detached = f.saved()
+    assert.deepEqual(detached.bots.a.roles, [])
+    assert.equal(detached.bots.a.reviewGuard, true)
+    assert.equal(detached.version, expected)
+    assert.deepEqual(detached.stateActivations, [stageId])
+    assert.deepEqual(detached.connectors, original.connectors)
+    const preimage = readFileSync(f.path)
+    await first.close()
+
+    const fresh = f.open()
+    await fresh.rt.load()
+    const reopened = f.saved()
+    const digest = createHash('sha256').update(preimage).digest('hex')
+    const next = backupFile + '-' + digest
+    assert.deepEqual(reopened.solverMigrationV1.bots, [])
+    assert.deepEqual(reopened.stateActivations, [stageId])
+    assert.equal(reopened.version, expected)
+    assert.deepEqual(readFileSync(join(f.home, next)), preimage)
+    assert.deepEqual(readFileSync(base), source)
+    assert.deepEqual(backupsIn(f.home).sort(), [backupFile, next])
+  })
+}

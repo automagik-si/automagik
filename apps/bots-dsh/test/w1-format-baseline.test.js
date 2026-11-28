@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { format as formatLog } from 'node:util'
 import { createRuntime } from '../index.js'
 import * as roles from '../src/shared/roles.js'
 import { fakeContext } from './fake-ctx.js'
@@ -11,12 +12,19 @@ const plugin = fileURLToPath(new URL('../', import.meta.url))
 const installedRunner = 'test/fixtures/w1-format-installed.mjs'
 const { legacy } = readFormatContract(plugin)
 
-async function withCheckoutHost(_plugin, home, check) {
+async function withCheckoutHost(_plugin, home, check, { held = false } = {}) {
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home, diagnosticsFile: false, github: false })
+  const warnings = []
+  if (held) {
+    rt.stateWriteProof = () => 'held'
+    ctx.logger.warn = (...args) => warnings.push(formatLog(...args))
+  }
   try {
     await rt.load()
+    if (held) assert.ok(warnings.some(line => /^ds-bot: Solver stage was not committed: .*after the update commits/.test(line)))
     await check(rt, roles)
+    if (held) assert.equal(warnings.some(line => /Solver staging held for Bot/.test(line)), false)
   } finally {
     rt.dispose()
     await ctx.dispose()
@@ -32,7 +40,9 @@ for (const cell of legacyCells) {
 
 for (const format of [0, 1, 2, 3]) {
   test('legacy single pin and explicit Genie detach survive format ' + format,
-    t => assertCleanCell(t, plugin, format, { host: withCheckoutHost, legacy }))
+    t => assertCleanCell(t, plugin, format, {
+      host: (...args) => withCheckoutHost(...args, { held: true }), legacy,
+    }))
 }
 
 for (const [from, to] of rollbackCells) {
