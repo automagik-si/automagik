@@ -5,7 +5,7 @@ import {
   chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { createRoleCatalog } from '../apps/bots-dsh/src/host/role-catalog.js';
 import { createRolePackages } from '../apps/bots-dsh/src/host/role-package.js';
@@ -40,7 +40,9 @@ function scratch() {
 function copy(root: string, path: string) {
   const dest = join(root, path);
   mkdirSync(dirname(dest), { recursive: true });
-  cpSync(join(ROOT, path), dest, { recursive: true });
+  // npm excludes dependency trees from the archive. Keep local harness
+  // installs and disposable packages outside the scratch packing fixture.
+  cpSync(join(ROOT, path), dest, { recursive: true, filter: source => basename(source) !== 'node_modules' });
 }
 
 function put(root: string, path: string, bytes: string | Buffer) {
@@ -87,7 +89,7 @@ function repo() {
     'scripts/lane.ts', 'scripts/role-pack.ts', 'scripts/version.ts', 'am/part.json', 'meter/usagemeter/part.json',
     ...['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', 'welcome-dsh'].map(plugin => 'apps/' + plugin + '/package.json'),
     ...['role-catalog.js', 'role-keys.json', 'role-package.js', 'role-tar.js', 'refusal.js', 'bounded-get.js', 'no-runner.js', 'bundled-roles.js', 'bundled-roles.json', 'lane-verify.js'].map(file => PLUGIN + '/src/host/' + file),
-    PLUGIN + '/src/shared/roles.js', PLUGIN + '/src/shared/solver-method.js',
+    PLUGIN + '/src/shared/roles.js', PLUGIN + '/src/shared/solver-method.js', PLUGIN + '/src/shared/windows-names.js',
   ]) copy(root, path);
   put(root, '.gitignore', '/out/\n/' + PLUGIN + '/src/host/bundled-roles.json\n');
   git(root, 'init', '-q');
@@ -600,6 +602,17 @@ test('the real npm plugin tarball has no roles source paths', () => {
     expect(tarballs).toHaveLength(1);
     const paths = ok(run(root, 'tar', '-tzf', tarballs[0])).trim().split('\n');
     expect(paths).toContain('package/src/host/role-package.js');
+    const windowsNames = 'src/shared/windows-names.js';
+    expect(paths).toContain('package/' + windowsNames);
+    expect(ok(run(root, 'tar', '-xzOf', tarballs[0], 'package/' + windowsNames)))
+      .toBe(readFileSync(join(ROOT, PLUGIN, windowsNames), 'utf8'));
+    const host = 'package/src/host/';
+    const inventory = JSON.parse(ok(run(root, 'tar', '-xzOf', tarballs[0], host + 'supervisor/files.json'))) as string[];
+    expect(inventory).toContain('state-format.js');
+    for (const file of [...inventory, 'update-contract.json']) {
+      expect(paths).toContain(host + file);
+      expect(ok(run(root, 'tar', '-xzOf', tarballs[0], host + file))).toBe(readFileSync(join(ROOT, PLUGIN, 'src/host', file), 'utf8'));
+    }
     expect(paths.filter(path => path.startsWith('package/roles/')).sort()).toEqual([
       'package/roles/solver/prompt.md',
       'package/roles/solver/role.json',
@@ -698,7 +711,7 @@ test('a plugin upgrade keeps unchanged role pins attachable and flags byte-chang
         'host/bundled-roles.js', 'host/bundled-roles.json', 'host/lane-verify.js', 'host/session-route.js', 'host/solver-progress.js',
         'host/solver-check-command.js', 'shared/solver-agent.js', 'shared/solver-model.js',
         'shared/review-guard.js', 'shared/review-mark.js', 'shared/native-tools.js', 'shared/permission-levels.js',
-        'shared/roles.js', 'shared/solver-method.js', 'shared/routes.js', 'shared/machine-reservations.js', 'shared/own-tools.js', 'client/role-shop.js', 'client/i18n.js',
+        'shared/roles.js', 'shared/solver-method.js', 'shared/windows-names.js', 'shared/routes.js', 'shared/machine-reservations.js', 'shared/own-tools.js', 'client/role-shop.js', 'client/i18n.js',
         'shared/guard-groups.js', 'shared/solver-looks.js',
       ]) {
         put(plugin, 'src/' + file, readFileSync(join(ROOT, PLUGIN, 'src', file)));

@@ -12,13 +12,16 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync,
   readSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
-import { homedir, hostname, uptime } from "node:os";
-import { basename, dirname, isAbsolute, join, relative as relativePath, resolve as resolvePath } from "node:path";
+import { createConnection, createServer } from "node:net";
+import { homedir, hostname, tmpdir, uptime } from "node:os";
+import { basename, dirname, extname, isAbsolute, join, relative as relativePath,
+  resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { hermesPairEnv } from "../hermesPair.js";
 import { actionError } from "../actionError.js";
-import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsReal, readBoundedFile, userCoreSockets } from "../coreSocket.mjs";
+import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsReal,
+  readBoundedFile, realPathPrefix, userCoreSockets } from "../coreSocket.mjs";
 
 import { BOT_LABEL, BOTS_PATH, CHARACTERS, COLOURS, KINDS, MAX_INSTRUCTIONS, OMNI_LOOK, applyBotEdit, checkBots, restartAtOf,
   CATEGORY_ID, PROJECTS_FILE, RANKS, cleanProjectPath, collectProjectMap, crossMemberWarnings, crossMembersOf, defaultLook, descendantsOf, effectiveLead, leadsBackTo, listedProjects, mainBotOf, newBotId, newCategoryId, rateLimitModeOf,
@@ -47,6 +50,10 @@ import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, 
   workLeft, writesWorktree } from "../workers.js";
 import { SESSION_MASK, carriedLabels, maskSession, commandArgv, continueRefusal, contextTokensOf, doomedHelpers, helperArgs, helperCwd, helperPlan, launchChange, ledgerSession, maskedArgv,
   isPaneIdle, keptLaunch, pendingDialog, paneCommand, planText as restartText, rateLimitDialog, rateLimitLine, restartAnswer, restartPlan, sharedFresh, claudeSlug, claudeTranscriptPath, paneSession, restartRefusal, sameSessions, sessionFor, sessionId, sharedFolders, wakeWait } from "../restart.js";
+import {
+  WATCH_RATE_HOLD, watchApi, watchBranch, watchBuildFailed, watchNumber, watchPullRequests,
+  watchRepository, watchRuns, watchSha,
+} from "./watch-forge.mjs";
 import { screenLines } from "../dialog.js";
 import { automaticDelivery, hasRateLimitHold } from "../delivery.mjs";
 export { hasRateLimitHold } from "../delivery.mjs";
@@ -85,6 +92,7 @@ import { paneLogin } from "../loginProbe.js";
 import { DIRECT_LOGIN_PROBLEM, VENDORS, botLoginWords, directLoginVendor, loginLaunchHome, loginLaunchProblem, loginPolicyActive, loginPolicyEnv, loginPolicyForward, loginReadIo, resolveLogin } from "../loginRecord.js";
 import { DocError, docGet } from "../docGet.mjs";
 import { isGuardFolder } from "../hcGuard.mjs";
+import { heldTarget } from "../hcGuard.mjs";
 import { SHARED_ROLES, SHARED_SEND_RANKS } from "../hcGuard.mjs";
 import { isInstalledGuardFolder } from "../hcGuard.mjs";
 import { looksLikeGuardFolder } from "../hcGuard.mjs";
@@ -139,7 +147,9 @@ async function slot(fn) {
 
 /** Runs a program: stderr falls back to the exec error, while rawStderr is the child's output.
  * Code 127 when it isn't there; killed: true when its timeout ended it. */
-export function runProgram(command, args, { cwd, env, timeout = 15000, prepareArgs } = {}) {
+export function runProgram(command, args, {
+  cwd, env, timeout = 15000, killSignal, prepareArgs,
+} = {}) {
   return slot(() => new Promise((done) => {
     const prepared = prepareArgs ? prepareArgs(command, args, env ?? process.env) : args;
     const start = (words) => {
@@ -151,7 +161,8 @@ export function runProgram(command, args, { cwd, env, timeout = 15000, prepareAr
         return true;
       };
       try {
-        child = execFile(command, words, { cwd, env, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+        const options = { cwd, env, timeout, killSignal, maxBuffer: 16 * 1024 * 1024 };
+        child = execFile(command, words, options, (err, stdout, stderr) => {
           if (!err) return done({ code: 0, stdout, stderr, rawStderr: stderr });
           if (originalOnSizeError(err)) return;
           done({ code: err.code === "ENOENT" ? 127 : (typeof err.code === "number" ? err.code : 1), stdout: stdout ?? "", stderr: stderr || String(err.message),
@@ -495,15 +506,64 @@ async function hcReal(args, { timeout, prepareArgs } = {}) {
   return r;
 }
 /**
- * End a pane for a checked CLI verb such as restart or worker kill. The pane's guard or shim
+ * End and remove a pane for a checked CLI verb such as restart or worker kill. The guard or shim
  * allows direct kills only from a project's main bot (#955). If an unvouched guard fails the
  * CLI's kill, explain how to resolve the version skew (#1728).
  */
-async function hcKill(terminal, { timeout } = {}) {
+export async function hcKill(terminal, {
+  timeout, before, kind, core, reason = "finished", children = [], record, deferRemoval = false,
+  say = (line) => report([line]),
+} = {}) {
+  const linked = terminal.includes("/");
+  // A linked core's clock need not agree with ours. Use its live observation instead.
+  if (linked && before === undefined) before = await retirementGet(terminal, timeout).catch(() => null);
+  const started = Date.now();
   const file = realHcPath();
-  const r = await runProgram(hcExecutable(file), ["kill", terminal], { timeout, env: localHcEnv() });
+  const r = await runProgram(hcExecutable(file), ["kill", terminal, "--json"],
+    { timeout, env: localHcEnv() });
   if (r.code === 127) throw new CliError("hc (herdr-core) is not on PATH.");
-  if (r.code === 0 || !file) return r;
+  if (r.code === 0) {
+    let ended = terminalReply(r);
+    if (ended?.state !== "live" && !hasFinishFacts(ended)) {
+      const get = await retirementGet(terminal, timeout).catch(() => null);
+      if (get?.address === (ended?.address ?? before?.address ?? terminal)
+          && (ended?.created_ms == null || ended.created_ms === get.created_ms)
+          && (before?.created_ms == null || before.created_ms === get.created_ms)
+          && (!ended?.state || ended.state === get.state)) {
+        ended = { ...get, reason: ended?.reason ?? get.reason,
+          finished_ms: ended?.finished_ms ?? get.finished_ms,
+          exit_code: ended?.exit_code ?? get.exit_code, signal: ended?.signal ?? get.signal };
+      }
+    }
+    if (ended?.state === "live") {
+      return { ...r, code: 1, stillRunning: true, stderr: `${terminal} is still running.` };
+    }
+    if (!hasFinishFacts(ended)) {
+      // Restart recorded a successful kill even on hc versions that omit the finish facts.
+      if (kind === "seat" && !linked) {
+        const unlogged = appendEnd(endRow({ kind, terminal, core: core ?? await rowCore(),
+          createdMs: before?.created_ms ?? ended?.created_ms, reason }));
+        if (unlogged) say(unlogged);
+      }
+      say(leftListed(terminal));
+      return r;
+    }
+    const ownEnd = ended.reason === "killed"
+      && (!before || before.created_ms === ended.created_ms)
+      && (!before?.address || before.address === ended.address)
+      && (!before?.state || before.state === "live")
+      && (linked ? before?.state === "live" : ended.finished_ms >= started);
+    if (ownEnd) {
+      const options = { timeout, core, reason, record, say };
+      const endSince = linked ? ended.finished_ms : started;
+      const workerOf = kind === "worker" ? before?.labels?.[WORKER_OF_LABEL] : undefined;
+      await removeEndedChildren(children, endSince, { ...options, workerOf });
+      if (!deferRemoval) await removeEndedPane(terminal, ended, { ...options, kind });
+      return { ...r, endSince, endedPane: ended };
+    }
+    return r;
+  }
+  if (!file) return r;
   const dir = dirname(file);
   let real;
   try { real = realpathSync(dir); } catch { return r; }
@@ -511,6 +571,139 @@ async function hcKill(terminal, { timeout } = {}) {
   if ((name !== "guard" && name !== KILL_GUARD_NAME) || !looksLikeGuardFolder(real)) return r;
   const folder = dir === real ? dir : `${dir} (${real})`;
   return { ...r, stderr: `the first hc on this pane's PATH is in ${folder}, a guard folder this am cannot vouch for (another version's copy, or one outside the install); update am and the pack to one version, then restart this pane (#1728)` };
+}
+
+function terminalReply(result) {
+  try { return JSON.parse(result.stdout); } catch { return null; }
+}
+
+async function retirementGet(terminal, timeout) {
+  const r = await hcReal(["get", terminal, "--json"], { timeout });
+  if (r.code === HC_NOT_FOUND && hcErrorKind(r) === "not_found") return null;
+  const get = r.code === 0 && terminalReply(r);
+  if (!get?.address || !get.state) throw new CliError(`couldn't verify ${terminal}`);
+  return get;
+}
+
+const leftListed = (terminal) => `${terminal} was left listed. Run hc rm ${terminal}`;
+
+function hasFinishFacts(pane) {
+  return pane?.state === "finished" && typeof pane.reason === "string"
+    && typeof pane.address === "string" && Number.isSafeInteger(pane.created_ms)
+    && Number.isSafeInteger(pane.finished_ms);
+}
+
+function killedSince(pane, since) {
+  return Number.isSafeInteger(since) && hasFinishFacts(pane) && pane.reason === "killed"
+    && pane.finished_ms >= since;
+}
+
+/** Children can take a moment to finish after the parent. Share one wait across the group. */
+async function removeEndedChildren(children, since, options) {
+  const until = Date.now() + 5000;
+  for (const child of children) {
+    for (;;) {
+      const get = await retirementGet(child.address, options.timeout).catch(() => undefined);
+      if (get === undefined) options.say(`Couldn't verify ${child.address} finished. If it did, run hc rm ${child.address}`);
+      if (!get || get.parent !== child.parent || get.created_ms !== child.created_ms) break;
+      if (get.state === "finished") {
+        if (killedSince(get, since)) {
+          if (options.workerOf && await protectedWorkerChild(child, get, options)) {
+            options.say(`${child.address} was left listed because it belongs to a bot.`);
+          } else {
+            await removeEndedPane(child.address, get, { ...options, kind: child.kind });
+          }
+        }
+        break;
+      }
+      if (Date.now() >= until) break;
+      await later(100);
+    }
+  }
+}
+
+async function protectedWorkerChild(child, pane, { workerOf, core }) {
+  const foreign = (bot) => bot && bot !== workerOf;
+  if (child.kind === "seat" || child.bot || pane.labels?.[BOT_LABEL]
+      || foreign(child.workerOf) || foreign(pane.labels?.[WORKER_OF_LABEL])) return true;
+  const identity = { core, terminal: child.address, created_ms: child.created_ms };
+  const key = launchKey(identity);
+  const cwd = child.cwd ?? pane.cwd;
+  const project = typeof cwd === "string" && isAbsolute(cwd)
+    ? await keyOf(cwd).catch(() => cwd) : null;
+  const homes = new Set([appHome(), appHome({}), child.appHome, launchHomeOf(pane),
+    project && projectAppHomeOf(project)]);
+  try {
+    for (const dir of homes) {
+      if (!dir) continue;
+      const attached = foldAttach(readAttachFile(attachPath(dir)) ?? []).byKey;
+      if (attached.has(attachKey(identity))) return true;
+      if (key && workerLedgerRows(dir).some((row) => row?.event === "start" && row.kind === "worker"
+        && launchKey(row) === key && foreign(row.botId))) return true;
+    }
+    return false;
+  } catch {
+    // An unreadable ledger cannot establish that the descendant is ours.
+    return true;
+  }
+}
+
+/** Save the finish facts before hc forgets the launch. A failed cleanup is advisory. */
+async function removeEndedPane(terminal, ended, { timeout, kind, core, reason, record, say }) {
+  try {
+    const save = record ?? (terminal.includes("/") ? null : recordRetiredPane);
+    if (!Number.isSafeInteger(ended.created_ms)
+        || (save && !await save(terminal, ended, { kind, core, reason, say }))) {
+      say(leftListed(terminal));
+      return;
+    }
+    const current = await retirementGet(terminal, timeout);
+    if (current === null) return;
+    if (current.address !== ended.address || current.created_ms !== ended.created_ms) return;
+    if (current.state !== "finished" || current.finished_ms !== ended.finished_ms || current.reason !== "killed") {
+      say(leftListed(terminal));
+      return;
+    }
+    // Like kill, am already checked the target. Keep the same socket and caller identity,
+    // including a sandbox proxy, and let hc enforce that the target is finished.
+    const r = await hcReal(["rm", terminal, "--json"], { timeout });
+    if (r.code === 0 || (r.code === HC_NOT_FOUND && hcErrorKind(r) === "not_found")) return;
+  } catch { /* Removal is best effort after a successful kill. */ }
+  say(leftListed(terminal));
+}
+
+/** A self-restart's old PTY hangs up the calling CLI, so its last operation needs its own session. */
+export async function retireSelfRestart(terminal, createdMs, core, children) {
+  const pane = await retirementGet(terminal);
+  const self = process.env.HC_TERMINAL_ID;
+  if (!self || !sameLivePane(pane, terminal, createdMs) || ![terminal, pane.name].includes(self)) return;
+  const r = await hcKill(terminal, { before: pane, kind: "seat", core, reason: "replaced", children });
+  if (r.code !== 0) {
+    const warning = `${terminal} wasn't ended. End it with hc kill ${terminal}.`;
+    report([r.stillRunning ? r.stderr : warning]);
+  }
+}
+
+function detachedRetirement(action, args) {
+  const code = `import { ${action} } from ${JSON.stringify(import.meta.url)};
+    await ${action}(...JSON.parse(process.argv[1])).catch(() => { process.exitCode = 1; });`;
+  return new Promise((done, reject) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code, JSON.stringify(args)],
+      { env: localHcEnv(), detached: true, stdio: ["ignore", "ignore", "inherit"] });
+    child.once("error", reject);
+    child.once("exit", (status) => {
+      if (status === 0) done();
+      else reject(new Error("retirement process failed"));
+    });
+  });
+}
+
+async function endSelfRestart(terminal, createdMs, core, children) {
+  try {
+    await detachedRetirement("retireSelfRestart", [terminal, createdMs, core, children]);
+  } catch {
+    report([`Couldn't confirm ${terminal} ended. Check it with hc get ${terminal}.`]);
+  }
 }
 /** `hc <args> --json` through the real hc, parsed; a failed call throws (as hcJson does). */
 async function hcRealJson(args) {
@@ -893,16 +1086,23 @@ class LockHeld extends Error {}
 // (15 s each) never reads as stale; a holder that dies stops touching it (#225, #223).
 const LOCK_REFRESH = Math.max(10, Math.floor(LOCK_STALE / 3));
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const stale = (path) => { try { return Date.now() - statSync(path).mtimeMs > LOCK_STALE; } catch { return false; } };
+const stale = (path, maxFuture = Infinity) => {
+  try {
+    const age = Date.now() - statSync(path).mtimeMs;
+    return age > LOCK_STALE || age < -maxFuture;
+  } catch { return false; }
+};
 
 // A stale lock is moved aside first, so of two waiters only one takes it. Aside, it is checked
 // again: a lock made fresh in between goes back (by link, which never replaces a newer one).
-function takeOverStale(lock) {
-  if (!stale(lock)) return;
+function takeOverStale(lock, maxFuture) {
+  if (!stale(lock, maxFuture)) return false;
   const aside = `${lock}.${process.pid}`;
-  try { renameSync(lock, aside); } catch { return; } // another waiter moved it first
-  if (!stale(aside)) { try { linkSync(aside, lock); } catch { /* a newer lock is there */ } }
+  try { renameSync(lock, aside); } catch { return false; } // another waiter moved it first
+  const expired = stale(aside, maxFuture);
+  if (!expired) { try { linkSync(aside, lock); } catch { /* a newer lock is there */ } }
   try { unlinkSync(aside); } catch { /* gone already */ }
+  return expired;
 }
 
 /**
@@ -927,7 +1127,11 @@ function tryLock(lock, w) {
   try { writeFileSync(lock, w.token, { flag: "wx" }); return true; } catch (e) {
     if (e?.code !== "EEXIST") throw e;
   }
-  takeOverStale(lock);
+  if (takeOverStale(lock, w.maxFuture)) {
+    try { writeFileSync(lock, w.token, { flag: "wx" }); return true; } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+    }
+  }
   if (Date.now() > w.start + w.wait) {
     const who = lockHolder(lock);
     throw new LockHeld(`${w.what ? `${w.what} (${lock})` : lock} is held by another am${who ? ` (${who})` : ""}`
@@ -954,8 +1158,9 @@ function takeLock(lock, wait = LOCK_WAIT, what = null) {
  * this CLI already holds (a task's name lock while it waits for its worktree's, #552) keeps
  * being refreshed and never goes stale under a long wait.
  */
-async function takeLockAsync(lock, wait = LOCK_WAIT, what = null) {
+async function takeLockAsync(lock, wait = LOCK_WAIT, what = null, maxFuture = Infinity) {
   const w = waiter(wait, what);
+  w.maxFuture = maxFuture;
   while (!tryLock(lock, w)) await new Promise((resolve) => setTimeout(resolve, retryIn()));
   return w.token;
 }
@@ -983,8 +1188,8 @@ function keepFresh(lock, token) {
  * `wait` ms for it without holding the event loop (takeLockAsync), a long wait named as
  * `what` on stderr.
  */
-async function withLockAsync(lock, fn, { wait = LOCK_WAIT, what = null } = {}) {
-  const token = await takeLockAsync(lock, wait, what);
+async function withLockAsync(lock, fn, { wait = LOCK_WAIT, what = null, maxFuture } = {}) {
+  const token = await takeLockAsync(lock, wait, what, maxFuture);
   const stop = keepFresh(lock, token);
   try { return await fn(); } finally { stop(); dropLock(lock, token); }
 }
@@ -1854,6 +2059,7 @@ async function checkLinkedRestartPane(project, bot, old, opts) {
   if (!old.status && !opts.force) throw new CliError(`${old.address} doesn't tell hc whether ${bot.name}'s agent is busy or waiting for an approval, so a restart `
     + `could end it mid-turn. Nothing was restarted. Look at the pane first, then pass --force to restart anyway `
     + `(it sends the pane no keys: it starts a new pane, then ends this one).`);
+  return observed;
 }
 
 // ---- the briefing hook (briefingText.mjs installHook, as launch.js afterBind uses it) ----
@@ -1963,6 +2169,7 @@ function writeAgySettingsFile(settings, bot) {
 // ---- arguments ----
 
 const OPTIONS = {
+  pass: { type: "boolean" },
   json: { type: "boolean" }, all: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean" },
   project: { type: "string" }, "app-home": { type: "boolean" }, name: { type: "string" }, agent: { type: "string" }, kind: { type: "string" },
   role: { type: "string" }, instructions: { type: "string" }, "instructions-file": { type: "string" },
@@ -1989,6 +2196,7 @@ const OPTIONS = {
   "worker-template": { type: "string" }, template: { type: "string" },
   "agent-home": { type: "string" }, "worker-agent-home": { type: "string" },
   branch: { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, effort: { type: "string" }, tier: { type: "string" },
+  report: { type: "string" }, state: { type: "string" },
   task: { type: "string" }, bot: { type: "string" }, move: { type: "boolean" },
   queued: { type: "boolean" }, cancel: { type: "boolean" }, "run-queued": { type: "string" },
   fresh: { type: "boolean" }, force: { type: "boolean" }, save: { type: "boolean" }, tree: { type: "boolean" }, "fresh-shared": { type: "boolean" },
@@ -2111,6 +2319,10 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 macOS: a launchd agent in your own ~/Library/LaunchAgents,
                                 written and left for launchd to load at your next login).
                                 install.sh asks before it installs it.
+  watch --pass [--project DIR] [--dry-run] [--json]
+                                Sweep pull requests, default-branch CI and seats without a model.
+  watch follow <n> | watch unfollow <n>  [--project DIR] [--json]
+                                Add or remove a pull request by number.
   rate-limit [--all] [--dry-run] [--json]
                                 Park seats waiting on the Claude Code rate-limit dialog. An
                                 attention item names the original pane for the person to resume.
@@ -2235,6 +2447,10 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 project's main bot can end a plain hc run child, including after a
                                 handoff or restart. The CLI rechecks the ledger and target before
                                 kill. hc has no conditional kill.
+  worker done --report <file> [--state done|blocked]
+                                from a worker's pane: save its Markdown report, notify its task
+                                lead and end this worker. Use a clean worktree for done. Put
+                                the report in the worktree or the system temp folder (64 KiB).
   skill [name]                  from a worker's pane: list its Bot's Automatic skills or load one body
   reap                          explicitly check all ended workers' created worktrees, across
                                 repositories. Remove only with verified ownership and current
@@ -3860,6 +4076,50 @@ function sameLivePane(get, terminal, createdMs) {
     && Number.isSafeInteger(createdMs) && get.created_ms === createdMs);
 }
 
+/** Only the live descendants reached through die-with-parent edges can be ended by this kill. */
+function retirementChildren(root, panes, bindings) {
+  const edges = Map.groupBy(panes.filter((pane) => pane?.state === "live" && pane.die_with_parent === true
+    && typeof pane.address === "string" && Number.isSafeInteger(pane.created_ms)), (pane) => pane.parent);
+  const seen = new Set([root]);
+  const parents = [root];
+  const children = [];
+  for (const parent of parents) {
+    for (const pane of edges.get(parent) ?? []) {
+      if (seen.has(pane.address)) continue;
+      seen.add(pane.address);
+      parents.push(pane.address);
+      children.push({ address: pane.address, parent, created_ms: pane.created_ms,
+        cwd: pane.cwd, appHome: launchHomeOf(pane),
+        bot: pane.labels?.[BOT_LABEL], workerOf: pane.labels?.[WORKER_OF_LABEL],
+        kind: bindings?.get(pane.address)?.binding ? "seat" : undefined });
+    }
+  }
+  return children.reverse();
+}
+
+/** Some hc versions omit the launch identity and die-with-parent flag from ls. */
+async function readRetirementChildren(root, listed, bindings, worker) {
+  const edges = Map.groupBy(listed.filter((pane) => pane?.address && pane.state !== "finished"),
+    (pane) => pane.parent);
+  const seen = new Set([root]);
+  const parents = [root];
+  const panes = [];
+  for (const parent of parents) {
+    for (const { address } of edges.get(parent) ?? []) {
+      if (seen.has(address)) continue;
+      seen.add(address);
+      const pane = await retirementGet(address).catch(() => null);
+      if (pane?.address !== address || pane.parent !== parent
+        || pane.state !== "live" || pane.die_with_parent !== true) continue;
+      panes.push(pane);
+      if (edges.has(address) && (!worker || !await protectedWorkerChild({
+        ...pane, kind: bindings?.get(address)?.binding ? "seat" : undefined,
+      }, pane, worker))) parents.push(address);
+    }
+  }
+  return retirementChildren(root, panes, bindings);
+}
+
 function seatGrant(project, bot, ref) {
   const role = roleOf(project.file, bot.id);
   if (!isSendGrantRole(role)) return null;
@@ -3957,6 +4217,51 @@ function appendEnd(row) {
   const key = launchKey(row);
   if (key && workerLedgerRows().some((r) => r?.event === "end" && launchKey(r) === key)) return null;
   return appendLedger(row);
+}
+
+function retiredEndRow(terminal, get, { kind, core, reason }) {
+  return endRow({ kind, terminal, core, createdMs: get.created_ms, reason,
+    hcReason: get.reason, exitCode: get.exit_code, signal: get.signal, at: get.finished_ms });
+}
+
+async function recordRetiredPane(terminal, get, { kind, core, reason, say }) {
+  const rows = workerLedgerRows();
+  const starts = rows.filter((row) => row?.event === "start" && row.terminal === terminal
+    && (row.created_ms == null || row.created_ms === get.created_ms));
+  if (!starts.length && !kind) return true;
+  core ??= await rowCore();
+  const current = starts.filter((row) => !row.core || row.core === core).at(-1);
+  if (!current && !kind) return !starts.some((row) => row.worktree && !core);
+  const row = retiredEndRow(terminal, get, { kind: kind ?? current?.kind, core, reason });
+  const key = launchKey(row);
+  if (!key) return false;
+  if (rows.some((r) => r?.event === "end" && launchKey(r) === key)) return true;
+  const { notes, error } = writeLedgerRow(row);
+  if (error) return false;
+  if (notes.length) say(notes.join("; "));
+  return true;
+}
+
+/** A linked worker's worktree sweep reads the ledger on the machine that launched it. */
+async function recordLinkedRetiredPane(project, core, terminal, get) {
+  if (!get.labels?.bot && !get.labels?.[WORKER_OF_LABEL]) return true;
+  const { machine, key } = await paneProject(get.cwd, project);
+  const paneEnv = await paneEnvOn(machine, key);
+  if (paneEnv.refused) return false;
+  const homes = new Set([paneEnv.appHome, projectAppHomeOf(key), await appHomeOn(machine)]);
+  const address = terminal.split("/").at(-1);
+  for (const dir of homes) {
+    if (!dir) continue;
+    const rows = readLedger(await readRemoteText(remoteIo, machine, ledgerPath(dir)));
+    const start = rows.findLast((row) => row?.event === "start" && row.terminal === address
+      && (!row.core || row.core === core) && (row.created_ms == null || row.created_ms === get.created_ms));
+    if (!start) continue;
+    const row = retiredEndRow(address, get, { kind: start.kind, core, reason: "replaced" });
+    if (rows.some((r) => r?.event === "end" && launchKey(r) === launchKey(row))) continue;
+    const result = await appendWorkerRowOn(machine, dir, row);
+    if (result.code !== 0) return false;
+  }
+  return true;
 }
 
 /** The app homes keepAppHomeOutOfGit has looked at in this run: each is checked once. */
@@ -4251,10 +4556,13 @@ function writePrivateStateFile(path, text) {
   ensurePrivateStateDir(dirname(path));
   try { if (lstatSync(path).isSymbolicLink()) throw new Error(`${path} is a symlink`); } catch (e) { if (e?.code !== "ENOENT") throw e; }
   const tmp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
-  chmodSync(path, 0o600);
+  try {
+    writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, path);
+  } finally {
+    try { unlinkSync(tmp); } catch (e) { if (e?.code !== "ENOENT") throw e; }
+  }
 }
 
 function checkHolderPoolSize(text) {
@@ -6121,7 +6429,7 @@ async function stopParentedRun(terminal, returnTo) {
   if (finished(get)) return linkedTargetReachable(returnTo);
   bound = linkedCleanupBound();
   if (!bound || !sameLinkedLaunch(get, terminal, returnTo.launch)) return false;
-  await hcKill(at, bound).catch(() => null);
+  await hcKill(at, { ...bound, before: get }).catch(() => null);
   bound = linkedCleanupBound();
   return Boolean(bound && finished(await launchGet(at, bound)) && await linkedTargetReachable(returnTo));
 }
@@ -6318,8 +6626,21 @@ exec "$restart_cli" "$@"`;
     }
   }
   exitAfter.code = result.code === 0 ? 0 : 1;
-  report(out.warnings ?? []);
-  if (result.code !== 0 && result.stderr) console.error(result.stderr);
+  const qualifyRemoval = (line) => {
+    const terminal = /\bhc rm[ ](t[0-9a-z]+)$/.exec(line)?.[1];
+    if (!terminal) return line;
+    return line.split(" ").map((word) => word === terminal ? `${machine}/${terminal}` : word).join(" ");
+  };
+  const stderr = result.stderr.trimEnd().split("\n").filter(Boolean);
+  if (Array.isArray(out.warnings)) out.warnings = out.warnings.map(qualifyRemoval);
+  const reported = new Set(out.warnings ?? []);
+  report([...reported]);
+  for (const line of stderr) {
+    const qualified = qualifyRemoval(line);
+    if ((result.code !== 0 || qualified !== line) && !reported.has(qualified.replace(/^am: /, ""))) {
+      console.error(qualified);
+    }
+  }
   return opts.json ? { ...out, machine } : `${bot.name}: ${out.queued ? "restart queued in" : "restarted in"} ${machine}/${out.terminal}.`;
 }
 
@@ -6338,7 +6659,8 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
   const m = await connectedMachine(machine, "nothing was restarted");
   const held = await linkedRestartHeld(project, bot, observed);
   const old = held?.get ?? null;
-  if (old) await checkLinkedRestartPane(project, bot, old, opts);
+  const children = old ? retirementChildren(old.address,
+    [...(await checkLinkedRestartPane(project, bot, old, opts)).values()].map(({ get }) => get)) : [];
   const recheck = () => recheckLinkedRestart(project, bot, observed, opts);
   const agentKey = entry?.agent ?? bot.agent;
   const run = agentTable()[agentKey]?.run;
@@ -6451,13 +6773,16 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
         warnings.push(w); report([w]);
         return "kept";
       } else if (before) {
+        if (!sameLivePane(before, old.address, held.binding.created_ms)) return "unconfirmed";
         const proof = await paneProof({ get: before, project });
         if (protectsChosenHome(proof)) {
           const w = chosenSeatRefusal(old.address, proof, "It was left as it is.");
           warnings.push(w); report([w]);
           return "kept";
         }
-        const kill = hcKill(old.address);
+        const kill = hcKill(old.address, { before, children,
+          record: (terminal, get) => recordLinkedRetiredPane(project, m.id, terminal, get),
+          say: (w) => { warnings.push(w); report([w]); } });
         const killed = await (opts._expectPane ? kill.catch(() => ({ code: 1, stdout: "", stderr: "" })) : kill);
         if (killed.code !== 0) {
           const w = `${old.address} wasn't ended (hc kill: ${hcSaid((killed.stderr || killed.stdout).trim())}); end it with hc kill ${old.address}.`;
@@ -7525,23 +7850,46 @@ async function treeIdle(old, plans, say, { force = false, revive = false } = {})
  * live, why }: `live` when it still runs (never run a second time then, nor offered by hand),
  * else hc can't say (unknown is never gone).
  */
-async function helperEnded(terminal, project, ms = 5000) {
+async function helperEnded(terminal, project, {
+  createdMs, parent, since, kind, core, say, children,
+}, ms = 5000) {
+  const finished = (get) => {
+    const pane = get?.address === terminal && get.parent === parent && get.created_ms === createdMs
+      && killedSince(get, since) ? get : null;
+    return { ended: true, pane };
+  };
+  const replaced = (get) => Number.isSafeInteger(createdMs) && get?.address === terminal
+    && Number.isSafeInteger(get.created_ms) && get.created_ms !== createdMs;
   const wait = async (limit) => {
     const until = Date.now() + limit;
     for (;;) {
       const now = await hcState(terminal);
-      if (now.state === "gone" || now.state === "finished") return { ended: true };
+      if (now.state === "gone") return { ended: true };
+      if (now.state === "finished") return finished(now.get);
       if (now.state === "unknown") return { ended: false, live: false, why: `${now.why}, so it may still run` };
+      if (replaced(now.get)) return { ended: true };
       if (protectsChosenHome(await paneProof({ get: now.get, project }))) return { ended: true };
-      if (Date.now() >= until) return null;
+      if (Date.now() >= until) return { before: now.get };
       await later(100);
     }
   };
   const first = await wait(ms);
-  if (first) return first;
-  const k = await hcKill(terminal);
+  if (!Object.hasOwn(first, "before")) return first;
+  const before = await retirementGet(terminal).catch(() => undefined);
+  if (!sameLivePane(before, terminal, createdMs)) {
+    if (before === undefined) {
+      return { ended: false, live: false, why: `couldn't verify ${terminal} before ending it` };
+    }
+    if (before === null || replaced(before)) return { ended: true };
+    if (before.state === "finished") return finished(before);
+    return { ended: false, live: true, why: "its launch identity couldn't be verified" };
+  }
+  const k = await hcKill(terminal, {
+    kind, core, reason: "replaced", say, children, before, deferRemoval: true,
+  });
+  if (k.endedPane) return { ended: true, pane: k.endedPane };
   const second = await wait(k.code === 0 ? ms : 0);
-  if (second) return second;
+  if (!Object.hasOwn(second, "before")) return second;
   return { ended: false, live: true, why: `it still runs after its parent ended${k.code === 0 ? ` and ${ms / 1000}s after hc kill ${terminal}` : ` (hc kill ${terminal} failed: ${(k.stderr || k.stdout).trim()})`}` };
 }
 
@@ -7596,7 +7944,7 @@ function helperCommand(p, warn = () => {}) {
  * go on. `say` takes the warnings. Resolves [{ name,
  * replaced, terminal, bot, agent, mode, session, up, note, error, by_hand, still_running }].
  */
-async function rerunHelpers(plans, parent, say) {
+async function rerunHelpers(plans, parent, say, retiring, old, since) {
   const out = plans.map((p) => ({ name: p.name, replaced: p.replaced, terminal: null, bot: p.binding?.bot ?? null, agent: p.agent ?? null,
     mode: p.mode ?? null, session: p.session ?? null, up: false, note: p.note ?? null, error: null, cause: null, by_hand: null, still_running: false }));
   for (const [i, p] of plans.entries()) {
@@ -7617,13 +7965,19 @@ async function rerunHelpers(plans, parent, say) {
       say(`${who} wasn't run again: ${why}. Its conversation is kept; to run it again by hand:\n  ${hand.line}\n  ${hand.notes.join("\n  ")}`);
     };
     const project = { key: p.binding?.project ?? p.worker?.project ?? await keyOf(p.cwd).catch(() => p.cwd) };
-    const end = await helperEnded(p.replaced, project);
+    const kind = p.binding ? "seat" : p.worker ? "worker" : undefined;
+    const oldCore = p.binding?.core ?? p.worker?.core;
+    const end = await helperEnded(p.replaced, project, { createdMs: p.createdMs, parent: old, since,
+      children: retirementChildren(p.replaced, retiring),
+      kind, core: oldCore, say });
     // Ended (its parent's kill took it, or its own): a logged launch's end row (RFC 0021 (f) 4).
     if (end.ended && (p.worker || p.binding)) {
       // Keyed as its own start row or binding keyed the launch, so the sweep sees it ended.
-      const unlogged = appendEnd(endRow({ kind: p.binding ? "seat" : "worker", terminal: p.replaced,
-        core: p.binding?.core ?? p.worker?.core ?? await rowCore(),
-        createdMs: p.binding?.created_ms ?? p.worker?.created_ms ?? p.createdMs, reason: "replaced" }));
+      const unlogged = appendEnd(endRow({
+        kind, terminal: p.replaced, core: oldCore ?? await rowCore(),
+        createdMs: p.binding?.created_ms ?? p.worker?.created_ms ?? p.createdMs, reason: "replaced",
+        hcReason: end.pane?.reason, at: end.pane?.finished_ms,
+        exitCode: end.pane?.exit_code, signal: end.pane?.signal }));
       if (unlogged) say(unlogged);
     }
     if (!end.ended) {
@@ -7734,6 +8088,9 @@ async function rerunHelpers(plans, parent, say) {
     if (p.session && (p.worker || p.binding)) {
       const unrow = appendLedger(sessionRow({ terminal: address, session: p.session, transcript: null, agent: p.agent, core, createdMs }));
       if (unrow) say(unrow);
+    }
+    if (end.pane) {
+      await removeEndedPane(p.replaced, end.pane, { kind, core: oldCore, reason: "replaced", say });
     }
   }
   return out;
@@ -7963,7 +8320,7 @@ async function killQueuedWatcher(entry) {
   const current = await hcState(entry.watcher);
   if (current.state === "unknown") return false;
   if (current.state !== "live" || !matchesQueueWatcher(entry, current.get) || current.get.created_ms !== get.created_ms) return true;
-  const killed = await hcKill(entry.watcher);
+  const killed = await hcKill(entry.watcher, { before: current.get });
   return killed.code === 0 || ["gone", "finished"].includes((await hcState(entry.watcher)).state);
 }
 
@@ -10432,11 +10789,17 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   for (const w of [...treeWarnings, ...early]) say(w);
   let rerun = [];
   let oldEnded = false;
-  // The old launch's end row (RFC 0021 (f) 4), written only after hc kill of it succeeded.
+  const retiring = [...observed.values()].map(({ get }) => get);
+  const plannedHelpers = new Set(plans.map((plan) => plan.replaced));
+  const children = old ? retirementChildren(old.address, retiring, view.byTerminal)
+    .filter((child) => !plannedHelpers.has(child.address)) : [];
   const endOld = async () => {
-    const unlogged = appendEnd(endRow({ kind: "seat", terminal: old.address, core: held.binding.core ?? await rowCore(),
-      createdMs: held.binding.created_ms ?? old.created_ms, reason: "replaced" }));
-    if (unlogged) say(unlogged);
+    const before = await retirementGet(old.address).catch(() => null);
+    if (!sameLivePane(before, old.address, held.binding.created_ms ?? old.created_ms)) {
+      return { code: 1, stderr: "couldn't confirm it is still the same live terminal" };
+    }
+    return hcKill(old.address, { before, kind: "seat", core: held.binding.core,
+      reason: "replaced", children, say });
   };
   if (old) {
     // The old pane ends only once the new one has kept its agent up: the space is never left empty.
@@ -10492,7 +10855,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     }
     const killTree = async () => {
       await captureHelperSkills(plans, old, { project, bot, view });
-      return hcKill(old.address);
+      return endOld();
     };
     const treeKill = managedTree ? await killTree() : null;
     if (managedTree) {
@@ -10517,8 +10880,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       const k = treeKill ?? await killTree();
       if (k.code === 0) {
         oldEnded = true;
-        await endOld();
-        rerun = await rerunHelpers(plans, seat.terminal, say);
+        rerun = await rerunHelpers(plans, seat.terminal, say, retiring, old.address, k.endSince);
       } else {
         const why = `${old.address} wasn't ended (hc kill: ${(k.stderr || k.stdout).trim()}), so its helpers still run under it`;
         say(`${why}; none was run again. End it with hc kill ${old.address}, then restart them.`);
@@ -10584,20 +10946,17 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   };
   if (!old || oldEnded || (opts.tree && plans.length)) return answer();
   // A bot restarting itself runs this inside the pane the kill ends: everything is written and
-  // printed first, then the kill, the last thing it does.
+  // printed first, then a detached process ends and removes the old pane.
   if (process.env.HC_TERMINAL_ID && [old.address, old.name].includes(process.env.HC_TERMINAL_ID)) {
     const out = answer();
     // Flushed (a pipe's write can be asynchronous) before the kill takes this process with it.
     await new Promise((done) => process.stdout.write(unprinted(opts.json ? `${JSON.stringify(out, null, 2)}\n` : `${out}\n`), done));
     await new Promise((done) => process.stderr.write("", done));
-    // The end row only once the kill succeeded: this process usually ends with the pane first,
-    // and then the old launch has none (usagemeter's snapshot ends it instead).
-    if ((await hcKill(old.address)).code === 0) await endOld();
+    await endSelfRestart(old.address, held.binding.created_ms ?? old.created_ms, held.binding.core, children);
     return PRINTED;
   }
-  const killed = await hcKill(old.address);
+  const killed = await endOld();
   if (killed.code !== 0) say(`${old.address} wasn't ended (hc kill: ${(killed.stderr || killed.stdout).trim()}); end it with hc kill ${old.address}.`);
-  else await endOld();
   return answer();
 }
 
@@ -11515,10 +11874,10 @@ async function makeBranchWorktree(place, base, key, warnings) {
 }
 
 /** `path` is still a folder and one of `key`'s worktrees (git worktree list); false when git can't say. */
-async function stillWorktree(path, key) {
+async function stillWorktree(path, key, runGit = git) {
   const real = realDir(path);
   if (!real || !isDir(real)) return false;
-  const listed = await git(["worktree", "list", "--porcelain"], key);
+  const listed = await runGit(["worktree", "list", "--porcelain"], key);
   return listed !== null && parseWorktrees(listed).some((w) => (realDir(w.path) ?? w.path) === real);
 }
 
@@ -11779,11 +12138,24 @@ async function settled(names, terms, gets = new Map()) {
   }));
   return ends.every((ms) => ms !== null && Date.now() - ms >= REAP_SETTLE_MS);
 }
+
+/** A removed terminal's end row still holds its worktree for the same settle interval. */
+function worktreesSettling(rows, terms, gets = new Map()) {
+  const cutoff = Date.now() - REAP_SETTLE_MS;
+  const listed = new Map(terms.map((pane) => [pane?.address, gets.get(pane?.address)?.created_ms ?? pane?.created_ms]));
+  const ends = rows.filter((row) => row?.event === "end" && Date.parse(row.at) > cutoff
+    && (!listed.has(row.terminal)
+      || (Number.isSafeInteger(listed.get(row.terminal)) && listed.get(row.terminal) !== row.created_ms)));
+  const keys = new Set(ends.map(launchKey).filter(Boolean));
+  const terminals = new Set(ends.map((row) => row.terminal));
+  return new Set(rows.filter((row) => row?.event === "start" && row.worktree
+    && (launchKey(row) ? keys.has(launchKey(row)) : terminals.has(row.terminal))).map((row) => row.worktree));
+}
 const firstLine = (r) => (r.stderr || r.stdout || `exit ${r.code}`).trim().split("\n")[0];
 
 /** The forge tool a project's remote names, or the one installed (gh first) when the host is unknown. */
 const forgeByProject = new Map();
-async function forgeOn(cwd) {
+async function projectForge(cwd) {
   const project = resolvePath(cwd);
   if (forgeByProject.has(project)) return forgeByProject.get(project);
   const remote = (await git(["remote", "get-url", "origin"], project))?.trim()
@@ -11795,9 +12167,12 @@ async function forgeOn(cwd) {
   const tool = named ?? (forgeHost(remote)
     ? (programPath("glab") ? "glab" : programPath("gh") ? "gh" : null)
     : (programPath("gh") ? "gh" : programPath("glab") ? "glab" : null));
-  forgeByProject.set(project, tool);
-  return tool;
+  const route = { tool, remote };
+  forgeByProject.set(project, route);
+  return route;
 }
+
+const forgeOn = async (cwd) => (await projectForge(cwd)).tool;
 
 /** The states both forges' list calls use, as the cleanup and its rows read them (gh's words). */
 const FORGE_STATES = { open: "OPEN", opened: "OPEN", merged: "MERGED", closed: "CLOSED", locked: "OPEN" };
@@ -12087,8 +12462,10 @@ async function reapOne(c, asked = new Map(), project = null) {
   // Looked at once more just before the remove: a pane started in it without the worktree lock
   // (a hand-made one, hc run) since the first look. No --force: git itself refuses a tree that
   // has gained changes since the status above.
-  const last = await hcTerminals(false);
-  if (!last || liveIn(last, path).length) return { result: "waiting" };
+  const last = await hcTerminals(true);
+  const gets = new Map();
+  if (!last || liveIn(last, path).length || !await settled(c.terminals, last, gets)
+    || worktreesSettling(workerLedgerRows(), last, gets).has(path)) return { result: "waiting" };
   // #1143: `git worktree remove` deletes git-ignored files too (build output, local env files).
   // Name them before the remove, so a cleanup that loses them is never silent; an unreadable
   // list keeps the checkout, because the sweep cannot say what it would remove.
@@ -12144,8 +12521,16 @@ async function endMergedWorkers({ terms, rows, every, start, budget, lines, out 
     if (!pr || (pr.state !== "MERGED" && pr.state !== "CLOSED")) continue;
     const closedAt = Date.parse(pr.state === "MERGED" ? pr.mergedAt : pr.closedAt);
     if (!Number.isSafeInteger(closedAt) || Date.now() - closedAt < REAP_SETTLE_MS) continue;
-    let kill = null;
-    try { kill = await hcKill(row.terminal); } catch (e) {
+    let kill;
+    try {
+      const children = await readRetirementChildren(row.terminal, terms);
+      const current = await hcGet(row.terminal);
+      if (!sameLivePane(current, row.terminal, row.created_ms) || current.labels?.bot
+        || current.labels?.[WORKER_OF_LABEL] !== get.labels[WORKER_OF_LABEL]
+        || !["idle", "done"].includes(current.status?.state)) continue;
+      kill = await hcKill(row.terminal, { before: current, kind: "worker", core: row.core, children,
+        say: (w) => lines.push(w) });
+    } catch (e) {
       lines.push(`couldn't end ${row.terminal}: ${e?.message ?? e}`);
       continue;
     }
@@ -12154,9 +12539,6 @@ async function endMergedWorkers({ terms, rows, every, start, budget, lines, out 
       continue;
     }
     ended.add(key);
-    const unlogged = appendEnd(endRow({ kind: "worker", terminal: row.terminal, core: row.core ?? await rowCore(),
-      createdMs: row.created_ms, reason: "finished", hcReason: get.reason, exitCode: get.exit_code, signal: get.signal }));
-    if (unlogged) lines.push(unlogged);
     out.ended.push(row.terminal);
     lines.push(`ended ${row.terminal}: its branch's pull request ${pr.state.toLowerCase()}`);
   }
@@ -12310,6 +12692,7 @@ async function reapWorktrees({ max = REAP_MAX, budget = REAP_BUDGET_MS,
       const start = Date.now();
       // A finished worker's terminal, ended once its branch's pull request merged or closed (#1278).
       await endMergedWorkers({ terms, rows: ledger, every, start, budget, lines: out.lines, out });
+      const settling = worktreesSettling(workerLedgerRows(), terms);
       // The finished workers' terminals hc answered for: their end rows, after the loop.
       const gets = new Map();
       // What gh answered for a candidate's branch: its pull requests' rows, after the loop.
@@ -12328,7 +12711,7 @@ async function reapWorktrees({ max = REAP_MAX, budget = REAP_BUDGET_MS,
         if (out.removed.length >= max) { out.more += 1; continue; }
         const path = c.worktree;
         let done;
-        if (!ready) {
+        if (!ready || settling.has(path)) {
           done = { result: "waiting" };
         } else if (!isDir(path)) {
           // A missing checkout cannot prove its actual repository. Keep its registration; a
@@ -12403,15 +12786,30 @@ async function cmdWorkerKill(opts, panes) {
   if (pane.includes("/")) throw new CliError(`worker kill ends a worker on this computer only; ${pane} names another machine. Nothing was ended.`);
   const { me, bot } = await callingBot(opts);
   const self = me.address ?? process.env.HC_TERMINAL_ID;
+  const result = await killWorker(pane, { bot, self, view: await attachView() });
+  const { address, state, branch } = result;
+  if (!result.ended) {
+    return opts.json ? { terminal: address, ended: false, state }
+      : `${address} has already ended (${state}).`;
+  }
+  return opts.json ? { terminal: address, ended: true, branch }
+    : `${address} ended (${bot.name}'s worker${branch ? ` on ${branch}` : ""}).`;
+}
+
+/** Shared worker kill authorization, generation checks and retirement. */
+async function killWorker(pane, { bot, self, view, beforeKill, say }) {
   const target = await hcGet(pane);
   const address = target ? (target.address ?? pane) : pane;
-  const view = await attachView();
   const bound = target ? Boolean(view.byTerminal.get(address)?.binding?.bot) : false;
   const why = workerKillRefusal({ target: target ? { ...target, address } : null, botId: bot.id, self, bound });
   if (why) throw new CliError(`${why === "that isn't a terminal hc knows" ? `${pane} isn't a terminal hc knows` : why}. Nothing was ended.`);
 
   let current = target;
+  let children = [];
   if (!target.state || target.state === "live") {
+    const listed = await hcTerminals(false).catch(() => null);
+    children = await readRetirementChildren(address, listed ?? [], view.byTerminal,
+      { workerOf: bot.id, core: view.core });
     // Read the ledger again without importing, sweeping or locking it. The first view is cached.
     try {
       const { byKey } = foldAttach(readAttachFile(view.path) ?? []);
@@ -12435,13 +12833,1107 @@ async function cmdWorkerKill(opts, panes) {
     if (changed) throw new CliError(`${changed}. Nothing was ended.`);
   }
   if (current.state !== "live") {
-    return opts.json ? { terminal: address, ended: false, state: current.state } : `${address} has already ended (${current.state}).`;
+    return { address, ended: false, state: current.state };
   }
   // The real hc (in a sandbox, the proxy's socket, which ends only the caller's own worker):
   // the pane's guard refuses a member's own `hc kill`, and this verb is the checked way around it.
-  const r = await hcKill(address);
+  if (beforeKill) await beforeKill(current, children);
+  const r = await hcKill(address, {
+    before: current, kind: "worker", core: view.core, children, say,
+  });
   if (r.code !== 0) throw new CliError(`hc kill ${address} failed: ${hcSaid((r.stderr || r.stdout).trim())}`);
-  return opts.json ? { terminal: address, ended: true, branch: target.labels?.branch ?? null } : `${address} ended (${bot.name}'s worker${target.labels?.branch ? ` on ${target.labels.branch}` : ""}).`;
+  return { address, ended: true, confirmed: Boolean(r.endedPane),
+    branch: target.labels?.branch ?? null };
+}
+
+const WORKER_REPORT_BYTES = 64 * 1024;
+const WORKER_REPORT_AGE_MS = 30 * 24 * 60 * 60_000;
+const WORKER_REPORT_FRAME_BYTES = 96 * 1024;
+const WORKER_REPORT_TIMEOUT = 120_000;
+const WORKER_DONE_FALLBACK = "Its bot can use am worker kill <pane>.";
+const workerDoneRefusal = () => new CliError(
+  `Only a verified am worker can finish its own pane. ${WORKER_DONE_FALLBACK}`, 2);
+const workerDoneUnavailable = (why) => new CliError(`${why} ${WORKER_DONE_FALLBACK}`, 2);
+const workerReportText = (value) => String(value)
+  .replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "");
+const workerReportError = (error) => ({
+  error: workerReportText(error?.message ?? error),
+  code: error instanceof CliError ? error.code : 1,
+});
+
+async function workerDoneCore() {
+  const { HC_TERMINAL_ID: terminal, HC_TERMINAL_SOCKET: endpoint, HC_SOCKET: socketPath } =
+    process.env;
+  if (!isHcTerminalId(terminal)) throw workerDoneRefusal();
+  const route = socketPath || endpoint;
+  if (route && (await linkedOriginRpc({ socket: route }, "proxy.status"))?.v === 1) {
+    throw workerDoneUnavailable("The per-pane hc proxy cannot start the outside report helper.");
+  }
+  const core = await rowCore();
+  const socket = discoveredCoreSocket;
+  if (!core || !socket || (endpoint && endpoint !== socket)) throw workerDoneRefusal();
+  pinnedCoreSocket = socket;
+  const hello = await linkedOriginRpc({ socket }, "hello");
+  if ((hello?.you?.terminal && hello.you.terminal !== terminal) || await freshCoreId() !== core) {
+    throw workerDoneRefusal();
+  }
+  return core;
+}
+
+async function workerDoneLivePane(terminal, expected) {
+  const pane = await retirementGet(terminal).catch(() => null);
+  if (!sameLivePane(pane, terminal, expected ?? pane?.created_ms) || pane.labels?.[BOT_LABEL]
+      || !pane.labels?.[WORKER_OF_LABEL]) throw workerDoneRefusal();
+  return pane;
+}
+
+/** The caller has already been proven. Bind that launch to the core's own ledgers. */
+async function workerDonePane(core, terminal, created) {
+  const pane = await workerDoneLivePane(terminal, created);
+  const identity = { core, terminal, created_ms: created };
+  const row = workerStartForLaunch(workerLedgerRows(), launchKey(identity));
+  if (!row) throw workerDoneUnavailable("No worker launch was found in the core's Herdr app home.");
+  let attachments;
+  try { attachments = readAttachFile(); } catch {}
+  if (!attachments) {
+    throw workerDoneUnavailable("The core's Herdr app home has no readable attach ledger.");
+  }
+  const bindings = foldAttach(attachments);
+  if (!isAbsolute(row.project ?? "") || !isAbsolute(row.worktree ?? "") || !row.branch
+      || row.botId !== pane.labels[WORKER_OF_LABEL] || row.worktree !== pane.cwd
+      || bindings.byKey.has(attachKey(identity))) throw workerDoneRefusal();
+  return { pane, row, bindings };
+}
+
+function readWorkerProjectMarker(marker) {
+  const info = lstatSync(marker, { throwIfNoEntry: false });
+  if (!info) return null;
+  if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw new Error(`Couldn't verify private project marker ${marker}.`);
+  }
+  let key;
+  try { key = JSON.parse(readBoundedFile(marker, 64 * 1024, { noFollow: true }))?.key; } catch {}
+  if (typeof key !== "string" || !isAbsolute(key)) {
+    throw new Error(`Invalid project marker ${marker}.`);
+  }
+  return key;
+}
+
+function ensureWorkerReportDir(dir) {
+  try { ensurePrivateStateDir(dir); } catch (error) {
+    if (!error.code) throw error;
+    throw new Error(`Couldn't create report folder ${dir}.`);
+  }
+}
+
+function claimWorkerProject(dir, project, { name, source, create }) {
+  if (insideHerdrFiles(dir)) throw new Error("Reports belong outside Herdr's managed folders.");
+  if (create) ensureWorkerReportDir(dir);
+  const marker = join(dir, "project.json");
+  const key = readWorkerProjectMarker(marker);
+  if (key !== null && key !== project) return false;
+  if (source && source === join(dir, "reports", `${name}.md`)) {
+    throw new CliError("Use a report file outside its save destination.", 2);
+  }
+  if (key === project || !create) return true;
+
+  const temp = `${marker}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify({ key: project }) + "\n", { mode: 0o600, flag: "wx" });
+    chmodSync(temp, 0o600);
+    // Only one caller can claim an unmarked folder. The marker is complete when it appears.
+    try { linkSync(temp, marker); } catch (e) { if (e?.code !== "EEXIST") throw e; }
+  } finally {
+    if (existsSync(temp)) unlinkSync(temp);
+  }
+  return readWorkerProjectMarker(marker) === project;
+}
+
+function workerProjectHome(project, options = { create: true }) {
+  const slug = basename(project).replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 64) || "project";
+  const state = resolvePath(process.env.AM_HOME || join(home(), ".automagik"));
+  const canonical = realPathPrefix(state);
+  if (!canonical) throw new Error("Couldn't verify AM_HOME.");
+  if (insideHerdrFiles(join(canonical, "projects"))) {
+    throw new Error("Reports belong outside Herdr's managed folders.");
+  }
+  if (canonical !== state) throw new Error("AM_HOME contains a symlink.");
+  const projects = join(state, "projects");
+  if (options.create) ensureWorkerReportDir(projects);
+  let projectHome = join(projects, slug);
+  if (!claimWorkerProject(projectHome, project, options)) {
+    const digest = createHash("sha256").update(project).digest("hex").slice(0, 12);
+    projectHome = join(projects, `${slug}-${digest}`);
+    if (!claimWorkerProject(projectHome, project, options)) {
+      throw new Error("Project report folders collide.");
+    }
+  }
+  return projectHome;
+}
+
+function workerReportsDir(project, name, source) {
+  const reports = join(workerProjectHome(project, { name, source, create: true }), "reports");
+  if (insideHerdrFiles(reports)) throw new Error("Reports belong outside Herdr's managed folders.");
+  ensureWorkerReportDir(reports);
+  return reports;
+}
+
+function insideReportRoot(file, root) {
+  if (!root) return false;
+  const rel = relativePath(root, file);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function insideHerdrFiles(file) {
+  return [appHome(), appHome({})].some((base) => ["mods", "layouts"].some((name) => {
+    const root = resolvePath(base, name);
+    const canonical = realDir(root);
+    return file === root || file === canonical
+      || insideReportRoot(file, root) || insideReportRoot(file, canonical);
+  }));
+}
+
+const reportInputError = () => new CliError(
+  "Use a readable .md file up to 64 KiB inside the worktree or the system temp folder.", 2);
+
+// The outside helper reads worker repositories with the core's permissions.
+const workerReportGitConfig = [
+  ["core.fsmonitor", "false"], ["core.hooksPath", "/dev/null"],
+  ["diff.external", ""], ["credential.helper", ""],
+];
+const workerReportGit = (args, cwd) => git([
+  "--no-pager", ...workerReportGitConfig.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+  ...args,
+], cwd);
+
+async function checkWorkerReportStatus(worktree, state, runGit = git) {
+  // Git status may refresh its index unless told to keep this check read-only.
+  const status = await runGit(["--no-optional-locks", "status", "--porcelain"], worktree);
+  if (status === null) throw new CliError("Couldn't read git status. Nothing was ended.");
+  if (status !== "" && state !== "blocked") {
+    throw new CliError("The worktree has uncommitted changes. Commit or discard them, move any "
+      + "untracked report to the system temp folder, or run am worker done with --state blocked.");
+  }
+}
+
+const reportFileIdentity = (info) =>
+  info && [info.dev, info.ino, info.mtimeMs, info.size].join(":");
+
+function readWorkerReport(file, worktree) {
+  const input = resolvePath(file);
+  const source = join(realDir(dirname(input)) ?? dirname(input), basename(input));
+  const temp = realDir(tmpdir());
+  const inWorktree = insideReportRoot(source, worktree);
+  try {
+    if ((!inWorktree && !insideReportRoot(source, temp)) || extname(source) !== ".md") {
+      throw reportInputError();
+    }
+    const before = lstatSync(source);
+    const real = realpathSync(source);
+    if (!insideReportRoot(real, worktree) && !insideReportRoot(real, temp)) {
+      throw reportInputError();
+    }
+    const contents = readBoundedFile(real, WORKER_REPORT_BYTES, { noFollow: true });
+    return { source, identity: reportFileIdentity(before),
+      contents: contents.toString("base64") };
+  } catch { throw reportInputError(); }
+}
+
+async function untrackedWorkerReport(source, worktree) {
+  if (!insideReportRoot(source, worktree) || insideHerdrFiles(source)
+      || realDir(dirname(source)) !== dirname(source)) return false;
+  const repo = await workerReportGit(["rev-parse", "--show-toplevel"], dirname(source));
+  if (!repo || realDir(repo.trimEnd()) !== worktree) return false;
+  const tracked = await workerReportGit(
+    ["--literal-pathspecs", "ls-files", "--cached", "--", source], worktree);
+  return tracked === "";
+}
+
+function expireWorkerReports(dir, path) {
+  const cutoff = Date.now() - WORKER_REPORT_AGE_MS;
+  for (const entry of readdirSync(dir)) {
+    if (extname(entry) !== ".md" || entry === basename(path)) continue;
+    const old = join(dir, entry);
+    const info = lstatSync(old, { throwIfNoEntry: false });
+    if (info?.isFile() && info.mtimeMs < cutoff) {
+      try { unlinkSync(old); } catch (e) { if (e?.code !== "ENOENT") throw e; }
+    }
+  }
+}
+
+const cutNotice = (text, length) => text.slice(0, length).replace(/[\uD800-\uDBFF]$/u, "");
+
+function workerWakeLine({ worker, state, branch, pr, report, summary }) {
+  const start = `[am] worker ${workerReportText(worker)} ${state} · branch `;
+  const reportField = `${pr ? ` · PR #${pr}` : ""} · report `;
+  let path = workerReportText(report);
+  let room = 240 - start.length - reportField.length - path.length;
+  if (room < 0) {
+    path = workerReportText(basename(report));
+    summary = undefined;
+    room = 240 - start.length - reportField.length - path.length;
+  }
+  let branchText = workerReportText(branch);
+  if (branchText.length > room) branchText = room ? cutNotice(branchText, room - 1) + "…" : "";
+  const sample = summary && cutNotice(summary, Math.max(0, room - branchText.length - 3));
+  return `${start}${branchText}${reportField}${path}${sample ? ` · ${sample}` : ""}`;
+}
+
+async function workerReportPr(branch, worktree) {
+  const gh = programPath("gh");
+  if (!gh) return null;
+  // Apply the same overrides to Git subprocesses started by gh.
+  const env = { ...process.env, GIT_PAGER: "cat", GIT_CONFIG_COUNT: workerReportGitConfig.length };
+  workerReportGitConfig.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = key;
+    env[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
+  const result = await runProgram(gh, ["pr", "view", "--json", "number", "--", branch],
+    { cwd: worktree, env, timeout: GH_TIMEOUT, killSignal: "SIGKILL" });
+  const pr = result.code === 0 && terminalReply(result)?.number;
+  return Number.isSafeInteger(pr) && pr > 0 ? pr : null;
+}
+
+const sendWorkerNotice = (terminal, line) =>
+  hcReal(["send", terminal, line, "--json"], { timeout: 65_000 });
+
+async function workerReportLead({ row, bindings, pane }, core) {
+  const bot = row.lead && !String(row.lead).startsWith("session-") ? row.lead : row.botId;
+  const binding = heldIn(bindings, bot);
+  if (binding?.core !== core || binding.terminal === pane.address) return null;
+  const lead = await retirementGet(binding.terminal).catch(() => null);
+  if (!sameLivePane(lead, binding.terminal, binding.created_ms)
+      || heldTarget(realHcPath(), { address: lead.address, get: lead }, localHcEnv())) return null;
+  return lead.address;
+}
+
+/** The worker CLI and the outside helper exchange bounded JSON over one loopback connection. */
+async function* workerReportFrames(socket) {
+  let pending = Buffer.alloc(0);
+  for await (const chunk of socket) {
+    pending = Buffer.concat([pending, chunk]);
+    let newline;
+    while ((newline = pending.indexOf(10)) !== -1) {
+      if (newline > WORKER_REPORT_FRAME_BYTES) throw new Error("Report hand-over frame too large.");
+      const frame = pending.subarray(0, newline);
+      pending = pending.subarray(newline + 1);
+      yield JSON.parse(frame.toString("utf8"));
+    }
+    if (pending.length > WORKER_REPORT_FRAME_BYTES) {
+      throw new Error("Report hand-over frame too large.");
+    }
+  }
+}
+
+const workerReportSend = (socket, frame) => socket.write(JSON.stringify(frame) + "\n");
+
+async function finishWorkerReport(core, address, created, request, accept, say) {
+  if (await freshCoreId() !== core) throw workerDoneRefusal();
+  const { pane: { name } } = await workerDonePane(core, address, created);
+  const lockDir = join(appHome(), "automagik-herdr", "locks");
+  ensurePrivateStateDir(lockDir);
+  const lock = join(lockDir, `worker-done-${address}-${created}.lock`);
+  const token = await takeLockAsync(lock, LOCK_WAIT, "this worker's report");
+  const stop = keepFresh(lock, token);
+  let saved;
+  try {
+    const context = await workerDonePane(core, address, created);
+    const { row } = context;
+    const { state, source, identity } = request;
+    const worktree = realDir(row.worktree);
+    if (!worktree || !await stillWorktree(worktree, row.project, workerReportGit)) {
+      throw new CliError("Couldn't verify the worker's worktree. Nothing was ended.");
+    }
+    const contents = Buffer.from(request.contents, "base64");
+    if (contents.length > WORKER_REPORT_BYTES || !["done", "blocked"].includes(state)
+        || typeof source !== "string" || !isAbsolute(source) || extname(source) !== ".md") {
+      throw reportInputError();
+    }
+    await checkWorkerReportStatus(worktree, state, workerReportGit);
+    if (typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,32}$/.test(name)
+        || context.pane.name !== name) {
+      throw new CliError("Couldn't verify the worker's report filename. Nothing was ended.");
+    }
+    const listed = await hcTerminals(false);
+    if (!listed) throw new CliError("Couldn't check the worker's helpers.");
+    const children = await readRetirementChildren(address, listed, undefined,
+      { workerOf: row.botId, core });
+    const pr = await workerReportPr(row.branch, worktree);
+    const lead = await workerReportLead(context, core);
+    if (await freshCoreId() !== core) throw workerDoneRefusal();
+    await workerDonePane(core, address, created);
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    const dir = workerReportsDir(row.project, name, source);
+    const path = join(dir, `${name}.md`);
+    const firstLine = contents.toString("utf8").split(/\r\n?|\n|\u2028|\u2029/u)
+      .map((line) => workerReportText(line).trim()).find(Boolean);
+    const summary = firstLine && cutNotice(firstLine, 240);
+    const data = { worker: name, state, branch: row.branch,
+      ...(pr ? { pr } : {}), report: path, ...(summary ? { summary } : {}) };
+    const line = workerWakeLine(data);
+    const key = launchKey(row);
+    const digest = createHash("sha256").update(contents).digest("hex");
+    const receipt = workerLedgerRows().findLast((entry) => entry.event === "report"
+      && launchKey(entry) === key && entry.report === path && entry.digest === digest
+      && entry.state === state);
+    writePrivateStateFile(path, contents);
+    saved = path;
+    expireWorkerReports(dir, path);
+    // Record this report before attempting delivery. On an ambiguous send outcome, a retry
+    // must not type the same notice again. The real end row follows the confirmed kill.
+    const attempted = Boolean(lead && line);
+    let told = false;
+    if (!receipt || (!receipt.attempted && attempted)) {
+      const record = writeLedgerRow({ event: "report", kind: "worker", terminal: address, core,
+        created_ms: created, at: new Date().toISOString(), report: path, digest, state, attempted,
+      });
+      if (record.error) throw new Error(`Couldn't record the report in ${LEDGER_FILE}.`);
+      if (attempted) {
+        told = await sendWorkerNotice(lead, line)
+          .then((result) => result.code === 0, () => false);
+      }
+    }
+    const notice = told ? null : receipt?.attempted
+      ? `The lead's notice was already attempted. Report saved at ${path}.`
+      : `The lead was not told. Report saved at ${path}.`;
+    if (await freshCoreId() !== core) throw workerDoneRefusal();
+    await workerDonePane(core, address, created);
+    if (!await accept(data, notice)) return;
+    if (readText(lock) !== token || await freshCoreId() !== core) throw workerDoneRefusal();
+    const { pane } = await workerDonePane(core, address, created);
+    const killed = await hcKill(address, { before: pane, kind: "worker", core, children, say });
+    if (killed.code !== 0) {
+      throw new Error(`Couldn't end ${address}. Ask its bot to run am worker kill ${address}.`);
+    }
+    if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
+      const current = lstatSync(source, { throwIfNoEntry: false });
+      if (current && reportFileIdentity(current) === identity) unlinkSync(source);
+    }
+  } catch (error) {
+    if (!saved) throw error;
+    throw new CliError(`Report saved at ${saved}. ${error.message}`);
+  } finally { stop(); dropLock(lock, token); }
+}
+
+// ---- am watch: a local, read-only forge sweep and checked worker retirement ----
+
+const WATCH_WEEK = 7 * 24 * 60 * 60_000;
+const WATCH_BYTES = 2 * 1024 * 1024;
+const WATCH_FOLLOW = 100;
+const WATCH_PENDING = 1024;
+const WATCH_LINE = 240;
+const WATCH_MESSAGE = 8000;
+const WATCH_ATTEMPTS = 6;
+const WATCH_PRS = 320;
+const WATCH_PANES = 1024;
+const WATCH_OPTIONS = new Set(["pass", "dry-run", "project", "json"]);
+const WATCH_USAGE = "Use am watch --pass or am watch follow|unfollow <number>.";
+const watchState = () => ({ version: 1, followed: [], pending: [], prs: {}, workers: {},
+  blocked: [], runs: {}, prsSeenAt: 0, seatsSeen: false, runsSeen: false, rateLimitUntil: 0 });
+
+const watchTime = (value) => Number.isSafeInteger(value) && value >= 0;
+const watchString = (value, limit) => typeof value === "string" && value.length <= limit;
+const watchArray = (value, limit, valid) =>
+  Array.isArray(value) && value.length <= limit && value.every(valid);
+const watchObject = (value) => value && typeof value === "object" && !Array.isArray(value);
+const watchEntries = (value, limit, valid) => watchObject(value)
+  && Object.keys(value).length <= limit
+  && Object.entries(value).every(([key, entry]) => valid(key, entry));
+const watchOptional = (value, valid) => value == null || valid(value);
+const watchBool = (value) => typeof value === "boolean";
+const watchHashes = (value, limit) => watchArray(value, limit,
+  (id) => typeof id === "string" && /^[a-f0-9]{16}$/.test(id));
+const watchMark = (value) =>
+  watchObject(value) && watchTime(value.time) && watchHashes(value.seen, 30);
+const watchSeat = (value) =>
+  watchString(value, 128) && /^t[0-9a-z]+:\d+$/.test(value);
+const WATCH_KEEP = ["kept (head differs)", "kept (head unverified)"];
+const WATCH_WORKER_STATES = ["blocked", "ended", "working", "kept", ...WATCH_KEEP,
+  "dirty", "idle", "removed", "baseline"];
+
+function validWatchState(state) {
+  return watchObject(state) && state.version === 1
+    && watchArray(state.followed, WATCH_FOLLOW, watchNumber)
+    && watchArray(state.pending, WATCH_PENDING, (line) => watchString(line, WATCH_LINE))
+    && watchEntries(state.prs, WATCH_PRS, (key, pr) =>
+      /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key)) && watchObject(pr)
+      && ["OPEN", "CLOSED", "MERGED"].includes(pr.state)
+      && watchTime(pr.closed) && watchTime(pr.seenAt)
+      && watchOptional(pr.sha, watchSha)
+      && watchOptional(pr.checks, (value) => ["pending", "red", "green"].includes(value))
+      && watchOptional(pr.merge, (value) => ["mergeable", "conflicting"].includes(value))
+      && watchMark(pr.reviews) && watchMark(pr.comments)
+      && watchOptional(pr.approvals, (value) => watchHashes(value, 40))
+      && watchOptional(pr.unfollowed, watchBool))
+    && watchEntries(state.workers, WATCH_PANES, (key, value) => {
+      const [core, seat, extra] = key.split("/");
+      const [n, prState, status, tail] = watchString(value, 80) ? value.split(":") : [];
+      return extra === undefined && core && watchString(core, 128) && watchSeat(seat)
+        && tail === undefined && /^[1-9]\d{0,9}$/.test(n) && watchNumber(Number(n))
+        && ["CLOSED", "MERGED"].includes(prState) && WATCH_WORKER_STATES.includes(status);
+    })
+    && watchEntries(state.runs, 20, (key, value) =>
+      /^\d{1,16}:\d{1,16}$/.test(key) && value === true)
+    && watchArray(state.blocked, WATCH_PANES, watchSeat)
+    && watchTime(state.prsSeenAt) && watchTime(state.rateLimitUntil)
+    && watchBool(state.seatsSeen) && watchBool(state.runsSeen)
+    && watchOptional(state.seatCore, (value) => watchString(value, 128))
+    && watchOptional(state.repository, (value) => watchString(value, 1286))
+    && watchOptional(state.branch, watchBranch)
+    && watchOptional(state.noRemote, watchBool)
+    && watchOptional(state.delivery, (value) => watchObject(value)
+      && Number.isSafeInteger(value.count) && value.count > 0 && value.count <= state.pending.length
+      && Number.isSafeInteger(value.attempts)
+      && value.attempts > 0 && value.attempts <= WATCH_ATTEMPTS);
+}
+
+function readWatchState(file, warnings, dry) {
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return watchState();
+  if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw new CliError("Couldn't verify private watch state.");
+  }
+  try {
+    const state = JSON.parse(readBoundedFile(file, WATCH_BYTES, { noFollow: true }));
+    if (validWatchState(state)) return state;
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && error.code !== "INVALID_BOUNDED_FILE") throw error;
+  }
+  if (dry) warnings.push("Watch found corrupt state.");
+  else {
+    const stamp = new Date().toISOString().replaceAll(":", "-");
+    const aside = `${file}.corrupt-${stamp}-${randomUUID()}`;
+    renameSync(file, aside);
+    chmodSync(aside, 0o600);
+    warnings.push(`Watch moved corrupt state to ${basename(aside)}.`);
+  }
+  return watchState();
+}
+
+export function saveWatchState(file, state) {
+  const text = JSON.stringify(state) + "\n";
+  if (Buffer.byteLength(text) > WATCH_BYTES) {
+    throw new CliError("Watch state exceeds its size limit.");
+  }
+  writePrivateStateFile(file, text);
+}
+
+const cleanWatchLine = (text) => cutNotice(workerReportText(text), WATCH_LINE);
+export function watchLine(...fields) {
+  const line = `[am] watch ${fields.filter(Boolean).join(" ")}`;
+  return cleanWatchLine(line);
+}
+
+// The queue is local state. Only watch's fact vocabulary goes back into a terminal.
+const WATCH_LINK = / https:\/\/[a-zA-Z0-9_.\/-]+$/;
+const WATCH_PR_FACT = /^(?:head [a-f0-9]{8}|checks (?:red|green)|conflicting|closed|merged)$/;
+
+function watchFact(line) {
+  if (/^\[am\] watch pane t[0-9a-z]+ blocked$/.test(line)) return true;
+  const link = WATCH_LINK.exec(line);
+  if (!link) return false;
+  const fact = line.slice(0, link.index);
+  const pr = /^\[am\] watch PR #(\d+) (.*)$/.exec(fact);
+  if (pr) return watchNumber(Number(pr[1]))
+    && (WATCH_PR_FACT.test(pr[2]) || /^(?:review|comment) \d+$/.test(pr[2]));
+  const worker = /^\[am\] watch worker t[0-9a-z]+ #(\d+) (?:merged|closed) (.*)$/.exec(fact);
+  if (worker) return watchNumber(Number(worker[1])) && WATCH_WORKER_STATES.includes(worker[2]);
+  return /^\[am\] watch CI #\d+ red$/.test(fact);
+}
+
+const watchPrLink = (repo, number) =>
+  `${repo.base}/${repo.github ? "pull" : "-/merge_requests"}/${number}`;
+const watchRunLink = (repo, id) =>
+  `${repo.base}/${repo.github ? "actions/runs" : "-/pipelines"}/${id}`;
+
+function watchActivity(items, previous, since) {
+  let time = previous?.time ?? since;
+  const seen = new Set(previous?.seen);
+  let count = 0;
+  for (const item of [...items].sort((a, b) => a.time - b.time)) {
+    if (item.time < time) continue;
+    const id = createHash("sha256").update(item.id).digest("hex").slice(0, 16);
+    if (item.time === time && seen.has(id)) continue;
+    if (item.time > time) seen.clear();
+    seen.add(id);
+    time = item.time;
+    count++;
+  }
+  return { mark: { time, seen: [...seen].slice(-30) }, count };
+}
+
+function watchPrChanges(state, repo, prs, now, add) {
+  for (const pr of prs) {
+    const old = state.prs[pr.number];
+    if (pr.state !== "OPEN" && pr.closed && now - pr.closed >= WATCH_WEEK) continue;
+    // Start from the last good read for a new PR, and from its own activity watermark thereafter.
+    const reviews = watchActivity(pr.reviews, old?.reviews, state.prsSeenAt);
+    const comments = watchActivity(pr.comments, old?.comments, state.prsSeenAt);
+    const approvals = pr.approvals.map((id) =>
+      createHash("sha256").update(id).digest("hex").slice(0, 16));
+    const reviewCount = reviews.count + (old ? approvals.filter((id) =>
+      !old.approvals?.includes(id)).length : 0);
+    const line = (...fields) => add(watchLine("PR", `#${pr.number}`, ...fields,
+      watchPrLink(repo, pr.number)));
+    if (state.prsSeenAt) {
+      if (pr.sha && pr.sha !== old?.sha) line("head", pr.sha.slice(0, 8));
+      if (["red", "green"].includes(pr.checks)
+          && (pr.checks !== old?.checks || pr.sha !== old?.sha)) {
+        line("checks", pr.checks);
+      }
+      if (pr.merge === "conflicting" && old?.merge === "mergeable") line("conflicting");
+      if (reviewCount) line("review", reviewCount);
+      if (comments.count) line("comment", comments.count);
+      if (pr.state !== "OPEN" && (old ? old.state !== pr.state : pr.closed > state.prsSeenAt)) {
+        line(pr.state.toLowerCase());
+      }
+    }
+    state.prs[pr.number] = { state: pr.state, closed: pr.state === "OPEN" ? 0 : pr.closed
+      || old?.closed || now, sha: pr.sha ?? old?.sha,
+    checks: pr.checks ?? old?.checks, merge: pr.merge ?? old?.merge,
+    reviews: reviews.mark, comments: comments.mark, approvals: pr.full ? approvals : old?.approvals,
+    seenAt: now };
+  }
+  const observed = new Set(prs.map(({ number }) => String(number)));
+  for (const [number, pr] of Object.entries(state.prs)) {
+    if (pr.state === "OPEN" && !observed.has(number)) delete state.prs[number];
+  }
+  state.prsSeenAt = now;
+}
+
+async function watchCiChanges(state, repo, api, runs, now, add, out) {
+  const next = {};
+  const workflows = new Map();
+  for (const run of runs) {
+    if (!workflows.has(run.workflow)) workflows.set(run.workflow, { green: false, red: false });
+    const workflow = workflows.get(run.workflow);
+    if (run.result === "green") workflow.green = true;
+    if (run.result !== "red") continue;
+    const qualifies = !workflow.green && (workflow.red || now - run.created > 2 * 60 * 60_000);
+    workflow.red = true;
+    if (state.runs[run.key]) next[run.key] = true;
+    if (!qualifies || next[run.key]) continue;
+    if (state.runsSeen) {
+      const failed = await watchBuildFailed(repo, api, run);
+      if (failed === null) {
+        if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+        continue;
+      }
+      if (failed) add(watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id)));
+    }
+    next[run.key] = true;
+  }
+  state.runs = next;
+  state.runsSeen = true;
+}
+
+/** Local bindings are read from disk every time. A clone may have the same bot IDs. */
+async function watchBinding(bot, project, core, path) {
+  const binding = heldIn(foldAttach(readAttachFile(path) ?? []), bot.id);
+  if (binding?.core !== core || !isHcTerminalId(binding.terminal)
+      || (binding.project && binding.project !== project)) return null;
+  const pane = await retirementGet(binding.terminal).catch(() => null);
+  if (!sameLivePane(pane, binding.terminal, binding.created_ms)
+      || (!binding.project && (!isAbsolute(pane.cwd ?? "") || await keyOf(pane.cwd) !== project))) {
+    return null;
+  }
+  return binding;
+}
+
+async function watchBlocked(state, { terms, project, core, byTerminal }, add) {
+  if (!terms) return;
+  const blocked = [];
+  const before = new Set(state.seatCore === core ? state.blocked : []);
+  for (const listed of terms) {
+    if (listed.state !== "live" || !paneIsBlocked(listed) || !isHcTerminalId(listed.address)) {
+      continue;
+    }
+    const pane = await retirementGet(listed.address).catch(() => null);
+    if (!pane) {
+      const known = state.blocked.find((id) => id.startsWith(`${listed.address}:`));
+      if (known && before.has(known)) blocked.push(known);
+      continue;
+    }
+    if (pane.address !== listed.address || pane.state !== "live" || !paneIsBlocked(pane)
+        || !Number.isSafeInteger(pane.created_ms)) continue;
+    const bound = byTerminal.get(pane.address)?.binding;
+    const folder = bound?.created_ms === pane.created_ms && bound.project;
+    if ((folder || (isAbsolute(pane.cwd ?? "") && await keyOf(pane.cwd))) !== project) continue;
+    const identity = `${pane.address}:${pane.created_ms}`;
+    blocked.push(identity);
+    if (state.seatsSeen && !before.has(identity)) {
+      add(watchLine("pane", pane.address, "blocked"));
+    }
+  }
+  state.blocked = blocked.slice(-WATCH_PANES);
+  state.seatsSeen = true;
+  state.seatCore = core;
+}
+
+async function watchWorktree(row, pane, sha) {
+  const dir = row.worktree;
+  if (!isAbsolute(dir ?? "") || dir === row.project || nativeDir(dir) !== dir
+      || pane.cwd !== dir || !await stillWorktree(dir, row.project, workerReportGit)) return "kept";
+  const branch = await workerReportGit(["symbolic-ref", "--quiet", "--short", "HEAD"], dir);
+  if (branch?.trim() !== row.branch) return "kept";
+  const status = await workerReportGit(["--no-optional-locks", "status", "--porcelain"], dir);
+  if (status === null) return "kept";
+  if (status) return "dirty";
+  const head = (await workerReportGit(["rev-parse", "--verify", "HEAD"], dir))?.trim();
+  if (!watchSha(sha) || !watchSha(head)) return "kept (head unverified)";
+  return head === sha ? null : "kept (head differs)";
+}
+
+function workerPaneState(pane) {
+  if (paneIsBlocked(pane)) return "blocked";
+  if (pane.state === "finished") return "ended";
+  const status = pane.status?.state;
+  return status === "working" ? status : pane.state === "live" && status === "idle" ? null : "kept";
+}
+
+async function watchRetire(row, pane, project, view, dry, sha) {
+  const status = workerPaneState(pane);
+  if (status) return status;
+  const worktree = await watchWorktree(row, pane, sha);
+  if (worktree) return worktree;
+  const bot = project.file.bots.find(({ id, planned }) => id === row.botId && !planned);
+  const owner = bot && await watchBinding(bot, project.key, view.core, view.path);
+  if (!owner) return "kept";
+  if (dry) {
+    const bound = view.byTerminal.get(pane.address)?.binding?.created_ms === pane.created_ms;
+    return workerKillRefusal({ target: pane, botId: bot.id, self: owner.terminal, bound })
+      ? "kept" : "idle";
+  }
+  try {
+    const result = await killWorker(pane.address, {
+      bot, self: owner.terminal, view, say: () => {},
+      async beforeKill(current, children) {
+        const problem = workerPaneState(current) || await watchWorktree(row, current, sha);
+        if (problem) throw new CliError("Worker changed.", 1, { watchState: problem });
+        if (children.length || heldTarget(realHcPath(), { get: current, address: current.address },
+          localHcEnv()) || await freshCoreId() !== view.core) throw new CliError("Worker held.");
+        const fresh = await retirementGet(current.address);
+        if (!sameLivePane(fresh, current.address, row.created_ms) || fresh.cwd !== row.worktree
+            || workerKillRefusal({ target: fresh, botId: bot.id, self: owner.terminal })) {
+          throw new CliError("Worker changed.");
+        }
+        const changed = workerPaneState(fresh);
+        if (changed) throw new CliError("Worker changed.", 1, { watchState: changed });
+      },
+    });
+    if (!result.ended) return "ended";
+    if (!result.confirmed) return "kept";
+    const after = await retirementGet(row.terminal).catch(() => undefined);
+    return after === null || (after && after.created_ms !== row.created_ms) ? "removed" : "ended";
+  } catch (error) { return error.detail?.watchState ?? "kept"; }
+}
+
+async function watchWorkers(state, repo, prs, workers, project, view, terms, baseline, dry, add) {
+  const latest = new Map();
+  for (const pr of prs) {
+    if (!pr.match) continue;
+    const old = latest.get(pr.branch);
+    if (!old || pr.state === "OPEN" || (old.state !== "OPEN" && pr.number > old.number)) {
+      latest.set(pr.branch, pr);
+    }
+  }
+  const listed = new Set(terms.map((pane) => pane.address));
+  const next = {};
+  for (const row of workers) {
+    const id = `${view.core}/${row.terminal}:${row.created_ms}`;
+    const pr = latest.get(row.branch);
+    const begun = Date.parse(row.at) || row.created_ms;
+    if (!listed.has(row.terminal) || !pr || pr.state === "OPEN" || !pr.closed
+        || pr.closed < begun) continue;
+    const pane = await retirementGet(row.terminal).catch(() => null);
+    if (!pane && state.workers[id]) next[id] = state.workers[id];
+    if (pane?.address !== row.terminal || pane.created_ms !== row.created_ms
+        || pane.labels?.[WORKER_OF_LABEL] !== row.botId) continue;
+    const status = baseline ? "baseline" : await watchRetire(row, pane, project, view, dry, pr.sha);
+    const value = `${pr.number}:${pr.state}:${status}`;
+    next[id] = value;
+    if (state.workers[id] !== value && status !== "baseline") {
+      add(watchLine("worker", row.terminal, `#${pr.number}`, pr.state.toLowerCase(),
+        status, watchPrLink(repo, pr.number)));
+    }
+  }
+  state.workers = Object.fromEntries(Object.entries(next).slice(-WATCH_PANES));
+}
+
+async function deliverWatch(file, state, out, project, main, view) {
+  const dropBatch = (count) => {
+    state.pending.splice(0, count);
+    delete state.delivery;
+  };
+  const abandon = (count) => {
+    dropBatch(count);
+    saveWatchState(file, state);
+    out.warnings.push("Watch dropped a batch after six unconfirmed delivery attempts.");
+  };
+  const previous = state.delivery;
+  if (previous?.attempts === WATCH_ATTEMPTS) return abandon(previous.count);
+  const binding = await watchBinding(main, project, view.core, view.path);
+  if (!binding) return;
+  // Delivery resolves the roster again and checks the current generation and screen.
+  const current = loadProject(project).file.bots.find((bot) => bot.kind === "main" && !bot.planned);
+  if (current?.id !== main.id || await freshCoreId() !== view.core) return;
+  const ready = await deliveryStatus(binding.terminal, hcReal, binding).catch(() => null);
+  if (!ready || ready.held) return;
+  const currentBinding = heldIn(foldAttach(readAttachFile(view.path) ?? []), main.id);
+  if (!currentBinding || attachKey(currentBinding) !== attachKey(binding)
+      || currentBinding.project !== binding.project) return;
+  let length = 0;
+  let count = 0;
+  const batch = [];
+  for (const pending of state.pending.slice(0, previous?.count)) {
+    const line = cleanWatchLine(pending);
+    if (!watchFact(line)) { count++; continue; }
+    length += line.length + 1;
+    if (length > WATCH_MESSAGE) break;
+    count++;
+    batch.push(line);
+  }
+  if (!batch.length) {
+    dropBatch(count);
+    saveWatchState(file, state);
+    return;
+  }
+  // Persist the attempt and its batch boundary before handing text to hc.
+  // An ambiguous reply leaves the facts queued, even when another sweep adds new facts.
+  state.delivery = { count, attempts: (previous?.attempts ?? 0) + 1 };
+  saveWatchState(file, state);
+  const result = await sendWorkerNotice(binding.terminal, batch.join("\n")).catch(() => null);
+  if (result?.code === 0) {
+    out.sent = true;
+    dropBatch(count);
+  } else if (result && ["blocked", "not_found", "finished"].includes(hcErrorKind(result))) {
+    if (previous) state.delivery = previous;
+    else delete state.delivery;
+  } else {
+    out.deliveryUnconfirmed = true;
+    if (state.delivery.attempts === WATCH_ATTEMPTS) return abandon(count);
+    out.warnings.push("Watch delivery was unconfirmed.");
+  }
+  saveWatchState(file, state);
+}
+
+async function watchPass(file, state, project, main, dry, warnings) {
+  const now = Date.now();
+  const before = JSON.stringify(state);
+  const out = { forgeCalls: 0, sent: false, lines: [], warnings };
+  const add = (line) => out.lines.push(line);
+  const core = await pinIdentityCore().then(() => coreId()).catch(() => null);
+  const path = attachPath(appHome());
+  const byTerminal = new Map();
+  if (core) for (const binding of foldAttach(readAttachFile(path) ?? []).byBot.values()) {
+    if (binding.core === core) byTerminal.set(binding.terminal, { binding });
+  }
+  const terms = core && await hcTerminals(true).catch(() => null);
+  const ledger = workerLedgerRows().filter((row) => row.project === project.key);
+  const workers = ledger.filter((row) => core && row.core === core && row.kind === "worker"
+    && row.event === "start" && typeof row.branch === "string" && launchKey(row)
+    && isHcTerminalId(row.terminal));
+  const view = { core, path, byTerminal };
+  await watchBlocked(state, { terms, project: project.key, core, byTerminal }, add);
+  const { tool, remote } = await projectForge(project.key);
+  const repo = watchRepository(tool, remote);
+  const forge = tool && programPath(tool);
+  if (state.rateLimitUntil > now + WATCH_RATE_HOLD) state.rateLimitUntil = 0;
+  const hasHost = Boolean(forgeHost(remote));
+  if (hasHost) delete state.noRemote;
+  if (repo && forge) {
+    if (state.repository !== repo.base) Object.assign(state, {
+      repository: repo.base, prs: {}, prsSeenAt: 0, runs: {}, runsSeen: false, rateLimitUntil: 0,
+      branch: null, workers: {},
+    });
+    const api = watchApi(repo, (args) => runProgram(forge, args, {
+      cwd: project.key, timeout: GH_TIMEOUT, killSignal: "SIGKILL",
+      env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
+    }), state, now, out);
+    const baseline = !state.prsSeenAt;
+    const tracked = Object.entries(state.prs)
+      .filter(([, pr]) => pr.state === "OPEN" && !pr.unfollowed).map(([n]) => Number(n));
+    const workerBranches = prBranches(ledger, now);
+    const branches = new Set(workerBranches.map(({ branch }) => branch));
+    const active = new Set((terms || []).map((pane) => pane.address));
+    const recent = new Set(workerBranches.filter(({ last }) => now - last < WATCH_WEEK)
+      .map(({ branch }) => branch));
+    for (const worker of workers) if (active.has(worker.terminal)) recent.add(worker.branch);
+    const sample = await watchPullRequests(repo, api, normalizedPr, {
+      branches, recent, tracked, followed: state.followed, branch: state.branch,
+    });
+    if (sample) {
+      watchPrChanges(state, repo, sample.prs, now, add);
+      if (state.branch !== sample.branch) {
+        state.runs = {};
+        state.runsSeen = false;
+      }
+      state.branch = sample.branch ?? null;
+      const runs = await watchRuns(repo, api, sample);
+      if (runs) await watchCiChanges(state, repo, api, runs, now, add, out);
+      else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+      if (terms) await watchWorkers(state, repo, sample.prs, workers, project, view, terms,
+        baseline, dry, add);
+    } else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+  } else if (hasHost) out.forgeUnavailable = true;
+  else if (!state.noRemote) {
+    warnings.push("Watch found no forge remote.");
+    state.noRemote = true;
+  }
+  if (out.forgeUnavailable) warnings.push("Watch could not read the forge.");
+  else if (out.forgeBackoff) warnings.push("Watch paused forge reads after a rate limit.");
+  const prs = Object.entries(state.prs)
+    .filter(([, pr]) => !pr.closed || now - pr.closed < WATCH_WEEK);
+  prs.sort(([, a], [, b]) => b.seenAt - a.seenAt);
+  state.prs = Object.fromEntries(prs.slice(0, WATCH_PRS));
+  state.pending.push(...out.lines);
+  out.dropped = Math.max(0, state.pending.length - WATCH_PENDING);
+  state.pending.splice(WATCH_PENDING);
+  if (!dry) {
+    if (before !== JSON.stringify(state) || !existsSync(file)) saveWatchState(file, state);
+    if (state.pending.length && core) {
+      await deliverWatch(file, state, out, project.key, main, view);
+    }
+  }
+  out.pending = state.pending.length;
+  if (state.rateLimitUntil > now) out.rateLimited = true;
+  return out;
+}
+
+async function cmdWatch(opts, rest) {
+  const [op, number] = rest;
+  const pass = opts.pass === true;
+  const dry = opts["dry-run"] === true;
+  const n = Number(number);
+  if (Object.keys(opts).some((key) => !WATCH_OPTIONS.has(key))
+      || (pass ? rest.length : !["follow", "unfollow"].includes(op) || rest.length !== 2
+        || dry || !/^[1-9]\d*$/.test(number) || !watchNumber(n))) {
+    throw new CliError(WATCH_USAGE, 2);
+  }
+  const project = loadProject(await commandKeyOf(opts));
+  const main = project.file.bots.find((bot) => bot.kind === "main" && !bot.planned);
+  if (!main) return opts.json ? { skipped: "no-main", forgeCalls: 0, sent: false, lines: [] } : "";
+  const projectHome = workerProjectHome(project.key, { create: !dry });
+  const dir = join(projectHome, "state");
+  for (const path of [projectHome, dir]) {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (info && (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077))) {
+      throw new CliError("Couldn't verify private watch folder.");
+    }
+  }
+  if (!dry) ensureWorkerReportDir(dir);
+  const file = join(dir, "watch.json");
+  const run = async () => {
+    const warnings = [];
+    const state = readWatchState(file, warnings, dry);
+    if (pass) {
+      const result = await watchPass(file, state, project, main, dry, warnings);
+      if (opts.json) return result;
+      const lines = dry ? result.lines : result.sent ? ["Watch notified the lead."] : [];
+      return [...warnings, ...lines].join("\n");
+    }
+    const followed = new Set(state.followed);
+    if (op === "follow") followed.add(n);
+    else if (followed.delete(n) && state.prs[n]) state.prs[n].unfollowed = true;
+    if (followed.size > WATCH_FOLLOW) {
+      throw new CliError(`Watch can follow up to ${WATCH_FOLLOW} PRs.`);
+    }
+    state.followed = [...followed].sort((a, b) => a - b);
+    saveWatchState(file, state);
+    return opts.json ? { followed: state.followed, ...(warnings.length ? { warnings } : {}) }
+      : [...warnings, `PR #${n} ${op === "follow" ? "followed" : "unfollowed"}.`].join("\n");
+  };
+  if (dry) return run();
+  try {
+    return await withLockAsync(`${file}.lock`, run,
+      { wait: pass ? 0 : LOCK_WAIT, what: "this watch", maxFuture: 60_000 });
+  } catch (error) {
+    if (!pass || !(error instanceof LockHeld)) throw error;
+    return opts.json ? { skipped: "locked", forgeCalls: 0, sent: false, lines: [] } : "";
+  }
+}
+
+export async function workerCallerProven(terminalPid, token, helperPid) {
+  if (terminalPid === 1 || terminalPid === helperPid) return false;
+  // Both Linux and macOS ps support these columns. Use the host's ps with untruncated argv.
+  const columns = ["-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "command="];
+  const result = await runProgram("/bin/ps", ["-axww", ...columns], { timeout: 5000 });
+  if (result.code !== 0) return false;
+  const parents = new Map();
+  const candidates = [];
+  for (const line of result.stdout.split("\n")) {
+    const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (!row || /^[ZX]/.test(row[3])) continue;
+    const pid = Number(row[1]);
+    parents.set(pid, Number(row[2]));
+    if (row[4].trimEnd().split(/\s+/).at(-1) === token) candidates.push(pid);
+  }
+  if (!parents.has(terminalPid)) return false;
+  const hasTerminalAncestor = (pid) => {
+    const seen = new Set([pid]);
+    let parent = parents.get(pid);
+    while (parent && !seen.has(parent)) {
+      if (parent === terminalPid) return true;
+      seen.add(parent);
+      parent = parents.get(parent);
+    }
+    return false;
+  };
+  return !hasTerminalAncestor(helperPid) && candidates.some(hasTerminalAncestor);
+}
+
+async function proveWorkerCaller(core, terminal, created, token) {
+  if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
+      || typeof token !== "string" || !/^[a-f0-9-]{36}$/.test(token)) throw workerDoneRefusal();
+  const route = await localCoreStatus();
+  if (!route.socket || route.status?.core?.id !== core) throw workerDoneRefusal();
+  discoveredCoreSocket = pinnedCoreSocket = route.socket;
+  const pane = await workerDoneLivePane(terminal, created);
+  if (!Number.isSafeInteger(pane.pid) || pane.pid <= 0
+      || !await workerCallerProven(pane.pid, token, process.pid)) throw workerDoneRefusal();
+}
+
+/** Spawned by the core, detached from both its exec request and the worker's terminal. */
+export async function retireSelfWorker(core, terminal, created, callerToken) {
+  try {
+    await proveWorkerCaller(core, terminal, created, callerToken);
+    await workerDonePane(core, terminal, created);
+  } catch (error) {
+    process.send(workerReportError(error));
+    process.disconnect();
+    return;
+  }
+  const token = randomUUID();
+  const proof = randomUUID();
+  const host = "127.0.0.1";
+  const server = createServer((socket) => {
+    socket.setTimeout(WORKER_REPORT_TIMEOUT, () => socket.destroy());
+    void (async () => {
+      const frames = workerReportFrames(socket);
+      try {
+        const { value: identity } = await frames.next();
+        if (identity?.token !== token || !server.listening) return;
+        server.close();
+        workerReportSend(socket, { proof });
+        const { value: request } = await frames.next();
+        if (!request) return;
+        const warnings = [];
+        await finishWorkerReport(core, terminal, created, request, async (data, notice) => {
+          workerReportSend(socket, { data, notice });
+          return (await frames.next()).value?.retire === true;
+        }, (line) => warnings.push(line));
+        socket.end(JSON.stringify({ warnings }) + "\n");
+      } catch (error) {
+        if (!socket.destroyed) socket.end(JSON.stringify(workerReportError(error)) + "\n");
+      } finally {
+        // The reply is flushed by end; an unauthenticated connection receives no data.
+        if (!socket.writableEnded) socket.destroy();
+      }
+    })();
+  });
+  const timer = setTimeout(() => { if (server.listening) server.close(); }, 10_000);
+  server.once("close", () => clearTimeout(timer));
+  server.listen({ host, port: 0 }, () => {
+    process.send({ host, port: server.address().port, token, proof });
+    process.disconnect();
+  });
+}
+
+/** A local core exec is the sandbox crossing. Detached spawn on its own only changes sessions. */
+export async function startWorkerRetirement(core, terminal, created, callerToken) {
+  const code = `import { retireSelfWorker } from ${JSON.stringify(import.meta.url)};
+    await retireSelfWorker(...JSON.parse(process.argv[1]));`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", code,
+    JSON.stringify([core, terminal, created, callerToken])], {
+    detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
+  });
+  await new Promise((done, reject) => {
+    child.once("message", (ready) => {
+      process.stdout.write(JSON.stringify(ready) + "\n");
+      done();
+    });
+    child.once("exit", () => reject(new Error("Outside report helper exited before hand-over.")));
+    child.once("error", reject);
+  });
+  child.unref();
+}
+
+async function workerRetirementSocket(core, pane, callerToken) {
+  const code = `import { startWorkerRetirement } from ${JSON.stringify(import.meta.url)};
+    await startWorkerRetirement(...JSON.parse(process.argv[1]));`;
+  const result = await hcReal(["exec", "--json", "--timeout", "15", "--",
+    process.execPath, "--input-type=module", "-e", code,
+    JSON.stringify([core, pane.address, pane.created_ms, callerToken])], { timeout: 20_000 });
+  const launch = decodeExec(result, 15);
+  const ready = launch.code === 0 && terminalReply(launch);
+  if (ready?.error) throw new CliError(ready.error, ready.code);
+  if (ready?.host !== "127.0.0.1" || !Number.isInteger(ready.port)
+      || typeof ready.token !== "string" || typeof ready.proof !== "string") {
+    throw workerDoneUnavailable("The local core could not start the outside report helper.");
+  }
+  return { socket: createConnection({ host: ready.host, port: ready.port }),
+    token: ready.token, proof: ready.proof };
+}
+
+const writeReportReceipt = (stream, line) => new Promise((done, reject) =>
+  stream.write(line + "\n", (error) => error ? reject(error) : done()));
+
+async function cmdWorkerDone(opts, rest) {
+  const state = opts.state ?? "done";
+  if (rest.length || !opts.report || !["done", "blocked"].includes(state)) {
+    throw new CliError("Use am worker done --report <file> [--state done|blocked].", 2);
+  }
+  const core = await workerDoneCore();
+  const pane = await workerDoneLivePane(process.env.HC_TERMINAL_ID);
+  const worktree = realDir(pane.cwd);
+  if (!worktree) throw workerDoneRefusal();
+  const input = readWorkerReport(opts.report, worktree);
+  const callerToken = randomUUID();
+  // EOF also ends the proof when the CLI is killed with its pane.
+  const witness = spawn(process.execPath, ["-e", "process.stdin.resume()", callerToken],
+    { stdio: ["pipe", "ignore", "ignore"] });
+  let socket;
+  let accepted = false;
+  try {
+    await new Promise((done, reject) => {
+      witness.once("spawn", done);
+      witness.once("error", reject);
+    });
+    const connection = await workerRetirementSocket(core, pane, callerToken);
+    ({ socket } = connection);
+    socket.setTimeout(WORKER_REPORT_TIMEOUT, () => socket.destroy());
+    const frames = workerReportFrames(socket);
+    workerReportSend(socket, { token: connection.token });
+    if ((await frames.next()).value?.proof !== connection.proof) {
+      throw new Error("Could not verify the outside report helper.");
+    }
+    await checkWorkerReportStatus(worktree, state);
+    workerReportSend(socket, { state, ...input });
+    const { value: response } = await frames.next();
+    if (response?.error) throw new CliError(response.error, response.code);
+    if (!response?.data) throw new Error("Outside helper closed before accepting the report.");
+    const { data, notice } = response;
+    if (notice) await writeReportReceipt(process.stderr, `am: ${workerReportText(notice)}`);
+    const output = opts.json ? JSON.stringify({ ...data, accepted: true })
+      : `Report hand-over accepted. Saved at ${workerReportText(data.report)}.`;
+    // Flush the receipt while the worker still owns its PTY. Only then authorize retirement.
+    await writeReportReceipt(process.stdout, output);
+    accepted = true;
+    workerReportSend(socket, { retire: true });
+    const { value: result } = await frames.next();
+    if (result?.error) throw new CliError(result.error, result.code);
+    if (!result) throw new Error("The outside report helper did not confirm retirement.");
+    if (result.warnings.length) report(result.warnings);
+    return PRINTED;
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    if (!accepted) throw workerDoneUnavailable(workerReportError(error).error);
+    throw new CliError(workerReportError(error).error);
+  } finally {
+    socket?.destroy();
+    witness.stdin.destroy();
+    witness.kill();
+  }
 }
 
 /** How long a worker that takes its task as a message may take to say it is ready, in seconds (hc wait's check-in). */
@@ -12556,13 +14048,22 @@ async function projectWorkerRowsOn(machine, dir, byName) {
   return readLedger(text);
 }
 
-/** Append one observation to the ledger that owns its intent, including on a linked project. */
-async function recordPaneProof(row, { dir, machine }, address) {
-  const { notes, error } = machine ? await remoteIo.exec("node", ["-e", `
+function appendWorkerRowOn(machine, dir, row) {
+  return remoteIo.exec("node", ["-e", `
 const fs = require("node:fs");
 const fd = fs.openSync(process.argv[1], fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW);
-try { fs.writeSync(fd, process.argv[2]); } finally { fs.closeSync(fd); }
-`, ledgerPath(dir), ledgerLine(row)], machine, { timeout: AGENT_WAIT_S })
+try {
+  const mode = fs.fstatSync(fd).mode & 0o777;
+  if (mode & ~0o600) fs.fchmodSync(fd, mode & 0o600);
+  const line = Buffer.from(process.argv[2]);
+  if (fs.writeSync(fd, line) < line.length) process.exitCode = 1;
+} finally { fs.closeSync(fd); }
+`, ledgerPath(dir), ledgerLine(row)], machine, { timeout: AGENT_WAIT_S });
+}
+
+/** Append one observation to the ledger that owns its intent, including on a linked project. */
+async function recordPaneProof(row, { dir, machine }, address) {
+  const { notes, error } = machine ? await appendWorkerRowOn(machine, dir, row)
     .then((r) => ({ notes: [], error: r.code === 0 ? null : `exit ${r.code}` }), (e) => ({ notes: [], error: e }))
     : writeLedgerRow(row, dir);
   if (error) notes.push(`The unresolved pane ${address} couldn't be recorded in ${LEDGER_FILE} (${error?.message ?? error}).`);
@@ -12615,7 +14116,9 @@ async function chosenRetirementRefusal(root, listed, observed, project) {
       const { address } = row;
       if (seen.has(address)) continue;
       seen.add(address);
-      const { get, state, confirmedGone } = observed.get(address) ?? await hcState(address).catch(() => ({ state: "unknown" }));
+      const observation = observed.get(address) ?? await hcState(address).catch(() => ({ state: "unknown" }));
+      observed.set(address, observation);
+      const { get, state, confirmedGone } = observation;
       const dies = get?.die_with_parent ?? row.die_with_parent;
       if (confirmedGone || (state === "finished" && get?.address === address) || dies === false) continue;
       const proof = await paneProof({ get, row, project: await paneProject(get?.cwd ?? row.cwd, project) });
@@ -12886,6 +14389,7 @@ async function cmdSkill(opts, [name, ...extra]) {
 }
 
 async function cmdWorker(opts, rest) {
+  if (isWorkerDone("worker", rest, opts)) return cmdWorkerDone(opts, rest.slice(1));
   // `worker kill <pane>`: a task call always names --branch or --worktree, so the two never mix.
   if (rest[0] === "kill" && opts.branch === undefined && opts.worktree === undefined) return cmdWorkerKill(opts, rest.slice(1));
   const task = rest.join(" ").trim();
@@ -12974,7 +14478,12 @@ async function cmdWorker(opts, rest) {
     || /^hermes(-agent)?$/.test(agentArgv(plan.argv ?? []).program)
     || (Boolean(plan.template) && runs === undefined
       && /(^|[\s'"`/;&|(=])hermes(-agent)?([\s'"`;&|)<>]|$)/.test(templateCommand ?? ""));
-  const taskText = catalog => workerTaskText(task, hermes ? "hermes" : runs, catalog);
+  const sandbox = !plan.template && plan.agent === "dsh-tui" && proxyEnabled(
+    approvedProxyState({ project: project.key, bot }), process.platform,
+    (warning) => warnings.push(warning));
+  const linked = Boolean(project.machine) || !local(me.address);
+  const taskText = catalog => workerTaskText(task, hermes ? "hermes" : runs, catalog,
+    { sandbox, linked });
   const prompt = taskText("");
   const agentKnown = plan.template ? t?.runs !== undefined : Boolean(plan.agent ?? agentKeyOfArgv(plan.argv ?? [], agents));
   const skillSelection = !hermes && agentKnown && isHcTerminalId(me.address) ? bindWorkerSkillTeam(bot.id, { home: home() }) : {};
@@ -13186,9 +14695,7 @@ async function cmdWorker(opts, rest) {
       agySettingsPath: agySettings && !templateArgv ? agySettings.path : null,
       // #955: the proxy matches a worker's `hc kill` shim as the stable folder's copy.
       ...(proxied ? { killGuard: stableKillDir(stableRootOf()) } : {}),
-      sandbox: plan.agent === "dsh-tui" && proxyEnabled(
-        approvedProxyState({ project: project.key, bot }), process.platform,
-        (warning) => warnings.push(warning)) };
+      sandbox };
     // commandArgv places the task after the shell's fixed command and its positional arguments.
     const serialize = text => workerArgs({ ...launch, task: text,
       templateArgv: templateArgv ? [...templateArgv.slice(0, -1), text] : null });
@@ -13305,6 +14812,9 @@ async function cmdWorker(opts, rest) {
     ...swapped,
     `End it once the task merges: am worker kill ${terminal}`].join("\n");
 }
+
+const isWorkerDone = (command, rest, opts) => command === "worker" && rest[0] === "done"
+  && opts.branch === undefined && opts.worktree === undefined;
 
 // ---- updates (A14) ----
 
@@ -13506,7 +15016,14 @@ const firstSentence = (text) => { const t = String(text ?? "").trim().replace(/^
  */
 async function reviveOne(target, bot) {
   const args = ["restart", bot.id, "--project", target.project, "--tree", "--revive", "--json"];
-  const read = (r) => { let out = null; try { out = JSON.parse(r.stdout); } catch { out = null; } return { code: r.code, out, err: r.stderr, killed: r.killed === true }; };
+  const read = (r) => {
+    let out = null;
+    try { out = JSON.parse(r.stdout); } catch { /* Failed restart or missing output. */ }
+    for (const line of r.stderr.split("\n")) {
+      if (/^am: .*\bhc rm t[0-9a-z]+$/.test(line)) console.error(line);
+    }
+    return { code: r.code, out, err: r.stderr, killed: r.killed === true };
+  };
   const helpersOfAnswer = (out) => (Array.isArray(out?.helpers) ? out.helpers : []).map((h) => ({ name: h.name ?? h.replaced, bot: h.bot ?? null,
     outcome: !h.up ? "failed" : h.mode === "resume" ? "resumed" : "fresh", why: !h.up ? (h.login ? h.error : firstSentence(h.error)) : h.note ?? null,
     ...(h.login ? { login: h.login } : {}),
@@ -15612,7 +17129,8 @@ function cmdLoginEnv(opts, rest) {
 
 const COMMANDS = { ls: cmdLs, show: cmdShow, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, category: cmdCategory,
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
-  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, skill: cmdSkill, reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
+  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, watch: cmdWatch, skill: cmdSkill,
+  reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
   proxy: cmdProxy, "launch-path": cmdLaunchPath, accounts: cmdAccounts, revive: cmdRevive, "rate-limit": cmdRateLimit, "delivery-status": cmdDeliveryStatus, holders: cmdHolders, login: cmdLogin, "login-env": cmdLoginEnv };
 const NEEDS_BOT = new Set(["show", "edit", "rm", "start", "restart", "attach", "detach", "history", "brief"]);
 
@@ -15673,13 +17191,24 @@ async function dispatch(argv, io) {
       return refusal.code;
     }
   }
-  const preview = opts["dry-run"] && (command === "rate-limit" || (command === "restart" && opts.due));
+  if (opts.pass !== undefined && command !== "watch") {
+    report(["--pass goes with am watch only."]);
+    return 2;
+  }
+  const preview = opts["dry-run"] && (["rate-limit", "watch"].includes(command)
+    || (command === "restart" && opts.due));
   const linkedInstall = command === "machines" && rest[0] === "install";
   // #1208: --agent-home starts one new worker (am worker "<task>") on a chosen login folder, and
   // --worker-agent-home is a create or edit field. Anywhere else (help, worker kill, any other
   // verb) each is refused before anything runs, as an unknown option is.
+  const endingWorker = isWorkerDone(command, rest, opts);
+  if (!endingWorker && (opts.report !== undefined || opts.state !== undefined)) {
+    report(["--report and --state go with am worker done only."]);
+    return 2;
+  }
   const killing = command === "worker" && rest[0] === "kill" && opts.branch === undefined && opts.worktree === undefined;
-  if (!linkedInstall && opts["agent-home"] !== undefined && (command !== "worker" || killing || opts.help || opts.version)) {
+  if (!linkedInstall && opts["agent-home"] !== undefined
+      && (command !== "worker" || killing || endingWorker || opts.help || opts.version)) {
     process.stderr.write(`am: --agent-home goes with am worker "<task>" only: it starts one new worker on a chosen login folder.\n\n${USAGE}\n`);
     return 2;
   }
@@ -15694,7 +17223,9 @@ async function dispatch(argv, io) {
     // The accounts read is read-only on every machine (RFC 0043), so it repairs nothing either;
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
-    if (!preview && !callerAction && command !== "accounts" && command !== "proxy" && (command !== "login" || !opts.check))
+    if (!preview && !callerAction && !endingWorker
+        && !["accounts", "proxy", "watch"].includes(command)
+        && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
   }
   // The pack this command belongs to (its VERSION file; 0.0.0 for a checkout never released).

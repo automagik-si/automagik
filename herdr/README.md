@@ -158,7 +158,7 @@ version.
 
 The Automations panel (`am-automations`) drives `herdr-automations`, the scheduler that fires the
 automations (our build of the vendored fork in `scheduler/`, released as
-`herdr-automations-v<version>`). The installer puts the build the pack pins
+`herdr-automations-v<version>`). The pack pins 0.12.1-am.4. The installer puts that build
 (`mods/am-automations/scheduler.js`, read from the pack tarball it has just checked) in
 `~/.local/bin/herdr-automations`, for macOS and Linux on arm64 and x86_64: downloaded, checked
 against the pinned sha256, run once (`version` must be exactly the pinned one), then renamed into
@@ -172,7 +172,9 @@ For its own binary it then sets things up. A machine with no `automations.yaml` 
 `backend: hc`, so runs open in the Herdr app; an existing file is never edited, and neither it nor
 the run history is ever removed. It asks before starting the scheduler's login service
 (`herdr-automations service install`, for your user only; `--yes` says yes, no terminal says
-no), and restarts that service without asking only when it started it and the binary was replaced.
+no). When it replaces the binary for a service it set up, it runs the service setup again without
+asking. On a Mac, that stops and starts the service. On Linux, the running scheduler switches to
+the new build after its current runs finish.
 Last, the runtime check: it asks the scheduler `ls --json` and says whether Automations is ready
 (the scheduler runs and the backend is the app's) or what is missing. A failure anywhere here is a
 warning; the pack is installed all the same, and a rerun retries.
@@ -181,8 +183,52 @@ warning; the pack is installed all the same, and a rerun retries.
 `--uninstall` otherwise removes the login service when this installer started it, then the binary.
 While a login service you started yourself (Start in the panel, or `service install`) is installed,
 it keeps the binary too and says how to remove both, so no service is left restarting a missing file.
-`am update` (the pack's own updater) has no scheduler step yet: after it, or wherever
-the binary is missing, the panel shows the command that installs it, with an Install button.
+`am update` updates the pack. The installed scheduler keeps its current version.
+
+- **Installed by the pack installer.** Rerun the [pack installer](#install) to get 0.12.1-am.4.
+- **Installed with the panel's Install button only.** The pack installer leaves that older binary
+  in place. Update the pack first so the panel offers 0.12.1-am.4. After your runs finish, remove
+  only `~/.local/bin/herdr-automations`. Reopen **Automations** and click **Install**, which appears
+  when the panel can no longer find the scheduler. You can also click **Copy** and run the displayed
+  install command in a terminal. If the panel says the scheduler is stopped, click **Start**.
+
+#### Watch a project's pull requests, CI and seats
+
+`am watch --pass --project DIR` replaces the periodic agent that checks a project's pull
+requests, default-branch CI and Herdr seats. The first pass records what it sees silently.
+Later passes send the project's main bot one message when there are changes. If the bot is
+waiting on a dialog, watch keeps the notices for a later pass. A worker whose pull request
+has ended can be retired when its worktree is clean and its pane is idle.
+
+Add this [command automation](scheduler/README.md#run-a-plain-command) to the existing
+`automations.yaml` and replace `/path/to/project` with the project's checkout. The scheduler
+uses its own PATH to find `am` and the signed-in `gh` or `glab`.
+
+```yaml
+automations:
+  - name: project-watch
+    cron: "*/5 * * * *"
+    command:
+      argv: ["am", "watch", "--pass", "--project", "/path/to/project"]
+    timeout_minutes: 4
+```
+
+Use `am watch follow 123 --project DIR` to include another pull request by number and
+`am watch unfollow 123 --project DIR` to remove it from that list. Use `--dry-run --json`
+with `--pass` to inspect a sweep without saving state, sending a notice or retiring a pane.
+
+With 0.12.1-am.4 and `AFTER A RUN` set to never close, a finished run keeps its terminal until that
+automation's next run starts. The scheduler removes terminals it opened for failed, timed-out or
+stuck runs. A bot keeps its own terminal, and the last tab of a shared space stays open.
+
+**When you update to 0.12.1-am.4.** Read any old run terminals you care about before updating.
+Before each automation's first new run, the scheduler tries to close all the terminals it can
+identify from that automation's earlier runs at once, including any you chose never to close.
+On a Mac, the installer's login service restart can stop the scheduler from tracking an unfinished
+agent run. The agent can keep working in its terminal until the automation runs again, when the
+scheduler tries to close it.
+Your worktrees and their files stay on disk. The panel shows the failure reason. For the reason
+and any saved screen lines from a removed terminal, run `herdr-automations history --json`.
 
 ### DSH as a Herdr agent (dsh-TUI)
 
@@ -502,13 +548,13 @@ attention item and first deadline. A later sweep reattaches the watcher. Canceli
 entry closes its attention item. An already queued restart keeps its operation, and a handoff
 continues after recovery with the same ask and response file. The updated Herdr automations scheduler checks `am delivery-status` before sending
 to a target or a notification recipient and preserves each automation's `enabled` setting.
-The pinned scheduler release (0.12.1-am.3) has that check; an older installed scheduler needs the update.
+The pack pins 0.12.1-am.4. The scheduler has checked delivery status since 0.12.1-am.3.
 
 **Wake a bot every day.** Set `am edit <bot> --wake daily@09:30`, or add the same flag to
 `am create`. Clear it with `am edit <bot> --no-wake`. The owning machine's local time applies,
 including for a linked project named with `--machine M --project DIR`. Its scheduler must
 be running, with backend `hc` and bot targets (`herdr-automations` 0.12.1-am.2 or later; the
-pack pins 0.12.1-am.3). A bot seen busy or blocked when the run starts is skipped. If a dialog opens
+pack pins 0.12.1-am.4). A bot seen busy or blocked when the run starts is skipped. If a dialog opens
 just before the send, hc refuses to type into it and the failed run shows the reason.
 A new wake starts at its next occurrence. An already registered wake missed while the
 scheduler was stopped can catch up once on startup within 1380 elapsed minutes (23 hours).
@@ -639,6 +685,7 @@ am worker "<task>" (--branch B [--base REF] | --worktree DIR)
        [[--agent A] [--model M] [--effort E] | --template T] [--name N] [--role dev|test|review|fix]
        [--task ID [--lead BOT]] [--agent-home DIR]
 am worker kill <pane>   # end a worker you started with am worker. Plain hc run cleanup belongs to the project's main bot.
+am worker done --report <file> [--state done|blocked]  # finish your own worker pane
 am update [--check | --rollback | --retry-skipped]
 am meter install [--machine M | --linked | --local] | meter uninstall
 am machines [update [--machine M | --linked | --local] | --auto on|off|status [--machine M]]
@@ -2248,6 +2295,22 @@ it sits unchanged at the bottom of an agy pane; and the path after "Read:". Its 
 rows can contain ordinary text, but must not be a heading, rule, "Read:" or "Reason:" row.
 
 ### Ending a worker
+
+From your worker pane, put the final report in a readable `.md` file up to 64 KiB. Use the
+system temp folder or the worker's worktree. Run `am worker done --report <file>` from a clean
+worktree. Add `--state blocked` to report a blocker from a worktree with uncommitted changes.
+am replaces the worker's report under `${AM_HOME:-~/.automagik}/projects/<project>/reports/`.
+A private `project.json` records the full project key. A basename collision adds a 12-digit
+hash suffix to the project folder. The local core's helper checks that the caller is running
+under the worker pane and that the core's launch and attach ledgers identify it as a worker.
+It removes Markdown reports older than 30 days when saving a new report. The lead receives
+one notice starting with `[am] worker …`. Read the named report and check the worker in am
+before acting on the notice. The worker sees the hand-over receipt before the helper ends its
+pane. The existing sweep handles worktree cleanup. Workers behind the per-pane hc proxy or
+on a linked machine leave their report for their bot, who can use `am worker kill`.
+The outside step's Git calls ignore the repository's hooks, file monitor, pager and external diff,
+but a clean or smudge filter named in the repository's Git config can still run because Git has no
+switch to disable filters.
 
 `hc kill` is for the seat of a project's main bot only (`kind: "main"` in `bots.json`). Every
 other bot, a member that leads a squad included, ends a worker it started with:
