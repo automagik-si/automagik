@@ -304,7 +304,10 @@ switch (words[0]) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
     }
     if (state.idleOnWait === t.address) { t.status = { state: "idle" }; t.screen = "❯ "; save(); }
-    out(state.waitReply ?? t);
+    // A working fake agent reaches its next idle during the wait unless the test overrides it.
+    const status = t.status?.state === "working" ? "idle" : t.status?.state ?? null;
+    out(state.waitReply ?? { terminal: t.address, ended: true,
+      reason: t.state === "finished" ? "exit" : "status", status });
     break;
   }
   case "read": {

@@ -6418,6 +6418,7 @@ async function waitUntil(what, fn, ms = 15_000) {
   throw new Error(`timed out waiting for ${what}`);
 }
 const handoffFile = (s, botId) => join(s.app, "automagik-herdr/handoff", createHash("sha256").update(s.project).digest("hex"), `${botId}.md`);
+const selfHandoffFile = (s, botId) => handoffFile(s, botId).replace(/\.md$/, ".self.md");
 /**
  * Replaces a file a running CLI pass may read at the same moment: a file of its own beside it,
  * renamed over it, so the pass reads the old bytes or the new ones, never a truncated half.
@@ -6475,7 +6476,7 @@ test("restart --self queues once and sends the latest private handoff as a singl
   assert.equal(r.code, 0, r.err);
   assert.equal(r.err, "");
   assert.equal(r.out, "Genie: restart queued for t5. The pane is replaced when idle.\n");
-  const file = handoffFile(s, ID.main);
+  const file = selfHandoffFile(s, ID.main);
   assert.deepEqual(readFileSync(file), readFileSync(s.file));
   assert.equal(statSync(file).mode & 0o777, 0o600);
   const [queued] = savedRateQueue(s);
@@ -6591,7 +6592,7 @@ test("restart --self gives one-line refusals and never writes or queues invalid 
   }
   assert.match(s.cli(["restart", "--self"]).err, /needs --handoff FILE/);
   assert.match(s.self(s.file, ["Captain"]).err, /takes no bot name/);
-  assert.equal(existsSync(handoffFile(s, ID.main)), false);
+  assert.equal(existsSync(selfHandoffFile(s, ID.main)), false);
   const writes = s.calls().slice(before).filter((c) => ["run", "send", "kill"].includes(c[0]));
   assert.deepEqual(writes, []);
 });
@@ -6624,7 +6625,7 @@ test("restart --self checks ownership on the open file and rejects group or worl
     assert.equal(writable.code, 1, writable.err);
     assert.match(writable.err, /must not be group or world writable/);
   }
-  assert.equal(existsSync(handoffFile(s, ID.main)), false);
+  assert.equal(existsSync(selfHandoffFile(s, ID.main)), false);
   assert.deepEqual(watcherRuns(s), []);
 });
 
@@ -6675,7 +6676,7 @@ test("restart --self refuses another bot's pane even with its terminal ID", (t) 
   assert.equal(r.code, 1, r.err);
   assert.match(r.err, /inside a pane bound to a bot/);
   assert.deepEqual(watcherRuns(s), []);
-  assert.equal(existsSync(handoffFile(s, ID.cap)), false);
+  assert.equal(existsSync(selfHandoffFile(s, ID.cap)), false);
 });
 
 test("restart --self lists live helpers and workers, including outliving descendants", (t) => {
@@ -6688,7 +6689,7 @@ test("restart --self lists live helpers and workers, including outliving descend
   assert.equal(r.code, 1, r.err);
   assert.match(r.err, /live helpers or workers: t6, t7\./);
   assert.doesNotMatch(r.err, /t8/);
-  assert.equal(existsSync(handoffFile(s, ID.main)), false);
+  assert.equal(existsSync(selfHandoffFile(s, ID.main)), false);
   assert.deepEqual(watcherRuns(s), []);
 });
 
@@ -6719,7 +6720,41 @@ test("restart --self tells a proxied pane to ask for an outside restart", (t) =>
   assert.match(r.err, /A proxied dsh-tui pane cannot restart itself/);
   assert.match(r.err, /Ask the project owner to run am restart <bot> --fresh from outside this pane/);
   assert.deepEqual(watcherRuns(s), []);
-  assert.equal(existsSync(handoffFile(s, ID.main)), false);
+  assert.equal(existsSync(selfHandoffFile(s, ID.main)), false);
+});
+
+test("restart --self S1 explains how to proceed when the host core PID is invisible", (t) => {
+  const s = selfRestartScene(t);
+  s.env.HC_FAKE_CUTOFF_STATUS.pid = 2 ** 30;
+  const r = s.self();
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /Run am restart --self from an unsandboxed shell, or ask the owner/);
+  assert.deepEqual(watcherRuns(s), []);
+  assert.equal(existsSync(queueFileOf(s)), false);
+  assert.equal(existsSync(dirname(selfHandoffFile(s, ID.main))), false);
+});
+
+test("restart --self S2 leaves outliving member seats and another checkout's workers alone", async (t) => {
+  const s = selfRestartScene(t);
+  const other = scratchProject(s.root, "other", { isGit: true, commit: true });
+  const state = s.hcState();
+  state.terminals.push(
+    { ...term("t6", { bot: ID.cap, cwd: s.project, parent: "t5" }), die_with_parent: false },
+    { ...term("t7", { cwd: s.project, parent: "t6" }), die_with_parent: true },
+    { ...term("t8", { cwd: other, parent: "t3" }), labels: { "worker.of": ID.main } },
+  );
+  saveRateState(s, state);
+  attachSeat(s, "Captain", "t6");
+  const r = s.self();
+  assert.equal(r.code, 0, r.err);
+  const [entry] = savedRateQueue(s);
+  selfRestartIdle(s);
+  const fired = await s.cliAsync(["restart", "--run-queued", entry.id, "--json"]);
+  assert.equal(fired.code, 0, fired.err);
+  assert.ok(at(s.calls(), "kill", "t5") >= 0);
+  for (const terminal of ["t6", "t7", "t8"]) {
+    assert.equal(s.hcState().terminals.find(pane => pane.address === terminal).state, "live");
+  }
 });
 
 test("restart --self watcher revalidates the private handoff's ownership, mode, size, links and root", async (t) => {
@@ -6772,7 +6807,7 @@ test("restart --self keeps the old pane and records a failed replacement", async
   assert.equal(at(s.calls(), "kill", "t5"), -1);
   assert.deepEqual(savedRateQueue(s), []);
   assert.match(s.cli(["restart", "--queued"]).out, /Genie .*handoff restart refused/);
-  assert.equal(handoffRecord(s).handoff, handoffFile(s, ID.main));
+  assert.equal(handoffRecord(s).handoff, selfHandoffFile(s, ID.main));
 });
 
 test("restart --self keeps the old pane when another helper appears after queuing", async (t) => {
@@ -6887,6 +6922,37 @@ test("restart --self keeps a converted due row when the replacement watcher fail
   assert.ok(retried.watcher);
 });
 
+test("restart --self S3 isolates its first message from a late acknowledged due reply", async (t) => {
+  const s = selfRestartScene(t);
+  assert.equal(s.cli(["edit", "Genie", "--restart-at", "1000"]).code, 0);
+  seatTranscript(s, SID, [assistantUsage(5000)]);
+  assert.equal(s.cli(["restart", "--due", "--json"]).json().queued.length, 1);
+  const [original] = savedRateQueue(s);
+  selfRestartIdle(s);
+  const [run] = watcherRuns(s);
+  const watcher = startRecordedWatcher(s, run);
+  const exited = new Promise((resolve, reject) => {
+    watcher.once("exit", resolve);
+    watcher.once("error", reject);
+  });
+  t.after(() => watcher.kill());
+  await waitUntil("the due request to be acknowledged", () => savedRateQueue(s)[0]?.handoffAsk);
+  const state = s.hcState();
+  state.terminals[0].status.state = "working";
+  saveRateState(s, state);
+  const self = s.self();
+  assert.equal(self.code, 0, self.err);
+  const [queued] = savedRateQueue(s);
+  assert.equal(queued.watcher, original.watcher);
+  writeFileSync(original.handoffFile, "Late due reply.\n");
+  selfRestartIdle(s);
+  assert.equal(await exited, 0);
+  const sent = s.hcState().sent;
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].text, deliveredHandoff(readFileSync(s.file, "utf8")));
+  assert.equal(queued.handoffFile, selfHandoffFile(s, ID.main));
+});
+
 test("restart --self R1 uses its private file when converting a legacy due watcher", async (t) => {
   const s = selfRestartScene(t);
   const legacy = { id: "legacy-self", botId: ID.main, botName: "Genie", project: s.project,
@@ -6905,7 +6971,7 @@ test("restart --self R1 uses its private file when converting a legacy due watch
   assert.equal(queued.code, 0, queued.err);
   const [entry] = savedRateQueue(s);
   assert.notEqual(entry.id, legacy.id);
-  assert.equal(entry.handoffFile, handoffFile(s, ID.main));
+  assert.equal(entry.handoffFile, selfHandoffFile(s, ID.main));
   assert.equal(entry.handoffAsk, undefined);
   selfRestartIdle(s);
   const fired = await s.cliAsync(["restart", "--run-queued", entry.id, "--json"]);
@@ -6994,6 +7060,57 @@ test("restart --queued R4 drops a self restart whose watcher address was reused"
   assert.deepEqual(sweep.json().queued, []);
   assert.equal(sweep.json().handoff_failures[0].kind, "dropped");
   assert.equal(at(s.calls(), "kill", queued.watcher), -1);
+});
+
+test("restart --queued S4 reconciles a spawn interrupted before its reply", async (t) => {
+  const s = selfRestartScene(t);
+  assert.equal(s.self().code, 0);
+  const [queued] = savedRateQueue(s);
+  selfRestartIdle(s);
+  saveRateState(s, { ...s.hcState(), runDelayMs: 3000 });
+  const [run] = watcherRuns(s);
+  const watcher = startRecordedWatcher(s, run);
+  const exited = new Promise((resolve, reject) => {
+    watcher.once("exit", (_code, signal) => resolve(signal));
+    watcher.once("error", reject);
+  });
+  let pending, replacement;
+  try {
+    await waitUntil("the unreplied replacement", () =>
+      (replacement = s.hcState().terminals.find(pane => pane.address === "t101")));
+    [pending] = savedRateQueue(s);
+    assert.equal(pending.replacement, undefined);
+  } finally {
+    watcher.kill("SIGKILL");
+    assert.equal(await exited, "SIGKILL");
+  }
+  const state = s.hcState();
+  saveRateState(s, { ...state, terminals: state.terminals.filter(pane => pane.address !== queued.watcher) });
+  const sweep = s.cli(["restart", "--queued", "--json"], { env: { AUTOMAGIK_HERDR_LOCK_STALE_MS: "100" } });
+  assert.equal(sweep.code, 0, sweep.err);
+  assert.deepEqual(sweep.json().queued, []);
+  const [failure] = sweep.json().handoff_failures;
+  assert.deepEqual([failure.terminal, failure.handoff], [replacement.address, queued.handoffFile]);
+  assert.ok(pending.launch.id && replacement.labels["herdr.restart-launch"] === pending.launch.id);
+  assert.equal(s.hcState().terminals.some(pane => pane.address === replacement.address && pane.state === "live"), false);
+  assert.equal(s.hcState().terminals.find(pane => pane.address === "t5").state, "live");
+  assert.equal(foldRows(attachOf(s)).byBot.get(ID.main).terminal, "t5");
+  assert.deepEqual(s.hcState().sent ?? [], []);
+});
+
+test("restart --self S5 requires an affirmative wait status before delivering", async (t) => {
+  const s = selfRestartScene(t);
+  assert.equal(s.self().code, 0);
+  const [entry] = savedRateQueue(s);
+  selfRestartIdle(s);
+  saveRateState(s, { ...s.hcState(), waitReply: {
+    terminal: "t101", ended: false, reason: "unknown", status: "working",
+  } });
+  const fired = await s.cliAsync(["restart", "--run-queued", entry.id, "--json"]);
+  assert.equal(fired.code, 1, fired.err);
+  assert.match(JSON.parse(fired.out).warning, /readiness was not confirmed/);
+  assert.deepEqual(s.hcState().sent ?? [], []);
+  assert.equal(handoffRecord(s).kind, "send");
 });
 
 test("restart --self R5 refuses delivery after a failed wait or replacement address reuse", async (t) => {
