@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fsSync, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -361,22 +360,14 @@ test('failed-write-typed-save', async t => {
   hostRun = await host(home, provider('file').service, window)
   assert.match(await hostRun.ask('NEW_TYPED'), /card asking the user for/)
   const request = (await hostRun.view()).secretRequests[main].find(card => card.status === 'pending')
-  const fs = (await import('node:fs/promises')).default
-  const { syncBuiltinESMExports } = await import('node:module')
-  const rename = fs.rename
   const target = join(home, 'secret-store.json')
-  const failed = t.mock.method(fs, 'rename', (...args) => {
-    if (args[1] === target) throw Object.assign(new Error('fixture store rename refused'), { code: 'EIO' })
-    return rename(...args)
-  })
-  syncBuiltinESMExports()
+  const restore = failFileOp(t, 'renameSync', target, ([, destination]) => destination)
   try {
     assert.equal((await hostRun.call('secret-set', {
       store: await hostRun.proof(), requestId: request.id, value: canary(),
     })).ok, false)
   } finally {
-    failed.mock.restore()
-    syncBuiltinESMExports()
+    restore()
   }
   assert.equal(existsSync(target), false)
   assert.equal(Object.hasOwn(hostRun.env(main), envName('NEW_TYPED')), false)
@@ -400,8 +391,8 @@ function teamFixture(t) {
 }
 
 function failFileOp(t, operation, target, pathOf) {
-  const actual = fs[operation]
-  const mocked = t.mock.method(fs, operation, (...args) => {
+  const actual = fsSync[operation]
+  const mocked = t.mock.method(fsSync, operation, (...args) => {
     if (pathOf(args) === target) throw Object.assign(new Error('fixture publication interrupted'), { code: 'EIO' })
     return actual(...args)
   })
@@ -433,7 +424,8 @@ function separateWriterPid(t, home) {
 
 test('read-only-secret-reconciliation-follows-real-changes', async t => {
   const { home, start } = teamFixture(t)
-  const writer = await start()
+  const { service } = provider('file')
+  const writer = await start(service)
   const name = 'RECONCILE_CANARY'
   const value = canary()
   await writer.rt.secretEndpoint('secret-set', { name, value, scope: [main, second] })
@@ -442,7 +434,7 @@ test('read-only-secret-reconciliation-follows-real-changes', async t => {
   const notificationBudget = 8
   let notificationsLeft = notificationBudget
   let reconciliations = 0
-  const reader = await start(undefined, { observeRuntime(rt) {
+  const reader = await start(service, { observeRuntime(rt) {
     // Forward a bounded number of notifications so the old feedback loop can drain.
     const notify = rt.secretsChanged
     rt.secretsChanged = () => {
@@ -496,7 +488,7 @@ test('legacy-delete-withheld-until-verified-cleanup', async t => {
   assert.equal(warm.rt.holdsLock(), false)
   assert.equal((await warm.view()).secretSources.store.conflicts.includes(name), true)
 
-  const restore = failFileOp(t, 'unlink', legacyPath, ([path]) => path)
+  const restore = failFileOp(t, 'unlinkSync', legacyPath, ([path]) => path)
   const deletion = await writer.call('secret-delete', { name, store: await writer.proof() })
   assert.equal(deletion.ok, false)
   assert.match(deletion.error.message, /Not saved; it applies until the app restarts/)
@@ -530,7 +522,7 @@ test('legacy-delete-withheld-until-verified-cleanup', async t => {
 
   const legacyOnly = 'LEGACY_ONLY'
   writeFileSync(legacyPath, JSON.stringify({ version: 1, secrets: [row(legacyOnly, canary(), at, [main])] }), { mode: 0o600 })
-  const restoreLegacy = failFileOp(t, 'unlink', legacyPath, ([path]) => path)
+  const restoreLegacy = failFileOp(t, 'unlinkSync', legacyPath, ([path]) => path)
   assert.equal((await owner.call('secret-delete', { name: legacyOnly, store: await owner.proof() })).ok, false)
   const mark = JSON.parse(readFileSync(pendingPath, 'utf8')).entries.find(entry => entry.name === legacyOnly)
   assert.equal(mark.kind, 'legacy-delete')
@@ -580,7 +572,8 @@ test('settings-metadata-and-conflict-consent', async t => {
 
 test('restrictive-effects-compose-until-durable', async t => {
   const { home, start } = teamFixture(t)
-  const writer = await start()
+  const { service } = provider('file')
+  const writer = await start(service)
   const name = 'TWO_BOTS'
   const sessionName = 'WITHDRAW_SESSION'
   const sessionId = 'fixture-session'
@@ -590,7 +583,7 @@ test('restrictive-effects-compose-until-durable', async t => {
   await writer.rt.bindSessionSecrets([sessionName], sessionId)
   assert.equal(writer.env(main)[envName(name)] === value && writer.env(second)[envName(name)] === value, true)
   assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), true)
-  const restore = failFileOp(t, 'rename', join(home, 'secret-store-pending.json'), ([, target]) => target)
+  const restore = failFileOp(t, 'renameSync', join(home, 'secret-store-pending.json'), ([, target]) => target)
   const withdrawal = await writer.call('secret-update', { name, scope: [second], store: await writer.proof() })
   assert.equal(withdrawal.ok, false)
   assert.match(withdrawal.error.message, /Not saved; it applies until the app restarts/)
@@ -605,7 +598,7 @@ test('restrictive-effects-compose-until-durable', async t => {
   assert.equal(Object.hasOwn(writer.env(second), envName(name)), false)
   assert.deepEqual(await writer.rt.sessionSecretNames(sessionId), [])
   await writer.close()
-  const restarted = await start()
+  const restarted = await start(service)
   assert.equal(Object.hasOwn(restarted.env(main), envName(name)), false)
   assert.equal(Object.hasOwn(restarted.env(second), envName(name)), false)
   assert.deepEqual(await restarted.rt.sessionSecretNames(sessionId), [])
@@ -715,7 +708,12 @@ test('detach-withdraws-file-backed-projections', async t => {
   assert.equal(writer.env(main)[envName(shellName)] === value, true)
   assert.deepEqual(await writer.rt.sessionSecretNames(sessionId), [sessionName])
   await writer.close()
-  const fresh = await start()
+  const disabled = await start()
+  assert.equal(Object.hasOwn(disabled.env(main), envName(shellName)), false)
+  assert.deepEqual(await disabled.rt.sessionSecretNames(sessionId, { stored: true }), [])
+  assert.equal(disabled.rt.canUseSecretInSession(sessionName, sessionId), false)
+  await disabled.close()
+  const fresh = await start(service)
   assert.equal(fresh.env(main)[envName(shellName)] === value, true)
   assert.deepEqual(await fresh.rt.sessionSecretNames(sessionId), [sessionName])
 })
