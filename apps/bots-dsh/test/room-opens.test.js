@@ -24,6 +24,7 @@ import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import Typert from '@deepseek-ai/dsh-typert-registry'
 import Workspace from '@deepseek-ai/dsh-workspace'
 import { createRuntime, inject } from '../index.js'
+import { openingEvents } from '../src/host/groups.js'
 
 const main = 'session-fixture-main'
 const writer = 'session-fixture-writer'
@@ -537,6 +538,41 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       proceed.resolve()
       await closed.promise
     }
+    assert.deepEqual(boundary(await host.raw(id)), pair())
+    assert.deepEqual(host.rt.roomOf(id).opened, { part: id, turn: 1 })
+  })
+
+  test('T3 rereads the opening written between the startup reader and writer', { timeout: 10_000 }, async t => {
+    const { home, id } = await makeColdRoom(t)
+    const acquiringWriter = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    t.after(() => proceed.resolve())
+    let open
+    const host = await mountHost(t, home, { beforeTeam({ persistence }) {
+      open = persistence.open.bind(persistence)
+      t.mock.method(persistence, 'open', async (part, mode, ...opts) => {
+        if (part === id && mode === 'write') {
+          acquiringWriter.resolve()
+          await proceed.promise
+        }
+        return open(part, mode, ...opts)
+      })
+    } })
+    try {
+      await acquiringWriter.promise
+      const other = await open(id, 'write')
+      try {
+        const { events } = await other.read()
+        await other.append(openingEvents((events.at(-1)?.seq ?? -1) + 1))
+      } finally {
+        await other.close()
+      }
+      assert.equal(host.root.agents.get(id), undefined)
+      assert.equal(host.root.sessions.get(id), undefined)
+    } finally {
+      proceed.resolve()
+    }
+    await waitFor(() => host.rt.roomOf(id).opened, 'startup did not publish the opening marker')
     assert.deepEqual(boundary(await host.raw(id)), pair())
     assert.deepEqual(host.rt.roomOf(id).opened, { part: id, turn: 1 })
   })
