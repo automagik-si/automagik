@@ -1412,7 +1412,13 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
               fenceActivation()
               warn('ds-bot: restoring the Solver stage preimage failed: %s', restoreError)
             }
-          } else fenceActivation()
+          } else {
+            fenceActivation()
+            // The renamed roster may still reference the copy's Session.
+            try { afterPublish?.(false) } catch (notifyError) {
+              warn('ds-bot: notifying an unconfirmed copy publication failed: %s', notifyError)
+            }
+          }
         }
         await unlink(temp).catch(() => {})
         throw error
