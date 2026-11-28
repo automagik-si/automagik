@@ -1,6 +1,7 @@
 // The result of work a Bot handed on, when it is longer than state.json keeps: the
 // whole result has to survive a restart, so the Bot that asked for it gets all of it.
 import assert from 'node:assert/strict'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -36,7 +37,7 @@ const seed = () => ({
 
 // A host over the plugin's own folder. Starting the same folder again is a restart:
 // the first host is closed before the second one starts.
-async function startHost(home, team) {
+async function startHost(home, team, history = {}) {
   if (team !== undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   const ctx = fakeContext()
   const agents = new Map()
@@ -81,7 +82,7 @@ async function startHost(home, team) {
       create: async () => ({ sessionId: 's1' }),
       resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
       selectModel: async () => {},
-      page: async () => ({ records: [], hasMore: false }),
+      page: async ({ address }) => ({ records: (history[address.sessionId] ?? []).map(event => ({ event })), hasMore: false }),
     },
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {} },
@@ -112,7 +113,7 @@ async function startHost(home, team) {
   }))).json()
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await tool('list_bots', {}, 'a')
-  return { ctx, agents, agentOf, emit, emitScoped, tool, call, home, stop: () => ctx.dispose() }
+  return { ctx, rt, agents, agentOf, emit, emitScoped, tool, call, home, stop: () => ctx.dispose() }
 }
 
 // The plugin folder of a test, and the hosts over it. A second host over the same
@@ -124,7 +125,7 @@ function bench(t) {
     for (const host of hosts.reverse()) await host.stop()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
-  return { home, start: async team => { const host = await startHost(home, team); hosts.push(host); return host } }
+  return { home, start: async (team, history) => { const host = await startHost(home, team, history); hosts.push(host); return host } }
 }
 
 const textBlock = content => [{ type: 'text', text: content }]
@@ -165,7 +166,7 @@ const worksIn = async ({ call, home }) => {
 const keptIn = home => (existsSync(join(home, 'handoff-results')) ? readdirSync(join(home, 'handoff-results')) : [])
 
 // Chief asks Writer, which hands part of it on to Tester, which answers.
-async function prepareHandoff(start, team) {
+async function prepareHandoff(start, team, { sibling = false } = {}) {
   const first = await start(team)
   const { agents, emit, tool } = first
   const turns = turnTaker(agents, emit)
@@ -174,8 +175,10 @@ async function prepareHandoff(start, team) {
   turns.end('a', 'asked Writer')
   turns.take('b')
   await tool('message_bot', { to: 'Tester', message: 'review my work' }, 'b')
+  if (sibling) await tool('message_bot', { to: 'Editor', message: 'second review' }, 'b')
   turns.end('b', 'handed it on')
   turns.take('c')
+  if (sibling) turns.take('d')
   return { first, turns }
 }
 
@@ -290,6 +293,27 @@ test('a result whose file is gone is reported, not passed on as if it were whole
 
 const strictSeed = () => ({ ...seed(), version: 4, stateActivations: ['w1-registry-pin-v1'] })
 
+const readWorks = home => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).works
+const awaitRecovery = async host => {
+  const timer = AbortSignal.timeout(8_000)
+  // Keep the process alive across the plugin's unref'd startup timer.
+  const keepalive = setInterval(() => {}, 1000)
+  try {
+    await Promise.race([host.rt.resumesDone, new Promise((_, reject) => {
+      timer.addEventListener('abort', () => reject(timer.reason), { once: true })
+    })])
+  } finally {
+    clearInterval(keepalive)
+  }
+}
+const recoveredReply = async (host, from = 'c') => {
+  await awaitRecovery(host)
+  const replies = callsOf(host.agents, 'b').map(([, message]) => message).filter(message =>
+    message.source?.role === 'reply' && message.source.senderSessionId === from)
+  assert.equal(replies.length, 1)
+  return replies[0]
+}
+
 for (const missing of [false, true]) {
   test(`a strict handoff survives immediate stop with its result file ${missing ? 'missing' : 'intact'}`, async (t) => {
     const { home, start } = bench(t)
@@ -337,40 +361,218 @@ test('strict handoff cannot publish through lock loss overlapping stop', async (
   assert.equal(callsOf(first.agents, 'b').length, 1)
   assert.equal(readFileSync(statePath, 'utf8'), before)
   assert.equal(readFileSync(lockPath, 'utf8'), foreign)
+  const child = Object.entries(JSON.parse(before).works).find(([, work]) => work.to === 'c')[0]
+  // The test owns the simulated foreign writer and releases its lock.
+  rmSync(lockPath)
+  const reopened = await start()
+  assert.equal((await reopened.call('abandon-work', { id: child })).ok, true)
+  await settled(() => callsOf(reopened.agents, 'b').length === 1)
+  assert.match(textOf(callsOf(reopened.agents, 'b')[0][1].content), /gave up waiting/)
+  assert.equal((await worksIn(reopened))[child], undefined)
 })
 
-test('a strict handoff with a failed directory sync leaves no reply or recovery note', {
-  skip: process.platform === 'win32',
-}, async (t) => {
-  const { home, start } = bench(t)
-  const { first, turns } = await prepareHandoff(start, strictSeed())
-  await worksIn(first)
-  const open = fsp.open
-  let faults = 0
-  const spy = t.mock.method(fsp, 'open', (path, ...args) => {
-    const disk = path === home && JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
-    if (disk && Object.values(disk.works).some(work => work.results.length > 0)) {
-      faults += 1
-      throw new Error('injected directory sync failure after strict rename')
+for (const version of [1, 4]) {
+  test(`format ${version} restart recovers a handoff after its directory sync failed`, {
+    skip: process.platform === 'win32',
+  }, async (t) => {
+    const { home, start } = bench(t)
+    const { first, turns } = await prepareHandoff(start, version === 1 ? seed() : strictSeed())
+    await worksIn(first)
+    const open = fsp.open
+    let faults = 0
+    const spy = t.mock.method(fsp, 'open', (path, ...args) => {
+      const disk = path === home && JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+      if (disk && Object.values(disk.works).some(work => work.results.length > 0)) {
+        faults += 1
+        throw new Error('injected directory sync failure after state rename')
+      }
+      return open(path, ...args)
+    })
+    syncBuiltinESMExports()
+    try {
+      turns.end('c', LONG)
+      await settled(() => faults > 0)
+      assert.equal(faults, 1)
+      await settled(() => !first.rt.holdsLock())
+      assert.equal(first.rt.holdsLock(), false)
+      await first.stop()
+    } finally {
+      spy.mock.restore()
+      syncBuiltinESMExports()
     }
-    return open(path, ...args)
+    assert.equal(callsOf(first.agents, 'b').length, 1)
+    const notesPath = join(home, 'inflight.json')
+    if (existsSync(notesPath)) {
+      const notes = JSON.parse(readFileSync(notesPath, 'utf8'))
+      assert.ok(!Object.values(notes.queued ?? {}).flat().some(item => item.args.role === 'reply' && item.args.fromId === 'c'))
+    }
+    const [parent] = Object.values(readWorks(home))
+    const [result] = parent.results
+    assert.ok(parent.open.includes(result.id))
+    const reopened = await start()
+    const reply = await recoveredReply(reopened)
+    assert.equal(reply.source.exchangeId, result.reply.exchangeId)
+    assert.ok(textOf(reply.content).includes(LONG))
+
+    // The recipient's durable log can be ahead of the team's acknowledgement.
+    await reopened.stop()
+    const acknowledged = await start(undefined, { b: [{ seq: 1, type: 'user/message', data: reply }] })
+    await awaitRecovery(acknowledged)
+    assert.equal(callsOf(acknowledged.agents, 'b').length, 0)
+    const [after] = Object.values(await worksIn(acknowledged))
+    assert.deepEqual(after.open, [])
+  })
+}
+
+function stateTempWrites(t, home, hook) {
+  const write = fsp.writeFile
+  const spy = t.mock.method(fsp, 'writeFile', (path, bytes, ...args) => {
+    if (typeof path === 'string' && path.startsWith(join(home, 'state.json.')) && typeof bytes === 'string') {
+      const works = JSON.parse(bytes).works
+      if (Object.values(works ?? {}).some(work => work.results?.length > 0)) return hook(() => write(path, bytes, ...args))
+    }
+    return write(path, bytes, ...args)
   })
   syncBuiltinESMExports()
-  try {
+  const restore = () => { spy.mock.restore(); syncBuiltinESMExports() }
+  t.after(restore)
+  return restore
+}
+
+for (const version of [1, 4]) {
+  const team = version === 1 ? seed : strictSeed
+  test(`format ${version} recovers a handed-on result that a later prefs save publishes`, async t => {
+    const { home, start } = bench(t)
+    const { first, turns } = await prepareHandoff(start, team())
+    await worksIn(first)
+    let failures = 0
+    const restore = stateTempWrites(t, home, () => {
+      failures++
+      throw Object.assign(new Error('injected state temp failure'), { code: 'ENOSPC' })
+    })
     turns.end('c', LONG)
-    await settled(() => faults > 0)
-    assert.equal(faults, 1)
+    await settled(() => failures >= 2)
+    assert.equal(failures, 2)
+    restore()
+    assert.equal(callsOf(first.agents, 'b').length, 1)
+    const works = await worksIn(first)
+    const [parent] = Object.values(works)
+    const [result] = parent.results
+    assert.ok(parent.open.includes(result.id))
+    assert.ok(result.reply?.exchangeId)
     await first.stop()
-  } finally {
-    spy.mock.restore()
-    syncBuiltinESMExports()
+
+    rmSync(join(home, 'handoff-results', result.file))
+    const reopened = await start()
+    const reply = await recoveredReply(reopened)
+    assert.equal(reply.source.exchangeId, result.reply.exchangeId)
+    assert.match(textOf(reply.content), /the rest was not kept/)
+    const next = turnTaker(reopened.agents, reopened.emit)
+    next.open('b', reply)
+    next.end('b', 'fixed both')
+    await settled(() => callsOf(reopened.agents, 'a').length === 1)
+    assert.match(textOf(callsOf(reopened.agents, 'a')[0][1].content), /the rest was not kept/)
+  })
+
+  test(`format ${version} retries a transient save while two sibling replies are queued`, async t => {
+    const { home, start } = bench(t)
+    const { first, turns } = await prepareHandoff(start, team(), { sibling: true })
+    await worksIn(first)
+    let failures = 0
+    stateTempWrites(t, home, write => {
+      if (failures === 0) {
+        failures++
+        throw Object.assign(new Error('injected state temp failure'), { code: 'ENOSPC' })
+      }
+      return write()
+    })
+    turns.end('c', LONG)
+    turns.end('d', 'editor result')
+    await settled(() => callsOf(first.agents, 'b').length >= 3)
+    assert.equal(failures, 1)
+    const replies = callsOf(first.agents, 'b').slice(1)
+    assert.deepEqual(replies.map(([, message]) => message.source.senderSessionId).sort(), ['c', 'd'])
+    assert.deepEqual(replies.map(([method]) => method), ['inject', 'followup'])
+    const [parent] = Object.values(readWorks(home))
+    assert.equal(parent.results.length, 2)
+    assert.equal(parent.open.length, 2)
+  })
+
+  test(`format ${version} can recover or give up a handoff stopped at the state temp write`, async t => {
+    const { home, start } = bench(t)
+    const { first, turns } = await prepareHandoff(start, team())
+    const works = await worksIn(first)
+    const child = Object.entries(works).find(([, work]) => work.to === 'c')[0]
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    t.after(() => release.resolve())
+    const restore = stateTempWrites(t, home, async write => {
+      entered.resolve()
+      await release.promise
+      return write()
+    })
+    turns.end('c', LONG)
+    await entered.promise
+    const stopped = first.stop()
+    release.resolve()
+    await stopped
+    restore()
+    assert.equal(callsOf(first.agents, 'b').length, 1)
+    const reopened = await start()
+    if (version === 1) {
+      assert.ok(textOf((await recoveredReply(reopened)).content).includes(LONG))
+    } else {
+      assert.ok(readWorks(home)[child])
+      assert.equal((await reopened.call('abandon-work', { id: child })).ok, true)
+      await settled(() => callsOf(reopened.agents, 'b').length === 1)
+      assert.match(textOf(callsOf(reopened.agents, 'b')[0][1].content), /gave up waiting/)
+    }
+  })
+}
+
+test('the give-up route releases an older orphaned result and retains it', async t => {
+  const { home, start } = bench(t)
+  const team = strictSeed()
+  team.works = { parent: { from: 'a', to: 'b', open: ['child'], results: [{ id: 'child', name: 'Tester', text: 'kept result' }] } }
+  const reopened = await start(team)
+  assert.equal((await reopened.call('abandon-work', { id: 'child' })).ok, true)
+  await settled(() => callsOf(reopened.agents, 'b').length === 1)
+  const reply = callsOf(reopened.agents, 'b')[0][1]
+  assert.equal(reply.source.senderName, 'Tester')
+  const parent = readWorks(home).parent
+  assert.deepEqual(parent.open, [])
+  assert.equal(parent.results[0].text, 'kept result')
+})
+
+test('handoff restart retains encrypted format 5 and its usable credential', async t => {
+  const { home, start } = bench(t)
+  const key = randomBytes(32)
+  t.after(() => key.fill(0))
+  const iv = randomBytes(12)
+  const value = JSON.stringify(['synthetic-test-credential9'])
+  const aad = Buffer.from(JSON.stringify(['v1', 'service', 'env', 'TOKEN', [null]]))
+  const cipher = createCipheriv('aes-256-gcm', key, iv)
+  cipher.setAAD(aad)
+  const envelope = {
+    enc: 'v1', kid: createHash('sha256').update(key).digest('hex').slice(0, 16), parts: [null],
+    iv: iv.toString('base64'), data: Buffer.concat([cipher.update(value), cipher.final()]).toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
   }
-  assert.equal(callsOf(first.agents, 'b').length, 1)
-  const notesPath = join(home, 'inflight.json')
-  if (existsSync(notesPath)) {
-    const notes = JSON.parse(readFileSync(notesPath, 'utf8'))
-    assert.ok(!Object.values(notes.queued ?? {}).flat().some(item => item.args.role === 'reply' && item.args.fromId === 'c'))
-  }
+  writeFileSync(join(home, 'connector-key'), key, { mode: 0o600 })
+  const team = { ...strictSeed(), version: 5,
+    connectors: { service: { custom: { command: 'fixture-never-exec', env: { TOKEN: envelope } } } } }
+  const { first } = await handedOn({ start }, LONG, team)
+  await first.stop()
+  const reopened = await start()
+  assert.ok(textOf((await recoveredReply(reopened)).content).includes(LONG))
+  await worksIn(reopened)
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(saved.version, 5)
+  const output = saved.connectors.service.custom.env.TOKEN
+  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(output.iv, 'base64'))
+  decipher.setAAD(aad)
+  decipher.setAuthTag(Buffer.from(output.tag, 'base64'))
+  assert.ok(Buffer.concat([decipher.update(Buffer.from(output.data, 'base64')), decipher.final()]).equals(Buffer.from(value)))
 })
 
 test('a result file that was cut short is reported as well', async (t) => {

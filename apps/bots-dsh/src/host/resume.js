@@ -1045,6 +1045,14 @@ export function install(rt) {
     if (past?.botId === args.toId && (!scoped || past.roomId === undefined)) return destination
   }
 
+  const handoffApplies = args => {
+    if (args.abandoned === true) return true
+    if (rt.abandonedHandoffDelivery?.(args.work, args.replyTo)) return false
+    if (args.handoffReply !== true) return true
+    const reply = rt.pendingHandoff?.(args.work, args.replyTo, args.exchangeId)?.reply
+    return reply !== undefined && reply.toId === args.toId && reply.fromId === args.fromId
+  }
+
   const waitingFor = agent => new Set([...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
     .map(message => message.source?.exchangeId))
 
@@ -1065,7 +1073,7 @@ export function install(rt) {
         && deliveryDestination(item.oldId, args, true) === destination
     }
     const sendable = (agent, session, item, destination) => {
-      if (!ownsTeam() || (item.scoped ? !ownsDestination(agent, session, item, destination)
+      if (!ownsTeam() || !handoffApplies(item.args) || (item.scoped ? !ownsDestination(agent, session, item, destination)
         : item.recordId === undefined && deliveryDestination(item.oldId, item.args, false) !== destination)
         || (item.args.resumedByUpdate !== true && item.args.resumed && started(item, destination))) return false
       const id = item.args.exchangeId
@@ -1553,6 +1561,32 @@ export function install(rt) {
     const ownsTeam = () => !signal.aborted && !stopped && !notesFenced() && rt.lockTerm() === term
       && (locked ? (rt.sameTeam?.(generation) ?? rt.holdsLock()) : (rt.canWriteTeam?.() ?? term === 0))
     if (!ownsTeam()) return defer({ failed: 'The team changed before the restart pass could take its notes' })
+    // A handed-on result and its exchange ID commit together. Reconstruct the
+    // same queued reply if publication outlived the inflight note. Consult the
+    // recipient's log before replaying even when the state missed its ack.
+    const handoffs = takeover ? [] : rt.pendingHandoffs?.() ?? []
+    const histories = new Map()
+    const blockedHandoffs = new Set()
+    for (const { sessionId, previousSessionId, args } of handoffs) {
+      const past = previousSessionId && rt.pastOwners.get(previousSessionId)
+      const ids = past?.botId === args.toId && previousSessionId !== sessionId
+        ? [sessionId, previousSessionId] : [sessionId]
+      for (const id of ids) if (!histories.has(id)) histories.set(id, logOf(id))
+      const logs = await Promise.all(ids.map(id => histories.get(id)))
+      if (!ownsTeam()) return defer({ failed: 'The team changed while checking handed-on replies' })
+      if (logs.some(events => events === undefined)) {
+        blockedHandoffs.add(args.exchangeId)
+        continue
+      }
+      if (taken?.has(args.exchangeId) || logs.some(events => events.some(event => event.type === 'user/message'
+          && event.data?.source?.kind === SOURCE_KIND && event.data.source.exchangeId === args.exchangeId))) {
+        blockedHandoffs.add(args.exchangeId)
+        rt.takenWork?.(args.work, args.replyTo)
+        forgetQueued(args.exchangeId)
+        continue
+      }
+      if (handoffApplies(args)) noteDelivery(sessionId, args)
+    }
     const { turns: previous, queued: dropped, cut: cutBefore, readable } = interrupted
     const heldBefore = held
     const noted = { ...previous }
@@ -1595,7 +1629,16 @@ export function install(rt) {
         return persist()
       }
     }
-    const deliveries = takeover ? {} : dropped
+    const deliveries = takeover ? {} : { ...dropped }
+    for (const [id, list] of Object.entries(deliveries)) {
+      if (Array.isArray(list)) deliveries[id] = list.filter(item => !blockedHandoffs.has(item?.args?.exchangeId))
+    }
+    for (const { sessionId, args } of handoffs) {
+      if (blockedHandoffs.has(args.exchangeId) || !handoffApplies(args)) continue
+      const note = queued[sessionId]?.find(item => item.args.exchangeId === args.exchangeId)
+      if (note === undefined || Object.values(deliveries).some(items => Array.isArray(items) && items.some(item => item?.args?.exchangeId === args.exchangeId))) continue
+      deliveries[sessionId] = [...(deliveries[sessionId] ?? []), note]
+    }
     const run = expectedUpdateRun === undefined ? null : rt.selfUpdateStatus?.()?.run
     const recovery = run && run.runId === expectedUpdateRun
       ? reportRecovery(run, noted, cutBefore, deliveries, heldBefore, ownsTeam, { inventoryReadable: readable }) : null
@@ -1660,6 +1703,7 @@ export function install(rt) {
     const seen = new Set()
     for (const item of notes) {
       const { args, oldId } = item
+      if (!handoffApplies(args)) continue
       if (args.role === 'task-done' && !savedReportApplies(rt, args.toId, args.taskSessionId)) continue
       // The reply may have reached disk just before its work closed. Settle that
       // work before considering the old reviewer's turn or waking the reply.

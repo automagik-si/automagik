@@ -153,6 +153,8 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
   const generation = rt.teamGeneration?.()
   let closed = false
   let handoff
+  const replyIntent = { exchangeId, fromId, toId: source.senderSessionId, sessionId: back ?? rt.chatOf?.(source.senderSessionId),
+    ...(back !== undefined ? { roomId: source.senderRoomId } : {}) }
   const close = () => {
     if (durableResult && (rt.sameTeam?.(generation) === false || rt.state?.works?.[source.exchangeId] !== answered)) {
       throw new Error('The reviewer work changed before its reply was saved.')
@@ -160,7 +162,7 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
     let parent
     if (durableResult) parent = rt.closeWork?.(source.exchangeId, name, text)
     else {
-      handoff = rt.closeWork?.(source.exchangeId, name, text, undefined, { beforeReply: true })
+      handoff = rt.closeWork?.(source.exchangeId, name, text, undefined, { replyIntent })
       parent = handoff?.parent
     }
     closed = true
@@ -179,8 +181,9 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
     rt.warn('omni-ui: could not save the handed-on result: %s', error)
     return false
   })
+  const stillPending = () => rt.pendingHandoff?.(work, source.exchangeId, exchangeId) !== undefined
   const canSend = handoffSaved === undefined ? shouldSend
-    : (...args) => rt.sameTeam?.(generation) !== false && shouldSend?.(...args) !== false
+    : (...args) => rt.sameTeam?.(generation) !== false && stillPending() && shouldSend?.(...args) !== false
   void rt.deliver({
     fromId,
     toId: source.senderSessionId,
@@ -192,10 +195,14 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
     exchangeId,
     ...(reviewReceipt ? { reviewReceipt } : {}),
     ...(work ? { work } : {}),
-  }, { shouldSend: canSend, onReplyRecorded, ...(handoffSaved === undefined ? {} : { confirmHandoff: () => handoffSaved }), ...(durableResult ? { closeReviewWork: close } : {}) }).then(sent => {
+    ...(handoffSaved === undefined ? {} : { handoffReply: true }),
+  }, { shouldSend: canSend, onReplyRecorded, ...(handoffSaved === undefined ? {} : { confirmHandoff: async () => await handoffSaved && stillPending() }), ...(durableResult ? { closeReviewWork: close } : {}) }).then(sent => {
     if (sent === undefined && durableResult && !closed) closingReviews.delete(answered)
   }).catch(async (error) => {
-    if (handoffSaved !== undefined && !await handoffSaved) return
+    if (handoffSaved !== undefined) {
+      rt.warn('omni-ui: handed-on reply remains pending: %s', error)
+      return
+    }
     if (durableResult && !closed) closingReviews.delete(answered)
     if (canSend?.() === false) return
     rt.warn('omni-ui: reply delivery failed: %s', error)

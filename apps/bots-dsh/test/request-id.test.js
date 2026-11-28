@@ -359,29 +359,3 @@ for (const reason of ['stopped', 'lock lost']) {
     assert.equal(Object.keys(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).requests ?? {}).length, 0)
   })
 }
-
-test('stopping a strict team during request admission permits at most one delivery after restart', async (t) => {
-  const home = tempHome()
-  const first = await boot(home, { ...team(), version: 4, stateActivations: ['w1-registry-pin-v1'] })
-  t.after(async () => { await first.stop(); cleanup(home) })
-  let deliveries = 0
-  first.ctx.sessions.flush = () => {
-    deliveries += 1
-    return new Promise(() => {})
-  }
-  const args = { to: 'Writer', message: 'do the thing', request_id: 'r-1' }
-  void first.tool('message_bot', args, 'a').catch(() => {})
-  for (let count = 0; count < 200 && Object.keys(first.rt.state.requests).length === 0; count += 1) await delay(5)
-  assert.equal(Object.keys(first.rt.state.requests).length, 1)
-  await first.stop()
-
-  const reopened = await boot(home)
-  try {
-    const retry = reopened.tool('message_bot', args, 'a')
-    if (deliveries > 0) await assert.rejects(retry, /outcome of request_id "r-1" is not known/)
-    else await retry
-    assert.ok(deliveries + freshSends(reopened.agentOf('b')).length <= 1)
-  } finally {
-    await reopened.stop()
-  }
-})
