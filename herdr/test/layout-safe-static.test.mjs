@@ -153,6 +153,8 @@ export const ALLOWLIST = [
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(lock)", 1, "the CLI's own files: .herdr/bots.json in a project, its lock and temp files beside them"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(source)", 1,
     "a copied, untracked worker report in its worktree, outside Herdr's mods/ and layouts/"],
+  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(receiptPath)", 1,
+    "the one private worker receipt created by this hand-over under the app home's locks folder"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(old)", 1,
     "an expired Markdown file in the worker's reports directory, outside mods/ and layouts/"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(temp)", 1,

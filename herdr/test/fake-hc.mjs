@@ -634,10 +634,13 @@ switch (words[0]) {
     break;
   }
   case "exec": {
-    // hc exec [--json] [--timeout N] [--on M] -- argv… (argv as given: not filtered for --json).
-    let i = args.indexOf("exec") + 1, on = null, cwd = null;
+    // hc exec [-i] [--json] [--timeout N] [--on M] -- argv… (argv as given).
+    let i = args.indexOf("exec") + 1, on = null, cwd = null, input;
     for (; i < args.length && args[i] !== "--"; i += 1) {
-      if (args[i] === "--on") on = args[++i]; else if (args[i] === "--cwd") cwd = args[++i]; else if (args[i] === "--timeout") i += 1;
+      if (args[i] === "--on") on = args[++i];
+      else if (args[i] === "--cwd") cwd = args[++i];
+      else if (args[i] === "--timeout") i += 1;
+      else if (args[i] === "-i" || args[i] === "--stdin") input = readFileSync(0);
     }
     const argv = args.slice(i + 1);
     // A local core exec receives its fixture login environment independently of its caller.
@@ -676,7 +679,8 @@ switch (words[0]) {
     const mapped = argv.map(toDisk);
     // In an isolated remote fixture, the scratch PATH stands in for the remote OS bin folders.
     if (m.execPath && program?.includes("agent=$1 path=")) mapped[2] = mapped[2].replace(" /usr/bin /bin;", ";");
-    const r = spawnSync(mapped[0], mapped.slice(1), { cwd: toDisk(cwd) ?? m.home, encoding: "utf8",
+    const r = spawnSync(mapped[0], mapped.slice(1), { cwd: toDisk(cwd) ?? m.home, input,
+      encoding: m.paths ? "utf8" : "buffer",
       env: { ...(on ? process.env : {}), HOME: m.home,
         PATH: m.execPath ?? `${m.path ? `${m.path}:` : ""}/usr/bin:/bin:/usr/sbin:/sbin`,
         SHELL: new URL("./fake-login-shell", import.meta.url).pathname, FAKE_LOGIN_PATH: m.login?.path ?? "",

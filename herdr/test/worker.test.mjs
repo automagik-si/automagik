@@ -3,7 +3,6 @@ import { startFakeCore as startStatusCore } from "./fake-core.mjs";
 // pane, in the task's worktree. Run as a program against scratch git projects under $TMPDIR,
 // with the fake `hc` first on PATH (test/fake-hc.mjs). The real hc is never run.
 import net from "node:net";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -755,130 +754,136 @@ function doneScene(t) {
 }
 
 // Talk to the outside helper directly so the CLI's input checks can't mask a missing guard.
-function startReportHelper(s, callerToken = randomUUID()) {
-  const code = `import { startWorkerRetirement } from ${JSON.stringify(CLI)};
-    await startWorkerRetirement(...JSON.parse(process.argv[1]));`;
-  const identity = ["fakecore0000", s.terminal, s.pane().created_ms, callerToken];
-  const args = ["exec", "--json", "--timeout", "15", "--",
+function reportExec(s, method, identity, input) {
+  const code = `import { ${method} } from ${JSON.stringify(CLI)};
+    await ${method}(...JSON.parse(process.argv[1]));`;
+  const args = ["exec", "-i", "--json", "--timeout", "120", "--",
     process.execPath, "--input-type=module", "-e", code, JSON.stringify(identity)];
   const child = spawnSync(join(s.root, "bin", "hc"), args,
-    { env: s.env, cwd: s.root, encoding: "utf8", timeout: 20_000 });
+    { input, env: s.env, cwd: s.root, encoding: "utf8", timeout: 20_000 });
   assert.equal(child.status, 0, child.stderr);
   const result = JSON.parse(child.stdout);
   assert.equal(result.code, 0, Buffer.from(result.stderr, "base64").toString());
   return JSON.parse(Buffer.from(result.stdout, "base64").toString());
 }
 
-function reportHelper(t, s) {
-  const ready = startReportHelper(s);
-  assert.equal(ready.host, "127.0.0.1", ready.error);
-  const connect = () => {
-    const socket = net.createConnection(ready.port, ready.host);
-    socket.setTimeout(20_000, () => socket.destroy(new Error("report fixture timed out")));
-    t.after(() => socket.destroy());
-    const frames = createInterface({ input: socket })[Symbol.asyncIterator]();
-    const read = async () => {
-      const { value } = await frames.next();
-      return value === undefined ? undefined : JSON.parse(value);
-    };
-    const send = (frame) => socket.write(JSON.stringify(frame) + "\n");
-    return { send, read, close: () => socket.end() };
-  };
-  const submit = async (request = {}) => {
-    const handover = connect();
-    handover.send({ token: ready.token });
-    assert.deepEqual(await handover.read(), { proof: ready.proof });
-    handover.send({ state: "done", source: s.input,
-      contents: Buffer.from("# Finished\n").toString("base64"), ...request });
-    return handover;
-  };
-  return { connect, submit, ready };
+function startReportHelper(s, { callerToken = randomUUID(), contents = Buffer.from("# Finished\n"),
+  header = {} } = {}) {
+  const identity = ["fakecore0000", s.terminal, s.pane().created_ms, callerToken];
+  const metadata = { state: "done", source: s.input, identity: "fixture",
+    bytes: contents.length, ...header };
+  const input = Buffer.concat([Buffer.from(JSON.stringify(metadata) + "\n"), contents]);
+  return reportExec(s, "startWorkerRetirement", identity, input);
 }
 
+const confirmReportHelper = (s, ticket, retire) =>
+  reportExec(s, "confirmWorkerRetirement", [], JSON.stringify({ ticket, retire }));
+
 for (const [guard, input] of [
-  ["source-extension", (s) => ({ source: join(s.root, "report.txt") })],
-  ["contents-size", () => ({ contents: Buffer.alloc(64 * 1024 + 1).toString("base64") })],
-  ["allowed-state", () => ({ state: "forged" })],
+  ["source-extension", (s) => ({ header: { source: join(s.root, "report.txt") } })],
+  ["contents-size", () => ({ contents: Buffer.alloc(64 * 1024 + 1) })],
+  ["short-body", () => ({ header: { bytes: 12 } })],
+  ["allowed-state", () => ({ header: { state: "forged" } })],
 ]) {
-  test(`worker report helper rejects ${guard}`, async (t) => {
+  test(`worker report helper rejects ${guard}`, (t) => {
     const s = doneScene(t);
-    const handover = await reportHelper(t, s).submit(input(s));
-    assert.match((await handover.read())?.error ?? "", /readable .md file up to 64 KiB/);
+    const ledger = s.ledger();
+    const reply = startReportHelper(s, input(s));
+    assert.match(reply.error ?? "", /readable .md file up to 64 KiB/);
+    assert.deepEqual(s.ledger(), ledger);
+    assert.equal(readFileSync(s.input, "utf8"), "# Finished\n");
     assert.equal(s.pane().state, "live");
-    assert.equal(existsSync(s.report), false);
+    assert.equal(existsSync(s.reports), false);
     assert.deepEqual(s.retirement(), []);
   });
 }
 
-test("worker report helper rejects a wrong handover token", async (t) => {
+test("worker report helper bounds stdin before EOF", async (t) => {
   const s = doneScene(t);
-  const helper = reportHelper(t, s);
-  const wrong = helper.connect();
-  wrong.send({ token: randomUUID() });
-  assert.equal(await wrong.read(), undefined);
-  const right = helper.connect();
-  right.send({ token: helper.ready.token });
-  assert.deepEqual(await right.read(), { proof: helper.ready.proof });
-  right.close();
-  assert.equal(await right.read(), undefined);
+  const ledger = s.ledger();
+  const code = `import { retireSelfWorker } from ${JSON.stringify(CLI)};
+    await retireSelfWorker("fakecore0000", ...JSON.parse(process.argv[1]));`;
+  const args = [s.terminal, s.pane().created_ms, randomUUID()];
+  const child = spawn(process.execPath, ["--input-type=module", "-e", code, JSON.stringify(args)],
+    { env: s.env, cwd: s.root, stdio: ["pipe", "pipe", "ignore"] });
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  t.after(() => clearTimeout(timeout));
+  let out = "";
+  child.stdout.on("data", (chunk) => { out += chunk; });
+  child.stdin.on("error", () => {});
+  // Leave the pipe open while the reader hits its cap.
+  child.stdin.write(Buffer.alloc(96 * 1024 + 1));
+  const [status] = await once(child, "close");
+  assert.equal(status, 0, "the helper must refuse an oversized stream before EOF");
+  assert.match(JSON.parse(out).error, /readable .md file up to 64 KiB/);
+  assert.deepEqual(s.ledger(), ledger);
+  assert.equal(readFileSync(s.input, "utf8"), "# Finished\n");
+  assert.equal(s.pane().state, "live");
+  assert.equal(existsSync(s.reports), false);
   assert.deepEqual(s.retirement(), []);
-  assert.equal(existsSync(s.report), false);
 });
 
-test("worker report helper refuses a dirty worktree", async (t) => {
+test("worker report helper rejects a wrong handover token", (t) => {
+  const s = doneScene(t);
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
+  assert.ok(confirmReportHelper(s, randomUUID(), true).error);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+  assert.equal(s.pane()?.state, "live");
+});
+
+test("worker report helper refuses a dirty worktree", (t) => {
   const s = doneScene(t);
   writeFileSync(join(s.worktree, "dirty.txt"), "Keep me");
-  const handover = await reportHelper(t, s).submit();
-  assert.match((await handover.read())?.error ?? "", /uncommitted changes.*--state blocked/);
+  assert.match(startReportHelper(s).error, /uncommitted changes.*--state blocked/);
   assert.equal(existsSync(s.report), false);
   assert.deepEqual(s.retirement(), []);
 });
 
-test("worker report helper ignores the repository's fsmonitor program", async (t) => {
+test("worker report helper ignores the repository's fsmonitor program", (t) => {
   const s = doneScene(t);
   const hit = join(s.root, "fsmonitor-ran");
   const hook = join(s.root, "fsmonitor");
   exe(hook, `#!/bin/sh\n: > "${hit}"\n`);
   git(s.project, "config", "core.fsmonitor", hook);
-  const handover = await reportHelper(t, s).submit();
-  assert.equal((await handover.read())?.data?.report, s.report);
-  handover.send({ retire: false });
-  assert.deepEqual(await handover.read(), { warnings: [] });
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
   assert.equal(existsSync(hit), false, "the helper must not run the configured fsmonitor");
 });
 
-test("worker report helper waits for acknowledgement before killing", async (t) => {
+test("worker report helper waits for acknowledgement before killing", (t) => {
   const s = doneScene(t);
-  const handover = await reportHelper(t, s).submit();
-  assert.equal((await handover.read())?.data?.report, s.report);
-  handover.send({ retire: false });
-  assert.deepEqual(await handover.read(), { warnings: [] });
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
   assert.equal(s.pane()?.state, "live");
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
   assert.ok(s.ledger().every((row) => row.event !== "end"));
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
 });
 
-test("worker report helper rejects a symlinked reports folder", async (t) => {
+test("worker report helper rejects a symlinked reports folder", (t) => {
   const s = doneScene(t);
   const target = join(s.root, "redirected");
   mkdirSync(target);
   mkdirSync(dirname(s.reports), { recursive: true });
   symlinkSync(target, s.reports);
-  const handover = await reportHelper(t, s).submit();
-  assert.match((await handover.read())?.error ?? "", /reports is a symlink/);
+  assert.match(startReportHelper(s).error, /reports is a symlink/);
   assert.deepEqual(readdirSync(target), []);
   assert.deepEqual(s.retirement(), []);
 });
 
-test("worker report helper rejects a public project marker", async (t) => {
+test("worker report helper rejects a public project marker", (t) => {
   const s = doneScene(t);
   const projectHome = dirname(s.reports);
   mkdirSync(projectHome, { recursive: true });
   const marker = join(projectHome, "project.json");
   writeFileSync(marker, JSON.stringify({ key: s.project }));
   chmodSync(marker, 0o644);
-  const handover = await reportHelper(t, s).submit();
-  assert.match((await handover.read())?.error ?? "", /verify private project marker/);
+  assert.match(startReportHelper(s).error, /verify private project marker/);
   assert.equal(existsSync(s.reports), false);
   assert.deepEqual(s.retirement(), []);
 });
@@ -921,7 +926,7 @@ test("worker done requires its exact token in a live descendant's last argument"
 
 test("worker report helper refuses a caller token with the wrong shape", (t) => {
   const s = doneScene(t);
-  const reply = startReportHelper(s, "not-a-uuid");
+  const reply = startReportHelper(s, { callerToken: "not-a-uuid" });
   assert.equal(reply.code, 2);
   assert.match(reply.error, /^Only a verified am worker/);
 });
@@ -1054,7 +1059,7 @@ test("worker done hands off app-home writes and reports acceptance before kill",
   // The fake local core exec launches its own process without those permissions.
   exe(join(s.root, "bin/hc"), `#!/bin/sh
 unset NODE_OPTIONS
-if [ "$1" = exec ]; then
+if [ "$1" = exec ] && [ -f "${s.input}" ]; then
   mv "${s.input}" "${s.input}.hidden" || exit 89
 fi
 if [ "$1" = kill ]; then
@@ -1088,13 +1093,41 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
   assert.equal(s.pane(), undefined);
   const coreExec = s.calls().find((call) => call[0] === "exec");
   assert.deepEqual(coreExec.slice(0, -2),
-    ["exec", "--json", "--timeout", "15", "--", process.execPath, "--input-type=module", "-e"]);
-  assert.equal(coreExec.length, 10);
+    ["exec", "-i", "--json", "--timeout", "120", "--",
+      process.execPath, "--input-type=module", "-e"]);
+  assert.equal(coreExec.length, 11);
   assert.match(coreExec.at(-2), /startWorkerRetirement/);
   const [core, terminal, created, token] = JSON.parse(coreExec.at(-1));
   assert.deepEqual([core, terminal, created], ["fakecore0000", s.terminal,
     s.ledger().find((row) => row.event === "start" && row.terminal === s.terminal).created_ms]);
   assert.match(token, /^[a-f0-9-]{36}$/);
+});
+
+test("worker done hands over 64 KiB with TCP refused and neither side listening", (t) => {
+  const s = doneScene(t);
+  const deny = join(s.root, "no-report-sockets.mjs");
+  writeFileSync(deny, `import net from "node:net";
+const connect = net.Socket.prototype.connect;
+net.Socket.prototype.connect = function (arg, ...args) {
+  const endpoint = Array.isArray(arg) ? arg[0] : arg;
+  if (typeof endpoint === "number" || (typeof endpoint === "object" && !endpoint.path)) {
+    throw new Error("Report transport attempted a TCP connection");
+  }
+  return connect.call(this, arg, ...args);
+};
+net.Server.prototype.listen = function () {
+  throw new Error("Report transport opened a listening socket");
+};
+`);
+  s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${deny}` });
+  const bytes = Buffer.alloc(64 * 1024, 0xff);
+  bytes.write("# Binary report\n");
+  writeFileSync(s.input, bytes);
+  const result = s.done(s.input, { env: { NODE_OPTIONS: "--import=" + deny } });
+  assert.equal(result.code, 0, result.err);
+  assert.equal(result.json().accepted, true);
+  assert.deepEqual(readFileSync(s.report), bytes);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
 });
 
 test("worker done says why the outside helper cannot start and keeps the report and pane", (t) => {
