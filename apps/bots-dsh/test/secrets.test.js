@@ -366,9 +366,11 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
   const streamContext = captureWaterfall(ctx, 'llm/stream')
   if (warnings !== undefined) ctx.logger = { info() {}, warn: (...args) => warnings.push(args.slice(1).join(' ')) }
   const listeners = {}
+  const listenerOptions = {}
   const on = ctx.on
   ctx.on = (name, listener, options) => {
     ;(listeners[name] ??= []).push(listener)
+    ;(listenerOptions[name] ??= []).push(options)
     return on(name, listener, options)
   }
   const delivered = []
@@ -406,7 +408,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
   }
   const env = (agentId, command = '') => contributors.filter(entry => entry.live).at(-1)?.resolve({ agent: { id: agentId, session: { header: { id: agentId } } }, arguments: { command } }) ?? {}
   const stop = async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) }
-  return { ctx, home, call, tool, view, env, listeners, delivered, streamed, contributors, stop, stream }
+  return { ctx, home, call, tool, view, env, listeners, listenerOptions, delivered, streamed, contributors, stop, stream }
 }
 
 // Bootstrap would create a Main Bot when none exists; this team has one, so it only loads.
@@ -580,7 +582,7 @@ test('tool results and model requests lose the values', async (t) => {
   await bench.call('secret-set', { name: 'DEMO_TOKEN', value })
   // The team tools' listener (working_directory) registers first; the schedule list's
   // registers after this one.
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolResult')
   const ok = await execute({}, async () => ({ isError: false, value: { kind: 'foreground', stdout: { text: `${value}\n`, truncated: false } }, content: [{ type: 'text', text: value }], meta: { stdout: value } }))
   assert.equal(ok.isError, false)
   assert.deepEqual(ok.value, { kind: 'foreground', stdout: { text: '[secret:DEMO_TOKEN]\n', truncated: false } })
@@ -722,7 +724,7 @@ test('whole tool results preserve fields and redact auxiliary values on success 
   t.after(bench.stop)
   const value = fresh()
   await bench.call('secret-set', { name: 'DEMO_TOKEN', value })
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolResult')
   for (const isError of [false, true]) {
     for (const primary of ['clean', value]) {
       const result = {
@@ -1349,7 +1351,7 @@ test('cut pieces and Error details are redacted through the real tool-result hoo
   const filler = '\n' + 'z'.repeat(64000 - Buffer.byteLength(piece) - 1)
   const rendered = `[stderr]\n${dshTail('discard'.repeat(10000) + value + filler)}\n[output truncated; full output: /tmp/x]`
   const original = { isError: true, error: new Error(value, { cause: new Error(value) }), content: [{ type: 'text', text: rendered }] }
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolResult')
   const result = await execute({}, async () => original)
   assert.equal(result.content[0].text, `[stderr]\n[secret:CUT]${filler}\n[output truncated; full output: /tmp/x]`)
   assert.ok(result.error instanceof Error)
@@ -1649,4 +1651,40 @@ test('merge seams with #1237: tail-rule neighbours, guards, names, inherited Err
   assert.ok(performance.now() - t1 < 1_500)
   assert.equal(new Set(keys).size, Object.keys(input).length)
   assert.equal(keys.some(key => key.includes(form)), false)
+})
+
+test('actual tool executor composes redaction and the position guard without exposing a synthetic value', async t => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { createScope } = await import('@deepseek-ai/dsh-scope')
+  const { Session } = await import('@deepseek-ai/dsh-session')
+  const { default: SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
+  const { default: ToolRuntime, defineTool } = await import('@deepseek-ai/dsh-tools')
+  const { apply: applyExecutor, inject } = await import('@deepseek-ai/dsh-tool-executor-native')
+  const { output } = await import('../src/host/tools.js')
+  const runtime = new Context()
+  await runtime.plugin(SystemPrompt)
+  await runtime.plugin(ToolRuntime)
+  await runtime.plugin({ apply: applyExecutor, inject })
+  t.after(() => runtime.fiber.dispose())
+  const bench = start()
+  t.after(bench.stop)
+  const value = fresh()
+  assert.equal((await bench.call('secret-set', { name: 'DEMO_TOKEN', value })).ok, true)
+  bench.listeners['tools/execute'].forEach((hook, at) => runtime.on('tools/execute', hook, bench.listenerOptions['tools/execute'][at]))
+  let scopeParent
+  await runtime.inject(['tools'], ctx => { scopeParent = ctx })
+  const session = Session.create('b2', undefined, { version: 4, id: 'b2', createdAt: 0, isSeeded: false, cwd: bench.home })
+  const agent = { id: 'b2', session }
+  agent.ctx = createScope(scopeParent, agent).ctx
+  let executed = 0
+  runtime.tools.register(defineTool({ name: 'fixture_output', description: 'Fixture', parameters: {}, output,
+    execute: () => { executed++; return value + ' kept' },
+  }))
+  const result = await runtime.tools.execute({ agent, signal: AbortSignal.timeout(2000),
+    calls: [{ id: 'fixture', name: 'fixture_output', arguments: '{}' }] })
+  const serialized = JSON.stringify(result)
+  assert.equal(executed, 1)
+  assert.equal(serialized.includes(value), false)
+  assert.equal(serialized.includes('[secret:DEMO_TOKEN]'), true)
+  assert.equal(serialized.includes('kept'), true)
 })
