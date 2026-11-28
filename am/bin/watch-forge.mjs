@@ -1,8 +1,11 @@
 // Read-only forge queries for am watch. GraphQL batches PRs and activity without prose.
+import { createHash } from "node:crypto";
 import { forgeHost } from "../workers.js";
 
 const WATCH_RUNS = 20;
 const WATCH_FORGE_TIMEOUT = 30_000;
+const WATCH_SCAN_PAGES = 4;
+const WATCH_OPEN_PAGES = 8;
 export const WATCH_FORGE_BUDGET = 120_000;
 export const WATCH_RATE_HOLD = 24 * 60 * 60_000;
 const RATE_LIMIT = /HTTP 429|secondary rate.limit|rate.limit(ed|[ _-](exceeded|reached))/i;
@@ -78,7 +81,9 @@ export function watchApi(repo, exec, state, now, out, deadline) {
         && data.errors.every((error) =>
           error.type === "NOT_FOUND" && /^p\d+$/.test(error.path?.at(-1) ?? ""));
       if (!missing) {
-        if (!until) out.forgeUnavailable = true;
+        if (!until && status === 403 && repo.github
+            && endpoint.startsWith(`repos/${repo.path}/actions/runs`)) out.ciUnavailable = true;
+        else if (!until) out.forgeUnavailable = true;
         return null;
       }
     }
@@ -196,6 +201,24 @@ function activity(connection, author, timeKey, keepWatermark) {
   });
 }
 
+export function watchActivity(items, previous, since) {
+  let time = previous?.time ?? since;
+  const seen = new Set(previous?.seen);
+  let count = 0;
+  for (const item of [...items].sort((a, b) => a.time - b.time)) {
+    if (item.time < time) continue;
+    const id = createHash("sha256").update(item.id).digest("hex").slice(0, 16);
+    if (item.time === time && seen.has(id)) continue;
+    if (item.time > time) seen.clear();
+    time = item.time;
+    if (item.external) {
+      seen.add(id);
+      count++;
+    }
+  }
+  return { mark: { time, seen: [...seen].slice(-30) }, count };
+}
+
 function projectPr(item, repo, normalizedPr, full) {
   const gh = repo.github;
   const iid = typeof item.iid === "string" && /^\d{1,10}$/.test(item.iid)
@@ -245,50 +268,68 @@ function readHistory(page, head, add) {
   return nextCursor(head.after, head.seen);
 }
 
-async function readGithubActivity(repo, api, prs, full, marks, since) {
+function activityCheckpoint(connection, pr, key, time, mark, since, previous) {
+  if (!Array.isArray(connection?.nodes)) return null;
+  const watermark = mark?.time ?? since;
+  // Page through the whole equal-time boundary to pick up any unseen IDs there.
+  const before = connection.pageInfo?.hasPreviousPage
+    && !nodes(connection).some((item) => date(item[time]) < watermark)
+    ? connection.pageInfo.startCursor : null;
+  const next = watchActivity(activity(connection, pr.author, time, true), mark, since);
+  if (previous) {
+    next.count += previous.count;
+    if (previous.mark.time > next.mark.time) next.mark = previous.mark;
+    else if (previous.mark.time === next.mark.time) {
+      next.mark.seen = [...new Set([...next.mark.seen, ...previous.mark.seen])].slice(-30);
+    }
+  }
+  return { ...next, before };
+}
+
+async function readGithubActivity(repo, api, prs, full, marks, since, progress) {
   const pending = [];
-  const advance = (page, work) => {
-    work.before = null;
-    if (!Array.isArray(page?.nodes)) return false;
-    if (!page.pageInfo?.hasPreviousPage
-        || nodes(page).some((item) => date(item[work.time]) < work.watermark)) return true;
-    work.before = page.pageInfo.startCursor;
-    return nextCursor(work.before, work.seen);
-  };
   for (const pr of prs) {
     const item = full.get(pr.number);
     if (!item) continue;
-    const work = GH_ACTIVITY.map(([key, time]) => ({
-      key, time, watermark: marks[pr.number]?.[key].time ?? since, seen: new Set(),
-    }));
-    for (const page of work) if (!advance(item[page.key], page)) return false;
-    if (work.some((page) => page.before)) pending.push({ pr, work });
-  }
-  for (const batch of chunks(pending, 60)) {
-    let more = batch;
-    while (more.length) {
-      const fields = more.map(({ pr, work }) => githubNumber(pr.number, work
-        .filter(({ before }) => before)
-        .map(({ key, time, before }) => githubActivityField(key, time, before)).join(" ")));
-      const data = await readGithubPage(repo, api, fields.join(" "));
-      if (!data) return false;
-      for (const { pr, work } of more) {
-        for (const page of work) {
-          if (!page.before) continue;
-          const previous = data[`p${pr.number}`]?.[page.key];
-          if (!advance(previous, page)) return false;
-          pr[page.key].push(...activity(previous, pr.author, page.time, true));
-        }
-      }
-      more = more.filter(({ work }) => work.some(({ before }) => before));
+    for (const [key, time] of GH_ACTIVITY) {
+      const saved = progress[pr.number]?.[key];
+      const mark = marks[pr.number]?.[key];
+      const scan = saved ?? activityCheckpoint(item[key], pr, key, time, mark, since);
+      if (!scan || (scan.before !== null && !nextCursor(scan.before, new Set()))) return null;
+      if (saved || scan.before) (progress[pr.number] ??= {})[key] = scan;
+      if (scan.before) pending.push({ pr, key, time, mark, scan, seen: new Set([scan.before]) });
+      if (!scan.before) (pr.activity ??= {})[key] = scan;
     }
   }
-  return true;
+  let deferred = false;
+  for (const batch of chunks([...Map.groupBy(pending, (work) => work.pr.number)], 60)) {
+    let more = new Map(batch);
+    for (let page = 0; page < WATCH_SCAN_PAGES && more.size; page++) {
+      const fields = [...more].map(([number, work]) => githubNumber(number, work
+        .map(({ key, time, scan }) => githubActivityField(key, time, scan.before)).join(" ")));
+      const data = await readGithubPage(repo, api, fields.join(" "));
+      if (!data) return null;
+      for (const [number, work] of more) {
+        for (const task of work) {
+          const { pr, key, time, mark, scan, seen } = task;
+          const next = activityCheckpoint(data[`p${number}`]?.[key], pr, key, time, mark, since, scan);
+          if (!next || (next.before !== null && !nextCursor(next.before, seen))) return null;
+          progress[number][key] = task.scan = next;
+          if (!next.before) (pr.activity ??= {})[key] = next;
+        }
+        const remaining = work.filter(({ scan }) => scan.before);
+        if (remaining.length) more.set(number, remaining);
+        else more.delete(number);
+      }
+    }
+    if (more.size) deferred = true;
+  }
+  return !deferred;
 }
 
 /** Read one batched page in the usual case. Larger rosters and PR lists use bounded pages. */
 export async function watchPullRequests(repo, api, normalizedPr, options) {
-  const { branches, tracked, followed, branch, marks, since } = options;
+  const { branches, tracked, followed, branch, marks, since, progress } = options;
   const numbers = [...new Set([...followed, ...tracked])];
   const gh = repo.github;
   const makeQuery = gh ? githubReads : gitlabReads;
@@ -303,9 +344,13 @@ export async function watchPullRequests(repo, api, normalizedPr, options) {
     if (details || !result.has(pr.number)) result.set(pr.number, pr);
     if (gh && details) full.set(pr.number, item);
   };
-  let after, login, defaultBranch, pipelines;
+  const openNumbers = new Set(progress.open?.numbers);
+  const cursors = new Set([progress.open?.after]);
+  let after = progress.open?.after;
+  let login, defaultBranch, pipelines;
   const pages = Math.max(n.length, b.length, 1);
   for (let i = 0; i < pages || after; i++) {
+    if (i === WATCH_OPEN_PAGES && after) return { deferred: true };
     const query = makeQuery(repo, b[i] ?? [], n[i] ?? [], after, i === 0, branch);
     const response = await api("graphql", query);
     const data = response?.data?.repo;
@@ -316,7 +361,11 @@ export async function watchPullRequests(repo, api, normalizedPr, options) {
     const head = data.defaultBranchRef?.name ?? data.repository?.rootRef;
     if (watchBranch(head)) defaultBranch ??= head;
     pipelines ??= data.runs;
-    nodes(open).forEach((item) => add(item, true));
+    nodes(open).forEach((item) => {
+      const number = gh ? item.number : Number(item.iid);
+      if (watchNumber(number)) openNumbers.add(number);
+      add(item, true);
+    });
     for (const [key, entry] of Object.entries(data)) {
       if (key === "known") nodes(entry).forEach((item) => add(item, true));
       else if (/^p\d+$/.test(key) && entry) add(entry, true);
@@ -332,22 +381,30 @@ export async function watchPullRequests(repo, api, normalizedPr, options) {
       if (!readHistory(data[`w${index}`], head, add)) return null;
       const ref = nodes(data[`o${index}`]?.associatedPullRequests);
       if (head.after && !ref.some((pr) => pr.isCrossRepository === false
-          && pr.headRefName === branch)) history.push(head);
+          && pr.headRefName === branch)) {
+        head.after = progress.history[`/${branch}`] ?? head.after;
+        head.seen.add(head.after);
+        history.push(head);
+      } else delete progress.history[`/${branch}`];
     }
     const next = open?.pageInfo;
-    if (next?.hasNextPage && (typeof next.endCursor !== "string" || !next.endCursor
-        || next.endCursor.length > 4096 || next.endCursor === after || i >= 99)) return null;
+    if (next?.hasNextPage && !nextCursor(next.endCursor, cursors)) return null;
     after = next?.hasNextPage ? next.endCursor : null;
+    if (after) progress.open = { after, numbers: [...openNumbers] };
   }
+  let deferred = false;
   for (const batch of chunks(history, 40)) {
     let more = batch;
-    while (more.length) {
+    for (let page = 0; page < WATCH_SCAN_PAGES && more.length; page++) {
       const fields = more.map(({ branch, after }, i) => `w${i}:${githubHistory(branch, after)}`);
       const data = await readGithubPage(repo, api, fields.join(" "));
       if (!data || !more.every((head, i) => readHistory(data[`w${i}`], head, add))) return null;
       more = more.filter(({ after }) => after);
+      for (const { branch, after } of more) progress.history[`/${branch}`] = after;
     }
+    if (more.length) deferred = true;
   }
+  if (deferred) return { deferred: true };
   const explicit = new Set(followed);
   const known = new Set(tracked);
   const selected = [...result.values()].filter((pr) => explicit.has(pr.number) || known.has(pr.number)
@@ -363,7 +420,11 @@ export async function watchPullRequests(repo, api, normalizedPr, options) {
     }
   }
   const prs = selected.map((n) => result.get(n));
-  if (gh && since && !await readGithubActivity(repo, api, prs, full, marks, since)) return null;
+  if (gh && since) {
+    const activityRead = await readGithubActivity(repo, api, prs, full, marks, since, progress.activity);
+    if (activityRead === null) return null;
+    if (!activityRead) return { deferred: true };
+  }
   return { prs, branch: defaultBranch, pipelines: defaultBranch === branch ? pipelines : null };
 }
 
@@ -403,8 +464,9 @@ export async function watchRuns(repo, api, { branch, pipelines }) {
   }).sort((a, b) => b.created - a.created || b.id - a.id);
 }
 
-export async function watchBuildFailed(repo, api, run) {
-  for (let page = 1; page <= 10; page++) {
+export async function watchBuildFailed(repo, api, run, progress) {
+  const start = progress[run.key] ?? 1;
+  for (let page = start; page < start + WATCH_SCAN_PAGES; page++) {
     const endpoint = repo.github
       ? `repos/${repo.path}/actions/runs/${run.id}/attempts/${run.attempt}/jobs`
       : `projects/${encodeURIComponent(repo.path)}/pipelines/${run.id}/jobs`;
@@ -416,6 +478,7 @@ export async function watchBuildFailed(repo, api, run) {
       : jobs.some((job) => job.status === "failed" && !job.allow_failure
         && (buildOrTest(job.stage) || buildOrTest(job.name)))) return true;
     if (jobs.length < 100) return false;
+    progress[run.key] = page + 1;
   }
-  return null;
+  return undefined;
 }

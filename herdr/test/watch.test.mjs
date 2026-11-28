@@ -11,7 +11,9 @@ import { promisify } from "node:util";
 import { attachLine, attachPath, attachRow } from "../mods/am-sidebar/attach.js";
 import { briefingText } from "../mods/am-sidebar/briefingText.mjs";
 import { saveWatchState, watchLine } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
-import { WATCH_FORGE_BUDGET, watchApi, watchRepository } from "../mods/am-sidebar/bin/watch-forge.mjs";
+import {
+  WATCH_FORGE_BUDGET, watchApi, watchBuildFailed, watchRepository,
+} from "../mods/am-sidebar/bin/watch-forge.mjs";
 import { ledgerPath } from "../mods/am-sidebar/workers.js";
 import { startFakeCore } from "./fake-core.mjs";
 import { scratchProject, scratchRoot } from "./scratch-project.mjs";
@@ -50,6 +52,14 @@ async function fakeForge(fs) {
     return;
   }
   const method = flags[flags.indexOf("--method") + 1];
+  const actions = url.includes("/actions/runs") && (url.includes("/jobs?") ? "jobs" : "runs");
+  if (actions && fixture.failActions?.[actions]) {
+    const status = fixture.failActions[actions];
+    process.stdout.write(`HTTP/2 ${status}\r\nX-RateLimit-Remaining: 99\r\n\r\n`
+      + JSON.stringify({ message: "Resource not accessible" }));
+    process.exitCode = 1;
+    return;
+  }
   let response;
   if (url === "graphql" && method === "POST") {
     const query = flags.find((flag) => flag.startsWith("query=")).slice(6);
@@ -189,17 +199,19 @@ function scene(t, { main = true, gitlab = false } = {}) {
     cwd: project, env, timeout: 45_000,
   });
   const cli = async (...args) => JSON.parse((await raw(...args, "--json")).stdout);
-  const expireAfter = (endpoint) => {
+  const jumpClock = (file, condition, elapsed, expected) => {
     const clock = join(root, "clock.mjs");
     writeFileSync(clock, `import { readFileSync } from "node:fs";
 const now = performance.now.bind(performance);
-performance.now = () => now() + (readFileSync(${JSON.stringify(forgeLog)}, "utf8").includes(
-  ${JSON.stringify(endpoint)}) ? ${WATCH_FORGE_BUDGET} : 0);
+performance.now = () => now() + ((${condition.toString()})(
+  readFileSync(${JSON.stringify(file)}, "utf8"), ${JSON.stringify(expected)}) ? ${elapsed} : 0);
 `);
-    writeFileSync(forgeLog, "");
+    writeFileSync(file, "");
     env.NODE_OPTIONS = `--import=${clock}`;
     return () => { delete env.NODE_OPTIONS; };
   };
+  const expireAfter = (endpoint) => jumpClock(forgeLog,
+    (log, needle) => log.includes(needle), WATCH_FORGE_BUDGET, endpoint);
   const worker = (address, branch, status = "idle", extra = {}) => {
     const worktree = join(root, address);
     git(project, "worktree", "add", "-qb", branch, worktree);
@@ -234,7 +246,7 @@ process.exit(spawnSync(process.execPath, [${JSON.stringify(FAKE_HC)}, ...args],
       .filter(([verb]) => verb === "kill").map(([, terminal]) => terminal),
     setHc: (data) => write(stateFile, data),
     sent: () => read(stateFile).sent ?? [], calls: () => lines(hcLog),
-    forgeCalls: () => lines(forgeLog), expireAfter,
+    forgeCalls: () => lines(forgeLog), expireAfter, jumpClock, hcLog, forgeLog,
   };
 }
 
@@ -293,6 +305,19 @@ test("watch pages through the signed-in account's own open PRs", async (t) => {
   assert.equal(out.forgeCalls, 3);
   assert.deepEqual(out.warnings, []);
   assert.equal(s.state().prs[51].state, "OPEN");
+});
+
+test("watch resumes capped own-PR search and retains the results of earlier pages", async (t) => {
+  const s = scene(t);
+  s.fixture({ prs: Array.from({ length: 410 }, (_, i) => pr(i + 1)), runs: [] });
+  const capped = await s.pass();
+  assert.equal(capped.forgeCalls, 8);
+  assert.deepEqual(capped.warnings, []);
+  assert.deepEqual(s.state().prs, {});
+  const resumed = await s.pass();
+  assert.match(s.forgeCalls()[8].join(" "), /after:"400"/);
+  assert.deepEqual(resumed.lines, []);
+  assert.equal(Object.keys(s.state().prs).length, 410);
 });
 
 test("watch batches head, checks, conflict, other reviews and comments once", async (t) => {
@@ -395,11 +420,68 @@ test("watch pages backward through author replies to the saved comment and revie
     assert.equal(quiet.forgeCalls, 2);
   });
 
+test("watch includes unseen activity at the watermark, even on the preceding page", async (t) => {
+  const s = scene(t);
+  const at = time(-1000);
+  const saved = event("saved", "someone", at);
+  const watched = pr(1, { comments: connection([saved]), reviews: connection([saved]) });
+  s.fixture({ prs: [watched], runs: [] });
+  await s.pass();
+  const late = event("late", "someone", at);
+  const replies = Array.from({ length: 5 }, (_, i) => event(`r${i}`, "viewer", at));
+  watched.comments.nodes.push(late, ...replies);
+  watched.reviews.nodes.push(late, ...replies);
+  s.fixture({ prs: [watched], runs: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(1, "review 1"), notice(1, "comment 1")]);
+  assert.deepEqual((await s.pass()).lines, []);
+});
+
+test("F3 watch rechecks a recently closed PR by number after it was unfollowed", async (t) => {
+  const s = scene(t);
+  const watched = pr(2, { author: { login: "someone" } });
+  const stale = pr(3, { author: { login: "someone" } });
+  await s.cli("follow", "2");
+  await s.cli("follow", "3");
+  s.fixture({ prs: [watched, stale], runs: [] });
+  await s.pass();
+  await s.cli("unfollow", "2");
+  await s.cli("unfollow", "3");
+  watched.state = stale.state = "CLOSED";
+  watched.closedAt = time(-1000);
+  stale.closedAt = time(-8 * 24 * 60 * 60_000);
+  s.fixture({ prs: [watched, stale], runs: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(2, "closed"), notice(3, "closed")]);
+  watched.state = stale.state = "MERGED";
+  watched.mergedAt = stale.mergedAt = time();
+  s.fixture({ prs: [watched, stale], runs: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(2, "merged")]);
+  const query = s.forgeCalls().at(-2).join(" ");
+  assert.match(query, /pullRequest\(number:2\)/);
+  assert.doesNotMatch(query, /pullRequest\(number:3\)/);
+  assert.deepEqual((await s.pass()).lines, []);
+});
+
 const ci = (id, minutes, conclusion = "failure", workflow_id = 1) => ({
   id, workflow_id, run_attempt: 1, status: "completed", conclusion,
   created_at: time(-minutes * 60_000), updated_at: time(-minutes * 60_000 + 1000),
 });
 const failure = (name) => [{ steps: [{ name, conclusion: "failure" }] }];
+
+test("watch resumes CI jobs after hitting their page cap", async () => {
+  const repo = watchRepository("gh", BASE);
+  const run = { id: 9, attempt: 1, key: "9:1" };
+  const seen = [];
+  const api = async (endpoint) => {
+    const page = Number(new URL(endpoint, BASE).searchParams.get("page"));
+    seen.push(page);
+    return { jobs: page === 5 ? failure("Run tests") : Array.from({ length: 100 }, () => ({})) };
+  };
+  const progress = {};
+  assert.equal(await watchBuildFailed(repo, api, run, progress), undefined);
+  assert.deepEqual(seen, [1, 2, 3, 4]);
+  assert.equal(await watchBuildFailed(repo, api, run, progress), true);
+  assert.deepEqual(seen, [1, 2, 3, 4, 5]);
+});
 
 test("watch CI requires age or another red run, a failed build/test step and no newer green",
   async (t) => {
@@ -656,6 +738,54 @@ test("watch pages past newer fork PRs to retire a worker merged between sweeps",
   assert.deepEqual(s.kills(), ["t2"]);
 });
 
+test("F6 watch caps fork history and resumes after an interrupted page", async (t) => {
+  const s = scene(t);
+  const branch = "work/deep-forks";
+  const worker = s.worker("t2", branch);
+  await s.pass();
+  const forks = Array.from({ length: 805 }, (_, i) => pr(100 + i, {
+    headRefName: branch, isCrossRepository: true, author: { login: "someone" },
+  }));
+  const merged = closedPr(s, 1, branch, { state: "MERGED", headRefOid: s.head(worker),
+    author: { login: "someone" } });
+  s.fixture({ prs: [...forks, merged], runs: [] });
+  const restore = s.jumpClock(s.forgeLog, (log) => JSON.parse(log.trim().split("\n").at(-1) || "[]")
+    .some((arg) => arg.includes('after:"55"')), WATCH_FORGE_BUDGET);
+  assert.equal((await s.pass()).forgeTimedOut, true);
+  restore();
+  let count = s.forgeCalls().length;
+  for (let i = 0; i < 5; i++) {
+    const out = await s.pass();
+    assert.ok(out.forgeCalls <= 6, `bounded fork history on sweep ${i + 1}`);
+    const calls = s.forgeCalls().slice(count);
+    count += calls.length;
+    assert.ok(calls.every((call) => call.every((arg) => !arg.includes('after:"5"'))));
+    if (out.lines.length) break;
+  }
+  assert.deepEqual(s.kills(), ["t2"]);
+  assert.ok(sentLines(s).includes(notice(1, "merged")));
+});
+
+test("F6 watch caps backward activity and preserves the count across sweeps", async (t) => {
+  const s = scene(t);
+  const watched = pr(1, { comments: connection([event("old", "someone", time(-1000))]) });
+  s.fixture({ prs: [watched], runs: [] });
+  await s.pass();
+  const start = Date.now() + 1000;
+  watched.comments.nodes.push(...Array.from({ length: 285 }, (_, i) =>
+    event(`c${i}`, "someone", new Date(start + i).toISOString())));
+  s.fixture({ prs: [watched], runs: [] });
+  const first = await s.pass();
+  assert.ok(first.forgeCalls <= 5);
+  assert.deepEqual(first.lines, []);
+  watched.comments.nodes.push(...Array.from({ length: 6 }, (_, i) =>
+    event(`later${i}`, "someone", new Date(start + 500 + i).toISOString())));
+  s.fixture({ prs: [watched], runs: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(1, "comment 285")]);
+  assert.deepEqual((await s.pass()).lines, [notice(1, "comment 6")]);
+  assert.deepEqual((await s.pass()).lines, []);
+});
+
 test("N6 watch requires the registered worktree, branch, and PR head", async (t) => {
   const s = scene(t);
   const branch = s.worker("t2", "work/branch");
@@ -761,6 +891,45 @@ test("N9 watch rechecks the worktree, children and fresh identity before kill", 
   assert.equal(s.hc().terminals.find(({ address }) => address === "t4").created_ms, 9);
 });
 
+test("F1 watch keeps a worker whose HEAD changes during the final pane lookup", async (t) => {
+  const s = scene(t);
+  const branch = "work/head-race";
+  const worktree = s.worker("t2", branch);
+  const mergedHead = s.head(worktree);
+  const next = s.git(worktree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+    "commit-tree", "HEAD^{tree}", "-p", mergedHead, "-m", "Later commit").trim();
+  await s.pass();
+  s.hookHc(function ([verb, terminal], fs, cwd, sha) {
+    if (verb !== "get" || terminal !== "t2") return;
+    const log = fs.readFileSync(process.env.HC_FAKE_LOG, "utf8");
+    if (log.split("\n").filter((line) => line.startsWith('["get","t2"')).length === 3) {
+      const result = spawnSync("git", ["update-ref", "HEAD", sha], { cwd });
+      if (result.status !== 0) throw new Error("Could not change HEAD");
+    }
+  }, worktree, next);
+  s.fixture({ runs: [], prs: [closedPr(s, 1, branch, { state: "MERGED", headRefOid: mergedHead })] });
+  assert.deepEqual(workerLines(await s.pass()),
+    [`[am] watch worker t2 #1 merged kept (head differs) ${BASE}/pull/1`]);
+  assert.equal(s.head(worktree), next);
+  assert.deepEqual(s.kills(), []);
+});
+
+test("F4 watch stops retirement when the pass deadline expires during pane rechecks", async (t) => {
+  const s = scene(t);
+  const branch = "work/expired";
+  s.worker("t2", branch);
+  await s.pass();
+  s.fixture({ runs: [], prs: [closedPr(s, 1, branch, { state: "MERGED" })] });
+  const restore = s.jumpClock(s.hcLog, (log) =>
+    log.split("\n").filter((line) => line.startsWith('["get","t2"')).length >= 4, 241_000);
+  const expired = await s.pass();
+  restore();
+  assert.deepEqual(s.kills(), []);
+  assert.deepEqual(workerLines(expired), []);
+  assert.deepEqual(workerLines(await s.pass()), [`[am] watch worker t2 #1 merged removed ${BASE}/pull/1`]);
+  assert.deepEqual(s.kills(), ["t2"]);
+});
+
 test("N10 watch reports kept when hc replies without finish facts", async (t) => {
   const s = scene(t);
   s.worker("t2", "work/unconfirmed");
@@ -862,11 +1031,40 @@ test("N14 watch retains all open PRs and caps queued facts", async (t) => {
   })) });
   const out = await s.pass();
   assert.equal(out.forgeCalls, 8, "seven batched GraphQL pages and one CI read");
-  assert.ok(out.lines.length > 1024);
-  assert.equal(out.dropped, out.lines.length - 1024);
-  assert.equal(out.pending, 1024);
-  assert.deepEqual(s.state().pending, out.lines.slice(0, 1024));
+  assert.equal(out.lines.length, 1020, "accept only complete sets of five PR facts");
+  assert.equal(out.pending, 1020);
+  assert.deepEqual(s.state().pending, out.lines);
   assert.equal(Object.keys(s.state().prs).length, 330);
+});
+
+test("F2 watch keeps an unqueued merge eligible until the lead can receive it", async (t) => {
+  const s = scene(t);
+  const watched = pr(1);
+  s.fixture({ prs: [watched], runs: [] });
+  await s.pass();
+  s.fixture({ prs: [{ ...watched, state: "CLOSED", closedAt: time(-1000) }], runs: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(1, "closed")]);
+  await s.cli("follow", "1");
+  const ready = s.hc();
+  s.setHc({ ...ready, terminals: [] });
+  const pending = Array.from({ length: 1024 }, (_, i) => notice(100 + i, "closed"));
+  s.setState({ ...s.state(), pending });
+  s.fixture({ prs: [{ ...watched, state: "MERGED", mergedAt: time() }], runs: [] });
+  const full = await s.pass();
+  assert.equal(s.state().prs[1].state, "CLOSED");
+  assert.deepEqual(full.lines, []);
+  assert.deepEqual(s.state().pending, pending);
+  await s.cli("unfollow", "1");
+  const waiting = s.state();
+  waiting.prs[1].closed = Date.now() - 8 * 24 * 60 * 60_000;
+  s.setState(waiting);
+  s.setHc(ready);
+  await s.pass();
+  assert.deepEqual((await s.pass()).lines, [notice(1, "merged")]);
+  assert.equal(s.state().prs[1].state, "MERGED");
+  assert.deepEqual(s.state().pending.filter((line) => line === notice(1, "merged")),
+    [notice(1, "merged")]);
+  assert.deepEqual((await s.pass()).lines, []);
 });
 
 test("N15 watch cleans queued lines again and keeps messages within 8000 characters", async (t) => {
@@ -1068,6 +1266,38 @@ test("watch saves no changes and sends nothing if the forge budget expires befor
       notice(1, "head bbbbbbbb"), `[am] watch CI #9 red ${BASE}/actions/runs/9`,
     ]);
   });
+
+test("watch keeps staged PR and queue changes private after CI fails", async (t) => {
+  const s = scene(t);
+  s.fixture({ prs: [pr(1)], runs: [] });
+  await s.pass();
+  const before = readFileSync(s.watchFile, "utf8");
+  const changed = { prs: [pr(1, { headRefOid: NEXT_SHA })], runs: [] };
+  s.fixture({ ...changed, failActions: { runs: 500 } });
+  assert.deepEqual((await s.pass()).lines, []);
+  assert.equal(readFileSync(s.watchFile, "utf8"), before);
+  assert.deepEqual(s.sent(), []);
+  s.fixture(changed);
+  assert.deepEqual((await s.pass()).lines, [notice(1, "head bbbbbbbb")]);
+});
+
+test("F5 Actions list and job permission denials leave PR merges readable", async (t) => {
+  for (const denied of ["runs", "jobs"]) {
+    const s = scene(t);
+    s.fixture({ prs: [pr(1)], runs: [] });
+    await s.pass();
+    const merged = pr(1, { state: "MERGED", mergedAt: time() });
+    s.fixture({ prs: [merged], runs: [ci(9, 180)], failActions: { [denied]: 403 } });
+    const out = await s.pass();
+    assert.deepEqual(out.lines, [notice(1, "merged")], denied);
+    assert.equal(out.ciUnavailable, true);
+    assert.equal(out.forgeTimedOut, undefined);
+    assert.equal(s.state().prs[1].state, "MERGED");
+    assert.deepEqual(s.state().runs, {});
+    assert.deepEqual((await s.pass()).lines, []);
+    assert.deepEqual(sentLines(s), [notice(1, "merged")]);
+  }
+});
 
 test("N23 watch reports a missing forge remote once and handles clock rollback", async (t) => {
   const s = scene(t);

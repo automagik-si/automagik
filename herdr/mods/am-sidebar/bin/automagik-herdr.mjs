@@ -51,11 +51,12 @@ import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, 
 import { SESSION_MASK, carriedLabels, maskSession, commandArgv, continueRefusal, contextTokensOf, doomedHelpers, helperArgs, helperCwd, helperPlan, launchChange, ledgerSession, maskedArgv,
   isPaneIdle, keptLaunch, pendingDialog, paneCommand, planText as restartText, rateLimitDialog, rateLimitLine, restartAnswer, restartPlan, sharedFresh, claudeSlug, claudeTranscriptPath, paneSession, restartRefusal, sameSessions, sessionFor, sessionId, sharedFolders, wakeWait } from "../restart.js";
 import {
-  WATCH_FORGE_BUDGET, WATCH_RATE_HOLD, watchApi, watchBranch, watchBuildFailed, watchNumber,
+  WATCH_FORGE_BUDGET, WATCH_RATE_HOLD, watchActivity, watchApi, watchBranch, watchBuildFailed, watchNumber,
   watchPullRequests,
   watchRepository, watchRuns, watchSha,
 } from "./watch-forge.mjs";
 import { screenLines } from "../dialog.js";
+import { agyCandidate, agyPromptOf } from "../agyPrompt.js";
 import { automaticDelivery, hasRateLimitHold } from "../delivery.mjs";
 export { hasRateLimitHold } from "../delivery.mjs";
 import { BORN_SLACK_MS, FIRST_SESSION_MS, PLIST_LABEL, SERVICE_WAIT_S, UNIT_NAME, agyCandidates, agyHistoryPath, codexCandidate, codexHomeOf, codexRolloutId, codexSessionsDir,
@@ -177,7 +178,20 @@ export function runProgram(command, args, {
     start(prepared);
   }));
 }
-const git = async (args, cwd) => { const r = await runProgram("git", args, { cwd }); return r.code === 0 ? r.stdout : null; };
+const git = async (args, cwd, timeout) => {
+  const r = await runProgram("git", args, { cwd, timeout,
+    killSignal: timeout === undefined ? undefined : "SIGKILL" });
+  return r.code === 0 ? r.stdout : null;
+};
+
+class WatchDeadline extends Error {}
+
+function remainingTimeout(deadline, timeout) {
+  if (deadline === undefined) return timeout;
+  const remaining = Math.floor(deadline - performance.now());
+  if (remaining < 1) throw new WatchDeadline();
+  return Math.min(remaining, timeout ?? 15_000);
+}
 
 /** Check the project's own filesystem, including linked projects, before adding worker advice. */
 async function projectIsGit(project) {
@@ -512,7 +526,8 @@ async function hcReal(args, { timeout, prepareArgs } = {}) {
  * CLI's kill, explain how to resolve the version skew (#1728).
  */
 export async function hcKill(terminal, {
-  timeout, before, kind, core, reason = "finished", children = [], record, deferRemoval = false,
+  timeout, deadline, before, kind, core, reason = "finished", children = [], record,
+  deferRemoval = false,
   say = (line) => report([line]),
 } = {}) {
   const linked = terminal.includes("/");
@@ -521,12 +536,12 @@ export async function hcKill(terminal, {
   const started = Date.now();
   const file = realHcPath();
   const r = await runProgram(hcExecutable(file), ["kill", terminal, "--json"],
-    { timeout, env: localHcEnv() });
+    { timeout: remainingTimeout(deadline, timeout), env: localHcEnv() });
   if (r.code === 127) throw new CliError("hc (herdr-core) is not on PATH.");
   if (r.code === 0) {
     let ended = terminalReply(r);
     if (ended?.state !== "live" && !hasFinishFacts(ended)) {
-      const get = await retirementGet(terminal, timeout).catch(() => null);
+      const get = await retirementGet(terminal, remainingTimeout(deadline, timeout)).catch(() => null);
       if (get?.address === (ended?.address ?? before?.address ?? terminal)
           && (ended?.created_ms == null || ended.created_ms === get.created_ms)
           && (before?.created_ms == null || before.created_ms === get.created_ms)
@@ -555,7 +570,7 @@ export async function hcKill(terminal, {
       && (!before?.state || before.state === "live")
       && (linked ? before?.state === "live" : ended.finished_ms >= started);
     if (ownEnd) {
-      const options = { timeout, core, reason, record, say };
+      const options = { timeout, deadline, core, reason, record, say };
       const endSince = linked ? ended.finished_ms : started;
       const workerOf = kind === "worker" ? before?.labels?.[WORKER_OF_LABEL] : undefined;
       await removeEndedChildren(children, endSince, { ...options, workerOf });
@@ -604,7 +619,8 @@ async function removeEndedChildren(children, since, options) {
   const until = Date.now() + 5000;
   for (const child of children) {
     for (;;) {
-      const get = await retirementGet(child.address, options.timeout).catch(() => undefined);
+      const get = await retirementGet(child.address, remainingTimeout(options.deadline, options.timeout))
+        .catch(() => undefined);
       if (get === undefined) options.say(`Couldn't verify ${child.address} finished. If it did, run hc rm ${child.address}`);
       if (!get || get.parent !== child.parent || get.created_ms !== child.created_ms) break;
       if (get.state === "finished") {
@@ -623,7 +639,7 @@ async function removeEndedChildren(children, since, options) {
   }
 }
 
-async function protectedWorkerChild(child, pane, { workerOf, core }) {
+async function protectedWorkerChild(child, pane, { workerOf, core, deadline }) {
   const foreign = (bot) => bot && bot !== workerOf;
   if (child.kind === "seat" || child.bot || pane.labels?.[BOT_LABEL]
       || foreign(child.workerOf) || foreign(pane.labels?.[WORKER_OF_LABEL])) return true;
@@ -631,7 +647,8 @@ async function protectedWorkerChild(child, pane, { workerOf, core }) {
   const key = launchKey(identity);
   const cwd = child.cwd ?? pane.cwd;
   const project = typeof cwd === "string" && isAbsolute(cwd)
-    ? await keyOf(cwd).catch(() => cwd) : null;
+    ? await projectKeyOf(resolvePath(cwd), (args, dir) =>
+      git(args, dir, remainingTimeout(deadline)), exists).catch(() => cwd) : null;
   const homes = new Set([appHome(), appHome({}), child.appHome, launchHomeOf(pane),
     project && projectAppHomeOf(project)]);
   try {
@@ -650,7 +667,7 @@ async function protectedWorkerChild(child, pane, { workerOf, core }) {
 }
 
 /** Save the finish facts before hc forgets the launch. A failed cleanup is advisory. */
-async function removeEndedPane(terminal, ended, { timeout, kind, core, reason, record, say }) {
+async function removeEndedPane(terminal, ended, { timeout, deadline, kind, core, reason, record, say }) {
   try {
     const save = record ?? (terminal.includes("/") ? null : recordRetiredPane);
     if (!Number.isSafeInteger(ended.created_ms)
@@ -658,7 +675,7 @@ async function removeEndedPane(terminal, ended, { timeout, kind, core, reason, r
       say(leftListed(terminal));
       return;
     }
-    const current = await retirementGet(terminal, timeout);
+    const current = await retirementGet(terminal, remainingTimeout(deadline, timeout));
     if (current === null) return;
     if (current.address !== ended.address || current.created_ms !== ended.created_ms) return;
     if (current.state !== "finished" || current.finished_ms !== ended.finished_ms || current.reason !== "killed") {
@@ -667,7 +684,7 @@ async function removeEndedPane(terminal, ended, { timeout, kind, core, reason, r
     }
     // Like kill, am already checked the target. Keep the same socket and caller identity,
     // including a sandbox proxy, and let hc enforce that the target is finished.
-    const r = await hcReal(["rm", terminal, "--json"], { timeout });
+    const r = await hcReal(["rm", terminal, "--json"], { timeout: remainingTimeout(deadline, timeout) });
     if (r.code === 0 || (r.code === HC_NOT_FOUND && hcErrorKind(r) === "not_found")) return;
   } catch { /* Removal is best effort after a successful kill. */ }
   say(leftListed(terminal));
@@ -1332,11 +1349,11 @@ let coreOnce = null;
  * This computer's hc core id: `hc server status`'s core.id, "permanent random id, reset only
  * when state is wiped" (hc schema CoreInfo). Asked once per run; a failure throws.
  */
-function coreId() {
+function coreId(timeoutMs) {
   coreOnce ??= workerTransport().then(async (transport) => {
     let status = transport;
     if (!status) {
-      const r = await localCoreStatus();
+      const r = await localCoreStatus(timeoutMs);
       if (r.none) throw new CliError(`hc server status failed: herdr-core isn't answering on this computer (tried ${r.tried.join(", ") || "no socket"}); nothing was started.`);
       if (r.error !== undefined) throw new CliError(`hc server status failed: ${r.error}`);
       discoveredCoreSocket = r.socket;
@@ -1350,8 +1367,8 @@ function coreId() {
 }
 
 /** Route pane reads and writes that rely on core identity through its verified endpoint. */
-async function pinIdentityCore() {
-  await coreId();
+async function pinIdentityCore(timeoutMs) {
+  await coreId(timeoutMs);
   if (discoveredCoreSocket) pinnedCoreSocket = discoveredCoreSocket;
 }
 
@@ -4099,7 +4116,7 @@ function retirementChildren(root, panes, bindings) {
 }
 
 /** Some hc versions omit the launch identity and die-with-parent flag from ls. */
-async function readRetirementChildren(root, listed, bindings, worker) {
+async function readRetirementChildren(root, listed, bindings, worker, deadline) {
   const edges = Map.groupBy(listed.filter((pane) => pane?.address && pane.state !== "finished"),
     (pane) => pane.parent);
   const seen = new Set([root]);
@@ -4109,13 +4126,13 @@ async function readRetirementChildren(root, listed, bindings, worker) {
     for (const { address } of edges.get(parent) ?? []) {
       if (seen.has(address)) continue;
       seen.add(address);
-      const pane = await retirementGet(address).catch(() => null);
+      const pane = await retirementGet(address, remainingTimeout(deadline)).catch(() => null);
       if (pane?.address !== address || pane.parent !== parent
         || pane.state !== "live" || pane.die_with_parent !== true) continue;
       panes.push(pane);
       if (edges.has(address) && (!worker || !await protectedWorkerChild({
         ...pane, kind: bindings?.get(address)?.binding ? "seat" : undefined,
-      }, pane, worker))) parents.push(address);
+      }, pane, { ...worker, deadline }))) parents.push(address);
     }
   }
   return retirementChildren(root, panes, bindings);
@@ -9460,14 +9477,14 @@ async function rateLimitPass(opts, keys, dry, recovered = new Set()) {
   return out;
 }
 
-async function deliveryStatus(terminal, run = hc, expected = null) {
+async function deliveryStatus(terminal, run = hc, expected = null, projectKey = keyOf) {
   const got = await run(["get", terminal, "--json"]);
   const pane = got.code === 0 ? JSON.parse(got.stdout) : null;
   if (pane?.state !== "live" || !pane.address || !Number.isSafeInteger(pane.created_ms)) {
     throw new CliError("Could not identify the live terminal for automatic delivery.");
   }
   const folders = [...new Set([pane.cwd, pane.foreground?.cwd].filter(dir => typeof dir === "string" && isAbsolute(dir)))];
-  const projects = process.env.HERDR_APP_HOME ? [] : await Promise.all(folders.map(keyOf));
+  const projects = process.env.HERDR_APP_HOME ? [] : await Promise.all(folders.map(projectKey));
   const roots = queueHomes(projects);
   if (expected?.ownerHome && !roots.some(dir => sameHome(dir, expected.ownerHome))) roots.push(expected.ownerHome);
   const held = paneIsBlocked(pane)
@@ -12104,8 +12121,8 @@ function appendReap(row) {
   }
 }
 /** hc's terminals from `hc ls [--all] --json`, or null when hc failed or printed no list. */
-async function hcTerminals(all) {
-  const r = await hc(["ls", ...(all ? ["--all"] : []), "--json"]);
+async function hcTerminals(all, timeout) {
+  const r = await hc(["ls", ...(all ? ["--all"] : []), "--json"], { timeout });
   if (r.code !== 0) return null;
   try { const list = JSON.parse(r.stdout)?.terminals; return Array.isArray(list) ? list : null; } catch { return null; }
 }
@@ -12156,11 +12173,11 @@ const firstLine = (r) => (r.stderr || r.stdout || `exit ${r.code}`).trim().split
 
 /** The forge tool a project's remote names, or the one installed (gh first) when the host is unknown. */
 const forgeByProject = new Map();
-async function projectForge(cwd) {
+async function projectForge(cwd, runGit = git) {
   const project = resolvePath(cwd);
   if (forgeByProject.has(project)) return forgeByProject.get(project);
-  const remote = (await git(["remote", "get-url", "origin"], project))?.trim()
-    || (await git(["remote", "get-url", "upstream"], project))?.trim() || null;
+  const remote = (await runGit(["remote", "get-url", "origin"], project))?.trim()
+    || (await runGit(["remote", "get-url", "upstream"], project))?.trim() || null;
   const named = forgeOf(remote);
   // A named forge is never swapped for the other tool: a GitLab host asked of gh is no answer.
   // An unknown remote host prefers glab (the non-GitHub forge); a local path or no remote prefers
@@ -12798,8 +12815,8 @@ async function cmdWorkerKill(opts, panes) {
 }
 
 /** Shared worker kill authorization, generation checks and retirement. */
-async function killWorker(pane, { bot, self, view, beforeKill, say }) {
-  const target = await hcGet(pane);
+async function killWorker(pane, { bot, self, view, beforeKill, say, deadline }) {
+  const target = await hcGet(pane, { timeout: remainingTimeout(deadline) });
   const address = target ? (target.address ?? pane) : pane;
   const bound = target ? Boolean(view.byTerminal.get(address)?.binding?.bot) : false;
   const why = workerKillRefusal({ target: target ? { ...target, address } : null, botId: bot.id, self, bound });
@@ -12808,9 +12825,10 @@ async function killWorker(pane, { bot, self, view, beforeKill, say }) {
   let current = target;
   let children = [];
   if (!target.state || target.state === "live") {
-    const listed = await hcTerminals(false).catch(() => null);
+    const listed = await hcTerminals(false, remainingTimeout(deadline)).catch(() => null);
+    if (deadline !== undefined && !listed) throw new CliError("Couldn't recheck the worker's helpers.");
     children = await readRetirementChildren(address, listed ?? [], view.byTerminal,
-      { workerOf: bot.id, core: view.core });
+      { workerOf: bot.id, core: view.core }, deadline);
     // Read the ledger again without importing, sweeping or locking it. The first view is cached.
     try {
       const { byKey } = foldAttach(readAttachFile(view.path) ?? []);
@@ -12822,8 +12840,9 @@ async function killWorker(pane, { bot, self, view, beforeKill, say }) {
       if (byKey.has(attachKey({ core: view.core, terminal: address, created_ms: target.created_ms }))) {
         throw new CliError(`The attach ledger now binds ${address} to a bot`);
       }
-      current = await hcGet(address);
+      current = await hcGet(address, { timeout: remainingTimeout(deadline) });
     } catch (e) {
+      if (e instanceof WatchDeadline) throw e;
       throw new CliError(`Couldn't recheck ${address}: ${e?.message ?? e}. Nothing was ended.`);
     }
     if (!Number.isSafeInteger(target.created_ms) || current?.address !== address
@@ -12840,7 +12859,7 @@ async function killWorker(pane, { bot, self, view, beforeKill, say }) {
   // the pane's guard refuses a member's own `hc kill`, and this verb is the checked way around it.
   if (beforeKill) await beforeKill(current, children);
   const r = await hcKill(address, {
-    before: current, kind: "worker", core: view.core, children, say,
+    before: current, kind: "worker", core: view.core, children, say, deadline,
   });
   if (r.code !== 0) throw new CliError(`hc kill ${address} failed: ${hcSaid((r.stderr || r.stdout).trim())}`);
   return { address, ended: true, confirmed: Boolean(r.endedPane),
@@ -13002,10 +13021,10 @@ const workerReportGitConfig = [
   ["core.fsmonitor", "false"], ["core.hooksPath", "/dev/null"],
   ["diff.external", ""], ["credential.helper", ""],
 ];
-const workerReportGit = (args, cwd) => git([
+const workerReportGit = (args, cwd, timeout) => git([
   "--no-pager", ...workerReportGitConfig.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
   ...args,
-], cwd);
+], cwd, timeout);
 
 async function checkWorkerReportStatus(worktree, state, runGit = git) {
   // Git status may refresh its index unless told to keep this check read-only.
@@ -13095,8 +13114,8 @@ async function workerReportPr(branch, worktree) {
   return Number.isSafeInteger(pr) && pr > 0 ? pr : null;
 }
 
-const sendWorkerNotice = (terminal, line) =>
-  hcReal(["send", terminal, line, "--json"], { timeout: 65_000 });
+const sendWorkerNotice = (terminal, line, timeout = 65_000) =>
+  hcReal(["send", terminal, line, "--json"], { timeout });
 
 async function workerReportLead({ row, bindings, pane }, core) {
   const bot = row.lead && !String(row.lead).startsWith("session-") ? row.lead : row.botId;
@@ -13246,6 +13265,21 @@ const watchHashes = (value, limit) => watchArray(value, limit,
   (id) => typeof id === "string" && /^[a-f0-9]{16}$/.test(id));
 const watchMark = (value) =>
   watchObject(value) && watchTime(value.time) && watchHashes(value.seen, 30);
+const watchCursor = (value) => watchString(value, 4096) && value.length > 0;
+const watchPrKey = (key) => /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key));
+const watchRunKey = (key) => /^\d{1,16}:\d{1,16}$/.test(key);
+const watchProgress = () => ({ history: {}, activity: {}, jobs: {} });
+const validWatchProgress = (value) => watchObject(value)
+  && watchOptional(value.open, (open) => watchObject(open) && watchCursor(open.after)
+    && Array.isArray(open.numbers) && open.numbers.every(watchNumber))
+  && watchOptional(value.retry, (list) => Array.isArray(list) && list.every(watchNumber))
+  && watchEntries(value.history, Infinity, (key, cursor) => key.startsWith("/")
+    && watchBranch(key.slice(1)) && watchCursor(cursor))
+  && watchEntries(value.activity, Infinity, (key, scan) => watchPrKey(key)
+    && watchEntries(scan, 2, (name, entry) => ["reviews", "comments"].includes(name)
+      && watchObject(entry) && (entry.before === null || watchCursor(entry.before))
+      && watchMark(entry.mark) && watchTime(entry.count)))
+  && watchEntries(value.jobs, 20, (key, page) => watchRunKey(key) && watchTime(page) && page > 1);
 const watchSeat = (value) =>
   watchString(value, 128) && /^t[0-9a-z]+:\d+$/.test(value);
 const WATCH_KEEP = ["kept (head differs)", "kept (head unverified)"];
@@ -13257,7 +13291,7 @@ function validWatchState(state) {
     && watchArray(state.followed, WATCH_FOLLOW, watchNumber)
     && watchArray(state.pending, WATCH_PENDING, (line) => watchString(line, WATCH_LINE))
     && watchObject(state.prs) && Object.entries(state.prs).every(([key, pr]) =>
-      /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key)) && watchObject(pr)
+      watchPrKey(key) && watchObject(pr)
       && ["OPEN", "CLOSED", "MERGED"].includes(pr.state)
       && watchTime(pr.closed) && watchTime(pr.seenAt)
       && watchOptional(pr.sha, watchSha)
@@ -13272,8 +13306,7 @@ function validWatchState(state) {
         && tail === undefined && /^[1-9]\d{0,9}$/.test(n) && watchNumber(Number(n))
         && ["CLOSED", "MERGED"].includes(prState) && WATCH_WORKER_STATES.includes(status);
     })
-    && watchEntries(state.runs, 20, (key, value) =>
-      /^\d{1,16}:\d{1,16}$/.test(key) && value === true)
+    && watchEntries(state.runs, 20, (key, value) => watchRunKey(key) && value === true)
     && watchArray(state.blocked, WATCH_PANES, watchSeat)
     && watchTime(state.prsSeenAt) && watchTime(state.rateLimitUntil)
     && watchBool(state.seatsSeen) && watchBool(state.runsSeen)
@@ -13281,6 +13314,7 @@ function validWatchState(state) {
     && watchOptional(state.repository, (value) => watchString(value, 1286))
     && watchOptional(state.branch, watchBranch)
     && watchOptional(state.noRemote, watchBool)
+    && watchOptional(state.progress, validWatchProgress)
     && watchOptional(state.delivery, (value) => watchObject(value)
       && Number.isSafeInteger(value.count) && value.count > 0 && value.count <= state.pending.length
       && Number.isSafeInteger(value.attempts)
@@ -13346,37 +13380,31 @@ const watchPrLink = (repo, number) =>
 const watchRunLink = (repo, id) =>
   `${repo.base}/${repo.github ? "actions/runs" : "-/pipelines"}/${id}`;
 
-function watchActivity(items, previous, since) {
-  let time = previous?.time ?? since;
-  const seen = new Set(previous?.seen);
-  let count = 0;
-  for (const item of [...items].sort((a, b) => a.time - b.time)) {
-    if (item.time < time) continue;
-    const id = createHash("sha256").update(item.id).digest("hex").slice(0, 16);
-    if (item.time === time && seen.has(id)) continue;
-    if (item.time > time) seen.clear();
-    time = item.time;
-    if (item.external) {
-      seen.add(id);
-      count++;
-    }
-  }
-  return { mark: { time, seen: [...seen].slice(-30) }, count };
+function queueWatch(state, lines, facts) {
+  if (state.pending.length + facts.length > WATCH_PENDING) return false;
+  state.pending.push(...facts);
+  lines.push(...facts);
+  return true;
 }
 
-function watchPrChanges(state, repo, prs, now, add) {
+function watchPrChanges(state, repo, prs, now, lines, retry) {
+  const accepted = [];
   for (const pr of prs) {
     const old = state.prs[pr.number];
-    if (old?.state !== "OPEN" && pr.state !== "OPEN" && pr.closed
-        && now - pr.closed >= WATCH_WEEK) continue;
+    if (!retry.has(pr.number) && old?.state !== "OPEN" && pr.state !== "OPEN" && pr.closed
+        && now - pr.closed >= WATCH_WEEK) {
+      accepted.push(pr);
+      continue;
+    }
     // Start from the last good read for a new PR, and from its own activity watermark thereafter.
-    const reviews = watchActivity(pr.reviews, old?.reviews, state.prsSeenAt);
-    const comments = watchActivity(pr.comments, old?.comments, state.prsSeenAt);
+    const reviews = pr.activity?.reviews ?? watchActivity(pr.reviews, old?.reviews, state.prsSeenAt);
+    const comments = pr.activity?.comments ?? watchActivity(pr.comments, old?.comments, state.prsSeenAt);
     const approvals = pr.approvals.map((id) =>
       createHash("sha256").update(id).digest("hex").slice(0, 16));
     const reviewCount = reviews.count + (old ? approvals.filter((id) =>
       !old.approvals?.includes(id)).length : 0);
-    const line = (...fields) => add(watchLine("PR", `#${pr.number}`, ...fields,
+    const facts = [];
+    const line = (...fields) => facts.push(watchLine("PR", `#${pr.number}`, ...fields,
       watchPrLink(repo, pr.number)));
     if (state.prsSeenAt) {
       if (pr.sha && pr.sha !== old?.sha) line("head", pr.sha.slice(0, 8));
@@ -13391,17 +13419,27 @@ function watchPrChanges(state, repo, prs, now, add) {
         line(pr.state.toLowerCase());
       }
     }
+    if (!queueWatch(state, lines, facts)) {
+      retry.add(pr.number);
+      continue;
+    }
+    retry.delete(pr.number);
     state.prs[pr.number] = { state: pr.state, closed: pr.state === "OPEN" ? 0 : pr.closed
       || old?.closed || now, sha: pr.sha ?? old?.sha,
     checks: pr.checks ?? old?.checks, merge: pr.merge ?? old?.merge,
     reviews: reviews.mark, comments: comments.mark, approvals: pr.full ? approvals : old?.approvals,
     seenAt: now };
+    accepted.push(pr);
   }
-  state.prsSeenAt = now;
+  if (!retry.size) state.prsSeenAt = now;
+  return accepted;
 }
 
-async function watchCiChanges(state, repo, api, runs, now, add) {
+async function watchCiChanges(state, repo, api, runs, now, lines, progress) {
   const next = {};
+  const failures = [];
+  const keys = new Set(runs.map((run) => run.key));
+  for (const key of Object.keys(progress)) if (!keys.has(key)) delete progress[key];
   const workflows = new Map();
   for (const run of runs) {
     if (!workflows.has(run.workflow)) workflows.set(run.workflow, { green: false, red: false });
@@ -13413,31 +13451,41 @@ async function watchCiChanges(state, repo, api, runs, now, add) {
     if (state.runs[run.key]) next[run.key] = true;
     if (!qualifies || next[run.key]) continue;
     if (state.runsSeen) {
-      const failed = await watchBuildFailed(repo, api, run);
+      const failed = await watchBuildFailed(repo, api, run, progress);
       if (failed === null) return false;
-      if (failed) add(watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id)));
+      if (failed === undefined) return undefined;
+      if (failed) {
+        failures.push(run);
+        continue;
+      }
     }
     next[run.key] = true;
   }
+  for (const run of failures) {
+    const line = watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id));
+    if (queueWatch(state, lines, [line])) next[run.key] = true;
+  }
+  for (const key of Object.keys(next)) delete progress[key];
   state.runs = next;
   state.runsSeen = true;
   return true;
 }
 
 /** Local bindings are read from disk every time. A clone may have the same bot IDs. */
-async function watchBinding(bot, project, core, path) {
+async function watchBinding(bot, project, core, path, deadline, runGit) {
   const binding = heldIn(foldAttach(readAttachFile(path) ?? []), bot.id);
   if (binding?.core !== core || !isHcTerminalId(binding.terminal)
       || (binding.project && binding.project !== project)) return null;
-  const pane = await retirementGet(binding.terminal).catch(() => null);
+  const pane = await retirementGet(binding.terminal, remainingTimeout(deadline)).catch(() => null);
   if (!sameLivePane(pane, binding.terminal, binding.created_ms)
-      || (!binding.project && (!isAbsolute(pane.cwd ?? "") || await keyOf(pane.cwd) !== project))) {
+      || (!binding.project && (!isAbsolute(pane.cwd ?? "")
+        || await projectKeyOf(resolvePath(pane.cwd), runGit, exists) !== project))) {
     return null;
   }
   return binding;
 }
 
-async function watchBlocked(state, { terms, project, core, byTerminal }, add) {
+async function watchBlocked(state, { terms, project, core, byTerminal }, lines, deadline, runGit) {
   if (!terms) return;
   const blocked = [];
   const before = new Set(state.seatCore === core ? state.blocked : []);
@@ -13445,7 +13493,7 @@ async function watchBlocked(state, { terms, project, core, byTerminal }, add) {
     if (listed.state !== "live" || !paneIsBlocked(listed) || !isHcTerminalId(listed.address)) {
       continue;
     }
-    const pane = await retirementGet(listed.address).catch(() => null);
+    const pane = await retirementGet(listed.address, remainingTimeout(deadline)).catch(() => null);
     if (!pane) {
       const known = state.blocked.find((id) => id.startsWith(`${listed.address}:`));
       if (known && before.has(known)) blocked.push(known);
@@ -13455,28 +13503,34 @@ async function watchBlocked(state, { terms, project, core, byTerminal }, add) {
         || !Number.isSafeInteger(pane.created_ms)) continue;
     const bound = byTerminal.get(pane.address)?.binding;
     const folder = bound?.created_ms === pane.created_ms && bound.project;
-    if ((folder || (isAbsolute(pane.cwd ?? "") && await keyOf(pane.cwd))) !== project) continue;
+    const key = folder || (isAbsolute(pane.cwd ?? "")
+      && await projectKeyOf(resolvePath(pane.cwd), runGit, exists));
+    if (key !== project) continue;
     const identity = `${pane.address}:${pane.created_ms}`;
-    blocked.push(identity);
     if (state.seatsSeen && !before.has(identity)) {
-      add(watchLine("pane", pane.address, "blocked"));
+      if (!queueWatch(state, lines, [watchLine("pane", pane.address, "blocked")])) continue;
     }
+    blocked.push(identity);
   }
   state.blocked = blocked.slice(-WATCH_PANES);
   state.seatsSeen = true;
   state.seatCore = core;
 }
 
-async function watchWorktree(row, pane, sha) {
+async function watchWorktree(row, pane, sha, runGit) {
   const dir = row.worktree;
   if (!isAbsolute(dir ?? "") || dir === row.project || nativeDir(dir) !== dir
-      || pane.cwd !== dir || !await stillWorktree(dir, row.project, workerReportGit)) return "kept";
-  const branch = await workerReportGit(["symbolic-ref", "--quiet", "--short", "HEAD"], dir);
+      || pane.cwd !== dir || !await stillWorktree(dir, row.project, runGit)) return "kept";
+  const branch = await runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], dir);
   if (branch?.trim() !== row.branch) return "kept";
-  const status = await workerReportGit(["--no-optional-locks", "status", "--porcelain"], dir);
+  const status = await runGit(["--no-optional-locks", "status", "--porcelain"], dir);
   if (status === null) return "kept";
   if (status) return "dirty";
-  const head = (await workerReportGit(["rev-parse", "--verify", "HEAD"], dir))?.trim();
+  return watchHead(dir, sha, runGit);
+}
+
+async function watchHead(dir, sha, runGit) {
+  const head = (await runGit(["rev-parse", "--verify", "HEAD"], dir))?.trim();
   if (!watchSha(sha) || !watchSha(head)) return "kept (head unverified)";
   return head === sha ? null : "kept (head differs)";
 }
@@ -13488,13 +13542,13 @@ function workerPaneState(pane) {
   return status === "working" ? status : pane.state === "live" && status === "idle" ? null : "kept";
 }
 
-async function watchRetire(row, pane, project, view, dry, sha) {
+async function watchRetire(row, pane, project, view, dry, sha, deadline, runGit) {
   const status = workerPaneState(pane);
   if (status) return status;
-  const worktree = await watchWorktree(row, pane, sha);
+  const worktree = await watchWorktree(row, pane, sha, runGit);
   if (worktree) return worktree;
   const bot = project.file.bots.find(({ id, planned }) => id === row.botId && !planned);
-  const owner = bot && await watchBinding(bot, project.key, view.core, view.path);
+  const owner = bot && await watchBinding(bot, project.key, view.core, view.path, deadline, runGit);
   if (!owner) return "kept";
   if (dry) {
     const bound = view.byTerminal.get(pane.address)?.binding?.created_ms === pane.created_ms;
@@ -13503,29 +13557,41 @@ async function watchRetire(row, pane, project, view, dry, sha) {
   }
   try {
     const result = await killWorker(pane.address, {
-      bot, self: owner.terminal, view, say: () => {},
+      bot, self: owner.terminal, view, say: () => {}, deadline,
       async beforeKill(current, children) {
-        const problem = workerPaneState(current) || await watchWorktree(row, current, sha);
+        const problem = workerPaneState(current) || await watchWorktree(row, current, sha, runGit);
         if (problem) throw new CliError("Worker changed.", 1, { watchState: problem });
-        if (children.length || heldTarget(realHcPath(), { get: current, address: current.address },
-          localHcEnv()) || await freshCoreId() !== view.core) throw new CliError("Worker held.");
-        const fresh = await retirementGet(current.address);
+        if (children.length) throw new CliError("Worker has helpers.");
+        const screen = await hcReal(["read", current.address, "--lines", "40", "--json"],
+          { timeout: remainingTimeout(deadline) });
+        const text = screen.code === 0 && terminalReply(screen)?.text;
+        if (typeof text !== "string" || pendingDialog(text) || rateLimitDialog(text)
+            || (agyCandidate(current) && agyPromptOf(text))
+            || await freshCoreId(remainingTimeout(deadline, 3000)) !== view.core) {
+          throw new CliError("Worker held.");
+        }
+        const fresh = await retirementGet(current.address, remainingTimeout(deadline));
         if (!sameLivePane(fresh, current.address, row.created_ms) || fresh.cwd !== row.worktree
             || workerKillRefusal({ target: fresh, botId: bot.id, self: owner.terminal })) {
           throw new CliError("Worker changed.");
         }
-        const changed = workerPaneState(fresh);
+        const changed = workerPaneState(fresh) || await watchHead(row.worktree, sha, runGit);
         if (changed) throw new CliError("Worker changed.", 1, { watchState: changed });
       },
     });
     if (!result.ended) return "ended";
     if (!result.confirmed) return "kept";
-    const after = await retirementGet(row.terminal).catch(() => undefined);
+    const after = performance.now() < deadline - 1
+      ? await retirementGet(row.terminal, remainingTimeout(deadline)).catch(() => undefined) : undefined;
     return after === null || (after && after.created_ms !== row.created_ms) ? "removed" : "ended";
-  } catch (error) { return error.detail?.watchState ?? "kept"; }
+  } catch (error) {
+    if (error instanceof WatchDeadline) throw error;
+    return error.detail?.watchState ?? "kept";
+  }
 }
 
-async function watchWorkers(state, repo, prs, workers, project, view, terms, baseline, dry, add) {
+async function watchWorkers(state, repo, prs, accepted, workers, project, view, terms, baseline,
+  dry, lines, deadline, runGit) {
   const latest = new Map();
   for (const pr of prs) {
     if (!pr.match) continue;
@@ -13535,29 +13601,34 @@ async function watchWorkers(state, repo, prs, workers, project, view, terms, bas
     }
   }
   const listed = new Set(terms.map((pane) => pane.address));
-  const next = {};
+  const eligible = new Set(accepted);
+  for (const id of Object.keys(state.workers)) {
+    const terminal = id.slice(id.lastIndexOf("/") + 1, id.lastIndexOf(":"));
+    if (!listed.has(terminal)) delete state.workers[id];
+  }
   for (const row of workers) {
+    if (state.pending.length === WATCH_PENDING) break;
     const id = `${view.core}/${row.terminal}:${row.created_ms}`;
     const pr = latest.get(row.branch);
     const begun = Date.parse(row.at) || row.created_ms;
-    if (!listed.has(row.terminal) || !pr || pr.state === "OPEN" || !pr.closed
+    if (!listed.has(row.terminal) || !eligible.has(pr) || pr.state === "OPEN" || !pr.closed
         || pr.closed < begun) continue;
-    const pane = await retirementGet(row.terminal).catch(() => null);
-    if (!pane && state.workers[id]) next[id] = state.workers[id];
+    const pane = await retirementGet(row.terminal, remainingTimeout(deadline)).catch(() => null);
     if (pane?.address !== row.terminal || pane.created_ms !== row.created_ms
         || pane.labels?.[WORKER_OF_LABEL] !== row.botId) continue;
-    const status = baseline ? "baseline" : await watchRetire(row, pane, project, view, dry, pr.sha);
+    const status = baseline ? "baseline"
+      : await watchRetire(row, pane, project, view, dry, pr.sha, deadline, runGit);
     const value = `${pr.number}:${pr.state}:${status}`;
-    next[id] = value;
     if (state.workers[id] !== value && status !== "baseline") {
-      add(watchLine("worker", row.terminal, `#${pr.number}`, pr.state.toLowerCase(),
-        status, watchPrLink(repo, pr.number)));
+      queueWatch(state, lines, [watchLine("worker", row.terminal, `#${pr.number}`,
+        pr.state.toLowerCase(), status, watchPrLink(repo, pr.number))]);
     }
+    state.workers[id] = value;
   }
-  state.workers = Object.fromEntries(Object.entries(next).slice(-WATCH_PANES));
+  state.workers = Object.fromEntries(Object.entries(state.workers).slice(-WATCH_PANES));
 }
 
-async function deliverWatch(file, state, out, project, main, view) {
+async function deliverWatch(file, state, out, project, main, view, deadline, runGit) {
   const dropBatch = (count) => {
     state.pending.splice(0, count);
     delete state.delivery;
@@ -13569,12 +13640,14 @@ async function deliverWatch(file, state, out, project, main, view) {
   };
   const previous = state.delivery;
   if (previous?.attempts === WATCH_ATTEMPTS) return abandon(previous.count);
-  const binding = await watchBinding(main, project, view.core, view.path);
+  const binding = await watchBinding(main, project, view.core, view.path, deadline, runGit);
   if (!binding) return;
   // Delivery resolves the roster again and checks the current generation and screen.
   const current = loadProject(project).file.bots.find((bot) => bot.kind === "main" && !bot.planned);
-  if (current?.id !== main.id || await freshCoreId() !== view.core) return;
-  const ready = await deliveryStatus(binding.terminal, hcReal, binding).catch(() => null);
+  if (current?.id !== main.id || await freshCoreId(remainingTimeout(deadline, 3000)) !== view.core) return;
+  const ready = await deliveryStatus(binding.terminal,
+    (args) => hcReal(args, { timeout: remainingTimeout(deadline) }), binding,
+    (dir) => projectKeyOf(resolvePath(dir), runGit, exists)).catch(() => null);
   if (!ready || ready.held) return;
   const currentBinding = heldIn(foldAttach(readAttachFile(view.path) ?? []), main.id);
   if (!currentBinding || attachKey(currentBinding) !== attachKey(binding)
@@ -13597,9 +13670,20 @@ async function deliverWatch(file, state, out, project, main, view) {
   }
   // Persist the attempt and its batch boundary before handing text to hc.
   // An ambiguous reply leaves the facts queued, even when another sweep adds new facts.
+  remainingTimeout(deadline);
   state.delivery = { count, attempts: (previous?.attempts ?? 0) + 1 };
   saveWatchState(file, state);
-  const result = await sendWorkerNotice(binding.terminal, batch.join("\n")).catch(() => null);
+  let result;
+  try {
+    result = await sendWorkerNotice(binding.terminal, batch.join("\n"),
+      remainingTimeout(deadline, 65_000)).catch(() => null);
+  } catch (error) {
+    if (!(error instanceof WatchDeadline)) throw error;
+    if (previous) state.delivery = previous;
+    else delete state.delivery;
+    saveWatchState(file, state);
+    throw error;
+  }
   if (result?.code === 0) {
     out.sent = true;
     dropBatch(count);
@@ -13616,91 +13700,138 @@ async function deliverWatch(file, state, out, project, main, view) {
 
 async function watchPass(file, state, project, main, dry, warnings) {
   const now = Date.now();
-  const forgeDeadline = performance.now() + WATCH_FORGE_BUDGET;
+  const deadline = performance.now() + WATCH_FORGE_BUDGET;
   const before = JSON.stringify(state);
   const out = { forgeCalls: 0, sent: false, lines: [], warnings };
-  const add = (line) => out.lines.push(line);
-  const core = await pinIdentityCore().then(() => coreId()).catch(() => null);
+  const expired = (error) => {
+    if (!(error instanceof WatchDeadline)) throw error;
+    if (!out.passTimedOut) warnings.push("Watch reached its pass deadline.");
+    out.passTimedOut = true;
+  };
+  const runGit = (args, cwd) => git(args, cwd, remainingTimeout(deadline));
+  const runWorkerGit = (args, cwd) => workerReportGit(args, cwd, remainingTimeout(deadline));
+  const core = await pinIdentityCore(remainingTimeout(deadline, 3000))
+    .then(() => coreId()).catch(() => null);
   const path = attachPath(appHome());
   const byTerminal = new Map();
   if (core) for (const binding of foldAttach(readAttachFile(path) ?? []).byBot.values()) {
     if (binding.core === core) byTerminal.set(binding.terminal, { binding });
   }
-  const terms = core && await hcTerminals(true).catch(() => null);
+  let terms, route;
+  const seats = { pending: [...state.pending], blocked: state.blocked, seatsSeen: state.seatsSeen,
+    seatCore: state.seatCore };
+  try {
+    terms = core && await hcTerminals(true, remainingTimeout(deadline)).catch(() => null);
+    await watchBlocked(seats, { terms, project: project.key, core, byTerminal }, out.lines,
+      deadline, runGit);
+    route = await projectForge(project.key, runGit);
+  } catch (error) {
+    expired(error);
+    return { ...out, lines: [], pending: state.pending.length };
+  }
+  const { tool, remote } = route;
   const ledger = workerLedgerRows().filter((row) => row.project === project.key);
   const workers = ledger.filter((row) => core && row.core === core && row.kind === "worker"
     && row.event === "start" && typeof row.branch === "string" && launchKey(row)
     && isHcTerminalId(row.terminal));
   const view = { core, path, byTerminal };
-  await watchBlocked(state, { terms, project: project.key, core, byTerminal }, add);
-  const { tool, remote } = await projectForge(project.key);
   const repo = watchRepository(tool, remote);
   const forge = tool && programPath(tool);
   if (state.rateLimitUntil > now + WATCH_RATE_HOLD) state.rateLimitUntil = 0;
   const hasHost = Boolean(forgeHost(remote));
   if (hasHost) delete state.noRemote;
   if (repo && forge) {
-    if (state.repository !== repo.base) Object.assign(state, {
-      repository: repo.base, prs: {}, prsSeenAt: 0, runs: {}, runsSeen: false, rateLimitUntil: 0,
-      branch: null, workers: {},
-    });
+    if (state.repository !== repo.base) {
+      Object.assign(state, { repository: repo.base, prs: {}, prsSeenAt: 0, runs: {}, runsSeen: false,
+        rateLimitUntil: 0, branch: null, workers: {} });
+      delete state.progress;
+    }
     const staged = structuredClone(state);
+    Object.assign(staged, seats, { pending: [...seats.pending] });
     const forgeLines = [];
-    const addForge = (line) => forgeLines.push(line);
+    const progress = structuredClone(state.progress ?? watchProgress());
+    const progressBefore = JSON.stringify(progress);
+    const retry = new Set(progress.retry);
     const api = watchApi(repo, (args, timeout) => runProgram(forge, args, {
       cwd: project.key, timeout, killSignal: "SIGKILL",
       env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
-    }), staged, now, out, forgeDeadline);
+    }), staged, now, out, deadline);
     const baseline = !staged.prsSeenAt;
-    const tracked = Object.entries(staged.prs)
-      .filter(([, pr]) => pr.state === "OPEN").map(([n]) => Number(n));
+    const tracked = Object.entries(staged.prs).filter(([, pr]) => pr.state === "OPEN"
+      || (pr.state === "CLOSED" && now - pr.closed < WATCH_WEEK)).map(([n]) => Number(n));
+    tracked.push(...retry, ...(progress.open?.numbers ?? []), ...Object.keys(progress.activity).map(Number));
     const workerBranches = prBranches(ledger, now);
     const branches = new Set(workerBranches.map(({ branch }) => branch));
+    for (const key of Object.keys(progress.history)) {
+      if (!branches.has(key.slice(1))) delete progress.history[key];
+    }
     const sample = await watchPullRequests(repo, api, normalizedPr, {
       branches, tracked, followed: staged.followed, branch: staged.branch,
-      marks: staged.prs, since: staged.prsSeenAt,
+      marks: staged.prs, since: staged.prsSeenAt, progress,
     });
-    let complete = false;
-    if (sample) {
-      watchPrChanges(staged, repo, sample.prs, now, addForge);
+    let complete = false, accepted;
+    if (sample && !sample.deferred) {
+      accepted = watchPrChanges(staged, repo, sample.prs, now, forgeLines, retry);
       if (staged.branch !== sample.branch) {
         staged.runs = {};
         staged.runsSeen = false;
       }
       staged.branch = sample.branch ?? null;
       const runs = await watchRuns(repo, api, sample);
-      complete = runs !== null && await watchCiChanges(staged, repo, api, runs, now, addForge);
+      complete = runs !== null && await watchCiChanges(staged, repo, api, runs, now,
+        forgeLines, progress.jobs);
     }
     if (out.forgeTimedOut) {
       warnings.push("Watch timed out reading the forge.");
+      if (!dry && progressBefore !== JSON.stringify(progress)) {
+        state.progress = progress;
+        saveWatchState(file, state);
+      }
       return { ...out, lines: [], pending: state.pending.length };
     }
     state.rateLimitUntil = staged.rateLimitUntil;
-    if (complete) {
-      if (terms) await watchWorkers(staged, repo, sample.prs, workers, project, view, terms,
-        baseline, dry, addForge);
+    if (complete || complete === undefined || out.ciUnavailable) {
+      if (terms) {
+        try {
+          await watchWorkers(staged, repo, sample.prs, accepted, workers, project, view, terms,
+            baseline, dry, forgeLines, deadline, runWorkerGit);
+        } catch (error) { expired(error); }
+      }
       Object.assign(state, staged);
       out.lines.push(...forgeLines);
-    } else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+      delete progress.open;
+      progress.history = {};
+      for (const pr of accepted) delete progress.activity[pr.number];
+      if (retry.size) progress.retry = [...retry];
+      else delete progress.retry;
+    } else {
+      Object.assign(state, seats);
+      if (!sample?.deferred && state.rateLimitUntil <= now) out.forgeUnavailable = true;
+    }
+    if (JSON.stringify(progress) === JSON.stringify(watchProgress())) delete state.progress;
+    else state.progress = progress;
   } else if (hasHost) out.forgeUnavailable = true;
   else if (!state.noRemote) {
     warnings.push("Watch found no forge remote.");
     state.noRemote = true;
   }
+  if (!repo || !forge) Object.assign(state, seats);
   if (out.forgeUnavailable) warnings.push("Watch could not read the forge.");
   else if (out.forgeBackoff) warnings.push("Watch paused forge reads after a rate limit.");
+  else if (out.ciUnavailable) warnings.push("Watch could not read Actions CI with these permissions.");
   const prs = Object.entries(state.prs);
-  const open = prs.filter(([, pr]) => pr.state === "OPEN");
-  const ended = prs.filter(([, pr]) => pr.state !== "OPEN" && now - pr.closed < WATCH_WEEK);
+  const retry = new Set(state.progress?.retry);
+  const keepPr = ([number, pr]) => pr.state === "OPEN" || retry.has(Number(number));
+  const keep = prs.filter(keepPr);
+  const ended = prs.filter((entry) => !keepPr(entry) && now - entry[1].closed < WATCH_WEEK);
   ended.sort(([, a], [, b]) => b.seenAt - a.seenAt);
-  state.prs = Object.fromEntries([...open, ...ended.slice(0, Math.max(0, WATCH_PRS - open.length))]);
-  state.pending.push(...out.lines);
-  out.dropped = Math.max(0, state.pending.length - WATCH_PENDING);
-  state.pending.splice(WATCH_PENDING);
+  state.prs = Object.fromEntries([...keep, ...ended.slice(0, Math.max(0, WATCH_PRS - keep.length))]);
   if (!dry) {
     if (before !== JSON.stringify(state) || !existsSync(file)) saveWatchState(file, state);
     if (state.pending.length && core) {
-      await deliverWatch(file, state, out, project.key, main, view);
+      try {
+        await deliverWatch(file, state, out, project.key, main, view, deadline, runGit);
+      } catch (error) { expired(error); }
     }
   }
   out.pending = state.pending.length;
