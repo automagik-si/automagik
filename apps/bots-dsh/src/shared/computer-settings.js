@@ -89,7 +89,7 @@ export function carryFilesMirror(bot, denied, addedExplicit = []) {
 
 export function filesDenyMirror(bot, files, replacement, limit) {
   const state = filesMirrorState(bot)
-  if (files && state === 'stale' && replacement === undefined) {
+  if (files && state === 'stale') {
     throw invalid('Files denial provenance is stale. Review the Advanced denied tools list to restore access.')
   }
   const previousMirror = new Set(state === 'off' ? bot.filesMirror.added : [])

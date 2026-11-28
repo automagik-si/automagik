@@ -102,8 +102,8 @@ test('a saved Omni link reports its legacy switch limits before provider registr
   assert.equal(rt.omniLinked(), false)
   assert.equal(rt.omniRolePolicyReady('b'), false)
   assert.deepEqual(rt.effectiveBotSwitches(rt.botOf('b')),
-    { terminal: false, files: 'partial', computerUse: 'off', filesHeldByOmni: ['read', 'write', 'edit', 'glob', 'grep'] })
-  await assert.rejects(rt.updateBot('b', { shell: true }), /keeps Terminal off/)
+    { terminal: true, files: 'partial', computerUse: 'off', filesHeldByOmni: ['read', 'write', 'edit', 'glob', 'grep'] })
+  await rt.updateBot('b', { shell: true })
   await assert.rejects(rt.updateBot('b', { switches: { files: true } }), /holds read, write, edit, glob and grep/)
   assert.equal(rt.botOf('b').filesMirror, undefined)
   await rt.updateBot('b', { switches: { files: false } })
@@ -157,6 +157,7 @@ test('a predecessor denial edit makes advisory Files provenance stale', () => {
   const edited = { ...off, denyTools: ['read_image', 'schedule_edit'] }
   assert.equal(switchesOf(edited).files, false)
   assert.throws(() => filesDenyMirror(edited, true, undefined, 64), /denial provenance is stale/)
+  assert.throws(() => filesDenyMirror(edited, true, ['schedule_edit'], 64), /Advanced denied tools/)
   assert.deepEqual(edited.denyTools, ['read_image', 'schedule_edit'])
 })
 
@@ -182,4 +183,111 @@ test('Omni readiness requires a live provider and committed positions', async t 
   rt.stateWriteProof = proof
   dispose()
   assert.equal(rt.omniRolePolicyReady('b'), false)
+})
+
+test('the Advanced editor can echo, add or remove denials while Files is off', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-files-editor-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 2, revision: 1, mainBotIds: ['b'],
+    bots: { b: { id: 'b', name: 'Test Bot', sessionId: 'b', denyTools: ['read_image', 'bash'] } },
+  }))
+  const ctx = fakeContext()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+  const checked = []
+  rt.assertDenyTools = async (_id, names) => { checked.push([...names]) }
+  await rt.updateBot('b', { switches: { files: false } })
+  const bot = rt.botOf('b')
+  const mirrored = structuredClone(bot.filesMirror)
+  await rt.updateBot('b', { denyTools: [...bot.denyTools] })
+  assert.deepEqual(checked.at(-1), ['read_image', 'bash'])
+  assert.deepEqual(bot.filesMirror, mirrored)
+  await rt.updateBot('b', { denyTools: [...bot.denyTools, 'schedule_edit'] })
+  assert.deepEqual(checked.at(-1), ['read_image', 'bash', 'schedule_edit'])
+  await rt.updateBot('b', { denyTools: bot.denyTools.filter(name => name !== 'bash') })
+  assert.deepEqual(checked.at(-1), ['read_image', 'schedule_edit'])
+  assert.equal(switchesOf(bot).files, false)
+  await rt.updateBot('b', { switches: { files: true } })
+  assert.equal(switchesOf(bot).files, true)
+  assert.deepEqual(bot.denyTools, ['read_image', 'schedule_edit'])
+  assert.equal(bot.filesMirror, undefined)
+})
+
+test('combined Computer switches contain only narrowing before a failed write and can retry', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-combined-computer-'))
+  const path = join(home, 'state.json')
+  const Editor = { name: 'Editor', grantedAt: 1 }
+  const Other = { name: 'Other', grantedAt: 2 }
+  writeFileSync(path, JSON.stringify({
+    version: 2, revision: 1, mainBotIds: ['b'],
+    bots: {
+      b: { id: 'b', name: 'Test Bot', sessionId: 'b', computer: { level: 'background', apps: { Editor, Other } } },
+      c: { id: 'c', name: 'Other Bot', sessionId: 'c', computer: { apps: { Other } } },
+    },
+  }))
+  const revoked = []
+  const masked = new Set()
+  const registered = new Set()
+  const agent = {
+    id: 'b',
+    session: { id: 'b' },
+    ctx: { tools: {
+      restrict({ deny }) {
+        for (const name of deny) masked.add(name)
+        return () => { for (const name of deny) masked.delete(name) }
+      },
+      register({ name }) {
+        registered.add(name)
+        return () => registered.delete(name)
+      },
+    } },
+  }
+  const services = {
+    agents: { list: () => [agent] },
+    computerUse: {},
+    loader: { import: async name => ({ name }) },
+    cuaAccess: {
+      applications: async () => ({ allowedApps: [{ id: 'fake-editor', name: 'Editor' }, { id: 'fake-other', name: 'Other' }] }),
+      revoke: async id => { revoked.push(id) },
+    },
+  }
+  const ctx = fakeContext({ services })
+  ctx.sessionController = { resolveAgent: async () => ({ agent }) }
+  ctx.tools.schemas = () => [{ name: 'cua' }, { name: 'bash' }]
+  ctx.plugin = () => ({ await: async () => {}, dispose: async () => {} })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+  await rt.updateBot('b', { apps: { Editor, Other } })
+  assert.deepEqual(revoked, [])
+  const before = readFileSync(path)
+  const save = rt.saveCopy
+  rt.saveCopy = async () => { throw new Error('synthetic durable failure') }
+  const requested = { switches: { terminal: false, computerUse: 'foreground' }, apps: { Other } }
+  await assert.rejects(rt.updateBot('b', requested), /restricted here.*not saved/)
+  assert.deepEqual(revoked, ['fake-editor'])
+  assert.deepEqual(rt.botOf('b').computer, { level: 'background', apps: { Other } })
+  assert.deepEqual(rt.botOf('c').computer.apps, { Other })
+  assert.notEqual(rt.botOf('b').shell, false)
+  assert.deepEqual(readFileSync(path), before)
+  rt.saveCopy = save
+  await rt.updateBot('b', requested)
+  const saved = JSON.parse(readFileSync(path, 'utf8')).bots
+  assert.equal(saved.b.shell, false)
+  assert.deepEqual(saved.b.computer, { level: 'foreground', apps: { Other } })
+  assert.deepEqual(saved.c.computer.apps, { Other })
+  assert.deepEqual(revoked, ['fake-editor'])
+
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  assert.equal(rt.computerStatus().state, 'ready')
+  assert.deepEqual([...masked], ['bash'])
+  assert.ok(registered.has('computer_handoff'))
+  await rt.updateBot('b', { switches: { computerUse: 'off' } })
+  assert.deepEqual([...masked].sort(), ['bash', 'cua'])
+  assert.ok(!registered.has('computer_handoff'))
+  await rt.updateBot('b', { switches: { computerUse: 'view' } })
+  assert.deepEqual([...masked], ['bash'])
+  assert.ok(registered.has('computer_handoff'))
 })

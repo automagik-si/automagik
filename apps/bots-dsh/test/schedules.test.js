@@ -666,6 +666,9 @@ test('a read-only host neither pauses nor vouches for unlineaged deliveries', as
     () => guard('fresh-1', async () => 'ran'),
     /blocked until its task can be paused/,
   )
+  ctx.provide('storageDomain', { get: () => ({ table: () => ({
+    get: id => ({ record: { id }, pendingDelivery: { targetSessionId: 'fresh-1' } }),
+  }) }) })
   // It takes the team over; the next delivery checks, pauses the task and refuses it.
   rmSync(join(home, 'state.lock'))
   await rt.refresh()
@@ -1001,7 +1004,7 @@ test('S-e a failed lookup or a task with no Bot leaves no owner, and the deliver
   schedule.tasks.delete(anonymous.id)
   const catalog = schedule.catalog
   schedule.catalog = async () => { throw new Error('store unavailable') }
-  await assert.rejects(drive('fresh-2'), /blocked until its task can be paused/)
+  await assert.rejects(drive('fresh-2'), /store unavailable/)
   schedule.catalog = catalog
   const [mine] = [...schedule.tasks.values()]
   mine.involvedSessionIds = ['w2', 'boom']
@@ -1010,7 +1013,7 @@ test('S-e a failed lookup or a task with no Bot leaves no owner, and the deliver
     if (id === 'boom') throw new Error('lineage unavailable')
     return selfOf(id)
   }
-  await assert.rejects(drive('fresh-3'), /blocked until its task can be paused/)
+  await assert.rejects(drive('fresh-3'), /held until its task's Sessions can be read/)
   rt.selfOf = selfOf
   assert.equal(await drive('fresh-4'), 'w1')
   // A subagent child whose durable header cannot be read may be another Bot's: no owner.
@@ -1018,16 +1021,19 @@ test('S-e a failed lookup or a task with no Bot leaves no owner, and the deliver
     stat: async id => {
       if (id === 'child-unread') throw new Error('header unavailable')
       if (id !== 'child-read') return undefined
-      return { header: { origin: 'subagent', parentSession: 'w2' } }
+      return { header: { id, origin: 'subagent', parentSession: 'w2' } }
     },
   }
   mine.involvedSessionIds = ['w2', 'child-read']
   assert.equal(await drive('fresh-5'), 'w1')
   mine.involvedSessionIds = ['w2', 'child-unread']
-  assert.equal(await drive('fresh-6'), undefined)
+  await assert.rejects(drive('fresh-6'), /held until its task's Sessions can be read/)
+  assert.equal(mine.status, 'active')
   assert.equal(rt.nativeToolsFor('fresh-6'), false)
   assert.ok(warns.some(([format, id]) =>
-    /native tools stay off in scheduled Session/.test(format) && id === 'fresh-6'))
+    /held until Session/.test(format) && id === mine.id))
+  mine.involvedSessionIds = ['w2', 'child-read']
+  assert.equal(await drive('fresh-6'), 'w1')
 })
 
 // ED-1: a re-drive decides the owner again, but until it has, an OFF or a close still reaches the
@@ -1243,7 +1249,7 @@ test('committed schedule policy rejects cross-Bot delivery and preserves native 
   }
 })
 
-test('a conflicting durable Session header cannot erase a managed schedule owner', async t => {
+test('a top-level managed owner does not depend on a persisted header', async t => {
   const schedule = scheduleService()
   const { ctx, home, rt } = setup({ schedule })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
@@ -1265,5 +1271,66 @@ test('a conflicting durable Session header cannot erase a managed schedule owner
   const guard = ctx.listeners.get('schedule/resolve-agent')[0]
   assert.equal(await guard('w2', async () => 'delivered'), 'delivered')
   conflict = true
-  await assert.rejects(() => guard('w2', async () => 'delivered'), /blocked until its task can be paused/)
+  assert.equal(await guard('w2', async () => 'delivered'), 'delivered')
+})
+
+test('returned proof pauses new-scope rows only when predecessor sidecar writes are permitted', async t => {
+  const schedule = scheduleService()
+  const { ctx, home, rt } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  rt.stateWriteProof = () => 'returned'
+  rt.sidecarWritable = () => false
+  await rt.load()
+  const row = await freshTask(schedule, 'w2')
+  await rt.revokeNewSchedules()
+  assert.equal(row.status, 'active')
+  rt.sidecarWritable = options => options?.predecessor === true
+  await rt.revokeNewSchedules()
+  assert.equal(row.status, 'paused')
+})
+
+test('a predecessor-restricted Bot can arm only from its durably bound Sessions', async t => {
+  const schedule = scheduleService()
+  const team = structuredClone(TEAM)
+  team.bots.w1.denyTools = ['bash']
+  const { ctx, home, rt } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+  const child = { id: 'child', session: { id: 'child', header: {
+    id: 'child', origin: 'subagent', parentSession: 'w2', delegationDepth: 1,
+  } } }
+  const parent = { id: 'w2' }
+  const arm = agent => rt.assertScheduleToolTarget({ name: 'schedule_create', agent,
+    arguments: { target: 'this_session' } }, rt.sessionPolicyOf(agent.id, agent))
+  assert.equal(rt.sessionPolicyOf('child', child).bot.id, 'w1')
+  await assert.rejects(arm(child), /saved team binding/)
+  await arm(parent)
+  await arm({ id: 'w1' })
+})
+
+test('a top-level own-chat schedule does not need a readable header', async t => {
+  const schedule = scheduleService()
+  const { ctx, home, rt } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  let unreadable = false
+  ctx.provide('sessionPersistence', { async stat(id) {
+    if (id !== 'w2') return undefined
+    if (unreadable) throw new Error('temporary stat failure')
+    return { header: { id, delegationDepth: 0 } }
+  } })
+  await rt.load()
+  const row = await schedule.create({
+    title: 'Planning', prompt: 'Summarize the plan',
+    timing: { kind: 'every', every_seconds: 60 },
+    target: { kind: 'session', sessionId: 'w2' },
+  }, 'w2')
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  unreadable = true
+  assert.deepEqual(await rt.revokeNewSchedules(), [])
+  assert.equal(row.status, 'active')
+  assert.equal(await guard('w2', async () => 'delivered'), 'delivered')
+  unreadable = false
+  assert.deepEqual(await rt.revokeNewSchedules(), [])
+  assert.equal(row.status, 'active')
+  assert.equal(await guard('w2', async () => 'delivered'), 'delivered')
 })

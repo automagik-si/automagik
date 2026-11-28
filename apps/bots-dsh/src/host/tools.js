@@ -118,8 +118,8 @@ const DENY_TOOLS_PARAM = {
     + '(for example omni_send, bash, write): a hard read-only list enforced on every Session '
     + 'of the Bot, not an instruction. '
     + 'A name this DSH does not serve refuses the save. '
-    + 'Any non-empty list also denies schedule_create and schedule_edit, whose fresh-Session '
-    + 'targets no Bot lineage could bind. '
+    + 'List schedule_create or schedule_edit to deny that tool explicitly. '
+    + 'Managed Bots can schedule only for this_session when the host verifies the Session belongs to the Bot. '
     + 'An existing Bot\'s list changes only through the user\'s settings: no Bot can set or clear '
     + 'its own, and no Main Bot can set it for another Bot.',
 }

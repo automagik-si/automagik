@@ -119,8 +119,6 @@ export function install(rt) {
   }
 
   function policyBlock(bot) {
-    if (bot.id !== undefined && (rt.omniPolicyUnavailable?.(bot.id)
-      || rt.teamAvailable?.() === false)) return 'team-unavailable'
     retireRemovedLocks()
     if (effectiveMarkOf(bot) === 'acp-antigravity' && !argsSwitchOffered('acp-antigravity')) return 'unoffered'
     if (multiuserMode() || callerService(ctx)) return 'multiuser'
@@ -136,6 +134,8 @@ export function install(rt) {
       } catch { return 'shared' }
     }
     if (restrictedBot(bot) || rt.legacyOmniRestrictions?.(bot.id)) return 'restricted'
+    if (bot.id !== undefined && (rt.omniPolicyUnavailable?.(bot.id)
+      || rt.teamAvailable?.() === false)) return 'team-unavailable'
   }
 
   function nativeToolsBlock(bot) {

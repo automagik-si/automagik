@@ -449,3 +449,14 @@ test('committed lineage replaces the implicit schedule mask and keeps explicit t
   await assert.rejects(guard(exec('schedule_create', 'new_once'), async () => 'ran'), /verified Sessions/)
   await assert.rejects(guard(exec('schedule_edit', 'this_session'), async () => 'ran'), /does not have the schedule_edit tool/)
 })
+
+test('the Bot tool schema describes explicit schedule denials and the managed target rule', async t => {
+  const { ctx } = team(t)
+  const rt = ctx.provided.get('omniTeam')
+  await rt.load()
+  const definition = ctx.registeredTools.get('update_bot')
+  const description = definition.parameters.properties.deny_tools.description
+  assert.match(description, /List schedule_create or schedule_edit to deny that tool explicitly/)
+  assert.match(description, /only for this_session/)
+  assert.doesNotMatch(description, /Any non-empty list also denies/)
+})

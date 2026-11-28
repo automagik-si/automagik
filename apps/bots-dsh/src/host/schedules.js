@@ -294,7 +294,7 @@ export function install(rt) {
   rt.assertScheduleToolTarget = async (exec, policy) => {
     if (exec.name !== 'schedule_create' && exec.name !== 'schedule_edit') return
     const id = exec.agent?.session?.id ?? exec.agent?.id
-    if (rt.nativeDshScheduleSession?.(id)) return
+    if (rt.nativeDshScheduleSession?.(id) || (policy?.state !== 'unavailable' && policy?.bot?.kind === 'dsh')) return
     if (!policy?.bot && !rt.isBotSession?.(id)) return
     if (policy?.state === 'unavailable' || !policy?.bot || rt.teamAvailable?.() === false) {
       throw refusal(POLICY_UNAVAILABLE_TEXT)
@@ -381,12 +381,21 @@ export function install(rt) {
     const headers = new Map()
     let id = sessionId
     while (typeof id === 'string' && !headers.has(id) && headers.size < 32) {
+      const claim = rt.botOf(id)?.id ?? rt.selfOf?.(id) ?? rt.state?.tasks?.[id]?.from
+      if (claim !== undefined) break
       const stored = await headerOf(id, { strict: true, durableOnly: true })
       headers.set(id, stored)
       const header = stored ?? ctx.sessions?.get?.(id)?.header ?? (id === sessionId ? agent?.session?.header : undefined)
+      if (header !== undefined && (header === null || header.id !== id)) throw new Error('Schedule Session header mismatch')
       id = header?.origin === 'subagent' ? header.parentSession : undefined
+      if (header?.origin === 'subagent' && (typeof id !== 'string' || !id)) throw new Error('Schedule Session parent is missing')
     }
-    return rt.sessionPolicyOf?.(sessionId, agent, headers) ?? { state: 'unavailable' }
+    if (typeof id === 'string' && (headers.has(id) || headers.size >= 32)) throw new Error('Schedule Session ancestry is unverified')
+    const policy = rt.sessionPolicyOf?.(sessionId, agent, headers) ?? { state: 'unavailable' }
+    if (policy.state === 'unavailable' && [...headers.values()].some(header => header !== undefined)) {
+      throw new Error('Schedule Session lineage could not be verified')
+    }
+    return policy
   }
   // The Bot an involved Session speaks for: its own chat, a group Session, an earlier part,
   // a task run, or a subagent child (through its parent lineage). DSH records every Session
@@ -418,13 +427,14 @@ export function install(rt) {
     if (rt.multiuserHold?.()) {
       return { bot: (await lineageOf(sessionId)).bot, verified: true }
     }
+    let failed = false
     try {
       const policy = await verifiedScheduleLineage(sessionId)
       if (policy.state !== 'unavailable') return { bot: policy.bot, verified: true }
-    } catch {}
+    } catch { failed = true }
     // A conflicting or unreadable header must not erase a known Bot's claim.
     // The old walk is a hint for holding delivery, never for authorizing it.
-    try { return { bot: (await lineageOf(sessionId, { recorded: true })).bot, verified: false } }
+    try { return { bot: (await lineageOf(sessionId, { recorded: true })).bot, verified: false, failed } }
     catch { return { bot: undefined, verified: false, failed: true } }
   }
   const botOfTaskSession = async sessionId => (await bindingOfTaskSession(sessionId)).bot
@@ -471,6 +481,7 @@ export function install(rt) {
       rt.warn('ds-bot: the schedule drive was not re-requested: %s', error?.message ?? error)
     }
   }
+  const deliveryReads = new Set()
   let retryTimer
   const stopRetry = () => {
     if (retryTimer !== undefined) clearInterval(retryTimer)
@@ -481,11 +492,12 @@ export function install(rt) {
     retryTimer = setInterval(() => {
       void revokeNewSchedules()
         .catch(error => rt.warn('ds-bot: fresh-Session tasks were not checked: %s', error))
-      if (stuck.size === 0 && deferred.size === 0) stopRetry()
+      if (deliveryReads.size > 0) requestDrive()
+      if (stuck.size === 0 && deferred.size === 0 && deliveryReads.size === 0) stopRetry()
     }, PAUSE_RETRY_MS)
     retryTimer.unref?.()
   }
-  ctx.effect(() => stopRetry, 'ds-bot: schedule pause retry')
+  ctx.effect(() => () => { stopRetry(); deliveryReads.clear() }, 'ds-bot: schedule pause retry')
 
   /**
    * Pause every active task with a fresh-Session target that a restricted Bot is involved
@@ -509,7 +521,7 @@ export function install(rt) {
     if (typeof rt.readOnly === 'function' && rt.readOnly() !== undefined) return []
     const generation = rt.teamGeneration?.()
     const mayWriteNewScope = () => {
-      if (rt.teamAvailable?.() === false) return false
+      if (rt.teamAvailable?.() === false || (rt.ownershipBusy?.() ?? 0) > 0) return false
       const live = rt.teamGeneration?.()
       if (live?.epoch !== generation?.epoch || live?.term !== generation?.term) return false
       const proof = rt.stateWriteProof?.()
@@ -533,23 +545,28 @@ export function install(rt) {
     const belongsToBot = async (entry, scopedOnly = scoped) => {
       const target = entry.target ?? {}
       const destination = target.kind === 'session' ? await botFor(target.sessionId) : undefined
+      const legacyDestination = target.kind === 'session' ? (await lineageOf(target.sessionId)).bot : undefined
       let newScope = false
+      let unproven = false
       for (const id of entry.involvedSessionIds ?? []) {
         const resolved = await botFor(id)
         const owner = sessions?.has(id) && resolved.bot === undefined ? { ...resolved, bot } : resolved
         if (scopedOnly && owner.bot?.id !== bot?.id) continue
-        const unbound = NEW_TARGETS.has(target.kind) || (target.kind === 'session' && destination?.bot === undefined)
+        const unbound = NEW_TARGETS.has(target.kind) || (target.kind === 'session' && legacyDestination === undefined)
         if (unbound && (restricted(owner.bot) || (scopedOnly && any && owner.bot !== undefined))) return 'old'
-        if (targetUnsafe(owner, target, destination)) newScope = true
+        if (!managed(owner.bot)) continue
+        if (!owner.verified || (target.kind === 'session' && !destination?.verified)) unproven = true
+        else if (targetUnsafe(owner, target, destination)) newScope = true
       }
-      return newScope ? 'new' : undefined
+      if (newScope && !unproven) return 'new'
+      if (unproven) return 'unproven'
     }
     const wasClosed = !swept || stuck.size > 0 || deferred.size > 0
     const paused = []
     const attempted = new Set()
     const pauseEntry = async (entry, scope) => {
       attempted.add(entry.id)
-      if (scope === 'new' && !mayWriteNewScope()) { deferred.add(entry.id); return }
+      if (scope === 'unproven' || (scope === 'new' && !mayWriteNewScope())) { deferred.add(entry.id); return }
       try {
         const request = { id: entry.id, action: 'update', patch: { active: false } }
         let signal
@@ -607,70 +624,96 @@ export function install(rt) {
     void revokeNewSchedules()
       .catch(error => rt.warn('ds-bot: fresh-Session tasks were not checked: %s', error))
   })
-  // Whether one delivery still belongs to a task a restricted Bot is involved in. Reads the
-  // catalog only: management writes are serialized behind a delivery, reads are not.
-  const unsafeDelivery = async (sessionId, holding, unavailable) => {
+  // The catalog supplies task authority. A pending destination can identify a catalog task
+  // before DSH writes its delivery receipt. Read only these diagnostic fields.
+  function pendingDeliveryOf(entries, sessionId) {
+    try {
+      if (!entries.some(entry => entry.target?.kind === 'new')) return null
+      const facility = ctx.get?.('storageDomain')
+      if (facility === undefined) return undefined
+      const table = facility.get?.('schedule')?.table?.('tasks')
+      if (typeof table?.get !== 'function') return 'indeterminate'
+      let match
+      for (const entry of entries) {
+        if (entry.target?.kind !== 'new') continue
+        const stored = table.get(entry.id)
+        if (stored === undefined || stored.record?.id !== entry.id) return 'indeterminate'
+        const pending = stored.pendingDelivery
+        if (pending === undefined) continue
+        const target = pending?.targetSessionId
+        if (typeof target !== 'string' || target === '') return 'indeterminate'
+        if (target !== sessionId) continue
+        if (match !== undefined) return 'indeterminate'
+        match = entry
+      }
+      if (match !== undefined && entries.some(entry => entry.target?.sessionId === sessionId
+        || entry.lastDelivery?.targetSessionId === sessionId)) return 'indeterminate'
+      return match ?? null
+    } catch { return 'indeterminate' }
+  }
+  const unsafeDelivery = async (sessionId, holding, unavailable, delivery) => {
     if (holding && await botOfTaskSession(sessionId) !== undefined) return true
     let entries
     try {
       entries = await service.catalog()
-    } catch {
-      return true
+    } catch (error) {
+      if (holding) return true
+      throw error
     }
-    const seen = new Map()
-    const restrictedInvolved = async (ids, target, destination) => {
-      for (const id of ids) {
-        if (!seen.has(id)) seen.set(id, await bindingOfTaskSession(id))
-        const owner = seen.get(id)
-        if (owner.failed) return true
+    async function checkRow(entry) {
+      const target = entry.target ?? {}
+      const existing = target.kind === 'session'
+      if (existing && target.sessionId !== sessionId && !holding) return false
+      const destination = existing ? await bindingOfTaskSession(sessionId) : undefined
+      let unknown
+      for (const id of entry.involvedSessionIds ?? []) {
+        const owner = existing && id === sessionId ? destination : await bindingOfTaskSession(id)
+        if (!owner.bot && (id === entry.lastDelivery?.targetSessionId
+          || (target.kind === 'new_once' && id === target.sessionId))) continue
+        if (owner.failed) { unknown = id; continue }
         if (owner.bot?.kind !== 'dsh' && rt.omniPolicyUnavailable?.(owner.bot?.id)) return true
         if (unavailable && managed(owner.bot)) return true
-        if (target === undefined ? lineageRestricted(owner.bot) : targetUnsafe(owner, target, destination)) return true
+        if (existing ? targetUnsafe(owner, target, destination) : lineageRestricted(owner.bot)) return true
+      }
+      if (unknown !== undefined && (!existing || destination?.failed)) {
+        if (!deliveryReads.has(sessionId)) rt.warn('ds-bot: scheduled task %s is held until Session %s can be read', entry.id, unknown)
+        return 'indeterminate'
       }
       return false
     }
-    let freshUnsafe = false
-    let exact = false
-    for (const entry of entries) {
-      if (!holding && entry.status !== 'active' && entry.status !== 'paused'
-        && entry.lastDelivery?.targetSessionId !== sessionId) continue
-      const target = entry.target ?? {}
-      const involved = Array.isArray(entry.involvedSessionIds) ? entry.involvedSessionIds : []
-      if (holding && entry.lastDelivery?.targetSessionId === sessionId && await restrictedInvolved(involved)) return true
-      if (target.kind === 'new') {
-        // A `new` target reserves a hidden Session id; while one of its tasks is unsafe,
-        // any unlineaged activation could be that delivery. During the rollback hold the
-        // hook has no task id, so even a person's anonymous delivery stays blocked while
-        // any Bot-involved `new` task exists, including paused tasks. Delete those tasks
-        // or release the hold to resume it.
-        if (await restrictedInvolved(involved)) freshUnsafe = true
-        continue
+    const exact = entries.filter(entry => entry.target?.sessionId === sessionId || entry.lastDelivery?.targetSessionId === sessionId)
+    if (exact.length > 0) {
+      for (const entry of exact) {
+        const decision = await checkRow(entry)
+        if (decision) return decision
       }
-      if (target.kind === 'new_once') {
-        if (target.sessionId !== sessionId) continue
-        exact = true
-        if (await restrictedInvolved(involved)) return true
-        continue
-      }
-      if (target.kind !== 'session' || target.sessionId !== sessionId) continue
-      exact = true
-      // A session target that resolves to a Bot is bound; one that does not is unsafe only
-      // when a restricted Bot is involved (a fresh target that already delivered once).
-      const destination = await bindingOfTaskSession(sessionId)
-      if (await restrictedInvolved(involved, target, destination)) return true
+      return false
     }
-    // An exact task for this Session decides it; only an anonymous `new` delivery falls
-    // back to "some unsafe fresh task exists".
-    return exact ? false : freshUnsafe
+    const pending = pendingDeliveryOf(entries, sessionId)
+    if (pending === 'indeterminate') return pending
+    if (pending) {
+      delivery.pending = pending
+      return checkRow(pending)
+    }
+    for (const entry of entries) {
+      if (entry.target?.kind === 'new' && ['active', 'paused'].includes(entry.status)) {
+        const decision = await checkRow(entry)
+        if (decision === 'indeterminate') return decision
+        if (decision) return 'unattributed'
+      }
+    }
+    return false
   }
-  // This waterfall reads the catalog only: a write would wait on its own delivery.
+  // The waterfall reads the catalog and uses any pending task already identified by the
+  // activation hook. A scheduler write here would wait on its own delivery.
   // A Session a task already delivered to keeps the level it got then. That covers a
   // `session` target and the Session in a task's last delivery, which DSH activates again
   // on each later drive to recover a reminder still queued there. A first delivery, or
   // its retry, is in no receipt yet.
-  const openedLevel = async (sessionId, agent) => {
-    if (service === null || agent?.session === undefined || rt.permissionCatalog?.() === undefined || await botOfTaskSession(sessionId) !== undefined) return agent
-    const entries = await service.catalog()
+  const openedLevel = async (sessionId, agent, pending) => {
+    if (service === null || agent?.session === undefined || rt.permissionCatalog?.() === undefined
+      || (await lineageOf(sessionId)).bot !== undefined) return agent
+    const entries = pending ? [pending] : await service.catalog()
     if (entries.some(entry => (entry.target?.kind === 'session' && entry.target.sessionId === sessionId) || entry.lastDelivery?.targetSessionId === sessionId)) return agent
     let armed = entries.filter(entry => entry.target?.kind === 'new_once' && entry.target.sessionId === sessionId)
     if (armed.length === 0) {
@@ -706,11 +749,11 @@ export function install(rt) {
   // The activation hook receives a destination id, not a task id. A new_once
   // destination is published before delivery; a recurring new reservation is private.
   // A destination must never borrow a different root's folder for one reminder.
-  async function checkScheduledReadScope(sessionId) {
+  async function checkScheduledReadScope(sessionId, pending) {
     if (service === null) return
     const held = cause => new Error('A scheduled delivery is held because its root Session’s file-tool folder could not be bound.', { cause })
     try {
-      const entries = await service.catalog()
+      const entries = pending ? [pending] : await service.catalog()
       const exact = entries.filter(entry => entry.target?.sessionId === sessionId || entry.lastDelivery?.targetSessionId === sessionId)
       const candidates = exact.length > 0 ? exact : entries.filter(entry => entry.target?.kind === 'new')
       const unresolved = new Set()
@@ -740,12 +783,12 @@ export function install(rt) {
   // as that Bot's before its prompt runs, and a rollback holds it and what it arms. An
   // anonymous `new` delivery cannot name its task: when any `new` task involves a Bot, the
   // Session is recorded as that Bot's (held on rollback rather than released as a person).
-  const recordScheduledBot = async (sessionId) => {
+  const recordScheduledBot = async (sessionId, pending) => {
     if (typeof rt.recordBotSession !== 'function' || service === null) return
     if ((await lineageOf(sessionId, { recorded: true })).bot !== undefined) return
     let entries
     try {
-      entries = await service.catalog()
+      entries = pending ? [pending] : await service.catalog()
     } catch (cause) {
       throw new Error('ds-bot: a scheduled delivery is held until its Bot can be recorded', { cause })
     }
@@ -788,12 +831,12 @@ export function install(rt) {
     }
     return owner
   }
-  const recordNativeOwner = async (sessionId) => {
+  const recordNativeOwner = async (sessionId, pending) => {
     // Every drive decides again: no read during the lookup sees an older owner.
     nativeOwners.delete(sessionId)
     try {
       if ((await lineageOf(sessionId)).bot !== undefined || service === null) return
-      const entries = await service.catalog()
+      const entries = pending ? [pending] : await service.catalog()
       const targets = (entry, kind) =>
         entry.target?.kind === kind && entry.target.sessionId === sessionId
       if (entries.some(entry => targets(entry, 'session'))) return
@@ -831,7 +874,10 @@ export function install(rt) {
   rt.scheduledNativeSessions = botId => [...new Set([...nativeOwners, ...redriving]
     .filter(([, owner]) => owner === botId).map(([id]) => id))]
   ctx.on('session/disposed', session => {
-    if (typeof session?.id === 'string') dropNativeOwner(session.id)
+    if (typeof session?.id === 'string') {
+      dropNativeOwner(session.id)
+      deliveryReads.delete(session.id)
+    }
   })
   // A deleted Bot's fresh scheduled Sessions are not released with its chats: end them here.
   if (typeof rt.beforeBotDelete === 'function') {
@@ -856,11 +902,18 @@ export function install(rt) {
     const holding = rt.multiuserHold?.() === true
     const owner = rt.botOf(rt.selfOf?.(sessionId) ?? sessionId)
     if (owner?.kind !== 'dsh' && rt.omniPolicyUnavailable?.(owner?.id)) throw refusal(POLICY_UNAVAILABLE_TEXT)
+    const delivery = {}
     {
       const unavailable = rt.teamAvailable?.() === false
-      const unsafe = (holding || teamLoaded) && await unsafeDelivery(sessionId, holding, unavailable)
+      const unsafe = (holding || teamLoaded) && await unsafeDelivery(sessionId, holding, unavailable, delivery)
+      if (unsafe === 'indeterminate') {
+        deliveryReads.add(sessionId)
+        scheduleRetry()
+        throw new Error("ds-bot: a scheduled delivery is held until its task's Sessions can be read")
+      }
+      deliveryReads.delete(sessionId)
       if (!teamLoaded || unsafe) {
-        void revokeNewSchedules()
+        if (unsafe !== 'unattributed') void revokeNewSchedules()
           .catch(error => rt.warn('ds-bot: fresh-Session tasks were not checked: %s', error))
         throw new Error(holding
           ? 'ds-bot: a scheduled delivery is blocked by the multiuser Bot hold'
@@ -868,12 +921,12 @@ export function install(rt) {
       }
     }
     if (!holding) {
-      await recordScheduledBot(sessionId)
-      await recordNativeOwner(sessionId)
+      await recordScheduledBot(sessionId, delivery.pending)
+      await recordNativeOwner(sessionId, delivery.pending)
     }
     try {
-      await checkScheduledReadScope(sessionId)
-      return await openedLevel(sessionId, await next())
+      await checkScheduledReadScope(sessionId, delivery.pending)
+      return await openedLevel(sessionId, await next(), delivery.pending)
     } catch (error) {
       // A held delivery leaves no owner behind.
       nativeOwners.delete(sessionId)

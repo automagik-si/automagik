@@ -266,31 +266,34 @@ async function scheduledBotTask(t, target, permission) {
   await rt.load()
   await rt.revokeNewSchedules()
   const [guard] = ctx.listeners.get('schedule/resolve-agent')
+  let prompts = 0
   const deliver = async id => {
     const agent = { session: put(id) }
     permissionPresets.set(agent.session, FULL)
-    assert.equal(await guard(id, async () => agent), agent)
+    assert.equal(await guard(id, async () => { prompts += 1; return agent }), agent)
     return permissionPresets.current(agent.session)
   }
-  return { rt, task, deliver }
+  return { rt, task, deliver, levelOf: id => levels.get(id), prompts: () => prompts }
 }
 
 for (const kind of ['new_once', 'new']) {
-  test(`multiuser lowers and records a read-only Bot's ${kind} destination`, async t => {
+  test(`multiuser holds a managed Bot's ${kind} destination before lowering or recording it`, async t => {
     const target = kind === 'new_once' ? { kind, sessionId: 'X' } : { kind }
-    const { rt, deliver } = await scheduledBotTask(t, target, READ)
-    assert.equal(await deliver('X'), READ)
-    assert.equal(rt.recordedBotOf('X'), BOT)
+    const { rt, deliver, levelOf, prompts } = await scheduledBotTask(t, target, READ)
+    await assert.rejects(deliver('X'), /blocked until its task can be paused/)
+    assert.equal(levelOf('X'), FULL)
+    assert.equal(prompts(), 0)
+    assert.equal(rt.recordedBotOf('X'), undefined)
   })
 }
 
 for (const deleting of [false, true]) {
   test(`multiuser pauses a recurring task with a recorded destination on Bot ${deleting ? 'deletion' : 'restriction'}`, async t => {
-    const { rt, task, deliver } = await scheduledBotTask(t, { kind: 'new_once', sessionId: 'X' }, FULL)
-    assert.equal(await deliver('X'), FULL)
+    const { rt, task } = await scheduledBotTask(t, { kind: 'new_once', sessionId: 'X' }, FULL)
+    // Restore the durable record and receipt of a delivery made by the previous host.
+    rt.recordBotSession('X', BOT)
     assert.equal(rt.recordedBotOf('X'), BOT)
-    assert.equal(task.status, 'active')
-    // After its first delivery, DSH pins a new_once task to the Session it opened.
+    task.status = 'active'
     task.target = { kind: 'session', sessionId: 'X' }
     task.involvedSessionIds.push('X')
     task.lastDelivery = { targetSessionId: 'X' }
@@ -300,7 +303,7 @@ for (const deleting of [false, true]) {
   })
 }
 
-test('multiuser mode records the fresh Session a Bot task opens before its prompt runs', async t => {
+test('multiuser holds new Bot targets and still delivers a person’s own tasks', async t => {
   const tasks = [
     { id: 'bot-daily', involvedSessionIds: [BOT_CHAT], target: { kind: 'new' }, status: 'active' },
     { id: 'person-daily', involvedSessionIds: ['person'], target: { kind: 'new' }, status: 'active', lastDelivery: { targetSessionId: 'P0' } },
@@ -312,24 +315,33 @@ test('multiuser mode records the fresh Session a Bot task opens before its promp
   put('person')
   await rt.revokeNewSchedules()
   const [guard] = ctx.listeners.get('schedule/resolve-agent')
-  // The record exists before the delivery's prompt runs.
-  const promptOf = id => async () => { assert.equal(rt.recordedBotOf(id), BOT); return 'ran' }
-  assert.equal(await guard('S1', promptOf('S1')), 'ran')
-  assert.equal(await guard('X', promptOf('X')), 'ran')
-  assert.equal(await guard('P0', async () => 'ran'), 'ran')
-  assert.equal(await guard('P1', async () => 'ran'), 'ran')
-  assert.deepEqual(JSON.parse(readFileSync(list, 'utf8')), recordOf({ S1: BOT, X: BOT }))
-  // S1, now the Bot's, arms its own fresh task: that destination is the Bot's too.
-  tasks.push({ id: 's1-new', involvedSessionIds: ['S1'], target: { kind: 'new' }, status: 'active' })
-  tasks.splice(0, 1)
-  assert.equal(await guard('S3', async () => 'ran'), 'ran')
-  assert.equal(rt.recordedBotOf('S3'), BOT)
-  // Only person tasks left: an anonymous fresh delivery stays a person's.
+  for (const id of ['S1', 'X']) {
+    await assert.rejects(() => guard(id, assert.fail), /blocked until its task can be paused/)
+    assert.equal(rt.recordedBotOf(id), undefined)
+  }
+  for (const id of ['P0', 'P1']) {
+    assert.equal(await guard(id, async () => 'ran'), 'ran')
+    assert.equal(rt.recordedBotOf(id), undefined)
+  }
   tasks.splice(0, tasks.length, tasks.find(task => task.id === 'person-once'),
     { id: 'person-new', involvedSessionIds: ['person'], target: { kind: 'new' }, status: 'active' })
   assert.equal(await guard('P2', async () => 'ran'), 'ran')
   assert.equal(rt.recordedBotOf('P2'), undefined)
-  assert.equal(rt.recordedBotOf('P1'), undefined)
+  assert.equal(existsSync(list), false)
+})
+
+test('multiuser records a native DSH fresh target before its prompt', async t => {
+  const tasks = [{ id: 'native-once', involvedSessionIds: [BOT_CHAT],
+    target: { kind: 'new_once', sessionId: 'native-target' }, status: 'active' }]
+  const { ctx, rt, list } = setup(t, { on: '1', bot: { kind: 'dsh' }, services: { schedule: scheduleOf(tasks) } })
+  await rt.load()
+  await rt.revokeNewSchedules()
+  const [guard] = ctx.listeners.get('schedule/resolve-agent')
+  assert.equal(await guard('native-target', async () => {
+    assert.equal(rt.recordedBotOf('native-target'), BOT)
+    assert.deepEqual(JSON.parse(readFileSync(list, 'utf8')), recordOf({ 'native-target': BOT }))
+    return 'ran'
+  }), 'ran')
 })
 
 test('multiuser leaves a person Session unrecorded when a Bot task moves to it', async t => {
@@ -338,15 +350,15 @@ test('multiuser leaves a person Session unrecorded when a Bot task moves to it',
   await rt.load()
   await rt.revokeNewSchedules()
   const [guard] = ctx.listeners.get('schedule/resolve-agent')
-  const agent = { session: put('P') }
-  assert.equal(await guard('P', async () => agent), agent)
+  put('P')
+  await assert.rejects(() => guard('P', assert.fail), /blocked until its task can be paused/)
   assert.equal(rt.recordedBotOf('P'), undefined)
   assert.equal(existsSync(list), false)
 })
 
-test('a fresh Bot destination that cannot be recorded is not delivered', async t => {
+test('a native DSH Bot destination that cannot be recorded is not delivered', async t => {
   const tasks = [{ id: 'bot-daily', involvedSessionIds: [BOT_CHAT], target: { kind: 'new' }, status: 'active' }]
-  const { ctx, rt } = setup(t, { on: '1', existingList: 'directory', services: { schedule: scheduleOf(tasks) } })
+  const { ctx, rt } = setup(t, { on: '1', bot: { kind: 'dsh' }, existingList: 'directory', services: { schedule: scheduleOf(tasks) } })
   await rt.load()
   await rt.revokeNewSchedules()
   const [guard] = ctx.listeners.get('schedule/resolve-agent')
@@ -517,7 +529,7 @@ test('the prepended pre-step waterfall holds an earlier Bot part before parts.js
 })
 
 for (const held of [true, false]) {
-  test(`an unrestricted Bot's fresh task ${held ? 'is held on rollback' : 'runs without a hold'}`, async t => {
+  test(`an unrestricted Bot's fresh task ${held ? 'is held on rollback' : 'is held by managed scheduling policy'}`, async t => {
     const tasks = [
       { id: 'bot-task', involvedSessionIds: [BOT_CHAT], target: { kind: 'new' }, status: 'active' },
       { id: 'person-task', involvedSessionIds: ['person'], target: { kind: 'new' }, status: 'active' },
@@ -540,16 +552,23 @@ for (const held of [true, false]) {
     await rt.revokeNewSchedules()
     const [guard] = ctx.listeners.get('schedule/resolve-agent')
     if (held) await assert.rejects(() => guard('fresh-bot-session', assert.fail), /blocked by the multiuser Bot hold/)
-    else assert.equal(await guard('fresh-bot-session', async () => 'ran'), 'ran')
+    else await assert.rejects(() => guard('fresh-bot-session', assert.fail), /blocked until its task can be paused/)
     canPause = true
     await rt.revokeNewSchedules()
-    assert.deepEqual([...new Set(edits)], held ? ['bot-task'] : [])
-    assert.deepEqual(tasks.map(task => task.status), [held ? 'paused' : 'active', 'active'])
+    assert.deepEqual([...new Set(edits)], ['bot-task'])
+    assert.deepEqual(tasks.map(task => task.status), ['paused', 'active'])
     if (held) {
       await assert.rejects(() => guard('fresh-bot-session', assert.fail), /blocked by the multiuser Bot hold/)
       await assert.rejects(() => guard('fresh-person-session', assert.fail), /blocked by the multiuser Bot hold/)
-      tasks.splice(0, 1)
     }
+    const fallback = held ? /blocked by the multiuser Bot hold/ : /blocked until its task can be paused/
+    await assert.rejects(() => guard('fresh-person-session', assert.fail), fallback)
+    ctx.provide('storageDomain', { get: () => ({ table: () => ({
+      get: id => ({
+        record: { id },
+        ...(id === 'person-task' ? { pendingDelivery: { targetSessionId: 'fresh-person-session' } } : {}),
+      }),
+    }) }) })
     assert.equal(await guard('fresh-person-session', async () => 'ran'), 'ran')
   })
 }

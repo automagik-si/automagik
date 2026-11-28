@@ -1299,6 +1299,16 @@ export function install(rt) {
     refreshComputer()
     return rt.computerView()
   }
+  const applyComputerMasks = () => {
+    for (const agent of service('agents')?.list?.() ?? []) applyComputer(agent)
+  }
+  const containLevel = (botId, level) => {
+    abortCalls(botId, call => !levelAllows(level, call.kind))
+    if (level === 'off') {
+      leases.releaseBot(botId)
+      settleControl(botId)
+    }
+  }
   const setLevel = async (botId, level) => {
     await rt.load()
     const readOnly = rt.readOnly()
@@ -1311,33 +1321,19 @@ export function install(rt) {
     const next = bot.computer = { ...previous }
     if (level === 'off') delete next.level
     else next.level = level
-    abortCalls(bot.id, call => !levelAllows(level, call.kind))
-    if (level === 'off') {
-      leases.releaseBot(bot.id)
-      settleControl(bot.id)
-    }
+    containLevel(bot.id, level)
     try { await rt.save({ required: true, durable: true }) }
     catch (error) {
       if (!narrowing && bot.computer === next) bot.computer = previous
-      throw refusal('The Computer use setting was not saved. Try again.', { cause: error })
+      throw refusal(narrowing
+        ? 'Computer use was restricted here, but the setting was not saved. Try again.'
+        : 'The Computer use setting was not saved. Try again.', { cause: error })
     } finally {
-      for (const agent of service('agents')?.list?.() ?? []) applyComputer(agent)
+      applyComputerMasks()
     }
     return true
   }
-  const revokeApp = async (botId, appKey) => {
-    await rt.load()
-    const readOnly = rt.readOnly()
-    if (readOnly !== undefined) throw new Error(readOnly)
-    const bot = rt.botOf(botId)
-    if (bot === undefined) throw refusal('Unknown Bot')
-    const grants = grantsOf(bot)
-    const grant = ownGrant(grants, appKey)
-    const removed = Object.hasOwn(grants, appKey)
-    if (removed) {
-      delete bot.computer.apps[appKey]
-      if (Object.keys(bot.computer.apps).length === 0) delete bot.computer.apps
-    }
+  const containApp = (botId, appKey, grant) => {
     // The provider's own session decisions are per Session, so a revoked Bot's next
     // getApp asks again through the card. The provider's persistent store is only
     // touched when no other Bot holds an Always grant for that app id.
@@ -1387,16 +1383,14 @@ export function install(rt) {
         }
       }
     }
-    try {
-      await rt.save({ required: true, durable: true })
-    } catch (error) {
-      throw refusal('The app access was stopped here, but the revocation was not saved. Try again.', { cause: error })
-    } finally {
+    return async () => {
       // The provider's CuaApplicationId is an opaque hash, so a bundle id cannot be
       // revoked directly; and its per-agent session grants cannot be addressed at
       // all — the guard above is what enforces a revoke. What applications() can
       // reach is the provider's saved/session-wide decision records, matched by
       // executable path (or by name when the record carries no path).
+      // A provider decision can be shared even though host handles are per Bot.
+      if (Object.values(state.bots).some(bot => Object.values(grantsOf(bot)).some(matches))) return
       if (access !== undefined && typeof access.applications === 'function' && typeof access.revoke === 'function') {
         try {
           const state = await access.applications()
@@ -1408,7 +1402,75 @@ export function install(rt) {
         } catch (error) { rt.warn('omni-ui: revoking %s in the provider failed: %s', wanted, error) }
       }
     }
+  }
+  const revokeApp = async (botId, appKey) => {
+    await rt.load()
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw new Error(readOnly)
+    const bot = rt.botOf(botId)
+    if (bot === undefined) throw refusal('Unknown Bot')
+    const grants = grantsOf(bot)
+    const grant = ownGrant(grants, appKey)
+    const removed = Object.hasOwn(grants, appKey)
+    if (removed) {
+      const apps = { ...grants }
+      delete apps[appKey]
+      bot.computer = { ...bot.computer, apps }
+      if (Object.keys(apps).length === 0) delete bot.computer.apps
+    }
+    const revoke = containApp(botId, appKey, grant)
+    try {
+      await rt.save({ required: true, durable: true })
+    } catch (error) {
+      throw refusal('The app access was stopped here, but the revocation was not saved. Try again.', { cause: error })
+    } finally {
+      await revoke()
+    }
     return true
+  }
+  const prepareComputerSwitch = (bot, { level, apps }) => {
+    if (level === undefined && apps === undefined) return undefined
+    const previous = bot.computer
+    const current = levelOf(bot)
+    const next = { ...previous }
+    if (level === 'off') delete next.level
+    else if (level !== undefined) next.level = level
+    if (apps !== undefined) {
+      if (Object.keys(apps).length === 0) delete next.apps
+      else next.apps = apps
+    }
+    const downgraded = level !== undefined && LEVELS.indexOf(level) < LEVELS.indexOf(current)
+    const removed = apps === undefined ? [] : Object.entries(grantsOf(bot)).filter(([key, grant]) => {
+      const retained = ownGrant(apps, key)
+      return retained === undefined || retained.name !== grant?.name || retained.id !== grant?.id || retained.path !== grant?.path
+    })
+    const narrowed = { ...previous }
+    if (downgraded) {
+      if (level === 'off') delete narrowed.level
+      else narrowed.level = level
+    }
+    if (removed.length) {
+      const kept = { ...narrowed.apps }
+      for (const [key] of removed) delete kept[key]
+      if (Object.keys(kept).length === 0) delete narrowed.apps
+      else narrowed.apps = kept
+    }
+    const revokes = []
+    return {
+      next,
+      narrowing: downgraded || removed.length > 0,
+      contain() {
+        if (!downgraded && !removed.length) return
+        bot.computer = narrowed
+        if (downgraded) containLevel(bot.id, level)
+        for (const [key, grant] of removed) revokes.push(containApp(bot.id, key, grant))
+        applyComputerMasks()
+      },
+      async finish() {
+        for (const revoke of revokes) await revoke()
+        applyComputerMasks()
+      },
+    }
   }
   const stopBot = async (botId) => {
     abortCalls(botId)
@@ -1561,6 +1623,7 @@ export function install(rt) {
     holds: Object.fromEntries(holds),
   })
   rt.computerEndpoint = computerEndpoint
+  rt.prepareComputerSwitch = prepareComputerSwitch
   rt.computerLevelOf = levelOf
   rt.computerEnabled = enabled
   rt.isProtectedApp = isProtectedApp

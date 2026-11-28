@@ -614,9 +614,6 @@ export function install(rt) {
     // renamed or aliased shell tool never needs this plugin to know its name first.
     const shell = noShell(bot) && shellCall(name, exec.arguments, definitionOf(exec))
     if (!denied.includes(name) && !shell) {
-      if (SCHEDULE_TOOLS.includes(name)) {
-        await rt.assertScheduleToolTarget?.(exec, livePolicy)
-      }
       // A Solver's work call in its own chat dates its review mark (review-mark.js). A Bot with the
       // person's review guard on has its work refused there until its reviewer answers the plan
       // (review-guard.js). Only a Solver or a guarded Bot walks the lineage: every other Bot's call
@@ -667,6 +664,7 @@ export function install(rt) {
           rt.noteStop?.(sessionId, { ...detail, mayHaveRun: name === 'acp_tool' }, exec.agent)
           throw refusal(held.text)
         }
+        if (SCHEDULE_TOOLS.includes(name)) await rt.assertScheduleToolTarget?.(exec, livePolicy)
         const observed = own ? rt.solverCall?.(bot, name, exec.arguments, definition, base) : undefined
         const nativeCall = name === 'acp_tool' ? {
           sessionId: exec.agent.session?.id, callId: exec.callId, toolCallId: exec.arguments?.id,
@@ -681,6 +679,7 @@ export function install(rt) {
           await finish?.(result)
         }
       }
+      if (SCHEDULE_TOOLS.includes(name)) await rt.assertScheduleToolTarget?.(exec, livePolicy)
       return rt.inToolCall === undefined ? next() : rt.inToolCall(exec, next)
     }
     rt.noteStop?.(exec.agent?.id ?? exec.agent?.session?.id, { why: 'tool', tool: name, callId: exec.callId }, exec.agent)
@@ -723,7 +722,7 @@ export function install(rt) {
     if (held !== undefined) return { held, sessionId: exec.agent?.id ?? exec.agent?.session?.id }
   }
 
-  rt.teamAvailable = () => rt.teamLoaded?.() === true && rt.holdsLock?.() === true
+  rt.teamAvailable = () => rt.teamLoaded?.() !== false && rt.holdsLock?.() !== false
     && rt.readOnly?.() === undefined && rt.teamCurrent?.() !== false
 
   // Retries stop on a Session that leaves the team, so a lift is not attempted on a gone agent.

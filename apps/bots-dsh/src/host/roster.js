@@ -974,16 +974,26 @@ export function install(rt) {
     return model || setup ? withModelChange(id, run, speed || setup || options?.admit !== undefined) : run()
   }
 
+  function submittedDenials(bot, value) {
+    const names = cleanDenyTools(value)
+    if (!Array.isArray(names) || filesMirrorState(bot) !== 'off') return names
+    // The pinned Advanced editor sends the whole visible list. Existing
+    // generated names do not become explicit just because it echoed them.
+    return names.filter(name => !bot.filesMirror.added.includes(name))
+  }
+
   async function updateBotSwitches(bot, patch, actorId) {
     if (actorId !== undefined) throw refusal('Only the owner can change Bot switches.')
     if (Object.keys(patch).some(key => !['id', 'switches', 'shell', 'computer', 'apps', 'denyTools'].includes(key))) {
       throw refusal('Change Bot switches separately from other settings.')
     }
     const settings = switchPatch(patch)
-    const replacement = cleanDenyTools(patch.denyTools)
+    const replacement = submittedDenials(bot, patch.denyTools)
     const files = settings.files ?? switchesOf(bot).files
-    const mirrors = settings.files !== undefined || replacement !== undefined
-      ? filesDenyMirror(bot, files, replacement, DENY_MAX) : undefined
+    const recovering = settings.files === undefined && replacement !== undefined && filesMirrorState(bot) === 'stale'
+    const mirrors = recovering ? filesDenyMirror({}, true, replacement, DENY_MAX)
+      : settings.files !== undefined || replacement !== undefined
+        ? filesDenyMirror(bot, files, replacement, DENY_MAX) : undefined
     const previous = [bot.shell, bot.filesMirror, bot.denyTools, bot.computer]
     const check = () => {
       const live = rt.botOf(bot.id)
@@ -998,16 +1008,15 @@ export function install(rt) {
       if ((settings.shell === true || settings.files === true) && rt.omniPolicyUnavailable?.(bot.id)) {
         throw refusal('The Bot team could not confirm Omni linkage.')
       }
-      if ((settings.shell === true || settings.files === true)
-        && rt.legacyOmniRestrictions?.(bot.id)) {
-        throw refusal(settings.files === true
-          ? 'The installed Omni plugin holds read, write, edit, glob and grep for this Bot.'
-          : 'The installed Omni plugin holds bash for this Bot.')
+      if (settings.files === true && rt.legacyOmniRestrictions?.(bot.id)) {
+        throw refusal('The installed Omni plugin holds read, write, edit, glob and grep for this Bot.')
       }
       if (replacement !== undefined) rt.assertOwnToolsDeny?.(bot, { next: mirrors.denyTools })
     }
     check()
     if (replacement?.length) await rt.assertDenyTools(rt.chatOf(bot.id), replacement)
+    check()
+    const computer = rt.prepareComputerSwitch?.(bot, settings)
     const change = target => {
       if (settings.shell !== undefined) target.shell = settings.shell
       if (mirrors) {
@@ -1017,20 +1026,26 @@ export function install(rt) {
         else delete target.filesMirror
         target.permissionRev = (Number.isInteger(target.permissionRev) ? target.permissionRev : 0) + 1
       }
-      if (settings.level !== undefined || settings.apps !== undefined) {
-        target.computer = { ...target.computer }
-        if (settings.level === 'off') delete target.computer.level
-        else if (settings.level !== undefined) target.computer.level = settings.level
-        if (settings.apps !== undefined) target.computer.apps = structuredClone(settings.apps)
-      }
+      if (computer) target.computer = structuredClone(computer.next)
     }
     if (!Object.keys(settings).length && replacement === undefined) return bot
-    await rt.saveCopy(copy => change(copy.bots[bot.id]),
-      { durable: true, beforeCommit: check, afterWrite: () => {
-        change(bot)
-        if (mirrors) rt.dropGrantsForBot?.(bot.id)
-      } })
-    if (bot.nativeTools === true) rt.endNativeTools?.(bot)
+    computer?.contain()
+    previous[3] = bot.computer
+    try {
+      await rt.saveCopy(copy => change(copy.bots[bot.id]),
+        { durable: true, beforeCommit: check, afterWrite: () => {
+          change(bot)
+          if (mirrors) rt.dropGrantsForBot?.(bot.id)
+        } })
+    } catch (cause) {
+      if (!computer) throw cause
+      throw refusal(computer.narrowing
+        ? 'Computer use was restricted here, but the Bot settings were not saved. Try again.'
+        : 'The Bot settings were not saved. Try again.', { cause })
+    } finally {
+      await computer?.finish()
+    }
+    if (bot.nativeTools === true && (settings.shell !== undefined || mirrors)) rt.endNativeTools?.(bot)
     await rt.applyToolDeny?.(bot)
     if (mirrors && bot.permissionAuto) rt.endAuto?.(bot)
     rt.reapplyToolMasks?.()
@@ -1098,9 +1113,6 @@ export function install(rt) {
       throw refusal(`Only the user can set what ${bot.name} may use`)
     }
     if (patch.shell === true && rt.omniPolicyUnavailable?.(id)) throw refusal('The Bot team could not confirm Omni linkage.')
-    if (patch.shell === true && rt.legacyOmniRestrictions?.(id)) {
-      throw refusal('The installed Omni plugin keeps Terminal off for this Bot.')
-    }
     if (patch.shell !== undefined && actorId !== undefined) {
       throw refusal(`Only the user can give ${bot.name} a shell or take it away`)
     }
@@ -1116,7 +1128,7 @@ export function install(rt) {
     const browserGrants = patch.browserGrants === undefined ? undefined : cleanBrowserGrants(patch.browserGrants)
     // The tool deny list is checked with the rest, before anything is written: a name this
     // DSH does not serve refuses the update, so a typo cannot quietly weaken the list.
-    const explicitDeny = cleanDenyTools(patch.denyTools)
+    const explicitDeny = submittedDenials(bot, patch.denyTools)
     const mirrorEdit = explicitDeny !== undefined && filesMirrorState(bot) === 'off'
       ? filesDenyMirror(bot, false, explicitDeny, DENY_MAX) : undefined
     const denyTools = mirrorEdit?.denyTools ?? explicitDeny

@@ -437,10 +437,15 @@ export function install(rt) {
     const switches = switchesOf(bot)
     if (filesMirrorState(bot) === 'stale') switches.filesDiagnostic = 'Files denial provenance is stale. Review the Advanced denied tools list.'
     if (rt.omniPolicyUnavailable(bot.id)) return { ...switches, terminal: 'unknown', files: 'unknown' }
-    if (!rt.legacyOmniRestrictions(bot.id)) return switches
     const denied = new Set(Array.isArray(bot.denyTools) ? bot.denyTools : [])
-    const partial = switches.files && FILE_TOOLS.some(name => !LEGACY_OMNI_FILE_TRIM.has(name) && !denied.has(name))
-    return { ...switches, terminal: false, files: partial ? 'partial' : false,
+    if (!rt.legacyOmniRestrictions(bot.id)) {
+      if (filesMirrorState(bot) === 'stale' && FILE_TOOLS.some(name => !denied.has(name))) {
+        switches.files = 'partial'
+      }
+      return switches
+    }
+    const partial = FILE_TOOLS.some(name => !LEGACY_OMNI_FILE_TRIM.has(name) && !denied.has(name))
+    return { ...switches, files: partial ? 'partial' : false,
       ...(partial ? { filesHeldByOmni: [...LEGACY_OMNI_FILE_TRIM] } : {}) }
   }
   // The live fields' sources are spread across the host with no single change
