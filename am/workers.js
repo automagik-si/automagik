@@ -6,8 +6,8 @@
 // briefing hook share it. Apache-2.0.
 
 import { AGENTS, AGY_MODE_DEFAULT, CODEX_LOGIN_SHELL, CODEX_NETWORK, agyModeArgs, agyModeOf, agyModeProblem, agyGuarded, agySettingsArgs, codexClean, codexCleanNote, codexDirVar, codexDirsExact, codexOptionArity, effortArgs,
-  hasEffortFlag, launchRun, modelArgs, modelRefusal, promptArgs, resolveAgent, tierArgs, tierProblem } from "./models.js";
-import { TEMPLATE_SHAPE, agentHomeAgent, agentHomePathProblem } from "./model.js";
+  hasEffortFlag, launchRun, modelArgs, modelRefusal, promptArgs, resolveAgent, tierArgs } from "./models.js";
+import { TEMPLATE_SHAPE, agentHomeAgent, agentHomePathProblem, workerTierValueProblem } from "./model.js";
 import { envWords } from "./logins.js";
 import { loginPolicyWords } from "./loginWords.js";
 
@@ -303,7 +303,7 @@ export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
     return asTemplate(pick.template);
   }
   if (runsTemplate(bot, pick)) {
-    if (defaults.tier != null) return { error: "A worker template owns its command. Clear --worker-tier= or --worker-template=." };
+    if (defaults.tier !== undefined) return { error: "A worker template owns its command. Clear --worker-tier= or --worker-template=." };
     const shadowed = ["agent", "model", "effort"].filter((k) => defaults[k]);
     if (shadowed.length) warnings.push(`${bot.name}'s worker template ${defaults.template} owns its command; its worker ${shadowed.join(", ")} default${shadowed.length > 1 ? "s are" : " is"} ignored.`);
     return asTemplate(defaults.template);
@@ -320,12 +320,13 @@ export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
     if (!agent) return { error: `"${pick.agent}" isn't a coding agent Herdr knows. Known: ${Object.keys(agents).join(", ")}.` };
   }
   if (!agent || !agents[agent]?.run?.length) return { error: `${bot?.name ?? "This bot"} has no coding agent for its workers; pass --agent.` };
-  const storedTier = agent === fallback ? defaults.tier : null;
-  const requestedTier = pick.tier ?? storedTier;
-  const tierOption = pick.tier !== undefined ? "--tier" : "--worker-tier";
-  const tierWhy = tierProblem(requestedTier);
+  const storedTier = agent === fallback ? defaults.tier : undefined;
+  const tierGiven = pick.tier !== undefined;
+  const requestedTier = tierGiven ? pick.tier : storedTier;
+  const tierOption = tierGiven ? "--tier" : "--worker-tier";
+  const tierWhy = workerTierValueProblem(requestedTier);
   if (tierWhy) return { error: `${tierOption}: ${tierWhy}.` };
-  if (requestedTier != null && agent !== "codex") {
+  if (requestedTier !== undefined && agent !== "codex") {
     return { error: `${tierOption} is for Codex workers; this worker runs ${agent}.` };
   }
   // The bot's worker agyMode reaches only an Antigravity worker; an unknown one is refused by
@@ -362,8 +363,8 @@ export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
     effort = null;
   }
   const modelChanged = agent === "codex" && pick.model && pick.model !== defaults.model;
-  const tier = pick.tier ?? (modelChanged ? "standard" : storedTier ?? null);
-  const tierSource = pick.tier !== undefined ? "override" : modelChanged ? "model-change" : tier ? "roster" : null;
+  const tier = tierGiven ? requestedTier : modelChanged ? "standard" : storedTier ?? null;
+  const tierSource = tierGiven ? "override" : modelChanged ? "model-change" : tier ? "roster" : null;
   if (tierSource === "model-change") {
     warnings.push(`${bot.name}'s worker: model ${model} runs on standard unless --tier fast is passed with --model.`);
   }

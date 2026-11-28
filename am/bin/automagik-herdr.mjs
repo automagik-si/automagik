@@ -25,7 +25,8 @@ import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsR
 
 import { BOT_LABEL, BOTS_PATH, CHARACTERS, COLOURS, KINDS, MAX_INSTRUCTIONS, OMNI_LOOK, applyBotEdit, checkBots, restartAtOf,
   CATEGORY_ID, PROJECTS_FILE, RANKS, cleanProjectPath, collectProjectMap, crossMemberWarnings, crossMembersOf, defaultLook, descendantsOf, effectiveLead, leadsBackTo, listedProjects, mainBotOf, newBotId, newCategoryId, rateLimitModeOf,
-  botsText, isSendGrantRole, parseBots, plannedOf, projectKeyOf, projectOf, squadOf, wakeAutomationName, wakeCron, wakeProblem, withListedProject, workerHomeOf, workerTierProblem, writeFolderOf } from "../model.js";
+  botsText, isSendGrantRole, parseBots, plannedOf, projectKeyOf, projectOf, squadOf, wakeAutomationName, wakeCron, wakeProblem,
+  withListedProject, workerAgentOf, workerHomeOf, workerTierClearsOnEdit, workerTierProblem, writeFolderOf } from "../model.js";
 import { AGENT_HOME_VARS, agentHomeAgent, agentHomeFor, agentHomePathProblem, agentHomeRunProblem, agentHomeSettingsFiles, agentHomeSettingsProblem,
   chosenHomeOfArgv, chosenHomeWords, LAUNCH_VAR } from "../agentHome.js";
 import { UNANSWERED, agentInForeground, attachRefusal, attachWords, detachWords, hcName, isClaude, leadIdOf, leadPane, newest,
@@ -1759,7 +1760,10 @@ function shownWorkerTier(bot, io) {
     throw error;
   }
   const configuredHome = process.env[LAUNCH_VAR] === undefined ? process.env.CODEX_HOME : null;
-  const dir = login?.dir ?? bot.worker?.agentHome ?? configuredHome ?? join(io.home, ".codex");
+  const workerHome = bot.worker?.agentHome;
+  const dir = login?.dir ?? codexHomeOf(io.home, {
+    CODEX_HOME: typeof workerHome === "string" && isAbsolute(workerHome) ? workerHome : configuredHome,
+  });
   const name = codexProfileName(plan.argv);
   const profile = name ? codexSettingsFrom(io.read(join(dir, `${name}.config.toml`))) : null;
   const global = codexSettingsFrom(io.read(join(dir, "config.toml")));
@@ -3003,7 +3007,7 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
     if (allow.length || deny.length) entry.agyPermissions = { allow, deny };
     else delete entry.agyPermissions;
   }
-  workerDefaults(opts, entry);
+  workerDefaults(opts, entry, creating ? null : base);
   // Lead (A1): the main bot or another non-planned member in this project, or a non-planned bot
   // in another project (--lead-project), never itself or one of its own.
   if (opts["no-lead-project"] && opts["lead-project"] !== undefined && opts["lead-project"] !== "") {
@@ -3161,7 +3165,7 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
  * has one (an agent with no list takes any model: workers' models are swap-test data). An
  * Antigravity mode is one of AGY_MODES; auto, the default, clears a stored one.
  */
-function workerDefaults(opts, entry) {
+function workerDefaults(opts, entry, previous) {
   const given = ["agent", "model", "effort", "tier", "template", "agy-mode", "agent-home"].filter((k) => opts[`worker-${k}`] !== undefined);
   if (!given.length) return;
   const w = entry.worker && typeof entry.worker === "object" && !Array.isArray(entry.worker) ? { ...entry.worker } : {};
@@ -3218,7 +3222,14 @@ function workerDefaults(opts, entry) {
   const tier = opts["worker-tier"];
   if (tier === "") delete w.tier;
   else if (tier !== undefined) w.tier = tier;
-  const tierWhy = workerTierProblem({ ...entry, worker: w });
+  const updated = { ...entry, worker: w };
+  if (previous && model !== undefined && w.model !== (previous.worker?.model || undefined)
+    && tier === undefined && !w.template && workerAgentOf(updated) === "codex") {
+    w.tier = "standard";
+    report([`${entry.name}: its worker service tier changed for the new model, which runs standard unless --worker-tier fast is passed with --worker-model.`]);
+  }
+  // applyBotEdit clears a stored tier when this edit switches the default agent away from Codex.
+  const tierWhy = tier === undefined && workerTierClearsOnEdit(previous, updated) ? null : workerTierProblem(updated);
   if (tierWhy) throw new CliError(`--worker-tier: ${tierWhy}. Use --worker-tier= to clear it.`, 2);
   entry.worker = w; // empty: applyBotEdit removes it
 }
@@ -3880,8 +3891,16 @@ async function cmdEdit(opts, [ref]) {
   const bot = await botIn(project, ref, opts);
   const stored = project.raw.bots.find((b) => b?.id === bot.id);
   const entry = entryFrom(opts, stored, project, { creating: false });
-  const raw = applyBotEdit(project.raw, entry, null, { workerHomeGiven: opts["worker-agent-home"] !== undefined });
+  const raw = applyBotEdit(project.raw, entry, null, {
+    workerHomeGiven: opts["worker-agent-home"] !== undefined,
+    workerTierGiven: opts["worker-tier"] !== undefined,
+  });
   await saveProject(project, raw);
+  const saved = raw.bots.find((b) => b?.id === bot.id);
+  if (entry.worker?.tier !== undefined && saved.worker?.tier === undefined) {
+    if (saved.worker) entry.worker = saved.worker; else delete entry.worker;
+    report([`${entry.name}: its worker service tier was cleared because its workers no longer run Codex.`]);
+  }
   if (!project.machine) {
     if (entry.leadProject) listProject(entry.leadProject);
     for (const m of crossMembersOf(entry)) listProject(m.project);

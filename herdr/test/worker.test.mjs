@@ -6004,6 +6004,73 @@ test("Codex worker tier is stored, shown with its source, edited, and cleared", 
   verifyTier("fast", "global");
 });
 
+test("show ignores empty and relative Codex worker homes", (t) => {
+  const file = team();
+  file.bots[2].worker.agentHome = "";
+  const relativeHome = { ...bot(ID.stray, "member", { name: "Other" }),
+    worker: { agent: "codex", agentHome: "relative" } };
+  file.bots.push(relativeHome);
+  const s = scene(t, { file });
+  codexConfig(s, 'service_tier = "priority"\n', s.project);
+  codexConfig(s, 'service_tier = "priority"\n', join(s.project, "relative"));
+  codexConfig(s, 'service_tier = "default"\n');
+  const cases = [["Captain", ""], ["Captain", "relative"], ["Dev", undefined], ["Other", undefined]];
+  const shown = cases.map(([name, CODEX_HOME]) => {
+    const result = s.cli(["show", name, "--json"], { from: null, env: { CODEX_HOME } });
+    assert.equal(result.code, 0, result.err);
+    const { workerTier, workerTierSource } = result.json();
+    return [name, CODEX_HOME, workerTier, workerTierSource];
+  });
+  assert.deepEqual(shown, cases.map(([name, dir]) => [name, dir, "standard", "global"]));
+});
+
+test("edit clears the worker tier when inherited workers stop running Codex", (t) => {
+  const file = team();
+  file.bots[1].worker = { tier: "fast" };
+  const s = scene(t, { file });
+  const edit = s.cli(["edit", "Captain", "--agent", "claude", "--json"], { from: null });
+  assert.equal(edit.code, 0, edit.err);
+  assert.match(edit.err, /worker service tier was cleared/);
+  assert.equal(edit.json().bot.worker, undefined);
+  const saved = s.bots().bots.find((b) => b.id === ID.cap);
+  assert.equal(saved.agent, "claude");
+  assert.equal(saved.worker, undefined);
+});
+
+test("edit resets a changed Codex worker model to standard unless a tier was given", (t) => {
+  const file = team();
+  file.bots[2].worker = { agent: "codex", model: "gpt-6.2-sol", tier: "fast" };
+  const s = scene(t, { file });
+  const edit = (...args) => s.cli(["edit", "Dev", "--worker-model", ...args], { from: null });
+  const same = edit("gpt-6.2-sol");
+  assert.equal(same.code, 0, same.err);
+  assert.equal(s.bots().bots[2].worker.tier, "fast");
+  const changed = edit("gpt-6.2-astra");
+  assert.equal(changed.code, 0, changed.err);
+  assert.deepEqual(s.bots().bots[2].worker, { agent: "codex", model: "gpt-6.2-astra", tier: "standard" });
+  assert.match(changed.err, /worker service tier.*runs standard/);
+  const explicit = edit("gpt-6.2-sol", "--worker-tier", "fast");
+  assert.equal(explicit.code, 0, explicit.err);
+  assert.equal(s.bots().bots[2].worker.tier, "fast");
+  const cleared = edit("gpt-6.2-astra", "--worker-tier=");
+  assert.equal(cleared.code, 0, cleared.err);
+  assert.equal(s.bots().bots[2].worker.tier, undefined);
+});
+
+test("invalid roster worker tiers warn on read and are refused by the planner", () => {
+  for (const tier of [null, "flex"]) {
+    const file = team();
+    file.bots[2].worker.tier = tier;
+    const parsed = parseBots(JSON.stringify(file));
+    const dev = parsed.file.bots.find((b) => b.id === ID.dev);
+    assert.equal(dev.worker.tier, tier);
+    assert.deepEqual({
+      warned: parsed.warnings.some((w) => w.startsWith(`${ID.dev}: worker.tier:`)),
+      refused: /^--worker-tier: service tier/.test(workerPlan(dev).error ?? ""),
+    }, { warned: true, refused: true }, `worker.tier = ${JSON.stringify(tier)}`);
+  }
+});
+
 test("Codex worker launch passes its tier, with explicit tier winning over the pin and model change", (t) => {
   const file = team();
   file.bots[2].worker = { agent: "codex", model: "gpt-6.2-sol", tier: "fast" };
