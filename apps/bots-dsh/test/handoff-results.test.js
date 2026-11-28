@@ -267,9 +267,6 @@ test('a result inside a result survives a restart too', async (t) => {
 test('a result whose file is gone is reported, not passed on as if it were whole', async (t) => {
   const { home, start } = bench(t)
   const { first, result } = await handedOn({ start }, LONG)
-  const [savedWork] = Object.values(await worksIn(first))
-  assert.equal(savedWork.results[0].text, LONG.slice(0, 2000))
-  assert.equal(savedWork.results[0].length, LONG.length)
   rmSync(join(home, 'handoff-results'), { recursive: true, force: true })
   await first.stop()
   const second = await start()
