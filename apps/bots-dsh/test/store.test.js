@@ -121,6 +121,29 @@ test('exact activation backup refuses duplicate JSON members and accepts a clean
   }
 })
 
+test('Solver staging waits for an ordinary save to clear duplicate JSON members', async t => {
+  const source = rosterBytes(2).toString().replace('{', '{"count":1, "count" :2,')
+  const { rt, home, statePath, warnings, dispose } = runtime(t, source)
+  await rt.load()
+  assert.deepEqual(fs.readFileSync(statePath), Buffer.from(source))
+  assert.equal(fs.readdirSync(home).some(name => name.startsWith('state.json.pre-solver-')), false)
+  assert.equal(rt.state.solverMigrationV1, undefined)
+  assert.ok(warnings.some(args => args.some(value => String(value).includes('duplicate JSON member names'))))
+
+  assert.equal(await rt.save({ required: true }), true)
+  const cleaned = fs.readFileSync(statePath)
+  await dispose()
+  const next = host(home)
+  try {
+    await next.rt.load()
+    const [backup] = decoded(statePath).solverMigrationV1.backups
+    assert.equal(backup.sha256, sha256(cleaned))
+    assert.deepEqual(fs.readFileSync(join(home, backup.file)), cleaned)
+  } finally {
+    await next.dispose()
+  }
+})
+
 test('exact activation backup preserves bytes with the same member name in sibling objects', async t => {
   const source = rosterBytes(2).toString().replace('{', '{' +
     '"sample":[{"label":"a\\"b{}[]:"},[{ "\\u006cabel" : 2 }]],')
