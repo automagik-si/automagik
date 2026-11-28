@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +8,7 @@ import { test } from 'node:test'
 import { apply } from '../index.js'
 import { keySecretOf, tokenSecretOf } from '../src/host/connectors/catalog.js'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createSecretStore } from '../src/host/secret-store.js'
+import { createSecretStore, STORE_FILE, STORE_PENDING } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 
 const MAIN = 'primary-fixture'
@@ -22,6 +21,7 @@ const DUAL_LIST = 'unavailable: this name is defined both in secrets.json and in
 const dual = name => `${name} is defined both in secrets.json and in vault-sources.json, so it cannot be used. The user must delete one of them in Settings › Secrets.`
 const mappedWrite = name => `The name ${name} is mapped to a vault item. A typed value cannot share it; delete the mapping first or use another name.`
 const typedWrite = name => `The name ${name} is already a typed secret. Delete it in Settings › Secrets first, or map the vault item under another name.`
+const VAULT_WRITE_OFF = 'Install Vault and turn it on to save this.'
 const off = name => `${name} is unavailable because the vault plugin is off.`
 const fresh = () => `fixture-${randomBytes(12).toString('hex')}`
 
@@ -41,6 +41,10 @@ const mapping = (extra = {}) => ({
 })
 const json = (file, data) => writeFileSync(file, JSON.stringify(data))
 const setTyped = (home, entries) => json(join(home, 'secrets.json'), { version: 1, secrets: entries })
+async function setSealedTyped(home, rows) {
+  const store = createSecretStore(home, { canWrite() {}, service: () => undefined })
+  await store.save(store.snapshot(), new Map(rows.map(row => [row.name, { ...row, source: 'typed' }])))
+}
 const setSources = (home, rows) => json(join(home, 'vault-sources.json'), { version: 1, sources: rows })
 const homeDisposers = new Map()
 function tempHome(t, extra = {}) {
@@ -136,7 +140,7 @@ test('without mappings, typed environment, list and cards work as before', async
   const home = tempHome(t)
   const value = fresh()
   setTyped(home, [typed(NAME, value)])
-  const h = await start(home)
+  const h = await start(home, { service: true })
   assert.ok(h.env().DSH_SECRET_SAMPLE_KEY === value)
   assert.deepEqual(Object.keys(h.declared().variables), ['DSH_SECRET_SAMPLE_KEY'])
   assert.match((await h.tool('list_secrets', {})).text, /you may use it as \$DSH_SECRET_SAMPLE_KEY/)
@@ -151,9 +155,9 @@ test('dual names refuse all uses and stale cards while retaining masking after t
     [MAIN]: [{ id: 'stale-card', name: NAME, status: 'pending', kind: 'allow', sessionId: MAIN, purpose: 'Fixture' }],
   } })
   const value = fresh()
-  setTyped(home, [typed(NAME, value), typed(SESSION_KEY, fresh(), { session: SESSION, scope: [] })])
+  await setSealedTyped(home, [typed(NAME, value), typed(SESSION_KEY, fresh(), { session: SESSION, scope: [] })])
   setSources(home, { [NAME]: mapping(), [SESSION_KEY]: mapping() })
-  const h = await start(home)
+  const h = await start(home, { service: true })
   assert.deepEqual(h.env(), {})
   assert.equal(h.declared(), undefined)
   assert.equal(h.rt.secretValue(NAME), undefined)
@@ -169,7 +173,7 @@ test('dual names refuse all uses and stale cards while retaining masking after t
   assert.equal(list.filter(line => line.endsWith(DUAL_LIST)).length, 2)
   assert.equal(list.filter(line => line.startsWith(`- ${SESSION_KEY} `)).length, 1)
   assert.deepEqual(await h.tool('request_secret', { name: NAME }), { text: dual(NAME), concluded: false })
-  const files = ['secrets.json', 'vault-sources.json'].map(file => join(home, file))
+  const files = [STORE_FILE, 'vault-sources.json'].map(file => join(home, file))
   const before = files.map(file => readFileSync(file))
   await refusalOf(h.call('secret-allow', { requestId: 'stale-card' }), dual(NAME))
   await refusalOf(h.call('secret-set', { requestId: 'stale-card' }), mappedWrite(NAME))
@@ -215,7 +219,9 @@ test('broken mapping files stop all use, warn once per change and recover on the
   const value = fresh()
   setTyped(home, [typed(NAME, value)])
   writeFileSync(file, 'invalid-fixture')
-  const h = await start(home)
+  // Keep the legacy file in place while the reader checks mapping changes.
+  json(join(home, 'state.lock'), { pid: process.ppid, host: hostname(), token: 'fixture-writer' })
+  const h = await start(home, { service: true })
   const cases = [
     () => writeFileSync(file, 'invalid-fixture'),
     () => json(file, { version: 2, sources: {} }),
@@ -262,15 +268,22 @@ test('a broken mapping file on a cold start is still read when there is no typed
   assertEmptySourceView((await h.view()).secretSources, true)
 })
 
-test('source writes enforce exact names, typed occupancy, service presence and one connection', async t => {
+test('source writes refuse while the service is off', async t => {
   const home = tempHome(t)
   setTyped(home, [typed(NAME, fresh()), typed(SESSION_KEY, fresh(), { session: SESSION, scope: [] })])
-  const absent = await start(home)
-  const write = { name: 'VAULT_KEY', ...mapping() }
-  await refusalOf(absent.call('secret-source-set', write), 'The vault plugin is not on.')
-  await absent.dispose()
+  setSources(home, { SECOND_KEY: mapping() })
+  const files = ['secrets.json', 'vault-sources.json'].map(file => join(home, file))
+  const before = files.map(file => readFileSync(file))
+  const h = await start(home)
+  await refusalOf(h.call('secret-source-set', { name: 'VAULT_KEY', ...mapping() }), VAULT_WRITE_OFF)
+  assert.deepEqual(files.map(file => readFileSync(file)), before)
+})
 
+test('source writes enforce exact names, typed occupancy and one connection', async t => {
+  const home = tempHome(t)
+  setTyped(home, [typed(NAME, fresh()), typed(SESSION_KEY, fresh(), { session: SESSION, scope: [] })])
   const h = await start(home, { service: true })
+  const write = { name: 'VAULT_KEY', ...mapping() }
   for (const name of [NAME, SESSION_KEY]) await refusalOf(h.call('secret-source-set', { ...write, name }), typedWrite(name))
   const badName = 'A name uses capitals, digits, and underscores, and starts with a letter'
   await refusalOf(h.call('secret-source-set', { ...write, name: 'vault-key' }), badName)
@@ -303,10 +316,20 @@ test('source-set refuses while typed occupancy is unreadable', async t => {
   assertEmptySourceView((await h.view()).secretSources, false)
 })
 
-test('clear works with the service off and preserves broken mapping bytes', async t => {
+test('clear refuses with the service off and leaves the mapping unchanged', async t => {
   const home = tempHome(t)
   setSources(home, { [NAME]: mapping() })
+  const file = join(home, 'vault-sources.json')
+  const before = readFileSync(file)
   const h = await start(home)
+  await refusalOf(h.call('secret-source-clear', { name: NAME }), VAULT_WRITE_OFF)
+  assert.deepEqual(readFileSync(file), before)
+})
+
+test('clear works with the service on and preserves broken mapping bytes', async t => {
+  const home = tempHome(t)
+  setSources(home, { [NAME]: mapping() })
+  const h = await start(home, { service: true })
   assert.equal((await h.call('secret-source-clear', { name: NAME })).ok, true)
   const file = join(home, 'vault-sources.json')
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).sources, {})
@@ -328,7 +351,7 @@ async function intercept(t, object, key, replacement, task) {
   }
 }
 
-const failRenameTo = path => async (rename, source, target) => {
+const failRenameTo = path => (rename, source, target) => {
   if (target === path) throw Object.assign(new Error('fixture write failure'), { code: 'EISDIR' })
   return rename(source, target)
 }
@@ -340,7 +363,7 @@ test('failed clear keeps the reservation and failed set rolls back its reservati
   const h = await start(home, { service: true })
   const file = join(home, 'vault-sources.json')
   const before = readFileSync(file)
-  await intercept(t, fsPromises, 'rename', failRenameTo(file), async () => {
+  await intercept(t, fs, 'renameSync', failRenameTo(file), async () => {
     await assert.rejects(h.rt.secretEndpoint('secret-source-clear', { name: NAME }), { code: 'EISDIR' })
     assert.equal(h.rt.secretHeldReason(NAME), dual(NAME))
     assert.equal(h.rt.secretValue(NAME), undefined)
@@ -354,11 +377,12 @@ test('failed typed deletion followed by queued mapping set checks the typed file
   const home = tempHome(t)
   setTyped(home, [typed(NAME, fresh())])
   const h = await start(home, { service: true })
-  const path = join(home, 'secret-store.json')
+  const path = join(home, STORE_FILE)
   for (let attempt = 0; attempt < 100 && (!existsSync(path) || existsSync(join(home, 'secrets.json'))); attempt++) await delay(10)
   assert.equal(existsSync(join(home, 'secrets.json')), false)
   const before = readFileSync(path)
-  await intercept(t, fsPromises, 'rename', failRenameTo(path), async () => {
+  // Deleting the last key publishes the journal before replacing the sealed store.
+  await intercept(t, fs, 'renameSync', failRenameTo(join(home, STORE_PENDING)), async () => {
     const removal = h.rt.secretEndpoint('secret-delete', { name: NAME })
     const mappingWrite = h.rt.secretEndpoint('secret-source-set', { name: NAME, ...mapping() })
     await Promise.all([
@@ -373,7 +397,7 @@ test('failed typed deletion followed by queued mapping set checks the typed file
 test('two simultaneous clears survive a restart', async t => {
   const home = tempHome(t)
   setSources(home, { [NAME]: mapping(), SECOND_KEY: mapping() })
-  const h = await start(home)
+  const h = await start(home, { service: true })
   assert.deepEqual(await Promise.all([NAME, 'SECOND_KEY'].map(name => h.rt.secretEndpoint('secret-source-clear', { name }))), [true, true])
   await h.dispose()
   const restarted = await start(home)
@@ -385,7 +409,7 @@ test('a reader checks a new mapping before any state poll or shell resolution', 
   const value = fresh()
   setTyped(home, [typed(NAME, value)])
   json(join(home, 'state.lock'), { pid: process.ppid, host: hostname(), token: 'fixture-writer' })
-  const h = await start(home)
+  const h = await start(home, { service: true })
   assert.ok(h.rt.readOnly())
   const original = h.declared()
   assert.ok(original.variables.DSH_SECRET_SAMPLE_KEY)
@@ -401,7 +425,8 @@ test('mapping reads bracket the typed read, retry once and fail closed on a seco
   const value = fresh()
   setTyped(home, [typed(NAME, value)])
   setSources(home, {})
-  const h = await start(home)
+  json(join(home, 'state.lock'), { pid: process.ppid, host: hostname(), token: 'fixture-writer' })
+  const h = await start(home, { service: true })
   const file = join(home, 'vault-sources.json')
   const empty = Buffer.from(JSON.stringify({ version: 1, sources: {} }))
   const reserved = Buffer.from(JSON.stringify({ version: 1, sources: { [NAME]: mapping() } }))

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
-import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -138,7 +137,7 @@ test('team-import-crash-before-state', async t => {
   assert.equal(fs.existsSync(join(destination, STORE_PENDING)), false)
   crash.mock.restore()
 
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home: destination, importHome: from, github: false })
   t.after(() => ctx.dispose())
   assert.equal(fs.existsSync(join(destination, 'state.json')), true)
@@ -330,12 +329,11 @@ test('initial-keychain-reservation-survives-first-write-interruption', async t =
   const openStore = () => createSecretStore(home, { canWrite() {}, service: () => service })
   const first = openStore()
   const target = join(home, STORE_FILE)
-  const rename = fsPromises.rename
-  const failure = t.mock.method(fsPromises, 'rename', (temp, path) => {
+  const rename = fs.renameSync
+  const failure = t.mock.method(fs, 'renameSync', (temp, path) => {
     if (path === target) throw Object.assign(new Error('fixture first sealed write interrupted'), { code: 'EIO' })
     return rename(temp, path)
   })
-  syncBuiltinESMExports()
   const value = canary()
   const rows = map([typed(value)])
   try {
@@ -345,7 +343,6 @@ test('initial-keychain-reservation-survives-first-write-interruption', async t =
     assert.equal(creates, 1)
   } finally {
     failure.mock.restore()
-    syncBuiltinESMExports()
   }
   const restarted = openStore()
   const pending = restarted.snapshot()
@@ -441,7 +438,7 @@ for (const backend of ['file', 'keychain']) test('mixed team import strips provi
   const journal = JSON.parse(fs.readFileSync(join(to, STORE_IMPORT, STORE_PENDING), 'utf8'))
   assert.equal(Object.keys(staged.connections ?? {}).length, 0)
   assert.equal(journal.entries.length, 1)
-  const ctx = fakeContext({ services: { secretSources: vault } })
+  const ctx = fakeContext({ services: { secretSources: vault ?? {} } })
   t.after(() => ctx.dispose())
   const runtime = createRuntime(ctx, { home: to, importHome: from, github: false })
   await runtime.load()
