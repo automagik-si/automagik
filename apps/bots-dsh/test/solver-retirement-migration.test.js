@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
@@ -606,4 +606,127 @@ test('an ordinary save after staging remains fenced on an unconfirmed directory 
   assert.deepEqual(readFileSync(f.path), published)
   assert.deepEqual(backupsIn(f.home), [backupFile])
   assert.equal(await fresh.rt.save({ required: true }), true)
+})
+
+for (const mode of ['refresh', 'reclaim', 'failed save', 'lock loss', 'dispose']) {
+  test(`required adoption save handles a concurrent replacement: ${mode}`, async t => {
+    const source = mode === 'dispose' ? rosterBytes(2) : rosterBytes(2, { roles: [] })
+    const f = fixture(t, source)
+    const { rt, close } = f.open()
+    await rt.load()
+    const e1 = f.saved()
+    e1.revision++
+    e1.autoStamp = e1.revision
+    delete e1.guardGroupMigrated
+    e1.bots.a.reviewGuardNotice = { at: 1, sessionId: 'a' }
+    e1.rooms.group = { id: 'group', name: 'Working group', members: ['a', 'b'], admin: 'a', mode: 'everyone' }
+    e1.bots.b.name = 'E1'
+    const e2 = structuredClone(e1)
+    e2.revision++
+    e2.autoStamp = e2.revision
+    e2.bots.b.name = 'E2'
+    const replace = snapshot => {
+      const bytes = Buffer.from(JSON.stringify(snapshot))
+      writeFileSync(f.path + '.external', bytes)
+      renameSync(f.path + '.external', f.path)
+      return bytes
+    }
+    const lock = join(f.home, 'state.lock')
+    const adopted = []
+    rt.onAdopted(() => adopted.push([rt.botOf('b').name, f.saved().bots.b.name]))
+    const original = fs.writeFile
+    let writes = 0
+    let replacement
+    let disposing
+    const mock = t.mock.method(fs, 'writeFile', async (file, ...args) => {
+      if (String(file).startsWith(f.path + '.') && String(file).endsWith('.tmp') && writes++ === 0) {
+        if (mode === 'failed save') throw new Error('injected required write failure')
+        replacement = replace(e2)
+        if (mode === 'lock loss') writeFileSync(lock, JSON.stringify({ token: 'foreign', pid: process.ppid, host: 'fixture-remote' }))
+        if (mode === 'dispose') disposing = close()
+      }
+      return original(file, ...args)
+    })
+    syncBuiltinESMExports()
+    try {
+      const e1Bytes = replace(e1)
+      if (mode === 'reclaim') unlinkSync(lock)
+      await rt.refresh()
+      await disposing
+      if (mode === 'failed save') assert.deepEqual(readFileSync(f.path), e1Bytes)
+    } finally {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    }
+    if (mode === 'refresh' || mode === 'reclaim') {
+      assert.equal(writes, 2)
+      assert.deepEqual(adopted, [['E2', 'E2']])
+      assert.equal(rt.botOf('b').name, 'E2')
+      assert.equal(f.saved().bots.a.reviewGuard, undefined)
+      assert.ok(f.saved().bots.a.guardOffNotice)
+      assert.equal(await rt.save({ required: true }), true)
+      assert.equal(f.saved().bots.b.name, 'E2')
+      assert.deepEqual(backupsIn(f.home), [])
+    } else {
+      assert.deepEqual(adopted, [])
+      assert.equal(writes, 1)
+      if (mode !== 'failed save') {
+        assert.deepEqual(readFileSync(f.path), replacement)
+        assert.equal(rt.holdsLock(), false)
+      }
+    }
+  })
+}
+
+test('retry after a version bump backs up the original bytes under the new version', {
+  skip: process.platform === 'win32' && 'backup permissions are a POSIX check',
+}, async t => {
+  const home = scratch(t)
+  const path = join(home, 'state.json')
+  const original = rosterBytes(2)
+  writeFileSync(path, original)
+  const old = join(home, 'state.json.pre-solver-1.2.3')
+  const next = join(home, 'state.json.pre-solver-1.2.4')
+  const open = pluginVersion => {
+    const ctx = fakeContext()
+    const warnings = []
+    const rt = { ctx, home, statePath: path, warn: (...args) => warnings.push(formatLog(...args)) }
+    installStore(rt, { pluginVersion })
+    t.after(() => ctx.dispose())
+    return { rt, warnings, close: () => ctx.dispose() }
+  }
+
+  const unsafe = open('1.2.3')
+  writeFileSync(old, original)
+  chmodSync(old, 0o644)
+  await unsafe.rt.load()
+  assert.equal(statSync(old).mode & 0o777, 0o644)
+  assert.equal(unsafe.rt.state.solverMigrationV1, undefined)
+  assert.ok(unsafe.warnings.some(line => /Unsafe Bot team activation backup/.test(line)))
+  assert.deepEqual(readFileSync(path), original)
+  await unsafe.close()
+
+  const first = open('1.2.4')
+  const originalWrite = fs.writeFile
+  const mock = t.mock.method(fs, 'writeFile', async (file, ...args) => {
+    if (String(file).startsWith(path + '.') && String(file).endsWith('.tmp')) throw new Error('injected initial stage failure')
+    return originalWrite(file, ...args)
+  })
+  syncBuiltinESMExports()
+  try { await first.rt.load() } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(first.rt.state.solverMigrationV1, undefined)
+  assert.deepEqual(readFileSync(next), original)
+  assert.deepEqual(readFileSync(path), original)
+  await first.close()
+
+  const final = open('1.2.5')
+  await final.rt.load()
+  const [receipt] = final.rt.state.solverMigrationV1.backups
+  assert.equal(receipt.file, 'state.json.pre-solver-1.2.5')
+  assert.deepEqual(readFileSync(join(home, receipt.file)), original)
+  assert.deepEqual(readFileSync(next), original)
+  assert.deepEqual(readFileSync(old), original)
 })

@@ -838,9 +838,11 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   // `writing` — and behind any adopt already queued — so no save or second
   // refresh slips between finding the change and the adopt.
   let adopting
+  let adoptionRead = false
+  let adoptionSuperseded = false
   let recoveryPending = false
-  const adoptAfterReclaim = ({ archive = true } = {}) => {
-    const run = (adopting ?? writing).then(async () => {
+  const adoptOnce = archive => {
+    const run = writing.then(async () => {
       if (activationFence) return false
       if (committedActivations.length && !lstatSync(statePath, { throwIfNoEntry: false })) {
         fenceActivation()
@@ -869,23 +871,38 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         }
       }
       const { repaired, retiredSeed } = adopt(readFileState())
+      adoptionRead = true
       recoveryPending = false
       return repaired || retiredSeed
     })
     writing = run.catch(() => {})
-    let adopted = false
-    const tracked = run.then(async required => {
-      const staging = stageSolver()
-      const staged = staging && await staging
-      adopted = !required || staged || await saveMigration(true)
+    return run
+  }
+
+  const adoptAfterReclaim = ({ archive = true } = {}) => {
+    if (adopting !== undefined) return adopting
+    adopting = (async () => {
+      let adopted
+      do {
+        adoptionRead = false
+        adoptionSuperseded = false
+        const required = await adoptOnce(archive)
+        archive = true
+        const staging = stageSolver()
+        const staged = staging && await staging
+        adopted = !required || staged || await saveMigration(true)
+        // A write after this adopt's read saw a newer roster. Finish that
+        // write before starting the next read on the same writer queue.
+      } while (adoptionSuperseded && rt.holdsLock() && stamp() !== seen)
+      return adopted
+    })().then(adopted => {
+      adopting = undefined
+      if (adopted) teamAdopted()
+    }, error => {
+      adopting = undefined
+      throw error
     })
-      .finally(() => {
-        if (adopting !== tracked) return
-        adopting = undefined
-        if (adopted) teamAdopted()
-      })
-    adopting = tracked
-    return tracked
+    return adopting
   }
 
   // The lock was this host's and is its own again. An adopt still queued is
@@ -1218,7 +1235,10 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
             && !lstatSync(statePath, { throwIfNoEntry: false })) fenceActivation()
           // A queued adopt reads the newest file when it reaches the writer.
           // Scheduling another here could make that adopt's stage wait on itself.
-          else if (changed && adopting === undefined) void adoptAfterReclaim().catch(() => {})
+          else if (changed) {
+            if (adopting === undefined) void adoptAfterReclaim().catch(() => {})
+            else if (adoptionRead) adoptionSuperseded = true
+          }
           if (!owned || changed || lockEpoch !== epoch || (strict && stopped) || (flush && !sameGeneration(generation))) {
             const error = new Error(changed ? 'ds-bot: the Bot team file changed under this host\'s lock' : 'ds-bot lost the state lock to another dsh')
             error.code = 'ELOCKLOST'
