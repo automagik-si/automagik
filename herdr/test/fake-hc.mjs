@@ -226,7 +226,7 @@ switch (words[0]) {
     // Like the real one: rows carry no labels and no created_ms.
     out({ terminals: rows.map(({ address, name, cwd, state: s, parent, status }) => ({ address, name, cwd, state: s, parent, status: status?.state, agent: status?.app })) });
     // state.addAfterLs: a terminal that appears just after this answer (between two checks).
-    if (state.addAfterLs) {
+    if (state.addAfterLs && (!state.addAfterLs.allOnly || all)) {
       state.addAfterLs.seen = (state.addAfterLs.seen ?? 0) + 1;
       if (state.addAfterLs.seen === state.addAfterLs.nth) {
         const pane = state.addAfterLs.terminal;
@@ -476,6 +476,7 @@ switch (words[0]) {
     break;
   }
   case "send": {
+    const text = words.slice(words[2] === "--" ? 3 : 2).join(" ");
     const [prefix, target] = words[1]?.split("/") ?? [];
     const here = target && ownPrefix(prefix);
     const m = target && !here && machineAt(prefix);
@@ -487,7 +488,7 @@ switch (words[0]) {
       if (!m && !pane?.grants?.includes(state.core.id)) fail(JSON.stringify({ error: { kind: "denied", message: "no return grant" } }), 1);
       if (!pane) fail(JSON.stringify({ error: { kind: "not_found", message: `no terminal ${words[1]}` } }), 3);
       const from = m ? m.peerName : peer.callsMe;
-      (remote.sent ??= []).push({ to: target, from: `${from}/${HC_TERMINAL_ID}`, text: words.slice(2).join(" ") });
+      (remote.sent ??= []).push({ to: target, from: `${from}/${HC_TERMINAL_ID}`, text });
       saveState(path, remote);
       if (state.loseSendReply) peerLoss();
       out({ address: words[1] });
@@ -497,7 +498,7 @@ switch (words[0]) {
     const t = find(here ? target : words[1]);
     if (!t || t.state !== "live") fail(JSON.stringify({ error: { kind: "not_found", message: `no terminal ${words[1]}` } }), 3);
     if ((state.failSend ?? []).includes(t.address)) fail(JSON.stringify({ error: { kind: "blocked", message: `${t.address} is blocked` } }), 9);
-    state.sent = [...(state.sent ?? []), { to: t.address, text: words.slice(2).join(" ") }];
+    state.sent = [...(state.sent ?? []), { to: t.address, text }];
     // state.onSendWrite: { terminal, path, text }: the file the seat was just asked to write
     // lands during the send's own round trip (the handoff is ready on the very next look).
     if (state.onSendWrite && t.address === state.onSendWrite.terminal) {

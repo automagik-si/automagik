@@ -1388,11 +1388,12 @@ async function pinLocalStartCore() {
 }
 
 /** Read the core again on the same endpoint used for the pane operations. */
-async function freshCoreId(timeoutMs) {
+async function freshCoreStatus(timeoutMs) {
   if (!discoveredCoreSocket) return null;
   const { status } = await coreStatus(localHcEnv(), { sockets: [discoveredCoreSocket], timeoutMs });
-  return status?.core?.id ?? null;
+  return status;
 }
+const freshCoreId = async (timeoutMs) => (await freshCoreStatus(timeoutMs))?.core?.id ?? null;
 
 /** The ledger's rows, or null when there is no file. A group- or world-writable file is refused. */
 export function readAttachFile(path = attachPath(appHome())) {
@@ -8340,9 +8341,10 @@ async function queuedRestarts(opts, ref) {
           stale = ["gone", "finished"].includes(wState.state);
         }
         if (stale) {
-          if (e.selfHandoff) {
-            await noteHandoffFailure(e, "dropped", "The pane or its watcher ended before restart.",
-              e.handoffFile, { notify: false });
+          if (e.options?.handoff) {
+            await noteHandoffFailure({ ...e, ownerHome: e.ownerHome ?? dir },
+              "dropped", "The pane or its watcher ended before restart.",
+              e.handoffFile);
           }
           await closeQueuedHold(e, "its pane ended", dir);
           await killQueuedWatcher(e);
@@ -8436,9 +8438,13 @@ function readSelfHandoff(file, roots, maxAge = Infinity) {
     const real = realpathSync(path);
     if (real !== join(realRoot, relativePath(root, path))) throw refuse("uses a link");
     if (!info.isFile()) throw refuse("must be a regular file");
-    if (info.size > SELF_HANDOFF_MAX_BYTES) throw refuse("exceeds 64 KiB");
     if (Date.now() - info.mtimeMs > maxAge) throw refuse("is older than 15 minutes");
-    const bytes = readBoundedFile(real, SELF_HANDOFF_MAX_BYTES, { noFollow: true });
+    const bytes = readBoundedFile(real, SELF_HANDOFF_MAX_BYTES, { noFollow: true, checkStat: (opened) => {
+      if (opened.uid !== process.getuid()) throw refuse("must be owned by the calling user");
+      if (opened.mode & 0o022) throw refuse("must not be group or world writable");
+      if (opened.nlink !== 1) throw refuse("uses a link");
+      if (reportFileIdentity(opened) !== reportFileIdentity(info)) throw refuse("changed while being read");
+    } });
     if (reportFileIdentity(info) !== reportFileIdentity(lstatSync(path))
         || realpathSync(path) !== real) throw refuse("changed while being read");
     if (!bytes.toString("utf8").trim()) throw refuse("is empty");
@@ -8470,26 +8476,33 @@ function saveSelfHandoff(path, bytes, ownerHome) {
   writePrivateFile(path, bytes);
 }
 
-async function selfRestartHelperRefusal(terminal) {
-  const reply = await hcJson(["ls", "--all"]);
-  if (!Array.isArray(reply) && !Array.isArray(reply?.terminals)) {
+async function selfRestartHelperRefusal(terminal, botId) {
+  const [reply, workers] = await Promise.all([
+    hcJson(["ls", "--all"]), hcJson(["ls", "--label", `${WORKER_OF_LABEL}=${botId}`]),
+  ]);
+  const valid = (list) => Array.isArray(list) || Array.isArray(list?.terminals);
+  if (!valid(reply) || !valid(workers)) {
     throw new CliError("Could not verify the pane's helpers and workers.");
   }
   const byParent = Map.groupBy(rowsOf(reply), (row) => row?.parent);
   const seen = new Set([terminal]);
   const pending = [terminal];
-  const live = [];
+  const live = new Set();
   for (const parent of pending) {
     for (const child of byParent.get(parent) ?? []) {
       if (!child.address) throw new CliError("Could not verify the pane's helpers and workers.");
       if (seen.has(child.address)) continue;
       seen.add(child.address);
       pending.push(child.address);
-      if (child.state !== "finished") live.push(child.address);
+      if (child.state !== "finished") live.add(child.address);
     }
   }
-  if (!live.length) return null;
-  return `${terminal} has live helpers or workers: ${live.join(", ")}. Finish them first.`;
+  for (const worker of rowsOf(workers)) {
+    if (!worker?.address) throw new CliError("Could not verify the pane's helpers and workers.");
+    if (worker.state !== "finished") live.add(worker.address);
+  }
+  if (!live.size) return null;
+  return `${terminal} has live helpers or workers: ${[...live].join(", ")}. Finish them first.`;
 }
 
 /** What the seat is asked to write (#1556): the handoff's three parts, then end the turn. */
@@ -8594,7 +8607,9 @@ async function sendHandoffMessage(terminal, handoff, path) {
   let said;
   try {
     await hc(["wait", terminal, "--timeout", String(FIRST_TASK_WAIT_S), "--json"], { timeout: (FIRST_TASK_WAIT_S + 10) * 1000 });
-    const r = await sendAutomatically(terminal, handoff);
+    const text = `Handoff from your previous session, written by you before the restart:\n${handoff}`;
+    const r = await sendAutomatically(terminal, text, hc, null, (_command, [verb, target, message]) =>
+      [verb, target, "--", message]);
     if (r.code === 0) return null;
     said = hcSaid((r.stderr || r.stdout).trim()).split("\n")[0] || `exit ${r.code}`;
   } catch (e) { said = e?.message ?? String(e); }
@@ -8854,7 +8869,7 @@ async function runQueuedRestart(opts) {
       }
       let helperRefusal = null;
       if (idle) {
-        helperRefusal = entry.selfHandoff ? await selfRestartHelperRefusal(entry.terminal)
+        helperRefusal = entry.selfHandoff ? await selfRestartHelperRefusal(entry.terminal, entry.botId)
           : restartRefusal({ name: entry.botName, old: { ...state.get, status: { state: "idle" } },
             helpers, force: false, tree: entry.options?.tree });
       }
@@ -9139,7 +9154,7 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
     const self = opts._selfHandoff;
     const selfFile = self ? handoffPathOf(key, bot.id, ownerHome) : null;
     if (self) {
-      const why = await selfRestartHelperRefusal(old.address);
+      const why = await selfRestartHelperRefusal(old.address, bot.id);
       if (why) throw new CliError(why);
       saveSelfHandoff(selfFile, self, ownerHome);
     }
@@ -9151,7 +9166,9 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
       ...(opts.handoff ? { handoff: true, contextTokens: opts.contextTokens ?? null, restartAt: opts.restartAt ?? null } : {}),
       ...(recovered || !sameHome(dir, ownerHome) ? { recoveredHome: true } : {}) };
     let e;
-    if (previous && sameSeat(previous, key, bot.id, old, core) && (hasEpisode(previous) || opts.handoff)) {
+    const reuse = previous && sameSeat(previous, key, bot.id, old, core) && (hasEpisode(previous) || opts.handoff);
+    const reusedHandoff = reuse && previous.options?.handoff;
+    if (reuse) {
       e = previous;
       if (self || (!e.selfHandoff && (!e.options?.handoff || opts._handoffAsk))) {
         e.options = options;
@@ -9193,14 +9210,15 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
       e.wasHeld = true;
     }
     const error = await ensureQueueWatcher(rows, e, dir);
-    const retained = hasEpisode(e) || (!self && e.wasHeld);
+    const retained = hasEpisode(e) || (self ? reusedHandoff : e.wasHeld);
     if (error && !retained) {
       rows.splice(rows.indexOf(e), 1);
       saveRestartQueue(rows, dir);
       throw new CliError(`Could not queue ${bot.name}'s restart: ${error}`);
     }
     if (error && self) {
-      throw new CliError(`Could not start ${bot.name}'s restart watcher: ${error}`);
+      saveRestartQueue(rows, dir);
+      throw new CliError(`Could not start ${bot.name}'s restart watcher: ${error}. The queued restart was kept.`);
     }
     if (error) report([`${bot.name}: the hold was kept, but its watcher could not start (${error}). A later sweep will retry.`]);
     return e;
@@ -10506,11 +10524,20 @@ async function cmdRestartSelf(opts, refs) {
   const terminal = process.env.HC_TERMINAL_ID;
   const refuse = () => new CliError("restart --self needs to run inside a pane bound to a bot.");
   if (!isHcTerminalId(terminal)) throw refuse();
+  const socket = process.env.HC_SOCKET || process.env.HC_TERMINAL_SOCKET;
+  if (socket && (await linkedOriginRpc({ socket }, "proxy.status"))?.v === 1) {
+    throw new CliError("A proxied dsh-tui pane cannot restart itself. Ask the project owner to run "
+      + "am restart <bot> --fresh from outside this pane.");
+  }
   const core = await coreId();
   await pinIdentityCore();
   const pane = await checkedPane(terminal);
-  if (!pane || !Number.isSafeInteger(pane.pid) || pane.pid <= 1
-      || !descendsFrom(await liveProcesses(), process.pid, pane.pid)) throw refuse();
+  if (!pane || !Number.isSafeInteger(pane.pid) || pane.pid <= 1) throw refuse();
+  const status = await freshCoreStatus();
+  if (status?.core?.id !== core || !Number.isSafeInteger(status.pid) || status.pid <= 1) throw refuse();
+  const processes = await liveProcesses();
+  if (!processes.has(status.pid) || pane.pid === status.pid || descendsFrom(processes, status.pid, pane.pid)
+      || !descendsFrom(processes, process.pid, pane.pid)) throw refuse();
 
   const paneProject = pane.cwd ? await keyOf(pane.cwd) : await commandKeyOf({});
   const homes = [appHome()];
@@ -10723,7 +10750,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   const screen = old && !bare ? await readScreenText(old.address) : null;
   const selfHandoff = opts._selfHandoff || opts._queuedTarget?.selfHandoff;
   if (old && selfHandoff) {
-    const why = await selfRestartHelperRefusal(old.address);
+    const why = await selfRestartHelperRefusal(old.address, bot.id);
     if (why) {
       if (!opts._queuedTarget) throw new CliError(why);
       opts._queuedRefusal = why;
@@ -10906,7 +10933,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
         if (now.state === "unknown") return RETRY_QUEUED;
         if (!sameLivePane(now.get, entry.terminal, entry.created_ms)) return PRINTED;
         if (!now.idle) return RETRY_QUEUED;
-        opts._queuedRefusal = await selfRestartHelperRefusal(entry.terminal);
+        opts._queuedRefusal = await selfRestartHelperRefusal(entry.terminal, entry.botId);
         if (opts._queuedRefusal) return RETRY_QUEUED;
         opts._handoffText = readSelfHandoff(entry.handoffFile, [entry.ownerHome]).toString("utf8");
       }
@@ -11028,7 +11055,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     // Check after taking the attachment lock, before the old binding can move. A refusal
     // ends the replacement alone, just as when its agent failed to come up.
     const beforeMove = selfHandoff ? async () => {
-      const why = await selfRestartHelperRefusal(old.address);
+      const why = await selfRestartHelperRefusal(old.address, bot.id);
       if (why) throw new CliError(why);
       const now = await paneNow(old.address);
       if (!sameLivePane(now.get, old.address, old.created_ms) || !now.idle) {

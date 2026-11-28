@@ -6449,6 +6449,7 @@ function startRecordedWatcher(s, run, extraEnv = {}) {
 function selfRestartScene(t, { attached = true, ...options } = {}) {
   const s = restartScene(t, { status: "working", ...options });
   if (attached) attachSeat(s, "Genie", "t5");
+  s.env.HC_FAKE_CUTOFF_STATUS = { core: { id: "fakecore0000", name: "fake" }, pid: process.ppid };
   const state = s.hcState();
   state.terminals[0].pid = process.pid;
   writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
@@ -6466,7 +6467,9 @@ function selfRestartIdle(s) {
   writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
 }
 
-test("restart --self queues once and starts fresh from the latest private handoff", async (t) => {
+const deliveredHandoff = (text) => `Handoff from your previous session, written by you before the restart:\n${text}`;
+
+test("restart --self queues once and sends the latest private handoff as a single prefixed argument", async (t) => {
   const s = selfRestartScene(t);
   const r = s.self();
   assert.equal(r.code, 0, r.err);
@@ -6492,7 +6495,7 @@ test("restart --self queues once and starts fresh from the latest private handof
   });
   t.after(() => watcher.kill());
   await waitUntil("the watcher waiting on t5", () => at(s.calls(), "wait", "t5") >= 0);
-  const latest = "# Updated delivery\nNext: publish the result.\n";
+  const latest = "! First line\n/second line\n--third line\n";
   const temp = join(s.root, "updated.md");
   writeFileSync(temp, latest);
   const again = s.self(temp);
@@ -6518,8 +6521,8 @@ test("restart --self queues once and starts fresh from the latest private handof
   const pane = s.hcState().terminals.find((p) => p.labels?.bot === ID.main);
   assert.notEqual(pane.address, "t5");
   assert.ok(calls.indexOf(replacement) < at(calls, "kill", "t5"));
-  assert.deepEqual(calls.filter((c) => c[0] === "send").map((c) => c.slice(1, 3)),
-    [[pane.address, latest]]);
+  assert.deepEqual(calls.filter((c) => c[0] === "send"), [["send", pane.address, "--", deliveredHandoff(latest)]]);
+  assert.deepEqual(s.hcState().sent, [{ to: pane.address, text: deliveredHandoff(latest) }]);
   assert.deepEqual(savedRateQueue(s), []);
 });
 
@@ -6593,6 +6596,64 @@ test("restart --self gives one-line refusals and never writes or queues invalid 
   assert.deepEqual(writes, []);
 });
 
+// Alter only fstat's result, so a path-only owner check still sees the file's real owner.
+function foreignHandoffOwner(s, file) {
+  const hook = join(s.root, "foreign-owner.mjs");
+  const { ino, dev } = statSync(file);
+  writeFileSync(hook, `import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const fstat = fs.fstatSync;
+    fs.fstatSync = (...args) => {
+      const info = fstat(...args);
+      if (info.ino === ${ino} && info.dev === ${dev}) info.uid += 1;
+      return info;
+    };
+    syncBuiltinESMExports();
+  `);
+  return { NODE_OPTIONS: `--import=${hook}` };
+}
+
+test("restart --self checks ownership on the open file and rejects group or world writes", (t) => {
+  const s = selfRestartScene(t);
+  const foreign = s.self(s.file, [], foreignHandoffOwner(s, s.file));
+  assert.equal(foreign.code, 1, foreign.err);
+  assert.match(foreign.err, /must be owned by the calling user/);
+  for (const mode of [0o620, 0o602]) {
+    chmodSync(s.file, mode);
+    const writable = s.self();
+    assert.equal(writable.code, 1, writable.err);
+    assert.match(writable.err, /must not be group or world writable/);
+  }
+  assert.equal(existsSync(handoffFile(s, ID.main)), false);
+  assert.deepEqual(watcherRuns(s), []);
+});
+
+test("restart --self refuses a pane reporting PID 1 before looking up the core's PID", (t) => {
+  const s = selfRestartScene(t);
+  const state = s.hcState();
+  state.terminals[0].pid = 1;
+  writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  const log = join(s.root, "rpc.log");
+  const r = s.self(s.file, [], { HC_FAKE_RPC_LOG: log });
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /inside a pane bound to a bot/);
+  assert.equal(readJsonLines(log).filter((call) => call.method === "server.status").length, 1);
+  assert.deepEqual(watcherRuns(s), []);
+});
+
+test("restart --self refuses the core PID and a pane PID above the core", (t) => {
+  const s = selfRestartScene(t);
+  const coreChild = spawn(RUNTIME, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  t.after(() => coreChild.kill());
+  for (const pid of [process.pid, coreChild.pid]) {
+    s.env.HC_FAKE_CUTOFF_STATUS.pid = pid;
+    const r = s.self();
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /inside a pane bound to a bot/);
+  }
+  assert.deepEqual(watcherRuns(s), []);
+});
+
 test("restart --self refuses a labelled pane with no attach ledger binding", (t) => {
   const s = selfRestartScene(t, { attached: false });
   for (const r of [s.self(), s.cli(["restart", "--self", "--handoff", s.file])]) {
@@ -6631,6 +6692,71 @@ test("restart --self lists live helpers and workers, including outliving descend
   assert.deepEqual(watcherRuns(s), []);
 });
 
+test("restart --self refuses a live worker labelled for the bot whose parent is an earlier pane", (t) => {
+  const s = selfRestartScene(t, { extra: [
+    { ...term("t6", { parent: "t3" }), labels: { "worker.of": ID.main } },
+    { ...term("t7", { parent: "t3", state: "finished" }), labels: { "worker.of": ID.main } },
+    { ...term("t8", { parent: "t3" }), labels: { "worker.of": ID.cap } },
+  ] });
+  const r = s.self();
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /live helpers or workers: t6\./);
+  assert.deepEqual(watcherRuns(s), []);
+  const state = s.hcState();
+  state.terminals.find((pane) => pane.address === "t6").state = "finished";
+  writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  const finished = s.self();
+  assert.equal(finished.code, 0, finished.err);
+});
+
+test("restart --self tells a proxied pane to ask for an outside restart", (t) => {
+  const s = selfRestartScene(t);
+  const state = s.hcState();
+  state.proxyTerminal = "t5";
+  writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  const r = s.self(s.file, [], { HC_SOCKET: s.env.AUTOMAGIK_HERDR_CORE_SOCKET });
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /A proxied dsh-tui pane cannot restart itself/);
+  assert.match(r.err, /Ask the project owner to run am restart <bot> --fresh from outside this pane/);
+  assert.deepEqual(watcherRuns(s), []);
+  assert.equal(existsSync(handoffFile(s, ID.main)), false);
+});
+
+test("restart --self watcher revalidates the private handoff's ownership, mode, size, links and root", async (t) => {
+  for (const [kind, why] of [["owner", /owned by the calling user/], ["mode", /group or world writable/],
+    ["size", /exceeds 64 KiB/], ["link", /uses a link/], ["directory link", /uses a link/],
+    ["root", /outside the allowed roots/]]) {
+    await t.test(kind, async (t) => {
+      const s = selfRestartScene(t);
+      const r = s.self();
+      assert.equal(r.code, 0, r.err);
+      selfRestartIdle(s);
+      const [entry] = savedRateQueue(s);
+      const file = entry.handoffFile;
+      let env = {};
+      const dir = dirname(file);
+      if (kind === "owner") env = foreignHandoffOwner(s, file);
+      if (kind === "mode") chmodSync(file, 0o620);
+      if (kind === "size") writeFileSync(file, Buffer.alloc(64 * 1024 + 1, "a"));
+      if (kind === "link") linkSync(file, join(s.project, "copy.md"));
+      if (kind === "directory link") {
+        renameSync(dir, `${dir}-moved`);
+        symlinkSync(`${dir}-moved`, dir);
+      }
+      if (kind === "root") writeWhole(queueFileOf(s), JSON.stringify([{ ...entry, handoffFile: s.file }]));
+      let failed;
+      try { failed = await s.cliAsync(["restart", "--run-queued", entry.id], { env }); }
+      finally { if (kind === "directory link") unlinkSync(dir); }
+      assert.equal(failed.code, 1, failed.err);
+      assert.match(failed.err, why);
+      assert.match(handoffRecord(s).why, why);
+      assert.equal(at(s.calls(), "kill", "t5"), -1);
+      assert.deepEqual(s.calls().filter((c) => c[0] === "run"), watcherRuns(s));
+      assert.deepEqual(savedRateQueue(s), []);
+    });
+  }
+});
+
 test("restart --self keeps the old pane and records a failed replacement", async (t) => {
   const s = selfRestartScene(t);
   const r = s.self();
@@ -6658,6 +6784,7 @@ test("restart --self keeps the old pane when another helper appears after queuin
   const state = s.hcState();
   state.terminals.push({ ...term("t7", { parent: "t5" }), die_with_parent: false });
   writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  const before = s.calls().length;
   const failed = await s.cliAsync(["restart", "--run-queued", queued.id], { env: {
     AUTOMAGIK_HERDR_QUEUE_HELPER_WAIT_MS: "50", AUTOMAGIK_HERDR_QUEUE_POLL_MS: "15",
   } });
@@ -6666,7 +6793,54 @@ test("restart --self keeps the old pane when another helper appears after queuin
   assert.deepEqual(savedRateQueue(s), []);
   assert.deepEqual(s.calls().filter((c) => c[0] === "run"), watcherRuns(s));
   assert.equal(at(s.calls(), "kill", "t5"), -1);
+  assert.equal(at(s.calls().slice(before), "machine", "ls"), -1, "the watcher never began planning the restart");
 });
+
+const lateHelper = () => ({ ...term("t7", { parent: "t6" }), die_with_parent: false });
+
+test("restart --self checks for a helper again under the queue lock", (t) => {
+  const s = selfRestartScene(t, { extra: [term("t6", { parent: "t5", state: "finished" })] });
+  const state = s.hcState();
+  state.addAfterLs = { nth: 1, allOnly: true, terminal: lateHelper() };
+  writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  const r = s.self();
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /live helpers or workers: t7/);
+  assert.deepEqual(watcherRuns(s), []);
+});
+
+for (const [nth, stage] of [[1, "planning a restart"], [2, "claiming the row"], [3, "moving the attach ledger"]]) {
+  test(`restart --self checks again before ${stage}`, async (t) => {
+    const s = selfRestartScene(t, { extra: [term("t6", { parent: "t5", state: "finished" })] });
+    const r = s.self();
+    assert.equal(r.code, 0, r.err);
+    const [queued] = savedRateQueue(s);
+    selfRestartIdle(s);
+    const state = s.hcState();
+    state.addAfterLs = { nth, allOnly: true, terminal: lateHelper() };
+    writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
+    const before = s.calls().length;
+    const failed = await s.cliAsync(["restart", "--run-queued", queued.id], { env: {
+      AUTOMAGIK_HERDR_QUEUE_HELPER_WAIT_MS: "50", AUTOMAGIK_HERDR_QUEUE_POLL_MS: "15",
+    } });
+    assert.equal(failed.code, 1, failed.err);
+    assert.match(handoffRecord(s).why, /live helpers or workers: t7/);
+    assert.deepEqual(savedRateQueue(s), []);
+    const calls = s.calls().slice(before);
+    assert.equal(at(calls, "kill", "t5"), -1);
+    if (nth < 3) assert.equal(at(calls, "run"), -1);
+    if (nth === 1) {
+      assert.ok(at(calls, "machine", "ls") >= 0, "the watcher began a restart attempt");
+      assert.equal(at(calls, "ls", "--json"), -1, "the attempt stopped before planning the launch");
+    }
+    if (nth === 3) {
+      assert.ok(at(calls, "run") >= 0);
+      assert.ok(at(calls, "kill", "t101") > at(calls, "run"));
+      const held = foldRows(attachOf(s)).byBot.get(ID.main);
+      assert.equal(held.terminal, "t5");
+    }
+  });
+}
 
 test("restart --self supplies a handoff to an existing due watcher", async (t) => {
   const s = selfRestartScene(t);
@@ -6684,8 +6858,55 @@ test("restart --self supplies a handoff to an existing due watcher", async (t) =
   const result = await s.cliAsync(["restart", "--run-queued", queued.id, "--json"]);
   assert.equal(result.code, 0, result.err);
   const terminal = JSON.parse(result.out).terminal;
-  assert.deepEqual(s.calls().filter((c) => c[0] === "send").map((c) => c.slice(1, 3)),
-    [[terminal, readFileSync(s.file, "utf8")]]);
+  assert.deepEqual(s.hcState().sent, [{ to: terminal, text: deliveredHandoff(readFileSync(s.file, "utf8")) }]);
+});
+
+test("restart --self keeps a converted due row when the replacement watcher fails to start", (t) => {
+  const s = selfRestartScene(t);
+  assert.equal(s.cli(["edit", "Genie", "--restart-at", "1000"]).code, 0);
+  seatTranscript(s, SID, [assistantUsage(5000)]);
+  assert.equal(s.cli(["restart", "--due", "--json"]).json().queued.length, 1);
+  const [original] = savedRateQueue(s);
+  const state = s.hcState();
+  state.terminals = state.terminals.filter((pane) => pane.address !== original.watcher);
+  state.runAs = "exit";
+  writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  const r = s.self();
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /The queued restart was kept/);
+  const [retained] = savedRateQueue(s);
+  assert.deepEqual([retained.id, retained.reason, retained.watcher], [original.id, "self", null]);
+  assert.deepEqual(readFileSync(retained.handoffFile), readFileSync(s.file));
+
+  const recovered = s.hcState();
+  delete recovered.runAs;
+  writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(recovered));
+  assert.equal(s.cli(["restart", "--due", "--json"]).code, 0);
+  const [retried] = savedRateQueue(s);
+  assert.equal(retried.id, original.id);
+  assert.ok(retried.watcher);
+});
+
+test("restart --queued records a lost self watcher after reboot and tells the new main pane", (t) => {
+  const s = selfRestartScene(t);
+  const r = s.self();
+  assert.equal(r.code, 0, r.err);
+  const [queued] = savedRateQueue(s);
+  const state = s.hcState();
+  state.terminals = [term("t9", { bot: ID.main, cwd: s.project, created: 9 })];
+  writeWhole(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  attachSeat(s, "Genie", "t9");
+
+  const sweep = s.cli(["restart", "--queued", "--json"]);
+  assert.equal(sweep.code, 0, sweep.err);
+  assert.deepEqual(sweep.json().queued, []);
+  const [failure] = sweep.json().handoff_failures;
+  assert.deepEqual([failure.kind, failure.terminal, failure.handoff], ["dropped", "t5", queued.handoffFile]);
+  assert.deepEqual(failure.notified, { sent: "t9", unsent: null });
+  assert.deepEqual(s.hcState().sent, [{ to: "t9", text: failure.report }]);
+  assert.deepEqual(savedRateQueue(s), []);
+  assert.equal(s.cli(["restart", "--queued"]).code, 0);
+  assert.equal(s.hcState().sent.length, 1);
 });
 
 test("#1556 ls and show report context_tokens from the newest assistant message", (t) => {
@@ -6780,7 +7001,7 @@ test("#1556 restart --due asks an idle seat for its handoff and restarts it fres
   // The new conversation's first message is the handoff file.
   const first = calls.filter((c) => c[0] === "send" && c[1] === "t100");
   assert.equal(first.length, 1);
-  assert.match(first[0][2], /In flight: the wave C change/);
+  assert.match(first[0].at(-1), /In flight: the wave C change/);
   assert.equal(existsSync(path), true, "the handoff file is kept");
 });
 
@@ -6827,7 +7048,7 @@ test("#1556 a due seat with a helper restarts with its helper under the new pane
   assert.ok(calls.some((c) => c[0] === "run" && c.includes("rev-1")), "the template helper ran again");
   const replacement = s.hcState().terminals.find((x) => x.address !== "t5" && x.state === "live" && x.labels?.bot === ID.main);
   assert.ok(replacement, "the bot's new pane runs");
-  assert.ok(calls.some((c) => c[0] === "send" && c[1] === replacement.address && /Helper handoff/.test(c[2])),
+  assert.ok(calls.some((c) => c[0] === "send" && c[1] === replacement.address && /Helper handoff/.test(c.at(-1))),
     "the handoff is the new conversation's first message");
   assert.equal(s.hcState().terminals.some((x) => x.address === "t5"), false);
 });
@@ -6924,7 +7145,7 @@ test("#1556 a working seat is queued with a handoff and restarts from it at its 
   assert.ok(calls.some((c) => c[0] === "run" && !c.includes("--run-queued")), "the replacement started");
   const replacement = s.hcState().terminals.find((x) => x.address !== "t5" && x.state === "live" && x.labels?.bot === ID.main);
   assert.ok(replacement, "the replacement runs as the bot");
-  assert.ok(calls.some((c) => c[0] === "send" && c[1] === replacement.address && /Queued handoff/.test(c[2])),
+  assert.ok(calls.some((c) => c[0] === "send" && c[1] === replacement.address && /Queued handoff/.test(c.at(-1))),
     "the handoff is the new conversation's first message");
   assert.deepEqual(JSON.parse(readFileSync(join(s.app, "automagik-herdr/queued-restarts.json"), "utf8")), []);
 });
@@ -7274,8 +7495,8 @@ test("#1556 a handoff file left by an earlier pass is emptied before the ask: on
   assert.equal(r.code, 0, r.err);
   const first = s.calls().filter((c) => c[0] === "send" && c[1] === "t100");
   assert.equal(first.length, 1);
-  assert.match(first[0][2], /NEW: this pass's handoff/);
-  assert.doesNotMatch(first[0][2], /STALE/, "the earlier pass's bytes are never sent");
+  assert.match(first[0].at(-1), /NEW: this pass's handoff/);
+  assert.doesNotMatch(first[0].at(-1), /STALE/, "the earlier pass's bytes are never sent");
 });
 
 test("#1556 a queued handoff is emptied before the watcher's ask too", async (t) => {
@@ -7301,8 +7522,8 @@ test("#1556 a queued handoff is emptied before the watcher's ask too", async (t)
   assert.ok(replacement, "the replacement runs as the bot");
   const first = s.calls().filter((c) => c[0] === "send" && c[1] === replacement.address);
   assert.equal(first.length, 1);
-  assert.match(first[0][2], /NEW: the queued pass's handoff/);
-  assert.doesNotMatch(first[0][2], /STALE/, "the earlier pass's bytes are never sent");
+  assert.match(first[0].at(-1), /NEW: the queued pass's handoff/);
+  assert.doesNotMatch(first[0].at(-1), /STALE/, "the earlier pass's bytes are never sent");
 });
 
 test("#1556 a second --due pass leaves an already queued handoff and its watcher alone", (t) => {
@@ -8485,7 +8706,7 @@ test("#1557 an active watcher keeps its acknowledged ask through an unreadable t
   assert.equal(handoffAsks(s).length, 1);
   assert.deepEqual(savedRateQueue(s), []);
   assert.deepEqual(openItems(s), []);
-  assert.ok(s.calls().some(c => c[0] === "send" && c[1] === JSON.parse(result.out).terminal && /acknowledged handoff/.test(c[2])));
+  assert.ok(s.calls().some(c => c[0] === "send" && c[1] === JSON.parse(result.out).terminal && /acknowledged handoff/.test(c.at(-1))));
 });
 
 for (const status of ["working", "idle"]) {
@@ -8580,7 +8801,7 @@ test("#1557 a live legacy handoff watcher is retired with its existing ask and f
   const result = await s.cliAsync(["restart", ID.main, "--run-queued", successor.id, "--json"]);
   assert.equal(result.code, 0, result.err);
   assert.equal(handoffAsks(s).length, 1);
-  assert.ok(s.calls().some(c => c[0] === "send" && c[1] === JSON.parse(result.out).terminal && /legacy request/.test(c[2])));
+  assert.ok(s.calls().some(c => c[0] === "send" && c[1] === JSON.parse(result.out).terminal && /legacy request/.test(c.at(-1))));
 });
 
 test("#1557 preview and execution both ask immediately for a recovered plain park", (t) => {
@@ -8711,7 +8932,7 @@ for (const first of ["handoff", "park"]) {
     assert.equal(handoffAsks(s).length, 1);
     assert.deepEqual(openItems(s), []);
     assert.deepEqual(savedRateQueue(s), []);
-    assert.ok(s.calls().some(c => c[0] === "send" && c[1] === JSON.parse(result.out).terminal && /original handoff/.test(c[2])));
+    assert.ok(s.calls().some(c => c[0] === "send" && c[1] === JSON.parse(result.out).terminal && /original handoff/.test(c.at(-1))));
   });
 }
 
@@ -8747,7 +8968,7 @@ for (const afterReady of [false, true]) {
       { env: { AUTOMAGIK_HERDR_HANDOFF_POLL_MS: "15" } });
     assert.equal(active.code, 0, active.err);
     assert.equal(handoffAsks(s).length, 1);
-    assert.ok(s.calls().some(c => c[0] === "send" && c[1] === JSON.parse(active.out).terminal && c[2] === text));
+    assert.ok(s.calls().some(c => c[0] === "send" && c[1] === JSON.parse(active.out).terminal && c.at(-1) === deliveredHandoff(text)));
   });
 }
 

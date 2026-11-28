@@ -218,7 +218,8 @@ export function briefingText({ self, file, members = [], lead, helpers = [], gua
   head.push(...workerLines(self, isGit), ...guardLines(self, guard), MESSAGE_LINE);
   const ownerQuestionIndex = ownPane ? head.length : -1;
   if (ownPane) head.push(OWNER_QUESTION_LINE);
-  head.push(liveLine(self.id), ...handoffLines(self), SELF_RESTART_LINE);
+  head.push(liveLine(self.id), ...handoffLines(self));
+  if (self.kind === "main") head.push(SELF_RESTART_LINE);
   const tail = [];
 
   if (lead) {
@@ -302,7 +303,8 @@ export function launchBriefingText({ self, file, agent = self?.agent ?? null, gu
   const showOwnerQuestion = OWNER_QUESTION_AGENTS.includes(agent) || (agent === "dsh-tui" && guard === true);
   const ownerQuestionIndex = showOwnerQuestion ? lines.length : -1;
   if (showOwnerQuestion) lines.push(OWNER_QUESTION_LINE);
-  lines.push(liveLine(self.id), restartLine(self.id), ...handoffLines(self), SELF_RESTART_LINE);
+  lines.push(liveLine(self.id), restartLine(self.id), ...handoffLines(self));
+  if (self.kind === "main") lines.push(SELF_RESTART_LINE);
   const eff = self.kind === "member" || self.leadProject
     ? effectiveLead(file, self.id, { project, projects })
     : { lead: "", leadProject: null, leadBot: null, warning: null };

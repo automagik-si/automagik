@@ -1636,10 +1636,16 @@ test("#1556 a seat with a context threshold is told how to hand off; one with no
   // A member with its own threshold is told too.
   const told = { ...member, restartAt: 1000 };
   assert.match(launchBriefingText({ self: told, ...everyone }), /asks for your handoff/);
+});
+
+test("only the project's main bot gets self-restart instructions in either briefing", () => {
+  const { file } = parseBots(JSON.stringify(team()));
   const selfRestart = "After delivering a task, write a Markdown handoff and run "
     + "`am restart --self --handoff <file>`.";
-  assert.ok(launchBriefingText({ self: member, ...everyone }).split("\n").includes(selfRestart));
-  assert.ok(briefingText({ self: main, ...everyone }).split("\n").includes(selfRestart));
+  for (const render of [briefingText, launchBriefingText]) {
+    assert.ok(render({ self: byId(file, ID.main), file }).split("\n").includes(selfRestart));
+    assert.ok(!render({ self: byId(file, ID.dev), file }).split("\n").includes(selfRestart));
+  }
 });
 
 test("#540 a dsh-tui launch gives owner question guidance only when the guard is confirmed", () => {
