@@ -18,6 +18,7 @@ import { basename, dirname, extname, isAbsolute, join, relative as relativePath,
   resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
+import { Worker } from "node:worker_threads";
 import { hermesPairEnv } from "../hermesPair.js";
 import { actionError } from "../actionError.js";
 import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsReal,
@@ -13232,6 +13233,16 @@ const watchState = () => ({ version: 1, followed: [], pending: [], prs: {}, bloc
 
 class WatchDeadline extends Error {}
 
+// A separate event loop enforces the wall clock even during synchronous ledger reads.
+async function withWatchDeadline(run) {
+  const watchdog = new Worker(`
+    const { workerData } = require("node:worker_threads");
+    const remaining = Number(workerData - process.hrtime.bigint()) / 1e6;
+    setTimeout(() => process.kill(process.pid, "SIGKILL"), Math.max(1, remaining));
+  `, { eval: true, workerData: process.hrtime.bigint() + BigInt(WATCH_BUDGET) * 1_000_000n });
+  try { return await run(); } finally { await watchdog.terminate(); }
+}
+
 function remainingTimeout(deadline, limit = 15_000) {
   const remaining = Math.floor(deadline - performance.now());
   if (remaining < 1) throw new WatchDeadline();
@@ -13294,6 +13305,8 @@ const watchPrKey = (key) => /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key
 const watchRunKey = (key) => /^\d{1,16}:\d{1,16}$/.test(key);
 const watchSeat = (value) => watchString(value, 128) && /^t[0-9a-z]+:\d+$/.test(value);
 const watchWorkerName = /^[a-z0-9][a-z0-9_.-]{0,31}$/i;
+const watchDeliveryId = (pending, count) =>
+  createHash("sha256").update(JSON.stringify(pending.slice(0, count))).digest("hex");
 
 function validWatchState(state) {
   return watchObject(state) && state.version === 1
@@ -13330,7 +13343,10 @@ function readWatchState(file) {
     if (validWatchState(state)) {
       delete state.workers;
       delete state.progress;
-      delete state.delivery;
+      const { delivery } = state;
+      if (!Number.isInteger(delivery?.count) || delivery.count < 1
+          || delivery.count > state.pending.length
+          || delivery.id !== watchDeliveryId(state.pending, delivery.count)) delete state.delivery;
       return { state };
     }
   } catch (error) {
@@ -13417,6 +13433,13 @@ function watchPrChanges(state, repo, sample, panes, now, lines, warn) {
   const followed = new Set(state.followed);
   const workers = Map.groupBy(panes.filter(({ branch }) => sample.workers.has(branch)),
     ({ branch }) => sample.workers.get(branch));
+  const tracked = new Set([...followed, ...pendingWatchEnds(state)]);
+  for (const number of newestWatchPrs(state)) {
+    if (tracked.size >= WATCH_PR_LIMIT) break;
+    if (workers.has(number) || (repo.github && state.prs[number].state === "OPEN")) {
+      tracked.add(number);
+    }
+  }
   let full = false;
   const deferred = new Set();
   // Read tracked PRs before admitting discoveries, including when the set is full.
@@ -13424,6 +13447,10 @@ function watchPrChanges(state, repo, sample, panes, now, lines, warn) {
   for (const number of numbers) {
     const pr = sample.prs.get(number);
     if (!pr) continue;
+    if (!tracked.has(number)) {
+      if (tracked.size >= WATCH_PR_LIMIT) { warn(); continue; }
+      tracked.add(number);
+    }
     const old = state.prs[number];
     const since = old?.seenAt ?? state.prsSeenAt;
     // Recover an unqueued close from the forge if the PR has already reopened.
@@ -13496,7 +13523,7 @@ async function watchCiChanges(state, repo, api, runs, now, lines) {
     if (!qualifies || next[run.key]) continue;
     if (state.runsSeen) {
       const failed = await watchBuildFailed(repo, api, run);
-      if (failed === null) return;
+      if (failed === null) continue;
       const line = watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id));
       if (failed && !queueWatch(state, lines, [line])) continue;
     }
@@ -13613,6 +13640,11 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
   const now = Date.now();
   const before = JSON.stringify(state);
   const pending = state.pending.length;
+  if (state.delivery) {
+    // The previous process stopped after claiming this delivery ID. Never send it twice.
+    state.pending.splice(0, state.delivery.count);
+    delete state.delivery;
+  }
   const { warnings, lines } = out;
   const runHc = (args) => watchProgram(hcExecutable(realHcPath()), args,
     { env: localHcEnv(), deadline });
@@ -13682,19 +13714,24 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
   remainingTimeout(delivery?.text ? sendDeadline : deadline);
   if (!dry) {
     if (corrupt) quarantineWatchState(file, warnings);
+    // Checkpoint the exact queue prefix before giving it to hc.
+    if (delivery?.text) state.delivery = {
+      id: watchDeliveryId(state.pending, delivery.count), count: delivery.count,
+    };
     if (before !== JSON.stringify(state) || !existsSync(file)) saveWatchState(file, state);
     if (delivery) {
       const result = delivery.text && await watchProgram(hcExecutable(realHcPath()),
         ["send", delivery.terminal, delivery.text, "--json"],
         { env: localHcEnv(), deadline, limit: remainingTimeout(sendDeadline) });
+      delete state.delivery;
       if (!result || result.code === 0) {
         state.pending.splice(0, delivery.count);
-        saveWatchState(file, state);
         out.sent = Boolean(result);
       } else if (!["blocked", "not_found", "finished"].includes(hcErrorKind(result))) {
         out.deliveryUnconfirmed = true;
         warnings.push("Watch delivery was unconfirmed.");
       }
+      saveWatchState(file, state);
     }
   }
   out.pending = state.pending.length;
@@ -13713,6 +13750,11 @@ async function cmdWatch(opts, rest) {
     throw new CliError(WATCH_USAGE, 2);
   }
   const deadline = performance.now() + WATCH_BUDGET;
+  const run = () => runWatchCommand(opts, { pass, dry, op, n, deadline });
+  return pass ? withWatchDeadline(run) : run();
+}
+
+async function runWatchCommand(opts, { pass, dry, op, n, deadline }) {
   const runGit = async (args, cwd) => {
     const result = await watchProgram("git", args, { cwd, deadline });
     return result.code === 0 ? result.stdout : null;
@@ -13751,7 +13793,7 @@ async function cmdWatch(opts, rest) {
         });
       if (opts.json) return result;
       const lines = dry ? result.lines : result.sent ? ["Watch notified the lead."] : [];
-      return [...warnings, ...lines].join("\n");
+      return [...result.warnings, ...lines].join("\n");
     }
     const followed = new Set(state.followed);
     if (op === "follow") followed.add(n);

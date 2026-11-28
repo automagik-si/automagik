@@ -61,7 +61,8 @@ async function fakeForge(fs) {
   }
   const method = flags[flags.indexOf("--method") + 1];
   const actions = url.includes("/actions/runs") && (url.includes("/jobs?") ? "jobs" : "runs");
-  if (actions && fixture.failActions?.[actions]) {
+  if (actions && fixture.failActions?.[actions]
+      && (!fixture.failJobId || fixture.failJobId === Number(url.split("/")[5]))) {
     const status = fixture.failActions[actions];
     process.stdout.write(`HTTP/2 ${status}\r\nX-RateLimit-Remaining: 99\r\n\r\n`
       + JSON.stringify({ message: "Resource not accessible" }));
@@ -184,16 +185,19 @@ function scene(t, { main = true, gitlab = false } = {}) {
     cwd: project, env, timeout: 45_000,
   });
   const cli = async (...args) => JSON.parse((await raw(...args, "--json")).stdout);
+  const preload = (source) => {
+    const script = join(root, "preload.mjs");
+    writeFileSync(script, source);
+    env.NODE_OPTIONS = `--import=${script}`;
+    return () => { delete env.NODE_OPTIONS; };
+  };
   const jumpClock = (file, condition, elapsed, expected) => {
-    const clock = join(root, "clock.mjs");
-    writeFileSync(clock, `import { readFileSync } from "node:fs";
+    writeFileSync(file, "");
+    return preload(`import { readFileSync } from "node:fs";
 const now = performance.now.bind(performance);
 performance.now = () => now() + ((${condition.toString()})(
   readFileSync(${JSON.stringify(file)}, "utf8"), ${JSON.stringify(expected)}) ? ${elapsed} : 0);
 `);
-    writeFileSync(file, "");
-    env.NODE_OPTIONS = `--import=${clock}`;
-    return () => { delete env.NODE_OPTIONS; };
   };
   const expireAfter = (endpoint) => jumpClock(forgeLog,
     (log, needle) => log.includes(needle), PASS_MS, endpoint);
@@ -227,7 +231,7 @@ Promise.resolve((${handler.toString()})(args, fs, ...params)).then((result) => {
     hc: () => read(stateFile),
     setHc: (data) => write(stateFile, data),
     sent: () => read(stateFile).sent ?? [], calls: () => lines(hcLog),
-    forgeCalls: () => lines(forgeLog), expireAfter, jumpClock, hcLog, forgeLog,
+    forgeCalls: () => lines(forgeLog), expireAfter, jumpClock, preload, hcLog, forgeLog,
   };
 }
 
@@ -664,6 +668,33 @@ test("watch keeps unconfirmed notices queued for the next sweep", async (t) => {
   assert.deepEqual(s.state().pending, []);
 });
 
+test("R6 watch does not replay a merge after interruption at delivery", async (t) => {
+  const s = scene(t);
+  const first = pr(1);
+  s.fixture({ prs: [first], runs: [] });
+  await s.pass();
+  const accepted = join(s.root, "accepted");
+  s.hookHc((args, fs, marker, fakeHc) => {
+    if (args[0] !== "send" || fs.existsSync(marker)) return;
+    const result = spawnSync(process.execPath, [fakeHc, ...args], { stdio: "ignore" });
+    if (result.status !== 0) return result.status ?? 1;
+    fs.writeFileSync(marker, "");
+    process.kill(process.ppid, "SIGTERM");
+    return 0;
+  }, accepted, FAKE_HC);
+  const merged = { ...first, state: "MERGED", mergedAt: time() };
+  s.fixture({ prs: [merged], runs: [] });
+  await assert.rejects(s.pass(), { signal: "SIGTERM" });
+  assert.deepEqual(s.sent().map(({ text }) => text), [notice(1, "merged")]);
+  unlinkSync(`${s.watchFile}.lock`);
+  s.fixture({ prs: [merged, pr(2)], runs: [] });
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(s.sent().map(({ text }) => text), [
+    notice(1, "merged"), notice(2, "head aaaaaaaa"),
+  ]);
+  assert.deepEqual(s.state().pending, []);
+});
+
 test("N2 a full queue saves no PR facts and a reopen preserves the missed close", async (t) => {
   const s = scene(t);
   const watched = pr(1);
@@ -709,7 +740,8 @@ test("N3 a rush of 320 opens keeps a queued close and its later merge readable",
   assert.ok(cap.lines.includes(notice(1, "closed")));
   assert.equal(Object.keys(s.state().prs).length, 100);
   assert.equal(s.state().prs[1].state, "CLOSED");
-  assert.equal(s.state().prs[2], undefined, "the oldest open entry leaves first");
+  assert.equal(s.state().prs[2].state, "OPEN");
+  assert.equal(s.state().prs[101], undefined, "the queued close still uses a tracking slot");
   s.setHc(ready);
   s.fixture({ prs: [{ ...closed, state: "MERGED", mergedAt: time() }, ...all], runs: [] });
   assert.ok((await s.pass()).lines.includes(notice(1, "merged")));
@@ -816,6 +848,25 @@ test("N19 watch bounds follow numbers and the number followed", async (t) => {
   assert.deepEqual(s.forgeCalls(), []);
 });
 
+test("R1 watch announces discoveries only when it can track them", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  s.setState({ ...s.state(), followed: Array.from({ length: 100 }, (_, i) => i + 1) });
+  const extra = pr(101);
+  s.fixture({ prs: [extra], runs: [] });
+  for (let pass = 0; pass < 2; pass++) {
+    const out = await s.pass();
+    assert.deepEqual(out.lines, []);
+    assert.equal(out.warnings.filter((line) => line.includes("100 PR limit")).length, 1);
+    assert.equal(s.state().prs[101], undefined);
+  }
+  await s.cli("unfollow", "100");
+  assert.deepEqual((await s.pass()).lines, [notice(101, "head aaaaaaaa")]);
+  assert.deepEqual((await s.pass()).lines, []);
+  s.fixture({ prs: [{ ...extra, state: "MERGED", mergedAt: time() }], runs: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(101, "merged")]);
+});
+
 test("N20 watch scopes blocked panes to its project", async (t) => {
   const s = scene(t);
   await s.pass();
@@ -914,6 +965,53 @@ test("watch saves no changes and sends nothing if the forge budget expires befor
     ]);
   });
 
+test("R4 a plain watch pass prints its deadline warning", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  s.expireAfter("graphql");
+  assert.equal((await s.raw("--pass")).stdout.trim(), "Watch reached its pass deadline.");
+});
+
+test("R5 the hard deadline kills a watch blocked in an attach-ledger read", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  const before = readFileSync(s.watchFile, "utf8");
+  const marker = join(s.root, "ledger-read");
+  s.fixture({ prs: [pr(1)], runs: [] });
+  s.preload(`import fs from "node:fs";
+import threads from "node:worker_threads";
+import { syncBuiltinESMExports } from "node:module";
+if (threads.isMainThread) {
+  const { Worker } = threads;
+  threads.Worker = class extends Worker {
+    constructor(code, options) {
+      super(code, { ...options, workerData: process.hrtime.bigint() + 4_000_000_000n });
+    }
+  };
+  const { openSync, readFileSync } = fs;
+  let ledger;
+  fs.openSync = (path, ...args) => {
+    const fd = openSync(path, ...args);
+    if (path === ${JSON.stringify(attachPath(s.app))}) ledger = fd;
+    return fd;
+  };
+  fs.readFileSync = (path, ...args) => {
+    if (typeof path === "number" && path === ledger) {
+      ledger = undefined;
+      fs.writeFileSync(${JSON.stringify(marker)}, "");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8000);
+    }
+    return readFileSync(path, ...args);
+  };
+  syncBuiltinESMExports();
+}
+`);
+  await assert.rejects(s.pass(), { signal: "SIGKILL" });
+  assert.equal(existsSync(marker), true);
+  assert.equal(readFileSync(s.watchFile, "utf8"), before);
+  assert.deepEqual(s.sent(), []);
+});
+
 test("watch delivers a merge even when its CI list fails", async (t) => {
   const s = scene(t);
   s.fixture({ prs: [pr(1)], runs: [] });
@@ -942,6 +1040,20 @@ test("F5 Actions list and job permission denials leave PR merges readable", asyn
     assert.deepEqual((await s.pass()).lines, []);
     assert.deepEqual(sentLines(s), [notice(1, "merged")]);
   }
+});
+
+test("R3 unreadable jobs do not replay an earlier CI notice or hide a later one", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  s.fixture({ prs: [], runs: [ci(3, 150), ci(2, 160), ci(1, 170)],
+    jobs: { 3: failure("Run tests"), 1: failure("Build project") },
+    failActions: { jobs: 404 }, failJobId: 2 });
+  const expected = [3, 1].map((id) => `[am] watch CI #${id} red ${BASE}/actions/runs/${id}`);
+  const first = await s.pass();
+  assert.deepEqual(first.lines, expected);
+  assert.equal(first.forgeUnavailable, true);
+  assert.deepEqual((await s.pass()).lines, []);
+  assert.deepEqual(s.sent().map(({ text }) => text), [expected.join("\n")]);
 });
 
 test("N23 watch reports a missing forge remote once and handles clock rollback", async (t) => {
