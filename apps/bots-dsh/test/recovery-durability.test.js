@@ -12,6 +12,14 @@ import { install as installRoster } from '../src/host/roster.js'
 import { install as installStore } from '../src/host/store.js'
 import { fakeContext } from './fake-ctx.js'
 
+function assertLegacyWriter(home) {
+  const disk = JSON.parse(fs.readFileSync(join(home, 'state.json')))
+  assert.equal(disk.version, 2)
+  assert.equal(disk.stateActivations, undefined)
+  assert.equal(disk.solverMigrationV1, undefined)
+  assert.equal(fs.readdirSync(home).some(name => name.startsWith('state.json.pre-solver-')), false)
+}
+
 test('review state and run notes flush in order while an ordinary save only renames', {
   skip: process.platform === 'win32' && 'observes POSIX replacements and directory syncs',
 }, async (t) => {
@@ -28,6 +36,7 @@ test('review state and run notes flush in order while an ordinary save only rena
       reviewer: { id: 'reviewer', name: 'Reviewer', sessionId: 'reviewer' },
     },
   }))
+  rt.stateWriteProof = () => 'held'
   installStore(rt)
   installHandoffs(rt)
   installReview(rt)
@@ -40,6 +49,7 @@ test('review state and run notes flush in order while an ordinary save only rena
     fs.rmSync(home, { recursive: true, force: true })
   })
   await rt.load()
+  assertLegacyWriter(home)
   let stateWrite
   const save = rt.save
   rt.save = (...args) => (stateWrite = save(...args))
@@ -133,7 +143,7 @@ test('review state and run notes flush in order while an ordinary save only rena
 
 const posix = { skip: process.platform === 'win32' && 'observes POSIX replacements and directory syncs' }
 
-async function recoveryHost(t, setup) {
+async function recoveryHost(t, setup, { held = false } = {}) {
   const home = fs.mkdtempSync(join(tmpdir(), 'omni-recovery-durability-'))
   const statePath = join(home, 'state.json')
   const ctx = fakeContext()
@@ -149,6 +159,7 @@ async function recoveryHost(t, setup) {
       reviewer: { id: 'reviewer', name: 'Reviewer', sessionId: 'reviewer' },
     },
   })
+  if (held) rt.stateWriteProof = () => 'held'
   installStore(rt)
   const save = rt.save
   let stateWrite
@@ -260,7 +271,8 @@ test('only pending durability for the adopted checkpoint survives takeover', pos
   const { rt, home, read, write, stateWrite, noteWrite } = await recoveryHost(t, rt => {
     installReview(rt)
     installResume(rt)
-  })
+  }, { held: true })
+  assertLegacyWriter(home)
   const foreignLock = () => write('state.lock', { host: 'other-host', pid: 1, token: 'other-owner' })
   const takeOver = async () => {
     foreignLock()
