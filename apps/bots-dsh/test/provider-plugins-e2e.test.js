@@ -11,6 +11,7 @@ import * as bitwarden from '../../vault-dsh/providers/bitwarden.js'
 import * as secretsManager from '../../vault-dsh/providers/bitwarden-secrets.js'
 import { keychainIdentity } from '../../vault-dsh/src/keychain/index.js'
 import { completed, fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
+import { bwsReports } from '../../vault-dsh/test/fixtures/bws-reports.mjs'
 import { captureWaterfall } from './support/capture-waterfall.js'
 import { apply } from '../index.js'
 import * as secretHost from '../src/host/secrets.js'
@@ -103,8 +104,9 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
         id, organizationId, projectId: project.id, key: 'Picker label ' + [...entries].find(([, item]) => item === id)[0], value,
       }))))
       if (items.has(id)) return completed(0, JSON.stringify({ id, organizationId, value: items.get(id) }))
-      const location = identity404 ? 'main.rs:107' : 'command/secret.rs:130'
-      return completed(1, '', 'Error:\n   0: Received error message from server: [404 Not Found]\n\nLocation:\n   crates/bws/src/' + location)
+      const report = identity404 ? bwsReports.notFound
+        : bwsReports.notFound.replace('main.rs:107', 'command/secret.rs:133')
+      return completed(1, '', report)
     }
     const coreCtx = new Context()
     const keychain = memoryKeychain()
@@ -138,7 +140,7 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
           'sha512-' + createHash('sha512').update(archive).digest('base64')] } },
         runPackageTool: async (_file, args) => {
           if (args[0] === '-tzf') return { stdout: 'package/package.json\npackage/build/bw.js\n' }
-          if (args[0] === '-tvzf') return { stdout: '- fixture\n' }
+          if (args[0] === '-tvzf') return { stdout: '- package/package.json\n- package/build/bw.js\n' }
           const dest = args[args.indexOf('-C') + 1]
           mkdirSync(join(dest, 'build'))
           writeFileSync(join(dest, 'package.json'), JSON.stringify(manifest))

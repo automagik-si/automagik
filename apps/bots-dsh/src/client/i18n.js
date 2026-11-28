@@ -2309,6 +2309,8 @@ const ZH = {
   'Send to Bot': '发给 Bot',
 
   // Secrets
+  'Vault is off. Your keys are kept but cannot be used until you turn Vault on.': 'Vault 已关闭。你的密钥仍会保留，但需要开启 Vault 才能使用。',
+  'Vault is not installed. Install Vault in Settings > Plugins to save and use keys.': '尚未安装 Vault。请在“设置 > 插件”中安装 Vault，以保存和使用密钥。',
   'No system keychain found. Your secrets are encrypted with a key file in the Bot team folder, which is weaker.': '未找到系统钥匙串。你的密钥使用 Bot 团队文件夹中的密钥文件加密，保护较弱。',
   'The system keychain that holds the key for your secrets is not answering. Unlock it and reload.': '保存加密密钥的系统钥匙串未响应。请解锁后重新加载。',
   'Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.': '有些已保存的密钥无法移入加密文件，因此不会使用：{names}。请逐个重新保存或删除。',

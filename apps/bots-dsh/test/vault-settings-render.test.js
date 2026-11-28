@@ -189,7 +189,7 @@ for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bit
     }
     const inputs = () => visit(h.render(), node => node.props['aria-label'] === 'Key name')
     const pickerName = () => inputs().at(-1)
-    const selectedNames = () => inputs().map(node => node.props.value)
+    const selectedNames = () => Array.from(inputs(), node => node.props.value)
     const rename = (index, value) => inputs()[index].props.onChange({ target: { value } })
     const save = () => h.button('Import selected items')
     await pick(items[0], 'FIXTURE_KEY')
@@ -227,7 +227,7 @@ for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bit
     await save().props.onClick()
     assert.equal(sent[1].store.storeId, storeId)
     assert.equal(sent[1].store.storeRev, 'two')
-    assert.deepEqual(sent[1].items.map(item => [item.name, item.item]), [
+    assert.deepEqual(Array.from(sent[1].items, item => [item.name, item.item]), [
       ['FIXTURE_KEY', '0'], ['SECOND_KEY', '1'], ['THIRD', '2'], ['FOURTH', '3'],
     ])
     assert.equal(sent[1].items.some(item => 'title' in item), false)
