@@ -846,6 +846,28 @@ test("worker report helper refuses a dirty worktree", (t) => {
   assert.deepEqual(s.retirement(), []);
 });
 
+test("worker done blocked streams an index listing larger than 16 MiB", (t) => {
+  const s = doneScene(t);
+  const scan = join(s.root, "scan-index.mjs");
+  writeFileSync(scan, `
+const entry = "100644 " + "0".repeat(40) + " 0\\t" + "dir/".repeat(50) + "file\\0";
+const batch = entry.repeat(4000);
+for (let i = 0; i < 20; i++) {
+  await new Promise((done, fail) => process.stdout.write(batch, error => error ? fail(error) : done()));
+}
+`);
+  exe(join(s.root, "bin", "git"), `#!/bin/sh
+for arg; do
+  if [ "$arg" = --stage ]; then exec "${process.execPath}" "${scan}"; fi
+done
+exec "${gitBin}" "$@"
+`);
+  const r = s.done(s.input, { state: "blocked" });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().state, "blocked");
+  assert.equal(s.pane(), undefined);
+});
+
 test("worker report helper ignores the repository's fsmonitor program", (t) => {
   const s = doneScene(t);
   const hit = join(s.root, "fsmonitor-ran");
@@ -916,15 +938,28 @@ test("worker report helper rejects a symlinked reports folder", (t) => {
   assert.deepEqual(s.retirement(), []);
 });
 
-test("worker report helper secures owned report directories before notifying", (t) => {
+test("worker report helper preserves owner-selected report directory modes", (t) => {
   const s = doneScene(t);
   const dirs = [s.amHome, join(s.amHome, "projects"), dirname(s.reports), s.reports];
   mkdirSync(s.reports, { recursive: true });
-  for (const dir of dirs) chmodSync(dir, 0o770);
+  for (const dir of dirs) chmodSync(dir, 0o750);
   const { data, ticket } = startReportHelper(s);
   assert.equal(data?.report, s.report);
-  for (const dir of dirs) assert.equal(statSync(dir).mode & 0o777, 0o700, dir);
+  for (const dir of dirs) assert.equal(statSync(dir).mode & 0o777, 0o750, dir);
   assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+});
+
+test("worker report helper refuses group or other writable report folders", (t) => {
+  const s = doneScene(t);
+  mkdirSync(s.reports, { recursive: true });
+  for (const [dir, mode] of [[s.amHome, 0o770], [s.reports, 0o702]]) {
+    chmodSync(dir, mode);
+    assert.match(startReportHelper(s).error ?? "", /writable by group or others/);
+    assert.equal(statSync(dir).mode & 0o777, mode);
+    chmodSync(dir, 0o750);
+  }
+  assert.equal(existsSync(s.report), false);
+  assert.deepEqual(s.retirement(), []);
 });
 
 test("worker report helper rejects a writable ancestor of its state home", (t) => {
@@ -1175,15 +1210,17 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
   assert.equal(readFileSync(s.input + ".hidden", "utf8"), "# Finished\n");
   assert.equal(s.pane(), undefined);
   const coreExec = s.calls().find((call) => call[0] === "exec");
-  assert.deepEqual(coreExec.slice(0, -2),
-    ["exec", "-i", "--json", "--timeout", "120", "--",
+  assert.ok(Number(coreExec[4]) > 120 && Number(coreExec[4]) <= 125);
+  assert.deepEqual(coreExec.filter((_, index) => index !== 4).slice(0, -2),
+    ["exec", "-i", "--json", "--timeout", "--",
       process.execPath, "--input-type=module", "-e"]);
   assert.equal(coreExec.length, 11);
   assert.match(coreExec.at(-2), /startWorkerRetirement/);
-  const [core, terminal, created, token] = JSON.parse(coreExec.at(-1));
+  const [core, terminal, created, token, deadline] = JSON.parse(coreExec.at(-1));
   assert.deepEqual([core, terminal, created], ["fakecore0000", s.terminal,
     s.ledger().find((row) => row.event === "start" && row.terminal === s.terminal).created_ms]);
   assert.match(token, /^[a-f0-9]{64}$/);
+  assert.ok(Number.isSafeInteger(deadline) && deadline > Date.now());
 });
 
 test("worker done hands over 64 KiB with TCP refused and neither side listening", (t) => {
@@ -1246,9 +1283,9 @@ fi
     terminal), [s.terminal]);
 });
 
-test("worker report lease survives an eleven-second watcher startup", (t) => {
+test("worker report deadline covers a sixteen-second watcher startup", (t) => {
   const s = doneScene(t);
-  hcStateExtra(s, { runDelayBeforeMs: 11_000 });
+  hcStateExtra(s, { runDelayBeforeMs: 16_000 });
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   assert.equal(s.pane(), undefined);
@@ -1256,20 +1293,82 @@ test("worker report lease survives an eleven-second watcher startup", (t) => {
   assert.equal(s.ledger().filter(({ event }) => event === "end").length, 1);
 });
 
+test("worker report withdraws its receipt when preparation used up the deadline", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  const deadline = Date.now() + 120_000;
+  const identity = ["fakecore0000", s.terminal, s.pane().created_ms, s.callerToken, deadline];
+  const header = { state: "done", source: s.input, identity: "fixture",
+    bytes: 11, secret: s.secret };
+  const { ticket } = reportExec(s, "startWorkerRetirement", identity,
+    Buffer.from(JSON.stringify(header) + "\n# Finished\n"));
+  assert.ok(ticket);
+  const clock = join(s.root, "expired-report-clock.mjs");
+  writeFileSync(clock, `Date.now = () => ${deadline};\n`);
+  s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${clock}` });
+  const reply = confirmReportHelper(s, ticket, true);
+  assert.match(reply.error ?? "", /hand-in timed out/);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.equal(s.ledger().filter(({ event }) => event === "end").length, 0);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("worker report withdraws its receipt when confirmation cannot reach the helper", (t) => {
+  const s = doneScene(t);
+  exe(join(s.root, "bin/hc"), `#!/bin/sh
+case "$1:$*" in
+  exec:*'await confirmWorkerRetirement'*)
+    data=$(cat)
+    case "$data" in *'"retire":true'*) exit 90 ;; esac
+    printf '%s' "$data" | "${process.execPath}" "${FAKE_HC}" "$@"
+    exit $?
+    ;;
+esac
+exec "${process.execPath}" "${FAKE_HC}" "$@"
+`);
+  const r = s.done();
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /did not confirm retirement/);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(readdirSync(join(s.app, "automagik-herdr/locks")), []);
+});
+
 test("worker report preparation reaps an abandoned launch's expired files", (t) => {
   const s = doneScene(t);
   const dir = join(s.app, "automagik-herdr/locks");
   mkdirSync(dir, { recursive: true });
   const abandoned = "worker-done-tabc-123.lock";
+  const dead = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(dead.status, 0);
   for (const name of [abandoned, `${abandoned}.receipt`, `${abandoned}.${randomUUID()}.result`]) {
     const path = join(dir, name);
-    writeFileSync(path, "abandoned", { mode: 0o600 });
+    writeFileSync(path, `${dead.pid} ${randomUUID()}`, { mode: 0o600 });
     utimesSync(path, 1, 1);
   }
   const { ticket } = startReportHelper(s);
   assert.ok(ticket);
   assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
   assert.deepEqual(readdirSync(dir), []);
+});
+
+test("worker report cleanup preserves receipts after a live holder misses heartbeats", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  mkdirSync(dir, { recursive: true });
+  const lock = "worker-done-tabc-123.lock";
+  const receipt = `${lock}.receipt`;
+  const token = `${process.pid} ${randomUUID()}`;
+  for (const name of [lock, receipt]) {
+    writeFileSync(join(dir, name), token, { mode: 0o600 });
+    utimesSync(join(dir, name), 1, 1);
+  }
+  const { ticket } = startReportHelper(s);
+  assert.ok(ticket);
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+  assert.deepEqual(readdirSync(dir).sort(), [lock, receipt]);
+  assert.equal(readFileSync(join(dir, receipt), "utf8"), token);
 });
 
 test("worker report watcher startup failure releases its lock and receipt", (t) => {
@@ -1279,6 +1378,7 @@ if [ "$1" = run ]; then exit 89; fi
 exec "${process.execPath}" "${FAKE_HC}" "$@"
 `);
   const r = s.done();
+  assert.equal(r.code, 1, r.err);
   assert.match(r.err, /Couldn't start report retirement/);
   assert.equal(s.pane()?.state, "live");
   assert.deepEqual(readdirSync(join(s.app, "automagik-herdr/locks")), []);
@@ -1890,6 +1990,28 @@ for (const summary of ["# A result", undefined]) {
     }]);
   });
 }
+
+test("worker report summary selects only a column-zero H1 outside fences", (t) => {
+  const s = doneScene(t);
+  writeFileSync(s.input, [
+    "\t# Code", "  # Indented", "Prose\u2028# Same line", "~~~", "# Tilde fence", "~~~",
+    "```md", "# Backtick fence", "```", "## Subheading", "# Real heading", "# Later heading",
+  ].join("\n"));
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().summary, "# Real heading");
+  assert.match(s.hcState().sent[0].text, / · # Real heading$/);
+});
+
+test("worker report summary omits both kinds of Setext heading", (t) => {
+  const s = doneScene(t);
+  writeFileSync(s.input, "Hyphen heading\n---\n\nEquals heading\n===\n");
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().summary, undefined);
+  assert.equal(s.hcState().sent[0].text,
+    `[am] worker ${s.name} done · branch ${s.branch} · report ${s.report}`);
+});
 
 for (const fullPathFits of [true, false]) {
   test(`worker done wakes the lead with a long report path (fits: ${fullPathFits})`, (t) => {
