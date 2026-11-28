@@ -505,6 +505,42 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     assert.deepEqual(boundary((await cold.resolve(id)).session.snapshotEvents()), pair())
   })
 
+  test('T3 inspecting a persisted opening leaves the writer available for resume', { timeout: 10_000 }, async t => {
+    const { home, id } = await makeColdRoom(t, { tail: pair() })
+    const inspecting = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    const closed = Promise.withResolvers()
+    t.after(() => proceed.resolve())
+    const host = await mountHost(t, home, { beforeTeam({ persistence }) {
+      const open = persistence.open.bind(persistence)
+      let first = true
+      t.mock.method(persistence, 'open', async (part, mode, ...opts) => {
+        if (part !== id || !first) return open(part, mode, ...opts)
+        first = false
+        const handle = await open(part, mode, ...opts)
+        const close = handle.close.bind(handle)
+        t.mock.method(handle, 'close', async () => {
+          await close()
+          closed.resolve()
+        })
+        inspecting.resolve(mode)
+        await proceed.promise
+        return handle
+      })
+    } })
+    try {
+      const mode = await inspecting.promise
+      const agent = await host.resolve(id)
+      assert.equal(mode, 'read')
+      assert.deepEqual(boundary(agent.session.snapshotEvents()), pair())
+    } finally {
+      proceed.resolve()
+      await closed.promise
+    }
+    assert.deepEqual(boundary(await host.raw(id)), pair())
+    assert.deepEqual(host.rt.roomOf(id).opened, { part: id, turn: 1 })
+  })
+
   for (const winner of ['startup repair', 'resume']) {
     test(`T3 a cold repair and resolve exclude each other when ${winner} owns the writer`, async t => {
       const { home, id } = await makeColdRoom(t)
