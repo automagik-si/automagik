@@ -774,7 +774,7 @@ function startReportHelper(s, { callerToken = s.callerToken, contents = Buffer.f
   header = {} } = {}) {
   const identity = ["fakecore0000", s.terminal, s.pane().created_ms, callerToken];
   const metadata = { state: "done", source: s.input, identity: "fixture",
-    bytes: contents.length, secret: s.secret, ...header };
+    bytes: contents.length, secret: s.secret, clean: true, ...header };
   const input = Buffer.concat([Buffer.from(JSON.stringify(metadata) + "\n"), contents]);
   return reportExec(s, "startWorkerRetirement", identity, input);
 }
@@ -782,7 +782,7 @@ function startReportHelper(s, { callerToken = s.callerToken, contents = Buffer.f
 const confirmReportHelper = (s, ticket, retire) =>
   reportExec(s, "confirmWorkerRetirement",
     ["fakecore0000", s.terminal, s.pane().created_ms, s.callerToken],
-    JSON.stringify({ ticket, retire, secret: s.secret }));
+    JSON.stringify({ ticket, retire, secret: s.secret, clean: true }));
 
 for (const [guard, input] of [
   ["source-extension", (s) => ({ header: { source: join(s.root, "report.txt") } })],
@@ -838,10 +838,10 @@ test("worker report helper rejects a wrong handover token", (t) => {
   assert.equal(s.pane()?.state, "live");
 });
 
-test("worker report helper refuses a dirty worktree", (t) => {
+test("worker report helper refuses a dirty result from the worker", (t) => {
   const s = doneScene(t);
-  writeFileSync(join(s.worktree, "dirty.txt"), "Keep me");
-  assert.match(startReportHelper(s).error, /uncommitted changes.*--state blocked/);
+  assert.match(startReportHelper(s, { header: { clean: false } }).error,
+    /uncommitted changes.*--state blocked/);
   assert.equal(existsSync(s.report), false);
   assert.deepEqual(s.retirement(), []);
 });
@@ -880,7 +880,7 @@ test("worker report helper ignores the repository's fsmonitor program", (t) => {
   assert.equal(existsSync(hit), false, "the helper must not run the configured fsmonitor");
 });
 
-test("worker report retirement disables configured and late Git clean filters", (t) => {
+test("worker report runs configured and late Git clean filters only in the worker", (t) => {
   const s = doneScene(t);
   const hit = join(s.root, "clean-filter-ran");
   const late = join(s.root, "late-filter-ran");
@@ -890,25 +890,104 @@ test("worker report retirement disables configured and late Git clean filters", 
   for (const file of files) writeFileSync(join(s.worktree, file), "# Tracked\n");
   git(s.worktree, "add", ".gitattributes", ...files);
   git(s.worktree, "commit", "-m", "track filtered files");
-  git(s.project, "config", "filter.report.clean", `touch "${hit}"; cat`);
+  const filter = (log) => `printf '%s\\n' "$REPORT_GIT_CONTEXT" >> "${log}"; cat`;
+  git(s.project, "config", "filter.report.clean", filter(hit));
   for (const file of files) utimesSync(join(s.worktree, file), 1, 1);
   exe(join(s.root, "bin", "git"), `#!/bin/sh
 for arg; do
   if [ "$arg" = status ]; then
     (
       unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE
-      "${gitBin}" -C "${s.project}" config filter.late.clean 'touch "${late}"; cat'
+      "${gitBin}" -C "${s.project}" config filter.late.clean "${filter(late)
+        .replace(/["$\\]/g, "\\$&")}"
     ) || exit 89
     break
   fi
 done
 exec "${gitBin}" "$@"
 `);
-  const r = s.done();
+  s.helperEnv({ REPORT_GIT_CONTEXT: "core" });
+  const r = s.done(s.input, { env: { REPORT_GIT_CONTEXT: "worker" } });
   assert.equal(r.code, 0, r.err);
   assert.equal(s.pane(), undefined);
-  assert.equal(existsSync(hit), false, "Git executed a configured clean filter");
-  assert.equal(existsSync(late), false, "Git executed a clean filter added during status startup");
+  for (const log of [hit, late]) {
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["worker", "worker"]);
+  }
+});
+
+test("worker done follows the worker's transforming Git filter", (t) => {
+  const s = doneScene(t);
+  const path = join(s.worktree, "filtered.txt");
+  const config = join(s.root, "worker.gitconfig");
+  writeFileSync(config, `[filter "report"]\n  clean = sed s/raw/stored/g\n`);
+  const env = { GIT_CONFIG_GLOBAL: config };
+  const workerGit = (...args) => execFileSync(gitBin, args, {
+    cwd: s.worktree, env: { ...s.env, ...env }, encoding: "utf8",
+  });
+  writeFileSync(join(s.worktree, ".gitattributes"), "filtered.txt filter=report\n");
+  writeFileSync(path, "raw\n");
+  workerGit("add", ".gitattributes", "filtered.txt");
+  workerGit("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "track filtered file");
+  // Make the committed blob's literal contents dirty by changing the worker's clean filter.
+  writeFileSync(config, `[filter "report"]\n  clean = sed -e s/raw/stored/g -e s/stored/index/g\n`);
+  writeFileSync(path, "stored\n");
+  utimesSync(path, 1, 1);
+  assert.match(workerGit("--no-optional-locks", "status", "--porcelain"), / M filtered.txt/);
+  const dirty = s.done(s.input, { env });
+  assert.match(dirty.err, /uncommitted changes/);
+  assert.deepEqual(s.retirement(), []);
+  assert.equal(existsSync(s.report), false);
+
+  writeFileSync(config, `[filter "report"]\n  clean = sed s/raw/stored/g\n`);
+  writeFileSync(path, "raw\n");
+  utimesSync(path, 1, 1);
+  assert.equal(workerGit("--no-optional-locks", "status", "--porcelain"), "");
+  const clean = s.done(s.input, { env });
+  assert.equal(clean.code, 0, clean.err);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.equal(s.pane(), undefined);
+});
+
+test("worker done checks for Git changes again after saving its report", (t) => {
+  const s = doneScene(t);
+  exe(join(s.root, "bin", "hc"), `#!/bin/sh
+if [ "$1" = send ]; then touch "${join(s.worktree, "late.txt")}"; fi
+exec "${process.execPath}" "${FAKE_HC}" "$@"
+`);
+  const r = s.done();
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /Report saved at .*\. The worktree has uncommitted changes/);
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(readdirSync(join(s.app, "automagik-herdr/locks")), []);
+});
+
+test("worker done refuses an undecodable gitlink hidden by Git status", (t) => {
+  const s = doneScene(t);
+  const nested = join(s.worktree, "nested");
+  mkdirSync(nested);
+  git(nested, "init", "-q");
+  writeFileSync(join(nested, "tracked"), "clean\n");
+  git(nested, "add", "tracked");
+  git(nested, "commit", "-qm", "nested");
+  const oid = git(nested, "rev-parse", "HEAD").trim();
+  const path = Buffer.concat([Buffer.from(nested), Buffer.from([0xff])]);
+  renameSync(nested, path);
+  try {
+    const entry = Buffer.concat([Buffer.from(`160000 ${oid}\tnested`), Buffer.from([0xff, 0])]);
+    execFileSync(gitBin, ["update-index", "-z", "--index-info"], { cwd: s.worktree, input: entry });
+    git(s.worktree, "commit", "-qm", "track gitlink");
+    git(s.worktree, "config", "diff.ignoreSubmodules", "all");
+    writeFileSync(Buffer.concat([path, Buffer.from("/tracked")]), "dirty\n");
+    assert.equal(git(s.worktree, "status", "--porcelain"), "");
+    const r = s.done();
+    assert.match(r.err, /uncommitted changes/);
+    assert.deepEqual(s.retirement(), []);
+    assert.equal(s.pane()?.state, "live");
+  } finally {
+    renameSync(path, nested);
+  }
 });
 
 test("worker report helper waits for acknowledgement before killing", (t) => {
@@ -1299,7 +1378,7 @@ test("worker report withdraws its receipt when preparation used up the deadline"
   const deadline = Date.now() + 120_000;
   const identity = ["fakecore0000", s.terminal, s.pane().created_ms, s.callerToken, deadline];
   const header = { state: "done", source: s.input, identity: "fixture",
-    bytes: 11, secret: s.secret };
+    bytes: 11, secret: s.secret, clean: true };
   const { ticket } = reportExec(s, "startWorkerRetirement", identity,
     Buffer.from(JSON.stringify(header) + "\n# Finished\n"));
   assert.ok(ticket);
@@ -1369,6 +1448,113 @@ test("worker report cleanup preserves receipts after a live holder misses heartb
   assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
   assert.deepEqual(readdirSync(dir).sort(), [lock, receipt]);
   assert.equal(readFileSync(join(dir, receipt), "utf8"), token);
+});
+
+test("worker report creation interrupted during write leaves no empty lock", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  const lock = join(dir, `worker-done-${s.terminal}-${s.pane().created_ms}.lock`);
+  const hook = join(s.root, "interrupt-lock-write.mjs");
+  writeFileSync(hook, `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const lock = ${JSON.stringify(lock)};
+const write = fs.writeFileSync;
+fs.writeFileSync = (path, data, options) => {
+  if (path === lock || (String(path).startsWith(lock + ".") && path.endsWith(".tmp"))) {
+    write(path, "", options);
+    process.kill(process.pid, "SIGKILL");
+  }
+  return write(path, data, options);
+};
+syncBuiltinESMExports();
+`);
+  s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${hook}` });
+  const interrupted = s.done();
+  assert.notEqual(interrupted.code, 0);
+  assert.ok(readdirSync(dir).some((name) => name.startsWith("worker-done-")),
+    "the process reached lock creation");
+  assert.equal(existsSync(lock), false, "an interrupted writer published an empty lock");
+  s.helperEnv();
+  const retry = s.done();
+  assert.equal(retry.code, 0, retry.err);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+});
+
+test("worker report reclaimers cannot move a newly acquired live lock", async (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, `worker-done-${s.terminal}-${s.pane().created_ms}.lock`);
+  const dead = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(dead.status, 0);
+  const staleToken = `${dead.pid} ${randomUUID()}`;
+  for (const path of [lock, lock + ".receipt"]) {
+    writeFileSync(path, staleToken);
+    utimesSync(path, 1, 1);
+  }
+  const paused = join(s.root, "reclaim-paused");
+  const competing = join(s.root, "reclaim-competing");
+  const release = join(s.root, "reclaim-release");
+  const replaced = join(s.root, "reclaim-moved-live");
+  const hook = join(s.root, "race-lock.mjs");
+  writeFileSync(hook, `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const [lock, stale, paused, competing, release, replaced] =
+  ${JSON.stringify([lock, staleToken, paused, competing, release, replaced])};
+const { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } = fs;
+const delay = new Int32Array(new SharedArrayBuffer(4));
+let first = false;
+fs.readFileSync = (path, ...args) => {
+  const value = readFileSync(path, ...args);
+  if (path === lock && value === stale && !existsSync(paused)) {
+    first = true;
+    writeFileSync(paused, "");
+    const end = Date.now() + 30_000;
+    while (!existsSync(release) && Date.now() < end) Atomics.wait(delay, 0, 0, 10);
+  }
+  return value;
+};
+function checkRemoval(path) {
+  if (!first || path !== lock) return;
+  let contents;
+  try { contents = readFileSync(lock, "utf8"); } catch {}
+  if (contents && contents !== stale && !contents.startsWith(process.pid + " ")) {
+    writeFileSync(replaced, contents);
+  }
+}
+fs.renameSync = (from, to) => {
+  if (!first && to === lock + ".claim" && existsSync(to)) writeFileSync(competing, "");
+  checkRemoval(from);
+  return renameSync(from, to);
+};
+fs.unlinkSync = (path) => { checkRemoval(path); return unlinkSync(path); };
+syncBuiltinESMExports();
+`);
+  const acquired = join(s.root, "reclaim-acquired");
+  writeFileSync(join(s.root, "gh-hook.sh"), `touch "${acquired}"; sleep 1\n`);
+  s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${hook}` });
+  const done = () => s.cliAsync(["worker", "done", "--report", s.input], { from: s.terminal });
+  const waitFor = async (...paths) => {
+    const deadline = Date.now() + 20_000;
+    while (!paths.some(existsSync) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(paths.some(existsSync), paths.join(" or "));
+  };
+  const first = done();
+  let second;
+  try {
+    await waitFor(paused);
+    second = done();
+    await waitFor(competing, acquired);
+  } finally {
+    writeFileSync(release, "");
+    await Promise.all([first, second]);
+  }
+  assert.equal(existsSync(replaced), false, "a reclaimer moved another helper's live lock");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
 });
 
 test("worker report watcher startup failure releases its lock and receipt", (t) => {
@@ -2134,8 +2320,12 @@ test("concurrent worker done calls keep one report and send one wake", async (t)
   const done = (file) => s.cliAsync(["worker", "done", "--report", file, "--json"],
     { from: s.terminal, env: { AM_HOME: s.amHome } });
   const results = await Promise.all([done(s.input), done(second)]);
-  assert.deepEqual(results.map((r) => r.code).sort(), [0, 2]);
-  const result = JSON.parse(results.find((r) => r.code === 0).out);
+  const [winner, loser] = results.sort((a, b) => a.code - b.code);
+  assert.equal(winner.code, 0, winner.err);
+  // With a slow confirmer, the second hand-in can exhaust its lock wait before the pane ends.
+  if (loser.code === 1) assert.match(loser.err, /this worker's report .* is held by another am/);
+  else assert.equal(loser.code, 2, loser.err);
+  const result = JSON.parse(winner.out);
   assert.equal(readFileSync(s.report, "utf8"), `${result.summary}\n`);
   const text = `[am] worker ${s.name} done · branch fix/report · report ${s.report}`
     + ` · ${result.summary}`;
