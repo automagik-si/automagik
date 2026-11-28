@@ -60,6 +60,8 @@ export function needsOwnerReminder(me) {
 export const HANDOFF_LINE = "When `am` asks for your handoff, write it to the path its message names "
   + "(what is in flight, what waits on whom, and your next three actions) and end your turn; you will be "
   + "restarted from that file.";
+const SELF_RESTART_LINE = "After delivering a task, write a Markdown handoff and run "
+  + "`am restart --self --handoff <file>`.";
 
 /** The handoff line only for a seat that has a context threshold (#1556). */
 const handoffLines = (self) => (restartAtOf(self) === null ? [] : [HANDOFF_LINE]);
@@ -216,7 +218,7 @@ export function briefingText({ self, file, members = [], lead, helpers = [], gua
   head.push(...workerLines(self, isGit), ...guardLines(self, guard), MESSAGE_LINE);
   const ownerQuestionIndex = ownPane ? head.length : -1;
   if (ownPane) head.push(OWNER_QUESTION_LINE);
-  head.push(liveLine(self.id), ...handoffLines(self));
+  head.push(liveLine(self.id), ...handoffLines(self), SELF_RESTART_LINE);
   const tail = [];
 
   if (lead) {
@@ -300,7 +302,7 @@ export function launchBriefingText({ self, file, agent = self?.agent ?? null, gu
   const showOwnerQuestion = OWNER_QUESTION_AGENTS.includes(agent) || (agent === "dsh-tui" && guard === true);
   const ownerQuestionIndex = showOwnerQuestion ? lines.length : -1;
   if (showOwnerQuestion) lines.push(OWNER_QUESTION_LINE);
-  lines.push(liveLine(self.id), restartLine(self.id), ...handoffLines(self));
+  lines.push(liveLine(self.id), restartLine(self.id), ...handoffLines(self), SELF_RESTART_LINE);
   const eff = self.kind === "member" || self.leadProject
     ? effectiveLead(file, self.id, { project, projects })
     : { lead: "", leadProject: null, leadBot: null, warning: null };

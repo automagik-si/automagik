@@ -487,6 +487,13 @@ kept there as a `send` warning: the seat is restarted and the pass exits 0, and 
 person to send by hand. A timer or the login service can run the pass; `--dry-run` prints the plan and touches
 nothing.
 
+**Restart yourself after delivering a task.** In your own bot pane, write a Markdown handoff
+in the pane's worktree or system temp folder and run `am restart --self --handoff <file>`.
+Use a regular file up to 64 KiB, modified within the last 15 minutes. Finish any live helpers
+or workers under the pane first. The watcher replaces the pane when idle and sends the handoff
+as the first message in a fresh conversation. Use `am restart --queued` to see the queue and
+failures, or `am restart --cancel <bot>` to cancel.
+
 **A seat on Claude Code's rate-limit dialog.** A running Claude Code seat blocked on Claude
 Code's rate-limit options dialog is reported as `rate-limited` by `am ls`, `am show` and the
 sidebar, with the reset time the dialog shows (the field is left out when it shows none). The

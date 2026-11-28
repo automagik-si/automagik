@@ -2182,6 +2182,7 @@ const OPTIONS = {
   report: { type: "string" }, state: { type: "string" },
   task: { type: "string" }, bot: { type: "string" }, move: { type: "boolean" },
   queued: { type: "boolean" }, cancel: { type: "boolean" }, "run-queued": { type: "string" },
+  self: { type: "boolean" }, handoff: { type: "string" },
   fresh: { type: "boolean" }, force: { type: "boolean" }, save: { type: "boolean" }, tree: { type: "boolean" }, "fresh-shared": { type: "boolean" },
   cwd: { type: "string" }, "expect-pane": { type: "string" },
   revive: { type: "boolean" }, boot: { type: "boolean" }, wait: { type: "string" }, "dry-run": { type: "boolean" }, last: { type: "boolean" },
@@ -2309,6 +2310,9 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 watcher checks for recovery and never answers the dialog.
   restart --queued [--project DIR] [--json]   List queued restarts (with a parked seat's wake time).
   restart --cancel <bot> [--project DIR] [--json]   Cancel a queued restart.
+  restart --self --handoff FILE  From your own bot pane, queue a fresh restart from FILE once idle.
+                                The handoff must be a recent .md file in its worktree or system
+                                temp folder. Finish the pane's live helpers and workers first.
   restart --due [--all] [--dry-run] [--json]   Restart from a handoff the seats whose Claude Code
                                 context is over their threshold (restartAt; a main bot defaults
                                 to 250000 tokens). Each due seat is asked to write its handoff to
@@ -7713,7 +7717,7 @@ async function attachMoved(bot, oldBinding, terminal, created_ms, key, beforeWri
     if (now && attachKey(now) === attachKey(oldBinding)) rows.push(closingRow(oldBinding, "detach", "start", "moved"));
     else if (now && (await holds(now))) return { lost: now.terminal };
     rows.push(attachRow({ event: "attach", bot: bot.id, project: key, terminal, core, created_ms, by: "start" }));
-    beforeWrite?.();
+    await beforeWrite?.();
     write(rows);
     return { lost: undefined, core };
   });
@@ -8237,10 +8241,12 @@ function readRestartQueue(dir = appHome()) {
   throw new CliError(`Can't read ${queuePath(dir)}: invalid restart queue`);
 }
 function saveRestartQueue(rows, dir) {
-  const file = queuePath(dir);
+  writePrivateFile(queuePath(dir), JSON.stringify(rows));
+}
+function writePrivateFile(file, bytes) {
   const tmp = `${file}.${process.pid}.${randomUUID()}`;
   try {
-    writeFileSync(tmp, JSON.stringify(rows), { mode: 0o600 });
+    writeFileSync(tmp, bytes, { mode: 0o600, flag: "wx" });
     chmodSync(tmp, 0o600);
     renameSync(tmp, file);
   } finally { try { unlinkSync(tmp); } catch {} }
@@ -8261,6 +8267,8 @@ const isPark = (row) => row.options?.rateLimit === true && !row.options?.handoff
 const hasEpisode = (row) => Boolean(row.episode || isPark(row));
 const sameSeat = (row, project, bot, pane, core) => row.project === project && row.botId === bot
   && row.terminal === pane.address && row.created_ms === pane.created_ms && (!row.core || row.core === core);
+const hasSelfHandoff = (rows, project, bot, pane, core) =>
+  rows.some((row) => row.selfHandoff && sameSeat(row, project, bot, pane, core));
 const paneIsBlocked = (pane) => pane?.status === "blocked" || pane?.status?.state === "blocked";
 
 /** No screen capture is treated as absent, just as pure callers without a capture are. */
@@ -8327,11 +8335,15 @@ async function queuedRestarts(opts, ref) {
         let stale = (e.core == null || e.core === await coreId())
           && (["gone", "finished"].includes(state.state) || (Number.isSafeInteger(state.get?.created_ms)
             && e.created_ms != null && state.get.created_ms !== e.created_ms));
-        if (!stale && !hasEpisode(e) && !e.wasHeld && e.watcher) {
+        if (!stale && !hasEpisode(e) && (!e.wasHeld || e.selfHandoff) && e.watcher) {
           const wState = await hcState(e.watcher);
           stale = ["gone", "finished"].includes(wState.state);
         }
         if (stale) {
+          if (e.selfHandoff) {
+            await noteHandoffFailure(e, "dropped", "The pane or its watcher ended before restart.",
+              e.handoffFile, { notify: false });
+          }
           await closeQueuedHold(e, "its pane ended", dir);
           await killQueuedWatcher(e);
           rows.splice(i, 1);
@@ -8397,6 +8409,88 @@ const HANDOFF_MAX_CHARS = 64 * 1024;
 const legacyHandoffPath = (botId, dir = appHome()) => join(dir, HANDOFF_DIR, `${botId}.md`);
 const handoffPathOf = (project, botId, dir = appHome()) =>
   join(dir, HANDOFF_DIR, createHash("sha256").update(project).digest("hex"), `${botId}.md`);
+
+const SELF_HANDOFF_AGE_MS = 15 * 60_000;
+const SELF_HANDOFF_MAX_BYTES = 64 * 1024;
+
+function selfHandoffTempRoot() {
+  const dir = resolvePath(tmpdir());
+  const real = realDir(dir);
+  const systemRoots = ["/tmp", "/var/tmp"];
+  if (process.platform === "darwin") systemRoots.push("/var/folders");
+  const canonicalRoots = systemRoots.map(realDir).filter(Boolean);
+  return canonicalRoots.some((root) => real === root || (real && insideReportRoot(real, root)))
+    ? dir : "/tmp";
+}
+
+function readSelfHandoff(file, roots, maxAge = Infinity) {
+  const path = resolvePath(file);
+  const refuse = (why) => new CliError(`Handoff ${JSON.stringify(file)} ${why}.`);
+  if (extname(path) !== ".md") throw refuse("must be a .md file");
+  const root = roots.find((dir) => insideReportRoot(path, dir));
+  if (!root) throw refuse("is outside the allowed roots");
+  try {
+    const info = lstatSync(path);
+    if (info.isSymbolicLink() || (info.isFile() && info.nlink !== 1)) throw refuse("uses a link");
+    const realRoot = realpathSync(root);
+    const real = realpathSync(path);
+    if (real !== join(realRoot, relativePath(root, path))) throw refuse("uses a link");
+    if (!info.isFile()) throw refuse("must be a regular file");
+    if (info.size > SELF_HANDOFF_MAX_BYTES) throw refuse("exceeds 64 KiB");
+    if (Date.now() - info.mtimeMs > maxAge) throw refuse("is older than 15 minutes");
+    const bytes = readBoundedFile(real, SELF_HANDOFF_MAX_BYTES, { noFollow: true });
+    if (reportFileIdentity(info) !== reportFileIdentity(lstatSync(path))
+        || realpathSync(path) !== real) throw refuse("changed while being read");
+    if (!bytes.toString("utf8").trim()) throw refuse("is empty");
+    return bytes;
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") throw refuse("is missing");
+    if (error.code === "ELOOP") throw refuse("uses a link");
+    if (error.code === "INVALID_BOUNDED_FILE") throw refuse("changed or exceeds 64 KiB");
+    throw refuse("could not be read");
+  }
+}
+
+function saveSelfHandoff(path, bytes, ownerHome) {
+  const home = realpathSync(ownerHome);
+  // Only the app home itself may be reached through an alias.
+  for (const part of ["automagik-herdr", HANDOFF_DIR, dirname(relativePath(ownerHome, path))]) {
+    const dir = join(home, part);
+    try { mkdirSync(dir, { mode: 0o700 }); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    if (!lstatSync(dir).isDirectory()) {
+      throw new CliError(`Handoff folder ${dir} is not a regular directory.`);
+    }
+  }
+  const before = lstatSync(path, { throwIfNoEntry: false });
+  if (before && (!before.isFile() || before.nlink !== 1)) {
+    throw new CliError(`Handoff destination ${path} is not a regular unlinked file.`);
+  }
+  writePrivateFile(path, bytes);
+}
+
+async function selfRestartHelperRefusal(terminal) {
+  const reply = await hcJson(["ls", "--all"]);
+  if (!Array.isArray(reply) && !Array.isArray(reply?.terminals)) {
+    throw new CliError("Could not verify the pane's helpers and workers.");
+  }
+  const byParent = Map.groupBy(rowsOf(reply), (row) => row?.parent);
+  const seen = new Set([terminal]);
+  const pending = [terminal];
+  const live = [];
+  for (const parent of pending) {
+    for (const child of byParent.get(parent) ?? []) {
+      if (!child.address) throw new CliError("Could not verify the pane's helpers and workers.");
+      if (seen.has(child.address)) continue;
+      seen.add(child.address);
+      pending.push(child.address);
+      if (child.state !== "finished") live.push(child.address);
+    }
+  }
+  if (!live.length) return null;
+  return `${terminal} has live helpers or workers: ${live.join(", ")}. Finish them first.`;
+}
 
 /** What the seat is asked to write (#1556): the handoff's three parts, then end the turn. */
 const handoffRequestText = (bot, path) => `Context handoff for ${bot.name} (${bot.id}): your context is over its restart threshold. `
@@ -8661,9 +8755,10 @@ async function runQueuedRestart(opts) {
   const parkPollMs = Math.max(10, envMs("AUTOMAGIK_HERDR_RATE_LIMIT_POLL_MS", 60_000));
   let helperBlockedSince = null;
   let handoff = false, handoffFile = null;
-  let dropped = false;
+  let dropped = false, claimedSelfHandoff = false;
+  const sameKind = (row) => row && row.selfHandoff === entry?.selfHandoff;
   const drop = (why) => editRestartQueue(async rows => {
-    const i = rows.findIndex(owns);
+    const i = rows.findIndex(e => owns(e) && sameKind(e));
     if (i < 0) return;
     if (why) await closeQueuedHold(rows[i], why, dir);
     rows.splice(i, 1);
@@ -8678,7 +8773,7 @@ async function runQueuedRestart(opts) {
       const wake = hasEpisode(entry) ? Date.parse(entry.wake_at) : NaN;
       const deadline = Math.max(began + maxMs, Number.isFinite(wake) ? wake + 120_000 : 0);
       if (Date.now() >= deadline && !entry.handoffAsk) {
-        if (handoff && !entry.wasHeld && !hasEpisode(entry)) {
+        if (handoff && (!entry.wasHeld || entry.selfHandoff) && !hasEpisode(entry)) {
           await noteHandoffFailure(entry, "dropped", `${entry.botName}: its queued handoff restart waited `
             + `${Math.round(maxMs / 1000)}s without the seat becoming idle, so it was dropped.`, handoffFile);
         }
@@ -8749,21 +8844,25 @@ async function runQueuedRestart(opts) {
       // The watcher's own helper check: a live helper is waited out before cmdRestart is asked.
       let helpers = [];
       try {
-        if (idle) helpers = await helpersOf(entry.terminal, { strict: Boolean(entry.options?.tree) });
+        if (idle && !entry.selfHandoff) {
+          helpers = await helpersOf(entry.terminal, { strict: Boolean(entry.options?.tree) });
+        }
       } catch (error) {
         if (!entry.wasHeld) throw error;
         await sleep(Math.min(parkPollMs, 2000));
         continue;
       }
-      let helperRefusal = idle
-        ? restartRefusal({ name: entry.botName, old: { ...state.get, status: { state: "idle" } }, helpers,
-          force: false, tree: entry.options?.tree })
-        : null;
-      if (idle && !helperRefusal && handoff && !entry.handoffAsk) {
+      let helperRefusal = null;
+      if (idle) {
+        helperRefusal = entry.selfHandoff ? await selfRestartHelperRefusal(entry.terminal)
+          : restartRefusal({ name: entry.botName, old: { ...state.get, status: { state: "idle" } },
+            helpers, force: false, tree: entry.options?.tree });
+      }
+      if (idle && !helperRefusal && handoff && !entry.handoffAsk && !entry.selfHandoff) {
         await checkDueLogins(entry.project, entry.botId, entry);
         const result = await editRestartQueue(async rows => {
           const live = rows.find(owns);
-          if (!live || hasEpisode(live) || live.handoffAsk) return null;
+          if (!live || hasEpisode(live) || live.handoffAsk || live.selfHandoff) return null;
           const why = handoffRefusal(handoffFile) ?? clearHandoff(handoffFile);
           if (why) throw new CliError(`${entry.botName}: ${why}, so it was not asked and was not restarted; `
             + `the seat still runs in ${entry.terminal}.`, 1, { refused: "handoff", terminal: entry.terminal, handoffKind: "refused" });
@@ -8815,16 +8914,19 @@ async function runQueuedRestart(opts) {
       if (idle && !helperRefusal) {
         // The handoff has to be there and readable BEFORE anything starts: an empty or missing
         // file refuses here, with the seat still running, never a fresh conversation with nothing.
-        const handoffText = handoff ? readHandoff(handoffFile) : null;
-        if (handoff && !handoffText) {
+        const handoffText = handoff && !entry.selfHandoff ? readHandoff(handoffFile) : null;
+        if (handoff && !entry.selfHandoff && !handoffText) {
           await drop();
+          if (!dropped && current()?.selfHandoff) continue;
           throw new CliError(`${entry.botName}: ${handoffFile} is missing or empty, so it was not restarted; `
             + `the seat still runs in ${entry.terminal}.`, 1, { refused: "handoff", terminal: entry.terminal, handoffKind: "refused" });
         }
         const saved = Object.fromEntries(Object.entries(entry.options ?? {}).filter(([, value]) => value !== null));
         const callOpts = { ...saved, "fresh-shared": saved.freshShared, project: entry.project, force: false,
           json: handoff ? true : opts.json, _queuedTarget: entry };
-        const result = await cmdRestart(callOpts, [entry.botId]);
+        let result;
+        try { result = await cmdRestart(callOpts, [entry.botId]); }
+        finally { claimedSelfHandoff = Boolean(callOpts._handoffText); }
         if (result !== RETRY_QUEUED) {
           if (!handoff) return result;
           if (result === PRINTED) {
@@ -8844,7 +8946,7 @@ async function runQueuedRestart(opts) {
           }
           const terminal = typeof result === "object" && result ? result.terminal : null;
           const warning = terminal
-            ? await sendHandoffMessage(terminal, handoffText, handoffFile)
+            ? await sendHandoffMessage(terminal, callOpts._handoffText ?? handoffText, handoffFile)
             : `${handoffFile} wasn't sent: the restart gave no new terminal; read it by hand.`;
           if (warning) {
             report([warning]);
@@ -8861,8 +8963,10 @@ async function runQueuedRestart(opts) {
       const blockedByHelpers = Boolean(helperRefusal);
       if (blockedByHelpers) {
         helperBlockedSince ??= Date.now();
-        if (!entry.wasHeld && Date.now() - helperBlockedSince >= helperMaxMs) {
+        const canDrop = !entry.wasHeld || entry.selfHandoff;
+        if (canDrop && Date.now() - helperBlockedSince >= helperMaxMs) {
           await drop(); // out of the queue before the person hears why
+          if (!dropped && current()?.selfHandoff) continue;
           if (isPaneIdle(state.get, screen)) {
             try { await sendAutomatically(entry.terminal, `${entry.botName}: queued restart refused — ${helperRefusal}`); } catch {}
           }
@@ -8888,7 +8992,7 @@ async function runQueuedRestart(opts) {
   } catch (e) {
     // #1556: a detached watcher's stderr dies with its --rm pane, so a failed or dropped
     // handoff is kept under the app home and the project's main bot is told before it exits.
-    if (handoff && (dropped || current())) {
+    if (handoff && (dropped || claimedSelfHandoff || sameKind(current()))) {
       const kind = e?.detail?.handoffKind ?? (e instanceof CliError ? "refused" : "dropped");
       await noteHandoffFailure(entry, kind, e?.message ?? String(e), handoffFile);
     }
@@ -8896,10 +9000,10 @@ async function runQueuedRestart(opts) {
   } finally {
     // An expired or failed watcher releases only its invocation. A sweep can reattach it.
     await editRestartQueue(rows => {
-      const i = rows.findIndex(owns);
+      const i = rows.findIndex(e => owns(e) && sameKind(e));
       if (i < 0) return;
       const row = rows[i];
-      if (hasEpisode(row) || row.wasHeld) {
+      if (hasEpisode(row) || row.wasHeld && !row.selfHandoff) {
         row.watcher = null;
         // Invalidate the old process immediately, even before the new watcher exists.
         row.invocation = randomUUID();
@@ -9032,6 +9136,13 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
   const entry = await editRestartQueue(async (rows) => {
     botLogin(plan.argv, { agent: plan.agent, readOnly: true });
     checkHelperLogins(helpers);
+    const self = opts._selfHandoff;
+    const selfFile = self ? handoffPathOf(key, bot.id, ownerHome) : null;
+    if (self) {
+      const why = await selfRestartHelperRefusal(old.address);
+      if (why) throw new CliError(why);
+      saveSelfHandoff(selfFile, self, ownerHome);
+    }
     const i = rows.findIndex((row) => row.project === key && row.botId === bot.id);
     const previous = rows[i];
     const options = { fresh: Boolean(opts.fresh), agent: opts.agent ?? null,
@@ -9042,7 +9153,9 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
     let e;
     if (previous && sameSeat(previous, key, bot.id, old, core) && (hasEpisode(previous) || opts.handoff)) {
       e = previous;
-      if (!e.options?.handoff || opts._handoffAsk) e.options = options;
+      if (self || (!e.selfHandoff && (!e.options?.handoff || opts._handoffAsk))) {
+        e.options = options;
+      }
       if (e.options.handoff) e.handoffFile ??= opts._handoffFile ?? handoffPathOf(key, bot.id, ownerHome);
     } else {
       if (previous) {
@@ -9057,7 +9170,14 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
     }
     e.ownerHome ??= ownerHome;
     e.core ??= core;
-    if (opts._handoffAsk) {
+    if (self) {
+      e.selfHandoff = true;
+      e.handoffFile = selfFile;
+      e.ownerHome = ownerHome;
+      if (!hasEpisode(e)) e.reason = "self";
+      delete e.handoffAsk;
+    }
+    if (opts._handoffAsk && !e.selfHandoff) {
       e.handoffAsk = { ...opts._handoffAsk,
         ...(opts._holdForScreen || hasEpisode(e) ? { pausedAt: Date.now() } : {}) };
     }
@@ -9069,16 +9189,25 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
         if (current) await openQueuedHold(rows, e, { ...current, resets_at: rate.resets_at ?? current.resets_at }, dir);
       }
     }
-    if (hasEpisode(e) || opts._holdForScreen || opts._handoffAsk) e.wasHeld = true;
+    if (hasEpisode(e) || opts._holdForScreen || (opts._handoffAsk && !e.selfHandoff)) {
+      e.wasHeld = true;
+    }
     const error = await ensureQueueWatcher(rows, e, dir);
-    if (error && !hasEpisode(e) && !e.wasHeld) {
+    const retained = hasEpisode(e) || (!self && e.wasHeld);
+    if (error && !retained) {
       rows.splice(rows.indexOf(e), 1);
       saveRestartQueue(rows, dir);
       throw new CliError(`Could not queue ${bot.name}'s restart: ${error}`);
     }
+    if (error && self) {
+      throw new CliError(`Could not start ${bot.name}'s restart watcher: ${error}`);
+    }
     if (error) report([`${bot.name}: the hold was kept, but its watcher could not start (${error}). A later sweep will retry.`]);
     return e;
   }, dir);
+  if (opts._selfHandoff) {
+    return `${bot.name}: restart queued for ${old.address}. The pane is replaced when idle.`;
+  }
   if (opts.json) return { id: bot.id, queued: true, terminal: old.address, reason: entry.reason, dialog,
     ...(entry.episode ? { episode: entry.episode } : {}),
     ...(entry.wake_at ? { wake_at: entry.wake_at } : {}), ...(entry.resets_at ? { resets_at: entry.resets_at } : {}),
@@ -9665,16 +9794,22 @@ async function restartDuePass(opts, keys, dry) {
         continue;
       }
       await checkDueLogins(r.key, r.bot.id, r);
-      // Empty before asking: only what the seat writes for THIS request can be sent (#1556).
-      const cleared = clearHandoff(path);
-      if (cleared) {
-        await refuse(`${cleared}; it was not asked for a handoff and was not restarted.`);
+      // The bot may have queued its own handoff since this pass measured the seat.
+      const ask = await editRestartQueue(async (rows) => {
+        if (hasSelfHandoff(rows, r.key, r.bot.id, now.get, view.core)) return null;
+        const cleared = clearHandoff(path);
+        if (cleared) return { cleared };
+        const since = Date.now();
+        const sent = await sendAutomatically(r.terminal, handoffRequestText(r.bot, path),
+          hc, { terminal: r.terminal, created_ms: r.created_ms });
+        return { since, sent };
+      }, r.queueHome);
+      if (!ask) continue;
+      if (ask.cleared) {
+        await refuse(`${ask.cleared}; it was not asked for a handoff and was not restarted.`);
         continue;
       }
-      // Ask now, then wait for a file written after the ask and an idle seat.
-      const since = Date.now();
-      const sent = await sendAutomatically(r.terminal, handoffRequestText(r.bot, path),
-        hc, { terminal: r.terminal, created_ms: r.created_ms });
+      const { since, sent } = ask;
       if (sent.held) {
         const pane = await paneNow(r.terminal);
         if (pane.get?.created_ms !== r.created_ms) continue;
@@ -9704,6 +9839,7 @@ async function restartDuePass(opts, keys, dry) {
         continue;
       }
       const pending = locateQueue(r.key, r.bot.id, now.get, view.core, r.ownerHome).entry;
+      if (pending?.selfHandoff) continue;
       if (pending && hasEpisode(pending)) {
         const pane = await paneNow(r.terminal);
         if (pane.get?.created_ms !== r.created_ms) continue;
@@ -9714,6 +9850,7 @@ async function restartDuePass(opts, keys, dry) {
         _ownerHome: r.ownerHome, _queueHome: r.queueHome, _handoffFile: path,
         _handoffAsk: { since, expiresAt: since + HANDOFF_WAIT_MS }, contextTokens: r.tokens, restartAt: r.threshold,
         _targetPin: r }, [r.bot.id]);
+      if (result === RETRY_QUEUED) continue;
       if (result === PRINTED) {
         say.push(`${r.bot.name}: restarted in place from ${path}.`);
         restarted.push({ id: r.bot.id, name: r.bot.name, terminal: null, handoff: path });
@@ -10359,7 +10496,54 @@ async function shownLinkedObservation(project, bot, want) {
   return observed;
 }
 
-async function cmdRestart(opts, [ref], _warnedRelabels, repairCliLinks) {
+async function cmdRestartSelf(opts, refs) {
+  const invalid = Object.keys(opts).find((flag) => !["self", "handoff"].includes(flag));
+  if (refs.length || invalid || !opts.handoff) {
+    const why = refs.length ? "takes no bot name"
+      : invalid ? `takes no --${invalid}` : "needs --handoff FILE";
+    throw new CliError(`restart --self ${why}.`, 2);
+  }
+  const terminal = process.env.HC_TERMINAL_ID;
+  const refuse = () => new CliError("restart --self needs to run inside a pane bound to a bot.");
+  if (!isHcTerminalId(terminal)) throw refuse();
+  const core = await coreId();
+  await pinIdentityCore();
+  const pane = await checkedPane(terminal);
+  if (!pane || !Number.isSafeInteger(pane.pid) || pane.pid <= 1
+      || !descendsFrom(await liveProcesses(), process.pid, pane.pid)) throw refuse();
+
+  const paneProject = pane.cwd ? await keyOf(pane.cwd) : await commandKeyOf({});
+  const homes = [appHome()];
+  if (!process.env.HERDR_APP_HOME) {
+    const carried = paneLaunchEnv(pane)?.get("HERDR_APP_HOME");
+    if (carried && isAbsolute(carried) && !sameHome(carried, homes[0])) homes.push(carried);
+    const projectHome = projectAppHomeOf(paneProject);
+    if (!homes.some((dir) => sameHome(dir, projectHome))) homes.push(projectHome);
+  }
+  const identity = attachKey({ core, terminal, created_ms: pane.created_ms });
+  const bindings = homes.flatMap((home) => {
+    const binding = foldAttach(readAttachFile(attachPath(home)) ?? []).byKey.get(identity);
+    return binding && !binding.machine ? [{ home, binding }] : [];
+  });
+  if (!bindings.length) throw refuse();
+  const [{ home, binding }] = bindings;
+  const project = binding.project ?? paneProject;
+  if (bindings.some((row) => row.binding.bot !== binding.bot
+      || (row.binding.project ?? paneProject) !== project)) {
+    throw new CliError(`${terminal} has conflicting bot attachments in its app homes.`);
+  }
+  const worktree = (pane.cwd && await writeFolderOf(pane.cwd, git)) || project;
+  const roots = [worktree, selfHandoffTempRoot()];
+  const bytes = readSelfHandoff(opts.handoff, roots, SELF_HANDOFF_AGE_MS);
+  const pin = { core, terminal, created_ms: binding.created_ms, ownerHome: home };
+  const queue = locateQueue(project, binding.bot, pane, core, home);
+  return cmdRestart({ project, fresh: true, handoff: true,
+    _selfHandoff: bytes, _targetPin: pin, _queueHome: queue.dir }, [binding.bot]);
+}
+
+async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
+  if (opts.self) return cmdRestartSelf(opts, rest);
+  const [ref] = rest;
   if (opts.machine !== undefined && process.env.HC_TERMINAL_ID) {
     refuseLinkedCaller(opts.machine, "Linked restarts from an HC terminal do not preserve its return route.");
   }
@@ -10405,7 +10589,7 @@ async function cmdRestart(opts, [ref], _warnedRelabels, repairCliLinks) {
     const agent = opts.agent === undefined ? bot.agent : resolveAgent(opts.agent, agents);
     refuseLinkedLogin(agents[agent]?.run, agent, opts.tree);
   }
-  warnProject(project, bot.id);
+  if (!opts._selfHandoff) warnProject(project, bot.id);
   const why = startRefusal(file, bot.id);
   if (why) throw new CliError(why);
   // #1432: a bot whose live pane is on a holder restarts there, through the machine path.
@@ -10537,6 +10721,15 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   const bare = Boolean(opts.revive && old && isBareShell(old));
   if (bare) old = { ...old, status: null };
   const screen = old && !bare ? await readScreenText(old.address) : null;
+  const selfHandoff = opts._selfHandoff || opts._queuedTarget?.selfHandoff;
+  if (old && selfHandoff) {
+    const why = await selfRestartHelperRefusal(old.address);
+    if (why) {
+      if (!opts._queuedTarget) throw new CliError(why);
+      opts._queuedRefusal = why;
+      return RETRY_QUEUED;
+    }
+  }
   const listed = old ? rowsOf(await hcJson(["ls"])) : [];
   const observed = new Map();
   const helpers = old ? await helpersOf(old.address, { strict: Boolean(opts.tree), listed, observed }) : [];
@@ -10616,7 +10809,8 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     newSession: newSessionId(),
   };
   let plan = restartPlan(planned);
-  const shouldQueue = old && (opts._queueDue || (!opts.force && !isPaneIdle(old, screen)
+  const shouldQueue = old && (opts._selfHandoff || opts._queueDue
+    || (!opts.force && !isPaneIdle(old, screen)
     && (["working", "blocked"].includes(old.status?.state) || pendingDialog(screen) || rateLimitDialog(screen))));
   if (shouldQueue && !(opts.tree && loginPolicyActive(process.env))) {
     await recheck(plan);
@@ -10705,8 +10899,18 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     seat = await editRestartQueue(async rows => {
       const i = rows.findIndex(e => e.id === targetRow.id && e.invocation === targetRow.invocation);
       if (i < 0) return PRINTED;
-      if (hasEpisode(rows[i])) return RETRY_QUEUED;
-      if (!rows[i].wasHeld) {
+      const entry = rows[i];
+      if (hasEpisode(entry) || entry.selfHandoff !== targetRow.selfHandoff) return RETRY_QUEUED;
+      if (entry.selfHandoff) {
+        const now = await paneNow(entry.terminal);
+        if (now.state === "unknown") return RETRY_QUEUED;
+        if (!sameLivePane(now.get, entry.terminal, entry.created_ms)) return PRINTED;
+        if (!now.idle) return RETRY_QUEUED;
+        opts._queuedRefusal = await selfRestartHelperRefusal(entry.terminal);
+        if (opts._queuedRefusal) return RETRY_QUEUED;
+        opts._handoffText = readSelfHandoff(entry.handoffFile, [entry.ownerHome]).toString("utf8");
+      }
+      if (!entry.wasHeld && !entry.selfHandoff) {
         rows.splice(i, 1);
         return true;
       }
@@ -10716,6 +10920,12 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     }, opts._queueHome);
     if (seat === PRINTED || seat === RETRY_QUEUED) return seat;
     if (seat === true) seat = await launch();
+  } else if (old && opts._handoffAsk && opts._targetPin) {
+    seat = await editRestartQueue(async (rows) => {
+      if (hasSelfHandoff(rows, key, bot.id, old, held.binding.core)) return RETRY_QUEUED;
+      return launch();
+    }, opts._queueHome);
+    if (seat === RETRY_QUEUED) return seat;
   } else {
     seat = await launch();
   }
@@ -10817,7 +11027,14 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     let moved;
     // Check after taking the attachment lock, before the old binding can move. A refusal
     // ends the replacement alone, just as when its agent failed to come up.
-    const beforeMove = managedTree ? () => checkHelperLogins(plans) : undefined;
+    const beforeMove = selfHandoff ? async () => {
+      const why = await selfRestartHelperRefusal(old.address);
+      if (why) throw new CliError(why);
+      const now = await paneNow(old.address);
+      if (!sameLivePane(now.get, old.address, old.created_ms) || !now.idle) {
+        throw new CliError(`${old.address} could no longer be confirmed idle.`);
+      }
+    } : managedTree ? () => checkHelperLogins(plans) : undefined;
     try {
       if (!Number.isSafeInteger(created)) throw new CliError(`hc get gave no created_ms for ${seat.terminal}`);
       moved = target.adopted
@@ -13168,33 +13385,38 @@ async function finishWorkerReport(core, address, created, request, accept, say) 
   } finally { stop(); dropLock(lock, token); }
 }
 
-export async function workerCallerProven(terminalPid, token, helperPid) {
-  if (terminalPid === 1 || terminalPid === helperPid) return false;
+async function liveProcesses() {
   // Both Linux and macOS ps support these columns. Use the host's ps with untruncated argv.
   const columns = ["-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "command="];
   const result = await runProgram("/bin/ps", ["-axww", ...columns], { timeout: 5000 });
-  if (result.code !== 0) return false;
-  const parents = new Map();
-  const candidates = [];
+  const processes = new Map();
+  if (result.code !== 0) return processes;
   for (const line of result.stdout.split("\n")) {
     const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
     if (!row || /^[ZX]/.test(row[3])) continue;
-    const pid = Number(row[1]);
-    parents.set(pid, Number(row[2]));
-    if (row[4].trimEnd().split(/\s+/).at(-1) === token) candidates.push(pid);
+    processes.set(Number(row[1]), { parent: Number(row[2]), command: row[4] });
   }
-  if (!parents.has(terminalPid)) return false;
-  const hasTerminalAncestor = (pid) => {
-    const seen = new Set([pid]);
-    let parent = parents.get(pid);
-    while (parent && !seen.has(parent)) {
-      if (parent === terminalPid) return true;
-      seen.add(parent);
-      parent = parents.get(parent);
-    }
-    return false;
-  };
-  return !hasTerminalAncestor(helperPid) && candidates.some(hasTerminalAncestor);
+  return processes;
+}
+
+function descendsFrom(processes, pid, ancestor) {
+  if (!processes.has(ancestor)) return false;
+  const seen = new Set([pid]);
+  let parent = processes.get(pid)?.parent;
+  while (parent && !seen.has(parent)) {
+    if (parent === ancestor) return true;
+    seen.add(parent);
+    parent = processes.get(parent)?.parent;
+  }
+  return false;
+}
+
+export async function workerCallerProven(terminalPid, token, helperPid) {
+  if (terminalPid === 1 || terminalPid === helperPid) return false;
+  const processes = await liveProcesses();
+  if (descendsFrom(processes, helperPid, terminalPid)) return false;
+  return [...processes].some(([pid, { command }]) =>
+    command.trimEnd().split(/\s+/).at(-1) === token && descendsFrom(processes, pid, terminalPid));
 }
 
 async function proveWorkerCaller(core, terminal, created, token) {
@@ -16587,6 +16809,11 @@ async function dispatch(argv, io) {
   }
   const { values: opts, positionals, tokens } = parsed;
   const [command, ...rest] = positionals;
+  if ((opts.self !== undefined && command !== "restart")
+      || (opts.handoff !== undefined && !opts.self)) {
+    report(["--self and --handoff FILE go with am restart --self only."]);
+    return 2;
+  }
   if (opts.confirm !== undefined) {
     if (command !== "proxy" || rest[0] !== "approve" || opts.help || opts.version) {
       report([CONFIRM_USAGE]);
@@ -16626,7 +16853,8 @@ async function dispatch(argv, io) {
     return 2;
   }
   if (opts["app-home"] && !linkedInstall) { report(["--app-home is only for machines install."]); return 2; }
-  const callerAction = process.env.HC_TERMINAL_ID && (command === "start" || command === "restart");
+  const callerAction = opts.self
+    || (process.env.HC_TERMINAL_ID && (command === "start" || command === "restart"));
   if (command !== "main" && !linkedInstall) {
     if (opts["old-lead"] !== undefined) { report(["--old-lead is only for main."]); return 2; }
     // The accounts read is read-only on every machine (RFC 0043), so it repairs nothing either;
@@ -16654,13 +16882,17 @@ async function dispatch(argv, io) {
   workerTransportOnce = coreOnce = machinesOnce = viewOnce = discoveredCoreSocket = pinnedCoreSocket = null;
   try {
     if (command === "main") checkMainArgs(rest, tokens);
-    if (NEEDS_BOT.has(command) && !rest[0] && !(command === "restart" && (opts.queued || opts["run-queued"] || opts.due))) throw new CliError(`${command} needs a bot (its id or name).`, 2);
+    const restartWithoutBot = command === "restart"
+      && (opts.queued || opts["run-queued"] || opts.due || opts.self);
+    if (NEEDS_BOT.has(command) && !rest[0] && !restartWithoutBot) {
+      throw new CliError(`${command} needs a bot (its id or name).`, 2);
+    }
     if (opts.machine !== undefined && !ON_MACHINE.has(command)) {
       throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, create, edit, main, rm, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
     }
     exitAfter.code = 0;
     // Tidy is this computer's window and labels: never after a command on a linked machine.
-    const tidy = !preview && TIDIES.has(command) && opts.machine === undefined;
+    const tidy = !preview && !opts.self && TIDIES.has(command) && opts.machine === undefined;
     const warnedRelabels = tidy && (command === "start" || command === "attach") ? new Set() : undefined;
     const skipRelabels = tidy && command === "attach" ? new Set() : undefined;
     const out = command === "proxy" ? await run(opts, rest, io)
