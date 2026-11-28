@@ -153,13 +153,20 @@ export const ALLOWLIST = [
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(lock)", 1, "the CLI's own files: .herdr/bots.json in a project, its lock and temp files beside them"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(source)", 1,
     "a copied, untracked worker report in its worktree, outside Herdr's mods/ and layouts/"],
-  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(receiptPath)", 1,
-    "the one private worker receipt created by this hand-over under the app home's locks folder"],
+  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(receipt)", 1,
+    "the worker hand-over receipt under <app home>/automagik-herdr/locks, consumed once"],
+  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(resultPath)", 1,
+    "the private watcher result under <app home>/automagik-herdr/locks, once both ends open it"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(old)", 1,
     "an expired Markdown file in the worker's reports directory, outside mods/ and layouts/"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(temp)", 1,
     "the temporary project marker in am's checked projects directory, outside mods/ and layouts/"],
-  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(path)", 5, "the CLI's own files: .herdr/bots.json, its lock and temp files, and the failed refresh's own Antigravity cache temp file under <app home>/automagik-herdr/ (#809); and RFC 0043 delivery 2's own private preview and request files under <app home>/automagik-herdr/accounts-previews and <app home>/data/am-quota/plan-requests, expired, stale or committed"],
+  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(path)", 6,
+    "the CLI's .herdr/bots.json, lock and temp files, and Antigravity cache temp file (#809), "
+    + "under <app home>/automagik-herdr/ where applicable. RFC 0043's own expired, stale or "
+    + "committed previews and requests in automagik-herdr/accounts-previews and "
+    + "data/am-quota/plan-requests. A private worker watcher result under "
+    + "<app home>/automagik-herdr/locks when the watcher does not consume it"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(owner)", 1, "an owner file in an Accounts lock removed only after the recorded process is proved gone"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "rmdirSync(path)", 1, "an empty Accounts lock directory, beside the plan or the Claude login record"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(staged)", 1, "the Accounts lock's staged owner file removed when its creation fails"],

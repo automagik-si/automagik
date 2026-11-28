@@ -17,7 +17,7 @@
 // state.connectBefore: raw lines printed before any answer (a notification, a broken line);
 // state.connectAnswer: a raw line printed in place of every answer.
 import net from "node:net";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { appendLine, readJsonLines } from "./log-lines.mjs";
 
@@ -373,6 +373,20 @@ switch (words[0]) {
       else if (words[i] === "--keep") keep = true;
     }
     const given = words.slice(words[i] === "--" ? i + 1 : i);
+    if (state.localExec && given.at(-2)?.includes("import { runWorkerReportRetirement }")) {
+      if (!noParent || !words.includes("--bg") || !words.includes("--rm")) {
+        fail("report retirement must run independently and remove its own pane");
+      }
+      // The fixture's terminal layer owns this run outside the exec's descendant tracking.
+      delete process.env.HC_FAKE_EXEC_CHILD;
+      const child = spawn(given[0], given.slice(1), {
+        detached: true, stdio: "ignore",
+        env: { ...process.env, ...state.localExec.env, HC_FAKE_EXEC_CHILD: undefined },
+      });
+      child.unref();
+      out({ address: "report-watcher" });
+      break;
+    }
     // A template (no `--`, a name state.templates lists): hc runs its command through sh -c
     // and types the task in as the first message; its foreground is the command's program.
     const template = words[i] !== "--" ? (state.templates ?? []).find((x) => x.name === given[0]) ?? null : null;

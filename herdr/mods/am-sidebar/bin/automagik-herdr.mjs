@@ -12817,7 +12817,6 @@ const WORKER_REPORT_BYTES = 64 * 1024;
 const WORKER_REPORT_AGE_MS = 30 * 24 * 60 * 60_000;
 const WORKER_REPORT_HEADER_BYTES = 32 * 1024;
 const WORKER_REPORT_EXEC_SECONDS = 120;
-const WORKER_REPORT_ACK_MS = 15_000;
 const WORKER_DONE_FALLBACK = "Its bot can use am worker kill <pane>.";
 const workerDoneRefusal = () => new CliError(
   `Only a verified am worker can finish its own pane. ${WORKER_DONE_FALLBACK}`, 2);
@@ -12828,6 +12827,7 @@ const workerReportError = (error) => ({
   error: workerReportText(error?.message ?? error),
   code: error instanceof CliError ? error.code : 1,
 });
+const isWorkerReportToken = (token) => typeof token === "string" && /^[a-f0-9-]{36}$/.test(token);
 
 async function workerDoneCore() {
   const { HC_TERMINAL_ID: terminal, HC_TERMINAL_SOCKET: endpoint, HC_SOCKET: socketPath } =
@@ -13066,15 +13066,14 @@ async function workerReportLead({ row, bindings, pane }, core) {
   return lead.address;
 }
 
-async function finishWorkerReport(core, address, created, request, accept, say) {
+async function prepareWorkerReport(core, address, created, callerToken, request) {
   if (await freshCoreId() !== core) throw workerDoneRefusal();
   const { pane: { name } } = await workerDonePane(core, address, created);
-  const lockDir = workerReportLockDir();
-  ensurePrivateStateDir(lockDir);
-  const lock = join(lockDir, `worker-done-${address}-${created}.lock`);
+  const lock = workerReportLock(address, created);
+  ensurePrivateStateDir(dirname(lock));
   const token = await takeLockAsync(lock, LOCK_WAIT, "this worker's report");
   const stop = keepFresh(lock, token);
-  let saved;
+  let saved, handedOver = false;
   try {
     const context = await workerDonePane(core, address, created);
     const { row } = context;
@@ -13088,10 +13087,6 @@ async function finishWorkerReport(core, address, created, request, accept, say) 
         || context.pane.name !== name) {
       throw new CliError("Couldn't verify the worker's report filename. Nothing was ended.");
     }
-    const listed = await hcTerminals(false);
-    if (!listed) throw new CliError("Couldn't check the worker's helpers.");
-    const children = await readRetirementChildren(address, listed, undefined,
-      { workerOf: row.botId, core });
     const pr = await workerReportPr(row.branch, worktree);
     const lead = await workerReportLead(context, core);
     if (await freshCoreId() !== core) throw workerDoneRefusal();
@@ -13132,21 +13127,23 @@ async function finishWorkerReport(core, address, created, request, accept, say) 
       : `The lead was not told. Report saved at ${path}.`;
     if (await freshCoreId() !== core) throw workerDoneRefusal();
     await workerDonePane(core, address, created);
-    if (!await accept(data, notice)) return;
-    if (readText(lock) !== token || await freshCoreId() !== core) throw workerDoneRefusal();
-    const { pane } = await workerDonePane(core, address, created);
-    const killed = await hcKill(address, { before: pane, kind: "worker", core, children, say });
-    if (killed.code !== 0) {
-      throw new Error(`Couldn't end ${address}. Ask its bot to run am worker kill ${address}.`);
-    }
-    if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
-      const current = lstatSync(source, { throwIfNoEntry: false });
-      if (current && reportFileIdentity(current) === identity) unlinkSync(source);
-    }
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    const ticket = randomUUID();
+    writePrivateStateFile(workerReportReceiptPath(lock), JSON.stringify({
+      core, callerToken, ticket, token, path, worktree, state, source, identity,
+    }));
+    // The next exec takes over the same lock. An unacknowledged hand-over goes stale.
+    const now = new Date();
+    utimesSync(lock, now, now);
+    handedOver = true;
+    return { data, notice, ticket };
   } catch (error) {
     if (!saved) throw error;
     throw new CliError(`Report saved at ${saved}. ${error.message}`);
-  } finally { stop(); dropLock(lock, token); }
+  } finally {
+    stop();
+    if (!handedOver) dropLock(lock, token);
+  }
 }
 
 export async function workerCallerProven(terminalPid, token, helperPid) {
@@ -13180,7 +13177,7 @@ export async function workerCallerProven(terminalPid, token, helperPid) {
 
 async function proveWorkerCaller(core, terminal, created, token) {
   if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
-      || typeof token !== "string" || !/^[a-f0-9-]{36}$/.test(token)) throw workerDoneRefusal();
+      || !isWorkerReportToken(token)) throw workerDoneRefusal();
   const route = await localCoreStatus();
   if (!route.socket || route.status?.core?.id !== core) throw workerDoneRefusal();
   discoveredCoreSocket = pinnedCoreSocket = route.socket;
@@ -13189,8 +13186,10 @@ async function proveWorkerCaller(core, terminal, created, token) {
       || !await workerCallerProven(pane.pid, token, process.pid)) throw workerDoneRefusal();
 }
 
-const workerReportLockDir = () => join(appHome(), "automagik-herdr", "locks");
-const workerReportReceiptPath = (ticket) => join(workerReportLockDir(), `worker-receipt-${ticket}`);
+const workerReportLock = (address, created) =>
+  join(appHome(), "automagik-herdr", "locks", `worker-done-${address}-${created}.lock`);
+const workerReportReceiptPath = (lock) => `${lock}.receipt`;
+const workerReportResultPath = (lock, nonce) => `${lock}.${nonce}.result`;
 
 async function readWorkerReportStdin(limit) {
   let bytes = 0;
@@ -13221,15 +13220,6 @@ async function readWorkerReportRequest() {
   return { state, source, identity, contents };
 }
 
-async function waitForWorkerReportReply(read, timeout) {
-  const until = Date.now() + timeout;
-  do {
-    const reply = read();
-    if (reply !== undefined) return reply;
-    await sleep(25);
-  } while (Date.now() < until);
-}
-
 const writeReportReceipt = (stream, line) => new Promise((done, reject) => {
   stream.once("error", reject);
   stream.write(line + "\n", (error) => {
@@ -13239,92 +13229,138 @@ const writeReportReceipt = (stream, line) => new Promise((done, reject) => {
   });
 });
 
-/** The core captures stdout until exec exits. Retirement needs a second exec after the receipt. */
-export async function retireSelfWorker(core, terminal, created, callerToken) {
-  let replyFd;
-  let receiptSent = false;
+/** hc exec captures the receipt and reaps descendants at exit. Save the hand-over on the host. */
+export async function startWorkerRetirement(core, terminal, created, callerToken) {
   let result;
   try {
     const request = await readWorkerReportRequest();
     await proveWorkerCaller(core, terminal, created, callerToken);
-    const warnings = [];
-    await finishWorkerReport(core, terminal, created, request, async (data, notice) => {
-      const ticket = randomUUID();
-      const receiptPath = workerReportReceiptPath(ticket);
-      replyFd = openSync(receiptPath, "wx+", 0o600);
-      try {
-        await writeReportReceipt(process.stdout, JSON.stringify({ data, notice, ticket }));
-        receiptSent = true;
-        const decision = Buffer.alloc(1);
-        await waitForWorkerReportReply(() => readSync(replyFd, decision, 0, 1, null) || undefined,
-          WORKER_REPORT_ACK_MS);
-        return decision[0] === 1;
-      } finally {
-        // Both host processes already hold the file open. Its name is spent before any kill.
-        unlinkSync(receiptPath);
-      }
-    }, (line) => warnings.push(line));
-    result = { warnings };
+    result = await prepareWorkerReport(core, terminal, created, callerToken, request);
   } catch (error) {
     result = workerReportError(error);
   }
-  try {
-    if (receiptSent) writeFileSync(replyFd, JSON.stringify(result) + "\n");
-    else await writeReportReceipt(process.stdout, JSON.stringify(result));
-  } finally {
-    if (replyFd !== undefined) closeSync(replyFd);
-  }
+  await writeReportReceipt(process.stdout, JSON.stringify(result));
 }
 
-/** Start a new session on the host so the helper can finish after either hc client ends. */
-export async function startWorkerRetirement(core, terminal, created, callerToken) {
-  const code = `import { retireSelfWorker } from ${JSON.stringify(import.meta.url)};
-    await retireSelfWorker(...JSON.parse(process.argv[1]));`;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", code,
-    JSON.stringify([core, terminal, created, callerToken])], {
-    detached: true, stdio: [0, "pipe", "ignore"],
-  });
-  await new Promise((done, reject) => {
-    child.once("spawn", done);
-    child.once("error", reject);
-  });
-  child.unref();
-  const lines = createInterface({ input: child.stdout });
+function claimWorkerReport(lock, core, callerToken, ticket) {
+  const receipt = workerReportReceiptPath(lock);
+  const info = lstatSync(receipt, { throwIfNoEntry: false });
+  if (!info?.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw workerDoneRefusal();
+  }
+  const handover = JSON.parse(readBoundedFile(
+    receipt, 2 * WORKER_REPORT_HEADER_BYTES, { noFollow: true }));
+  if (handover.core !== core || handover.callerToken !== callerToken || handover.ticket !== ticket
+      || readText(lock) !== handover.token || stale(lock)) throw workerDoneRefusal();
+  // Consume the receipt once while the transferred lock still belongs to this report.
+  const now = new Date();
+  utimesSync(lock, now, now);
+  unlinkSync(receipt);
+  return handover;
+}
+
+async function finishWorkerReport(core, terminal, created, lock, handover) {
+  const { token, path, worktree, state, source, identity } = handover;
+  const stop = keepFresh(lock, token);
+  const warnings = [];
   try {
-    for await (const line of lines) {
-      await writeReportReceipt(process.stdout, line);
-      return;
+    const { row } = await workerDonePane(core, terminal, created);
+    if (realDir(row.worktree) !== worktree) throw workerDoneRefusal();
+    const listed = await hcTerminals(false);
+    if (!listed) throw new CliError("Couldn't check the worker's helpers.");
+    const children = await readRetirementChildren(terminal, listed, undefined,
+      { workerOf: row.botId, core });
+    await checkWorkerReportStatus(worktree, state);
+    if (await freshCoreId() !== core) throw workerDoneRefusal();
+    const { pane } = await workerDonePane(core, terminal, created);
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    const killed = await hcKill(terminal, { before: pane, kind: "worker", core, children,
+      say: (line) => warnings.push(line) });
+    if (killed.code !== 0) {
+      throw new Error(`Couldn't end ${terminal}. Ask its bot to run am worker kill ${terminal}.`);
     }
-    throw new Error("Outside report helper exited before hand-over.");
+    if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
+      const current = lstatSync(source, { throwIfNoEntry: false });
+      if (current && reportFileIdentity(current) === identity) unlinkSync(source);
+    }
+    return { warnings };
+  } catch (error) {
+    throw new CliError(`Report saved at ${path}. ${error.message}`);
   } finally {
-    lines.close();
-    child.stdout.destroy();
+    stop();
+    dropLock(lock, token);
   }
 }
 
-/** This file is exchanged only between host helpers. Both worker requests travel in hc stdin. */
-export async function confirmWorkerRetirement() {
+/** Like a queued restart, the core owns this background run independently of both callers. */
+export async function runWorkerReportRetirement(core, terminal, created, callerToken, ticket,
+  nonce) {
+  if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
+      || !isWorkerReportToken(nonce)) throw workerDoneRefusal();
+  const lock = workerReportLock(terminal, created);
+  const resultPath = workerReportResultPath(lock, nonce);
+  const fd = openSync(resultPath, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0
+        || info.size !== 0) throw workerDoneRefusal();
+    // The confirming exec already holds the reader. The watcher can finish after it dies.
+    unlinkSync(resultPath);
+    let result;
+    try {
+      await proveWorkerCaller(core, terminal, created, callerToken);
+      const handover = claimWorkerReport(lock, core, callerToken, ticket);
+      result = await finishWorkerReport(core, terminal, created, lock, handover);
+    } catch (error) {
+      result = workerReportError(error);
+    }
+    writeFileSync(fd, JSON.stringify(result) + "\n");
+  } finally { closeSync(fd); }
+}
+
+async function startWorkerReportWatcher(core, terminal, created, callerToken, ticket, lock) {
+  const nonce = randomUUID();
+  const path = workerReportResultPath(lock, nonce);
+  const fd = openSync(path, "wx+", 0o600);
+  try {
+    const code = `import { runWorkerReportRetirement } from ${JSON.stringify(import.meta.url)};
+      await runWorkerReportRetirement(...JSON.parse(process.argv[1]));`;
+    const args = JSON.stringify([core, terminal, created, callerToken, ticket, nonce]);
+    // Use the core exec's app home and pinned socket. The worker supplies neither.
+    const r = await hcReal(["run", "--bg", "--json", "--rm", "--no-parent", "--",
+      "/usr/bin/env", `HERDR_APP_HOME=${appHome()}`, `HC_SOCKET=${pinnedCoreSocket}`,
+      process.execPath, "--input-type=module", "-e", code, args]);
+    if (r.code !== 0) throw new Error(`Couldn't start report retirement. ${WORKER_DONE_FALLBACK}`);
+    const until = Date.now() + (WORKER_REPORT_EXEC_SECONDS - 20) * 1000;
+    const last = Buffer.alloc(1);
+    do {
+      const { size } = fstatSync(fd);
+      if (size && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] === 10) {
+        return JSON.parse(readFileSync(fd, "utf8"));
+      }
+      await sleep(25);
+    } while (Date.now() < until);
+    throw new Error("The outside report helper did not confirm retirement.");
+  } finally {
+    closeSync(fd);
+    try { unlinkSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+}
+
+export async function confirmWorkerRetirement(core, terminal, created, callerToken) {
   let result;
   try {
     const { ticket, retire } = JSON.parse(await readWorkerReportStdin(128)) ?? {};
-    if (typeof ticket !== "string" || !/^[a-f0-9-]{36}$/.test(ticket)
-        || typeof retire !== "boolean") throw workerDoneRefusal();
-    const fd = openSync(workerReportReceiptPath(ticket),
-      constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const info = fstatSync(fd);
-      if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0
-          || info.size !== 0) throw workerDoneRefusal();
-      writeSync(fd, Buffer.from([retire ? 1 : 0]));
-      const last = Buffer.alloc(1);
-      result = await waitForWorkerReportReply(() => {
-        const { size } = fstatSync(fd);
-        if (size > 1 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] === 10) {
-          return JSON.parse(readFileSync(fd, "utf8"));
-        }
-      }, (WORKER_REPORT_EXEC_SECONDS - 1) * 1000);
-      if (!result) throw new Error("The outside report helper did not confirm retirement.");
-    } finally { closeSync(fd); }
+    if (!isWorkerReportToken(ticket) || typeof retire !== "boolean") throw workerDoneRefusal();
+    await proveWorkerCaller(core, terminal, created, callerToken);
+    const lock = workerReportLock(terminal, created);
+    if (retire) {
+      result = await startWorkerReportWatcher(core, terminal, created, callerToken, ticket, lock);
+    } else {
+      const { token } = claimWorkerReport(lock, core, callerToken, ticket);
+      dropLock(lock, token);
+      result = { warnings: [] };
+    }
   } catch (error) {
     result = workerReportError(error);
   }
@@ -13367,8 +13403,8 @@ async function cmdWorkerDone(opts, rest) {
     });
     const { contents, ...metadata } = input;
     const header = JSON.stringify({ state, ...metadata, bytes: contents.length });
-    const response = await workerRetirementExec("startWorkerRetirement",
-      [core, pane.address, pane.created_ms, callerToken],
+    const caller = [core, pane.address, pane.created_ms, callerToken];
+    const response = await workerRetirementExec("startWorkerRetirement", caller,
       Buffer.concat([Buffer.from(header + "\n"), contents]));
     if (!response?.data || typeof response.ticket !== "string") {
       throw workerDoneUnavailable("The local core could not start the outside report helper.");
@@ -13380,7 +13416,7 @@ async function cmdWorkerDone(opts, rest) {
     // Flush the receipt while the worker still owns its PTY. Only then authorize retirement.
     await writeReportReceipt(process.stdout, output);
     accepted = true;
-    const result = await workerRetirementExec("confirmWorkerRetirement", [],
+    const result = await workerRetirementExec("confirmWorkerRetirement", caller,
       JSON.stringify({ ticket, retire: true }));
     if (!result) throw new Error("The outside report helper did not confirm retirement.");
     if (result.warnings.length) report(result.warnings);

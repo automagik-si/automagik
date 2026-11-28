@@ -750,7 +750,7 @@ function doneScene(t) {
       { from, cwd: worktree, env, coreEnv: {} });
   const retirement = () => s.calls().filter(([verb]) => ["send", "kill", "rm"].includes(verb));
   return { ...s, terminal, worktree, branch, pane, patch, name, amHome, reports, report, input,
-    done, retirement, helperEnv, loginEnv };
+    done, retirement, helperEnv, loginEnv, callerToken: randomUUID() };
 }
 
 // Talk to the outside helper directly so the CLI's input checks can't mask a missing guard.
@@ -767,7 +767,7 @@ function reportExec(s, method, identity, input) {
   return JSON.parse(Buffer.from(result.stdout, "base64").toString());
 }
 
-function startReportHelper(s, { callerToken = randomUUID(), contents = Buffer.from("# Finished\n"),
+function startReportHelper(s, { callerToken = s.callerToken, contents = Buffer.from("# Finished\n"),
   header = {} } = {}) {
   const identity = ["fakecore0000", s.terminal, s.pane().created_ms, callerToken];
   const metadata = { state: "done", source: s.input, identity: "fixture",
@@ -777,7 +777,9 @@ function startReportHelper(s, { callerToken = randomUUID(), contents = Buffer.fr
 }
 
 const confirmReportHelper = (s, ticket, retire) =>
-  reportExec(s, "confirmWorkerRetirement", [], JSON.stringify({ ticket, retire }));
+  reportExec(s, "confirmWorkerRetirement",
+    ["fakecore0000", s.terminal, s.pane().created_ms, s.callerToken],
+    JSON.stringify({ ticket, retire }));
 
 for (const [guard, input] of [
   ["source-extension", (s) => ({ header: { source: join(s.root, "report.txt") } })],
@@ -801,8 +803,8 @@ for (const [guard, input] of [
 test("worker report helper bounds stdin before EOF", async (t) => {
   const s = doneScene(t);
   const ledger = s.ledger();
-  const code = `import { retireSelfWorker } from ${JSON.stringify(CLI)};
-    await retireSelfWorker("fakecore0000", ...JSON.parse(process.argv[1]));`;
+  const code = `import { startWorkerRetirement } from ${JSON.stringify(CLI)};
+    await startWorkerRetirement("fakecore0000", ...JSON.parse(process.argv[1]));`;
   const args = [s.terminal, s.pane().created_ms, randomUUID()];
   const child = spawn(process.execPath, ["--input-type=module", "-e", code, JSON.stringify(args)],
     { env: s.env, cwd: s.root, stdio: ["pipe", "pipe", "ignore"] });
@@ -860,7 +862,11 @@ test("worker report helper waits for acknowledgement before killing", (t) => {
   assert.equal(s.pane()?.state, "live");
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
   assert.ok(s.ledger().every((row) => row.event !== "end"));
+  s.helperEnv({ HC_FAKE_REPORT_PROCESSES: "7001 1 Ss worker shell" });
+  assert.match(confirmReportHelper(s, ticket, true).error, /Only a verified am worker/);
+  s.helperEnv();
   assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+  assert.ok(confirmReportHelper(s, ticket, true).error);
   assert.equal(s.pane()?.state, "live");
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
 });
@@ -1130,6 +1136,37 @@ net.Server.prototype.listen = function () {
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
 });
 
+test("worker done retires when hc exec reaps detached descendants at exit", (t) => {
+  const s = doneScene(t);
+  s.patch({ status: { state: "working" } });
+  const childPid = join(s.root, "exec-child.pid");
+  s.helperEnv({ HC_FAKE_EXEC_CHILD: childPid });
+  exe(join(s.root, "bin/hc"), `#!/bin/sh
+if [ "$1" = exec ]; then
+  reply=$("${process.execPath}" "${FAKE_HC}" "$@") || exit $?
+  if [ -s "${childPid}" ]; then
+    read -r child < "${childPid}"
+    kill -KILL "$child" || exit 89
+    rm -- "${childPid}"
+  fi
+  printf '%s\\n' "$reply"
+else
+  exec "${process.execPath}" "${FAKE_HC}" "$@"
+fi
+`);
+  const result = s.done();
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.equal(result.json().accepted, true);
+  assert.equal(result.code, 0, result.err);
+  assert.equal(s.pane(), undefined);
+  const watchers = s.runs().filter((call) =>
+    call.at(-2)?.includes("import { runWorkerReportRetirement }"));
+  assert.deepEqual(watchers.map((call) => call.slice(1, 6)),
+    [["--bg", "--json", "--rm", "--no-parent", "--"]]);
+  assert.deepEqual(s.ledger().filter(({ event }) => event === "end").map(({ terminal }) =>
+    terminal), [s.terminal]);
+});
+
 test("worker done says why the outside helper cannot start and keeps the report and pane", (t) => {
   const s = doneScene(t);
   hcStateExtra(s, { localExec: false });
@@ -1301,11 +1338,13 @@ test("worker done will not look up its own terminal as a candidate lead", (t) =>
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   assert.match(r.err, /lead was not told/);
-  const between = s.calls().slice(s.calls().findLastIndex(([verb]) => verb === "ls"));
-  // After the helper list, only the pre-save, pre-acceptance and pre-kill identity checks
-  // may look up the worker. The stale lead binding must never cause a fourth lookup.
-  assert.equal(between.slice(0, between.findIndex(([verb]) => verb === "kill"))
-    .filter(([verb, address]) => verb === "get" && address === s.terminal).length, 3);
+  const calls = s.calls();
+  const prepare = calls.slice(calls.findIndex(([verb]) => verb === "exec") + 1,
+    calls.findLastIndex(([verb]) => verb === "exec"));
+  // Preparation reads the pane for caller proof, the report name and three launch checks.
+  // The stale lead binding must never look it up a sixth time.
+  assert.equal(prepare.filter(([verb, address]) =>
+    verb === "get" && address === s.terminal).length, 5);
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm"]);
 });
 
@@ -1459,7 +1498,7 @@ test("worker done refuses symlinks in the report directory path and its marker",
   writeFileSync(target, JSON.stringify({ key: s.project }), { mode: 0o600 });
   symlinkSync(target, marker);
   assert.match(s.done().err, /verify private project marker/);
-  rmSync(marker);
+  unlinkSync(marker);
   symlinkSync(elsewhere, s.reports);
   assert.match(s.done().err, /symlink/);
   assert.equal(s.pane().state, "live");
