@@ -3,12 +3,12 @@
 // the replacement carries over from the old pane. The CLI's `restart` runs it with hc; the
 // sidebar's Restart runs the CLI. Pure: no `herdr`, so `node --test` runs it. Apache-2.0.
 
-import { AGENTS, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeProblem, agySettingsArgs, agySettingsDir, agySettingsPlan, canResume, codexClean, effortArgs, launchRun,
-  modelArgs, ownsSession, resumeArgs, resumesById, seatSettingsArgs, sessionIdArgs, withCodexGrants, withoutAgySettings, withoutBriefing, withoutResume } from "./models.js";
+import { AGENTS, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeProblem, agySettingsArgs, agySettingsDir, agySettingsPlan, canResume, codexClean, codexConfigValue, launchRun,
+  modelArgs, ownsSession, resumeArgs, resumesById, seatSettingsArgs, sessionIdArgs, tierName, withCodexGrants, withoutAgySettings, withoutBriefing, withoutResume } from "./models.js";
 import { ROLE_LABEL, SQUAD_LABEL, SQUAD_MARK, unwrapKeep } from "./launchArgs.js";
 import { isSendGrantRole } from "./model.js";
 import { ENV, WORKER_AGY_MODE_LABEL, WORKER_EFFORT_LABEL, WORKER_MODEL_LABEL, WORKER_OF_LABEL, WORKER_ROLE_LABEL, WORKER_TEMPLATE_LABEL, codexCommandCheck,
-  codexTemplateRefusal, codexTemplateWarning, templateAgent } from "./workers.js";
+  codexTemplateRefusal, codexTemplateWarning, templateAgent, workerLaunchArgv } from "./workers.js";
 import { CONFIG_VAR, envWords } from "./logins.js";
 import { DIRECT_LOGIN_PROBLEM, POINTER_VAR, botLoginCommandIndex, loginLaunchProblem, loginPolicyActive } from "./loginWords.js";
 import { hermesPairRun } from "./hermesPair.js";
@@ -598,13 +598,17 @@ export function helperPlan({ directLogin = false, get, worker = null, session = 
   if (!template && isWorker && agent && agents[agent]?.run?.length) {
     const model = worker?.model ?? labels[WORKER_MODEL_LABEL] ?? null;
     const effort = worker?.effort ?? labels[WORKER_EFFORT_LABEL] ?? null;
+    const tier = agent === "codex"
+      ? tierName(codexConfigValue(kept.command?.argv, "service_tier") ?? codexConfigValue(kept.foreground, "service_tier"))
+      : null;
     // Its Antigravity mode from the pane's label (a worker writes one only when not auto); an
     // unknown label is refused, never passed to agy.
     const agyMode = labels[WORKER_AGY_MODE_LABEL] ?? null;
     const modeWhy = agent === "antigravity" ? agyModeProblem(agyMode) : null;
     if (modeWhy) return { name, replaced, error: `${name ?? replaced} can't be run again: ${modeWhy}` };
-    command = { argv: withCodexGrants([...launchRun(agent, agents[agent].run, { ...bot, hermes: undefined }, where ?? agy?.homeDir ?? null),
-      ...agyModeArgs(agent, agyMode), ...modelArgs(agent, model), ...effortArgs(agent, effort)], grants) };
+    const argv = workerLaunchArgv(agent, agents[agent].run, bot,
+      { model, effort, tier, agyMode, where: where ?? agy?.homeDir ?? null });
+    command = { argv: withCodexGrants(argv, grants) };
   } else {
     const launch = kept.command;
     if (directLogin && launch) {

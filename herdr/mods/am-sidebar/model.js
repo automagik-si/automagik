@@ -152,6 +152,16 @@ export function agentHomePathProblem(path) {
 
 /** The agent a bot's workers run by default: its worker agent, else its own (the default table's aliases resolved). */
 const workerAgentOf = (bot) => resolveAgent(bot?.worker?.agent ?? bot?.agent);
+
+/** A stored service tier belongs to a direct Codex worker launch. */
+export function workerTierProblem(bot) {
+  const tier = bot?.worker?.tier;
+  if (tier === undefined) return null;
+  return tierProblem(tier)
+    ?? (tier === null ? "service tier must be fast or standard" : null)
+    ?? (bot.worker.template ? "a worker template owns its command" : null)
+    ?? (workerAgentOf(bot) !== "codex" ? "service tier is for Codex workers" : null);
+}
 /**
  * #1208: a worker object parseBots had to drop (a field not text, a bad template) keeps its
  * `agentHome` and the reason here, beside the bot object, so a launch that would use that home is
@@ -851,6 +861,8 @@ export function checkBots(file, before = null, { project = null, projects = null
     if (isObject(b.worker) && b.worker.agyMode !== undefined && b.worker.agyMode !== "" && !AGY_MODES.includes(b.worker.agyMode)) {
       errors.push(`${at}: worker agyMode ${JSON.stringify(b.worker.agyMode)} isn't one of ${AGY_MODES.join(", ")}`);
     }
+    const workerTierIssue = workerTierProblem(b);
+    if (workerTierIssue) errors.push(`${at}: worker tier: ${workerTierIssue}`);
     if (hasWorkerHome(b.worker)) {
       // workerPlan resolves an explicit worker agent and uses the seat agent's raw key as its fallback.
       const why = workerProblem(b.worker) ?? workerHomeProblem(b)

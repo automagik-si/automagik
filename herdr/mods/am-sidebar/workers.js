@@ -1,12 +1,12 @@
 // Bot workers: a bot writes no code; for each task it starts one worker, an hc child of its
 // pane, in the task's worktree (`automagik-herdr worker`). This file holds the plain-data
-// parts: which agent, model and effort (or hc template) a worker runs, its `hc run` arguments, the task
+// parts: which agent, model, effort and tier (or hc template) a worker runs, its `hc run` arguments, the task
 // worktree's folder and the git answers about worktrees, and the rows of the workers ledger
 // usagemeter reads. Pure: no `herdr`, `gpui-*` or `fs`, so `node --test`, the CLI and the
 // briefing hook share it. Apache-2.0.
 
 import { AGENTS, AGY_MODE_DEFAULT, CODEX_LOGIN_SHELL, CODEX_NETWORK, agyModeArgs, agyModeOf, agyModeProblem, agyGuarded, agySettingsArgs, codexClean, codexCleanNote, codexDirVar, codexDirsExact, codexOptionArity, effortArgs,
-  hasEffortFlag, launchRun, modelArgs, modelRefusal, promptArgs, resolveAgent } from "./models.js";
+  hasEffortFlag, launchRun, modelArgs, modelRefusal, promptArgs, resolveAgent, tierArgs, tierProblem } from "./models.js";
 import { TEMPLATE_SHAPE, agentHomeAgent, agentHomePathProblem } from "./model.js";
 import { envWords } from "./logins.js";
 import { loginPolicyWords } from "./loginWords.js";
@@ -250,12 +250,12 @@ export function swapArm(bot) {
 
 /**
  * Whether a worker with this `pick` runs an hc template: a per-task template, or the bot's
- * default template with no per-task agent, model or effort. A template worker never swaps.
+ * default template with no per-task agent, model, effort or tier. A template worker never swaps.
  */
 export function runsTemplate(bot, pick = {}) {
   if (pick.template) return true;
   const defaults = bot?.worker && typeof bot.worker === "object" ? bot.worker : {};
-  return Boolean(defaults.template) && !["agent", "model", "effort"].some((k) => pick[k]);
+  return Boolean(defaults.template) && !["agent", "model", "effort"].some((k) => pick[k]) && pick.tier === undefined;
 }
 
 /** A value the agent would read as an option (a model, a task text starting with a dash). */
@@ -264,12 +264,23 @@ export const optionLike = (value) => typeof value === "string" && value.trimStar
 /** An effort level as the agents spell them (low, medium, high, xhigh, max, …). */
 export const EFFORT_SHAPE = /^[a-z][a-z0-9-]{0,31}$/;
 
+/** Build a direct worker command for a new launch or when rebuilding a worker on restart. */
+export function workerLaunchArgv(agent, run, bot, { model, effort, tier, agyMode, where }) {
+  // A task worker is not its lead's persistent Hermes Bot Chat. Codex accepts both Fast spellings.
+  const argv = launchRun(agent, run, { ...bot, hermes: undefined }, where);
+  const options = [...agyModeArgs(agent, agyMode), ...modelArgs(agent, model),
+    ...effortArgs(agent, effort), ...tierArgs(agent, tier, { fast: "fast" })];
+  const delimiter = agent === "codex" ? argv.indexOf("--") : -1;
+  argv.splice(delimiter === -1 ? argv.length : delimiter, 0, ...options);
+  return argv;
+}
+
 /**
- * What a worker runs: the per-task `pick` ({ template, agent, model, effort }, each optional)
+ * What a worker runs: the per-task `pick` ({ template, agent, model, effort, tier }, each optional)
  * over the bot's `worker` defaults, over the bot's own agent. A template owns its command, so
- * it runs alone: a pick naming a template and an agent, model or effort is refused; a default
+ * it runs alone: a pick naming a template and an agent, model, effort or tier is refused; a default
  * template wins over default agent, model and effort (with a warning); and any per-task agent,
- * model or effort sets a default template aside. A bot's default model is for its default
+ * model, effort or tier sets a default template aside. A bot's default model is for its default
  * worker agent: a task that picks another agent runs that agent's own default model unless it
  * names one. The bot's own model pin is its seat's, never its workers'. An Antigravity worker
  * always gets `--mode` (the bot's `worker.agyMode`, auto by default; an unknown one is refused).
@@ -277,20 +288,22 @@ export const EFFORT_SHAPE = /^[a-z][a-z0-9-]{0,31}$/;
  * Herdr starts from. A Codex worker runs the pack's Codex launch mode (#1125); its source's own
  * approval and sandbox words are left out with a warning naming them (`where`: the launch's
  * models.js codexWhere, so an --add-dir of the home folder or an app home goes too, by any alias).
- * Returns { template, agent, model, effort, agyMode, argv, warnings } (template null, or agent,
- * model, effort, agyMode and argv null) or { error }.
+ * Returns { template, agent, model, effort, tier, tierSource, agyMode, argv, warnings } or { error }.
  */
 export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
   const warnings = [];
   const defaults = bot?.worker && typeof bot.worker === "object" ? bot.worker : {};
   const picked = ["agent", "model", "effort"].filter((k) => pick[k]);
-  const asTemplate = (template) => (TEMPLATE_SHAPE.test(template) ? { template, agent: null, model: null, effort: null, agyMode: null, argv: null, warnings }
+  if (pick.tier !== undefined) picked.push("tier");
+  const asTemplate = (template) => (TEMPLATE_SHAPE.test(template) ? { template, agent: null, model: null, effort: null,
+    tier: null, tierSource: "template", agyMode: null, argv: null, warnings }
     : { error: `"${template}" isn't an hc template name (letters, digits, ".", "_" and "-", no dash first).` });
   if (pick.template) {
     if (picked.length) return { error: `A template owns its command: --template goes alone, without --${picked.join(", --")}.` };
     return asTemplate(pick.template);
   }
-  if (defaults.template && !picked.length) {
+  if (runsTemplate(bot, pick)) {
+    if (defaults.tier != null) return { error: "A worker template owns its command. Clear --worker-tier= or --worker-template=." };
     const shadowed = ["agent", "model", "effort"].filter((k) => defaults[k]);
     if (shadowed.length) warnings.push(`${bot.name}'s worker template ${defaults.template} owns its command; its worker ${shadowed.join(", ")} default${shadowed.length > 1 ? "s are" : " is"} ignored.`);
     return asTemplate(defaults.template);
@@ -307,6 +320,14 @@ export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
     if (!agent) return { error: `"${pick.agent}" isn't a coding agent Herdr knows. Known: ${Object.keys(agents).join(", ")}.` };
   }
   if (!agent || !agents[agent]?.run?.length) return { error: `${bot?.name ?? "This bot"} has no coding agent for its workers; pass --agent.` };
+  const storedTier = agent === fallback ? defaults.tier : null;
+  const requestedTier = pick.tier ?? storedTier;
+  const tierOption = pick.tier !== undefined ? "--tier" : "--worker-tier";
+  const tierWhy = tierProblem(requestedTier);
+  if (tierWhy) return { error: `${tierOption}: ${tierWhy}.` };
+  if (requestedTier != null && agent !== "codex") {
+    return { error: `${tierOption} is for Codex workers; this worker runs ${agent}.` };
+  }
   // The bot's worker agyMode reaches only an Antigravity worker; an unknown one is refused by
   // name, never replaced with the default behind the person's back.
   const agyModeWhy = agent === "antigravity" ? agyModeProblem(defaults.agyMode) : null;
@@ -340,12 +361,16 @@ export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
     warnings.push(`${agents[agent].name} has no effort flag; effort ${effort} left out.`);
     effort = null;
   }
+  const modelChanged = agent === "codex" && pick.model && pick.model !== defaults.model;
+  const tier = pick.tier ?? (modelChanged ? "standard" : storedTier ?? null);
+  const tierSource = pick.tier !== undefined ? "override" : modelChanged ? "model-change" : tier ? "roster" : null;
+  if (tierSource === "model-change") {
+    warnings.push(`${bot.name}'s worker: model ${model} runs on standard unless --tier fast is passed with --model.`);
+  }
   const cleaned = agent === "codex" ? codexCleanNote(agents[agent].run, where) : null;
   if (cleaned) warnings.push(cleaned);
-  // A task worker is not its lead's persistent Hermes Bot Chat.
-  const argv = [...launchRun(agent, agents[agent].run, { ...bot, hermes: undefined }, where), ...agyModeArgs(agent, agyMode), ...modelArgs(agent, model),
-    ...effortArgs(agent, effort)];
-  return { template: null, agent, model, effort, agyMode, argv, warnings };
+  const argv = workerLaunchArgv(agent, agents[agent].run, bot, { model, effort, tier, agyMode, where });
+  return { template: null, agent, model, effort, tier, tierSource, agyMode, argv, warnings };
 }
 
 /**
