@@ -18413,7 +18413,7 @@ function automagikRoster({ unfold = false } = {}) {
     ...PICKER_SHAPES.filter((shape) => shape !== "octopus").map(shapeEntry)
   ];
 }
-var solverTiles = (ours = automagikRoster()) => ours.filter((entry) => entry.kind === "shape");
+var solverTiles = () => PICKER_SHAPES.map(shapeEntry);
 function tileBeyond(boxes, at, down) {
   const here = boxes[at];
   if (!here) return -1;
@@ -18518,6 +18518,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
   const stored = lookOf(bot);
   const [swatch, setSwatch] = (0, import_react34.useState)(null);
   const color = swatch ?? look.color;
+  const colorFor = (entry) => solver && entry.shape === "octopus" && color === "deepseek" ? defaultColor(bot.id) : color;
   const [local, setLocal] = (0, import_react34.useState)([]);
   const [unfold, setUnfold] = (0, import_react34.useState)(false);
   const [browse, setBrowse] = (0, import_react34.useState)(false);
@@ -18554,7 +18555,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
     if (!solver) void loadPhotos();
   }, [solver]);
   const ours = (0, import_react34.useMemo)(() => automagikRoster({ unfold }), [unfold]);
-  const solvers = solver ? solverTiles(ours) : [];
+  const solvers = solver ? solverTiles() : [];
   const yours = local.map((pet) => ({ key: `pet:${pet.source}:${pet.id}`, kind: "pet", pet, name: pet.name, line: sourceLine2[pet.source] ?? pet.source }));
   const theirs = market.market.pets.map((pet) => ({ key: `market:${pet.id}`, kind: "market", pet, name: pet.name, line: pet.by ? t("by {name}", { name: pet.by }) : "codex-pets.net" }));
   const photo = look.image ? [{ key: "photo", kind: "photo", image: look.image, name: t("Photo"), line: t("Uploaded") }] : [];
@@ -18565,6 +18566,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
   const wornShape = worn === `shape:${look.shape}` && hasShape(look.shape) ? shapeEntry(look.shape) : null;
   const defaultKey = solver ? `shape:${solverDefaultShape(bot.id)}` : currentKey(bot, lookOf({ ...bot, avatar: void 0 }));
   const item = all.find((entry) => entry.key === focus) ?? all.find((entry) => entry.key === worn) ?? wornShape ?? all.find((entry) => entry.key === defaultKey) ?? ours[0];
+  const stageColor = colorFor(item);
   const focused = item.key;
   const selected = chosen?.solver === solver ? all.find((entry) => entry.key === chosen.key) : void 0;
   if (chosen !== null && !selected) setChosen(null);
@@ -18584,7 +18586,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
     choose(entry.key);
     setPicking(true);
     setStage("done");
-    const save = entry.kind === "shape" ? actions.updateBot(bot.id, { avatar: { shape: entry.shape }, color }) : entry.kind === "omni" ? actions.updateBot(bot.id, { avatar: { shape: "octopus" }, color: "deepseek" }) : entry.kind === "pet" ? actions.petUse(bot.id, entry.pet.source, entry.pet.id) : entry.kind === "market" ? actions.petUse(bot.id, "market", entry.pet.id) : entry.kind === "library" ? actions.updateBot(bot.id, { avatar: { ...bot.avatar ?? {}, image: entry.image } }) : Promise.resolve();
+    const save = entry.kind === "shape" ? actions.updateBot(bot.id, { avatar: { shape: entry.shape }, color: colorFor(entry) }) : entry.kind === "omni" ? actions.updateBot(bot.id, { avatar: { shape: "octopus" }, color: "deepseek" }) : entry.kind === "pet" ? actions.petUse(bot.id, entry.pet.source, entry.pet.id) : entry.kind === "market" ? actions.petUse(bot.id, "market", entry.pet.id) : entry.kind === "library" ? actions.updateBot(bot.id, { avatar: { ...bot.avatar ?? {}, image: entry.image } }) : Promise.resolve();
     const wait = new Promise((resolve2) => setTimeout(resolve2, PICK_MS));
     void run3(Promise.all([save, wait]).then(() => onClose(), (error) => {
       setPicking(false);
@@ -18690,7 +18692,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
       },
       onDoubleClick: () => pick4(entry)
     },
-    (0, import_react34.createElement)("span", { className: "bt-cs-face" }, (0, import_react34.createElement)(Portrait, { item: entry, color })),
+    (0, import_react34.createElement)("span", { className: "bt-cs-face" }, (0, import_react34.createElement)(Portrait, { item: entry, color: colorFor(entry) })),
     (0, import_react34.createElement)("span", { className: "bt-cs-tile-name" }, entry.name),
     entry.key === focused ? (0, import_react34.createElement)("span", { className: "bt-cs-p1", "aria-hidden": true }, "P1") : null
   );
@@ -18713,7 +18715,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
         { className: "bt-cs-stage", "data-picking": picking || void 0 },
         (0, import_react34.createElement)("div", { className: "bt-cs-spot", "aria-hidden": true }),
         (0, import_react34.createElement)("div", { className: "bt-cs-floor", "aria-hidden": true }),
-        (0, import_react34.createElement)("div", { className: "bt-cs-fighter" }, (0, import_react34.createElement)(Fighter, { item, color, state: stage, onOnce: () => {
+        (0, import_react34.createElement)("div", { className: "bt-cs-fighter" }, (0, import_react34.createElement)(Fighter, { item, color: stageColor, state: stage, onOnce: () => {
           if (!picking) setStage("idle");
         } })),
         (0, import_react34.createElement)(
@@ -18728,7 +18730,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
           className: "bt-cs-color",
           "aria-label": t(capitalize(ink)),
           title: t(capitalize(ink)),
-          "aria-pressed": color === ink,
+          "aria-pressed": stageColor === ink,
           onClick: () => setSwatch(ink)
         }, (0, import_react34.createElement)("span", { style: { background: paintCss(ink) } })))) : null,
         (0, import_react34.createElement)("button", { type: "button", className: "bt-cs-go", disabled: picking, onClick: commit }, picking ? t("Chosen!") : t("Choose")),

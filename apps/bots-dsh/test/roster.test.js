@@ -2090,6 +2090,27 @@ test('the host still refuses Solver photos, pets and the Omni look', async t => 
   }
 })
 
+test('a Solver octopus update validates the color it would save', async t => {
+  const host = lookRoster(t)
+  const created = await host.call('create-bot', { name: 'Candidate', ...solverProfile(), avatar: { shape: 'frog' }, color: 'deepseek' })
+  assert.equal(created.ok, true, created.error?.message)
+  const { id } = created.value
+  const before = botSnapshot(host)
+  assert.equal(before.disk[id].color, 'deepseek')
+
+  const avatar = { shape: 'octopus' }
+  const refused = await host.call('update-bot', { id, avatar, color: 'not-a-colour' })
+  assert.equal(refused.error?.message, LOOK_INVALID)
+  await assertSameBots(host, before)
+
+  const cleared = await host.call('update-bot', { id, avatar, color: null })
+  assert.equal(cleared.ok, true, cleared.error?.message)
+  for (const bot of [host.state().bots[id], liveBots()[id]]) {
+    assert.deepEqual(bot.avatar, avatar)
+    assert.equal(Object.hasOwn(bot, 'color'), false)
+  }
+})
+
 test('shared host looks persist and open with the matching chooser tile pressed', async t => {
   const host = lookRoster(t)
   const code = await bundle("export { CharacterSelect } from './src/client/character-select.js'")

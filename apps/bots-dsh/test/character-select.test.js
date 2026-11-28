@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { CHARACTERS } from '../src/client/characters.js'
+import { CHARACTERS, defaultColor } from '../src/client/characters.js'
 import { SOLVER_DESCRIPTION, solverInstructions } from '../src/shared/solver-method.js'
 
 const bundle = await build({
@@ -33,8 +33,10 @@ test('Automagik\'s own come first: Genie, Omni, the logo pet, Wisp, then every c
 
 const SOLVERS = ['puff', 'sprout', 'cap', 'bell', 'cloud', 'spike', 'floppy', 'antenna', 'cactus', 'bulb', 'chick', 'frog']
 
-const SHAPES = Object.keys(CHARACTERS).filter(shape => shape !== 'octopus')
+const CATALOGUE = Object.keys(CHARACTERS)
+const SHAPES = CATALOGUE.filter(shape => shape !== 'octopus')
 const SHAPE_KEYS = SHAPES.map(shape => `shape:${shape}`)
+const CATALOGUE_KEYS = CATALOGUE.map(shape => `shape:${shape}`)
 
 test('the twelve join the other characters in the Automagik roster', () => {
   const ours = [...automagikRoster()].filter(entry => entry.kind === 'shape')
@@ -105,7 +107,7 @@ test('the cursor starts on what the Bot wears now', () => {
 })
 
 test('the merged Solver chooser keeps the catalogue characters in order', () => {
-  assert.deepEqual([...solverTiles()].map(entry => entry.shape), SHAPES)
+  assert.deepEqual([...solverTiles()].map(entry => entry.shape), CATALOGUE)
   assert.ok([...solverTiles()].every(entry => entry.kind === 'shape' && entry.key === `shape:${entry.shape}` && entry.line === 'Automagik character'))
 })
 
@@ -219,15 +221,31 @@ test('a Solver Bot\'s chooser draws the shared shapes under Automagik without Om
   const [heading, grid] = section.props.children
   assert.equal(heading.props.className, 'bt-cs-label')
   assert.equal(grid.props.className, 'bt-cs-grid')
-  assert.deepEqual(grid.props.children.map(tile => tile.props['data-key']), SHAPE_KEYS)
+  assert.deepEqual(grid.props.children.map(tile => tile.props['data-key']), CATALOGUE_KEYS)
+  assert.deepEqual(keysOf(nodes).slice(0, 2), ['shape:whale', 'shape:octopus'])
   assert.deepEqual(keysOf(nodes).filter(key => SOLVER_KEYS.includes(key)), SOLVER_KEYS)
-  assert.equal(keysOf(nodes).length, SHAPES.length)
+  assert.equal(keysOf(nodes).length, 33)
   assert.deepEqual(tiles(nodes).filter(tile => tile.props['aria-pressed']).map(tile => tile.props['data-key']), ['shape:moon'])
   assert.equal(stageName(nodes), 'Moon')
   // It wears one: that tile is the pressed one, and the stage shows it.
-  const worn = chooser({ ...solverBot, avatar: { shape: 'cactus' } }).draw()
-  assert.deepEqual(tiles(worn).filter(tile => tile.props['aria-pressed']).map(tile => tile.props['data-key']), ['shape:cactus'])
-  assert.equal(stageName(worn), 'Cactus')
+  const worn = chooser({ ...solverBot, avatar: { shape: 'octopus' } }).draw()
+  assert.deepEqual(tiles(worn).filter(tile => tile.props['aria-pressed']).map(tile => tile.props['data-key']), ['shape:octopus'])
+  assert.equal(stageName(worn), 'Octopus')
+})
+
+test('a Solver choosing the octopus previews and saves a catalogue color instead of legacy DeepSeek', () => {
+  for (const [storedColor, expectedColor] of [['deepseek', defaultColor(solverBot.id)], ['red', 'red']]) {
+    const { draw, saved } = chooser({ ...solverBot, color: storedColor })
+    const opening = draw()
+    assert.equal(tileOf(opening, 'octopus').props.children[0].props.children[0].props.color, expectedColor)
+    tileOf(opening, 'octopus').props.onClick()
+    const nodes = draw()
+    assert.equal(stageName(nodes), 'Octopus')
+    const fighter = nodes.find(node => node.props.className === 'bt-cs-fighter').props.children[0]
+    assert.equal(fighter.props.color, expectedColor)
+    chooseButton(nodes).props.onClick()
+    assert.deepEqual(saved, [['b', { avatar: { shape: 'octopus' }, color: expectedColor }]])
+  }
 })
 
 test('a regular Bot that wears a shared character has its tile pressed', () => {
@@ -293,7 +311,7 @@ test('a Solver wearing a photo gets only catalogue tiles and Default look replac
   const ui = chooser({ ...solverBot, avatar: { shape: 'moon', image: 'data:image/png;base64,AA==' } })
   const nodes = ui.draw()
   assert.deepEqual(headings(nodes), ['Automagik'])
-  assert.deepEqual(keysOf(nodes), SHAPE_KEYS)
+  assert.deepEqual(keysOf(nodes), CATALOGUE_KEYS)
   assert.ok(!nodes.some(node => node.type === 'button' && node.props.children.includes('Add photos')))
   nodes.find(node => node.type === 'button' && node.props.children.includes('Default look')).props.onClick()
   assert.deepEqual(ui.saved, [['b', { avatar: { shape: 'antenna' } }]])
