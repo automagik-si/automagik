@@ -90,6 +90,13 @@ function cleanBrowserGrants(input) {
 export const MAIN_BOT_MAKER_MS = 10_000
 const NO_ANSWER = Symbol('no answer from the Main Bot maker')
 
+function storedColor(requested, current) {
+  if (requested === undefined) return current
+  if (requested === null) return undefined
+  const color = currentColor(requested)
+  return isColor(color) ? color : current
+}
+
 export function install(rt) {
   const { ctx, defaults, state } = rt
 
@@ -422,7 +429,7 @@ export function install(rt) {
     if (copyOf !== undefined || !Object.hasOwn(rest, 'avatar') || rest.avatar === undefined) return { next }
     const avatar = cleanAvatar(rest.avatar)
     if (avatar === undefined) throw refusal(isSolverLooks(next) ? SOLVER_WEARS : LOOK_INVALID)
-    const problem = avatarProblem(next, avatar, undefined)
+    const problem = avatarProblem(next, avatar, storedColor(rest.color, undefined))
     if (problem) throw refusal(problem)
     return { next, avatar }
   }
@@ -575,13 +582,14 @@ export function install(rt) {
       const savedAvatar = copyOf !== undefined ? copyAvatar
         : checkedAvatar ?? (isSolverLooks(next) ? { shape: solverDefaultShape(id) } : undefined)
       resolvedSecId = !main ? resolveSectionInput({ section, sectionId }) : undefined
+      const savedColor = storedColor(color, undefined)
       bot = {
         id,
         name: cleanName,
         role: next.role,
         advanced: false,
         // A color is only stored when the user picks one; otherwise the id picks it.
-        ...(isColor(currentColor(color)) ? { color: currentColor(color) } : {}),
+        ...(savedColor === undefined ? {} : { color: savedColor }),
         ...(savedAvatar ? { avatar: savedAvatar } : {}),
         ...(modelRef ? { model: modelRef } : {}),
         ...(effortId ? { effort: effortId } : {}),
@@ -934,8 +942,7 @@ export function install(rt) {
     }
     if (patch.avatar === undefined && patch.color === undefined) return
     const avatar = patch.avatar === undefined ? bot.avatar : cleanAvatar(patch.avatar)
-    // A colour save chooses a look. Only an explicit avatar patch can carry a legacy shape.
-    const problem = avatarProblem(next, avatar, patch.avatar === undefined ? undefined : bot.avatar)
+    const problem = avatarProblem(next, avatar, storedColor(patch.color, bot.color))
     if (problem) throw refusal(problem)
     return { avatar }
   }
@@ -1254,8 +1261,9 @@ export function install(rt) {
         if (role !== undefined) bot.role = role
         if (instructions !== undefined) bot.instructions = instructions
         if (patch.color !== undefined) {
-          if (patch.color === null) delete bot.color
-          else if (isColor(currentColor(patch.color))) bot.color = currentColor(patch.color)
+          const color = storedColor(patch.color, bot.color)
+          if (color === undefined) delete bot.color
+          else bot.color = color
         }
         if (patch.avatar !== undefined) {
           const { avatar } = checkedAvatar

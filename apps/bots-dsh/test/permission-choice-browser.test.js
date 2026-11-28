@@ -438,3 +438,41 @@ for (const [view, scope] of [['settings', '.bt-drawer-permission'], ['group', '.
     })
   }
 }
+
+test('picker cell, mark and ring align at 400 and 240 px of card width', async t => {
+  const page = await fixture(t, { width: 900 })
+  if (!page) return
+  const layouts = []
+  for (const cardWidth of [400, 240]) {
+    await page.evaluate(cardWidth => window.mount({ view: 'character-grid', cardWidth }), cardWidth)
+    const card = page.locator('.bt-create-card')
+    const tile = card.locator('.bt-shape[aria-pressed="true"]')
+    await tile.waitFor()
+    const metrics = await tile.evaluate(button => {
+      const box = (node) => {
+        const { x, y, width, height } = node.getBoundingClientRect()
+        return { x, y, width, height }
+      }
+      return {
+        card: box(button.closest('.bt-create-card')),
+        row: box(button.parentElement),
+        cell: box(button),
+        mark: box(button.querySelector('.bt-mark')),
+        ring: box(button.querySelector('.bt-ring')),
+      }
+    })
+    t.diagnostic(JSON.stringify({ cardWidth, ...metrics }))
+    layouts.push([cardWidth, metrics])
+  }
+  for (const [width, { card, row, cell, mark, ring }] of layouts) {
+    const close = (actual, expected, label) => assert.ok(Math.abs(actual - expected) <= .5, `${width} px ${label}: ${actual} vs ${expected}`)
+    close(card.width, width, 'card')
+    close(cell.width, (row.width - 20) / 6, 'cell')
+    close(cell.height, cell.width, 'square cell')
+    close(mark.width, Math.min(48, cell.width), 'mark')
+    close(mark.height, mark.width, 'square mark')
+    assert.ok(mark.x >= cell.x - .5 && mark.x + mark.width <= cell.x + cell.width + .5)
+    assert.ok(mark.y >= cell.y - .5 && mark.y + mark.height <= cell.y + cell.height + .5)
+    for (const prop of ['x', 'y', 'width', 'height']) close(ring[prop], mark[prop], `ring ${prop}`)
+  }
+})

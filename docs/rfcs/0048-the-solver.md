@@ -136,6 +136,11 @@ rights (native tools, a wider level, a shell) left as the person's own visible c
   Solver Bot's character chooser shows them, and the new-Solver dialog defaults to one of them; a
   regular Bot's character chooser, its new-Bot card and the welcome picker show none of them. The
   characters' colours are the catalogue's existing ones, unchanged.
+  **2026-11-27 amendment.** “Tudo junto sem colocar titulo para bots e solvers e fica
+  disponivel para os dois”. Bots and Solvers share the 33 catalogue characters, the original
+  21 followed by the twelve Solver characters, without a heading separating the two sets.
+  The change joins the character set only. The New Solver controls stay as they are, and
+  photos, pets, Omni and Genie remain closed to Solvers.
 - Renaming the reviewer breaks a Solver's written review instructions until the name is edited.
   The ID-based Solver role part continues to address the same reviewer after a rename.
 

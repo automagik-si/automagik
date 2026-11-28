@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { fnv1a, shapeId, shapeOf, MASK_ID, nextMarkSerial, characterMarkup } from './characters.js'
+import { bakedPlacement, fitTransform } from './character-fit.js'
 import { botLookOf as lookOf } from './bot-look.js'
 import { reducedMotion } from './motion.js'
 import { t } from './i18n.js'
@@ -119,14 +120,17 @@ export function BotMark(props) {
   const pet = wants?.served ? servedPet(wants.served) : baked
   // A Genie wears its own color: its art turned from violet (genie-tint.js).
   const tint = props.bot?.kind === 'genie' && !look.image && !look.pet ? genieTint(props.bot.color) : undefined
-  return pet ? h(PetMark, { ...props, look, size, pet, tint }) : h(DrawnMark, { ...props, look, size, tint })
+  const fitShape = props.fit && wants?.bake?.shape
+  return pet ? h(PetMark, { ...props, look, size, pet, tint, fitShape }) : h(DrawnMark, { ...props, look, size, tint })
 }
 
 // A mark that wears a pet: the pet plays the Bot's state; a poke waves, then it goes back.
-function PetMark({ size, state = 'idle', live = false, gaze = false, pokeable = false, label, pet, tint }) {
+function PetMark({ size, state = 'idle', live = false, gaze = false, pokeable = false, label, pet, tint, fitShape }) {
   const [poked, setPoked] = useState(false)
   const drowsy = useDrowsy(live)
   const shown = poked ? 'poked' : drowsy && state === 'idle' ? 'sleeping' : STATES.includes(state) ? state : 'idle'
+  const placement = fitShape ? bakedPlacement(size) : null
+  const sprite = h(PetSprite, { pet, size: placement?.drawn ?? size, state: shown, live, gaze, onOnce: () => setPoked(false) })
   return h('span', {
     className: 'bt-mark',
     'data-shape': 'pet',
@@ -138,10 +142,10 @@ function PetMark({ size, state = 'idle', live = false, gaze = false, pokeable = 
     'aria-label': label,
     'aria-hidden': label ? undefined : true,
     onClick: pokeable ? () => setPoked(true) : undefined,
-  }, h(PetSprite, { pet, size, state: shown, live, gaze, onOnce: () => setPoked(false) }))
+  }, placement ? h('span', { style: { position: 'absolute', left: placement.left, top: placement.top } }, sprite) : sprite)
 }
 
-function DrawnMark({ bot, look, size = 36, state = 'idle', live = false, gaze = false, pokeable = false, label, tint }) {
+function DrawnMark({ bot, look, size = 36, state = 'idle', live = false, gaze = false, pokeable = false, label, tint, fit, style }) {
   const ref = useRef(null)
   const maskId = useRef('')
   if (maskId.current === '') maskId.current = `bt-mark-${nextMarkSerial()}`
@@ -159,7 +163,7 @@ function DrawnMark({ bot, look, size = 36, state = 'idle', live = false, gaze = 
     'data-fidget': live ? FIDGETS[fnv1a(`${bot?.id ?? ''}:fidget`) % FIDGETS.length] : undefined,
     'data-gaze': gaze ? '' : undefined,
     'data-poke': pokeable ? '' : undefined,
-    style: { width: size, height: size, ...(live ? { '--bt-delay': `${-(fnv1a(String(bot?.id ?? '')) % 5000) / 1000}s`, '--bt-fidget-delay': `${-(fnv1a(`${bot?.id ?? ''}:when`) % 9000) / 1000}s` } : {}) },
+    style: { width: size, height: size, ...(fit && style), ...(live ? { '--bt-delay': `${-(fnv1a(String(bot?.id ?? '')) % 5000) / 1000}s`, '--bt-fidget-delay': `${-(fnv1a(`${bot?.id ?? ''}:when`) % 9000) / 1000}s` } : {}) },
     role: label ? 'img' : undefined,
     'aria-label': label,
     'aria-hidden': label ? undefined : true,
@@ -177,7 +181,10 @@ function DrawnMark({ bot, look, size = 36, state = 'idle', live = false, gaze = 
       h('span', { className: `bt-b bt-clay bt-clay-${art}`, 'data-tint': tint === GENIE_AURORA ? GENIE_AURORA : undefined, style: { '--bt-face-at': faceAt(face), ...(tint && tint !== GENIE_AURORA ? { filter: tint } : {}) } }))
   }
   const box = shapeOf(look.shape).size
-  return h('span', common, h('svg', { viewBox: `0 0 ${box} ${box}`, dangerouslySetInnerHTML: { __html: characterMarkup(look.shape, look.color).replaceAll(MASK_ID, maskId.current) } }))
+  const markup = characterMarkup(look.shape, look.color).replaceAll(MASK_ID, maskId.current)
+  const transform = fit ? fitTransform(look.shape) : ''
+  const html = transform ? `<g transform="${transform}">${markup}</g>` : markup
+  return h('span', common, h('svg', { viewBox: `0 0 ${box} ${box}`, dangerouslySetInnerHTML: { __html: html } }))
 }
 
 function StarIcon({ size = 8 }) {

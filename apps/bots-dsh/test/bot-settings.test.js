@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
-import { SOLVER_SHAPES } from '../src/client/characters.js'
+import { CHARACTERS, SOLVER_SHAPES } from '../src/client/characters.js'
 import { build } from 'esbuild'
 
 const { outputFiles } = await build({
@@ -262,22 +262,32 @@ test('Bot settings: Sign in for an Antigravity model opens its sign-in row', () 
   assert.deepEqual(opened, [['b', 'acp-antigravity', 'acp-antigravity/default']])
 })
 
-test('the new-Bot card\'s character grid offers the 21 characters and no Solver', () => {
+test('the new-Bot character grid has the 33 and matching 48 px marks and rings', () => {
   const { CharacterGrid } = module.exports
-  const SOLVERS = ['Puff', 'Sprout', 'Cap', 'Bell', 'Cloud', 'Spike', 'Floppy', 'Antenna', 'Cactus', 'Bulb', 'Chick', 'Frog']
   const draw = shape => CharacterGrid({ look: { shape, color: 'red' }, onShape() {}, onColor() {} })
-  const tree = draw('moon')
-  // The characters, then the colors: no heading and no second group.
+  const tree = draw('whale')
   assert.deepEqual(tree.props.children.map(part => part.props.className), ['bt-shapes', 'bt-colors'])
-  const rowsOf = grid => grid.props.children[0].props.children.map(row => row.props.children.map(button => button.props.title))
-  assert.deepEqual(rowsOf(tree).map(row => row.length), [6, 6, 6, 3])
-  const titles = rowsOf(tree).flat()
-  assert.equal(titles.length, 21)
-  assert.deepEqual(titles.filter(title => SOLVERS.includes(title)), [])
+  const rowsOf = grid => grid.props.children[0].props.children.map(row => row.props.children)
+  assert.deepEqual(rowsOf(tree).map(row => row.length), [6, 6, 6, 6, 6, 3])
+  const tiles = rowsOf(tree).flat()
+  assert.deepEqual(tiles.map(tile => tile.props.key), Object.keys(CHARACTERS))
   assert.ok(!walk(tree).some(node => node.props?.children?.includes?.('Solvers')))
-  assert.equal(walk(tree).filter(node => node.props?.className === 'bt-shape').length, 21)
-  // A stored shape the grid does not list still gets its tile, the 22nd.
-  assert.deepEqual(rowsOf(draw('nope')).map(row => row.length), [6, 6, 6, 4])
+  assert.deepEqual(rowsOf(draw('nope')).map(row => row.length), [6, 6, 6, 6, 6, 4])
+  for (const tile of tiles) {
+    const [ring, mark] = tile.props.children
+    assert.equal(tile.props.style.minWidth, 0)
+    assert.equal(ring.props.size, 48)
+    assert.equal(mark.props.size, 48)
+    assert.equal(mark.props.fit, true)
+    const ringSvg = ring.type(ring.props)
+    const drawn = mark.type(mark.props)
+    const markSpan = drawn.type(drawn.props)
+    const svg = markSpan.props.children[0]
+    const group = svg.props.dangerouslySetInnerHTML.__html.match(/^<g transform="([^"]+)">/)[1]
+    assert.ok(ringSvg.props.dangerouslySetInnerHTML.__html.includes(`<g transform="${group}">`))
+    assert.equal(markSpan.props.style.width, 'min(48px, 100%)')
+    assert.equal(ringSvg.props.style.width, markSpan.props.style.width)
+  }
 })
 
 test('an explicit grid list is authoritative and the worn shape stays outside it', () => {

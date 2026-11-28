@@ -107,7 +107,7 @@ test('mention marks resolve the current Bot and keep the look in a cached row af
     const face = mark.type(mark.props)
     return face.type(face.props)
   }
-  assert.notEqual(drawn().props['data-shape'], 'frog')
+  assert.equal(drawn().props['data-shape'], 'frog')
   delete snapshot.byId.b
   assert.equal(drawn().props['data-shape'], 'frog')
 

@@ -11,6 +11,9 @@ import { format } from 'node:util'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { until } from './until.js'
+import { CHARACTERS } from '../src/client/characters.js'
+import { botLookOf } from '../src/client/bot-look.js'
+import { browser, bundle, load, nodes } from './viewer-fixture.js'
 import { reviewerPayload } from '../src/client/solver-draft.js'
 import { solverDefaultShape } from '../src/client/solver-looks.js'
 import { solverInstructions } from '../src/shared/solver-method.js'
@@ -1551,8 +1554,6 @@ test('a Bot wears a pet Genie ships with; a photo set after it wins, and a pet f
   assert.equal(missing.ok, false)
 })
 
-const SOLVER_ONLY = 'Only a Solver wears the Solver characters. Choose another character.'
-const SOLVER_WEARS = 'A Solver wears one of the Solver characters. Choose one of those characters.'
 const SOLVER_BY_PERSON = 'Only the person can make a Bot a Solver.'
 const LOOK_INVALID = 'That look is not valid. Choose another character.'
 const MAIN_ONLY = 'Could not create the Bot: Only the Main Bot can create Bots. Ask the Main Bot instead.'
@@ -1622,7 +1623,7 @@ test('native update refuses a photo for a Solver', async t => {
   const before = botSnapshot(host)
   const answer = await host.tool('update_bot', { avatar: PNG_DATA_URL }, 'w2')
   await assertSameBots(host, before)
-  assert.equal(answer, `Could not update the Bot: ${SOLVER_WEARS}`)
+  assert.equal(answer, `Could not update the Bot: ${LOOK_INVALID}`)
 })
 
 test('native create cannot make a Solver even for a Main Bot', async t => {
@@ -1825,19 +1826,18 @@ test('person create refuses unusable supplied avatars without a Bot or Session',
   const host = lookRoster(t)
   await rt.load()
   await rt.save()
-  for (const [profile, message] of [[solverProfile(), SOLVER_WEARS], [{ role: 'Writer' }, LOOK_INVALID]]) {
+  for (const profile of [solverProfile(), { role: 'Writer' }]) {
     for (const avatar of [null, {}, { shape: 'Bad!' }]) {
       const before = botSnapshot(host)
       const result = await host.call('create-bot', { name: 'Candidate', ...profile, avatar })
       await assertSameBots(host, before)
-      assert.equal(result.error?.message, message)
+      assert.equal(result.error?.message, LOOK_INVALID)
     }
   }
-  const before = botSnapshot(host)
-  const result = await host.call('create-bot', { name: 'Candidate', role: 'Writer', avatar: { shape: 'frog' } })
-  await assertSameBots(host, before)
-  assert.equal(result.error?.message, SOLVER_ONLY)
-  assert.equal(host.create.mock.callCount(), 0)
+  const created = await host.call('create-bot', { name: 'Candidate', role: 'Writer', avatar: { shape: 'frog' } })
+  assert.equal(created.ok, true, created.error?.message)
+  assert.deepEqual(host.state().bots[created.value.id].avatar, { shape: 'frog' })
+  assert.equal(host.create.mock.callCount(), 1)
 })
 
 test('person create stores a Solver’s default or chosen shape and leaves an omitted ordinary avatar empty', async t => {
@@ -1860,9 +1860,9 @@ test('a refused create on an empty team does not bootstrap a Main Bot', async t 
   await rt.load()
   await rt.save()
   const before = botSnapshot(host)
-  const result = await host.call('create-bot', { name: 'Candidate', role: 'Writer', avatar: { shape: 'frog' } })
+  const result = await host.call('create-bot', { name: 'Candidate', role: 'Writer', avatar: { shape: 'Bad!' } })
   await assertSameBots(host, before)
-  assert.equal(result.error?.message, SOLVER_ONLY)
+  assert.equal(result.error?.message, LOOK_INVALID)
   assert.deepEqual(host.state().mainBotIds, [])
   assert.deepEqual(host.state().bots, {})
   assert.equal(host.create.mock.callCount(), 0)
@@ -1872,14 +1872,14 @@ test('New Solver’s dedicated reviewer takes the ordinary create look rule', as
   const host = lookRoster(t, { version: 1, bots: {}, rooms: {}, mainBotIds: [] })
   await rt.load()
   await rt.save()
-  const before = botSnapshot(host)
-  const reviewer = look => reviewerPayload({ name: 'Candidate', look })
-  const refused = await host.call('create-bot', reviewer({ shape: 'frog', color: 'red' }))
-  await assertSameBots(host, before)
-  assert.equal(refused.error?.message, SOLVER_ONLY)
-  assert.deepEqual(host.state().bots, {})
-  assert.equal(host.create.mock.callCount(), 0)
-  const ordinary = await host.call('create-bot', reviewer({ shape: 'star', color: 'blue' }))
+  const reviewer = (name, look) => reviewerPayload({ name, look })
+  const shared = await host.call('create-bot', reviewer('Candidate with Frog', { shape: 'frog', color: 'red' }))
+  assert.equal(shared.ok, true, shared.error?.message)
+  const frog = host.state().bots[shared.value.id]
+  assert.equal(frog.role, 'Reviewer')
+  assert.deepEqual(frog.avatar, { shape: 'frog' })
+  assert.equal(frog.color, 'red')
+  const ordinary = await host.call('create-bot', reviewer('Candidate', { shape: 'star', color: 'blue' }))
   assert.equal(ordinary.ok, true, ordinary.error?.message)
   const record = host.state().bots[ordinary.value.id]
   assert.equal(record.role, 'Reviewer')
@@ -1896,20 +1896,24 @@ test('create rechecks a reviewer lost during Session allocation before publishin
   }
   const creating = host.call('create-bot', { name: 'Candidate', role: 'Solver', instructions: 'Plain',
     reviewerId: 'w2', section: 'Brand new', avatar: { shape: 'frog' } })
-  let before
   try {
     await Promise.race([gate.entered, creating.then(result => assert.fail(JSON.stringify(result)))])
     assert.equal((await host.call('delete-bot', { id: 'w2' })).ok, true)
     await rt.save()
-    before = botSnapshot(host)
   } finally {
     gate.release()
   }
   const result = await creating
-  await assertSameBots(host, before)
-  assert.equal(result.error?.message, SOLVER_ONLY)
-  assert.ok(!host.state().sections?.some(section => section.name === 'Brand new'))
-  assert.ok(host.archived.some(([id]) => id === 'allocated'))
+  assert.equal(result.ok, true, result.error?.message)
+  assert.equal(result.value.id, 'allocated')
+  await rt.save()
+  for (const record of [host.state().bots.allocated, rt.botOf('allocated')]) {
+    assert.equal(Object.hasOwn(record, 'reviewerId'), false)
+    assert.equal(record.role, 'Solver')
+    assert.deepEqual(record.avatar, { shape: 'frog' })
+  }
+  assert.equal(host.state().sections.filter(section => section.name === 'Brand new').length, 1)
+  assert.ok(!host.archived.some(([id]) => id === 'allocated'))
 })
 
 test('a rejected existing-Session rename publishes neither the Bot nor its new section', async t => {
@@ -2040,7 +2044,7 @@ test('pet-use refuses a Solver before any fetch, then installs the same pet for 
   const pets = join(host.home, 'pets')
   const result = await host.call('pet-use', { botId: 'w2', source: 'market', id })
   await assertSameBots(host, before)
-  assert.equal(result.error?.message, SOLVER_WEARS)
+  assert.equal(result.error?.message, LOOK_INVALID)
   assert.equal(fetch.mock.callCount(), 0)
   assert.equal(existsSync(join(pets, id)), false)
   assert.ok(!existsSync(pets) || !readdirSync(pets).some(name => name.startsWith(`.${id}.`) && name.endsWith('.tmp')))
@@ -2048,4 +2052,58 @@ test('pet-use refuses a Solver before any fetch, then installs the same pet for 
   assert.equal(ordinary.ok, true, ordinary.error?.message)
   assert.equal(fetch.mock.callCount(), 2)
   assert.deepEqual(host.state().bots.m1.avatar.pet, { source: 'team', id, version: 1 })
+})
+
+test('the host lets Bots and Solvers create and update through the shared character catalogue', async t => {
+  const host = lookRoster(t)
+  const shapes = Object.keys(CHARACTERS)
+  for (const [name, profile] of [['Writer', { role: 'Writer' }], ['Solver', solverProfile()]]) {
+    for (const [index, shape] of shapes.entries()) {
+      const created = await host.call('create-bot', { name: `${name} look ${index + 1}`, ...profile, avatar: { shape }, color: 'red' })
+      assert.equal(created.ok, true, `${name} ${shape}: ${created.error?.message}`)
+      const id = created.value.id
+      assert.deepEqual(host.state().bots[id].avatar, { shape })
+      const nextShape = shapes[(index + 1) % shapes.length]
+      const changed = await host.call('update-bot', { id, avatar: { shape: nextShape } })
+      assert.equal(changed.ok, true, `${name} ${nextShape}: ${changed.error?.message}`)
+      assert.deepEqual(host.state().bots[id].avatar, { shape: nextShape })
+    }
+  }
+})
+
+test('the host still refuses Solver photos, pets and the Omni look', async t => {
+  const host = lookRoster(t)
+  const result = await host.call('create-bot', { name: 'Candidate', ...solverProfile(), avatar: { shape: 'frog' }, color: 'red' })
+  assert.equal(result.ok, true, result.error?.message)
+  for (const [avatar, color] of [
+    [{ shape: 'frog', image: PNG_DATA_URL }, 'red'],
+    [{ shape: 'frog', pet: { source: 'team', id: 'fixture', version: 1 } }, 'red'],
+    [{ shape: 'octopus' }, 'deepseek'],
+  ]) {
+    const before = botSnapshot(host)
+    const create = await host.call('create-bot', { name: 'Refused candidate', ...solverProfile(), avatar, color })
+    assert.equal(create.error?.message, LOOK_INVALID)
+    await assertSameBots(host, before)
+    const update = await host.call('update-bot', { id: result.value.id, avatar, color })
+    assert.equal(update.error?.message, LOOK_INVALID)
+    await assertSameBots(host, before)
+  }
+})
+
+test('shared host looks persist and open with the matching chooser tile pressed', async t => {
+  const host = lookRoster(t)
+  const code = await bundle("export { CharacterSelect } from './src/client/character-select.js'")
+  const { CharacterSelect } = load(code, browser().globals)
+  const actions = { updateBot: () => assert.fail('render must not save a look') }
+  for (const [name, profile, shape] of [['Candidate Solver', solverProfile(), 'whale'], ['Candidate Bot', { role: 'Writer' }, 'bulb']]) {
+    const result = await host.call('create-bot', { name, ...profile, avatar: { shape }, color: 'red' })
+    assert.equal(result.ok, true, result.error?.message)
+    const bot = host.state().bots[result.value.id]
+    assert.deepEqual(bot.avatar, { shape })
+    assert.equal(botLookOf(bot).shape, shape)
+    const tree = CharacterSelect({ bot, actions })
+    const pressed = nodes(tree).filter(node => node.props.className === 'bt-cs-tile' && node.props['aria-pressed'])
+    assert.deepEqual(pressed.map(node => node.props['data-key']), [`shape:${shape}`])
+    assert.ok(nodes(tree).filter(node => node.type === 'h3').every(node => node.props.children[0] !== 'Solvers'))
+  }
 })

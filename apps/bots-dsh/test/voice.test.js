@@ -49,7 +49,7 @@ test('the voice overlay draws the Solver character and the ordinary default in t
     const mark = orb.props.children.find(node => node?.type?.name === 'BotMark')
     const drawn = mark.type(mark.props)
     const face = drawn.type(drawn.props)
-    const shape = reviewerId ? 'frog' : defaultShape(bot.id)
+    const shape = bot.avatar?.shape ?? defaultShape(bot.id)
     assert.equal(face.props['data-shape'], shape)
     assert.equal(face.props.children[0].props.dangerouslySetInnerHTML.__html.replace(/bt-mark-\d+/g, MASK_ID), characterMarkup(shape, bot.color))
   }

@@ -1,0 +1,482 @@
+{
+  "whale": {
+    "scale": 1.0441,
+    "translate": [
+      -2.173,
+      -2.14
+    ],
+    "transform": "translate(-2.173 -2.14) scale(1.0441)",
+    "width": 95.99,
+    "height": 60.69,
+    "emptyLeft": 2,
+    "emptyRight": 2,
+    "emptyTop": 19.66,
+    "emptyBottom": 19.66,
+    "paintedSharePct": 37.15
+  },
+  "octopus": {
+    "scale": 1.0615,
+    "translate": [
+      -3.042,
+      -4.369
+    ],
+    "transform": "translate(-3.042 -4.369) scale(1.0615)",
+    "width": 78.62,
+    "height": 96,
+    "emptyLeft": 10.69,
+    "emptyRight": 10.69,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 61.03
+  },
+  "star": {
+    "scale": 1.0434,
+    "translate": [
+      -2.171,
+      -2.17
+    ],
+    "transform": "translate(-2.171 -2.17) scale(1.0434)",
+    "width": 84.12,
+    "height": 95.99,
+    "emptyLeft": 7.94,
+    "emptyRight": 7.94,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 47.1
+  },
+  "moon": {
+    "scale": 1.0441,
+    "translate": [
+      -2.205,
+      -2.173
+    ],
+    "transform": "translate(-2.205 -2.173) scale(1.0441)",
+    "width": 79.61,
+    "height": 95.99,
+    "emptyLeft": 10.19,
+    "emptyRight": 10.19,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 58.74
+  },
+  "wave": {
+    "scale": 1.0434,
+    "translate": [
+      -2.17,
+      -2.17
+    ],
+    "transform": "translate(-2.17 -2.17) scale(1.0434)",
+    "width": 84.52,
+    "height": 95.99,
+    "emptyLeft": 7.74,
+    "emptyRight": 7.74,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 62.11
+  },
+  "squircle": {
+    "scale": 1.0441,
+    "translate": [
+      -2.27,
+      -2.173
+    ],
+    "transform": "translate(-2.27 -2.173) scale(1.0441)",
+    "width": 90.18,
+    "height": 95.99,
+    "emptyLeft": 4.91,
+    "emptyRight": 4.91,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 69.24
+  },
+  "zed": {
+    "scale": 1.0434,
+    "translate": [
+      -2.171,
+      -2.17
+    ],
+    "transform": "translate(-2.171 -2.17) scale(1.0434)",
+    "width": 82.3,
+    "height": 95.99,
+    "emptyLeft": 8.85,
+    "emptyRight": 8.85,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 45.7
+  },
+  "hex": {
+    "scale": 1.0448,
+    "translate": [
+      -2.142,
+      -2.241
+    ],
+    "transform": "translate(-2.142 -2.241) scale(1.0448)",
+    "width": 89.92,
+    "height": 95.99,
+    "emptyLeft": 5.04,
+    "emptyRight": 5.04,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 60.63
+  },
+  "gumdrop": {
+    "scale": 1.0434,
+    "translate": [
+      -2.17,
+      -2.17
+    ],
+    "transform": "translate(-2.17 -2.17) scale(1.0434)",
+    "width": 69.13,
+    "height": 95.99,
+    "emptyLeft": 15.44,
+    "emptyRight": 15.44,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 48.25
+  },
+  "peanut": {
+    "scale": 1.0434,
+    "translate": [
+      -2.105,
+      -2.17
+    ],
+    "transform": "translate(-2.105 -2.17) scale(1.0434)",
+    "width": 64.43,
+    "height": 95.99,
+    "emptyLeft": 17.79,
+    "emptyRight": 17.78,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 47.78
+  },
+  "saucer": {
+    "scale": 1.0434,
+    "translate": [
+      -2.17,
+      -2.236
+    ],
+    "transform": "translate(-2.17 -2.236) scale(1.0434)",
+    "width": 95.99,
+    "height": 57.13,
+    "emptyLeft": 2,
+    "emptyRight": 2,
+    "emptyTop": 21.44,
+    "emptyBottom": 21.44,
+    "paintedSharePct": 35.71
+  },
+  "bunny": {
+    "scale": 1.0434,
+    "translate": [
+      -2.3,
+      -2.17
+    ],
+    "transform": "translate(-2.3 -2.17) scale(1.0434)",
+    "width": 62.34,
+    "height": 95.99,
+    "emptyLeft": 18.83,
+    "emptyRight": 18.83,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 37.47
+  },
+  "kitty": {
+    "scale": 1.0448,
+    "translate": [
+      -2.305,
+      -2.241
+    ],
+    "transform": "translate(-2.305 -2.241) scale(1.0448)",
+    "width": 79.54,
+    "height": 95.99,
+    "emptyLeft": 10.23,
+    "emptyRight": 10.23,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 51.21
+  },
+  "beacon": {
+    "scale": 1.0441,
+    "translate": [
+      -2.205,
+      -2.238
+    ],
+    "transform": "translate(-2.205 -2.238) scale(1.0441)",
+    "width": 89.27,
+    "height": 95.99,
+    "emptyLeft": 5.36,
+    "emptyRight": 5.36,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 54.28
+  },
+  "plus": {
+    "scale": 1.0456,
+    "translate": [
+      -2.281,
+      -2.378
+    ],
+    "transform": "translate(-2.281 -2.378) scale(1.0456)",
+    "width": 90.84,
+    "height": 96,
+    "emptyLeft": 4.58,
+    "emptyRight": 4.58,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 56.76
+  },
+  "magnet": {
+    "scale": 1.0456,
+    "translate": [
+      -2.215,
+      -2.182
+    ],
+    "transform": "translate(-2.215 -2.182) scale(1.0456)",
+    "width": 90.31,
+    "height": 96,
+    "emptyLeft": 4.84,
+    "emptyRight": 4.84,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 62.77
+  },
+  "acorn": {
+    "scale": 1.0456,
+    "translate": [
+      -2.28,
+      -2.182
+    ],
+    "transform": "translate(-2.28 -2.182) scale(1.0456)",
+    "width": 83.13,
+    "height": 96,
+    "emptyLeft": 8.44,
+    "emptyRight": 8.44,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 55.11
+  },
+  "pebbles": {
+    "scale": 1.0441,
+    "translate": [
+      -2.173,
+      -2.206
+    ],
+    "transform": "translate(-2.173 -2.206) scale(1.0441)",
+    "width": 95.99,
+    "height": 95.93,
+    "emptyLeft": 2,
+    "emptyRight": 2,
+    "emptyTop": 2.04,
+    "emptyBottom": 2.04,
+    "paintedSharePct": 64.41
+  },
+  "cushion": {
+    "scale": 1.0434,
+    "translate": [
+      -2.236,
+      -2.17
+    ],
+    "transform": "translate(-2.236 -2.17) scale(1.0434)",
+    "width": 91.56,
+    "height": 95.99,
+    "emptyLeft": 4.22,
+    "emptyRight": 4.22,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 66.09
+  },
+  "ring": {
+    "scale": 1.0456,
+    "translate": [
+      -2.28,
+      -2.378
+    ],
+    "transform": "translate(-2.28 -2.378) scale(1.0456)",
+    "width": 84.17,
+    "height": 96,
+    "emptyLeft": 7.91,
+    "emptyRight": 7.91,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 57.35
+  },
+  "gem": {
+    "scale": 1.0427,
+    "translate": [
+      -2.103,
+      -2.135
+    ],
+    "transform": "translate(-2.103 -2.135) scale(1.0427)",
+    "width": 95.99,
+    "height": 85.76,
+    "emptyLeft": 2,
+    "emptyRight": 2,
+    "emptyTop": 7.12,
+    "emptyBottom": 7.12,
+    "paintedSharePct": 52.51
+  },
+  "puff": {
+    "scale": 1.0448,
+    "translate": [
+      -2.241,
+      -2.305
+    ],
+    "transform": "translate(-2.241 -2.305) scale(1.0448)",
+    "width": 95.99,
+    "height": 95.47,
+    "emptyLeft": 2,
+    "emptyRight": 2,
+    "emptyTop": 2.27,
+    "emptyBottom": 2.27,
+    "paintedSharePct": 63.51
+  },
+  "sprout": {
+    "scale": 1.0456,
+    "translate": [
+      -2.28,
+      -2.378
+    ],
+    "transform": "translate(-2.28 -2.378) scale(1.0456)",
+    "width": 73.71,
+    "height": 96,
+    "emptyLeft": 13.14,
+    "emptyRight": 13.14,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 42.41
+  },
+  "cap": {
+    "scale": 1.0441,
+    "translate": [
+      -2.205,
+      -2.238
+    ],
+    "transform": "translate(-2.205 -2.238) scale(1.0441)",
+    "width": 92.14,
+    "height": 95.99,
+    "emptyLeft": 3.93,
+    "emptyRight": 3.93,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 49.61
+  },
+  "bell": {
+    "scale": 1.0456,
+    "translate": [
+      -2.215,
+      -2.378
+    ],
+    "transform": "translate(-2.215 -2.378) scale(1.0456)",
+    "width": 91.1,
+    "height": 96,
+    "emptyLeft": 4.45,
+    "emptyRight": 4.45,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 52.03
+  },
+  "cloud": {
+    "scale": 1.0434,
+    "translate": [
+      -2.17,
+      -2.171
+    ],
+    "transform": "translate(-2.17 -2.171) scale(1.0434)",
+    "width": 95.99,
+    "height": 69.78,
+    "emptyLeft": 2,
+    "emptyRight": 2,
+    "emptyTop": 15.11,
+    "emptyBottom": 15.11,
+    "paintedSharePct": 42.51
+  },
+  "spike": {
+    "scale": 1.0441,
+    "translate": [
+      -2.238,
+      -2.173
+    ],
+    "transform": "translate(-2.238 -2.173) scale(1.0441)",
+    "width": 94.56,
+    "height": 95.99,
+    "emptyLeft": 2.72,
+    "emptyRight": 2.72,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 51.88
+  },
+  "floppy": {
+    "scale": 1.0441,
+    "translate": [
+      -2.238,
+      -2.173
+    ],
+    "transform": "translate(-2.238 -2.173) scale(1.0441)",
+    "width": 84.51,
+    "height": 95.99,
+    "emptyLeft": 7.75,
+    "emptyRight": 7.75,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 47.87
+  },
+  "antenna": {
+    "scale": 1.0441,
+    "translate": [
+      -2.206,
+      -2.238
+    ],
+    "transform": "translate(-2.206 -2.238) scale(1.0441)",
+    "width": 68.78,
+    "height": 95.99,
+    "emptyLeft": 15.61,
+    "emptyRight": 15.61,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 34
+  },
+  "cactus": {
+    "scale": 1.0434,
+    "translate": [
+      -2.17,
+      -2.17
+    ],
+    "transform": "translate(-2.17 -2.17) scale(1.0434)",
+    "width": 81.91,
+    "height": 95.99,
+    "emptyLeft": 9.05,
+    "emptyRight": 9.05,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 46.91
+  },
+  "chick": {
+    "scale": 1.0434,
+    "translate": [
+      -2.17,
+      -2.17
+    ],
+    "transform": "translate(-2.17 -2.17) scale(1.0434)",
+    "width": 78.78,
+    "height": 95.99,
+    "emptyLeft": 10.61,
+    "emptyRight": 10.61,
+    "emptyTop": 2,
+    "emptyBottom": 2,
+    "paintedSharePct": 44.25
+  },
+  "frog": {
+    "scale": 1.0434,
+    "translate": [
+      -2.17,
+      -2.235
+    ],
+    "transform": "translate(-2.17 -2.235) scale(1.0434)",
+    "width": 95.99,
+    "height": 87.78,
+    "emptyLeft": 2,
+    "emptyRight": 2,
+    "emptyTop": 6.11,
+    "emptyBottom": 6.11,
+    "paintedSharePct": 56.85
+  }
+}

@@ -77,8 +77,8 @@ export function companionPrompt(description) {
 
 const refused = message => Object.assign(new Error(message), { code: 'omni-ai/refused' })
 const invalid = message => Object.assign(new Error(message), { code: 'omni-ai/invalid' })
-// Matches SOLVER_WEARS from the Bot team's look guard.
-const SOLVER_LOOK_REFUSAL = 'A Solver wears one of the Solver characters. Choose one of those characters.'
+// Matches LOOK_INVALID from the Bot team's look guard.
+const SOLVER_LOOK_REFUSAL = 'That look is not valid. Choose another character.'
 
 /** The ChatGPT account id inside an access token, or undefined. */
 export function accountIdOf(token) {

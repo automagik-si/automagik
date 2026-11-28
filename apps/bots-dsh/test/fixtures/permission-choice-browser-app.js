@@ -4,7 +4,7 @@
 import { createElement as h, useSyncExternalStore } from 'react'
 import { SHELL_CSS, CONVERSATION_CSS } from '../../src/client/styles.js'
 import { MODEL_CSS } from '../../src/client/model-menu.js'
-import { BOT_SETTINGS_CSS } from '../../src/client/bot-settings.js'
+import { BOT_SETTINGS_CSS, CharacterGrid } from '../../src/client/bot-settings.js'
 import { GROUP_SETTINGS_CSS } from '../../src/client/group-settings.js'
 import { FOLDER_CSS } from '../../src/client/folder-menu.js'
 import { MEMBER_CSS } from '../../src/client/member-status.js'
@@ -48,8 +48,13 @@ const useRoster = select => useSyncExternalStore(roster.subscribe, () => select(
 const constant = value => select => select(value)
 const panelProps = { useSessions: constant({ byId: {} }), useSessionStatus: constant(new Map()), useActivity: constant({}), useWork: constant({}), useBrowserTabs: constant({}), useBrowserPages: constant({}) }
 
-function Page({ view }) {
+function Page({ view, cardWidth }) {
   const team = useRoster(value => value)
+  if (view === 'character-grid') {
+    return h('div', { className: 'bt-create-card', style: { width: cardWidth } },
+      h('div', { className: 'bt-create-looks' },
+        h(CharacterGrid, { look: { shape: 'whale', color: 'blue' }, onShape() {}, onColor() {} })))
+  }
   if (view === 'settings' || view === 'group') {
     return h(SettingsDialog, { page: view === 'group' ? 'groups' : 'bots', id: view === 'group' ? 'group' : undefined, roster: team, actions, useUpdate: constant({}) })
   }
@@ -67,7 +72,7 @@ function Page({ view }) {
 }
 
 let root = null
-window.mount = ({ view = 'card', levels = ['read-only', 'workspace-write', 'danger-full-access'], defaultPreset = 'read-only', permission, readOnly, name = 'Test Bot' } = {}) => {
+window.mount = ({ view = 'card', levels = ['read-only', 'workspace-write', 'danger-full-access'], defaultPreset = 'read-only', permission, readOnly, name = 'Test Bot', cardWidth } = {}) => {
   root?.unmount()
   window.saves = []
   try { localStorage.clear() } catch { /* storage unavailable */ }
@@ -78,5 +83,5 @@ window.mount = ({ view = 'card', levels = ['read-only', 'workspace-write', 'dang
     permissions: { options: levels.map(value => LEVELS[value]), defaultPreset }, memory: false, ...(readOnly ? { readOnly } : {}),
   })
   root = createRoot(document.getElementById('root'))
-  root.render(h(Page, { view }))
+  root.render(h(Page, { view, cardWidth }))
 }

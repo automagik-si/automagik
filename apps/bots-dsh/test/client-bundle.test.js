@@ -99,8 +99,8 @@ test('client.js carries each Solver look refusal once', () => {
   const source = committed()
   for (const message of [
     'Only a Solver wears the Solver characters. Choose another character.',
-    'A Solver wears one of the Solver characters. Choose one of those characters.',
     'Only the person can make a Bot a Solver.',
     'That look is not valid. Choose another character.',
   ]) assert.equal(source.split(message).length - 1, 1, message)
+  assert.ok(!source.includes('A Solver wears one of the Solver characters. Choose one of those characters.'))
 })
