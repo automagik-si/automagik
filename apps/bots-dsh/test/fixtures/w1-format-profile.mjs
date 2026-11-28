@@ -83,7 +83,7 @@ export function rosterBytes(format, {
       } } : {}),
     },
     ...(stateActivations === undefined ? {} : { stateActivations }),
-    ...(format === 3 || format === 5 ? { connectors: connectors ?? encryptedConnector() } : {}),
+    ...(connectors !== undefined ? { connectors } : format === 3 || format === 5 ? { connectors: encryptedConnector() } : {}),
   }
   return Buffer.from(' \n' + JSON.stringify(state, null, 2) + '\n')
 }

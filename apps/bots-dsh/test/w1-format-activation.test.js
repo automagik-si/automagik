@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { connectorState } from '../src/host/connectors/credential-state.js'
 import { fakeContext } from './fake-ctx.js'
 import { assertRefusedCell, legacyCells } from './fixtures/w1-format-predecessor.mjs'
 import { activationIds, pins, rosterBytes, scratch } from './fixtures/w1-format-profile.mjs'
@@ -73,6 +74,56 @@ test('failed backup and unproven supervisor defer activation without publishing 
   assert.deepEqual(readFileSync(f.path), f.source)
   assert.equal(rt.hasRole('a', role.id), false)
   assert.equal(rt.roleRuntime.grantOf('a', 'task-start'), undefined)
+})
+
+test('role activation waits for an authorized save to seal its exact preimage', async t => {
+  const marker = 'synthetic-role-token-29'
+  const f = fixture(t, 2, {
+    connectors: { service: { custom: { command: 'fixture-never-exec', env: { TOKEN: marker } } } },
+  })
+  const { rt } = await f.open()
+  rt.hooks.role(role)
+  rt.stateWriteProof = () => 'held'
+  await assert.rejects(rt.attachRole('a', role.id), { code: 'bot/state-activation-deferred' })
+  assert.equal(existsSync(f.backup), false)
+  rt.stateWriteProof = () => 'compare'
+  const outcome = await rt.attachRole('a', role.id).catch(error => error)
+  assert.equal(existsSync(f.backup), false, 'compare produced a backup of the unsealed source')
+  assert.equal(outcome.code, 'bot/credentials-unsealed')
+  assert.ok(readFileSync(f.path).equals(f.source))
+  assert.equal(existsSync(f.backup), false)
+  assert.equal(existsSync(join(dirname(f.path), 'connector-key')), false)
+  assert.equal(rt.hasRole('a', role.id), false)
+
+  rt.stateWriteProof = () => 'steady'
+  assert.equal(await rt.save({ required: true, durable: true }), true)
+  const sealed = readFileSync(f.path)
+  assert.equal(JSON.parse(sealed).version, 3)
+  assert.equal(sealed.includes(marker), false)
+  await rt.attachRole('a', role.id)
+  const backup = f.path + '.pre-roles-' + createHash('sha256').update(sealed).digest('hex')
+  assert.ok(readFileSync(backup).equals(sealed))
+  assert.equal(rt.hasRole('a', role.id), true)
+})
+
+test('backup classification follows state format, credential references and key availability', t => {
+  const home = scratch(t)
+  const credentials = connectorState(home, () => assert.fail('backup check tried to create a key'))
+  const marker = 'synthetic-wrapper-token-29'
+  const check = (version, env) => credentials.preimageProblem({
+    version, connectors: { service: { custom: { env } } },
+  })?.code
+  assert.equal(check(2, { TOKEN: '$DSH_SECRET_SERVICE' }), undefined)
+  assert.equal(check(2, { LABEL: marker, TOKEN: { literal: marker } }), undefined)
+  assert.equal(check(4, { TOKEN: { literal: marker } }), undefined)
+  for (const version of [3, 5]) {
+    assert.equal(check(version, { TOKEN: { literal: marker } }), 'bot/credentials-unsealed')
+    assert.equal(check(version, { TOKEN: { literal: '$DSH_SECRET_SERVICE' } }), undefined)
+  }
+  const raw = JSON.parse(rosterBytes(3))
+  raw.connectors.service.custom.env.OTHER_TOKEN = marker
+  assert.equal(credentials.preimageProblem(raw)?.code, 'bot/connector-key-unavailable')
+  assert.equal(existsSync(join(home, 'connector-key')), false)
 })
 
 test('format 5 retains a usable encrypted credential and an unmatched envelope', async t => {

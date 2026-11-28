@@ -289,6 +289,41 @@ test('an initially held-only readable team keeps its exact bytes and takes no ba
   assert.ok(warnings.some(line => /Solver staging held for Bot a: orchestrator-ambiguous/.test(line)))
 })
 
+test('Solver compare waits for sealing and restarts from the exact sealed preimage', async t => {
+  const marker = 'synthetic-solver-token-29'
+  const source = rosterBytes(2, { roles: [pins.S1],
+    connectors: { service: { custom: { command: 'fixture-never-exec', env: { TOKEN: marker } } } },
+  })
+  const f = fixture(t, source)
+  const first = f.open()
+  first.rt.stateWriteProof = () => 'compare'
+  await first.rt.load()
+  assert.equal(backupsIn(f.home).length, 0, 'compare produced a backup of the unsealed source')
+  assert.ok(first.warnings.some(line => /unsealed.*service.*env.*TOKEN/i.test(line)))
+  assert.ok(first.warnings.every(line => !line.includes(marker)))
+  assert.ok(readFileSync(f.path).equals(source))
+  assert.deepEqual(backupsIn(f.home), [])
+  assert.equal(existsSync(join(f.home, 'connector-key')), false)
+  assert.equal(first.rt.state.solverMigrationV1, undefined)
+
+  first.rt.stateWriteProof = () => 'steady'
+  assert.equal(await first.rt.save({ required: true, durable: true }), true)
+  const sealed = readFileSync(f.path)
+  assert.equal(JSON.parse(sealed).version, 3)
+  assert.equal(sealed.includes(marker), false)
+  await first.close()
+  const historical = Buffer.from('historical backup fixture')
+  writeFileSync(join(f.home, backupFile), historical, { mode: 0o600 })
+  const reopened = f.open()
+  await reopened.rt.load()
+  const receipt = f.saved().solverMigrationV1.backups[0]
+  assert.equal(receipt.sha256, createHash('sha256').update(sealed).digest('hex'))
+  assert.notEqual(receipt.file, backupFile)
+  assert.ok(readFileSync(join(f.home, receipt.file)).equals(sealed))
+  assert.ok(readFileSync(join(f.home, backupFile)).equals(historical))
+  assert.equal(f.saved().solverMigrationV1.bots[0].status, 'ready')
+})
+
 test('external replacement restages changed Bots and keeps old backup history', async t => {
   const original = rosterBytes(2, { roles: [pins.S1] })
   const f = fixture(t, original)
