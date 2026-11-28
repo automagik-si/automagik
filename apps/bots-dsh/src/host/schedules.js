@@ -450,7 +450,10 @@ export function install(rt) {
       if (!rt.multiuserHold?.() && policy.state !== 'unavailable') {
         return { bot: policy.bot, verified: !policy.legacyPause, legacyPause: policy.legacyPause }
       }
-    } catch { failed = true }
+    } catch {
+      if (rt.sessionPolicyOf?.(sessionId)?.conflict) return { conflict: true, failed: true, verified: false }
+      failed = true
+    }
     // A conflicting or unreadable header must not erase a known Bot's claim.
     // The old walk is a hint for holding delivery, never for authorizing it.
     try { return { bot: (await lineageOf(sessionId, { recorded: true })).bot, verified: rt.multiuserHold?.() === true, failed } }

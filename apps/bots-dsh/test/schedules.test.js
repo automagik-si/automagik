@@ -1613,3 +1613,25 @@ test('conflicting positive owner claims hold exact and fresh deliveries without 
   assert.equal(await guard('fresh-conflict', async () => 'ran'), 'ran')
   assert.equal(rt.scheduledNativeOwner('fresh-conflict'), 'w1')
 })
+
+test('a durable read failure does not erase a conflicting pair seen through the live child', async t => {
+  const schedule = scheduleService()
+  const team = structuredClone(TEAM)
+  team.bots.w1.kind = 'dsh'
+  const { ctx, home, rt } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const header = { id: 'live-child', origin: 'subagent', parentSession: 'w2', delegationDepth: 1 }
+  ctx.sessions = { get: id => id === 'live-child' ? { id, header } : undefined }
+  ctx.sessionPersistence = { stat: async id => {
+    if (id === 'live-child') throw new Error('synthetic read error')
+  } }
+  await rt.load()
+  await schedule.create({ title: 'Fixture', prompt: 'Fixture', timing: { kind: 'every', every_seconds: 60 },
+    target: { kind: 'session', sessionId: 'm1' } }, 'live-child')
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  assert.equal(await guard('m1', async () => 'ran'), 'ran')
+  rt.state.tasks ??= {}
+  rt.state.tasks.w2 = { from: 'm1' }
+  assert.equal(rt.sessionPolicyOf('live-child').conflict, true)
+  await assert.rejects(guard('m1', assert.fail), /held until/)
+})
