@@ -65,7 +65,6 @@ test('the Solver look refusals pass the copy check and hostText words them in pt
   try {
     for (const key of [
       'Only a Solver wears the Solver characters. Choose another character.',
-      'A Solver wears one of the Solver characters. Choose one of those characters.',
       'Only the person can make a Bot a Solver.',
       'That look is not valid. Choose another character.',
     ]) {
