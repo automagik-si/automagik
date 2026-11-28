@@ -11622,6 +11622,7 @@ var ZH2 = {
   "Import from Bitwarden Secrets Manager": "从 Bitwarden 机密管理器导入",
   "Imported secrets": "已导入的密钥",
   "Choose a name that is not already saved.": "请选择尚未使用的名称。",
+  "Another selected item uses this name. Choose a different name.": "另一个选中的项目使用了此名称。请选择其他名称。",
   "The provider changed. Open Import again.": "提供方已更改。请重新打开导入。",
   "{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.": "此版本不支持 {manager}。请保留此密钥，等待其以插件形式恢复，或删除此密钥。",
   "Needs confirmation": "需要确认",

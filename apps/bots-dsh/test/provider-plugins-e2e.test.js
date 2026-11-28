@@ -224,11 +224,25 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
     }
     const picked = await pick()
     assert.deepEqual(picked.selected.map(item => item.name), ['FIRST', 'SECOND'])
-    const choose = async (picker, choices = picker.selected) => {
+    const choose = async (picker, choices = picker.selected, store = undefined) => {
       const { identity, registration, generation } = picker
-      return call('secret-import', { provider, connection: identity, identity, registration, generation, items: choices, store: await reviewed() })
+      return call('secret-import', { provider, connection: identity, identity, registration, generation, items: choices, store: store ?? await reviewed() })
     }
+    const storeBeforeImport = await reviewed()
+    const callsBeforeImport = calls
+    const [firstChoice, secondChoice] = picked.selected
+    assert.equal((await choose(picked, [firstChoice, { ...secondChoice, name: firstChoice.name }])).ok, false)
+    assert.equal(calls, callsBeforeImport, 'a duplicate name refuses the whole batch before provider reads')
     assert.equal((await choose(picked)).ok, true)
+
+    const storeFile = join(home, 'secret-store.json')
+    const sealedAfterImport = digest(readFileSync(storeFile))
+    const callsAfterImport = calls
+    const conflicting = [{ ...firstChoice, name: 'NEW_NAME' }, { ...firstChoice, name: secondChoice.name }]
+    assert.equal((await choose(picked, conflicting, storeBeforeImport)).ok, false)
+    assert.equal((await choose(picked, conflicting)).ok, false)
+    assert.equal(calls, callsAfterImport)
+    assert.equal(digest(readFileSync(storeFile)), sealedAfterImport, 'the entire conflicting batch is refused')
     const staleStore = await reviewed()
     const ask = name => rt.teamTools.find(tool => tool.name === 'request_secret')
       .execute({ name, purpose: 'Fixture operation' }, { agent, callId: randomUUID(), concludeTurn() {} })

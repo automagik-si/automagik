@@ -18,9 +18,10 @@ export const text = node => Array.isArray(node) ? node.map(text).join('')
   : node === null || typeof node !== 'object' ? String(node ?? '') : text(node.props.children)
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
-export function renderVaultSettings({ roster, actions, call, run, hostname = 'localhost', protocol = 'http:', card }) {
+export function renderVaultSettings({ roster, actions, call, after = promise => promise, run, hostname = 'localhost', protocol = 'http:', card }) {
   const module = { exports: {} }
   const slots = new Map()
+  let usedSlots
   let mountedInputs = new Map()
   const effectQueue = []
   const scheduled = new Map()
@@ -28,12 +29,17 @@ export function renderVaultSettings({ roster, actions, call, run, hostname = 'lo
   let current
   const slot = initial => {
     const key = current.path + ':' + current.index++
+    usedSlots.add(key)
     if (!slots.has(key)) slots.set(key, { value: initial })
     return slots.get(key)
   }
   const react = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
-    useState(initial) { const s = slot(initial); return [s.value, value => { s.value = typeof value === 'function' ? value(s.value) : value }] },
+    useState(initial) {
+      const key = current.path + ':' + current.index
+      const s = slot(slots.has(key) || typeof initial !== 'function' ? initial : initial())
+      return [s.value, value => { s.value = typeof value === 'function' ? value(s.value) : value }]
+    },
     useRef(initial) { const s = slot({ current: initial }); return s.value },
     useId: () => slot('fixture-id').value,
     useEffect(run, deps) {
@@ -53,7 +59,7 @@ export function renderVaultSettings({ roster, actions, call, run, hostname = 'lo
     setTimeout(run) { scheduled.set(++timeout, run); return timeout },
     clearTimeout(id) { scheduled.delete(id) },
   })
-  const props = { roster, actions: actions ?? module.exports.teamActions({ call, after: promise => promise }), run,
+  const props = { roster, actions: actions ?? module.exports.teamActions({ call, after }), run,
     Section: ({ title, children }) => react.createElement('section', {}, title, ...children) }
   const paint = (node, path, inputs) => {
     if (Array.isArray(node)) return node.map((child, i) => paint(child, path + '/' + (child?.props?.key ?? i), inputs))
@@ -71,10 +77,16 @@ export function renderVaultSettings({ roster, actions, call, run, hostname = 'lo
   }
   const render = () => {
     const inputs = new Map()
+    usedSlots = new Set()
     const tree = paint(card === undefined ? react.createElement(module.exports.SecretsPage, props)
       : react.createElement(module.exports.SecretCard, { ...card, actions: props.actions, roster }), '', inputs)
     for (const ref of mountedInputs.keys()) if (!inputs.has(ref)) ref.current = null
     mountedInputs = inputs
+    for (const [key, entry] of slots) {
+      if (usedSlots.has(key)) continue
+      entry.stop?.()
+      slots.delete(key)
+    }
     for (const effect of effectQueue.splice(0)) effect()
     return tree
   }

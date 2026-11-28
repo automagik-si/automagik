@@ -1589,7 +1589,7 @@ export function install(rt) {
   function secretStoreView() {
     const doc = storeState?.doc
     return {
-      ...(storeState?.valid ? viewProof(storeState) : {}),
+      ...(storeState?.valid ? { ...viewProof(storeState), initializedFrom: storage.initializedFrom(storeState) } : {}),
       keyStore: doc?.keyStore,
       keyUnavailable: Boolean(storeBlocked || doc?.keyStore === 'keychain' && storeUnavailable.size > 0),
       conflicts: [...legacyConflict].sort(),
@@ -2388,6 +2388,7 @@ export function install(rt) {
         }
         const current = draft.rows.get(name)
         if (endpoint === 'secret-import-update' && current?.source !== sourceId) throw secretsChanged()
+        if (endpoint === 'secret-import' && current !== undefined) throw refusal('Choose a name that is not already saved.')
         draft.rows.set(name, current ? { ...current, value, updatedAt: now } : {
           name, value, source: sourceId, item: ref.item, field: ref.field, scope: refs[index].scope, purpose: refs[index].purpose,
           requestedBy: null, createdAt: now, updatedAt: now, importedAt: now,

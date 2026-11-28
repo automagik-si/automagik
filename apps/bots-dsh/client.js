@@ -2942,6 +2942,7 @@ var ZH2 = {
   "Import from Bitwarden Secrets Manager": "从 Bitwarden 机密管理器导入",
   "Imported secrets": "已导入的密钥",
   "Choose a name that is not already saved.": "请选择尚未使用的名称。",
+  "Another selected item uses this name. Choose a different name.": "另一个选中的项目使用了此名称。请选择其他名称。",
   "The provider changed. Open Import again.": "提供方已更改。请重新打开导入。",
   "{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.": "此版本不支持 {manager}。请保留此密钥，等待其以插件形式恢复，或删除此密钥。",
   "Needs confirmation": "需要确认",
@@ -8270,6 +8271,7 @@ var import_react11 = require("react");
 var MIN_VALUE = 4;
 var NONE = {};
 var typedKeyName = /^[A-Za-z][\w-]{0,63}$/;
+var normalizedKeyName = (name) => name.trim().toUpperCase().replace(/-/g, "_");
 var storeProof = (roster) => {
   const store = roster?.secretSources?.store;
   if (store === void 0) return void 0;
@@ -9065,7 +9067,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
       if (onePassword || hashicorp || proton || machineAccount || keychain || windows) mapping.provider = provider;
       if (machineAccount) mapping.credentialRevision = credentialRevision;
       if (onPick) {
-        onPick(mapping, proof);
+        onPick(mapping, proof, item.name);
         return;
       }
       if (await run3(actions.secretSourceSet(mapping))) onDone();
@@ -9437,7 +9439,15 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
   const [busy, setBusy] = (0, import_react11.useState)(false);
   const [refused, setRefused] = (0, import_react11.useState)(0);
   const [pickerProof, setPickerProof] = (0, import_react11.useState)(null);
-  const [reviewed] = (0, import_react11.useState)(() => storeProof(roster));
+  const [reviewed, setReviewed] = (0, import_react11.useState)(() => storeProof(roster));
+  const current = storeProof(roster);
+  const sameTeam = typeof current?.teamTag === "string" && current.teamTag === reviewed?.teamTag;
+  const sameStore = sameTeam && typeof current.storeId === "string" && current.storeId === reviewed.storeId;
+  const initialized = sameTeam && !sameStore && typeof current.storeId === "string" && typeof reviewed.storeId === "string" && roster.secretSources.store.initializedFrom === reviewed.storeId;
+  const storeChanged = !(sameStore || initialized) || typeof current?.storeRev !== "string";
+  (0, import_react11.useEffect)(() => {
+    if (initialized && !storeChanged) setReviewed(current);
+  }, [initialized, storeChanged, current?.teamTag, current?.storeId, current?.storeRev]);
   (0, import_react11.useEffect)(() => {
     const controller = new AbortController();
     void actions.vaultStatus(controller.signal, managed ? provider : void 0).then((answer) => {
@@ -9456,13 +9466,13 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
       (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel"))
     );
   }
-  const add = (row2, proof) => {
+  const add = (row2, proof, title) => {
     if (managed && (proof?.identity === void 0 || proof.identity !== status.identity || proof.registration !== status.registration || proof.generation !== status.generation)) {
       void run3(Promise.reject(new Error(t("The provider changed. Open Import again."))));
       return;
     }
     setPickerProof(proof);
-    setSelected((items) => [...managed ? items : items.filter((item) => item.name !== row2.name), row2]);
+    setSelected((items) => [...items, { ...row2, title }]);
     setPicker(false);
   };
   const occupied = /* @__PURE__ */ new Set([
@@ -9471,23 +9481,22 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
     ...(roster.secretSources?.store?.unavailable ?? []).map((row2) => row2.name),
     ...roster.secretSources?.store?.conflicts ?? []
   ]);
-  let fallbackName;
-  if (picker) {
-    const prefix = provider === "bitwarden-secrets" ? "BITWARDEN_SECRETS_ITEM_" : "BITWARDEN_ITEM_";
-    const reserved = /* @__PURE__ */ new Set([...occupied, ...selected.map((row2) => row2.name)]);
-    let index = 1;
-    do {
-      fallbackName = prefix + index++;
-    } while (reserved.has(fallbackName));
-  }
-  const collides = (row2, index) => occupied.has(row2.name) || selected.some((other, i) => i !== index && row2.name === other.name);
-  const invalid = managed && selected.some((row2, index) => collides(row2, index) || !typedKeyName.test(row2.name));
+  const fallbackName = provider === "bitwarden-secrets" ? "BITWARDEN_SECRETS_ITEM_1" : "BITWARDEN_ITEM_1";
+  const names = selected.map((row2) => normalizedKeyName(row2.name));
+  const errors = names.map((name, index) => {
+    if (!typedKeyName.test(name)) return "A name uses capitals, digits, and underscores, and starts with a letter";
+    if (occupied.has(name)) return "Choose a name that is not already saved.";
+    if (names.some((other, i) => i !== index && name === other)) return "Another selected item uses this name. Choose a different name.";
+    return void 0;
+  });
+  const invalid = errors.some(Boolean);
   const copy2 = async () => {
-    if (invalid) return;
+    if (busy || selected.length === 0 || invalid || storeChanged) return;
     setBusy(true);
     try {
       const proof = managed ? { provider, ...pickerProof } : {};
-      const ok = await run3(actions.secretImport({ store: reviewed, connection: status.connection, ...proof, items: selected }).then((answer) => {
+      const items = selected.map(({ title: _title, ...item }, i) => ({ ...item, name: names[i] }));
+      const ok = await run3(actions.secretImport({ store: current, connection: status.connection, ...proof, items }).then((answer) => {
         setRefused(answer.refused);
         setSelected([]);
         if (answer.refused === 0) onDone();
@@ -9500,17 +9509,22 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
   return (0, import_react11.createElement)(
     "div",
     { className: "bt-secret-edit" },
+    storeChanged ? (0, import_react11.createElement)("p", { className: "bt-set-hint", role: "status" }, t("The secrets changed; reload and try again.")) : null,
     selected.map((row2, index) => (0, import_react11.createElement)(
       "div",
-      { className: "bt-set-row", key: managed ? index : row2.name },
-      managed ? (0, import_react11.createElement)("input", {
+      { className: "bt-set-row", key: index },
+      (0, import_react11.createElement)("span", { className: "bt-set-hint" }, row2.title),
+      (0, import_react11.createElement)("input", {
         className: "bt-input",
         value: row2.name,
         "aria-label": t("Key name"),
         spellCheck: false,
+        autoComplete: "off",
+        disabled: busy,
+        "aria-invalid": Boolean(errors[index]),
         onChange: (event) => setSelected((items) => items.map((item, i) => i === index ? { ...item, name: event.target.value.toUpperCase() } : item))
-      }) : (0, import_react11.createElement)("code", { className: "bt-secret-name" }, row2.name),
-      managed && collides(row2, index) ? (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t("Choose a name that is not already saved.")) : null,
+      }),
+      errors[index] ? (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t(errors[index])) : null,
       (0, import_react11.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
@@ -9538,7 +9552,7 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
       { className: "bt-secret-row-actions" },
       (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onDone }, t("Cancel")),
       (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setPicker(true) }, t("Select another item")),
-      (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || selected.length === 0 || invalid, onClick: copy2 }, t("Import selected items"))
+      (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || selected.length === 0 || invalid || storeChanged, onClick: copy2 }, t("Import selected items"))
     ) : null
   );
 }
@@ -26771,7 +26785,11 @@ function teamActions({
     secretCancel: (requestId) => after(call2("secret-cancel", { requestId })),
     secretUpdate: (name, { scope, purpose, store } = {}) => after(call2("secret-update", { name, scope, purpose, ...store === void 0 ? {} : { store } })),
     secretDelete: (name, store) => after(call2("secret-delete", { name, ...store === void 0 ? {} : { store } })),
-    secretImport: (payload) => after(call2("secret-import", payload)),
+    async secretImport(payload) {
+      const result = await after(call2("secret-import", payload).then((value) => ({ value }), (error) => ({ error })));
+      if ("error" in result) throw result.error;
+      return result.value;
+    },
     secretImportUpdate: (payload) => after(call2("secret-import-update", payload)),
     secretImportRemove: (payload) => after(call2("secret-import-remove", payload)),
     secretSourceClear: (name) => after(call2("secret-source-clear", { name })),

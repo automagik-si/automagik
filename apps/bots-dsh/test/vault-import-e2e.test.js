@@ -181,7 +181,7 @@ for (const backend of ['keychain', 'file']) {
     const fixture = provider(backend)
     hostRun = await host(home, fixture.service, window)
     const initial = await hostRun.view()
-    assert.equal(typeof initial.secretSources?.store?.storeId, 'string', 'the Settings store identity is available before the first write')
+    assert.equal(initial.secretSources?.store?.storeId, 'virgin', 'the Settings store identity is available before the first write')
     const typed = canary(), encryptedConflict = canary(), legacyConflict = canary()
     const first = fixture.items.get('COPY_A').secret
     const other = fixture.items.get('COPY_B').secret
@@ -196,17 +196,34 @@ for (const backend of ['keychain', 'file']) {
       const entries = JSON.parse(readFileSync(legacyPath, 'utf8')).secrets
       return entries.length === 1 && entries[0].name === 'CONFLICT'
     }, 'the legacy inventory reduced to the single unresolved name')
-    assert.equal((await hostRun.view()).secretSources.store.conflicts.includes('CONFLICT'), true)
+    const initialized = (await hostRun.view()).secretSources.store
+    assert.match(initialized.storeId, /^[a-f0-9]{32}$/)
+    assert.equal(initialized.initializedFrom, initial.secretSources.store.storeId)
+    assert.equal(initialized.teamTag, initial.secretSources.store.teamTag)
+    assert.equal(initialized.conflicts.includes('CONFLICT'), true)
     assert.equal(hostRun.env(second)[envName('TYPED')] === typed, true, 'Bot 2 has access before any revocation')
     assert.equal(Object.hasOwn(hostRun.env(second), envName('CONFLICT')), false)
     assert.equal(await fixture.service.unlock().then(answer => answer.ok), true)
     const body = { store: await hostRun.proof(), connection, items: selected(fixture) }
     assert.equal((await hostRun.call('secret-import', body, { proof: false })).ok, false)
     assert.equal((await hostRun.call('secret-import', { ...body, items: [{ ...body.items[0], field: '' }] })).ok, false)
-    assert.equal(fixture.reads(), 0)
+    const sealedBefore = readFileSync(storePath)
+    const duplicates = [body.items[0], { ...body.items[1], name: body.items[0].name }]
+    assert.equal((await hostRun.call('secret-import', { ...body, items: duplicates })).ok, false)
+    assert.equal((await hostRun.call('secret-import', { ...body, items: [
+      body.items[0], { ...body.items[1], name: 'TYPED' },
+    ] })).ok, false)
+    assert.equal(fixture.reads(), 0, 'name conflicts refuse the whole batch before provider reads')
+    assert.deepEqual(readFileSync(storePath), sealedBefore)
     const imported = await hostRun.call('secret-import', body)
     assert.equal(imported.ok, true, 'the selected-only copy operation succeeds through the desktop route')
     assert.equal(imported.value.copied, 2)
+    const readsAfterImport = fixture.reads()
+    const sealedAfterImport = readFileSync(storePath)
+    assert.equal((await hostRun.call('secret-import', body)).ok, false, 'a stale review cannot overwrite the import')
+    assert.equal((await hostRun.call('secret-import', { ...body, store: await hostRun.proof() })).ok, false)
+    assert.equal(fixture.reads(), readsAfterImport)
+    assert.deepEqual(readFileSync(storePath), sealedAfterImport)
     assert.equal(Object.hasOwn(hostRun.env(main), envName('COPY_A')), false, 'the shell has no grant before the card')
     assert.match(await hostRun.ask('COPY_A'), /card asking the user to let/)
     const card = (await hostRun.view()).secretRequests[main].find(request => request.status === 'pending')

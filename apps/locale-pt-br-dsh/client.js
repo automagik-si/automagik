@@ -1367,6 +1367,7 @@ const pack = createPack({
     "Import from Bitwarden Secrets Manager": "Importar do Bitwarden Secrets Manager",
     "Imported secrets": "Segredos importados",
     "Choose a name that is not already saved.": "Escolha um nome que ainda não esteja salvo.",
+    "Another selected item uses this name. Choose a different name.": "Outro item selecionado usa esse nome. Escolha um nome diferente.",
     "The provider changed. Open Import again.": "O provedor mudou. Abra Importar de novo.",
     "{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.": "{manager} não está disponível nesta versão. Mantenha esta chave até o retorno como plugin ou exclua a chave.",
     "Needs confirmation": "Precisa de confirmação",

@@ -16,6 +16,7 @@ import { GITHUB_FIELDS, githubPermissions, githubTokenUrl } from '../shared/gith
 const MIN_VALUE = 4
 const NONE = {}
 const typedKeyName = /^[A-Za-z][\w-]{0,63}$/
+const normalizedKeyName = name => name.trim().toUpperCase().replace(/-/g, '_')
 const storeProof = roster => {
   const store = roster?.secretSources?.store
   if (store === undefined) return undefined
@@ -618,7 +619,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
         : { name: key, purpose, connection, item: hashicorp ? JSON.stringify([mount, itemId]) : itemId, field, scope }
       if (onePassword || hashicorp || proton || machineAccount || keychain || windows) mapping.provider = provider
       if (machineAccount) mapping.credentialRevision = credentialRevision
-      if (onPick) { onPick(mapping, proof); return }
+      if (onPick) { onPick(mapping, proof, item.name); return }
       if (await run(actions.secretSourceSet(mapping))) onDone()
     } finally { setBusy(false) }
   }
@@ -842,7 +843,17 @@ function ImportBitwarden({ provider = 'bitwarden', managed = false, roster, acti
   const [busy, setBusy] = useState(false)
   const [refused, setRefused] = useState(0)
   const [pickerProof, setPickerProof] = useState(null)
-  const [reviewed] = useState(() => storeProof(roster))
+  const [reviewed, setReviewed] = useState(() => storeProof(roster))
+  const current = storeProof(roster)
+  const sameTeam = typeof current?.teamTag === 'string' && current.teamTag === reviewed?.teamTag
+  const sameStore = sameTeam && typeof current.storeId === 'string' && current.storeId === reviewed.storeId
+  // A first write assigns the empty store its key ID. Pin that ID once we see it.
+  const initialized = sameTeam && !sameStore && typeof current.storeId === 'string'
+    && typeof reviewed.storeId === 'string' && roster.secretSources.store.initializedFrom === reviewed.storeId
+  const storeChanged = !(sameStore || initialized) || typeof current?.storeRev !== 'string'
+  useEffect(() => {
+    if (initialized && !storeChanged) setReviewed(current)
+  }, [initialized, storeChanged, current?.teamTag, current?.storeId, current?.storeRev])
   useEffect(() => {
     const controller = new AbortController()
     void actions.vaultStatus(controller.signal, managed ? provider : undefined).then(answer => {
@@ -855,35 +866,36 @@ function ImportBitwarden({ provider = 'bitwarden', managed = false, roster, acti
     return h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Unlock Bitwarden in Settings and try again.')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel')))
   }
-  const add = (row, proof) => {
+  const add = (row, proof, title) => {
     if (managed && (proof?.identity === undefined || proof.identity !== status.identity || proof.registration !== status.registration
       || proof.generation !== status.generation)) {
       void run(Promise.reject(new Error(t('The provider changed. Open Import again.'))))
       return
     }
     setPickerProof(proof)
-    setSelected(items => [...(managed ? items : items.filter(item => item.name !== row.name)), row])
+    setSelected(items => [...items, { ...row, title }])
     setPicker(false)
   }
   const occupied = new Set([
     ...(roster.secrets ?? []).map(row => row.name), ...(roster.secretSources?.rows ?? []).map(row => row.name),
     ...(roster.secretSources?.store?.unavailable ?? []).map(row => row.name), ...(roster.secretSources?.store?.conflicts ?? []),
   ])
-  let fallbackName
-  if (picker) {
-    const prefix = provider === 'bitwarden-secrets' ? 'BITWARDEN_SECRETS_ITEM_' : 'BITWARDEN_ITEM_'
-    const reserved = new Set([...occupied, ...selected.map(row => row.name)])
-    let index = 1
-    do { fallbackName = prefix + index++ } while (reserved.has(fallbackName))
-  }
-  const collides = (row, index) => occupied.has(row.name) || selected.some((other, i) => i !== index && row.name === other.name)
-  const invalid = managed && selected.some((row, index) => collides(row, index) || !typedKeyName.test(row.name))
+  const fallbackName = provider === 'bitwarden-secrets' ? 'BITWARDEN_SECRETS_ITEM_1' : 'BITWARDEN_ITEM_1'
+  const names = selected.map(row => normalizedKeyName(row.name))
+  const errors = names.map((name, index) => {
+    if (!typedKeyName.test(name)) return 'A name uses capitals, digits, and underscores, and starts with a letter'
+    if (occupied.has(name)) return 'Choose a name that is not already saved.'
+    if (names.some((other, i) => i !== index && name === other)) return 'Another selected item uses this name. Choose a different name.'
+    return undefined
+  })
+  const invalid = errors.some(Boolean)
   const copy = async () => {
-    if (invalid) return
+    if (busy || selected.length === 0 || invalid || storeChanged) return
     setBusy(true)
     try {
       const proof = managed ? { provider, ...pickerProof } : {}
-      const ok = await run(actions.secretImport({ store: reviewed, connection: status.connection, ...proof, items: selected }).then(answer => {
+      const items = selected.map(({ title: _title, ...item }, i) => ({ ...item, name: names[i] }))
+      const ok = await run(actions.secretImport({ store: current, connection: status.connection, ...proof, items }).then(answer => {
         setRefused(answer.refused)
         setSelected([])
         if (answer.refused === 0) onDone()
@@ -892,11 +904,13 @@ function ImportBitwarden({ provider = 'bitwarden', managed = false, roster, acti
     } finally { setBusy(false) }
   }
   return h('div', { className: 'bt-secret-edit' },
-    selected.map((row, index) => h('div', { className: 'bt-set-row', key: managed ? index : row.name },
-      managed ? h('input', { className: 'bt-input', value: row.name, 'aria-label': t('Key name'), spellCheck: false,
-        onChange: event => setSelected(items => items.map((item, i) => i === index ? { ...item, name: event.target.value.toUpperCase() } : item)) })
-        : h('code', { className: 'bt-secret-name' }, row.name),
-      managed && collides(row, index) ? h('span', { className: 'bt-set-hint', role: 'status' }, t('Choose a name that is not already saved.')) : null,
+    storeChanged ? h('p', { className: 'bt-set-hint', role: 'status' }, t('The secrets changed; reload and try again.')) : null,
+    selected.map((row, index) => h('div', { className: 'bt-set-row', key: index },
+      h('span', { className: 'bt-set-hint' }, row.title),
+      h('input', { className: 'bt-input', value: row.name, 'aria-label': t('Key name'), spellCheck: false,
+        autoComplete: 'off', disabled: busy, 'aria-invalid': Boolean(errors[index]),
+        onChange: event => setSelected(items => items.map((item, i) => i === index ? { ...item, name: event.target.value.toUpperCase() } : item)) }),
+      errors[index] ? h('span', { className: 'bt-set-hint', role: 'status' }, t(errors[index])) : null,
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
         onClick: () => setSelected(items => items.filter(item => item !== row)) }, t('Remove')))),
     picker || refused > 0 ? h('p', { className: 'bt-set-hint', role: refused > 0 ? 'status' : undefined }, refused > 0
@@ -906,7 +920,7 @@ function ImportBitwarden({ provider = 'bitwarden', managed = false, roster, acti
     !picker ? h('div', { className: 'bt-secret-row-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onDone }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setPicker(true) }, t('Select another item')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || selected.length === 0 || invalid, onClick: copy }, t('Import selected items'))) : null)
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || selected.length === 0 || invalid || storeChanged, onClick: copy }, t('Import selected items'))) : null)
 }
 
 function CopiedSource({ source, roster, actions, run }) {

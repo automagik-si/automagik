@@ -14,7 +14,8 @@ function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 
     fields: [{ selector: 'login.password', label: 'Password' }, { selector: 'field:sample', label: 'sample' }] }
   const proof = { identity: 'bw:https://vault.bitwarden.com#fixture', registration: 'fixture', generation: 1 }
   const roster = { byId: {}, bots: [], secretSourcesPresent: present, readOnly,
-    secretSources: { providers: present ? ['bitwarden'] : [], rows: [], store: {} } }
+    secretSources: { providers: present ? ['bitwarden'] : [], rows: [],
+      store: { teamTag: 'fixture-team', storeId: 'fixture-store', storeRev: 'fixture-revision' } } }
   const actions = {
     async vaultStatus() { return { present: true, state, connected: state !== 'unauthenticated',
       provider: 'bitwarden', connection: proof.identity, ...proof } },
@@ -133,3 +134,102 @@ test('the picker imports only the selected exact field and gives new keys empty 
   }]), true)
   assert.equal(text(h.render()).includes('Fixture item'), false)
 })
+
+
+for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bitwarden'], ['managed', 'bitwarden-secrets']]) {
+  const machine = provider === 'bitwarden-secrets'
+  const fallback = machine ? 'BITWARDEN_SECRETS_ITEM_1' : 'BITWARDEN_ITEM_1'
+  test(mode + ' ' + provider + ' import keeps each selection until its name is unique', async () => {
+    const proof = { identity: 'fixture-identity', registration: 'fixture', generation: 1 }
+    const virgin = mode === 'compatibility'
+    const storeId = 'a'.repeat(32)
+    const store = { teamTag: 'b'.repeat(32), storeId: virgin ? 'virgin' : storeId, storeRev: 'one', conflicts: [fallback] }
+    const roster = { byId: {}, bots: [], secrets: [], secretSourcesPresent: true, secretSources: { rows: [], store } }
+    if (mode === 'managed') roster.secretSources.providers = [provider]
+    const items = ['Fixture key', 'Fixture-key', '!!!', 'Unique'].map((name, index) => ({
+      id: String(index), name, fields: [{ selector: 'login.password', label: 'Password' }],
+    }))
+    const sent = []
+    const call = async (endpoint, payload) => {
+      switch (endpoint) {
+        case 'vault-status': return { ...proof, provider, connection: proof.identity, state: 'unlocked', connected: true }
+        case 'vault-items': return machine && !payload.project
+          ? { ...proof, projects: [{ id: 'fixture-project', name: 'Project' }] } : { ...proof, items }
+        case 'secret-import':
+          sent.push(structuredClone(payload))
+          if (sent.length === 1) throw new Error('The secrets changed; reload and try again.')
+          return { refused: 0 }
+        default: assert.fail('unexpected endpoint ' + endpoint)
+      }
+    }
+    const after = promise => promise.then(answer => {
+      if (sent.length === 1) {
+        roster.secrets = [{ name: 'LATE', scope: [] }]
+        store.storeRev = 'two'
+        if (virgin) Object.assign(store, { storeId, initializedFrom: 'virgin' })
+      }
+      return answer
+    })
+    const h = renderVaultSettings({ roster, call, after,
+      run: async promise => { try { await promise; return true } catch { return false } } })
+    await h.ready()
+    h.button(machine ? 'Import from Bitwarden Secrets Manager' : 'Import from Bitwarden').props.onClick()
+    await h.ready()
+    const pick = async (item, suggested, rename) => {
+      if (h.button('Select another item')) h.button('Select another item').props.onClick()
+      if (machine) {
+        await h.button('List projects').props.onClick()
+        h.fill('Vault project', 'fixture-project')
+        await h.ready()
+      } else await h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+      h.fill('Vault item', item.id)
+      assert.equal(pickerName().props.value, suggested)
+      if (rename) pickerName().props.onChange({ target: { value: rename } })
+      await h.button('Select item').props.onClick()
+    }
+    const inputs = () => visit(h.render(), node => node.props['aria-label'] === 'Key name')
+    const pickerName = () => inputs().at(-1)
+    const selectedNames = () => inputs().map(node => node.props.value)
+    const rename = (index, value) => inputs()[index].props.onChange({ target: { value } })
+    const save = () => h.button('Import selected items')
+    await pick(items[0], 'FIXTURE_KEY')
+    assert.equal(save().props.disabled, false)
+    await pick(items[1], 'FIXTURE_KEY')
+    assert.deepEqual(selectedNames(), ['FIXTURE_KEY', 'FIXTURE_KEY'])
+    assert.match(text(h.render()), /Another selected item uses this name. Choose a different name./)
+    assert.equal(save().props.disabled, true)
+    await save().props.onClick()
+    assert.equal(sent.length, 0)
+    rename(1, ' second-key ')
+    assert.equal(save().props.disabled, false)
+
+    await pick(items[2], fallback)
+    assert.equal(save().props.disabled, true)
+    assert.match(text(h.render()), /Choose a name that is not already saved./)
+    rename(2, 'third')
+    await pick(items[3], 'UNIQUE', 'LATE')
+    await save().props.onClick()
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].store.storeRev, 'one')
+    assert.equal(sent[0].store.storeId, virgin ? 'virgin' : storeId)
+    assert.deepEqual(selectedNames(), ['FIXTURE_KEY', ' SECOND-KEY ', 'THIRD', 'LATE'])
+    assert.equal(save().props.disabled, true)
+    assert.equal(inputs()[3].props['aria-invalid'], true)
+    rename(3, 'fourth')
+    assert.equal(save().props.disabled, false)
+    // A subsequent replacement has a different store identity even within this team.
+    store.storeId = 'c'.repeat(32)
+    assert.match(text(h.render()), /The secrets changed; reload and try again./)
+    assert.equal(save().props.disabled, true)
+    await save().props.onClick()
+    assert.equal(sent.length, 1)
+    store.storeId = storeId
+    await save().props.onClick()
+    assert.equal(sent[1].store.storeId, storeId)
+    assert.equal(sent[1].store.storeRev, 'two')
+    assert.deepEqual(sent[1].items.map(item => [item.name, item.item]), [
+      ['FIXTURE_KEY', '0'], ['SECOND_KEY', '1'], ['THIRD', '2'], ['FOURTH', '3'],
+    ])
+    assert.equal(sent[1].items.some(item => 'title' in item), false)
+  })
+}

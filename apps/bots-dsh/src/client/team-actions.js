@@ -515,7 +515,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     secretCancel: requestId => after(call('secret-cancel', { requestId })),
     secretUpdate: (name, { scope, purpose, store } = {}) => after(call('secret-update', { name, scope, purpose, ...(store === undefined ? {} : { store }) })),
     secretDelete: (name, store) => after(call('secret-delete', { name, ...(store === undefined ? {} : { store }) })),
-    secretImport: payload => after(call('secret-import', payload)),
+    async secretImport(payload) {
+      // A refused import can reveal a name saved since the last roster read.
+      const result = await after(call('secret-import', payload).then(value => ({ value }), error => ({ error })))
+      if ('error' in result) throw result.error
+      return result.value
+    },
     secretImportUpdate: payload => after(call('secret-import-update', payload)),
     secretImportRemove: payload => after(call('secret-import-remove', payload)),
     secretSourceClear: name => after(call('secret-source-clear', { name })),

@@ -164,6 +164,9 @@ const verified = (current, expected) => current.valid && current.teamTag === exp
   && current.storeId === expected.storeId && current.storeRev === expected.storeRev
 
 const clientProof = ({ teamTag, storeId, storeRev }) => ({ teamTag, storeId, storeRev })
+// Deletion changes the journal epoch. An imported store has its own destination.
+const initializedFrom = base => base.doc && !base.doc.keyDelete && base.doc.importAttempt === undefined && base.stageStamp === 'missing'
+  ? emptyStoreId(base.journal) : undefined
 export const intersectScope = (scope, limit) => scope === 'all' ? limit
   : limit === 'all' ? scope : scope.filter(botId => limit.includes(botId))
 
@@ -883,5 +886,5 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     return reconcile(base, extra)
   }
 
-  return { snapshot, clear, check, view, acquire, authenticate, connection, writeConnection, save, remove, restrict, writeJournal, maintain, reconcile, clientProof }
+  return { snapshot, clear, check, view, acquire, authenticate, connection, writeConnection, save, remove, restrict, writeJournal, maintain, reconcile, clientProof, initializedFrom }
 }
