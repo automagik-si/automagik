@@ -51,7 +51,8 @@ import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, 
 import { SESSION_MASK, carriedLabels, maskSession, commandArgv, continueRefusal, contextTokensOf, doomedHelpers, helperArgs, helperCwd, helperPlan, launchChange, ledgerSession, maskedArgv,
   isPaneIdle, keptLaunch, pendingDialog, paneCommand, planText as restartText, rateLimitDialog, rateLimitLine, restartAnswer, restartPlan, sharedFresh, claudeSlug, claudeTranscriptPath, paneSession, restartRefusal, sameSessions, sessionFor, sessionId, sharedFolders, wakeWait } from "../restart.js";
 import {
-  WATCH_RATE_HOLD, watchApi, watchBranch, watchBuildFailed, watchNumber, watchPullRequests,
+  WATCH_FORGE_BUDGET, WATCH_RATE_HOLD, watchApi, watchBranch, watchBuildFailed, watchNumber,
+  watchPullRequests,
   watchRepository, watchRuns, watchSha,
 } from "./watch-forge.mjs";
 import { screenLines } from "../dialog.js";
@@ -13416,7 +13417,7 @@ async function watchCiChanges(state, repo, api, runs, now, add, out) {
     if (state.runsSeen) {
       const failed = await watchBuildFailed(repo, api, run);
       if (failed === null) {
-        if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+        if (!out.forgeTimedOut && state.rateLimitUntil <= now) out.forgeUnavailable = true;
         continue;
       }
       if (failed) add(watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id)));
@@ -13619,6 +13620,7 @@ async function deliverWatch(file, state, out, project, main, view) {
 
 async function watchPass(file, state, project, main, dry, warnings) {
   const now = Date.now();
+  const forgeDeadline = performance.now() + WATCH_FORGE_BUDGET;
   const before = JSON.stringify(state);
   const out = { forgeCalls: 0, sent: false, lines: [], warnings };
   const add = (line) => out.lines.push(line);
@@ -13646,10 +13648,10 @@ async function watchPass(file, state, project, main, dry, warnings) {
       repository: repo.base, prs: {}, prsSeenAt: 0, runs: {}, runsSeen: false, rateLimitUntil: 0,
       branch: null, workers: {},
     });
-    const api = watchApi(repo, (args) => runProgram(forge, args, {
-      cwd: project.key, timeout: GH_TIMEOUT, killSignal: "SIGKILL",
+    const api = watchApi(repo, (args, timeout) => runProgram(forge, args, {
+      cwd: project.key, timeout, killSignal: "SIGKILL",
       env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
-    }), state, now, out);
+    }), state, now, out, forgeDeadline);
     const baseline = !state.prsSeenAt;
     const tracked = Object.entries(state.prs)
       .filter(([, pr]) => pr.state === "OPEN" && !pr.unfollowed).map(([n]) => Number(n));
@@ -13671,16 +13673,17 @@ async function watchPass(file, state, project, main, dry, warnings) {
       state.branch = sample.branch ?? null;
       const runs = await watchRuns(repo, api, sample);
       if (runs) await watchCiChanges(state, repo, api, runs, now, add, out);
-      else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+      else if (!out.forgeTimedOut && state.rateLimitUntil <= now) out.forgeUnavailable = true;
       if (terms) await watchWorkers(state, repo, sample.prs, workers, project, view, terms,
         baseline, dry, add);
-    } else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+    } else if (!out.forgeTimedOut && state.rateLimitUntil <= now) out.forgeUnavailable = true;
   } else if (hasHost) out.forgeUnavailable = true;
   else if (!state.noRemote) {
     warnings.push("Watch found no forge remote.");
     state.noRemote = true;
   }
-  if (out.forgeUnavailable) warnings.push("Watch could not read the forge.");
+  if (out.forgeTimedOut) warnings.push("Watch timed out reading the forge.");
+  else if (out.forgeUnavailable) warnings.push("Watch could not read the forge.");
   else if (out.forgeBackoff) warnings.push("Watch paused forge reads after a rate limit.");
   const prs = Object.entries(state.prs)
     .filter(([, pr]) => !pr.closed || now - pr.closed < WATCH_WEEK);

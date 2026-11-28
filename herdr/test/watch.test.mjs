@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import { attachLine, attachPath, attachRow } from "../mods/am-sidebar/attach.js";
 import { briefingText } from "../mods/am-sidebar/briefingText.mjs";
 import { saveWatchState, watchLine } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
-import { watchRepository } from "../mods/am-sidebar/bin/watch-forge.mjs";
+import { WATCH_FORGE_BUDGET, watchApi, watchRepository } from "../mods/am-sidebar/bin/watch-forge.mjs";
 import { ledgerPath } from "../mods/am-sidebar/workers.js";
 import { startFakeCore } from "./fake-core.mjs";
 import { scratchProject, scratchRoot } from "./scratch-project.mjs";
@@ -35,7 +35,9 @@ async function fakeForge(fs) {
   if (verb !== "api") throw new Error("Expected api");
   fs.appendFileSync(process.env.WATCH_FORGE_LOG, JSON.stringify([url, ...flags]) + "\n");
   const fixture = JSON.parse(fs.readFileSync(process.env.WATCH_FORGE_FIXTURE, "utf8"));
-  if (fixture.delay) await new Promise((resolve) => setTimeout(resolve, fixture.delay));
+  if (fixture.delay && (!fixture.delayEndpoint || fixture.delayEndpoint === url)) {
+    await new Promise((resolve) => setTimeout(resolve, fixture.delay));
+  }
   if (fixture.write) fs.writeFileSync(fixture.write.path, fixture.write.text);
   if ("raw" in fixture) {
     process.stdout.write(fixture.raw);
@@ -72,8 +74,23 @@ async function fakeForge(fs) {
       response = { data: { currentUser: { username: "viewer" }, repo } };
     } else {
       const repo = { defaultBranchRef: { name: "dev" } };
-      if (query.includes("open:")) {
-        repo.open = { nodes: fixture.prs.filter((pr) => pr.state === "OPEN") };
+      const data = { viewer: { login: "viewer" }, repo };
+      const open = fixture.prs.filter((pr) => pr.state === "OPEN");
+      const page = (items, args) => {
+        const cursor = /after:("[^"]+")/.exec(args)?.[1];
+        const offset = cursor ? Number(JSON.parse(cursor)) : 0;
+        const end = offset + 50;
+        return { nodes: items.slice(offset, end),
+          pageInfo: { hasNextPage: items.length > end, endCursor: String(end) } };
+      };
+      const unscoped = /open:pullRequests\(first:50, states:OPEN([^)]*)\)/.exec(query);
+      if (unscoped) repo.open = page(open, unscoped[1]);
+      const search = /own:search\(type:ISSUE,query:("[^"]+"),first:50([^)]*)\)/.exec(query);
+      if (search) {
+        if (JSON.parse(search[1]) !== "is:pr is:open author:@me repo:example/project") {
+          throw new Error("Expected a repository search scoped to the signed-in account");
+        }
+        data.own = page(open.filter((pr) => pr.author?.login === "viewer"), search[2]);
       }
       for (const [, n] of query.matchAll(/(\d+):pullRequest\(number:\d+\)/g)) {
         repo[`p${n}`] = fixture.prs.find((pr) => pr.number === Number(n)) ?? null;
@@ -86,7 +103,12 @@ async function fakeForge(fs) {
         const matches = fixture.prs.filter((pr) => pr.headRefName === JSON.parse(branch));
         repo[key] = { nodes: matches.sort((a, b) => b.number - a.number).slice(0, Number(limit)) };
       }
-      response = { data: { viewer: { login: "viewer" }, repo } };
+      for (const [, key, ref] of query.matchAll(/(o\d+):ref\(qualifiedName:(".*?")\)/g)) {
+        const branch = JSON.parse(ref).slice("refs/heads/".length);
+        const matches = open.filter((pr) => !pr.isCrossRepository && pr.headRefName === branch);
+        repo[key] = { associatedPullRequests: { nodes: matches.slice(0, 5) } };
+      }
+      response = { data };
     }
   } else if (method === "GET" && url.startsWith("repos/example/project/actions/runs?branch=dev&")) {
     response = { workflow_runs: fixture.runs };
@@ -143,7 +165,7 @@ function scene(t, { main = true, gitlab = false } = {}) {
   bind("t1");
   const watchFile = join(am, "projects/proj/state/watch.json");
   const raw = (...args) => run(process.execPath, [CLI, "watch", ...args], {
-    cwd: project, env, timeout: 25_000,
+    cwd: project, env, timeout: 45_000,
   });
   const cli = async (...args) => JSON.parse((await raw(...args, "--json")).stdout);
   const worker = (address, branch, status = "idle", extra = {}) => {
@@ -210,6 +232,35 @@ test("watch baselines an existing PR, runs and blocked pane without sending", as
   assert.deepEqual(s.state().blocked, ["t2:1"]);
   assert.equal(statSync(s.watchFile).mode & 0o777, 0o600);
   assert.equal(s.forgeCalls().length, 4, "two calls per quiet sweep");
+});
+
+test("watch reads own PRs, followed numbers and worker heads in one GitHub query", async (t) => {
+  const s = scene(t);
+  s.worker("t2", "work/head");
+  await s.cli("follow", "2");
+  const foreign = { author: { login: "someone" } };
+  const forks = Array.from({ length: 105 }, (_, i) =>
+    pr(100 + i, { ...foreign, headRefName: "work/head", isCrossRepository: true }));
+  s.fixture({ prs: [...forks, pr(1), pr(2, foreign), pr(3, { ...foreign,
+    headRefName: "work/head", mergeable: "CONFLICTING" })], runs: [] });
+  const out = await s.pass();
+  assert.equal(out.forgeCalls, 2, "foreign open PRs do not cause pagination");
+  assert.deepEqual(out.warnings, []);
+  assert.deepEqual(Object.keys(s.state().prs), ["1", "2", "3"]);
+  assert.equal(s.state().prs[3].merge, "conflicting");
+  const query = s.forgeCalls()[0].find((arg) => arg.startsWith("query="));
+  assert.match(query, /is:pr is:open author:@me repo:example\/project/);
+  assert.match(query, /reviews\(last:5,/);
+  assert.match(query, /comments\(last:5\)/);
+});
+
+test("watch pages through the signed-in account's own open PRs", async (t) => {
+  const s = scene(t);
+  s.fixture({ prs: Array.from({ length: 51 }, (_, i) => pr(i + 1)), runs: [] });
+  const out = await s.pass();
+  assert.equal(out.forgeCalls, 3);
+  assert.deepEqual(out.warnings, []);
+  assert.equal(s.state().prs[51].state, "OPEN");
 });
 
 test("watch batches head, checks, conflict, other reviews and comments once", async (t) => {
@@ -839,10 +890,11 @@ test("N21 watch reports forge error replies even when they include data", async 
   await s.pass();
   const before = s.state().prs;
   const item = closedPr(s, 3, "work/error", { state: "OPEN" });
-  const repo = { defaultBranchRef: { name: "dev" }, open: connection([item]),
+  const own = connection([item]);
+  const repo = { defaultBranchRef: { name: "dev" },
     w0: connection([closedPr(s, 4, "work/error")]) };
   s.fixture({ raw: "HTTP/2 200 OK\r\n\r\n" + JSON.stringify({
-    data: { viewer: { login: "viewer" }, repo }, errors: [{ type: "INTERNAL" }],
+    data: { viewer: { login: "viewer" }, own, repo }, errors: [{ type: "INTERNAL" }],
   }) });
   assert.equal((await s.raw("--pass")).stdout.trim(), "Watch could not read the forge.");
   const out = await s.pass();
@@ -851,22 +903,50 @@ test("N21 watch reports forge error replies even when they include data", async 
   assert.deepEqual(out.lines, []);
   assert.deepEqual(s.state().prs, before);
   assert.deepEqual(s.kills(), []);
-  repo.open.pageInfo = { hasNextPage: true, endCursor: { bad: "cursor" } };
-  s.fixture({ raw: "HTTP/2 200 OK\r\n\r\n" + JSON.stringify({ data: { repo } }) });
+  own.pageInfo = { hasNextPage: true, endCursor: { bad: "cursor" } };
+  s.fixture({ raw: "HTTP/2 200 OK\r\n\r\n" + JSON.stringify({ data: { own, repo } }) });
   const invalidCursor = await s.pass();
   assert.equal(invalidCursor.forgeCalls, 1);
   assert.deepEqual(invalidCursor.warnings, ["Watch could not read the forge."]);
   assert.deepEqual(s.state().prs, before);
 });
 
-test("N22 watch times out a stalled forge", async (t) => {
+test("N22 watch accepts a forge reply past the old five-second limit", async (t) => {
   const s = scene(t);
-  s.fixture({ delay: 6500, prs: [], runs: [] });
+  s.fixture({ delay: 5500, delayEndpoint: "graphql", prs: [pr(1)], runs: [] });
+  const out = await s.pass();
+  assert.equal(out.forgeCalls, 2);
+  assert.deepEqual(out.warnings, []);
+  assert.equal(s.state().prs[1].sha, SHA);
+});
+
+test("watch times out a stalled forge and reports it separately", async (t) => {
+  const s = scene(t);
+  s.fixture({ delay: 31_000, delayEndpoint: "graphql", prs: [], runs: [] });
   const out = await s.pass();
   assert.equal(out.forgeCalls, 1);
-  assert.equal(out.forgeUnavailable, true);
-  assert.deepEqual(out.warnings, ["Watch could not read the forge."]);
+  assert.equal(out.forgeTimedOut, true);
+  assert.equal(out.forgeUnavailable, undefined);
+  assert.deepEqual(out.warnings, ["Watch timed out reading the forge."]);
   assert.deepEqual(out.lines, []);
+});
+
+test("watch limits the last forge call to its remaining pass budget", async (t) => {
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  const now = Date.now();
+  const out = { forgeCalls: 0 };
+  const timeouts = [];
+  const api = watchApi(watchRepository("gh", BASE), async (_args, timeout) => {
+    timeouts.push(timeout);
+    elapsed += 25_000;
+    return { code: 0, stdout: "{}" };
+  }, { rateLimitUntil: 0 }, now, out, WATCH_FORGE_BUDGET);
+  for (let i = 0; i < 5; i++) assert.deepEqual(await api("endpoint"), {});
+  assert.equal(await api("endpoint"), null);
+  assert.equal(out.forgeCalls, 5);
+  assert.equal(out.forgeTimedOut, true);
+  assert.deepEqual(timeouts, [30_000, 30_000, 30_000, 30_000, 20_000]);
 });
 
 test("N23 watch reports a missing forge remote once and handles clock rollback", async (t) => {

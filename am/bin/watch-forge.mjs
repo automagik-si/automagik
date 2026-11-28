@@ -2,6 +2,8 @@
 import { forgeHost } from "../workers.js";
 
 const WATCH_RUNS = 20;
+const WATCH_FORGE_TIMEOUT = 30_000;
+export const WATCH_FORGE_BUDGET = 120_000;
 export const WATCH_RATE_HOLD = 24 * 60 * 60_000;
 const RATE_LIMIT = /HTTP 429|secondary rate.limit|rate.limit(ed|[ _-](exceeded|reached))/i;
 const CI_STEP = /(?:^|[^a-z0-9])(?:build(?:ing)?|tests?|testing)(?:$|[^a-z0-9])/i;
@@ -43,12 +45,22 @@ function rateLimit(headers, status, result, data, now) {
   return until > now ? Math.min(until, now + WATCH_RATE_HOLD) : now + 15 * 60_000;
 }
 
-export function watchApi(repo, exec, state, now, out) {
+export function watchApi(repo, exec, state, now, out, deadline) {
   return async (endpoint, query) => {
-    if (state.rateLimitUntil > now) return null;
+    if (state.rateLimitUntil > now || out.forgeTimedOut) return null;
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining < 1) {
+      out.forgeTimedOut = true;
+      return null;
+    }
     out.forgeCalls++;
     const result = await exec(["api", endpoint, "--hostname", repo.host, "--include",
-      ...(query ? ["--method", "POST", "-f", `query=${query}`] : ["--method", "GET"])]);
+      ...(query ? ["--method", "POST", "-f", `query=${query}`] : ["--method", "GET"])],
+    Math.min(WATCH_FORGE_TIMEOUT, remaining));
+    if (result.killed) {
+      out.forgeTimedOut = true;
+      return null;
+    }
     const [head, ...tail] = result.stdout.trim().split(/\r?\n\r?\n/);
     const status = Number(/^HTTP\/\S+\s+(\d+)/.exec(head)?.[1]);
     const headers = Object.fromEntries([...head.matchAll(/^([\w-]+):[ \t]*(.+)$/gm)]
@@ -83,10 +95,10 @@ const GH_FIELDS = `
       checkRunCountsByState { state count } statusContextCountsByState { state count }
     }
   } } } }
-  reviews(last:30, states:[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
+  reviews(last:5, states:[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
     nodes { id submittedAt author { login } }
   }
-  comments(last:30) { nodes { id createdAt author { login } } }
+  comments(last:5) { nodes { id createdAt author { login } } }
 `;
 const GL_FIELDS = `
   iid state createdAt closedAt mergedAt sourceBranch diffHeadSha detailedMergeStatus
@@ -104,16 +116,25 @@ const chunks = (values, size) => Array.from({ length: Math.ceil(values.length / 
 
 function githubReads(repo, branches, numbers, after, first) {
   const [owner, name] = repo.path.split("/").map(literal);
-  const open = after || first ? `open:pullRequests(first:50, states:OPEN
-    ${after ? `,after:${literal(after)}` : ""}) { ${PAGE} nodes { ${GH_FIELDS} } }` : "";
-  const watched = numbers.map((n) => `p${n}:pullRequest(number:${n}) { ${GH_FIELDS} }`);
+  const search = literal(`is:pr is:open author:@me repo:${repo.path}`);
+  const own = after || first ? `own:search(type:ISSUE,query:${search},first:50
+    ${after ? `,after:${literal(after)}` : ""}) {
+      ${PAGE} nodes { ... on PullRequest { ...WatchPr } }
+    }` : "";
+  const watched = numbers.map((n) => `p${n}:pullRequest(number:${n}) { ...WatchPr }`);
+  // The history lookup survives branch deletion. The ref lookup finds the same-repo
+  // open PRs even when newer PRs with that head name come from forks.
   const workers = branches.map((branch, i) => `
     w${i}:pullRequests(first:5, headRefName:${literal(branch)},orderBy:{
       field:CREATED_AT,direction:DESC
-    }) { nodes { ${GH_BRANCH_FIELDS} } }`);
-  return `query Watch { viewer { login } repo:repository(owner:${owner},name:${name}) {
-    defaultBranchRef { name } ${open} ${watched.join(" ")} ${workers.join(" ")}
-  } }`;
+    }) { nodes { ${GH_BRANCH_FIELDS} } }
+    o${i}:ref(qualifiedName:${literal(`refs/heads/${branch}`)}) {
+      associatedPullRequests(first:5,states:OPEN) { nodes { ...WatchPr } }
+    }`);
+  return `query Watch { viewer { login } ${own} repo:repository(owner:${owner},name:${name}) {
+    defaultBranchRef { name } ${watched.join(" ")} ${workers.join(" ")}
+  } }
+  fragment WatchPr on PullRequest { ${GH_FIELDS} }`;
 }
 
 function gitlabReads(repo, branches, numbers, after, first, branch) {
@@ -205,6 +226,8 @@ export async function watchPullRequests(repo, api, normalizedPr, options) {
     const response = await api("graphql", query);
     const data = response?.data?.repo;
     if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    const open = gh ? response.data.own : data.open;
+    if (gh && (i === 0 || after) && !Array.isArray(open?.nodes)) return null;
     login ??= response.data.viewer?.login ?? response.data.currentUser?.username;
     const head = data.defaultBranchRef?.name ?? data.repository?.rootRef;
     if (watchBranch(head)) defaultBranch ??= head;
@@ -213,14 +236,18 @@ export async function watchPullRequests(repo, api, normalizedPr, options) {
       const pr = projectPr(item, repo, normalizedPr, full);
       if (pr && (full || !result.has(pr.number))) result.set(pr.number, pr);
     };
+    nodes(open).forEach((item) => add(item, true));
     for (const [key, entry] of Object.entries(data)) {
-      if (key === "open" || key === "known") nodes(entry).forEach((item) => add(item, true));
+      if (key === "known") nodes(entry).forEach((item) => add(item, true));
       else if (/^p\d+$/.test(key) && entry) add(entry, true);
       else if (/^w\d+$/.test(key)) {
         nodes(entry).forEach((item) => add(item, false));
+      } else if (/^o\d+$/.test(key)) {
+        nodes(entry?.associatedPullRequests).filter((item) => item.isCrossRepository === false)
+          .forEach((item) => add(item, true));
       }
     }
-    const next = data.open?.pageInfo;
+    const next = open?.pageInfo;
     if (next?.hasNextPage && (typeof next.endCursor !== "string" || !next.endCursor
         || next.endCursor.length > 4096 || next.endCursor === after || i >= 99)) return null;
     after = next?.hasNextPage ? next.endCursor : null;
