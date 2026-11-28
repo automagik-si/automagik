@@ -145,7 +145,7 @@ async function slot(fn) {
 /** Runs a program: stderr falls back to the exec error, while rawStderr is the child's output.
  * Code 127 when it isn't there; killed: true when its timeout ended it. */
 export function runProgram(command, args, {
-  cwd, env, timeout = 15000, killSignal, prepareArgs, input,
+  cwd, env, timeout = 15000, killSignal, prepareArgs, input, encoding = "utf8",
 } = {}) {
   return slot(() => new Promise((done) => {
     const prepared = prepareArgs ? prepareArgs(command, args, env ?? process.env) : args;
@@ -158,7 +158,7 @@ export function runProgram(command, args, {
         return true;
       };
       try {
-        const options = { cwd, env, timeout, killSignal, maxBuffer: 16 * 1024 * 1024 };
+        const options = { cwd, env, timeout, killSignal, encoding, maxBuffer: 16 * 1024 * 1024 };
         child = execFile(command, words, options, (err, stdout, stderr) => {
           if (!err) return done({ code: 0, stdout, stderr, rawStderr: stderr });
           if (originalOnSizeError(err)) return;
@@ -13018,89 +13018,65 @@ const workerReportGitConfig = [
   ["core.fsmonitor", "false"], ["core.hooksPath", "/dev/null"],
   ["diff.external", ""], ["credential.helper", ""],
 ];
-const workerReportGitEnv = () => ({
-  ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "",
-});
-function workerReportGitArgs(args) {
-  return [
-    "--no-pager", ...workerReportGitConfig.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
-    ...args,
-  ];
-}
+const workerReportGit = (args, cwd) => git([
+  "--no-pager", ...workerReportGitConfig.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+  ...args,
+], cwd);
 
-async function workerReportGit(args, cwd) {
-  const result = await runProgram("git", workerReportGitArgs(args),
-    { cwd, env: workerReportGitEnv() });
-  return result.code === 0 ? result.stdout : null;
-}
-
-const workerReportStatusError = () => new CliError("Couldn't read git status. Nothing was ended.");
-
-function workerReportWorktreeEnv() {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CEILING_DIRECTORIES",
-    "GIT_NAMESPACE"]) delete env[key];
-  return env;
-}
-
-async function* workerReportGitlinks(worktree) {
-  const index = spawn("git", ["-C", worktree, "ls-files", "--stage", "-z"], {
-    cwd: worktree, env: workerReportWorktreeEnv(), stdio: ["ignore", "pipe", "ignore"],
-  });
-  const exited = new Promise((resolve) => {
-    index.once("error", () => resolve(false));
-    index.once("close", (code) => resolve(code === 0));
-  });
-  const timer = setTimeout(() => index.kill("SIGKILL"), 15_000);
-  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  try {
-    let partial = "";
-    // Latin-1 keeps every byte until we isolate a gitlink pathname for strict decoding.
-    for await (const chunk of index.stdout.setEncoding("latin1")) {
-      const entries = (partial + chunk).split("\0");
-      partial = entries.pop();
-      for (const entry of entries) {
-        if (!entry.startsWith("160000 ")) continue;
-        let path = null;
-        try { path = utf8.decode(Buffer.from(entry.slice(entry.indexOf("\t") + 1), "latin1")); }
-        catch { /* an undecodable path cannot be verified */ }
-        yield path;
-      }
-    }
-    if (!await exited || partial) throw workerReportStatusError();
-  } finally {
-    clearTimeout(timer);
-    if (index.exitCode === null && index.signalCode === null) index.kill("SIGKILL");
-    await exited;
-  }
-}
-
-async function workerReportGitlinksDecodable(worktree) {
-  for await (const path of workerReportGitlinks(worktree)) {
-    if (path === null) return false;
-    const nested = realDir(join(worktree, path));
-    if (nested && insideReportRoot(nested, worktree) && existsSync(join(nested, ".git"))
-        && !await workerReportGitlinksDecodable(nested)) return false;
-  }
-  return true;
-}
-
-// Run only in the worker. Git can run filters and other configured programs with the
-// worker's existing permissions. The authenticated handoff carries only the result.
-async function workerReportClean(worktree) {
-  const result = await runProgram("git", ["-C", worktree, "status", "--porcelain=v1", "-z",
-    "--untracked-files=normal", "--ignore-submodules=none"],
-    { cwd: worktree, env: workerReportWorktreeEnv(), killSignal: "SIGKILL" });
-  if (result.code !== 0) throw workerReportStatusError();
-  return result.stdout === "" && await workerReportGitlinksDecodable(worktree);
-}
-
-function checkWorkerReportStatus(clean, state) {
-  if (!clean && state !== "blocked") {
+async function checkWorkerReportStatus(worktree, state, runGit = git) {
+  // Git status may refresh its index unless told to keep this check read-only.
+  const status = await runGit(["--no-optional-locks", "status", "--porcelain"], worktree);
+  if (status === null) throw new CliError("Couldn't read git status. Nothing was ended.");
+  if (status !== "" && state !== "blocked") {
     throw new CliError("The worktree has uncommitted changes. Commit or discard them, move any "
       + "untracked report to the system temp folder, or run am worker done with --state blocked.");
+  }
+}
+
+async function readWorkerReportConfig(worktree, ...args) {
+  const result = await runProgram("git", ["--no-pager", "config", "--null", "--list", ...args],
+    { cwd: worktree, env: { ...process.env, GIT_CONFIG: undefined }, encoding: "latin1" });
+  if (result.code !== 0 || (result.stdout && !result.stdout.endsWith("\0"))) return null;
+  return result.stdout.split("\0").slice(0, -1);
+}
+
+const workerReportConfigError = () =>
+  new CliError("Couldn't read the repository config. Nothing was ended.");
+
+const workerReportConfigKey = (entry) => entry.split("\n", 1)[0];
+function workerReportCommandConfig(entry) {
+  const key = workerReportConfigKey(entry);
+  return /^filter\..*\.(?:clean|smudge|process)$/s.test(key)
+    || /^core\.(?:fsmonitor|hookspath)$/.test(key)
+    || /^diff\..*\.textconv$/s.test(key)
+    || key === "include.path" || /^includeif\..*\.path$/s.test(key);
+}
+
+async function guardWorkerReportConfig(worktree) {
+  const repo = await readWorkerReportConfig(worktree, "--local", "--no-includes");
+  if (!repo) throw workerReportConfigError();
+  const perWorktree = await readWorkerReportConfig(worktree, "--worktree", "--no-includes");
+  const local = [...repo, ...(perWorktree ?? [])].filter(workerReportCommandConfig);
+  if (perWorktree && !local.length) return;
+
+  // The explicit --worktree read can fail when config.worktree is absent or disabled.
+  // A normal listing omits absent scopes and labels included values with their source scope.
+  // Check literal and included entries since relative includes can resolve to different files.
+  const scoped = await readWorkerReportConfig(worktree, "--show-scope", "--includes");
+  if (!scoped || scoped.length % 2 !== 0) throw workerReportConfigError();
+  const trusted = new Set();
+  for (let i = 0; i < scoped.length; i += 2) {
+    const scope = scoped[i], entry = scoped[i + 1];
+    if (scope === "global" || scope === "system") trusted.add(entry);
+    if ((scope === "local" || scope === "worktree") && workerReportCommandConfig(entry)) {
+      local.push(entry);
+    }
+  }
+  const unsafe = local.find((entry) => !trusted.has(entry));
+  if (unsafe !== undefined) {
+    const key = Buffer.from(workerReportConfigKey(unsafe), "latin1").toString("utf8");
+    throw new CliError(
+      `the repository config defines ${key}; the lead can end this worker with am worker kill`);
   }
 }
 
@@ -13186,6 +13162,11 @@ function workerWakeLine({ worker, state, branch, pr, report, summary }) {
   return `${start}${branchText}${reportField}${path}${sample ? ` · ${sample}` : ""}`;
 }
 
+const workerReportGitEnv = () => ({
+  ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "",
+});
+
 async function workerReportPr(branch, worktree) {
   const gh = programPath("gh");
   if (!gh) return null;
@@ -13225,12 +13206,13 @@ async function prepareWorkerReport(core, address, created, callerToken, proof, r
     unlinkReportFile(workerReportReceiptPath(lock));
     const context = await workerDonePane(core, address, created);
     const { row } = context;
-    const { state, source, identity, contents, clean } = request;
+    const { state, source, identity, contents } = request;
     const worktree = realDir(row.worktree);
     if (!worktree || !await stillWorktree(worktree, row.project, workerReportGit)) {
       throw new CliError("Couldn't verify the worker's worktree. Nothing was ended.");
     }
-    checkWorkerReportStatus(clean, state);
+    await guardWorkerReportConfig(worktree);
+    await checkWorkerReportStatus(worktree, state, workerReportGit);
     if (typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,32}$/.test(name)
         || context.pane.name !== name) {
       throw new CliError("Couldn't verify the worker's report filename. Nothing was ended.");
@@ -13386,12 +13368,16 @@ function holdWorkerReportUntil(lock, deadline) {
   utimesSync(lock, new Date(), new Date(deadline - LOCK_STALE));
 }
 
-function workerReportProcessStart(pid) {
-  if (process.platform === "linux") return processStart(pid);
+function workerReportProcessBirthTime(pid) {
   const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
     env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, encoding: "utf8", timeout: 1000,
   });
-  const start = result.status === 0 ? Date.parse(result.stdout.trim() + " UTC") : NaN;
+  return result.status === 0 ? Date.parse(result.stdout.trim() + " UTC") : NaN;
+}
+
+function workerReportProcessStart(pid) {
+  if (process.platform === "linux") return processStart(pid);
+  const start = workerReportProcessBirthTime(pid);
   return Number.isFinite(start) ? String(start) : null;
 }
 
@@ -13412,8 +13398,16 @@ function reclaimWorkerReportLock(lock) {
   const [holder, , recordedStart] = token?.split(" ") ?? [];
   const pid = Number(holder);
   if (!Number.isSafeInteger(pid) || pid <= 0) return;
-  const start = recordedStart ? workerReportProcessStart(pid) : null;
-  if (lockPidGone(pid) || (start !== null && start !== recordedStart)) unlinkReportFile(lock);
+  let reused;
+  if (recordedStart) {
+    const start = workerReportProcessStart(pid);
+    reused = start !== null && start !== recordedStart;
+  } else {
+    // Legacy tokens carry no birth identity. A process born after the stale lock cannot own it.
+    const mtime = lstatSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+    reused = workerReportProcessBirthTime(pid) > mtime;
+  }
+  if (reused || lockPidGone(pid)) unlinkReportFile(lock);
 }
 
 function tryWorkerReportGuard(lock, action) {
@@ -13491,15 +13485,14 @@ async function readWorkerReportRequest() {
   try {
     header = JSON.parse(frame.toString("utf8", 0, newline));
   } catch { throw reportInputError(); }
-  const { state, source, identity, bytes, secret, clean } = header ?? {};
+  const { state, source, identity, bytes, secret } = header ?? {};
   const contents = frame.subarray(newline + 1);
   if (contents.length !== bytes || contents.length > WORKER_REPORT_BYTES
       || !["done", "blocked"].includes(state) || typeof identity !== "string"
-      || typeof clean !== "boolean"
       || typeof source !== "string" || !isAbsolute(source) || extname(source) !== ".md") {
     throw reportInputError();
   }
-  return { state, source, identity, contents, secret, clean };
+  return { state, source, identity, contents, secret };
 }
 
 const writeReportReceipt = (stream, line) => new Promise((done, reject) => {
@@ -13662,10 +13655,9 @@ async function startWorkerReportWatcher(core, terminal, created, callerToken, lo
 export async function confirmWorkerRetirement(core, terminal, created, callerToken) {
   let result;
   try {
-    const { ticket, retire, secret, clean } = JSON.parse(await readWorkerReportStdin(160)) ?? {};
+    const { ticket, retire, secret } = JSON.parse(await readWorkerReportStdin(160)) ?? {};
     if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
         || !isWorkerReportToken(ticket) || typeof retire !== "boolean"
-        || (retire && typeof clean !== "boolean")
         || !hasWorkerReportSecret(callerToken, secret)) throw workerDoneRefusal();
     // The secret and ticket can withdraw a pending receipt even if the pane proof changed.
     const proof = retire ? await proveWorkerCaller(core, terminal, created, callerToken) : undefined;
@@ -13678,8 +13670,6 @@ export async function confirmWorkerRetirement(core, terminal, created, callerTok
         dropLock(lock, pending.token);
         return null;
       }
-      try { checkWorkerReportStatus(clean, pending.state); }
-      catch (error) { throw new CliError(`Report saved at ${pending.path}. ${error.message}`); }
       const token = workerReportLockToken();
       writePrivateStateFile(lock, token);
       return { ...pending, token };
@@ -13733,8 +13723,7 @@ async function cmdWorkerDone(opts, rest) {
       witness.once("error", reject);
     });
     const { contents, ...metadata } = input;
-    const clean = await workerReportClean(worktree);
-    const header = JSON.stringify({ state, ...metadata, bytes: contents.length, secret, clean });
+    const header = JSON.stringify({ state, ...metadata, bytes: contents.length, secret });
     const response = await workerRetirementExec("startWorkerRetirement", [...caller, deadline],
       Buffer.concat([Buffer.from(header + "\n"), contents]), deadline);
     if (!response?.data || typeof response.ticket !== "string") {
@@ -13742,19 +13731,16 @@ async function cmdWorkerDone(opts, rest) {
     }
     const { data, notice } = response;
     ticket = response.ticket;
-    let stillClean;
-    try {
-      stillClean = await workerReportClean(worktree);
-      checkWorkerReportStatus(stillClean, state);
-    } catch (error) { throw new CliError(`Report saved at ${data.report}. ${error.message}`); }
     if (notice) await writeReportReceipt(process.stderr, `am: ${workerReportText(notice)}`);
+    try { workerReportTimeLeft(deadline); }
+    catch (error) { throw new CliError(`Report saved at ${data.report}. ${error.message}`); }
     const output = opts.json ? JSON.stringify({ ...data, accepted: true })
       : `Report hand-over accepted. Saved at ${workerReportText(data.report)}.`;
     // Flush the receipt while the worker still owns its PTY. Only then authorize retirement.
     await writeReportReceipt(process.stdout, output);
     accepted = true;
     const result = await workerRetirementExec("confirmWorkerRetirement", caller,
-      JSON.stringify({ ticket, retire: true, secret, clean: stillClean }), deadline);
+      JSON.stringify({ ticket, retire: true, secret }), deadline);
     if (!result) throw new Error("The outside report helper did not confirm retirement.");
     if (result.warnings.length) report(result.warnings);
     return PRINTED;
