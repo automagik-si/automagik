@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -1970,6 +1970,115 @@ test("whois and rm --machine fail closed on an unreadable ledger or unverifiable
   const unbound = s.cli(["whois", "--bot", HEDGE, ...s.on, "--json"]);
   assert.equal(unbound.json().terminal, null, "a reused pane id does not hold the bot");
   assert.equal(s.cli(["rm", HEDGE, ...s.on]).code, 0, "a stale binding does not block removal");
+});
+
+test("#2207 linked whois and rm check the project app home and refuse two live panes", (t) => {
+  const s = scene(t, { terminals: [atlasPane(), atlasPane({ address: "vm/t9", created_ms: 9 })] });
+  const app = join(s.project, ".herdr/app-home");
+  const defaults = vmApp(s);
+  const path = join(s.project, ".herdr/bots.json");
+  const before = readFileSync(path, "utf8");
+  const row = linkedRow(s, { bot: HEDGE, machine: null });
+  seedCallerLedger({ app }, [row]);
+  writeFileSync(join(s.project, ".herdr/pane-env"), `PATH_PREPEND=${join(s.root, "bin")}\n`);
+  for (const args of [["--bot", HEDGE], ["--bot", "Hedge"], ["t8"]]) {
+    const r = s.cli(["whois", ...args, ...s.on, "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json().bot, HEDGE);
+    assert.equal(r.json().terminal, "t8");
+  }
+  assert.deepEqual(s.cli(["whois", "--all", ...s.on, "--json"]).json().bindings.map((b) => b.terminal), ["t8"]);
+  const rm = () => s.cli(["rm", HEDGE, ...s.on]);
+  const refused = rm();
+  assert.equal(refused.code, 1, refused.err);
+  assert.match(refused.err, /still attached to vm\/t8/);
+  assert.ok(refused.err.includes(`HERDR_APP_HOME=${app} am detach ${HEDGE} --project `), refused.err);
+
+  seedCallerLedger({ app: defaults }, [row]);
+  const samePane = s.cli(["whois", "--all", ...s.on, "--json"]);
+  assert.equal(samePane.code, 0, samePane.err);
+  assert.deepEqual(samePane.json().bindings.map((b) => b.terminal), ["t8"]);
+  const defaultRefused = rm();
+  assert.equal(defaultRefused.code, 1, defaultRefused.err);
+  assert.ok(defaultRefused.err.includes(`HERDR_APP_HOME=${defaults} am detach ${HEDGE} --project `), defaultRefused.err);
+  seedCallerLedger({ app: defaults }, [{ ...row, terminal: "t9", created_ms: 9 }]);
+  for (const args of [["--bot", HEDGE], ["t9"], ["--all"]]) {
+    const twin = s.cli(["whois", ...args, ...s.on]);
+    assert.equal(twin.code, 1, twin.err);
+    assert.match(twin.err, /bindings in two app homes/);
+    assert.ok(twin.err.includes(attachPath(app)) && twin.err.includes(attachPath(defaults)));
+  }
+  assert.match(rm().err, /bindings in two app homes/);
+  chmodSync(attachPath(app), 0o622);
+  assert.match(s.cli(["whois", "--bot", HEDGE, ...s.on]).err, /group- or world-writable/);
+  assert.match(rm().err, /group- or world-writable/);
+  assert.equal(readFileSync(path, "utf8"), before);
+});
+
+test("#2207 linked rm refreshes the ledger and preserves a rebound pane's labels", (t) => {
+  for (const change of ["both", "ledger", "label"]) {
+    const labels = { bot: HEDGE, role: "captain" };
+    const s = scene(t, { terminals: [atlasPane({ labels })] });
+    const path = join(s.project, ".herdr/bots.json");
+    const raw = JSON.parse(readFileSync(path, "utf8"));
+    const member = "b-memberaaaa";
+    raw.bots.push({ ...raw.bots[1], id: member, name: "Member", lead: HEDGE });
+    writeFileSync(path, JSON.stringify(raw));
+    const row = linkedRow(s, { bot: HEDGE, machine: null });
+    const app = vmApp(s);
+    seedCallerLedger({ app }, [row]);
+    const rebound = { bot: ATLAS, role: "captain" };
+    const rows = change === "label" ? [row] : [row, closingRow(row, "detach", "detach"), { ...row, bot: ATLAS }];
+    s.setState((st) => {
+      st.onFileEdit = { path, ledger: attachPath(app), terminal: "vm/t8",
+        text: rows.map(attachLine).join(""), ...(change === "ledger" ? {} : { labels: rebound }) };
+    });
+    const removed = s.cli(["rm", member, ...s.on]);
+    assert.equal(removed.code, 0, removed.err);
+    assert.ok(!JSON.parse(readFileSync(path, "utf8")).bots.some((b) => b.id === member));
+    assert.deepEqual(s.hcState().terminals[0].labels, change === "ledger" ? labels : rebound, change);
+    assert.deepEqual(s.calls().filter(([verb]) => verb === "label"), []);
+  }
+});
+
+test("#2207 linked ledger verifies file type and mode before transferring any bytes", (t) => {
+  const s = scene(t);
+  const ledger = attachPath(vmApp(s));
+  const read = () => {
+    const from = s.calls().length;
+    const r = s.cli(["whois", "--all", ...s.on]);
+    assert.equal(r.code, 1, r.err);
+    assert.ok(!s.calls().slice(from).some(([verb, op, ...args]) => verb === "file" && op === "read"
+      && args.at(-1) === ledger), "refuse the ledger before hc file read");
+    return r.err;
+  };
+  const target = join(s.root, "target");
+  writeFileSync(target, "", { mode: 0o600 });
+  mkdirSync(dirname(ledger), { recursive: true });
+  symlinkSync(target, ledger);
+  assert.match(read(), /regular file/);
+  rmSync(target);
+  assert.match(read(), /regular file/, "a dangling symlink is still an unsafe entry");
+  unlinkSync(ledger);
+  execFileSync("mkfifo", [ledger]);
+  assert.match(read(), /regular file/);
+  unlinkSync(ledger);
+  writeFileSync(ledger, "", { mode: 0o600 });
+  chmodSync(ledger, 0o622);
+  assert.match(read(), /group- or world-writable/);
+  rmSync(ledger);
+  assert.match(read(), / is missing/);
+});
+
+test("#2207 linked whois on a disconnected machine says nothing to answer", (t) => {
+  const s = scene(t);
+  s.setState((st) => { st.machines[0].state = "disconnected"; });
+  for (const args of [["--all", "--machine", "vm"], ["--bot", HEDGE, ...s.on],
+    ["--bot", "Hedge", ...s.on], ["t8", ...s.on]]) {
+    const r = s.cli(["whois", ...args]);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /isn't connected; nothing to answer\./);
+  }
 });
 
 function linkedBytes(s) {

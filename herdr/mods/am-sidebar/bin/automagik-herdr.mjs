@@ -863,6 +863,10 @@ const remoteIo = {
 // What hc said: its error's message when it printed one as JSON.
 const hcSaid = (text) => { try { return JSON.parse(text)?.error?.message ?? text; } catch { return text; } };
 
+function checkMachineName(machine) {
+  if (!MACHINE_NAME.test(machine)) throw new CliError(`--machine: "${machine}" isn't a machine name (hc machine ls).`, 2);
+}
+
 /**
  * The project `--project <dir>` names on `--machine`, by namedKeyOf's rule there (its git
  * main checkout in git, else the folder itself). The folder is an absolute path on that
@@ -870,7 +874,7 @@ const hcSaid = (text) => { try { return JSON.parse(text)?.error?.message ?? text
  */
 export async function remoteKeyOf(opts, target = opts.machine) {
   const machine = opts.machine;
-  if (!MACHINE_NAME.test(machine)) throw new CliError(`--machine: "${machine}" isn't a machine name (hc machine ls).`, 2);
+  checkMachineName(machine);
   if (opts.project === undefined) throw new CliError(`--machine needs --project: the project's folder on ${machine}, as an absolute path.`, 2);
   if (!opts.project.startsWith("/")) throw new CliError(`--project: ${opts.project} is a folder on ${machine}, so give it as an absolute path.`, 2);
   const dir = opts.project.replace(/\/+$/, "") || "/";
@@ -1431,47 +1435,83 @@ export function readAttachFile(path = attachPath(appHome())) {
   }
 }
 
+/** A missing path exits 3. A dangling link or any other unsafe entry exits 1. */
+const REMOTE_FILE_MODE = 'if ! entry=$(LC_ALL=C ls -d -- "$1" 2>&1); then '
+  + 'case "$entry" in *": No such file or directory") exit 3;; *) exit 1;; esac; fi; '
+  + '[ -f "$1" ] && [ ! -L "$1" ] || exit 1; stat -c %a -- "$1" 2>/dev/null || stat -f %Lp "$1"';
+
+async function readLinkedAttach(machine, path) {
+  const mode = await remoteIo.exec("sh", ["-c", REMOTE_FILE_MODE, "sh", path], machine, { timeout: AGENT_WAIT_S });
+  if (mode.code === 3) return null;
+  if (mode.code !== 0 || !/^[0-7]{3,4}$/.test(mode.stdout.trim())) {
+    throw new Error(`could not verify ${path} is a regular file and read its mode`);
+  }
+  const why = modeProblem(path, Number.parseInt(mode.stdout, 8));
+  if (why) throw new Error(why);
+  const text = await readRemoteText(remoteIo, machine, path);
+  if (text === null) throw new Error(`${path} disappeared after checking it`);
+  const parsed = readAttach(text);
+  if (parsed.skipped) throw new Error(`${path} contains ${parsed.skipped} invalid row(s)`);
+  return parsed.rows;
+}
+
 /** The target's own bindings. A row this computer wrote for that core is a different record. */
-async function linkedAttachOn(machine, project) {
-  const { id: core } = await connectedMachine(machine);
+async function linkedAttachOn(machine, core, project) {
   const refuse = (why) => new LedgerRefusal(`Can't read the attach ledger on ${machine}: ${why}`);
-  let rows, appHomeOverride;
+  const bindings = [];
+  const inProject = (row) => !project || row.project == null || row.project === project;
   try {
     const paneEnv = project ? await paneEnvOn(machine, project) : null;
     if (paneEnv?.refused || paneEnv?.unread) throw new Error(`could not use the project's ${PANE_ENV_PATH}`);
-    appHomeOverride = paneEnv?.appHome;
-    const dir = appHomeOverride ?? await appHomeOn(machine);
+    const dir = paneEnv?.appHome ?? await appHomeOn(machine);
     if (!dir) throw new Error("could not resolve its app home");
-    const path = attachPath(dir);
-    const text = await readRemoteText(remoteIo, machine, path);
-    if (text === null) throw new Error(`${path} is missing; initialize the attach ledger in that app home on ${machine}`);
-    const mode = await remoteIo.exec("sh", ["-c", '[ ! -L "$1" ] && [ -f "$1" ] && '
-      + '{ stat -c %a -- "$1" 2>/dev/null || stat -f %Lp "$1"; }', "sh", path], machine);
-    if (mode.code !== 0 || !/^[0-7]{3,4}$/.test(mode.stdout.trim())) {
-      throw new Error(`could not verify ${path} is a regular file and read its mode`);
+    const home = dir.replace(/\/+$/, "") || "/";
+    const own = project && !paneEnv.appHome ? projectAppHomeOf(project) : null;
+    const defaultRows = await readLinkedAttach(machine, attachPath(home));
+    const ownRows = own && own !== home ? await readLinkedAttach(machine, attachPath(own)) : null;
+    if (!defaultRows && !ownRows) {
+      throw new Error(`${attachPath(home)} is missing; initialize the attach ledger in that app home on ${machine}`);
     }
-    const why = modeProblem(path, Number.parseInt(mode.stdout, 8));
-    if (why) throw new Error(why);
-    const parsed = readAttach(text);
-    if (parsed.skipped) throw new Error(`${path} contains ${parsed.skipped} invalid row(s)`);
-    rows = parsed.rows;
+    for (const binding of foldAttach(defaultRows ?? []).byBot.values()) {
+      if (binding.core === core) bindings.push({ binding, home });
+    }
+    for (const binding of foldAttach(ownRows ?? []).byBot.values()) {
+      if (binding.core === core && inProject(binding)) bindings.push({ binding, home: own });
+    }
   } catch (e) { throw refuse(e?.message ?? e); }
-  const { byBot } = foldAttach(rows);
-  const bindings = [...byBot.values()].filter((row) => row.core === core);
+
   const address = (terminal) => `${machine}/${terminal}`;
-  const held = async (binding) => {
-    if (!binding) return null;
+  const held = async (entry, known) => {
+    const { binding } = entry;
     const pane = address(binding.terminal);
     let get;
-    try { get = await checkedPane(pane, { strictNotFound: true }); }
+    try { get = known?.address === pane ? known : await checkedPane(pane, { strictNotFound: true }); }
     catch (e) { throw new LedgerRefusal(`Can't verify the attach ledger on ${machine}: ${e.message}`); }
-    return sameLivePane(get, pane, binding.created_ms) ? { binding, get } : null;
+    return sameLivePane(get, pane, binding.created_ms) ? { ...entry, get } : null;
   };
-  const botBinding = (id) => {
-    const row = byBot.get(id);
-    return row?.core === core && (!project || row.project == null || row.project === project) ? row : null;
+  const liveBindings = async (entries = bindings, known = null) => {
+    const live = (await Promise.all(entries.map((entry) => held(entry, known)))).filter(Boolean);
+    const byBot = new Map();
+    return live.filter((row) => {
+      if (!inProject(row.binding)) return true;
+      const id = row.binding.bot;
+      const first = byBot.get(id);
+      if (!first) { byBot.set(id, row); return true; }
+      if (attachKey(first.binding) !== attachKey(row.binding)) {
+        throw appHomeConflict({ name: id }, [first.home, row.home], "continuing");
+      }
+      return false;
+    });
   };
-  return { core, bindings, address, held, botBinding, appHomeOverride };
+  const botEntries = (id) => bindings.filter(({ binding }) => binding.bot === id && inProject(binding));
+  const heldBot = async (id) => (await liveBindings(botEntries(id)))[0] ?? null;
+  const bindingAt = async (pane, get) => {
+    const entry = bindings.find(({ binding }) => address(binding.terminal) === pane
+      && sameLivePane(get, pane, binding.created_ms));
+    if (entry && inProject(entry.binding)) await liveBindings(botEntries(entry.binding.bot), get);
+    return entry?.binding;
+  };
+  return { core, address, heldBot, liveBindings, bindingAt };
 }
 
 /** Appends rows, one O_APPEND write each, the file made 0600 when new (`flag` "ax": only when absent). */
@@ -3688,11 +3728,7 @@ async function readApprovedOn({ key, machine }) {
     const hash = createHash("sha256").update(canonical).digest("hex").slice(0, 32);
     // Same canonical key and suffix as approved.js recordFileOf; fixture test pins both.
     path = `${root}/${hash}.json`;
-    const mode = await remoteIo.exec("sh", ["-c",
-      'if ! entry=$(LC_ALL=C ls -d -- "$1" 2>&1); then '
-      + 'case "$entry" in *": No such file or directory") exit 3;; *) exit 1;; esac; fi; '
-      + '[ -f "$1" ] && [ ! -L "$1" ] || exit 1; stat -c %a -- "$1" 2>/dev/null || stat -f %Lp "$1"',
-      "sh", path], machine, { timeout: AGENT_WAIT_S });
+    const mode = await remoteIo.exec("sh", ["-c", REMOTE_FILE_MODE, "sh", path], machine, { timeout: AGENT_WAIT_S });
     if (mode.code === 3) return null;
     if (mode.code !== 0 || !/^[0-7]{3,4}\s*$/.test(mode.stdout)
       || (parseInt(mode.stdout, 8) & 0o077) !== 0) {
@@ -4009,22 +4045,25 @@ async function cmdRm(opts, [ref]) {
     throw new CliError(`${bot.name} is the project's last bot and ${fileName(project)} isn't there, so nothing was removed; `
       + `remove it from ${project.key}.`);
   }
-  const target = project.machine ? await linkedAttachOn(project.machine, project.key) : null;
+  const machine = project.machine;
+  const target = machine ? await connectedMachine(machine) : null;
   if (target) {
-    const held = await target.held(target.botBinding(bot.id));
+    const ledger = await linkedAttachOn(machine, target.id, project.key);
+    const held = await ledger.heldBot(bot.id);
     if (held) {
-      const env = target.appHomeOverride ? `HERDR_APP_HOME=${shellWord(target.appHomeOverride)} ` : "";
       throw new CliError(`${bot.name} is still attached to ${held.get.address}; detach it first. `
-        + `On ${project.machine}, run: ${env}am detach ${bot.id} --project ${shellWord(project.key)}`);
+        + `On ${machine}, run: HERDR_APP_HOME=${shellWord(held.home)} am detach ${bot.id} `
+        + `--project ${shellWord(project.key)}`);
     }
   }
   await saveProject(project, last ? null : raw, { list: false });
   await removeBotWake(project, bot.id);
-  // Its lead may stop being a captain. Recheck the pane's identity before touching its labels.
+  // Its lead may stop being a captain. Read the saved project's current bindings and labels.
   if (!last) await relabelAfter(file, raw, undefined, target ? {
     rows: async (id) => {
-      const held = await target.held(target.botBinding(id));
-      return held ? [held.get] : [];
+      const ledger = await linkedAttachOn(machine, target.id, project.key);
+      const held = await ledger.heldBot(id);
+      return held?.get.labels?.[BOT_LABEL] === id ? [held.get] : [];
     },
     label: labelIo.label,
   } : labelIo);
@@ -10108,9 +10147,9 @@ async function endedLaunchHomes(project, bot, core) {
 }
 
 /** Two app homes both name the bot: never pick one, and never write a third row (#1128). */
-function appHomeConflict(bot, homes) {
+function appHomeConflict(bot, homes, action = "restarting") {
   return new CliError(`${bot.name} has bindings in two app homes (${homes.map((h) => attachPath(h)).join(", ")}); `
-    + `inspect both ledgers before restarting, and set HERDR_APP_HOME to the home that owns it.`,
+    + `inspect both ledgers before ${action}, and set HERDR_APP_HOME to the home that owns it.`,
     1, { refused: "app-home" });
 }
 
@@ -11611,16 +11650,18 @@ async function cmdWhois(opts, [terminal]) {
     if (terminal?.includes("/") && !terminal.startsWith(`${machine}/`)) {
       throw new CliError(`${terminal} isn't on ${machine}; give a terminal on ${machine}.`, 2);
     }
+    if (opts.project !== undefined || (opts.bot !== undefined && !bare)) checkMachineName(machine);
+    const { id: core } = await connectedMachine(machine, "nothing to answer");
     if (opts.bot !== undefined && !bare) project = await projectFor(opts);
     const key = project?.key ?? (opts.project !== undefined ? await remoteKeyOf(opts) : null);
-    target = await linkedAttachOn(machine, key);
+    target = await linkedAttachOn(machine, core, key);
   }
   if (opts.all) {
     const view = target ? null : await attachView();
     const row = (binding, state) => ({ ...whoisOf({ binding }),
       address: target ? target.address(binding.terminal) : addressOf(binding, view.machines),
       machine: machine ?? view.machines.get(binding.core)?.name ?? binding.machine ?? null, state });
-    const live = target ? (await Promise.all(target.bindings.map(target.held))).filter(Boolean) : view.liveAt.values();
+    const live = target ? await target.liveBindings() : view.liveAt.values();
     const bindings = [
       ...[...live].map(({ binding }) => row(binding, "live")),
       ...(view ? [...view.unknownAt.values()].map((binding) => row(binding, "unknown")) : []),
@@ -11641,7 +11682,7 @@ async function cmdWhois(opts, [terminal]) {
     // app home answers here too, over a stale row in the selected one, and a two-live split
     // refuses rather than showing one. A bare id outside a project still answers from the
     // view's own row, which the project filter would hide.
-    const held = target ? await target.held(target.botBinding(id))
+    const held = target ? await target.heldBot(id)
       : await readHeld(project, { id }, view, { refuseTwins: true, direct: view.live.get(id) ?? null });
     const out = held ? whoisOf(held) : { terminal: null, core: target?.core ?? view.core, created_ms: null, bot: id, project: null, since: null };
     const address = target ? held?.get.address : held && addressOf(held.binding, view.machines);
@@ -11653,8 +11694,7 @@ async function cmdWhois(opts, [terminal]) {
     const get = await hcLookup(query, { strictNotFound: true });
     const address = get?.address ?? query;
     if (get) verifyPaneIdentity(typeof address === "string" && address.startsWith(`${machine}/`) ? address : query, get);
-    const binding = target.bindings.find((row) => target.address(row.terminal) === address
-      && sameLivePane(get, address, row.created_ms));
+    const binding = await target.bindingAt(address, get);
     const out = binding ? whoisOf({ binding })
       : { terminal: address.slice(machine.length + 1), core: target.core, created_ms: get?.created_ms ?? null, bot: null };
     if (opts.json) return out;

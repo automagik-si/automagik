@@ -728,6 +728,14 @@ switch (words[0]) {
       fail(JSON.stringify({ error: { kind: "unavailable", message: `${on} stopped answering` } }));
     }
     writeFileSync(path, current.slice(0, at) + now + current.slice(at + old.length));
+    if (state.onFileEdit?.path === givenPath) {
+      const { ledger, text, terminal, labels } = state.onFileEdit;
+      writeFileSync(ledger, text);
+      const pane = state.terminals.find((p) => p.address === terminal);
+      if (labels) pane.labels = labels;
+      delete state.onFileEdit;
+      save();
+    }
     // state.loseEditAnswer: the edit lands, then the link drops: hc's real answer, unavailable.
     if (state.loseEditAnswer) { delete state.loseEditAnswer; save(); fail(JSON.stringify({ error: { kind: "unavailable", message: `${on} stopped answering` } })); }
     out({ bytes: now.length, path: givenPath });
