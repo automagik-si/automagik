@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs, { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,11 +54,22 @@ test('early import waits for a live no-RUN trial to commit, even after a healthy
   write('current.json', { live: { version: run.to, sequence: run.sequence },
     kept: { version: run.from }, lastSequence: run.sequence })
   await rt.committedUpdate()
-  assert.deepEqual(readFileSync(rt.statePath), source)
+  const committed = readFileSync(rt.statePath)
+  const roster = JSON.parse(committed)
+  if (roster.positions === 1) {
+    assert.deepEqual(roster.stateActivations, ['w1-positions-v1'])
+    const preimage = roster.positionsFrom.source
+    assert.match(preimage.file, /^state\.json\.pre-positions-/)
+    assert.equal(preimage.sha256, createHash('sha256').update(source).digest('hex'))
+    assert.deepEqual(readFileSync(join(home, preimage.file)), source)
+    assert.deepEqual(roster.bots, JSON.parse(source).bots)
+  } else {
+    assert.deepEqual(committed, source)
+  }
   assert.equal(rt.botOf('a').id, 'a')
   writeFileSync(join(from, 'state.json'), rosterBytes(2, { roles: [] }))
   await rt.committedUpdate()
-  assert.deepEqual(readFileSync(rt.statePath), source)
+  assert.deepEqual(readFileSync(rt.statePath), committed)
 })
 
 test('import refuses an incompatible roster before any destination roster or key is published', t => {
