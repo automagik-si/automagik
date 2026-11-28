@@ -459,7 +459,6 @@ export function install(rt) {
     try { return { bot: (await lineageOf(sessionId, { recorded: true })).bot, verified: rt.multiuserHold?.() === true, failed } }
     catch { return { bot: undefined, verified: false, failed: true } }
   }
-  const botOfTaskSession = async sessionId => (await bindingOfTaskSession(sessionId)).bot
   // A fresh-Session target opens a Session with no Bot lineage, so it could bypass
   // the rollback hold, a Bot's deny list, or its shell restriction.
   const restricted = bot => bot != null && (rt.multiuserHold?.() || bot.shell === false
@@ -704,7 +703,10 @@ export function install(rt) {
     } catch { return 'indeterminate' }
   }
   const unsafeDelivery = async (sessionId, holding, unavailable, delivery) => {
-    if (holding && await botOfTaskSession(sessionId) !== undefined) return true
+    if (holding) {
+      const destination = await bindingOfTaskSession(sessionId)
+      if (destination.bot !== undefined || destination.conflict) return true
+    }
     let entries
     try {
       entries = await service.catalog()

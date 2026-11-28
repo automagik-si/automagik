@@ -1634,4 +1634,11 @@ test('a durable read failure does not erase a conflicting pair seen through the 
   rt.state.tasks.w2 = { from: 'm1' }
   assert.equal(rt.sessionPolicyOf('live-child').conflict, true)
   await assert.rejects(guard('m1', assert.fail), /held until/)
+  rt.multiuserHold = () => true
+  await assert.rejects(guard('live-child', assert.fail), /multiuser Bot hold/)
+  await assert.rejects(guard('m1', assert.fail), /multiuser Bot hold/)
+  assert.equal(await guard('standalone', async () => 'ran'), 'ran')
+  rt.multiuserHold = () => false
+  delete rt.state.tasks.w2
+  assert.equal(await guard('m1', async () => 'ran'), 'ran')
 })
