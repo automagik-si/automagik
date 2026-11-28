@@ -307,7 +307,6 @@ test("whois --all: every binding the ledger holds, never the bot= labels (#223)"
     [since.t1, since.t2]);
   assert.equal(s.cli("whois", "t1", "--all").code, 2);
   assert.equal(s.cli("whois", "--all", "--bot", ID.main).code, 2);
-  assert.equal(s.cli("whois", "--all", "--machine", "lab").code, 2);
 });
 
 test("attach --move: the detach (moved) of the old terminal, then the attach, in one run, in that order", (t) => {

@@ -1431,6 +1431,49 @@ export function readAttachFile(path = attachPath(appHome())) {
   }
 }
 
+/** The target's own bindings. A row this computer wrote for that core is a different record. */
+async function linkedAttachOn(machine, project) {
+  const { id: core } = await connectedMachine(machine);
+  const refuse = (why) => new LedgerRefusal(`Can't read the attach ledger on ${machine}: ${why}`);
+  let rows, appHomeOverride;
+  try {
+    const paneEnv = project ? await paneEnvOn(machine, project) : null;
+    if (paneEnv?.refused || paneEnv?.unread) throw new Error(`could not use the project's ${PANE_ENV_PATH}`);
+    appHomeOverride = paneEnv?.appHome;
+    const dir = appHomeOverride ?? await appHomeOn(machine);
+    if (!dir) throw new Error("could not resolve its app home");
+    const path = attachPath(dir);
+    const text = await readRemoteText(remoteIo, machine, path);
+    if (text === null) throw new Error(`${path} is missing; initialize the attach ledger in that app home on ${machine}`);
+    const mode = await remoteIo.exec("sh", ["-c", '[ ! -L "$1" ] && [ -f "$1" ] && '
+      + '{ stat -c %a -- "$1" 2>/dev/null || stat -f %Lp "$1"; }', "sh", path], machine);
+    if (mode.code !== 0 || !/^[0-7]{3,4}$/.test(mode.stdout.trim())) {
+      throw new Error(`could not verify ${path} is a regular file and read its mode`);
+    }
+    const why = modeProblem(path, Number.parseInt(mode.stdout, 8));
+    if (why) throw new Error(why);
+    const parsed = readAttach(text);
+    if (parsed.skipped) throw new Error(`${path} contains ${parsed.skipped} invalid row(s)`);
+    rows = parsed.rows;
+  } catch (e) { throw refuse(e?.message ?? e); }
+  const { byBot } = foldAttach(rows);
+  const bindings = [...byBot.values()].filter((row) => row.core === core);
+  const address = (terminal) => `${machine}/${terminal}`;
+  const held = async (binding) => {
+    if (!binding) return null;
+    const pane = address(binding.terminal);
+    let get;
+    try { get = await checkedPane(pane, { strictNotFound: true }); }
+    catch (e) { throw new LedgerRefusal(`Can't verify the attach ledger on ${machine}: ${e.message}`); }
+    return sameLivePane(get, pane, binding.created_ms) ? { binding, get } : null;
+  };
+  const botBinding = (id) => {
+    const row = byBot.get(id);
+    return row?.core === core && (!project || row.project == null || row.project === project) ? row : null;
+  };
+  return { core, bindings, address, held, botBinding, appHomeOverride };
+}
+
 /** Appends rows, one O_APPEND write each, the file made 0600 when new (`flag` "ax": only when absent). */
 function appendAttach(path, rows, flag = "a") {
   mkdirSync(dirname(path), { recursive: true });
@@ -2403,6 +2446,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 moves or restarts a pane
   whois <terminal> | whois --bot <bot> | whois --all
                                 who plays where, by the attach ledger (--all: every place it holds)
+                                --machine M reads the ledger there, with --project DIR for its pane-env
   history <bot>                 what the bot did, by the attach and workers ledgers: its panes,
                                 starts, sessions (and the newest transcript) and workers. With
                                 --machine M --project <folder there>, the attach, detach and end
@@ -3757,7 +3801,7 @@ async function cmdShow(opts, [ref]) {
   ].join("\n");
 }
 
-// ---- A16 pane labels (launchArgs.js): this computer's panes only ----
+// ---- A16 pane labels (launchArgs.js) ----
 
 /** The `hc get` of a bot's attached live pane on this computer, as a list (launchArgs relabel's io.rows). */
 async function liveRows(botId, view) {
@@ -3773,12 +3817,12 @@ const labelIo = {
 };
 
 /**
- * After a write, the live local panes of every bot whose labels the edit changed (rank, lead
+ * After a write, the live panes of every bot whose labels the edit changed (rank, lead
  * or category, and a lead's captain status) get them rewritten, by launchArgs.js relabel as
  * the sidebar does. The file is saved already, so a failure only warns. Resolves with the
  * terminals relabelled.
  */
-async function relabelAfter(beforeFile, afterRaw, editedId) {
+async function relabelAfter(beforeFile, afterRaw, editedId, io = labelIo) {
   let afterFile;
   try { afterFile = parseBots(JSON.stringify(afterRaw)).file; } catch { return []; }
   if (editedId) {
@@ -3788,7 +3832,7 @@ async function relabelAfter(beforeFile, afterRaw, editedId) {
       report([`${after.name}: role=${after.rank} takes effect at its next start (it needs the approved roster)`]);
     }
   }
-  const out = await relabel(relabelPlan(beforeFile, afterFile), labelIo);
+  const out = await relabel(relabelPlan(beforeFile, afterFile), io);
   const warning = relabelWarning(out);
   if (warning) report([warning]);
   return out.done;
@@ -3965,9 +4009,25 @@ async function cmdRm(opts, [ref]) {
     throw new CliError(`${bot.name} is the project's last bot and ${fileName(project)} isn't there, so nothing was removed; `
       + `remove it from ${project.key}.`);
   }
+  const target = project.machine ? await linkedAttachOn(project.machine, project.key) : null;
+  if (target) {
+    const held = await target.held(target.botBinding(bot.id));
+    if (held) {
+      const env = target.appHomeOverride ? `HERDR_APP_HOME=${shellWord(target.appHomeOverride)} ` : "";
+      throw new CliError(`${bot.name} is still attached to ${held.get.address}; detach it first. `
+        + `On ${project.machine}, run: ${env}am detach ${bot.id} --project ${shellWord(project.key)}`);
+    }
+  }
   await saveProject(project, last ? null : raw, { list: false });
   await removeBotWake(project, bot.id);
-  if (!last && !project.machine) await relabelAfter(file, raw); // its lead may stop being a captain
+  // Its lead may stop being a captain. Recheck the pane's identity before touching its labels.
+  if (!last) await relabelAfter(file, raw, undefined, target ? {
+    rows: async (id) => {
+      const held = await target.held(target.botBinding(id));
+      return held ? [held.get] : [];
+    },
+    label: labelIo.label,
+  } : labelIo);
   const notes = [];
   if (last) notes.push(`${bot.name} was the project's last bot: ${fileName(project)} was deleted.`);
   if (holders.length) notes.push(`${holders.join(", ")} is still attached to it; detach it with: am detach ${bot.id}`);
@@ -11537,48 +11597,71 @@ async function cmdImport(opts) {
 }
 
 async function cmdWhois(opts, [terminal]) {
+  if (opts.all && (terminal !== undefined || opts.bot !== undefined)) {
+    throw new CliError("whois --all takes no terminal and no --bot.", 2);
+  }
+  if (!opts.all && (opts.bot === undefined) === (terminal === undefined)) {
+    throw new CliError("whois needs a terminal or --bot <id>: am whois <terminal> | whois --bot <id>.", 2);
+  }
+  if (terminal?.startsWith("-")) throw new CliError(`"${terminal}" isn't a terminal; name one like t7.`, 2);
+  const machine = opts.machine;
+  const bare = opts.bot !== undefined && (BOT_ID_SHAPE.test(opts.bot) || opts.bot.startsWith("session-"));
+  let project = null, target = null;
+  if (machine !== undefined) {
+    if (terminal?.includes("/") && !terminal.startsWith(`${machine}/`)) {
+      throw new CliError(`${terminal} isn't on ${machine}; give a terminal on ${machine}.`, 2);
+    }
+    if (opts.bot !== undefined && !bare) project = await projectFor(opts);
+    const key = project?.key ?? (opts.project !== undefined ? await remoteKeyOf(opts) : null);
+    target = await linkedAttachOn(machine, key);
+  }
   if (opts.all) {
-    if (terminal !== undefined || opts.bot !== undefined) throw new CliError("whois --all takes no terminal and no --bot.", 2);
-    if (opts.machine !== undefined) throw new CliError("whois --all lists every place the ledger holds; --machine goes with one terminal or --bot.", 2);
-    const view = await attachView();
-    const row = (binding, state) => ({ ...whoisOf({ binding }), address: addressOf(binding, view.machines),
-      machine: view.machines.get(binding.core)?.name ?? binding.machine ?? null, state });
+    const view = target ? null : await attachView();
+    const row = (binding, state) => ({ ...whoisOf({ binding }),
+      address: target ? target.address(binding.terminal) : addressOf(binding, view.machines),
+      machine: machine ?? view.machines.get(binding.core)?.name ?? binding.machine ?? null, state });
+    const live = target ? (await Promise.all(target.bindings.map(target.held))).filter(Boolean) : view.liveAt.values();
     const bindings = [
-      ...[...view.liveAt.values()].map(({ binding }) => row(binding, "live")),
-      ...[...view.unknownAt.values()].map((binding) => row(binding, "unknown")),
+      ...[...live].map(({ binding }) => row(binding, "live")),
+      ...(view ? [...view.unknownAt.values()].map((binding) => row(binding, "unknown")) : []),
     ].sort((a, b) => `${a.address}\n${a.bot}`.localeCompare(`${b.address}\n${b.bot}`));
-    if (opts.json) return { core: view.core, bindings };
+    if (opts.json) return { core: target?.core ?? view.core, bindings };
     return bindings.map((b) => `${b.address} ${b.state === "live" ? "plays" : "last played"} ${b.bot} `
       + `(${b.project ?? "no project"}) since ${b.since}${b.state === "unknown" ? " (machine away)" : ""}`).join("\n") || "No bot is attached.";
   }
-  if ((opts.bot === undefined) === (terminal === undefined)) {
-    throw new CliError("whois needs a terminal or --bot <id>: am whois <terminal> | whois --bot <id>.", 2);
-  }
   if (opts.bot !== undefined) {
-    const bare = BOT_ID_SHAPE.test(opts.bot) || opts.bot.startsWith("session-");
     // The project is the one --project names or the folder keys to; a bare id still answers
     // outside one, as it always has, but the project's app home is only readable with it.
-    let project = null;
-    try { project = await projectFor(opts); } catch (e) { if (!bare) throw e; }
+    if (!target) {
+      try { project = await projectFor(opts); } catch (e) { if (!bare) throw e; }
+    }
     const id = bare ? opts.bot : findBot(project.file, opts.bot).id;
-    // --machine: the bot's binding on that linked machine (its core), else this computer's.
-    const there = opts.machine !== undefined ? await connectedMachine(opts.machine, "nothing to answer") : null;
-    const view = await attachView();
+    const view = target ? null : await attachView();
     // #1128: the same resolver start and restart read, so a live binding in the project's own
     // app home answers here too, over a stale row in the selected one, and a two-live split
     // refuses rather than showing one. A bare id outside a project still answers from the
     // view's own row, which the project filter would hide.
-    const held = there ? view.liveAt.get(atKey(id, there.id)) ?? null
+    const held = target ? await target.held(target.botBinding(id))
       : await readHeld(project, { id }, view, { refuseTwins: true, direct: view.live.get(id) ?? null });
-    const out = held ? whoisOf(held) : { terminal: null, core: there ? there.id : view.core, created_ms: null, bot: id, project: null, since: null };
+    const out = held ? whoisOf(held) : { terminal: null, core: target?.core ?? view.core, created_ms: null, bot: id, project: null, since: null };
+    const address = target ? held?.get.address : held && addressOf(held.binding, view.machines);
     if (opts.json) return out;
-    return held ? `${id} plays in ${addressOf(held.binding, view.machines)} (${out.project}) since ${out.since}.` : `${id} is attached to no terminal.`;
+    return held ? `${id} plays in ${address} (${out.project}) since ${out.since}.` : `${id} is attached to no terminal.`;
   }
-  if (terminal.startsWith("-")) throw new CliError(`"${terminal}" isn't a terminal; name one like t7.`, 2);
+  if (target) {
+    const query = terminal.includes("/") ? terminal : target.address(terminal);
+    const get = await hcLookup(query, { strictNotFound: true });
+    const address = get?.address ?? query;
+    if (get) verifyPaneIdentity(typeof address === "string" && address.startsWith(`${machine}/`) ? address : query, get);
+    const binding = target.bindings.find((row) => target.address(row.terminal) === address
+      && sameLivePane(get, address, row.created_ms));
+    const out = binding ? whoisOf({ binding })
+      : { terminal: address.slice(machine.length + 1), core: target.core, created_ms: get?.created_ms ?? null, bot: null };
+    if (opts.json) return out;
+    return binding ? `${address} plays ${out.bot} (${out.project}) since ${out.since}.` : `${address} plays no bot.`;
+  }
   // A linked machine's terminal, "<machine>/tN": the answer keeps whois' shape, its terminal
   // the bare id and its core that machine's, as the ledger holds them; never the address.
-  // A bare id with --machine is that machine's.
-  if (opts.machine !== undefined && !terminal.includes("/")) terminal = `${opts.machine}/${terminal}`;
   const slash = terminal.indexOf("/");
   const there = slash >= 0 ? await connectedMachine(terminal.slice(0, slash), "nothing to answer") : null;
   const view = await attachView();
