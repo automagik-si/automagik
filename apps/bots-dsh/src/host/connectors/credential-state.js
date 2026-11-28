@@ -79,10 +79,11 @@ export function checkImportedCredentials(bytes, key) {
   }
 }
 
-export function connectorState(home, holdsLock) {
+export function connectorState(home, holdsLock, vault) {
   const path = join(home, CONNECTOR_KEY)
   let committed = new Map()
   const unavailable = new WeakSet()
+  const available = () => vault === undefined || vault.attachment() !== undefined
 
   const decode = (parsed) => {
     committed = new Map()
@@ -90,8 +91,8 @@ export function connectorState(home, holdsLock) {
     for (const field of credentialFields(parsed?.connectors)) {
       const { fields, name, value } = field
       if (parsed.version === ENCRYPTED_STATE_VERSION && isEnvelope(value)) {
-        key ??= readConnectorKey(path)
-        const clear = decrypt(field, value, key)
+        if (available()) key ??= readConnectorKey(path)
+        const clear = key === undefined ? undefined : decrypt(field, value, key)
         committed.set(address(field), { value, envelope: true, hash: clear === undefined ? undefined : hash(clear) })
         if (clear === undefined) unavailable.add(value)
         else fields[name] = clear
@@ -103,6 +104,7 @@ export function connectorState(home, holdsLock) {
   }
 
   const retry = (connectors) => {
+    if (!available()) return
     let key
     for (const field of credentialFields(connectors)) {
       if (!unavailable.has(field.value)) continue
@@ -131,6 +133,8 @@ export function connectorState(home, holdsLock) {
     let refused = false
     let encrypted = false
     let pending = false
+    let vaultRefused = false
+    const attachment = vault?.attachment()
     const keyIds = new Set([...committed.values()].filter(entry => entry.envelope).map(entry => entry.value.kid))
     const loadKeyForWrite = () => {
       if (key !== undefined) return
@@ -153,20 +157,24 @@ export function connectorState(home, holdsLock) {
         if (parts.some(part => part.forms !== undefined)) {
           const digest = hash(value)
           const saved = committed.get(slot)
-          loadKeyForWrite()
-          const matchesTeamKey = keyIds.size === 0 || (keyIds.size === 1 && keyIds.has(key.kid))
-          const envelope = matchesTeamKey ? encrypt(field, parts, key) : undefined
-          if (envelope !== undefined) {
-            usedKey = true
-            entry = { value: envelope, envelope: true, hash: digest }
-          } else if (saved?.hash === digest) {
+          if (saved?.hash === digest) entry = saved
+          else if (vault !== undefined && attachment === undefined) {
             entry = saved
-          } else if (!saved?.envelope && saved?.value === value) {
-            pending = true
-            entry = saved
+            vaultRefused ||= saved?.envelope === true || saved?.value !== value
           } else {
-            refused = true
-            entry = saved
+            loadKeyForWrite()
+            const matchesTeamKey = keyIds.size === 0 || (keyIds.size === 1 && keyIds.has(key.kid))
+            const envelope = matchesTeamKey ? encrypt(field, parts, key) : undefined
+            if (envelope !== undefined) {
+              usedKey = true
+              entry = { value: envelope, envelope: true, hash: digest }
+            } else if (!saved?.envelope && saved?.value === value) {
+              pending = true
+              entry = saved
+            } else {
+              refused = true
+              entry = saved
+            }
           }
         }
       }
@@ -185,13 +193,14 @@ export function connectorState(home, holdsLock) {
         }
       }
     }
-    return { bytes: JSON.stringify(copy), encrypted, refused, pending,
+    return { bytes: JSON.stringify(copy), encrypted, refused, pending, vaultRefused,
+      checkVault: () => { if (usedKey && vault !== undefined) vault.require(attachment) },
       keyIsCurrent: () => !usedKey || readConnectorKey(path).identity === key.identity,
       commit: () => { committed = snapshot } }
   }
 
   return { clone, decode, encode, retry, hasUnavailable: custom => {
-    return Object.values(custom?.headers ?? {}).some(value => unavailable.has(value))
-      || Object.values(custom?.env ?? {}).some(value => unavailable.has(value))
+    return ['headers', 'env'].some(kind => Object.entries(custom?.[kind] ?? {}).some(([name, value]) => unavailable.has(value)
+      || !available() && credentialParts(kind, name, value).some(part => part.forms !== undefined)))
   } }
 }

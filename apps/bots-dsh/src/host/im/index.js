@@ -3,6 +3,8 @@
 // The platform adapters (im/platforms/) own the wire; this module owns pairing,
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
 import { randomBytes, randomUUID } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { renameSync } from 'node:fs'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replaceFile } from '../files.js'
@@ -216,6 +218,10 @@ export function install(rt) {
 
   // ---------------------------------------------------------------- runtime file
   const runtimes = new Map() // id → { data: {runtime, cards, open}, timer }
+  const logins = new Map()
+  const inbound = new AsyncLocalStorage()
+  const transportStopped = () => Object.assign(new Error('Stopped.'), { stopped: true })
+  const checkInbound = () => inbound.getStore()?.check()
   const runtimeOf = async (id) => {
     let held = runtimes.get(id)
     if (held !== undefined) return held
@@ -223,6 +229,7 @@ export function install(rt) {
     try {
       data = JSON.parse(await readFile(join(imDir, `${id}.json`), 'utf8'))
     } catch { data = undefined }
+    if (runtimes.has(id)) return runtimes.get(id)
     held = {
       data: {
         runtime: data?.runtime !== null && typeof data?.runtime === 'object' ? data.runtime : {},
@@ -233,34 +240,39 @@ export function install(rt) {
     runtimes.set(id, held)
     return held
   }
-  const scheduleWrite = (id) => {
+  const scheduleWrite = (id, runner = runners.get(id)) => {
     const held = runtimes.get(id)
     if (held === undefined || held.timer !== undefined) return
     held.timer = setTimeout(() => {
       held.timer = undefined
-      void writeRuntime(id).catch(error => rt.warn('omni-ui: im runtime %s not saved: %s', id, error))
+      if (runner?.current() !== true) return
+      void writeRuntime(id, runner).catch(error => {
+        if (runner.current()) rt.warn('omni-ui: im runtime %s not saved: %s', id, error)
+      })
     }, RUNTIME_SAVE_MS)
     held.timer.unref?.()
   }
-  const writeRuntime = async (id) => {
+  const writeRuntime = async (id, runner) => {
     const held = runtimes.get(id)
     if (held === undefined || rt.readOnly() !== undefined) return
     await mkdir(imDir, { recursive: true })
-    const temp = join(imDir, `${id}.${process.pid}.tmp`)
+    const temp = join(imDir, `${id}.${process.pid}.${randomUUID()}.tmp`)
     try {
       await writeFile(temp, JSON.stringify(held.data), { encoding: 'utf8', mode: 0o600 })
       await chmod(temp, 0o600)
-      await replaceFile(temp, join(imDir, `${id}.json`))
+      const check = () => runner?.check()
+      await replaceFile(temp, join(imDir, `${id}.json`), check, { rename(from, to) { check(); renameSync(from, to) } })
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {})
       throw error
     }
   }
-  const runtimeEnv = async (id) => {
+  const runtimeEnv = async (id, guard) => {
     const held = await runtimeOf(id)
     return {
-      get: () => held.data.runtime,
+      get: () => { guard.check(); return held.data.runtime },
       set: (patch) => {
+        guard.check()
         Object.assign(held.data.runtime, patch)
         scheduleWrite(id)
       },
@@ -272,7 +284,7 @@ export function install(rt) {
   const markCard = async (id, cardKey, chatKey, messageId, body, ask, sender) => {
     const data = await cardsOf(id)
     // A group card's message ID belongs to its sender, even if the connection has since restarted.
-    if (ask !== undefined && sender !== undefined && runners.get(id) !== sender) return
+    if (sender?.current() !== true) return
     const entries = data.cards[cardKey] ?? []
     let copy = entries.find(entry => entry.chatKey === chatKey)
     if (copy !== undefined) {
@@ -299,6 +311,7 @@ export function install(rt) {
   }
   const settleCard = async (id, cardKey, answer, withdrawn = false) => {
     const data = await cardsOf(id)
+    checkInbound()
     const entries = data.cards[cardKey]
     if (entries === undefined) return
     for (const entry of entries) {
@@ -318,17 +331,57 @@ export function install(rt) {
     for (const [key, name] of Object.entries(conn.secrets ?? {})) fields[key] = rt.secretValue(name)
     return fields
   }
-  const envFor = async (conn, runtime) => ({
-    fetch: globalThis.fetch,
-    WebSocket: globalThis.WebSocket,
+  const guardedTransport = (attachment, current = () => true) => {
+    const abort = new AbortController()
+    const signal = AbortSignal.any([attachment.signal, abort.signal])
+    return { abort, signal, current: () => !signal.aborted && current(), check() {
+      if (signal.aborted || !current()) throw transportStopped()
+    } }
+  }
+  const openSocket = (guard, Socket, args) => {
+    guard.check()
+    const socket = new Socket(...args)
+    const send = socket.send.bind(socket)
+    socket.send = (...parts) => {
+      if (guard.current()) return send(...parts)
+    }
+    const close = () => {
+      try {
+        if (typeof socket.terminate === 'function') socket.terminate()
+        else socket.close()
+      } catch {}
+    }
+    const forget = () => guard.signal.removeEventListener('abort', close)
+    guard.signal.addEventListener('abort', close, { once: true })
+    if (typeof socket.addEventListener === 'function') socket.addEventListener('close', forget, { once: true })
+    else socket.once?.('close', forget)
+    return socket
+  }
+  const envFor = async (conn, guard, runtime) => ({
+    fetch: async (request, options = {}) => {
+      guard.check()
+      const signal = options.signal ?? request?.signal
+      const response = await globalThis.fetch(request, { ...options,
+        signal: signal == null ? guard.signal : AbortSignal.any([signal, guard.signal]) })
+      guard.check()
+      return response
+    },
+    WebSocket: globalThis.WebSocket && function (...args) { return openSocket(guard, globalThis.WebSocket, args) },
+    openSocket: (Socket, ...args) => openSocket(guard, Socket, args),
+    signal: guard.signal,
     config: rt.config.im?.[conn.platform],
-    runtime: runtime ?? await runtimeEnv(conn.id),
-    log: { warn: (template, ...args) => rt.warn(template, ...args) },
+    runtime: runtime ?? await runtimeEnv(conn.id, guard),
+    log: { warn: (template, ...args) => { if (guard.current()) rt.warn(template, ...args) } },
     uploadFile: async (sessionId, file) => {
+      guard.check()
       const uploads = ctx.get?.('fileUploads')
       if (typeof uploads?.uploadStream !== 'function') throw new Error('no upload service')
-      const data = file.data?.[Symbol.asyncIterator] !== undefined ? file.data : (async function* () { yield file.data })()
+      const chunks = file.data?.[Symbol.asyncIterator] !== undefined ? file.data : [file.data]
+      const data = (async function* () {
+        for await (const chunk of chunks) { guard.check(); yield chunk }
+      })()
       const value = await uploads.uploadStream({ sessionId, data, name: file.name })
+      guard.check()
       return value.receiptId
     },
   })
@@ -364,8 +417,9 @@ export function install(rt) {
   }
 
   const enqueue = (conn, chatKey, job) => {
+    checkInbound()
     const runner = runners.get(conn.id)
-    if (runner === undefined) return
+    if (runner?.current() !== true) return
     let queue = runner.queues.get(chatKey)
     if (queue === undefined) runner.queues.set(chatKey, queue = { jobs: [] })
     queue.jobs.push(job)
@@ -377,17 +431,19 @@ export function install(rt) {
     // A reserved slot has no handle until connect() lands; start() re-kicks
     // anything queued in the meantime.
     if (runner?.handle === undefined || queue === undefined) return
-    while (queue.jobs.length > 0) {
+    while (runner.current() && queue.jobs.length > 0) {
       const job = queue.jobs[0]
       try {
         const sent = await runner.handle.send(job.chat, job)
+        if (!runner.current()) return
         job.after?.(sent, runner)
         queue.jobs.shift()
       } catch (error) {
+        if (!runner.current()) return
         const how = failClass(error)
         if (how === 'retry') {
           const wait = Number(error?.retryAfter) > 0 ? error.retryAfter * 1000 : RETRY_MS
-          queue.retry = setTimeout(() => { void drain(conn, chatKey) }, wait)
+          queue.retry = setTimeout(() => { if (runner.current()) void drain(conn, chatKey) }, wait)
           queue.retry.unref?.()
           return
         }
@@ -493,6 +549,7 @@ export function install(rt) {
   }
 
   const onMessage = (conn) => async (msg) => {
+    checkInbound()
     if (!paired(conn, msg.sender.id)) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
       if (!requested(conn, msg)) return
@@ -506,6 +563,7 @@ export function install(rt) {
       conn.chats[msg.chat.key] = { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
       await rt.save()
     }
+    checkInbound()
     const body = String(msg.text ?? '').trim()
     const chat = conn.chats[msg.chat.key]
     const target = resolveTarget(conn, chat)
@@ -551,7 +609,7 @@ export function install(rt) {
     const content = []
     if (body !== '') content.push({ type: 'text', text: body })
     for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
-    const env = await envFor(conn)
+    const env = await envFor(conn, inbound.getStore())
     for (const file of msg.files ?? []) {
       try {
         const receiptId = await env.uploadFile(rt.botOf(sessionId) ? rt.chatOf(sessionId) : sessionId, file)
@@ -561,11 +619,13 @@ export function install(rt) {
       }
     }
     if (content.length === 0) return
+    checkInbound()
     await rt.sendUser({ sessionId, content, requestId: `im:${conn.platform}:${randomUUID()}`,
       trustedImAuthor: msg.origin === 'original' && msg.chat.kind === 'direct' })
   }
 
   const onAction = (conn) => async (action) => {
+    checkInbound()
     if (!paired(conn, action.sender.id)) return
     const data = String(action.data ?? '')
     const chat = { key: action.chat.key, kind: action.chat.kind, title: action.chat.title }
@@ -612,15 +672,17 @@ export function install(rt) {
       })
     }
     // A card a chat never got (queued behind a failure) is still recorded below.
-    for (const { chatKey } of targets) await markCard(conn.id, cardKey, chatKey, undefined, body, ask)
+    const runner = runners.get(conn.id)
+    for (const { chatKey } of targets) await markCard(conn.id, cardKey, chatKey, undefined, body, ask, runner)
   }
 
   const diffCards = async () => {
     if (rt.readOnly() !== undefined) return
     for (const conn of Object.values(connections())) {
       const runner = runners.get(conn.id)
-      if (runner === undefined) continue
+      if (runner?.current() !== true) continue
       const data = await cardsOf(conn.id)
+      if (!runner.current()) continue
       // Questions: one card per open question id, sent to the Bot's chats.
       for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
         const cardKey = `q:${question.id}`
@@ -658,7 +720,7 @@ export function install(rt) {
   const settledEdits = async (conn) => {
     const runner = runners.get(conn.id)
     const data = runtimes.get(conn.id)?.data
-    if (runner?.handle.edit === undefined || data === undefined) return
+    if (runner?.current() !== true || runner.handle?.edit === undefined || data === undefined) return
     for (const entries of Object.values(data.cards)) {
       for (const entry of entries) {
         if (entry.answer === undefined || entry.messageId === undefined || entry.edited === true) continue
@@ -674,6 +736,8 @@ export function install(rt) {
   // A card answered on the computer leaves the state; its IM copy settles too.
   const settleGone = async () => {
     for (const conn of Object.values(connections())) {
+      const runner = runners.get(conn.id)
+      if (runner?.current() !== true) continue
       const data = runtimes.get(conn.id)?.data
       if (data === undefined) continue
       let touched = false
@@ -698,6 +762,7 @@ export function install(rt) {
       if (touched) {
         scheduleWrite(conn.id)
         await settledEdits(conn)
+        if (!runner.current()) continue
       }
       // A card whose source is gone stays only until its copies are settled and
       // edited where the platform can edit; keeping it forever grows the file.
@@ -735,7 +800,7 @@ export function install(rt) {
     return false
   }
 
-  const start = async (conn) => {
+  const start = async (conn, attachment) => {
     const adapter = adapters[conn.platform]
     if (adapter === undefined || runners.has(conn.id)) return
     const platform = imPlatform(conn.platform)
@@ -745,25 +810,35 @@ export function install(rt) {
     }
     // The slot is reserved before the async work: a concurrent sync cannot
     // start a second adapter for the same connection.
-    const runner = { handle: undefined, queues: new Map(), typing: undefined }
+    const guard = guardedTransport(attachment, () => runners.get(conn.id) === runner
+      && fresh(conn.id) === conn && conn.enabled !== false && rt.readOnly() === undefined)
+    const runner = { ...guard, attachment, handle: undefined, queues: new Map(), typing: undefined }
     runners.set(conn.id, runner)
     setStatus(conn.id, { state: 'connecting', at: Date.now() })
     try {
-      const env = await envFor(conn)
+      const env = await envFor(conn, runner)
+      if (!runner.current() || !hasSecrets(conn)) {
+        if (runners.get(conn.id) === runner) await stop(conn.id)
+        return
+      }
       const handle = adapter.connect(fieldsOf(conn), env, {
         onMessage: (msg) => {
           const current = fresh(conn.id)
-          return current === undefined ? undefined : onMessage(current)(msg).catch(error => rt.warn('omni-ui: im message failed: %s', error))
+          if (runner.current()) return inbound.run(runner, () => onMessage(current)(msg)).catch(error => {
+            if (runner.current()) rt.warn('omni-ui: im message failed: %s', error)
+          })
         },
         onAction: (action) => {
           const current = fresh(conn.id)
-          return current === undefined ? undefined : onAction(current)(action).catch(error => rt.warn('omni-ui: im action failed: %s', error))
+          if (runner.current()) return inbound.run(runner, () => onAction(current)(action)).catch(error => {
+            if (runner.current()) rt.warn('omni-ui: im action failed: %s', error)
+          })
         },
-        onStatus: onStatus(conn.id),
+        onStatus: next => { if (runner.current()) onStatus(conn.id)(next) },
       })
       // A stop() during connect took the slot back: undo the just-started
       // adapter instead of leaving it running unreachable.
-      if (runners.get(conn.id) !== runner) {
+      if (!runner.current()) {
         void Promise.resolve(handle?.stop?.()).catch(() => {})
         return
       }
@@ -771,6 +846,7 @@ export function install(rt) {
       for (const chatKey of runner.queues.keys()) void drain(conn, chatKey)
       if (typeof runner.handle?.typing === 'function') {
         runner.typing = setInterval(() => {
+          if (!runner.current()) return
           for (const { chat, target } of targetsOf(fresh(conn.id) ?? conn)) {
             if (target !== undefined && busyOf(target)) void runner.handle.typing({ key: chat.key ?? chat, kind: chat.kind, title: chat.title }).catch?.(() => {})
           }
@@ -779,33 +855,62 @@ export function install(rt) {
       }
       await diffCards()
     } catch (error) {
-      runners.delete(conn.id)
-      setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
+      if (runners.get(conn.id) !== runner) return
+      if (runner.current()) setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
+      await stop(conn.id)
     }
   }
-  const stop = async (id) => {
-    const runner = runners.get(id)
-    runners.delete(id)
+  const stopRunner = async (id, runner, retired = false) => {
+    runner?.abort.abort()
     if (runner?.typing !== undefined) clearInterval(runner.typing)
     for (const queue of runner?.queues.values() ?? []) clearTimeout(queue.retry)
-    await Promise.resolve(runner?.handle?.stop?.()).catch(() => {})
-    if (statuses.get(id)?.state !== 'error') setStatus(id, { state: 'off', at: Date.now() })
+    runner?.queues.clear()
+    const held = runtimes.get(id)
+    if (held?.timer !== undefined) { clearTimeout(held.timer); held.timer = undefined }
+    if (!runners.has(id) && (retired || statuses.get(id)?.state !== 'error')) setStatus(id, { state: 'off', at: Date.now() })
+    try { await runner?.handle?.stop?.() } catch {}
+  }
+  const stop = (id) => {
+    const runner = runners.get(id)
+    runners.delete(id)
+    return stopRunner(id, runner)
+  }
+  const retireImVault = attachment => {
+    const owned = [...runners].filter(([, runner]) => runner.attachment === attachment)
+    for (const [id] of owned) runners.delete(id)
+    for (const [id, runner] of owned) void stopRunner(id, runner, true)
+    for (const [id, login] of logins) if (login.attachment === attachment) logins.delete(id)
   }
 
   // Syncs run one behind the other: endpoints, onSaved and the interval can all
   // fire while a sync is still starting an adapter, and they must see its
   // reserved slots rather than start a second adapter.
   let syncing = Promise.resolve()
+  let syncAttachment
   const sync = () => {
+    const attachment = rt.vaultAttachment()
+    if (attachment === undefined) return Promise.resolve()
+    if (syncAttachment !== attachment) {
+      syncAttachment = attachment
+      syncing = Promise.resolve()
+    }
     const run = syncing.then(async () => {
+      const current = () => !attachment.signal.aborted && rt.vaultAttachment() === attachment
+      if (!current()) return
       const conns = connections()
       for (const conn of Object.values(conns)) {
+        if (!current()) return
         const wants = stopped !== true && adapters[conn.platform] !== undefined && conn.enabled !== false
           && rt.readOnly() === undefined && hasSecrets(conn)
-        if (wants && !runners.has(conn.id)) await start(conn)
+        if (wants && !runners.has(conn.id)) await start(conn, attachment)
+        else if (wants && !runners.get(conn.id).current()) await stop(conn.id)
         else if (!wants && runners.has(conn.id)) await stop(conn.id)
       }
-      for (const id of [...runners.keys()]) if (conns[id] === undefined) await stop(id)
+      for (const id of [...runners.keys()]) {
+        if (!current()) return
+        if (conns[id] === undefined) await stop(id)
+      }
+      if (!current()) return
       for (const id of [...statuses.keys()]) if (conns[id] === undefined) statuses.delete(id)
       for (const conn of Object.values(conns)) {
         if (conn.enabled === false || !runners.has(conn.id)) {
@@ -865,6 +970,7 @@ export function install(rt) {
 
   const endpoints = {
     async 'im-add'(body) {
+      const attachment = rt.requireVault()
       const platform = imPlatform(String(body.platform ?? ''))
       if (platform === undefined || adapters[platform.id] === undefined) throw new Error('This platform is not available yet')
       const bot = rt.botOf(String(body.botId ?? ''))
@@ -874,8 +980,11 @@ export function install(rt) {
       for (const field of platform.fields) {
         if (!field.options && (fields[field.key] === undefined || String(fields[field.key]).trim() === '')) throw new Error(`${field.label} is required`)
       }
-      const env = await envFor({ id: 'im_check', platform: platform.id, settings: fields, secrets: {} }, { get: () => ({}), set: () => {} })
-      const { account } = await adapters[platform.id].check(fields, env)
+      const guard = guardedTransport(attachment)
+      const env = await envFor({ id: 'im_check', platform: platform.id, settings: fields, secrets: {} }, guard, { get: () => ({}), set: () => {} })
+      let account
+      try { ({ account } = await adapters[platform.id].check(fields, env)) } finally { guard.abort.abort() }
+      rt.requireVault(attachment)
       const conn = {
         id: `im_${randomBytes(4).toString('hex')}`,
         platform: platform.id,
@@ -890,6 +999,7 @@ export function install(rt) {
         createdAt: Date.now(),
       }
       await saveSecrets(conn, platform, fields)
+      rt.requireVault(attachment)
       connections()[conn.id] = conn
       await rt.save()
       await sync()
@@ -900,6 +1010,7 @@ export function install(rt) {
       if (conn === undefined) throw new Error('No such IM bot')
       const platform = imPlatform(conn.platform)
       if (platform === undefined) throw new Error('No such platform')
+      const attachment = body.fields === undefined ? undefined : rt.requireVault()
       if (body.botId !== undefined) {
         const bot = rt.botOf(String(body.botId))
         if (bot === undefined) throw new Error('Choose a Bot first')
@@ -908,14 +1019,19 @@ export function install(rt) {
       if (body.enabled !== undefined) conn.enabled = body.enabled === true
       if (body.fields !== undefined) {
         const fields = cleanFields(platform, body.fields, conn.settings)
-        const env = await envFor(conn)
+        const guard = guardedTransport(attachment, () => fresh(conn.id) === conn)
+        const env = await envFor(conn, guard)
+        guard.check()
         const check = { ...fields }
         for (const field of platform.fields) {
           if (field.secret && check[field.key] === undefined) check[field.key] = rt.secretValue(conn.secrets[field.key])
         }
-        const { account } = await adapters[conn.platform].check(check, env)
+        let account
+        try { ({ account } = await adapters[conn.platform].check(check, env)) } finally { guard.abort.abort() }
+        rt.requireVault(attachment)
         conn.account = account
         await saveSecrets(conn, platform, fields)
+        rt.requireVault(attachment)
         for (const field of platform.fields) {
           if (!field.secret && fields[field.key] !== undefined) conn.settings[field.key] = fields[field.key]
         }
@@ -993,24 +1109,35 @@ export function install(rt) {
       return true
     },
     async 'im-login-start'(body) {
+      const attachment = rt.requireVault()
       const platform = imPlatform(String(body.platform ?? ''))
       const adapter = platform === undefined ? undefined : adapters[platform.id]
       if (platform === undefined || typeof adapter?.loginStart !== 'function') throw new Error('This platform has no QR login')
       const bot = rt.botOf(String(body.botId ?? ''))
       if (bot === undefined) throw new Error('Choose a Bot first')
-      const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, { get: () => ({}), set: () => {} })
+      const guard = guardedTransport(attachment)
+      const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, guard, { get: () => ({}), set: () => {} })
       const login = await adapter.loginStart(env)
+      rt.requireVault(attachment)
+      for (const [id, attempt] of logins) if (attempt.expiresAt <= Date.now()) logins.delete(id)
+      logins.set(login.loginId, { attachment, expiresAt: login.expiresAt })
       return { loginId: login.loginId, qr: login.qr, expiresAt: login.expiresAt, botId: bot.id }
     },
     async 'im-login-wait'(body) {
+      const attachment = rt.requireVault()
       const platform = imPlatform(String(body.platform ?? 'weixin'))
       const adapter = platform === undefined ? undefined : adapters[platform.id]
       if (platform === undefined || typeof adapter?.loginWait !== 'function') throw new Error('This platform has no QR login')
       const bot = rt.botOf(String(body.botId ?? ''))
       if (bot === undefined) throw new Error('Choose a Bot first')
-      const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, { get: () => ({}), set: () => {} })
-      const login = await adapter.loginWait(String(body.loginId ?? ''), env)
+      const loginId = String(body.loginId ?? '')
+      if (logins.get(loginId)?.attachment !== attachment) return { status: 'expired' }
+      const guard = guardedTransport(attachment)
+      const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, guard, { get: () => ({}), set: () => {} })
+      const login = await adapter.loginWait(loginId, env)
+      rt.requireVault(attachment)
       if (login.status !== 'done') return { status: login.status }
+      logins.delete(loginId)
       // Confirmed: create the connection with the platform credentials the
       // login returned, paired with the scanning owner — no review needed.
       const conn = {
@@ -1029,6 +1156,7 @@ export function install(rt) {
       for (const [key, value] of Object.entries(login.connection.secrets ?? {})) {
         const name = secretName(conn, key)
         await rt.secretEndpoint('secret-set', { name, value, purpose: `${platform.name} IM bot`, scope: [] })
+        rt.requireVault(attachment)
         conn.secrets[key] = name
       }
       connections()[conn.id] = conn
@@ -1038,13 +1166,13 @@ export function install(rt) {
     },
   }
 
-  const imEndpoint = async (endpoint, body) => {
+  const imEndpoint = (endpoint, body) => rt.inVaultLifetime(async () => {
     const result = await endpoints[endpoint]?.(body ?? {})
     if (result === undefined) throw new Error(`Unknown endpoint ${endpoint}`)
     void sync()
     void diffCards()
     return result
-  }
+  })
 
   // ------------------------------------------------------------------ im via
   // IM-originated user messages, keyed by session and event seq, so the client
@@ -1132,12 +1260,16 @@ export function install(rt) {
     interval.unref?.()
     void rt.load().then(() => sync()).catch(() => {})
     return () => {
+      const attachment = rt.vaultAttachment()
       stopped = true
       clearInterval(interval)
       groupAsks.clear()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
         for (const held of runtimes.values()) if (held.timer !== undefined) clearTimeout(held.timer)
-        await Promise.all([...runtimes.keys()].map(writeRuntime)).catch(() => {})
+        if (attachment !== undefined) {
+          const guard = { check: () => rt.requireVault(attachment) }
+          await Promise.all([...runtimes.keys()].map(id => writeRuntime(id, guard))).catch(() => {})
+        }
       })
     }
   }, 'omni-ui: im')
@@ -1147,5 +1279,5 @@ export function install(rt) {
 
   const imBoundBot = botId => Object.values(connections()).some(conn => conn.enabled !== false
     && listeners(conn, { botId }).length > 0)
-  Object.assign(rt, { imView, imStatusView, imViaView, imEndpoint, imBoundBot })
+  Object.assign(rt, { imView, imStatusView, imViaView, imEndpoint, imBoundBot, retireImVault, resumeImVault: sync })
 }

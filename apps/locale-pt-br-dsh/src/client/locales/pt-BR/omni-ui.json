@@ -1291,6 +1291,8 @@
   "Group chats": "Chats em grupo",
   "Secrets": "Segredos",
   "No system keychain found. Your secrets are encrypted with a key file in the Bot team folder, which is weaker.": "Nenhum chaveiro do sistema encontrado. Seus segredos são criptografados com um arquivo de chave na pasta da equipe de Bots, o que é menos seguro.",
+  "Vault is off. Your keys are kept but cannot be used until you turn Vault on.": "O Vault está desligado. Suas chaves estão guardadas, mas não podem ser usadas até você ligar o Vault.",
+  "Vault is not installed. Install Vault in Settings > Plugins to save and use keys.": "O Vault não está instalado. Instale o Vault em Configurações > Plug-ins para guardar e usar chaves.",
   "The system keychain that holds the key for your secrets is not answering. Unlock it and reload.": "O chaveiro do sistema que guarda a chave dos seus segredos não está respondendo. Desbloqueie-o e recarregue.",
   "Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.": "Alguns segredos salvos não puderam ser movidos para o arquivo criptografado e não são usados: {names}. Salve ou exclua cada um de novo.",
   "This secret is a copy from Bitwarden. Change it there and press Update.": "Este segredo é uma cópia do Bitwarden. Altere lá e selecione Atualizar.",

@@ -8738,6 +8738,7 @@ function ValueEditor({ secret, onSave }) {
 function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
   const [confirm, setConfirm] = (0, import_react11.useState)(null);
   const store = storeProof(roster);
+  const readOnly = roster.secretSourcesPresent === false;
   (0, import_react11.useEffect)(() => {
     if (!open) setConfirm(null);
   }, [open]);
@@ -8758,8 +8759,11 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
     "div",
     { className: "bt-secret-item", "data-open": open ? "" : void 0 },
     (0, import_react11.createElement)(
-      "button",
-      { type: "button", className: "bt-set-row bt-secret-summary", "aria-expanded": open, onClick: onToggle },
+      readOnly ? "div" : "button",
+      {
+        className: "bt-set-row bt-secret-summary",
+        ...!readOnly && { type: "button", "aria-expanded": open, onClick: onToggle }
+      },
       (0, import_react11.createElement)(
         "span",
         { className: "bt-set-copy" },
@@ -8769,10 +8773,10 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
       (0, import_react11.createElement)(
         "span",
         { className: "bt-set-control" },
-        secret.scope === "all" ? (0, import_react11.createElement)("span", { className: "bt-tag" }, t("All Bots")) : allowed2.length === 0 ? (0, import_react11.createElement)("span", { className: "bt-tag" }, t("No Bot")) : (0, import_react11.createElement)("span", { className: "bt-secret-faces", title: allowed2.map((bot) => bot.name).join(", ") }, allowed2.slice(0, 5).map((bot) => (0, import_react11.createElement)(BotAvatar, { key: bot.id, bot, size: 20, badge: false, live: false })))
+        secret.unavailable ? (0, import_react11.createElement)("span", { className: "bt-tag" }, t("Unavailable")) : secret.scope === "all" ? (0, import_react11.createElement)("span", { className: "bt-tag" }, t("All Bots")) : allowed2.length === 0 ? (0, import_react11.createElement)("span", { className: "bt-tag" }, t("No Bot")) : (0, import_react11.createElement)("span", { className: "bt-secret-faces", title: allowed2.map((bot) => bot.name).join(", ") }, allowed2.slice(0, 5).map((bot) => (0, import_react11.createElement)(BotAvatar, { key: bot.id, bot, size: 20, badge: false, live: false })))
       )
     ),
-    open ? (0, import_react11.createElement)(
+    open && !readOnly ? (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-edit" },
       !secret.conflict ? (0, import_react11.createElement)(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, onSave: (scope) => run3(actions.secretUpdate(secret.name, { scope, store })) }) : null,
@@ -8831,8 +8835,11 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
     "div",
     { className: "bt-secret-item", "data-open": open ? "" : void 0 },
     (0, import_react11.createElement)(
-      "button",
-      { type: "button", className: "bt-set-row bt-secret-summary", "aria-expanded": open, onClick: onToggle },
+      present === false ? "div" : "button",
+      {
+        className: "bt-set-row bt-secret-summary",
+        ...present !== false && { type: "button", "aria-expanded": open, onClick: onToggle }
+      },
       (0, import_react11.createElement)(
         "span",
         { className: "bt-set-copy" },
@@ -8843,11 +8850,11 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
           (0, import_react11.createElement)("code", { className: "bt-secret-name" }, name),
           purpose ? (0, import_react11.createElement)("span", { className: "bt-secret-purpose" }, purpose) : null
         ),
-        (0, import_react11.createElement)("span", { className: "bt-set-hint" }, definedTwice ? t("Defined twice") : needsConfirmation ? t("Needs confirmation") : unavailable2 ? t("Unavailable") : present ? t("Each use asks you first, in the Bot's chat.") : t("Unavailable: the vault plugin cannot serve it yet"))
+        (0, import_react11.createElement)("span", { className: "bt-set-hint" }, present === false ? t("Unavailable") : definedTwice ? t("Defined twice") : needsConfirmation ? t("Needs confirmation") : unavailable2 ? t("Unavailable") : present ? t("Each use asks you first, in the Bot's chat.") : t("Unavailable: the vault plugin cannot serve it yet"))
       ),
       (0, import_react11.createElement)("span", { className: "bt-set-control" }, (0, import_react11.createElement)("span", { className: "bt-tag" }, t("From a vault")))
     ),
-    open ? (0, import_react11.createElement)(
+    open && present !== false ? (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-edit" },
       definedTwice ? (0, import_react11.createElement)(
@@ -9553,7 +9560,7 @@ function CopiedSource({ source, roster, actions, run: run3 }) {
       (0, import_react11.createElement)("span", { className: "bt-secret-title" }, t(vaultProviders[source.provider] ?? "Bitwarden")),
       (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("{count} copies · Updated {time}", { count: source.count, time: when(source.updatedAt) }))
     ),
-    (0, import_react11.createElement)(
+    roster.secretSourcesPresent === false ? null : (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-row-actions" },
       confirm ? (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Remove every copy from this source?")) : null,
@@ -9739,7 +9746,8 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {
   const rows2 = new Map((roster.secrets ?? []).map((secret) => [secret.name, secret]));
   for (const entry of store?.unavailable ?? []) rows2.set(entry.name, { ...entry, unavailable: true });
   for (const name of store?.conflicts ?? []) rows2.set(name, { ...rows2.get(name), name, scope: [], conflict: true });
-  const secrets = [...rows2.values()].filter((secret) => !mapped.has(secret.name));
+  const vaultOff = roster.secretSourcesPresent === false;
+  const secrets = [...rows2.values()].filter((secret) => !mapped.has(secret.name)).map((secret) => vaultOff ? { ...secret, unavailable: true } : secret);
   const count = secrets.length + sources.length;
   const toggle = (name) => () => setOpen(open === name ? null : name);
   return [
@@ -9755,39 +9763,40 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {
     (0, import_react11.createElement)(
       Section3,
       { key: "list", title: t("Secrets · {count}", { count }) },
-      store?.keyStore === "file" ? (0, import_react11.createElement)(
+      vaultOff ? (0, import_react11.createElement)("p", { className: "bt-set-hint", role: "status" }, t(roster.vaultInstalled ? "Vault is off. Your keys are kept but cannot be used until you turn Vault on." : "Vault is not installed. Install Vault in Settings > Plugins to save and use keys.")) : null,
+      !vaultOff && store?.keyStore === "file" ? (0, import_react11.createElement)(
         "p",
         { className: "bt-set-hint", role: "status" },
         t("No system keychain found. Your secrets are encrypted with a key file in the Bot team folder, which is weaker.")
       ) : null,
-      store?.keyUnavailable ? (0, import_react11.createElement)(
+      !vaultOff && store?.keyUnavailable ? (0, import_react11.createElement)(
         "p",
         { className: "bt-set-hint", role: "status" },
         t("The system keychain that holds the key for your secrets is not answering. Unlock it and reload.")
       ) : null,
-      store?.conflicts?.length > 0 ? (0, import_react11.createElement)(
+      !vaultOff && store?.conflicts?.length > 0 ? (0, import_react11.createElement)(
         "p",
         { className: "bt-set-hint", role: "status" },
         t("Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.", { names: store.conflicts.join(", ") })
       ) : null,
-      roster.secretSources?.broken ? (0, import_react11.createElement)(
+      !vaultOff && roster.secretSources?.broken ? (0, import_react11.createElement)(
         "div",
         { className: "bt-secret-warn", role: "note" },
         (0, import_react11.createElement)(WarnIcon),
         t("The vault mapping file could not be read; no secret can be used until it is fixed.")
       ) : null,
-      count === 0 && !adding ? (0, import_react11.createElement)("div", { className: "bt-set-row" }, (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("No keys yet. When a Bot needs one, it shows a card in its chat."))) : null,
+      !vaultOff && count === 0 && !adding ? (0, import_react11.createElement)("div", { className: "bt-set-row" }, (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("No keys yet. When a Bot needs one, it shows a card in its chat."))) : null,
       secrets.map((secret) => (0, import_react11.createElement)(SecretRow, { key: reviewedKey(roster, secret.name, secret.conflict, secret.unavailable), secret, roster, actions, run: run3, open: open === secret.name, onToggle: toggle(secret.name) })),
       sources.map((source) => (0, import_react11.createElement)(VaultSourceRow, { key: reviewedKey(roster, source.name, source.definedTwice), source, present: roster.secretSourcesPresent, roster, actions, run: run3, open: open === source.name, onToggle: toggle(source.name) })),
-      adding ? (0, import_react11.createElement)(AddSecret, { key: reviewedKey(roster), roster, actions, run: run3, onDone: () => setAdding(false) }) : null
+      !vaultOff && adding ? (0, import_react11.createElement)(AddSecret, { key: reviewedKey(roster), roster, actions, run: run3, onDone: () => setAdding(false) }) : null
     ),
-    adding ? null : (0, import_react11.createElement)("div", { key: "add", className: "bt-actions" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setAdding(true) }, t("Add a key"))),
-    store && (!managed && roster.secretSourcesPresent || store.sources?.length > 0) ? (0, import_react11.createElement)(
+    vaultOff || adding ? null : (0, import_react11.createElement)("div", { key: "add", className: "bt-actions" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setAdding(true) }, t("Add a key"))),
+    !vaultOff && store && (!managed && roster.secretSourcesPresent || store.sources?.length > 0) ? (0, import_react11.createElement)(
       Section3,
       { key: "copies", title: t(managed ? "Imported secrets" : "Bitwarden copies") },
       store.sources?.length > 0 ? (0, import_react11.createElement)("p", { className: "bt-set-hint" }, t("Copies keep their saved values until you press Update.")) : null,
       store.sources?.map((source) => (0, import_react11.createElement)(CopiedSource, { key: reviewedKey(roster, source.id), source, roster, actions, run: run3 })),
-      !managed && importing ? (0, import_react11.createElement)(ImportBitwarden, { roster, actions, run: run3, onDone: () => setImporting(false) }) : !managed && roster.secretSourcesPresent && roster.readOnly == null ? (0, import_react11.createElement)("button", {
+      !vaultOff && !managed && importing ? (0, import_react11.createElement)(ImportBitwarden, { roster, actions, run: run3, onDone: () => setImporting(false) }) : !managed && roster.secretSourcesPresent && roster.readOnly == null ? (0, import_react11.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         onClick: () => setImporting(true)

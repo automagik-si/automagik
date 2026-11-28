@@ -50,7 +50,7 @@ function storeKeyRecord(blob, keyId) {
 
 export function createStoreKeys(keychain) {
   return {
-    async storeKey({ keyId, create = false, recover = false, home, signal } = {}) {
+    async storeKey({ keyId, create = false, recover = false, home, signal, beforeCreate } = {}) {
       const id = storeKeyIdentity(keyId)
       if (id === undefined || !keychain.available || signal?.aborted) return unavailable()
       const owner = storeKeyOwner(home)
@@ -75,6 +75,7 @@ export function createStoreKeys(keychain) {
       }
       const bytes = randomBytes(32)
       const blob = Buffer.concat([owner, Buffer.from(keyId, 'hex'), bytes]).toString('base64')
+      beforeCreate?.()
       const stored = await keychain.store(id, blob, signal)
       if (!stored.ok) return stored.committed ? uncertain() : unavailable()
       if (signal?.aborted) return uncertain()

@@ -364,7 +364,7 @@ export function install(rt) {
     try { acp = ctx.get?.('acpAgents') } catch { acp = undefined }
     return nativeWorkersView(rt, acp)
   }
-  const live = (roles, roleRuntime) => ({
+  const live = (roles, roleRuntime, vaultInstalled) => ({
     activity: rt.activityView(),
     roomActivity: rt.roomActivityView?.() ?? {},
     // The web self-update holds new work (update-hold.js): the composer says so.
@@ -377,6 +377,7 @@ export function install(rt) {
     connectors: rt.connectorsView(),
     secretSources: { ...rt.secretSourcesView(), store: rt.secretStoreView?.() },
     secretSourcesPresent: rt.secretSourcesPresent(),
+    vaultInstalled,
     capabilityStatuses: rt.capabilityStatusesView(),
     ...rt.extended.live(),
     // Per Bot whose model menu a plugin owns, that menu (host-models.js); absent otherwise.
@@ -422,8 +423,8 @@ export function install(rt) {
   const liveRun = randomUUID()
   let liveSeq = 0
   let liveCache = null
-  const liveAnswer = (roles, roleRuntime) => {
-    const value = live(roles, roleRuntime)
+  const liveAnswer = (roles, roleRuntime, vaultInstalled) => {
+    const value = live(roles, roleRuntime, vaultInstalled)
     const json = JSON.stringify(value)
     if (liveCache?.json === json) return liveCache
     return liveCache = { key: `${liveRun}:${++liveSeq}`, value, json }
@@ -740,7 +741,14 @@ export function install(rt) {
           await rt.refreshInstallation?.()
           const roles = await rt.roleRecordsView()
           await rt.prepareLearning()
-          const answer = liveAnswer(roles, await rt.roleRuntime.publicView())
+          let vaultInstalled = rt.secretSourcesPresent()
+          if (!vaultInstalled) {
+            try {
+              const bundles = await ctx.get?.('pluginManager')?.listBundles?.()
+              vaultInstalled = bundles?.some(bundle => bundle.name === '@automagik/vault-dsh' && bundle.installed === true) === true
+            } catch {}
+          }
+          const answer = liveAnswer(roles, await rt.roleRuntime.publicView(), vaultInstalled)
           const newBlocks = nativeToolsNewMap()
           if (body.since === state.revision && (body.models === undefined || body.models === modelsKey(newBlocks))) {
             if (body.live === answer.key) return ok({ revision: state.revision, unchanged: true, liveKey: answer.key })

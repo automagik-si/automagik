@@ -4,7 +4,7 @@ import { open, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { publishConnectorKey, readConnectorKey } from './connectors/credential-key.js'
-import { hasOnlyHostPublicationLinks, isHostPublicationTemp, publishHostFile, replaceFile, syncDirectory, syncDirectorySync } from './files.js'
+import { hasOnlyHostPublicationLinks, isHostPublicationTemp, publishHostFile, replaceFile, syncDirectorySync } from './files.js'
 import { refusal } from './refusal.js'
 
 export const STORE_FILE = 'secret-store.json'
@@ -245,7 +245,7 @@ function openRows(snapshot, key, strict = false) {
   return { rows, unavailable }
 }
 
-export async function writePrivate(path, bytes, check) {
+async function stagePrivate(path, bytes) {
   const temp = `${path}.${randomUUID()}.tmp`
   const handle = await open(temp, 'wx', 0o600)
   try {
@@ -254,11 +254,45 @@ export async function writePrivate(path, bytes, check) {
       await handle.writeFile(bytes)
       await handle.sync()
     } finally { await handle.close() }
-    check()
-    await replaceFile(temp, path, check)
-    await syncDirectory(dirname(path))
-  } finally { await unlink(temp).catch(() => {}) }
+    return temp
+  } catch (error) {
+    await unlink(temp).catch(() => {})
+    throw error
+  }
 }
+
+async function writePrivateBatch(files, check, createKey) {
+  const staged = []
+  try {
+    for (const [path, bytes] of files) staged.push([path, await stagePrivate(path, bytes)])
+    const [[first, temp], ...remaining] = staged
+    await replaceFile(temp, first, check, { rename(from, to) {
+      check()
+      createKey?.()
+      try {
+        fs.renameSync(from, to)
+      } catch (cause) {
+        if (createKey === undefined) throw cause
+        throw new Error('Secret store publication requires recovery.', { cause })
+      }
+      try {
+        syncDirectorySync(dirname(to))
+        // The journal is already published. Keep its recovery record if a
+        // later replacement fails. Retrying from the first temp is no longer safe.
+        for (const [path, next] of remaining) {
+          fs.renameSync(next, path)
+          syncDirectorySync(dirname(path))
+        }
+      } catch (cause) {
+        throw new Error('Secret store publication requires recovery.', { cause })
+      }
+    } })
+  } finally {
+    for (const [, temp] of staged) await unlink(temp).catch(() => {})
+  }
+}
+
+export const writePrivate = (path, bytes, check) => writePrivateBatch([[path, bytes]], check)
 
 function stageDir(home, attempt) {
   return join(home, `${STORE_IMPORT}.${attempt}`)
@@ -459,7 +493,8 @@ export function mergeLegacy(inventory, sealed, unavailable, withheld = new Set()
   return { rows, unresolved, decisions, remaining: inventory.entries.filter(entry => !inventory.rows.has(entry?.name) || unresolved.has(entry.name)) }
 }
 
-export function createSecretStore(home, { canWrite, service, valuesAvailable = () => true }) {
+export function createSecretStore(home, { canWrite, service, valuesAvailable = () => true,
+  writeAttachment = () => undefined, vaultSignal = () => undefined }) {
   const path = join(home, STORE_FILE)
   const keyPath = join(home, STORE_KEY)
   const pendingPath = join(home, STORE_PENDING)
@@ -472,6 +507,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
   const snapshot = () => readSnapshot(home)
   const clear = () => { generation++; cached = undefined; acquisition = undefined; failure = undefined }
   const check = (base, extra) => {
+    writeAttachment()
     canWrite()
     if (!verified(snapshot(), base)) throw secretsChanged()
     extra?.()
@@ -489,8 +525,10 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       || failure?.stamp === stamp && failure.service === vault && Date.now() < failure.until)) return
     if (acquisition?.stamp === stamp && acquisition.service === vault) return acquisition.job
     const epoch = generation
+    const signal = vaultSignal()
     const job = (async () => {
-      const answer = await Promise.resolve().then(() => vault?.storeKey?.({ keyId: base.doc.keyId, ...(base.journal.initial && { home: base.canonical }) })).catch(() => undefined)
+      const answer = await Promise.resolve().then(() => signal?.aborted ? undefined : vault?.storeKey?.({ keyId: base.doc.keyId,
+        ...(base.journal.initial && { home: base.canonical }), signal })).catch(() => undefined)
       if (epoch !== generation || service() !== vault || snapshot().storeStamp !== stamp) return
       if (answer?.ok && Buffer.isBuffer(answer.bytes) && answer.bytes.length === 32) {
         cached = { stamp, service: vault, bytes: answer.bytes }
@@ -507,22 +545,21 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     ? openRows(base, currentKey(base)) : { rows: new Map(), unavailable: new Set(Object.keys(base.doc?.items ?? {})) }
 
   const validKey = answer => answer?.ok && Buffer.isBuffer(answer.bytes) && answer.bytes.length === 32
-  async function createKeychainKey(base, keyId, vault, extra, recover = false) {
+  async function createKeychainKey(base, keyId, vault, extra, recover = false, beforeCreate) {
+    const currentBase = typeof base === 'function' ? base : () => base
     const current = () => {
-      check(base, extra)
+      check(currentBase(), extra)
       if (service() !== vault || !valuesAvailable()) throw secretsChanged()
     }
     current()
-    const saved = await (async () => vault.storeKey({ create: true, keyId, home: base.canonical, recover }))().catch(() => undefined)
+    const saved = await (async () => vault.storeKey({ create: true, keyId, home: currentBase().canonical, recover,
+      signal: writeAttachment()?.signal, beforeCreate }))().catch(() => undefined)
     current()
     return saved
   }
   function createFileKey(keyId) {
-    let existing = readConnectorKey(keyPath)
-    if (existing.missing) {
-      publishConnectorKey(keyPath)
-      existing = readConnectorKey(keyPath)
-    }
+    const existing = readConnectorKey(keyPath)
+    if (existing.missing) return { keyId, keyStore: 'file', key: randomBytes(32), create: true }
     if (existing.bytes === undefined) throw damaged()
     return { keyId, keyStore: 'file', key: existing.bytes, identity: existing.identity }
   }
@@ -542,21 +579,33 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     const keyId = initial?.keyId ?? id()
     if (initial !== undefined && typeof vault?.storeKey !== 'function') throw unlock()
     if (base.keyStamp === 'missing' && typeof vault?.storeKey === 'function') {
-      if (initial === undefined) {
-        base = await writeJournal(base, { ...base.journal, rev: base.journal.rev + 1,
-          initial: { teamTag: base.teamTag, epoch: base.storeId, keyId } }, extra)
+      const original = base
+      const journal = { ...base.journal, rev: base.journal.rev + 1,
+        initial: { teamTag: base.teamTag, epoch: base.storeId, keyId } }
+      const temp = initial === undefined ? await stagePrivate(pendingPath, json(journal)) : undefined
+      const beforeCreate = temp === undefined ? undefined : () => {
+        check(original, extra)
+        fs.renameSync(temp, pendingPath)
+        syncDirectorySync(home)
+        base = snapshot()
       }
-      const saved = await createKeychainKey(base, keyId, vault, extra, initial !== undefined)
+      let saved
+      try {
+        saved = await createKeychainKey(() => base, keyId, vault, extra, initial !== undefined, beforeCreate)
+        if (validKey(saved) && initial === undefined && base === original) beforeCreate()
+      } finally {
+        if (temp !== undefined) await unlink(temp).catch(() => {})
+      }
       if (validKey(saved)) return { base, keyInfo: { keyId, keyStore: 'keychain', key: saved.bytes, vault } }
       // Safe first-use fallback requires a result from before any keychain write.
       if (initial !== undefined || saved?.code !== 'keychain') throw unlock()
-      base = await clearInitial(base, extra)
+      if (base !== original) base = await clearInitial(base, extra)
     }
     check(base, extra)
     return { base, keyInfo: createFileKey(keyId) }
   }
-  async function publish(base, doc, extra) {
-    await writePrivate(path, json(doc), () => check(base, extra))
+  async function publish(base, doc, extra, createKey) {
+    await writePrivateBatch([[path, json(doc)]], () => check(base, extra), createKey)
     const next = snapshot()
     if (!next.valid || json(next.doc) !== json(doc)) throw damaged()
     return next
@@ -571,7 +620,8 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     return next
   }
 
-  async function save(base, rows, { sources, connectionChanges, extra: fence, promote = false, importAttempt } = {}) {
+  async function save(base, rows, { sources, connectionChanges, extra: fence, promote = false, importAttempt, replaceLegacy } = {}) {
+    const attachment = writeAttachment()
     const extra = () => {
       if (!valuesAvailable()) throw secretsChanged()
       fence?.()
@@ -588,15 +638,12 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       if (value === undefined) connections.delete(provider)
       else connections.set(provider, { provider, ...value })
     }
-    if (base.doc && base.journal.initial !== undefined) base = await clearInitial(base, extra)
     const selected = await selectKey(base, extra, promote)
     base = selected.base
     const { keyInfo } = selected
     const nextBase = snapshot()
-    if (keyInfo?.keyStore === 'file') {
-      if (nextBase.teamTag !== base.teamTag || nextBase.storeStamp !== base.storeStamp || nextBase.storeId !== base.storeId || nextBase.stageStamp !== base.stageStamp
-        || !isDeepStrictEqual(nextBase.journal, base.journal) || readConnectorKey(keyPath).identity !== keyInfo.identity) throw secretsChanged()
-    } else check(base, extra)
+    check(base, extra)
+    if (keyInfo?.keyStore === 'file' && !keyInfo.create && readConnectorKey(keyPath).identity !== keyInfo.identity) throw secretsChanged()
     const key = keyInfo?.key ?? baseKey
     const keyStore = keyInfo?.keyStore ?? base.doc.keyStore
     const keyId = keyInfo?.keyId ?? base.doc.keyId
@@ -619,16 +666,28 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     let next
     publishing = nextBase.storeStamp
     try {
-      next = await publish(nextBase, doc, extra)
+      const createKey = keyInfo?.create ? () => publishConnectorKey(keyPath, key) : undefined
+      if (replaceLegacy === undefined) next = await publish(nextBase, doc, extra, createKey)
+      else {
+        const { legacyPath, legacyBytes, name } = replaceLegacy
+        const journal = { ...base.journal, rev: base.journal.rev + 1,
+          entries: base.journal.entries.filter(entry => entry.kind !== 'legacy-delete' || entry.name !== name) }
+        const bytes = json(journal)
+        if (!validPending(journal) || Buffer.byteLength(bytes) > MAX_PENDING_BYTES) throw damaged()
+        await writePrivateBatch([[legacyPath, legacyBytes], [path, json(doc)], [pendingPath, bytes]], () => check(nextBase, extra), createKey)
+        next = snapshot()
+        if (!next.valid || json(next.doc) !== json(doc) || json(next.journal) !== bytes) throw damaged()
+      }
       const opened = openRows({ ...next, journal: absentJournal }, key, true)
       if (!isDeepStrictEqual(opened.rows, sealedRows) || !isDeepStrictEqual(openConnections(next.doc, key), connections)) throw damaged()
       unverified = undefined
-      if (keyStore === 'keychain') cached = { stamp: next.storeStamp, service: keyInfo?.vault ?? service(), bytes: key }
+      if (keyStore === 'keychain' && !attachment?.signal.aborted) cached = { stamp: next.storeStamp, service: keyInfo?.vault ?? service(), bytes: key }
     } catch (error) {
       const current = snapshot()
       if (current.storeStamp !== nextBase.storeStamp) unverified = current.storeStamp
       throw error
     } finally { publishing = undefined }
+    if (attachment?.signal.aborted || replaceLegacy !== undefined) return next
     if (next.journal.initial !== undefined) next = await clearInitial(next, extra)
     if (fileToRetire !== undefined) await cleanFileKey(next, fileToRetire, extra)
     return snapshot()
@@ -637,8 +696,8 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
   async function cleanFileKey(base, identity, extra) {
     if (readConnectorKey(keyPath).identity !== identity) return
     check(base, extra)
-    await unlink(keyPath)
-    await syncDirectory(home)
+    fs.unlinkSync(keyPath)
+    syncDirectorySync(home)
   }
 
   async function finishDeletion(base, extra) {
@@ -657,39 +716,55 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       }
     } else {
       const vault = service()
-      const answer = await vault?.dropStoreKey?.({ keyId: doc.keyId, home: base.canonical, check: owned })
+      const answer = await vault?.dropStoreKey?.({ keyId: doc.keyId, home: base.canonical, check: owned,
+        signal: writeAttachment()?.signal })
       if (!answer?.ok) return base
     }
     const entries = legacyDeletes(base.journal)
     if (base.journal.entries.length !== entries.length) base = await writeJournal(base, { ...base.journal, rev: base.journal.rev + 1, entries }, extra)
     owned()
-    await unlink(path)
-    await syncDirectory(home)
+    fs.unlinkSync(path)
+    syncDirectorySync(home)
     clear()
     return snapshot()
   }
 
-  async function remove(base, names, { sources, extra } = {}) {
+  async function remove(base, names, { sources, entries, extra } = {}) {
     check(base, extra)
-    if (base.doc === undefined) return base
+    const attachment = writeAttachment()
+    if (base.doc === undefined) return entries === undefined ? base
+      : writeJournal(base, { ...base.journal, rev: base.journal.rev + 1, entries }, extra)
     if (base.journal.initial !== undefined) {
       const key = currentKey(base)
       if (key === undefined) throw unlock()
       openRows(base, key, true)
-      base = await clearInitial(base, extra)
     }
     const items = Object.fromEntries(Object.entries(base.doc.items).filter(([name]) => !names.has(name)))
-    if (hasValues({ ...base.doc, items })) {
-      const next = await publish(base, { ...base.doc, rev: base.doc.rev + 1, items, sources: sources ?? base.doc.sources }, extra)
+    const doc = { ...base.doc, rev: base.doc.rev + 1, items, sources: sources ?? base.doc.sources }
+    const keep = hasValues(doc)
+    if (keep && entries === undefined) {
+      const next = await publish(base, doc, extra)
       if (cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }
       return next
     }
-    const prior = await writeJournal(base, { ...base.journal, rev: base.journal.rev + 1, epoch: id() }, extra)
     const deleteFile = readConnectorKey(keyPath).identity
-    const next = await publish(prior, {
-      ...base.doc, ...emptyObjects, rev: base.doc.rev + 1, keyDelete: 'pending',
+    const replacement = keep ? doc : {
+      ...doc, ...emptyObjects, keyDelete: 'pending',
       ...(base.doc.keyStore === 'file' && deleteFile !== undefined ? { deleteFile } : {}),
-    }, extra)
+    }
+    const { initial, ...previous } = base.journal
+    const journal = { ...previous, ...(keep && initial !== undefined ? { initial } : {}), rev: base.journal.rev + 1,
+      entries: entries ?? base.journal.entries, ...(keep ? {} : { epoch: id() }) }
+    const bytes = json(journal)
+    if (!validPending(journal) || Buffer.byteLength(bytes) > MAX_PENDING_BYTES) throw damaged()
+    await writePrivateBatch([[pendingPath, bytes], [path, json(replacement)]], () => check(base, extra))
+    const next = snapshot()
+    if (!next.valid || json(next.doc) !== json(replacement) || json(next.journal) !== bytes) throw damaged()
+    if (keep) {
+      if (cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }
+      return next
+    }
+    if (attachment?.signal.aborted) return next
     return finishDeletion(next, extra)
   }
 
@@ -750,25 +825,26 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     return hasValues(doc) ? next : remove(next, new Set(), { extra })
   }
 
-  async function recoverStage(base) {
+  async function recoverStage(base, extra) {
     const intent = parseIntent(home)
     if (intent === undefined) return base
     if (base.doc && base.doc.importAttempt !== intent.attempt) throw importError()
     let next = base
     if (base.doc === undefined) {
       const staged = verifyStagedFiles(intent)
-      const answer = staged.key === undefined ? await service()?.storeKey?.({ keyId: staged.doc.keyId }) : undefined
+      const answer = staged.key === undefined ? await service()?.storeKey?.({ keyId: staged.doc.keyId, signal: writeAttachment()?.signal }) : undefined
+      check(base, extra)
       const key = staged.key ?? answer?.bytes
       if (!Buffer.isBuffer(key) || key.length !== 32) throw unlock()
       const opened = openRows(staged, key, true)
-      next = await save(base, opened.rows, { sources: staged.doc.sources, importAttempt: intent.attempt })
+      next = await save(base, opened.rows, { sources: staged.doc.sources, importAttempt: intent.attempt, extra })
     } else {
       await acquire(base)
       const key = currentKey(base)
       if (key === undefined) throw unlock()
       openRows(base, key, true)
     }
-    check(next)
+    check(next, extra)
     if (parseIntent(home)?.attempt !== intent.attempt) throw importError()
     if (occupied(intent.stage)) {
       const owned = () => privateDirectory(intent.stage) && artifact(join(intent.stage, STAGE_OWNER)).bytes?.toString() === json(intent)
@@ -787,22 +863,24 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     return snapshot()
   }
 
-  async function maintain(base) {
+  async function maintain(base, extra) {
     if (!base.valid) return base
-    if (base.stageStamp !== 'missing') return recoverStage(base)
-    if (base.doc?.keyDelete) return finishDeletion(base)
-    if (base.doc && !hasValues(base.doc)) return remove(base, new Set())
+    check(base, extra)
+    if (base.stageStamp !== 'missing') return recoverStage(base, extra)
+    if (base.doc?.keyDelete) return finishDeletion(base, extra)
+    if (base.doc && !hasValues(base.doc)) return remove(base, new Set(), { extra })
     await acquire(base)
+    check(base, extra)
     if (base.doc && base.journal.initial !== undefined && currentKey(base) !== undefined) {
       openRows(base, currentKey(base), true)
-      base = await clearInitial(base)
+      base = await clearInitial(base, extra)
     }
     if (base.doc?.keyStore === 'keychain' && base.doc.retireFile !== undefined && currentKey(base) !== undefined) {
       openRows(base, currentKey(base), true)
-      await cleanFileKey(base, base.doc.retireFile)
+      await cleanFileKey(base, base.doc.retireFile, extra)
       base = snapshot()
     }
-    return reconcile(base)
+    return reconcile(base, extra)
   }
 
   return { snapshot, clear, check, view, acquire, authenticate, connection, writeConnection, save, remove, restrict, writeJournal, maintain, reconcile, clientProof }

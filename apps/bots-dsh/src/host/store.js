@@ -2,7 +2,7 @@
 // host on the same data from writing it, and the indexes that map a Session to the Bot
 // or group chat it belongs to.
 import { createHash } from 'node:crypto'
-import { constants, copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { constants, copyFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 
 import { dirname, join } from 'node:path'
@@ -45,7 +45,10 @@ const recoveryFields = ({ bots, works }) => JSON.stringify({
 
 export function install(rt) {
   const { ctx, home, statePath } = rt
-  const credentials = connectorState(home, () => rt.ownsLockForPendingWrite())
+  const credentials = connectorState(home, () => rt.ownsLockForPendingWrite(), {
+    attachment: () => rt.vaultAttachment?.(),
+    require: attachment => rt.requireVault(attachment),
+  })
 
   /** @type {{version:2, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, revision:number}} */
   const state = { version: STATE_VERSION, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, exchanges: [], exchangeTurns: {}, works: {}, requests: {}, questions: {}, views: {}, closedCards: {}, prefs: {}, switching: {}, revision: 0 }
@@ -992,6 +995,7 @@ export function install(rt) {
           pendingDurability = generation
         }
         const snapshot = credentials.encode(data)
+        if (snapshot.vaultRefused) rt.requireVault(undefined)
         if (snapshot.refused) throw refusal(KEY_ERROR)
         if (snapshot.pending && !warnedCredentialSave) {
           warnedCredentialSave = true
@@ -1000,6 +1004,7 @@ export function install(rt) {
         await writeFile(temp, snapshot.bytes, 'utf8')
         if (flush) await syncFile(temp)
         const ensureKey = () => {
+          snapshot.checkVault()
           if (!snapshot.keyIsCurrent()) throw refusal(KEY_ERROR)
         }
         const ensureCommit = () => {
@@ -1018,7 +1023,10 @@ export function install(rt) {
         const nextStamp = fileStamp(temp)
         publishing = nextStamp
         try {
-          await replaceFile(temp, statePath, ensureCommit)
+          await replaceFile(temp, statePath, ensureCommit, { rename(from, to) {
+            snapshot.checkVault()
+            renameSync(from, to)
+          } })
           // Keep our published stamp even if directory sync later fails or
           // another file has already replaced the one we published.
           seen = nextStamp

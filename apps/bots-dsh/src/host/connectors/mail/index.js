@@ -72,6 +72,8 @@ export function install(rt, host) {
   const accounts = () => state.connectors?.mail?.accounts ?? {}
   const accountList = () => Object.values(accounts())
   const hasAccounts = () => accountList().length > 0
+  const credentialName = account => mailSecretName(account.address, account.auth === 'google' ? 'TOKEN' : 'PASSWORD')
+  const missingCredential = account => account.auth === 'google' ? 'Sign in again' : `The password for ${account.address} is not saved`
   const accountOf = (ref) => {
     const list = accountList()
     if (ref === undefined || ref === '') return list.length === 1 ? list[0] : undefined
@@ -84,42 +86,61 @@ export function install(rt, host) {
   })
   const googleReady = () => Boolean(googleClient().id && googleClient().secret)
 
-  async function openImap(account, password) {
+  async function openImap(account, password, attachment) {
     const factory = rt.config.mail?.connect ?? connectImap
     let session
-    session = await factory(account, { password, onGone: () => {
+    session = await factory(account, { password, signal: attachment.signal, onGone: () => {
       if (sessions.get(account.id) === session) sessions.delete(account.id)
     } })
+    if (attachment.signal.aborted) {
+      await session.close?.()
+      rt.requireVault(attachment)
+    }
     if (session.usable === false) throw new Error('The mail connection closed during verification')
     sessions.set(account.id, session)
     return session
   }
 
   async function connect(account) {
+    if (rt.secretValue(credentialName(account)) === undefined) throw refusal(missingCredential(account))
+    const attachment = rt.requireVault()
     const key = account.id
     const live = sessions.get(key)
     if (live !== undefined && live.usable !== false) return live
     if (live !== undefined) {
       sessions.delete(key)
       await live.close?.()
+      rt.requireVault(attachment)
     }
     if (connecting.has(key)) return connecting.get(key)
     const make = async () => {
       if (account.auth === 'google') {
-        const token = () => rt.secretValue(mailSecretName(account.address, 'TOKEN'))
-        const session = connectGmail(account, { token, fetch: rt.config.mail?.fetch, refresh: () => refreshGoogle(account) })
+        const token = () => {
+          rt.requireVault(attachment)
+          const value = rt.secretValue(credentialName(account))
+          if (value === undefined) throw refusal(missingCredential(account))
+          return value
+        }
+        const request = rt.config.mail?.fetch ?? fetch
+        const session = connectGmail(account, { token, fetch: (url, options) => {
+          rt.requireVault(attachment)
+          return request(url, { ...options, signal: options.signal === undefined ? attachment.signal : AbortSignal.any([options.signal, attachment.signal]) })
+        }, refresh: () => {
+          rt.requireVault(attachment)
+          return rt.inVaultLifetime(() => refreshGoogle(account))
+        } })
         sessions.set(key, session)
         return session
       }
       const password = rt.secretValue(mailSecretName(account.address, 'PASSWORD'))
       if (password === undefined) throw new Error(`The password for ${account.address} is not saved`)
-      return openImap(account, password)
+      return openImap(account, password, attachment)
     }
     const pending = make()
     connecting.set(key, pending)
     try {
       return await pending
-    } finally { connecting.delete(key) }
+    } finally { if (connecting.get(key) === pending) connecting.delete(key) }
   }
 
   // Gmail tokens refresh through the same OAuth rules as connectors.
@@ -127,6 +148,7 @@ export function install(rt, host) {
     if (rt.readOnly() !== undefined) { await rt.loadSecrets(); return false }
     const refresh = rt.secretValue(mailSecretName(account.address, 'REFRESH'))
     if (refresh === undefined) return false
+    const attachment = rt.requireVault()
     try {
       const client = googleClient()
       const tokens = await refreshTokens(
@@ -135,6 +157,7 @@ export function install(rt, host) {
         refresh,
         { scope: GOOGLE_SCOPES, fetch: rt.config.mail?.fetch },
       )
+      rt.requireVault(attachment)
       await host.secrets.writeSecret(mailSecretName(account.address, 'TOKEN'), tokens.access_token, `Mailbox ${account.address}`)
       if (typeof tokens.refresh_token === 'string' && tokens.refresh_token !== '') {
         await host.secrets.writeSecret(mailSecretName(account.address, 'REFRESH'), tokens.refresh_token, `Mailbox ${account.address}`).catch(() => {})
@@ -164,7 +187,8 @@ export function install(rt, host) {
       const session = await connect(account)
       return await run(session, account, bot)
     } catch (error) {
-      sessions.delete(account.id)
+      const session = sessions.get(account.id)
+      if (session?.usable === false) sessions.delete(account.id)
       throw error
     }
   }
@@ -399,6 +423,7 @@ export function install(rt, host) {
 
   const endpoints = {
     async 'mail-account-add'(body) {
+      const attachment = rt.requireVault()
       const address = String(body.address ?? '').trim().toLowerCase()
       if (body.google === true) {
         if (!googleReady()) throw refusal('NOT SET UP: configure an Automagik Google sign-in app')
@@ -424,13 +449,14 @@ export function install(rt, host) {
         const old = sessions.get(id)
         let session
         try {
-          session = await openImap(account, password)
+          session = await openImap(account, password, attachment)
         } catch (error) {
           const text = mailError(error)
           throw MAIL_ADD_REFUSALS.has(text) ? refusal(text) : new Error(text)
         }
         await old?.close?.().catch(() => {})
         try {
+          rt.requireVault(attachment)
           await host.secrets.writeSecret(mailSecretName(address, 'PASSWORD'), password, `Mailbox ${address}`)
           state.connectors = { ...(state.connectors ?? {}), mail: { ...state.connectors?.mail, accounts: { ...accounts(), [id]: account } } }
           await rt.save()
@@ -610,11 +636,11 @@ export function install(rt, host) {
   }
 
   const mailView = () => ({
-    accounts: accountList().map(account => ({
-      id: account.id, address: account.address, provider: account.provider, auth: account.auth,
-      state: account.error ? 'error' : 'ready',
-      ...(account.error ? { error: account.error } : {}),
-    })),
+    accounts: accountList().map(account => {
+      const error = rt.secretValue(credentialName(account)) === undefined ? missingCredential(account) : account.error
+      return { id: account.id, address: account.address, provider: account.provider, auth: account.auth,
+        state: error ? 'error' : 'ready', ...(error ? { error } : {}) }
+    }),
     google: googleReady(),
     allowedRecipients: state.connectors?.mail?.allowedRecipients ?? [],
     noDraftFor: state.connectors?.mail?.noDraftFor ?? [],
@@ -622,6 +648,15 @@ export function install(rt, host) {
   })
 
   syncTools()
+
+  const retireVault = async () => {
+    const live = [...sessions.values()]
+    sessions.clear()
+    connecting.clear()
+    for (const pending of googlePendings.values()) pending.listener?.close()
+    googlePendings.clear()
+    await Promise.all(live.map(session => session.close?.().catch(() => {})))
+  }
 
   return {
     hasAccounts,
@@ -632,13 +667,8 @@ export function install(rt, host) {
       if (!endpoints[name]) throw new Error(`Unknown endpoint ${name}`)
       return endpoints[name](body ?? {})
     },
-    async dispose() {
-      const live = [...sessions.values()]
-      sessions.clear()
-      for (const pending of googlePendings.values()) pending.listener?.close()
-      googlePendings.clear()
-      await Promise.all(live.map(session => session.close?.().catch(() => {})))
-    },
+    retireVault: () => { void retireVault().catch(() => {}) },
+    dispose: retireVault,
     _internals: { sessions, refreshGoogle, mailSecretName },
   }
 }

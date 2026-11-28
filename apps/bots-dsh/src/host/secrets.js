@@ -2,15 +2,16 @@
 // their shell, tool results lose it before they are saved, and every model request
 // has it replaced by [secret:<NAME>] before it leaves.
 import { createHash, randomUUID } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { types } from 'node:util'
 import { refusal } from './refusal.js'
-import { chmodSync, constants, copyFileSync, lstatSync, readFileSync, statSync } from 'node:fs'
+import { chmodSync, constants, copyFileSync, lstatSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { GITHUB_TOKEN_DAYS, GITHUB_WORK, cleanGitHubWork, githubPermissions, isGitHubTokenName } from '../shared/github-token.js'
-import { replaceFile, syncDirectory } from './files.js'
+import { replaceFile, syncDirectory, syncDirectorySync } from './files.js'
 import { windowEndpoint } from './extend.js'
 import { fromWindow } from './desktop-window.js'
 import { copyRef, copySourceId, createSecretStore, intersectScope, inventoryLegacy, legacyDeletes, mergeLegacy, secretsChanged, storeStamp, writePrivate } from './secret-store.js'
@@ -814,6 +815,18 @@ export function install(rt) {
   let secretSources
   let detachProviderStorage
   let vaultDetached = false
+  let vaultAttachment
+  const vaultActions = new AsyncLocalStorage()
+  const vaultRefusal = () => refusal(/^pt(?:-|$)/i.test(rt.uiLocale?.() ?? '')
+    ? 'Instale e ative o Vault para salvar isto.' : 'Install Vault and turn it on to save this.')
+  function requireVault(attachment) {
+    const operation = vaultActions.getStore()
+    if (arguments.length === 0) attachment = operation === undefined ? vaultAttachment : operation.attachment
+    if (attachment === undefined || attachment !== vaultAttachment || attachment.signal.aborted) throw vaultRefusal()
+    return attachment
+  }
+  const inVaultLifetime = task => vaultActions.getStore() === undefined
+    ? vaultActions.run({ attachment: vaultAttachment }, task) : task()
   let credentialGeneration = new AbortController()
   const typedGateEntries = new Map([macosKeychain, windowsCredential].map(provider => [provider, new AbortController()]))
   let credentialSelection
@@ -849,7 +862,9 @@ export function install(rt) {
   const retired = new Map()
   const storage = createSecretStore(home, {
     service: () => secretSources,
-    valuesAvailable: () => !vaultDetached,
+    valuesAvailable: () => sourcesPresent,
+    writeAttachment: requireVault,
+    vaultSignal: () => vaultAttachment?.signal,
     canWrite() {
       const reader = rt.readOnly()
       if (stopped || reader !== undefined || !rt.holdsLock()) throw refusal(reader ?? 'This host cannot save the Bot team.')
@@ -927,7 +942,14 @@ export function install(rt) {
 
   // Error messages from JSON.parse quote the file, so only the code or name is logged.
   const reason = error => error?.code ?? error?.name ?? 'error'
-  const unavailable = name => sourcesBroken || sources.has(name) || storeBlocked || storeUnavailable.has(name) || legacyConflict.has(name)
+  const copyUnavailable = name => {
+    const doc = storeState?.doc
+    const id = doc?.items[name]?.source
+    const source = Object.hasOwn(doc?.sources ?? {}, id) ? doc.sources[id] : undefined
+    return source !== undefined && !supportedProvider(secretSources, source.provider)
+  }
+  const unavailable = name => !sourcesPresent || copyUnavailable(name) || sourcesBroken || sources.has(name)
+    || storeBlocked || storeUnavailable.has(name) || legacyConflict.has(name)
   const sourceReason = (name) => {
     if (sourcesBroken) return brokenSources
     if (!sources.has(name)) return undefined
@@ -936,7 +958,7 @@ export function install(rt) {
       ? `${name} comes from a vault, and this version of the Bot team cannot use vault secrets yet.`
       : `${name} is unavailable because the vault plugin is off.`
   }
-  const storedReason = name => storeBlocked || storeUnavailable.has(name) || legacyConflict.has(name)
+  const storedReason = name => !sourcesPresent || copyUnavailable(name) || storeBlocked || storeUnavailable.has(name) || legacyConflict.has(name)
     ? `${name} is unavailable. Check Settings › Secrets.` : undefined
   const secretHeldReason = name => sourceReason(name) ?? storedReason(name) ?? (held(secrets.get(name)) ? heldReason(name) : undefined)
   const refuseTypedWrite = (name) => {
@@ -957,20 +979,34 @@ export function install(rt) {
     typedGateEntries.set(provider, new AbortController())
   }
 
+  function retireVault(attachment) {
+    if (attachment === undefined || vaultAttachment !== attachment) return
+    vaultAttachment = undefined
+    sourcesPresent = false
+    vaultDetached = true
+    rt.retireImVault?.(attachment)
+    attachment.abort()
+    cancelTypedGateEntry(windowsCredential)
+    advanceCredentialGeneration()
+    detachProviderStorage?.()
+    detachProviderStorage = undefined
+    secretSources = undefined
+    storage.clear()
+    refreshSecrets(true)
+  }
+
   function attachVault(service) {
     if (service === undefined) return
-    if (secretSources !== service) {
-      detachProviderStorage?.()
-      storage.clear()
-      cancelTypedGateEntry(windowsCredential)
-      advanceCredentialGeneration()
-      credentialSelection = service.providerSelection
-    }
+    retireVault(vaultAttachment)
+    const attachment = new AbortController()
+    vaultAttachment = attachment
+    credentialSelection = service.providerSelection
     secretSources = service
     detachProviderStorage = service.bindBitwardenStorage?.({
       checkout: review => mutate(async () => {
+        requireVault(attachment)
         await loadSecrets()
-        if (service !== secretSources) throw secretsChanged()
+        requireVault(attachment)
         const base = storeState
         const record = await storage.connection(base, 'bitwarden', publicationFence())
         if (review !== undefined && (base.storeId !== review.storeId || base.storeRev !== review.storeRev
@@ -978,7 +1014,9 @@ export function install(rt) {
         return { record, storeId: base.storeId, review }
       }),
       commit: (expected, value, signal) => mutate(async () => {
+        requireVault(attachment)
         await loadSecrets()
+        requireVault(attachment)
         const base = storeState
         const fence = publicationFence()
         const check = () => {
@@ -995,6 +1033,7 @@ export function install(rt) {
         return true
       }),
       providersChanged: () => {
+        if (vaultAttachment !== attachment) return
         queueMicrotask(notifyIfSecretsChanged)
         queueProviderMaintenance(service)
       },
@@ -1002,6 +1041,7 @@ export function install(rt) {
     vaultDetached = false
     loaded = null
     sourcesPresent = true
+    rt.resumeImVault?.()
     queueMicrotask(queueStoreMaintenance)
     queueProviderMaintenance(service)
     // Keep the handoff on the host once a grant can be issued, even if the adapter
@@ -1010,23 +1050,12 @@ export function install(rt) {
       ctx.on('tools/execute', refuseVaultExecution, { prepend: true })
       vaultExecutionInstalled = true
     }
+    return attachment
   }
   if (typeof ctx.inject === 'function') {
     ctx.inject(['secretSources'], sub => {
-      const service = sub.secretSources
-      attachVault(service)
-      sub.effect(() => () => {
-        if (service === undefined || secretSources !== service) return
-        cancelTypedGateEntry(windowsCredential)
-        advanceCredentialGeneration()
-        detachProviderStorage?.()
-        detachProviderStorage = undefined
-        secretSources = undefined
-        sourcesPresent = false
-        vaultDetached = true
-        storage.clear()
-        refreshSecrets(true)
-      })
+      const attachment = attachVault(sub.secretSources)
+      sub.effect(() => () => retireVault(attachment))
     })
   } else attachVault(ctx.get?.('secretSources'))
 
@@ -1221,7 +1250,7 @@ export function install(rt) {
         await writeFile(temp, snapshot, { encoding: 'utf8', mode: 0o600 })
         await chmod(temp, 0o600)
         check?.()
-        await replaceFile(temp, file, check)
+        await replaceFile(temp, file, check, { rename(from, to) { check?.(); renameSync(from, to) } })
         onWritten()
       } catch (error) {
         await unlink(temp).catch(() => {})
@@ -1236,9 +1265,11 @@ export function install(rt) {
   }
 
   function publicationFence() {
+    const attachment = requireVault()
     const legacy = legacyFence()
     const mapping = sourcesSnapshot
     return () => {
+      requireVault(attachment)
       legacy()
       if (!sameSourceFile(mapping, readSourceFile())) throw secretsChanged()
     }
@@ -1250,8 +1281,8 @@ export function install(rt) {
       await writePrivate(path, JSON.stringify({ version: 1, secrets: remaining }), () => storage.check(base, check))
     } else {
       storage.check(base, check)
-      await unlink(path)
-      await syncDirectory(home)
+      unlinkSync(path)
+      syncDirectorySync(home)
     }
   }
 
@@ -1275,8 +1306,13 @@ export function install(rt) {
   }
 
   async function saveDraft(base, draft, { resolved, person, sources: copiedSources } = {}) {
-    const next = await storage.save(base, draft.rows, { extra: draft.check, promote: person, sources: copiedSources })
-    if (legacyDeletes(next.journal).length === 0) {
+    const attachment = requireVault()
+    const replaceLegacy = resolved !== undefined && legacyDeletes(base.journal).some(entry => entry.name === resolved) ? {
+      name: resolved, legacyPath: path, legacyBytes: JSON.stringify({ version: 1,
+        secrets: (legacyInventory?.entries ?? []).filter(entry => entry?.name !== resolved) }),
+    } : undefined
+    const next = await storage.save(base, draft.rows, { extra: draft.check, promote: person, sources: copiedSources, replaceLegacy })
+    if (!attachment.signal.aborted && replaceLegacy === undefined && legacyDeletes(next.journal).length === 0) {
       await clearLegacy(next, resolved === undefined ? draft.remaining : draft.remaining.filter(entry => entry?.name !== resolved), draft.check)
     }
     refreshSecrets(true)
@@ -1285,13 +1321,15 @@ export function install(rt) {
   }
 
   function queueStoreMaintenance() {
-    if (stopped) return
-    void rt.load().then(() => mutate(async () => {
+    if (stopped || !sourcesPresent) return
+    void inVaultLifetime(() => rt.load().then(() => mutate(async () => {
+      requireVault()
       await loadSecrets()
+      requireVault()
       if (!storeState?.valid || rt.readOnly() !== undefined || !rt.holdsLock()) return
       await recoverLegacyDeletes(storeState)
       refreshSecrets(true)
-      await storage.maintain(storeState)
+      await storage.maintain(storeState, publicationFence())
       refreshSecrets(true)
       if (vaultDetached || secretSources === undefined || !legacyInventory || legacyInventory.unidentified || blocked !== undefined) return
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -1307,12 +1345,16 @@ export function install(rt) {
           if (!legacyInventory) break
         }
       }
-    })).catch(error => rt.warn('ds-bot: encrypted secrets maintenance deferred (%s)', reason(error)))
+    }))).catch(error => rt.warn('ds-bot: encrypted secrets maintenance deferred (%s)', reason(error)))
   }
 
   const persistSources = (rows, check) => {
+    const attachment = requireVault()
     const bytes = Buffer.from(JSON.stringify({ version: 1, sources: Object.fromEntries(rows) }, null, 2))
-    return writeStore(sourcesPath, bytes, () => { sourcesSnapshot = { bytes } }, check)
+    return writeStore(sourcesPath, bytes, () => { sourcesSnapshot = { bytes } }, () => {
+      requireVault(attachment)
+      check?.()
+    })
   }
 
   function appendVaultAudit({ name, botId, commandDigest }, decision, result) {
@@ -1539,6 +1581,7 @@ export function install(rt) {
     updatedAt: secret.updatedAt,
     ...(secret.lastUsedAt !== undefined ? { lastUsedAt: secret.lastUsedAt } : {}),
     ...(held(secret) ? { held: true } : {}),
+    ...(!sourcesPresent || copyUnavailable(secret.name) ? { unavailable: true } : {}),
     ...(secret.source && secret.source !== 'typed' ? { importedFrom: secret.source } : {}),
   })
   const secretsView = () => [...secrets.values()].sort((a, b) => a.name.localeCompare(b.name)).map(secretView)
@@ -1580,6 +1623,7 @@ export function install(rt) {
     return name
   }
   const checkSourceWrite = () => {
+    requireVault()
     const readOnly = rt.readOnly()
     if (readOnly !== undefined) throw refusal(readOnly)
     if (sourcesBroken) throw refusal(brokenSources)
@@ -1741,7 +1785,7 @@ export function install(rt) {
         notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`)])
         reconcile(request.name, notes, request)
         await commit(notes)
-        return secretView(secrets.get(request.name))
+        return secretView(draft.rows.get(request.name))
       }
       const name = normalizeName(body.name)
       refuseTypedWrite(name)
@@ -1749,10 +1793,6 @@ export function install(rt) {
       if (!SECRET_NAME.test(name)) throw refusal('A name uses capitals, digits, and underscores, and starts with a letter')
       const conflict = legacyConflict.has(name)
       const requestedScope = body.scope === undefined ? undefined : cleanScope(body.scope)
-      if (legacyDeletes(base.journal).some(entry => entry.name === name)) {
-        await removeRows(base, new Set([name]))
-        base = storeState
-      }
       const draft = await draftRows(base, { person })
       const existing = conflict ? undefined : draft.rows.get(name)
       const scope = requestedScope ?? existing?.scope ?? (conflict ? [] : 'all')
@@ -2001,7 +2041,7 @@ export function install(rt) {
   function mutate(task) {
     // An idle endpoint reaches its load await immediately, as conditional cleanup
     // relies on when it compares a value against a concurrent replacement.
-    const job = mutations === undefined ? task() : mutations.then(task)
+    const job = inVaultLifetime(() => mutations === undefined ? task() : mutations.then(task))
     const clear = () => { if (mutations === settled) mutations = undefined }
     const settled = job.then(clear, clear)
     mutations = settled
@@ -2019,17 +2059,21 @@ export function install(rt) {
   const storeMutations = new Set(['secret-set', 'secret-allow', 'secret-update', 'secret-delete'])
   function dispatchSecret(endpoint, body, person) {
     const dispatch = async () => {
+      const writes = storeMutations.has(endpoint) || endpoint === 'secret-source-set' || endpoint === 'secret-source-clear'
+      if (writes) requireVault()
       if (endpoint === 'secret-source-set' && body.confirm === true && !person) throw refusal('Open Settings in the desktop window to confirm this key.')
       refreshSecrets()
       const storedMutation = storeMutations.has(endpoint)
         && !(['secret-set', 'secret-allow'].includes(endpoint) && findRequest(String(body.requestId ?? ''))?.request.source === 'vault')
       if (!storedMutation) {
         await loadSecrets()
+        if (writes) requireVault()
         return endpoints[endpoint](body)
       }
       const base = person ? reviewedStore(body) : storeState
       if (!base?.valid) throw secretsChanged()
       await loadSecrets()
+      requireVault()
       return endpoints[endpoint](body, base, person)
     }
     // This lookup waits on the keyring. A cancel or mapping edit may proceed meanwhile.
@@ -2073,7 +2117,9 @@ export function install(rt) {
 
   function addRestriction(base, { name, rowId, kind, scope, session }) {
     const key = restrictionKey(base, name, rowId)
-    const restriction = restrictedLocally.get(key) ?? { name, rowId, teamTag: base.teamTag, scope: 'all', sessions: new Set() }
+    const saved = restrictedLocally.get(key)
+    const restriction = saved === undefined ? { name, rowId, teamTag: base.teamTag, scope: 'all', sessions: new Set() }
+      : { ...saved, sessions: new Set(saved.sessions) }
     if (kind === 'scope') restriction.scope = intersectScope(restriction.scope, scope)
     if (kind === 'session') restriction.sessions.add(session)
     if (kind === 'remove') restriction.remove = true
@@ -2082,12 +2128,13 @@ export function install(rt) {
   }
 
   async function restrictRows(base, entries) {
+    const attachment = requireVault()
     const check = publicationFence()
     storage.check(base, check)
     const names = new Set(entries.map(entry => entry.name))
+    const previous = new Map(restrictedLocally)
     for (const entry of entries) addRestriction(base, entry)
     refreshSecrets(true)
-    cancelStoredCards(names)
     const applied = []
     const pending = []
     for (const [key, restriction] of restrictedLocally) {
@@ -2100,6 +2147,7 @@ export function install(rt) {
     }
     try {
       await storage.restrict(base, pending, check)
+      cancelStoredCards(names)
       for (const [key, restriction] of applied) {
         if (restriction.remove) {
           restrictedLocally.set(key, { ...restriction, scope: 'all', sessions: new Set() })
@@ -2107,7 +2155,16 @@ export function install(rt) {
       }
       refreshSecrets(true)
       await commit([])
-    } catch { throw unsavedRestriction() }
+    } catch (error) {
+      if (attachment.signal.aborted && storage.snapshot().storeRev === base.storeRev) {
+        restrictedLocally.clear()
+        for (const [key, value] of previous) restrictedLocally.set(key, value)
+        refreshSecrets(true)
+        throw error
+      }
+      cancelStoredCards(names)
+      throw unsavedRestriction()
+    }
   }
 
   // A change of legacy generation prevents cleanup, but never lifts the withdrawal.
@@ -2115,6 +2172,7 @@ export function install(rt) {
     const pending = legacyDeletes(base.journal)
     if (pending.length === 0) return base
     const check = publicationFence()
+    const attachment = requireVault()
     storage.check(base, check)
     const legacy = readTypedFile()
     check()
@@ -2127,7 +2185,11 @@ export function install(rt) {
     })
     const sealed = new Set(ready.filter(entry => Object.hasOwn(base.doc?.items ?? {}, entry.name)).map(entry => entry.name))
     if (sealed.size > 0) base = await storage.remove(base, sealed, { extra: check })
-    const finished = new Set(ready.filter(entry => !Object.hasOwn(base.doc?.items ?? {}, entry.name)).map(entry => entry.name))
+    const finished = new Set(pending.filter(entry => {
+      const row = base.doc?.items[entry.name]
+      return row === undefined && ready.includes(entry)
+        || !present.has(entry.name) && row !== undefined && row.rowId !== entry.rowId
+    }).map(entry => entry.name))
     if (finished.size === 0) return base
     const remaining = legacy.entries.filter(entry => !finished.has(entry?.name))
     if (remaining.length !== legacy.entries.length) await clearLegacy(base, remaining, check)
@@ -2136,39 +2198,58 @@ export function install(rt) {
     const cleaned = readTypedFile()
     if ((!cleaned.valid && !cleaned.missing) || cleaned.entries.some(entry => finished.has(entry?.name))) throw secretsChanged()
     const entries = base.journal.entries.filter(entry => entry.kind !== 'legacy-delete' || !finished.has(entry.name))
-    return storage.writeJournal(base, { ...base.journal, rev: base.journal.rev + 1, entries }, legacyFence(cleanedStamp))
+    const cleanedFence = legacyFence(cleanedStamp)
+    return storage.writeJournal(base, { ...base.journal, rev: base.journal.rev + 1, entries }, () => {
+      requireVault(attachment)
+      cleanedFence()
+    })
   }
 
   async function removeRows(base, names, copiedSources) {
+    const attachment = requireVault()
     const check = publicationFence()
     storage.check(base, check)
     if (blocked !== undefined) throw blockedWrite(blocked)
+    const previous = new Map(restrictedLocally)
+    const reviewed = base
     const local = [...names].map(name => addRestriction(base, { name, rowId: base.doc?.items[name]?.rowId, kind: 'remove' }))
     refreshSecrets(true)
-    cancelStoredCards(names)
     try {
       const legacyNames = new Set(legacyInventory?.entries.map(entry => entry?.name))
       const pendingNames = new Set(legacyDeletes(base.journal).map(entry => entry.name))
       const protectedNames = [...names].filter(name => legacyNames.has(name) || pendingNames.has(name))
+      let entries
       if (protectedNames.length > 0) {
-        const entries = base.journal.entries.filter(entry => entry.kind !== 'legacy-delete' || !names.has(entry.name))
+        entries = base.journal.entries.filter(entry => entry.kind !== 'legacy-delete' || !names.has(entry.name))
         for (const name of protectedNames) {
           const row = base.doc?.items[name]
           entries.push({ name, kind: 'legacy-delete', legacyStamp: typedStamp,
             ...(row === undefined ? {} : { rowId: row.rowId, keyId: base.doc.keyId }) })
         }
-        base = await storage.writeJournal(base, { ...base.journal, rev: base.journal.rev + 1, entries }, check)
-        refreshSecrets(true)
       }
-      if (base.doc && (copiedSources !== undefined || [...names].some(name => Object.hasOwn(base.doc.items, name)))) {
-        base = await storage.remove(base, names, { sources: copiedSources, extra: check })
+      if (entries !== undefined || base.doc && (copiedSources !== undefined || [...names].some(name => Object.hasOwn(base.doc.items, name)))) {
+        base = await storage.remove(base, names, { sources: copiedSources, entries, extra: check })
       }
-      base = await recoverLegacyDeletes(base)
-      if (legacyDeletes(base.journal).some(entry => names.has(entry.name))) throw secretsChanged()
+      // The recovery journal already withholds these rows. If the attachment
+      // retired after publication, the next attachment can finish housekeeping.
+      if (!attachment.signal.aborted) {
+        base = await recoverLegacyDeletes(base)
+        if (legacyDeletes(base.journal).some(entry => names.has(entry.name))) throw secretsChanged()
+      }
+      cancelStoredCards(names)
       for (const key of local) restrictedLocally.delete(key)
       refreshSecrets(true)
       await commit([])
-    } catch { throw unsavedRestriction() }
+    } catch (error) {
+      if (attachment.signal.aborted && storage.snapshot().storeRev === reviewed.storeRev) {
+        restrictedLocally.clear()
+        for (const [key, value] of previous) restrictedLocally.set(key, value)
+        refreshSecrets(true)
+        throw error
+      }
+      cancelStoredCards(names)
+      throw unsavedRestriction()
+    }
   }
 
   const providerErrors = {
@@ -2188,6 +2269,7 @@ export function install(rt) {
       checkPrepared?.()
       const answer = await (async () => vault.read(ref, { fresh: true, signal }))().catch(() => undefined)
       if (signal?.aborted || vault !== secretSources) throw secretsChanged()
+      checkPrepared?.()
       if (answer?.fresh === true && answer.stale !== true) {
         if (answer.ok === true && typeof answer.value === 'string' && answer.value.length > 0) {
           reads.push({ name, ref, value: answer.value })
@@ -2210,8 +2292,10 @@ export function install(rt) {
 
   async function copies(endpoint, body, signal, proof) {
     if (!fromWindow(proof)) throw refusal('Open Settings in the desktop window to change Bitwarden copies.')
+    const attachment = requireVault()
     const prepared = await mutate(async () => {
       refreshSecrets()
+      requireVault(attachment)
       const base = reviewedStore(body)
       const vault = secretSources
       const managed = supportsManagedProviders(vault)
@@ -2276,13 +2360,15 @@ export function install(rt) {
     let reads
     try {
       const checkPrepared = () => storage.check(currentBase(), check)
-      reads = await freshCopies(vault, refs, signal, checkPrepared)
+      const active = signal === undefined ? attachment.signal : AbortSignal.any([signal, attachment.signal])
+      reads = await freshCopies(vault, refs, active, checkPrepared)
     }
     catch (error) {
       for (const { name } of refs) await auditStore('import', name, sourceId, 'refused')
       throw error
     }
     return mutate(async () => {
+      requireVault(attachment)
       const base = currentBase()
       const stillCurrent = () => {
         if (signal?.aborted || secretSources !== vault) throw secretsChanged()
@@ -2745,10 +2831,12 @@ export function install(rt) {
 
   function queueProviderMaintenance(service) {
     if (!supportsManagedProviders(service)) return
+    const attachment = vaultAttachment
     void Promise.resolve().then(() => mutate(async () => {
       if (stopped || service !== secretSources || !supportedProvider(service, secretsManager)) return
       await rt.load()
       await loadSecrets()
+      requireVault(attachment)
       if (!storeState?.valid || !rt.holdsLock() || rt.readOnly() !== undefined) return
       const signal = managerEntry.signal
       const check = managerFence(service, signal)
@@ -2809,6 +2897,7 @@ export function install(rt) {
   async function managedVaultEndpoint(service, endpoint, body, refresh) {
     if (refresh) await rt.refresh()
     await loadSecrets()
+    if (endpoint !== 'vault-status' && endpoint !== 'vault-items' && endpoint !== 'vault-fields') requireVault()
     if (secretSources !== service || rt.readOnly() !== undefined) throw secretsChanged()
     const provider = body.provider ?? service.providers[0] ?? 'bitwarden'
     const providers = service.providers.filter(id => managedProviders.has(id))
@@ -2922,6 +3011,12 @@ export function install(rt) {
   }
 
   function vaultEndpoint(endpoint, body = {}, refresh = false) {
+    return inVaultLifetime(() => dispatchVaultEndpoint(endpoint, body, refresh))
+  }
+
+  function dispatchVaultEndpoint(endpoint, body, refresh) {
+    const entryMutation = endpoint !== 'vault-status' && endpoint !== 'vault-items' && endpoint !== 'vault-fields'
+    if (entryMutation) requireVault()
     if (supportsManagedProviders(secretSources) && (body.provider === undefined || managedProviders.has(body.provider))) {
       return managedVaultEndpoint(secretSources, endpoint, body, refresh)
     }
@@ -2974,6 +3069,7 @@ export function install(rt) {
     const dispatch = async () => {
       if (refresh) await rt.refresh()
       await loadSecrets()
+      if (entryMutation) requireVault()
       const readOnly = rt.readOnly()
       if (readOnly !== undefined) throw refusal(readOnly, { code: 'bot/read-only' })
       if (managerMutation) checkManagerRevision(body)
@@ -3536,6 +3632,7 @@ export function install(rt) {
     queueMicrotask(queueStoreMaintenance)
     return () => {
       stopped = true
+      retireVault(vaultAttachment)
       grants.clear()
       vaultRequests.clear()
       snapshots.clear()
@@ -3550,6 +3647,9 @@ export function install(rt) {
     secretStoreView,
     secretSourcesView,
     secretSourcesPresent: () => sourcesPresent,
+    vaultAttachment: () => vaultAttachment,
+    inVaultLifetime,
+    requireVault,
     secretStored: name => { refreshSecrets(); return hasStored(name) && !held(secrets.get(name)) },
     secretValue: name => { refreshSecrets(); return unavailable(name) || held(secrets.get(name)) ? undefined : secrets.get(name)?.value },
     canUseSecret: (name, botId) => { refreshSecrets(); return !unavailable(name) && !held(secrets.get(name)) && canUse(secrets.get(name), botId) },

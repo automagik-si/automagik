@@ -448,7 +448,8 @@ export function install(rt) {
     return resolved
   }
   const disposeMount = async mount => {
-    if (mount?.fiber) await Promise.resolve().then(() => mount.fiber.dispose()).catch(() => {})
+    mount?.attachment?.signal.removeEventListener('abort', mount.retire)
+    try { await mount?.fiber?.dispose() } catch {}
   }
   // One capability into one Agent, for its Bot ({ botId }) or for its Session alone
   // ({ sessionId }: a Session mount, which resolves secrets through its grant).
@@ -457,8 +458,9 @@ export function install(rt) {
     const owner = mountFor.botId !== undefined ? mountFor : { sessionId, name, grant: grants.get(sessionId)?.get(name) }
     const item = own(library(), name)
     const drop = async () => {
-      await disposeMount(agentMounts.get(name))
+      const mount = agentMounts.get(name)
       agentMounts.delete(name)
+      await disposeMount(mount)
     }
     const suspended = async () => {
       await drop()
@@ -478,8 +480,10 @@ export function install(rt) {
       return
     }
     let config
+    let attachment
     try {
       config = configFor(item, owner)
+      if (item.kind === 'mcp' && referencedSecrets(item).size > 0) attachment = rt.requireVault()
     } catch (error) {
       await drop()
       setStatus(owner, name, sessionId, { state: 'error', error: rt.redactSecrets(error.message).slice(0, 300) })
@@ -501,12 +505,19 @@ export function install(rt) {
         : await loadMcpPlugin()
       if (stopped) return
       if (needsRunner(item, sessionId, agent)) return suspended()
+      if (attachment?.signal.aborted) return
       const fiber = item.kind === 'skill' ? agent.ctx.plugin(plugin) : agent.ctx.plugin(plugin, config)
-      agentMounts.set(name, { key, fiber })
+      const mount = { key, fiber, attachment, retire() {
+        if (agentMounts.get(name) === mount) agentMounts.delete(name)
+        void disposeMount(mount)
+      } }
+      agentMounts.set(name, mount)
+      attachment?.signal.addEventListener('abort', mount.retire, { once: true })
       await fiber.await()
-      if (stopped || agents.get(sessionId)?.deref() !== agent) return
+      if (stopped || attachment?.signal.aborted || agentMounts.get(name) !== mount || agents.get(sessionId)?.deref() !== agent) return
       setStatus(owner, name, sessionId, { state: 'ready' })
     } catch (error) {
+      if (attachment?.signal.aborted) return
       await drop()
       const message = rt.redactSecrets([error, error?.cause].filter(Boolean).map(part => String(part?.message ?? part)).join(': ') || 'Connection failed').slice(0, 300)
       setStatus(owner, name, sessionId, { state: 'error', error: message })

@@ -20,6 +20,7 @@ export const imapOptions = (account, deps = {}) => ({
 export async function connectImap(account, deps = {}) {
   const { ImapFlow } = deps.modules ?? await import('imapflow')
   const nodemailer = deps.modules?.nodemailer ?? await import('nodemailer')
+  deps.signal?.throwIfAborted()
   const imap = new ImapFlow(imapOptions(account, deps))
   let gone = false
   let smtp
@@ -27,6 +28,7 @@ export async function connectImap(account, deps = {}) {
   const retire = () => {
     if (gone) return
     gone = true
+    deps.signal?.removeEventListener('abort', retire)
     imap.close()
     for (const socket of sockets) socket.destroy()
     smtp?.close()
@@ -63,6 +65,7 @@ export async function connectImap(account, deps = {}) {
     },
   })
   smtp.on('error', retire)
+  deps.signal?.addEventListener('abort', retire, { once: true })
   try {
     await Promise.all([
       imap.connect().then(() => { if (gone) imap.close() }),
