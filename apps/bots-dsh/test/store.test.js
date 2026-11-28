@@ -131,7 +131,7 @@ for (const format of [2, 3]) {
 }
 
 test('the continuing lock holder keeps its legacy roster after the file is deleted', async t => {
-  const { rt, statePath, home } = runtime(t, rosterBytes(2).toString())
+  const { rt, statePath, home } = runtime(t, rosterBytes(2, { roles: [] }).toString())
   await rt.load()
   assert.equal(rt.holdsLock(), true)
   const before = structuredClone(rt.botOf('a'))

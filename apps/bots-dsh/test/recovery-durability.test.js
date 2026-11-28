@@ -13,6 +13,14 @@ import { install as installStore } from '../src/host/store.js'
 import { rosterBytes } from './fixtures/w1-format-profile.mjs'
 import { fakeContext } from './fake-ctx.js'
 
+function assertLegacyWriter(home) {
+  const disk = JSON.parse(fs.readFileSync(join(home, 'state.json')))
+  assert.equal(disk.version, 2)
+  assert.equal(disk.stateActivations, undefined)
+  assert.equal(disk.solverMigrationV1, undefined)
+  assert.equal(fs.readdirSync(home).some(name => name.startsWith('state.json.pre-solver-')), false)
+}
+
 test('review state and run notes flush in order while an ordinary save only renames', {
   skip: process.platform === 'win32' && 'observes POSIX replacements and directory syncs',
 }, async (t) => {
@@ -29,6 +37,7 @@ test('review state and run notes flush in order while an ordinary save only rena
       reviewer: { id: 'reviewer', name: 'Reviewer', sessionId: 'reviewer' },
     },
   }))
+  rt.stateWriteProof = () => 'held'
   installStore(rt)
   installHandoffs(rt)
   installReview(rt)
@@ -41,6 +50,7 @@ test('review state and run notes flush in order while an ordinary save only rena
     fs.rmSync(home, { recursive: true, force: true })
   })
   await rt.load()
+  assertLegacyWriter(home)
   let stateWrite
   const save = rt.save
   rt.save = (...args) => (stateWrite = save(...args))
@@ -134,7 +144,7 @@ test('review state and run notes flush in order while an ordinary save only rena
 
 const posix = { skip: process.platform === 'win32' && 'observes POSIX replacements and directory syncs' }
 
-async function recoveryHost(t, setup, format = 2) {
+async function recoveryHost(t, setup, { held = false, format = 2 } = {}) {
   const home = fs.mkdtempSync(join(tmpdir(), 'omni-recovery-durability-'))
   const statePath = join(home, 'state.json')
   const ctx = fakeContext()
@@ -154,6 +164,7 @@ async function recoveryHost(t, setup, format = 2) {
       },
     },
   })
+  if (held) rt.stateWriteProof = () => 'held'
   installStore(rt)
   const save = rt.save
   let stateWrite
@@ -194,7 +205,8 @@ function watchSyncs(t, home, onSync) {
 
 const copyCases = [2, 4, 5].flatMap(format => ['before', 'after', 'none'].map(fault => ({ format, fault })))
 copyCases.push({ format: 4, fault: 'before', lockLoss: true }, { format: 4, fault: 'after', lockLoss: true })
-for (const { format, fault, lockLoss } of copyCases) test(`copy publication format ${format} fault ${lockLoss ? 'lock loss ' : ''}${fault}`, posix, async (t) => {
+for (const fault of ['before', 'after', 'none']) copyCases.push({ format: 2, fault, held: true })
+for (const { format, fault, lockLoss, held = false } of copyCases) test(`copy publication format ${format}${held ? ' held' : ''} fault ${lockLoss ? 'lock loss ' : ''}${fault}`, posix, async (t) => {
   const archived = []
   const greetings = []
   const { rt, home, read, write } = await recoveryHost(t, (rt) => {
@@ -219,8 +231,13 @@ for (const { format, fault, lockLoss } of copyCases) test(`copy publication form
     })
     installRoster(rt)
     installReview(rt)
-  }, format)
+  }, { format, held })
   const initial = read('state.json')
+  if (held) assertLegacyWriter(home)
+  else {
+    assert.equal(initial.version, format === 5 ? 5 : 4)
+    assert.ok(initial.stateActivations.includes('w1-solver-stage-v1'))
+  }
   rt.botOf('solver').waitingRole = { id: 'solver' }
   rt.botOf('solver').instructions = 'Custom instructions'
   let fail = true
@@ -294,6 +311,7 @@ for (const { format, fault, lockLoss } of copyCases) test(`copy publication form
   if (lockLoss) fs.rmSync(join(home, 'state.lock'))
   const ctx = fakeContext()
   const fresh = { ctx, home, statePath: join(home, 'state.json'), warn() {} }
+  if (held) fresh.stateWriteProof = () => 'held'
   installStore(fresh)
   try {
     await fresh.load()
@@ -342,7 +360,8 @@ test('only pending durability for the adopted checkpoint survives takeover', pos
   const { rt, home, read, write, stateWrite, noteWrite } = await recoveryHost(t, rt => {
     installReview(rt)
     installResume(rt)
-  })
+  }, { held: true })
+  assertLegacyWriter(home)
   const foreignLock = () => write('state.lock', { host: 'other-host', pid: 1, token: 'other-owner' })
   const takeOver = async () => {
     foreignLock()
