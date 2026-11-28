@@ -279,10 +279,14 @@ test('a new private Bot gets no shell on its own chat', async (t) => {
   const applied = restrictionFor(bot.id)
   assert.ok(applied !== undefined, 'the capability reached the Bot Session')
   const deny = new Set(applied.deny)
-  for (const name of ['bash', 'pwsh', 'terminal_open', 'terminal_send', 'cua', 'cua_driver_native__launch_app', 'housekeeping', 'schedule_create', 'schedule_edit']) {
+  for (const name of ['bash', 'pwsh', 'terminal_open', 'terminal_send', 'cua', 'cua_driver_native__launch_app', 'housekeeping']) {
     assert.ok(deny.has(name), `${name} is not granted`)
   }
   assert.equal(deny.has('read'), false)
+  assert.equal(deny.has('schedule_create'), false)
+  assert.equal(deny.has('schedule_edit'), false)
+  await assert.rejects(guard()({ name: 'schedule_create', agent: { id: bot.id },
+    arguments: { target: 'new_once' } }, assert.fail), /verified Sessions/)
   await refused(guard(), 'bash', { id: bot.id }, { command: 'cat ~/.ssh/id_ed25519' })
   await refused(guard(), 'pwsh', { id: bot.id }, { command: 'Get-Content notes.txt' })
   await refused(guard(), 'terminal_send', { id: bot.id }, { sessionId: 't1', text: 'id' })
