@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -765,12 +767,21 @@ test('checks authority, raw slot and write success in the serialized attach edit
   refused(await attachTo(f), /does not hold the Bot team/)
   f.rt.holdsLock = holdsLock
   const before = await fs.readFile(f.statePath, 'utf8')
-  const temp = `${f.statePath}.${process.pid}.tmp`
-  await fs.mkdir(temp)
+  const write = fsPromises.writeFile
+  const statePath = f.statePath
+  const fault = t.mock.method(fsPromises, 'writeFile', (file, ...args) => {
+    if (String(file).startsWith(statePath + '.') && String(file).endsWith('.tmp')) {
+      throw Object.assign(new Error('fixture roster temp write failure'), { code: 'EIO' })
+    }
+    return write(file, ...args)
+  })
+  syncBuiltinESMExports()
+  const restore = () => { fault.mock.restore(); syncBuiltinESMExports() }
+  t.after(restore)
   assert.equal((await attachTo(f)).ok, false)
   assert.equal(Object.hasOwn(f.rt.state.bots[BOT.id], 'roles'), false)
   assert.equal(await fs.readFile(f.statePath, 'utf8'), before)
-  await fs.rm(temp, { recursive: true })
+  restore()
   await detachFrom(f, genie.id)
   assert.equal((await attachTo(f, genie.id)).ok, true)
   refused(await attachTo(f, genie.id, 'genie'), /Detach Sample role first/)
@@ -2085,6 +2096,7 @@ test('D2 the settler finishes a waiting Solver in one pass and rechecks a stale 
 test('ordinary duplicate and reload preserve the activated source and sticky roster stamp', async t => {
   const f = await fixture(t, { roleDeps: {} })
   const def = { id: 'operator', name: 'Operator', tools: [], capabilities: [] }
+  const loaded = await f.disk()
   f.rt.hooks.role(def)
   assert.equal((await attachTo(f, BOT.id, def.id)).ok, true)
   const activated = await f.disk()
@@ -2092,7 +2104,7 @@ test('ordinary duplicate and reload preserve the activated source and sticky ros
   assert.equal(duplicate.ok, true, JSON.stringify(duplicate))
   const saved = await f.disk()
   assert.equal(saved.version, 4)
-  assert.deepEqual(saved.stateActivations, ['w1-registry-pin-v1'])
+  assert.deepEqual(saved.stateActivations, [...(loaded.stateActivations ?? []), activationIds.registry].sort())
   assert.deepEqual(saved.bots[BOT.id].roles, activated.bots[BOT.id].roles)
   assert.equal(saved.bots[duplicate.value.id].roles, undefined)
   await f.close()
@@ -2113,15 +2125,17 @@ for (const format of [2, 3]) {
     for (const name of [ID, id]) assert.equal((await f.install({ id: name })).ok, true)
     await f.rt.attachRole(BOT.id, ID)
     const before = await fs.readFile(f.statePath)
-    assert.equal(JSON.parse(before).version, format)
+    const loaded = JSON.parse(before)
+    assert.equal(loaded.version, loaded.positions === 1 ? format + 2 : format)
+    const expected = [...(loaded.stateActivations ?? []), activationIds.stack].sort()
     await f.rt.attachRole(BOT.id, id)
     const stacked = await f.disk()
     assert.equal(stacked.version, format + 2)
-    assert.deepEqual(stacked.stateActivations, [activationIds.stack])
+    assert.deepEqual(stacked.stateActivations, expected)
     assert.deepEqual(stacked.bots[BOT.id].roles.map(pin => pin.id), [ID, id])
     assert.deepEqual(await fs.readFile(f.statePath + '.pre-roles-' + SHA256(before)), before)
     await f.rt.detachRole(BOT.id, id)
-    assert.deepEqual((await f.disk()).stateActivations, [activationIds.stack])
+    assert.deepEqual((await f.disk()).stateActivations, expected)
     assert.equal((await f.disk()).version, format + 2)
   })
 }

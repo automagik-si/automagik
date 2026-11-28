@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs, { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,11 +54,22 @@ test('early import waits for a live no-RUN trial to commit, even after a healthy
   write('current.json', { live: { version: run.to, sequence: run.sequence },
     kept: { version: run.from }, lastSequence: run.sequence })
   await rt.committedUpdate()
-  assert.deepEqual(readFileSync(rt.statePath), source)
+  const committed = readFileSync(rt.statePath)
+  const roster = JSON.parse(committed)
+  if (roster.positions === 1) {
+    assert.deepEqual(roster.stateActivations, ['w1-positions-v1'])
+    const preimage = roster.positionsFrom.source
+    assert.match(preimage.file, /^state\.json\.pre-positions-/)
+    assert.equal(preimage.sha256, createHash('sha256').update(source).digest('hex'))
+    assert.deepEqual(readFileSync(join(home, preimage.file)), source)
+    assert.deepEqual(roster.bots, JSON.parse(source).bots)
+  } else {
+    assert.deepEqual(committed, source)
+  }
   assert.equal(rt.botOf('a').id, 'a')
   writeFileSync(join(from, 'state.json'), rosterBytes(2, { roles: [] }))
   await rt.committedUpdate()
-  assert.deepEqual(readFileSync(rt.statePath), source)
+  assert.deepEqual(readFileSync(rt.statePath), committed)
 })
 
 test('import refuses an incompatible roster before any destination roster or key is published', t => {
@@ -199,7 +211,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     if (send === undefined) delete process.send
     else process.send = send
   })
-  const { ctx, stop } = start()
+  const { ctx, stop, rt } = start()
   t.after(stop)
   assert.deepEqual(ctx.calls, [
     'effect ds-bot: diagnostics log',
@@ -402,6 +414,12 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET /api/omni-ui/genui-media',
     'effect omni-ui: role runtime',
     'on session/event',
+    ...(typeof rt.refreshPositionTools === 'function' ? [
+      'on internal/service',
+      'on tools/execute',
+      'on agent/created',
+      'effect ds-bot: Omni task masks',
+    ] : []),
     'effect ds-bot: agent access',
     'effect ds-bot: pet route',
     'route GET /api/omni-ui/pet',
