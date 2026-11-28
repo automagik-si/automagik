@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { failStatePublication } from './fixtures/state-write-fault.mjs'
 import { apply } from '../index.js'
 import { teamActions } from '../src/client/team-actions.js'
 import { MCP_PATH } from '../src/host/agent-access.js'
@@ -175,19 +176,15 @@ test('a failed write publishes no role change, and identical edits do not write'
   const before = await disk()
   await call('role-attach', { id: 'first', role: 'genie' })
   assert.deepEqual(await disk(), before)
-  const temp = `${statePath}.${process.pid}.tmp`
-  await mkdir(temp)
-  assert.equal((await call('role-detach', { id: 'first' })).ok, false)
+  assert.equal((await failStatePublication(t, statePath, () => call('role-detach', { id: 'first' }))).ok, false)
   assert.equal(Object.hasOwn(rt.botOf('first'), 'roles'), false)
   assert.ok(names(chat).includes(WISH))
   assert.deepEqual(await disk(), before)
-  await rm(temp, { recursive: true })
   assert.equal((await call('role-detach', { id: 'first' })).ok, true)
   const detached = await disk()
   await call('role-detach', { id: 'first' })
   assert.deepEqual(await disk(), detached)
-  await mkdir(temp)
-  assert.equal((await call('role-attach', { id: 'first', role: 'genie' })).ok, false)
+  assert.equal((await failStatePublication(t, statePath, () => call('role-attach', { id: 'first', role: 'genie' }))).ok, false)
   assert.deepEqual(rt.botOf('first').roles, [])
   assert.equal(names(chat).includes(WISH), false)
   assert.deepEqual(await disk(), detached)

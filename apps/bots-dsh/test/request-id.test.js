@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
@@ -269,12 +268,18 @@ test('a request that was in the air when DS Bot stopped is not sent again', asyn
   const home = tempHome()
   const first = await boot(home, team())
   // The delivery hangs, as it would when DS Bot stops in the middle of it.
-  first.ctx.sessions.flush = async () => new Promise(() => {})
+  const deliveryStarted = Promise.withResolvers()
+  first.ctx.sessions.flush = () => {
+    deliveryStarted.resolve()
+    return new Promise(() => {})
+  }
   const inFlight = first.tool('message_bot', { to: 'Writer', message: 'do the thing', request_id: 'r-1' }, 'a')
-  inFlight.catch(() => {})
-  for (let count = 0; count < 200 && Object.keys(first.rt.state.requests).length === 0; count += 1) await delay(10)
-  assert.equal(Object.keys(first.rt.state.requests).length, 1)
-  assert.equal(Object.values(first.rt.state.requests)[0].outcome, 'pending')
+  await Promise.race([deliveryStarted.promise, inFlight.then(() => assert.fail('delivery completed before the fixture paused it'))])
+  const pending = Object.values(first.rt.state.requests)
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].outcome, 'pending')
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.deepEqual(Object.values(saved.requests), pending)
   await first.stop()
 
   const again = await boot(home)
