@@ -1042,7 +1042,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     }
     return dropped
   }
-  rt.saveCopy = (change, { beforeCommit, afterPublish, afterWrite, durable = false } = {}) => {
+  rt.saveCopy = (change, { beforeCommit, afterPublish, afterWrite, durable = false, fenceUnconfirmed = false } = {}) => {
     const admitted = rt.teamGeneration()
     const copyActivationEpoch = activationEpoch
     if (missingTeamHeld()) return Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`))
@@ -1071,6 +1071,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         durable,
         admitted,
         copyActivationEpoch,
+        fenceUnconfirmed,
         epoch: lockEpoch,
         beforeCommit,
         afterPublish: afterPublish && (current => {

@@ -402,10 +402,8 @@ for (const version of [1, 4]) {
     }
     assert.equal(callsOf(first.agents, 'b').length, 1)
     const notesPath = join(home, 'inflight.json')
-    if (existsSync(notesPath)) {
-      const notes = JSON.parse(readFileSync(notesPath, 'utf8'))
-      assert.ok(!Object.values(notes.queued ?? {}).flat().some(item => item.args.role === 'reply' && item.args.fromId === 'c'))
-    }
+    const notes = JSON.parse(readFileSync(notesPath, 'utf8'))
+    assert.equal(notes.queued.b.filter(item => item.args.handoffReply === true).length, 1)
     const [parent] = Object.values(readWorks(home))
     const [result] = parent.results
     assert.ok(parent.open.includes(result.id))
@@ -429,7 +427,7 @@ function stateTempWrites(t, home, hook) {
   const spy = t.mock.method(fsp, 'writeFile', (path, bytes, ...args) => {
     if (typeof path === 'string' && path.startsWith(join(home, 'state.json.')) && typeof bytes === 'string') {
       const works = JSON.parse(bytes).works
-      if (Object.values(works ?? {}).some(work => work.results?.length > 0)) return hook(() => write(path, bytes, ...args))
+      if (Object.values(works ?? {}).some(work => work.results?.length > 0)) return hook(() => write(path, bytes, ...args), works)
     }
     return write(path, bytes, ...args)
   })
@@ -462,6 +460,8 @@ for (const version of [1, 4]) {
     assert.ok(result.reply?.exchangeId)
     await first.stop()
 
+    // Exercise the fallback for a home whose inflight note and result file are unavailable.
+    rmSync(join(home, 'inflight.json'), { force: true })
     rmSync(join(home, 'handoff-results', result.file))
     const reopened = await start()
     const reply = await recoveredReply(reopened)
@@ -498,7 +498,7 @@ for (const version of [1, 4]) {
     assert.equal(parent.open.length, 2)
   })
 
-  test(`format ${version} can recover or give up a handoff stopped at the state temp write`, async t => {
+  test(`format ${version} recovers a handoff stopped at the state temp write`, async t => {
     const { home, start } = bench(t)
     const { first, turns } = await prepareHandoff(start, team())
     const works = await worksIn(first)
@@ -519,14 +519,9 @@ for (const version of [1, 4]) {
     restore()
     assert.equal(callsOf(first.agents, 'b').length, 1)
     const reopened = await start()
-    if (version === 1) {
-      assert.ok(textOf((await recoveredReply(reopened)).content).includes(LONG))
-    } else {
-      assert.ok(readWorks(home)[child])
-      assert.equal((await reopened.call('abandon-work', { id: child })).ok, true)
-      await settled(() => callsOf(reopened.agents, 'b').length === 1)
-      assert.match(textOf(callsOf(reopened.agents, 'b')[0][1].content), /gave up waiting/)
-    }
+    const reply = await recoveredReply(reopened)
+    assert.ok(textOf(reply.content).includes(LONG))
+    assert.equal(readWorks(home)[child], undefined)
   })
 }
 
@@ -542,6 +537,95 @@ test('the give-up route releases an older orphaned result and retains it', async
   const parent = readWorks(home).parent
   assert.deepEqual(parent.open, [])
   assert.equal(parent.results[0].text, 'kept result')
+})
+
+for (const version of [1, 4]) {
+  for (const failures of [1, 2]) test(`format ${version} give-up reports its durable outcome after ${failures} write refusal(s)`, async t => {
+    const { home, start } = bench(t)
+    const team = version === 1 ? seed() : strictSeed()
+    team.works = {
+      parent: { from: 'a', to: 'b', open: ['child', 'sibling'], results: [{ id: 'child', name: 'Tester', text: 'kept result' }] },
+      sibling: { from: 'b', to: 'd', parent: 'parent', open: [], results: [] },
+    }
+    const host = await start(team)
+    let refused = 0
+    const restore = stateTempWrites(t, home, (write, works) => {
+      if (works.parent.open.includes('child') || refused >= failures) return write()
+      refused++
+      throw Object.assign(new Error('injected give-up write refusal'), { code: 'ENOSPC' })
+    })
+    const attempt = await host.call('abandon-work', { id: 'child' })
+    assert.equal(refused, failures)
+    assert.equal(attempt.ok, failures === 1)
+    if (failures === 2) assert.match(JSON.stringify(attempt), /could not be confirmed/)
+    restore()
+    const turns = turnTaker(host.agents, host.emit)
+    turns.open('d', { content: textBlock('review this'), source: {
+      kind: SOURCE_KIND, role: 'request', exchangeId: 'sibling', senderSessionId: 'b', senderName: 'Writer',
+    } })
+    turns.end('d', 'sibling result')
+    await settled(() => callsOf(host.agents, 'b').some(([, message]) => message.source?.replyTo === 'sibling'))
+    const { parent } = await worksIn(host)
+    assert.equal(parent.open.includes('child'), failures === 2)
+    assert.equal(parent.results[0].abandonedDelivery === true, failures === 1)
+    assert.equal(parent.results.find(result => result.id === 'sibling').text, 'sibling result')
+    if (failures === 2) {
+      assert.equal((await host.call('abandon-work', { id: 'child' })).ok, true)
+      await settled(() => callsOf(host.agents, 'b').some(([, message]) => message.source?.replyTo === 'child'))
+    }
+    const notices = callsOf(host.agents, 'b').filter(([, message]) => message.source?.replyTo === 'child')
+    assert.equal(notices.length, 1)
+    assert.match(textOf(notices[0][1].content), /kept result/)
+  })
+}
+
+test('an accepted unread handoff is returned in status and cannot be given up', async t => {
+  const { start } = bench(t)
+  const { first, result } = await handedOn({ start }, LONG, strictSeed())
+  assert.match(first.rt.statusOf('b'), /whose results came back/)
+  assert.equal((await first.call('abandon-work', { id: result.source.replyTo })).ok, false)
+  assert.equal(callsOf(first.agents, 'b').length, 2)
+})
+
+test('startup settles a stopped handoff note into its recipient group session', async t => {
+  const { home, start } = bench(t)
+  const team = strictSeed()
+  team.rooms.r = { id: 'r', name: 'Ops', members: ['a', 'b'], mode: 'admin', admin: 'b', named: true,
+    sessions: { b: 'gb' }, log: [], seq: 0, seen: {} }
+  team.works = {
+    parent: { from: 'a', to: 'b', open: ['child'], results: [], at: 1 },
+    child: { from: 'b', to: 'c', fromRoom: 'r', parent: 'parent', open: [], results: [], at: 2 },
+  }
+  const args = { fromId: 'c', toId: 'b', sessionId: 'gb', text: 'group result', role: 'reply', exchangeId: 'reply',
+    work: 'parent', replyTo: 'child', handoffReply: true, handoffAt: 2, handoffText: 'group result', handoffRoomId: 'r' }
+  writeFileSync(join(home, 'inflight.json'), JSON.stringify({ turns: {}, queued: { gb: [{ args, at: 3 }] } }))
+  const host = await start(team)
+  await awaitRecovery(host)
+  assert.equal(callsOf(host.agents, 'b').length, 0)
+  const [[, reply]] = callsOf(host.agents, 'gb')
+  assert.equal(reply.source.exchangeId, 'reply')
+  assert.equal(reply.source.senderSessionId, 'c')
+  assert.match(textOf(reply.content), /group result/)
+  assert.equal(readWorks(home).child, undefined)
+})
+
+test('startup keeps the saved review receipt and recorded binding on a handoff reply', async t => {
+  const { home, start } = bench(t)
+  const team = strictSeed()
+  team.works = {
+    parent: { from: 'a', to: 'b', open: ['child'], results: [], at: 1 },
+    child: { from: 'b', to: 'c', parent: 'parent', open: [], results: [], at: 2 },
+  }
+  const reviewReply = { requestAt: 1, workAt: 2, request: 'plan', receipt: 'receipt' }
+  const args = { fromId: 'c', toId: 'b', text: 'review result', role: 'reply', exchangeId: 'reply',
+    work: 'parent', replyTo: 'child', handoffReply: true, handoffAt: 2, handoffText: 'review result',
+    reviewReceipt: 'receipt', reviewReply }
+  writeFileSync(join(home, 'inflight.json'), JSON.stringify({ turns: {}, queued: { b: [{ args, at: 3 }] } }))
+  const host = await start(team)
+  const reply = await recoveredReply(host)
+  assert.equal(reply.source.reviewReceipt, 'receipt')
+  assert.deepEqual(host.rt.unreadReviewReplies('b')[0]?.reviewReply, reviewReply)
+  assert.equal(readWorks(home).parent.results[0].reply.reviewReceipt, 'receipt')
 })
 
 test('handoff restart retains encrypted format 5 and its usable credential', async t => {

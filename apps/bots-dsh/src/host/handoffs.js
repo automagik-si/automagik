@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { stageVerdictOf } from '../shared/review-mark.js'
 import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
 import { headOf } from './text.js'
+import { refusal } from './refusal.js'
 
 const minutes = since => {
   const count = Math.floor((Date.now() - since) / 60_000)
@@ -23,6 +24,10 @@ export function install(rt) {
   // What came back, whole; state.json keeps the start of each.
   const whole = new Map()
   const liveReplies = new WeakSet()
+  const acceptedReplies = new WeakSet()
+  const givingUp = new WeakSet()
+  const activeGiveUps = new WeakMap()
+  const handoffGiveUp = id => activeGiveUps.get(works()[id])
   const save = (durable = false) => void rt.save(durable ? { durable } : undefined).catch(() => {})
   const nameOf = id => rt.botOf(id)?.name
 
@@ -127,18 +132,24 @@ export function install(rt) {
     save(true)
   }
 
+  function canSettleHandoff(id, reply) {
+    const work = works()[id]
+    const parent = works()[work?.parent]
+    return work !== undefined && parent?.open.includes(id) && parent.to === reply.toId
+      && work.from === reply.toId && work.to === reply.fromId
+      && (work.fromRoom === undefined || work.fromRoom === reply.roomId)
+  }
+
   // The answer to work `id` is on its way, with `result` from `name`. Returns the work
   // it goes on with. That work keeps waiting until a turn reads the answer (`taken`).
   function closeWork(id, name, text, extra = {}, { replyIntent } = {}) {
     const work = works()[id]
     if (work === undefined) return undefined
+    const reply = replyIntent && canSettleHandoff(id, replyIntent) ? replyIntent : undefined
     delete works()[id]
     // What it still waits for comes back to it alone.
     for (const child of Object.values(works())) if (child.parent === id) delete child.parent
     const above = works()[work.parent]
-    const reply = replyIntent && above?.open.includes(id) && above.to === replyIntent.toId
-      && work.from === replyIntent.toId && work.to === replyIntent.fromId && work.fromRoom === replyIntent.roomId
-      ? replyIntent : undefined
     if (above !== undefined) {
       // The whole result goes into a file of its own before the team file names it.
       const file = keepResult(id, text)
@@ -163,13 +174,48 @@ export function install(rt) {
     return result
   }
 
-  function pendingHandoffs() {
+  function handoffAccepted(parentId, id, exchangeId) {
+    const result = pendingHandoff(parentId, id, exchangeId)
+    if (result) acceptedReplies.add(result)
+  }
+  const handoffCanSend = (parentId, id, exchangeId) => {
+    const result = pendingHandoff(parentId, id, exchangeId)
+    return result !== undefined && !givingUp.has(result) && !acceptedReplies.has(result)
+  }
+
+  async function saveHandoffChange(change, current, generation) {
+    const check = () => {
+      if (!rt.sameTeam(generation) || !current()) throw new Error('The hand-off changed before it was saved.')
+    }
+    const write = () => rt.saveCopy(copy => { check(); change(copy) }, {
+      durable: true, fenceUnconfirmed: true, beforeCommit: check, afterWrite: () => change(state),
+    })
+    try {
+      try { return await write() === true } catch (error) {
+        if (error?.code !== 'ENOSPC' || !rt.sameTeam(generation) || !current()) throw error
+        return await write() === true
+      }
+    } catch (error) {
+      rt.warn('omni-ui: hand-off change could not be saved: %s', error)
+      return false
+    }
+  }
+
+  function failHandoffReply(parentId, id, exchangeId, prefix, generation) {
+    return saveHandoffChange(team => {
+      const result = team.works[parentId].results.find(item => item.id === id)
+      result.failed = true
+      result.reply.failure = prefix
+    }, () => handoffCanSend(parentId, id, exchangeId), generation)
+  }
+
+  function pendingHandoffs(settled) {
     const pending = []
     for (const [parentId, parent] of Object.entries(works())) {
       if (!Array.isArray(parent?.results)) continue
       for (const result of parent.results) {
         const reply = result?.reply
-        if (typeof reply?.exchangeId !== 'string' || liveReplies.has(result) || !pendingHandoff(parentId, result.id, reply.exchangeId)) continue
+        if (typeof reply?.exchangeId !== 'string' || (liveReplies.has(result) && !settled.has(reply.exchangeId)) || !pendingHandoff(parentId, result.id, reply.exchangeId)) continue
         if (rt.botOf(reply.toId) === undefined) continue
         const sessionId = reply.roomId === undefined ? rt.chatOf(reply.toId) : rt.roomOf(reply.roomId)?.sessions?.[reply.toId]
         if (sessionId === undefined) continue
@@ -177,7 +223,9 @@ export function install(rt) {
         const text = kept.whole ? kept.text : `${kept.text}\n[cut; ${result.length} characters in all, the rest was not kept]`
         pending.push({ sessionId, previousSessionId: reply.sessionId, args: {
           exchangeId: reply.exchangeId, toId: reply.toId, fromId: reply.fromId, fromName: result.name,
-          text, role: 'reply', work: parentId, replyTo: result.id, handoffReply: true,
+          text: (reply.failure ?? '') + text, role: 'reply', work: parentId, replyTo: result.id, handoffReply: true,
+          ...(reply.failure ? { handoffFailure: true } : {}), ...(reply.reviewReceipt ? { reviewReceipt: reply.reviewReceipt } : {}),
+          ...(reply.roomId === undefined ? {} : { sessionId }),
         } })
       }
     }
@@ -355,11 +403,11 @@ export function install(rt) {
 
   // The works their Bots wait on, outside a turn that does them (`busy`): each with what
   // it handed on that has not come back yet. One that came back waits only to be read.
-  const held = busy => Object.entries(works())
+  const held = (busy, includeReturned = false) => Object.entries(works())
     .filter(([id, work]) => work.to !== undefined && work.open.length > 0 && !busy.has(id))
     .map(([id, work]) => ({ id, work, out: work.open.map(childId => {
       const result = work.results?.find(item => item.id === childId)
-      return { id: childId, work: works()[childId] ?? (result ? { to: result.reply?.fromId, name: result.name } : undefined) }
+      return { id: childId, work: works()[childId] ?? (includeReturned && result && !acceptedReplies.has(result) ? { to: result.reply?.fromId, name: result.name } : undefined) }
     }).filter(child => child.work !== undefined) }))
   const busyWith = sessionIds => new Set(sessionIds.map(sessionId => rt.live.get(sessionId)).filter(entry => entry?.turn !== undefined).map(entry => workOf(entry.info)).filter(Boolean))
 
@@ -367,7 +415,7 @@ export function install(rt) {
   function waitingView() {
     const view = {}
     const add = (list, id) => { if (id !== undefined && !list.includes(id)) list.push(id) }
-    for (const { work, out } of held(busyWith([...rt.live.keys()]))) {
+    for (const { work, out } of held(busyWith([...rt.live.keys()]), true)) {
       if (out.length === 0) continue
       const entry = view[work.to] ??= { bots: [], rooms: [], for: [], waits: [] }
       for (const { id, work: child } of out) {
@@ -384,14 +432,13 @@ export function install(rt) {
   // newest are kept.
   const ABANDONED_KEPT = 100
   const abandonedWorks = () => (state.abandonedWorks ??= {})
-  function rememberAbandoned(id, entry) {
-    const map = abandonedWorks()
+  function rememberAbandoned(team, id, entry) {
+    const map = team.abandonedWorks ??= {}
     map[id] = entry
     const ids = Object.keys(map)
     if (ids.length > ABANDONED_KEPT) {
       for (const old of ids.sort((a, b) => (map[a].at ?? 0) - (map[b].at ?? 0)).slice(0, ids.length - ABANDONED_KEPT)) delete map[old]
     }
-    save()
   }
   // The abandoned wait a late reply is for, if any. One reply only: the note is used up.
   function takeAbandoned(id) {
@@ -410,59 +457,99 @@ export function install(rt) {
   // Giving up one wait: the sub-work closes with an explicit result that says no reply
   // came back, so the work above it goes on. Only this branch settles; the parent's
   // other open works stay. `gone` is the startup sweep, whose target no longer exists.
-  function abandonWork(id, reason = 'user') {
+  async function abandonWork(id, reason = 'user') {
     const work = works()[id]
     const parent = work?.parent === undefined ? undefined : works()[work.parent]
     if (work === undefined) return abandonReturnedWork(id)
-    if (parent === undefined || !parent.open.includes(id)) return false
+    if (parent === undefined || !parent.open.includes(id) || givingUp.has(work)) return false
+    const generation = rt.teamGeneration()
+    if (!rt.sameTeam(generation)) return false
     const target = labelOfWork(work)
     const name = rt.botOf(work.to)?.name ?? work.name ?? (work.room !== undefined ? rt.roomOf(work.room)?.name : undefined) ?? 'the other Bot'
     const text = reason === 'gone'
       ? cap(target) + ' is no longer on the team, so no reply can come back for the work handed to it. The user gave up waiting for that answer: this counts as its result. Go on with the work you were given, and say plainly that this answer is missing.'
       : 'No reply came back from ' + target + ', and the user gave up waiting for it. This counts as its result: go on with the work you were given, and say plainly that this answer is missing.'
-    rememberAbandoned(id, { at: Date.now(), from: work.from, to: work.to, room: work.room, parent: work.parent, name, reason, ...(parent.to !== undefined ? { waiting: parent.to } : {}) })
-    closeWork(id, name, text, { abandoned: true, abandonedAt: Date.now(), abandonedReason: reason })
-    // The wait is over now, not when the Bot next reads the result.
-    parent.open = parent.open.filter(other => other !== id)
-    save(true)
+    const at = Date.now()
+    const current = () => works()[id] === work && works()[work.parent] === parent && parent.open.includes(id)
+    const marker = { at, from: work.from, to: work.to, room: work.room, parent: work.parent, name, reason,
+      ...(parent.to !== undefined ? { waiting: parent.to } : {}) }
+    const waitingReply = rt.handoffNoteForWork?.(id, work.at)
+    const answer = waitingReply?.handoffText
+    const file = answer === undefined ? undefined : keepResult(id, answer)
+    const result = { id, name, text: headOf(answer ?? text, TEXT_KEPT), at, abandoned: true, abandonedAt: at, abandonedReason: reason,
+      ...(answer === undefined ? {} : { abandonedDelivery: true, ...(file ? { file } : {}),
+        ...(answer.length > TEXT_KEPT ? { length: answer.length } : {}) }) }
+    givingUp.add(work)
+    const decision = saveHandoffChange(team => {
+      const above = team.works[work.parent]
+      delete team.works[id]
+      for (const child of Object.values(team.works)) if (child.parent === id) delete child.parent
+      above.open = above.open.filter(other => other !== id)
+      above.results.push({ ...result })
+      rememberAbandoned(team, id, marker)
+    }, current, generation)
+    activeGiveUps.set(work, decision)
+    let saved
+    try {
+      saved = await decision
+    } finally {
+      activeGiveUps.delete(work)
+      givingUp.delete(work)
+    }
+    if (!saved) throw refusal('Giving up that wait could not be confirmed.', { code: 'bot/save-refused' })
+    if (answer !== undefined) whole.set(id, answer)
+    if (waitingReply) rt.forgetDelivery?.(waitingReply.exchangeId)
+    for (const result of work.results ?? []) {
+      whole.delete(result.id)
+      dropResult(result.file)
+    }
     // The Bot that waited goes on with its work now, the same way a reply brings it back.
     const waitingBot = parent.to
     if (waitingBot !== undefined && rt.botOf(waitingBot) !== undefined) {
-      const said = reason === 'gone'
-        ? target + ' is no longer on the team, so the work you handed it has no answer. The user gave up waiting for it; this is its result. Go on with the work you were given.'
+      const said = answer !== undefined ? `The user gave up waiting for the reply to arrive. The saved result follows:\n${answer}`
+        : reason === 'gone' ? target + ' is no longer on the team, so the work you handed it has no answer. The user gave up waiting for it; this is its result. Go on with the work you were given.'
         : 'No reply came back from ' + target + ', and the user gave up waiting for it. This is its result: go on with the work you were given.'
       void rt.deliver({
         fromId: work.to !== undefined && rt.botOf(work.to) !== undefined ? work.to : undefined,
         fromName: name, toId: waitingBot, text: said, role: 'reply', replyTo: id,
-        exchangeId: randomUUID(), work: work.parent, abandoned: true, recordExchange: false,
-      }).catch(error => rt.warn('omni-ui: giving up the wait for %s was not delivered: %s', waitingBot, error))
+        exchangeId: randomUUID(), work: work.parent, ...(answer === undefined ? { abandoned: true } : { abandonedHandoffNotice: true }), recordExchange: false,
+      }, { shouldSend: () => rt.sameTeam(generation) }).catch(error => rt.warn('omni-ui: giving up the wait for %s was not delivered: %s', waitingBot, error))
     }
     return true
   }
 
   // Older writers could save a returned result without the reply that wakes
   // its recipient. Keep what was returned and explicitly release that wait.
-  function abandonReturnedWork(id) {
-    const generation = rt.teamGeneration?.()
-    if (!writes() || rt.sameTeam?.(generation) === false) return false
+  async function abandonReturnedWork(id) {
+    const generation = rt.teamGeneration()
+    if (!rt.sameTeam(generation)) return false
     for (const [parentId, parent] of Object.entries(works())) {
       if (!parent.open.includes(id) || rt.botOf(parent.to) === undefined) continue
       const result = parent.results?.find(item => item.id === id)
-      if (!result) continue
+      if (!result || acceptedReplies.has(result) || givingUp.has(result)) continue
+      givingUp.add(result)
+      const current = () => works()[parentId] === parent && parent.open.includes(id)
+        && parent.results.includes(result) && !acceptedReplies.has(result)
+      let saved
+      try {
+        saved = await saveHandoffChange(team => {
+          const above = team.works[parentId]
+          above.results.find(item => item.id === id).abandonedDelivery = true
+          above.open = above.open.filter(other => other !== id)
+        }, current, generation)
+      } finally { givingUp.delete(result) }
+      if (!saved) throw refusal('Giving up that wait could not be confirmed.', { code: 'bot/save-refused' })
       const reply = result.reply
-      result.abandonedDelivery = true
-      parent.open = parent.open.filter(other => other !== id)
       if (reply) rt.forgetDelivery?.(reply.exchangeId)
-      const canSend = () => rt.sameTeam?.(generation) !== false
-      void rt.save({ durable: true, required: true, fenceUnconfirmed: true }).then(saved => {
-        if (saved !== true || !canSend()) return
-        return rt.deliver({
-          fromId: reply?.fromId, fromName: result.name, toId: parent.to,
-          ...(reply?.roomId ? { sessionId: rt.roomOf(reply.roomId)?.sessions?.[parent.to] } : {}),
-          text: 'The user gave up waiting for this reply to arrive. Its saved result is still part of your work; go on with the work you were given.',
-          role: 'reply', replyTo: id, work: parentId, abandoned: true, recordExchange: false,
-        }, { shouldSend: canSend })
-      }).catch(error => rt.warn('omni-ui: giving up the returned hand-off failed: %s', error))
+      const kept = resultText(result)
+      const text = kept.whole ? kept.text : `${kept.text}\n[cut; ${result.length} characters in all, the rest was not kept]`
+      void rt.deliver({
+        fromId: reply?.fromId, fromName: result.name, toId: parent.to,
+        ...(reply?.roomId ? { sessionId: rt.roomOf(reply.roomId)?.sessions?.[parent.to] } : {}),
+        text: `The user gave up waiting for this reply to arrive. Go on with the work you were given. The saved result follows:\n${text}`,
+        role: 'reply', replyTo: id, work: parentId, recordExchange: false, abandonedHandoffNotice: true,
+      }, { shouldSend: () => rt.sameTeam(generation) })
+        .catch(error => rt.warn('omni-ui: giving up the returned hand-off failed: %s', error))
       return true
     }
     return false
@@ -483,7 +570,7 @@ export function install(rt) {
       const gone = work.room !== undefined ? rt.roomOf(work.room) === undefined
         : work.to !== undefined ? rt.botOf(work.to) === undefined
           : false
-      if (gone) abandonWork(id, 'gone')
+      if (gone) void abandonWork(id, 'gone').catch(error => rt.warn('omni-ui: lost wait not settled: %s', error))
     }
   }
   // A host without a context (the narrow tests) has no startup to reconcile. The sweep
@@ -540,7 +627,10 @@ export function install(rt) {
       if (work.to !== botId) continue
       const forName = nameOf(work.from) ? `, for ${nameOf(work.from)}` : ''
       const on = [...new Set(out.map(({ work: child }) => (child.room ? `group "${rt.roomOf(child.room)?.name ?? 'a group'}"` : child.name ?? nameOf(child.to) ?? 'a teammate')))]
-      lines.push(on.length > 0 ? `waiting for ${on.join(' and ')} to hand back work${forName}` : `about to go on with work${forName}, whose results came back`)
+      const awaitingDelivery = work.results?.some(result => result.reply && work.open.includes(result.id) && !acceptedReplies.has(result))
+      if (on.length > 0) lines.push(`waiting for ${on.join(' and ')} to hand back work${forName}`)
+      else if (awaitingDelivery) lines.push(`waiting for a returned reply to reach this Bot${forName}`)
+      else lines.push(`about to go on with work${forName}, whose results came back`)
     }
     if (lines.length === 0) lines.push('idle')
     if (state.questions?.[chat] !== undefined) lines.push('a question card in its own chat waits for the user\'s answer')
@@ -554,5 +644,5 @@ export function install(rt) {
     return lines.join('; ')
   }
 
-  Object.assign(rt, { workOf, openWork, closeWork, pendingHandoff, pendingHandoffs, abandonedHandoffDelivery, dropWork, takenWork: taken, lateWork, answerMissed, ownsWork: owns, waitsWork: waits, holdWork: hold, workAsker: askedBy, workReply, answerText, upstreamOf, sameWork, forgetBotWork: forgetBot, statusOf, waitingView, settleSubWork, subWorkRun, nameSubWork, abandonWork, abandonedWork: takeAbandoned })
+  Object.assign(rt, { workOf, openWork, closeWork, canSettleHandoff, handoffGiveUp, pendingHandoff, handoffAccepted, handoffCanSend, failHandoffReply, pendingHandoffs, abandonedHandoffDelivery, dropWork, takenWork: taken, lateWork, answerMissed, ownsWork: owns, waitsWork: waits, holdWork: hold, workAsker: askedBy, workReply, answerText, upstreamOf, sameWork, forgetBotWork: forgetBot, statusOf, waitingView, settleSubWork, subWorkRun, nameSubWork, abandonWork, abandonedWork: takeAbandoned })
 }

@@ -170,6 +170,7 @@ export function install(rt) {
         if (typeof agent.inject === 'function' && index < remaining.length - 1) agent.inject(input)
         else agent.followup(input)
         item.acceptedBy = target
+        item.onAccepted?.()
       }
       await ctx.sessions.flush(agent.session)
       for (const item of remaining) item.delivered(target)
@@ -181,7 +182,7 @@ export function install(rt) {
       else if (!queue.waiting) scheduleReplies(key)
     }
   }
-  const queueReply = (sessionId, toId, work, message, shouldSend) => {
+  const queueReply = (sessionId, toId, work, message, shouldSend, onAccepted) => {
     const key = replyKey(toId, rt.groupOwners?.get?.(sessionId)?.roomId, work)
     let queue = replyQueues.get(key)
     if (queue === undefined) replyQueues.set(key, queue = { sessionId, toId, work, items: [], timer: undefined, running: false, waiting: false })
@@ -194,7 +195,7 @@ export function install(rt) {
       shouldSend,
       sessionId,
       agent: undefined,
-      acceptedBy: undefined,
+      acceptedBy: undefined, onAccepted,
       ready: new Promise((resolve, reject) => { markReady = resolve; markUnready = reject }),
       sent: new Promise((resolve, reject) => { markDelivered = resolve; markFailed = reject }),
       made: () => markReady(),
@@ -238,7 +239,7 @@ export function install(rt) {
   // one its recipient had not read, under that one's exchange. `uploads`: the person's
   // uploads of a group turn, for a member over ACP.
   // `onReplyRecorded` runs at the ledger append and can return a callback for pre-inbox loss.
-  async function deliver({ fromId, fromName: senderName, toId, sessionId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer = false, deferred = false, resumed = false, resumedByUpdate = false, retried = false, resent = false, merged = false, noReply = false, joined, abandoned = false, recordExchange = true, askedBy, fromRoomId, images = [], forwarded = false, files = [], uploads = [], skillRequests, skillRoom, skillRoomBlocks, length, work, taskSessionId, reviewReceipt, consumedResult, resultReview }, { enqueue, shouldSend, made, onReplyRecorded, closeReviewWork, confirmHandoff } = {}) {
+  async function deliver({ fromId, fromName: senderName, toId, sessionId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer = false, deferred = false, resumed = false, resumedByUpdate = false, retried = false, resent = false, merged = false, noReply = false, joined, abandoned = false, recordExchange = true, askedBy, fromRoomId, images = [], forwarded = false, files = [], uploads = [], skillRequests, skillRoom, skillRoomBlocks, length, work, taskSessionId, reviewReceipt, consumedResult, resultReview }, { enqueue, shouldSend, made, onReplyRecorded, closeReviewWork, confirmHandoff, onHandoffAccepted } = {}) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw new Error(`Unknown Bot ${toId}`)
@@ -299,7 +300,7 @@ export function install(rt) {
     // A reply joins its recipient's batch before anything is awaited, so every reply one
     // finished turn produces lands in the same batch and one turn reads them all.
     const queued = role === 'reply' && !steer && enqueue === undefined
-      ? queueReply(targetSessionId, toId, work, message, shouldSend) : undefined
+      ? queueReply(targetSessionId, toId, work, message, shouldSend, onHandoffAccepted) : undefined
     let lost
     try {
       if (confirmHandoff !== undefined && !await confirmHandoff()) {
@@ -340,7 +341,7 @@ export function install(rt) {
         await ctx.sessions.flush(agent.session)
       }
     } catch (error) {
-      if (queued?.acceptedBy === undefined || (lost === undefined && reviewReceipt === undefined)) {
+      if (queued?.acceptedBy === undefined || (lost === undefined && reviewReceipt === undefined && onHandoffAccepted === undefined)) {
         queued?.fail(error)
         lost?.()
         throw error

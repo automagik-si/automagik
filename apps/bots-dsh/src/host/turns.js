@@ -152,55 +152,66 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
   if (durableResult) closingReviews.add(answered)
   const generation = rt.teamGeneration?.()
   let closed = false
-  let handoff
   const replyIntent = { exchangeId, fromId, toId: source.senderSessionId, sessionId: back ?? rt.chatOf?.(source.senderSessionId),
-    ...(back !== undefined ? { roomId: source.senderRoomId } : {}) }
+    ...(back !== undefined ? { roomId: source.senderRoomId } : {}), ...(reviewReceipt ? { reviewReceipt } : {}) }
+  const managed = !durableResult && rt.canSettleHandoff?.(source.exchangeId, replyIntent)
   const close = () => {
     if (durableResult && (rt.sameTeam?.(generation) === false || rt.state?.works?.[source.exchangeId] !== answered)) {
       throw new Error('The reviewer work changed before its reply was saved.')
     }
-    let parent
-    if (durableResult) parent = rt.closeWork?.(source.exchangeId, name, text)
-    else {
-      handoff = rt.closeWork?.(source.exchangeId, name, text, undefined, { replyIntent })
-      parent = handoff?.parent
-    }
+    const result = rt.closeWork?.(source.exchangeId, name, text)
     closed = true
-    return parent
+    return result
   }
-  const work = durableResult ? answered.parent : close()
-  // A reply that arrives after the user gave up the wait is a late answer: it closes
-  // nothing, opens nothing, and says on it that the wait was already over.
+  const work = durableResult || managed ? answered.parent : close()
   const late = !durableResult && work === undefined ? rt.abandonedWork?.(source.exchangeId) : undefined
   const marker = late === undefined ? '' : LATE_ANSWER
   const body = marker === '' ? (long?.text ?? text) : `${marker}${long?.text ?? text}`
   const length = long === undefined ? undefined : late === undefined ? long.length : (long.length ?? text.length) + marker.length
-  // Keep the reply in its original batch, but wait until its handed-on result
-  // is durable before the recipient can act on it.
-  const handoffSaved = handoff?.saved?.catch(error => {
-    rt.warn('omni-ui: could not save the handed-on result: %s', error)
-    return false
-  })
-  const stillPending = () => rt.pendingHandoff?.(work, source.exchangeId, exchangeId) !== undefined
-  const canSend = handoffSaved === undefined ? shouldSend
-    : (...args) => rt.sameTeam?.(generation) !== false && stillPending() && shouldSend?.(...args) !== false
-  void rt.deliver({
-    fromId,
-    toId: source.senderSessionId,
+  const args = {
+    fromId, toId: source.senderSessionId,
     ...(back ? { sessionId: back } : {}),
     text: body,
     ...(length === undefined ? {} : { files: long.files, length }),
-    role: 'reply',
-    replyTo: source.exchangeId,
-    exchangeId,
+    role: 'reply', replyTo: source.exchangeId, exchangeId,
     ...(reviewReceipt ? { reviewReceipt } : {}),
     ...(work ? { work } : {}),
-    ...(handoffSaved === undefined ? {} : { handoffReply: true }),
-  }, { shouldSend: canSend, onReplyRecorded, ...(handoffSaved === undefined ? {} : { confirmHandoff: async () => await handoffSaved && stillPending() }), ...(durableResult ? { closeReviewWork: close } : {}) }).then(sent => {
+    ...(managed ? { handoffReply: true, handoffAt: answered.at, handoffText: text,
+      ...(back ? { handoffRoomId: source.senderRoomId } : {}) } : {}),
+  }
+  // Register the recoverable note before the team write so orderly stop can
+  // drain it even when the strict writer refuses to close the work.
+  if (managed) closingReviews.add(answered)
+  const confirmed = managed ? rt.noteHandoffReply(args, generation).then(async noted => {
+    if (!noted) return false
+    const givingUp = rt.handoffGiveUp(source.exchangeId)
+    if (givingUp !== undefined) await givingUp
+    if (rt.sameTeam?.(generation) !== true || rt.state.works[source.exchangeId] !== answered
+      || !rt.canSettleHandoff(source.exchangeId, replyIntent)) return false
+    return await rt.closeWork(source.exchangeId, name, text, undefined, { replyIntent })?.saved === true
+  }).catch(error => {
+    rt.warn('omni-ui: could not save the handed-on result: %s', error)
+    return false
+  }) : undefined
+  const stillPending = () => rt.handoffCanSend(work, source.exchangeId, exchangeId)
+  const canSend = confirmed === undefined ? shouldSend
+    : (...values) => rt.sameTeam?.(generation) !== false && stillPending() && shouldSend?.(...values) !== false
+  void rt.deliver(args, { shouldSend: canSend, onReplyRecorded,
+    ...(managed ? { confirmHandoff: async () => await confirmed && stillPending(),
+      onHandoffAccepted: () => rt.handoffAccepted(work, source.exchangeId, exchangeId) } : {}),
+    ...(durableResult ? { closeReviewWork: close } : {}) }).then(sent => {
     if (sent === undefined && durableResult && !closed) closingReviews.delete(answered)
   }).catch(async (error) => {
-    if (handoffSaved !== undefined) {
-      rt.warn('omni-ui: handed-on reply remains pending: %s', error)
+    if (managed) {
+      if (!await confirmed || canSend?.() === false) return
+      const prefix = `${name} could not send its reply to you (${failureLine(turnFailure(error))}); what it had answered:\n`
+      if (!await rt.failHandoffReply(work, source.exchangeId, exchangeId, prefix, generation)) return
+      const notice = { ...args, text: prefix + body, handoffFailure: true,
+        ...(length === undefined ? {} : { length: prefix.length + length }) }
+      if (!await rt.noteHandoffReply(notice, generation)) return
+      void rt.deliver(notice, { shouldSend: canSend,
+        onHandoffAccepted: () => rt.handoffAccepted(work, source.exchangeId, exchangeId) })
+        .catch(again => rt.warn('omni-ui: reply failure notice not delivered: %s', again))
       return
     }
     if (durableResult && !closed) closingReviews.delete(answered)
@@ -225,7 +236,7 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
       ...(reviewReceipt ? { reviewReceipt } : {}),
       ...(work ? { work } : {}),
     }, { shouldSend: canSend, ...(reviewReceipt ? { onReplyRecorded } : {}) }).catch(again => rt.warn('omni-ui: reply failure notice not delivered: %s', again))
-  })
+  }).finally(() => { if (managed) closingReviews.delete(answered) })
 }
 
 // A turn that cannot answer joined requests hands room calls back separately and Bot requests as one batch.

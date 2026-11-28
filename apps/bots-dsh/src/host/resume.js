@@ -566,12 +566,13 @@ export function install(rt) {
     }
   }
 
-  const noteDelivery = (sessionId, args) => {
+  const noteDelivery = (sessionId, args, replace = false) => {
     const list = queued[sessionId] ?? []
     const existing = list.find(item => item.args.exchangeId === args.exchangeId)
-    if (existing !== undefined && args.resumeMessageId === undefined) return
+    if (existing !== undefined && args.resumeMessageId === undefined && !replace) return
     // Note it before sending: a turn may take it up before the send returns.
-    const item = { at: Date.now(), args }
+    const item = { at: Date.now(), args: replace && existing?.args.reviewReply
+      ? { ...args, reviewReply: existing.args.reviewReply } : args }
     if (notesFenced()) {
       localNotes.set(args.exchangeId, { sessionId, item })
     }
@@ -579,6 +580,13 @@ export function install(rt) {
       : list.map(previous => previous === existing ? item : previous) }
     persist()
   }
+  rt.noteHandoffReply = async (args, generation) => {
+    if (stopped || notesFenced() || !rt.sameTeam(generation)) return false
+    noteDelivery(args.sessionId ?? rt.chatOf(args.toId), args, args.handoffFailure === true)
+    return rt.flushUpdateNotes()
+  }
+  rt.handoffNoteForWork = (id, at) => Object.values(queued).flat().find(item =>
+    item?.args?.handoffReply === true && item.args.replyTo === id && item.args.handoffAt === at)?.args
   rt.noteConsumedReviewResult = (id, consumedResult) => {
     const entry = rt.live.get(id)
     const turn = entry?.adoptedTurn ?? entry?.turn
@@ -686,16 +694,15 @@ export function install(rt) {
         const confirm = options.confirmHandoff
         options = { ...options, confirmHandoff: async () => {
           if (!await confirm() || !rt.sameTeam(handoffGeneration)) return false
-          noteDelivery(sessionId, noted)
           return true
         } }
       } else noteDelivery(sessionId, noted)
       const sent = await deliver(noted, options)
-      if (noted.reviewReceipt !== undefined && sent === undefined) rt.retireReviewReply?.(noted.toId, noted.exchangeId)
+      if (noted.handoffReply !== true && noted.reviewReceipt !== undefined && sent === undefined) rt.retireReviewReply?.(noted.toId, noted.exchangeId)
       return sent
     } catch (error) {
       // A designated review reply that definitively failed has no input to recover.
-      if (noted.reviewReceipt !== undefined) rt.retireReviewReply?.(noted.toId, noted.exchangeId)
+      if (noted.handoffReply !== true && noted.reviewReceipt !== undefined) rt.retireReviewReply?.(noted.toId, noted.exchangeId)
       else if (rt.botOf(noted.toId) === undefined) forgetQueued(noted.exchangeId)
       throw error
     } finally {
@@ -1046,11 +1053,13 @@ export function install(rt) {
   }
 
   const handoffApplies = args => {
-    if (args.abandoned === true) return true
+    if (args.abandoned === true || args.abandonedHandoffNotice === true) return true
     if (rt.abandonedHandoffDelivery?.(args.work, args.replyTo)) return false
     if (args.handoffReply !== true) return true
     const reply = rt.pendingHandoff?.(args.work, args.replyTo, args.exchangeId)?.reply
     return reply !== undefined && reply.toId === args.toId && reply.fromId === args.fromId
+      && Boolean(reply.failure) === (args.handoffFailure === true)
+      && rt.handoffCanSend(args.work, args.replyTo, args.exchangeId)
   }
 
   const waitingFor = agent => new Set([...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
@@ -1105,9 +1114,11 @@ export function install(rt) {
             deliveredTo = destination
             return sendable(agent, agent.session, item, destination)
           },
+          ...(item.args.handoffReply === true ? { onHandoffAccepted: () =>
+            rt.handoffAccepted(item.args.work, item.args.replyTo, item.args.exchangeId) } : {}),
         })
       } catch (error) {
-        if (item.args.reviewReply && ownsTeam()) rt.retireReviewReply?.(item.args.toId, item.args.exchangeId)
+        if (item.args.handoffReply !== true && item.args.reviewReply && ownsTeam()) rt.retireReviewReply?.(item.args.toId, item.args.exchangeId)
         throw error
       }
       if (sent !== undefined) {
@@ -1564,9 +1575,35 @@ export function install(rt) {
     // A handed-on result and its exchange ID commit together. Reconstruct the
     // same queued reply if publication outlived the inflight note. Consult the
     // recipient's log before replaying even when the state missed its ack.
-    const handoffs = takeover ? [] : rt.pendingHandoffs?.() ?? []
-    const histories = new Map()
     const blockedHandoffs = new Set()
+    const settledHandoffs = new Set()
+    if (!takeover) for (const list of Object.values(interrupted.queued)) {
+      if (!Array.isArray(list)) continue
+      for (const { args } of list.filter(Boolean)) {
+        if (args?.handoffReply !== true || args.handoffFailure === true) continue
+        const child = rt.state.works?.[args.replyTo]
+        if (!child || child.parent !== args.work || child.at !== args.handoffAt
+          || typeof args.handoffText !== 'string') continue
+        const reply = { exchangeId: args.exchangeId, fromId: args.fromId, toId: args.toId,
+          sessionId: args.sessionId ?? rt.chatOf(args.toId),
+          ...(args.handoffRoomId ? { roomId: args.handoffRoomId } : {}),
+          ...(args.reviewReceipt ? { reviewReceipt: args.reviewReceipt } : {}) }
+        const givingUp = rt.handoffGiveUp?.(args.replyTo)
+        if (givingUp !== undefined) await givingUp
+        if (!ownsTeam() || !rt.canSettleHandoff?.(args.replyTo, reply)) continue
+        const closed = rt.closeWork(args.replyTo, rt.botOf(args.fromId)?.name ?? 'The other Bot', args.handoffText, undefined, { replyIntent: reply })
+        try {
+          if (await closed?.saved === true && ownsTeam()) settledHandoffs.add(args.exchangeId)
+          else blockedHandoffs.add(args.exchangeId)
+        } catch (error) {
+          blockedHandoffs.add(args.exchangeId)
+          rt.warn('omni-ui: handed-on result could not be recovered: %s', error)
+        }
+      }
+    }
+    const handoffs = takeover ? [] : rt.pendingHandoffs?.(settledHandoffs) ?? []
+    const histories = new Map()
+    const replacedHandoffs = new Set()
     for (const { sessionId, previousSessionId, args } of handoffs) {
       const past = previousSessionId && rt.pastOwners.get(previousSessionId)
       const ids = past?.botId === args.toId && previousSessionId !== sessionId
@@ -1585,7 +1622,12 @@ export function install(rt) {
         forgetQueued(args.exchangeId)
         continue
       }
-      if (handoffApplies(args)) noteDelivery(sessionId, args)
+      if (handoffApplies(args)) {
+        const previous = queued[sessionId]?.find(item => item?.args?.exchangeId === args.exchangeId)?.args
+        const replace = previous !== undefined && Boolean(previous.handoffFailure) !== Boolean(args.handoffFailure)
+        if (replace) replacedHandoffs.add(args.exchangeId)
+        noteDelivery(sessionId, args, replace)
+      }
     }
     const { turns: previous, queued: dropped, cut: cutBefore, readable } = interrupted
     const heldBefore = held
@@ -1631,7 +1673,7 @@ export function install(rt) {
     }
     const deliveries = takeover ? {} : { ...dropped }
     for (const [id, list] of Object.entries(deliveries)) {
-      if (Array.isArray(list)) deliveries[id] = list.filter(item => !blockedHandoffs.has(item?.args?.exchangeId))
+      if (Array.isArray(list)) deliveries[id] = list.filter(item => !blockedHandoffs.has(item?.args?.exchangeId) && !replacedHandoffs.has(item?.args?.exchangeId))
     }
     for (const { sessionId, args } of handoffs) {
       if (blockedHandoffs.has(args.exchangeId) || !handoffApplies(args)) continue
