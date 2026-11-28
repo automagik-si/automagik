@@ -76,13 +76,24 @@ async function fakeForge(fs) {
       const repo = { defaultBranchRef: { name: "dev" } };
       const data = { viewer: { login: "viewer" }, repo };
       const open = fixture.prs.filter((pr) => pr.state === "OPEN");
-      const page = (items, args) => {
+      const page = (items, args, limit = 50) => {
         const cursor = /after:("[^"]+")/.exec(args)?.[1];
         const offset = cursor ? Number(JSON.parse(cursor)) : 0;
-        const end = offset + 50;
+        const end = offset + limit;
         return { nodes: items.slice(offset, end),
           pageInfo: { hasNextPage: items.length > end, endCursor: String(end) } };
       };
+      const activityPage = (connection, args) => {
+        const items = connection?.nodes ?? [];
+        const cursor = /before:("[^"]+")/.exec(args)?.[1];
+        const end = cursor ? Number(JSON.parse(cursor)) : items.length;
+        const start = Math.max(0, end - Number(/last:(\d+)/.exec(args)[1]));
+        return { nodes: items.slice(start, end),
+          pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) } };
+      };
+      const full = (pr) => pr && { ...pr,
+        comments: activityPage(pr.comments, "last:5"),
+        reviews: activityPage(pr.reviews, "last:5") };
       const unscoped = /open:pullRequests\(first:50, states:OPEN([^)]*)\)/.exec(query);
       if (unscoped) repo.open = page(open, unscoped[1]);
       const search = /own:search\(type:ISSUE,query:("[^"]+"),first:50([^)]*)\)/.exec(query);
@@ -90,23 +101,33 @@ async function fakeForge(fs) {
         if (JSON.parse(search[1]) !== "is:pr is:open author:@me repo:example/project") {
           throw new Error("Expected a repository search scoped to the signed-in account");
         }
-        data.own = page(open.filter((pr) => pr.author?.login === "viewer"), search[2]);
+        data.own = page(open.filter((pr) => pr.author?.login === "viewer").map(full), search[2]);
       }
-      for (const [, n] of query.matchAll(/(\d+):pullRequest\(number:\d+\)/g)) {
-        repo[`p${n}`] = fixture.prs.find((pr) => pr.number === Number(n)) ?? null;
+      for (const [, n, fields] of query.matchAll(
+        /p(\d+):pullRequest\(number:\d+\) \{([^]*?)(?=p\d+:pullRequest|$)/g,
+      )) {
+        const item = fixture.prs.find((pr) => pr.number === Number(n));
+        if (!item || fields.includes("...WatchPr")) repo[`p${n}`] = full(item) ?? null;
+        else {
+          repo[`p${n}`] = Object.fromEntries([...fields.matchAll(
+            /(comments|reviews)\(([^)]*)\)/g,
+          )].map(([, key, args]) => [key, activityPage(item[key], args)]));
+        }
       }
-      const heads = /(w\d+):pullRequests\(first:(\d+), headRefName:(".*?"),/g;
-      for (const [, key, limit, branch] of query.matchAll(heads)) {
+      const heads = /(w\d+):pullRequests\(first:(\d+),\s+headRefName:(".*?"),([^]*?)\) \{/g;
+      for (const [, key, limit, branch, args] of query.matchAll(heads)) {
         if (!query.includes("headRefName headRefOid isCrossRepository }")) {
           throw new Error("Missing PR head SHA");
         }
         const matches = fixture.prs.filter((pr) => pr.headRefName === JSON.parse(branch));
-        repo[key] = { nodes: matches.sort((a, b) => b.number - a.number).slice(0, Number(limit)) };
+        repo[key] = page(matches.sort((a, b) => b.number - a.number), args, Number(limit));
       }
-      for (const [, key, ref] of query.matchAll(/(o\d+):ref\(qualifiedName:(".*?")\)/g)) {
+      const refs = /(o\d+):ref\(qualifiedName:(".*?")\) \{\s*associatedPullRequests\(first:5,states:(\w+)\)/g;
+      for (const [, key, ref, state] of query.matchAll(refs)) {
         const branch = JSON.parse(ref).slice("refs/heads/".length);
-        const matches = open.filter((pr) => !pr.isCrossRepository && pr.headRefName === branch);
-        repo[key] = { associatedPullRequests: { nodes: matches.slice(0, 5) } };
+        const matches = fixture.prs.filter((pr) =>
+          pr.state === state && !pr.isCrossRepository && pr.headRefName === branch);
+        repo[key] = { associatedPullRequests: { nodes: matches.slice(0, 5).map(full) } };
       }
       response = { data };
     }
@@ -168,6 +189,17 @@ function scene(t, { main = true, gitlab = false } = {}) {
     cwd: project, env, timeout: 45_000,
   });
   const cli = async (...args) => JSON.parse((await raw(...args, "--json")).stdout);
+  const expireAfter = (endpoint) => {
+    const clock = join(root, "clock.mjs");
+    writeFileSync(clock, `import { readFileSync } from "node:fs";
+const now = performance.now.bind(performance);
+performance.now = () => now() + (readFileSync(${JSON.stringify(forgeLog)}, "utf8").includes(
+  ${JSON.stringify(endpoint)}) ? ${WATCH_FORGE_BUDGET} : 0);
+`);
+    writeFileSync(forgeLog, "");
+    env.NODE_OPTIONS = `--import=${clock}`;
+    return () => { delete env.NODE_OPTIONS; };
+  };
   const worker = (address, branch, status = "idle", extra = {}) => {
     const worktree = join(root, address);
     git(project, "worktree", "add", "-qb", branch, worktree);
@@ -202,7 +234,7 @@ process.exit(spawnSync(process.execPath, [${JSON.stringify(FAKE_HC)}, ...args],
       .filter(([verb]) => verb === "kill").map(([, terminal]) => terminal),
     setHc: (data) => write(stateFile, data),
     sent: () => read(stateFile).sent ?? [], calls: () => lines(hcLog),
-    forgeCalls: () => lines(forgeLog),
+    forgeCalls: () => lines(forgeLog), expireAfter,
   };
 }
 
@@ -304,11 +336,11 @@ test("watch follows numbers, filters ownership and drops ended PRs after seven d
   assert.deepEqual(Object.keys(s.state().prs), ["2", "3", "4"]);
   await s.cli("unfollow", "2");
   await s.cli("unfollow", "3");
-  s.fixture({ prs: [pr(1, other), pr(2, other), openWorker,
+  s.fixture({ prs: [pr(1, other), pr(2, { ...other, state: "CLOSED", closedAt: time() }), openWorker,
     pr(4, { state: "CLOSED", closedAt: time() })], runs: [] });
   await s.pass();
-  assert.deepEqual(sentLines(s), [notice(4, "closed")]);
-  assert.deepEqual(Object.keys(s.state().prs), ["3", "4"]);
+  assert.deepEqual(sentLines(s), [notice(2, "closed"), notice(4, "closed")]);
+  assert.deepEqual(Object.keys(s.state().prs), ["2", "3", "4"]);
   const stale = { ...s.state() };
   stale.prs[4].closed = Date.now() - 8 * 24 * 60 * 60_000;
   writeFileSync(s.watchFile, JSON.stringify(stale));
@@ -316,6 +348,52 @@ test("watch follows numbers, filters ownership and drops ended PRs after seven d
   assert.equal(s.state().prs[4], undefined);
   assert.equal(s.sent().length, 1);
 });
+
+test("watch tracks inactive ledger heads and retains open numbers after tracking reasons go away",
+  async (t) => {
+    const s = scene(t);
+    const branch = "work/inactive";
+    s.worker("t2", branch, "idle", { at: time(-8 * 24 * 60 * 60_000) });
+    s.setHc({ ...s.hc(), terminals: s.hc().terminals.filter(({ address }) => address !== "t2") });
+    await s.cli("follow", "2");
+    await s.pass();
+    const foreign = pr(1, { author: { login: "someone" }, headRefName: branch });
+    const own = pr(2);
+    s.fixture({ prs: [foreign, own], runs: [] });
+    const open = await s.pass();
+    assert.deepEqual(open.lines, [notice(2, "head aaaaaaaa"), notice(1, "head aaaaaaaa")]);
+    await s.cli("unfollow", "2");
+    unlinkSync(ledgerPath(s.app));
+    s.fixture({ prs: [], runs: [] });
+    await s.pass();
+    assert.deepEqual(Object.keys(s.state().prs), ["1", "2"], "a missing result keeps tracking");
+    foreign.state = own.state = "MERGED";
+    foreign.mergedAt = own.mergedAt = time();
+    s.fixture({ prs: [foreign, own], runs: [] });
+    assert.deepEqual((await s.pass()).lines, [notice(1, "merged"), notice(2, "merged")]);
+    assert.deepEqual((await s.pass()).lines, []);
+    assert.doesNotMatch(s.forgeCalls().at(-2).join(" "), /pullRequest\(number:[12]\)/);
+  });
+
+test("watch pages backward through author replies to the saved comment and review marks",
+  async (t) => {
+    const s = scene(t);
+    const baseline = event("baseline", "someone", time(-1000));
+    const watched = pr(1, { comments: connection([baseline]), reviews: connection([baseline]) });
+    s.fixture({ prs: [watched], runs: [] });
+    await s.pass();
+    const outside = event("outside", "someone", time(1000));
+    const replies = Array.from({ length: 5 }, (_, i) => event(`reply${i}`, "viewer", time(2000 + i)));
+    watched.comments.nodes.push(outside, ...replies);
+    watched.reviews.nodes.push(outside, ...replies);
+    s.fixture({ prs: [watched], runs: [] });
+    const out = await s.pass();
+    assert.deepEqual(out.lines, [notice(1, "review 1"), notice(1, "comment 1")]);
+    assert.equal(out.forgeCalls, 3, "both activity pages share one query");
+    const quiet = await s.pass();
+    assert.deepEqual(quiet.lines, []);
+    assert.equal(quiet.forgeCalls, 2);
+  });
 
 const ci = (id, minutes, conclusion = "failure", workflow_id = 1) => ({
   id, workflow_id, run_attempt: 1, status: "completed", conclusion,
@@ -556,7 +634,26 @@ test("N5 watch finds the worker PR behind a fork and refuses a followed fork", a
     [`[am] watch worker t3 #21 closed removed ${BASE}/pull/21`]);
   assert.deepEqual(s.kills(), ["t3"]);
   assert.ok(s.forgeCalls().some((row) =>
-    row.some((arg) => arg.includes("pullRequests(first:5, headRefName:"))));
+    row.some((arg) => /pullRequests\(first:5,\s+headRefName:/.test(arg))));
+});
+
+test("watch pages past newer fork PRs to retire a worker merged between sweeps", async (t) => {
+  const s = scene(t);
+  const branch = "work/crowded";
+  const worker = s.worker("t2", branch);
+  await s.pass();
+  const forks = Array.from({ length: 55 }, (_, i) =>
+    pr(100 + i, { headRefName: branch, isCrossRepository: true, author: { login: "someone" } }));
+  const merged = closedPr(s, 1, branch, { state: "MERGED", headRefOid: s.head(worker),
+    author: { login: "someone" } });
+  s.fixture({ prs: [...forks, merged], runs: [] });
+  const out = await s.pass();
+  assert.equal(out.forgeCalls, 4);
+  assert.deepEqual(out.lines, [
+    notice(1, `head ${s.head(worker).slice(0, 8)}`), notice(1, "merged"),
+    `[am] watch worker t2 #1 merged removed ${BASE}/pull/1`,
+  ]);
+  assert.deepEqual(s.kills(), ["t2"]);
 });
 
 test("N6 watch requires the registered worktree, branch, and PR head", async (t) => {
@@ -751,12 +848,12 @@ test("N13 watch retries unknown sends and drops only that batch on attempt six",
     [1, 2, 1, 2, 3, 4, 5, 6, 1]);
 });
 
-test("N14 watch caps saved PRs and queued facts", async (t) => {
+test("N14 watch retains all open PRs and caps queued facts", async (t) => {
   const s = scene(t);
   const prs = Array.from({ length: 330 }, (_, i) => pr(i + 1));
   s.fixture({ prs, runs: [] });
   await s.pass();
-  assert.equal(Object.keys(s.state().prs).length, 320);
+  assert.equal(Object.keys(s.state().prs).length, 330);
   s.setHc({ ...s.hc(), terminals: [] });
   s.fixture({ runs: [], prs: prs.map((item) => ({
     ...item, headRefOid: NEXT_SHA, mergeable: "CONFLICTING",
@@ -764,11 +861,12 @@ test("N14 watch caps saved PRs and queued facts", async (t) => {
     comments: connection([event("cx", "reviewer")]), reviews: connection([event("rx", "reviewer")]),
   })) });
   const out = await s.pass();
+  assert.equal(out.forgeCalls, 8, "seven batched GraphQL pages and one CI read");
   assert.ok(out.lines.length > 1024);
   assert.equal(out.dropped, out.lines.length - 1024);
   assert.equal(out.pending, 1024);
   assert.deepEqual(s.state().pending, out.lines.slice(0, 1024));
-  assert.equal(Object.keys(s.state().prs).length, 320);
+  assert.equal(Object.keys(s.state().prs).length, 330);
 });
 
 test("N15 watch cleans queued lines again and keeps messages within 8000 characters", async (t) => {
@@ -939,7 +1037,7 @@ test("watch limits the last forge call to its remaining pass budget", async (t) 
   const timeouts = [];
   const api = watchApi(watchRepository("gh", BASE), async (_args, timeout) => {
     timeouts.push(timeout);
-    elapsed += 25_000;
+    elapsed += Math.min(25_000, timeout - 0.5);
     return { code: 0, stdout: "{}" };
   }, { rateLimitUntil: 0 }, now, out, WATCH_FORGE_BUDGET);
   for (let i = 0; i < 5; i++) assert.deepEqual(await api("endpoint"), {});
@@ -948,6 +1046,28 @@ test("watch limits the last forge call to its remaining pass budget", async (t) 
   assert.equal(out.forgeTimedOut, true);
   assert.deepEqual(timeouts, [30_000, 30_000, 30_000, 30_000, 20_000]);
 });
+
+test("watch saves no changes and sends nothing if the forge budget expires before CI completes",
+  async (t) => {
+    const s = scene(t);
+    s.fixture({ prs: [pr(1)], runs: [] });
+    await s.pass();
+    const before = readFileSync(s.watchFile, "utf8");
+    s.fixture({ prs: [pr(1, { headRefOid: NEXT_SHA })], runs: [ci(9, 180)],
+      jobs: { 9: failure("Run tests") } });
+    for (const endpoint of ["graphql", "actions/runs?branch"]) {
+      const resetClock = s.expireAfter(endpoint);
+      const out = await s.pass();
+      resetClock();
+      assert.equal(out.forgeTimedOut, true);
+      assert.deepEqual(out.lines, []);
+      assert.deepEqual(s.sent(), []);
+      assert.equal(readFileSync(s.watchFile, "utf8"), before);
+    }
+    assert.deepEqual((await s.pass()).lines, [
+      notice(1, "head bbbbbbbb"), `[am] watch CI #9 red ${BASE}/actions/runs/9`,
+    ]);
+  });
 
 test("N23 watch reports a missing forge remote once and handles clock rollback", async (t) => {
   const s = scene(t);

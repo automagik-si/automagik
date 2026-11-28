@@ -13256,7 +13256,7 @@ function validWatchState(state) {
   return watchObject(state) && state.version === 1
     && watchArray(state.followed, WATCH_FOLLOW, watchNumber)
     && watchArray(state.pending, WATCH_PENDING, (line) => watchString(line, WATCH_LINE))
-    && watchEntries(state.prs, WATCH_PRS, (key, pr) =>
+    && watchObject(state.prs) && Object.entries(state.prs).every(([key, pr]) =>
       /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key)) && watchObject(pr)
       && ["OPEN", "CLOSED", "MERGED"].includes(pr.state)
       && watchTime(pr.closed) && watchTime(pr.seenAt)
@@ -13264,8 +13264,7 @@ function validWatchState(state) {
       && watchOptional(pr.checks, (value) => ["pending", "red", "green"].includes(value))
       && watchOptional(pr.merge, (value) => ["mergeable", "conflicting"].includes(value))
       && watchMark(pr.reviews) && watchMark(pr.comments)
-      && watchOptional(pr.approvals, (value) => watchHashes(value, 40))
-      && watchOptional(pr.unfollowed, watchBool))
+      && watchOptional(pr.approvals, (value) => watchHashes(value, 40)))
     && watchEntries(state.workers, WATCH_PANES, (key, value) => {
       const [core, seat, extra] = key.split("/");
       const [n, prState, status, tail] = watchString(value, 80) ? value.split(":") : [];
@@ -13356,9 +13355,11 @@ function watchActivity(items, previous, since) {
     const id = createHash("sha256").update(item.id).digest("hex").slice(0, 16);
     if (item.time === time && seen.has(id)) continue;
     if (item.time > time) seen.clear();
-    seen.add(id);
     time = item.time;
-    count++;
+    if (item.external) {
+      seen.add(id);
+      count++;
+    }
   }
   return { mark: { time, seen: [...seen].slice(-30) }, count };
 }
@@ -13366,7 +13367,8 @@ function watchActivity(items, previous, since) {
 function watchPrChanges(state, repo, prs, now, add) {
   for (const pr of prs) {
     const old = state.prs[pr.number];
-    if (pr.state !== "OPEN" && pr.closed && now - pr.closed >= WATCH_WEEK) continue;
+    if (old?.state !== "OPEN" && pr.state !== "OPEN" && pr.closed
+        && now - pr.closed >= WATCH_WEEK) continue;
     // Start from the last good read for a new PR, and from its own activity watermark thereafter.
     const reviews = watchActivity(pr.reviews, old?.reviews, state.prsSeenAt);
     const comments = watchActivity(pr.comments, old?.comments, state.prsSeenAt);
@@ -13395,14 +13397,10 @@ function watchPrChanges(state, repo, prs, now, add) {
     reviews: reviews.mark, comments: comments.mark, approvals: pr.full ? approvals : old?.approvals,
     seenAt: now };
   }
-  const observed = new Set(prs.map(({ number }) => String(number)));
-  for (const [number, pr] of Object.entries(state.prs)) {
-    if (pr.state === "OPEN" && !observed.has(number)) delete state.prs[number];
-  }
   state.prsSeenAt = now;
 }
 
-async function watchCiChanges(state, repo, api, runs, now, add, out) {
+async function watchCiChanges(state, repo, api, runs, now, add) {
   const next = {};
   const workflows = new Map();
   for (const run of runs) {
@@ -13416,16 +13414,14 @@ async function watchCiChanges(state, repo, api, runs, now, add, out) {
     if (!qualifies || next[run.key]) continue;
     if (state.runsSeen) {
       const failed = await watchBuildFailed(repo, api, run);
-      if (failed === null) {
-        if (!out.forgeTimedOut && state.rateLimitUntil <= now) out.forgeUnavailable = true;
-        continue;
-      }
+      if (failed === null) return false;
       if (failed) add(watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id)));
     }
     next[run.key] = true;
   }
   state.runs = next;
   state.runsSeen = true;
+  return true;
 }
 
 /** Local bindings are read from disk every time. A clone may have the same bot IDs. */
@@ -13648,47 +13644,56 @@ async function watchPass(file, state, project, main, dry, warnings) {
       repository: repo.base, prs: {}, prsSeenAt: 0, runs: {}, runsSeen: false, rateLimitUntil: 0,
       branch: null, workers: {},
     });
+    const staged = structuredClone(state);
+    const forgeLines = [];
+    const addForge = (line) => forgeLines.push(line);
     const api = watchApi(repo, (args, timeout) => runProgram(forge, args, {
       cwd: project.key, timeout, killSignal: "SIGKILL",
       env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
-    }), state, now, out, forgeDeadline);
-    const baseline = !state.prsSeenAt;
-    const tracked = Object.entries(state.prs)
-      .filter(([, pr]) => pr.state === "OPEN" && !pr.unfollowed).map(([n]) => Number(n));
+    }), staged, now, out, forgeDeadline);
+    const baseline = !staged.prsSeenAt;
+    const tracked = Object.entries(staged.prs)
+      .filter(([, pr]) => pr.state === "OPEN").map(([n]) => Number(n));
     const workerBranches = prBranches(ledger, now);
     const branches = new Set(workerBranches.map(({ branch }) => branch));
-    const active = new Set((terms || []).map((pane) => pane.address));
-    const recent = new Set(workerBranches.filter(({ last }) => now - last < WATCH_WEEK)
-      .map(({ branch }) => branch));
-    for (const worker of workers) if (active.has(worker.terminal)) recent.add(worker.branch);
     const sample = await watchPullRequests(repo, api, normalizedPr, {
-      branches, recent, tracked, followed: state.followed, branch: state.branch,
+      branches, tracked, followed: staged.followed, branch: staged.branch,
+      marks: staged.prs, since: staged.prsSeenAt,
     });
+    let complete = false;
     if (sample) {
-      watchPrChanges(state, repo, sample.prs, now, add);
-      if (state.branch !== sample.branch) {
-        state.runs = {};
-        state.runsSeen = false;
+      watchPrChanges(staged, repo, sample.prs, now, addForge);
+      if (staged.branch !== sample.branch) {
+        staged.runs = {};
+        staged.runsSeen = false;
       }
-      state.branch = sample.branch ?? null;
+      staged.branch = sample.branch ?? null;
       const runs = await watchRuns(repo, api, sample);
-      if (runs) await watchCiChanges(state, repo, api, runs, now, add, out);
-      else if (!out.forgeTimedOut && state.rateLimitUntil <= now) out.forgeUnavailable = true;
-      if (terms) await watchWorkers(state, repo, sample.prs, workers, project, view, terms,
-        baseline, dry, add);
-    } else if (!out.forgeTimedOut && state.rateLimitUntil <= now) out.forgeUnavailable = true;
+      complete = runs !== null && await watchCiChanges(staged, repo, api, runs, now, addForge);
+    }
+    if (out.forgeTimedOut) {
+      warnings.push("Watch timed out reading the forge.");
+      return { ...out, lines: [], pending: state.pending.length };
+    }
+    state.rateLimitUntil = staged.rateLimitUntil;
+    if (complete) {
+      if (terms) await watchWorkers(staged, repo, sample.prs, workers, project, view, terms,
+        baseline, dry, addForge);
+      Object.assign(state, staged);
+      out.lines.push(...forgeLines);
+    } else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
   } else if (hasHost) out.forgeUnavailable = true;
   else if (!state.noRemote) {
     warnings.push("Watch found no forge remote.");
     state.noRemote = true;
   }
-  if (out.forgeTimedOut) warnings.push("Watch timed out reading the forge.");
-  else if (out.forgeUnavailable) warnings.push("Watch could not read the forge.");
+  if (out.forgeUnavailable) warnings.push("Watch could not read the forge.");
   else if (out.forgeBackoff) warnings.push("Watch paused forge reads after a rate limit.");
-  const prs = Object.entries(state.prs)
-    .filter(([, pr]) => !pr.closed || now - pr.closed < WATCH_WEEK);
-  prs.sort(([, a], [, b]) => b.seenAt - a.seenAt);
-  state.prs = Object.fromEntries(prs.slice(0, WATCH_PRS));
+  const prs = Object.entries(state.prs);
+  const open = prs.filter(([, pr]) => pr.state === "OPEN");
+  const ended = prs.filter(([, pr]) => pr.state !== "OPEN" && now - pr.closed < WATCH_WEEK);
+  ended.sort(([, a], [, b]) => b.seenAt - a.seenAt);
+  state.prs = Object.fromEntries([...open, ...ended.slice(0, Math.max(0, WATCH_PRS - open.length))]);
   state.pending.push(...out.lines);
   out.dropped = Math.max(0, state.pending.length - WATCH_PENDING);
   state.pending.splice(WATCH_PENDING);
@@ -13737,7 +13742,7 @@ async function cmdWatch(opts, rest) {
     }
     const followed = new Set(state.followed);
     if (op === "follow") followed.add(n);
-    else if (followed.delete(n) && state.prs[n]) state.prs[n].unfollowed = true;
+    else followed.delete(n);
     if (followed.size > WATCH_FOLLOW) {
       throw new CliError(`Watch can follow up to ${WATCH_FOLLOW} PRs.`);
     }
