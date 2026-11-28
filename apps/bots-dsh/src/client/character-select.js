@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { CHARACTER_COLORS, hasShape, MAIN_LOOK, PICKER_SHAPES, SOLVER_SHAPES, shapeOf } from './characters.js'
+import { CHARACTER_COLORS, defaultColor, hasShape, MAIN_LOOK, PICKER_SHAPES, shapeOf } from './characters.js'
 import { paintCss } from './inks.js'
 import { BotMark, catalogueLookOf, GENIE_PET, lookOf, petOf, servedPet, UNFOLD_PET, useBaked } from './mark.js'
 import { PetSprite } from './pet.js'
@@ -14,8 +14,8 @@ import { isSolverLooks, solverDefaultShape } from './solver-looks.js'
 // -------------------------------------------------------------------------
 // The character select: where a Bot's look is chosen, as a fighting game's select screen. The
 // stage on the left plays the highlighted character big, under a spotlight, with its name; the
-// roster on the right lists the twelve Solver characters for Solvers. Other Bots can choose
-// photos, Automagik characters, local pets and pets from codex-pets.net. The market is asked
+// roster on the right lists the shared characters. Ordinary Bots can also choose
+// photos, local pets and pets from codex-pets.net. The market is asked
 // only once its section is opened. Arrow keys move the cursor, Enter picks, Escape leaves.
 // The pick plays a jump before the select closes.
 
@@ -29,7 +29,7 @@ const shapeEntry = shape => ({ key: `shape:${shape}`, kind: 'shape', shape, name
 
 /**
  * The roster's Automagik section: Genie, Omni, the logo pet, Unfold, Wisp, then the characters
- * any Bot may pick (the Solvers have their own section: solversFor).
+ * any Bot may pick.
  * Unfold is there only where the host lists its pet (Unfold's own instance).
  */
 export function automagikRoster({ unfold = false } = {}) {
@@ -43,10 +43,8 @@ export function automagikRoster({ unfold = false } = {}) {
   ]
 }
 
-/** The roster's Solvers section: the twelve, in the catalogue's order. */
-export const solverRoster = () => SOLVER_SHAPES.map(shapeEntry)
-/** The Solvers a Bot's chooser offers: all of them to a Solver Bot, none to any other. */
-export const solversFor = bot => (isSolverLooks(bot) ? solverRoster() : [])
+/** The shared catalogue tiles available in the Solver chooser. */
+export const solverTiles = () => PICKER_SHAPES.map(shapeEntry)
 
 /**
  * The tile an Arrow Down (`down` 1) or Arrow Up (-1) reaches from tile `at`, given every tile's
@@ -169,6 +167,8 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const stored = catalogueLookOf(bot)
   const [swatch, setSwatch] = useState(null)
   const color = swatch ?? look.color
+  // DeepSeek on an octopus is Omni's clay look, which Solvers cannot wear.
+  const colorFor = entry => solver && entry.shape === 'octopus' && color === 'deepseek' ? defaultColor(bot.id) : color
   const [local, setLocal] = useState([])
   const [unfold, setUnfold] = useState(false)
   const [browse, setBrowse] = useState(false)
@@ -205,7 +205,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   useEffect(() => { if (!solver) void loadPhotos() }, [solver])
 
   const ours = useMemo(() => automagikRoster({ unfold }), [unfold])
-  const solvers = solver ? solverRoster() : []
+  const solvers = solver ? solverTiles() : []
   const yours = local.map(pet => ({ key: `pet:${pet.source}:${pet.id}`, kind: 'pet', pet, name: pet.name, line: sourceLine[pet.source] ?? pet.source }))
   const theirs = market.market.pets.map(pet => ({ key: `market:${pet.id}`, kind: 'market', pet, name: pet.name, line: pet.by ? t('by {name}', { name: pet.by }) : 'codex-pets.net' }))
   const photo = look.image ? [{ key: 'photo', kind: 'photo', image: look.image, name: t('Photo'), line: t('Uploaded') }] : []
@@ -214,11 +214,11 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const pressed = currentKey(bot, stored)
   const worn = currentKey(bot, look)
   // An eligible worn character can still preview without a tile, such as a recolored octopus.
-  const wornShape = worn === `shape:${look.shape}` && hasShape(look.shape)
-    && SOLVER_SHAPES.includes(look.shape) === solver ? shapeEntry(look.shape) : null
+  const wornShape = worn === `shape:${look.shape}` && hasShape(look.shape) ? shapeEntry(look.shape) : null
   const defaultKey = solver ? `shape:${solverDefaultShape(bot.id)}` : currentKey(bot, catalogueLookOf({ ...bot, avatar: undefined }))
   const item = all.find(entry => entry.key === focus) ?? all.find(entry => entry.key === worn) ?? wornShape
     ?? all.find(entry => entry.key === defaultKey) ?? ours[0]
+  const stageColor = colorFor(item)
   const focused = item.key
   const selected = chosen?.solver === solver ? all.find(entry => entry.key === chosen.key) : undefined
   if (chosen !== null && !selected) setChosen(null)
@@ -235,7 +235,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     choose(entry.key)
     setPicking(true)
     setStage('done')
-    const save = entry.kind === 'shape' ? actions.updateBot(bot.id, { avatar: { shape: entry.shape }, color })
+    const save = entry.kind === 'shape' ? actions.updateBot(bot.id, { avatar: { shape: entry.shape }, color: colorFor(entry) })
       : entry.kind === 'omni' ? actions.updateBot(bot.id, { avatar: { shape: 'octopus' }, color: 'deepseek' })
         : entry.kind === 'pet' ? actions.petUse(bot.id, entry.pet.source, entry.pet.id)
           : entry.kind === 'market' ? actions.petUse(bot.id, 'market', entry.pet.id)
@@ -317,7 +317,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     onFocus: (event) => { if (event.currentTarget.matches(':focus-visible')) move(entry.key) },
     onDoubleClick: () => pick(entry),
   },
-  h('span', { className: 'bt-cs-face' }, h(Portrait, { item: entry, color })),
+  h('span', { className: 'bt-cs-face' }, h(Portrait, { item: entry, color: colorFor(entry) })),
   h('span', { className: 'bt-cs-tile-name' }, entry.name),
   entry.key === focused ? h('span', { className: 'bt-cs-p1', 'aria-hidden': true }, 'P1') : null)
   const section = (label, entries, extra) => h('section', { className: 'bt-cs-sec' },
@@ -331,12 +331,12 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
       h('div', { className: 'bt-cs-stage', 'data-picking': picking || undefined },
         h('div', { className: 'bt-cs-spot', 'aria-hidden': true }),
         h('div', { className: 'bt-cs-floor', 'aria-hidden': true }),
-        h('div', { className: 'bt-cs-fighter' }, h(Fighter, { item, color, state: stage, onOnce: () => { if (!picking) setStage('idle') } })),
+        h('div', { className: 'bt-cs-fighter' }, h(Fighter, { item, color: stageColor, state: stage, onOnce: () => { if (!picking) setStage('idle') } })),
         h('div', { className: 'bt-cs-plate' },
           h('div', { className: 'bt-cs-name' }, item?.name ?? ''),
           h('div', { className: 'bt-cs-line' }, t(item?.line ?? ''))),
         showsColor ? h('div', { ref: colorsRef, className: 'bt-cs-colors', role: 'group', 'aria-label': t('Character color') }, CHARACTER_COLORS.map(ink => h('button', {
-          key: ink, type: 'button', className: 'bt-cs-color', 'aria-label': t(capitalize(ink)), title: t(capitalize(ink)), 'aria-pressed': color === ink,
+          key: ink, type: 'button', className: 'bt-cs-color', 'aria-label': t(capitalize(ink)), title: t(capitalize(ink)), 'aria-pressed': stageColor === ink,
           onClick: () => setSwatch(ink),
         }, h('span', { style: { background: paintCss(ink) } })))) : null,
         h('button', { type: 'button', className: 'bt-cs-go', disabled: picking, onClick: commit }, picking ? t('Chosen!') : t('Choose')),
@@ -356,7 +356,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
           h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: onClose }, h(CloseIcon))),
         h('div', { ref: gridRef, className: 'bt-cs-scroll' },
           !solver && photo.length + photos.length > 0 ? section(t('Yours'), [...photo, ...photos]) : null,
-          solver ? section(t('Solvers'), solvers) : section('Automagik', ours),
+          section('Automagik', solver ? solvers : ours),
           !solver && yours.length > 0 ? section(t('Your pets'), yours) : null,
           solver ? null : h('section', { className: 'bt-cs-sec' },
             h('h3', { className: 'bt-cs-label' }, 'codex-pets.net',

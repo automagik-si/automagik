@@ -3110,7 +3110,6 @@ const pack = createPack({
     "This host cannot save the Bot team.": "Este host não pode salvar a equipe de Bots.",
     "Only the person turns Auto on, from the Bot's permission choice.": "Só a pessoa ativa o Automático, na escolha de permissão do Bot.",
     "Only a Solver wears the Solver characters. Choose another character.": "Só um Solver usa os personagens Solver. Escolha outro personagem.",
-    "A Solver wears one of the Solver characters. Choose one of those characters.": "Um Solver usa um dos personagens Solver. Escolha um desses personagens.",
     "Antigravity cannot be a Solver yet. Choose another agent for the Solver.": "O Antigravity ainda não pode ser um Solver. Escolha outro agente para o Solver.",
     "omp cannot be a Solver yet. Choose another agent for the Solver.": "O omp ainda não pode ser um Solver. Escolha outro agente para o Solver.",
     "Only the person can make a Bot a Solver.": "Só a pessoa pode tornar um Bot um Solver.",

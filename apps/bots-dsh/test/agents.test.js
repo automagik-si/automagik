@@ -1800,7 +1800,7 @@ test('a deleted Bot\'s Session adopted into a DSH bot leaves the composer sweep 
   assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')), 'draftSweep'), false)
 })
 
-test('adoption drops a Solver shape and leaves the original agent’s avatar intact through rollback', async t => {
+test('adoption keeps a stored Solver shape and leaves the original agent’s avatar intact through rollback', async t => {
   const { call, stop } = start(TEAM)
   t.after(stop)
   await call('state', {})
@@ -1813,7 +1813,7 @@ test('adoption drops a Solver shape and leaves the original agent’s avatar int
   original.avatar = avatar
   const adopted = await call('agent-bot-adopt', { agentId: original.id })
   assert.equal(adopted.ok, true, adopted.error?.message)
-  assert.deepEqual(rt.botOf(adopted.value.botId).avatar, { image })
+  assert.deepEqual(rt.botOf(adopted.value.botId).avatar, avatar)
   assert.equal(original.avatar, avatar)
   assert.deepEqual(original.avatar, snapshot)
   assert.equal((await call('agent-bot-rollback', { agentId: original.id })).ok, true)

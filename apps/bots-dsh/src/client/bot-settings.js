@@ -1,6 +1,7 @@
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { paintCss } from './inks.js'
 import { CHARACTERS, PICKER_SHAPES, PICKER_COLUMNS, CHARACTER_COLORS, SHAPES, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from './characters.js'
+import { CHARACTER_FIT, fitTransform } from './character-fit.js'
 import { isMainOf } from './sources.js'
 import { PencilIcon, ChevronRightIcon } from './icons.js'
 import { BotMark } from './mark.js'
@@ -86,14 +87,20 @@ export function SwitchRow({ label, controlLabel = label, hint, notes, on, disabl
     toggle)
 }
 
-// The selection ring of a picker cell follows the shape: a 1px line 3px outside it.
+// The inline picker box overrides the old ring dimensions and shrinks in narrow cells.
+const PICKER_ART_BOX = { width: 'min(48px, 100%)', height: 'auto', aspectRatio: '1' }
+
+// The selection ring follows the fitted shape: a 1px line 3px outside it at 48px.
 function ShapeRing({ shape, size }) {
   const maskId = useRef('')
   if (maskId.current === '') maskId.current = `bt-ring-${nextMarkSerial()}`
   const def = shapeOf(shape)
-  const unit = def.size / size
+  const scale = Object.hasOwn(CHARACTER_FIT, shape) ? CHARACTER_FIT[shape][0] : 1
+  const unit = def.size / (size * scale)
   const markup = `<defs><mask id="${maskId.current}" ${maskBox(def.size)}>${holes(def, `<g stroke="#000" stroke-width="${6 * unit}" stroke-linejoin="round">${bodyOf(def, '#000', true)}</g>`)}</mask></defs><g mask="url(#${maskId.current})" stroke="currentColor" stroke-width="${8 * unit}" stroke-linejoin="round">${bodyOf(def, 'currentColor', true)}</g>`
-  return h('svg', { className: 'bt-ring', viewBox: `0 0 ${def.size} ${def.size}`, 'aria-hidden': true, dangerouslySetInnerHTML: { __html: markup } })
+  const transform = fitTransform(shape)
+  const html = transform ? `<g transform="${transform}">${markup}</g>` : markup
+  return h('svg', { className: 'bt-ring', viewBox: `0 0 ${def.size} ${def.size}`, style: PICKER_ART_BOX, 'aria-hidden': true, dangerouslySetInnerHTML: { __html: html } })
 }
 
 // Every character shape, six to a row, then the color swatches.
@@ -107,8 +114,8 @@ export function CharacterGrid({ look, shapes, hasPhoto = false, onShape, onColor
   return h(Fragment, null,
     h('div', { className: 'bt-shapes', role: 'group', 'aria-label': t('Character shape') }, rows.map((row, index) => h('div', { key: index, className: 'bt-shape-row' }, row.map(id => h('button', {
       key: id, type: 'button', className: 'bt-shape', 'aria-label': t(shapeOf(id).label), title: t(shapeOf(id).label), 'aria-pressed': !hasPhoto && look.shape === id,
-      onClick: () => onShape(id),
-    }, h(ShapeRing, { shape: id, size: 36 }), h(BotMark, { look: { shape: id, color: look.color }, size: 36 })))))),
+      style: { minWidth: 0 }, onClick: () => onShape(id),
+    }, h(ShapeRing, { shape: id, size: 48 }), h(BotMark, { look: { shape: id, color: look.color }, size: 48, fit: true, style: PICKER_ART_BOX })))))),
     h('div', { className: 'bt-colors', role: 'group', 'aria-label': t('Character color') }, CHARACTER_COLORS.map(color => h('button', {
       key: color, type: 'button', className: 'bt-color', 'aria-label': t(capitalize(color)), title: t(capitalize(color)), 'aria-pressed': look.color === color,
       onClick: () => onColor(color),

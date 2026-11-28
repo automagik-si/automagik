@@ -3,7 +3,7 @@
 // the palette command that opens it.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { SOLVER_SHAPES } from '../src/client/characters.js'
+import { CHARACTERS } from '../src/client/characters.js'
 import { solverPayload } from '../src/client/solver-draft.js'
 import { nativeSwitchView } from '../src/client/native-tools-copy.js'
 import { solverInstructions } from '../src/shared/solver-method.js'
@@ -97,13 +97,21 @@ const dialog = ({ roster = rosterOf(), actions = fakeActions(), brief = 'Compare
 }
 const kinds = calls => calls.map(call => call[0])
 
-test('New Solver shows the twelve character tiles and one row of twelve swatches', () => {
-  const tree = dialog().looks()
+test('New Solver shows the same 33 character tiles as New Bot and keeps its existing controls', () => {
+  const ui = dialog()
+  const tree = ui.looks()
   const tiles = all(tree, node => node.props.className === 'bt-shape')
-  assert.deepEqual(tiles.map(tile => tile.props.key), SOLVER_SHAPES)
+  assert.deepEqual(tiles.map(tile => tile.props.key), Object.keys(CHARACTERS))
   const groups = all(tree, node => node.props.className === 'bt-colors')
   assert.equal(groups.length, 1)
   assert.equal(all(groups[0], node => node.props.className === 'bt-color').length, 12)
+  const controls = all(ui.tree(), node => node.type === 'button').map(text)
+  for (const label of ['Shuffle', 'Upload photo', 'Library']) assert.ok(!controls.includes(label))
+})
+
+test('New Solver fits the 88 px preview', () => {
+  const [preview] = all(dialog().tree(), node => node.type?.name === 'BotMark' && node.props.size === 88)
+  assert.equal(preview.props.fit, true)
 })
 
 test('New Solver creates with the picked character and swatch', async () => {

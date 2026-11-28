@@ -119,7 +119,7 @@ test('the exchange transcript resolves an owner record and uses the catalogue fo
     const face = mark.type(mark.props)
     return face.type(face.props).props['data-shape']
   }
-  assert.equal(drawn(current), defaultShape('a'))
+  assert.equal(drawn(current), 'frog')
   assert.equal(current.props.look, undefined)
   assert.equal(historical.props.look.shape, defaultShape('b'))
   assert.equal(drawn(historical), defaultShape('b'))
