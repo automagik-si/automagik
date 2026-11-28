@@ -1265,7 +1265,13 @@ export function install(rt, { contract = updateContract } = {}) {
         }
         return true
       } catch (error) {
-        if (strict && renamed && !confirmed) fenceActivation()
+        if (strict && renamed && !confirmed) {
+          fenceActivation()
+          // The renamed roster may still reference the copy's Session.
+          try { afterPublish?.(false) } catch (notifyError) {
+            warn('ds-bot: notifying an unconfirmed copy publication failed: %s', notifyError)
+          }
+        }
         await unlink(temp).catch(() => {})
         throw error
       }
