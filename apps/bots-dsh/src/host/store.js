@@ -14,6 +14,9 @@ import { publishHostFile, replaceFile, syncDirectory, syncDirectorySync, syncFil
 import { homeLock } from './home-lock.js'
 import { planSolverMigration } from './legacy-solver.js'
 import { GENIE_CLAY, shippedPet, shipsPet } from './pets.js'
+import { migratePositions } from './positions.js'
+import { DENY_MAX } from './tool-deny.js'
+import { chiefFirst, chiefNeedsRecovery, chiefOf, eligibleChief, POSITIONS_ACTIVATION } from '../shared/positions.js'
 import { refusal } from './refusal.js'
 import { activationIds, protectedStateFormat, STATE_ACTIVATIONS } from './state-format.js'
 import { regularBytes, syncFile as syncFileSync } from './supervisor/store.js'
@@ -71,6 +74,11 @@ export function stateFormatProblem(team, contract = updateContract) {
     ? !Array.isArray(stage?.bots) || !Array.isArray(stage.backups)
     : Object.hasOwn(team, 'solverMigrationV1')) {
     return 'inconsistent saved Solver migration; restore a valid team backup'
+  }
+  if (active.includes(POSITIONS_ACTIVATION)
+    ? team.positions !== 1 || !team.positionsFrom || !Array.isArray(team.legacyTaskStart)
+    : Object.hasOwn(team, 'positions')) {
+    return 'inconsistent saved Bot positions; restore a valid team backup'
   }
   if (attachmentProblem(team, active)) return 'unrecognized saved Bot role attachments; restore a valid team backup'
 }
@@ -803,6 +811,61 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     }
   }
 
+  let positionReadiness = null
+  rt.positionReadiness = () => state.positions === 1 ? null : positionReadiness
+  const stagePositions = async () => {
+    if (!teamRead || !seen || !rt.holdsLock() || stopped || activationFence || state.positions === 1
+      || !allowedActivations?.includes(POSITIONS_ACTIVATION)) return
+    const positionEnvironment = () => ({
+      linked: rt.positionOmniLink?.(),
+      provider: rt.positionOmniProvider?.(),
+      denyLimit: DENY_MAX,
+    })
+    try {
+      const env = positionEnvironment()
+      const plan = migratePositions(state, env)
+      if (plan.status !== 'ready') {
+        positionReadiness = plan.status
+        return
+      }
+      const requested = [POSITIONS_ACTIVATION]
+      const stageSources = team => solverSources(planSolverMigration(team, {}).bots)
+      let checked
+      const committed = await writeSnapshot(preimage => {
+        const current = migratePositions(state, positionEnvironment())
+        if (current.status !== 'ready') throw refusal(changedTeam)
+        checked = JSON.stringify(current.patch)
+        if (stageSources(state) !== stageSources({ ...state, ...current.patch })) throw refusal(changedTeam)
+        const copy = credentials.clone(state)
+        Object.assign(copy, current.patch)
+        const { file, sha256 } = preimage
+        copy.positionsFrom = { ...copy.positionsFrom, source: { file, sha256 } }
+        copy.revision = copy.autoStamp = Math.max(state.revision, preimage.revision) + 1
+        return copy
+      }, {
+        requested, required: true, durable: true, admitted: rt.teamGeneration(),
+        backup: `positions-${pluginVersion}`, positionsPreimage: true,
+        beforeCommit: () => {
+          const latest = migratePositions(state, positionEnvironment())
+          if (latest.status !== 'ready' || JSON.stringify(latest.patch) !== checked
+            || stageSources(state) !== stageSources({ ...state, ...latest.patch })) throw refusal(changedTeam)
+        },
+        afterWrite: data => {
+          for (const [id, bot] of Object.entries(data.bots)) Object.assign(state.bots[id], bot)
+          for (const key of ['positions', 'chiefId', 'mainBotIds', 'teams', 'positionsFrom', 'legacyTaskStart']) {
+            state[key] = data[key]
+          }
+          rt.roleRuntime?.reconcile?.()
+        },
+      })
+      positionReadiness = committed ? null : 'solver-stage-pending'
+      return committed
+    } catch (error) {
+      positionReadiness = 'position-write-deferred'
+      warn('ds-bot: Bot positions were not committed: %s', error)
+    }
+  }
+
   const importIfSafe = () => {
     if (!rt.holdsLock() || stopped) return false
     try { return rt.importTeam?.(rt.holdsLock) === true } catch (error) {
@@ -823,11 +886,14 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     // A file set aside just now stays where it is: the person's bytes were copied, and the
     // fresh team reaches the disk on the next real save rather than within this read.
     const staging = stageSolver()
+    let legacySaved = true
     if ((!staging || !await staging) && (migrated || retiredSeed) && stuck === undefined && !aside) {
       // A failed write must not poison `loaded`: the migrated state stays in
       // memory and the next save() writes it.
-      await saveMigration(repaired || retiredSeed)
+      legacySaved = await saveMigration(repaired || retiredSeed)
     }
+    if (legacySaved) await stagePositions()
+    else positionReadiness = 'legacy-write-pending'
     // Not awaited: renaming a session must not hold up the first roster read.
     for (const room of stale) void rt.retitleRoom(room)
   })()
@@ -891,6 +957,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         const staging = stageSolver()
         const staged = staging && await staging
         adopted = !required || staged || await saveMigration(true)
+        if (adopted) await stagePositions()
         // A write after this adopt's read saw a newer roster. Finish that
         // write before starting the next read on the same writer queue.
       } while (adoptionSuperseded && rt.holdsLock() && stamp() !== seen)
@@ -928,7 +995,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         warnedReadOnly = false
         const { repaired, retiredSeed } = adopt(readFileState())
         const staging = stageSolver()
-        if ((!staging || !await staging) && (repaired || retiredSeed)) await saveMigration(true)
+        const staged = staging && await staging
+        if (staged || !(repaired || retiredSeed) || await saveMigration(true)) await stagePositions()
         lockGained()
         return
       }
@@ -942,6 +1010,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       if (holder === undefined) {
         const pending = reclaimHeld() ?? stageSolver()
         if (pending) await pending
+        await stagePositions()
         lockGained()
         return
       }
@@ -971,6 +1040,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         if (retiredSeed) await save({ required: true })
         else if (repaired && holder === undefined && !await saveMigration(true)) return
       }
+      await stagePositions()
       if (wasStuck) teamAdopted()
     }
   }
@@ -1148,7 +1218,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
 
   // The caller describes the change against the latest locked copy. Callers
   // publish their live view from afterWrite, once the new format is durable.
-  rt.commitStateActivation = async (ids, change, { backup, beforeCommit, afterWrite, retry = false } = {}) => {
+  rt.commitStateActivation = async (ids, change, { backup, beforeCommit, afterPublish, afterWrite, retry = false } = {}) => {
     const requested = activationIds(ids, { required: true })
     if (!requested?.every(id => id !== SOLVER_STAGE && allowedActivations?.includes(id))
       || ![4, 5].every(version => contract.stateFormats.includes(version))) throw refusal('Unsupported Bot team state activation.')
@@ -1166,7 +1236,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         change(copy)
         copy.revision = copy.autoStamp = state.revision + 1
         return copy
-      }, { required: true, durable: true, admitted: rt.teamGeneration(), requested, backup, beforeCommit, afterWrite })
+      }, { required: true, durable: true, admitted: rt.teamGeneration(), requested, backup, beforeCommit, afterPublish, afterWrite })
     } catch (error) {
       if (!retry || error?.code !== 'bot/state-activation-deferred') throw error
       retryActivation ??= new Map()
@@ -1188,12 +1258,13 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     await refresh()
     const staging = stageSolver()
     if (staging) await staging
+    await stagePositions()
     await rt.retryStateActivations()
   }
 
   const writeSnapshot = (snapshotOf, {
     required = false, durable = false, admitted, epoch: copyEpoch, copyActivationEpoch,
-    beforeCommit, afterPublish, afterWrite, requested = [], backup,
+    beforeCommit, afterPublish, afterWrite, requested = [], backup, positionsPreimage = false,
   } = {}) => {
     const run = writing.then(async () => {
       // An adopt ahead of this save may have made the team read-only.
@@ -1221,6 +1292,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       let solverSource
       let restoreSolverStage
       try {
+        if (chiefNeedsRecovery(state) && !positionsPreimage) throw refusal('Pick the chief again before changing the Bot team.')
         if (copyActivationEpoch !== undefined && copyActivationEpoch !== activationEpoch) throw refusal(changedTeam)
         if (strict && (lockBroken || !teamRead)) throw refusal(changedTeam)
         if (!stagingSolver && activating && !activationAllowed()) throw activationError()
@@ -1283,7 +1355,20 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
           copy.revision = copy.autoStamp = revision
           data = setActivations(copy, requested)
         } else {
-          data = setActivations(snapshotOf(), requested)
+          let receipt
+          if (positionsPreimage) {
+            preimage = regularBytes(statePath)
+            ensureLock()
+            const raw = JSON.parse(preimage)
+            if (stateFormatProblem(raw, contract)) throw refusal(changedTeam)
+            const planned = planSolverMigration(raw, {}).bots
+            const stage = raw.solverMigrationV1?.bots
+            if (activating && planned.length && (!stage || solverSources(planned) !== solverSources(stage))) return false
+            const revision = raw.revision ?? 0
+            receipt = { ...savePreimage(statePath, preimage, backup), revision }
+            ensureLock()
+          }
+          data = setActivations(snapshotOf(receipt), requested)
         }
         const recovery = recoveryFields(data)
         flush ||= strict || recovery !== savedRecovery || unconfirmedState !== undefined || sameGeneration(pendingDurability)
@@ -1291,7 +1376,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
           ensureLock()
           pendingDurability = generation
         }
-        if (!stagingSolver && activating) {
+        if (!stagingSolver && activating && !positionsPreimage) {
           preimage = regularBytes(statePath, { optional: true })
           ensureLock()
           if (preimage) {
@@ -1321,7 +1406,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
             ensureLock()
             ensureKey()
             if (activating && !activationAllowed()) throw activationError()
-            if (stagingSolver && (!regularBytes(statePath).equals(preimage) || !solverSource())) throw refusal(changedTeam)
+            if ((stagingSolver || positionsPreimage) && !regularBytes(statePath).equals(preimage)) throw refusal(changedTeam)
+            if (stagingSolver && !solverSource()) throw refusal(changedTeam)
           }
           ensureLock()
           const checked = beforeCommit?.()
@@ -1442,7 +1528,56 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   // the first Session's id and `room.sessionId` the current one, so the group keeps
   // one identity while its Session moves. `roomOwners` maps the current Session.
   const roomOf = id => (id === undefined ? undefined : own(state.rooms, id) ?? own(state.rooms, roomOwners.get(id)))
-  const isMain = id => id !== undefined && state.mainBotIds.includes(id)
+  const isMain = id => !chiefNeedsRecovery(state) && id !== undefined && state.mainBotIds.includes(id)
+  rt.chiefOf = () => chiefOf(state)
+  rt.isChief = id => id != null && rt.chiefOf() === id
+  rt.chiefRecovery = () => chiefNeedsRecovery(state)
+  rt.canCommitFirstChief = () => teamPresentAtLoad === false && seen === ''
+    && allowedActivations?.includes(POSITIONS_ACTIVATION) && rt.positionOmniLink?.() === false
+    && activationAllowed()
+  rt.commitFirstChief = (id, afterPublish) => rt.commitStateActivation([POSITIONS_ACTIVATION], team => {
+    if (!rt.canCommitFirstChief() || Object.keys(team.bots).length !== 1 || !eligibleChief(team, id)) throw refusal(changedTeam)
+    Object.assign(team, {
+      positions: 1, chiefId: id, mainBotIds: [id], teams: {}, legacyTaskStart: [],
+      positionsFrom: { mainBotIds: [], kinds: {}, omni: { linked: false, operators: [] } },
+    })
+  }, { afterPublish, afterWrite: data => {
+    for (const key of ['positions', 'chiefId', 'mainBotIds', 'teams', 'positionsFrom', 'legacyTaskStart']) state[key] = data[key]
+  } })
+  rt.stagePositions = stagePositions
+  rt.recoverChief = id => writeSnapshot(preimage => {
+    if (!chiefNeedsRecovery(state) || !eligibleChief(state, id)) throw refusal(changedTeam)
+    const copy = credentials.clone(state)
+    copy.chiefId = id
+    copy.mainBotIds = chiefFirst(id, copy.mainBotIds)
+    copy.revision = copy.autoStamp = Math.max(state.revision, preimage.revision) + 1
+    return copy
+  }, {
+    required: true, durable: true, admitted: rt.teamGeneration(),
+    requested: [POSITIONS_ACTIVATION], backup: `positions-${pluginVersion}`, positionsPreimage: true,
+    afterWrite: data => {
+      state.chiefId = data.chiefId
+      state.mainBotIds = data.mainBotIds
+      rt.accessChanged?.()
+    },
+  })
+  rt.legacyTaskAuthority = id => {
+    if (state.positions !== 1 || chiefNeedsRecovery(state) || !state.legacyTaskStart.includes(id)
+      || !botOf(id) || botOf(id).denyTools?.includes('start_task')) return false
+    const { source, mainBotIds, kinds } = state.positionsFrom
+    if (!source || typeof source.file !== 'string' || basename(source.file) !== source.file
+      || !source.file.startsWith(`${basename(statePath)}.pre-positions-`)) return false
+    try {
+      const bytes = regularBytes(join(dirname(statePath), source.file))
+      if (createHash('sha256').update(bytes).digest('hex') !== source.sha256) return false
+      const raw = JSON.parse(bytes)
+      const original = (raw.mainBotIds ?? []).filter(member => own(raw.bots, member))
+      return original.length === mainBotIds.length && original.every((member, i) => member === mainBotIds[i])
+        && (original.includes(id) || (kinds[id] === 'omni' && own(raw.bots, id)?.kind === 'omni'))
+    } catch {
+      return false
+    }
+  }
 
   // Group Sessions. A member speaks in each group from a hidden Session of its own,
   // `room.sessions[botId]`, that renders the same system prompt and tools as its own
@@ -1666,7 +1801,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   }
 
   Object.assign(rt, {
-    state, load, save, refresh: async () => { await refresh(); await rt.retryStateActivations() }, readOnly, teamLoaded,
+    state, load, save, refresh: async () => { await refresh(); await rt.retryStateActivations() }, readOnly,
+    teamLoaded: () => teamLoaded() && !chiefNeedsRecovery(state),
     connectorCredentialsUnavailable: credentials.hasUnavailable,
     retryConnectorCredentials: () => credentials.retry(state.connectors),
     // The first read distinguishes an absent roster from a saved empty team.

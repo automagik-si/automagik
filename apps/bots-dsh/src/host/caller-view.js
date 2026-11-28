@@ -110,6 +110,8 @@ export function install(rt) {
       kind: typeof bot.kind === 'string' ? bot.kind : null,
       avatar: avatarOf(bot.avatar) ?? null,
       main: rt.isMain(bot.id),
+      chief: rt.isChief?.(bot.id) === true,
+      teams: [],
     }
   }
 

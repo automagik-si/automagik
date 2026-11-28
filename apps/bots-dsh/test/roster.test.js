@@ -2128,3 +2128,164 @@ test('shared host looks persist and open with the matching chooser tile pressed'
     assert.ok(nodes(tree).filter(node => node.type === 'h3').every(node => node.props.children[0] !== 'Solvers'))
   }
 })
+
+for (const version of [4, 5]) {
+  test(`strict format ${version} keeps group membership on a refused write and retries after reopen`, async t => {
+    const h = start({
+      version, revision: 7, autoStamp: 7, stateActivations: ['w1-registry-pin-v1'],
+      mainBotIds: ['a'], bots: {
+        a: { id: 'a', name: 'Chief', sessionId: 'a', createdAt: 1 },
+        b: { id: 'b', name: 'Member', sessionId: 'b', createdAt: 2 },
+        c: { id: 'c', name: 'Other', sessionId: 'c', createdAt: 3 },
+      },
+      rooms: { r: { id: 'r', name: 'Team', named: true, members: ['a', 'b', 'c'], admin: 'a', sessions: { b: 'seat-b' } } },
+      ...(version === 5 ? { connectors: { service: { custom: { env: {
+        TOKEN: { enc: 'v1', kid: '1'.repeat(16), iv: 'AAAAAAAAAAAAAAAA', data: 'YQ==',
+          tag: 'AAAAAAAAAAAAAAAAAAAAAA==', parts: [null] },
+      } } } } } : {}),
+    })
+    t.after(h.stop)
+    await rt.load()
+    const path = join(h.home, 'state.json')
+    const before = readFileSync(path)
+    const live = rt.roomOf('r')
+    const write = fsp.writeFile
+    let injected = 0
+    let replacement
+    const restore = () => { fsp.writeFile = write; syncBuiltinESMExports() }
+    t.after(restore)
+    fsp.writeFile = async (target, ...args) => {
+      if (typeof target === 'string' && target.startsWith(path + '.') && target.endsWith('.tmp')) {
+        injected++
+        if (!replacement) throw new Error('injected room write refusal')
+        const result = await write(target, ...args)
+        writeFileSync(path, replacement)
+        return result
+      }
+      return write(target, ...args)
+    }
+    syncBuiltinESMExports()
+    const remove = { id: 'r', remove: ['b'] }
+    try {
+      assert.equal((await h.call('update-room', remove)).ok, false)
+      assert.equal(injected, 1)
+      assert.deepEqual(readFileSync(path), before)
+      assert.deepEqual(live.members, ['a', 'b', 'c'])
+      assert.equal(live.sessions.b, 'seat-b')
+      replacement = Buffer.from(JSON.stringify({ ...JSON.parse(before), revision: 81, autoStamp: 81, prefs: { accent: 'replacement' } }))
+      assert.equal((await h.call('update-room', remove)).ok, false)
+      assert.deepEqual(readFileSync(path), replacement)
+      assert.deepEqual(rt.roomOf('r').members, ['a', 'b', 'c'])
+    } finally { restore() }
+    await h.stop()
+    const reopened = start(JSON.parse(replacement))
+    t.after(reopened.stop)
+    await rt.load()
+    assert.deepEqual(rt.roomOf('r').members, ['a', 'b', 'c'])
+    assert.equal(JSON.parse(readFileSync(join(reopened.home, 'state.json'))).version, version)
+    assert.equal((await reopened.call('update-room', remove)).ok, true)
+    assert.deepEqual(rt.roomOf('r').members, ['a', 'c'])
+    assert.deepEqual(JSON.parse(readFileSync(join(reopened.home, 'state.json'))).rooms.r.members, ['a', 'c'])
+  })
+}
+
+test('owner chief and legacy Main routes write one chief-first mirror', async t => {
+  const h = start({
+    version: 2, mainBotIds: ['a', 'b'], bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2 },
+      c: { id: 'c', name: 'Gamma', sessionId: 'c', createdAt: 3 },
+    },
+  })
+  t.after(h.stop)
+  await rt.load()
+  const saved = () => JSON.parse(readFileSync(join(h.home, 'state.json')))
+  assert.equal(saved().positions, 1)
+  assert.equal(saved().chiefId, 'a')
+  assert.ok(!Object.hasOwn(saved().bots.a, 'roles'))
+  assert.equal(rt.legacyTaskAuthority('c'), false)
+  assert.equal((await h.call('set_main', { id: 'c' })).ok, true)
+  assert.equal(saved().chiefId, 'a')
+  assert.deepEqual(saved().mainBotIds, ['a', 'b', 'c'])
+  assert.equal(rt.legacyTaskAuthority('c'), false)
+  const refused = await h.call('set-main', { id: 'a', main: false })
+  assert.equal(refused.ok, false)
+  const changed = await h.call('set_chief', { id: 'c' })
+  assert.equal(changed.ok, true, JSON.stringify(changed))
+  assert.equal(changed.value.chiefId, 'c')
+  assert.deepEqual(changed.value.mainBotIds, ['c', 'a', 'b'])
+  assert.equal(changed.value.bots.find(bot => bot.id === 'c').chief, true)
+  assert.equal(saved().chiefId, 'c')
+  assert.deepEqual(saved().positionsFrom.mainBotIds, ['a', 'b'])
+})
+
+test('owner Omni preparation binds the approved Bot and switches to the durable attempt', async t => {
+  const h = start({
+    version: 2, mainBotIds: ['a'], bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2, denyTools: ['read'] },
+    },
+  })
+  t.after(h.stop)
+  await rt.load()
+  const saved = () => JSON.parse(readFileSync(join(h.home, 'state.json')))
+  assert.equal(saved().positions, 1)
+  let accepted
+  let serving = false
+  const service = {
+    omniNamed: () => false,
+    prepareOperator: request => { accepted = request; return true },
+    operatorPolicyReady: attempt => serving && attempt === accepted.linkAttempt,
+  }
+  const get = h.ctx.get
+  h.ctx.get = name => name === 'omniChannels' ? service : get(name)
+  rt.hooks.role({ id: 'omni', name: 'Omni', version: '1.0.0', tools: [] })
+  const request = { botId: 'b', switches: { terminal: false, files: false, computerUse: 'off' }, linkAttempt: 'fixture-attempt' }
+  const prepared = await h.call('prepare-omni-operator', request)
+  assert.equal(prepared.ok, true, JSON.stringify(prepared))
+  assert.deepEqual(accepted, request)
+  assert.equal(saved().omniOperator, undefined)
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  await assert.rejects(rt.commitOmniOperator(prepared.value.token, 'wrong-attempt'), /Prepare/)
+  assert.deepEqual(await rt.commitOmniOperator(prepared.value.token, request.linkAttempt), { botId: 'b' })
+  assert.equal(saved().omniOperator.botId, 'b')
+  assert.equal(saved().bots.b.shell, false)
+  assert.equal(saved().bots.b.computer.level, 'off')
+  assert.ok(saved().bots.b.denyTools.includes('read'))
+  assert.equal(saved().bots.b.roles[0].id, 'omni')
+  assert.equal(rt.omniRolePolicyReady('a'), false)
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  serving = true
+  assert.equal(rt.omniRolePolicyReady('b'), true)
+  await assert.rejects(rt.commitOmniOperator(prepared.value.token, request.linkAttempt), /Prepare/)
+})
+
+test('linked legacy Omni keeps durable coverage after provider disappearance', async t => {
+  const h = start({
+    version: 2, mainBotIds: ['a'], bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1, shell: true, computer: { level: 'view' } },
+      b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2 },
+    },
+  })
+  t.after(h.stop)
+  let provider = { omniNamed: () => true }
+  const get = h.ctx.get
+  h.ctx.get = name => name === 'omniChannels' ? provider : get(name)
+  await rt.load()
+  const path = join(h.home, 'state.json')
+  const saved = () => JSON.parse(readFileSync(path))
+  assert.equal(saved().positions, 1)
+  assert.deepEqual(saved().positionsFrom.omni.operators, ['a'])
+  assert.equal(saved().bots.a.shell, true)
+  assert.equal(saved().bots.a.computer.level, 'view')
+  assert.ok(saved().bots.a.denyTools.includes('bash'))
+  assert.equal(rt.legacyTaskAuthority('a'), false)
+  const before = readFileSync(path)
+  assert.equal((await h.call('set-chief', { id: 'b' })).ok, false)
+  assert.deepEqual(readFileSync(path), before)
+  provider = undefined
+  assert.equal(rt.recordedOmniOperator('a'), true)
+  assert.equal(rt.effectiveBotSwitches(rt.botOf('a')).files, false)
+  assert.equal((await h.call('update-bot', { id: 'a', switches: { files: true } })).ok, false)
+  assert.deepEqual(readFileSync(path), before)
+})

@@ -911,7 +911,7 @@ export function install(rt) {
     return settleTaskAllocation(launch, () => allocateTaskSession(title, options, launch))
   }
 
-  function taskLaunch(from, admission) {
+  function taskLaunch(from, admission, checkAuthority) {
     // Capture the executor's identity before any await. The independent host API's
     // `from` is for attribution and cannot stand in for the actual caller.
     const callerSessionId = rt.callerSessionId?.()
@@ -921,6 +921,7 @@ export function install(rt) {
       check() {
         const current = callerSessionId === undefined ? undefined : rt.botOfSession?.(callerSessionId)?.id
         assertTaskGuard(callerBotId, current, from)
+        checkAuthority?.()
         admission?.check()
       },
     }
@@ -1176,8 +1177,8 @@ export function install(rt) {
     if (Object.hasOwn(result, 'flushError')) throw result.flushError
     return result.sessionId
   }
-  async function startTaskWithAdmission(args, admission) {
-    const launch = taskLaunch(args.from, admission)
+  async function startTaskWithAdmission(args, admission, checkAuthority) {
+    const launch = taskLaunch(args.from, admission, checkAuthority)
     // DSH's turn loop reads every input's source: the instructions arrive as the user's.
     const instructions = createUserMessage({ content: [{ type: 'text', text: args.text }], source: { kind: 'user' } })
     let started
@@ -1456,12 +1457,29 @@ export function install(rt) {
       const callerSession = exec.agent?.id ?? exec.agent?.session?.id
       const self = rt.selfOf(callerSession)
       const named = args.model !== undefined
-      const legacy = !named && self !== undefined && (rt.isMain(self) || rt.botOf(self)?.kind === OMNI_KIND)
+      const legacy = !named && self !== undefined && (state.positions === 1
+        ? rt.legacyTaskAuthority?.(self) === true
+        : rt.isMain(self) || rt.botOf(self)?.kind === OMNI_KIND)
       const title = String(args.title ?? '').trim()
       const text = String(args.instructions ?? '').trim()
       let admission
+      const checkAuthority = () => {
+        if (rt.chiefRecovery?.() || (state.positions === 1 && self !== undefined
+          && !rt.omniRolePolicyReady?.(self)
+          && (rt.recordedOmniOperator?.(self)
+            || rt.omniPolicyUnavailable?.(self)
+            || (rt.omniLinked?.() && (rt.isMain(self) || rt.botOf(self)?.kind === OMNI_KIND))))) {
+          throw refusal(TASK_GRANT)
+        }
+        if (state.positions === 1 && (rt.teamAvailable?.() === false
+          || (legacy && rt.legacyTaskAuthority?.(self) !== true)
+          || rt.botOf(self)?.shell === false || rt.botOf(self)?.denyTools?.includes('start_task'))) {
+          throw refusal(TASK_GRANT)
+        }
+      }
       // Called in a group, the task belongs to that group: its report goes back there.
       try {
+        checkAuthority()
         assertTaskGuard(rt.botOfSession?.(callerSession, exec.agent)?.id, self)
         if (!legacy) {
           if (self !== undefined && rt.isBotSession(callerSession)) await rt.roleRuntime?.ready(self)
@@ -1479,7 +1497,7 @@ export function install(rt) {
           admission = await taskModels(admission, args.model)
         }
         const readScopeSource = exec.agent?.session?.id ?? rt.callerSessionId?.() ?? callerSession
-        const { sessionId, persistenceUncertain } = await startTaskWithAdmission({ title, text, from: self, roomId, readScopeSource }, admission)
+        const { sessionId, persistenceUncertain } = await startTaskWithAdmission({ title, text, from: self, roomId, readScopeSource }, admission, checkAuthority)
         if (persistenceUncertain) return `The first turn was queued for task "${title.slice(0, AGENT_SESSION_TITLE_MAX)}" in Session ${sessionId}. DeepSeek Harness could not confirm that it saved the turn.`
         const cap = state.tasks?.[sessionId]?.permissionCap
         const level = admission === undefined ? cap : admission.snapshot.level

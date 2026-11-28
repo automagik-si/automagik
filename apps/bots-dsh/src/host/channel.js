@@ -1,7 +1,9 @@
 // Client channel: the team view the browser renders, and the POST /api/omni-ui endpoints.
-import { isTerminalToolName } from './tool-deny.js'
-import { FILE_TOOLS, filesMirrorState, switchesOf } from '../shared/computer-settings.js'
+import { DENY_MAX, isTerminalToolName } from './tool-deny.js'
+import { FILE_TOOLS, filesDenyMirror, filesMirrorState, switchPatch, switchesOf } from '../shared/computer-settings.js'
 import { randomUUID } from 'node:crypto'
+import { coverLegacyOmni, hasLegacyOmniCoverage } from './positions.js'
+import { registryAttachment } from '../shared/roles.js'
 import { createSpaceReads } from './agent-space.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { MCP_PATH, AGENT_TOOLS, botConfig, roomConfig, createAgentAccess } from './agent-access.js'
@@ -247,6 +249,15 @@ export function install(rt) {
     const installation = rt.installationOf?.(bot)
     return `${bot.id}:${installation?.installed === false ? `0:${installation.reason}` : '1'}`
   }).join('|')
+  const positionView = () => ({
+    chiefId: rt.chiefOf?.() ?? null,
+    positionReadiness: rt.positionReadiness?.() ?? null,
+    teams: state.teams ?? {},
+    chiefRecovery: rt.chiefRecovery?.() ? {
+      reason: 'Pick the chief again.',
+      choices: Object.values(state.bots).filter(bot => !bot.private).map(({ id, name }) => ({ id, name })),
+    } : null,
+  })
   const view = (roles, newBlocks = nativeToolsNewMap()) => ({
     revision: state.revision,
     workspaceId: state.workspaceId ?? null,
@@ -255,6 +266,7 @@ export function install(rt) {
     mainBotIds: state.mainBotIds,
     // What other Omni plugins add to the view (extend.js): the automations, for one.
     ...rt.extended.view(),
+    ...positionView(),
     // Tasks a Bot started (agents.js), for their live cards in the chat.
     tasks: Object.fromEntries(Object.entries(state.tasks ?? {}).map(([id, task]) => {
       const { title, from, at, status, said, tool, steps, endedAt, summary } = task
@@ -273,7 +285,7 @@ export function install(rt) {
       const nativeToolsBlock = rt.nativeToolsBlock(bot)
       const agyNotes = antigravityNotes(bot, nativeToolsBlock)
       return {
-        ...bot, effectiveSwitches: rt.effectiveBotSwitches(bot), ...(rt.installationOf?.(bot) ?? { installed: true }), sessionId: rt.chatOf(bot.id), parts: (segments ?? []).map(segment => segment.sessionId), ...(kickoff ? { waiting: true } : {}),
+        ...bot, chief: rt.isChief?.(bot.id) === true, teams: [], effectiveSwitches: rt.effectiveBotSwitches(bot), ...(rt.installationOf?.(bot) ?? { installed: true }), sessionId: rt.chatOf(bot.id), parts: (segments ?? []).map(segment => segment.sessionId), ...(kickoff ? { waiting: true } : {}),
         ...(source.waitingRole?.id === SOLVER_ROLE_ID ? { canCancelSolverWait: true } : {}),
         ...(bot.dshAgentId === undefined ? {} : { adoptionHistoryMatches: rt.adoptionHistoryMatches(bot.id) }),
         ...rt.permissionFallbackOf('bot', bot),
@@ -421,19 +433,123 @@ export function install(rt) {
       return undefined
     }
   }
+  rt.positionOmniLink = () => {
+    try {
+      if (ctx.get?.('omniChannels') == null
+        && (typeof rt.config?.omni?.url === 'string' || existsSync(join(rt.home, 'omni.json')))) return undefined
+      return readOmniLink()
+    } catch {
+      return undefined
+    }
+  }
   const omniLinked = () => readOmniLink() === true
   rt.omniLinked = omniLinked
-  rt.omniRolePolicyReady = id => rt.state.positions === 1 && rt.botOf(id) !== undefined
-    && rt.state.stateActivations?.includes('w1-positions-v1') === true
-    && rt.roleRegistry?.of('omni') !== undefined && rt.teamAvailable?.() === true
-    && (rt.stateWriteProof?.() ?? 'steady') === 'steady'
+  const omniProvider = () => {
+    try { return ctx.get?.('omniChannels') } catch { return undefined }
+  }
+  rt.positionOmniProvider = () => {
+    const provider = omniProvider()
+    if (typeof provider?.omniNamed !== 'function') return undefined
+    // This is the measured legacy policy used for coverage. The linked service
+    // may additionally report its installed identity.
+    return { policy: 'omni-channels-legacy', measuredCommit: '8336c64e452f6fa06618f1341a3d5e8077e2a849',
+      ...(typeof provider.version === 'string' ? { version: provider.version } : {}) }
+  }
+  const operatorPolicyReady = attempt => {
+    try { return omniProvider()?.operatorPolicyReady?.(attempt) === true } catch { return false }
+  }
+  rt.omniRolePolicyReady = id => state.positions === 1 && state.omniOperator?.botId === id
+    && rt.hasCommittedRole?.(id, 'omni') === true
+    && rt.roleRegistry?.of('omni')?.version === state.omniOperator.version
+    && operatorPolicyReady(state.omniOperator.linkAttempt)
+    && rt.teamAvailable?.() === true && (rt.stateWriteProof?.() ?? 'steady') === 'steady'
   const legacyOperator = id => {
     const bot = rt.botOf(id)
     return bot !== undefined && (rt.isMain(id) || bot.kind === 'omni') && !rt.omniRolePolicyReady(id)
   }
-  rt.omniPolicyUnavailable = id => legacyOperator(id) && readOmniLink() === undefined
-  rt.legacyOmniRestrictions = id => legacyOperator(id)
-    && (omniLinked() || typeof rt.config?.omni?.url === 'string' || existsSync(join(rt.home, 'omni.json')))
+  rt.recordedOmniOperator = id => (state.positionsFrom?.omni?.operators?.includes(id) === true
+    || rt.botOf(id)?.legacyOmniCovered === true) && !rt.omniRolePolicyReady(id)
+  rt.legacyOmniRestrictions = id => rt.recordedOmniOperator(id) || (legacyOperator(id)
+    && (omniLinked() || typeof rt.config?.omni?.url === 'string' || existsSync(join(rt.home, 'omni.json'))))
+  rt.omniPolicyUnavailable = id => (legacyOperator(id) && rt.positionOmniLink() === undefined)
+    || (state.positions === 1 && rt.legacyOmniRestrictions(id) && !hasLegacyOmniCoverage(rt.botOf(id)))
+  rt.coverNewOmni = bot => {
+    if (state.positions !== 1 || bot.kind !== 'omni') return
+    const linked = rt.positionOmniLink()
+    if (linked === undefined || (linked && !rt.positionOmniProvider())) throw refusal('Omni linkage could not be verified.')
+    if (linked && !hasLegacyOmniCoverage(bot)) Object.assign(bot, coverLegacyOmni(bot, DENY_MAX), { legacyOmniCovered: true })
+  }
+  const preparedOmni = new Map()
+  const prepareOmniOperator = async ({ botId, switches, linkAttempt }) => {
+    await rt.load()
+    await rt.refresh()
+    if (state.positions !== 1 || rt.chiefRecovery?.() || !rt.holdsLock()
+      || state.omniOperator || typeof linkAttempt !== 'string' || linkAttempt.length === 0 || linkAttempt.length > 128) {
+      throw refusal('Omni operator setup is unavailable.')
+    }
+    const bot = rt.botOf(botId)
+    const service = omniProvider()
+    const provider = rt.roleRegistry?.of('omni')
+    const settings = switchPatch({ switches })
+    if (!bot || bot.private || !provider || typeof service?.prepareOperator !== 'function'
+      || settings.shell !== false || settings.files !== false || settings.level === undefined
+      || (Object.hasOwn(bot, 'roles') && !Array.isArray(bot.roles))) throw refusal('Choose an eligible Bot and approve its Omni switches.')
+    const roles = bot.roles ?? []
+    if (roles.some(pin => !registryAttachment(pin) || pin.id === 'omni'
+      || rt.roleRegistry.of(pin.id)?.version !== pin.version)) throw refusal('This Bot already has a role that needs review.')
+    const existing = roles.map(pin => rt.roleRegistry.of(pin.id))
+    const toolName = tool => typeof tool === 'string' ? tool : tool.name
+    const names = new Set(provider.tools.map(toolName))
+    if (existing.some(role => role.tools.some(tool => names.has(toolName(tool))))) throw refusal('The Omni role conflicts with an existing role.')
+    const proof = rt.teamGeneration()
+    const serialized = JSON.stringify(bot)
+    const projected = { ...bot, ...filesDenyMirror(bot, false, undefined, DENY_MAX), shell: false,
+      computer: { ...bot.computer, level: settings.level },
+      roles: [...roles, { id: 'omni', version: provider.version, source: 'registry',
+        attachedAt: new Date().toISOString(), grants: [] }] }
+    const request = { botId, switches: { ...switches }, linkAttempt }
+    const check = () => {
+      if (!rt.sameTeam(proof) || !rt.teamCurrent() || rt.botOf(botId) !== bot || JSON.stringify(bot) !== serialized
+        || rt.roleRegistry.of('omni') !== provider || omniProvider() !== service || state.omniOperator
+        || roles.some((pin, i) => rt.roleRegistry.of(pin.id) !== existing[i])
+        || rt.chiefRecovery?.() || provider.attachable === false
+        || (typeof provider.attachable === 'function' && provider.attachable(projected) !== undefined)) {
+        throw refusal('The Omni operator selection changed. Try again.')
+      }
+      rt.assertOwnToolsDeny?.(bot, { next: projected.denyTools })
+      if (rt.nativeModelKeepsTools?.(bot)) throw refusal('Choose a Bot whose model uses DeepSeek Harness tools.')
+    }
+    check()
+    if (await service.prepareOperator(structuredClone(request)) !== true) throw refusal('Omni could not prepare this Bot.')
+    check()
+    preparedOmni.clear()
+    const token = randomUUID()
+    preparedOmni.set(token, {
+      service, expires: Date.now() + 60_000, linkAttempt, check, projected, provider, bot,
+    })
+    return { token }
+  }
+  rt.commitOmniOperator = async (token, linkAttempt) => {
+    const pending = preparedOmni.get(token)
+    if (!pending || pending.expires <= Date.now() || pending.linkAttempt !== linkAttempt
+      || pending.service !== omniProvider()) throw refusal('Prepare the owner’s Omni selection again.')
+    preparedOmni.delete(token)
+    const { check, projected, provider, bot } = pending
+    const operator = { botId: bot.id, version: provider.version, linkAttempt }
+    const ids = ['w1-registry-pin-v1', ...(projected.roles.length > 1 ? ['w1-role-stack-v1'] : [])]
+    await rt.commitStateActivation(ids, team => {
+      check()
+      team.bots[bot.id] = projected
+      team.omniOperator = operator
+    }, { beforeCommit: check, afterWrite: () => {
+      Object.assign(bot, projected)
+      state.omniOperator = operator
+      rt.roleRuntime?.reconcile?.()
+      rt.syncScopedTools?.()
+    } })
+    rt.reapplyToolMasks?.()
+    return { botId: bot.id }
+  }
   const legacyTerminal = (bot, denied) => {
     try {
       const id = rt.chatOf(bot.id)
@@ -457,7 +573,7 @@ export function install(rt) {
       return switches
     }
     const partial = FILE_TOOLS.some(name => !LEGACY_OMNI_FILE_TRIM.has(name) && !denied.has(name))
-    return { ...switches, terminal: switches.terminal && omniLinked() ? legacyTerminal(bot, denied) : switches.terminal,
+    return { ...switches, terminal: switches.terminal && (omniLinked() || rt.recordedOmniOperator(bot.id)) ? legacyTerminal(bot, denied) : switches.terminal,
       files: partial ? 'partial' : false,
       ...(partial ? { filesHeldByOmni: [...LEGACY_OMNI_FILE_TRIM] } : {}) }
   }
@@ -470,7 +586,7 @@ export function install(rt) {
   let liveSeq = 0
   let liveCache = null
   const liveAnswer = (roles, roleRuntime) => {
-    const value = live(roles, roleRuntime)
+    const value = { ...live(roles, roleRuntime), ...positionView() }
     const json = JSON.stringify(value)
     if (liveCache?.json === json) return liveCache
     return liveCache = { key: `${liveRun}:${++liveSeq}`, value, json }
@@ -666,7 +782,7 @@ export function install(rt) {
   const enterRequestOwnership = (endpoint, payload) => ownershipEndpoints.has(endpoint)
     || (endpoint === 'update-room' && payload?.workDir !== undefined) ? rt.enterOwnership() : undefined
   const adminActions = new Set([...AGENT_TOOLS.map(tool => tool.endpoint),
-    'state', 'switch-route', 'duplicate-bot', 'add-agent', 'remove-agent', 'set-flags', 'set-main',
+    'state', 'switch-route', 'duplicate-bot', 'add-agent', 'remove-agent', 'set-flags', 'set-main', 'set-chief', 'set_chief', 'prepare-omni-operator',
     'agent-adopt', 'bot-session-adopt', 'agent-bot-adopt', 'agent-bot-rollback', 'role-attach', 'role-detach',
     'role-install', 'role-uninstall', 'role-grant', 'role-settings', 'role-settings-set'])
   const spaceReads = rt.spaceReads ?? createSpaceReads(rt)
@@ -763,9 +879,9 @@ export function install(rt) {
         case 'agent-token-revoke':
           return ok(await agentAccess.owner('revoke', body))
         case 'list-bots':
-          return ok(Object.values(state.bots).map(bot => botConfig(bot, state.mainBotIds)))
+          return ok(Object.values(state.bots).map(bot => botConfig(bot, state.mainBotIds, rt.chiefOf?.())))
         case 'get-bot':
-          return ok(botConfig(rt.own(state.bots, body.id), state.mainBotIds))
+          return ok(botConfig(rt.own(state.bots, body.id), state.mainBotIds, rt.chiefOf?.()))
         case 'list-rooms':
           return ok(Object.values(state.rooms).map(roomConfig))
         case 'get-room':
@@ -1023,6 +1139,15 @@ export function install(rt) {
           await rt.load()
           await rt.releaseArchive(String(body.id ?? ''))
           return ok(await currentView())
+        case 'prepare-omni-operator':
+          if (caller?.role !== undefined && caller.role !== 'owner') throw refusal('Only the owner can select an Omni operator.')
+          return ok(await prepareOmniOperator(body))
+        case 'set-chief':
+        case 'set_chief':
+          if (caller?.role !== undefined && caller.role !== 'owner') throw refusal('Only the owner can select the chief.')
+          await rt.setChief(body.id)
+          return ok(await currentView())
+        case 'set_main':
         case 'set-main':
           await rt.load()
           await rt.setMain(body.id, body.main !== false, {
