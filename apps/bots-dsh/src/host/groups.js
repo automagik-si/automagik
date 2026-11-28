@@ -266,21 +266,31 @@ export function install(rt) {
     const room = rt.roomOf(id)
     const generation = rt.teamGeneration()
     const cold = () => liveAgent(id) === undefined && liveSession(id) === undefined
-    if (!currentRoom(id, room, generation) || !cold()) return
+    const stillCold = () => currentRoom(id, room, generation) && cold()
+    if (!stillCold()) return
     const repair = (async () => {
-      let turn
-      const handle = await persistence.open(id, canAppend ? 'write' : 'read')
+      const reader = await persistence.open(id, 'read')
+      let snapshot
       try {
-        const { events } = await handle.read()
-        turn = openingTurnOf(events)
-        // The writer lease excludes resume, and the team may have changed while
-        // we were obtaining it. Check the exact part again before appending.
-        if (canAppend && currentRoom(id, room, generation) && cold() && !events.some(startsConversation)) {
-          await handle.append(openingEvents((events.at(-1)?.seq ?? -1) + 1))
-          turn = OPENING_TURN
-        }
+        snapshot = await reader.read()
       } finally {
-        await handle.close()
+        await reader.close()
+      }
+      const { events } = snapshot
+      let turn = openingTurnOf(events)
+      if (canAppend && stillCold() && !events.some(startsConversation)) {
+        const writer = await persistence.open(id, 'write')
+        try {
+          // Resume or another repair may have changed the room or log since inspection.
+          const { events: latest } = await writer.read()
+          turn = openingTurnOf(latest)
+          if (stillCold() && !latest.some(startsConversation)) {
+            await writer.append(openingEvents((latest.at(-1)?.seq ?? -1) + 1))
+            turn = OPENING_TURN
+          }
+        } finally {
+          await writer.close()
+        }
       }
       await publishOpening(id, room, generation, turn)
     })().catch(error => warnOpening(id, error)).finally(() => { openingRepairs.delete(id) })

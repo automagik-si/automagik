@@ -25,7 +25,8 @@ import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsR
 
 import { BOT_LABEL, BOTS_PATH, CHARACTERS, COLOURS, KINDS, MAX_INSTRUCTIONS, OMNI_LOOK, applyBotEdit, checkBots, restartAtOf,
   CATEGORY_ID, PROJECTS_FILE, RANKS, cleanProjectPath, collectProjectMap, crossMemberWarnings, crossMembersOf, defaultLook, descendantsOf, effectiveLead, leadsBackTo, listedProjects, mainBotOf, newBotId, newCategoryId, rateLimitModeOf,
-  botsText, isSendGrantRole, parseBots, plannedOf, projectKeyOf, projectOf, squadOf, wakeAutomationName, wakeCron, wakeProblem, withListedProject, workerHomeOf, writeFolderOf } from "../model.js";
+  botsText, isSendGrantRole, parseBots, plannedOf, projectKeyOf, projectOf, squadOf, wakeAutomationName, wakeCron, wakeProblem,
+  withListedProject, workerAgentOf, workerHomeOf, workerTierClearsOnEdit, workerTierProblem, writeFolderOf } from "../model.js";
 import { AGENT_HOME_VARS, agentHomeAgent, agentHomeFor, agentHomePathProblem, agentHomeRunProblem, agentHomeSettingsFiles, agentHomeSettingsProblem,
   chosenHomeOfArgv, chosenHomeWords, LAUNCH_VAR } from "../agentHome.js";
 import { UNANSWERED, agentInForeground, attachRefusal, attachWords, detachWords, hcName, isClaude, leadIdOf, leadPane, newest,
@@ -1747,6 +1748,29 @@ function shownCodexSetting({ argv, pinned, levels = [], fallback = null, fallbac
   return { value: null, source: null };
 }
 
+/** The tier a worker launched with the default options would get. */
+function shownWorkerTier(bot, io) {
+  const plan = workerPlan(bot, {}, io ? agentTable() : AGENTS);
+  if (plan.error) return { value: null, source: null };
+  if (plan.template || plan.tier) return { value: plan.tier, source: plan.tierSource };
+  if (plan.agent !== "codex" || !io) return { value: null, source: null };
+  let login;
+  try { login = botLogin(plan.argv, { agent: "codex", readOnly: true }); } catch (error) {
+    if (error instanceof CliError) return { value: null, source: null };
+    throw error;
+  }
+  const configuredHome = process.env[LAUNCH_VAR] === undefined ? process.env.CODEX_HOME : null;
+  const workerHome = bot.worker?.agentHome;
+  const dir = login?.dir ?? codexHomeOf(io.home, {
+    CODEX_HOME: typeof workerHome === "string" && isAbsolute(workerHome) ? workerHome : configuredHome,
+  });
+  const name = codexProfileName(plan.argv);
+  const profile = name ? codexSettingsFrom(io.read(join(dir, `${name}.config.toml`))) : null;
+  const global = codexSettingsFrom(io.read(join(dir, "config.toml")));
+  return shownCodexSetting({ argv: plan.argv, key: "service_tier", map: tierName, fallback: "standard",
+    levels: [["profile", profile?.tier], ["global", global.tier]] });
+}
+
 /**
  * The bytes at the end of `path` when it is at or under `max` (all of it), else its last
  * `max` bytes with a partial first line dropped (#1556): a transcript can be tens of MB.
@@ -2193,6 +2217,7 @@ const OPTIONS = {
   title: { type: "string" }, sub: { type: "string" }, id: { type: "string" },
   check: { type: "boolean" }, rollback: { type: "boolean" }, "retry-skipped": { type: "boolean" }, auto: { type: "string" },
   "worker-agent": { type: "string" }, "worker-model": { type: "string" }, "worker-effort": { type: "string" },
+  "worker-tier": { type: "string" },
   "worker-template": { type: "string" }, template: { type: "string" },
   "agent-home": { type: "string" }, "worker-agent-home": { type: "string" },
   branch: { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, effort: { type: "string" }, tier: { type: "string" },
@@ -2252,6 +2277,7 @@ Usage: am <command> [options]                   (every command takes --json and 
          [--planned-wave N [--planned-note T]]          prints the new bot's id
          [--wake daily@HH:MM | --no-wake]   daily wake in the owning machine's local time
          [--worker-agent A] [--worker-model M] [--worker-effort E]   its workers' defaults
+         [--worker-tier fast|standard]                              (Codex workers only)
          [--worker-agy-mode accept-edits|auto|plan]                  (Antigravity's --mode)
          [--hc-proxy on|off]            per-bot Linux proxy; default off. Edit, proxy approve
                                        (review the preview, then --confirm), then restart
@@ -2266,7 +2292,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                        a main bot defaults to 250000, a member has none
              [--wake daily@HH:MM | --no-wake]   set or clear the bot's daily wake
              [--permission-mode=] [--worker-agent=] [--worker-model=] [--worker-effort=] [--worker-template=]
-             [--worker-agent-home=]
+             [--worker-agent-home=] [--worker-tier=]
              [--agy-mode=auto] [--worker-agy-mode=auto]   (empty: cleared; auto is the default)
              [--person-features on|off]   (Claude Code only; default off)
              [--agy-allow=] [--agy-deny=] [--no-agy-permissions] [--cross-member=]   (empty: cleared)
@@ -2277,6 +2303,10 @@ Usage: am <command> [options]                   (every command takes --json and 
   that names no --tier runs the new model on standard, said explicitly on the launch line, so
   a Fast a profile, a template or the host config still names never applies to it. am show
   --json reports the effective values and their source.
+  Worker tier (Codex): --worker-tier fast|standard pins the bot's workers. am worker --tier
+  overrides this pin. A different --model with no --tier runs standard, explicitly on its
+  launch line. --tier requires Codex and can't be combined with --template. am show --json
+  reports workerTier and workerTierSource for a default worker launch.
   Permission mode (Claude Code): --permission-mode MODE stores one of Claude Code's own
   --permission-mode names (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan); every
   start, restart and revive passes it, independent of the model, effort and tier, and a value
@@ -2421,7 +2451,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 restart, attach and create already drop an entry whose folder
                                 is gone, with a note when the command succeeds
   worker "<task>" (--branch B [--base REF] | --worktree DIR)
-         [[--agent A] [--model M] [--effort E] | --template T] [--name N]
+         [[--agent A] [--model M] [--effort E] [--tier fast|standard] | --template T] [--name N]
          [--role dev|test|review|fix] [--task ID [--lead BOT]] [--agent-home DIR]
                                 from a bot's pane: start one worker for the task, an hc
                                 child of the bot in the task's worktree (prints its terminal);
@@ -2977,7 +3007,7 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
     if (allow.length || deny.length) entry.agyPermissions = { allow, deny };
     else delete entry.agyPermissions;
   }
-  workerDefaults(opts, entry);
+  workerDefaults(opts, entry, creating ? null : base);
   // Lead (A1): the main bot or another non-planned member in this project, or a non-planned bot
   // in another project (--lead-project), never itself or one of its own.
   if (opts["no-lead-project"] && opts["lead-project"] !== undefined && opts["lead-project"] !== "") {
@@ -3128,15 +3158,15 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
 }
 
 /**
- * The bot's worker defaults (`worker: { agent?, model?, effort?, template?, agyMode?, agentHome? }`) from
- * --worker-agent, --worker-model, --worker-effort, --worker-template, --worker-agy-mode and
+ * The bot's worker defaults (`worker: { agent?, model?, effort?, tier?, template?, agyMode?, agentHome? }`) from
+ * --worker-agent, --worker-model, --worker-effort, --worker-tier, --worker-template, --worker-agy-mode and
  * --worker-agent-home; an empty value clears that one. A template is an hc template name; it isn't looked up here (edit runs anywhere). The agent is canonical
  * (`claude-code` is stored as `claude`); a model must be on the worker agent's list when it
  * has one (an agent with no list takes any model: workers' models are swap-test data). An
  * Antigravity mode is one of AGY_MODES; auto, the default, clears a stored one.
  */
-function workerDefaults(opts, entry) {
-  const given = ["agent", "model", "effort", "template", "agy-mode", "agent-home"].filter((k) => opts[`worker-${k}`] !== undefined);
+function workerDefaults(opts, entry, previous) {
+  const given = ["agent", "model", "effort", "tier", "template", "agy-mode", "agent-home"].filter((k) => opts[`worker-${k}`] !== undefined);
   if (!given.length) return;
   const w = entry.worker && typeof entry.worker === "object" && !Array.isArray(entry.worker) ? { ...entry.worker } : {};
   // #1208: the login folder the default worker agent runs on. The save checks its shape only (it
@@ -3189,6 +3219,18 @@ function workerDefaults(opts, entry) {
   // dsh-tui workers take neither (#598): refused here, as workerPlan refuses them at a worker's start.
   const refusal = modelRefusal(w.agent ?? entry.agent);
   if (refusal && (w.model || w.effort)) throw new CliError(`--worker-model / --worker-effort: ${refusal}`, 2);
+  const tier = opts["worker-tier"];
+  if (tier === "") delete w.tier;
+  else if (tier !== undefined) w.tier = tier;
+  const updated = { ...entry, worker: w };
+  if (previous && model !== undefined && w.model !== (previous.worker?.model || undefined)
+    && tier === undefined && !w.template && workerAgentOf(updated) === "codex") {
+    w.tier = "standard";
+    report([`${entry.name}: its worker service tier changed for the new model, which runs standard unless --worker-tier fast is passed with --worker-model.`]);
+  }
+  // applyBotEdit clears a stored tier when this edit switches the default agent away from Codex.
+  const tierWhy = tier === undefined && workerTierClearsOnEdit(previous, updated) ? null : workerTierProblem(updated);
+  if (tierWhy) throw new CliError(`--worker-tier: ${tierWhy}. Use --worker-tier= to clear it.`, 2);
   entry.worker = w; // empty: applyBotEdit removes it
 }
 
@@ -3606,7 +3648,7 @@ function lsLines(projects) {
 const workerText = (w) => {
   if (!w) return "";
   const mode = w.agyMode ? [`agy mode ${w.agyMode}`] : [];
-  return ["template", "agent", "model", "effort"].filter((k) => typeof w[k] === "string" && w[k])
+  return ["template", "agent", "model", "effort", "tier"].filter((k) => typeof w[k] === "string" && w[k])
     .map((k) => `${k} ${w[k]}`).concat(mode).join(" · ");
 };
 
@@ -3702,7 +3744,10 @@ async function cmdShow(opts, [ref]) {
     : approvedProxyState({ project: project.key, bot });
   const wake = bot.wake ? wakeStatus(project, bot, await readWakeScheduler(project)) : null;
   if (wake) Object.assign(info, { wake: bot.wake, wakeStatus: wake.status });
-  if (opts.json) return info;
+  if (opts.json) {
+    const tier = shownWorkerTier(bot, project.machine ? null : modelIo());
+    return { ...info, workerTier: tier.value, workerTierSource: tier.source };
+  }
   const crossProjects = info.crossMembers?.length ? localProjectsFor(project) : null;
   return [
     `${info.name} (${info.id})`, `  project      ${info.project}${info.machine ? ` on ${info.machine}` : ""}`, `  kind         ${info.kind}`,
@@ -3846,8 +3891,16 @@ async function cmdEdit(opts, [ref]) {
   const bot = await botIn(project, ref, opts);
   const stored = project.raw.bots.find((b) => b?.id === bot.id);
   const entry = entryFrom(opts, stored, project, { creating: false });
-  const raw = applyBotEdit(project.raw, entry, null, { workerHomeGiven: opts["worker-agent-home"] !== undefined });
+  const raw = applyBotEdit(project.raw, entry, null, {
+    workerHomeGiven: opts["worker-agent-home"] !== undefined,
+    workerTierGiven: opts["worker-tier"] !== undefined,
+  });
   await saveProject(project, raw);
+  const saved = raw.bots.find((b) => b?.id === bot.id);
+  if (entry.worker?.tier !== undefined && saved.worker?.tier === undefined) {
+    if (saved.worker) entry.worker = saved.worker; else delete entry.worker;
+    report([`${entry.name}: its worker service tier was cleared because its workers no longer run Codex.`]);
+  }
   if (!project.machine) {
     if (entry.leadProject) listProject(entry.leadProject);
     for (const m of crossMembersOf(entry)) listProject(m.project);
@@ -14399,10 +14452,11 @@ async function cmdWorker(opts, rest) {
   if (opts.base !== undefined && opts.branch === undefined) throw new CliError("--base goes with --branch.", 2);
   if (opts.template === "") throw new CliError("--template needs a name: --template <name> (hc templates lists them).", 2);
   if (opts.role !== undefined && !ROLES.includes(opts.role)) throw new CliError(`--role is one of ${ROLES.join(", ")}, not "${opts.role}".`, 2);
-  const given = { template: opts.template, agent: opts.agent, model: opts.model, effort: opts.effort };
+  const given = { template: opts.template, agent: opts.agent, model: opts.model, effort: opts.effort, tier: opts.tier };
   const alongside = ["agent", "model", "effort"].filter((k) => given[k] !== undefined);
-  if (given.template !== undefined && alongside.length) {
-    throw new CliError(`A template owns its command: --template goes alone, without --${alongside.join(", --")}.`, 2);
+  const templateConflicts = given.tier === undefined ? alongside : [...alongside, "tier"];
+  if (given.template !== undefined && templateConflicts.length) {
+    throw new CliError(`A template owns its command: --template goes alone, without --${templateConflicts.join(", --")}.`, 2);
   }
   // The task contract (Genie R1-17): --task is Genie's short id; the worker is named after it.
   const taskId = opts.task;
@@ -14445,7 +14499,7 @@ async function cmdWorker(opts, rest) {
   }
   if (arm && Object.keys(arm).length) {
     swap = true;
-    pick = { ...arm };
+    pick = { ...arm, tier: given.tier };
     if (alongside.length) {
       overrideRequested = Object.fromEntries(alongside.map((k) => [k, given[k]]));
       warnings.push(`${taskId} is one of ${bot.name}'s planned swap tasks, so it runs ${workerText(arm)}; `
@@ -14795,6 +14849,7 @@ async function cmdWorker(opts, rest) {
   report(warnings);
   const out = { terminal, bot: bot.id, role, parent: me.address, worktree: place.worktree, branch: place.branch, created: place.created,
     base: place.base, template: plan.template, agent: plan.agent, model: plan.model, effort: plan.effort, agyMode: plan.agyMode, pid,
+    tier: plan.tier, tierSource: plan.tierSource,
     argv: maskedArgv(workerArgv, session),
     warnings: [...fileWarnings, ...warnings],
     task: taskId ?? null, project: project.key, lead, baseCommit: base, swap, override, override_requested: overrideRequested,
@@ -14804,6 +14859,7 @@ async function cmdWorker(opts, rest) {
   const what = plan.template ? [`  template  ${plan.template}${runs ? ` (runs ${runs})` : ""}`]
     : [`  agent     ${plan.agent}`, `  model     ${plan.model ?? "(the agent's default)"}`,
       `  effort    ${plan.effort ?? "(the agent's default)"}`,
+      ...(plan.tier ? [`  tier      ${plan.tier}`] : []),
       ...(plan.agyMode ? [`  agy mode  ${plan.agyMode}`] : []),
       ...(chosen ? [`  home      ${chosen.home} (outlives its lead)`] : [])];
   const contract = taskId !== undefined ? [`  task      ${taskId} (lead ${lead})`] : [];
@@ -17207,6 +17263,14 @@ async function dispatch(argv, io) {
     return 2;
   }
   const killing = command === "worker" && rest[0] === "kill" && opts.branch === undefined && opts.worktree === undefined;
+  if ((endingWorker || killing) && opts.tier !== undefined) {
+    report(['--tier goes with am worker "<task>" only.']);
+    return 2;
+  }
+  if (opts["worker-tier"] !== undefined && !["create", "edit"].includes(command)) {
+    report(["--worker-tier goes with am create or am edit only."]);
+    return 2;
+  }
   if (!linkedInstall && opts["agent-home"] !== undefined
       && (command !== "worker" || killing || endingWorker || opts.help || opts.version)) {
     process.stderr.write(`am: --agent-home goes with am worker "<task>" only: it starts one new worker on a chosen login folder.\n\n${USAGE}\n`);

@@ -80,6 +80,13 @@ async function refreshAcrossHold(t, failRosterSave = false, staged = false) {
   await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_NOTION_REFRESH', value: 'fixture-old-refresh', scope: [] })
   const beforeRoster = JSON.parse(readFileSync(rt.statePath))
   assert.equal(beforeRoster.version, staged ? 4 : 2)
+  const expectedActivations = beforeRoster.positions === 1
+    ? ['w1-positions-v1', 'w1-solver-stage-v1']
+    : ['w1-solver-stage-v1']
+  if (staged) {
+    assert.deepEqual(beforeRoster.stateActivations, expectedActivations)
+    assert.ok(beforeRoster.solverMigrationV1.bots.length > 0)
+  }
   const secretPath = join(home, 'secrets.json')
   let proof = 'steady'
   rt.stateWriteProof = () => proof
@@ -116,7 +123,7 @@ async function refreshAcrossHold(t, failRosterSave = false, staged = false) {
   assert.deepEqual(after.connectors, beforeRoster.connectors)
   assert.equal(after.version, beforeRoster.version)
   if (staged) {
-    assert.deepEqual(after.stateActivations, ['w1-solver-stage-v1'])
+    assert.deepEqual(after.stateActivations, expectedActivations)
     assert.deepEqual(after.solverMigrationV1, beforeRoster.solverMigrationV1)
   } else assert.equal(after.stateActivations, undefined)
   assert.equal(existsSync(join(home, 'connector-key')), false)

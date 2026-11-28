@@ -88,6 +88,19 @@ test('source identity tracks the current migration inputs independently of stage
 const stageId = 'w1-solver-stage-v1'
 const backupFile = 'state.json.pre-solver-' + plugin.version
 const oldIds = [activationIds.registry, activationIds.stack]
+function assertStageActivations(home, saved, expected) {
+  const positionSource = saved.positionsFrom?.source
+  if (positionSource) {
+    assert.equal(saved.positions, 1)
+    assert.match(positionSource.file, /^state\.json\.pre-positions-/)
+    const bytes = readFileSync(join(home, positionSource.file))
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), positionSource.sha256)
+    assert.deepEqual(JSON.parse(bytes).stateActivations, expected)
+    expected = ['w1-positions-v1', ...expected].sort()
+  }
+  assert.deepEqual(saved.stateActivations, expected)
+}
+
 const backupsIn = home => readdirSync(home).filter(name => name.startsWith('state.json.pre-solver-'))
 
 function pendingGuard() {
@@ -131,7 +144,7 @@ for (const format of [2, 3, 4, 5]) {
     assert.deepEqual(readFileSync(backup), source)
     if (process.platform !== 'win32') assert.equal(statSync(backup).mode & 0o777, 0o600)
     assert.equal(staged.version, format % 2 === 0 ? 4 : 5)
-    assert.deepEqual(staged.stateActivations, [...old, stageId])
+    assertStageActivations(f.home, staged, [...old, stageId])
     assert.deepEqual(staged.solverMigrationV1.backups, [{ file: backupFile, sha256: digest }])
     assert.equal(staged.solverMigrationV1.bots[0].backupDigest, digest)
     assert.deepEqual(staged.solverMigrationV1.bots[0].roles[0].grants, pins.S1.grants)
@@ -357,7 +370,7 @@ test('external replacement restages changed Bots and keeps old backup history', 
   result.revision++
   await install(Buffer.from(JSON.stringify(result)))
   assert.deepEqual(f.saved().solverMigrationV1.bots, [])
-  assert.deepEqual(f.saved().stateActivations, [stageId])
+  assertStageActivations(f.home, f.saved(), [stageId])
 })
 
 test('a reader stages only after taking over the lock', async t => {
@@ -673,10 +686,16 @@ for (const mode of ['refresh', 'reclaim', 'failed save', 'lock loss', 'dispose']
     rt.onAdopted(() => adopted.push([rt.botOf('b').name, f.saved().bots.b.name]))
     const original = fs.writeFile
     let writes = 0
+    let positionsWrites = 0
     let replacement
     let disposing
     const mock = t.mock.method(fs, 'writeFile', async (file, ...args) => {
-      if (String(file).startsWith(f.path + '.') && String(file).endsWith('.tmp') && writes++ === 0) {
+      if (!String(file).startsWith(f.path + '.') || !String(file).endsWith('.tmp')) return original(file, ...args)
+      if (JSON.parse(args[0]).positions === 1 && e1.positions !== 1) {
+        positionsWrites++
+        return original(file, ...args)
+      }
+      if (writes++ === 0) {
         if (mode === 'failed save') throw new Error('injected required write failure')
         replacement = replace(e2)
         if (mode === 'lock loss') writeFileSync(lock, JSON.stringify({ token: 'foreign', pid: process.ppid, host: 'fixture-remote' }))
@@ -697,6 +716,7 @@ for (const mode of ['refresh', 'reclaim', 'failed save', 'lock loss', 'dispose']
     }
     if (mode === 'refresh' || mode === 'reclaim') {
       assert.equal(writes, 2)
+      assert.equal(positionsWrites, Number(f.saved().positions === 1 && e1.positions !== 1))
       assert.deepEqual(adopted, [['E2', 'E2']])
       assert.equal(rt.botOf('b').name, 'E2')
       assert.equal(f.saved().bots.a.reviewGuard, undefined)
@@ -814,7 +834,7 @@ test('early Solver import stages only after the live trial commits', async t => 
   const stagedBytes = readFileSync(rt.statePath)
   const stage = JSON.parse(stagedBytes)
   assert.equal(stage.version, 4)
-  assert.deepEqual(stage.stateActivations, [stageId])
+  assertStageActivations(home, stage, [stageId])
   assert.deepEqual(stage.bots, JSON.parse(source).bots)
   assert.deepEqual(backupsIn(home), [backupFile])
   const backup = join(home, backupFile)
@@ -889,8 +909,8 @@ for (const format of [0, 1, 2, 3]) {
     const stage = f.saved()
     const expected = format === 3 ? 5 : 4
     assert.equal(stage.version, expected)
-    assert.equal(stage.revision, original.revision + 1)
-    assert.deepEqual(stage.stateActivations, [stageId])
+    assert.equal(stage.revision, original.revision + 1 + Number(stage.positions === 1))
+    assertStageActivations(f.home, stage, [stageId])
     const base = join(f.home, backupFile)
     assert.deepEqual(readFileSync(base), source)
     if (process.platform !== 'win32') assert.equal(statSync(base).mode & 0o777, 0o600)
@@ -910,7 +930,7 @@ for (const format of [0, 1, 2, 3]) {
     assert.deepEqual(detached.bots.a.roles, [])
     assert.equal(detached.bots.a.reviewGuard, true)
     assert.equal(detached.version, expected)
-    assert.deepEqual(detached.stateActivations, [stageId])
+    assert.deepEqual(detached.stateActivations, stage.stateActivations)
     assert.deepEqual(detached.connectors, original.connectors)
     const preimage = readFileSync(f.path)
     await first.close()
@@ -921,7 +941,7 @@ for (const format of [0, 1, 2, 3]) {
     const digest = createHash('sha256').update(preimage).digest('hex')
     const next = backupFile + '-' + digest
     assert.deepEqual(reopened.solverMigrationV1.bots, [])
-    assert.deepEqual(reopened.stateActivations, [stageId])
+    assert.deepEqual(reopened.stateActivations, stage.stateActivations)
     assert.equal(reopened.version, expected)
     assert.deepEqual(readFileSync(join(f.home, next)), preimage)
     assert.deepEqual(readFileSync(base), source)
