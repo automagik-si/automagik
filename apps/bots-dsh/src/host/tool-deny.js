@@ -49,6 +49,17 @@ const RETRY_TRIES = 15
 const SHELL_NAMES = new Set(['bash', 'pwsh', 'powershell'])
 const SHELL_PREFIXES = ['terminal_', 'user_terminal_']
 
+export function sessionOwnerClaims(rt, id) {
+  const direct = rt.botOf(id)
+  const self = rt.selfOf?.(id)
+  const taskOwner = rt.state?.tasks?.[id]?.from
+  const scheduledOwner = rt.scheduledNativeOwner?.(id)
+  const past = rt.pastOwners?.get(id)
+  const claims = [direct?.id, self, taskOwner, scheduledOwner, past?.botId]
+  return { direct, self, taskOwner, scheduledOwner, past,
+    conflict: new Set(claims.filter(claim => claim !== undefined)).size > 1 }
+}
+
 export function isTerminalToolName(name) {
   if (typeof name !== 'string') return false
   const leaf = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name
@@ -402,20 +413,13 @@ export function install(rt) {
             || (header.delegationDepth !== undefined && (!Number.isSafeInteger(header.delegationDepth) || header.delegationDepth < 1))) return unavailable
         } else if (header && (header.origin !== undefined
           || (header.delegationDepth !== undefined && header.delegationDepth !== 0))) return unavailable
-        const scheduledOwner = rt.scheduledNativeOwner?.(current)
+        const { direct, self, taskOwner, scheduledOwner, past, conflict } = sessionOwnerClaims(rt, current)
         const scheduled = scheduledOwner !== undefined
-        const past = rt.pastOwners?.get(current)
         const excluded = rt.groupOwners?.has(current) || rt.roomOwners?.has(current) || past?.roomId !== undefined
           || rt.taskOwners?.has(current) || !!rt.state?.tasks?.[current]
-        const direct = rt.botOf(current)
-        const self = rt.selfOf(current)
-        const taskOwner = rt.state?.tasks?.[current]?.from
         const owner = self ?? taskOwner
         const bot = direct ?? (owner === undefined ? undefined : rt.botOf(owner))
-        if (!solverOnly) {
-          const claims = [direct?.id, self, taskOwner, scheduledOwner, past?.botId]
-          if (new Set(claims.filter(id => id !== undefined)).size > 1) return { ...unavailable, conflict: true }
-        }
+        if (!solverOnly && conflict) return { ...unavailable, conflict: true }
         if (child && (scheduled || excluded || bot !== undefined)) return unavailable
         if (scheduled || excluded) {
           if (solverOnly) return { state: 'none', bot, own: false }

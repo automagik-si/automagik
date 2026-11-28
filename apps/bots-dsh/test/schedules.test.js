@@ -1642,3 +1642,140 @@ test('a durable read failure does not erase a conflicting pair seen through the 
   delete rt.state.tasks.w2
   assert.equal(await guard('m1', async () => 'ran'), 'ran')
 })
+
+test('fallback does not authorize a conflicting parent behind a legacy or disagreeing child header', async t => {
+  const schedule = scheduleService()
+  const team = structuredClone(TEAM)
+  team.bots.w1.kind = 'dsh'
+  const { ctx, home, rt } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const header = { version: 4, id: 'live-child', origin: 'subagent', parentSession: 'w2', delegationDepth: 0 }
+  ctx.sessions = { get: id => id === header.id ? { id, header } : undefined }
+  ctx.sessionPersistence = { stat: async id => id === header.id ? { header } : undefined }
+  await rt.load()
+  const row = await schedule.create({
+    title: 'Fixture', prompt: 'Fixture', timing: { kind: 'every', every_seconds: 60 },
+    target: { kind: 'session', sessionId: 'm1' },
+  }, header.id)
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  assert.equal(await guard('m1', async () => 'ran'), 'ran')
+  rt.state.tasks ??= {}
+  rt.state.tasks.w2 = { from: 'm1' }
+  await assert.rejects(guard('m1', assert.fail), /held until/)
+  ctx.provide('agents', { get: id => id === header.id ? { id, session: { id, header: {
+    ...header, delegationDepth: 1, parentSession: 'different-parent',
+  } } } : undefined })
+  ctx.sessionPersistence = { stat: async id => {
+    if (id === header.id) throw new Error('synthetic durable read failure')
+  } }
+  await assert.rejects(guard('m1', assert.fail), /held until/)
+  assert.equal(row.status, 'active')
+  delete rt.state.tasks.w2
+  assert.equal(await guard('m1', async () => 'ran'), 'ran')
+})
+
+test('a denial wins within one task while separate anonymous candidates retain their read hold', async t => {
+  const drive = serializedDrive()
+  const { schedule } = drive
+  const { ctx, home, rt } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  let readable = false
+  ctx.sessionPersistence = { stat: async id => {
+    if (id === 'sibling' && !readable) throw new Error('synthetic durable read failure')
+  } }
+  rt.stateWriteProof = () => 'held'
+  rt.sidecarWritable = () => false
+  await rt.load()
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  const create = (target, actors) => schedule.create({
+    title: 'Fixture', prompt: 'Fixture', timing: { kind: 'every', every_seconds: 60 }, target,
+  }, actors[0]).then(row => {
+    row.involvedSessionIds.push(...actors.slice(1))
+    return row
+  })
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const tick = async () => {
+    t.mock.timers.tick(15_000)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  const before = drive.drives.length
+
+  const once = await create({ kind: 'new_once', sessionId: 'once' }, ['sibling', 'm1'])
+  await assert.rejects(guard('once', assert.fail), /blocked until its task can be paused/)
+  once.involvedSessionIds.reverse()
+  await assert.rejects(guard('once', assert.fail), /blocked until its task can be paused/)
+  await tick()
+  assert.equal(drive.drives.length, before)
+  assert.equal(once.status, 'active')
+
+  const doubt = await create({ kind: 'new_once', sessionId: 'multiple' }, ['sibling'])
+  const denial = await create({ kind: 'new_once', sessionId: 'multiple' }, ['m1'])
+  await assert.rejects(guard('multiple', assert.fail), /blocked until its task can be paused/)
+  await tick()
+  assert.equal(drive.drives.length, before)
+  assert.equal(doubt.status, 'active')
+  assert.equal(denial.status, 'active')
+
+  const pending = await create({ kind: 'new' }, ['m1', 'sibling'])
+  // The catalog is readable but no pending record attributes this destination.
+  ctx.provide('storageDomain', { get: () => ({ table: () => ({ get: id => ({ record: { id } }) }) }) })
+  for (let order = 0; order < 2; order++) {
+    await assert.rejects(guard('anonymous', assert.fail), /blocked until its task can be paused/)
+    await tick()
+    assert.equal(drive.drives.length, before)
+    pending.involvedSessionIds.reverse()
+  }
+  assert.equal(pending.status, 'active')
+
+  const unknown = await create({ kind: 'new' }, ['sibling'])
+  await assert.rejects(guard('anonymous', assert.fail), /held until its task's Sessions can be read/)
+  await tick()
+  assert.equal(drive.drives.length, before + 1)
+  await tick()
+  assert.equal(drive.drives.length, before + 1)
+
+  let selected = pending
+  ctx.provide('storageDomain', { get: () => ({ table: () => ({ get: id => ({
+    record: { id },
+    ...(id === selected.id ? { pendingDelivery: { targetSessionId: 'anonymous' } } : {}),
+  }) }) }) })
+  await assert.rejects(guard('anonymous', assert.fail), /blocked until its task can be paused/)
+  await tick()
+  assert.equal(drive.drives.length, before + 1)
+  assert.deepEqual([pending.status, unknown.status], ['active', 'active'])
+
+  selected = unknown
+  await assert.rejects(guard('anonymous', assert.fail), /held until/)
+  readable = true
+  await tick()
+  assert.equal(drive.drives.length, before + 2)
+  assert.equal(await guard('anonymous', async () => 'ran'), 'ran')
+  await tick()
+  assert.equal(drive.drives.length, before + 2)
+})
+
+test('a managed reminder retries an unreadable destination until its ownership can be checked', async t => {
+  const drive = serializedDrive()
+  const { ctx, home, rt } = setup({ schedule: drive.schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  let readable = false
+  ctx.sessionPersistence = { stat: async id => {
+    if (id === 'other-chat' && !readable) throw new Error('synthetic read failure')
+  } }
+  rt.stateWriteProof = () => 'held'
+  rt.sidecarWritable = () => false
+  await rt.load()
+  const row = await drive.schedule.create({ title: 'Fixture', prompt: 'Fixture',
+    timing: { kind: 'every', every_seconds: 60 }, target: { kind: 'session', sessionId: 'other-chat' },
+  }, 'm1')
+  const guard = ctx.listeners.get('schedule/resolve-agent')[0]
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const before = drive.drives.length
+  await assert.rejects(guard('other-chat', assert.fail), /held until its task's Sessions can be read/)
+  readable = true
+  t.mock.timers.tick(15_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(drive.drives.length, before + 1)
+  await assert.rejects(guard('other-chat', assert.fail), /blocked until its task can be paused/)
+  assert.equal(row.status, 'active')
+})

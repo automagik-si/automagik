@@ -13,6 +13,7 @@ import { CODE_REFUSED } from './cli-login.js'
 import { hasWriteApi } from './pocket-chat.js'
 import { MAX_SCHEDULE_LINE, SCHEDULE_ID, ScheduleAdmissionRefusal, refusedWrite, scheduleReplyCheck } from './pocket-socket.js'
 import { refusal } from './refusal.js'
+import { sessionOwnerClaims } from './tool-deny.js'
 
 const MAX_TITLE = 120
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -456,7 +457,11 @@ export function install(rt) {
     }
     // A conflicting or unreadable header must not erase a known Bot's claim.
     // The old walk is a hint for holding delivery, never for authorizing it.
-    try { return { bot: (await lineageOf(sessionId, { recorded: true })).bot, verified: rt.multiuserHold?.() === true, failed } }
+    try {
+      const { bot, ids } = await lineageOf(sessionId, { recorded: true })
+      if (ids.some(id => sessionOwnerClaims(rt, id).conflict)) return { conflict: true, failed: true, verified: false }
+      return { bot, verified: rt.multiuserHold?.() === true, failed }
+    }
     catch { return { bot: undefined, verified: false, failed: true } }
   }
   // A fresh-Session target opens a Session with no Bot lineage, so it could bypass
@@ -733,24 +738,25 @@ export function install(rt) {
         }
         if (owner.bot?.kind !== 'dsh' && rt.omniPolicyUnavailable?.(owner.bot?.id)) denied = true
         if (unavailable && managed(owner.bot)) denied = true
-        if (existing ? targetUnsafe(owner, target, destination) : lineageRestricted(owner.bot)) denied = true
+        if (existing && destination.failed && managed(owner.bot)) {
+          unknown = sessionId
+          provisional = true
+        } else if (existing ? targetUnsafe(owner, target, destination) : lineageRestricted(owner.bot)) denied = true
       }
+      if (denied) return true
       if (unknown !== undefined && (provisional || !existing || destination?.failed)) {
-        delivery.retryTasks = [entry.id]
+        (delivery.retryTasks ??= []).push(entry.id)
         if (!deliveryReads.has(sessionId)) rt.warn('ds-bot: scheduled task %s is held until Session %s can be read', entry.id, unknown)
         return 'indeterminate'
       }
-      return denied === true
+      return false
     }
     const exact = entries.filter(entry => entry.target?.sessionId === sessionId || entry.lastDelivery?.targetSessionId === sessionId)
     if (exact.length > 0) {
-      let denied = false
       for (const entry of exact) {
-        const decision = await checkRow(entry)
-        if (decision === 'indeterminate') return decision
-        denied ||= decision
+        if (await checkRow(entry) === true) return true
       }
-      return denied
+      return delivery.retryTasks ? 'indeterminate' : false
     }
     const pending = pendingDeliveryOf(entries, sessionId)
     if (pending === 'indeterminate') {
@@ -765,11 +771,10 @@ export function install(rt) {
     for (const entry of entries) {
       if (entry.target?.kind === 'new' && ['active', 'paused'].includes(entry.status)) {
         const decision = await checkRow(entry)
-        if (decision === 'indeterminate') return decision
-        denied ||= decision
+        denied ||= decision === true
       }
     }
-    return denied ? 'unattributed' : false
+    return delivery.retryTasks ? 'indeterminate' : denied ? 'unattributed' : false
   }
   // The waterfall reads the catalog and uses any pending task already identified by the
   // activation hook. A scheduler write here would wait on its own delivery.
