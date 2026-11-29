@@ -571,7 +571,7 @@ test('unset capability statuses are omitted from the view and tool listing', asy
   assert.doesNotMatch(listed, /attached to you \(connecting\)/)
 })
 
-test('mounts agent-only MCP and skills, remounts changed config, resolves scoped secrets and reports missing secrets', async t => {
+test('mounts agent-only MCP and skills, remounts changed config, resolves named secrets and reports missing secrets', async t => {
   const state = team()
   Object.assign(state.rooms.room, { name: 'Fixture group', named: true, createdAt: 1, log: [] })
   const env = await setup({ state, admit: true,
@@ -623,14 +623,22 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
   assert.equal(skills.get('chief').get('guide').content, 'Changed capability marker.')
   assert.equal(mounts.filter(mount => mount.plugin === mcpPlugin && mount.config.serverName === 'echo').length, 5)
   assert.equal(rt.capabilityStatusesView().worker.team.state, 'ready')
-  // A Bot cannot save one with a key that is not its own; the person can, and the mount reports it.
+  // The worker's conversation did not receive TOKEN. A person can name it in Settings for any Bot.
   const missingSecret = { ...mcp('missing-secret'), transport: 'streamable-http', url: 'https://example.test/mcp', headers: { Authorization: '$DSH_SECRET_TOKEN' } }
   await assert.rejects(rt.capabilitySave(missingSecret, { botId: 'worker' }), /Not saved: missing-secret uses TOKEN, which is not saved for you/)
   await rt.capabilitySave({ ...missingSecret, unverified: true }, { ui: true })
   await rt.changeCapabilityAttachment('attach', { name: 'missing-secret' }, 'worker')
   await rt.scheduleCapabilitiesReconcile()
+  assert.equal(rt.capabilityStatusesView().worker['missing-secret'].state, 'ready')
+  const mounted = mounts.find(mount => mount.plugin === mcpPlugin && mount.sessionId === 'worker' && mount.config?.serverName === 'missing-secret')
+  assert.equal(mounted?.config.headers.Authorization, 'fake-secret-value')
+
+  const { teamTag, storeId, storeRev } = rt.secretStoreView()
+  assert.equal(await rt.settingsSecretEndpoint('secret-delete', { name: 'TOKEN', store: { teamTag, storeId, storeRev } }), true)
+  await rt.scheduleCapabilitiesReconcile()
   assert.equal(rt.capabilityStatusesView().worker['missing-secret'].state, 'error')
   assert.match(rt.capabilityStatusesView().worker['missing-secret'].error, /TOKEN/)
+  assert.equal(mounted.disposed, true)
   await rt.changeCapabilityAttachment('detach', { name: 'team' }, 'chief')
   await rt.scheduleCapabilitiesReconcile()
   assert.equal(first.disposed, true)

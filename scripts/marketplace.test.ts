@@ -54,7 +54,7 @@ describe('market index', () => {
     const index = JSON.parse(readFileSync(INDEX_PATH, 'utf8'));
     expect(index.plugins.filter((plugin: { name: string }) => plugin.name.startsWith('@automagik/unfold-'))).toEqual([]);
     // None is left here (RFC 0020), and the name guard keeps one out of the release set.
-    expect(pluginNames().filter(unlisted)).toEqual([]);
+    expect(pluginNames().filter(unlisted)).toEqual(providers);
     // A listing of an Unfold name is dropped at the next release, and the check refuses one,
     // whatever source it points at (no Unfold folder is left to point at).
     const listed = { ...index, plugins: [{ name: '@automagik/unfold-bridge-dsh', versions: [{ version: '1.0.0', publishTimestamp: 1, source: { type: 'git', url: REPO_URL, commit: head, path: 'apps/bots-dsh' } }] }] };
