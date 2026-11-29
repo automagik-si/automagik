@@ -238,11 +238,26 @@ gate_meter_key() {
   bun scripts/meter-lane.ts check-key
 }
 
-# Both Pocket flavors' unit tests and lint (release.yml's "Pocket's gates").
-gate_pocket() {
-  (cd apps/pocket/android && ./gradlew --stacktrace :app:testGithubDebugUnitTest :app:lintGithubDebug \
+# Both Pocket flavors' unit tests and lint (release-verify.yml's Pocket gate).
+gate_pocket() (
+  cd apps/pocket/android
+  local args=(--stacktrace :app:testGithubDebugUnitTest :app:lintGithubDebug
     :app:testPlayDebugUnitTest :app:lintPlayDebug)
-}
+  local first status=0
+  first=$(mktemp)
+  trap 'rm -f "$first"' EXIT
+
+  ./gradlew "${args[@]}" 2>&1 | tee "$first" || status=$?
+  if [ "$status" -eq 0 ]; then
+    return 0
+  fi
+  # Match the Pocket CI retry conditions (#1675).
+  if ! grep -Eq 'Plugin .* was not found|Could not resolve|Could not GET' "$first"; then
+    return "$status"
+  fi
+  echo "resolution failed, retrying once"
+  ./gradlew "${args[@]}"
+)
 
 # Both Pocket signing secrets must be present (release.yml's "Pocket's signing key is in the
 # secrets"): names only, the values are never read here.
