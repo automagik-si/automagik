@@ -3101,6 +3101,8 @@ export function install(rt) {
       if (name === undefined) return 'Name the key with capitals, digits, and underscores, starting with a letter (for example GITHUB_TOKEN).'
       const attachment = vaultAttachment
       if (attachment === undefined) return namedRefusal(name, await vaultState())
+      const initialReadOnly = rt.readOnly()
+      if (initialReadOnly !== undefined) return `No card can be shown now. ${initialReadOnly}`
       const current = callFence(exec, attachment)
       await loadSecrets()
       if (!current()) return namedRefusal(name, await vaultState())
