@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { install as installIm } from '../src/host/im/index.js'
+import { STORE_FILE } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 import { namedVaultUse } from './fixtures/named-vault-use.mjs'
 
@@ -22,6 +25,28 @@ function deferred() {
   let resolve
   const promise = new Promise(done => { resolve = done })
   return { promise, resolve }
+}
+
+function holdStoreCleanup(t, home) {
+  const tempPrefix = `${join(home, STORE_FILE)}.`
+  const { promise: cleaning, resolve: startCleanup } = Promise.withResolvers()
+  const { promise: cleanupAllowed, resolve: allowCleanup } = Promise.withResolvers()
+  const unlink = fsPromises.unlink
+  const cleanup = t.mock.method(fsPromises, 'unlink', async file => {
+    if (typeof file === 'string' && file.startsWith(tempPrefix) && file.endsWith('.tmp')) {
+      startCleanup(true)
+      await cleanupAllowed
+    }
+    return unlink(file)
+  })
+  syncBuiltinESMExports()
+  return {
+    cleaning, allowCleanup,
+    restore() {
+      cleanup.mock.restore()
+      syncBuiltinESMExports()
+    },
+  }
 }
 
 async function setup(t, { legacy = false, attached = false, installed = attached, keychain = false } = {}) {
@@ -182,6 +207,54 @@ for (const keychain of [false, true]) test('Vault OFF preserves data and refuses
   await h.rt.loadSecrets()
   assert.equal(h.rt.secretValue(copiedName) === h.value, true)
   await h.assertRead()
+})
+
+test('a keychain store keeps the other keys usable while one key is deleted', async t => {
+  // On 4064a3566 the first assertion for the remaining key fails because the cache stamp is stale.
+  const h = await setup(t, { attached: true, keychain: true })
+  const other = 'OTHER_KEY'
+  assert.equal((await h.save(savedName)).ok, true)
+  assert.equal((await h.save(other)).ok, true)
+  assert.equal((await h.state()).secretSources.store.keyStore, 'keychain')
+  const store = await h.proof()
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, h.home)
+  const deleting = h.call('secret-delete', { name: savedName, store })
+  try {
+    assert.equal(await Promise.race([cleaning, deleting.then(() => false)]), true)
+    assert.equal(h.rt.secretValue(other), h.value)
+    assert.equal(h.rt.secretValue(savedName), undefined)
+    allowCleanup()
+    const answer = await deleting
+    assert.equal(answer.ok, true, answer.error?.message)
+    assert.equal(h.rt.secretValue(other), h.value)
+    assert.equal(h.rt.secretValue(savedName), undefined)
+  } finally {
+    allowCleanup()
+    await Promise.allSettled([deleting])
+    restore()
+  }
+})
+
+test("Vault detached during a save's window refuses at once", async t => {
+  // All assertions pass on 4064a3566. The in-window assertions catch stored values served after detach.
+  const h = await setup(t, { attached: true })
+  assert.equal((await h.save(savedName)).ok, true)
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, h.home)
+  const saving = h.save('OTHER_KEY')
+  try {
+    assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+    await h.detach()
+    assert.equal(h.rt.secretValue(savedName), undefined)
+    assert.equal(h.rt.capabilitySecretAvailable(savedName), false)
+    allowCleanup()
+    await Promise.allSettled([saving])
+    assert.equal(h.rt.secretValue(savedName), undefined)
+    assert.equal(h.rt.capabilitySecretAvailable(savedName), false)
+  } finally {
+    allowCleanup()
+    await Promise.allSettled([saving])
+    restore()
+  }
 })
 
 test('losing the Vault attachment during a provider await cannot commit a copy', async t => {

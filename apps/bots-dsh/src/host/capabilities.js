@@ -484,13 +484,11 @@ export function install(rt) {
     let attachment
     try {
       if (owner.grant !== undefined) checkSecretGrant(item, owner.grant.secrets)
-      const usesSecrets = item.kind === 'mcp' && referencedSecrets(item).size > 0
-      if (usesSecrets && owner.botId !== undefined && !owner.fromSettings) {
+      if (owner.botId !== undefined && !owner.fromSettings && item.kind === 'mcp' && referencedSecrets(item).size > 0) {
         owner.chatGrants = await rt.humanSecretAdmission.grantsFor(sessionId)
       }
-      if (usesSecrets) await loadCapabilitySecrets()
       config = configFor(item, owner)
-      if (usesSecrets) attachment = rt.requireVault()
+      if (item.kind === 'mcp' && referencedSecrets(item).size > 0) attachment = rt.requireVault()
     } catch (error) {
       await drop()
       setStatus(owner, name, sessionId, { state: 'error', error: rt.redactSecrets(error.message).slice(0, 300) })
@@ -589,17 +587,14 @@ export function install(rt) {
     chains.set(agent, run)
     return run
   }
-  const loadCapabilitySecrets = async () => {
+  const loadInputs = async () => {
+    await rt.load()
     loadingSecrets += 1
     try {
       await rt.loadSecrets()
     } finally {
       loadingSecrets -= 1
     }
-  }
-  const loadInputs = async () => {
-    await rt.load()
-    await loadCapabilitySecrets()
   }
   async function reconcile() {
     if (stopped) return

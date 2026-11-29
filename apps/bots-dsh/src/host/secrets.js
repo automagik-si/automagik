@@ -836,7 +836,6 @@ export function install(rt) {
   let notifiedState
   let stopped = false
   let storeState
-  let readDuringPublication = false
   let storeUnavailable = new Set()
   let legacyInventory
   let legacyConflict = new Set()
@@ -1109,28 +1108,18 @@ export function install(rt) {
     } catch (error) { return reason(error) }
   }
 
-  function refreshAfterPublication() {
-    const publication = storage.publication()
-    if (publication !== undefined) return publication.then(refreshAfterPublication)
-    refreshSecrets(true)
-  }
-
-  const loadSecrets = async () => {
-    // Redaction readers can compare masks in the same tick. Keep that refresh
-    // synchronous, including the fail-closed view while a save is publishing.
-    refreshSecrets(readDuringPublication && storage.publication() === undefined)
-    const publication = storage.publication()
-    if (publication !== undefined) await publication.then(refreshAfterPublication)
+  const loadSecrets = () => {
+    refreshSecrets()
     const base = storeState
     if (base?.valid && base.doc?.keyStore === 'keychain' && !base.doc.keyDelete && storeUnavailable.size > 0) {
-      return storage.acquire(base).then(refreshAfterPublication).catch(() => {})
+      return storage.acquire(base).then(() => refreshSecrets(true)).catch(() => {})
     }
     return loaded
   }
 
   function refreshSecrets(force = false) {
     let base
-    try { base = storage.snapshot() } catch {}
+    try { base = storage.readerSnapshot() } catch {}
     const first = readSourceFile()
     if (force || loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
       || sourcesBroken || !sameSourceFile(sourcesSnapshot, first) || base?.stamp !== storeState?.stamp
@@ -1205,7 +1194,6 @@ export function install(rt) {
     sourcesBroken = mapping.error ?? false
     sources = mapping.rows ?? new Map()
     storeState = base
-    readDuringPublication = storage.publication() !== undefined
     legacyInventory = inventory
     legacyConflict = new Set([...withheld, ...(merge?.unresolved ?? [])])
     storeUnavailable = opened.unavailable
@@ -3357,6 +3345,7 @@ export function install(rt) {
     deleteSecretIfUnchanged,
     forgetBotSecrets,
     loadSecrets,
+    secretStorePublishing: () => storage.publishing(),
     queueSecretStoreMaintenance: () => queueMicrotask(queueStoreMaintenance),
     redactSecrets: text => redact(text),
     connectorDiagnosticRedactor: redactorForOutput,

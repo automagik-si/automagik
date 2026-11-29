@@ -618,14 +618,16 @@ export function install(rt) {
     }
   }
 
-  async function handoffRedactor() {
-    await rt.loadSecrets?.()
+  function handoffRedactor() {
+    rt.loadSecrets?.()
     return rt.connectorDiagnosticRedactor?.() ?? credentialShapes
   }
 
-  async function currentHandoffLines(lines) {
+  function currentHandoffLines(lines) {
+    if (lines.mask === undefined) return lines
+    const mask = handoffRedactor()
     // Paging or setup can change the mask. A clipped excerpt may hold only part of a saved value.
-    if (lines.mask === undefined || await handoffRedactor() === lines.mask) return lines
+    if (mask === lines.mask && !lines.capturedDuringPublication && !rt.secretStorePublishing?.()) return lines
     return { ...lines, recent: [], earlier: [] }
   }
 
@@ -646,7 +648,8 @@ export function install(rt) {
     // reads as the package's own structure (a heading, a stamp, a closing line).
     const indent = text => text.replace(/\r?\n/g, '\n  ')
     const projectInput = legacySkillHistory(session)
-    const mask = await handoffRedactor()
+    const mask = handoffRedactor()
+    const capturedDuringPublication = rt.secretStorePublishing?.() === true
     try {
       for await (const line of partLines(session.id, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: Infinity, projectInput })) {
         const masked = maskLine(line.text, mask)
@@ -679,7 +682,7 @@ export function install(rt) {
       rt.warn('omni-ui: reading %s for its handoff stopped early: %s', session.id, error)
     }
     // `whole`: every message of the part is in `recent`.
-    return { recent: recent.reverse(), earlier: earlier.reverse(), unlisted, complete, whole: complete && !full, mask }
+    return { recent: recent.reverse(), earlier: earlier.reverse(), unlisted, complete, whole: complete && !full, mask, capturedDuringPublication }
   }
 
   // The note's sections, in order. A note without all of them is not used.
@@ -2776,7 +2779,7 @@ export function install(rt) {
       // The deny list lands before the part can be reached; it reads the Bot it is given.
       await rt.applyToolDeny(bot, [freshId])
         .catch(error => rt.warn('ds-bot: tool deny for the fresh part of %s not applied: %s', name, error?.message ?? error))
-      const excerpts = await currentHandoffLines(carried)
+      const excerpts = currentHandoffLines(carried)
       const segment = { ...noted, switchedTo: job.target }
       const redact = redactorFor(ctx)
       const build = lines => redact(handoffPackage({
@@ -3177,7 +3180,7 @@ export function install(rt) {
       const acp = !job.fresh && routeOfRef(job.expected).route === 'acp'
       const packed = acp && estimateTokens(segment.note ?? '') > NOTE_MAX_TOKENS ? { ...segment, note: undefined, noteFrom: undefined } : segment
       const build = (lines, capped = false) => handoffPackage({ room, self: bot === undefined, segment: capped && packed.fallback === 'whole' ? { ...packed, capped: true } : packed, lines, number: number + 1, resume, overflow: job.overflow, cutoff: job.cutoff, failed: job.failed, bare: job.bare, folder, manual: job.manual, target: job.target })
-      if (!job.fresh) carried = await currentHandoffLines(carried)
+      if (!job.fresh) carried = currentHandoffLines(carried)
       const text = job.fresh ? freshPackage({ room, number: number + 1 }) : acp ? capForAcp(build, carried) : build(carried)
       freshParts.set(freshId, estimateTokens(text))
       fresh.followup(createUserMessage({ content: [{ type: 'text', text }], source: handoffSource(job, resume) }))

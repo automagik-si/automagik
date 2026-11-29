@@ -153,8 +153,8 @@ export function install(rt) {
     return opening
   }
 
-  async function savedMask() {
-    await rt.loadSecrets?.()
+  function savedMask() {
+    rt.loadSecrets?.()
     return rt.connectorDiagnosticRedactor?.() ?? credentialShapes
   }
 
@@ -285,19 +285,17 @@ export function install(rt) {
     const parts = rt.partsOf(botId)
     // A part that cannot be read now is searched as far as it was indexed.
     for (const part of parts) await catchUp(index, part).catch(error => rt.warn('ds-bot: indexing %s failed: %s', part.sessionId, error))
-    const mask = await savedMask()
-    if (index !== chatIndex) return { index: null }
     const turn = askingId !== undefined && askingId === parts.at(-1)?.sessionId ? index.mark.get(askingId)?.turn : undefined
-    return { index, parts, mask, hidden: turn === undefined || turn < 0 ? undefined : { session: askingId, from: turn } }
+    return { index, parts, hidden: turn === undefined || turn < 0 ? undefined : { session: askingId, from: turn } }
   }
 
   // Messages with all the words, best first; with none of them having all, those with
   // the most of them. Shown oldest first.
   async function searchOwnChat(botId, query, { askingId, limit = OWN_CHAT_SEARCH } = {}) {
     const terms = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].slice(0, SEARCH_TERMS_MAX)
-    const { index, parts, hidden, mask } = await indexedParts(botId, askingId)
+    const { index, parts, hidden } = await indexedParts(botId, askingId)
     if (index === null) return { lines: await scanOwnChat(botId, query, limit), every: true }
-    prepareSearch(index, mask)
+    prepareSearch(index, savedMask())
     const sessions = parts.map(part => part.sessionId)
     const run = (wanted, max) => {
       const { sql, args } = termQuery(wanted, sessions, max, hidden)
@@ -324,7 +322,7 @@ export function install(rt) {
 
   // The latest messages across all parts, oldest first.
   async function latestOwnChat(botId, { askingId, limit = OWN_CHAT_READ } = {}) {
-    const { index, parts, hidden, mask } = await indexedParts(botId, askingId)
+    const { index, parts, hidden } = await indexedParts(botId, askingId)
     if (index === null) return scanOwnChat(botId, '', limit)
     const rows = []
     for (const part of [...parts].reverse()) {
@@ -332,12 +330,13 @@ export function install(rt) {
       rows.push(...index.before.all(part.sessionId, below, limit - rows.length))
       if (rows.length >= limit) break
     }
+    const mask = savedMask()
     return rows.reverse().map(row => rowLine(parts, row, { mask }))
   }
 
   // The messages around an anchor, in its part.
   async function aroundOwnChat(botId, anchor) {
-    const { index, parts, mask } = await indexedParts(botId)
+    const { index, parts } = await indexedParts(botId)
     if (index === null) return { error: 'Anchors need the chat index, which is unavailable here. Search with words instead.' }
     const found = /(?:part\s*)?(\d+)?\s*#\s*(\d+)/i.exec(anchor)
     if (found === null) return { error: `"${anchor}" is not an anchor. Anchors look like "part 2 #1234", or "#1234" in the current part.` }
@@ -346,6 +345,7 @@ export function install(rt) {
     if (part === undefined) return { error: `Your own chat has no part ${number}.` }
     const seq = Number(found[2])
     const rows = [...index.before.all(part.sessionId, seq, AROUND_LINES).reverse(), ...index.from.all(part.sessionId, seq, AROUND_LINES + 1)]
+    const mask = savedMask()
     const lines = rows.map(row => rowLine(parts, row, { mask, max: row.seq === seq ? ANCHOR_LINE_MAX : OWN_CHAT_LINE_MAX }))
     return { part, exact: rows.some(row => row.seq === seq), lines }
   }
@@ -354,7 +354,7 @@ export function install(rt) {
   // the parts before it, newest first; shown oldest first. `older`: the anchor of the first
   // line shown when there is more before it, for the next page.
   async function beforeOwnChat(botId, anchor, { limit = OWN_CHAT_READ } = {}) {
-    const { index, parts, mask } = await indexedParts(botId)
+    const { index, parts } = await indexedParts(botId)
     if (index === null) return { error: 'Anchors need the chat index, which is unavailable here. Search with words instead.' }
     const found = /(?:part\s*)?(\d+)?\s*#\s*(\d+)/i.exec(anchor)
     if (found === null) return { error: `"${anchor}" is not an anchor. Anchors look like "part 2 #1234", or "#1234" in the current part.` }
@@ -368,6 +368,7 @@ export function install(rt) {
     }
     const more = rows.length > limit
     const shown = rows.slice(0, limit).reverse()
+    const mask = savedMask()
     return { lines: shown.map(row => rowLine(parts, row, { mask })), older: more && shown.length > 0 ? anchorOf(parts, shown[0]) : undefined }
   }
 
@@ -377,17 +378,17 @@ export function install(rt) {
     const wanted = query.toLowerCase()
     const parts = rt.partsOf(botId)
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
-    const mask = await savedMask()
+    const mask = savedMask()
     const lines = []
     for (const part of [...parts].reverse()) {
       for await (const line of rt.partLines(part.sessionId, signal)) {
-        if (await savedMask() !== mask) return []
+        if (savedMask() !== mask) return []
         const text = maskLine(line.text, mask)
         if (wanted !== '' && !text.toLowerCase().includes(wanted)) continue
         lines.push(`[${parts.length > 1 ? `part ${part.number} · ` : ''}${rt.clock(line.time)}] ${excerpt(text, wanted)}`)
         if (lines.length >= limit) break
       }
-      if (await savedMask() !== mask) return []
+      if (savedMask() !== mask) return []
       if (lines.length >= limit) break
     }
     return lines.reverse()

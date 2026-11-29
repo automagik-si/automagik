@@ -513,9 +513,14 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
   let failure
   let generation = 0
   let publishing
-  let publicationDone
+  let frozen
   let unverified
   const snapshot = () => readSnapshot(home)
+  function freeze(base) {
+    if (frozen !== undefined) throw secretsChanged()
+    frozen = base
+    return () => { if (frozen === base) frozen = undefined }
+  }
   const clear = () => { generation++; cached = undefined; acquisition = undefined; failure = undefined }
   const check = (base, extra) => {
     writeAttachment()
@@ -675,9 +680,8 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       sealedRows.set(name, expected)
     }
     let next
-    const { promise, resolve } = Promise.withResolvers()
+    const release = freeze(nextBase)
     publishing = nextBase.storeStamp
-    publicationDone = promise
     try {
       const createKey = keyInfo?.create ? () => publishConnectorKey(keyPath, key) : undefined
       if (replaceLegacy === undefined) next = await publish(nextBase, doc, extra, createKey)
@@ -701,8 +705,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       throw error
     } finally {
       publishing = undefined
-      publicationDone = undefined
-      resolve()
+      release()
     }
     if (attachment?.signal.aborted || replaceLegacy !== undefined) return next
     if (next.journal.initial !== undefined) next = await clearInitial(next, extra)
@@ -760,8 +763,14 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     const doc = { ...base.doc, rev: base.doc.rev + 1, items, sources: sources ?? base.doc.sources }
     const keep = hasValues(doc)
     if (keep && entries === undefined) {
-      const next = await publish(base, doc, extra)
-      if (cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }
+      let next
+      const release = freeze(base)
+      try {
+        next = await publish(base, doc, extra)
+        if (cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }
+      } finally {
+        release()
+      }
       return next
     }
     const deleteFile = readConnectorKey(keyPath).identity
@@ -774,14 +783,17 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       entries: entries ?? base.journal.entries, ...(keep ? {} : { epoch: id() }) }
     const bytes = json(journal)
     if (!validPending(journal) || Buffer.byteLength(bytes) > MAX_PENDING_BYTES) throw damaged()
-    await writePrivateBatch([[pendingPath, bytes], [path, json(replacement)]], () => check(base, extra))
-    const next = snapshot()
-    if (!next.valid || json(next.doc) !== json(replacement) || json(next.journal) !== bytes) throw damaged()
-    if (keep) {
-      if (cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }
-      return next
+    let next
+    const release = freeze(base)
+    try {
+      await writePrivateBatch([[pendingPath, bytes], [path, json(replacement)]], () => check(base, extra))
+      next = snapshot()
+      if (!next.valid || json(next.doc) !== json(replacement) || json(next.journal) !== bytes) throw damaged()
+      if (keep && cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }
+    } finally {
+      release()
     }
-    if (attachment?.signal.aborted) return next
+    if (keep || attachment?.signal.aborted) return next
     return finishDeletion(next, extra)
   }
 
@@ -836,9 +848,15 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       doc.connections[provider] = { ...entry, value: encrypt(json(entry.value), connectionAad(doc, entry), key) }
     }
     if (!Object.keys(doc.connections).length) delete doc.connections
-    const next = await publish(base, doc, extra)
-    if (!isDeepStrictEqual(openConnections(next.doc, key).get(provider), value && { provider, ...value })) throw damaged()
-    if (cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }
+    let next
+    const release = freeze(base)
+    try {
+      next = await publish(base, doc, extra)
+      if (!isDeepStrictEqual(openConnections(next.doc, key).get(provider), value && { provider, ...value })) throw damaged()
+      if (cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }
+    } finally {
+      release()
+    }
     return hasValues(doc) ? next : remove(next, new Set(), { extra })
   }
 
@@ -904,5 +922,5 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
   }
 
   return { snapshot, clear, check, view, acquire, authenticate, connection, writeConnection, save, remove, restrict, writeJournal, maintain, reconcile, clientProof, initializedFrom,
-    publication: () => publicationDone }
+    publishing: () => frozen !== undefined, readerSnapshot: () => frozen ?? snapshot() }
 }

@@ -2,6 +2,7 @@
 // an exact live grant for its references. The tool registry, its scopes, the tool pipeline and the
 // MCP client are DSH's own from the pinned harness; the MCP server is a real stdio process.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -153,6 +154,173 @@ async function setup(t, { home = makeHome(), dsh } = {}) {
 const textOf = result => (result.content ?? []).map(block => block.text ?? '').join('')
 const grant = { secrets: ['PERSON_KEY'] }
 
+async function setupPublication(t) {
+  const home = makeHome([secret('PERSON_KEY', KEY, [])])
+  const env = await setup(t, { home })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await env.rt.deleteSecretIfUnchanged('OTHER_KEY', '')
+  return env
+}
+
+test('readers keep the confirmed secrets while a Settings save publishes and switch together after it', async (t) => {
+  // On 4064a3566 the old value and availability are lost, binding waits, and an empty mask is broadcast.
+  const { home, rt } = await setupPublication(t)
+  const before = rt.connectorDiagnosticRedactor()
+  const proof = rt.secretStoreView()
+  const changes = t.mock.method(rt, 'secretsChanged')
+
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
+  const saving = rt.settingsSecretEndpoint('secret-set', { name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store: proof })
+  let secondRefused
+  try {
+    assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+    assert.equal(rt.secretValue('PERSON_KEY'), KEY)
+    assert.equal(rt.capabilitySecretAvailable('PERSON_KEY'), true)
+    assert.equal(rt.secretValue('OTHER_KEY'), undefined)
+    const pending = Symbol('pending')
+    const binding = rt.bindSessionSecrets(['PERSON_KEY'], 'person-a')
+    assert.equal(await Promise.race([binding.then(() => 'bound'), immediate(pending)]), 'bound')
+    assert.strictEqual(rt.connectorDiagnosticRedactor(), before)
+    assert.equal(before(KEY), '[secret:PERSON_KEY]')
+    const model = rt.redactModelFields({ messages: [{ role: 'user', content: [{ type: 'text', text: KEY }] }] })
+    assert.equal(JSON.stringify(model).includes(KEY), false)
+    assert.equal(changes.mock.callCount(), 0)
+    assert.equal(rt.secretStoreView().storeRev, proof.storeRev)
+
+    const saving2 = rt.settingsSecretEndpoint('secret-set', {
+      name: 'THIRD_KEY', value: 'third-person-key-88a3-value', scope: [], store: proof,
+    })
+    secondRefused = assert.rejects(saving2, /The secrets changed; reload and try again\./)
+    assert.equal(rt.secretValue('THIRD_KEY'), undefined)
+
+    allowCleanup()
+    await saving
+    await secondRefused
+    assert.equal(rt.secretValue('OTHER_KEY'), OTHER_KEY)
+    assert.equal(rt.secretValue('PERSON_KEY'), KEY)
+    const after = rt.connectorDiagnosticRedactor()
+    assert.notStrictEqual(after, before)
+    assert.equal(after(OTHER_KEY), '[secret:OTHER_KEY]')
+    assert.ok(changes.mock.callCount() >= 1)
+  } finally {
+    allowCleanup()
+    await Promise.allSettled([saving, secondRefused])
+    restore()
+  }
+})
+
+test('a replaced key keeps its old value until the save is confirmed', async (t) => {
+  // On 4064a3566 the first value assertion and the old-value mask assertion fail while cleanup is held.
+  const { home, rt } = await setupPublication(t)
+  const NEW_VALUE = 'replacement-person-key-7f09-value'
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
+  const saving = rt.settingsSecretEndpoint('secret-set', {
+    name: 'PERSON_KEY', value: NEW_VALUE, scope: [], store: rt.secretStoreView(),
+  })
+  try {
+    assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+    assert.equal(rt.secretValue('PERSON_KEY'), KEY)
+    assert.notEqual(rt.secretValue('PERSON_KEY'), NEW_VALUE)
+    assert.equal(rt.connectorDiagnosticRedactor()(KEY), '[secret:PERSON_KEY]')
+    allowCleanup()
+    await saving
+    assert.equal(rt.secretValue('PERSON_KEY'), NEW_VALUE)
+    assert.equal(rt.connectorDiagnosticRedactor()(NEW_VALUE), '[secret:PERSON_KEY]')
+  } finally {
+    allowCleanup()
+    await Promise.allSettled([saving])
+    restore()
+  }
+})
+
+function holdStoreStaging(t, home) {
+  const tempPrefix = `${join(home, STORE_FILE)}.`
+  const { promise: staging, resolve: startStaging } = Promise.withResolvers()
+  const { promise: stagingAllowed, resolve: allowStaging } = Promise.withResolvers()
+  const open = fsPromises.open
+  const stagingMock = t.mock.method(fsPromises, 'open', async (file, ...args) => {
+    if (typeof file === 'string' && file.startsWith(tempPrefix) && file.endsWith('.tmp')) {
+      startStaging(true)
+      await stagingAllowed
+    }
+    return open(file, ...args)
+  })
+  syncBuiltinESMExports()
+  return {
+    staging, allowStaging,
+    restore() {
+      stagingMock.mock.restore()
+      syncBuiltinESMExports()
+    },
+  }
+}
+
+test('a deleted key is gone before its store file changes', async (t) => {
+  // All assertions pass on 4064a3566. Skipping applyLocalRestrictions makes the first value assertion fail.
+  const { home, rt } = await setupPublication(t)
+  const { staging, allowStaging, restore } = holdStoreStaging(t, home)
+  const deleting = rt.settingsSecretEndpoint('secret-delete', { name: 'PERSON_KEY', store: rt.secretStoreView() })
+  try {
+    assert.equal(await Promise.race([staging, deleting.then(() => false)]), true)
+    assert.equal(rt.secretValue('PERSON_KEY'), undefined)
+    assert.equal(rt.capabilitySecretAvailable('PERSON_KEY'), false)
+    await assert.rejects(rt.bindSessionSecrets(['PERSON_KEY'], 'person-a'))
+    allowStaging()
+    await deleting
+    assert.equal(rt.secretValue('PERSON_KEY'), undefined)
+    assert.equal(rt.capabilitySecretAvailable('PERSON_KEY'), false)
+  } finally {
+    allowStaging()
+    await Promise.allSettled([deleting])
+    restore()
+  }
+})
+
+test('a save that fails verification is still refused', async (t) => {
+  // On 4064a3566 the old value assertion fails while cleanup is held. The verification refusal still passes.
+  const { home, rt } = await setupPublication(t)
+  const path = join(home, STORE_FILE)
+  const previous = readFileSync(path)
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
+  const saving = rt.settingsSecretEndpoint('secret-set', {
+    name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store: rt.secretStoreView(),
+  })
+  try {
+    assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+    assert.equal(rt.secretValue('PERSON_KEY'), KEY)
+    writeFileSync(path, previous)
+    allowCleanup()
+    await assert.rejects(saving, /could not be read/)
+    assert.equal(rt.secretValue('PERSON_KEY'), undefined)
+  } finally {
+    allowCleanup()
+    await Promise.allSettled([saving])
+    restore()
+  }
+})
+
+test('a save that throws before the rename leaves readers on the old keys', async (t) => {
+  // All assertions pass on 4064a3566. The next save would fail if the freeze were left in place.
+  const { home, rt } = await setupPublication(t)
+  const store = rt.secretStoreView()
+  const path = join(home, STORE_FILE)
+  const rename = fs.renameSync
+  let failed = false
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!failed && to === path && from.startsWith(`${path}.`) && from.endsWith('.tmp')) {
+      failed = true
+      throw new Error('fixture rename failure')
+    }
+    return rename(from, to)
+  })
+  const save = () => rt.settingsSecretEndpoint('secret-set', { name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store })
+  await assert.rejects(save(), /fixture rename failure/)
+  assert.equal(rt.secretValue('PERSON_KEY'), KEY)
+  assert.equal(rt.secretStoreView().storeRev, store.storeRev)
+  await save()
+  assert.equal(rt.secretValue('OTHER_KEY'), OTHER_KEY)
+})
+
 test('a Session mount puts its tools in that Session alone; another Session cannot call them or see the key', async (t) => {
   const env = await setup(t)
   t.after(() => rmSync(env.home, { recursive: true, force: true }))
@@ -303,7 +471,7 @@ function holdStoreCleanup(t, home) {
   }
 }
 
-test('an unawaited secret reload changes the handoff mask in the same tick during a Settings save', async (t) => {
+test('the handoff mask stays the confirmed one during a Settings save and changes in the same tick after it', async (t) => {
   const home = makeHome([secret('PERSON_KEY', KEY, [])])
   const { rt } = await setup(t, { home })
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -318,11 +486,13 @@ test('an unawaited secret reload changes the handoff mask in the same tick durin
   let refreshing
   try {
     assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
-    refreshing = rt.loadSecrets().then(() => mask()(OTHER_KEY))
-    assert.notStrictEqual(mask(), before)
+    refreshing = saving.then(() => mask()(OTHER_KEY))
+    assert.strictEqual(mask(), before)
+    assert.equal(mask()(KEY), '[secret:PERSON_KEY]')
     allowCleanup()
     assert.equal(await refreshing, '[secret:OTHER_KEY]')
     await saving
+    assert.notStrictEqual(mask(), before)
   } finally {
     allowCleanup()
     await Promise.allSettled([saving, refreshing])
@@ -356,9 +526,11 @@ test('a Session can bind its existing key throughout a Settings secret save', as
         bindings.push(rt.bindSessionSecrets(['PERSON_KEY'], 'person-a').catch(error => { refusals.push(error.message) }))
         if (cleaningStore && !checkedWhileCleaning) {
           checkedWhileCleaning = true
-          assert.equal(rt.capabilitySecretAvailable('PERSON_KEY'), false)
+          assert.equal(rt.capabilitySecretAvailable('PERSON_KEY'), true)
+          assert.equal(rt.secretValue('OTHER_KEY'), undefined)
           const pending = Symbol('pending')
-          assert.equal(await Promise.race([bindings.at(-1), immediate(pending)]), pending)
+          assert.equal(await Promise.race([bindings.at(-1).then(() => 'settled'), immediate(pending)]), 'settled')
+          assert.deepEqual(refusals, [])
           allowCleanup()
         }
       }
@@ -498,13 +670,18 @@ test('a Bot MCP mount keeps its existing key when a second Settings save overlap
     assert.equal(await Promise.race([readingGrants, reconciling.then(() => false)]), true)
     saving = save('THIRD_KEY', 'third-person-key-88a3-value')
     assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
-    // A check here would see the unverified store and drop the existing mount.
-    const available = t.mock.method(rt, 'capabilitySecretAvailable')
+    // The grant check should run while cleanup is held and still find the confirmed key.
+    const { promise: checkedAvailability, resolve: recordCheck } = Promise.withResolvers()
+    const capabilitySecretAvailable = rt.capabilitySecretAvailable
+    const available = t.mock.method(rt, 'capabilitySecretAvailable', name => {
+      const result = capabilitySecretAvailable(name)
+      recordCheck(true)
+      return result
+    })
     allowGrant()
-    await grantAllowed
-    // Give the caller of grantsFor its turn after the lookup returns.
-    await Promise.resolve()
-    assert.equal(available.mock.callCount(), 0)
+    assert.equal(await Promise.race([checkedAvailability, reconciling.then(() => false)]), true)
+    assert.ok(available.mock.callCount() > 0)
+    assert.ok(available.mock.calls.every(call => call.result === true))
     allowCleanup()
     await Promise.all([saving, reconciling])
     assert.equal(rt.capabilityStatusesView()[bot.id][name].state, 'ready')
@@ -514,6 +691,48 @@ test('a Bot MCP mount keeps its existing key when a second Settings save overlap
     allowCleanup()
     await Promise.allSettled([saving, reconciling])
     lookup.mock.restore()
+    restore()
+  }
+})
+
+test('a Bot MCP mount starts and becomes ready inside a Settings save\'s window', { timeout: 30_000 }, async (t) => {
+  // On 4064a3566 reconcile waits for publication and times out before the ready and tool assertions.
+  const env = await setupPublication(t)
+  const { home, rt } = env
+  const bot = await env.open('support')
+  await env.nameInChat(bot.id, 'PERSON_KEY')
+  const { name } = await botSave(env, bot.id, 'support-space', 'PERSON_KEY')
+  await rt.capabilityEndpoint('capability-approve', { name })
+  await rt.changeCapabilityAttachment('attach', { name }, bot.id)
+  await rt.reconcileCapabilities()
+  const tool = `mcp__${name}__read_key`
+  assert.equal(rt.capabilityStatusesView()[bot.id][name].state, 'ready')
+  assert.ok(env.tools(bot).includes(tool))
+
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
+  t.signal.addEventListener('abort', allowCleanup, { once: true })
+  const saving = rt.settingsSecretEndpoint('secret-set', {
+    name: 'THIRD_KEY', value: 'third-person-key-88a3-value', scope: [], store: rt.secretStoreView(),
+  })
+  try {
+    assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+    await rt.changeCapabilityAttachment('detach', { name }, bot.id)
+    await rt.reconcileCapabilities()
+    assert.equal(env.tools(bot).includes(tool), false)
+
+    const available = t.mock.method(rt, 'capabilitySecretAvailable')
+    await rt.changeCapabilityAttachment('attach', { name }, bot.id)
+    await rt.reconcileCapabilities()
+    assert.equal(rt.capabilityStatusesView()[bot.id][name].state, 'ready')
+    assert.ok(env.tools(bot).includes(tool))
+    assert.ok(available.mock.callCount() >= 2)
+    assert.ok(available.mock.calls.every(call => call.result === true))
+    allowCleanup()
+    await saving
+  } finally {
+    t.signal.removeEventListener('abort', allowCleanup)
+    allowCleanup()
+    await Promise.allSettled([saving])
     restore()
   }
 })
