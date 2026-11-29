@@ -184,7 +184,10 @@ export function runProgram(command, args, {
     start(prepared);
   }));
 }
-const git = async (args, cwd) => { const r = await runProgram("git", args, { cwd }); return r.code === 0 ? r.stdout : null; };
+const git = async (args, cwd, encoding) => {
+  const r = await runProgram("git", args, { cwd, encoding });
+  return r.code === 0 ? r.stdout : null;
+};
 
 /** Check the project's own filesystem, including linked projects, before adding worker advice. */
 async function projectIsGit(project) {
@@ -13706,19 +13709,42 @@ const workerReportGitConfig = [
   ["core.fsmonitor", "false"], ["core.hooksPath", "/dev/null"],
   ["diff.external", ""], ["credential.helper", ""],
 ];
-const workerReportGit = (args, cwd) => git([
+const workerReportGit = (args, cwd, encoding) => git([
   "--no-pager", ...workerReportGitConfig.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
   ...args,
-], cwd);
+], cwd, encoding);
 
-async function checkWorkerReportStatus(worktree, state, runGit = git) {
+const unreadableWorkerStatus = () => new CliError("Couldn't read git status. Nothing was ended.");
+
+async function workerReportIsClean(worktree, submodule = false) {
   // Git status may refresh its index unless told to keep this check read-only.
-  const status = await runGit(["--no-optional-locks", "status", "--porcelain"], worktree);
-  if (status === null) throw new CliError("Couldn't read git status. Nothing was ended.");
-  if (status !== "" && state !== "blocked") {
-    throw new CliError("The worktree has uncommitted changes. Commit or discard them, move any "
-      + "untracked report to the system temp folder, or run am worker done with --state blocked.");
+  const args = ["--no-optional-locks", "status", "--porcelain"];
+  // Check this checkout's own files and let the explicit recursion inspect its children.
+  if (submodule) args.push("--untracked-files=all", "--ignore-submodules=dirty");
+  const status = await workerReportGit(args, worktree);
+  if (status === null) throw unreadableWorkerStatus();
+  if (status !== "") return false;
+
+  // The parent's status may hide a child's changes. Find gitlinks in the index even when
+  // status ignores them, then repeat the forced check in each populated checkout.
+  const entries = await workerReportGit(["ls-files", "--stage", "-z"], worktree, "buffer");
+  if (entries === null) throw unreadableWorkerStatus();
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  for (let start = 0, end; start < entries.length; start = end + 1) {
+    end = entries.indexOf(0, start);
+    if (end < 0) throw unreadableWorkerStatus();
+    if (entries.toString("ascii", start, start + 7) !== "160000 ") continue;
+    const tab = entries.indexOf(9, start);
+    if (tab < 0 || tab >= end) throw unreadableWorkerStatus();
+    let path;
+    try { path = decoder.decode(entries.subarray(tab + 1, end)); }
+    catch { throw unreadableWorkerStatus(); }
+    const checkout = join(worktree, path);
+    if (!lstatSync(join(checkout, ".git"), { throwIfNoEntry: false })) continue;
+    if (realDir(checkout) !== checkout) throw unreadableWorkerStatus();
+    if (!await workerReportIsClean(checkout, true)) return false;
   }
+  return true;
 }
 
 const reportFileIdentity = (info) =>
@@ -13889,7 +13915,10 @@ async function prepareWorkerReport(core, address, created, callerToken, proof, r
     if (!worktree || !await stillWorktree(worktree, row.project, workerReportGit)) {
       throw new CliError("Couldn't verify the worker's worktree. Nothing was ended.");
     }
-    await checkWorkerReportStatus(worktree, state, workerReportGit);
+    if (!await workerReportIsClean(worktree) && state !== "blocked") {
+      throw new CliError("The worktree has uncommitted changes. Commit or discard them, move any "
+        + "untracked report to the system temp folder, or run am worker done with --state blocked.");
+    }
     if (typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,32}$/.test(name)
         || context.pane.name !== name) {
       throw new CliError("Couldn't verify the worker's report filename. Nothing was ended.");
@@ -14205,19 +14234,7 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
         !== handover.proof || readText(lock) !== token) throw workerDoneRefusal();
     return pane;
   };
-  const cleanWorktree = async () => {
-    let status;
-    try {
-      await checkWorkerReportStatus(worktree, state, async (args, cwd) => {
-        status = await workerReportGit(args, cwd);
-        return status;
-      });
-    } catch (error) {
-      if (!status) throw error;
-      return false;
-    }
-    return true;
-  };
+  const cleanWorktree = async () => await workerReportIsClean(worktree) || state === "blocked";
   try {
     const { row } = await workerDonePane(core, terminal, created);
     if (realDir(row.worktree) !== worktree) throw workerDoneRefusal();
