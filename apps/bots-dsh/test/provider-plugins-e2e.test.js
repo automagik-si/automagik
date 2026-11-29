@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { registerHooks } from 'node:module'
 import { Context } from '@deepseek-ai/cordis'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { Session } from '@deepseek-ai/dsh-session'
 import { ensureCli } from '../../vault-dsh/src/clis/install.js'
 import * as bitwarden from '../../vault-dsh/providers/bitwarden.js'
 import * as secretsManager from '../../vault-dsh/providers/bitwarden-secrets.js'
@@ -16,6 +18,7 @@ import { captureWaterfall } from './support/capture-waterfall.js'
 import { apply } from '../index.js'
 import * as secretHost from '../src/host/secrets.js'
 import { fakeContext } from './fake-ctx.js'
+import { verifiedSecretInput } from './fixtures/verified-secret-input.mjs'
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const synthetic = () => randomBytes(24).toString('hex')
@@ -28,9 +31,13 @@ const core = await import('../../vault-dsh/index.js')
 harness.deregister()
 
 const bot = 'fixture'
+const otherBot = 'other-fixture'
 const state = {
   version: 1, revision: 1, mainBotIds: [bot], rooms: {}, exchanges: [], questions: {},
-  bots: { [bot]: { id: bot, sessionId: bot, name: 'Fixture', role: 'Coordinator' } },
+  bots: {
+    [bot]: { id: bot, sessionId: bot, name: 'Fixture', role: 'Coordinator', createdAt: 1 },
+    [otherBot]: { id: otherBot, sessionId: otherBot, name: 'Other fixture', role: 'Worker', createdAt: 2 },
+  },
 }
 
 for (const provider of ['bitwarden', 'bitwarden-secrets']) {
@@ -67,6 +74,7 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
     } }), { mode: 0o600 })
     let identity404 = false
     let calls = 0
+    let reads = 0
     const bwResponse = data => completed(0, JSON.stringify({ success: true, data }))
     const runBw = async (args, options) => {
       const file = join(options.dataDir, 'data.json')
@@ -85,6 +93,7 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
       if (args[0] === 'list') return bwResponse({ object: 'list', data: [...items].map(([id, value]) =>
         ({ id, name: 'Picker label ' + [...entries].find(([, item]) => item === id)[0], type: 1, login: { password: value } })) })
       if (args[0] === 'get') {
+        reads++
         const value = items.get(args[2])
         return value === undefined ? completed(1, JSON.stringify({ success: false, message: 'Not found.' }))
           : bwResponse({ id: args[2], type: 1, login: { password: value } })
@@ -103,6 +112,7 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
       if (args[1] === 'list') return completed(0, JSON.stringify([...items].map(([id, value]) => ({
         id, organizationId, projectId: project.id, key: 'Picker label ' + [...entries].find(([, item]) => item === id)[0], value,
       }))))
+      reads++
       if (items.has(id)) return completed(0, JSON.stringify({ id, organizationId, value: items.get(id) }))
       const report = identity404 ? bwsReports.notFound
         : bwsReports.notFound.replace('main.rs:107', 'command/secret.rs:133')
@@ -155,9 +165,20 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
       apply: ctx => entry.apply(ctx, undefined, { ensure, run: managed ? runBws : runBw }) })
     let providerEntry
     let transport, shellEnv
-    const ctx = fakeContext({ services: { secretSources: service,
+    // The command body is simulated. The host still prepares the shell environment
+    // through its normal tool middleware and redacts the simulated result.
+    const services = {
+      secretSources: service,
+      shell: { execute() {} },
+      subprocess: { spawn() {} },
       shellEnv: { register(entry) { shellEnv = entry; return () => {} } },
-    } })
+    }
+    const ctx = fakeContext({ services })
+    ctx.inject = (names, mount) => {
+      if (Array.isArray(names) && names.every(name => Object.hasOwn(services, name))) {
+        mount({ ...services, get: ctx.get, effect: ctx.effect })
+      }
+    }
     t.after(async () => {
       await coreCtx.fiber.dispose()
       await ctx.dispose()
@@ -179,8 +200,23 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
     rt.deliver = async () => {}
     await rt.load()
     await rt.loadSecrets()
-    const agent = { id: bot, session: { id: bot, header: { id: bot, cwd: home } } }
-    function env() { return shellEnv.resolve({ agent, arguments: {} }) }
+    const agent = { id: bot, session: Session.create(bot) }
+    const otherAgent = { id: otherBot, session: Session.create(otherBot) }
+    const nameInChat = verifiedSecretInput(rt, new Map([[bot, agent], [otherBot, otherAgent]]))
+    const runTool = (tool, name, caller = agent) => rt.teamTools.find(entry => entry.name === tool)
+      .execute({ name, purpose: 'Fixture operation' }, { agent: caller, callId: randomUUID(), concludeTurn() {} })
+    const needName = /Ask the person in the chat to send the key's name/
+    async function shellValue(name, caller = agent) {
+      const key = 'DSH_SECRET_' + name
+      const exec = { agent: caller, name: 'bash', arguments: { command: 'echo "$' + key + '"' } }
+      let valueDigest
+      const result = await tools.waterfall(ctx, 'tools/execute', exec, () => {
+        const value = shellEnv.resolve(exec)[key]
+        if (value !== undefined) valueDigest = digest(value)
+        return { content: [{ type: 'text', text: value ?? '' }] }
+      })
+      return { valueDigest, result }
+    }
     async function call(endpoint, payload = {}, headers = {}) {
       const response = await transport.fetch(new Request('http://localhost/api/omni-ui', {
         method: 'POST', headers: { 'x-automagik-window': window, ...headers },
@@ -231,42 +267,57 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
       return call('secret-import', { provider, connection: identity, identity, registration, generation, items: choices, store: store ?? await reviewed() })
     }
     const storeBeforeImport = await reviewed()
-    const callsBeforeImport = calls
+    const readsBeforeImport = reads
     const [firstChoice, secondChoice] = picked.selected
     assert.equal((await choose(picked, [firstChoice, { ...secondChoice, name: firstChoice.name }])).ok, false)
-    assert.equal(calls, callsBeforeImport, 'a duplicate name refuses the whole batch before provider reads')
+    assert.equal(reads, readsBeforeImport, 'a duplicate name refuses the whole batch before provider reads')
     assert.equal((await choose(picked)).ok, true)
 
     const storeFile = join(home, 'secret-store.json')
     const sealedAfterImport = digest(readFileSync(storeFile))
-    const callsAfterImport = calls
+    const readsAfterImport = reads
     const conflicting = [{ ...firstChoice, name: 'NEW_NAME' }, { ...firstChoice, name: secondChoice.name }]
     assert.equal((await choose(picked, conflicting, storeBeforeImport)).ok, false)
     assert.equal((await choose(picked, conflicting)).ok, false)
-    assert.equal(calls, callsAfterImport)
+    assert.equal(reads, readsAfterImport)
     assert.equal(digest(readFileSync(storeFile)), sealedAfterImport, 'the entire conflicting batch is refused')
-    const staleStore = await reviewed()
-    const ask = name => rt.teamTools.find(tool => tool.name === 'request_secret')
-      .execute({ name, purpose: 'Fixture operation' }, { agent, callId: randomUUID(), concludeTurn() {} })
+    assert.notDeepEqual(await reviewed(), storeBeforeImport)
+    const readsBeforeConsent = reads
     for (const name of entries.keys()) {
-      assert.equal(Object.hasOwn(env(), 'DSH_SECRET_' + name), false)
-      assert.match(await ask(name), /card asking the user to let/)
-      const card = (await view()).secretRequests[bot].find(request => request.status === 'pending')
-      assert.equal((await call('secret-allow', { requestId: card.id, store: await reviewed() })).ok, true)
+      assert.match(await runTool('request_secret', name), needName)
+      assert.match(await runTool('use_secret', name), needName)
+      assert.equal((await shellValue(name)).valueDigest, undefined)
     }
+    assert.equal((await view()).secretRequests?.[bot]?.some(request => request.status === 'pending') ?? false, false)
+    // A user-shaped session event outside verified ingress grants nothing.
+    agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'SECOND' }], source: { kind: 'user', rpcId: randomUUID() },
+    }), { surfaceOp: 'append' })
+    await nameInChat(bot, 'SECOND_EXTRA second')
+    assert.match(await runTool('use_secret', 'SECOND'), needName)
+    assert.equal((await shellValue('SECOND')).valueDigest, undefined)
+    assert.equal(reads, readsBeforeConsent, 'unverified or inexact names trigger no provider read')
+    for (const [name, id] of entries) {
+      await nameInChat(bot, name)
+      assert.match(await runTool('use_secret', name), new RegExp('DSH_SECRET_' + name))
+      assert.equal((await shellValue(name)).valueDigest, digest(items.get(id)))
+    }
+    assert.deepEqual(shellEnv.resolve({ agent, arguments: {} }), {}, 'the shell environment is scoped to its invocation')
+    assert.match(await runTool('use_secret', 'SECOND', otherAgent), needName)
+    assert.equal((await shellValue('SECOND', otherAgent)).valueDigest, undefined, 'another conversation cannot use the name')
     await t.test('stale Settings sign-out preserves the active account and grant', async () => {
       const storeFile = join(home, 'secret-store.json')
       const before = digest(readFileSync(storeFile))
       const started = calls
-      const oldWindow = { ...body, store: staleStore, credentialRevision: managed ? 'stale-window' : undefined }
+      const oldWindow = { ...body, store: storeBeforeImport, credentialRevision: managed ? 'stale-window' : undefined }
       assert.equal((await call(endpoint, oldWindow)).ok, false, 'stale login or replacement never starts a credential command')
-      const stale = await call('vault-signout', { provider, store: staleStore,
+      const stale = await call('vault-signout', { provider, store: storeBeforeImport,
         credentialRevision: managed ? 'stale-window' : undefined })
       assert.equal(stale.ok, false, 'stale Settings sign-out refuses before changing the active account')
       assert.equal(service.connectionOf(provider) !== undefined, true, 'the replacement connection stays active')
       assert.equal(calls, started)
       assert.equal(digest(readFileSync(storeFile)), before, 'the sealed state survives')
-      assert.equal(Object.hasOwn(env(), 'DSH_SECRET_SECOND'), true, 'the existing grant remains')
+      assert.equal((await shellValue('SECOND')).valueDigest, digest(items.get(entries.get('SECOND'))), 'the existing grant remains')
     })
     const mutation = async operation => call(operation, {
       provider, sourceId: (await view()).secretSources.store.sources[0].id, ...service.connectionOf(provider), store: await reviewed(),
@@ -274,32 +325,44 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
     const second = entries.get('SECOND')
     items.set(second, synthetic())
     assert.equal((await mutation('secret-import-update')).ok, true)
-    assert.equal(digest(env().DSH_SECRET_SECOND), digest(items.get(second)))
-    const masked = await tools.waterfall(ctx, 'tools/execute',
-      { agent, name: 'bash', arguments: { command: 'echo "$DSH_SECRET_SECOND"' } },
-      () => ({ content: [{ type: 'text', text: env().DSH_SECRET_SECOND }] }))
-    assert.equal(masked.content[0].text === '[secret:SECOND]', true)
+    const masked = await shellValue('SECOND')
+    assert.equal(masked.valueDigest, digest(items.get(second)))
+    assert.equal(masked.result.content[0].text === '[secret:SECOND]', true)
     items.delete(entries.get('FIRST'))
     if (managed) {
       identity404 = true
       assert.equal((await mutation('secret-import-update')).ok, false)
-      assert.equal(Object.hasOwn(env(), 'DSH_SECRET_FIRST'), true)
+      assert.equal((await shellValue('FIRST')).valueDigest !== undefined, true)
       identity404 = false
     }
     assert.equal((await mutation('secret-import-update')).ok, true)
-    assert.equal(Object.hasOwn(env(), 'DSH_SECRET_FIRST'), false)
-    assert.equal(digest(env().DSH_SECRET_SECOND), digest(items.get(second)))
+    assert.equal((await shellValue('FIRST')).valueDigest, undefined)
+    assert.equal((await shellValue('SECOND')).valueDigest, digest(items.get(second)))
     await providerEntry.dispose()
     assert.deepEqual(service.providers, [])
     assert.equal((await mutation('secret-import-remove')).ok, true)
-    assert.equal(Object.hasOwn(env(), 'DSH_SECRET_SECOND'), false)
+    assert.equal((await shellValue('SECOND')).valueDigest, undefined)
     providerEntry = await mount()
     assert.equal(downloads, 1, 're-enable reuses the existing verified CLI')
     assert.equal((await call('vault-unlock', { provider, password })).ok, true)
+    items.set(second, synthetic())
     const replacement = await pick()
     assert.equal((await choose(replacement)).ok, true)
-    assert.equal(Object.hasOwn(env(), 'DSH_SECRET_SECOND'), false)
-    assert.match(await ask('SECOND'), /card asking the user to let/)
+    await t.test('re-import requires the person to name the key again in the same conversation', async () => {
+      const started = reads
+      const use = await runTool('use_secret', 'SECOND')
+      const shell = await shellValue('SECOND')
+      assert.deepEqual({
+        promptForName: needName.test(use),
+        deliveredToShell: shell.valueDigest !== undefined,
+        deliveredReplacement: shell.valueDigest === digest(items.get(second)),
+        providerReads: reads - started,
+      }, {
+        promptForName: true, deliveredToShell: false, deliveredReplacement: false, providerReads: 0,
+      }, 'the old conversation grant cannot authorize the re-imported key')
+      await nameInChat(bot, 'SECOND')
+      assert.equal((await shellValue('SECOND')).valueDigest, digest(items.get(second)))
+    })
     if (!managed) {
       const before = JSON.parse(readFileSync(legacyFile, 'utf8')).sources.LEGACY
       assert.equal(secretHost.boundVaultReference(service, before), undefined)
