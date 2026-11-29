@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import ipaddr from 'ipaddr.js'
+import { stripBrackets } from './browser/address-policy.js'
 import { noBotRunner } from './bot-runner.js'
 import { refusal } from './refusal.js'
 import { encodeUrlComponent } from './secrets.js'
@@ -53,6 +56,53 @@ export function expandCapabilityNames(capabilities, library) {
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const METADATA_HOSTS = new Set(['metadata.google.internal', 'metadata.goog', 'instance-data'])
+const isBlockedIp = (raw) => {
+  const value = stripBrackets(raw).replace(/\.+$/, '')
+  if (value === '' || value.includes('%')) return true
+  if (!ipaddr.isValid(value)) return false
+  return ipaddr.parse(value).range() !== 'unicast'
+}
+const isBlockedHostname = (host) => (
+  host === 'localhost'
+  || host.endsWith('.localhost')
+  || host === 'local'
+  || host.endsWith('.local')
+  || host === 'internal'
+  || host.endsWith('.internal')
+  || METADATA_HOSTS.has(host)
+  || host.endsWith('.metadata.google.internal')
+  || host.endsWith('.metadata.goog')
+  || host.endsWith('.instance-data')
+)
+async function assertAllowedCapabilityUrl(rawUrl, { lookup = dnsLookup } = {}) {
+  const parsed = new URL(rawUrl)
+  const host = stripBrackets(parsed.hostname).replace(/\.+$/, '').toLowerCase()
+  if (host === '' || host.includes('$dsh_secret_')) {
+    throw refusal('Not saved: MCP server URLs cannot use a secret reference or empty hostname.')
+  }
+  if (isBlockedHostname(host) || host.includes('%')) {
+    throw refusal(`Not saved: ${host} is a local, private, or metadata address and is not allowed for Bot-submitted MCP servers.`)
+  }
+  if (ipaddr.isValid(host)) {
+    if (isBlockedIp(host)) {
+      throw refusal(`Not saved: ${host} is a private, loopback, link-local, or reserved IP address and is not allowed for Bot-submitted MCP servers.`)
+    }
+    return
+  }
+  let resolved = []
+  try {
+    const entries = await lookup(host, { all: true, order: 'verbatim' })
+    if (Array.isArray(entries)) resolved = entries.map(entry => String(entry?.address ?? '')).filter(Boolean)
+  } catch {
+    resolved = []
+  }
+  for (const address of resolved) {
+    if (isBlockedIp(address)) {
+      throw refusal(`Not saved: ${host} resolves to a private or reserved address (${address}) and is not allowed for Bot-submitted MCP servers.`)
+    }
+  }
+}
 const strings = value => {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw refusal('Arguments must be a list of text values.')
@@ -156,7 +206,10 @@ export function install(rt) {
           const parsed = new URL(url)
           if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw refusal()
         } catch { throw refusal('Enter a valid HTTP or HTTPS URL.') }
-        Object.assign(item, { transport, url, headers: stringMap(body.headers, 'Headers'), approved: true })
+        const headers = stringMap(body.headers, 'Headers')
+        const changed = !previous || previous.kind !== 'mcp' || previous.transport !== 'streamable-http'
+          || previous.url !== url || !same(previous.headers ?? {}, headers)
+        Object.assign(item, { transport, url, headers, approved: ui ? true : changed ? false : previous.approved === true })
       }
       // A Bot may name only keys saved for it: a key it may not use never goes where it says.
       if (!ui) {
@@ -183,7 +236,10 @@ export function install(rt) {
     const item = itemInput(body ?? {}, options)
     const previousBeforeProbe = own(ensureLibrary(), item.name)
     if (item.kind === 'mcp' && item.transport === 'streamable-http') {
-      item.verification = options.ui && body?.unverified === true
+      if (!options.ui && item.approved !== true) {
+        await assertAllowedCapabilityUrl(item.url, { lookup: rt.dnsLookup })
+      }
+      item.verification = item.approved !== true || (options.ui && body?.unverified === true)
         ? { checkedAt: new Date().toISOString(), status: 'unverified' }
         : await probeHttpCapability(item, options.botId)
     }
@@ -225,7 +281,7 @@ export function install(rt) {
     const packed = name => Object.values(items).some(item => item.kind === 'pack' && (item.items ?? []).includes(name))
     for (const name of bot.capabilities ?? []) {
       const item = own(items, name)
-      if (item === undefined || item.kind !== 'mcp' || item.transport !== 'stdio' || item.approved === true) continue
+      if (item === undefined || item.kind !== 'mcp' || item.approved === true) continue
       if (item.botRequested !== true) continue
       if (item.createdBy !== bot.id || usedByOthers(name, bot.id) || packed(name)) continue
       delete items[item.name]
@@ -403,6 +459,7 @@ export function install(rt) {
     } catch (error) {
       return { checkedAt, status: 'unverified', reason: rt.redactSecrets(String(error?.message ?? error)).slice(0, PROBE_REASON_CHARS) }
     }
+    if (item.approved !== true || item.botRequested === true) await assertAllowedCapabilityUrl(url, { lookup: rt.dnsLookup })
     // The redactor goes first, over the whole text, and here it replaces every known value
     // wherever it sits, even a 4-7 character one inside a run of letters: a stored secret is
     // replaced whole, so no edge of it can survive. Scrub the sent header values only after
@@ -477,7 +534,7 @@ export function install(rt) {
       setStatus(owner, name, sessionId, { state: 'error', error: runnerWarning(name).message })
     }
     if (needsRunner(item, sessionId, agent)) return suspended()
-    if (item.kind === 'mcp' && item.transport === 'stdio' && item.approved !== true) {
+    if (item.kind === 'mcp' && item.approved !== true) {
       await drop()
       setStatus(owner, name, sessionId, { state: 'needs-approval' })
       return
@@ -782,10 +839,13 @@ export function install(rt) {
     if (endpoint === 'capability-save') return capabilitySave(body, { ui: true })
     if (endpoint === 'capability-delete') return capabilityDelete(body.name, { ui: true })
     if (endpoint === 'capability-approve') {
-      await rt.load()
+      await loadInputs()
       writeCheck()
       const item = own(library(), String(body.name ?? ''))
-      if (!item || item.kind !== 'mcp' || item.transport !== 'stdio') throw refusal(`No unapproved stdio MCP named ${body.name}.`)
+      if (!item || item.kind !== 'mcp') throw refusal(`No unapproved MCP named ${body.name}.`)
+      if (item.transport === 'streamable-http' && item.approved !== true && body?.unverified !== true) {
+        item.verification = await probeHttpCapability(item)
+      }
       item.approved = true
       item.updatedAt = Date.now()
       await rt.save()

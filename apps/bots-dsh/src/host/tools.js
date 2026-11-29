@@ -889,10 +889,10 @@ export function install(rt) {
           const joining = rt.checkRoomJoins(live, seats, self)
           if (moving && workDir !== live.workDir) {
             const members = [...live.members, ...joining.map(bot => bot.id)]
-            await rt.approveFolder(exec, { path: workDir, sessions: members.map(id => live.sessions?.[id]).filter(Boolean), who: { en: `every member of "${live.name}"`, zh: `群聊「${live.name}」的成员` } })
+            await rt.approveFolder(exec, { path: workDir, sessions: members.map(id => live.sessions?.[id]).filter(Boolean), bots: members.map(id => rt.botOf(id)).filter(Boolean), room: live, who: { en: `every member of "${live.name}"`, zh: `群聊「${live.name}」的成员` } })
           } else if (joining.length > 0) {
             const names = joining.map(bot => bot.name)
-            await rt.approveFolder(exec, { path: live.workDir, sessions: joining.map(bot => live.sessions?.[bot.id]).filter(Boolean), who: { en: names.join(', '), zh: ` ${names.join('、')} ` } })
+            await rt.approveFolder(exec, { path: live.workDir, sessions: joining.map(bot => live.sessions?.[bot.id]).filter(Boolean), bots: joining, room: live, who: { en: names.join(', '), zh: ` ${names.join('、')} ` } })
           }
           const { room: next, changes } = await rt.updateRoom(room.id, {
             name: args.name,
@@ -1697,7 +1697,7 @@ export function install(rt) {
       const statuses = rt.capabilityStatusesView()[bot.id] ?? {}
       const lines = items.map(item => {
         const extra = item.kind === 'pack' ? `; includes ${(item.items ?? []).join(', ') || 'nothing'}`
-          : item.kind === 'mcp' && item.transport === 'stdio' ? `; ${item.approved ? 'allowed' : 'needs user approval'}` : ''
+          : item.kind === 'mcp' ? `; ${item.approved ? 'allowed' : 'needs user approval'}` : ''
         const itemStatus = statuses[item.name]
         const state = itemStatus ? ` (${itemStatus.state}${itemStatus.error ? `: ${itemStatus.error}` : ''})` : ''
         const status = bot.capabilities?.includes(item.name) ? `; attached to you${state}` : ''
@@ -1733,7 +1733,7 @@ export function install(rt) {
         const verdict = item.verification?.status === 'verified' ? ' (verified)'
           : item.verification?.status === 'unverified' ? ` (unverified${item.verification.reason ? `: ${item.verification.reason}` : ''})`
             : ''
-        const approval = item.kind === 'mcp' && item.transport === 'stdio' && !item.approved
+        const approval = item.kind === 'mcp' && !item.approved
           ? ` The user must allow this MCP server before it can work: in ${rt.allowPlace()} (name it in exactly these words).`
           : ''
         return `Saved ${item.name}${verdict}. Bots with it attached use the change from their next message.${approval}`
@@ -1775,7 +1775,7 @@ export function install(rt) {
             ? (attached.items ?? []).map(child => rt.own(state.capabilities.items, child)).filter(Boolean)
             : attached ? [attached] : []
           const approvals = members
-            .filter(item => item.kind === 'mcp' && item.transport === 'stdio' && item.approved !== true)
+            .filter(item => item.kind === 'mcp' && item.approved !== true)
             .map(item => ` The user must allow ${item.name} before it can work: in ${rt.allowPlace()} (name it in exactly these words).`)
             .join('')
           return `${verb} ${args.name} ${args.bot ? `to ${result.bot}` : 'to yourself'}. Changes apply from ${result.bot}'s next message.${endpoint === 'attach' ? approvals : ''}`

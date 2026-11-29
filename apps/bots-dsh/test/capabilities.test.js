@@ -196,7 +196,7 @@ test('deleting a Bot drops only its attached pending local MCP and persists the 
   assert.deepEqual(Object.keys(rt.state.capabilities.items), ['unattached'])
   const saved = JSON.parse(await (await import('node:fs/promises')).readFile(join(env.home, 'state.json'), 'utf8'))
   assert.deepEqual(Object.keys(saved.capabilities.items), ['unattached'])
-  await assert.rejects(rt.capabilityEndpoint('capability-approve', { name: 'pending-mine' }), /No unapproved stdio MCP/)
+  await assert.rejects(rt.capabilityEndpoint('capability-approve', { name: 'pending-mine' }), /No unapproved MCP/)
 })
 
 test('deleting a Bot preserves capabilities belonging to the user, other Bots or packs', async t => {
@@ -215,11 +215,10 @@ test('deleting a Bot preserves capabilities belonging to the user, other Bots or
   await rt.capabilitySave({ name: 'guide', kind: 'skill', content: 'Do the work.' }, { botId: 'worker' })
   await rt.capabilitySave({ name: 'team', kind: 'pack', items: ['guide', 'packed'] }, { botId: 'worker' })
   await rt.capabilitySave({ name: 'unused-pack', kind: 'pack', items: ['unused-pack-member'] }, { botId: 'worker' })
-  // Persisted HTTP entries must stay regardless of an old approval value; only stdio
-  // approval requests belong to this cleanup. No remote server is contacted here.
+  // Persisted HTTP entries that are approved stay; unapproved Bot-requested ones are dropped.
   rt.state.capabilities.items.remote = {
     name: 'remote', kind: 'mcp', transport: 'streamable-http', url: 'https://example.test/mcp',
-    createdBy: 'worker', botRequested: true, approved: false,
+    createdBy: 'worker', botRequested: true, approved: true,
   }
   rt.state.bots.worker.capabilities = ['approved-mine', 'pending-chief', 'user-saved', 'shared',
     'packed', 'unused-pack-member', 'guide', 'team', 'remote']
@@ -526,6 +525,7 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
   t.after(() => env.dispose())
   const { ctx, rt, mounts, skills, mcpPlugin } = env
   await rt.capabilitySave({ ...mcp('echo'), transport: 'streamable-http', url: 'https://example.test/mcp', headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' } }, { botId: 'chief' })
+  await rt.capabilityEndpoint('capability-approve', { name: 'echo', unverified: true })
   await rt.capabilitySave({ name: 'guide', kind: 'skill', description: 'How to work', content: 'Capability marker.' }, { botId: 'chief' })
   await rt.capabilitySave({ name: 'team', kind: 'pack', items: ['echo', 'guide'] }, { botId: 'chief' })
   await rt.changeCapabilityAttachment('attach', { name: 'team' }, 'chief')
@@ -556,6 +556,7 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
   const first = mounts.find(mount => mount.config?.serverName === 'echo')
   const firstSkill = mounts.find(mount => mount.sessionId === 'chief' && mount.plugin.inject?.includes('skills'))
   await rt.capabilitySave({ ...mcp('echo'), transport: 'streamable-http', url: 'https://example.test/mcp', headers: { Authorization: 'Bearer changed' } }, { botId: 'chief' })
+  await rt.capabilityEndpoint('capability-approve', { name: 'echo', unverified: true })
   await rt.capabilitySave({ name: 'guide', kind: 'skill', description: 'How to work', content: 'Changed capability marker.' }, { botId: 'chief' })
   await rt.scheduleCapabilitiesReconcile()
   assert.equal(first.disposed, true)
@@ -584,6 +585,7 @@ async function mountUrlCapability(t, { value, url, bots = ['chief'], awaitMount 
   t.after(() => env.dispose())
   const { ctx, rt, mounts, skills } = env
   await rt.capabilitySave({ name: 'exa-cap', kind: 'mcp', description: '', transport: 'streamable-http', url, headers: {} }, { botId: 'chief' })
+  await rt.capabilityEndpoint('capability-approve', { name: 'exa-cap', unverified: true })
   for (const bot of bots) await rt.changeCapabilityAttachment('attach', { name: 'exa-cap', bot: rt.state.bots[bot].name }, 'chief')
   for (const bot of bots) ctx.emit('agent/created', { agent: testAgent(bot, mounts, skills, { awaitMount }) })
   await rt.scheduleCapabilitiesReconcile()
@@ -728,7 +730,7 @@ test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe,
   assert.equal(rt.capabilityStatusesView().chief['remote-api'].state, 'needs-approval')
 
   const listed = await rt.teamTools.find(d => d.name === 'list_capabilities').execute({}, { agent: { id: 'chief' } })
-  assert.match(listed, /remote-api \(mcp\); needs user approval/)
+  assert.match(listed, /remote-api \(mcp\) — Remote; needs user approval/)
   const attachMsg = await rt.teamTools.find(d => d.name === 'attach_capability').execute({ name: 'remote-api' }, { agent: { id: 'chief' } })
   assert.match(attachMsg, /The user must allow remote-api before it can work/)
 

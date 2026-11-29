@@ -981,6 +981,16 @@ export function install(rt) {
     } catch (error) { return reason(error) }
   }
 
+  let loading = false
+  const ensureLoaded = () => {
+    if (loading) return
+    loading = true
+    try {
+      void loadSecrets()
+    } finally {
+      loading = false
+    }
+  }
   const loadSecrets = () => {
     const first = readSourceFile()
     if (loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
@@ -1278,10 +1288,37 @@ export function install(rt) {
     }
   }
 
-  async function commit(notes) {
+  const snapshotSecretState = () => {
+    const secretsCopy = new Map()
+    for (const [key, entry] of secrets) {
+      secretsCopy.set(key, { ...entry, ...(Array.isArray(entry.scope) ? { scope: [...entry.scope] } : {}) })
+    }
+    const requestsCopy = new Map()
+    for (const [botId, list] of Object.entries(state.secretRequests ?? {})) {
+      requestsCopy.set(botId, list.map(request => ({ ...request, ...(Array.isArray(request.scope) ? { scope: [...request.scope] } : {}) })))
+    }
+    return { secretsCopy, requestsCopy }
+  }
+
+  const restoreSecretState = ({ secretsCopy, requestsCopy }) => {
+    secrets = secretsCopy
+    if (state.secretRequests !== undefined) {
+      for (const [botId, list] of requestsCopy) state.secretRequests[botId] = list
+      for (const botId of Object.keys(state.secretRequests)) {
+        if (!requestsCopy.has(botId)) delete state.secretRequests[botId]
+      }
+    }
+  }
+
+  async function commit(notes, snap) {
+    try {
+      await persist()
+      await rt.save({ required: true })
+    } catch (error) {
+      if (snap !== undefined) restoreSecretState(snap)
+      throw error
+    }
     const learningScrub = changed()
-    await persist()
-    await rt.save()
     await learningScrub
     for (const [botId, text] of notes) await tell(botId, text)
   }
@@ -1468,6 +1505,7 @@ export function install(rt) {
         let scope
         if (existing === undefined || request.kind === 'fill') scope = body.scope === 'bot' ? [botId] : 'all'
         else scope = existing.scope === 'all' ? 'all' : [...new Set([...existing.scope, botId])]
+        const snap = snapshotSecretState()
         secrets.set(request.name, {
           name: request.name,
           value,
@@ -1481,7 +1519,7 @@ export function install(rt) {
         settle(botId, request, 'saved')
         notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`)])
         reconcile(request.name, notes, request)
-        await commit(notes)
+        await commit(notes, snap)
         return secretView(secrets.get(request.name))
       }
       const name = normalizeName(body.name)
@@ -1492,6 +1530,7 @@ export function install(rt) {
       const scope = body.scope !== undefined ? cleanScope(body.scope) : existing?.scope ?? 'all'
       // A new value keeps a Session's scope; handing the key to Bots goes through secret-update.
       if (existing?.session !== undefined && !forNoBot({ scope })) throw refusal(`${sessionOnly(name)} Change who may use it under Who may use it.`)
+      const snap = snapshotSecretState()
       secrets.set(name, {
         name,
         value,
@@ -1504,7 +1543,7 @@ export function install(rt) {
         ...(existing?.lastUsedAt !== undefined ? { lastUsedAt: existing.lastUsedAt } : {}),
       })
       reconcile(name, notes)
-      await commit(notes)
+      await commit(notes, snap)
       return secretView(secrets.get(name))
     },
     async 'secret-allow'(body) {
@@ -1525,20 +1564,27 @@ export function install(rt) {
       if (secret === undefined) throw refusal(`${request.name} is not saved yet`)
       if (held(secret)) throw refusal(heldReason(request.name))
       if (secret.session !== undefined) throw refusal(sessionOnly(request.name))
+      const snap = snapshotSecretState()
       if (!canUse(secret, botId)) secret.scope = [...new Set([...secret.scope, botId])]
       secret.updatedAt = Date.now()
       settle(botId, request, 'allowed')
       const notes = [[botId, savedNote(request.name, `The user let you use ${request.name}.`)]]
       reconcile(request.name, notes, request)
-      await commit(notes)
+      await commit(notes, snap)
       return secretView(secret)
     },
     async 'secret-cancel'(body) {
       const { botId, request } = pendingRequest(body.requestId)
       const entry = request.source === 'vault' ? vaultAuditOf(botId, request) : undefined
+      const snap = entry === undefined ? snapshotSecretState() : undefined
       if (entry !== undefined) cancelVaultRequest(request)
       else settle(botId, request, 'canceled')
-      await rt.save()
+      try {
+        await rt.save({ required: true })
+      } catch (error) {
+        if (snap !== undefined) restoreSecretState(snap)
+        throw error
+      }
       if (entry !== undefined) await auditVault(entry, 'denied', 'refused')
       await tell(botId, `The user canceled your request for ${request.name}. Do not ask for it again unless the user brings it up; carry on without it, or tell the user what you cannot do without it.`)
       return true
@@ -1549,6 +1595,7 @@ export function install(rt) {
       if (unavailableReason !== undefined) throw refusal(unavailableReason)
       const secret = secrets.get(name)
       if (secret === undefined) throw refusal('No such key')
+      const snap = snapshotSecretState()
       if (body.scope !== undefined) secret.scope = cleanScope(body.scope)
       // The person who gives the key to Bots ends its Session scope.
       if (!forNoBot(secret)) delete secret.session
@@ -1556,15 +1603,17 @@ export function install(rt) {
       secret.updatedAt = Date.now()
       const notes = []
       reconcile(secret.name, notes)
-      await commit(notes)
+      await commit(notes, snap)
       return secretView(secret)
     },
     async 'secret-delete'(body) {
       const name = normalizeName(body.name)
-      if (!secrets.delete(name)) throw refusal('No such key')
+      if (!secrets.has(name)) throw refusal('No such key')
+      const snap = snapshotSecretState()
+      secrets.delete(name)
       const notes = []
       reconcile(name, notes)
-      await commit(notes)
+      await commit(notes, snap)
       return true
     },
     async 'secret-source-set'(body) {
@@ -2552,6 +2601,7 @@ export function install(rt) {
   // result (its `content`, `meta`, and `additionalContexts` too), and the registry
   // re-renders a changed success result from its redacted value.
   ctx.on('tools/execute', async function redactToolResult(exec, next) {
+    ensureLoaded()
     const result = await next()
     if (result === null || typeof result !== 'object') return result
     const mask = redactorForOutput()
@@ -2566,12 +2616,14 @@ export function install(rt) {
   // The agent loop mark belongs to the request object, so carry it to the copy
   // to keep agent routes accepting the redacted request.
   const redactModelFields = ({ messages, system }) => {
+    ensureLoaded()
     const mask = redactorForOutput()
     return mask === undefined ? { messages, system }
       : { messages: redactDeep(messages, mask), system: redactDeep(system, mask) }
   }
   const rewritten = new WeakSet()
   ctx.on('llm/stream', function redactModelRequest(options, next) {
+    ensureLoaded()
     if (rewritten.has(options.messages)) return next()
     const { messages, system } = redactModelFields(options)
     if (messages === options.messages && system === options.system) return next()
@@ -2654,6 +2706,8 @@ export function install(rt) {
     }
   }, 'ds-bot: load secrets')
 
+  ensureLoaded()
+
   Object.assign(rt, {
     secretsView,
     secretSourcesView,
@@ -2673,9 +2727,9 @@ export function install(rt) {
     deleteSecretIfUnchanged,
     forgetBotSecrets,
     loadSecrets,
-    redactSecrets: text => redact(text),
+    redactSecrets: text => { ensureLoaded(); return redact(text) },
     connectorDiagnosticRedactor: redactorForOutput,
     redactModelFields,
-    redactSecretsAnywhere: text => redactAnywhere(text),
+    redactSecretsAnywhere: text => { ensureLoaded(); return redactAnywhere(text) },
   })
 }

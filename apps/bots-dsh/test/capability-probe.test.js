@@ -110,7 +110,7 @@ test('a 401 probe refuses the save with the challenge, and no header value survi
     env.rt.capabilitySave(capability('blocked', server.url, {
       Authorization: 'Bearer $DSH_SECRET_TOKEN',
       'X-Probe-Header': HEADER_VALUE,
-    }), { botId: 'chief' }),
+    }), { ui: true }),
     error => {
       assert.match(error.message, /Not saved: blocked answered HTTP 401/)
       assert.match(error.message, /WWW-Authenticate: Bearer realm="probe"/)
@@ -145,7 +145,7 @@ test('a 403 probe refuses the save the same way', async t => {
   t.after(() => env.dispose())
 
   await assert.rejects(
-    env.rt.capabilitySave(capability('blocked', server.url, { Authorization: 'Bearer $DSH_SECRET_TOKEN' }), { botId: 'chief' }),
+    env.rt.capabilitySave(capability('blocked', server.url, { Authorization: 'Bearer $DSH_SECRET_TOKEN' }), { ui: true }),
     error => {
       assert.match(error.message, /HTTP 403/)
       assert.match(error.message, /WWW-Authenticate: Bearer error="insufficient_scope"/)
@@ -167,7 +167,7 @@ test('a 2xx initialize probe saves the capability as verified', async t => {
   const env = await setup()
   t.after(() => env.dispose())
 
-  const saved = await env.rt.capabilitySave(capability('probe', server.url, { Authorization: 'Bearer $DSH_SECRET_TOKEN' }), { botId: 'chief' })
+  const saved = await env.rt.capabilitySave(capability('probe', server.url, { Authorization: 'Bearer $DSH_SECRET_TOKEN' }), { ui: true })
   assert.equal(saved.verification.status, 'verified')
   assert.ok(Number.isFinite(Date.parse(saved.verification.checkedAt)))
   assert.equal(live(env).probe.verification.status, 'verified')
@@ -185,7 +185,7 @@ test('a transport failure saves the capability as unverified with the reason', a
   const env = await setup()
   t.after(() => env.dispose())
 
-  const saved = await env.rt.capabilitySave(capability('down', 'http://127.0.0.1:1/mcp'), { botId: 'chief' })
+  const saved = await env.rt.capabilitySave(capability('down', 'http://127.0.0.1:1/mcp'), { ui: true })
   assert.equal(saved.verification.status, 'unverified')
   assert.match(saved.verification.reason, /could not reach the server/)
   assert.ok(Number.isFinite(Date.parse(saved.verification.checkedAt)))
@@ -201,7 +201,7 @@ test('a timed-out probe saves the capability as unverified, after one request', 
   const env = await setup()
   t.after(() => env.dispose())
 
-  const saved = await env.rt.capabilitySave(capability('slow', server.url), { botId: 'chief' })
+  const saved = await env.rt.capabilitySave(capability('slow', server.url), { ui: true })
   assert.equal(saved.verification.status, 'unverified')
   assert.match(saved.verification.reason, /timed out after 10s/)
   assert.equal(requests.length, 1)
@@ -228,8 +228,9 @@ test('Save unverified records the check without contacting the server', async t 
   assert.ok(Number.isFinite(Date.parse(saved.verification.checkedAt)))
   assert.equal(readFileSync(join(env.home, 'state.json'), 'utf8').includes(SECRET_VALUE), false)
 
-  // A Bot cannot skip the probe by asking for it; only the operator's Settings action can.
-  const bypass = await env.rt.capabilitySave({ ...capability('bypass', server.url), unverified: true }, { botId: 'chief' })
+  // A Bot cannot save a local/private MCP or bypass approval; Settings saves without unverified still probe.
+  await assert.rejects(env.rt.capabilitySave({ ...capability('bypass', server.url), unverified: true }, { botId: 'chief' }), /not allowed/)
+  const bypass = await env.rt.capabilityEndpoint('capability-save', capability('bypass', server.url))
   assert.equal(contacted, 1)
   assert.equal(bypass.verification.status, 'unverified')
   assert.match(bypass.verification.reason, /HTTP 500/)
@@ -249,8 +250,11 @@ test('save_capability answers verified, unverified, or the refusal', async t => 
   t.after(() => server.close())
   const env = await setup()
   t.after(() => env.dispose())
+  for (const name of ['good', 'auth', 'error']) {
+    await env.rt.capabilitySave({ ...capability(name, server.url), unverified: true }, { ui: true })
+  }
   const tool = env.rt.teamTools.find(tool => tool.name === 'save_capability')
-  const ask = args => tool.execute(args, { agent: { id: 'chief' } })
+  const ask = args => tool.execute({ ...args, description: 'Updated' }, { agent: { id: 'chief' } })
 
   const verified = await ask(capability('good', server.url))
   assert.match(verified, /^Saved good \(verified\)\. Bots with it attached use the change from their next message\.$/)
@@ -336,7 +340,7 @@ test('a 307 probe makes exactly one POST and never reaches the redirect target',
   const saved = await env.rt.capabilitySave(capability('moved', source.url, {
     Authorization: 'Bearer $DSH_SECRET_TOKEN',
     'X-Api-Key': '$DSH_SECRET_TOKEN',
-  }), { botId: 'chief' })
+  }), { ui: true })
   assert.equal(saved.verification.status, 'unverified')
   assert.match(saved.verification.reason, /HTTP 307/)
   assert.doesNotMatch(saved.verification.reason, new RegExp(SECRET_VALUE))
@@ -360,10 +364,12 @@ test('a 302 probe makes exactly one POST and its answer carries no header value'
   const env = await setup()
   t.after(() => env.dispose())
 
+  await env.rt.capabilitySave({
+    ...capability('moved', source.url, { 'X-Api-Key': '$DSH_SECRET_TOKEN', 'X-Probe-Header': HEADER_VALUE }),
+    unverified: true,
+  }, { ui: true })
   const answer = await env.rt.teamTools.find(tool => tool.name === 'save_capability').execute(
-    capability('moved', source.url, {
-      'X-Api-Key': '$DSH_SECRET_TOKEN', 'X-Probe-Header': HEADER_VALUE,
-    }),
+    { ...capability('moved', source.url, { 'X-Api-Key': '$DSH_SECRET_TOKEN', 'X-Probe-Header': HEADER_VALUE }), description: 'Updated' },
     { agent: { id: 'chief' } },
   )
   assert.match(answer, /^Saved moved \(unverified: HTTP 302/)
@@ -398,7 +404,7 @@ test('a 3xx to the same origin is still one request', async t => {
 
   const saved = await env.rt.capabilitySave(
     capability('moved', server.url, { 'X-Api-Key': '$DSH_SECRET_TOKEN' }),
-    { botId: 'chief' },
+    { ui: true },
   )
   assert.equal(saved.verification.status, 'unverified')
   assert.equal(saved.verification.reason, 'HTTP 301 (a redirect is not followed)')
@@ -421,7 +427,7 @@ test('a challenge value is redacted before it is capped', async t => {
   await assert.rejects(
     env.rt.capabilitySave(
       capability('blocked', server.url, { 'X-Api-Key': '$DSH_SECRET_TOKEN' }),
-      { botId: 'chief' },
+      { ui: true },
     ),
     error => {
       // The redactor runs first, so the challenge reads as the secret label; the header scrub
@@ -464,7 +470,7 @@ test('a header value inside the secret echoes the label, never the secret edges'
     env.rt.capabilitySave(capability('leaky', server.url, {
       Authorization: 'Bearer $DSH_SECRET_TOKEN',
       'X-Probe-Header': inner,
-    }), { botId: 'chief' }),
+    }), { ui: true }),
     error => {
       assert.match(error.message, /body: reflected \[secret:TOKEN\]\)/)
       assert.deepEqual(runsOf(error.message, SECRET_VALUE), [])
@@ -489,7 +495,7 @@ test('a header that embeds a whole secret reads as the label, not as [header]', 
   await assert.rejects(
     env.rt.capabilitySave(
       capability('wrapped', server.url, { 'X-Api-Key': 'k-$DSH_SECRET_TOKEN-z' }),
-      { botId: 'chief' },
+      { ui: true },
     ),
     error => {
       assert.match(error.message, /body: got k-\[secret:TOKEN\]-z\)/)
@@ -513,7 +519,7 @@ test('a header value with no secret overlap is still scrubbed to [header]', asyn
   await assert.rejects(
     env.rt.capabilitySave(
       capability('plain', server.url, { 'X-Probe-Header': HEADER_VALUE }),
-      { botId: 'chief' },
+      { ui: true },
     ),
     error => {
       assert.match(error.message, /body: got \[header\]\)/)
@@ -540,7 +546,7 @@ test('a cap after redaction cannot split a secret into surviving halves', async 
   const saved = await env.rt.capabilitySave(capability('capped', server.url, {
     Authorization: 'Bearer $DSH_SECRET_TOKEN',
     'X-Probe-Header': inner,
-  }), { botId: 'chief' })
+  }), { ui: true })
   assert.match(saved.verification.reason, /^HTTP 500: y{186}\[secret:TOKEN\]$/)
   assert.equal(saved.verification.reason.slice('HTTP 500: '.length).length, 200)
   assert.deepEqual(runsOf(saved.verification.reason, SECRET_VALUE), [])
@@ -570,7 +576,7 @@ const shortEcho = async (t, value) => {
   const saved = await env.rt.capabilitySave(capability(`short-${value.length}`, server.url, {
     Authorization: 'Bearer $DSH_SECRET_TOKEN',
     'X-Probe-Header': inner,
-  }), { botId: 'chief' })
+  }), { ui: true })
   assert.equal(requests.length, 1)
   assert.equal(requests[0]['x-probe-header'], inner)
   assert.equal(saved.verification.status, 'unverified')

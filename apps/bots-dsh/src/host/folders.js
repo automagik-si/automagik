@@ -114,7 +114,7 @@ export function install(rt) {
   async function guarded(path) {
     const team = await realTeam()
     for (const root of dataRoots()) {
-      const data = await real(root)
+      const data = await realBeyond(resolve(root))
       if (within(data, path)) return true
       if (within(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
     }
@@ -126,7 +126,7 @@ export function install(rt) {
   async function inData(path) {
     const team = await realTeam()
     for (const root of dataRoots()) {
-      const data = await real(root)
+      const data = await realBeyond(resolve(root))
       if (within(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
     }
     return false
@@ -174,7 +174,7 @@ export function install(rt) {
     const fallback = resolve(defaultTeamFolder())
     const own = join(await realBeyond(dirname(fallback)), basename(fallback))
     const holdsData = async (path) => {
-      const roots = await Promise.all(dataRoots().map(real))
+      const roots = await Promise.all(dataRoots().map(root => realBeyond(resolve(root))))
       if (roots.some(data => within(data, path))) return true
       if (path === own && await realBeyond(fallback) === own) return false
       return roots.some(data => within(path, data))
@@ -209,13 +209,42 @@ export function install(rt) {
   // sets one for Bots whose writes are bounded by their folder asks the user first.
   // `sessions` are the Sessions that would work there; the default policy counts too,
   // since the Sessions made there later start under it. Throws when it is not allowed.
-  async function approveFolder(exec, { path, sessions = [], who }) {
+  async function approveFolder(exec, { path, sessions = [], bots = [], room, who }) {
     const team = await realTeam()
     const policy = ctx.get?.('sandboxPolicy')
     if (path === undefined || (team !== undefined && within(path, team))) return
     if (policy !== undefined) {
-      const agents = await Promise.all(sessions.map(id => rt.resolveAgent(id)))
-      const modes = [policy.resolve(), ...agents.map(agent => policy.resolve({ session: agent.session }))].map(entry => entry.mode)
+      const presets = ctx.get?.('permissionPresets')
+      const modeOfLevel = (level) => {
+        if (typeof level !== 'string' || level === '') return undefined
+        if (level === 'workspace-write' || level === 'read-only' || level === 'danger-full-access') return level
+        try {
+          const resolved = presets?.resolve?.(level)
+          if (typeof resolved?.sandbox === 'string') return resolved.sandbox
+        } catch (error) {
+          rt.warn?.('ds-bot: could not resolve permission level %s: %s', level, error?.message ?? error)
+          return 'workspace-write'
+        }
+        if (level === 'auto') return 'workspace-write'
+        return undefined
+      }
+      const chatIds = bots.map(bot => rt.chatOf?.(bot.id)).filter(id => typeof id === 'string' && !sessions.includes(id))
+      const [sessionAgents, chatSettled] = await Promise.all([
+        Promise.all(sessions.map(id => rt.resolveAgent(id))),
+        Promise.allSettled(chatIds.map(id => rt.resolveAgent(id))),
+      ])
+      const chatAgents = chatSettled.flatMap((result, index) => {
+        if (result.status === 'fulfilled') return [result.value]
+        rt.warn?.('ds-bot: could not resolve agent %s for folder check: %s', chatIds[index], result.reason?.message ?? result.reason)
+        return []
+      })
+      const modes = [
+        policy.resolve()?.mode,
+        ...sessionAgents.map(agent => policy.resolve({ session: agent.session })?.mode),
+        ...chatAgents.map(agent => policy.resolve({ session: agent.session })?.mode),
+        ...bots.map(bot => modeOfLevel(bot.permission)),
+        modeOfLevel(room?.permission),
+      ].filter(Boolean)
       if (!modes.includes('workspace-write')) return
     }
     // Without the policy service we cannot establish a Session's bounds, so ask.

@@ -2079,6 +2079,8 @@ export function install(rt) {
   }
 
   async function deleteRoomHeld(id) {
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw refusal(readOnly)
     const room = rt.roomOf(id)
     if (room === undefined) throw refusal('Unknown group chat')
     // Every Session whose composer the group's chat may have used, read before its members'
@@ -2257,6 +2259,8 @@ export function install(rt) {
   }
 
   async function deleteHeld(id, bot, parts, sessions) {
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw refusal(readOnly)
     const generation = rt.teamGeneration()
     deleting.add(id)
     const left = []
@@ -2446,7 +2450,7 @@ export function install(rt) {
   // to another dsh keeps them, since the other host's copy still has them.
   async function saveForDelete() {
     try {
-      await rt.save()
+      await rt.save({ required: true })
       return undefined
     } catch (error) {
       if (error?.code === 'ELOCKLOST' || rt.readOnly() !== undefined) throw error

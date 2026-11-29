@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { redactText } from './redact.js'
+import { refusal } from './refusal.js'
 
 export const KEEP = 200
 const LOG_MAX_BYTES = 1 << 20
@@ -25,7 +26,7 @@ export const ISSUES_URL = 'https://github.com/automagik-si/automagik/issues/new'
 const quote = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 export function cleanText(text, { redact = value => value, home = homedir() } = {}) {
-  let out = redactText(redact(String(text ?? '')))
+  let out = redact(String(text ?? '').split(/(\[secret:[A-Z][A-Z0-9_]*\])/g).map((part, index) => (index % 2 === 1 ? part : redactText(part))).join(''))
   if (home && home.length > 1) {
     out = out.replace(new RegExp(quote(home), 'g'), '~')
     // JSON and Windows paths spell the same folder with doubled or forward slashes.
@@ -239,11 +240,25 @@ export function install(rt) {
   }
 
   async function clear() {
-    cleared = Date.now()
-    fresh = []
-    if (!toFile || stopped) return
-    writing = writing.then(() => writeFile(logPath, '', 'utf8')).catch(() => {})
-    await writing
+    const readOnly = rt.readOnly?.()
+    if (readOnly !== undefined) throw refusal(readOnly)
+    if (!toFile || stopped) {
+      cleared = Date.now()
+      fresh = []
+      return
+    }
+    const job = writing.then(async () => {
+      await mkdir(dirname(logPath), { recursive: true })
+      await writeFile(logPath, '', 'utf8')
+      cleared = Date.now()
+      fresh = []
+    })
+    writing = job.catch((error) => {
+      if (fileFailed) return
+      fileFailed = true
+      console.error('[ds-bot] diagnostics log not cleared:', error?.code ?? clean(error?.message ?? String(error)))
+    })
+    await job
   }
 
   Object.assign(rt, { warn, noteFailure: note, diagnostics: { report, logText, clear, entries } })
