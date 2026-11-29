@@ -601,6 +601,43 @@ test("N1 watch advises on the live worker merge without touching the pane", asyn
   assert.deepEqual(s.calls().filter(([verb]) => ["kill", "rm"].includes(verb)), []);
 });
 
+test("R10 watch sends a worker merge after pane listing recovers", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  s.worker("t2", "work/head");
+  const merged = pr(2, { headRefName: "work/head", author: { login: "someone" },
+    state: "MERGED", mergedAt: time() });
+  s.fixture({ prs: [merged], runs: [] });
+  s.setHc({ ...s.hc(), fail: ["ls"] });
+  assert.deepEqual((await s.pass()).lines, []);
+  assert.deepEqual(s.sent(), []);
+  assert.equal(s.state().workerMerges, undefined);
+
+  s.setHc({ ...s.hc(), fail: [] });
+  const advice = "[am] watch worker t2 pane t2 PR #2 merged: end it with am worker kill t2";
+  const lines = [notice(2, "head aaaaaaaa"), advice];
+  assert.deepEqual((await s.pass()).lines, lines);
+  assert.deepEqual(sentLines(s), lines);
+  assert.deepEqual(s.state().workerMerges, ["t2:2"]);
+  assert.deepEqual((await s.pass()).lines, []);
+  assert.equal(s.sent().length, 1);
+
+  const next = { ...merged, number: 3, mergedAt: time() };
+  s.fixture({ prs: [next], runs: [] });
+  s.setHc({ ...s.hc(), fail: ["send"] });
+  assert.equal((await s.pass()).sent, false);
+  assert.deepEqual(s.state().workerMerges, ["t2:2"]);
+  s.setHc({ ...s.hc(), fail: ["ls"] });
+  await s.pass();
+  assert.deepEqual(s.state().workerMerges, ["t2:2"]);
+  const nextAdvice = advice.replace("#2", "#3");
+  assert.deepEqual(s.state().pending, [nextAdvice]);
+  s.setHc({ ...s.hc(), fail: [] });
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s), [nextAdvice]);
+  assert.deepEqual(s.state().workerMerges, ["t2:2", "t2:3"]);
+});
+
 test("N6 watch ignores 401 ledger branches and keeps a tracked merge readable", async (t) => {
   const s = scene(t);
   const tracked = pr(2);
