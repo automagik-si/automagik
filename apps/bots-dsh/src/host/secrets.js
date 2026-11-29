@@ -3127,6 +3127,10 @@ export function install(rt) {
 
   ctx.on('tools/execute', async function prepareNamedShell(exec, next) {
     if (!shellTool(exec.name) || typeof exec.arguments?.command !== 'string') return next()
+    // The DSH execute waterfall runs before its final tool lookup. When the caller
+    // supplied an admitted set, do not read a key for a shell that set excludes.
+    const shellAdmitted = () => exec.toolSet === undefined || exec.toolSet.view(exec.agent).has(exec.name)
+    if (!shellAdmitted()) return next()
     const command = exec.arguments.command
     const nested = nestedCalls.getStore()
     const isNested = nested?.open && nested.agent === exec.agent && nested.callId === exec.callId && nested.command === command
@@ -3148,7 +3152,7 @@ export function install(rt) {
     const values = new Map()
     const entries = []
     const bindings = []
-    const current = () => fence() && captureReady()
+    const current = () => fence() && captureReady() && shellAdmitted()
       && (!isNested || nested.grants.has(nested.name))
       && [...names].every(name => grants.has(name)) && bindings.every(check => check())
     const deliver = value => entries.length > 0 ? redactDeep(value, redactor(entries, { wholeWords: false })) : value
