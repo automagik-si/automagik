@@ -934,34 +934,82 @@ exec "${gitBin}" "$@"
   assert.deepEqual(s.retirement(), []);
 });
 
-for (const file of ["tracked", "untracked"]) {
-  test(`worker report keeps base status behavior for ignored nested ${file} edits`, (t) => {
-    const s = doneScene(t);
-    const leaf = join(s.root, "leaf");
-    const sub = join(s.root, "submodule");
-    for (const repo of [leaf, sub]) {
-      mkdirSync(repo);
-      git(repo, "init", "-q");
-    }
-    writeFileSync(join(leaf, "tracked"), "clean\n");
-    git(leaf, "add", "tracked");
-    git(leaf, "commit", "-qm", "track leaf file");
-    git(sub, "-c", "protocol.file.allow=always", "submodule", "add", "-q", leaf, "leaf");
-    git(sub, "commit", "-qm", "track leaf");
-    git(s.worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub");
-    git(s.worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init",
-      "--recursive", "--quiet");
-    git(s.worktree, "commit", "-qm", "track submodule");
-    git(s.worktree, "config", "diff.ignoreSubmodules", "all");
-    writeFileSync(join(s.worktree, "sub", "leaf", file), "modified\n");
-    assert.equal(git(s.worktree, "status", "--porcelain"), "");
-    assert.match(git(s.worktree, "status", "--porcelain", "--ignore-submodules=none"), / M sub/);
-    const r = s.done();
-    assert.equal(r.code, 0, r.err);
-    assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
-    assert.equal(s.pane(), undefined);
-  });
+function workerReportSubmodules(s) {
+  const leaf = join(s.root, "leaf");
+  const sub = join(s.root, "submodule");
+  for (const repo of [leaf, sub]) {
+    mkdirSync(repo);
+    git(repo, "init", "-q");
+  }
+  writeFileSync(join(leaf, "tracked"), "clean\n");
+  git(leaf, "add", "tracked");
+  git(leaf, "commit", "-qm", "track leaf file");
+  git(sub, "-c", "protocol.file.allow=always", "submodule", "add", "-q", leaf, "leaf");
+  git(sub, "commit", "-qm", "track leaf");
+  git(s.worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub module");
+  git(s.worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init",
+    "--recursive", "--quiet");
+  git(s.worktree, "commit", "-qm", "track submodule");
+  const checkout = join(s.worktree, "sub module");
+  git(s.worktree, "config", "diff.ignoreSubmodules", "all");
+  git(checkout, "config", "diff.ignoreSubmodules", "all");
+  return checkout;
 }
+
+test("worker done refuses an untracked file hidden in an initialized submodule", (t) => {
+  const s = doneScene(t);
+  const checkout = workerReportSubmodules(s);
+  git(checkout, "config", "status.showUntrackedFiles", "no");
+  const file = join(checkout, "untracked");
+  writeFileSync(file, "untracked\n");
+  assert.equal(git(s.worktree, "status", "--porcelain"), "");
+  assert.equal(git(checkout, "status", "--porcelain"), "");
+  assert.equal(git(checkout, "status", "--porcelain", "--untracked-files=all"), "?? untracked\n");
+
+  const r = s.done();
+  assert.match(r.err, /uncommitted changes.*--state blocked/);
+  assert.notEqual(r.code, 0);
+  assert.equal(existsSync(s.report), false);
+  assert.deepEqual(s.retirement(), []);
+  assert.equal(s.pane()?.state, "live");
+
+  rmSync(file);
+  git(checkout, "submodule", "deinit", "--", "leaf");
+  const retry = s.done();
+  assert.equal(retry.code, 0, retry.err);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+});
+
+test("worker done refuses a tracked edit hidden in a nested submodule", (t) => {
+  const s = doneScene(t);
+  const checkout = workerReportSubmodules(s);
+  const leaf = join(checkout, "leaf");
+  writeFileSync(join(leaf, "tracked"), "modified\n");
+  assert.equal(git(s.worktree, "status", "--porcelain", "--ignore-submodules=none"), "");
+  assert.equal(git(leaf, "status", "--porcelain"), " M tracked\n");
+
+  const r = s.done();
+  assert.match(r.err, /uncommitted changes.*--state blocked/);
+  assert.notEqual(r.code, 0);
+  assert.equal(existsSync(s.report), false);
+  assert.deepEqual(s.retirement(), []);
+  assert.equal(s.pane()?.state, "live");
+});
+
+test("worker report watcher keeps the pane when a nested submodule becomes dirty", (t) => {
+  const s = doneScene(t);
+  const checkout = workerReportSubmodules(s);
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
+  writeFileSync(join(checkout, "leaf", "tracked"), "modified\n");
+
+  const result = confirmReportHelper(s, ticket, true);
+  assert.match(result.error ?? "", /Report saved at .*The worktree became dirty/);
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.match(s.hcState().sent[0].text, /kept: worktree dirty/);
+});
 
 test("worker report helper waits for acknowledgement before killing", (t) => {
   const s = doneScene(t);
