@@ -17,7 +17,7 @@
 // state.connectBefore: raw lines printed before any answer (a notification, a broken line);
 // state.connectAnswer: a raw line printed in place of every answer.
 import net from "node:net";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { appendLine, readJsonLines } from "./log-lines.mjs";
 
@@ -373,6 +373,20 @@ switch (words[0]) {
       else if (words[i] === "--keep") keep = true;
     }
     const given = words.slice(words[i] === "--" ? i + 1 : i);
+    if (state.localExec && given.at(-2)?.includes("import { runWorkerReportRetirement }")) {
+      if (!noParent || !words.includes("--bg") || !words.includes("--rm")) {
+        fail("report retirement must run independently and remove its own pane");
+      }
+      // The fixture's terminal layer owns this run outside the exec's descendant tracking.
+      delete process.env.HC_FAKE_EXEC_CHILD;
+      const child = spawn(given[0], given.slice(1), {
+        detached: true, stdio: "ignore",
+        env: { ...process.env, ...state.localExec.env, HC_FAKE_EXEC_CHILD: undefined },
+      });
+      child.unref();
+      out({ address: "report-watcher" });
+      break;
+    }
     // A template (no `--`, a name state.templates lists): hc runs its command through sh -c
     // and types the task in as the first message; its foreground is the command's program.
     const template = words[i] !== "--" ? (state.templates ?? []).find((x) => x.name === given[0]) ?? null : null;
@@ -588,7 +602,8 @@ switch (words[0]) {
     // `hc server status`: the core's permanent id (state.core, else a fixed one).
     if (words[1] === "stop") { out({ stopped: true }); break; }
     if (words[1] !== "status") fail(`fake hc: no server ${words[1]}`, 2);
-    out({ core: state.core ?? { id: "fakecore0000", name: "fake" }, live: state.terminals.filter((t) => t.state === "live").length });
+    out({ core: state.core ?? { id: "fakecore0000", name: "fake" }, pid: state.pid,
+      live: state.terminals.filter((t) => t.state === "live").length });
     break;
   }
   case "templates": {
@@ -634,10 +649,13 @@ switch (words[0]) {
     break;
   }
   case "exec": {
-    // hc exec [--json] [--timeout N] [--on M] -- argv… (argv as given: not filtered for --json).
-    let i = args.indexOf("exec") + 1, on = null, cwd = null;
+    // hc exec [-i] [--json] [--timeout N] [--on M] -- argv… (argv as given).
+    let i = args.indexOf("exec") + 1, on = null, cwd = null, input;
     for (; i < args.length && args[i] !== "--"; i += 1) {
-      if (args[i] === "--on") on = args[++i]; else if (args[i] === "--cwd") cwd = args[++i]; else if (args[i] === "--timeout") i += 1;
+      if (args[i] === "--on") on = args[++i];
+      else if (args[i] === "--cwd") cwd = args[++i];
+      else if (args[i] === "--timeout") i += 1;
+      else if (args[i] === "-i" || args[i] === "--stdin") input = readFileSync(0);
     }
     const argv = args.slice(i + 1);
     // A local core exec receives its fixture login environment independently of its caller.
@@ -676,7 +694,8 @@ switch (words[0]) {
     const mapped = argv.map(toDisk);
     // In an isolated remote fixture, the scratch PATH stands in for the remote OS bin folders.
     if (m.execPath && program?.includes("agent=$1 path=")) mapped[2] = mapped[2].replace(" /usr/bin /bin;", ";");
-    const r = spawnSync(mapped[0], mapped.slice(1), { cwd: toDisk(cwd) ?? m.home, encoding: "utf8",
+    const r = spawnSync(mapped[0], mapped.slice(1), { cwd: toDisk(cwd) ?? m.home, input,
+      encoding: m.paths ? "utf8" : "buffer",
       env: { ...(on ? process.env : {}), HOME: m.home,
         PATH: m.execPath ?? `${m.path ? `${m.path}:` : ""}/usr/bin:/bin:/usr/sbin:/sbin`,
         SHELL: new URL("./fake-login-shell", import.meta.url).pathname, FAKE_LOGIN_PATH: m.login?.path ?? "",

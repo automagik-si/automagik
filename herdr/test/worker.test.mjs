@@ -3,7 +3,6 @@ import { startFakeCore as startStatusCore } from "./fake-core.mjs";
 // pane, in the task's worktree. Run as a program against scratch git projects under $TMPDIR,
 // with the fake `hc` first on PATH (test/fake-hc.mjs). The real hc is never run.
 import net from "node:net";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -724,6 +723,7 @@ function doneScene(t) {
   };
   const amHome = join(s.root, "am-home");
   patch({ pid: 7001 });
+  hcStateExtra(s, { pid: 7000 });
   const loginEnv = {
     HC_SOCKET: s.env.HC_SOCKET, HC_FAKE_STATE: s.env.HC_FAKE_STATE,
     HC_FAKE_LOG: s.env.HC_FAKE_LOG, HERDR_APP_HOME: s.app, AM_HOME: amHome,
@@ -731,7 +731,7 @@ function doneScene(t) {
     GIT_CEILING_DIRECTORIES: s.root,
     NODE_OPTIONS: "--import=" + FAKE_REPORT_PS,
     HC_FAKE_REPORT_PROCESSES: [
-      "7001 1 Ss worker shell", "7002 7001 S node am worker done",
+      "7001 7000 Ss worker shell", "7002 7001 S node am worker done",
       "7003 7002 S node -e process.stdin.resume() <token>",
     ].join("\n"),
   };
@@ -750,135 +750,351 @@ function doneScene(t) {
     s.cli(["worker", "done", "--report", file, ...(state ? ["--state", state] : []), "--json"],
       { from, cwd: worktree, env, coreEnv: {} });
   const retirement = () => s.calls().filter(([verb]) => ["send", "kill", "rm"].includes(verb));
+  const secret = randomUUID();
+  const callerToken = createHash("sha256").update(secret).digest("hex");
   return { ...s, terminal, worktree, branch, pane, patch, name, amHome, reports, report, input,
-    done, retirement, helperEnv, loginEnv };
+    done, retirement, helperEnv, loginEnv, secret, callerToken };
 }
 
 // Talk to the outside helper directly so the CLI's input checks can't mask a missing guard.
-function startReportHelper(s, callerToken = randomUUID()) {
-  const code = `import { startWorkerRetirement } from ${JSON.stringify(CLI)};
-    await startWorkerRetirement(...JSON.parse(process.argv[1]));`;
-  const identity = ["fakecore0000", s.terminal, s.pane().created_ms, callerToken];
-  const args = ["exec", "--json", "--timeout", "15", "--",
+function reportExec(s, method, identity, input) {
+  const code = `import { ${method} } from ${JSON.stringify(CLI)};
+    await ${method}(...JSON.parse(process.argv[1]));`;
+  const args = ["exec", "-i", "--json", "--timeout", "120", "--",
     process.execPath, "--input-type=module", "-e", code, JSON.stringify(identity)];
   const child = spawnSync(join(s.root, "bin", "hc"), args,
-    { env: s.env, cwd: s.root, encoding: "utf8", timeout: 20_000 });
+    { input, env: s.env, cwd: s.root, encoding: "utf8", timeout: 20_000 });
   assert.equal(child.status, 0, child.stderr);
   const result = JSON.parse(child.stdout);
   assert.equal(result.code, 0, Buffer.from(result.stderr, "base64").toString());
   return JSON.parse(Buffer.from(result.stdout, "base64").toString());
 }
 
-function reportHelper(t, s) {
-  const ready = startReportHelper(s);
-  assert.equal(ready.host, "127.0.0.1", ready.error);
-  const connect = () => {
-    const socket = net.createConnection(ready.port, ready.host);
-    socket.setTimeout(20_000, () => socket.destroy(new Error("report fixture timed out")));
-    t.after(() => socket.destroy());
-    const frames = createInterface({ input: socket })[Symbol.asyncIterator]();
-    const read = async () => {
-      const { value } = await frames.next();
-      return value === undefined ? undefined : JSON.parse(value);
-    };
-    const send = (frame) => socket.write(JSON.stringify(frame) + "\n");
-    return { send, read, close: () => socket.end() };
-  };
-  const submit = async (request = {}) => {
-    const handover = connect();
-    handover.send({ token: ready.token });
-    assert.deepEqual(await handover.read(), { proof: ready.proof });
-    handover.send({ state: "done", source: s.input,
-      contents: Buffer.from("# Finished\n").toString("base64"), ...request });
-    return handover;
-  };
-  return { connect, submit, ready };
+function startReportHelper(s, { callerToken = s.callerToken, contents = Buffer.from("# Finished\n"),
+  header = {} } = {}) {
+  const identity = ["fakecore0000", s.terminal, s.pane().created_ms, callerToken];
+  const metadata = { state: "done", source: s.input, identity: "fixture",
+    bytes: contents.length, secret: s.secret, ...header };
+  const input = Buffer.concat([Buffer.from(JSON.stringify(metadata) + "\n"), contents]);
+  return reportExec(s, "startWorkerRetirement", identity, input);
 }
 
+const confirmReportHelper = (s, ticket, retire) =>
+  reportExec(s, "confirmWorkerRetirement",
+    ["fakecore0000", s.terminal, s.pane().created_ms, s.callerToken],
+    JSON.stringify({ ticket, retire, secret: s.secret }));
+
 for (const [guard, input] of [
-  ["source-extension", (s) => ({ source: join(s.root, "report.txt") })],
-  ["contents-size", () => ({ contents: Buffer.alloc(64 * 1024 + 1).toString("base64") })],
-  ["allowed-state", () => ({ state: "forged" })],
+  ["source-extension", (s) => ({ header: { source: join(s.root, "report.txt") } })],
+  ["contents-size", () => ({ contents: Buffer.alloc(64 * 1024 + 1) })],
+  ["short-body", () => ({ header: { bytes: 12 } })],
+  ["allowed-state", () => ({ header: { state: "forged" } })],
 ]) {
-  test(`worker report helper rejects ${guard}`, async (t) => {
+  test(`worker report helper rejects ${guard}`, (t) => {
     const s = doneScene(t);
-    const handover = await reportHelper(t, s).submit(input(s));
-    assert.match((await handover.read())?.error ?? "", /readable .md file up to 64 KiB/);
+    const ledger = s.ledger();
+    const reply = startReportHelper(s, input(s));
+    assert.match(reply.error ?? "", /readable .md file up to 64 KiB/);
+    assert.deepEqual(s.ledger(), ledger);
+    assert.equal(readFileSync(s.input, "utf8"), "# Finished\n");
     assert.equal(s.pane().state, "live");
-    assert.equal(existsSync(s.report), false);
+    assert.equal(existsSync(s.reports), false);
     assert.deepEqual(s.retirement(), []);
   });
 }
 
-test("worker report helper rejects a wrong handover token", async (t) => {
+test("worker report helper bounds stdin before EOF", async (t) => {
   const s = doneScene(t);
-  const helper = reportHelper(t, s);
-  const wrong = helper.connect();
-  wrong.send({ token: randomUUID() });
-  assert.equal(await wrong.read(), undefined);
-  const right = helper.connect();
-  right.send({ token: helper.ready.token });
-  assert.deepEqual(await right.read(), { proof: helper.ready.proof });
-  right.close();
-  assert.equal(await right.read(), undefined);
+  const ledger = s.ledger();
+  const code = `import { startWorkerRetirement } from ${JSON.stringify(CLI)};
+    await startWorkerRetirement("fakecore0000", ...JSON.parse(process.argv[1]));`;
+  const args = [s.terminal, s.pane().created_ms, randomUUID()];
+  const child = spawn(process.execPath, ["--input-type=module", "-e", code, JSON.stringify(args)],
+    { env: s.env, cwd: s.root, stdio: ["pipe", "pipe", "ignore"] });
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  t.after(() => clearTimeout(timeout));
+  let out = "";
+  child.stdout.on("data", (chunk) => { out += chunk; });
+  child.stdin.on("error", () => {});
+  // Leave the pipe open while the reader hits its cap.
+  child.stdin.write(Buffer.concat([Buffer.from('{"bytes":66560}\n'), Buffer.alloc(65 * 1024)]));
+  const [status] = await once(child, "close");
+  assert.equal(status, 0, "the helper must refuse an oversized stream before EOF");
+  assert.match(JSON.parse(out).error, /readable .md file up to 64 KiB/);
+  assert.deepEqual(s.ledger(), ledger);
+  assert.equal(readFileSync(s.input, "utf8"), "# Finished\n");
+  assert.equal(s.pane().state, "live");
+  assert.equal(existsSync(s.reports), false);
   assert.deepEqual(s.retirement(), []);
-  assert.equal(existsSync(s.report), false);
 });
 
-test("worker report helper refuses a dirty worktree", async (t) => {
+test("worker report helper rejects a wrong handover token", (t) => {
   const s = doneScene(t);
-  writeFileSync(join(s.worktree, "dirty.txt"), "Keep me");
-  const handover = await reportHelper(t, s).submit();
-  assert.match((await handover.read())?.error ?? "", /uncommitted changes.*--state blocked/);
-  assert.equal(existsSync(s.report), false);
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
+  assert.ok(confirmReportHelper(s, randomUUID(), true).error);
   assert.deepEqual(s.retirement(), []);
-});
-
-test("worker report helper ignores the repository's fsmonitor program", async (t) => {
-  const s = doneScene(t);
-  const hit = join(s.root, "fsmonitor-ran");
-  const hook = join(s.root, "fsmonitor");
-  exe(hook, `#!/bin/sh\n: > "${hit}"\n`);
-  git(s.project, "config", "core.fsmonitor", hook);
-  const handover = await reportHelper(t, s).submit();
-  assert.equal((await handover.read())?.data?.report, s.report);
-  handover.send({ retire: false });
-  assert.deepEqual(await handover.read(), { warnings: [] });
-  assert.equal(existsSync(hit), false, "the helper must not run the configured fsmonitor");
-});
-
-test("worker report helper waits for acknowledgement before killing", async (t) => {
-  const s = doneScene(t);
-  const handover = await reportHelper(t, s).submit();
-  assert.equal((await handover.read())?.data?.report, s.report);
-  handover.send({ retire: false });
-  assert.deepEqual(await handover.read(), { warnings: [] });
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
   assert.equal(s.pane()?.state, "live");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
-  assert.ok(s.ledger().every((row) => row.event !== "end"));
 });
 
-test("worker report helper rejects a symlinked reports folder", async (t) => {
+test("worker report helper checks the worktree itself", (t) => {
+  const s = doneScene(t);
+  writeFileSync(join(s.worktree, "untracked.txt"), "untracked\n");
+  assert.match(startReportHelper(s, { header: { clean: true } }).error,
+    /uncommitted changes.*--state blocked/);
+  assert.equal(existsSync(s.report), false);
+  assert.deepEqual(s.retirement(), []);
+});
+
+test("worker done accepts a clean checkout with a local hooks path", (t) => {
+  const s = doneScene(t);
+  git(s.worktree, "config", "--local", "core.hooksPath", ".githooks");
+  assert.equal(git(s.worktree, "status", "--porcelain"), "");
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.equal(s.pane(), undefined);
+});
+
+function useCoreSafeDirectory(t, s) {
+  const config = join(s.root, "core.gitconfig");
+  const env = {
+    GIT_CONFIG_GLOBAL: config,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_COUNT: "0",
+    GIT_CONFIG_PARAMETERS: "",
+    GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+  };
+  writeFileSync(config, "");
+  const standalone = spawnSync(gitBin, ["status", "--porcelain"], {
+    cwd: s.worktree, encoding: "utf8",
+    env: { ...s.env, ...env, LC_ALL: "C" },
+  });
+  assert.ifError(standalone.error);
+  if (standalone.status === 0 && standalone.stderr === "") {
+    t.skip("This Git does not honor GIT_TEST_ASSUME_DIFFERENT_OWNER");
+    return false;
+  }
+  assert.match(standalone.stderr, /dubious ownership/);
+  writeFileSync(config, `[safe]\n  directory = ${s.project}\n  directory = ${s.worktree}\n`);
+  s.helperEnv(env);
+  return true;
+}
+
+test("worker report honors the core account's protected safe.directory", (t) => {
+  const s = doneScene(t);
+  if (!useCoreSafeDirectory(t, s)) return;
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(s.pane(), undefined);
+});
+
+test("worker report PR discovery honors the core account's safe.directory", (t) => {
+  const s = doneScene(t);
+  if (!useCoreSafeDirectory(t, s)) return;
+  withOrigin(s);
+  // Like gh, find the repository through Git. The command overrides must still apply.
+  exe(join(s.root, "bin", "gh"), `#!/bin/sh
+"${gitBin}" remote get-url origin >/dev/null || exit 1
+[ "$("${gitBin}" config core.fsmonitor)" = false ] || exit 1
+[ "$("${gitBin}" config core.hooksPath)" = /dev/null ] || exit 1
+echo '{"number":42}'
+`);
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().pr, 42);
+  assert.match(s.hcState().sent[0].text, / · PR #42 · report /);
+});
+
+test("worker report uses the core Git environment for the base status command", (t) => {
+  const s = doneScene(t);
+  const args = join(s.root, "git-status-args");
+  exe(join(s.root, "bin", "git"), `#!/bin/sh
+for arg; do
+  if [ "$arg" = status ]; then
+    printf '%s\n' "$REPORT_GIT_CONTEXT" "$@" >> "${args}"
+    break
+  fi
+done
+exec "${gitBin}" "$@"
+`);
+  s.helperEnv({ REPORT_GIT_CONTEXT: "core" });
+  const config = join(s.root, "worker.gitconfig");
+  writeFileSync(config, "[status]\n  showUntrackedFiles = no\n");
+  writeFileSync(join(s.worktree, "untracked.txt"), "untracked\n");
+  const r = s.done(s.input, { env: { GIT_CONFIG_GLOBAL: config, REPORT_GIT_CONTEXT: "worker" } });
+  assert.match(r.err, /uncommitted changes/);
+  assert.deepEqual(readFileSync(args, "utf8").trimEnd().split("\n"), [
+    "core", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=", "-c", "credential.helper=", "--no-optional-locks", "status", "--porcelain",
+  ]);
+  assert.equal(existsSync(s.report), false);
+  assert.deepEqual(s.retirement(), []);
+});
+
+for (const file of ["tracked", "untracked"]) {
+  test(`worker report keeps base status behavior for ignored nested ${file} edits`, (t) => {
+    const s = doneScene(t);
+    const leaf = join(s.root, "leaf");
+    const sub = join(s.root, "submodule");
+    for (const repo of [leaf, sub]) {
+      mkdirSync(repo);
+      git(repo, "init", "-q");
+    }
+    writeFileSync(join(leaf, "tracked"), "clean\n");
+    git(leaf, "add", "tracked");
+    git(leaf, "commit", "-qm", "track leaf file");
+    git(sub, "-c", "protocol.file.allow=always", "submodule", "add", "-q", leaf, "leaf");
+    git(sub, "commit", "-qm", "track leaf");
+    git(s.worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub");
+    git(s.worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init",
+      "--recursive", "--quiet");
+    git(s.worktree, "commit", "-qm", "track submodule");
+    git(s.worktree, "config", "diff.ignoreSubmodules", "all");
+    writeFileSync(join(s.worktree, "sub", "leaf", file), "modified\n");
+    assert.equal(git(s.worktree, "status", "--porcelain"), "");
+    assert.match(git(s.worktree, "status", "--porcelain", "--ignore-submodules=none"), / M sub/);
+    const r = s.done();
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+    assert.equal(s.pane(), undefined);
+  });
+}
+
+test("worker report helper waits for acknowledgement before killing", (t) => {
+  const s = doneScene(t);
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement(), []);
+  assert.ok(s.ledger().every((row) => row.event !== "end"));
+  s.helperEnv({ HC_FAKE_REPORT_PROCESSES: "7001 1 Ss worker shell" });
+  assert.match(confirmReportHelper(s, ticket, true).error, /Only a verified am worker/);
+  s.helperEnv();
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+  assert.ok(confirmReportHelper(s, ticket, true).error);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement(), []);
+});
+
+test("worker report watcher keeps the pane when the worktree becomes dirty after preparation", (t) => {
+  const s = doneScene(t);
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
+  assert.deepEqual(s.retirement(), []);
+
+  const late = join(s.worktree, "late-edit.txt");
+  writeFileSync(late, "untracked\n");
+  const result = confirmReportHelper(s, ticket, true);
+  assert.match(result.error ?? "", /Report saved at .*The worktree became dirty/);
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.equal(s.pane()?.state, "live");
+  assert.ok(s.ledger().every((row) => row.event !== "end"));
+  const tail = `branch ${s.branch} · report ${s.report} · # Finished`;
+  const open = { to: "t1",
+    text: `[am] worker ${s.name} done · kept: worktree dirty · ${tail}` };
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.hcState().sent, [open]);
+
+  rmSync(late);
+  const retry = s.done();
+  assert.equal(retry.code, 0, retry.err);
+  assert.equal(retry.err, "");
+  assert.equal(s.pane(), undefined);
+  assert.ok(s.ledger().some((row) => row.event === "end" && row.terminal === s.terminal));
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "send", "kill", "rm"]);
+  assert.deepEqual(s.hcState().sent, [open, { to: "t1", text: `[am] worker ${s.name} done, retiring · ${tail}` }]);
+});
+
+test("worker report deduplicates only consecutive dirty hand-ins from the same launch", (t) => {
+  const s = doneScene(t);
+  const late = join(s.worktree, "late-edit.txt");
+  for (const heading of ["A", "B", "A", "A"]) {
+    const contents = Buffer.from(`# ${heading}\n`);
+    const { ticket } = startReportHelper(s, { contents });
+    assert.ok(ticket);
+    writeFileSync(late, "untracked\n");
+    const result = confirmReportHelper(s, ticket, true);
+    assert.match(result.error ?? "", /The worktree became dirty/);
+    rmSync(late);
+  }
+  assert.equal(readFileSync(s.report, "utf8"), "# A\n");
+  assert.equal(s.pane()?.state, "live");
+  assert.ok(s.ledger().every(({ event }) => event !== "end"));
+  assert.deepEqual(s.hcState().sent.map(({ text }) => text.at(-1)), ["A", "B", "A"]);
+});
+
+test("worker report rechecks the worktree after delivering the retirement notice", (t) => {
+  const s = doneScene(t);
+  hcStateExtra(s, { onSendWrite: {
+    terminal: "t1", path: join(s.worktree, "during-send.txt"), text: "untracked\n",
+  } });
+  const result = s.done();
+  assert.equal(result.code, 1, result.err);
+  assert.match(result.err, /The worktree became dirty/);
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.equal(s.pane()?.state, "live");
+  assert.ok(s.ledger().every(({ event }) => event !== "end"));
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+});
+
+test("worker report helper rejects a symlinked reports folder", (t) => {
   const s = doneScene(t);
   const target = join(s.root, "redirected");
   mkdirSync(target);
   mkdirSync(dirname(s.reports), { recursive: true });
   symlinkSync(target, s.reports);
-  const handover = await reportHelper(t, s).submit();
-  assert.match((await handover.read())?.error ?? "", /reports is a symlink/);
+  assert.match(startReportHelper(s).error, /reports is a symlink/);
   assert.deepEqual(readdirSync(target), []);
   assert.deepEqual(s.retirement(), []);
 });
 
-test("worker report helper rejects a public project marker", async (t) => {
+test("worker report helper preserves owner-selected report directory modes", (t) => {
+  const s = doneScene(t);
+  const dirs = [s.amHome, join(s.amHome, "projects"), dirname(s.reports), s.reports];
+  mkdirSync(s.reports, { recursive: true });
+  for (const dir of dirs) chmodSync(dir, 0o750);
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
+  for (const dir of dirs) assert.equal(statSync(dir).mode & 0o777, 0o750, dir);
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+});
+
+test("worker report helper refuses group or other writable report folders", (t) => {
+  const s = doneScene(t);
+  mkdirSync(s.reports, { recursive: true });
+  for (const [dir, mode] of [[s.amHome, 0o770], [s.reports, 0o702]]) {
+    chmodSync(dir, mode);
+    assert.match(startReportHelper(s).error ?? "", /writable by group or others/);
+    assert.equal(statSync(dir).mode & 0o777, mode);
+    chmodSync(dir, 0o750);
+  }
+  assert.equal(existsSync(s.report), false);
+  assert.deepEqual(s.retirement(), []);
+});
+
+test("worker report helper rejects a writable ancestor of its state home", (t) => {
+  const s = doneScene(t);
+  const parent = join(s.root, "shared");
+  mkdirSync(parent);
+  chmodSync(parent, 0o770);
+  const state = join(parent, "state");
+  s.helperEnv({ AM_HOME: state });
+  assert.match(startReportHelper(s).error ?? "", /verify report folder ancestor/);
+  assert.equal(existsSync(state), false);
+  assert.deepEqual(s.retirement(), []);
+});
+
+test("worker report helper rejects a public project marker", (t) => {
   const s = doneScene(t);
   const projectHome = dirname(s.reports);
   mkdirSync(projectHome, { recursive: true });
   const marker = join(projectHome, "project.json");
   writeFileSync(marker, JSON.stringify({ key: s.project }));
   chmodSync(marker, 0o644);
-  const handover = await reportHelper(t, s).submit();
-  assert.match((await handover.read())?.error ?? "", /verify private project marker/);
+  assert.match(startReportHelper(s).error, /verify private project marker/);
   assert.equal(existsSync(s.reports), false);
   assert.deepEqual(s.retirement(), []);
 });
@@ -892,7 +1108,7 @@ test("worker done rejects K1 when one worker names another worker's pane", (t) =
   state.terminals.find((pane) => pane.address === terminal).pid = 8001;
   writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
   s.helperEnv({ HC_FAKE_REPORT_PROCESSES:
-    s.loginEnv.HC_FAKE_REPORT_PROCESSES + "\n8001 1 Ss other worker shell" });
+    s.loginEnv.HC_FAKE_REPORT_PROCESSES + "\n8001 7000 Ss other worker shell" });
   const ledger = s.ledger();
   const refused = s.done(s.input, { from: terminal, state: "blocked" });
   assert.equal(refused.code, 2, refused.err);
@@ -908,7 +1124,7 @@ test("worker done rejects K1 when one worker names another worker's pane", (t) =
 test("worker done requires its exact token in a live descendant's last argument", (t) => {
   const s = doneScene(t);
   s.helperEnv({ HC_FAKE_REPORT_PROCESSES: [
-    "7001 1 Ss worker shell", "7002 7001 S node x<token>",
+    "7001 7000 Ss worker shell", "7002 7001 S node x<token>",
     "7003 7001 Z node <token>", "7004 1 S node <token>",
     "7005 7001 S node <token> another-word",
   ].join("\n") });
@@ -919,9 +1135,29 @@ test("worker done requires its exact token in a live descendant's last argument"
   assert.deepEqual(s.retirement(), []);
 });
 
+test("worker report helper rejects an outsider replaying the visible witness token", (t) => {
+  const s = doneScene(t);
+  const before = s.ledger();
+  const reply = startReportHelper(s, { header: { secret: randomUUID() } });
+  assert.match(reply.error ?? "", /Only a verified am worker/);
+  assert.deepEqual(s.ledger(), before);
+  assert.equal(existsSync(s.report), false);
+  assert.deepEqual(s.retirement(), []);
+});
+
+test("worker report confirmation refuses a witness with a different process birth", (t) => {
+  const s = doneScene(t);
+  const { ticket } = startReportHelper(s);
+  assert.ok(ticket);
+  s.helperEnv({ HC_FAKE_REPORT_BIRTH: "101" });
+  assert.match(confirmReportHelper(s, ticket, true).error ?? "", /Only a verified am worker/);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement(), []);
+});
+
 test("worker report helper refuses a caller token with the wrong shape", (t) => {
   const s = doneScene(t);
-  const reply = startReportHelper(s, "not-a-uuid");
+  const reply = startReportHelper(s, { callerToken: "not-a-uuid" });
   assert.equal(reply.code, 2);
   assert.match(reply.error, /^Only a verified am worker/);
 });
@@ -970,7 +1206,7 @@ test("worker caller proof uses real ps to find its descendant (skips only withou
     t.after(() => { child.kill(); unrelated.kill(); });
     await Promise.all([once(child, "spawn"), once(unrelated, "spawn")]);
     const helperPid = process.ppid;
-    assert.equal(await workerCallerProven(process.pid, token, helperPid), true);
+    assert.ok(await workerCallerProven(process.pid, token, helperPid));
     assert.equal(await workerCallerProven(unrelated.pid, token, helperPid), false);
   });
 
@@ -1054,7 +1290,7 @@ test("worker done hands off app-home writes and reports acceptance before kill",
   // The fake local core exec launches its own process without those permissions.
   exe(join(s.root, "bin/hc"), `#!/bin/sh
 unset NODE_OPTIONS
-if [ "$1" = exec ]; then
+if [ "$1" = exec ] && [ -f "${s.input}" ]; then
   mv "${s.input}" "${s.input}.hidden" || exit 89
 fi
 if [ "$1" = kill ]; then
@@ -1087,14 +1323,347 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
   assert.equal(readFileSync(s.input + ".hidden", "utf8"), "# Finished\n");
   assert.equal(s.pane(), undefined);
   const coreExec = s.calls().find((call) => call[0] === "exec");
-  assert.deepEqual(coreExec.slice(0, -2),
-    ["exec", "--json", "--timeout", "15", "--", process.execPath, "--input-type=module", "-e"]);
-  assert.equal(coreExec.length, 10);
+  assert.ok(Number(coreExec[4]) > 120 && Number(coreExec[4]) <= 125);
+  assert.deepEqual(coreExec.filter((_, index) => index !== 4).slice(0, -2),
+    ["exec", "-i", "--json", "--timeout", "--",
+      process.execPath, "--input-type=module", "-e"]);
+  assert.equal(coreExec.length, 11);
   assert.match(coreExec.at(-2), /startWorkerRetirement/);
-  const [core, terminal, created, token] = JSON.parse(coreExec.at(-1));
+  const [core, terminal, created, token, deadline] = JSON.parse(coreExec.at(-1));
   assert.deepEqual([core, terminal, created], ["fakecore0000", s.terminal,
     s.ledger().find((row) => row.event === "start" && row.terminal === s.terminal).created_ms]);
-  assert.match(token, /^[a-f0-9-]{36}$/);
+  assert.match(token, /^[a-f0-9]{64}$/);
+  assert.ok(Number.isSafeInteger(deadline) && deadline > Date.now());
+});
+
+test("worker done hands over 64 KiB with TCP refused and neither side listening", (t) => {
+  const s = doneScene(t);
+  const deny = join(s.root, "no-report-sockets.mjs");
+  writeFileSync(deny, `import net from "node:net";
+const connect = net.Socket.prototype.connect;
+net.Socket.prototype.connect = function (arg, ...args) {
+  const endpoint = Array.isArray(arg) ? arg[0] : arg;
+  if (typeof endpoint === "number" || (typeof endpoint === "object" && !endpoint.path)) {
+    throw new Error("Report transport attempted a TCP connection");
+  }
+  return connect.call(this, arg, ...args);
+};
+net.Server.prototype.listen = function () {
+  throw new Error("Report transport opened a listening socket");
+};
+`);
+  s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${deny}` });
+  const bytes = Buffer.alloc(64 * 1024, 0xff);
+  bytes.write("# Binary report\n");
+  writeFileSync(s.input, bytes);
+  const result = s.done(s.input, { env: { NODE_OPTIONS: "--import=" + deny } });
+  assert.equal(result.code, 0, result.err);
+  assert.equal(result.json().accepted, true);
+  assert.deepEqual(readFileSync(s.report), bytes);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+});
+
+test("worker done retires when hc exec reaps detached descendants at exit", (t) => {
+  const s = doneScene(t);
+  s.patch({ status: { state: "working" } });
+  const childPid = join(s.root, "exec-child.pid");
+  s.helperEnv({ HC_FAKE_EXEC_CHILD: childPid });
+  exe(join(s.root, "bin/hc"), `#!/bin/sh
+if [ "$1" = exec ]; then
+  reply=$("${process.execPath}" "${FAKE_HC}" "$@") || exit $?
+  if [ -s "${childPid}" ]; then
+    read -r child < "${childPid}"
+    kill -KILL "$child" || exit 89
+    rm -- "${childPid}"
+  fi
+  printf '%s\\n' "$reply"
+else
+  exec "${process.execPath}" "${FAKE_HC}" "$@"
+fi
+`);
+  const result = s.done();
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.equal(result.json().accepted, true);
+  assert.equal(result.code, 0, result.err);
+  assert.equal(s.pane(), undefined);
+  const watchers = s.runs().filter((call) =>
+    call.at(-2)?.includes("import { runWorkerReportRetirement }"));
+  assert.deepEqual(watchers.map((call) => call.slice(1, 6)),
+    [["--bg", "--json", "--rm", "--no-parent", "--"]]);
+  assert.ok(watchers[0].includes(`HC_SOCKET=${s.env.HC_SOCKET}`),
+    "the core-owned watcher needs an explicit override for the verified socket");
+  assert.deepEqual(s.ledger().filter(({ event }) => event === "end").map(({ terminal }) =>
+    terminal), [s.terminal]);
+});
+
+test("worker report deadline covers a sixteen-second watcher startup", (t) => {
+  const s = doneScene(t);
+  hcStateExtra(s, { runDelayBeforeMs: 16_000 });
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(s.pane(), undefined);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.equal(s.ledger().filter(({ event }) => event === "end").length, 1);
+});
+
+test("worker report withdraws its receipt when preparation used up the deadline", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  const deadline = Date.now() + 120_000;
+  const identity = ["fakecore0000", s.terminal, s.pane().created_ms, s.callerToken, deadline];
+  const header = { state: "done", source: s.input, identity: "fixture",
+    bytes: 11, secret: s.secret };
+  const { ticket } = reportExec(s, "startWorkerRetirement", identity,
+    Buffer.from(JSON.stringify(header) + "\n# Finished\n"));
+  assert.ok(ticket);
+  const clock = join(s.root, "expired-report-clock.mjs");
+  writeFileSync(clock, `Date.now = () => ${deadline};\n`);
+  s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${clock}` });
+  const reply = confirmReportHelper(s, ticket, true);
+  assert.match(reply.error ?? "", /hand-in timed out/);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement(), []);
+  assert.equal(s.ledger().filter(({ event }) => event === "end").length, 0);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("worker report never acknowledges a reply received after the deadline", (t) => {
+  const s = doneScene(t);
+  const expired = join(s.root, "deadline-passed");
+  const clock = join(s.root, "report-client-clock.mjs");
+  writeFileSync(clock, `
+import { existsSync } from "node:fs";
+const now = Date.now;
+Date.now = () => now() + (existsSync(${JSON.stringify(expired)}) ? 121_000 : 0);
+`);
+  exe(join(s.root, "bin", "hc"), `#!/bin/sh
+case "$1:$*" in
+  exec:*'await startWorkerRetirement'*)
+    "${process.execPath}" "${FAKE_HC}" "$@" || exit $?
+    : > "${expired}"
+    ;;
+  *) exec "${process.execPath}" "${FAKE_HC}" "$@" ;;
+esac
+`);
+  const r = s.done(s.input, { env: { NODE_OPTIONS: "--import=" + clock } });
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /Report saved at .*\. The worker report hand-in timed out/);
+  assert.equal(r.out, "");
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement(), []);
+  assert.ok(s.ledger().every(({ event }) => event !== "end"));
+  assert.deepEqual(readdirSync(join(s.app, "automagik-herdr/locks")), []);
+});
+
+test("worker report withdraws its receipt when confirmation cannot reach the helper", (t) => {
+  const s = doneScene(t);
+  exe(join(s.root, "bin/hc"), `#!/bin/sh
+case "$1:$*" in
+  exec:*'await confirmWorkerRetirement'*)
+    data=$(cat)
+    case "$data" in *'"retire":true'*) exit 90 ;; esac
+    printf '%s' "$data" | "${process.execPath}" "${FAKE_HC}" "$@"
+    exit $?
+    ;;
+esac
+exec "${process.execPath}" "${FAKE_HC}" "$@"
+`);
+  const r = s.done();
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /did not confirm retirement/);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(s.retirement(), []);
+  assert.deepEqual(readdirSync(join(s.app, "automagik-herdr/locks")), []);
+});
+
+test("worker report preparation reaps an abandoned launch's expired files", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  mkdirSync(dir, { recursive: true });
+  const abandoned = "worker-done-tabc-123.lock";
+  const dead = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(dead.status, 0);
+  for (const name of [abandoned, `${abandoned}.receipt`, `${abandoned}.${randomUUID()}.result`]) {
+    const path = join(dir, name);
+    writeFileSync(path, `${dead.pid} ${randomUUID()}`, { mode: 0o600 });
+    utimesSync(path, 1, 1);
+  }
+  const { ticket } = startReportHelper(s);
+  assert.ok(ticket);
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("worker report cleanup preserves receipts after a live holder misses heartbeats", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  mkdirSync(dir, { recursive: true });
+  const lock = "worker-done-tabc-123.lock";
+  const receipt = `${lock}.receipt`;
+  s.helperEnv({ AUTOMAGIK_HERDR_LOCK_STALE_MS: "100" });
+  const token = `${process.pid} ${randomUUID()}`;
+  for (const name of [lock, receipt]) {
+    writeFileSync(join(dir, name), token, { mode: 0o600 });
+
+  }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 125);
+  const { ticket } = startReportHelper(s);
+  assert.ok(ticket);
+  assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
+  assert.deepEqual(readdirSync(dir).sort(), [lock, receipt]);
+  assert.equal(readFileSync(join(dir, receipt), "utf8"), token);
+});
+
+test("worker report reclaims an expired lock after its holder PID is reused", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, `worker-done-${s.terminal}-${s.pane().created_ms}.lock`);
+  const oldBirth = process.platform === "linux"
+    ? readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() + ":0"
+    : "0";
+  const staleToken = `${process.pid} ${randomUUID()} ${oldBirth}`;
+  writeFileSync(lock, staleToken, { mode: 0o600 });
+  utimesSync(lock, 1, 1);
+  const reply = startReportHelper(s);
+  assert.ok(reply.ticket, reply.error);
+  assert.match(readFileSync(lock, "utf8"), /^\d+ [\da-f-]+ \S+$/);
+  assert.deepEqual(confirmReportHelper(s, reply.ticket, false), { warnings: [] });
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("worker report reclaims an expired two-field lock after PID reuse", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, `worker-done-${s.terminal}-${s.pane().created_ms}.lock`);
+  writeFileSync(lock, `${process.pid} ${randomUUID()}`, { mode: 0o600 });
+  utimesSync(lock, 1, 1);
+  const reply = startReportHelper(s);
+  assert.ok(reply.ticket, reply.error);
+  assert.deepEqual(confirmReportHelper(s, reply.ticket, false), { warnings: [] });
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("worker report creation interrupted during write leaves no empty lock", (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  const lock = join(dir, `worker-done-${s.terminal}-${s.pane().created_ms}.lock`);
+  const hook = join(s.root, "interrupt-lock-write.mjs");
+  writeFileSync(hook, `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const lock = ${JSON.stringify(lock)};
+const write = fs.writeFileSync;
+fs.writeFileSync = (path, data, options) => {
+  if (path === lock || (String(path).startsWith(lock + ".") && path.endsWith(".tmp"))) {
+    write(path, "", options);
+    process.kill(process.pid, "SIGKILL");
+  }
+  return write(path, data, options);
+};
+syncBuiltinESMExports();
+`);
+  s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${hook}` });
+  const interrupted = s.done();
+  assert.notEqual(interrupted.code, 0);
+  assert.ok(readdirSync(dir).some((name) => name.startsWith("worker-done-")),
+    "the process reached lock creation");
+  assert.equal(existsSync(lock), false, "an interrupted writer published an empty lock");
+  s.helperEnv();
+  const retry = s.done();
+  assert.equal(retry.code, 0, retry.err);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+});
+
+test("worker report reclaimers cannot move a newly acquired live lock", async (t) => {
+  const s = doneScene(t);
+  const dir = join(s.app, "automagik-herdr/locks");
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, `worker-done-${s.terminal}-${s.pane().created_ms}.lock`);
+  const dead = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(dead.status, 0);
+  const staleToken = `${dead.pid} ${randomUUID()}`;
+  for (const path of [lock, lock + ".receipt"]) {
+    writeFileSync(path, staleToken);
+    utimesSync(path, 1, 1);
+  }
+  const paused = join(s.root, "reclaim-paused");
+  const competing = join(s.root, "reclaim-competing");
+  const release = join(s.root, "reclaim-release");
+  const replaced = join(s.root, "reclaim-moved-live");
+  const hook = join(s.root, "race-lock.mjs");
+  writeFileSync(hook, `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const [lock, stale, paused, competing, release, replaced] =
+  ${JSON.stringify([lock, staleToken, paused, competing, release, replaced])};
+const { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } = fs;
+const delay = new Int32Array(new SharedArrayBuffer(4));
+let first = false;
+fs.readFileSync = (path, ...args) => {
+  const value = readFileSync(path, ...args);
+  if (path === lock && value === stale && !existsSync(paused)) {
+    first = true;
+    writeFileSync(paused, "");
+    const end = Date.now() + 30_000;
+    while (!existsSync(release) && Date.now() < end) Atomics.wait(delay, 0, 0, 10);
+  }
+  return value;
+};
+function checkRemoval(path) {
+  if (!first || path !== lock) return;
+  let contents;
+  try { contents = readFileSync(lock, "utf8"); } catch {}
+  if (contents && contents !== stale && !contents.startsWith(process.pid + " ")) {
+    writeFileSync(replaced, contents);
+  }
+}
+fs.renameSync = (from, to) => {
+  if (!first && to === lock + ".claim" && existsSync(to)) writeFileSync(competing, "");
+  checkRemoval(from);
+  return renameSync(from, to);
+};
+fs.unlinkSync = (path) => { checkRemoval(path); return unlinkSync(path); };
+syncBuiltinESMExports();
+`);
+  const acquired = join(s.root, "reclaim-acquired");
+  writeFileSync(join(s.root, "gh-hook.sh"), `touch "${acquired}"; sleep 1\n`);
+  s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${hook}` });
+  const done = () => s.cliAsync(["worker", "done", "--report", s.input], { from: s.terminal });
+  const waitFor = async (...paths) => {
+    const deadline = Date.now() + 20_000;
+    while (!paths.some(existsSync) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(paths.some(existsSync), paths.join(" or "));
+  };
+  const first = done();
+  let second;
+  try {
+    await waitFor(paused);
+    second = done();
+    await waitFor(competing, acquired);
+  } finally {
+    writeFileSync(release, "");
+    await Promise.all([first, second]);
+  }
+  assert.equal(existsSync(replaced), false, "a reclaimer moved another helper's live lock");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+});
+
+test("worker report watcher startup failure releases its lock and receipt", (t) => {
+  const s = doneScene(t);
+  exe(join(s.root, "bin/hc"), `#!/bin/sh
+if [ "$1" = run ]; then exit 89; fi
+exec "${process.execPath}" "${FAKE_HC}" "$@"
+`);
+  const r = s.done();
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /Couldn't start report retirement/);
+  assert.equal(s.pane()?.state, "live");
+  assert.deepEqual(readdirSync(join(s.app, "automagik-herdr/locks")), []);
 });
 
 test("worker done says why the outside helper cannot start and keeps the report and pane", (t) => {
@@ -1227,7 +1796,7 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
 
 test("worker done refuses when the source equals the save destination", (t) => {
   const s = doneScene(t);
-  const amHome = join(s.worktree, "reports-home");
+  const amHome = join(s.root, "reports-home");
   const projectHome = join(amHome, "projects", "proj");
   const report = join(projectHome, "reports", s.name + ".md");
   mkdirSync(dirname(report), { recursive: true });
@@ -1248,14 +1817,19 @@ test("worker done does not end a pane after losing its report lock token", (t) =
   const s = doneScene(t);
   const locks = join(s.app, "automagik-herdr/locks");
   const lock = join(locks, `worker-done-${s.terminal}-${s.pane().created_ms}.lock`);
+  const watching = join(s.root, "watching");
   exe(join(s.root, "bin/hc"), `#!/bin/sh
-if [ "$1" = send ]; then printf 'other token' > "${lock}"; fi
+[ "$1" != run ] || : > "${watching}"
+if [ "$1" = ls ] && [ -e "${watching}" ]; then
+  "${process.execPath}" "${FAKE_HC}" "$@" && printf 'other token' > "${lock}"
+  exit $?
+fi
 exec "${process.execPath}" "${FAKE_HC}" "$@"
 `);
   const r = s.done();
   assert.equal(r.code, 1, r.err);
   assert.equal(readFileSync(lock, "utf8"), "other token");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
   assert.equal(s.pane().state, "live");
 });
 
@@ -1266,14 +1840,16 @@ test("worker done will not look up its own terminal as a candidate lead", (t) =>
     machine: null, at: new Date().toISOString(), by: "attach" };
   appendFileSync(join(s.app, "automagik-herdr/attach.jsonl"), `${JSON.stringify(broken)}\n`);
   const r = s.done();
-  assert.equal(r.code, 0, r.err);
+  assert.equal(r.code, 1, r.err);
   assert.match(r.err, /lead was not told/);
-  const between = s.calls().slice(s.calls().findLastIndex(([verb]) => verb === "ls"));
-  // After the helper list, only the pre-save, pre-acceptance and pre-kill identity checks
-  // may look up the worker. The stale lead binding must never cause a fourth lookup.
-  assert.equal(between.slice(0, between.findIndex(([verb]) => verb === "kill"))
-    .filter(([verb, address]) => verb === "get" && address === s.terminal).length, 3);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm"]);
+  const calls = s.calls();
+  const watcher = calls.slice(calls.findLastIndex(([verb]) => verb === "run") + 1);
+  // The watcher reads the pane for caller proof and two launch checks.
+  // The stale lead binding must never look it up a fourth time.
+  assert.equal(watcher.filter(([verb, address]) =>
+    verb === "get" && address === s.terminal).length, 3);
+  assert.deepEqual(s.retirement(), []);
+  assert.equal(s.pane()?.state, "live");
 });
 
 test("worker done respects a socket bound to a different pane", (t) => {
@@ -1426,7 +2002,7 @@ test("worker done refuses symlinks in the report directory path and its marker",
   writeFileSync(target, JSON.stringify({ key: s.project }), { mode: 0o600 });
   symlinkSync(target, marker);
   assert.match(s.done().err, /verify private project marker/);
-  rmSync(marker);
+  unlinkSync(marker);
   symlinkSync(elsewhere, s.reports);
   assert.match(s.done().err, /symlink/);
   assert.equal(s.pane().state, "live");
@@ -1464,7 +2040,7 @@ test("worker done refuses a dirty tree, then blocked saves and unlinks the untra
   assert.equal(existsSync(file), false);
   assert.equal(existsSync(s.worktree), true);
   assert.equal(s.pane(), undefined);
-  const line = `[am] worker ${s.name} blocked · branch fix/report · report ${s.report}`
+  const line = `[am] worker ${s.name} blocked, retiring · branch fix/report · report ${s.report}`
     + " · # Waiting for access";
   assert.deepEqual(s.hcState().sent, [{ to: "t1", text: line }]);
 });
@@ -1521,8 +2097,8 @@ test("worker done replaces and expires reports, wakes once and records the end",
   }
   chmodSync(s.report, 0o644);
   writeFileSync(join(s.root, "gh.json"), '{"number":42}');
-  const summary = "é".repeat(120);
-  const body = `${summary}end\r\nSecond line\n`;
+  const summary = "# " + "é".repeat(120);
+  const body = `Draft note\r\n${summary}end\r\nSecond line\n`;
   writeFileSync(s.input, body);
   const bin = join(s.root, "bin/hc");
   const ledger = join(s.app, "automagik-herdr/workers.jsonl");
@@ -1531,7 +2107,8 @@ case "$1" in
   send|kill|rm) cmp -s "${s.input}" "${s.report}" || exit 88 ;;
 esac
 case "$1" in
-  send) [ ! -e "${old}" ] && grep -q '"event":"report"' "${ledger}" || exit 89 ;;
+  send) [ ! -e "${old}" ] && ! grep -q '"event":"end"' "${ledger}" \\
+    && grep -q '"event":"report"' "${ledger}" || exit 89 ;;
   rm) grep -q '"event":"end"' "${ledger}" || exit 90 ;;
 esac
 exec "${process.execPath}" "${FAKE_HC}" "$@"
@@ -1545,7 +2122,8 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
   assert.equal(readFileSync(unrelated, "utf8"), "previous");
   assert.equal(existsSync(s.input), true);
   assert.equal(existsSync(s.worktree), true);
-  const header = `[am] worker ${s.name} done · branch fix/report · PR #42 · report ${s.report} · `;
+  const header = `[am] worker ${s.name} done, retiring · branch fix/report · PR #42 · report ${s.report}`
+    + " · ";
   const line = header + summary.slice(0, 240 - header.length);
   assert.equal(line.length, 240);
   assert.deepEqual(s.hcState().sent, [{ to: "t1", text: line }]);
@@ -1598,6 +2176,11 @@ test("worker done leaves one fallback line and a killable pane when retirement f
   ]);
   assert.equal(s.pane().state, "live");
   assert.equal(s.hcState().sent.length, 1);
+  assert.match(s.hcState().sent[0].text, / done, retiring · branch /);
+  const again = s.done();
+  assert.equal(again.code, 1, again.err);
+  assert.equal(again.err, r.err);
+  assert.equal(s.hcState().sent.length, 1);
   const refreshed = s.hcState();
   delete refreshed.failKill;
   writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(refreshed));
@@ -1607,25 +2190,72 @@ test("worker done leaves one fallback line and a killable pane when retirement f
   assert.equal(s.pane(), undefined);
 });
 
-test("worker done reports failed lead delivery and still ends the pane", (t) => {
+test("worker done keeps its saved report and pane when the lead refuses delivery", (t) => {
   const s = doneScene(t);
   const state = s.hcState();
   state.failSend = ["t1"];
   writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
   const r = s.done();
-  assert.equal(r.code, 0, r.err);
-  assert.equal(r.err.trim(), `am: The lead was not told. Report saved at ${s.report}.`);
-  assert.equal(existsSync(s.report), true);
-  assert.equal(s.pane(), undefined);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /Report saved at .* The hand-in is pending/);
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.equal(s.pane()?.state, "live");
+  assert.ok(s.ledger().every(({ event }) => event !== "end"));
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
   assert.equal(s.hcState().sent, undefined);
+
+  hcStateExtra(s, { failSend: [] });
+  const retry = s.done();
+  assert.equal(retry.code, 0, retry.err);
+  assert.equal(s.pane(), undefined);
+  assert.equal(s.hcState().sent.length, 1);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "send", "kill", "rm"]);
 });
 
-test("worker done rechecks its generation after notification and before killing", (t) => {
+for (const expiresAt of ["lead lookup", "cleanup"]) {
+  test(`worker done preserves notice-before-kill when the deadline expires during ${expiresAt}`, (t) => {
+    const s = doneScene(t);
+    const expired = join(s.root, "report-deadline-passed");
+    const clock = join(s.root, "report-watcher-clock.mjs");
+    writeFileSync(clock, `
+import { existsSync } from "node:fs";
+const args = process.argv[1];
+if (args?.startsWith("[") && typeof JSON.parse(args)[4] === "string") {
+  const now = Date.now;
+  Date.now = () => now() + (existsSync(${JSON.stringify(expired)}) ? 121_000 : 0);
+}
+`);
+    s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${clock}` });
+    const at = expiresAt === "lead lookup" ? "get:t1" : `rm:${s.terminal}`;
+    exe(join(s.root, "bin", "hc"), `#!/bin/sh
+[ "$1:$2" != "${at}" ] || : > "${expired}"
+exec "${process.execPath}" "${FAKE_HC}" "$@"
+`);
+    const r = s.done();
+    assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+    if (expiresAt === "lead lookup") {
+      assert.equal(r.code, 1, r.err);
+      assert.match(r.err, /The hand-in is pending/);
+      assert.equal(s.pane()?.state, "live");
+      assert.ok(s.ledger().every(({ event }) => event !== "end"));
+      assert.deepEqual(s.retirement(), []);
+    } else {
+      assert.equal(r.code, 0, r.err);
+      assert.equal(s.pane(), undefined);
+      assert.equal(s.ledger().filter(({ event }) => event === "end").length, 1);
+      assert.equal(s.hcState().sent?.length, 1);
+      assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+    }
+  });
+}
+
+test("worker done rechecks its generation after hand-over and before killing", (t) => {
   const s = doneScene(t);
   const change = patchWorkerPaneCommand(s, s.terminal, { created_ms: s.pane().created_ms + 1 });
+  const watching = join(s.root, "watching");
   exe(join(s.root, "bin/hc"), `#!/bin/sh
-if [ "$1" = send ]; then
+[ "$1" != run ] || : > "${watching}"
+if [ "$1" = ls ] && [ -e "${watching}" ]; then
   "${process.execPath}" "${FAKE_HC}" "$@" && ${change}
   exit $?
 fi
@@ -1633,11 +2263,11 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
 `);
   const r = s.done();
   assert.equal(r.code, 1, r.err);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
   assert.equal(s.pane().state, "live");
 });
 
-test("worker done rechecks the core after notification and before killing", (t) => {
+test("worker done rechecks the core after hand-over and before killing", (t) => {
   const s = doneScene(t);
   const script = join(s.root, "change-core.mjs");
   writeFileSync(script, `import { readFileSync, writeFileSync } from "node:fs";
@@ -1646,8 +2276,10 @@ const state = JSON.parse(readFileSync(file, "utf8"));
 state.core = { id: "othercore0000", name: "other-core" };
 writeFileSync(file, JSON.stringify(state));
 `);
+  const watching = join(s.root, "watching");
   exe(join(s.root, "bin/hc"), `#!/bin/sh
-if [ "$1" = send ]; then
+[ "$1" != run ] || : > "${watching}"
+if [ "$1" = ls ] && [ -e "${watching}" ]; then
   "${process.execPath}" "${FAKE_HC}" "$@" && "${process.execPath}" "${script}"
   exit $?
 fi
@@ -1655,7 +2287,8 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
 `);
   const r = s.done();
   assert.equal(r.code, 1, r.err);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.match(r.err, /Report saved at /);
+  assert.deepEqual(s.retirement(), []);
   assert.equal(s.pane().state, "live");
 });
 
@@ -1678,34 +2311,56 @@ test("worker done strips terminal controls and bidi characters from the wake fie
   const rows = s.ledger();
   rows.find((row) => row.terminal === s.terminal).branch = "fix/re\u202eport";
   writeFileSync(ledger, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
-  writeFileSync(s.input, "Re\x1bport\u2069 ready\u2028another line");
+  writeFileSync(s.input, "# Re\x1bport\u2069 ready\u2028another line");
   const amHome = join(s.root, "am-\u200fhome");
   s.helperEnv({ AM_HOME: amHome });
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   const path = join(s.root, "am-home/projects/proj/reports", s.name + ".md");
   assert.deepEqual(s.hcState().sent, [{ to: "t1",
-    text: `[am] worker ${s.name} done · branch fix/report · report ${path} · Report ready` }]);
+    text: `[am] worker ${s.name} done, retiring · branch fix/report · report ${path} · # Report ready` }]);
 });
 
-for (const summary of ["A result", undefined]) {
+for (const summary of ["# A result", undefined]) {
   test(`worker done skips blank lines in the summary (${summary ?? "empty"})`, (t) => {
     const s = doneScene(t);
-    writeFileSync(s.input, `\n \r\n\u2069\n${summary ?? ""}\n`);
+    writeFileSync(s.input, `\n \r\n\u2069\nDraft note\n${summary ?? ""}\n`);
     const r = s.done();
     assert.equal(r.code, 0, r.err);
     assert.equal(r.json().summary, summary);
-    const line = `[am] worker ${s.name} done · branch ${s.branch} · report ${s.report}`;
+    const line = `[am] worker ${s.name} done, retiring · branch ${s.branch} · report ${s.report}`;
     assert.deepEqual(s.hcState().sent, [{ to: "t1",
       text: summary ? `${line} · ${summary}` : line,
     }]);
   });
 }
 
+test("worker report summary selects only a column-zero H1 outside fences", (t) => {
+  const s = doneScene(t);
+  writeFileSync(s.input, [
+    "\t# Code", "  # Indented", "Prose\u2028# Same line", "~~~", "# Tilde fence", "~~~",
+    "```md", "# Backtick fence", "```", "## Subheading", "# Real heading", "# Later heading",
+  ].join("\n"));
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().summary, "# Real heading");
+  assert.match(s.hcState().sent[0].text, / · # Real heading$/);
+});
+
+test("worker report summary omits both kinds of Setext heading", (t) => {
+  const s = doneScene(t);
+  writeFileSync(s.input, "Hyphen heading\n---\n\nEquals heading\n===\n");
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().summary, undefined);
+  assert.equal(s.hcState().sent[0].text,
+    `[am] worker ${s.name} done, retiring · branch ${s.branch} · report ${s.report}`);
+});
+
 for (const fullPathFits of [true, false]) {
   test(`worker done wakes the lead with a long report path (fits: ${fullPathFits})`, (t) => {
     const s = doneScene(t);
-    const prefix = `[am] worker ${s.name} done · branch ${s.branch} · report `;
+    const prefix = `[am] worker ${s.name} done, retiring · branch ${s.branch} · report `;
     const base = join(s.root, "a", "projects", "proj", "reports", s.name + ".md");
     const filler = fullPathFits ? 240 - prefix.length - base.length + 1 : 248;
     const amHome = join(s.root, "a".repeat(filler));
@@ -1721,7 +2376,7 @@ for (const fullPathFits of [true, false]) {
 }
 
 for (const kind of ["gone", "reused", "held"]) {
-  test(`worker done still ends when its lead is ${kind}`, (t) => {
+  test(`worker done stays pending when its lead is ${kind}`, (t) => {
     const s = doneScene(t);
     const state = s.hcState();
     const lead = state.terminals.find((p) => p.address === "t1");
@@ -1730,10 +2385,10 @@ for (const kind of ["gone", "reused", "held"]) {
     if (kind === "held") lead.status = { state: "blocked" };
     writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
     const r = s.done();
-    assert.equal(r.code, 0, r.err);
-    assert.equal(r.err.trim(), `am: The lead was not told. Report saved at ${s.report}.`);
-    assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm"]);
-    assert.equal(s.pane(), undefined);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /The hand-in is pending. The lead was not told\./);
+    assert.deepEqual(s.retirement(), []);
+    assert.equal(s.pane()?.state, "live");
   });
 }
 
@@ -1823,10 +2478,14 @@ test("concurrent worker done calls keep one report and send one wake", async (t)
   const done = (file) => s.cliAsync(["worker", "done", "--report", file, "--json"],
     { from: s.terminal, env: { AM_HOME: s.amHome } });
   const results = await Promise.all([done(s.input), done(second)]);
-  assert.deepEqual(results.map((r) => r.code).sort(), [0, 2]);
-  const result = JSON.parse(results.find((r) => r.code === 0).out);
+  const [winner, loser] = results.sort((a, b) => a.code - b.code);
+  assert.equal(winner.code, 0, winner.err);
+  // With a slow confirmer, the second hand-in can exhaust its lock wait before the pane ends.
+  if (loser.code === 1) assert.match(loser.err, /this worker's report .* is held by another am/);
+  else assert.equal(loser.code, 2, loser.err);
+  const result = JSON.parse(winner.out);
   assert.equal(readFileSync(s.report, "utf8"), `${result.summary}\n`);
-  const text = `[am] worker ${s.name} done · branch fix/report · report ${s.report}`
+  const text = `[am] worker ${s.name} done, retiring · branch fix/report · report ${s.report}`
     + ` · ${result.summary}`;
   assert.deepEqual(s.hcState().sent, [{ to: "t1", text }]);
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
