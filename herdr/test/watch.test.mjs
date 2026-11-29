@@ -668,7 +668,55 @@ test("watch keeps unconfirmed notices queued for the next sweep", async (t) => {
   assert.deepEqual(s.state().pending, []);
 });
 
-test("R6 watch does not replay a merge after interruption at delivery", async (t) => {
+for (const watchdog of [false, true]) {
+  const failure = watchdog ? "the watchdog fires after rename" : "the deadline expires before spawn";
+  test(`R6a watch retries a merge when ${failure}`, async (t) => {
+    const s = scene(t);
+    const first = pr(1);
+    s.fixture({ prs: [first], runs: [] });
+    await s.pass();
+    s.fixture({ prs: [{ ...first, state: "MERGED", mergedAt: time() }], runs: [] });
+    const reset = s.preload(`import fs from "node:fs";
+import threads from "node:worker_threads";
+import { syncBuiltinESMExports } from "node:module";
+if (threads.isMainThread) {
+  const { renameSync } = fs;
+  const watchdog = ${watchdog};
+  if (watchdog) {
+    const { Worker } = threads;
+    threads.Worker = class extends Worker {
+      constructor(code, options) {
+        super(code, { ...options, workerData: process.hrtime.bigint() + 5_000_000_000n });
+      }
+    };
+  }
+  fs.renameSync = (from, to) => {
+    renameSync(from, to);
+    if (to !== ${JSON.stringify(s.watchFile)}) return;
+    if (watchdog) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000);
+    else performance.now = () => ${PASS_MS * 2};
+  };
+  syncBuiltinESMExports();
+}
+`);
+    if (watchdog) {
+      await assert.rejects(s.pass(), { signal: "SIGKILL" });
+      const stale = new Date(Date.now() - 11_000);
+      utimesSync(`${s.watchFile}.lock`, stale, stale);
+    } else {
+      assert.equal((await s.pass()).passTimedOut, true);
+    }
+    reset();
+    assert.deepEqual(s.sent(), []);
+    assert.deepEqual(s.state().pending, [notice(1, "merged")]);
+    s.fixture({ prs: [], runs: [] });
+    assert.equal((await s.pass()).sent, true);
+    assert.deepEqual(s.sent().map(({ text }) => text), [notice(1, "merged")]);
+    assert.deepEqual(s.state().pending, []);
+  });
+}
+
+test("R6b watch delivers a merge at least once when the acknowledgement is lost", async (t) => {
   const s = scene(t);
   const first = pr(1);
   s.fixture({ prs: [first], runs: [] });
@@ -687,11 +735,9 @@ test("R6 watch does not replay a merge after interruption at delivery", async (t
   await assert.rejects(s.pass(), { signal: "SIGTERM" });
   assert.deepEqual(s.sent().map(({ text }) => text), [notice(1, "merged")]);
   unlinkSync(`${s.watchFile}.lock`);
-  s.fixture({ prs: [merged, pr(2)], runs: [] });
+  s.fixture({ prs: [], runs: [] });
   assert.equal((await s.pass()).sent, true);
-  assert.deepEqual(s.sent().map(({ text }) => text), [
-    notice(1, "merged"), notice(2, "head aaaaaaaa"),
-  ]);
+  assert.deepEqual(sentLines(s), [notice(1, "merged")]);
   assert.deepEqual(s.state().pending, []);
 });
 
@@ -842,7 +888,7 @@ test("N19 watch bounds follow numbers and the number followed", async (t) => {
   await s.cli("follow", "2147483647");
   s.setState({ ...s.state(), followed: Array.from({ length: 100 }, (_, i) => i + 1) });
   assert.equal((await s.cli("follow", "100")).followed.length, 100);
-  await assert.rejects(s.cli("follow", "101"), /follow up to 100/);
+  await assert.rejects(s.cli("follow", "101"), /reached its 100 PR limit/);
   assert.equal((await s.cli("unfollow", "100")).followed.length, 99);
   assert.equal((await s.cli("follow", "101")).followed.length, 100);
   assert.deepEqual(s.forgeCalls(), []);
@@ -865,6 +911,25 @@ test("R1 watch announces discoveries only when it can track them", async (t) => 
   assert.deepEqual((await s.pass()).lines, []);
   s.fixture({ prs: [{ ...extra, state: "MERGED", mergedAt: time() }], runs: [] });
   assert.deepEqual((await s.pass()).lines, [notice(101, "merged")]);
+});
+
+test("R1b a new follow at the tracking cap preserves the oldest open PR", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  const prs = Array.from({ length: 100 }, (_, i) => pr(i + 1));
+  for (const page of [prs, [...prs.slice(50), ...prs.slice(0, 50)]]) {
+    s.fixture({ prs: page, runs: [] });
+    assert.equal((await s.pass()).lines.length, 50);
+  }
+  assert.equal(Object.keys(s.state().prs).length, 100);
+  assert.deepEqual(await s.cli("follow", "100"), { followed: [100] });
+  const before = readFileSync(s.watchFile, "utf8");
+  await assert.rejects(s.cli("follow", "101"), /reached its 100 PR limit/);
+  assert.equal(readFileSync(s.watchFile, "utf8"), before);
+  const oldest = { ...prs[0], state: "MERGED", mergedAt: time() };
+  s.fixture({ prs: [...prs.slice(1), pr(101), oldest], runs: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(1, "merged")]);
+  assert.deepEqual(sentLines(s), [notice(1, "merged")]);
 });
 
 test("N20 watch scopes blocked panes to its project", async (t) => {

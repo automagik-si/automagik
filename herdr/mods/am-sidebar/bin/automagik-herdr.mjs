@@ -13228,6 +13228,7 @@ const WATCH_MESSAGE = 8000;
 const WATCH_PANES = 1024;
 const WATCH_OPTIONS = new Set(["pass", "dry-run", "project", "json"]);
 const WATCH_USAGE = "Use am watch --pass or am watch follow|unfollow <number>.";
+const WATCH_CAP = `Watch reached its ${WATCH_PR_LIMIT} PR limit.`;
 const watchState = () => ({ version: 1, followed: [], pending: [], prs: {}, blocked: [],
   runs: {}, prsSeenAt: 0, seatsSeen: false, runsSeen: false, rateLimitUntil: 0 });
 
@@ -13305,8 +13306,6 @@ const watchPrKey = (key) => /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key
 const watchRunKey = (key) => /^\d{1,16}:\d{1,16}$/.test(key);
 const watchSeat = (value) => watchString(value, 128) && /^t[0-9a-z]+:\d+$/.test(value);
 const watchWorkerName = /^[a-z0-9][a-z0-9_.-]{0,31}$/i;
-const watchDeliveryId = (pending, count) =>
-  createHash("sha256").update(JSON.stringify(pending.slice(0, count))).digest("hex");
 
 function validWatchState(state) {
   return watchObject(state) && state.version === 1
@@ -13343,10 +13342,8 @@ function readWatchState(file) {
     if (validWatchState(state)) {
       delete state.workers;
       delete state.progress;
-      const { delivery } = state;
-      if (!Number.isInteger(delivery?.count) || delivery.count < 1
-          || delivery.count > state.pending.length
-          || delivery.id !== watchDeliveryId(state.pending, delivery.count)) delete state.delivery;
+      // A legacy delivery ID did not confirm a send. Keep its notices pending.
+      delete state.delivery;
       return { state };
     }
   } catch (error) {
@@ -13640,11 +13637,6 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
   const now = Date.now();
   const before = JSON.stringify(state);
   const pending = state.pending.length;
-  if (state.delivery) {
-    // The previous process stopped after claiming this delivery ID. Never send it twice.
-    state.pending.splice(0, state.delivery.count);
-    delete state.delivery;
-  }
   const { warnings, lines } = out;
   const runHc = (args) => watchProgram(hcExecutable(realHcPath()), args,
     { env: localHcEnv(), deadline });
@@ -13676,8 +13668,7 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
       env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
     }), state, now, out);
     if (state.rateLimitUntil <= now) {
-      const cap = "Watch reached its 100 PR limit. Oldest open PRs may be dropped.";
-      const warn = () => { if (!warnings.includes(cap)) warnings.push(cap); };
+      const warn = () => { if (!warnings.includes(WATCH_CAP)) warnings.push(WATCH_CAP); };
       const workers = await watchWorkerPanes(project, panes, runHc, runGit);
       const branches = [...new Set(workers.map(({ branch }) => branch))];
       if (branches.length > WATCH_PR_LIMIT) warn();
@@ -13714,24 +13705,20 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
   remainingTimeout(delivery?.text ? sendDeadline : deadline);
   if (!dry) {
     if (corrupt) quarantineWatchState(file, warnings);
-    // Checkpoint the exact queue prefix before giving it to hc.
-    if (delivery?.text) state.delivery = {
-      id: watchDeliveryId(state.pending, delivery.count), count: delivery.count,
-    };
+    // Save the complete sweep with its notices queued until delivery is confirmed.
     if (before !== JSON.stringify(state) || !existsSync(file)) saveWatchState(file, state);
     if (delivery) {
       const result = delivery.text && await watchProgram(hcExecutable(realHcPath()),
         ["send", delivery.terminal, delivery.text, "--json"],
         { env: localHcEnv(), deadline, limit: remainingTimeout(sendDeadline) });
-      delete state.delivery;
-      if (!result || result.code === 0) {
+      if (!result || (result.code === 0 && !result.killed)) {
         state.pending.splice(0, delivery.count);
         out.sent = Boolean(result);
+        saveWatchState(file, state);
       } else if (!["blocked", "not_found", "finished"].includes(hcErrorKind(result))) {
         out.deliveryUnconfirmed = true;
         warnings.push("Watch delivery was unconfirmed.");
       }
-      saveWatchState(file, state);
     }
   }
   out.pending = state.pending.length;
@@ -13796,11 +13783,11 @@ async function runWatchCommand(opts, { pass, dry, op, n, deadline }) {
       return [...result.warnings, ...lines].join("\n");
     }
     const followed = new Set(state.followed);
-    if (op === "follow") followed.add(n);
-    else followed.delete(n);
-    if (followed.size > WATCH_PR_LIMIT) {
-      throw new CliError(`Watch can follow up to ${WATCH_PR_LIMIT} PRs.`);
-    }
+    if (op === "follow" && !followed.has(n)) {
+      const tracked = new Set([...followed, ...Object.keys(state.prs).map(Number), n]);
+      if (tracked.size > WATCH_PR_LIMIT) throw new CliError(WATCH_CAP);
+      followed.add(n);
+    } else if (op === "unfollow") followed.delete(n);
     state.followed = [...followed].sort((a, b) => a - b);
     if (corrupt) quarantineWatchState(file, warnings);
     saveWatchState(file, state);

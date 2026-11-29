@@ -199,12 +199,13 @@ requests, default-branch CI and Herdr seats. The first pass records what it sees
 Later passes send the project's main bot one message when there are changes. If the bot is
 waiting on a dialog, watch keeps the notices for a later pass. When a live worker's pull
 request merges, watch tells the main bot how to end that pane with `am worker kill`.
+Watch retries notices until delivery is confirmed, so a lost acknowledgement may repeat a notice.
 
 On GitHub, watch searches up to 50 open pull requests from the signed-in account. It tracks
 previously seen open requests, followed numbers and requests from live worker worktrees, up to
-100 tracked numbers. If the set fills, watch warns and drops the oldest open entries. On other
-forges, it checks followed numbers and requests from live worker worktrees. A pass has 120
-seconds to gather facts and prepare delivery.
+100 tracked numbers. Watch warns when a discovery would exceed the cap and refuses follows
+that would add a new number while the set is full. On other forges, it checks followed numbers
+and requests from live worker worktrees. A pass has 120 seconds to gather facts and prepare delivery.
 
 Add this [command automation](scheduler/README.md#run-a-plain-command) to the existing
 `automations.yaml` and replace `/path/to/project` with the project's checkout. The scheduler
