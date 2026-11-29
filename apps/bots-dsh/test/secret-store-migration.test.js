@@ -237,6 +237,9 @@ test('keychain-appears-and-pending-key-delete-retries', async t => {
 })
 
 test('empty-team-import-verifies-both-homes', async t => {
+  const ctx = fakeContext()
+  // Disposal drains the migration write before homes(t) removes the fixture.
+  t.after(() => ctx.dispose())
   const root = homes(t)
   const from = join(root, 'from')
   fs.mkdirSync(from)
@@ -298,8 +301,6 @@ test('empty-team-import-verifies-both-homes', async t => {
     syncBuiltinESMExports()
   }
 
-  const ctx = fakeContext()
-  t.after(() => ctx.dispose())
   const empty = join(root, 'empty-destination')
   importInto(empty, ctx)
   assert.equal(fs.readFileSync(join(empty, 'state.json')).equals(fs.readFileSync(statePath)), true)
