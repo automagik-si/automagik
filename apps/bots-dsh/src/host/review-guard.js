@@ -25,7 +25,7 @@ export const actualSolver = bot => !!bot && (isSolverBot(bot) || isWrittenSolver
 // its verdict: they read the team, a chat or a memory, or ask the person. `update_bot` and
 // `message_bot` are open only in part (heldCall).
 export const OPEN_TEAM_TOOLS = Object.freeze([
-  'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'read_own_chat',
+  'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'list_secrets', 'read_own_chat',
   'read_group_chat', 'read_browser', 'recall', 'remember', 'forget', 'load_skill',
   'ask_user', 'request_secret', 'request_connector', 'show_view', 'show_settings', 'propose_bot_change',
   'update_bot', 'message_bot', 'solver_progress',
@@ -35,7 +35,7 @@ export const OPEN_TEAM_TOOLS = Object.freeze([
 // here, so they are held too (H5-3).
 export const HELD_TEAM_TOOLS = Object.freeze([
   'stop_bot', 'create_bot', 'delete_bot', 'create_group', 'update_group', 'delete_group', 'post_to_group',
-  'group_relay', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability', 'group_goal', 'use_secret',
+  'group_relay', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability', 'group_goal',
   'find_chats', 'list_automations', 'save_automation', 'pause_automation', 'delete_automation', 'generate_image',
   'omni_endpoints', 'omni_call', 'omni_channels', 'omni_chats', 'omni_messages', 'omni_send', 'omni_react',
   'omni_media', 'omni_delete', 'omni_connect', 'show_canvas', 'start_task',
@@ -53,7 +53,7 @@ const ACP_OPEN_KINDS = new Set(['read', 'search', 'fetch', 'think'])
 // Attempt holds permit only reads, the question, notes and the designated
 // reviewer. In particular, the plan guard allows several writes and launches.
 const ATTEMPT_READS = new Set([
-  'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors',
+  'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'list_secrets',
   'read_own_chat', 'read_group_chat', 'read_browser', 'recall', 'ask_user', 'solver_progress',
   'load_skill',
   'mail_read', 'mail_search', 'browser_snapshot', 'browser_screenshot', 'browser_tabs',
