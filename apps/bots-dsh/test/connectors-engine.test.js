@@ -293,7 +293,7 @@ test('gateway retries once on a 401 after the credential hook refreshes', async 
 
 test('refresh is single-flight, rotates the refresh token, and invalid_grant means sign-in again', async (t) => {
   const home = teamHome({ connectors: { notion: { oauth: { authorizationServerUrl: 'https://as.test', resource: 'https://mcp.test/mcp', scope: 's' }, client: { via: 'dcr', clientId: 'dcr-1' } } } })
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load(); await rt.loadSecrets()
@@ -347,7 +347,7 @@ test('refresh uses the client that signed in: cimd, catalog, and legacy inferenc
   t.after(() => { globalThis.fetch = real })
   const make = async (connectors, secret, github = false) => {
     const home = teamHome({ connectors })
-    const ctx = fakeContext()
+    const ctx = fakeContext({ services: { secretSources: {} } })
     const rt = createRuntime(ctx, { home, github })
     await rt.load(); await rt.loadSecrets()
     await rt.secretEndpoint('secret-set', secret)
@@ -407,7 +407,7 @@ test('refresh uses the client that signed in: cimd, catalog, and legacy inferenc
 
 test('read-only windows never refresh', async (t) => {
   const home = teamHome({ connectors: { notion: { oauth: { authorizationServerUrl: 'https://as.test' }, client: { via: 'dcr', clientId: 'c' } } } })
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load(); await rt.loadSecrets()
@@ -467,7 +467,7 @@ test('import scan returns env names only and never writes the source files', asy
   for (const dir of dirs) writeFileSync(join(dir, 'claude_desktop_config.json'), JSON.stringify({ mcpServers: { jira: { command: 'npx', args: ['-y', 'jira-mcp'], env: { JIRA_TOKEN: 'RAW-SECRET' } }, docs: { url: 'https://docs.example.com/mcp' } } }))
   const before = readFileSync(configPath, 'utf8')
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }); rmSync(fakeHome, { recursive: true, force: true }) })
   await rt.load()
@@ -511,7 +511,7 @@ test('mail_search reconnects once after an idle drop or an unusable cached sessi
     return session
   }
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: factory } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
@@ -547,7 +547,7 @@ test('an idle ImapFlow error cannot crash the engine and the next search logs in
     } })
   }
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: factory } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
@@ -560,7 +560,7 @@ test('an idle ImapFlow error cannot crash the engine and the next search logs in
 test('mail add updates the same address and keeps its verified session for tools', async (t) => {
   const made = []
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: async (account, deps) => {
     const session = fakeSession()
     made.push({ account, password: deps.password, session })
@@ -594,7 +594,7 @@ test('concurrent adds for one address share verification and its result', async 
   const started = Promise.withResolvers()
   let made = 0
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => {
     made += 1
     started.resolve()
@@ -619,7 +619,7 @@ test('discarded and failed mail sends leave approval rules unchanged', async (t)
   const sending = Promise.withResolvers()
   const session = { ...fakeSession(), send: () => { sending.resolve(); return delivery.promise } }
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => session } })
   t.mock.method(rt, 'deliver', async () => {})
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
@@ -668,7 +668,7 @@ for (const { name, fields, recipients, allowed, told } of [
   test(name, async (t) => {
     const session = fakeSession()
     const home = teamHome()
-    const ctx = fakeContext()
+    const ctx = fakeContext({ services: { secretSources: {} } })
     const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => session } })
     const delivered = []
     t.mock.method(rt, 'deliver', async (...args) => { delivered.push(args.map(a => a?.text ?? String(a)).join(' ')) })
@@ -699,7 +699,7 @@ for (const [name, concurrent] of [
     const session = fakeSession()
     let disconnect
     const home = teamHome()
-    const ctx = fakeContext()
+    const ctx = fakeContext({ services: { secretSources: {} } })
     const rt = createRuntime(ctx, { home, github: false, mail: { connect: async (_account, { onGone }) => {
       if (disconnect !== undefined) {
         reconnecting.resolve()
@@ -747,7 +747,7 @@ test('mail account add verifies before saving; a bad code fails cleanly; send ne
     return session
   }
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: factory } })
   t.mock.method(rt, 'deliver', async () => {})
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
@@ -819,7 +819,7 @@ test('mail account add verifies before saving; a bad code fails cleanly; send ne
 test('a send without a card goes only to allowed addresses, read as the mail library reads them', async (t) => {
   const session = fakeSession()
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => session } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
@@ -891,7 +891,7 @@ test('mail add explains refused and unsafe logins in plain words', async (t) => 
     return fakeSession()
   }
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: factory } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
@@ -909,7 +909,7 @@ test('mail add explains refused and unsafe logins in plain words', async (t) => 
 
 test('mail account remove drops the secret and unregisters the tools', async (t) => {
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => fakeSession() } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
@@ -925,7 +925,7 @@ test('removing one of two rows for the same address keeps the shared secret', as
   const address = addressAt('qq.com')
   const row = id => ({ id, address, provider: 'qq', auth: 'password', imap: { host: 'imap.qq.com', port: 993, secure: true }, smtp: { host: 'smtp.qq.com', port: 465, secure: true }, createdAt: 1 })
   const home = teamHome({ connectors: { mail: { accounts: { ma: row('ma'), mb: row('mb') } } } })
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => fakeSession() } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load(); await rt.loadSecrets()
@@ -1016,7 +1016,7 @@ test('a stored CIMD client is reused only with the fixed port', async () => {
 test('connector-sign-in-code exchanges a matching callback URL with the pending verifier', async (t) => {
   fakeLoopback(t)
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
@@ -1077,7 +1077,7 @@ test('mail-sign-in-code answers an unusable Google answer with a coded refusal',
     else process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_SECRET = oldSecret
   })
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const exchanges = []
   const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async (url, init) => {
     const u = String(url)
@@ -1122,7 +1122,7 @@ test('OAuth loopback keeps an error listener after binding, including repeated e
   }
   t.after(() => { globalThis.fetch = real })
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
@@ -1146,7 +1146,7 @@ test('Google sign-in without an address still reaches the browser flow', async (
     else process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_SECRET = oldSecret
   })
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async url => {
     if (String(url).includes('oauth-authorization-server')) return json(AS)
     return notFound()
@@ -1169,7 +1169,7 @@ test('Google loopback catches a rejected sign-in callback instead of an unhandle
     else process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_SECRET = oldSecret
   })
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async url => {
     if (String(url).includes('oauth-authorization-server')) return json(AS)
     return notFound()
@@ -1196,7 +1196,7 @@ test('Google sign-in retries get a fresh URL and a success clears the pending ro
     else process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_SECRET = oldSecret
   })
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async url => {
     const u = String(url)
     if (u.includes('oauth-authorization-server')) return json(AS)
@@ -1235,25 +1235,30 @@ test('Google sign-in retries get a fresh URL and a success clears the pending ro
   assert.fail('account never landed')
 })
 
-test('Google mailbox refresh reports success and failure without credentials or addresses', async () => {
+test('Google mailbox refresh reports success and failure without credentials or addresses', async t => {
   const { install } = await import('../src/host/connectors/mail/index.js')
   const logs = []
-  const secrets = new Map()
   const address = addressAt('gmail.com')
-  secrets.set(mailSecretName(address, 'REFRESH'), 'google-refresh-private')
   let fail = false
-  const rt = {
-    state: {}, readOnly: () => undefined, secretValue: key => secrets.get(key),
-    warn: (...args) => logs.push(args),
-    config: { mail: { fetch: async url => {
+  const home = teamHome()
+  const ctx = fakeContext({ services: { secretSources: {} } })
+  ctx.logger.warn = (...args) => logs.push(args)
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false, mail: { fetch: async url => {
       if (String(url).includes('well-known')) return json(AS)
       if (String(url).includes('/token')) return fail
         ? json({ error: 'invalid_grant' }, 400)
         : json({ access_token: 'google-access-private', token_type: 'Bearer' })
       return notFound()
-    } } },
-  }
-  const mail = install(rt, { secrets: { writeSecret: async (key, value) => secrets.set(key, value) } })
+    } } })
+  const writeSecret = (name, value) => rt.secretEndpoint('secret-set', { name, value, scope: [] })
+  const mail = install(rt, { secrets: { writeSecret } })
+  t.after(async () => {
+    await mail.dispose()
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true })
+  })
+  await rt.load()
+  await writeSecret(mailSecretName(address, 'REFRESH'), 'google-refresh-private')
   assert.equal(await mail._internals.refreshGoogle({ address }), true)
   fail = true
   assert.equal(await mail._internals.refreshGoogle({ address }), false)
@@ -1306,7 +1311,7 @@ test('gmail transport: search, read, draft, send, modify, trash, and one refresh
 
 test('mail_draft never creates a send card', async (t) => {
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => fakeSession() } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
@@ -1318,7 +1323,7 @@ test('mail_draft never creates a send card', async (t) => {
 
 test('mail_send refuses attachments outside the working folder', async (t) => {
   const home = teamHome()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => fakeSession() } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()

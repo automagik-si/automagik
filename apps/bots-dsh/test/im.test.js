@@ -67,11 +67,11 @@ const TEAM = () => ({
   revision: 0,
 })
 
-async function start({ platform = 'telegram', adapter, seed, prepare } = {}) {
+async function start({ platform = 'telegram', adapter, seed, prepare, vault = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-im-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(seed ?? TEAM()))
   prepare?.(home)
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: vault ? { secretSources: { status: async () => ({ state: 'unlocked' }) } } : {} })
   const prompts = []
   const agents = new Map()
   const agentOf = id => {
@@ -139,7 +139,7 @@ const gm = (s, senderId, text, { mentioned = true, chat = { key: 'g1', kind: 'gr
 })
 
 test('two concurrent syncs start exactly one adapter', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   await add(s)
   const conn = Object.values(s.rt.state.im.connections)[0]
@@ -156,7 +156,7 @@ test('two concurrent syncs start exactly one adapter', async (t) => {
 })
 
 test('im-update applies only the fields it is given and keeps the rest', async (t) => {
-  const s = await start({ platform: 'feishu', adapter: fakeAdapter() })
+  const s = await start({ vault: true, platform: 'feishu', adapter: fakeAdapter() })
   t.after(s.stop)
   const conn = await add(s, { domain: 'lark', appId: 'app-1', appSecret: 'sec-1' })
   const one = s.rt.state.im.connections[conn.id]
@@ -171,7 +171,7 @@ test('im-update applies only the fields it is given and keeps the rest', async (
 })
 
 test('unpaired DM asks once, allow pairs it, next message prompts the Bot', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   await add(s)
   const [one] = Object.values(s.rt.state.im.connections)
@@ -195,7 +195,7 @@ test('unpaired DM asks once, allow pairs it, next message prompts the Bot', asyn
 })
 
 test('LA-4 forwarded and unverifiable IM cannot enable request Auto', async t => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   await add(s)
   const [conn] = Object.values(s.rt.state.im.connections)
@@ -216,7 +216,7 @@ test('LA-4 forwarded and unverifiable IM cannot enable request Auto', async t =>
 })
 
 test('unbound group mention replies unbound and records the chat; binding routes mentions', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
@@ -238,7 +238,7 @@ test('unbound group mention replies unbound and records the chat; binding routes
 })
 
 test('outbound: assistant text and member lines go out; hidden turns, user and system lines do not', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -282,7 +282,7 @@ test('IM user messages are tagged by seq for the current part; a part that is no
 })
 
 test('question card: buttons answer it, a stranger press is ignored, settled elsewhere edits the card', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -314,7 +314,7 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
 })
 
 test('a settled card leaves the runtime file once its source is gone; an open one stays', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -335,7 +335,7 @@ test('a settled card leaves the runtime file once its source is gone; an open on
 })
 
 test('numbered reply answers the newest open card on a no-button platform', async (t) => {
-  const s = await start({ platform: 'dingtalk', adapter: fakeAdapter({ buttons: false }) })
+  const s = await start({ vault: true, platform: 'dingtalk', adapter: fakeAdapter({ buttons: false }) })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -353,7 +353,7 @@ test('numbered reply answers the newest open card on a no-button platform', asyn
 })
 
 test('a bare number answers the newest card, which can be an approval after a question', async (t) => {
-  const s = await start({ platform: 'dingtalk', adapter: fakeAdapter({ buttons: false }) })
+  const s = await start({ vault: true, platform: 'dingtalk', adapter: fakeAdapter({ buttons: false }) })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -373,7 +373,7 @@ test('a bare number answers the newest card, which can be an approval after a qu
 })
 
 test('an out-of-range or stale-card number goes to the Bot as a normal message', async (t) => {
-  const s = await start({ platform: 'dingtalk', adapter: fakeAdapter({ buttons: false }) })
+  const s = await start({ vault: true, platform: 'dingtalk', adapter: fakeAdapter({ buttons: false }) })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -398,7 +398,7 @@ test('an out-of-range or stale-card number goes to the Bot as a normal message',
 })
 
 test('own-chat approval races DSH: IM allow resolves and withdraws the card; late press gets the stale text', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -428,7 +428,7 @@ test('own-chat approval races DSH: IM allow resolves and withdraws the card; lat
 })
 
 test('an active IM connection sends and stores only the placeholder for a credential approval', async t => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'U1', at: 1 })
@@ -481,7 +481,7 @@ test('an active IM connection sends and stores only the placeholder for a creden
 })
 
 test('an approval button answers its own card, not the newest one in the chat', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -507,7 +507,7 @@ test('an approval button answers its own card, not the newest one in the chat', 
 })
 
 test('a button for a card this chat was never sent gets the stale text and answers nothing', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -533,7 +533,7 @@ test('a question button answers its own question even when a newer one has the s
   // Bot a asks from its current chat and from an earlier part: both cards reach dm-u1.
   const seed = TEAM()
   seed.bots.a.segments = [{ sessionId: 'a-old' }]
-  const s = await start({ seed })
+  const s = await start({ vault: true, seed })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -565,7 +565,7 @@ test('DSH answering first settles the race; the original signal aborting cancels
 })
 
 test('a pending secret request sends text without buttons', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -582,7 +582,7 @@ test('a pending secret request sends text without buttons', async (t) => {
 })
 
 test('a read-only host runs no adapter; becoming writable starts it', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   assert.ok(s.fake.handlers !== null)
@@ -597,7 +597,7 @@ test('a read-only host runs no adapter; becoming writable starts it', async (t) 
 })
 
 test('/stop calls rt.stopChat for a Bot target', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -613,7 +613,7 @@ test('/stop calls rt.stopChat for a Bot target', async (t) => {
 })
 
 test('im-add keeps secrets out of state, im-remove deletes them and the runtime file', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -634,7 +634,7 @@ test('im-add keeps secrets out of state, im-remove deletes them and the runtime 
 })
 
 test('a deleted Bot target gets the unbound reply', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -648,7 +648,7 @@ test('a deleted Bot target gets the unbound reply', async (t) => {
 })
 
 test('a permanent send error shows in the status and is not retried; a network error resends in order', async (t) => {
-  const s = await start()
+  const s = await start({ vault: true })
   t.after(s.stop)
   const conn = await add(s)
   const one = s.rt.state.im.connections[conn.id]
@@ -672,7 +672,7 @@ test('a permanent send error shows in the status and is not retried; a network e
 })
 
 test('a weixin QR login creates the connection paired with the scanning owner', async (t) => {
-  const s = await start({ platform: 'weixin', adapter: {
+  const s = await start({ vault: true, platform: 'weixin', adapter: {
     ...fakeAdapter(),
     id: 'weixin',
     async loginStart() { return { loginId: 'l1', qr: 'weixin://qr/abc', expiresAt: Date.now() + 60_000 } },
@@ -704,7 +704,7 @@ test('a weixin QR login creates the connection paired with the scanning owner', 
 })
 
 test('a platform status error is redacted of the stored secret', async (t) => {
-  const s = await start({ adapter: (() => {
+  const s = await start({ vault: true, adapter: (() => {
     const adapter = fakeAdapter()
     const connect = adapter.connect
     adapter.connect = (fields, env, handlers) => {
@@ -811,7 +811,7 @@ const settleOwnChat = async s => {
 }
 
 test('rfc0039 D3b [P] IM1 the immediate edit says withdrawn on every connection', async t => {
-  const s = await start({ seed: groupTeam() })
+  const s = await start({ vault: true, seed: groupTeam() })
   t.after(s.stop)
   await bind(s, await add(s), 'g1')
   await bind(s, await add(s, { token: 'tok-two' }), 'g2')
@@ -837,7 +837,7 @@ test('rfc0039 D3b [P] IM1 the immediate edit says withdrawn on every connection'
 
 test('rfc0039 D3b [P] IM2 a copy sent after the sweep is edited withdrawn by its sender', async t => {
   const sending = pendingSend()
-  const s = await start({ seed: groupTeam(), adapter: sending.adapter })
+  const s = await start({ vault: true, seed: groupTeam(), adapter: sending.adapter })
   t.after(s.stop)
   const conn = await add(s)
   await bind(s, conn, 'g1')
@@ -867,7 +867,7 @@ test('rfc0039 D3b [P] IM2 a copy sent after the sweep is edited withdrawn by its
 test('rfc0039 D3b [P] IM3 a bodyless withdrawn copy is edited withdrawn', async t => {
   const conn = savedConnection(true, { g1: { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 } })
   const seed = { ...TEAM(), im: { connections: { [conn.id]: conn } } }
-  const s = await start({ seed, prepare(home) {
+  const s = await start({ vault: true, seed, prepare(home) {
     mkdirSync(join(home, 'im'))
     writeFileSync(join(home, 'im', `${conn.id}.json`), JSON.stringify({ cards: {
       'a:gone': [{ chatKey: 'g1', messageId: 41, answer: 'withdrawn', withdrawn: true }],
@@ -886,7 +886,7 @@ test('rfc0039 D3b [P] IM3 a bodyless withdrawn copy is edited withdrawn', async 
 
 test('rfc0039 D3b [C] IM4 task and own-chat cards still end answered', async t => {
   const task = { title: 'Fix', from: 'a', status: 'working', at: 1 }
-  const s = await start({ seed: { ...TEAM(), tasks: { t1: task } } })
+  const s = await start({ vault: true, seed: { ...TEAM(), tasks: { t1: task } } })
   t.after(s.stop)
   const conn = await add(s)
   s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'U1', at: 1 })
@@ -911,7 +911,7 @@ test('rfc0039 D3b [C] IM4 task and own-chat cards still end answered', async t =
 })
 
 test('rfc0039 D3b [C] IM5 a group card DSH cancels still ends answered', async t => {
-  const s = await start({ seed: groupTeam() })
+  const s = await start({ vault: true, seed: groupTeam() })
   t.after(s.stop)
   await bind(s, await add(s), 'g1')
   const abort = new AbortController()
@@ -931,7 +931,7 @@ test('rfc0039 D3b [P] IM6 the sweep gives a delivered copy the withdrawn wording
     const slow = savedConnection(false)
     const seed = { ...groupTeam(), im: { connections: { [slow.id]: slow } } }
     let fifo
-    const s = await start({ seed, prepare(home) {
+    const s = await start({ vault: true, seed, prepare(home) {
       mkdirSync(join(home, 'im'))
       fifo = join(home, 'im', `${slow.id}.json`)
       execFileSync('mkfifo', [fifo], { stdio: 'inherit' })
@@ -967,7 +967,7 @@ test('rfc0039 D3b [P] IM6 the sweep gives a delivered copy the withdrawn wording
   })
 
 test('rfc0039 D3b [P] IM7 the withdrawn word in every IM locale', async t => {
-  const s = await start({ seed: groupTeam() })
+  const s = await start({ vault: true, seed: groupTeam() })
   t.after(s.stop)
   await bind(s, await add(s), 'g1')
   const language = s.rt.uiLanguage
@@ -997,7 +997,7 @@ test('rfc0039 D3b [P] IM7 the withdrawn word in every IM locale', async t => {
 
 test('rfc0039 D3b [P] IM8 a late id from a replaced runner is never edited through its replacement', async t => {
   const sending = pendingSend()
-  const s = await start({ seed: groupTeam(), adapter: sending.adapter })
+  const s = await start({ vault: true, seed: groupTeam(), adapter: sending.adapter })
   t.after(s.stop)
   const conn = await add(s)
   await bind(s, conn, 'g1')
@@ -1031,7 +1031,7 @@ test('rfc0039 D3b [P] IM8 a late id from a replaced runner is never edited throu
 
 test('rfc0039 D4 I1 grant events neither edit a held IM card nor send a replay card [P]',
   async t => {
-    const s = await start()
+    const s = await start({ vault: true })
     t.after(s.stop)
     const conn = await add(s)
     s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'U1', at: 1 })

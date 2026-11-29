@@ -297,7 +297,7 @@ test('shell shadow: a native promoted after detach injects only with output', as
 test('shell shadow: a saved secret in the output is replaced in every notice', async () => {
   const value = `sample-${'Zx9'.repeat(8)}`
   const flow = async (settle, kind, status = 'idle') => {
-    const { emit, stop, rt, agent, calls, shadowOf } = await start({ services: { jobs: jobsService(jobId => ({
+    const { emit, stop, rt, agent, calls, shadowOf } = await start({ services: { secretSources: {}, jobs: jobsService(jobId => ({
       job: { id: jobId, status: 'running', output: { spillPaths: [] } }, lossy: false, chunks: [{ text: 'starting', channel: 'stdout' }],
     })) } })
     await rt.secretEndpoint('secret-set', { name: 'SAMPLE_TOKEN', value, scope: [] })

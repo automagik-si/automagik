@@ -43,13 +43,13 @@ const createReply = JSON.stringify({
 })
 const noneReply = JSON.stringify({ action: 'none', reason: 'This work taught nothing reusable.' })
 
-function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-learning-')), replies = [], config = {}, history = {}, seed = TEAM, learningSeed = {} } = {}) {
+function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-learning-')), replies = [], config = {}, history = {}, seed = TEAM, learningSeed = {}, vault = false } = {}) {
   if (!existsSync(join(home, 'state.json'))) writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
   if (Object.keys(learningSeed).length > 0) {
     mkdirSync(join(home, 'learning'), { recursive: true })
     writeFileSync(join(home, 'learning', 'state.json'), JSON.stringify(learningSeed))
   }
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: vault ? { secretSources: { status: async () => ({ state: 'unlocked' }) } } : {} })
   const requests = []
   Object.assign(ctx, {
     llm: {
@@ -269,6 +269,7 @@ test('saving a secret during skill approval cannot publish or settle a scrubbed 
     const value = 'new-skill-fixture-phrase'
     const reply = { ...JSON.parse(createReply), [afterSave ? 'why' : 'content']: `Review the ${value}.` }
     const runtime = await startRuntime({
+      vault: true,
       replies: [JSON.stringify(reply)],
       config: { learningTimes: { tickMs: 100_000 } },
     })
@@ -571,6 +572,7 @@ test('a failed AGENTS model call keeps its folder work for the next pass with cr
   const keyLine = `User: Key ${'x'.repeat(20)} ${key}`
   const secretLine = `User: Another saved value: ${secret}`
   const runtime = await startRuntime({
+    vault: true,
     seed,
     replies: [createReply, new Error('AGENTS model failed')],
     config,
@@ -609,7 +611,7 @@ test('a failed AGENTS model call keeps its folder work for the next pass with cr
   assert.ok(!secretRecord.text.includes(secret))
   legacy.agentsPending[folderKey].records.push({ ...secretRecord, order: 3, text: `User: Save ${secret}` })
   writeFileSync(runtime.learningPath, JSON.stringify(legacy))
-  reloaded = await startRuntime({ home: runtime.home, replies: [agentsEdit], config })
+  reloaded = await startRuntime({ vault: true, home: runtime.home, replies: [agentsEdit], config })
   assert.deepEqual(reloaded.learningState().agentsPending[folderKey].records.map(item => item.text), ['User: Keep the same folder work', 'User: [hidden]'])
   assertSafe(reloaded, [])
   await reloaded.rt.learningRun()
@@ -627,6 +629,7 @@ test('saving a secret scrubs queued folder work before the next review in the sa
   seed.bots.b2.workDir = folder
   const secret = 'newly-saved-fixture-37'
   const runtime = await startRuntime({
+    vault: true,
     seed, replies: [noneReply, new Error('review later'), agentsEdit],
     config: { learningTimes: { tickMs: 100_000, userLineMax: 55 } },
   })
@@ -658,6 +661,7 @@ test('saving a secret scrubs an unopened learning file and retries a failed clea
     const folder = realpathSync(projectFolder(t))
     const value = 'new-learning-fixture-phrase'
     const runtime = start({
+      vault: true,
       learningSeed: {
         agentsPending: {
           [folder]: { botId: 'b2', records: [
@@ -694,6 +698,7 @@ test('a learning file read failure is reported on secret save and retried on the
   const folder = realpathSync(projectFolder(t))
   const value = 'new-learning-fixture-phrase'
   const runtime = start({
+    vault: true,
     learningSeed: { agentsPending: { [folder]: { botId: 'b2', records: [
       { text: `User: Use ${value}`, order: 0 },
       { text: 'User: Keep the public work.', order: 1 },
@@ -747,7 +752,7 @@ test('restart removes sensitive learning cards and decline edits and regenerates
   const secret = 'stored-restart-fixture-37'
   const key = 'sk-examplefixture1234567890'
   const config = { learningTimes: { tickMs: 100_000 } }
-  const runtime = await startRuntime({ seed, config })
+  const runtime = await startRuntime({ vault: true, seed, config })
   let reloaded
   t.after(() => (reloaded ?? runtime).stop())
   assert.equal((await runtime.call('secret-set', { name: 'LEARNING_TEST', value: secret })).ok, true)
@@ -769,7 +774,7 @@ test('restart removes sensitive learning cards and decline edits and regenerates
     ],
     agentsPending: { [folder]: { botId: 'b2', records: [{ botId: 'b2', text: 'User: Current public work', order: 0 }] } },
   }
-  reloaded = start({ home: runtime.home, learningSeed, replies: [agentsEdit], config })
+  reloaded = start({ vault: true, home: runtime.home, learningSeed, replies: [agentsEdit], config })
   const { value } = await reloaded.call('state')
   for (const text of [JSON.stringify(value), readFileSync(reloaded.learningPath, 'utf8')]) {
     assert.equal(text.includes(secret), false)
@@ -1404,6 +1409,7 @@ test('an update approval fails if the learned skill description alone changed', 
 test('a saved secret in a proposed skill is not shown as a proposal', async t => {
   const secretValue = 'saved-secret-value-37'
   const runtime = await startRuntime({
+    vault: true,
     replies: [JSON.stringify({
       action: 'create',
       name: 'release-checks',
@@ -1435,6 +1441,7 @@ test('fresh skill cards reject credentials in all retained skill text', async t 
       seed.capabilities.items[skill.name] = { ...skill, kind: 'skill', content: previous, createdBy: 'b2' }
     }
     const runtime = await startRuntime({
+      vault: value !== undefined,
       seed, replies: [JSON.stringify(reply)], learningSeed: { learned: previous ? { b2: [skill.name] } : {} },
       config: { learningTimes: { tickMs: 100_000 } },
     })
@@ -1456,7 +1463,7 @@ test('an AGENTS edit containing a saved secret is not shown as a proposal', asyn
     action: 'edit',
     edits: [{ op: 'add', after: '- Existing rule', text: `- Use ${secretValue}.`, why: 'The user corrected this repeatedly.' }],
   })
-  const runtime = await startRuntime({ seed, replies: [noneReply, reply], config: { learningTimes: { tickMs: 100_000 } } })
+  const runtime = await startRuntime({ vault: true, seed, replies: [noneReply, reply], config: { learningTimes: { tickMs: 100_000 } } })
   t.after(() => runtime.stop())
   await runtime.call('secret-set', { name: 'AGENTS_TEST', value: secretValue })
   await finishTurn(runtime.ctx)
@@ -1474,7 +1481,7 @@ test('a credential-bearing AGENTS baseline never reaches a review or learning st
     const folder = projectFolder(t, { agents: baseline })
     const seed = structuredClone(TEAM)
     seed.bots.b2.workDir = folder
-    const runtime = await startRuntime({ seed, replies: [noneReply, agentsEdit], config: { learningTimes: { tickMs: 100_000 } } })
+    const runtime = await startRuntime({ vault: true, seed, replies: [noneReply, agentsEdit], config: { learningTimes: { tickMs: 100_000 } } })
     t.after(() => runtime.stop())
     assert.equal((await runtime.call('secret-set', { name: 'AGENTS_TEST', value: secret })).ok, true)
     await finishTurn(runtime.ctx)
@@ -1534,7 +1541,7 @@ test('AGENTS review rejects a saved secret in an edit field that does not affect
   seed.bots.b2.workDir = folder
   const reply = JSON.parse(agentsEdit)
   reply.edits[0].old = secret
-  const runtime = await startRuntime({ seed, replies: [noneReply, JSON.stringify(reply)], config: { learningTimes: { tickMs: 100_000 } } })
+  const runtime = await startRuntime({ vault: true, seed, replies: [noneReply, JSON.stringify(reply)], config: { learningTimes: { tickMs: 100_000 } } })
   t.after(() => runtime.stop())
   assert.equal((await runtime.call('secret-set', { name: 'AGENTS_TEST', value: secret })).ok, true)
   await finishTurn(runtime.ctx)
@@ -1606,6 +1613,7 @@ test('learning rebuilds its skill request when a secret is saved before retry or
     const value = 'newly-saved-retry-fixture'
     const first = Promise.withResolvers()
     const runtime = await startRuntime({
+      vault: true,
       replies: [first.promise, createReply],
       config: { learningTimes: { tickMs: 100_000 }, llmRetryBackoff: { initialDelayMs: 1, maxDelayMs: 5 } },
     })

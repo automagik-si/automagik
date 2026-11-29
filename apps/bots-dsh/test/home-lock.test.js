@@ -124,8 +124,8 @@ const TEAM = {
 }
 
 let rt
-function start(t, home) {
-  const ctx = fakeContext()
+function start(t, home, { vault = false } = {}) {
+  const ctx = fakeContext({ services: vault ? { secretSources: { status: async () => ({ state: 'unlocked' }) } } : {} })
   let route
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => {
@@ -179,7 +179,7 @@ test('a reading host follows the other host\'s keys, never writes them, and keep
   }
   writeKeys([key('FIRST_KEY', 'first-value-1')], 7)
   writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other' }))
-  const call = start(t, home)
+  const call = start(t, home, { vault: true })
   const names = async () => (await call('state', {})).value.secrets.map(secret => secret.name)
 
   assert.deepEqual(await names(), ['FIRST_KEY'])
