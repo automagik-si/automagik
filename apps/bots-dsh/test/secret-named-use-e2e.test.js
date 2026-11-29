@@ -13,6 +13,13 @@ import { createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 import { namedVaultUse, needsName } from './fixtures/named-vault-use.mjs'
 import { captureWaterfall } from './support/capture-waterfall.js'
+import { verifyJobOutput } from './fixtures/secret-job-output.mjs'
+
+for (const shell of ['bash', 'pwsh']) {
+  test(`the ${shell} job masks both streams through final drain and later job_output`, { timeout: 15_000 }, async t => {
+    await verifyJobOutput(t, shell)
+  })
+}
 
 const main = 'fixture-main'
 const other = 'fixture-other'
