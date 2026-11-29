@@ -276,6 +276,62 @@ test('a deleted key is gone before its store file changes', async (t) => {
   }
 })
 
+function holdFirstStoreOpen(t, home) {
+  const prefix = `${join(home, STORE_FILE)}.`
+  const { promise: staging, resolve: startStaging } = Promise.withResolvers()
+  const { promise: stagingAllowed, resolve: allowStaging } = Promise.withResolvers()
+  const open = fsPromises.open
+  let held = false
+  const mock = t.mock.method(fsPromises, 'open', async (file, ...args) => {
+    if (!held && typeof file === 'string' && file.startsWith(prefix) && file.endsWith('.tmp')) {
+      held = true
+      startStaging(true)
+      await stagingAllowed
+    }
+    return open(file, ...args)
+  })
+  syncBuiltinESMExports()
+  return {
+    staging, allowStaging,
+    restore() {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    },
+  }
+}
+
+test('a host that loses the lock during its store write stops serving the keys it held', async t => {
+  // On 822e40475 the deleted value and its availability survive lock loss, and OTHER_KEY stays usable.
+  const home = makeHome()
+  const { rt } = await setup(t, { home })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await rt.deleteSecretIfUnchanged('ABSENT_KEY', '')
+
+  const publication = holdFirstStoreOpen(t, home)
+  const saving = rt.settingsSecretEndpoint('secret-set', {
+    name: 'THIRD_KEY', value: 'third-person-key-88a3-value', scope: [], store: rt.secretStoreView(),
+  })
+  let lock
+  try {
+    assert.equal(await Promise.race([publication.staging, saving.then(() => false)]), true)
+    assert.equal(rt.secretValue('PERSON_KEY'), KEY)
+    lock = t.mock.method(rt, 'holdsLock', () => false)
+    const successor = createSecretStore(home, { canWrite() {}, service: () => undefined })
+    await successor.remove(successor.snapshot(), new Set(['PERSON_KEY']))
+    assert.equal(rt.secretValue('PERSON_KEY'), undefined)
+    assert.equal(rt.capabilitySecretAvailable('PERSON_KEY'), false)
+    assert.equal(rt.secretValue('OTHER_KEY'), undefined)
+    publication.allowStaging()
+    await assert.rejects(saving)
+    assert.equal(rt.secretValue('PERSON_KEY'), undefined)
+  } finally {
+    publication.allowStaging()
+    await Promise.allSettled([saving])
+    lock?.mock.restore()
+    publication.restore()
+  }
+})
+
 test('a save that fails verification is still refused', async (t) => {
   // On 4064a3566 the old value assertion fails while cleanup is held. The verification refusal still passes.
   const { home, rt } = await setupPublication(t)

@@ -849,6 +849,7 @@ export function install(rt) {
     valuesAvailable: () => sourcesPresent,
     writeAttachment: requireVault,
     vaultSignal: () => vaultAttachment?.signal,
+    onSwitch: switchToConfirmed,
     canWrite() {
       const reader = rt.readOnly()
       if (stopped || reader !== undefined || !rt.holdsLock()) throw refusal(reader ?? 'This host cannot save the Bot team.')
@@ -1117,9 +1118,20 @@ export function install(rt) {
     return loaded
   }
 
+  function switchToConfirmed() {
+    try { refreshSecrets(true) } catch (error) { rt.warn('ds-bot: secrets refresh after a store write failed (%s)', reason(error)) }
+  }
+
+  // While this host publishes a store write it still has authority for, readers keep the
+  // state of the last confirmed write; the store switches it when the write ends.
+  function holdingConfirmed() {
+    return loaded !== null && sourcesPresent && !stopped && storage.publishing()
+      && rt.readOnly() === undefined && rt.holdsLock()
+  }
   function refreshSecrets(force = false) {
+    if (holdingConfirmed()) return
     let base
-    try { base = storage.readerSnapshot() } catch {}
+    try { base = storage.snapshot() } catch {}
     const first = readSourceFile()
     if (force || loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
       || sourcesBroken || !sameSourceFile(sourcesSnapshot, first) || base?.stamp !== storeState?.stamp
@@ -1280,6 +1292,7 @@ export function install(rt) {
     const withheld = new Set(legacyDeletes(base.journal).map(entry => entry.name))
     const draft = inventory ? mergeLegacy(inventory, opened.rows, opened.unavailable, withheld)
       : { rows: opened.rows, remaining: [], decisions: new Map() }
+    draft.rows = new Map([...draft.rows].map(([name, row]) => [name, { ...row }]))
     applyLocalRestrictions(draft.rows, base)
     return { check, inventory, ...draft }
   }
@@ -2728,7 +2741,7 @@ export function install(rt) {
           await service.lock({ provider })
           storage.check(base, check)
           if (!base.journal.signout?.[secretsManager]?.pending) {
-            const record = await storage.connection(base, secretsManager, check)
+            const record = storage.trusted(base) ? await storage.connection(base, secretsManager, check) : undefined
             const connection = record?.value.migrated?.connection ?? managerLabel()
             const legacy = record?.value.migrated ?? await service.legacyToken?.({ connection, signal })
             const inspect = legacy?.ok !== true && legacy?.expect === undefined

@@ -2,6 +2,7 @@ import { installFakeShellExecutable } from './fixtures/named-vault-use.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fsSync, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -589,6 +590,99 @@ test('legacy-delete-withheld-until-verified-cleanup', async t => {
   assert.equal(owner.rt.secretValue(legacyOnly) === undefined, true)
   restoreLegacy()
   assert.equal((await owner.call('secret-delete', { name: legacyOnly, store: await owner.proof() })).ok, true)
+})
+
+function holdLegacyReplacementCleanup(t, home) {
+  const { promise: cleaning, resolve: startCleanup } = Promise.withResolvers()
+  const { promise: cleanupAllowed, resolve: allowCleanup } = Promise.withResolvers()
+  const prefix = join(home, 'secrets.json.')
+  const unlink = fsPromises.unlink
+  let held = false
+  const cleanup = t.mock.method(fsPromises, 'unlink', async file => {
+    if (!held && typeof file === 'string' && file.startsWith(prefix) && file.endsWith('.tmp')) {
+      held = true
+      startCleanup(true)
+      await cleanupAllowed
+    }
+    return unlink(file)
+  })
+  syncBuiltinESMExports()
+  return {
+    cleaning, allowCleanup,
+    restore() {
+      cleanup.mock.restore()
+      syncBuiltinESMExports()
+    },
+  }
+}
+
+test('resolving an interrupted legacy deletion keeps its old value masked until the save is confirmed', async t => {
+  // On 822e40475 the in-window diagnostic-mask and model-field redaction assertions fail.
+  const { home, start } = teamFixture(t)
+  const fixture = provider('file')
+  const writer = await start(fixture.service)
+  const name = 'LEGACY_DELETE'
+  const legacyPath = join(home, 'secrets.json')
+  const storePath = join(home, 'secret-store.json')
+  const pendingPath = join(home, 'secret-store-pending.json')
+  await writer.rt.secretEndpoint('secret-set', { name, value: canary(), scope: [] })
+  const at = JSON.parse(readFileSync(storePath, 'utf8')).items[name].updatedAt
+  writeFileSync(legacyPath, JSON.stringify({ version: 1, secrets: [
+    { ...row(name, canary(), at, [main]), session: 'fixture-session' },
+  ] }), { mode: 0o600 })
+  separateWriterPid(t, home)
+  const warm = await start(fixture.service)
+  assert.equal(warm.rt.holdsLock(), false)
+  assert.equal((await warm.view()).secretSources.store.conflicts.includes(name), true)
+
+  const restore = failFileOp(t, 'unlinkSync', legacyPath, ([path]) => path)
+  const deletion = await writer.call('secret-delete', { name, store: await writer.proof() })
+  assert.equal(deletion.ok, false)
+  assert.match(deletion.error.message, /Not saved; it applies until the app restarts/)
+  assert.equal(existsSync(storePath), false, 'the last sealed row and its document were removed')
+  assert.equal(existsSync(legacyPath), true, 'interruption hit the legacy cleanup boundary')
+  assert.equal(JSON.parse(readFileSync(pendingPath, 'utf8')).entries.some(entry => entry.kind === 'legacy-delete' && entry.name === name), true)
+  const restarted = await start(fixture.service)
+  for (const reader of [warm, restarted]) {
+    assert.equal(reader.rt.secretValue(name) === undefined, true)
+    assert.equal(await reader.receives(main, name, undefined), true)
+    assert.equal(reader.rt.capabilitySecretAvailable(name), false)
+    assert.equal(reader.rt.secretsView().some(row => row.name === name && row.session === 'fixture-session'), false)
+  }
+
+  await restarted.close()
+  await warm.close()
+  await writer.close()
+  restore()
+  const changed = canary()
+  writeFileSync(legacyPath, JSON.stringify({ version: 1, secrets: [row(name, changed, at + 1, [main])] }), { mode: 0o600 })
+  const owner = await start(fixture.service)
+  assert.equal((await owner.view()).secretSources.store.conflicts.includes(name), true)
+  assert.equal(owner.rt.secretValue(name) === undefined, true)
+
+  assert.equal(owner.rt.connectorDiagnosticRedactor()(changed), '[secret:LEGACY_DELETE]')
+  const successor = canary()
+  const store = await owner.proof()
+  const publication = holdLegacyReplacementCleanup(t, home)
+  const setting = owner.call('secret-set', { name, value: successor, store })
+  try {
+    assert.equal(await Promise.race([publication.cleaning, setting.then(() => false)]), true)
+    assert.deepEqual(JSON.parse(readFileSync(legacyPath, 'utf8')).secrets, [])
+    assert.equal(owner.rt.secretStorePublishing(), true)
+    assert.equal(owner.rt.capabilitySecretAvailable(name), false)
+    assert.equal(owner.rt.connectorDiagnosticRedactor()?.(changed), '[secret:LEGACY_DELETE]')
+    const messages = [{ role: 'user', content: [{ type: 'text', text: changed }] }]
+    assert.equal(JSON.stringify(owner.rt.redactModelFields({ messages })).includes(changed), false)
+    assert.equal(owner.rt.secretValue(name), undefined)
+    publication.allowCleanup()
+    assert.equal((await setting).ok, true)
+    assert.equal(owner.rt.secretValue(name) === successor, true)
+    assert.equal(owner.rt.connectorDiagnosticRedactor()(successor), '[secret:LEGACY_DELETE]')
+  } finally {
+    publication.allowCleanup()
+    await Promise.allSettled([setting])
+    publication.restore()
+  }
 })
 
 test('settings-metadata-and-conflict-consent', async t => {

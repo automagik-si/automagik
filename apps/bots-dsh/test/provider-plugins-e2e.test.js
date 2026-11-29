@@ -2,10 +2,11 @@ import { installFakeShellExecutable } from './fixtures/named-vault-use.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { registerHooks } from 'node:module'
+import { registerHooks, syncBuiltinESMExports } from 'node:module'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
@@ -41,8 +42,39 @@ const state = {
   },
 }
 
-for (const provider of ['bitwarden', 'bitwarden-secrets']) {
-  test(provider + ' can connect, import, refresh, withdraw and re-import without inheriting access', async t => {
+function holdStoreCleanup(t, storeFile) {
+  const prefix = storeFile + '.'
+  const { promise: cleaning, resolve: startCleanup } = Promise.withResolvers()
+  const { promise: cleanupAllowed, resolve: allowCleanup } = Promise.withResolvers()
+  const unlink = fsPromises.unlink
+  let held = false
+  const mock = t.mock.method(fsPromises, 'unlink', async file => {
+    if (!held && typeof file === 'string' && file.startsWith(prefix) && file.endsWith('.tmp')) {
+      held = true
+      startCleanup(true)
+      await cleanupAllowed
+    }
+    return unlink(file)
+  })
+  syncBuiltinESMExports()
+  return {
+    cleaning, allowCleanup,
+    restore() {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    },
+  }
+}
+
+for (const { provider, unverifiedSignout = false } of [
+  { provider: 'bitwarden' },
+  { provider: 'bitwarden-secrets' },
+  { provider: 'bitwarden-secrets', unverifiedSignout: true },
+]) {
+  const name = unverifiedSignout
+    ? 'signing out works on a store whose last write could not be confirmed, and never uses its credential'
+    : provider + ' can connect, import, refresh, withdraw and re-import without inheriting access'
+  test(name, async t => {
     const root = mkdtempSync(join(tmpdir(), 'provider-e2e-'))
     const home = join(root, 'team')
     const appHome = join(root, 'app')
@@ -124,7 +156,19 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
     keychain.present = async id => ({ ok: true, present: keychain.entries.has(id) })
     coreCtx.provide('profileContext', { dir: home })
     await coreCtx.plugin({ apply: ctx => core.apply(ctx, {}, { keychain }) })
-    const service = coreCtx.get('secretSources')
+    const coreService = coreCtx.get('secretSources')
+    let credentialCalls
+    let service = coreService
+    if (unverifiedSignout) {
+      const spies = Object.fromEntries(['activate', 'legacyToken', 'retireLegacyToken', 'signout'].map(method => [method, {
+        value: (...args) => {
+          credentialCalls?.push({ method, args })
+          return coreService[method](...args)
+        },
+      }]))
+      // Use a file-backed store so refused key edits give the store's read error.
+      service = Object.create(coreService, { ...spies, storeKey: { value: async () => ({ ok: false, code: 'keychain' }) } })
+    }
     const legacyItem = keychainIdentity(coreCtx).item('bitwarden-secrets')
     const lookup = keychain.lookup
     let inspectionFailed = false
@@ -246,6 +290,46 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
     assert.equal(login.ok, true, 'local connection succeeds through the real dispatcher')
     assert.equal(login.cache, 'no-store')
     assert.equal(calls, managed ? 2 : 1)
+    const storeFile = join(home, 'secret-store.json')
+    if (unverifiedSignout) {
+      const save = async name => call('secret-set', { name, value: synthetic(), store: await reviewed() })
+      assert.equal((await save('KEPT_KEY')).ok, true)
+      const previous = readFileSync(storeFile)
+      const cleanup = holdStoreCleanup(t, storeFile)
+      const saving = save('REFUSED_KEY')
+      try {
+        assert.equal(await Promise.race([cleanup.cleaning, saving.then(() => false)]), true)
+        assert.notEqual(digest(readFileSync(storeFile)), digest(previous))
+        writeFileSync(storeFile, previous)
+        cleanup.allowCleanup()
+        const failed = await saving
+        assert.equal(failed.ok, false)
+        assert.match(failed.error.message, /could not be read/)
+      } finally {
+        cleanup.allowCleanup()
+        await Promise.allSettled([saving])
+        cleanup.restore()
+      }
+
+      credentialCalls = []
+      const checkout = t.mock.method(service.bitwardenStorage, 'checkout')
+      const unlocked = await call('vault-unlock', { provider })
+      assert.equal(unlocked.ok, false)
+      assert.match(unlocked.error.message, /could not be read/)
+      const legacy = { v: 1, token: fakeToken(), server: 'us' }
+      keychain.entries.set(legacyItem, Buffer.from(JSON.stringify(legacy)).toString('base64'))
+      const { credentialRevision } = (await call('vault-status', { provider })).value
+      const signedOut = await call('vault-signout', { provider, credentialRevision, store: await reviewed() })
+      assert.equal(signedOut.ok, true, signedOut.error?.message)
+      assert.equal(credentialCalls.some(({ args }) => JSON.stringify(args).includes(token)), false)
+      assert.deepEqual(credentialCalls.map(({ method }) => method), ['legacyToken', 'retireLegacyToken'])
+      assert.equal(JSON.parse(readFileSync(storeFile, 'utf8')).connections?.[provider], undefined)
+      assert.equal(checkout.mock.callCount(), 0)
+      const added = await save('NEW_KEY')
+      assert.equal(added.ok, false)
+      assert.match(added.error.message, /could not be read/)
+      return
+    }
     const pick = async () => {
       const body = { provider }
       if (managed) {
@@ -275,7 +359,6 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
     assert.equal(reads, readsBeforeImport, 'a duplicate name refuses the whole batch before provider reads')
     assert.equal((await choose(picked)).ok, true)
 
-    const storeFile = join(home, 'secret-store.json')
     const sealedAfterImport = digest(readFileSync(storeFile))
     const readsAfterImport = reads
     const conflicting = [{ ...firstChoice, name: 'NEW_NAME' }, { ...firstChoice, name: secondChoice.name }]

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
 import { copySourceId, createSecretStore, inventoryLegacy, mergeLegacy, STORE_FILE, STORE_IMPORT, STORE_KEY, STORE_PENDING } from '../src/host/secret-store.js'
+import { storeStamp } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 
 const name = 'SESSION_KEY'
@@ -256,6 +258,154 @@ test('a held update trial keeps the legacy secrets file until the update commits
   assert.equal(fs.existsSync(legacyPath), false)
   const store = writable(home)
   assert.equal(store.view(store.snapshot()).rows.get('LEGACY_KEY')?.value, value)
+})
+
+function holdStoreCleanup(t, home) {
+  const prefix = `${join(home, STORE_FILE)}.`
+  const { promise: cleaning, resolve: startCleanup } = Promise.withResolvers()
+  const { promise: cleanupAllowed, resolve: allowCleanup } = Promise.withResolvers()
+  const unlink = fsPromises.unlink
+  let held = false
+  const mock = t.mock.method(fsPromises, 'unlink', async file => {
+    if (!held && typeof file === 'string' && file.startsWith(prefix) && file.endsWith('.tmp')) {
+      held = true
+      startCleanup(true)
+      await cleanupAllowed
+    }
+    return unlink(file)
+  })
+  syncBuiltinESMExports()
+  return {
+    cleaning, allowCleanup,
+    restore() {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    },
+  }
+}
+
+test('a connection write that fails confirmation leaves an untrusted store', async t => {
+  // On 822e40475 the credential read and additive save resolve, and the row remains visible.
+  const home = homes(t)
+  const store = writable(home)
+  const provider = 'bitwarden-secrets'
+  const account = 'fixture-account'
+  await store.save(store.snapshot(), map([typed(canary())]))
+  await store.writeConnection(store.snapshot(), provider, { account, value: { token: 'first-token-fixture' }, updatedAt: 1 })
+  const path = join(home, STORE_FILE)
+  const previous = fs.readFileSync(path)
+  const publication = holdStoreCleanup(t, home)
+  const writing = store.writeConnection(store.snapshot(), provider, { account, value: { token: 'second-token-fixture' }, updatedAt: 2 })
+  try {
+    assert.equal(await Promise.race([publication.cleaning, writing.then(() => false)]), true)
+    fs.writeFileSync(path, previous)
+    publication.allowCleanup()
+    await assert.rejects(writing, /could not be read/)
+    await assert.rejects(store.connection(store.snapshot(), provider), /could not be read/)
+    assert.equal(store.view(store.snapshot()).rows.size, 0)
+    await assert.rejects(store.save(store.snapshot(), map([typed(canary())])), /could not be read/)
+    await store.writeConnection(store.snapshot(), provider, undefined)
+    assert.equal(store.view(store.snapshot()).rows.size, 0)
+    const stamp = storeStamp(path)
+    await store.maintain(store.snapshot())
+    assert.equal(storeStamp(path), stamp)
+  } finally {
+    publication.allowCleanup()
+    await Promise.allSettled([writing])
+    publication.restore()
+  }
+})
+
+async function heldLegacyUpdate(t) {
+  const home = homes(t)
+  const legacy = Buffer.from(JSON.stringify({ version: 1, secrets: [
+    { name: 'LEGACY_KEY', value: canary(), scope: [], createdAt: 1, updatedAt: 1 },
+  ] }))
+  const roster = JSON.parse(importRoster)
+  roster.bots['fixture-bot'] = { ...roster.bots.first, id: 'fixture-bot', sessionId: 'fixture-bot' }
+  fs.writeFileSync(join(home, 'state.json'), JSON.stringify(roster))
+  fs.writeFileSync(join(home, 'secrets.json'), legacy)
+  const ctx = fakeContext({ services: { secretSources: {} } })
+  const rt = createRuntime(ctx, { home, github: false })
+  rt.stateWriteProof = () => 'held'
+  t.after(() => { rt.dispose(); return ctx.dispose() })
+  await rt.load()
+  await rt.loadSecrets()
+  await rt.deleteSecretIfUnchanged('ABSENT_KEY', '')
+  assert.equal(fs.existsSync(join(home, STORE_FILE)), false)
+  const row = () => rt.secretsView().find(row => row.name === 'LEGACY_KEY')
+  const oldPurpose = row().purpose
+  const update = () => rt.settingsSecretEndpoint('secret-update', {
+    name: 'LEGACY_KEY', scope: ['fixture-bot'], purpose: 'Edited purpose', store: rt.secretStoreView(),
+  })
+  return { home, row, oldPurpose, update }
+}
+
+function holdStoreStaging(t, home) {
+  const prefix = `${join(home, STORE_FILE)}.`
+  const { promise: staging, resolve: startStaging } = Promise.withResolvers()
+  const { promise: stagingAllowed, resolve: allowStaging } = Promise.withResolvers()
+  const open = fsPromises.open
+  let held = false
+  const mock = t.mock.method(fsPromises, 'open', async (file, ...args) => {
+    if (!held && typeof file === 'string' && file.startsWith(prefix) && file.endsWith('.tmp')) {
+      held = true
+      startStaging(true)
+      await stagingAllowed
+    }
+    return open(file, ...args)
+  })
+  syncBuiltinESMExports()
+  return {
+    staging, allowStaging,
+    restore() {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    },
+  }
+}
+
+test('editing a legacy-only key changes what readers see only after the save is confirmed', async t => {
+  // On 822e40475 the scope and purpose already show the edit while staging is held.
+  const { home, row, oldPurpose, update } = await heldLegacyUpdate(t)
+  const publication = holdStoreStaging(t, home)
+  const editing = update()
+  try {
+    assert.equal(await Promise.race([publication.staging, editing.then(() => false)]), true)
+    assert.deepEqual(row().scope, [])
+    assert.equal(row().purpose, oldPurpose)
+    publication.allowStaging()
+    await editing
+    assert.deepEqual(row().scope, ['fixture-bot'])
+    assert.equal(row().purpose, 'Edited purpose')
+  } finally {
+    publication.allowStaging()
+    await Promise.allSettled([editing])
+    publication.restore()
+  }
+})
+
+test('editing a legacy-only key keeps its old scope and purpose when the store rename fails', async t => {
+  // On 822e40475 the scope and purpose still show the rejected edit.
+  const { home, row, oldPurpose, update } = await heldLegacyUpdate(t)
+  const target = join(home, STORE_FILE)
+  const rename = fs.renameSync
+  let failed = false
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!failed && to === target && from.startsWith(`${target}.`) && from.endsWith('.tmp')) {
+      failed = true
+      throw Object.assign(new Error('fixture rename failure'), { code: 'EIO' })
+    }
+    return rename(from, to)
+  })
+  try {
+    await assert.rejects(update())
+    assert.equal(failed, true)
+    assert.deepEqual(row().scope, [])
+    assert.equal(row().purpose, oldPurpose)
+  } finally {
+    mock.mock.restore()
+  }
 })
 
 test('an import deferred until the update commits promotes its staged secrets without a restart', async t => {

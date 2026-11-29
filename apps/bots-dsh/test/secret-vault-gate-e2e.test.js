@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { apply } from '../index.js'
 import { install as installIm } from '../src/host/im/index.js'
 import { STORE_FILE } from '../src/host/secret-store.js'
+import { STORE_PENDING } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 import { namedVaultUse } from './fixtures/named-vault-use.mjs'
 
@@ -142,6 +143,78 @@ async function setup(t, { legacy = false, attached = false, installed = attached
   return { ...shell, home, rt, value, keyPath, keys, attach, detach, call, state, proof, save, inventory,
     setInstalled: value => { installed = value }, setRead: next => { read = next }, reads: () => reads }
 }
+
+function holdInitialJournalCleanup(t, home) {
+  const storePrefix = `${join(home, STORE_FILE)}.`
+  const pendingPrefix = `${join(home, STORE_PENDING)}.`
+  const { promise: cleaning, resolve: startCleanup } = Promise.withResolvers()
+  const { promise: cleanupAllowed, resolve: allowCleanup, reject: failCleanup } = Promise.withResolvers()
+  const unlink = fsPromises.unlink
+  const open = fsPromises.open
+  let storeCleaned = false
+  let held = false
+  const unlinkMock = t.mock.method(fsPromises, 'unlink', (file, ...args) => {
+    if (typeof file === 'string' && file.startsWith(storePrefix) && file.endsWith('.tmp')) storeCleaned = true
+    return unlink(file, ...args)
+  })
+  const openMock = t.mock.method(fsPromises, 'open', async (file, ...args) => {
+    if (!held && storeCleaned && typeof file === 'string' && file.startsWith(pendingPrefix) && file.endsWith('.tmp')) {
+      held = true
+      startCleanup(true)
+      await cleanupAllowed
+    }
+    return open(file, ...args)
+  })
+  syncBuiltinESMExports()
+  return {
+    cleaning, allowCleanup, failCleanup,
+    restore() {
+      openMock.mock.restore()
+      unlinkMock.mock.restore()
+      syncBuiltinESMExports()
+    },
+  }
+}
+
+test('the first keychain save is masked from the moment it is confirmed while its journal cleanup is pending', async t => {
+  // On 822e40475 the diagnostic mask is undefined and model fields still contain the confirmed value.
+  const h = await setup(t, { attached: true, keychain: true })
+  const name = 'FIRST_KEYCHAIN_KEY'
+  const cleanup = holdInitialJournalCleanup(t, h.home)
+  const saving = h.rt.settingsSecretEndpoint('secret-set', { name, value: h.value, scope: [], store: h.rt.secretStoreView() })
+  try {
+    assert.equal(await Promise.race([cleanup.cleaning, saving.then(() => false)]), true)
+    assert.equal(h.rt.connectorDiagnosticRedactor()?.(h.value), '[secret:FIRST_KEYCHAIN_KEY]')
+    const messages = [{ role: 'user', content: [{ type: 'text', text: h.value }] }]
+    assert.equal(JSON.stringify(h.rt.redactModelFields({ messages })).includes(h.value), false)
+    assert.equal(h.rt.secretValue(name) === h.value, true)
+    cleanup.allowCleanup()
+    await saving
+  } finally {
+    cleanup.allowCleanup()
+    await Promise.allSettled([saving])
+    cleanup.restore()
+  }
+})
+
+test('the first keychain save is masked from the moment it is confirmed even when its journal cleanup fails', async t => {
+  // On 822e40475 the diagnostic mask is undefined after the journal failure.
+  const h = await setup(t, { attached: true, keychain: true })
+  const name = 'FIRST_KEYCHAIN_KEY'
+  const cleanup = holdInitialJournalCleanup(t, h.home)
+  const saving = h.rt.settingsSecretEndpoint('secret-set', { name, value: h.value, scope: [], store: h.rt.secretStoreView() })
+  try {
+    assert.equal(await Promise.race([cleanup.cleaning, saving.then(() => false)]), true)
+    cleanup.failCleanup(Object.assign(new Error('fixture journal failure'), { code: 'EIO' }))
+    await assert.rejects(saving, { code: 'EIO' })
+    assert.equal(h.rt.connectorDiagnosticRedactor()?.(h.value), '[secret:FIRST_KEYCHAIN_KEY]')
+    assert.equal(h.rt.secretValue(name) === h.value, true)
+  } finally {
+    cleanup.allowCleanup()
+    await Promise.allSettled([saving])
+    cleanup.restore()
+  }
+})
 
 async function refused(h, endpoint, payload) {
   const answer = await h.call(endpoint, payload)
