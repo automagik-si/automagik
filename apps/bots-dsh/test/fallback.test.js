@@ -211,3 +211,41 @@ test('native gateway failure codes retain fallback wake and route restoration', 
     assert.equal(h.selected.length, 2)
   }
 })
+
+test('start_task sessions (state.tasks) receive fallback selection, notice, and route restoration', async () => {
+  const hooks = new Map()
+  const warnings = []
+  const selected = []
+  const followed = []
+  let current = { ...OPENAI }
+  install({
+    ctx: { on: (name, listener, options) => hooks.set(name, { listener, options }) },
+    config: {},
+    state: { tasks: { 'task-1': { from: 'b1', status: 'working' } } },
+    isBotSession: () => false,
+    selfOf: () => undefined,
+    botOf: id => (id === 'b1' ? { id: 'b1', name: 'Worker', model: 'openai/gpt-5.4-mini' } : undefined),
+    defaultModel: async () => 'deepseek-official/deepseek-flash',
+    warn: (...args) => warnings.push(args),
+  })
+  const agent = {
+    id: 'task-1',
+    model: {
+      current: () => current,
+      select: (selection) => { selected.push(selection); current = selection },
+    },
+    followup: (message) => followed.push(message),
+    session: { id: 'task-1', requestHeader: () => ({ config: OPENAI }), append: () => {} },
+  }
+  await hooks.get('agent/request-error').listener(
+    { agent, turn: 3, step: 1, failure: { code: 'RATE_LIMIT', message: 'rate limited' }, signal: { aborted: false } },
+    async () => undefined,
+  )
+  assert.deepEqual(selected, [DEEPSEEK])
+  assert.equal(followed.length, 1)
+  assert.match(followed[0].content[0].text, /model fallback: openai\/gpt-5\.4-mini failed/)
+  hooks.get('session/event').listener(agent.session, { type: 'turn/end', data: { turn: 3, reason: { kind: 'error' } } })
+  assert.deepEqual(selected, [DEEPSEEK])
+  hooks.get('session/event').listener(agent.session, { type: 'turn/end', data: { turn: 4, reason: { kind: 'stop' } } })
+  assert.deepEqual(selected, [DEEPSEEK, OPENAI])
+})

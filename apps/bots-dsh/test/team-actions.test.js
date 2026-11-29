@@ -290,3 +290,10 @@ test('an answer without part ids removes nothing and still resolves', async () =
     assert.deepEqual(removed, [])
   }
 })
+
+test('exchange and exchangeText propagate RPC errors instead of returning empty fallbacks', async () => {
+  const call = async (name) => { throw new Error(`${name} RPC failed`) }
+  const actions = teamActions({ call, after: p => p, partFor: id => id, roster: createSource({}), ui: createSource({}) })
+  await assert.rejects(actions.exchange('a', 'b'), /exchange RPC failed/)
+  await assert.rejects(actions.exchangeText('m1', 'a', 'b'), /exchange-text RPC failed/)
+})

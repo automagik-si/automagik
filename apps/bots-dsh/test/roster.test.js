@@ -3119,3 +3119,64 @@ test('deleteBot and deleteRoom reject upfront in read-only mode without archivin
   await archiveGroupMemory(rt.roomOf('r1'))
   assert.ok(rt.memoryNews().r1, 'archiveGroupMemory in read-only mode must not clear group news')
 })
+
+test('set-main refuses demoting the sole Main Bot', async (t) => {
+  const { call, stop } = start()
+  t.after(stop)
+  const chief = (await call('state', {})).value.mainBotId
+  const demote = await call('set-main', { id: chief, main: false })
+  assert.equal(demote.ok, false)
+  assert.deepEqual((await call('state', {})).value.mainBotIds, [chief])
+})
+
+test('another Bot takes the Main Bot place in one step', async (t) => {
+  const { call, stop } = start()
+  t.after(stop)
+  const chief = (await call('state', {})).value.mainBotId
+  const writer = (await call('create-bot', { name: 'Writer' })).value
+  const team = (await call('set-main', { id: writer.id, main: true, replace: chief })).value
+  assert.deepEqual(team.mainBotIds, [writer.id])
+  assert.equal(team.mainBotId, writer.id)
+  // The octopus stays with the Bot it was given to.
+  assert.deepEqual(team.bots.find(bot => bot.id === chief).avatar, { shape: 'octopus' })
+  // The old Main Bot can now be deleted, and no new Omni is made in its place.
+  assert.equal((await call('delete-bot', { id: chief })).ok, true)
+  const after = (await call('state', {})).value
+  assert.deepEqual(after.mainBotIds, [writer.id])
+  assert.deepEqual(after.bots.map(bot => bot.id), [writer.id])
+})
+
+test('a Main Bot moves to the front and the others keep their order', async (t) => {
+  const { call, stop } = start()
+  t.after(stop)
+  const chief = (await call('state', {})).value.mainBotId
+  const writer = (await call('create-bot', { name: 'Writer' })).value
+  const reader = (await call('create-bot', { name: 'Reader' })).value
+  const editor = (await call('create-bot', { name: 'Editor' })).value
+  assert.deepEqual((await call('set-main', { id: writer.id, main: true })).value.mainBotIds, [chief, writer.id])
+  assert.deepEqual((await call('set-main', { id: writer.id, main: true, primary: true })).value.mainBotIds, [writer.id, chief])
+  assert.deepEqual((await call('set-main', { id: reader.id, main: true })).value.mainBotIds, [writer.id, chief, reader.id])
+  // Replacing a Main Bot that is not first keeps its place; one already a Main Bot is refused.
+  assert.equal((await call('set-main', { id: reader.id, main: true, replace: chief })).ok, false)
+  assert.deepEqual((await call('set-main', { id: editor.id, main: true, replace: chief })).value.mainBotIds, [writer.id, editor.id, reader.id])
+  assert.deepEqual((await call('set-main', { id: reader.id, main: false })).value.mainBotIds, [writer.id, editor.id])
+  assert.deepEqual((await call('set-main', { id: editor.id, main: false })).value.mainBotIds, [writer.id])
+})
+
+test('a replaced Omni drops its held greeting', async (t) => {
+  const { call, stop, sent } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  const chief = (await call('state', {})).value.mainBotId
+  const writer = (await call('create-bot', { name: 'Writer' })).value
+  await call('set-flags', { id: writer.id, hidden: true })
+  await settle()
+  // Only Omni's messages count: Writer's own greeting can go out late on a busy machine.
+  const toOmni = () => sent.filter(item => item.sessionId === chief).length
+  const greeted = toOmni()
+  const team = (await call('set-main', { id: writer.id, main: true, replace: chief })).value
+  assert.equal(team.bots.find(bot => bot.id === writer.id).hidden, undefined)
+  assert.equal(team.bots.find(bot => bot.id === chief).waiting, undefined)
+  await call('update-bot', { id: chief, model: 'deepseek/deepseek-v4-flash' })
+  await settle()
+  assert.equal(toOmni(), greeted)
+})

@@ -155,3 +155,27 @@ test('a failed npm install reports why and can be tried again', async () => {
   await flush()
   assert.equal((await rt.dshUpdateCheck()).phase, 'installed')
 })
+
+test('concurrent dshUpdateCheck callers share the in-flight check and both resolve to the status view', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const { rt } = start({
+    source: `${PKG.name}@^${PKG.version}`,
+    answers: registryLatest({ verifiedDsh: '9.9.9' }),
+  })
+  const baseFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    await gate
+    return baseFetch(url, init)
+  }
+  const first = rt.dshUpdateCheck({ fresh: true })
+  await Promise.resolve()
+  const second = rt.dshUpdateCheck()
+  release()
+  const [view1, view2] = await Promise.all([first, second])
+  assert.equal(view1.available, true)
+  assert.equal(view1.verified, '9.9.9')
+  assert.notEqual(view2, undefined)
+  assert.equal(view2.available, true)
+  assert.equal(view2.verified, '9.9.9')
+})

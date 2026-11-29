@@ -93,7 +93,7 @@ function rig(initial, byId = {}) {
   const settle = async () => { await setImmediate(); render() }
   render()
   return {
-    scroller, settle,
+    scroller, settle, tree: () => tree,
     transcriptMarks: () => find(tree, node => node.type?.name === 'Bubbles').map(node => find(node.props.lead, child => child.type?.name === 'BotMark')[0]),
     scroll: (value) => {
       scroller.scrollTop = value
@@ -162,4 +162,27 @@ test('an empty exchange follows its first message when it arrives', async () => 
   await r.settle()
   await r.poll(messages(1))
   assert.equal(r.scroller.scrollTop, r.scroller.scrollHeight - r.scroller.clientHeight)
+})
+
+test('a failing exchange poll preserves loaded transcript entries and shows an error banner', async () => {
+  const r = rig(messages(2))
+  await r.settle()
+  assert.equal(r.transcriptMarks().length, 2)
+  await r.poll(Promise.reject(new Error('exchange RPC down')))
+  await setImmediate()
+  assert.equal(r.transcriptMarks().length, 2, 'previously loaded entries must stay visible on poll failure')
+  const alerts = find(r.tree(), node => node.props?.role === 'alert')
+  assert.equal(alerts.length, 1)
+  assert.match(JSON.stringify(alerts[0]), /exchange RPC down/)
+  assert.ok(!JSON.stringify(r.tree()).includes('No messages yet'))
+})
+
+test('initial exchange load failure renders error banner instead of Loading or No messages yet', async () => {
+  const r = rig(Promise.reject(new Error('initial exchange failed')))
+  await r.settle()
+  const alerts = find(r.tree(), node => node.props?.role === 'alert')
+  assert.equal(alerts.length, 1)
+  assert.match(JSON.stringify(alerts[0]), /initial exchange failed/)
+  assert.ok(!JSON.stringify(r.tree()).includes('Loading…'))
+  assert.ok(!JSON.stringify(r.tree()).includes('No messages yet'))
 })

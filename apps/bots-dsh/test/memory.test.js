@@ -3987,3 +3987,34 @@ for (const strict of [false, true]) {
     assert.match(sent, /Keep everything you send me under one page/)
   })
 }
+
+test('botShot respects config.fallback === false and rejects without falling back to memoryBackground', async (t) => {
+  const h = start({
+    state: memoryState('other/m1'),
+    keyed: { other: ['m1'] },
+    models: ['v4'],
+    defaultModel: 'v4',
+    config: { memoryReview: false, fallback: false },
+    replyWith: req => (req.provider === 'other' ? new Error('own model down') : 'background reply'),
+  })
+  t.after(h.stop)
+  await h.call('state')
+  await assert.rejects(rt.botShot(rt.botOf('b2'), 'sys', 'user'), { code: 'memory/model-failed' })
+  assert.deepEqual(routes(h.requests), ['other/m1@16384'])
+})
+
+test('botShot tries config.fallbackModel before memoryBackground when own model fails', async (t) => {
+  const h = start({
+    state: memoryState('other/m1'),
+    keyed: { other: ['m1'], anthropic: ['claude-haiku'] },
+    models: ['v4'],
+    defaultModel: 'v4',
+    config: { memoryReview: false, fallbackModel: 'anthropic/claude-haiku' },
+    replyWith: req => (req.provider === 'other' ? new Error('own model down') : `${req.provider}/${req.model} ok`),
+  })
+  t.after(h.stop)
+  await h.call('state')
+  const out = await rt.botShot(rt.botOf('b2'), 'sys', 'user')
+  assert.equal(out, 'anthropic/claude-haiku ok')
+  assert.deepEqual(routes(h.requests), ['other/m1@16384', 'anthropic/claude-haiku@16384'])
+})

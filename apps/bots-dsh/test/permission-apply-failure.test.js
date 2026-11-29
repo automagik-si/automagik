@@ -405,3 +405,112 @@ test('without a presets service, Bots, tasks and group Sessions start as before'
   assert.equal(rt.state.tasks[task].status, 'working')
   assert.equal(sent.length >= 0, true)
 })
+
+test('moveOn aborts and archives freshId when applyPermission fails during startFresh', async (t) => {
+  const { ctx, rt, service, call, archived } = team(t, { bots: { m1: { permission: WRITE } }, defaultPreset: FULL })
+  const baseResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    const resolved = await baseResolve(sessionId)
+    Object.assign(resolved.agent.session, { deriveMessages: () => [], requestHeader: () => undefined })
+    Object.assign(resolved.agent, {
+      id: sessionId,
+      inbox: { nextTurn: [], nextStep: [], remove: () => true },
+      whenIdle: async () => {},
+      runMaintenance: job => job(new AbortController().signal),
+    })
+    return resolved
+  }
+  await call('state', {})
+  fail(service, sessionId => sessionId !== 'm1')
+  await rt.startFresh('m1')
+  for (let i = 0; i < 40 && archived.length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(rt.chatOf('m1'), 'm1', 'Bot stays on live chat part when fresh part permission fails')
+  assert.equal(archived.length, 1, 'unused fresh part is archived')
+})
+
+test('crossOver aborts and archives freshId when applyPermission fails during agent crossing', async (t) => {
+  const { ctx, rt, service, call, archived, settle } = team(t, {
+    bots: { m1: { permission: WRITE, model: 'deepseek/deepseek-v4-flash' } },
+    defaultPreset: FULL,
+  })
+  ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'acp-codex', name: 'Codex' }]
+  ctx.llm.listModels = async provider => (provider === 'acp-codex' ? [{ id: 'default' }] : [{ id: 'deepseek-v4-flash' }])
+  const inboxes = new Map()
+  const makeInbox = (id) => {
+    if (!inboxes.has(id)) {
+      const box = {
+        nextTurn: [],
+        nextStep: [],
+        remove: () => true,
+        prepend(target, item) { (target === 'next-step' ? box.nextStep : box.nextTurn).unshift(item) },
+      }
+      inboxes.set(id, box)
+    }
+    return inboxes.get(id)
+  }
+  const baseResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    const resolved = await baseResolve(sessionId)
+    Object.assign(resolved.agent.session, {
+      deriveMessages: () => [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+      requestHeader: () => ({ config: { provider: 'deepseek', model: 'deepseek-v4-flash' } }),
+      toolHistory: () => [],
+      header: {},
+    })
+    Object.assign(resolved.agent, {
+      id: sessionId,
+      status: 'idle',
+      inbox: makeInbox(sessionId),
+      whenIdle: async () => {},
+      runMaintenance: job => job(new AbortController().signal),
+      send(item, where) {
+        const box = makeInbox(sessionId)
+        ;(where === 'next-step' ? box.nextStep : box.nextTurn).push(item)
+      },
+    })
+    return resolved
+  }
+  await call('state', {})
+  fail(service, sessionId => sessionId !== 'm1')
+  const outcome = await rt.switchRoute('m1', 'acp-codex/default')
+  assert.equal(outcome.status, 'switching')
+  for (let i = 0; i < 40 && archived.length === 0 && rt.chatOf('m1') === 'm1'; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(rt.chatOf('m1'), 'm1', 'Bot remains on original part after crossOver permission failure')
+  assert.equal(rt.botOf('m1').model, 'deepseek/deepseek-v4-flash')
+  assert.equal(archived.length, 1, 'unused crossOver freshId is archived')
+  // Verify the harness actually completes crossOver once applyPermission succeeds.
+  fail(service, () => false)
+  const retry = await rt.switchRoute('m1', 'acp-codex/default')
+  assert.equal(retry.status, 'switching')
+  for (let i = 0; i < 40 && rt.chatOf('m1') === 'm1'; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  await settle()
+  assert.notEqual(rt.chatOf('m1'), 'm1', 'crossOver moves once applyPermission succeeds')
+})
+
+test('switchPart aborts and keeps current sessionId when applyPermission fails', async (t) => {
+  const { ctx, rt, service, call, archived } = team(t, {
+    bots: { m1: { permission: WRITE, segments: [{ sessionId: 'old-part', endedAt: 1 }] } },
+    defaultPreset: FULL,
+  })
+  ctx.workspaceRegistry.unarchiveSession = async () => {}
+  await call('state', {})
+  fail(service, sessionId => sessionId === 'old-part')
+  await assert.rejects(rt.switchPart('m1', 'old-part'))
+  assert.equal(rt.chatOf('m1'), 'm1', 'Bot stays on live sessionId when switchPart permission fails')
+  assert.deepEqual(rt.botOf('m1').segments.map(s => s.sessionId), ['old-part'])
+  assert.equal(rt.levelHeld('old-part'), true)
+  assert.ok(archived.includes('old-part'))
+})
+
+test('applyPermission marks session unapplied on early grant-hold failure before throwing', async (t) => {
+  const { rt, call } = team(t, { bots: { m1: { permission: WRITE } }, defaultPreset: FULL })
+  await call('state', {})
+  const holdGrants = rt.holdGrants
+  rt.holdGrants = () => { throw new Error('grant hold exploded') }
+  try {
+    await assert.rejects(rt.applyPermission(rt.botOf('m1'), 'early-fail'), /grant hold exploded/)
+  } finally {
+    rt.holdGrants = holdGrants
+  }
+  assert.equal(rt.levelHeld('early-fail'), true)
+})
