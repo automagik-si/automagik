@@ -23,9 +23,11 @@ test('V1 grants and look keys are projected independently of the principal’s o
   assert.deepEqual(f.rt.callerBots(guest).map(row => row.id), ['a'])
   assert.deepEqual(f.rt.callerBots(member).map(row => row.id), ['a', 'b'])
   for (const bot of f.rt.callerBots(member)) assert.deepEqual(Object.keys(bot), CALLER_BOT_KEYS)
-  assert.deepEqual(CALLER_BOT_KEYS, ['id', 'name', 'role', 'color', 'kind', 'avatar', 'main'])
+  assert.deepEqual(CALLER_BOT_KEYS, ['id', 'name', 'role', 'color', 'kind', 'avatar', 'main', 'chief', 'teams'])
   assert.deepEqual(f.rt.callerBot(member, 'b').avatar, { shape: 'star' })
   assert.equal(f.rt.callerBot(member, 'a').main, true)
+  assert.equal(f.rt.callerBot(member, 'a').chief, true)
+  assert.deepEqual(f.rt.callerBot(member, 'a').teams, [])
 })
 
 test('V2 the serialized page has only the allowed user and assistant text fields', async t => {

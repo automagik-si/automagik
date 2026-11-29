@@ -786,3 +786,15 @@ test('dispatch refuses a provider identity change with identical role IDs and gr
   assert.deepEqual(h.created, [])
   assert.deepEqual(h.dispatched, [])
 })
+
+test('compatibility secondary membership does not grant unnamed task start', async t => {
+  const h = await fixture(t)
+  assert.match(await h.execute('main'), /^Started task/)
+  assert.equal(h.rt.legacyTaskAuthority('main'), true)
+  const created = h.created.length
+  await h.rt.setMain('reviewer', true)
+  assert.equal(h.rt.isMain('reviewer'), true)
+  assert.equal(h.rt.legacyTaskAuthority('reviewer'), false)
+  assert.match(await h.execute('reviewer'), /Only a Main Bot or the Omni Bot starts tasks|Starting tasks is not allowed/)
+  assert.equal(h.created.length, created)
+})
