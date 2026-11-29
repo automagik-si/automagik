@@ -720,6 +720,70 @@ test("R16 explicit worker retirement has no watch callback", () => {
     "the worker kill path still has the orphaned beforeKill hook");
 });
 
+test("R17 watch delivers standalone worker notices retained by the released CLI", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  // The released CLI saved these strings when hc refused delivery. The pane is gone
+  // and the forge has no rows from which the upgraded CLI could recreate the facts.
+  s.setState({ ...s.state(), pending: [
+    `[am] watch worker t2 #2 closed blocked ${BASE}/pull/2`,
+    `[am] watch worker t3 #3 merged kept (head differs) ${BASE}/pull/3`,
+    `[am] watch worker t4 #4 closed unknown ${BASE}/pull/4`,
+  ] });
+
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s), [notice(2, "closed"), notice(3, "merged")]);
+  assert.deepEqual(s.state().pending, []);
+  assert.equal((await s.pass()).sent, false);
+});
+
+test("R18 watch drops retried kill advice after the worker switches branches", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  const dir = s.worker("t2", "work/old");
+  const merged = pr(2, { headRefName: "work/old", state: "MERGED", mergedAt: time(-60_000) });
+  s.fixture({ prs: [merged], runs: [] });
+  s.setHc({ ...s.hc(), failSend: ["t1"] });
+  const refused = await s.pass();
+  assert.equal(refused.sent, false);
+  assert.match(refused.lines.at(-1), /end it with am worker kill t2$/);
+
+  s.git(dir, "switch", "-qc", "work/new");
+  s.fixture({ prs: [merged, pr(3, { headRefName: "work/new" })], runs: [] });
+  s.setHc({ ...s.hc(), failSend: [] });
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s),
+    [notice(2, "head aaaaaaaa"), notice(2, "merged"), notice(3, "head aaaaaaaa")]);
+  assert.deepEqual(s.state().pending, []);
+});
+
+test("R19 watch suppresses a merge fallback after the first batch confirmed the fact", async (t) => {
+  const s = scene(t);
+  s.worker("t2", "work/head");
+  const first = pr(2, { headRefName: "work/head" });
+  s.fixture({ prs: [first], runs: [] });
+  await s.pass();
+
+  const merged = notice(2, "merged");
+  const padding = "[am] watch CI #1 red https://github.com/example/project/actions/runs/";
+  const filler = Array.from({ length: 32 }, () => padding.padEnd(240, "1"));
+  const remaining = 7999 - filler.join("\n").length;
+  filler.push(padding.padEnd(remaining - merged.length - 2, "1"));
+  s.setState({ ...s.state(), pending: filler });
+  s.fixture({ prs: [{ ...first, state: "MERGED", mergedAt: time() }], runs: [] });
+  const split = await s.pass();
+  assert.equal(split.sent, true);
+  assert.deepEqual(sentLines(s), [...filler, merged]);
+  assert.equal(sentLines(s).join("\n").length, 7999);
+  assert.equal(split.pending, 1, "the worker advice remains in the next batch");
+
+  s.setHc({ ...s.hc(), terminals: [s.hc().terminals[0]] });
+  s.fixture({ prs: [], runs: [] });
+  assert.equal((await s.pass()).sent, false);
+  assert.equal(s.sent().length, 1);
+  assert.deepEqual(s.state().pending, []);
+});
+
 test("watch ignores worker end events that predate the current pane", async (t) => {
   const s = scene(t);
   await s.pass();

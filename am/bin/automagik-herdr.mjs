@@ -14354,6 +14354,7 @@ const watchQueuedMerge = (value) => watchObject(value) && isHcTerminalId(value.a
   && watchNumber(value.number) && typeof value.name === "string" && watchWorkerName.test(value.name)
   && watchTime(value.created_ms) && watchString(value.core, 128)
   && typeof value.owner === "string"
+  && watchOptional(value.branch, watchBranch) && watchOptional(value.factDelivered, watchBool)
   && watchString(value.link, 1400) && /^https:\/\/[a-zA-Z0-9_.\/-]+$/.test(value.link);
 
 function validWatchState(state) {
@@ -14394,6 +14395,7 @@ function readWatchState(file) {
   try {
     const state = JSON.parse(readBoundedFile(file, WATCH_BYTES, { noFollow: true }));
     if (validWatchState(state)) {
+      state.pending = state.pending.map(upgradeWatchNotice);
       delete state.workers;
       delete state.progress;
       // A legacy delivery ID did not confirm a send. Keep its notices pending.
@@ -14426,6 +14428,17 @@ const cleanWatchLine = (text) => cutNotice(workerReportText(text), WATCH_LINE);
 export function watchLine(...fields) {
   const line = `[am] watch ${fields.filter(Boolean).join(" ")}`;
   return cleanWatchLine(line);
+}
+
+const WATCH_LEGACY_WORKER = /^\[am\] watch worker t[0-9a-z]+ #(\d+) (closed|merged) (?:blocked|ended|working|kept(?: \(head (?:differs|unverified)\))?|dirty|idle|removed|baseline)$/;
+
+function upgradeWatchNotice(entry) {
+  if (typeof entry !== "string") return entry;
+  const line = cleanWatchLine(entry);
+  const link = WATCH_LINK.exec(line);
+  const ended = link && WATCH_LEGACY_WORKER.exec(line.slice(0, link.index));
+  return ended && watchPrKey(ended[1])
+    ? watchLine("PR", `#${ended[1]}`, ended[2], link[0].trimStart()) : entry;
 }
 
 // The queue is local state. Only watch's fact vocabulary goes back into a terminal.
@@ -14557,8 +14570,8 @@ function watchPrChanges(state, repo, sample, { panes, core, main }, now, lines, 
       if (closeAt !== null && (!closeAt || closeAt > (closedNotices[number] ?? 0))) line("closed");
       if (pr.state === "MERGED") {
         if (ended) line("merged");
-        for (const { name, address, created_ms, owner } of endedWorkers) {
-          const merge = { name, address, created_ms, owner: owner.id, core, number,
+        for (const { name, address, created_ms, owner, branch } of endedWorkers) {
+          const merge = { name, address, created_ms, owner: owner.id, branch, core, number,
             link: watchPrLink(repo, number) };
           if (workerMerges.has(watchMergeKey(merge))) continue;
           merges.push(merge);
@@ -14663,17 +14676,21 @@ async function watchPane(address, runHc) {
   });
 }
 
+async function watchWorktreeBranches(project, runGit) {
+  const worktrees = parseWorktrees(await runGit(["worktree", "list", "--porcelain"], project));
+  return new Map(worktrees.slice(1).flatMap(({ path, branch }) => {
+    const dir = nativeDir(path);
+    return dir && watchBranch(branch) ? [[dir, branch]] : [];
+  }));
+}
+
 async function watchWorkerPanes(project, terms, runHc, runGit) {
   // hc ls omits labels and generation. Only inspect panes in this project's linked worktrees.
   const live = terms?.filter(({ address, cwd, state }) => state === "live"
     && isHcTerminalId(address) && typeof cwd === "string" && isAbsolute(cwd)
     && cwd !== project.key) ?? [];
   if (!live.length) return [];
-  const worktrees = parseWorktrees(await runGit(["worktree", "list", "--porcelain"], project.key));
-  const branches = new Map(worktrees.slice(1).flatMap(({ path, branch }) => {
-    const dir = nativeDir(path);
-    return dir && watchBranch(branch) ? [[dir, branch]] : [];
-  }));
+  const branches = await watchWorktreeBranches(project.key, runGit);
   const owners = new Map(project.file.bots.filter((bot) => !bot.planned)
     .map((bot) => [bot.id, bot]));
   const workers = [];
@@ -14718,21 +14735,25 @@ async function watchDelivery(state, project, main, core, path, deadline, runHc, 
   const live = new Set(panes?.filter(({ state }) => state === "live")
     .map(({ address }) => address));
   const checked = new Map();
+  let branches;
   for (const pending of state.pending) {
     const workerMerge = watchWorkerMerge(pending);
     if (workerMerge && !panes) { held.push(pending); count++; continue; }
     let line;
     if (workerMerge) {
-      const { address, core: queuedCore, created_ms, owner } = workerMerge;
+      const { address, core: queuedCore, created_ms, owner, branch, factDelivered } = workerMerge;
       let bot;
-      if (queuedCore === core && live.has(address)) {
+      if (branch && queuedCore === core && live.has(address)) {
         if (!checked.has(address)) checked.set(address, await watchPane(address, runHc));
         const pane = checked.get(address);
         if (sameLivePane(pane, address, created_ms) && !pane.labels?.[BOT_LABEL]
-            && pane.labels?.[WORKER_OF_LABEL] === owner) bot = bots.find(({ id }) => id === owner);
+            && pane.labels?.[WORKER_OF_LABEL] === owner) {
+          branches ??= await watchWorktreeBranches(project, runGit);
+          if (branches.get(nativeDir(pane.cwd)) === branch) bot = bots.find(({ id }) => id === owner);
+        }
       }
       line = watchMergeLine(workerMerge, bot, main);
-      if (batch.includes(line)) {
+      if ((!bot && factDelivered) || batch.includes(line)) {
         count++;
         workerMerges.push(watchMergeKey(workerMerge));
         continue;
@@ -14748,8 +14769,13 @@ async function watchDelivery(state, project, main, core, path, deadline, runHc, 
   const latest = bindingNow();
   if (!latest || attachKey(latest) !== attachKey(binding)
       || latest.project !== binding.project) return null;
-  return { pending: [...held, ...state.pending.slice(count)], workerMerges,
-    text: batch.join("\n"), terminal: binding.terminal };
+  // The caller commits this queue only on receipt. Advice left for a later batch
+  // can still be sent, but its plain merge fact has already been delivered.
+  const sent = new Set(batch);
+  const remaining = [...held, ...state.pending.slice(count)].map((entry) =>
+    typeof entry !== "string" && sent.has(watchMergeLine(entry))
+      ? { ...entry, factDelivered: true } : entry);
+  return { pending: remaining, workerMerges, text: batch.join("\n"), terminal: binding.terminal };
 }
 
 async function watchPass(file, state, project, main, dry, out, deadline, runGit, corrupt) {
@@ -14841,7 +14867,7 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
         const changed = state.pending.length !== delivery.pending.length;
         state.pending = delivery.pending;
         out.sent = Boolean(result);
-        if (result && delivery.workerMerges.length) {
+        if (delivery.workerMerges.length) {
           const merges = [...(state.workerMerges ?? []), ...delivery.workerMerges];
           state.workerMerges = [...new Set(merges)];
         }
