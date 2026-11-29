@@ -9,6 +9,7 @@ import { createMacosKeychain } from '../../vault-dsh/src/macos-keychain/adapter.
 import { digest, fakeSecurity } from '../../vault-dsh/test/fixtures/fake-security.mjs'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
+import { managerRefusal, namedVaultUse, needsName, pauseVaultFile } from './fixtures/named-vault-use.mjs'
 
 const provider = 'macos-keychain'
 const connection = 'login-keychain'
@@ -16,9 +17,7 @@ const member = 'fixture-member'
 const main = 'fixture-main'
 const group = 'fixture-group'
 const name = 'FIXTURE_KEY'
-const command = 'fixture-command'
 const locked = 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.'
-const handoff = 'Vault values cannot reach a shell on this version; nothing was read.'
 const local = { origin: 'http://localhost' }
 const success = { ok: true, value: true }
 const same = (actual, expected) => assert.ok(JSON.stringify(actual) === JSON.stringify(expected), 'only expected fields are returned')
@@ -38,8 +37,8 @@ async function mount(t, { mapping = true, linux = false, cloud = false } = {}) {
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, revision: 1, mainBotIds: [main], exchanges: [], questions: {},
     bots: {
-      [main]: { id: main, sessionId: main, name: 'Primary Fixture', role: 'Coordinator' },
-      [member]: { id: member, sessionId: member, name: 'Member Fixture', role: 'Assistant', private: true },
+      [main]: { id: main, createdAt: 1, sessionId: main, name: 'Primary Fixture', role: 'Coordinator' },
+      [member]: { id: member, createdAt: 2, sessionId: member, name: 'Member Fixture', role: 'Assistant', private: true },
     },
     rooms: { room: { id: 'room', name: 'Group Fixture', members: [main, member], sessions: { [member]: group } } },
   }))
@@ -69,7 +68,7 @@ async function mount(t, { mapping = true, linux = false, cloud = false } = {}) {
       return options?.provider === 'hashicorp-vault' ? true : adapter.retire()
     },
     listItems: options => picker ? picker(options) : adapter.listItems(options),
-    read() { calls.push('read'); return { ok: false, code: 'refused' } },
+    read(ref, options) { calls.push('read'); return adapter.read(ref, options) },
   }
 
   const services = { secretSources: service }
@@ -84,6 +83,7 @@ async function mount(t, { mapping = true, linux = false, cloud = false } = {}) {
     }
     attach(service)
   }
+  const named = namedVaultUse(ctx, { id: member, cwd: home, name, value: fake.value() })
   ctx.connection.fetch.register = options => {
     if (options.path === '/api/omni-ui') route = options
     return () => {}
@@ -101,7 +101,6 @@ async function mount(t, { mapping = true, linux = false, cloud = false } = {}) {
     try {
       await ctx.dispose()
       await adapter.prepareQuit()
-      assert.equal(calls.includes('read'), false, 'the mounted host made zero value reads')
       for (const log of [notes, warnings, reports, calls, fake.calls]) {
         assert.ok(clean(JSON.stringify(log)) && !JSON.stringify(log).includes(serviceName) && !JSON.stringify(log).includes(account))
       }
@@ -128,25 +127,12 @@ async function mount(t, { mapping = true, linux = false, cloud = false } = {}) {
     return { body, cache: response.headers.get('cache-control') }
   }
   const call = async (...args) => (await request(...args)).body
-  const agent = (sessionId = member) => ({ id: sessionId, session: { id: sessionId, header: { id: sessionId, cwd: home } } })
-  const ask = (sessionId = member) => ctx.registeredTools.get('request_secret').execute({
-    name, command, shell: 'bash', purpose: 'Use the fixture',
-  }, { agent: agent(sessionId) })
-  const card = () => rt.state.secretRequests?.[member]?.at(-1)
-  const detail = (row = card()) => request('secret-source-detail', { requestId: row.id })
-  const allow = (details, row = card()) => call('secret-allow', { requestId: row.id, commandDigest: details.commandDigest, snapshot: details.snapshot })
-  const execute = () => ctx.listeners.get('tools/execute').find(listener => listener.name === 'refuseVaultExecution')(
-    { name: 'bash', arguments: { command }, agent: agent() }, () => 'fixture shell')
-  const audit = () => existsSync(auditPath) ? readFileSync(auditPath, 'utf8').trim().split('\n').map(JSON.parse) : []
+  const audit = () => existsSync(auditPath) ? readFileSync(auditPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []
   const unlock = (headers, args) => request('vault-unlock', { provider, ...args }, headers)
   const lock = (target = provider) => call('vault-lock', { provider: target })
   const pick = () => request('vault-items', { provider, service: serviceName, account })
-  const approve = async () => {
-    assert.match(await ask(), /card asking the user/)
-    same(await allow((await detail()).body.value), success)
-  }
-  return { adapter, service, fake, reference, home, path, account, serviceName, call, unlock, lock, ask, pick, card, detail, allow,
-    execute, audit, auditPath, rt, calls, approve, writeMappings,
+  return { adapter, service, fake, reference, home, path, account, serviceName, call, unlock, lock, pick,
+    ...named, audit, auditPath, rt, calls, writeMappings,
     rawPick: options => adapter.listItems(options),
     setPicker: next => { picker = next },
     stop() { detach(); delete services.secretSources },
@@ -154,7 +140,7 @@ async function mount(t, { mapping = true, linux = false, cloud = false } = {}) {
   }
 }
 
-test('local-only unlock and an exact Find → Save → reload → private detail round trip', async t => {
+test('local-only unlock and an exact Find → Save → reload → named use round trip', async t => {
   const h = await mount(t, { mapping: false })
   assert.ok((await h.call('vault-status', { provider })).value.providers.includes(provider))
   assert.equal((await h.unlock({ origin: 'https://remote.invalid' })).body.ok, false)
@@ -187,11 +173,13 @@ test('local-only unlock and an exact Find → Save → reload → private detail
   assert.equal(h.rt.secretSourcesView().broken, false)
   h.writeMappings(persisted)
   await h.rt.loadSecrets()
-  assert.match(await h.ask(), /card asking the user/)
-  const detail = await h.detail()
-  assert.equal(detail.cache, 'no-store')
-  same([detail.body.value.item, detail.body.value.field], [row.id, 'password'])
-  assert.equal(JSON.stringify(h.card()).includes(h.serviceName), false)
+  assert.match(await h.ask(), needsName)
+  await h.assertNoRead()
+  assert.equal(h.calls.includes('read'), false)
+  assert.deepEqual(h.audit(), [])
+  await h.send()
+  await h.assertRead()
+  assert.deepEqual(h.fake.calls.map(row => row.operation), ['metadata', 'read'])
 })
 
 test('Linux and Cloud have explicit Settings refusal reasons', { skip: process.platform === 'darwin' }, async t => {
@@ -213,61 +201,49 @@ test('Linux and Cloud have explicit Settings refusal reasons', { skip: process.p
   })
 })
 
-test('the open plugin gate grants once even when a later adapter read would hit OS refusal', async t => {
+test('a verified name reaches the OS once per command and OS refusal prevents delivery', async t => {
   const h = await mount(t)
   await h.unlock()
   h.fake.setMode('locked')
-  await h.approve()
-  assert.equal(h.fake.calls.length, 0)
-  assert.equal(h.card().status, 'allowed')
-  assert.equal((await h.execute()).error.message, handoff)
-  assert.equal(await h.execute(), 'fixture shell')
-  assert.equal(h.fake.calls.length, 0)
-  assert.deepEqual(h.audit().map(row => [row.decision, row.result]),
-    [['asked', 'ok'], ['allowed', 'ok'], ['refused', 'refused']])
-  same(await h.adapter.read(h.reference), { ok: false, code: 'refused' })
+  await h.assertNoRead()
+  assert.deepEqual(h.fake.calls, [])
+  assert.deepEqual(h.audit(), [])
+  await h.send()
+  assert.equal((await h.assertNoRead()).ran, false)
   assert.deepEqual(h.fake.calls.map(row => row.operation), ['read'])
+  assert.deepEqual(h.audit().map(row => [row.name, row.decision, row.result]), [[name, 'attempted', 'ok']])
 })
 
-test('a lock or plugin replacement invalidates original detail, approval and stale grants', async t => {
-  const h = await mount(t)
-  await h.unlock()
-  await h.ask()
-  const detail = (await h.detail()).body.value
-  same(await h.lock('hashicorp-vault'), success)
-  assert.ok((await h.detail()).body.ok, 'an unrelated targeted lock preserves the gate')
-  same(await h.allow(detail), success)
-  same(await h.lock('hashicorp-vault'), success)
-  assert.equal((await h.execute()).error.message, handoff, 'unrelated targeted lock preserves the grant')
-  await h.ask()
-  const old = (await h.detail()).body.value
-  await h.lock()
-  await h.unlock()
-  assert.equal((await h.detail()).body.error.message, locked)
-  assert.equal((await h.allow(old)).error.message, locked)
-  assert.equal(await h.execute(), 'fixture shell')
-
-  await h.approve()
-  await h.lock()
-  await h.unlock()
-  assert.equal((await h.execute()).error.message, locked)
-  assert.equal(await h.execute(), 'fixture shell')
-
-  await h.approve()
-  await h.ask()
-  const prior = (await h.detail()).body.value
-  // The replacement presents the same token. Its service identity still differs.
-  h.replace({ ...h.service })
-  assert.equal((await h.detail()).body.error.message, locked)
-  assert.equal((await h.allow(prior)).error.message, locked)
-  assert.equal((await h.execute()).error.message, locked)
-  assert.equal(await h.execute(), 'fixture shell')
-  assert.equal(h.fake.calls.length, 0)
+test('lock, reopen and plugin replacement fence work already admitted for the former gate', async t => {
+  for (const fence of ['reopen', 'replace']) await t.test(fence, async t => {
+    const h = await mount(t)
+    await h.unlock()
+    await h.send()
+    same(await h.lock('hashicorp-vault'), success)
+    await h.assertRead()
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const read = h.service.read
+    t.mock.method(h.service, 'read', async (...args) => {
+      const result = await read(...args)
+      entered.resolve()
+      await release.promise
+      return result
+    })
+    const using = h.assertNoRead()
+    await entered.promise
+    try {
+      if (fence === 'replace') h.replace({ ...h.service })
+      else { await h.lock(); await h.unlock() }
+    } finally { release.resolve() }
+    assert.equal((await using).ran, false)
+    assert.equal(h.fake.calls.filter(row => row.operation === 'read').length, 2)
+  })
 })
 
-test('a request refuses when its gate changes while status is being checked', async t => {
+test('commandless use refuses when the gate changes while status is being checked', async t => {
   const h = await mount(t)
   await h.unlock()
+  await h.send()
   const probing = Promise.withResolvers(), release = Promise.withResolvers()
   const status = h.service.status
   t.mock.method(h.service, 'status', async options => {
@@ -276,18 +252,17 @@ test('a request refuses when its gate changes while status is being checked', as
     await release.promise
     return answer
   })
-  const asking = h.ask()
+  const using = h.use()
   await probing.promise
   await h.lock()
   await h.unlock()
   release.resolve()
-  assert.equal(await asking, locked)
-  assert.equal(h.card(), undefined)
-  assert.equal(await h.execute(), 'fixture shell')
+  assert.match(await using, managerRefusal)
+  assert.deepEqual(h.audit(), [])
   assert.equal(h.fake.calls.length, 0)
 })
 
-test('lock during a picker reply or approval persistence fails closed', async t => {
+test('lock during a picker reply or audit admission fails closed', async t => {
   const h = await mount(t)
   await h.unlock()
   const started = Promise.withResolvers(), release = Promise.withResolvers()
@@ -303,33 +278,23 @@ test('lock during a picker reply or approval persistence fails closed', async t 
   await h.unlock()
   release.resolve()
   assert.equal((await picker).body.error.message, locked)
-  await h.ask()
-  const detail = (await h.detail()).body.value
-  const saving = Promise.withResolvers(), persist = Promise.withResolvers()
-  const save = h.rt.save
-  t.mock.method(h.rt, 'save', async options => {
-    if (h.card().status === 'allowed') { saving.resolve(); await persist.promise }
-    return save(options)
-  })
-  const allowing = h.allow(detail)
-  await saving.promise
-  await h.lock()
-  await h.adapter.unlock()
-  persist.resolve()
-  assert.equal((await allowing).error.message, locked)
-  assert.equal(h.card().status, 'canceled')
-  assert.equal(await h.execute(), 'fixture shell')
-  assert.equal(h.audit().some(row => row.decision === 'allowed'), false)
+  await h.send()
+  const audit = pauseVaultFile(t, 'open', file => file === h.auditPath)
+  const using = h.assertNoRead()
+  await audit.entered
+  try { await h.lock(); await h.adapter.unlock() } finally { audit.resume() }
+  assert.equal((await using).ran, false)
+  assert.equal(h.calls.includes('read'), false)
+  assert.deepEqual(h.audit(), [])
 })
 
 test('a lock fences a Keychain unlock queued behind a mapping mutation', async t => {
   const h = await mount(t)
   await h.unlock()
-  await h.ask()
-  const writing = Promise.withResolvers(), release = Promise.withResolvers(), admitted = Promise.withResolvers()
-  h.rt.deliver = async () => { writing.resolve(); await release.promise }
+  const admitted = Promise.withResolvers()
+  const writing = pauseVaultFile(t, 'writeFile', file => String(file).startsWith(join(h.home, 'vault-sources.json.')))
   const mutation = h.call('secret-source-clear', { name })
-  await writing.promise
+  await writing.entered
   const dispatch = h.rt.vaultEndpoint
   t.mock.method(h.rt, 'vaultEndpoint', (...args) => {
     const pending = dispatch(...args)
@@ -339,58 +304,45 @@ test('a lock fences a Keychain unlock queued behind a mapping mutation', async t
   const queued = h.unlock()
   await admitted.promise
   same(await h.lock(), success)
-  release.resolve()
+  writing.resume()
   same(await mutation, success)
   assert.equal((await queued).body.error.message, locked)
   assert.deepEqual(h.calls, ['unlock', 'lock-keychain'])
 })
 
-test('wrong Bot, group, deny, closed gate, changed mapping, plugin off and audit failure refuse', async t => {
+test('another Bot or group receives no value, and audit failure blocks live reads', async t => {
   const h = await mount(t)
   writeFileSync(h.auditPath, 'x'.repeat(1024 * 1024))
-  assert.match(await h.ask(main), /the user did not let you/)
-  assert.match(await h.ask(group), /only work in your own chat/)
-  assert.equal(await h.ask(), locked)
-  assert.equal(h.card().status, 'locked')
-  assert.ok(existsSync(h.auditPath + '.1'))
+  assert.match(await h.use(), needsName)
+  await h.assertNoRead({ sessionId: main })
+  await h.assertNoRead({ sessionId: group })
+  assert.equal(existsSync(h.auditPath + '.1'), false)
   await h.unlock()
-
-  await h.ask()
-  const denied = h.card()
-  const snapshot = (await h.detail()).body.value
-  same(await h.call('secret-cancel', { requestId: denied.id }), success)
-  assert.equal((await h.allow(snapshot, denied)).ok, false)
-  assert.equal(await h.execute(), 'fixture shell')
-
-  await h.ask()
-  const old = (await h.detail()).body.value
-  h.writeMappings({ ...h.reference, scope: 'all' })
-  assert.equal((await h.allow(old)).ok, false)
-  assert.equal(await h.execute(), 'fixture shell')
-
-  await h.ask()
-  const auditStart = h.audit()
-  assert.ok(auditStart.some(row => row.decision === 'denied' && row.result === 'refused'))
-  assert.ok(auditStart.some(row => row.decision === 'locked' && row.result === 'locked'))
-  const pending = (await h.detail()).body.value
+  await h.send()
+  await h.assertNoRead({ sessionId: main })
+  await h.assertNoRead({ sessionId: group })
+  assert.equal(h.calls.includes('read'), false)
+  await h.assertRead()
+  assert.ok(existsSync(h.auditPath + '.1'))
   rmSync(h.auditPath)
   mkdirSync(h.auditPath)
-  assert.equal((await h.allow(pending)).error.message, 'The approval could not be recorded; nothing was granted. Ask again.')
-  assert.equal(h.card().status, 'canceled')
-  assert.equal(await h.execute(), 'fixture shell')
+  assert.equal((await h.assertNoRead()).ran, false)
+  assert.equal(h.calls.filter(call => call === 'read').length, 1)
   rmSync(h.auditPath, { recursive: true })
   h.stop()
-  assert.match(await h.ask(), /vault plugin is off/)
+  assert.match(await h.use(), /Vault is off/)
+  assert.equal((await h.assertNoRead()).ran, false)
   assert.equal(h.rt.secretValue(name), undefined)
-  assert.equal(h.fake.calls.length, 0)
 })
 
-test('a service without a gate token cannot produce a private card, picker or grant', async t => {
+test('a missing gate token blocks the picker and named read', async t => {
   const h = await mount(t)
   await h.unlock()
+  await h.send()
   h.replace({ ...h.service, providerBinding: undefined })
-  assert.equal(await h.ask(), locked)
-  assert.equal(h.card(), undefined)
+  assert.match(await h.use(), managerRefusal)
   assert.equal((await h.pick()).body.error.message, locked)
-  assert.equal(await h.execute(), 'fixture shell')
+  assert.equal((await h.assertNoRead()).ran, false)
+  assert.equal(h.calls.includes('read'), false)
+  assert.deepEqual(h.audit(), [])
 })

@@ -8,13 +8,13 @@ import { equalPrivate, fakeVault } from '../../vault-dsh/test/fixtures/harness.m
 import { fakeOnePassword, useFakeVaultExecutables } from '../../vault-dsh/test/fixtures/onepassword.mjs'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
+import { managerRefusal, namedVaultUse, needsName, pauseVaultFile } from './fixtures/named-vault-use.mjs'
 
 const name = 'SERVICE_KEY'
 const bot = 'fixture'
 const provider = 'onepassword'
 const blocked = "The first cut supports one vault connection. Remove the other vault's mappings first."
 const locked = 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.'
-const unavailable = 'The vault did not answer; nothing was read. Ask again when it is available.'
 const cloud = '1Password is unavailable in Automagik Cloud.'
 const teamScratch = tmpdir()
 const bitwarden = { provider: 'bitwarden', connection: 'bitwarden', item: 'fixture-bw-item', field: 'login.password', scope: 'all' }
@@ -27,9 +27,10 @@ async function team(t, { rows, legacy = false, readOnly = false, service, token 
   const write = (file, data) => writeFileSync(join(home, file), JSON.stringify(data))
   const sources = sources => write('vault-sources.json', { version: 1, sources })
   write('state.json', { version: 1, revision: 1, mainBotIds: [bot], rooms: {}, exchanges: [], questions: {},
-    bots: { [bot]: { id: bot, sessionId: bot, name: 'Fixture', role: 'Coordinator' } } })
+    bots: { [bot]: { id: bot, createdAt: 1, sessionId: bot, name: 'Fixture', role: 'Coordinator' } } })
   if (rows !== undefined) sources(rows)
   const calls = []
+  const value = randomBytes(24).toString('hex')
   const privateToken = token ?? randomBytes(24).toString('base64url')
   const tokenHash = digest(privateToken)
   const states = { bitwarden: 'locked', onepassword: 'locked' }
@@ -61,7 +62,10 @@ async function team(t, { rows, legacy = false, readOnly = false, service, token 
       calls.push(['items', options])
       return { ok: true, items }
     },
-    read() { assert.fail('approval must not read the vault') },
+    read(ref) {
+      calls.push(['read', ref.provider])
+      return states[ref.provider] === 'unlocked' ? { ok: true, value } : { ok: false, code: 'locked' }
+    },
   }
   if (!legacy) {
     fake.providers = ['bitwarden', provider]
@@ -79,6 +83,7 @@ async function team(t, { rows, legacy = false, readOnly = false, service, token 
     replace(service ?? fake)
     ctx.effect(() => () => detach?.())
   }
+  const named = namedVaultUse(ctx, { id: bot, cwd: home, name, value })
   const warnings = []
   ctx.logger.warn = (...args) => warnings.push(args)
   let route
@@ -112,33 +117,30 @@ async function team(t, { rows, legacy = false, readOnly = false, service, token 
     return { result, cache: response.headers.get('cache-control') }
   }
   const call = async (...args) => (await request(...args)).result
-  async function tool(toolName, args) {
-    let concluded = false
-    const text = await ctx.registeredTools.get(toolName).execute(args, {
-      agent: { id: bot, session: { id: bot, header: { id: bot, cwd: home } } },
-      callId: 'fixture-call', concludeTurn() { concluded = true },
-    })
-    return { text, concluded }
-  }
-  const ask = (key = name) => tool('request_secret', { name: key, purpose: 'Use the fixture', command: 'fixture-command', shell: 'bash' })
   const set = (headers, connection) => request('vault-token-set', { provider, token: privateToken, connection }, headers)
   const mappingFile = () => JSON.parse(readFileSync(join(home, 'vault-sources.json'), 'utf8'))
-  return { rt, request, call, calls, states, sources, ask, set, mappingFile, replace,
+  return { rt, request, call, calls, states, sources, ...named, set, mappingFile, replace, home,
     cloud: () => { cloudMode = true }, picker: data => { items = data },
-    list: async () => (await tool('list_secrets', {})).text,
-    card: () => rt.state.secretRequests?.[bot]?.at(-1),
   }
 }
 
 async function withVault(t, run) {
   await import('../../vault-dsh/test/harness-resolve.mjs')
-  const { apply: applyVault } = await import('../../vault-dsh/index.js')
+  const [{ apply: applyVault }, { createVault }, { createOnePassword }] = await Promise.all([
+    import('../../vault-dsh/index.js'),
+    import('../../vault-dsh/src/bw/adapter.js'),
+    import('../../vault-dsh/src/onepassword/adapter.js'),
+  ])
   const op = fakeOnePassword(t)
   const bw = fakeVault(t)
   const restore = useFakeVaultExecutables(op, bw)
   let service
   applyVault({ provide(_name, value) { service = value }, effect() {} })
-  try { await run({ service, op, bw }) }
+  service.register('bitwarden', createVault())
+  service.register('onepassword', createOnePassword())
+  // These legacy route cases use a Password Manager without managed-account IPC.
+  const legacyRoutes = Object.create(service, { connectionOf: { value: undefined } })
+  try { await run({ service: legacyRoutes, op, bw }) }
   finally {
     try { await service.prepareQuit() } finally { restore() }
   }
@@ -146,13 +148,7 @@ async function withVault(t, run) {
 
 async function queueBehindMapping(t, h, endpoint, request, interrupt) {
   h.states.onepassword = 'unlocked'
-  assert.equal((await h.ask()).concluded, true)
-  const writing = Promise.withResolvers()
-  const release = Promise.withResolvers()
-  h.rt.deliver = async () => {
-    writing.resolve()
-    await release.promise
-  }
+  const writing = pauseVaultFile(t, 'writeFile', file => String(file).startsWith(join(h.home, 'vault-sources.json.')))
   const mutation = h.call('secret-source-clear', { name })
   const admitted = Promise.withResolvers()
   const dispatch = h.rt.vaultEndpoint
@@ -163,39 +159,38 @@ async function queueBehindMapping(t, h, endpoint, request, interrupt) {
   })
   let pending
   try {
-    await writing.promise
+    await writing.entered
     pending = request()
     await admitted.promise
     await interrupt()
   } finally {
     hook.mock.restore()
-    release.resolve()
+    writing.resume()
     await mutation
   }
   return pending
 }
 
-test('Settings, list_secrets, request_secret and Allow use the mapped provider in both state inversions', async t => {
+test('Settings and named use select the mapped provider in both state inversions', async t => {
   const row = opMapping()
   const h = await team(t, { rows: { [name]: row } })
   h.states.onepassword = 'unlocked'
   const status = await h.call('vault-status', { provider: 'bitwarden' })
   assert.deepEqual(status.value, { present: true, state: 'unlocked', connection: provider, provider, providers: ['bitwarden', provider] })
-  assert.match(await h.list(), /available: ask with request_secret/)
-  assert.equal((await h.ask()).concluded, true)
-  const card = h.card()
-  assert.equal(card.status, 'pending')
-  const { value: detail } = await h.call('secret-source-detail', { requestId: card.id })
-  assert.equal(detail.provider === provider && detail.item === row.item && detail.field === row.field, true)
-  const approve = () => h.call('secret-allow', { requestId: card.id, commandDigest: detail.commandDigest, snapshot: detail.snapshot })
+  const before = h.calls.length
+  assert.match(await h.ask(), needsName)
+  assert.match(await h.use(), needsName)
+  await h.assertNoRead()
+  assert.equal(h.calls.length, before)
+  await h.send()
+  await h.assertRead()
   h.states.bitwarden = 'unlocked'
   h.states.onepassword = 'locked'
-  assert.equal((await approve()).error?.message, locked)
-  assert.match(await h.list(), /locked: the user must unlock the vault/)
+  assert.match(await h.use(), managerRefusal)
+  assert.equal((await h.assertNoRead()).ran, false)
   h.states.onepassword = 'unlocked'
-  assert.deepEqual(await approve(), { ok: true, value: true })
-  h.states.onepassword = 'locked'
-  assert.equal((await h.ask()).text, locked)
+  await h.assertRead()
+  assert.deepEqual(h.calls.filter(([op]) => op === 'read'), Array.from({ length: 3 }, () => ['read', provider]))
   assert.ok(h.calls.filter(([op]) => op === 'status').every(([, options]) => options.provider === provider))
 })
 
@@ -203,14 +198,14 @@ test('the inverse mapping uses Bitwarden even while 1Password is unlocked', asyn
   const h = await team(t, { rows: { [name]: bitwarden } })
   h.states.onepassword = 'unlocked'
   assert.equal((await h.call('vault-status', { provider })).value.state, 'locked')
-  assert.equal((await h.ask()).text, locked)
-  assert.match(await h.list(), /locked: the user must unlock the vault/)
+  assert.match(await h.use(), needsName)
+  await h.send()
+  assert.match(await h.use(), managerRefusal)
+  assert.equal((await h.assertNoRead()).ran, false)
   h.states.bitwarden = 'unlocked'
   h.states.onepassword = 'locked'
-  assert.equal((await h.ask()).concluded, true)
-  assert.equal(h.card().status, 'pending')
-  const { value } = await h.call('secret-source-detail', { requestId: h.card().id })
-  assert.equal((await h.call('secret-allow', { requestId: h.card().id, ...value })).ok, true)
+  await h.assertRead()
+  assert.deepEqual(h.calls.filter(([op]) => op === 'read'), [['read', 'bitwarden'], ['read', 'bitwarden']])
   assert.ok(h.calls.filter(([op]) => op === 'status').every(([, options]) => options.provider === 'bitwarden'))
 })
 
@@ -218,13 +213,15 @@ test('legacy services serve Bitwarden only, even when a 1Password mapping exists
   const h = await team(t, { legacy: true, rows: { [name]: opMapping() } })
   h.states.bitwarden = 'unlocked'
   assert.equal((await h.call('vault-status')).value.state, 'unavailable')
-  assert.match(await h.list(), /unavailable: the vault did not answer/)
-  assert.equal((await h.ask()).text, unavailable)
+  assert.match(await h.use(), needsName)
+  await h.send()
+  assert.match(await h.use(), managerRefusal)
+  assert.equal((await h.assertNoRead()).ran, false)
   assert.equal((await h.set()).result.ok, false)
   assert.equal(h.calls.length, 0)
   h.sources({ [name]: bitwarden })
-  assert.equal((await h.ask()).concluded, true)
-  assert.deepEqual(h.calls, [['status', undefined]])
+  await h.assertRead()
+  assert.deepEqual(h.calls, [['read', 'bitwarden']])
 })
 
 test('source loading and writes enforce one provider and one connection, including a same-name switch', async t => {
@@ -365,7 +362,7 @@ test('a queued token entry cannot reach a replacement plugin instance', async t 
     unlock() { unlocks++; return { ok: true } },
   }
   const result = await queueBehindMapping(t, h, 'vault-token-set', h.set, () => h.replace(replacement))
-  assert.equal(result.result.error?.message, locked)
+  assert.equal(result.result.error?.message, 'Install Vault and turn it on to save this.')
   assert.equal(unlocks, 0)
   assert.equal((await h.call('vault-status', { provider })).value.state, 'locked')
 })
@@ -401,6 +398,7 @@ test('a D3 token clear refusal leaves an admitted Bitwarden unlock running', asy
 
 test('token clear reports a supported provider returning false from lock', async t => {
   const calls = []
+  const value = randomBytes(24).toString('hex')
   const service = {
     providers: ['bitwarden', provider],
     async lock(options) { calls.push(options); return false },
@@ -505,16 +503,14 @@ test('credential-first and mapping-first enforce a single live connection for bo
   })
 })
 
-test('request, Allow and list report reloaded mappings that differ from the live pair as unavailable', async t => {
+test('named use refuses reloaded mappings that differ from the live pair', async t => {
   await withVault(t, async ({ service, op, bw }) => {
     const rows = { [name]: { ...op.ref, scope: 'all' } }
     const h = await team(t, { rows, service, token: op.credential })
     assert.equal((await h.set()).result.ok, true)
-    assert.equal((await h.ask()).concluded, true)
-    assert.match(await h.list(), /available: ask with request_secret/)
-    const card = h.card()
-    const { value: detail } = await h.call('secret-source-detail', { requestId: card.id })
-
+    await h.send()
+    await h.assertRead({ value: op.value('first') })
+    const reads = () => op.commands().filter(row => row.operation === 'read').length
     for (const enter of [
       async () => (await h.set(undefined, 'other')).result,
       () => h.call('vault-unlock', { password: bw.password }),
@@ -522,10 +518,9 @@ test('request, Allow and list report reloaded mappings that differ from the live
       h.sources({})
       assert.equal((await enter()).ok, true)
       h.sources(rows)
-      assert.deepEqual(await h.ask(), { text: unavailable, concluded: false })
-      assert.match(await h.list(), /unavailable: the vault did not answer/)
-      assert.equal((await h.call('secret-allow', { requestId: card.id, ...detail })).error?.message, unavailable)
-      assert.equal(card.status, 'pending')
+      assert.match(await h.use(), managerRefusal)
+      assert.equal((await h.assertNoRead()).ran, false)
+      assert.equal(reads(), 1)
     }
   })
 })
@@ -545,18 +540,27 @@ test('built-in and sectioned 1Password picker selectors survive reload, fingerpr
     const rows = h.mappingFile().sources
     const reloaded = await team(t, { rows, service, token: op.credential })
     for (const [key, field] of [[keys[0], op.ref.field], [keys[1], 'password']]) {
-      assert.equal((await reloaded.ask(key)).concluded, true)
-      const requestId = reloaded.card().id
-      reloaded.sources({ ...rows, [key]: { ...rows[key], field: 'different' } })
-      assert.match((await reloaded.call('secret-source-detail', { requestId })).error?.message, /vault mapping.*changed/)
+      await reloaded.send(key)
+      const reading = Promise.withResolvers(), release = Promise.withResolvers()
+      const read = service.read
+      const hook = t.mock.method(service, 'read', async (...args) => {
+        const result = await read(...args)
+        reading.resolve()
+        await release.promise
+        return result
+      })
+      const using = reloaded.assertNoRead({ key })
+      await reading.promise
+      try {
+        reloaded.sources({ ...rows, [key]: { ...rows[key], field: 'different' } })
+      } finally {
+        hook.mock.restore()
+        release.resolve()
+      }
+      assert.equal((await using).ran, false)
       reloaded.sources(rows)
-      const { value: detail } = await reloaded.call('secret-source-detail', { requestId })
-      assert.equal(detail.item === op.ref.item && detail.field === field, true)
-      assert.equal((await reloaded.call('secret-allow', { requestId, ...detail })).ok, true)
-      const result = await service.read({ provider: detail.provider, item: detail.item,
-        field: detail.field, connection: op.ref.connection })
-      equalPrivate(result, { ok: true, value: op.value(field === 'password' ? 'first:password' : 'first') })
+      await reloaded.assertRead({ key, value: op.value(field === 'password' ? 'first:password' : 'first') })
     }
-    assert.equal(op.commands().filter(row => row.operation === 'read' && row.argsClean && row.envClean).length, 2)
+    assert.equal(op.commands().filter(row => row.operation === 'read' && row.argsClean && row.envClean).length, 4)
   })
 })

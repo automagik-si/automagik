@@ -10,6 +10,7 @@ import { keySecretOf, tokenSecretOf } from '../src/host/connectors/catalog.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSecretStore, STORE_FILE, STORE_PENDING } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
+import { namedVaultUse, needsName } from './fixtures/named-vault-use.mjs'
 
 const MAIN = 'primary-fixture'
 const MEMBER = 'member-fixture'
@@ -17,7 +18,6 @@ const SESSION = 'capability-fixture'
 const NAME = 'SAMPLE_KEY'
 const SESSION_KEY = 'SESSION_KEY'
 const BROKEN = 'The vault mapping file could not be read; no secret can be used until it is fixed.'
-const DUAL_LIST = 'unavailable: this name is defined both in secrets.json and in vault-sources.json'
 const dual = name => `${name} is defined both in secrets.json and in vault-sources.json, so it cannot be used. The user must delete one of them in Settings › Secrets.`
 const mappedWrite = name => `The name ${name} is mapped to a vault item. A typed value cannot share it; delete the mapping first or use another name.`
 const typedWrite = name => `The name ${name} is already a typed secret. Delete it in Settings › Secrets first, or map the vault item under another name.`
@@ -63,20 +63,18 @@ function tempHome(t, extra = {}) {
   return home
 }
 async function start(home, { service = false, inject = false, services = {} } = {}) {
-  let contribution, route, guard
+  let route, guard
   const warnings = []
-  const shellEnv = { register(entry) {
-    contribution = entry
-    return () => { contribution = undefined }
-  } }
-  const secretSources = { reads: 0, async status() { return { state: 'unlocked' } }, read() { this.reads++; assert.fail('the vault service read a value') } }
-  const ctx = fakeContext({ services: { ...services, shellEnv, ...(service ? { secretSources } : {}) } })
+  const live = fresh()
+  const secretSources = { reads: 0, async status() { return { state: 'unlocked' } }, read() { this.reads++; return { ok: true, value: live } } }
+  const ctx = fakeContext({ services: { ...services, ...(service ? { secretSources } : {}) } })
   let stopService = () => {}
   if (inject) ctx.inject = (names, attach) => {
     if (names.length === 1 && names[0] === 'secretSources' && service) {
       attach({ secretSources, effect(setup) { stopService = setup() } })
-    } else if (names.length === 1 && names[0] === 'shellEnv') attach({ shellEnv, effect: ctx.effect })
+    }
   }
+  const named = namedVaultUse(ctx, { id: MAIN, cwd: home, name: NAME, value: live })
   ctx.logger.warn = (...args) => warnings.push(args)
   ctx.connection.fetch.register = options => { route = options; return () => {} }
   const register = ctx.on
@@ -99,7 +97,7 @@ async function start(home, { service = false, inject = false, services = {} } = 
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
   const call = (endpoint, payload = {}) => request(endpoint,
-    ['secret-set', 'secret-allow', 'secret-update', 'secret-delete'].includes(endpoint) ? { store: rt.secretStoreView(), ...payload } : payload)
+    ['secret-set', 'secret-update', 'secret-delete'].includes(endpoint) ? { store: rt.secretStoreView(), ...payload } : payload)
   const view = async payload => {
     const answer = await call('state', payload)
     assert.equal(answer.ok, true, JSON.stringify(answer.error))
@@ -108,15 +106,14 @@ async function start(home, { service = false, inject = false, services = {} } = 
   const tool = async (name, args, agentId = MAIN) => {
     let concluded = false
     if (name === 'request_secret') args = { purpose: 'Fixture', ...args }
-    const text = await ctx.registeredTools.get(name).execute(args, { agent: { id: agentId }, concludeTurn() { concluded = true } })
+    const text = await ctx.registeredTools.get(name).execute(args, { agent: named.agent(agentId), concludeTurn() { concluded = true } })
     return { text, concluded }
   }
-  const env = (contributor = contribution) => contributor?.resolve({ agent: { id: MAIN }, arguments: {} }) ?? {}
   const maskToolResult = async value => {
     const redact = ctx.listeners.get('tools/execute').find(listener => listener.name === 'redactToolResult')
     return redact({}, async () => ({ content: [{ text: value }] }))
   }
-  return { dispose, rt, call, view, tool, env, warnings, guard, stopService, maskToolResult, declared: () => contribution }
+  return { dispose, rt, call, view, tool, ...named, warnings, guard, stopService, maskToolResult, reads: () => secretSources.reads }
 }
 
 function assertEmptySourceView(view, broken) {
@@ -136,17 +133,21 @@ async function refusalOf(promise, message) {
   assert.equal(answer.error.message, message)
 }
 
-test('without mappings, typed environment, list and cards work as before', async t => {
+test('typed environment requires a verified name and FILL still asks for a new key', async t => {
   const home = tempHome(t)
   const value = fresh()
   setTyped(home, [typed(NAME, value)])
   const h = await start(home, { service: true })
-  assert.ok(h.env().DSH_SECRET_SAMPLE_KEY === value)
+  assert.deepEqual(h.env(), {})
   assert.deepEqual(Object.keys(h.declared().variables), ['DSH_SECRET_SAMPLE_KEY'])
-  assert.match((await h.tool('list_secrets', {})).text, /you may use it as \$DSH_SECRET_SAMPLE_KEY/)
-  assert.match((await h.tool('request_secret', { name: NAME })).text, /already saved/)
+  assert.match(await h.use(), needsName)
+  assert.match(await h.ask(), needsName)
+  await h.assertNoRead()
+  await h.send()
+  await h.assertRead({ value })
+  assert.equal(h.reads(), 0)
   const asked = await h.tool('request_secret', { name: 'NEW_KEY', purpose: 'Fixture' })
-  assert.equal(asked.concluded, true)
+  assert.equal(asked.concluded, true, asked.text)
   assert.equal((await h.view()).secretRequests[MAIN][0].name, 'NEW_KEY')
 })
 
@@ -159,24 +160,28 @@ test('dual names refuse all uses and stale cards while retaining masking after t
   setSources(home, { [NAME]: mapping(), [SESSION_KEY]: mapping() })
   const h = await start(home, { service: true })
   assert.deepEqual(h.env(), {})
-  assert.equal(h.declared(), undefined)
   assert.equal(h.rt.secretValue(NAME), undefined)
-  assert.equal(h.rt.canUseSecret(NAME, MAIN), false)
-  assert.equal(h.rt.canUseSecretInSession(SESSION_KEY, SESSION), false)
-  assert.deepEqual(await h.rt.sessionSecretNames(SESSION), [])
-  assert.deepEqual(await h.rt.sessionSecretNames(SESSION, { stored: true }), [SESSION_KEY])
+  const store = createSecretStore(home, { service: () => undefined })
+  const snapshot = store.snapshot()
+  const sessionRow = store.view(snapshot).rows.get(SESSION_KEY)
+  assert.deepEqual([sessionRow.session, sessionRow.scope], [SESSION, []])
+  assert.match(await h.use(SESSION_KEY, SESSION), needsName)
+  await h.assertNoRead({ key: SESSION_KEY, sessionId: SESSION })
   assert.equal(h.rt.secretStored(NAME), true)
   assert.equal(h.rt.secretHeldReason(NAME), dual(NAME))
   await assert.rejects(h.rt.bindSessionSecrets([SESSION_KEY], SESSION), { message: dual(SESSION_KEY) })
 
-  const list = (await h.tool('list_secrets', {})).text.split('\n')
-  assert.equal(list.filter(line => line.endsWith(DUAL_LIST)).length, 2)
-  assert.equal(list.filter(line => line.startsWith(`- ${SESSION_KEY} `)).length, 1)
-  assert.deepEqual(await h.tool('request_secret', { name: NAME }), { text: dual(NAME), concluded: false })
+  assert.match(await h.ask(), needsName)
+  assert.match(await h.use(), needsName)
+  await h.send()
+  await h.send(SESSION_KEY)
+  assert.equal(await h.use(), 'There is no key named SAMPLE_KEY.')
+  assert.equal((await h.assertNoRead()).ran, false)
+  assert.equal((await h.assertNoRead({ key: SESSION_KEY })).ran, false)
+  assert.equal(h.reads(), 0)
   const files = [STORE_FILE, 'vault-sources.json'].map(file => join(home, file))
   const before = files.map(file => readFileSync(file))
-  await refusalOf(h.call('secret-allow', { requestId: 'stale-card' }), dual(NAME))
-  await refusalOf(h.call('secret-set', { requestId: 'stale-card' }), mappedWrite(NAME))
+  await refusalOf(h.call('secret-set', { requestId: 'stale-card' }), 'This request is gone')
   await refusalOf(h.call('secret-update', { name: NAME, scope: [] }), dual(NAME))
   await refusalOf(h.call('secret-set', { name: NAME, value: fresh() }), mappedWrite(NAME))
   assert.deepEqual(files.map(file => readFileSync(file)), before)
@@ -194,23 +199,30 @@ test('dual names refuse all uses and stale cards while retaining masking after t
   assert.deepEqual(await h.maskToolResult(value), masked)
 })
 
-test('mapped-only names explain service availability and never create cards', async t => {
+test('mapped keys reveal service availability only after a verified mention and create no card', async t => {
   const home = tempHome(t)
   setSources(home, { [NAME]: mapping() })
   const absent = await start(home)
   assert.equal(absent.rt.secretValue(NAME), undefined)
   assert.equal(absent.rt.secretStored(NAME), false)
-  assert.deepEqual(await absent.tool('request_secret', { name: NAME }), { text: off(NAME), concluded: false })
-  assert.match((await absent.tool('list_secrets', {})).text,
-    /SAMPLE_KEY — Vault fixture — for Member Fixture — unavailable: it comes from a vault, and the vault plugin is off/)
+  assert.match(await absent.use(), needsName)
+  await absent.send()
+  assert.equal(await absent.use(), "I can't use SAMPLE_KEY: Vault is not installed.")
   assert.deepEqual((await absent.view()).secretRequests, {})
   await absent.dispose()
 
-  const present = await start(home, { service: true, inject: true })
-  assert.deepEqual(await present.tool('request_secret', { name: NAME }, MEMBER), { text: `Name the exact command and shell you will run: ${NAME} comes from a vault and is approved per command.`, concluded: false })
-  assert.match((await present.tool('list_secrets', {})).text, /available: ask with request_secret/)
+  const otherHome = tempHome(t)
+  setSources(otherHome, { [NAME]: mapping() })
+  const present = await start(otherHome, { service: true, inject: true })
+  assert.match(await present.ask(), needsName)
+  await present.send()
+  assert.match(await present.use(), /DSH_SECRET_SAMPLE_KEY/)
+  await present.assertRead()
+  assert.equal(present.reads(), 1)
   present.stopService()
-  assert.equal((await present.tool('request_secret', { name: NAME })).text, off(NAME))
+  assert.equal(await present.use(), "I can't use SAMPLE_KEY: Vault is off.")
+  assert.equal((await present.assertNoRead()).ran, false)
+  assert.deepEqual((await present.view()).secretRequests, {})
 })
 
 test('broken mapping files stop all use, warn once per change and recover on the next load', async t => {
@@ -242,11 +254,14 @@ test('broken mapping files stop all use, warn once per change and recover on the
   ]
   for (const corrupt of cases) {
     corrupt()
-    assert.deepEqual(await h.tool('request_secret', { name: NAME }), { text: BROKEN, concluded: false })
+    await h.rt.loadSecrets()
+    assert.match(await h.ask(), /Vault is not installed|send the key.s name/)
     const warned = () => h.warnings.filter(([, line]) => line.includes('unreadable vault mapping file')).length
     const count = warned()
     assert.ok(count > 0)
-    assert.equal((await h.tool('list_secrets', {})).text, BROKEN)
+    assert.match(await h.use(), needsName)
+    await h.assertNoRead()
+    assert.equal(h.reads(), 0)
     assertEmptySourceView((await h.view()).secretSources, true)
     assert.deepEqual(h.env(), {})
     assert.equal(h.rt.secretValue(NAME), undefined)
@@ -254,8 +269,8 @@ test('broken mapping files stop all use, warn once per change and recover on the
     assert.equal(warned(), count)
     if (fs.lstatSync(file).isSymbolicLink()) rmSync(file)
     setSources(home, {})
-    assert.match((await h.tool('list_secrets', {})).text, /you may use it as \$DSH_SECRET_SAMPLE_KEY/)
-    assert.ok(h.env().DSH_SECRET_SAMPLE_KEY === value)
+    await h.rt.loadSecrets()
+    assert.equal(h.rt.secretValue(NAME) === value, true)
   }
 })
 
@@ -263,8 +278,9 @@ test('a broken mapping file on a cold start is still read when there is no typed
   const home = tempHome(t)
   writeFileSync(join(home, 'vault-sources.json'), 'invalid-fixture')
   const h = await start(home)
-  assert.equal((await h.tool('request_secret', { name: NAME })).text, BROKEN)
-  assert.equal((await h.tool('list_secrets', {})).text, BROKEN)
+  assert.match(await h.use(), needsName)
+  await h.assertNoRead()
+  assert.equal(h.reads(), 0)
   assertEmptySourceView((await h.view()).secretSources, true)
 })
 
@@ -404,7 +420,7 @@ test('two simultaneous clears survive a restart', async t => {
   assert.deepEqual(restarted.rt.secretSourcesView(), { broken: false, rows: [] })
 })
 
-test('a reader checks a new mapping before any state poll or shell resolution', async t => {
+test('a reader withholds shell values and checks a new mapping before source access', async t => {
   const home = tempHome(t)
   const value = fresh()
   setTyped(home, [typed(NAME, value)])
@@ -413,10 +429,12 @@ test('a reader checks a new mapping before any state poll or shell resolution', 
   assert.ok(h.rt.readOnly())
   const original = h.declared()
   assert.ok(original.variables.DSH_SECRET_SAMPLE_KEY)
-  assert.ok(h.env(original).DSH_SECRET_SAMPLE_KEY === value)
+  assert.deepEqual(h.env(), {})
+  assert.equal(h.rt.secretValue(NAME) === value, true)
   setSources(home, { [NAME]: mapping() })
-  assert.deepEqual(h.env(original), {})
-  assert.equal(h.declared(), undefined)
+  await h.assertNoRead()
+  assert.equal(h.rt.secretHeldReason(NAME), dual(NAME))
+  assert.equal(h.rt.secretValue(NAME), undefined)
   await assert.rejects(h.rt.secretEndpoint('secret-source-clear', { name: NAME }), { message: h.rt.readOnly() })
 })
 
@@ -443,8 +461,9 @@ test('mapping reads bracket the typed read, retry once and fail closed on a seco
     return result
   }
   await read([reserved, empty, reserved, reserved], () => {
-    assert.deepEqual(h.env(), {})
+    void h.rt.loadSecrets()
     assert.equal(h.rt.secretHeldReason(NAME), dual(NAME))
+    assert.deepEqual(h.env(), {})
   })
   writeFileSync(file, reserved)
   await h.rt.loadSecrets()
@@ -454,7 +473,8 @@ test('mapping reads bracket the typed read, retry once and fail closed on a seco
   })
   assert.equal(afterRetry, BROKEN)
   writeFileSync(file, empty)
-  assert.match((await h.tool('list_secrets', {})).text, /you may use it as \$DSH_SECRET_SAMPLE_KEY/)
+  await h.rt.loadSecrets()
+  assert.equal(h.rt.secretValue(NAME) === value, true)
 })
 
 test('adding a typed side changes the live key at the same team revision', async t => {

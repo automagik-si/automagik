@@ -6,16 +6,15 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
+import { managerRefusal, namedVaultUse, needsName } from './fixtures/named-vault-use.mjs'
 
 const provider = 'secret-service'
 const bot = 'fixture-bot'
 const name = 'FIXTURE_KEY'
-const command = 'fixture-command'
 const created = '18446744073709551615'
 const newCanary = () => randomBytes(24).toString('hex')
 const ok = value => ({ ok: true, value })
 const local = { origin: 'http://localhost', host: 'localhost' }
-const locked = 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.'
 const equal = (a, b) => assert.equal(JSON.stringify(a) === JSON.stringify(b), true, 'only the expected fixture data is returned')
 
 function scan(data, canaries) {
@@ -44,8 +43,7 @@ async function team(t, { legacy = false } = {}) {
   let generation = 0
   let selection = Object.freeze({ provider: 'bitwarden', generation: 0 })
   let gate = Object.freeze({ provider, generation })
-  let detailHook
-  let detailResult
+  let readHook
   let unlockCode
   const close = () => {
     open = false
@@ -86,22 +84,20 @@ async function team(t, { legacy = false } = {}) {
       calls.push('resolve')
       return open && options.handle === handle ? { ok: true, item: lastItem } : { ok: false, code: 'revoked' }
     },
-    async itemDetail(options) {
-      assert.equal(options.provider === provider && options.item === item, true)
-      calls.push('detail')
-      await detailHook?.()
-      return detailResult ?? { ok: true, name: label, collection, created }
-    },
-    read() {
+    async read(ref) {
+      assert.equal(ref.provider === provider && ref.item === item && ref.field === 'secret', true)
       calls.push('GetSecret')
+      if (!open) return { ok: false, code: 'locked' }
+      await readHook?.()
       return { ok: true, value }
     },
   }
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, revision: 1, mainBotIds: [bot], rooms: {}, exchanges: [], questions: {},
-    bots: { [bot]: { id: bot, sessionId: bot, name: 'Fixture', role: 'Coordinator' } },
+    bots: { [bot]: { id: bot, createdAt: 1, sessionId: bot, name: 'Fixture', role: 'Coordinator' } },
   }))
   const ctx = fakeContext({ services: { secretSources: service } })
+  const named = namedVaultUse(ctx, { id: bot, cwd: home, name, value })
   let route
   ctx.connection.fetch.register = options => {
     if (options.path === '/api/omni-ui') route = options
@@ -137,22 +133,18 @@ async function team(t, { legacy = false } = {}) {
     }))
     const body = await response.json()
     const permitted = endpoint === 'vault-items' ? [label, collection, handle]
-      : endpoint === 'secret-source-detail' ? [label, collection] : []
+      : []
     scan(JSON.stringify(body), all.filter(canary => !permitted.includes(canary)))
     return { body, cache: response.headers.get('cache-control') }
   }
   const call = async (...args) => (await request(...args)).body
-  const agent = { id: bot, session: { id: bot, header: { id: bot, cwd: home } } }
-  const ask = () => ctx.registeredTools.get('request_secret').execute({ name, command, shell: 'bash', purpose: 'Use the fixture' }, { agent })
-  const list = () => ctx.registeredTools.get('list_secrets').execute({}, { agent })
-  const card = () => rt.state.secretRequests?.[bot]?.at(-1)
-  const detail = () => request('secret-source-detail', { requestId: card().id })
-  const allow = ({ commandDigest, snapshot }, requestId = card().id) => call('secret-allow', { requestId, commandDigest, snapshot })
-  const execute = () => ctx.listeners.get('tools/execute').find(listener => listener.name === 'refuseVaultExecution')(
-    { name: 'bash', arguments: { command }, agent }, () => 'fixture shell')
-  const audit = () => readFileSync(join(home, 'vault-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  const audit = () => {
+    const path = join(home, 'vault-audit.jsonl')
+    return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []
+  }
   return {
-    call, request, ask, list, card, detail, allow, execute, audit, calls, scanHome, item, label, collection, handle, rt,
+    onRead: next => { readHook = next },
+    call, request, ...named, audit, calls, scanHome, item, label, collection, handle, rt,
     unlock: headers => request('vault-unlock', { provider }, headers),
     lock: () => call('vault-lock', { provider }),
     map: extra => call('secret-source-set', { name, provider, handle, scope: [bot], ...extra }),
@@ -160,8 +152,6 @@ async function team(t, { legacy = false } = {}) {
     row: () => JSON.parse(readFileSync(file, 'utf8')).sources[name],
     exists: () => existsSync(file),
     setItem: value => { lastItem = value },
-    onDetail: hook => { detailHook = hook },
-    setDetail: result => { detailResult = result },
     setUnlock: code => { unlockCode = code },
     close,
     corrupt() {
@@ -203,83 +193,57 @@ test('local-only passwordless unlock, targeted lock and handle-only mapping vali
   h.scanHome()
   equal(await h.lock(), ok(true))
   assert.equal(h.calls.at(-1), 'targeted-lock')
-  assert.equal(await h.ask(), locked)
+  assert.match(await h.ask(), needsName)
+  assert.match(await h.use(), needsName)
+  await h.assertNoRead()
+  assert.equal(h.calls.includes('GetSecret'), false)
   h.corrupt()
   assert.equal((await h.call('vault-status', { provider })).ok, true)
   assert.equal(h.rt.secretSourcesView().broken, true)
 })
 
-test('scoped request, live detail and Allow consume one grant with zero GetSecret calls', async t => {
+test('only a verified exact name reaches GetSecret, with no personal metadata in results or audit', async t => {
   const h = await team(t)
   equal((await h.unlock()).body, ok(true))
   assert.equal((await h.map()).ok, true)
-  assert.match(await h.ask(), /exact command/)
-  const pending = h.card()
-  assert.equal(pending.status, 'pending')
-  scan(JSON.stringify(pending), [h.label, h.collection, h.item, h.handle])
-  scan(await h.list(), [h.label, h.collection, h.item, h.handle])
-  const response = await h.detail()
-  assert.equal(response.cache, 'no-store')
-  const detail = response.body.value
-  equal(detail, { provider, name: h.label, collection: h.collection, created, field: 'secret',
-    snapshot: detail.snapshot, commandDigest: pending.commandDigest })
+  const before = h.calls.length
+  assert.match(await h.ask(), needsName)
+  assert.match(await h.use(), needsName)
+  const absent = await h.assertNoRead()
+  scan(JSON.stringify(absent.result), [h.label, h.collection, h.item, h.handle])
+  assert.deepEqual(h.calls.slice(before), [])
+  assert.deepEqual(h.audit(), [])
+  await h.send()
+  const result = await h.assertRead()
+  scan(JSON.stringify(result.result), [h.label, h.collection, h.item, h.handle])
+  assert.deepEqual(h.calls.slice(before), ['GetSecret'])
+  assert.deepEqual(h.audit().map(row => [row.name, row.decision, row.result]), [[name, 'attempted', 'ok']])
   h.scanHome()
-  const checkpoint = h.calls.length
-  equal(await h.allow(detail), ok(true))
-  assert.equal((await h.execute()).error.message, 'Vault values cannot reach a shell on this version; nothing was read.')
-  assert.equal(await h.execute(), 'fixture shell')
-  assert.deepEqual(h.calls.slice(checkpoint), [])
-  assert.deepEqual(h.audit().slice(-2).map(row => [row.decision, row.result]), [['allowed', 'ok'], ['refused', 'refused']])
   equal(await h.lock(), ok(true))
   equal(await h.clear(), ok(true))
 })
 
-test('snapshot and grant bind to a gate generation, including close and reopen', async t => {
-  const h = await team(t)
-  await h.unlock()
-  await h.map()
-  await h.ask()
-  const first = (await h.detail()).body.value
-  await h.lock()
-  await h.unlock()
-  assert.equal((await h.allow(first)).error.message, locked)
-  await h.ask()
-  const second = (await h.detail()).body.value
-  const refreshed = (await h.detail()).body.value
-  assert.equal((await h.allow(second)).ok, false)
-  equal(await h.allow(refreshed), ok(true))
-  h.close()
-  await h.unlock()
-  assert.equal((await h.execute()).error.message, locked)
-  assert.equal(await h.execute(), 'fixture shell')
-  assert.equal(h.calls.includes('GetSecret'), false)
-})
-
-test('detail rechecks a pending request, mapping and gate after asynchronous lookup', async t => {
-  const h = await team(t)
-  await h.unlock()
-  await h.map()
-  for (const change of ['lock', 'clear', 'cancel']) {
-    await h.ask()
-    const entered = Promise.withResolvers()
-    const release = Promise.withResolvers()
-    h.onDetail(async () => { entered.resolve(); await release.promise })
-    const pending = h.detail()
+test('live read checks gate generation, mapping and caller after asynchronous lookup', async t => {
+  for (const change of ['reopen', 'clear', 'abort']) await t.test(change, async t => {
+    const h = await team(t)
+    await h.unlock()
+    await h.map()
+    await h.send()
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const signal = new AbortController()
+    h.onRead(async () => { entered.resolve(); await release.promise })
+    const pending = h.assertNoRead({ signal: signal.signal })
     await entered.promise
-    if (change === 'lock') await h.lock()
-    if (change === 'clear') await h.clear()
-    if (change === 'cancel') await h.call('secret-cancel', { requestId: h.card().id })
-    release.resolve()
-    const answer = await pending
-    assert.equal(answer.body.ok, false)
-    assert.equal(answer.cache, 'no-store')
-    h.onDetail(undefined)
-    if (change === 'lock') await h.unlock()
-    if (change === 'clear') await h.map()
-  }
-  await h.ask()
-  h.setDetail({ ok: false, code: 'revoked', error: h.label })
-  assert.match((await h.detail()).body.error.message, /Map it again/)
+    try {
+      if (change === 'reopen') { h.close(); await h.unlock() }
+      if (change === 'clear') await h.clear()
+      if (change === 'abort') signal.abort()
+    } finally { release.resolve() }
+    assert.equal((await pending).ran, false)
+    assert.equal(h.calls.filter(op => op === 'GetSecret').length, 1)
+    assert.deepEqual(h.audit().map(row => row.decision), ['attempted'])
+    h.scanHome()
+  })
 })
 
 test('legacy service cannot open or save this provider', async t => {

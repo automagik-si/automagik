@@ -6,15 +6,14 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
+import { managerRefusal, namedVaultUse, needsName, pauseVaultFile } from './fixtures/named-vault-use.mjs'
 import { PROTON_FIELDS, protonItems, validProtonConnection, validProtonItem, validProtonToken } from '../src/host/vault-proton.js'
 import { FIELDS, validToken } from '../../vault-dsh/src/proton-pass/parse.js'
 
 const provider = 'proton-pass'
 const bot = 'local-fixture'
 const name = 'FIXTURE_KEY'
-const command = 'fixture-command'
 const locked = 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.'
-const noRead = 'Vault values cannot reach a shell on this version; nothing was read.'
 const success = { ok: true, value: true }
 const id = () => randomBytes(64).toString('base64url') + '=='
 
@@ -25,10 +24,10 @@ async function team(t, { existing = false, legacy = false } = {}) {
   const reference = { provider, connection: provider, item: id() + '/' + id(), field: 'password', scope: 'all' }
   const write = (file, value) => writeFileSync(join(home, file), JSON.stringify(value))
   write('state.json', { version: 1, revision: 1, mainBotIds: [bot], rooms: {}, exchanges: [], questions: {},
-    bots: { [bot]: { id: bot, sessionId: bot, name: 'Local Fixture', role: 'Coordinator' } } })
+    bots: { [bot]: { id: bot, createdAt: 1, sessionId: bot, name: 'Local Fixture', role: 'Coordinator' } } })
   if (existing) write('vault-sources.json', { version: 1, sources: { [name]: reference } })
   const calls = [], notes = [], warnings = []
-  let session, picker, failure
+  let session, picker, failure, readHook
   const item = { id: reference.item, name: 'Fixture item', vault: 'Fixture vault',
     fields: [{ id: 'password', label: 'Password', value: secret }, { id: 'totp', label: secret }, { id: 'note', label: null }],
     value: secret }
@@ -61,9 +60,16 @@ async function team(t, { existing = false, legacy = false } = {}) {
         items: [{ ...item, id: '../bad' }, { ...item, name: 'x'.repeat(513) },
           { ...item, vault: null }, { ...item, fields: [{ id: 'totp', label: secret }] }, item] }
     },
-    read() { calls.push('read'); assert.fail('the host must refuse shell delivery before reading') },
+    async read(ref, { signal }) {
+      assert.equal(ref.provider === provider && ref.item === reference.item && ref.field === 'password', true)
+      assert.ok(session)
+      calls.push('read')
+      await readHook?.(signal)
+      return { ok: true, value: secret }
+    },
   }
   const ctx = fakeContext({ services: { secretSources: service } })
+  const named = namedVaultUse(ctx, { id: bot, cwd: home, name, value: secret })
   let route
   ctx.connection.fetch.register = options => {
     if (options.path === '/api/omni-ui') route = options
@@ -93,24 +99,18 @@ async function team(t, { existing = false, legacy = false } = {}) {
     scan(JSON.stringify(answer))
     return answer
   }
-  const agent = { id: bot, session: { id: bot, header: { id: bot, cwd: home } } }
-  const ask = () => ctx.registeredTools.get('request_secret').execute({ name, command, shell: 'bash', purpose: 'Use the fixture' }, { agent })
-  const card = () => rt.state.secretRequests?.[bot]?.at(-1)
-  const detail = () => call('secret-source-detail', { requestId: card().id })
-  const allow = ({ commandDigest, snapshot }) => call('secret-allow', { requestId: card().id, commandDigest, snapshot })
-  const execute = () => ctx.listeners.get('tools/execute').find(listener => listener.name === 'refuseVaultExecution')(
-    { name: 'bash', arguments: { command }, agent }, () => 'fixture shell')
   const audit = () => {
     const path = join(home, 'vault-audit.jsonl')
-    return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(JSON.parse) : []
+    return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []
   }
-  return { call, calls, rt, ask, card, detail, allow, execute, audit, reference,
+  return { call, calls, rt, ...named, audit, reference, home,
     set: (patch = {}) => call('vault-token-set', { provider, token, ...patch }),
     lock: (patch = {}) => call('vault-lock', { provider, ...patch }),
     clear: (patch = {}) => call('vault-token-clear', { provider, ...patch }),
     list: () => call('vault-items', { provider, search: 'Fixture' }),
     map: (patch = {}) => call('secret-source-set', { name, ...reference, ...patch }),
     setFailure: code => { failure = code },
+    setRead: callback => { readHook = callback },
     setPicker: callback => { picker = callback },
     expire: () => { session = undefined },
   }
@@ -154,96 +154,79 @@ test('legacy services refuse Proton clear without locking the legacy vault', asy
   assert.deepEqual(h.calls, [])
 })
 
-test('Allow publishes a single consumed grant, and the first shell attempt records a refusal without an adapter read', async t => {
+test('an exact name enables live reads with a private audit row for every command', async t => {
   const h = await team(t, { existing: true })
   assert.deepEqual(await h.set(), success)
-  await h.ask()
-  const { value } = await h.detail()
-  assert.deepEqual([value.provider, value.item, value.field], [provider, h.reference.item, 'password'])
-  assert.deepEqual(await h.allow(value), success)
-  assert.equal((await h.execute()).error.message, noRead)
-  assert.equal(await h.execute(), 'fixture shell')
-  assert.deepEqual(h.audit().slice(-2).map(row => [row.decision, row.result]), [['allowed', 'ok'], ['refused', 'refused']])
+  assert.match(await h.ask(), needsName)
+  await h.assertNoRead()
   assert.deepEqual(h.calls, ['set'])
+  assert.deepEqual(h.audit(), [])
+  await h.send()
+  await h.assertRead()
+  await h.assertRead()
+  assert.deepEqual(h.audit().map(row => [row.name, row.botId, row.decision, row.result]),
+    [[name, bot, 'attempted', 'ok'], [name, bot, 'attempted', 'ok']])
+  assert.deepEqual(h.calls, ['set', 'read', 'read'])
 })
 
-test('Allow refuses a locked session and expiry across either persistence boundary', async t => {
-  for (const boundary of ['before', 'save', 'audit']) await t.test(boundary, async t => {
+test('session expiry before admission, during audit open, or during read prevents shell delivery', async t => {
+  for (const boundary of ['before', 'audit', 'read']) await t.test(boundary, async t => {
     const h = await team(t, { existing: true })
     assert.deepEqual(await h.set(), success)
-    await h.ask()
-    const { value } = await h.detail()
-    if (boundary === 'before') h.expire()
-    else if (boundary === 'save') {
-      const save = h.rt.save.bind(h.rt)
-      t.mock.method(h.rt, 'save', async options => {
-        await save(options)
-        if (h.card().status === 'allowed') h.expire()
-      })
+    await h.send()
+    if (boundary === 'before') {
+      h.expire()
+      assert.equal((await h.assertNoRead()).ran, false)
+    } else if (boundary === 'audit') {
+      const audit = pauseVaultFile(t, 'open', file => file === join(h.home, 'vault-audit.jsonl'))
+      const using = h.assertNoRead()
+      await audit.entered
+      h.expire()
+      audit.resume()
+      assert.equal((await using).ran, false)
     } else {
-      // The audit queue asks for the team lock after the required save has completed.
-      let saved = false
-      let approvalChecks = 0
-      const save = h.rt.save.bind(h.rt)
-      const holdsLock = h.rt.holdsLock.bind(h.rt)
-      t.mock.method(h.rt, 'save', async options => { await save(options); saved = options?.required === true })
-      t.mock.method(h.rt, 'holdsLock', () => {
-        if (saved && h.card().status === 'allowed' && ++approvalChecks === 2) h.expire()
-        return holdsLock()
-      })
+      h.setRead(() => h.expire())
+      assert.equal((await h.assertNoRead()).ran, false)
     }
-    assert.equal((await h.allow(value)).error.message, locked)
-    assert.equal(await h.execute(), 'fixture shell')
-    assert.equal(h.calls.includes('read'), false)
-    if (boundary !== 'before') assert.equal(h.card().status, 'canceled')
-    if (boundary === 'audit') assert.equal(h.audit().some(row => row.decision === 'allowed'), true)
+    assert.equal(h.calls.filter(call => call === 'read').length, boundary === 'read' ? 1 : 0)
+    assert.equal(h.audit().length, boundary === 'read' ? 1 : 0)
   })
 })
 
-test('an admitted Proton lock immediately fences Allow while its save is paused', async t => {
+test('an admitted Proton lock fences a command paused before audit persistence', async t => {
   const h = await team(t, { existing: true })
   assert.deepEqual(await h.set(), success)
-  await h.ask()
-  const { value } = await h.detail()
-  const entered = Promise.withResolvers(), release = Promise.withResolvers(), admitted = Promise.withResolvers()
-  const save = h.rt.save.bind(h.rt)
-  t.mock.method(h.rt, 'save', async options => {
-    if (h.card()?.status === 'allowed') { entered.resolve(); await release.promise }
-    return save(options)
-  })
+  await h.send()
+  const audit = pauseVaultFile(t, 'open', file => file === join(h.home, 'vault-audit.jsonl'))
+  const using = h.assertNoRead()
+  await audit.entered
+  const admitted = Promise.withResolvers()
   const dispatch = h.rt.vaultEndpoint
   t.mock.method(h.rt, 'vaultEndpoint', (...args) => {
-    const pending = dispatch(...args)
+    const response = dispatch(...args)
     if (args[0] === 'vault-lock') admitted.resolve()
-    return pending
+    return response
   })
-  const allowing = h.allow(value)
-  await entered.promise
   const locking = h.lock()
-  try { await admitted.promise }
-  finally { release.resolve() }
-  assert.equal((await allowing).error.message, locked)
+  try { await admitted.promise } finally { audit.resume() }
+  assert.equal((await using).ran, false)
   assert.deepEqual(await locking, success)
-  assert.equal(h.card().status, 'canceled')
-  assert.equal(await h.execute(), 'fixture shell')
+  assert.deepEqual(h.calls, ['set', 'lock'])
+  assert.deepEqual(h.audit(), [])
 })
 
-test('a lock during request save cancels the just-added card and audits the revocation', async t => {
+test('lock during an admitted live read discards the late value', async t => {
   const h = await team(t, { existing: true })
   assert.deepEqual(await h.set(), success)
+  await h.send()
   const entered = Promise.withResolvers(), release = Promise.withResolvers()
-  const save = h.rt.save.bind(h.rt)
-  t.mock.method(h.rt, 'save', async options => {
-    if (h.card()?.status === 'pending') { entered.resolve(); await release.promise }
-    return save(options)
-  })
-  const asking = h.ask()
-  await entered.promise
-  try { assert.deepEqual(await h.lock(), success) }
-  finally { release.resolve() }
-  assert.equal(await asking, locked)
-  assert.equal(h.card().status, 'canceled')
-  assert.deepEqual(h.audit().slice(-2).map(row => [row.decision, row.result]), [['asked', 'ok'], ['canceled', 'revoked']])
+  h.setRead(signal => { entered.resolve(signal); return release.promise })
+  const using = h.assertNoRead()
+  const signal = await entered.promise
+  try { assert.deepEqual(await h.lock(), success) } finally { release.resolve() }
+  assert.equal(signal.aborted, true)
+  assert.equal((await using).ran, false)
+  assert.deepEqual(h.audit().map(row => row.decision), ['attempted'])
 })
 
 test('replacement keeps a late picker answer from the previous session out of Settings', async t => {
@@ -265,11 +248,9 @@ test('clear and set preserve admission order behind a paused mapping mutation', 
   for (const clearFirst of [false, true]) await t.test(clearFirst ? 'Clear then Set' : 'Set then Clear', async t => {
     const h = await team(t, { existing: true })
     assert.deepEqual(await h.set(), success)
-    await h.ask()
-    const waiting = Promise.withResolvers(), release = Promise.withResolvers()
-    h.rt.deliver = async () => { waiting.resolve(); await release.promise }
+    const write = pauseVaultFile(t, 'writeFile', file => String(file).startsWith(join(h.home, 'vault-sources.json.')))
     const mutation = h.call('secret-source-clear', { name })
-    await waiting.promise
+    await write.entered
     const admitted = { 'vault-token-set': Promise.withResolvers(), 'vault-token-clear': Promise.withResolvers() }
     const dispatch = h.rt.vaultEndpoint
     t.mock.method(h.rt, 'vaultEndpoint', (...args) => {
@@ -290,7 +271,7 @@ test('clear and set preserve admission order behind a paused mapping mutation', 
         clearing = h.clear()
         await admitted['vault-token-clear'].promise
       }
-    } finally { release.resolve() }
+    } finally { write.resume() }
     assert.deepEqual(await mutation, success)
     assert.deepEqual(await clearing, success)
     if (clearFirst) assert.deepEqual(await setting, success)

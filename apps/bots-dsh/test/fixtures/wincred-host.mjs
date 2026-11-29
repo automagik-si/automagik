@@ -7,6 +7,7 @@ import { createWindowsCredential } from '../../../vault-dsh/src/windows-credenti
 import { fakeClock } from '../../../vault-dsh/test/fixtures/harness.mjs'
 import { apply } from '../../index.js'
 import { fakeContext } from '../fake-ctx.js'
+import { namedVaultUse } from './named-vault-use.mjs'
 
 export const provider = 'windows-credential'
 export const connection = 'current-user'
@@ -27,8 +28,8 @@ export async function mount(t, { mapping = true, platform = 'win32', cloud = fal
   await writeFile(join(home, 'state.json'), JSON.stringify({
     version: 1, revision: 1, mainBotIds: [main], exchanges: [], questions: {},
     bots: {
-      [main]: { id: main, sessionId: main, name: 'Primary Fixture', role: 'Coordinator' },
-      [member]: { id: member, sessionId: member, name: 'Member Fixture', role: 'Assistant', private: true },
+      [main]: { id: main, createdAt: 1, sessionId: main, name: 'Primary Fixture', role: 'Coordinator' },
+      [member]: { id: member, createdAt: 2, sessionId: member, name: 'Member Fixture', role: 'Assistant', private: true },
     },
     rooms: { room: { id: 'room', name: 'Group Fixture', members: [main, member], sessions: { [member]: room } } },
   }))
@@ -37,6 +38,7 @@ export async function mount(t, { mapping = true, platform = 'win32', cloud = fal
   const operations = []
   let probeExit = 0
   let picker
+  let readHook
   const streams = (code, stdout = '') => ({ code, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0) })
   const runner = {
     availability: () => platform !== 'win32' ? 'platform' : cloud ? 'cloud' : undefined,
@@ -63,7 +65,12 @@ export async function mount(t, { mapping = true, platform = 'win32', cloud = fal
     },
     lock: options => options?.provider === 'hashicorp-vault' ? true : adapter.retire(),
     listItems: options => picker ? picker(options) : adapter.listItems(options),
-    read: options => adapter.read(options),
+    async read(ref, options) {
+      assert.equal(ref.provider === provider && ref.item === item && ref.field === 'password', true)
+      const result = await adapter.read(ref, options)
+      await readHook?.(options.signal)
+      return result
+    },
   }
   const services = { secretSources: service }
   const ctx = fakeContext({ services })
@@ -77,6 +84,7 @@ export async function mount(t, { mapping = true, platform = 'win32', cloud = fal
     }
     attach(service)
   }
+  const named = namedVaultUse(ctx, { id: member, cwd: home, name, value })
   ctx.connection.fetch.register = options => {
     if (options.path === '/api/omni-ui') route = options
     return () => {}
@@ -95,7 +103,6 @@ export async function mount(t, { mapping = true, platform = 'win32', cloud = fal
     try {
       await ctx.dispose()
       await adapter.prepareQuit()
-      assert.equal(operations.includes('read'), false, 'host never read a value')
       for (const log of [notes, warnings, operations]) {
         const bytes = JSON.stringify(log)
         assert.equal(valueFree(bytes) && !containsTarget(bytes) && !contains(bytes, user), true, 'private markers stayed out of logs')
@@ -119,28 +126,15 @@ export async function mount(t, { mapping = true, platform = 'win32', cloud = fal
     return { body, cache: response.headers.get('cache-control') }
   }
   const call = async (...args) => (await request(...args)).body
-  const agent = (sessionId = member, cwd = home) => ({ id: sessionId, session: { id: sessionId, header: { id: sessionId, cwd } } })
-  const ask = (sessionId = member, args = {}, cwd) => ctx.registeredTools.get('request_secret').execute({
-    name, command: 'fixture-command', shell: 'bash', purpose: 'Use the fixture', ...args,
-  }, { agent: agent(sessionId, cwd) })
-  const list = () => ctx.registeredTools.get('list_secrets').execute({}, { agent: agent() })
-  const card = () => rt.state.secretRequests?.[member]?.at(-1)
-  const detail = (row = card()) => request('secret-source-detail', { requestId: row.id })
-  const allow = (details, row = card()) => call('secret-allow', { requestId: row.id, commandDigest: details.commandDigest, snapshot: details.snapshot })
-  const execute = () => ctx.listeners.get('tools/execute').find(listener => listener.name === 'refuseVaultExecution')(
-    { name: 'bash', arguments: { command: 'fixture-command' }, agent: agent() }, () => 'fixture shell')
   const unlock = (headers, args) => request('vault-unlock', { provider, ...args }, headers)
   const lock = (id = provider) => call('vault-lock', { provider: id })
   const pick = (target = item) => request('vault-items', { provider, target })
-  const approve = async () => {
-    assert.match(await ask(), /card asking the user/)
-    assert.equal((await allow((await detail()).body.value)).ok, true)
-  }
-  const audit = async () => readFile(auditPath, 'utf8').then(bytes => bytes.trim().split('\n').map(JSON.parse), () => [])
+  const audit = async () => readFile(auditPath, 'utf8').then(bytes => bytes.trim().split('\n').filter(Boolean).map(JSON.parse), () => [])
   return {
-    adapter, service, operations, reference, home, path, item, user, call, request, unlock, lock, ask, list, pick, card, detail, allow,
-    execute, audit, auditPath, rt, approve, writeMappings, main, room, timers,
+    adapter, service, operations, reference, home, path, item, user, call, request, unlock, lock, pick, ...named,
+    audit, auditPath, rt, writeMappings, main, room, timers,
     setProbeExit: code => { probeExit = code },
+    setRead: next => { readHook = next },
     setPicker: next => { picker = next },
     breakAudit: async () => { await rm(auditPath, { force: true }); await mkdir(auditPath) },
     stop() { detach(); delete services.secretSources },

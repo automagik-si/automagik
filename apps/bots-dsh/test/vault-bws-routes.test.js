@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -10,6 +10,7 @@ import { createKeychain, keychainIdentity } from '../../vault-dsh/src/keychain/i
 import { completed, digest, fakeSpawn, fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
+import { managerRefusal, namedVaultUse, needsName, pauseVaultFile } from './fixtures/named-vault-use.mjs'
 import { renderVaultSettings } from './fixtures/vault-settings-render.mjs'
 
 const provider = 'bitwarden-secrets'
@@ -32,7 +33,7 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   const rows = sources => write('vault-sources.json', { version: 1, sources })
   const map = row => rows({ [secretName]: { ...row, scope: 'all' } })
   write('state.json', { version: 1, revision: 1, mainBotIds: ['fixture'], rooms: {}, exchanges: [], questions: {},
-    bots: { fixture: { id: 'fixture', sessionId: 'fixture', name: 'Fixture', role: 'Coordinator' } } })
+    bots: { fixture: { id: 'fixture', createdAt: 1, sessionId: 'fixture', name: 'Fixture', role: 'Coordinator' } } })
   if (initial) map(initial)
   const states = { bitwarden: 'locked', onepassword: 'locked', 'proton-pass': 'locked', 'hashicorp-vault': 'locked' }
   const identity = sharedIdentity ?? keychainIdentity({ get: () => ({ dir: home }) })
@@ -43,6 +44,7 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   const item = { id: uuid, projectId: project.id, key: 'Fixture item', value, note }
   const canaries = [value, note, token]
   let reads = 0
+  let readHook
   let runs = 0
   const adapter = createBitwardenSecrets({}, { identity, keychain, timers,
     async run(args) {
@@ -93,7 +95,12 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
       return selected === undefined || selected === provider ? adapter.lock() : true
     },
     listItems: options => options.provider === 'hashicorp-vault' ? hashicorpPicker(options) : adapter.listItems(options),
-    read: (ref, options) => adapter.read(ref, options),
+    async read(ref, options) {
+      if (ref.provider !== provider) return { ok: false, code: 'locked' }
+      const result = await adapter.read(ref, options)
+      await readHook?.()
+      return result
+    },
   }
   Object.defineProperties(service, {
     activationId: { value: ({ provider: selected }) => selected === provider ? adapter.activationId : undefined },
@@ -101,6 +108,7 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   })
   if (validateSet) Object.defineProperty(service, 'checkSetToken', { value: checkSetToken })
   const ctx = fakeContext({ services: { secretSources: legacyService ?? service } })
+  const named = namedVaultUse(ctx, { id: 'fixture', cwd: home, name: secretName, value })
   let route
   const warnings = []
   ctx.logger.warn = (...args) => warnings.push(args)
@@ -144,20 +152,15 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   const set = overrides => settingsMutation('vault-token-set', setPayload(overrides))
   const unlock = () => settingsMutation('vault-unlock', { provider, connection: provider })
   const save = row => (row.provider === provider ? settingsMutation : call)('secret-source-set', { name: secretName, scope: 'all', ...row })
-  const agent = { id: 'fixture', session: { id: 'fixture', header: { id: 'fixture', cwd: home } } }
-  const ask = () => ctx.registeredTools.get('request_secret').execute({
-    name: secretName, purpose: 'Use the fixture', command: 'fixture-command', shell: 'bash',
-  }, { agent, callId: 'fixture-call', concludeTurn() {} })
-  const execute = () => ctx.listeners.get('tools/execute').find(listener => listener.name === 'refuseVaultExecution')({
-    name: 'bash', agent, arguments: { command: 'fixture-command' },
-  }, () => assert.fail('the approved shell must refuse before execution'))
-  const audit = () => readFileSync(join(home, 'vault-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
-  return { call, set, setPayload, status, unlock, save, map, rows, ask, execute, audit, project, keychain, identity, states, rt,
+  const auditPath = join(home, 'vault-audit.jsonl')
+  const audit = () => existsSync(auditPath) ? readFileSync(auditPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []
+  return { call, set, setPayload, status, unlock, save, map, rows, ...named, audit, auditPath, project, keychain, identity, states, rt,
     reads: () => reads, runs: () => runs, stopVault: () => adapter.prepareQuit(), activationId: () => adapter.activationId,
+    onRead: next => { readHook = next },
     refuseRetirement: () => { failRetirement = true }, overrideStatus: fn => { override = fn } }
 }
 
-test('Settings dispatches project picking and mappings, with canaries absent from responses, logs and approval audit', async t => {
+test('Settings dispatches project picking and mappings, with canaries absent from responses, logs and read audit', async t => {
   const h = await team(t)
   assert.equal((await h.call('vault-status', { provider })).value.state, 'locked')
   assert.equal(h.keychain.calls.length, 0)
@@ -171,13 +174,15 @@ test('Settings dispatches project picking and mappings, with canaries absent fro
     { id: uuid, name: 'Fixture item', vault: h.project.name, fields: [{ selector: 'value', label: 'Value' }] },
   ] })
   assert.equal((await h.save(bws)).ok, true)
-  await h.ask()
-  const pending = h.rt.state.secretRequests?.fixture?.at(-1)
-  assert.equal(pending?.status, 'pending')
-  const detail = await h.call('secret-source-detail', { requestId: pending.id })
-  assert.equal((await h.call('secret-allow', { requestId: pending.id, ...detail.value })).ok, true)
-  assert.equal((await h.execute()).error?.message, 'Vault values cannot reach a shell on this version; nothing was read.')
+  assert.match(await h.ask(), needsName)
+  assert.match(await h.use(), needsName)
+  await h.assertNoRead()
   assert.equal(h.reads(), 0)
+  assert.deepEqual(h.audit(), [])
+  await h.send()
+  await h.assertRead()
+  assert.equal(h.reads(), 1)
+  assert.deepEqual(h.audit().map(row => [row.name, row.decision]), [[secretName, 'attempted']])
   assert.equal((await h.call('vault-lock')).ok, true)
   assert.equal((await h.unlock()).ok, true)
   h.rows({ [secretName]: { ...bws, scope: 'all' }, OTHER_KEY: { ...onePassword, scope: 'all' } })
@@ -186,18 +191,20 @@ test('Settings dispatches project picking and mappings, with canaries absent fro
 
 test('mapped Secrets Manager ignores unlocked legacy providers and both legacy mappings ignore active bws', async t => {
   const h = await team(t, { initial: bws })
+  await h.send()
   for (const legacy of [bitwarden, onePassword]) {
     h.states[legacy.provider] = 'unlocked'
     const status = await h.call('vault-status', { provider: legacy.provider })
     assert.equal(status.value.provider === provider && status.value.state === 'locked', true)
     assert.equal(status.value.connectionKnown, true)
-    assert.match(await h.ask(), /vault is locked/i)
+    assert.match(await h.use(), managerRefusal)
     assert.equal((await h.set()).ok, true)
     h.map(legacy)
     h.states[legacy.provider] = 'locked'
     const inverse = await h.call('vault-status', { provider })
     assert.equal(inverse.value.provider === legacy.provider && inverse.value.state === 'locked', true)
-    assert.match(await h.ask(), /vault did not answer/i)
+    assert.match(await h.use(), managerRefusal)
+    assert.equal((await h.assertNoRead()).ran, false)
     assert.equal((await h.call('vault-lock')).ok, true)
     h.map(bws)
   }
@@ -427,7 +434,7 @@ test('a named Secrets Manager Lock cannot dispatch to a D3 vault service', async
   assert.equal(locks, 1)
 })
 
-test('Clear ends the Secrets Manager activation and old grant even when deletion is unavailable', async t => {
+test('Clear ends the Secrets Manager activation and in-flight read even when deletion is unavailable', async t => {
   const cloud = 'AUTOMAGIK_GATE_CLOUD_WORKSPACE'
   for (const [reason, message] of [
     ['missing keychain', 'No system keychain.'],
@@ -438,10 +445,10 @@ test('Clear ends the Secrets Manager activation and old grant even when deletion
       assert.equal((await h.set()).ok, true)
       const { credentialRevision } = await h.status()
       assert.notEqual(h.activationId(), undefined)
-      await h.ask()
-      const requestId = h.rt.state.secretRequests.fixture.at(-1).id
-      const detail = await h.call('secret-source-detail', { requestId })
-      assert.equal((await h.call('secret-allow', { requestId, ...detail.value })).ok, true)
+      await h.send()
+      const write = pauseVaultFile(t, 'open', file => file === h.auditPath)
+      const using = h.assertNoRead()
+      await write.entered
 
       const previous = process.env[cloud]
       const calls = h.keychain.calls.length
@@ -457,9 +464,10 @@ test('Clear ends the Secrets Manager activation and old grant even when deletion
       assert.equal(h.keychain.calls.length, calls)
       assert.equal(h.activationId(), undefined)
       assert.equal((await h.status()).state, 'locked')
-      assert.equal((await h.execute()).error?.message, locked)
-      const { decision, result } = h.audit().at(-1)
-      assert.deepEqual([decision, result], ['locked', 'locked'])
+      write.resume()
+      assert.equal((await using).ran, false)
+      assert.match(await h.use(), managerRefusal)
+      assert.deepEqual(h.audit(), [])
       assert.equal(h.reads(), 0)
     })
   }
@@ -543,70 +551,56 @@ test('an unpolled window cannot submit a picker, Replace, Unlock or Clear after 
 })
 
 
-test('replacing the server under one label revokes old cards and grants and refuses a stale approval', async t => {
+test('replacing the server under one label fences a live read for the former credential generation', async t => {
   const connection = 'Work'
   const h = await team(t, { initial: { ...bws, connection } })
   assert.equal((await h.set({ connection })).ok, true)
-  const before = (await h.call('vault-status', { provider })).value
-  const ask = async () => {
-    await h.ask()
-    const card = h.rt.state.secretRequests.fixture.at(-1)
-    const detail = await h.call('secret-source-detail', { requestId: card.id })
-    assert.equal(detail.ok, true)
-    return { card, approval: { requestId: card.id, ...detail.value } }
-  }
-  const first = await ask()
-  assert.equal((await h.call('secret-allow', first.approval)).ok, true)
-  const pending = await ask()
-  assert.equal(pending.card.status, 'pending')
-
-  assert.equal((await h.set({ connection, server: 'eu' })).ok, true)
-  const after = (await h.call('vault-status', { provider })).value
+  const before = await h.status()
+  await h.send()
+  const reading = Promise.withResolvers(), resume = Promise.withResolvers()
+  h.onRead(() => { reading.resolve(); return resume.promise })
+  const using = h.assertNoRead()
+  await reading.promise
+  try {
+    assert.equal((await h.set({ connection, server: 'eu' })).ok, true)
+  } finally { resume.resolve() }
+  assert.equal((await using).ran, false)
+  const after = await h.status()
   assert.equal(after.state === 'unlocked' && after.connection === before.connection, true)
   assert.notEqual(after.credentialRevision, before.credentialRevision)
-  assert.equal(pending.card.status, 'canceled')
-  assert.equal((await h.call('secret-allow', pending.approval)).ok, false)
-  const decisions = h.audit().map(({ decision, result }) => [decision, result])
-  assert.equal(decisions.filter(([decision, result]) => decision === 'canceled' && result === 'revoked').length, 2)
-  assert.deepEqual(decisions.at(-1), ['refused', 'refused'])
-  assert.equal(decisions.filter(([decision]) => decision === 'allowed').length, 1)
-
+  assert.equal(h.reads(), 1)
+  assert.deepEqual(h.audit().map(row => row.decision), ['attempted'])
+  h.onRead(undefined)
+  await h.assertRead()
   assert.equal((await h.call('vault-lock')).ok, true)
   assert.equal((await h.call('vault-token-clear', { provider, credentialRevision: after.credentialRevision })).ok, true)
   assert.equal(h.keychain.entries.size, 0)
 })
 
-test('Unlock after a second process replaces Work refuses the old card and grant without a read', async t => {
+test('Unlock after a second process replaces Work rejects a command for the prior activation', async t => {
   const connection = 'Work'
   const h = await team(t, { initial: { ...bws, connection } })
   assert.equal((await h.set({ connection, server: 'us' })).ok, true)
-  const ask = async () => {
-    await h.ask()
-    const card = h.rt.state.secretRequests.fixture.at(-1)
-    assert.equal(card.status, 'pending')
-    const detail = await h.call('secret-source-detail', { requestId: card.id })
-    assert.equal(detail.ok, true)
-    return { requestId: card.id, ...detail.value }
-  }
-  assert.equal((await h.call('secret-allow', await ask())).ok, true)
-  const oldCard = await ask()
+  await h.send()
   const { credentialRevision } = await h.status()
-  assert.equal((await h.call('vault-lock', { provider })).ok, true)
-  const other = await team(t, { keychain: h.keychain, identity: h.identity })
-  assert.equal((await other.set({ connection, server: 'eu' })).ok, true)
-  assert.equal((await h.call('vault-unlock', { provider, connection, credentialRevision })).ok, true)
+  const audit = pauseVaultFile(t, 'open', file => file === h.auditPath)
+  const using = h.assertNoRead()
+  await audit.entered
+  try {
+    assert.equal((await h.call('vault-lock', { provider })).ok, true)
+    const other = await team(t, { keychain: h.keychain, identity: h.identity })
+    assert.equal((await other.set({ connection, server: 'eu' })).ok, true)
+    assert.equal((await h.call('vault-unlock', { provider, connection, credentialRevision })).ok, true)
+  } finally { audit.resume() }
   const status = await h.status()
   assert.equal(status.state, 'unlocked')
   assert.notEqual(status.credentialRevision, credentialRevision)
-  assert.equal((await h.call('secret-allow', oldCard)).error?.message, locked)
-  assert.equal((await h.execute()).error?.message, locked)
-  const decisions = h.audit().map(({ decision, result }) => [decision, result])
-  assert.deepEqual(decisions.slice(-2), [['locked', 'locked'], ['locked', 'locked']])
-  assert.equal(decisions.filter(([decision]) => decision === 'allowed').length, 1)
+  assert.equal((await using).ran, false)
+  assert.deepEqual(h.audit(), [])
   assert.equal(h.reads(), 0)
 })
 
-test('idle expiry during the required approval save refuses the card and the old grant without a read', async t => {
+test('idle expiry during audit admission prevents the provider read', async t => {
   let expire
   const timers = {
     setTimeout(fn, ms) {
@@ -620,53 +614,21 @@ test('idle expiry during the required approval save refuses the card and the old
   }
   const h = await team(t, { initial: bws, timers })
   assert.equal((await h.set()).ok, true)
-  const ask = async () => {
-    await h.ask()
-    const card = h.rt.state.secretRequests.fixture.at(-1)
-    assert.equal(card.status, 'pending')
-    const detail = await h.call('secret-source-detail', { requestId: card.id })
-    assert.equal(detail.ok, true)
-    return { card, approval: { requestId: card.id, ...detail.value } }
-  }
-  assert.equal((await h.call('secret-allow', (await ask()).approval)).ok, true)
-  const { card, approval } = await ask()
-  const saving = Promise.withResolvers()
-  const releaseSave = Promise.withResolvers()
-  const persist = h.rt.save
-  h.rt.save = async options => {
-    if (options?.required) {
-      saving.resolve()
-      await releaseSave.promise
-    }
-    return persist(options)
-  }
-  const allowing = h.call('secret-allow', approval)
-  await saving.promise
-  try {
-    expire()
-  } finally {
-    h.rt.save = persist
-    releaseSave.resolve()
-  }
-  assert.equal((await allowing).error?.message, locked)
-  assert.equal(card.status, 'canceled')
-  assert.equal((await h.execute()).error?.message, locked)
-  const decisions = h.audit().map(({ decision, result }) => [decision, result])
-  assert.deepEqual(decisions.slice(-2), [['locked', 'locked'], ['locked', 'locked']])
-  assert.equal(decisions.filter(([decision]) => decision === 'allowed').length, 1)
+  await h.send()
+  const audit = pauseVaultFile(t, 'open', file => file === h.auditPath)
+  const using = h.assertNoRead()
+  await audit.entered
+  try { expire() } finally { audit.resume() }
+  assert.equal((await using).ran, false)
+  assert.deepEqual(h.audit(), [])
   assert.equal(h.reads(), 0)
 })
 
-test('Replace preflights a missing keychain inside the queued Settings mutation and preserves approvals', async t => {
+test('Replace preflights a missing keychain inside the queued Settings mutation and preserves the current activation and named use', async t => {
   const h = await team(t, { initial: bws })
   assert.equal((await h.set()).ok, true)
   const { credentialRevision } = await h.status()
-  await h.ask()
-  const granted = h.rt.state.secretRequests.fixture.at(-1)
-  const detail = await h.call('secret-source-detail', { requestId: granted.id })
-  assert.equal((await h.call('secret-allow', { requestId: granted.id, ...detail.value })).ok, true)
-  await h.ask()
-  const pending = h.rt.state.secretRequests.fixture.at(-1)
+  await h.send()
   const runs = h.runs()
   const calls = h.keychain.calls.length
   const audit = h.audit()
@@ -677,7 +639,7 @@ test('Replace preflights a missing keychain inside the queued Settings mutation 
     probing.resolve()
     return releaseProbe.promise
   })
-  const asking = h.ask()
+  const using = h.use()
   await probing.promise
   h.overrideStatus(undefined)
 
@@ -700,28 +662,20 @@ test('Replace preflights a missing keychain inside the queued Settings mutation 
   assert.equal(h.runs(), runs)
   assert.equal(h.keychain.calls.length, calls)
   assert.deepEqual(h.audit(), audit)
-  assert.equal(pending.status, 'pending')
   const status = await h.status()
   assert.equal(status.state, 'unlocked')
   assert.equal(status.credentialRevision, credentialRevision)
-  assert.equal((await h.execute()).error?.message, 'Vault values cannot reach a shell on this version; nothing was read.')
-  const pendingDetail = await h.call('secret-source-detail', { requestId: pending.id })
-  assert.equal(pendingDetail.ok, true)
-  assert.equal((await h.call('secret-allow', { requestId: pending.id, ...pendingDetail.value })).ok, true)
   releaseProbe.resolve({ state: 'unlocked' })
-  assert.match(await asking, /card .* is on screen/i)
-  assert.equal(h.rt.state.secretRequests.fixture.at(-1).status, 'pending')
-  assert.equal(h.reads(), 0)
+  assert.match(await using, /DSH_SECRET_FIXTURE_KEY/)
+  await h.assertRead()
+  assert.equal(h.reads(), 1)
 })
 
 test('a failed required revocation save refuses replacement before a delayed store can start', async t => {
   const h = await team(t, { initial: bws })
   assert.equal((await h.set()).ok, true)
   const { credentialRevision } = await h.status()
-  await h.ask()
-  const card = h.rt.state.secretRequests.fixture.at(-1)
-  assert.equal(card.status, 'pending')
-
+  await h.send()
   const saving = Promise.withResolvers()
   const releaseSave = Promise.withResolvers()
   const releaseStore = Promise.withResolvers()
@@ -743,7 +697,7 @@ test('a failed required revocation save refuses replacement before a delayed sto
   const replacement = h.call('vault-token-set', h.setPayload({ server: 'eu', credentialRevision }))
   await saving.promise
   try {
-    assert.match(await h.ask(), /vault is locked/i)
+    assert.match(await h.use(), managerRefusal)
   } finally {
     releaseSave.resolve()
     releaseStore.resolve()
@@ -805,16 +759,11 @@ test('a store that writes the replacement then times out stays locked and publis
   assert.equal((await h.unlock()).ok, true)
 })
 
-test('malformed and oversized Set leave the current session, pending card and grant intact without helper calls', async t => {
+test('malformed and oversized Set leave the current credential activation and named use intact without helper calls', async t => {
   const h = await team(t, { initial: bws })
   assert.equal((await h.set()).ok, true)
   const { credentialRevision } = await h.status()
-  await h.ask()
-  const granted = h.rt.state.secretRequests.fixture.at(-1)
-  const detail = await h.call('secret-source-detail', { requestId: granted.id })
-  assert.equal((await h.call('secret-allow', { requestId: granted.id, ...detail.value })).ok, true)
-  await h.ask()
-  const pending = h.rt.state.secretRequests.fixture.at(-1)
+  await h.send()
   const runs = h.runs()
   const calls = h.keychain.calls.length
   const audit = h.audit()
@@ -826,10 +775,9 @@ test('malformed and oversized Set leave the current session, pending card and gr
   assert.equal(h.runs(), runs)
   assert.equal(h.keychain.calls.length, calls)
   assert.deepEqual(h.audit(), audit)
-  assert.equal(pending.status, 'pending')
   const status = await h.status()
   assert.equal(status.state, 'unlocked')
   assert.equal(status.credentialRevision, credentialRevision)
-  assert.equal((await h.execute()).error?.message, 'Vault values cannot reach a shell on this version; nothing was read.')
-  assert.equal(h.reads(), 0)
+  await h.assertRead()
+  assert.equal(h.reads(), 1)
 })

@@ -3,9 +3,10 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { managerRefusal, needsName, pauseVaultFile } from './fixtures/named-vault-use.mjs'
 import { connection, local, locked, mount, name, provider } from './fixtures/wincred-host.mjs'
 
-test('local-only Unlock and typed Find, Save, reload and approval preserve the caller’s spelling', async t => {
+test('local-only Unlock and typed Find, Save, reload and named use preserve the caller’s spelling', async t => {
   const h = await mount(t, { mapping: false })
   assert.equal((await h.call('vault-status', { provider })).value.providers.includes(provider), true)
   assert.equal((await h.unlock({ origin: 'https://remote.invalid' })).body.ok, false)
@@ -42,15 +43,14 @@ test('local-only Unlock and typed Find, Save, reload and approval preserve the c
   await h.writeMappings(stored)
   await h.rt.loadSecrets()
   assert.equal(h.rt.secretSourcesView().broken, false)
-  for (const args of [{ command: 'fixture-command ' + h.item.toUpperCase() }, { purpose: h.item.toUpperCase() }]) {
-    assert.match(await h.ask(undefined, args), /without secret material/)
-  }
-  assert.match(await h.ask(), /card asking the user/)
-  const detail = await h.detail()
-  assert.equal(detail.cache, 'no-store')
-  assert.equal(detail.body.value.item === h.item && !Object.hasOwn(detail.body.value, 'userName'), true)
-  assert.equal((await h.allow(detail.body.value)).ok, true)
-  assert.deepEqual(h.operations, ['probe', 'meta'], 'status and approval do not read native records')
+  assert.match(await h.ask(), needsName)
+  assert.match(await h.use(), needsName)
+  await h.assertNoRead()
+  assert.deepEqual(h.operations, ['probe', 'meta'])
+  assert.deepEqual(await h.audit(), [])
+  await h.send()
+  await h.assertRead()
+  assert.deepEqual(h.operations, ['probe', 'meta', 'read'])
 })
 
 test('permanent exclusions show a Settings reason without spawning and a failed probe can be retried', async t => {
@@ -84,7 +84,7 @@ test('permanent exclusions show a Settings reason without spawning and a failed 
   assert.equal((await h.call('vault-status', { provider })).value.state, 'unlocked')
 })
 
-test('idle during Find, targeted lock and gate replacement fence cards, approval and grants', async t => {
+test('idle during Find, targeted Lock and replacement fence work for an old Windows gate', async t => {
   const h = await mount(t)
   await h.unlock()
   const started = Promise.withResolvers(), release = Promise.withResolvers()
@@ -94,81 +94,67 @@ test('idle during Find, targeted lock and gate replacement fence cards, approval
     await release.promise
     return result
   })
-  const pending = h.pick()
+  const picker = h.pick()
   await started.promise
-  h.timers.tick(60_000)
+  h.timers.tick(60_001)
   release.resolve()
-  assert.equal((await pending).body.error.message, locked)
+  assert.equal((await picker).body.error.message, locked)
   await h.unlock()
-  await h.ask()
-  const old = (await h.detail()).body.value
+  await h.send()
   assert.equal((await h.lock('hashicorp-vault')).ok, true)
-  assert.equal((await h.detail()).body.ok, true)
-  assert.equal((await h.allow(old)).ok, true)
-  await h.lock()
-  await h.unlock()
-  assert.equal((await h.execute()).error.message, locked)
-  assert.equal(await h.execute(), 'fixture shell')
-  await h.ask()
-  const prior = (await h.detail()).body.value
-  h.replace({ ...h.service })
-  assert.equal((await h.detail()).body.error.message, locked)
-  assert.equal((await h.allow(prior)).error.message, locked)
-  assert.equal(await h.execute(), 'fixture shell')
+  await h.assertRead()
+  for (const change of ['lock', 'replace']) {
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+    h.setRead(signal => { entered.resolve(signal); return resume.promise })
+    const using = h.assertNoRead()
+    await entered.promise
+    try {
+      if (change === 'lock') { await h.lock(); await h.unlock() }
+      else h.replace({ ...h.service })
+    } finally { resume.resolve() }
+    assert.equal((await using).ran, false)
+  }
+  assert.equal(h.operations.filter(op => op === 'read').length, 3)
 })
 
-test('lock across approval persistence records no grant and lock/reopen before detail refuses', async t => {
+test('lock and reopen during audit admission blocks action and records no read', async t => {
   const h = await mount(t)
   await h.unlock()
-  await h.ask()
-  const stale = (await h.detail()).body.value
-  await h.lock()
-  await h.unlock()
-  assert.equal((await h.detail()).body.error.message, locked)
-  assert.equal((await h.allow(stale)).error.message, locked)
-  await h.ask()
-  const current = (await h.detail()).body.value
-  const started = Promise.withResolvers(), resume = Promise.withResolvers()
-  const original = h.rt.save
-  t.mock.method(h.rt, 'save', async options => {
-    if (h.card().status === 'allowed') { started.resolve(); await resume.promise }
-    return original(options)
-  })
-  const pending = h.allow(current)
-  await started.promise
-  await h.lock()
-  h.adapter.unlock()
-  resume.resolve()
-  assert.equal((await pending).error.message, locked)
-  assert.equal(h.card().status, 'canceled')
-  assert.equal(await h.execute(), 'fixture shell')
-  assert.equal((await h.audit()).some(row => row.decision === 'allowed'), false)
+  await h.send()
+  const audit = pauseVaultFile(t, 'open', path => path === h.auditPath)
+  const pending = h.assertNoRead()
+  await audit.entered
+  try { await h.lock(); await h.unlock() } finally { audit.resume() }
+  assert.equal((await pending).ran, false)
+  assert.deepEqual(await h.audit(), [])
+  assert.equal(h.operations.includes('read'), false)
+  await h.assertRead()
 })
 
-test('wrong Bot, group, deny, plugin-off and audit failure refuse with private audit rotation', async t => {
+test('other Bot, group, closed gate, plugin-off and audit failure refuse with private audit rotation', async t => {
   const h = await mount(t)
   await writeFile(h.auditPath, 'x'.repeat(1024 * 1024))
-  assert.match(await h.ask(h.main), /the user did not let you/)
-  assert.match(await h.ask(h.room), /only work in your own chat/)
-  assert.equal(await h.ask(), locked)
-  assert.equal((await stat(h.auditPath + '.1')).isFile(), true)
+  assert.match(await h.use(), needsName)
+  await h.assertNoRead({ sessionId: h.main })
+  await h.assertNoRead({ sessionId: h.room })
+  await assert.rejects(stat(h.auditPath + '.1'), { code: 'ENOENT' })
+  await h.send()
+  assert.match(await h.use(), managerRefusal)
   await h.unlock()
-  await h.ask()
-  const denied = h.card()
-  const snapshot = (await h.detail()).body.value
-  assert.equal((await h.call('secret-cancel', { requestId: denied.id })).ok, true)
-  assert.equal((await h.allow(snapshot, denied)).ok, false)
-  assert.equal(await h.execute(), 'fixture shell')
-  assert.equal((await h.audit()).some(row => row.decision === 'denied' && row.result === 'refused'), true)
-  await h.ask()
-  const pending = (await h.detail()).body.value
+  await h.assertNoRead({ sessionId: h.main })
+  await h.assertNoRead({ sessionId: h.room })
+  assert.equal(h.operations.includes('read'), false)
+  await h.assertRead()
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(h.auditPath + '.1')).mode & 0o777, 0o600)
+    assert.equal((await stat(h.auditPath)).mode & 0o777, 0o600)
+  }
   await h.breakAudit()
-  assert.match((await h.allow(pending)).error.message, /approval could not be recorded/)
-  assert.equal(h.card().status, 'canceled')
-  assert.equal(await h.execute(), 'fixture shell')
+  assert.equal((await h.assertNoRead()).ran, false)
+  assert.equal(h.operations.filter(op => op === 'read').length, 1)
   h.stop()
-  assert.match(await h.ask(), /vault plugin is off/)
-  assert.equal(h.rt.secretValue(name), undefined)
+  assert.match(await h.use(), /Vault is off/)
+  assert.equal((await h.assertNoRead()).ran, false)
 })
 
 test('a gate change during a mapping save refuses before creating the reference', async t => {
@@ -214,46 +200,36 @@ test('Windows mapping names and purposes cannot publish case variants of the pri
   const variant = target.toUpperCase()
   assert.equal((await h.call('secret-source-set', { ...h.reference, name, purpose: 'Use ' + variant })).ok, false)
   assert.equal((await h.call('secret-source-set', { ...h.reference, name: variant, purpose: 'Use the fixture' })).ok, false)
-  const publicList = await h.list()
-  assert.equal(publicList.includes(name) && !publicList.includes(variant), true)
-  assert.match(await h.ask(), /card asking the user/)
-  assert.equal((await h.audit()).some(row => row.name === name), true)
+  assert.match(await h.ask(), needsName)
+  assert.deepEqual(await h.audit(), [])
   for (const [key, purpose] of [[name, 'Use ' + variant], [variant, 'Use the fixture']]) {
-    const before = await h.audit()
     await h.writeMappings({ ...h.reference, purpose }, key)
-    assert.equal((await h.list()).includes('mapping file could not be read'), true)
-    assert.equal((await h.ask(undefined, { name: key })).includes('mapping file could not be read'), true)
-    assert.equal(JSON.stringify(await h.audit()) === JSON.stringify(before), true, 'invalid mapping adds no audit row')
+    assert.match(await h.use(key), needsName)
+    await h.assertNoRead({ key })
+    await h.rt.loadSecrets()
+    assert.deepEqual(h.rt.secretSourcesView(), { broken: true, rows: [] })
+    assert.deepEqual(await h.audit(), [], 'invalid mapping adds no audit row')
   }
 })
 
-test('locking after mapping rename leaves the save successful and revokes its old approval', async t => {
+test('locking after mapping rename leaves the committed mapping and fences its earlier use', async t => {
   const h = await mount(t)
   await h.unlock()
-  await h.ask()
-  const previous = (await h.detail()).body.value
-  const started = Promise.withResolvers(), release = Promise.withResolvers()
-  t.after(() => release.resolve())
-  const save = h.rt.save
-  t.mock.method(h.rt, 'save', async options => {
-    if (options?.required && h.card().status === 'canceled') {
-      started.resolve()
-      await release.promise
-    }
-    return save(options)
-  })
+  await h.send()
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  h.setRead(() => { entered.resolve(); return release.promise })
+  const using = h.assertNoRead()
+  await entered.promise
   const purpose = 'Use the updated mapping'
-  const pending = h.call('secret-source-set', { ...h.reference, name, purpose })
-  await started.promise
-  assert.equal(JSON.parse(await readFile(h.path, 'utf8')).sources[name].purpose, purpose)
-  assert.equal((await h.lock()).ok, true)
-  release.resolve()
-  const answer = await pending
-  assert.equal(answer.ok && answer.value.purpose === purpose, true)
+  try {
+    const answer = await h.call('secret-source-set', { ...h.reference, name, purpose })
+    assert.equal(answer.ok && answer.value.purpose === purpose, true)
+    assert.equal(JSON.parse(await readFile(h.path, 'utf8')).sources[name].purpose, purpose)
+    assert.equal((await h.lock()).ok, true)
+  } finally { release.resolve() }
+  assert.equal((await using).ran, false)
   assert.equal(h.rt.secretSourcesView().rows[0].purpose, purpose)
-  assert.equal((await h.allow(previous)).ok, false)
-  assert.equal(await h.execute(), 'fixture shell')
-  assert.equal((await h.audit()).some(row => row.decision === 'canceled' && row.result === 'revoked'), true)
+  assert.deepEqual((await h.audit()).map(row => row.decision), ['attempted'])
 })
 
 test('candidate mappings cannot publish each other’s private Windows targets', async t => {
@@ -271,48 +247,44 @@ test('candidate mappings cannot publish each other’s private Windows targets',
   assert.equal((await h.call('secret-source-set', { ...other, name: next })).ok, true)
   // A new target can also invalidate metadata already present in another row.
   assert.equal((await h.call('secret-source-set', { ...h.reference, item: next, name })).ok, false)
-  assert.equal((await h.list()).includes(next), true)
-  assert.match(await h.ask(), /card asking the user/)
-
-  for (const [sources, anonymousRefusal] of [
-    [{ [name]: h.reference, [next]: { ...other, purpose: 'Use ' + variant } }, false],
-    [{ [name]: h.reference, [variant]: other }, false],
-    [{ INVALID_FIRST: { ...other, scope: {} }, [variant]: other, [name]: h.reference }, true],
-    [{ [name]: { ...h.reference, scope: {} }, [variant]: other }, true],
+  assert.equal(h.rt.secretSourcesView().rows.some(row => row.name === next), true)
+  assert.match(await h.ask(), needsName)
+  for (const sources of [
+    { [name]: h.reference, [next]: { ...other, purpose: 'Use ' + variant } },
+    { [name]: h.reference, [variant]: other },
+    { INVALID_FIRST: { ...other, scope: {} }, [variant]: other, [name]: h.reference },
+    { [name]: { ...h.reference, scope: {} }, [variant]: other },
   ]) {
-    const before = (await h.audit()).length
     await writeFile(h.path, JSON.stringify({ version: 1, sources }))
-    assert.equal((await h.list()).includes('mapping file could not be read'), true)
-    assert.equal((await h.ask(undefined, { name: variant })).includes('mapping file could not be read'), true)
+    assert.match(await h.use(variant), needsName)
+    await h.assertNoRead({ key: variant })
+    await h.rt.loadSecrets()
     assert.deepEqual(h.rt.secretSourcesView(), { broken: true, rows: [] })
-    const rows = (await h.audit()).slice(before)
-    assert.deepEqual(rows.map(row => [row.name, row.decision]), anonymousRefusal ? [[undefined, 'refused']] : [])
-    assert.equal(JSON.stringify(rows).includes(variant), false, 'broken load audits no supplied name')
+    assert.deepEqual(await h.audit(), [], 'broken load audits no supplied name')
   }
 })
 
-test('requests keep other mappings’ Windows targets out of commands, purposes and working folders', async t => {
+test('an unverified command or request cannot publish another mapping’s Windows target', async t => {
   const h = await mount(t)
   await h.unlock()
   const target = randomUUID(), variant = target.toUpperCase()
   assert.equal((await h.call('secret-source-set', { ...h.reference, name: 'SECOND_FIXTURE', item: target })).ok, true)
   const status = t.mock.method(h.service, 'status')
-  for (const [args, cwd] of [
-    [{ command: 'fixture-command ' + variant }],
-    [{ purpose: 'Use ' + variant }],
-    [{}, join(h.home, variant)],
-  ]) {
-    assert.match(await h.ask(undefined, args, cwd), /without secret material/)
-  }
-  assert.equal(status.mock.callCount(), 0, 'the existing target set is checked before status')
-  assert.equal(h.card(), undefined)
-  assert.equal((await h.audit()).filter(row => row.decision === 'refused').length, 3)
+  assert.match(await h.ask(), needsName)
+  assert.match(await h.use(), needsName)
+  const command = 'fixture-command ' + variant + ' "$DSH_SECRET_' + name + '"'
+  await h.assertNoRead({ command })
+  assert.equal(status.mock.callCount(), 0, 'no manager query occurs before human naming')
+  assert.deepEqual(h.rt.state.secretRequests ?? {}, {})
+  assert.deepEqual(await h.audit(), [])
+  const bytes = await readFile(join(h.home, 'state.json'), 'utf8')
+  assert.equal(bytes.toLowerCase().includes(target), false)
 })
 
-test('a Windows target introduced during status is checked before a request is saved', async t => {
+test('a mapping made private during status is fenced before named use can return it', async t => {
   const h = await mount(t)
   await h.unlock()
-  const target = randomUUID()
+  await h.send()
   const started = Promise.withResolvers(), resume = Promise.withResolvers()
   const status = h.service.status
   t.mock.method(h.service, 'status', async options => {
@@ -320,18 +292,15 @@ test('a Windows target introduced during status is checked before a request is s
     await resume.promise
     return status(options)
   })
-  const pending = h.ask(undefined, { command: 'fixture-command ' + target.toUpperCase() })
+  const pending = h.use()
   await started.promise
   try {
     await writeFile(h.path, JSON.stringify({ version: 1, sources: {
-      [name]: h.reference, SECOND_FIXTURE: { ...h.reference, item: target },
+      [name]: h.reference, SECOND_FIXTURE: { ...h.reference, item: name.toLowerCase() },
     } }))
   } finally { resume.resolve() }
-  assert.match(await pending, /without secret material/)
-  assert.equal(h.card(), undefined)
-  const row = (await h.audit()).at(-1)
-  assert.equal(row.decision, 'refused')
-  assert.equal(row.commandDigest, undefined)
-  const bytes = await readFile(join(h.home, 'state.json'), 'utf8')
-  assert.equal(bytes.toLowerCase().includes(target), false)
+  assert.match(await pending, managerRefusal)
+  assert.equal((await h.assertNoRead()).ran, false)
+  assert.deepEqual(await h.audit(), [])
+  assert.deepEqual(h.rt.state.secretRequests ?? {}, {})
 })
