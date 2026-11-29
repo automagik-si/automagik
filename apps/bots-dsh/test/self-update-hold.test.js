@@ -9,6 +9,7 @@ import { AGENT_TOOLS } from '../src/host/agent-access.js'
 import { UPDATE_CUT } from '../src/host/constants.js'
 import { install as installResume, RESUME_DELAY_MS } from '../src/host/resume.js'
 import { createRoleSettings } from '../src/host/role-settings.js'
+import { createSecretStore } from '../src/host/secret-store.js'
 import { createUpdateHold, GONE_WAIT_MS, install, PROFILE_WAIT_MS, STALL_MS, STOP_WAIT_MS, UNANSWERED_MS } from '../src/host/self-update-hold.js'
 import { stateWriteProof, storeDirOf, writeJsonAtomic } from '../src/host/self-update.js'
 import { ACTIVATION_COMPARE } from '../src/host/state-format.js'
@@ -204,7 +205,7 @@ for (const candidate of [false, true]) {
         assert.deepEqual(readFileSync(join(importHome, 'state.json')), bytes)
       } finally { importing.dispose(); await ctx.dispose() }
 
-      const freshCtx = fakeContext({ services: { profileContext: { dir: profileDir } } })
+      const freshCtx = fakeContext({ services: { profileContext: { dir: profileDir }, secretSources: {} } })
       const fresh = createRuntime(freshCtx, { home: botsHome, github: false })
       try {
         await fresh.load()
@@ -222,7 +223,7 @@ for (const candidate of [false, true]) {
     const packageDir = join(botsHome, 'roles', pins.solver.id, pins.solver.version)
     mkdirSync(packageDir, { recursive: true })
     fs.writeFileSync(join(packageDir, 'prompt.md'), 'Detached local fixture role')
-    const ctx = fakeContext({ services: { profileContext: { dir: profileDir } } })
+    const ctx = fakeContext({ services: { profileContext: { dir: profileDir }, secretSources: {} } })
     let route
     const register = ctx.connection.fetch.register
     ctx.connection.fetch.register = options => {
@@ -270,7 +271,8 @@ for (const candidate of [false, true]) {
       await setConnector()
       await connect()
       assert.equal(rt.secretValue('CONNECTOR_NOTION_TOKEN'), token)
-      assert.match(fs.readFileSync(join(botsHome, 'secrets.json'), 'utf8'), /CONNECTOR_NOTION_TOKEN/)
+      const storage = createSecretStore(botsHome, { service: () => undefined })
+      assert.equal([...storage.view(storage.snapshot()).rows.values()].some(row => row.name === 'CONNECTOR_NOTION_TOKEN' && row.value === token), true)
       const saved = JSON.parse(fs.readFileSync(rt.statePath))
       assert.equal(saved.version, 3)
       assert.equal(saved.connectors.fixture.readOnly, true)

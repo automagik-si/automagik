@@ -3272,7 +3272,7 @@ export function install(rt) {
     let unregister = null
     let declared = ''
     refreshEnv = () => {
-      const names = [...new Set([...secrets.keys(), ...sources.keys()])].sort()
+      const names = [...new Set([...[...secrets.keys()].filter(name => !held(secrets.get(name))), ...sources.keys()])].sort()
       const key = names.join('\n')
       if (key === declared) return
       unregister?.()

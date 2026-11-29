@@ -16,6 +16,13 @@ import { CONNECTOR_KEY, CREDENTIAL_UNAVAILABLE, KEY_ERROR } from '../src/host/co
 import { fakeContext } from './fake-ctx.js'
 import { activationIds, rosterBytes } from './fixtures/w1-format-profile.mjs'
 
+const transportCleanups = new WeakMap()
+function afterFixture(t, cleanup) {
+  const cleanups = transportCleanups.get(t)
+  if (cleanups === undefined) t.after(cleanup)
+  else cleanups.push(cleanup)
+}
+
 // Exercise the real gateway routing without opening sockets or resolving names.
 function transport(t) {
   const requests = []
@@ -39,15 +46,57 @@ function transport(t) {
     })
   }
   syncBuiltinESMExports()
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const cleanups = []
+  transportCleanups.set(t, cleanups)
+  t.after(async () => {
+    try {
+      for (const cleanup of cleanups) await cleanup()
+    } finally {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+  })
   return io
+}
+
+function lateVault(ctx) {
+  let accept
+  ctx.inject = (names, mount) => {
+    if (Array.isArray(names) && names.length === 1 && names[0] === 'secretSources') {
+      accept = service => {
+        let retire
+        mount({
+          secretSources: service,
+          effect(setup) {
+            retire = setup()
+            if (typeof retire === 'function') ctx.effect(() => retire)
+          },
+        })
+        return retire
+      }
+    }
+  }
+  return () => accept({})
+}
+
+async function closeRuntime(ctx, rt, retireVault) {
+  rt?.dispose()
+  try {
+    if (retireVault !== undefined) {
+      // Retirement queues a reconciliation. Let it finish before closing the gateway.
+      retireVault()
+      await rt.connectorStateChanged()
+    }
+  } finally {
+    await ctx.dispose()
+  }
 }
 
 async function team(t, extra = {}, learning, { load = true } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-connector-security-'))
-  const contexts = []
-  t.after(async () => {
-    for (const ctx of contexts.reverse()) await ctx.dispose()
+  const runtimes = []
+  afterFixture(t, async () => {
+    for (const close of runtimes.reverse()) await close()
     rmSync(home, { recursive: true, force: true })
   })
   const path = join(home, 'state.json')
@@ -77,11 +126,16 @@ async function team(t, extra = {}, learning, { load = true } = {}) {
       mounts.push(config)
       return { await: async () => options.start?.(config), dispose: () => options.dispose?.(config) }
     }
-    const rt = createRuntime(ctx, { home, github: false, ...options.config })
+    const attach = lateVault(ctx)
+    let rt, retireVault, closing
+    const close = () => (closing ??= closeRuntime(ctx, rt, retireVault))
+    runtimes.push(close)
+    rt = createRuntime(ctx, { home, github: false, ...options.config })
+    retireVault = attach()
     rt.warn = (...args) => warnings.push(args)
-    contexts.push(ctx)
     await rt.load()
-    return { ctx, rt, mounts, warnings, post, call: (name, body) => rt.connectorEndpoint(`connector-${name}`, body) }
+    await rt.loadSecrets()
+    return { ctx, rt, close, mounts, warnings, post, call: (name, body) => rt.connectorEndpoint(`connector-${name}`, body) }
   }
   const first = load ? await open() : {}
   return { ...first, home, path, open }
@@ -319,7 +373,7 @@ test('connector snapshots keep credentials encrypted at rest and preserve settin
   await writer.rt.save()
   assert.notEqual(envValue(onDisk(path), 'local').iv, envValue(saved, 'local').iv)
   assert.deepEqual(readFileSync(key), keyBytes)
-  await writer.ctx.dispose()
+  await writer.close()
   const reader = await open()
   await reader.rt.secretEndpoint('secret-set', { name: 'REF', value: 'after-rotation', scope: [] })
   await reader.call('retry', { id: 'remote' })
@@ -373,14 +427,14 @@ test('state saves retain the committed envelope and connector writes require enc
 
 test('credentials authenticate their field and key, with independent connector recovery', async (t) => {
   const io = transport(t)
-  const { ctx, home, path, call, open } = await team(t)
+  const { close, home, path, call, open } = await team(t)
   await call('add', { name: 'Moved header', url: 'https://mcp.example.test', headers: { TOKEN: fakeValue } })
   await call('add', { name: 'Moved env', command: 'mcp', env: { TOKEN: fakeValue } })
   await call('add', { name: 'Wrong key', command: 'mcp', env: { TOKEN: fakeValue } })
   await call('add', { name: 'Malformed', command: 'mcp', env: { TOKEN: fakeValue } })
   await call('add', { name: 'Recovery', command: 'mcp', env: { TOKEN: fakeValue } })
   await call('add', { name: 'Sibling', command: 'mcp', env: { TOKEN: 'unavailable' } })
-  await ctx.dispose()
+  await close()
   const saved = onDisk(path)
   const rows = saved.connectors
   const headers = rows['moved-header'].custom.headers
@@ -421,10 +475,10 @@ test('credentials authenticate their field and key, with independent connector r
 
 test('Settings directs users to restore the key and retry without recreating the connector', async (t) => {
   transport(t)
-  const { ctx, home, path, call, open } = await team(t)
+  const { close, home, path, call, open } = await team(t)
   const spec = { name: 'Local', command: 'mcp', args: ['--custom'], env: { TOKEN: fakeValue } }
   await call('add', spec)
-  await ctx.dispose()
+  await close()
   const key = join(home, CONNECTOR_KEY)
   renameSync(key, `${key}.saved`)
   const writer = await open()
@@ -445,7 +499,7 @@ test('Settings directs users to restore the key and retry without recreating the
 
 test('a replaced key cannot add slots to an encrypted team before or after restart', async (t) => {
   transport(t)
-  const { ctx, home, path, rt, call, open } = await team(t)
+  const { close, home, path, rt, call, open } = await team(t)
   await call('add', { name: 'Original', command: 'mcp', env: { TOKEN: fakeValue } })
   const key = join(home, CONNECTOR_KEY)
   renameSync(key, `${key}.saved`)
@@ -458,7 +512,7 @@ test('a replaced key cannot add slots to an encrypted team before or after resta
   await assert.rejects(rt.save(), { message: KEY_ERROR })
   assert.deepEqual(readFileSync(path), saved)
   delete rt.state.connectors.new
-  await ctx.dispose()
+  await close()
   const restarted = await open()
   assert.equal(restarted.rt.connectorsView().connectors.find(row => row.id === 'original').error, CREDENTIAL_UNAVAILABLE)
   await assert.rejects(restarted.call('add', add), { message: KEY_ERROR })
@@ -466,22 +520,29 @@ test('a replaced key cannot add slots to an encrypted team before or after resta
 
   const dest = mkdtempSync(join(tmpdir(), 'dsb-connector-import-'))
   const importCtx = fakeContext()
-  t.after(async () => { await importCtx.dispose(); rmSync(dest, { recursive: true, force: true }) })
+  const attach = lateVault(importCtx)
+  let imported, retireVault
+  afterFixture(t, async () => {
+    await closeRuntime(importCtx, imported, retireVault)
+    rmSync(dest, { recursive: true, force: true })
+  })
   assert.throws(() => createRuntime(importCtx, { home: dest, importHome: home }), /matching connector key/)
   assert.equal(existsSync(join(dest, 'state.json')), false)
   renameSync(`${key}.saved`, key)
-  const imported = createRuntime(importCtx, { home: dest, importHome: home })
+  imported = createRuntime(importCtx, { home: dest, importHome: home })
+  retireVault = attach()
   await imported.load()
+  await imported.loadSecrets()
   assert.equal(envValue(imported.state, 'original'), fakeValue)
   assert.equal(imported.state.connectors.new, undefined)
 })
 
 test('a reader stops using an unavailable credential and keeps its healthy sibling mounted', async (t) => {
   const io = transport(t)
-  const { ctx, home, path, call, open } = await team(t)
+  const { close, home, path, call, open } = await team(t)
   await call('add', { name: 'Remote', url: 'https://mcp.example.test', headers: { TOKEN: fakeValue } })
   await call('add', { name: 'Sibling', command: 'mcp' })
-  await ctx.dispose()
+  await close()
   writeFileSync(join(home, 'state.lock'), JSON.stringify({ token: 'writer', host: os.hostname(), pid: process.ppid }))
   const disposed = []
   const reader = await open({ dispose: config => disposed.push(config.serverName) })
@@ -511,10 +572,10 @@ test('a reader stops using an unavailable credential and keeps its healthy sibli
 
 test('mount status and gateway warnings mask restored connector credentials', async (t) => {
   const io = transport(t)
-  const { ctx, call, open } = await team(t)
+  const { close, call, open } = await team(t)
   await call('add', { name: 'Local', command: 'mcp', env: { TOKEN: fakeValue } })
   await call('add', { name: 'Remote', url: 'https://mcp.example.test', headers: { Authorization: `Bearer ${fakeValue}-remote` } })
-  await ctx.dispose()
+  await close()
   const { call: retry, rt, warnings } = await open({ start: config => {
     if (config.serverName === 'local') throw new Error(`Transport said ${config.env.TOKEN}`)
   } })
@@ -538,13 +599,20 @@ test('team imports retain the matching host key and keep key temporaries local',
   const dest = mkdtempSync(join(tmpdir(), 'dsb-connector-import-'))
   const key = join(dest, CONNECTOR_KEY)
   const ctx = fakeContext()
-  t.after(async () => { await ctx.dispose(); rmSync(dest, { recursive: true, force: true }) })
+  const attach = lateVault(ctx)
+  let imported, retireVault
+  afterFixture(t, async () => {
+    await closeRuntime(ctx, imported, retireVault)
+    rmSync(dest, { recursive: true, force: true })
+  })
   writeFileSync(key, Buffer.alloc(32, 1), { mode: 0o600 })
   assert.throws(() => createRuntime(ctx, { home: dest, importHome: home }), /matching connector key/)
   assert.equal(existsSync(join(dest, 'state.json')), false)
   rmSync(key)
-  const imported = createRuntime(ctx, { home: dest, importHome: home })
+  imported = createRuntime(ctx, { home: dest, importHome: home })
+  retireVault = attach()
   await imported.load()
+  await imported.loadSecrets()
   assert.deepEqual(readFileSync(key), readFileSync(join(home, CONNECTOR_KEY)))
   if (process.platform !== 'win32') assert.equal(statSync(key).mode & 0o777, 0o600)
   assert.equal(existsSync(join(dest, `${CONNECTOR_KEY}.sample.tmp`)), false)
@@ -562,10 +630,17 @@ test('file tools guard both copies of an imported connector key after restart', 
   const importCtx = fakeContext()
   const restartCtx = fakeContext()
   restartCtx.workspaceRegistry = new Map()
-  t.after(async () => { await restartCtx.dispose(); await importCtx.dispose(); rmSync(dest, { recursive: true, force: true }) })
-  await createRuntime(importCtx, { home: dest, importHome: home }).load()
-  await importCtx.dispose()
-  await createRuntime(restartCtx, { home: dest }).load()
+  let imported, restarted
+  afterFixture(t, async () => {
+    await closeRuntime(restartCtx, restarted)
+    await closeRuntime(importCtx, imported)
+    rmSync(dest, { recursive: true, force: true })
+  })
+  imported = createRuntime(importCtx, { home: dest, importHome: home })
+  await imported.load()
+  await closeRuntime(importCtx, imported)
+  restarted = createRuntime(restartCtx, { home: dest })
+  await restarted.load()
   const agent = { id: 'm1', session: { id: 'm1', header: { id: 'm1', cwd: dest } } }
   const execute = (name, args) => restartCtx.listeners.get('tools/execute').reduceRight((next, listener) =>
     () => listener({ name, arguments: args, agent }, next), () => 'ran')()
@@ -586,7 +661,11 @@ test('importing an ordinary team works without hard-link support', async (t) => 
   }))
   const dest = mkdtempSync(join(tmpdir(), 'dsb-connector-import-'))
   const ctx = fakeContext()
-  t.after(async () => { await ctx.dispose(); for (const dir of [dest, home]) rmSync(dir, { recursive: true, force: true }) })
+  let imported
+  t.after(async () => {
+    await closeRuntime(ctx, imported)
+    for (const dir of [dest, home]) rmSync(dir, { recursive: true, force: true })
+  })
   const protectedDest = mkdtempSync(join(tmpdir(), 'dsb-protected-import-'))
   t.after(() => rmSync(protectedDest, { recursive: true, force: true }))
   const realLink = fs.linkSync
@@ -597,7 +676,7 @@ test('importing an ordinary team works without hard-link support', async (t) => 
     return realLink(from, to)
   })
   const source = readFileSync(path)
-  const imported = createRuntime(ctx, { home: dest, importHome: home })
+  imported = createRuntime(ctx, { home: dest, importHome: home })
   assert.deepEqual(readFileSync(imported.statePath), readFileSync(path))
   assert.equal(link.mock.callCount(), 0)
   await imported.load()
@@ -637,7 +716,12 @@ function caseFoldedStateImport(t, { occupied = false, variantOnly = false } = {}
   writeFileSync(join(home, canonical), reviewed)
   if (!variantOnly) writeFileSync(join(home, siblingFile), sibling)
   const ctx = fakeContext()
-  t.after(async () => { await ctx.dispose(); rmSync(root, { recursive: true, force: true }) })
+  const runtimes = []
+  t.after(async () => {
+    for (const rt of runtimes.reverse()) rt.dispose()
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true })
+  })
 
   // Keep differently spelled logical entries distinct on any runner filesystem.
   const backingPath = path => {
@@ -682,7 +766,7 @@ function caseFoldedStateImport(t, { occupied = false, variantOnly = false } = {}
     syncBuiltinESMExports()
   }
   return { insensitive, sensitive, canonical, variant, reviewed, sibling, existing, visited, restore,
-    importInto: destination => createRuntime(ctx, { home: destination, importHome: home }),
+    importInto: destination => { runtimes.push(createRuntime(ctx, { home: destination, importHome: home })) },
     readState: (destination, name) => readFileSync(backingPath(join(destination, name)), 'utf8'),
   }
 }
@@ -727,9 +811,10 @@ test('ordinary team import removes only its incomplete state after a write failu
   mkdirSync(home)
   writeFileSync(join(home, 'state.json'), stateBytes)
   const ctx = fakeContext()
-  t.after(async () => { await ctx.dispose(); rmSync(root, { recursive: true, force: true }) })
+  let imported
+  t.after(async () => { await closeRuntime(ctx, imported); rmSync(root, { recursive: true, force: true }) })
 
-  const importInto = destination => createRuntime(ctx, { home: destination, importHome: home })
+  const importInto = destination => { imported = createRuntime(ctx, { home: destination, importHome: home }) }
   const write = fs.writeFileSync
   const failWrite = (destination, afterPartialWrite = () => {}) => {
     const path = join(destination, 'state.json')

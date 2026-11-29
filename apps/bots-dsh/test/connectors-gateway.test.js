@@ -4,15 +4,26 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { mailSecretName } from '../src/host/connectors/mail/presets.js'
 import { createGateway } from '../src/host/connectors/gateway.js'
+import { createSecretStore, STORE_FILE, STORE_PENDING } from '../src/host/secret-store.js'
 import { createRuntime } from '../index.js'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fakeContext } from './fake-ctx.js'
 import { rosterBytes, scratch } from './fixtures/w1-format-profile.mjs'
 
+const storeRows = home => {
+  const storage = createSecretStore(home, { service: () => undefined })
+  return [...storage.view(storage.snapshot()).rows.values()]
+}
+
+const pendingStoreBytes = home => {
+  const path = join(home, STORE_PENDING)
+  return existsSync(path) ? readFileSync(path) : undefined
+}
+
 test('a direct connector mutation cannot create a key or publish a roster during a trial', async t => {
   const home = scratch(t)
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   t.after(() => ctx.dispose())
   const rt = createRuntime(ctx, { home, github: false })
   await rt.load()
@@ -30,7 +41,7 @@ test('a direct connector mutation cannot create a key or publish a roster during
 })
 
 test('a hold refuses new mail accounts and removal, and lets an admitted login finish', async t => {
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   t.after(() => ctx.dispose())
   const home = scratch(t)
   writeFileSync(join(home, 'state.json'), rosterBytes(2))
@@ -50,10 +61,11 @@ test('a hold refuses new mail accounts and removal, and lets an admitted login f
   const name = mailSecretName(existing, 'PASSWORD')
   assert.equal(rt.secretValue(name), password)
   const roster = readFileSync(rt.statePath)
-  const secretsFile = join(home, 'secrets.json')
+  const secretsFile = join(home, STORE_FILE)
   const secrets = readFileSync(secretsFile)
+  const pending = pendingStoreBytes(home)
   assert.equal(Object.values(JSON.parse(roster).connectors.mail.accounts)[0].address, existing)
-  assert.equal(JSON.parse(secrets).secrets.find(row => row.name === name)?.value, password)
+  assert.equal(storeRows(home).find(row => row.name === name)?.value, password)
 
   const refused = { code: 'bot/refused', message: 'Connectors can be changed after the update commits.' }
   await assert.rejects(add('second@example.test'), refused)
@@ -63,11 +75,12 @@ test('a hold refuses new mail accounts and removal, and lets an admitted login f
   assert.equal(fetch.mock.callCount(), 0)
   assert.deepEqual(readFileSync(rt.statePath), roster)
   assert.deepEqual(readFileSync(secretsFile), secrets)
+  assert.deepEqual(pendingStoreBytes(home), pending)
   assert.equal(rt.secretValue(name), password)
 })
 
 async function refreshAcrossHold(t, failRosterSave = false, staged = false) {
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   t.after(() => ctx.dispose())
   const home = scratch(t)
   writeFileSync(join(home, 'state.json'), rosterBytes(2, staged ? {} : { roles: [] }))
@@ -87,7 +100,6 @@ async function refreshAcrossHold(t, failRosterSave = false, staged = false) {
     assert.deepEqual(beforeRoster.stateActivations, expectedActivations)
     assert.ok(beforeRoster.solverMigrationV1.bots.length > 0)
   }
-  const secretPath = join(home, 'secrets.json')
   let proof = 'steady'
   rt.stateWriteProof = () => proof
   const posted = Promise.withResolvers()
@@ -114,7 +126,7 @@ async function refreshAcrossHold(t, failRosterSave = false, staged = false) {
   }
   provider.resolve(Response.json({ access_token: 'fixture-new-access', refresh_token: 'fixture-new-refresh', token_type: 'Bearer' }))
   assert.equal(await refresh, !failRosterSave, rt.connectorsInternals.statuses.get('notion')?.error)
-  const secrets = JSON.parse(readFileSync(secretPath)).secrets
+  const secrets = storeRows(home)
   for (const [name, value] of [['CONNECTOR_NOTION_REFRESH', 'fixture-new-refresh'], ['CONNECTOR_NOTION_TOKEN', 'fixture-new-access']]) {
     assert.equal(rt.secretValue(name), value)
     assert.equal(secrets.find(row => row.name === name)?.value, value)
@@ -138,7 +150,7 @@ test('an admitted OAuth refresh retains the provider response across a hold on a
 test('a failed staged roster save preserves the rotated refresh token', t => refreshAcrossHold(t, true, true))
 
 test('Gmail refresh retains rotated credentials during an update hold', async t => {
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   t.after(() => ctx.dispose())
   const home = scratch(t)
   const seed = JSON.parse(rosterBytes(2))
@@ -174,7 +186,7 @@ test('Gmail refresh retains rotated credentials during an update hold', async t 
   const search = rt.teamTools.find(tool => tool.name === 'mail_search')
   const bot = Object.values(rt.state.bots)[0]
   assert.equal(await search.execute({ account: address }, { agent: { id: bot.sessionId } }), 'No matching mail.')
-  const disk = JSON.parse(readFileSync(join(home, 'secrets.json'))).secrets
+  const disk = storeRows(home)
   for (const [suffix, expected] of [['TOKEN', 'new-access'], ['REFRESH', 'new-refresh']]) {
     const name = mailSecretName(address, suffix)
     assert.equal(rt.secretValue(name), expected)
@@ -303,7 +315,7 @@ test('gateway preserves MCP POST headers and bodies and reports expired sessions
 })
 
 test('OAuth refresh defers provider rotation while writes are held, including during discovery', async t => {
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const home = scratch(t)
   writeFileSync(join(home, 'state.json'), rosterBytes(2))
   const rt = createRuntime(ctx, { home, github: false })

@@ -129,8 +129,9 @@ export function install(rt) {
   // What the gateway sends upstream for a connector.
   const upstreamOf = (id) => {
     const entry = entryFor(id)
-    if (entry === undefined || !hasCredential(id)) return undefined
+    if (entry === undefined) return undefined
     checkCredentials(entry)
+    if (!hasCredential(id)) return undefined
     let url = entry.custom?.url ?? entry.remote?.url
     if (url === undefined) return undefined
     const headers = { ...(entry.headers ?? {}) }

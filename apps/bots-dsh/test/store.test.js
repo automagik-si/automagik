@@ -54,12 +54,22 @@ function host(home, saved, store = install) {
     retitleRoom: async () => {},
     warn: (...args) => warnings.push(args),
   }
+  let attachment = new AbortController()
+  rt.vaultAttachment = () => attachment
+  rt.requireVault = (...args) => {
+    const current = args.length === 0 ? attachment : args[0]
+    if (current === undefined || current !== attachment || current.signal.aborted) {
+      throw Object.assign(new Error('Install Vault and turn it on to save this.'), { code: 'bot/refused' })
+    }
+    return current
+  }
+  const vault = { off() { attachment = undefined }, on() { attachment = new AbortController() } }
   store(rt)
   const dispose = () => {
     disposed ??= Promise.all(disposers.splice(0).map(cleanup => cleanup()))
     return disposed
   }
-  return { rt, home, statePath, warnings, dispose }
+  return { rt, home, statePath, warnings, dispose, vault }
 }
 
 function runtime(t, saved, store) {

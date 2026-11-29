@@ -803,6 +803,21 @@ test('a restarted host cannot project stored scopes before verified chat input',
   assert.deepEqual(bench.env('c3'), {})
   assert.deepEqual(bench.env('elsewhere'), {})
   assert.deepEqual(bench.env('b2', 'echo $DSH_SECRET_HELD'), {})
+  assert.ok(bench.contributors.filter(entry => entry.live).every(entry => !('DSH_SECRET_HELD' in entry.variables)))
+})
+
+test('a held key is never declared to the shell', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-'))
+  writeFileSync(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [
+    { name: 'LONG_KEY', value: fresh(), scope: 'all' },
+    { name: 'HELD', value: 'abc', scope: 'all' },
+  ] }))
+  const bench = start({ home })
+  t.after(bench.stop)
+  await bench.view()
+  const live = bench.contributors.filter(entry => entry.live)
+  assert.equal(live.length, 1)
+  assert.deepEqual(Object.keys(live[0].variables), ['DSH_SECRET_LONG_KEY'])
 })
 
 test('a stored shared scope cannot admit an unverified restored Session', (t) => {

@@ -20,10 +20,24 @@ function fixture(t, format = 2, options = {}) {
   writeFileSync(path, source)
   const open = async () => {
     const ctx = fakeContext()
+    let accept
+    ctx.inject = (names, mount) => {
+      if (Array.isArray(names) && names.length === 1 && names[0] === 'secretSources') {
+        accept = service => mount({
+          secretSources: service,
+          effect(setup) {
+            const stop = setup()
+            if (typeof stop === 'function') ctx.effect(() => stop)
+          },
+        })
+      }
+    }
     const rt = createRuntime(ctx, { home, diagnosticsFile: false, github: false, updateCheck: false })
+    accept({})
     const close = async () => { rt.dispose(); await ctx.dispose() }
     t.after(close)
     await rt.load()
+    await rt.loadSecrets()
     return { rt, close }
   }
   return { open, path, source, backup, saved: () => JSON.parse(readFileSync(path)) }

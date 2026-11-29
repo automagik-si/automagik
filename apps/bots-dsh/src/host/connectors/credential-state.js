@@ -185,12 +185,11 @@ export function connectorState(home, mayCreateKey, vault) {
         if (parts.some(part => part.forms !== undefined)) {
           const digest = hash(value)
           const saved = committed.get(slot)
-          if (saved?.hash === digest) {
+          if (vault !== undefined && attachment === undefined) {
             entry = saved
-            if (protectedState) key ??= readConnectorKey(path)
-          } else if (vault !== undefined && attachment === undefined) {
-            entry = saved
-            if (saved?.envelope === true || saved?.value !== value) vaultRefused = true
+            if (saved?.hash === digest) {
+              if (protectedState) key ??= readConnectorKey(path)
+            } else if (saved?.envelope === true || saved?.value !== value) vaultRefused = true
             else if (protectedState) pending = true
           } else {
             loadKeyForWrite()
@@ -199,6 +198,8 @@ export function connectorState(home, mayCreateKey, vault) {
             if (envelope !== undefined) {
               usedKey = true
               entry = { value: envelope, envelope: true, hash: digest }
+            } else if (saved?.hash === digest) {
+              entry = saved
             } else if (!saved?.envelope && saved?.value === value) {
               pending = true
               entry = saved
