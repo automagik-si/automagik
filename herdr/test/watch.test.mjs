@@ -136,13 +136,13 @@ async function fakeForge(fs) {
   process.stdout.write(JSON.stringify(response));
 }
 
-function scene(t, { main = true, gitlab = false } = {}) {
+function scene(t, { main = true, gitlab = false, members = [] } = {}) {
   const root = scratchRoot(t, "watch-");
   const app = join(root, "app");
   const home = join(root, "home");
   const am = join(root, "am");
   const bin = join(root, "bin");
-  const roster = { version: 1, categories: [], bots: main ? [bot] : [] };
+  const roster = { version: 1, categories: [], bots: main ? [bot, ...members] : [] };
   const project = scratchProject(root, "proj", { branch: "dev", commit: true, bots: roster });
   const git = (cwd, ...args) => execFileSync("git", args, {
     cwd, encoding: "utf8", env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
@@ -631,11 +631,110 @@ test("R10 watch sends a worker merge after pane listing recovers", async (t) => 
   await s.pass();
   assert.deepEqual(s.state().workerMerges, ["t2:2"]);
   const nextAdvice = advice.replace("#2", "#3");
-  assert.deepEqual(s.state().pending, [nextAdvice]);
+  assert.deepEqual(s.state().pending.map(({ address, number, created_ms }) =>
+    [address, number, created_ms]), [["t2", 3, 1]]);
   s.setHc({ ...s.hc(), fail: [] });
   assert.equal((await s.pass()).sent, true);
   assert.deepEqual(sentLines(s), [nextAdvice]);
   assert.deepEqual(s.state().workerMerges, ["t2:2", "t2:3"]);
+});
+
+test("R12 watch recovers a worker close after a failed listing and reports it once", async (t) => {
+  const s = scene(t);
+  const watched = pr(2, { headRefName: "work/head" });
+  s.fixture({ prs: [watched], runs: [] });
+  await s.pass();
+  s.worker("t2", "work/head");
+  // This close is older than the project watermark, but newer than the worker.
+  const missed = { ...watched, number: 3, state: "CLOSED", closedAt: time(-60_000) };
+  const noticed = { ...watched, state: "CLOSED", closedAt: time() };
+  s.fixture({ prs: [noticed, missed], runs: [] });
+  s.setHc({ ...s.hc(), fail: ["ls"] });
+  assert.deepEqual((await s.pass()).lines, [notice(2, "closed")]);
+
+  s.setHc({ ...s.hc(), fail: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(3, "head aaaaaaaa"), notice(3, "closed")]);
+  assert.deepEqual(sentLines(s), [notice(3, "head aaaaaaaa"), notice(3, "closed")]);
+  s.setHc({ ...s.hc(), fail: ["ls"] });
+  assert.deepEqual((await s.pass()).lines, []);
+  s.setHc({ ...s.hc(), fail: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(3, "head aaaaaaaa")]);
+  s.fixture({ prs: [noticed], runs: [] });
+  assert.deepEqual((await s.pass()).lines, [notice(2, "head aaaaaaaa")]);
+  assert.deepEqual((await s.pass()).lines, []);
+});
+
+test("R13 watch retries the merge fact without advice for a gone or replaced worker", async (t) => {
+  for (const replaced of [false, true]) {
+    const s = scene(t);
+    await s.pass();
+    s.worker("t2", "work/head");
+    const merged = pr(2, { headRefName: "work/head", state: "MERGED", mergedAt: time(-60_000) });
+    s.fixture({ prs: [merged], runs: [] });
+    const hc = s.hc();
+    s.setHc({ ...hc, failSend: ["t1"] });
+    assert.equal((await s.pass()).sent, false);
+    assert.match(JSON.stringify(s.state().pending), /t2/);
+    const [lead, worker] = hc.terminals;
+    const terminals = replaced ? [lead, { ...worker, created_ms: Date.now() }] : [lead];
+    s.setHc({ ...hc, terminals });
+    assert.equal((await s.pass()).sent, true);
+    assert.deepEqual(sentLines(s), [notice(2, "head aaaaaaaa"), notice(2, "merged")]);
+    assert.deepEqual(s.state().pending, []);
+  }
+});
+
+test("R14 watch directs the lead to the bot that owns the worker", async (t) => {
+  const member = { ...bot, id: "b-bbbbbbbbbb", name: "Builder Bot", kind: "member", lead: MAIN };
+  const s = scene(t, { members: [member] });
+  await s.pass();
+  s.worker("t2", "work/head");
+  const hc = s.hc();
+  hc.terminals[1].labels["worker.of"] = member.id;
+  s.setHc(hc);
+  s.fixture({ prs: [pr(2, { headRefName: "work/head", state: "MERGED", mergedAt: time() })],
+    runs: [] });
+  const advice = "[am] watch worker t2 pane t2 PR #2 merged: ask Builder Bot to end it";
+  assert.equal((await s.pass()).lines.at(-1), advice);
+  assert.equal(sentLines(s).at(-1), advice);
+  assert.deepEqual((await s.pass()).lines, []);
+});
+
+test("R15 watch baselines an existing worker merge and advises on the second sweep", async (t) => {
+  const s = scene(t);
+  s.worker("t2", "work/head");
+  s.fixture({ prs: [pr(2, { headRefName: "work/head", state: "MERGED", mergedAt: time(-1000) })],
+    runs: [] });
+  assert.deepEqual((await s.pass()).lines, []);
+  assert.deepEqual(s.state().pending, []);
+  assert.deepEqual(s.sent(), []);
+  const advice = "[am] watch worker t2 pane t2 PR #2 merged: end it with am worker kill t2";
+  assert.deepEqual((await s.pass()).lines, [advice]);
+  assert.deepEqual(sentLines(s), [advice]);
+  assert.deepEqual((await s.pass()).lines, []);
+});
+
+test("R16 explicit worker retirement has no watch callback", () => {
+  // The orphaned callback had no public caller, so guard its removal in the source.
+  assert.equal(/\bbeforeKill\b/.test(readFileSync(CLI, "utf8")), false,
+    "the worker kill path still has the orphaned beforeKill hook");
+});
+
+test("watch ignores worker end events that predate the current pane", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  s.worker("t2", "work/merged");
+  s.worker("t3", "work/closed");
+  const hc = s.hc();
+  hc.terminals[1].created_ms = hc.terminals[2].created_ms = Date.now();
+  s.setHc(hc);
+  const ended = time(-60_000);
+  s.fixture({ prs: [
+    pr(2, { headRefName: "work/merged", state: "MERGED", mergedAt: ended }),
+    pr(3, { headRefName: "work/closed", state: "CLOSED", closedAt: ended }),
+  ], runs: [] });
+  assert.deepEqual((await s.pass()).lines,
+    [notice(2, "head aaaaaaaa"), notice(3, "head aaaaaaaa")]);
 });
 
 test("N6 watch ignores 401 ledger branches and keeps a tracked merge readable", async (t) => {

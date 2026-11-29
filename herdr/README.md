@@ -198,7 +198,8 @@ it keeps the binary too and says how to remove both, so no service is left resta
 requests, default-branch CI and Herdr seats. The first pass records what it sees silently.
 Later passes send the project's main bot one message when there are changes. If the bot is
 waiting on a dialog, watch keeps the notices for a later pass. When a live worker's pull
-request merges, watch tells the main bot how to end that pane with `am worker kill`.
+request merges, watch tells the main bot to end its own worker with `am worker kill` or to ask
+the bot that owns the worker to end it. If the worker has already exited, watch reports the merge.
 Watch retries notices until delivery is confirmed, so a lost acknowledgement may repeat a notice.
 
 On GitHub, watch searches up to 50 open pull requests from the signed-in account. It tracks

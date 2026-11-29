@@ -12799,7 +12799,7 @@ async function cmdWorkerKill(opts, panes) {
 }
 
 /** Shared worker kill authorization, generation checks and retirement. */
-async function killWorker(pane, { bot, self, view, beforeKill, say }) {
+async function killWorker(pane, { bot, self, view, say }) {
   const target = await hcGet(pane);
   const address = target ? (target.address ?? pane) : pane;
   const bound = target ? Boolean(view.byTerminal.get(address)?.binding?.bot) : false;
@@ -12839,7 +12839,6 @@ async function killWorker(pane, { bot, self, view, beforeKill, say }) {
   }
   // The real hc (in a sandbox, the proxy's socket, which ends only the caller's own worker):
   // the pane's guard refuses a member's own `hc kill`, and this verb is the checked way around it.
-  if (beforeKill) await beforeKill(current, children);
   const r = await hcKill(address, {
     before: current, kind: "worker", core: view.core, children, say,
   });
@@ -13307,11 +13306,20 @@ const watchRunKey = (key) => /^\d{1,16}:\d{1,16}$/.test(key);
 const watchSeat = (value) => watchString(value, 128) && /^t[0-9a-z]+:\d+$/.test(value);
 const watchWorkerMergeKey = (value) => watchSeat(value) && watchPrKey(value.split(":")[1]);
 const watchWorkerName = /^[a-z0-9][a-z0-9_.-]{0,31}$/i;
+const watchOwnerName = /^[a-z0-9][a-z0-9_. -]{0,63}$/i;
+const WATCH_LINK = / https:\/\/[a-zA-Z0-9_.\/-]+$/;
+const watchMergeKey = ({ address, number }) => `${address}:${number}`;
+const watchQueuedMerge = (value) => watchObject(value) && isHcTerminalId(value.address)
+  && watchNumber(value.number) && typeof value.name === "string" && watchWorkerName.test(value.name)
+  && watchTime(value.created_ms) && watchString(value.core, 128)
+  && typeof value.owner === "string"
+  && watchString(value.link, 1400) && /^https:\/\/[a-zA-Z0-9_.\/-]+$/.test(value.link);
 
 function validWatchState(state) {
   return watchObject(state) && state.version === 1
     && watchArray(state.followed, WATCH_PR_LIMIT, watchNumber)
-    && watchArray(state.pending, WATCH_PENDING, (line) => watchString(line, WATCH_LINE))
+    && watchArray(state.pending, WATCH_PENDING,
+      (entry) => watchString(entry, WATCH_LINE) || watchQueuedMerge(entry))
     && watchObject(state.prs) && Object.entries(state.prs).every(([key, pr]) =>
       watchPrKey(key) && watchObject(pr)
       && ["OPEN", "CLOSED", "MERGED"].includes(pr.state)
@@ -13326,6 +13334,8 @@ function validWatchState(state) {
     && watchArray(state.blocked, WATCH_PANES, watchSeat)
     && watchOptional(state.workerMerges, (value) =>
       Array.isArray(value) && value.every(watchWorkerMergeKey))
+    && watchOptional(state.closedNotices, (value) =>
+      watchEntries(value, WATCH_PENDING, (key, closed) => watchPrKey(key) && watchTime(closed)))
     && watchTime(state.prsSeenAt) && watchTime(state.rateLimitUntil)
     && watchBool(state.seatsSeen) && watchBool(state.runsSeen)
     && watchOptional(state.seatCore, (value) => watchString(value, 128))
@@ -13378,15 +13388,28 @@ export function watchLine(...fields) {
 }
 
 // The queue is local state. Only watch's fact vocabulary goes back into a terminal.
-const WATCH_LINK = / https:\/\/[a-zA-Z0-9_.\/-]+$/;
 const WATCH_PR_FACT = /^(?:head [a-f0-9]{8}|checks (?:red|green)|conflicting|closed|merged)$/;
 
-function watchWorkerMerge(line) {
-  const worker = /^\[am\] watch worker (\S+) pane (t[0-9a-z]+) PR #(\d+) merged: (.*)$/.exec(line);
+function watchWorkerMerge(entry) {
+  if (typeof entry !== "string") return entry;
+  // Older queued advice has no generation. Only its merge fact can be delivered.
+  const worker = /^\[am\] watch worker (\S+) pane (t[0-9a-z]+) PR #(\d+) merged: (.*)$/
+    .exec(cleanWatchLine(entry));
   if (!worker || !watchWorkerName.test(worker[1])
       || worker[4] !== `end it with am worker kill ${worker[2]}`) return null;
-  const key = `${worker[2]}:${worker[3]}`;
-  return watchWorkerMergeKey(key) ? key : null;
+  return watchPrKey(worker[3]) ? { name: worker[1], address: worker[2], number: Number(worker[3]) }
+    : null;
+}
+
+function watchMergeLine({ address, name, number, link }, owner, main) {
+  const merged = `PR #${number} merged`;
+  const worker = ["worker", name, "pane", address];
+  if (!owner) return link ? watchLine(merged, link) : watchLine(...worker, merged);
+  const ownerName = typeof owner.name === "string" && watchOwnerName.test(owner.name)
+    ? owner.name : owner.id;
+  const advice = owner.id === main.id ? `end it with am worker kill ${address}`
+    : `ask ${ownerName} to end it`;
+  return watchLine(...worker, `${merged}:`, advice);
 }
 
 function watchFact(line) {
@@ -13405,10 +13428,10 @@ const watchPrLink = (repo, number) =>
 const watchRunLink = (repo, id) =>
   `${repo.base}/${repo.github ? "actions/runs" : "-/pipelines"}/${id}`;
 
-function queueWatch(state, lines, facts) {
+function queueWatch(state, lines, facts, output = facts) {
   if (state.pending.length + facts.length > WATCH_PENDING) return false;
   state.pending.push(...facts);
-  lines.push(...facts);
+  lines.push(...output);
   return true;
 }
 
@@ -13419,6 +13442,7 @@ const newestWatchPrs = (state) => Object.keys(state.prs).map(Number).sort((a, b)
 
 function pendingWatchEnds(state) {
   return new Set(state.pending.flatMap((line) => {
+    if (typeof line !== "string") return [];
     const ended = /^\[am\] watch PR #(\d+) (?:closed|merged) https:\/\//.exec(line);
     const n = Number(ended?.[1]);
     return watchNumber(n) && state.prs[n] ? [n] : [];
@@ -13434,10 +13458,11 @@ function watchNumbers(state, repo, warn) {
   return numbers.slice(0, WATCH_PR_LIMIT);
 }
 
-function watchPrChanges(state, repo, sample, panes, now, lines, warn) {
+function watchPrChanges(state, repo, sample, { panes, core, main }, now, lines, warn) {
   const followed = new Set(state.followed);
   const workerMerges = new Set([...(state.workerMerges ?? []),
-    ...state.pending.map(watchWorkerMerge)]);
+    ...state.pending.map(watchWorkerMerge).filter(Boolean).map(watchMergeKey)]);
+  const closedNotices = { ...state.closedNotices };
   const workers = Map.groupBy(panes.filter(({ branch }) => sample.workers.has(branch)),
     ({ branch }) => sample.workers.get(branch));
   const tracked = new Set([...followed, ...pendingWatchEnds(state)]);
@@ -13470,6 +13495,9 @@ function watchPrChanges(state, repo, sample, panes, now, lines, warn) {
     const reviewCount = reviews.count + (old ? approvals.filter((id) =>
       !old.approvals?.includes(id)).length : 0);
     const facts = [];
+    const merges = [];
+    const advice = [];
+    let closeAt = null;
     const line = (...fields) => facts.push(watchLine("PR", `#${number}`, ...fields,
       watchPrLink(repo, number)));
     if (state.prsSeenAt) {
@@ -13480,27 +13508,39 @@ function watchPrChanges(state, repo, sample, panes, now, lines, warn) {
       if (reviewCount) line("review", reviewCount);
       if (comments.count) line("comment", comments.count);
       const ended = pr.state !== "OPEN" && (old ? old.state !== pr.state : pr.closed > since);
-      if (reopened) line("closed");
-      if (ended) line(pr.state.toLowerCase());
-    }
-    // A missed pane listing can advance the PR snapshot before the worker is visible again.
-    if (pr.state === "MERGED" && pr.match) {
-      for (const { name, address, created_ms } of workers.get(number) ?? []) {
-        if (pr.closed >= created_ms && !workerMerges.has(`${address}:${number}`)) {
-          facts.push(watchLine("worker", name, "pane", address,
-            `PR #${number} merged: end it with am worker kill ${address}`));
+      // A failed listing can advance the project watermark before a worker's PR is visible.
+      const endedWorkers = pr.state !== "OPEN" && pr.match && pr.closed
+        ? (workers.get(number) ?? []).filter(({ created_ms }) => pr.closed >= created_ms) : [];
+      if (reopened) closeAt = pr.lastClose;
+      if (pr.state === "CLOSED" && (ended || endedWorkers.length)) closeAt = pr.closed;
+      if (closeAt !== null && (!closeAt || closeAt > (closedNotices[number] ?? 0))) line("closed");
+      if (pr.state === "MERGED") {
+        if (ended) line("merged");
+        for (const { name, address, created_ms, owner } of endedWorkers) {
+          const merge = { name, address, created_ms, owner: owner.id, core, number,
+            link: watchPrLink(repo, number) };
+          if (workerMerges.has(watchMergeKey(merge))) continue;
+          merges.push(merge);
+          advice.push(watchMergeLine(merge, owner, main));
         }
       }
     }
-    if (!queueWatch(state, lines, facts)) {
+    if (!queueWatch(state, lines, [...facts, ...merges], [...facts, ...advice])) {
       full = true;
       if (old?.state === "OPEN" && (pr.state !== "OPEN" || reopened)) deferred.add(number);
       continue;
     }
+    if (closeAt > (closedNotices[number] ?? 0)) closedNotices[number] = closeAt;
     state.prs[number] = { state: pr.state, opened: old?.opened ?? (pr.created || now),
       sha: pr.sha ?? old?.sha, checks: pr.checks ?? old?.checks, merge: pr.merge ?? old?.merge,
       reviews: reviews.mark, comments: comments.mark, approvals, seenAt: now,
       lastClose: pr.lastClose };
+  }
+  const closes = Object.entries(closedNotices);
+  if (closes.length) {
+    // Keep close notices through snapshot pruning and commit them together with the queue.
+    state.closedNotices = Object.fromEntries(closes.sort((a, b) => b[1] - a[1])
+      .slice(0, WATCH_PENDING));
   }
   if (!full) state.prsSeenAt = now;
 
@@ -13593,19 +13633,20 @@ async function watchWorkerPanes(project, terms, runHc, runGit) {
     const dir = nativeDir(path);
     return dir && watchBranch(branch) ? [[dir, branch]] : [];
   }));
-  const owners = new Set(project.file.bots.filter((bot) => !bot.planned).map((bot) => bot.id));
+  const owners = new Map(project.file.bots.filter((bot) => !bot.planned)
+    .map((bot) => [bot.id, bot]));
   const workers = [];
   for (const listed of live) {
     const branch = branches.get(nativeDir(listed.cwd));
     if (!branch) continue;
     const pane = await watchPane(listed.address, runHc);
+    const owner = owners.get(pane?.labels?.[WORKER_OF_LABEL]);
     if (!sameLivePane(pane, listed.address, pane?.created_ms) || pane.cwd !== listed.cwd
-        || !Number.isSafeInteger(pane.created_ms) || pane.labels?.[BOT_LABEL]
-        || !owners.has(pane.labels?.[WORKER_OF_LABEL])) continue;
+        || !watchTime(pane.created_ms) || pane.labels?.[BOT_LABEL] || !owner) continue;
     const { address, created_ms } = pane;
     const name = typeof pane.name === "string" && watchWorkerName.test(pane.name)
       ? pane.name : address;
-    workers.push({ branch, name, address, created_ms });
+    workers.push({ branch, name, address, created_ms, owner });
   }
   return workers.sort((a, b) => b.created_ms - a.created_ms);
 }
@@ -13615,7 +13656,8 @@ async function watchDelivery(state, project, main, core, path, deadline, runHc, 
   const binding = bindingNow();
   if (binding?.core !== core || !isHcTerminalId(binding.terminal)
       || (binding.project && binding.project !== project)) return null;
-  const current = loadProject(project).file.bots.find((bot) => bot.kind === "main" && !bot.planned);
+  const bots = loadProject(project).file.bots.filter((bot) => !bot.planned);
+  const current = bots.find((bot) => bot.kind === "main");
   if (current?.id !== main.id || await freshCoreId(remainingTimeout(deadline, 3000)) !== core) {
     return null;
   }
@@ -13630,22 +13672,41 @@ async function watchDelivery(state, project, main, core, path, deadline, runHc, 
     if (!sameLivePane(pane, binding.terminal, binding.created_ms)
         || !isAbsolute(pane.cwd ?? "") || await projectKey(pane.cwd) !== project) return null;
   }
-  const latest = bindingNow();
-  if (!latest || attachKey(latest) !== attachKey(binding)
-      || latest.project !== binding.project) return null;
   let count = 0, length = 0;
   const batch = [], held = [], workerMerges = [];
+  const live = new Set(panes?.filter(({ state }) => state === "live")
+    .map(({ address }) => address));
+  const checked = new Map();
   for (const pending of state.pending) {
-    const line = cleanWatchLine(pending);
-    const workerMerge = watchWorkerMerge(line);
+    const workerMerge = watchWorkerMerge(pending);
     if (workerMerge && !panes) { held.push(pending); count++; continue; }
+    let line;
+    if (workerMerge) {
+      const { address, core: queuedCore, created_ms, owner } = workerMerge;
+      let bot;
+      if (queuedCore === core && live.has(address)) {
+        if (!checked.has(address)) checked.set(address, await watchPane(address, runHc));
+        const pane = checked.get(address);
+        if (sameLivePane(pane, address, created_ms) && !pane.labels?.[BOT_LABEL]
+            && pane.labels?.[WORKER_OF_LABEL] === owner) bot = bots.find(({ id }) => id === owner);
+      }
+      line = watchMergeLine(workerMerge, bot, main);
+      if (batch.includes(line)) {
+        count++;
+        workerMerges.push(watchMergeKey(workerMerge));
+        continue;
+      }
+    } else line = cleanWatchLine(pending);
     if (!workerMerge && !watchFact(line)) { count++; continue; }
     length += line.length + 1;
     if (length > WATCH_MESSAGE) break;
     count++;
     batch.push(line);
-    if (workerMerge) workerMerges.push(workerMerge);
+    if (workerMerge) workerMerges.push(watchMergeKey(workerMerge));
   }
+  const latest = bindingNow();
+  if (!latest || attachKey(latest) !== attachKey(binding)
+      || latest.project !== binding.project) return null;
   return { pending: [...held, ...state.pending.slice(count)], workerMerges,
     text: batch.join("\n"), terminal: binding.terminal };
 }
@@ -13684,6 +13745,7 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
     if (state.repository !== repo.base) {
       Object.assign(state, { repository: repo.base, prs: {}, prsSeenAt: 0, runs: {},
         runsSeen: false, rateLimitUntil: 0, branch: null });
+      delete state.closedNotices;
     }
     const api = watchApi(repo, (args, limit) => watchProgram(forge, args, {
       cwd: project.key, limit, deadline,
@@ -13698,7 +13760,7 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
       const sample = await watchPullRequests(repo, api, normalizedPr, numbers,
         branches.slice(0, WATCH_PR_LIMIT), state.branch, warn);
       if (sample) {
-        watchPrChanges(state, repo, sample, workers, now, lines, warn);
+        watchPrChanges(state, repo, sample, { panes: workers, core, main }, now, lines, warn);
         if (state.branch !== sample.branch) {
           state.runs = {};
           state.runsSeen = false;
