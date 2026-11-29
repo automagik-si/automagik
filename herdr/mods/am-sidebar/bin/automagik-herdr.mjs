@@ -13033,53 +13033,6 @@ async function checkWorkerReportStatus(worktree, state, runGit = git) {
   }
 }
 
-async function readWorkerReportConfig(worktree, ...args) {
-  const result = await runProgram("git", ["--no-pager", "config", "--null", "--list", ...args],
-    { cwd: worktree, env: { ...process.env, GIT_CONFIG: undefined }, encoding: "latin1" });
-  if (result.code !== 0 || (result.stdout && !result.stdout.endsWith("\0"))) return null;
-  return result.stdout.split("\0").slice(0, -1);
-}
-
-const workerReportConfigError = () =>
-  new CliError("Couldn't read the repository config. Nothing was ended.");
-
-const workerReportConfigKey = (entry) => entry.split("\n", 1)[0];
-function workerReportCommandConfig(entry) {
-  const key = workerReportConfigKey(entry);
-  return /^filter\..*\.(?:clean|smudge|process)$/s.test(key)
-    || /^core\.(?:fsmonitor|hookspath)$/.test(key)
-    || /^diff\..*\.textconv$/s.test(key)
-    || key === "include.path" || /^includeif\..*\.path$/s.test(key);
-}
-
-async function guardWorkerReportConfig(worktree) {
-  const repo = await readWorkerReportConfig(worktree, "--local", "--no-includes");
-  if (!repo) throw workerReportConfigError();
-  const perWorktree = await readWorkerReportConfig(worktree, "--worktree", "--no-includes");
-  const local = [...repo, ...(perWorktree ?? [])].filter(workerReportCommandConfig);
-  if (perWorktree && !local.length) return;
-
-  // The explicit --worktree read can fail when config.worktree is absent or disabled.
-  // A normal listing omits absent scopes and labels included values with their source scope.
-  // Check literal and included entries since relative includes can resolve to different files.
-  const scoped = await readWorkerReportConfig(worktree, "--show-scope", "--includes");
-  if (!scoped || scoped.length % 2 !== 0) throw workerReportConfigError();
-  const trusted = new Set();
-  for (let i = 0; i < scoped.length; i += 2) {
-    const scope = scoped[i], entry = scoped[i + 1];
-    if (scope === "global" || scope === "system") trusted.add(entry);
-    if ((scope === "local" || scope === "worktree") && workerReportCommandConfig(entry)) {
-      local.push(entry);
-    }
-  }
-  const unsafe = local.find((entry) => !trusted.has(entry));
-  if (unsafe !== undefined) {
-    const key = Buffer.from(workerReportConfigKey(unsafe), "latin1").toString("utf8");
-    throw new CliError(
-      `the repository config defines ${key}; the lead can end this worker with am worker kill`);
-  }
-}
-
 const reportFileIdentity = (info) =>
   info && [info.dev, info.ino, info.mtimeMs, info.size].join(":");
 
@@ -13211,7 +13164,6 @@ async function prepareWorkerReport(core, address, created, callerToken, proof, r
     if (!worktree || !await stillWorktree(worktree, row.project, workerReportGit)) {
       throw new CliError("Couldn't verify the worker's worktree. Nothing was ended.");
     }
-    await guardWorkerReportConfig(worktree);
     await checkWorkerReportStatus(worktree, state, workerReportGit);
     if (typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,32}$/.test(name)
         || context.pane.name !== name) {
@@ -13543,7 +13495,7 @@ function claimWorkerReport(lock) {
 }
 
 async function finishWorkerReport(core, terminal, created, lock, handover) {
-  const { token, path, worktree, source, identity, deadline } = handover;
+  const { token, path, worktree, state, source, identity, deadline } = handover;
   const warnings = [];
   try {
     const { row } = await workerDonePane(core, terminal, created);
@@ -13552,9 +13504,29 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
     if (!listed) throw new CliError("Couldn't check the worker's helpers.");
     const children = await readRetirementChildren(terminal, listed, undefined,
       { workerOf: row.botId, core });
-    const { pane } = await workerDonePane(core, terminal, created);
+    const context = await workerDonePane(core, terminal, created);
+    const { pane } = context;
     if (await proveWorkerCaller(core, terminal, created, handover.callerToken, pane)
         !== handover.proof || readText(lock) !== token) throw workerDoneRefusal();
+    let status;
+    try {
+      await checkWorkerReportStatus(worktree, state, async (args, cwd) => {
+        status = await workerReportGit(args, cwd);
+        return status;
+      });
+    } catch (error) {
+      if (!status) throw error;
+      const message = "The worktree became dirty. The pane is still open.";
+      const lead = await workerReportLead(context, core).catch(() => null);
+      const remaining = deadline - Date.now();
+      if (lead && remaining > 0) {
+        const line = `[am] worker ${basename(path, ".md")}: ${message}`;
+        await hcReal(["send", lead, line, "--json"],
+          { timeout: Math.min(65_000, remaining) }).catch(() => {});
+      }
+      throw new CliError(message);
+    }
+    if (readText(lock) !== token) throw workerDoneRefusal();
     const killed = await hcKill(terminal, { timeout: workerReportTimeLeft(deadline),
       before: pane, kind: "worker", core, children,
       say: (line) => warnings.push(line) });

@@ -847,86 +847,15 @@ test("worker report helper checks the worktree itself", (t) => {
   assert.deepEqual(s.retirement(), []);
 });
 
-for (const [scope, key] of [
-  ["local", "filter.report.clean"],
-  ["local", "filter.report.smudge"],
-  ["worktree", "filter.report.process"],
-  ["local", "core.fsmonitor"],
-  ["worktree", "core.hookspath"],
-  ["worktree", "diff.report.textconv"],
-  ["local", "include.path"],
-  ["worktree", "includeif.gitdir:never.path"],
-]) {
-  test(`worker report rejects untrusted ${scope} Git config ${key} before status`, (t) => {
-    const s = doneScene(t);
-    const hit = join(s.root, "status-ran");
-    if (scope === "worktree") git(s.worktree, "config", "extensions.worktreeConfig", "true");
-    git(s.worktree, "config", `--${scope}`, key, join(s.root, "untrusted"));
-    exe(join(s.root, "bin", "git"), `#!/bin/sh
-for arg; do
-  if [ "$arg" = status ]; then : > "${hit}"; fi
-done
-exec "${gitBin}" "$@"
-`);
-    const r = s.done(s.input, { state: key === "core.fsmonitor" ? "blocked" : "done" });
-    assert.equal(r.code, 1, r.err);
-    assert.equal(r.err.trim(),
-      `am: the repository config defines ${key}; the lead can end this worker with am worker kill`);
-    assert.equal(existsSync(hit), false);
-    assert.equal(existsSync(s.report), false);
-    assert.deepEqual(s.retirement(), []);
-    assert.equal(s.pane()?.state, "live");
-  });
-}
-
-for (const scope of ["GLOBAL", "SYSTEM"]) {
-  test(`worker report honors an identical core ${scope.toLowerCase()} Git clean filter`, (t) => {
-    const s = doneScene(t);
-    const config = join(s.root, "core.gitconfig");
-    const key = "filter.report.clean";
-    const command = "sed s/raw/stored/g";
-    writeFileSync(config, `[filter "report"]\n  clean = ${command}\n`);
-    s.helperEnv({ [`GIT_CONFIG_${scope}`]: config });
-    const path = join(s.worktree, "filtered.txt");
-    git(s.worktree, "config", key, command);
-    writeFileSync(join(s.worktree, ".gitattributes"), "filtered.txt filter=report\n");
-    writeFileSync(path, "raw\n");
-    git(s.worktree, "add", ".gitattributes", "filtered.txt");
-    git(s.worktree, "commit", "-qm", "track filtered file");
-    assert.equal(git(s.worktree, "show", "HEAD:filtered.txt"), "stored\n");
-    utimesSync(path, 1, 1);
-
-    // A worker's config cannot vouch for a different local filter.
-    const otherCommand = "cat";
-    const workerConfig = join(s.root, "worker.gitconfig");
-    writeFileSync(workerConfig, `[filter "report"]\n  clean = ${otherCommand}\n`);
-    git(s.worktree, "config", key, otherCommand);
-    const refused = s.done(s.input, { env: { GIT_CONFIG_GLOBAL: workerConfig } });
-    assert.match(refused.err, /the repository config defines filter.report.clean/);
-    assert.deepEqual(s.retirement(), []);
-
-    git(s.worktree, "config", key, command);
-    const r = s.done(s.input, { env: { GIT_CONFIG_GLOBAL: workerConfig } });
-    assert.equal(r.code, 0, r.err);
-    assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
-    assert.equal(s.pane(), undefined);
-  });
-}
-
-test("worker report checks commands from a matching relative Git include", (t) => {
+test("worker done accepts a clean checkout with a local hooks path", (t) => {
   const s = doneScene(t);
-  const config = join(s.root, "core.gitconfig");
-  const relative = "filters.gitconfig";
-  writeFileSync(config, `[include]\n  path = ${relative}\n`);
-  writeFileSync(join(s.root, relative), '[filter "report"]\n  clean = cat\n');
-  s.helperEnv({ GIT_CONFIG_GLOBAL: config });
-  git(s.worktree, "config", "include.path", relative);
-  writeFileSync(join(s.project, ".git", relative), '[filter "report"]\n  clean = sed s/raw/stored/g\n');
-
+  git(s.worktree, "config", "--local", "core.hooksPath", ".githooks");
+  assert.equal(git(s.worktree, "status", "--porcelain"), "");
   const r = s.done();
-  assert.match(r.err, /the repository config defines filter.report.clean/);
-  assert.deepEqual(s.retirement(), []);
-  assert.equal(s.pane()?.state, "live");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.equal(s.pane(), undefined);
 });
 
 test("worker report honors the core account's protected safe.directory", (t) => {
@@ -1013,6 +942,24 @@ test("worker report helper waits for acknowledgement before killing", (t) => {
   assert.ok(confirmReportHelper(s, ticket, true).error);
   assert.equal(s.pane()?.state, "live");
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+});
+
+test("worker report watcher keeps the pane when the worktree becomes dirty after preparation", (t) => {
+  const s = doneScene(t);
+  const { data, ticket } = startReportHelper(s);
+  assert.equal(data?.report, s.report);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+
+  writeFileSync(join(s.worktree, "late-edit.txt"), "untracked\n");
+  const result = confirmReportHelper(s, ticket, true);
+  assert.match(result.error ?? "", /Report saved at .*The worktree became dirty/);
+  assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
+  assert.equal(s.pane()?.state, "live");
+  assert.ok(s.ledger().every((row) => row.event !== "end"));
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "send"]);
+  assert.deepEqual(s.hcState().sent.at(-1), { to: "t1",
+    text: `[am] worker ${s.name}: The worktree became dirty. The pane is still open.`,
+  });
 });
 
 test("worker report helper rejects a symlinked reports folder", (t) => {
