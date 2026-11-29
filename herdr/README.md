@@ -208,8 +208,16 @@ runs in progress.
 `am watch --pass --project DIR` replaces the periodic agent that checks a project's pull
 requests, default-branch CI and Herdr seats. The first pass records what it sees silently.
 Later passes send the project's main bot one message when there are changes. If the bot is
-waiting on a dialog, watch keeps the notices for a later pass. A worker whose pull request
-has ended can be retired when its worktree is clean and its pane is idle.
+waiting on a dialog, watch keeps the notices for a later pass. When a live worker's pull
+request merges, watch tells the main bot to end its own worker with `am worker kill` or to ask
+the bot that owns the worker to end it. If the worker has already exited, watch reports the merge.
+Watch retries notices until delivery is confirmed, so a lost acknowledgement may repeat a notice.
+
+On GitHub, watch searches up to 50 open pull requests from the signed-in account. It tracks
+previously seen open requests, followed numbers and requests from live worker worktrees, up to
+100 tracked numbers. Watch warns when a discovery would exceed the cap and refuses follows
+that would add a new number while the set is full. On other forges, it checks followed numbers
+and requests from live worker worktrees. A pass has 120 seconds to gather facts and prepare delivery.
 
 Add this [command automation](scheduler/README.md#run-a-plain-command) to the existing
 `automations.yaml` and replace `/path/to/project` with the project's checkout. The scheduler
@@ -226,7 +234,7 @@ automations:
 
 Use `am watch follow 123 --project DIR` to include another pull request by number and
 `am watch unfollow 123 --project DIR` to remove it from that list. Use `--dry-run --json`
-with `--pass` to inspect a sweep without saving state, sending a notice or retiring a pane.
+with `--pass` to inspect a sweep without saving state or sending a notice.
 
 With 0.12.1-am.4 and `AFTER A RUN` set to never close, a finished run keeps its terminal until that
 automation's next run starts. The scheduler removes terminals it opened for failed, timed-out or

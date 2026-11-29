@@ -2656,9 +2656,13 @@ test('what is said after a member leaves is still reviewed, for the group', asyn
   const { ctx, call, read, requests, stop } = start({ home, replies: [JSON.stringify({ changes: [{ op: 'add', text: 'The launch moved to Friday' }] })], config: { memoryReviewDelayMs: 200 } })
   t.after(() => stop())
   await call('state', {})
+  // The review's timer fires only after the removal and the later line, however slow.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   ctx.emit('agent/status', { agent: { id: 'g2' }, status: 'idle' })
   assert.equal((await call('update-room', { id: 'r1', remove: ['b2'] })).ok, true)
   await postToGroup(ctx, ['The launch moved to Friday'])
+  t.mock.timers.tick(200)
+  t.mock.timers.reset()
   await reviewed(call)
   assert.equal(requests.length, 1)
   const text = requests[0].messages[0].content[0].text

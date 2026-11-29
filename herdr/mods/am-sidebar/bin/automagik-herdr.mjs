@@ -11,13 +11,15 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync,
-  readSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
-import { createConnection, createServer } from "node:net";
+  readSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync,
+  writeSync } from "node:fs";
 import { homedir, hostname, tmpdir, uptime } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative as relativePath,
   resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createInterface } from "node:readline";
 import { parseArgs, stripVTControlCharacters } from "node:util";
+import { Worker } from "node:worker_threads";
 import { hermesPairEnv } from "../hermesPair.js";
 import { actionError } from "../actionError.js";
 import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsReal,
@@ -52,8 +54,8 @@ import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, 
 import { SESSION_MASK, carriedLabels, maskSession, commandArgv, continueRefusal, contextTokensOf, doomedHelpers, helperArgs, helperCwd, helperPlan, launchChange, ledgerSession, maskedArgv,
   isPaneIdle, keptLaunch, pendingDialog, paneCommand, planText as restartText, rateLimitDialog, rateLimitLine, restartAnswer, restartPlan, sharedFresh, claudeSlug, claudeTranscriptPath, paneSession, restartRefusal, sameSessions, sessionFor, sessionId, sharedFolders, wakeWait } from "../restart.js";
 import {
-  WATCH_RATE_HOLD, watchApi, watchBranch, watchBuildFailed, watchNumber, watchPullRequests,
-  watchRepository, watchRuns, watchSha,
+  WATCH_PR_LIMIT, WATCH_RATE_HOLD, watchActivity, watchApi, watchBranch, watchBuildFailed,
+  watchNumber, watchPullRequests, watchRepository, watchRuns, watchSha,
 } from "./watch-forge.mjs";
 import { screenLines } from "../dialog.js";
 import { automaticDelivery, hasRateLimitHold } from "../delivery.mjs";
@@ -149,7 +151,7 @@ async function slot(fn) {
 /** Runs a program: stderr falls back to the exec error, while rawStderr is the child's output.
  * Code 127 when it isn't there; killed: true when its timeout ended it. */
 export function runProgram(command, args, {
-  cwd, env, timeout = 15000, killSignal, prepareArgs,
+  cwd, env, timeout = 15000, killSignal, prepareArgs, input, encoding = "utf8",
 } = {}) {
   return slot(() => new Promise((done) => {
     const prepared = prepareArgs ? prepareArgs(command, args, env ?? process.env) : args;
@@ -162,7 +164,7 @@ export function runProgram(command, args, {
         return true;
       };
       try {
-        const options = { cwd, env, timeout, killSignal, maxBuffer: 16 * 1024 * 1024 };
+        const options = { cwd, env, timeout, killSignal, encoding, maxBuffer: 16 * 1024 * 1024 };
         child = execFile(command, words, options, (err, stdout, stderr) => {
           if (!err) return done({ code: 0, stdout, stderr, rawStderr: stderr });
           if (originalOnSizeError(err)) return;
@@ -170,6 +172,11 @@ export function runProgram(command, args, {
             rawStderr: stderr ?? "",
             ...(err.killed ? { killed: true } : {}) });
         });
+        if (input !== undefined) {
+          // Early exit can close stdin. The program's exit and output explain the failure.
+          child.stdin.on("error", () => {});
+          child.stdin.end(input);
+        }
       } catch (e) {
         if (!originalOnSizeError(e)) done({ code: 127, stdout: "", stderr: String(e?.message ?? e), rawStderr: "" });
       }
@@ -196,17 +203,18 @@ export const keyOf = (folder) => projectKeyOf(resolvePath(folder), git, exists);
  * The project `--project <dir>` names: the folder itself outside git, never a parent
  * project's (its git main checkout in git). A folder that isn't there is refused.
  */
-export async function namedKeyOf(folder) {
+export async function namedKeyOf(folder, runGit = git) {
   const dir = resolvePath(folder);
   let isDir = false;
   try { isDir = statSync(dir).isDirectory(); } catch { /* not there */ }
   if (!isDir) throw new CliError(`--project: ${dir} is not a folder.`, 2);
-  return (await projectOf(dir, git, exists)).own;
+  return (await projectOf(dir, runGit, exists)).own;
 }
 // The projects this run named, for the attach ledger's one-time import (projectDefining).
 const namedKeys = new Set();
-const commandKeyOf = async (opts) => {
-  const key = await (opts.project !== undefined ? namedKeyOf(opts.project) : keyOf(process.cwd()));
+const commandKeyOf = async (opts, runGit = git) => {
+  const key = await (opts.project !== undefined ? namedKeyOf(opts.project, runGit)
+    : projectKeyOf(process.cwd(), runGit, exists));
   namedKeys.add(key);
   return key;
 };
@@ -501,8 +509,9 @@ function realHcPath() {
   }
   return null;
 }
-async function hcReal(args, { timeout, prepareArgs } = {}) {
-  const r = await runProgram(hcExecutable(realHcPath()), args, { timeout, prepareArgs, env: localHcEnv() });
+async function hcReal(args, { timeout, prepareArgs, input } = {}) {
+  const r = await runProgram(hcExecutable(realHcPath()), args,
+    { timeout, prepareArgs, input, env: localHcEnv() });
   if (r.code === 127) throw new CliError("hc (herdr-core) is not on PATH.");
   return r;
 }
@@ -1110,16 +1119,21 @@ function takeOverStale(lock, maxFuture) {
   return expired;
 }
 
-/**
- * Who holds `lock`, from its token's pid: "pid N", "pid N, no longer running" (taken once
- * stale), or null when the file is gone or names no pid.
- */
-function lockHolder(lock) {
+function lockPid(lock) {
   let pid;
   try { pid = Number(readFileSync(lock, "utf8").split(" ")[0]); } catch { return null; }
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  try { process.kill(pid, 0); } catch (e) { if (e?.code === "ESRCH") return `pid ${pid}, no longer running`; }
-  return `pid ${pid}`;
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+function lockPidGone(pid) {
+  if (pid === null) return false;
+  try { process.kill(pid, 0); } catch (error) { return error.code === "ESRCH"; }
+  return false;
+}
+
+function lockHolder(lock) {
+  const pid = lockPid(lock);
+  return pid === null ? null : `pid ${pid}${lockPidGone(pid) ? ", no longer running" : ""}`;
 }
 
 /**
@@ -1137,6 +1151,11 @@ function tryLock(lock, w) {
       if (e?.code !== "EEXIST") throw e;
     }
   }
+  lockRetry(lock, w);
+  return false;
+}
+
+function lockRetry(lock, w) {
   if (Date.now() > w.start + w.wait) {
     const who = lockHolder(lock);
     throw new LockHeld(`${w.what ? `${w.what} (${lock})` : lock} is held by another am${who ? ` (${who})` : ""}`
@@ -1148,7 +1167,6 @@ function tryLock(lock, w) {
     const line = `am: waiting for ${w.what ?? lock} (${lock}), held by ${who}; up to ${Math.round(w.wait / 1000)} s in all.\n`;
     try { writeSync(2, line); } catch { /* stderr closed */ }
   }
-  return false;
 }
 const waiter = (wait, what) => ({ token: `${process.pid} ${randomUUID()}`, start: Date.now(), wait, what, noted: wait <= LOCK_NOTE_AFTER });
 const retryIn = () => 5 + Math.floor(Math.random() * 20);
@@ -1336,11 +1354,11 @@ let coreOnce = null;
  * This computer's hc core id: `hc server status`'s core.id, "permanent random id, reset only
  * when state is wiped" (hc schema CoreInfo). Asked once per run; a failure throws.
  */
-function coreId() {
+function coreId(timeoutMs) {
   coreOnce ??= workerTransport().then(async (transport) => {
     let status = transport;
     if (!status) {
-      const r = await localCoreStatus();
+      const r = await localCoreStatus(timeoutMs);
       if (r.none) throw new CliError(`hc server status failed: herdr-core isn't answering on this computer (tried ${r.tried.join(", ") || "no socket"}); nothing was started.`);
       if (r.error !== undefined) throw new CliError(`hc server status failed: ${r.error}`);
       discoveredCoreSocket = r.socket;
@@ -1354,8 +1372,8 @@ function coreId() {
 }
 
 /** Route pane reads and writes that rely on core identity through its verified endpoint. */
-async function pinIdentityCore() {
-  await coreId();
+async function pinIdentityCore(timeoutMs) {
+  await coreId(timeoutMs);
   if (discoveredCoreSocket) pinnedCoreSocket = discoveredCoreSocket;
 }
 
@@ -9935,14 +9953,14 @@ async function rateLimitPass(opts, keys, dry, recovered = new Set()) {
   return out;
 }
 
-async function deliveryStatus(terminal, run = hc, expected = null) {
+async function deliveryStatus(terminal, run = hc, expected = null, projectKey = keyOf) {
   const got = await run(["get", terminal, "--json"]);
   const pane = got.code === 0 ? JSON.parse(got.stdout) : null;
   if (pane?.state !== "live" || !pane.address || !Number.isSafeInteger(pane.created_ms)) {
     throw new CliError("Could not identify the live terminal for automatic delivery.");
   }
   const folders = [...new Set([pane.cwd, pane.foreground?.cwd].filter(dir => typeof dir === "string" && isAbsolute(dir)))];
-  const projects = process.env.HERDR_APP_HOME ? [] : await Promise.all(folders.map(keyOf));
+  const projects = process.env.HERDR_APP_HOME ? [] : await Promise.all(folders.map(projectKey));
   const roots = queueHomes(projects);
   if (expected?.ownerHome && !roots.some(dir => sameHome(dir, expected.ownerHome))) roots.push(expected.ownerHome);
   const held = paneIsBlocked(pane)
@@ -12796,11 +12814,11 @@ const firstLine = (r) => (r.stderr || r.stdout || `exit ${r.code}`).trim().split
 
 /** The forge tool a project's remote names, or the one installed (gh first) when the host is unknown. */
 const forgeByProject = new Map();
-async function projectForge(cwd) {
+async function projectForge(cwd, runGit = git) {
   const project = resolvePath(cwd);
   if (forgeByProject.has(project)) return forgeByProject.get(project);
-  const remote = (await git(["remote", "get-url", "origin"], project))?.trim()
-    || (await git(["remote", "get-url", "upstream"], project))?.trim() || null;
+  const remote = (await runGit(["remote", "get-url", "origin"], project))?.trim()
+    || (await runGit(["remote", "get-url", "upstream"], project))?.trim() || null;
   const named = forgeOf(remote);
   // A named forge is never swapped for the other tool: a GitLab host asked of gh is no answer.
   // An unknown remote host prefers glab (the non-GitHub forge); a local path or no remote prefers
@@ -13438,7 +13456,7 @@ async function cmdWorkerKill(opts, panes) {
 }
 
 /** Shared worker kill authorization, generation checks and retirement. */
-async function killWorker(pane, { bot, self, view, beforeKill, say }) {
+async function killWorker(pane, { bot, self, view, say }) {
   const target = await hcGet(pane);
   const address = target ? (target.address ?? pane) : pane;
   const bound = target ? Boolean(view.byTerminal.get(address)?.binding?.bot) : false;
@@ -13478,7 +13496,6 @@ async function killWorker(pane, { bot, self, view, beforeKill, say }) {
   }
   // The real hc (in a sandbox, the proxy's socket, which ends only the caller's own worker):
   // the pane's guard refuses a member's own `hc kill`, and this verb is the checked way around it.
-  if (beforeKill) await beforeKill(current, children);
   const r = await hcKill(address, {
     before: current, kind: "worker", core: view.core, children, say,
   });
@@ -13489,8 +13506,14 @@ async function killWorker(pane, { bot, self, view, beforeKill, say }) {
 
 const WORKER_REPORT_BYTES = 64 * 1024;
 const WORKER_REPORT_AGE_MS = 30 * 24 * 60 * 60_000;
-const WORKER_REPORT_FRAME_BYTES = 96 * 1024;
-const WORKER_REPORT_TIMEOUT = 120_000;
+const WORKER_REPORT_HEADER_BYTES = 32 * 1024;
+const WORKER_REPORT_EXEC_SECONDS = 120;
+const workerReportDeadline = () => Date.now() + WORKER_REPORT_EXEC_SECONDS * 1000;
+function workerReportTimeLeft(deadline) {
+  const left = deadline - Date.now();
+  if (left <= 0) throw new Error("The worker report hand-in timed out.");
+  return left;
+}
 const WORKER_DONE_FALLBACK = "Its bot can use am worker kill <pane>.";
 const workerDoneRefusal = () => new CliError(
   `Only a verified am worker can finish its own pane. ${WORKER_DONE_FALLBACK}`, 2);
@@ -13501,6 +13524,11 @@ const workerReportError = (error) => ({
   error: workerReportText(error?.message ?? error),
   code: error instanceof CliError ? error.code : 1,
 });
+const isWorkerReportToken = (token) => typeof token === "string" && /^[a-f0-9-]{36}$/.test(token);
+// The witness's argv is public. Only the worker and its core exec receive the preimage.
+const workerReportCallerToken = (secret) => createHash("sha256").update(secret).digest("hex");
+const hasWorkerReportSecret = (token, secret) =>
+  isWorkerReportToken(secret) && workerReportCallerToken(secret) === token;
 
 async function workerDoneCore() {
   const { HC_TERMINAL_ID: terminal, HC_TERMINAL_SOCKET: endpoint, HC_SOCKET: socketPath } =
@@ -13561,9 +13589,25 @@ function readWorkerProjectMarker(marker) {
 }
 
 function ensureWorkerReportDir(dir) {
-  try { ensurePrivateStateDir(dir); } catch (error) {
+  let fd;
+  try {
+    ensurePrivateStateDir(dir);
+    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const info = fstatSync(fd);
+    if (info.uid !== process.getuid()) throw new Error(`Report folder ${dir} is not owned.`);
+    const current = lstatSync(dir);
+    if (!current.isDirectory() || current.dev !== info.dev || current.ino !== info.ino
+        || current.uid !== process.getuid()) {
+      throw new Error(`Report folder ${dir} changed while being verified.`);
+    }
+    if ((info.mode | current.mode) & 0o022) {
+      throw new Error(`Report folder ${dir} is writable by group or others.`);
+    }
+  } catch (error) {
     if (!error.code) throw error;
     throw new Error(`Couldn't create report folder ${dir}.`);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -13600,7 +13644,27 @@ function workerProjectHome(project, options = { create: true }) {
   }
   if (canonical !== state) throw new Error("AM_HOME contains a symlink.");
   const projects = join(state, "projects");
-  if (options.create) ensureWorkerReportDir(projects);
+  if (options.create) {
+    const owners = [statSync(sep).uid, process.getuid()];
+    const parents = [];
+    for (let parent = dirname(state); parent !== dirname(parent); parent = dirname(parent)) {
+      parents.unshift(parent);
+    }
+    for (const parent of parents) {
+      if (!lstatSync(parent, { throwIfNoEntry: false })) {
+        try { mkdirSync(parent, { mode: 0o700 }); } catch (error) {
+          if (error.code !== "EEXIST") throw error;
+        }
+      }
+      const info = lstatSync(parent);
+      if (!info.isDirectory() || !owners.includes(info.uid)
+          || ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)) {
+        throw new Error(`Couldn't verify report folder ancestor ${parent}.`);
+      }
+    }
+    ensureWorkerReportDir(state);
+    ensureWorkerReportDir(projects);
+  }
   let projectHome = join(projects, slug);
   if (!claimWorkerProject(projectHome, project, options)) {
     const digest = createHash("sha256").update(project).digest("hex").slice(0, 12);
@@ -13675,8 +13739,7 @@ function readWorkerReport(file, worktree) {
       throw reportInputError();
     }
     const contents = readBoundedFile(real, WORKER_REPORT_BYTES, { noFollow: true });
-    return { source, identity: reportFileIdentity(before),
-      contents: contents.toString("base64") };
+    return { source, identity: reportFileIdentity(before), contents };
   } catch { throw reportInputError(); }
 }
 
@@ -13704,8 +13767,33 @@ function expireWorkerReports(dir, path) {
 
 const cutNotice = (text, length) => text.slice(0, length).replace(/[\uD800-\uDBFF]$/u, "");
 
-function workerWakeLine({ worker, state, branch, pr, report, summary }) {
-  const start = `[am] worker ${workerReportText(worker)} ${state} · branch `;
+function workerReportSummary(contents) {
+  const lines = contents.toString("utf8").split(/\r\n?|\n/u);
+  let fence = null;
+  for (const line of lines) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line);
+    if (fence) {
+      if (marker?.[1].startsWith(fence) && /^[ \t]*$/.test(marker[2])) fence = null;
+      continue;
+    }
+    if (marker && (marker[1][0] === "~" || !marker[2].includes("`"))) {
+      fence = marker[1];
+      continue;
+    }
+    if (line.startsWith("# ")) {
+      const [heading] = line.split(/[\u2028\u2029]/u, 1);
+      return cutNotice(workerReportText(heading).trimEnd(), 240);
+    }
+  }
+}
+
+const WORKER_REPORT_OUTCOMES = {
+  retiring: ", retiring", dirty: " · kept: worktree dirty",
+};
+
+function workerWakeLine({ worker, state, branch, pr, report, summary }, outcome) {
+  const start = `[am] worker ${workerReportText(worker)} ${state}`
+    + `${WORKER_REPORT_OUTCOMES[outcome]} · branch `;
   const reportField = `${pr ? ` · PR #${pr}` : ""} · report `;
   let path = workerReportText(report);
   let room = 240 - start.length - reportField.length - path.length;
@@ -13735,8 +13823,8 @@ async function workerReportPr(branch, worktree) {
   return Number.isSafeInteger(pr) && pr > 0 ? pr : null;
 }
 
-const sendWorkerNotice = (terminal, line) =>
-  hcReal(["send", terminal, line, "--json"], { timeout: 65_000 });
+const sendWorkerNotice = (terminal, line, timeout) =>
+  hcReal(["send", terminal, line, "--json"], { timeout });
 
 async function workerReportLead({ row, bindings, pane }, core) {
   const bot = row.lead && !String(row.lead).startsWith("session-") ? row.lead : row.botId;
@@ -13748,129 +13836,497 @@ async function workerReportLead({ row, bindings, pane }, core) {
   return lead.address;
 }
 
-/** The worker CLI and the outside helper exchange bounded JSON over one loopback connection. */
-async function* workerReportFrames(socket) {
-  let pending = Buffer.alloc(0);
-  for await (const chunk of socket) {
-    pending = Buffer.concat([pending, chunk]);
-    let newline;
-    while ((newline = pending.indexOf(10)) !== -1) {
-      if (newline > WORKER_REPORT_FRAME_BYTES) throw new Error("Report hand-over frame too large.");
-      const frame = pending.subarray(0, newline);
-      pending = pending.subarray(newline + 1);
-      yield JSON.parse(frame.toString("utf8"));
+/** Confirm delivery before applying the hand-in's outcome. */
+async function tellWorkerReportLead(core, terminal, created, row, handover, outcome) {
+  const { data, digest, deadline } = handover;
+  try {
+    const key = launchKey({ core, terminal, created_ms: created });
+    const receipt = workerLedgerRows().findLast((entry) =>
+      entry.event === "report" && launchKey(entry) === key);
+    const repeated = receipt?.outcome === outcome && receipt.report === data.report
+      && receipt.digest === digest && receipt.state === data.state;
+    if (repeated && receipt.delivered) return null;
+    if (repeated && receipt.attempted) return "The lead's notice could not be confirmed.";
+
+    const lead = await freshCoreId() === core ? await workerReportLead(
+      { row, bindings: foldAttach(readAttachFile()), pane: { address: terminal } },
+      core) : null;
+    const attempted = Boolean(lead) && Date.now() < deadline;
+    const report = { event: "report", kind: "worker", terminal, core,
+      created_ms: created, at: new Date().toISOString(), report: data.report, digest,
+      state: data.state, outcome, attempted };
+    // Keep ambiguous attempts deduplicated, but require a confirmed send to retire.
+    if ((!repeated || attempted) && !writeLedgerRow(report).error && attempted) {
+      const sent = await sendWorkerNotice(lead, workerWakeLine(data, outcome),
+        Math.min(65_000, workerReportTimeLeft(deadline)));
+      if (sent.code === 0) {
+        writeLedgerRow({ ...report, delivered: true });
+        return null;
+      }
+      if (["blocked", "not_found"].includes(hcErrorKind(sent))) {
+        writeLedgerRow({ ...report, attempted: false });
+      }
     }
-    if (pending.length > WORKER_REPORT_FRAME_BYTES) {
-      throw new Error("Report hand-over frame too large.");
-    }
-  }
+  } catch { /* The hand-in stays pending if delivery cannot be confirmed. */ }
+  return "The lead was not told.";
 }
 
-const workerReportSend = (socket, frame) => socket.write(JSON.stringify(frame) + "\n");
-
-async function finishWorkerReport(core, address, created, request, accept, say) {
+async function prepareWorkerReport(core, address, created, callerToken, proof, request, deadline) {
   if (await freshCoreId() !== core) throw workerDoneRefusal();
   const { pane: { name } } = await workerDonePane(core, address, created);
-  const lockDir = join(appHome(), "automagik-herdr", "locks");
-  ensurePrivateStateDir(lockDir);
-  const lock = join(lockDir, `worker-done-${address}-${created}.lock`);
-  const token = await takeLockAsync(lock, LOCK_WAIT, "this worker's report");
-  const stop = keepFresh(lock, token);
-  let saved;
+  const lock = workerReportLock(address, created);
+  ensurePrivateStateDir(dirname(lock));
+  reapWorkerReportReceipts(dirname(lock));
+  const wait = Math.min(LOCK_WAIT, workerReportTimeLeft(deadline));
+  const token = await takeWorkerReportLock(lock, wait);
+  let saved, handedOver = false;
   try {
+    unlinkReportFile(workerReportReceiptPath(lock));
     const context = await workerDonePane(core, address, created);
     const { row } = context;
-    const { state, source, identity } = request;
+    const { state, source, identity, contents } = request;
     const worktree = realDir(row.worktree);
     if (!worktree || !await stillWorktree(worktree, row.project, workerReportGit)) {
       throw new CliError("Couldn't verify the worker's worktree. Nothing was ended.");
-    }
-    const contents = Buffer.from(request.contents, "base64");
-    if (contents.length > WORKER_REPORT_BYTES || !["done", "blocked"].includes(state)
-        || typeof source !== "string" || !isAbsolute(source) || extname(source) !== ".md") {
-      throw reportInputError();
     }
     await checkWorkerReportStatus(worktree, state, workerReportGit);
     if (typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,32}$/.test(name)
         || context.pane.name !== name) {
       throw new CliError("Couldn't verify the worker's report filename. Nothing was ended.");
     }
-    const listed = await hcTerminals(false);
-    if (!listed) throw new CliError("Couldn't check the worker's helpers.");
-    const children = await readRetirementChildren(address, listed, undefined,
-      { workerOf: row.botId, core });
     const pr = await workerReportPr(row.branch, worktree);
-    const lead = await workerReportLead(context, core);
-    if (await freshCoreId() !== core) throw workerDoneRefusal();
-    await workerDonePane(core, address, created);
-    if (readText(lock) !== token) throw workerDoneRefusal();
+    const { pane } = await workerDonePane(core, address, created);
+    if (await proveWorkerCaller(core, address, created, callerToken, pane) !== proof
+        || readText(lock) !== token) throw workerDoneRefusal();
+    workerReportTimeLeft(deadline);
     const dir = workerReportsDir(row.project, name, source);
     const path = join(dir, `${name}.md`);
-    const firstLine = contents.toString("utf8").split(/\r\n?|\n|\u2028|\u2029/u)
-      .map((line) => workerReportText(line).trim()).find(Boolean);
-    const summary = firstLine && cutNotice(firstLine, 240);
+    const summary = workerReportSummary(contents);
     const data = { worker: name, state, branch: row.branch,
       ...(pr ? { pr } : {}), report: path, ...(summary ? { summary } : {}) };
-    const line = workerWakeLine(data);
-    const key = launchKey(row);
     const digest = createHash("sha256").update(contents).digest("hex");
-    const receipt = workerLedgerRows().findLast((entry) => entry.event === "report"
-      && launchKey(entry) === key && entry.report === path && entry.digest === digest
-      && entry.state === state);
     writePrivateStateFile(path, contents);
     saved = path;
     expireWorkerReports(dir, path);
-    // Record this report before attempting delivery. On an ambiguous send outcome, a retry
-    // must not type the same notice again. The real end row follows the confirmed kill.
-    const attempted = Boolean(lead && line);
-    let told = false;
-    if (!receipt || (!receipt.attempted && attempted)) {
-      const record = writeLedgerRow({ event: "report", kind: "worker", terminal: address, core,
-        created_ms: created, at: new Date().toISOString(), report: path, digest, state, attempted,
-      });
-      if (record.error) throw new Error(`Couldn't record the report in ${LEDGER_FILE}.`);
-      if (attempted) {
-        told = await sendWorkerNotice(lead, line)
-          .then((result) => result.code === 0, () => false);
-      }
-    }
-    const notice = told ? null : receipt?.attempted
-      ? `The lead's notice was already attempted. Report saved at ${path}.`
-      : `The lead was not told. Report saved at ${path}.`;
     if (await freshCoreId() !== core) throw workerDoneRefusal();
     await workerDonePane(core, address, created);
-    if (!await accept(data, notice)) return;
-    if (readText(lock) !== token || await freshCoreId() !== core) throw workerDoneRefusal();
-    const { pane } = await workerDonePane(core, address, created);
-    const killed = await hcKill(address, { before: pane, kind: "worker", core, children, say });
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    workerReportTimeLeft(deadline);
+    const ticket = randomUUID();
+    writePrivateStateFile(workerReportReceiptPath(lock), JSON.stringify({
+      core, callerToken, proof, ticket, token, path, worktree, state, source, identity, deadline,
+      data, digest,
+    }));
+    holdWorkerReportUntil(lock, deadline);
+    handedOver = true;
+    return { data, ticket };
+  } catch (error) {
+    if (!saved) throw error;
+    throw new CliError(`Report saved at ${saved}. ${error.message}`);
+  } finally {
+    if (!handedOver && readText(lock) === token) {
+      unlinkReportFile(workerReportReceiptPath(lock));
+      dropLock(lock, token);
+    }
+  }
+}
+
+async function liveProcesses() {
+  // The restart --self ancestry walk uses the host process table and the core's own PID.
+  const columns = ["-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart=", "-o", "command="];
+  const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
+  const result = await runProgram("/bin/ps", ["-axww", ...columns], { env, timeout: 5000 });
+  const processes = new Map();
+  if (result.code !== 0) return processes;
+  for (const line of result.stdout.split("\n")) {
+    const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.{24})\s+(.*)$/.exec(line);
+    if (!row || /^[ZXx]/.test(row[3])) continue;
+    processes.set(Number(row[1]), { parent: Number(row[2]), birth: row[4], command: row[5] });
+  }
+  return processes;
+}
+
+function descendsFrom(processes, pid, ancestor) {
+  if (!processes.has(ancestor)) return false;
+  const seen = new Set([pid]);
+  let parent = processes.get(pid)?.parent;
+  while (parent && !seen.has(parent)) {
+    if (parent === ancestor) return true;
+    seen.add(parent);
+    parent = processes.get(parent)?.parent;
+  }
+  return false;
+}
+
+function workerProcessBirth(processes, pid) {
+  const entry = processes.get(pid);
+  if (!entry || !Number.isFinite(Date.parse(entry.birth + " UTC"))) throw workerDoneRefusal();
+  if (process.platform !== "linux") return `${pid}:${entry.birth}`;
+  const stat = parseProcStat(readText(`/proc/${pid}/stat`) ?? "", pid);
+  if (!stat || !liveProc(stat) || stat.ppid !== entry.parent) throw workerDoneRefusal();
+  return `${pid}:${stat.starttime}`;
+}
+
+export async function workerCallerProven(terminalPid, token, helperPid, coreStatus) {
+  if (!Number.isSafeInteger(terminalPid) || terminalPid <= 1 || terminalPid === helperPid) {
+    return false;
+  }
+  const processes = await liveProcesses();
+  if (descendsFrom(processes, helperPid, terminalPid)) return false;
+  const corePid = coreStatus?.pid;
+  let holder;
+  if (coreStatus) {
+    if (!Number.isSafeInteger(corePid) || corePid <= 1) return false;
+    const holders = Array.isArray(coreStatus.holders) ? coreStatus.holders : [];
+    const owners = [corePid, ...holders.map((entry) => entry?.pid)]
+      .filter((pid) => Number.isSafeInteger(pid) && pid > 1);
+    // A holder can outlive the core that started it. Trust only holders named by this core.
+    holder = owners.find((pid) => descendsFrom(processes, terminalPid, pid));
+    if (!holder || !owners.some((pid) => descendsFrom(processes, helperPid, pid))
+        || owners.some((pid) => pid === terminalPid
+          || descendsFrom(processes, pid, terminalPid))) return false;
+  }
+  const witnesses = [...processes].filter(([pid, { command }]) =>
+    command.trimEnd().split(/\s+/).at(-1) === token && descendsFrom(processes, pid, terminalPid));
+  if (witnesses.length !== 1) return false;
+  const [[witnessPid, { parent }]] = witnesses;
+  return [...new Set([corePid, holder, terminalPid, parent, witnessPid])]
+    .filter((pid) => pid !== undefined).map((pid) => workerProcessBirth(processes, pid)).join("/");
+}
+
+async function proveWorkerCaller(core, terminal, created, token, pane) {
+  if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
+      || typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) throw workerDoneRefusal();
+  const route = await localCoreStatus();
+  if (!route.socket || route.status?.core?.id !== core
+      || !Number.isSafeInteger(route.status.pid)) throw workerDoneRefusal();
+  discoveredCoreSocket = pinnedCoreSocket = route.socket;
+  const target = pane ?? await workerDoneLivePane(terminal, created);
+  const proof = await workerCallerProven(target.pid, token, process.pid, route.status);
+  if (!proof) throw workerDoneRefusal();
+  return proof;
+}
+
+const workerReportLock = (address, created) =>
+  join(appHome(), "automagik-herdr", "locks", `worker-done-${address}-${created}.lock`);
+const workerReportReceiptPath = (lock) => `${lock}.receipt`;
+const workerReportResultPath = (lock, nonce) => `${lock}.${nonce}.result`;
+
+function unlinkReportFile(path) {
+  try { unlinkSync(path); return true; }
+  catch (error) { if (error.code !== "ENOENT") throw error; return false; }
+}
+
+function holdWorkerReportUntil(lock, deadline) {
+  // Between execs there may be no holder. Keep the lock until the shared deadline in that gap.
+  utimesSync(lock, new Date(), new Date(deadline - LOCK_STALE));
+}
+
+function workerReportProcessBirthTime(pid) {
+  const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, encoding: "utf8", timeout: 1000,
+  });
+  return result.status === 0 ? Date.parse(result.stdout.trim() + " UTC") : NaN;
+}
+
+function workerReportProcessStart(pid) {
+  if (process.platform === "linux") return processStart(pid);
+  const start = workerReportProcessBirthTime(pid);
+  return Number.isFinite(start) ? String(start) : null;
+}
+
+function workerReportLockToken() {
+  const start = workerReportProcessStart(process.pid);
+  const token = `${process.pid} ${randomUUID()}`;
+  return start === null ? token : `${token} ${start}`;
+}
+
+function reclaimWorkerReportLock(lock) {
+  if (!stale(lock)) return;
+  const token = readText(lock);
+  // An older CLI could die after creating an empty file and before writing its token.
+  if (token === "") {
+    unlinkReportFile(lock);
+    return;
+  }
+  const [holder, , recordedStart] = token?.split(" ") ?? [];
+  const pid = Number(holder);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
+  let reused;
+  if (recordedStart) {
+    const start = workerReportProcessStart(pid);
+    reused = start !== null && start !== recordedStart;
+  } else {
+    // Legacy tokens carry no birth identity. A process born after the stale lock cannot own it.
+    const mtime = lstatSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+    reused = workerReportProcessBirthTime(pid) > mtime;
+  }
+  if (reused || lockPidGone(pid)) unlinkReportFile(lock);
+}
+
+function tryWorkerReportGuard(lock, action) {
+  // Acquire the directory guard first for both admission and reclamation. Its unique
+  // owner entry lets even concurrent reclaimers remove only the dead guard's entry.
+  const guard = ownerDirectoryLockWaiter(`${lock}.claim`, 0);
+  try {
+    try { guard.take(); } catch (error) {
+      if (error instanceof LockHeld) return;
+      throw error;
+    }
+    return action();
+  } finally { guard.drop(); }
+}
+
+async function withWorkerReportGuard(lock, wait, action) {
+  const w = waiter(wait, "this worker's report");
+  for (;;) {
+    const result = tryWorkerReportGuard(lock, action);
+    if (result !== undefined) return result;
+    lockRetry(lock, w);
+    await sleep(retryIn());
+  }
+}
+
+async function takeWorkerReportLock(lock, wait) {
+  const token = workerReportLockToken();
+  return withWorkerReportGuard(lock, wait, () => {
+    reclaimWorkerReportLock(lock);
+    if (lstatSync(lock, { throwIfNoEntry: false })) return;
+    writePrivateStateFile(lock, token);
+    return token;
+  });
+}
+
+function reapWorkerReportReceipts(dir) {
+  for (const name of readdirSync(dir)) {
+    const match = /^(worker-done-t[0-9a-z]+-[0-9]+\.lock)\.(?:receipt|[a-f0-9-]{36}\.result)$/
+      .exec(name);
+    if (!match) continue;
+    const receipt = join(dir, name);
+    if (!stale(receipt)) continue;
+    const lock = join(dir, match[1]);
+    tryWorkerReportGuard(lock, () => {
+      reclaimWorkerReportLock(lock);
+      if (!lstatSync(lock, { throwIfNoEntry: false }) && stale(receipt)) unlinkReportFile(receipt);
+    });
+  }
+}
+
+async function readWorkerReportStdin(limit, framed = false) {
+  let bytes = 0;
+  let header = framed;
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    if (header) {
+      const newline = chunk.indexOf(10);
+      if (newline >= 0 && bytes + newline < WORKER_REPORT_HEADER_BYTES) {
+        limit = bytes + newline + 1 + WORKER_REPORT_BYTES;
+        header = false;
+      } else if (bytes + chunk.length >= WORKER_REPORT_HEADER_BYTES) throw reportInputError();
+    }
+    bytes += chunk.length;
+    if (bytes > limit) throw reportInputError();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, bytes);
+}
+
+async function readWorkerReportRequest() {
+  const frame = await readWorkerReportStdin(WORKER_REPORT_HEADER_BYTES, true);
+  const newline = frame.indexOf(10);
+  if (newline < 0 || newline >= WORKER_REPORT_HEADER_BYTES) throw reportInputError();
+  let header;
+  try {
+    header = JSON.parse(frame.toString("utf8", 0, newline));
+  } catch { throw reportInputError(); }
+  const { state, source, identity, bytes, secret } = header ?? {};
+  const contents = frame.subarray(newline + 1);
+  if (contents.length !== bytes || contents.length > WORKER_REPORT_BYTES
+      || !["done", "blocked"].includes(state) || typeof identity !== "string"
+      || typeof source !== "string" || !isAbsolute(source) || extname(source) !== ".md") {
+    throw reportInputError();
+  }
+  return { state, source, identity, contents, secret };
+}
+
+const writeReportReceipt = (stream, line) => new Promise((done, reject) => {
+  stream.once("error", reject);
+  stream.write(line + "\n", (error) => {
+    if (error) return reject(error);
+    stream.off("error", reject);
+    done();
+  });
+});
+
+/** hc exec captures the receipt and reaps descendants at exit. Save the hand-over on the host. */
+export async function startWorkerRetirement(
+  core, terminal, created, callerToken, deadline = workerReportDeadline(),
+) {
+  let result;
+  try {
+    const { secret, ...request } = await readWorkerReportRequest();
+    if (!hasWorkerReportSecret(callerToken, secret)) throw workerDoneRefusal();
+    if (!Number.isSafeInteger(deadline) || deadline > workerReportDeadline()) throw workerDoneRefusal();
+    workerReportTimeLeft(deadline);
+    const proof = await proveWorkerCaller(core, terminal, created, callerToken);
+    result = await prepareWorkerReport(core, terminal, created, callerToken, proof, request, deadline);
+  } catch (error) {
+    result = workerReportError(error);
+  }
+  await writeReportReceipt(process.stdout, JSON.stringify(result));
+}
+
+function readWorkerReportHandover(lock, core, callerToken, proof) {
+  const receipt = workerReportReceiptPath(lock);
+  const info = lstatSync(receipt, { throwIfNoEntry: false });
+  if (!info?.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw workerDoneRefusal();
+  }
+  const handover = JSON.parse(readBoundedFile(
+    receipt, 2 * WORKER_REPORT_HEADER_BYTES, { noFollow: true }));
+  if (handover.core !== core || handover.callerToken !== callerToken
+      || (proof !== undefined && handover.proof !== proof)
+      || !Number.isSafeInteger(handover.deadline)
+      || readText(lock) !== handover.token) throw workerDoneRefusal();
+  return handover;
+}
+
+function claimWorkerReport(lock) {
+  // Whoever unlinks the receipt owns the next step. The confirmer can withdraw it on failure.
+  unlinkSync(workerReportReceiptPath(lock));
+}
+
+async function finishWorkerReport(core, terminal, created, lock, handover) {
+  const { token, path, worktree, state, source, identity, deadline } = handover;
+  const warnings = [];
+  const checkedPane = async () => {
+    const { pane } = await workerDonePane(core, terminal, created);
+    if (await proveWorkerCaller(core, terminal, created, handover.callerToken, pane)
+        !== handover.proof || readText(lock) !== token) throw workerDoneRefusal();
+    return pane;
+  };
+  const cleanWorktree = async () => {
+    let status;
+    try {
+      await checkWorkerReportStatus(worktree, state, async (args, cwd) => {
+        status = await workerReportGit(args, cwd);
+        return status;
+      });
+    } catch (error) {
+      if (!status) throw error;
+      return false;
+    }
+    return true;
+  };
+  try {
+    const { row } = await workerDonePane(core, terminal, created);
+    if (realDir(row.worktree) !== worktree) throw workerDoneRefusal();
+    const listed = await hcTerminals(false);
+    if (!listed) throw new CliError("Couldn't check the worker's helpers.");
+    const children = await readRetirementChildren(terminal, listed, undefined,
+      { workerOf: row.botId, core });
+    await checkedPane();
+    const clean = await cleanWorktree();
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    const notice = await tellWorkerReportLead(core, terminal, created, row, handover,
+      clean ? "retiring" : "dirty");
+    if (notice) throw new CliError(`The hand-in is pending. ${notice}`);
+
+    // Delivery can take time. Keep the pane and worktree checks next to retirement.
+    if (!clean) throw new CliError("The worktree became dirty. The pane is still open.");
+    const pane = await checkedPane();
+    if (!await cleanWorktree()) {
+      throw new CliError("The worktree became dirty. The pane is still open.");
+    }
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    const killed = await hcKill(terminal, { timeout: workerReportTimeLeft(deadline),
+      before: pane, kind: "worker", core, children,
+      say: (line) => warnings.push(line) });
     if (killed.code !== 0) {
-      throw new Error(`Couldn't end ${address}. Ask its bot to run am worker kill ${address}.`);
+      throw new Error(`Couldn't end ${terminal}. Ask its bot to run am worker kill ${terminal}.`);
     }
     if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
       const current = lstatSync(source, { throwIfNoEntry: false });
       if (current && reportFileIdentity(current) === identity) unlinkSync(source);
     }
+    return { warnings };
   } catch (error) {
-    if (!saved) throw error;
-    throw new CliError(`Report saved at ${saved}. ${error.message}`);
-  } finally { stop(); dropLock(lock, token); }
+    throw new CliError(`Report saved at ${path}. ${error.message}`);
+  } finally {
+    dropLock(lock, token);
+  }
 }
 
-// ---- am watch: a local, read-only forge sweep and checked worker retirement ----
+// ---- am watch: read-only forge and pane sweeps ----
 
-const WATCH_WEEK = 7 * 24 * 60 * 60_000;
+const WATCH_BUDGET = 120_000;
+const WATCH_GRACE = 200;
 const WATCH_BYTES = 2 * 1024 * 1024;
-const WATCH_FOLLOW = 100;
 const WATCH_PENDING = 1024;
 const WATCH_LINE = 240;
 const WATCH_MESSAGE = 8000;
-const WATCH_ATTEMPTS = 6;
-const WATCH_PRS = 320;
 const WATCH_PANES = 1024;
 const WATCH_OPTIONS = new Set(["pass", "dry-run", "project", "json"]);
 const WATCH_USAGE = "Use am watch --pass or am watch follow|unfollow <number>.";
-const watchState = () => ({ version: 1, followed: [], pending: [], prs: {}, workers: {},
-  blocked: [], runs: {}, prsSeenAt: 0, seatsSeen: false, runsSeen: false, rateLimitUntil: 0 });
+const WATCH_CAP = `Watch reached its ${WATCH_PR_LIMIT} PR limit.`;
+const watchState = () => ({ version: 1, followed: [], pending: [], prs: {}, blocked: [],
+  runs: {}, prsSeenAt: 0, seatsSeen: false, runsSeen: false, rateLimitUntil: 0 });
+
+class WatchDeadline extends Error {}
+
+// A separate event loop enforces the wall clock even during synchronous ledger reads.
+async function withWatchDeadline(run) {
+  const watchdog = new Worker(`
+    const { workerData } = require("node:worker_threads");
+    const remaining = Number(workerData - process.hrtime.bigint()) / 1e6;
+    setTimeout(() => process.kill(process.pid, "SIGKILL"), Math.max(1, remaining));
+  `, { eval: true, workerData: process.hrtime.bigint() + BigInt(WATCH_BUDGET) * 1_000_000n });
+  try { return await run(); } finally { await watchdog.terminate(); }
+}
+
+function remainingTimeout(deadline, limit = 15_000) {
+  const remaining = Math.floor(deadline - performance.now());
+  if (remaining < 1) throw new WatchDeadline();
+  return Math.min(limit, remaining);
+}
+
+function watchProgram(command, args, { cwd, env, deadline, limit }) {
+  const timeout = remainingTimeout(deadline, limit);
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env, detached: true,
+      stdio: ["ignore", "pipe", "pipe"] });
+    const signal = (name) => {
+      if (child.pid) try { process.kill(-child.pid, name); } catch { /* Already exited. */ }
+    };
+    let killed = false, missing = false, bytes = 0;
+    const stdout = [], stderr = [];
+    const collect = (chunks) => (chunk) => {
+      bytes += chunk.length;
+      if (bytes <= 16 * 1024 * 1024) chunks.push(chunk);
+      else signal("SIGKILL");
+    };
+    child.stdout.on("data", collect(stdout));
+    child.stderr.on("data", collect(stderr));
+    child.once("error", (err) => { missing = err.code === "ENOENT"; });
+    const term = setTimeout(() => {
+      killed = true;
+      signal("SIGTERM");
+    }, Math.max(0, timeout - WATCH_GRACE));
+    const hard = setTimeout(() => {
+      signal("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, timeout);
+    child.once("close", (code) => {
+      clearTimeout(term);
+      clearTimeout(hard);
+      if (killed) signal("SIGKILL");
+      if (performance.now() >= deadline) return reject(new WatchDeadline());
+      resolve({ code: missing ? 127 : code ?? 1, killed,
+        stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() });
+    });
+  });
+}
 
 const watchTime = (value) => Number.isSafeInteger(value) && value >= 0;
 const watchString = (value, limit) => typeof value === "string" && value.length <= limit;
@@ -13886,69 +14342,76 @@ const watchHashes = (value, limit) => watchArray(value, limit,
   (id) => typeof id === "string" && /^[a-f0-9]{16}$/.test(id));
 const watchMark = (value) =>
   watchObject(value) && watchTime(value.time) && watchHashes(value.seen, 30);
-const watchSeat = (value) =>
-  watchString(value, 128) && /^t[0-9a-z]+:\d+$/.test(value);
-const WATCH_KEEP = ["kept (head differs)", "kept (head unverified)"];
-const WATCH_WORKER_STATES = ["blocked", "ended", "working", "kept", ...WATCH_KEEP,
-  "dirty", "idle", "removed", "baseline"];
+const watchPrKey = (key) => /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key));
+const watchRunKey = (key) => /^\d{1,16}:\d{1,16}$/.test(key);
+const watchSeat = (value) => watchString(value, 128) && /^t[0-9a-z]+:\d+$/.test(value);
+const watchWorkerMergeKey = (value) => watchSeat(value) && watchPrKey(value.split(":")[1]);
+const watchWorkerName = /^[a-z0-9][a-z0-9_.-]{0,31}$/i;
+const watchOwnerName = /^[a-z0-9][a-z0-9_. -]{0,63}$/i;
+const WATCH_LINK = / https:\/\/[a-zA-Z0-9_.\/-]+$/;
+const watchMergeKey = ({ address, number }) => `${address}:${number}`;
+const watchQueuedMerge = (value) => watchObject(value) && isHcTerminalId(value.address)
+  && watchNumber(value.number) && typeof value.name === "string" && watchWorkerName.test(value.name)
+  && watchTime(value.created_ms) && watchString(value.core, 128)
+  && typeof value.owner === "string"
+  && watchString(value.link, 1400) && /^https:\/\/[a-zA-Z0-9_.\/-]+$/.test(value.link);
 
 function validWatchState(state) {
   return watchObject(state) && state.version === 1
-    && watchArray(state.followed, WATCH_FOLLOW, watchNumber)
-    && watchArray(state.pending, WATCH_PENDING, (line) => watchString(line, WATCH_LINE))
-    && watchEntries(state.prs, WATCH_PRS, (key, pr) =>
-      /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key)) && watchObject(pr)
+    && watchArray(state.followed, WATCH_PR_LIMIT, watchNumber)
+    && watchArray(state.pending, WATCH_PENDING,
+      (entry) => watchString(entry, WATCH_LINE) || watchQueuedMerge(entry))
+    && watchObject(state.prs) && Object.entries(state.prs).every(([key, pr]) =>
+      watchPrKey(key) && watchObject(pr)
       && ["OPEN", "CLOSED", "MERGED"].includes(pr.state)
-      && watchTime(pr.closed) && watchTime(pr.seenAt)
+      && watchTime(pr.seenAt)
+      && watchOptional(pr.opened, watchTime) && watchOptional(pr.lastClose, watchTime)
       && watchOptional(pr.sha, watchSha)
       && watchOptional(pr.checks, (value) => ["pending", "red", "green"].includes(value))
       && watchOptional(pr.merge, (value) => ["mergeable", "conflicting"].includes(value))
       && watchMark(pr.reviews) && watchMark(pr.comments)
-      && watchOptional(pr.approvals, (value) => watchHashes(value, 40))
-      && watchOptional(pr.unfollowed, watchBool))
-    && watchEntries(state.workers, WATCH_PANES, (key, value) => {
-      const [core, seat, extra] = key.split("/");
-      const [n, prState, status, tail] = watchString(value, 80) ? value.split(":") : [];
-      return extra === undefined && core && watchString(core, 128) && watchSeat(seat)
-        && tail === undefined && /^[1-9]\d{0,9}$/.test(n) && watchNumber(Number(n))
-        && ["CLOSED", "MERGED"].includes(prState) && WATCH_WORKER_STATES.includes(status);
-    })
-    && watchEntries(state.runs, 20, (key, value) =>
-      /^\d{1,16}:\d{1,16}$/.test(key) && value === true)
+      && watchOptional(pr.approvals, (value) => watchHashes(value, 40)))
+    && watchEntries(state.runs, 20, (key, value) => watchRunKey(key) && value === true)
     && watchArray(state.blocked, WATCH_PANES, watchSeat)
+    && watchOptional(state.workerMerges, (value) =>
+      Array.isArray(value) && value.every(watchWorkerMergeKey))
+    && watchOptional(state.closedNotices, (value) =>
+      watchEntries(value, WATCH_PENDING, (key, closed) => watchPrKey(key) && watchTime(closed)))
     && watchTime(state.prsSeenAt) && watchTime(state.rateLimitUntil)
     && watchBool(state.seatsSeen) && watchBool(state.runsSeen)
     && watchOptional(state.seatCore, (value) => watchString(value, 128))
     && watchOptional(state.repository, (value) => watchString(value, 1286))
     && watchOptional(state.branch, watchBranch)
-    && watchOptional(state.noRemote, watchBool)
-    && watchOptional(state.delivery, (value) => watchObject(value)
-      && Number.isSafeInteger(value.count) && value.count > 0 && value.count <= state.pending.length
-      && Number.isSafeInteger(value.attempts)
-      && value.attempts > 0 && value.attempts <= WATCH_ATTEMPTS);
+    && watchOptional(state.noRemote, watchBool);
 }
 
-function readWatchState(file, warnings, dry) {
+function readWatchState(file) {
   const info = lstatSync(file, { throwIfNoEntry: false });
-  if (!info) return watchState();
+  if (!info) return { state: watchState() };
   if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
     throw new CliError("Couldn't verify private watch state.");
   }
   try {
     const state = JSON.parse(readBoundedFile(file, WATCH_BYTES, { noFollow: true }));
-    if (validWatchState(state)) return state;
+    if (validWatchState(state)) {
+      delete state.workers;
+      delete state.progress;
+      // A legacy delivery ID did not confirm a send. Keep its notices pending.
+      delete state.delivery;
+      return { state };
+    }
   } catch (error) {
     if (!(error instanceof SyntaxError) && error.code !== "INVALID_BOUNDED_FILE") throw error;
   }
-  if (dry) warnings.push("Watch found corrupt state.");
-  else {
-    const stamp = new Date().toISOString().replaceAll(":", "-");
-    const aside = `${file}.corrupt-${stamp}-${randomUUID()}`;
-    renameSync(file, aside);
-    chmodSync(aside, 0o600);
-    warnings.push(`Watch moved corrupt state to ${basename(aside)}.`);
-  }
-  return watchState();
+  return { state: watchState(), corrupt: true };
+}
+
+function quarantineWatchState(file, warnings) {
+  const stamp = new Date().toISOString().replaceAll(":", "-");
+  const aside = `${file}.corrupt-${stamp}-${randomUUID()}`;
+  renameSync(file, aside);
+  chmodSync(aside, 0o600);
+  warnings.push(`Watch moved corrupt state to ${basename(aside)}.`);
 }
 
 export function saveWatchState(file, state) {
@@ -13966,8 +14429,29 @@ export function watchLine(...fields) {
 }
 
 // The queue is local state. Only watch's fact vocabulary goes back into a terminal.
-const WATCH_LINK = / https:\/\/[a-zA-Z0-9_.\/-]+$/;
 const WATCH_PR_FACT = /^(?:head [a-f0-9]{8}|checks (?:red|green)|conflicting|closed|merged)$/;
+
+function watchWorkerMerge(entry) {
+  if (typeof entry !== "string") return entry;
+  // Older queued advice has no generation. Only its merge fact can be delivered.
+  const worker = /^\[am\] watch worker (\S+) pane (t[0-9a-z]+) PR #(\d+) merged: (.*)$/
+    .exec(cleanWatchLine(entry));
+  if (!worker || !watchWorkerName.test(worker[1])
+      || worker[4] !== `end it with am worker kill ${worker[2]}`) return null;
+  return watchPrKey(worker[3]) ? { name: worker[1], address: worker[2], number: Number(worker[3]) }
+    : null;
+}
+
+function watchMergeLine({ address, name, number, link }, owner, main) {
+  const merged = `PR #${number} merged`;
+  const worker = ["worker", name, "pane", address];
+  if (!owner) return link ? watchLine(merged, link) : watchLine(...worker, merged);
+  const ownerName = typeof owner.name === "string" && watchOwnerName.test(owner.name)
+    ? owner.name : owner.id;
+  const advice = owner.id === main.id ? `end it with am worker kill ${address}`
+    : `ask ${ownerName} to end it`;
+  return watchLine(...worker, `${merged}:`, advice);
+}
 
 function watchFact(line) {
   if (/^\[am\] watch pane t[0-9a-z]+ blocked$/.test(line)) return true;
@@ -13977,8 +14461,6 @@ function watchFact(line) {
   const pr = /^\[am\] watch PR #(\d+) (.*)$/.exec(fact);
   if (pr) return watchNumber(Number(pr[1]))
     && (WATCH_PR_FACT.test(pr[2]) || /^(?:review|comment) \d+$/.test(pr[2]));
-  const worker = /^\[am\] watch worker t[0-9a-z]+ #(\d+) (?:merged|closed) (.*)$/.exec(fact);
-  if (worker) return watchNumber(Number(worker[1])) && WATCH_WORKER_STATES.includes(worker[2]);
   return /^\[am\] watch CI #\d+ red$/.test(fact);
 }
 
@@ -13987,62 +14469,138 @@ const watchPrLink = (repo, number) =>
 const watchRunLink = (repo, id) =>
   `${repo.base}/${repo.github ? "actions/runs" : "-/pipelines"}/${id}`;
 
-function watchActivity(items, previous, since) {
-  let time = previous?.time ?? since;
-  const seen = new Set(previous?.seen);
-  let count = 0;
-  for (const item of [...items].sort((a, b) => a.time - b.time)) {
-    if (item.time < time) continue;
-    const id = createHash("sha256").update(item.id).digest("hex").slice(0, 16);
-    if (item.time === time && seen.has(id)) continue;
-    if (item.time > time) seen.clear();
-    seen.add(id);
-    time = item.time;
-    count++;
-  }
-  return { mark: { time, seen: [...seen].slice(-30) }, count };
+function queueWatch(state, lines, facts, output = facts) {
+  if (state.pending.length + facts.length > WATCH_PENDING) return false;
+  state.pending.push(...facts);
+  lines.push(...output);
+  return true;
 }
 
-function watchPrChanges(state, repo, prs, now, add) {
-  for (const pr of prs) {
-    const old = state.prs[pr.number];
-    if (pr.state !== "OPEN" && pr.closed && now - pr.closed >= WATCH_WEEK) continue;
-    // Start from the last good read for a new PR, and from its own activity watermark thereafter.
+const newestWatchPrs = (state) => Object.keys(state.prs).map(Number).sort((a, b) => {
+  const age = (n) => state.prs[n].opened ?? state.prs[n].seenAt;
+  return age(b) - age(a) || b - a;
+});
+
+function pendingWatchEnds(state) {
+  return new Set(state.pending.flatMap((line) => {
+    if (typeof line !== "string") return [];
+    const ended = /^\[am\] watch PR #(\d+) (?:closed|merged) https:\/\//.exec(line);
+    const n = Number(ended?.[1]);
+    return watchNumber(n) && state.prs[n] ? [n] : [];
+  }));
+}
+
+function watchNumbers(state, repo, warn) {
+  const tracked = repo.github ? newestWatchPrs(state)
+    .filter((n) => state.prs[n].state === "OPEN") : [];
+  const pending = repo.github ? pendingWatchEnds(state) : [];
+  const numbers = [...new Set([...pending, ...state.followed, ...tracked])];
+  if (numbers.length > WATCH_PR_LIMIT) warn();
+  return numbers.slice(0, WATCH_PR_LIMIT);
+}
+
+function watchPrChanges(state, repo, sample, { panes, core, main }, now, lines, warn) {
+  const followed = new Set(state.followed);
+  const workerMerges = new Set([...(state.workerMerges ?? []),
+    ...state.pending.map(watchWorkerMerge).filter(Boolean).map(watchMergeKey)]);
+  const closedNotices = { ...state.closedNotices };
+  const workers = Map.groupBy(panes.filter(({ branch }) => sample.workers.has(branch)),
+    ({ branch }) => sample.workers.get(branch));
+  const tracked = new Set([...followed, ...pendingWatchEnds(state)]);
+  for (const number of newestWatchPrs(state)) {
+    if (tracked.size >= WATCH_PR_LIMIT) break;
+    if (workers.has(number) || (repo.github && state.prs[number].state === "OPEN")) {
+      tracked.add(number);
+    }
+  }
+  let full = false;
+  const deferred = new Set();
+  // Read tracked PRs before admitting discoveries, including when the set is full.
+  const numbers = [...new Set([...Object.keys(state.prs).map(Number), ...sample.prs.keys()])];
+  for (const number of numbers) {
+    const pr = sample.prs.get(number);
+    if (!pr) continue;
+    if (!tracked.has(number)) {
+      if (tracked.size >= WATCH_PR_LIMIT) { warn(); continue; }
+      tracked.add(number);
+    }
+    const old = state.prs[number];
+    const since = old?.seenAt ?? state.prsSeenAt;
+    // Recover an unqueued close from the forge if the PR has already reopened.
+    const reopened = pr.state === "OPEN" && (!old || old.state === "OPEN")
+      && pr.lastClose > (old?.lastClose ?? since);
     const reviews = watchActivity(pr.reviews, old?.reviews, state.prsSeenAt);
     const comments = watchActivity(pr.comments, old?.comments, state.prsSeenAt);
     const approvals = pr.approvals.map((id) =>
       createHash("sha256").update(id).digest("hex").slice(0, 16));
     const reviewCount = reviews.count + (old ? approvals.filter((id) =>
       !old.approvals?.includes(id)).length : 0);
-    const line = (...fields) => add(watchLine("PR", `#${pr.number}`, ...fields,
-      watchPrLink(repo, pr.number)));
+    const facts = [];
+    const merges = [];
+    const advice = [];
+    let closeAt = null;
+    const line = (...fields) => facts.push(watchLine("PR", `#${number}`, ...fields,
+      watchPrLink(repo, number)));
     if (state.prsSeenAt) {
       if (pr.sha && pr.sha !== old?.sha) line("head", pr.sha.slice(0, 8));
       if (["red", "green"].includes(pr.checks)
-          && (pr.checks !== old?.checks || pr.sha !== old?.sha)) {
-        line("checks", pr.checks);
-      }
+          && (pr.checks !== old?.checks || pr.sha !== old?.sha)) line("checks", pr.checks);
       if (pr.merge === "conflicting" && old?.merge === "mergeable") line("conflicting");
       if (reviewCount) line("review", reviewCount);
       if (comments.count) line("comment", comments.count);
-      if (pr.state !== "OPEN" && (old ? old.state !== pr.state : pr.closed > state.prsSeenAt)) {
-        line(pr.state.toLowerCase());
+      const ended = pr.state !== "OPEN" && (old ? old.state !== pr.state : pr.closed > since);
+      // A failed listing can advance the project watermark before a worker's PR is visible.
+      const endedWorkers = pr.state !== "OPEN" && pr.match && pr.closed
+        ? (workers.get(number) ?? []).filter(({ created_ms }) => pr.closed >= created_ms) : [];
+      if (reopened) closeAt = pr.lastClose;
+      if (pr.state === "CLOSED" && (ended || endedWorkers.length)) closeAt = pr.closed;
+      if (closeAt !== null && (!closeAt || closeAt > (closedNotices[number] ?? 0))) line("closed");
+      if (pr.state === "MERGED") {
+        if (ended) line("merged");
+        for (const { name, address, created_ms, owner } of endedWorkers) {
+          const merge = { name, address, created_ms, owner: owner.id, core, number,
+            link: watchPrLink(repo, number) };
+          if (workerMerges.has(watchMergeKey(merge))) continue;
+          merges.push(merge);
+          advice.push(watchMergeLine(merge, owner, main));
+        }
       }
     }
-    state.prs[pr.number] = { state: pr.state, closed: pr.state === "OPEN" ? 0 : pr.closed
-      || old?.closed || now, sha: pr.sha ?? old?.sha,
-    checks: pr.checks ?? old?.checks, merge: pr.merge ?? old?.merge,
-    reviews: reviews.mark, comments: comments.mark, approvals: pr.full ? approvals : old?.approvals,
-    seenAt: now };
+    if (!queueWatch(state, lines, [...facts, ...merges], [...facts, ...advice])) {
+      full = true;
+      if (old?.state === "OPEN" && (pr.state !== "OPEN" || reopened)) deferred.add(number);
+      continue;
+    }
+    if (closeAt > (closedNotices[number] ?? 0)) closedNotices[number] = closeAt;
+    state.prs[number] = { state: pr.state, opened: old?.opened ?? (pr.created || now),
+      sha: pr.sha ?? old?.sha, checks: pr.checks ?? old?.checks, merge: pr.merge ?? old?.merge,
+      reviews: reviews.mark, comments: comments.mark, approvals, seenAt: now,
+      lastClose: pr.lastClose };
   }
-  const observed = new Set(prs.map(({ number }) => String(number)));
-  for (const [number, pr] of Object.entries(state.prs)) {
-    if (pr.state === "OPEN" && !observed.has(number)) delete state.prs[number];
+  const closes = Object.entries(closedNotices);
+  if (closes.length) {
+    // Keep close notices through snapshot pruning and commit them together with the queue.
+    state.closedNotices = Object.fromEntries(closes.sort((a, b) => b[1] - a[1])
+      .slice(0, WATCH_PENDING));
   }
-  state.prsSeenAt = now;
+  if (!full) state.prsSeenAt = now;
+
+  const pending = pendingWatchEnds(state);
+  const keep = new Set([...state.followed, ...deferred, ...pending]);
+  for (const number of newestWatchPrs(state)) {
+    if (!followed.has(number) && !workers.has(number) && !pending.has(number)
+        && (!repo.github || state.prs[number].state !== "OPEN")) delete state.prs[number];
+    else if (!keep.has(number)) {
+      if (keep.size < WATCH_PR_LIMIT) keep.add(number);
+      else {
+        delete state.prs[number];
+        warn();
+      }
+    }
+  }
 }
 
-async function watchCiChanges(state, repo, api, runs, now, add, out) {
+async function watchCiChanges(state, repo, api, runs, now, lines) {
   const next = {};
   const workflows = new Map();
   for (const run of runs) {
@@ -14056,11 +14614,9 @@ async function watchCiChanges(state, repo, api, runs, now, add, out) {
     if (!qualifies || next[run.key]) continue;
     if (state.runsSeen) {
       const failed = await watchBuildFailed(repo, api, run);
-      if (failed === null) {
-        if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
-        continue;
-      }
-      if (failed) add(watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id)));
+      if (failed === null) continue;
+      const line = watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id));
+      if (failed && !queueWatch(state, lines, [line])) continue;
     }
     next[run.key] = true;
   }
@@ -14068,20 +14624,7 @@ async function watchCiChanges(state, repo, api, runs, now, add, out) {
   state.runsSeen = true;
 }
 
-/** Local bindings are read from disk every time. A clone may have the same bot IDs. */
-async function watchBinding(bot, project, core, path) {
-  const binding = heldIn(foldAttach(readAttachFile(path) ?? []), bot.id);
-  if (binding?.core !== core || !isHcTerminalId(binding.terminal)
-      || (binding.project && binding.project !== project)) return null;
-  const pane = await retirementGet(binding.terminal).catch(() => null);
-  if (!sameLivePane(pane, binding.terminal, binding.created_ms)
-      || (!binding.project && (!isAbsolute(pane.cwd ?? "") || await keyOf(pane.cwd) !== project))) {
-    return null;
-  }
-  return binding;
-}
-
-async function watchBlocked(state, { terms, project, core, byTerminal }, add) {
+async function watchBlocked(state, { terms, project, core, byTerminal }, lines, runHc, runGit) {
   if (!terms) return;
   const blocked = [];
   const before = new Set(state.seatCore === core ? state.blocked : []);
@@ -14089,7 +14632,7 @@ async function watchBlocked(state, { terms, project, core, byTerminal }, add) {
     if (listed.state !== "live" || !paneIsBlocked(listed) || !isHcTerminalId(listed.address)) {
       continue;
     }
-    const pane = await retirementGet(listed.address).catch(() => null);
+    const pane = await watchPane(listed.address, runHc);
     if (!pane) {
       const known = state.blocked.find((id) => id.startsWith(`${listed.address}:`));
       if (known && before.has(known)) blocked.push(known);
@@ -14099,241 +14642,214 @@ async function watchBlocked(state, { terms, project, core, byTerminal }, add) {
         || !Number.isSafeInteger(pane.created_ms)) continue;
     const bound = byTerminal.get(pane.address)?.binding;
     const folder = bound?.created_ms === pane.created_ms && bound.project;
-    if ((folder || (isAbsolute(pane.cwd ?? "") && await keyOf(pane.cwd))) !== project) continue;
+    const key = folder || (isAbsolute(pane.cwd ?? "")
+      && await projectKeyOf(resolvePath(pane.cwd), runGit, exists));
+    if (key !== project) continue;
     const identity = `${pane.address}:${pane.created_ms}`;
-    blocked.push(identity);
     if (state.seatsSeen && !before.has(identity)) {
-      add(watchLine("pane", pane.address, "blocked"));
+      if (!queueWatch(state, lines, [watchLine("pane", pane.address, "blocked")])) continue;
     }
+    blocked.push(identity);
   }
   state.blocked = blocked.slice(-WATCH_PANES);
   state.seatsSeen = true;
   state.seatCore = core;
 }
 
-async function watchWorktree(row, pane, sha) {
-  const dir = row.worktree;
-  if (!isAbsolute(dir ?? "") || dir === row.project || nativeDir(dir) !== dir
-      || pane.cwd !== dir || !await stillWorktree(dir, row.project, workerReportGit)) return "kept";
-  const branch = await workerReportGit(["symbolic-ref", "--quiet", "--short", "HEAD"], dir);
-  if (branch?.trim() !== row.branch) return "kept";
-  const status = await workerReportGit(["--no-optional-locks", "status", "--porcelain"], dir);
-  if (status === null) return "kept";
-  if (status) return "dirty";
-  const head = (await workerReportGit(["rev-parse", "--verify", "HEAD"], dir))?.trim();
-  if (!watchSha(sha) || !watchSha(head)) return "kept (head unverified)";
-  return head === sha ? null : "kept (head differs)";
+async function watchPane(address, runHc) {
+  return hcLookup(address, { ask: runHc }).catch((err) => {
+    if (err instanceof WatchDeadline) throw err;
+    return null;
+  });
 }
 
-function workerPaneState(pane) {
-  if (paneIsBlocked(pane)) return "blocked";
-  if (pane.state === "finished") return "ended";
-  const status = pane.status?.state;
-  return status === "working" ? status : pane.state === "live" && status === "idle" ? null : "kept";
-}
-
-async function watchRetire(row, pane, project, view, dry, sha) {
-  const status = workerPaneState(pane);
-  if (status) return status;
-  const worktree = await watchWorktree(row, pane, sha);
-  if (worktree) return worktree;
-  const bot = project.file.bots.find(({ id, planned }) => id === row.botId && !planned);
-  const owner = bot && await watchBinding(bot, project.key, view.core, view.path);
-  if (!owner) return "kept";
-  if (dry) {
-    const bound = view.byTerminal.get(pane.address)?.binding?.created_ms === pane.created_ms;
-    return workerKillRefusal({ target: pane, botId: bot.id, self: owner.terminal, bound })
-      ? "kept" : "idle";
+async function watchWorkerPanes(project, terms, runHc, runGit) {
+  // hc ls omits labels and generation. Only inspect panes in this project's linked worktrees.
+  const live = terms?.filter(({ address, cwd, state }) => state === "live"
+    && isHcTerminalId(address) && typeof cwd === "string" && isAbsolute(cwd)
+    && cwd !== project.key) ?? [];
+  if (!live.length) return [];
+  const worktrees = parseWorktrees(await runGit(["worktree", "list", "--porcelain"], project.key));
+  const branches = new Map(worktrees.slice(1).flatMap(({ path, branch }) => {
+    const dir = nativeDir(path);
+    return dir && watchBranch(branch) ? [[dir, branch]] : [];
+  }));
+  const owners = new Map(project.file.bots.filter((bot) => !bot.planned)
+    .map((bot) => [bot.id, bot]));
+  const workers = [];
+  for (const listed of live) {
+    const branch = branches.get(nativeDir(listed.cwd));
+    if (!branch) continue;
+    const pane = await watchPane(listed.address, runHc);
+    const owner = owners.get(pane?.labels?.[WORKER_OF_LABEL]);
+    if (!sameLivePane(pane, listed.address, pane?.created_ms) || pane.cwd !== listed.cwd
+        || !watchTime(pane.created_ms) || pane.labels?.[BOT_LABEL] || !owner) continue;
+    const { address, created_ms } = pane;
+    const name = typeof pane.name === "string" && watchWorkerName.test(pane.name)
+      ? pane.name : address;
+    workers.push({ branch, name, address, created_ms, owner });
   }
-  try {
-    const result = await killWorker(pane.address, {
-      bot, self: owner.terminal, view, say: () => {},
-      async beforeKill(current, children) {
-        const problem = workerPaneState(current) || await watchWorktree(row, current, sha);
-        if (problem) throw new CliError("Worker changed.", 1, { watchState: problem });
-        if (children.length || heldTarget(realHcPath(), { get: current, address: current.address },
-          localHcEnv()) || await freshCoreId() !== view.core) throw new CliError("Worker held.");
-        const fresh = await retirementGet(current.address);
-        if (!sameLivePane(fresh, current.address, row.created_ms) || fresh.cwd !== row.worktree
-            || workerKillRefusal({ target: fresh, botId: bot.id, self: owner.terminal })) {
-          throw new CliError("Worker changed.");
-        }
-        const changed = workerPaneState(fresh);
-        if (changed) throw new CliError("Worker changed.", 1, { watchState: changed });
-      },
-    });
-    if (!result.ended) return "ended";
-    if (!result.confirmed) return "kept";
-    const after = await retirementGet(row.terminal).catch(() => undefined);
-    return after === null || (after && after.created_ms !== row.created_ms) ? "removed" : "ended";
-  } catch (error) { return error.detail?.watchState ?? "kept"; }
+  return workers.sort((a, b) => b.created_ms - a.created_ms);
 }
 
-async function watchWorkers(state, repo, prs, workers, project, view, terms, baseline, dry, add) {
-  const latest = new Map();
-  for (const pr of prs) {
-    if (!pr.match) continue;
-    const old = latest.get(pr.branch);
-    if (!old || pr.state === "OPEN" || (old.state !== "OPEN" && pr.number > old.number)) {
-      latest.set(pr.branch, pr);
-    }
+async function watchDelivery(state, project, main, core, path, deadline, runHc, runGit, panes) {
+  const bindingNow = () => heldIn(foldAttach(readAttachFile(path) ?? []), main.id);
+  const binding = bindingNow();
+  if (binding?.core !== core || !isHcTerminalId(binding.terminal)
+      || (binding.project && binding.project !== project)) return null;
+  const bots = loadProject(project).file.bots.filter((bot) => !bot.planned);
+  const current = bots.find((bot) => bot.kind === "main");
+  if (current?.id !== main.id || await freshCoreId(remainingTimeout(deadline, 3000)) !== core) {
+    return null;
   }
-  const listed = new Set(terms.map((pane) => pane.address));
-  const next = {};
-  for (const row of workers) {
-    const id = `${view.core}/${row.terminal}:${row.created_ms}`;
-    const pr = latest.get(row.branch);
-    const begun = Date.parse(row.at) || row.created_ms;
-    if (!listed.has(row.terminal) || !pr || pr.state === "OPEN" || !pr.closed
-        || pr.closed < begun) continue;
-    const pane = await retirementGet(row.terminal).catch(() => null);
-    if (!pane && state.workers[id]) next[id] = state.workers[id];
-    if (pane?.address !== row.terminal || pane.created_ms !== row.created_ms
-        || pane.labels?.[WORKER_OF_LABEL] !== row.botId) continue;
-    const status = baseline ? "baseline" : await watchRetire(row, pane, project, view, dry, pr.sha);
-    const value = `${pr.number}:${pr.state}:${status}`;
-    next[id] = value;
-    if (state.workers[id] !== value && status !== "baseline") {
-      add(watchLine("worker", row.terminal, `#${pr.number}`, pr.state.toLowerCase(),
-        status, watchPrLink(repo, pr.number)));
-    }
+  const projectKey = (dir) => projectKeyOf(resolvePath(dir), runGit, exists);
+  const ready = await deliveryStatus(binding.terminal, runHc, binding, projectKey).catch((err) => {
+    if (err instanceof WatchDeadline) throw err;
+    return null;
+  });
+  if (!ready || ready.held) return null;
+  if (!binding.project) {
+    const pane = await watchPane(binding.terminal, runHc);
+    if (!sameLivePane(pane, binding.terminal, binding.created_ms)
+        || !isAbsolute(pane.cwd ?? "") || await projectKey(pane.cwd) !== project) return null;
   }
-  state.workers = Object.fromEntries(Object.entries(next).slice(-WATCH_PANES));
-}
-
-async function deliverWatch(file, state, out, project, main, view) {
-  const dropBatch = (count) => {
-    state.pending.splice(0, count);
-    delete state.delivery;
-  };
-  const abandon = (count) => {
-    dropBatch(count);
-    saveWatchState(file, state);
-    out.warnings.push("Watch dropped a batch after six unconfirmed delivery attempts.");
-  };
-  const previous = state.delivery;
-  if (previous?.attempts === WATCH_ATTEMPTS) return abandon(previous.count);
-  const binding = await watchBinding(main, project, view.core, view.path);
-  if (!binding) return;
-  // Delivery resolves the roster again and checks the current generation and screen.
-  const current = loadProject(project).file.bots.find((bot) => bot.kind === "main" && !bot.planned);
-  if (current?.id !== main.id || await freshCoreId() !== view.core) return;
-  const ready = await deliveryStatus(binding.terminal, hcReal, binding).catch(() => null);
-  if (!ready || ready.held) return;
-  const currentBinding = heldIn(foldAttach(readAttachFile(view.path) ?? []), main.id);
-  if (!currentBinding || attachKey(currentBinding) !== attachKey(binding)
-      || currentBinding.project !== binding.project) return;
-  let length = 0;
-  let count = 0;
-  const batch = [];
-  for (const pending of state.pending.slice(0, previous?.count)) {
-    const line = cleanWatchLine(pending);
-    if (!watchFact(line)) { count++; continue; }
+  let count = 0, length = 0;
+  const batch = [], held = [], workerMerges = [];
+  const live = new Set(panes?.filter(({ state }) => state === "live")
+    .map(({ address }) => address));
+  const checked = new Map();
+  for (const pending of state.pending) {
+    const workerMerge = watchWorkerMerge(pending);
+    if (workerMerge && !panes) { held.push(pending); count++; continue; }
+    let line;
+    if (workerMerge) {
+      const { address, core: queuedCore, created_ms, owner } = workerMerge;
+      let bot;
+      if (queuedCore === core && live.has(address)) {
+        if (!checked.has(address)) checked.set(address, await watchPane(address, runHc));
+        const pane = checked.get(address);
+        if (sameLivePane(pane, address, created_ms) && !pane.labels?.[BOT_LABEL]
+            && pane.labels?.[WORKER_OF_LABEL] === owner) bot = bots.find(({ id }) => id === owner);
+      }
+      line = watchMergeLine(workerMerge, bot, main);
+      if (batch.includes(line)) {
+        count++;
+        workerMerges.push(watchMergeKey(workerMerge));
+        continue;
+      }
+    } else line = cleanWatchLine(pending);
+    if (!workerMerge && !watchFact(line)) { count++; continue; }
     length += line.length + 1;
     if (length > WATCH_MESSAGE) break;
     count++;
     batch.push(line);
+    if (workerMerge) workerMerges.push(watchMergeKey(workerMerge));
   }
-  if (!batch.length) {
-    dropBatch(count);
-    saveWatchState(file, state);
-    return;
-  }
-  // Persist the attempt and its batch boundary before handing text to hc.
-  // An ambiguous reply leaves the facts queued, even when another sweep adds new facts.
-  state.delivery = { count, attempts: (previous?.attempts ?? 0) + 1 };
-  saveWatchState(file, state);
-  const result = await sendWorkerNotice(binding.terminal, batch.join("\n")).catch(() => null);
-  if (result?.code === 0) {
-    out.sent = true;
-    dropBatch(count);
-  } else if (result && ["blocked", "not_found", "finished"].includes(hcErrorKind(result))) {
-    if (previous) state.delivery = previous;
-    else delete state.delivery;
-  } else {
-    out.deliveryUnconfirmed = true;
-    if (state.delivery.attempts === WATCH_ATTEMPTS) return abandon(count);
-    out.warnings.push("Watch delivery was unconfirmed.");
-  }
-  saveWatchState(file, state);
+  const latest = bindingNow();
+  if (!latest || attachKey(latest) !== attachKey(binding)
+      || latest.project !== binding.project) return null;
+  return { pending: [...held, ...state.pending.slice(count)], workerMerges,
+    text: batch.join("\n"), terminal: binding.terminal };
 }
 
-async function watchPass(file, state, project, main, dry, warnings) {
+async function watchPass(file, state, project, main, dry, out, deadline, runGit, corrupt) {
   const now = Date.now();
   const before = JSON.stringify(state);
-  const out = { forgeCalls: 0, sent: false, lines: [], warnings };
-  const add = (line) => out.lines.push(line);
-  const core = await pinIdentityCore().then(() => coreId()).catch(() => null);
+  const pending = state.pending.length;
+  const { warnings, lines } = out;
+  const runHc = (args) => watchProgram(hcExecutable(realHcPath()), args,
+    { env: localHcEnv(), deadline });
+  const core = await pinIdentityCore(remainingTimeout(deadline, 3000))
+    .then(() => coreId()).catch(() => null);
   const path = attachPath(appHome());
   const byTerminal = new Map();
   if (core) for (const binding of foldAttach(readAttachFile(path) ?? []).byBot.values()) {
     if (binding.core === core) byTerminal.set(binding.terminal, { binding });
   }
-  const terms = core && await hcTerminals(true).catch(() => null);
-  const ledger = workerLedgerRows().filter((row) => row.project === project.key);
-  const workers = ledger.filter((row) => core && row.core === core && row.kind === "worker"
-    && row.event === "start" && typeof row.branch === "string" && launchKey(row)
-    && isHcTerminalId(row.terminal));
-  const view = { core, path, byTerminal };
-  await watchBlocked(state, { terms, project: project.key, core, byTerminal }, add);
-  const { tool, remote } = await projectForge(project.key);
+  const listed = core && await runHc(["ls", "--all", "--json"]);
+  const terms = listed?.code === 0 ? terminalReply(listed)?.terminals : null;
+  const panes = Array.isArray(terms) ? terms : null;
+  if (panes && state.workerMerges?.length) {
+    const live = new Set(panes.filter(({ state }) => state === "live")
+      .map(({ address }) => address));
+    state.workerMerges = state.workerMerges.filter((key) => live.has(key.split(":")[0]));
+  }
+  await watchBlocked(state, { terms: panes, project: project.key, core, byTerminal },
+    lines, runHc, runGit);
+  const { tool, remote } = await projectForge(project.key, runGit);
   const repo = watchRepository(tool, remote);
   const forge = tool && programPath(tool);
   if (state.rateLimitUntil > now + WATCH_RATE_HOLD) state.rateLimitUntil = 0;
   const hasHost = Boolean(forgeHost(remote));
   if (hasHost) delete state.noRemote;
   if (repo && forge) {
-    if (state.repository !== repo.base) Object.assign(state, {
-      repository: repo.base, prs: {}, prsSeenAt: 0, runs: {}, runsSeen: false, rateLimitUntil: 0,
-      branch: null, workers: {},
-    });
-    const api = watchApi(repo, (args) => runProgram(forge, args, {
-      cwd: project.key, timeout: GH_TIMEOUT, killSignal: "SIGKILL",
+    if (state.repository !== repo.base) {
+      Object.assign(state, { repository: repo.base, prs: {}, prsSeenAt: 0, runs: {},
+        runsSeen: false, rateLimitUntil: 0, branch: null });
+      delete state.closedNotices;
+    }
+    const api = watchApi(repo, (args, limit) => watchProgram(forge, args, {
+      cwd: project.key, limit, deadline,
       env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
     }), state, now, out);
-    const baseline = !state.prsSeenAt;
-    const tracked = Object.entries(state.prs)
-      .filter(([, pr]) => pr.state === "OPEN" && !pr.unfollowed).map(([n]) => Number(n));
-    const workerBranches = prBranches(ledger, now);
-    const branches = new Set(workerBranches.map(({ branch }) => branch));
-    const active = new Set((terms || []).map((pane) => pane.address));
-    const recent = new Set(workerBranches.filter(({ last }) => now - last < WATCH_WEEK)
-      .map(({ branch }) => branch));
-    for (const worker of workers) if (active.has(worker.terminal)) recent.add(worker.branch);
-    const sample = await watchPullRequests(repo, api, normalizedPr, {
-      branches, recent, tracked, followed: state.followed, branch: state.branch,
-    });
-    if (sample) {
-      watchPrChanges(state, repo, sample.prs, now, add);
-      if (state.branch !== sample.branch) {
-        state.runs = {};
-        state.runsSeen = false;
+    if (state.rateLimitUntil <= now) {
+      const warn = () => { if (!warnings.includes(WATCH_CAP)) warnings.push(WATCH_CAP); };
+      const workers = await watchWorkerPanes(project, panes, runHc, runGit);
+      const branches = [...new Set(workers.map(({ branch }) => branch))];
+      if (branches.length > WATCH_PR_LIMIT) warn();
+      const numbers = watchNumbers(state, repo, warn);
+      const sample = await watchPullRequests(repo, api, normalizedPr, numbers,
+        branches.slice(0, WATCH_PR_LIMIT), state.branch, warn);
+      if (sample) {
+        watchPrChanges(state, repo, sample, { panes: workers, core, main }, now, lines, warn);
+        if (state.branch !== sample.branch) {
+          state.runs = {};
+          state.runsSeen = false;
+        }
+        state.branch = sample.branch ?? null;
+        const runs = await watchRuns(repo, api, sample);
+        if (runs) await watchCiChanges(state, repo, api, runs, now, lines);
       }
-      state.branch = sample.branch ?? null;
-      const runs = await watchRuns(repo, api, sample);
-      if (runs) await watchCiChanges(state, repo, api, runs, now, add, out);
-      else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
-      if (terms) await watchWorkers(state, repo, sample.prs, workers, project, view, terms,
-        baseline, dry, add);
-    } else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+    }
   } else if (hasHost) out.forgeUnavailable = true;
   else if (!state.noRemote) {
     warnings.push("Watch found no forge remote.");
     state.noRemote = true;
   }
+  if (out.forgeTimedOut) {
+    warnings.push("Watch timed out reading the forge.");
+    return { ...out, lines: [], pending };
+  }
   if (out.forgeUnavailable) warnings.push("Watch could not read the forge.");
   else if (out.forgeBackoff) warnings.push("Watch paused forge reads after a rate limit.");
-  const prs = Object.entries(state.prs)
-    .filter(([, pr]) => !pr.closed || now - pr.closed < WATCH_WEEK);
-  prs.sort(([, a], [, b]) => b.seenAt - a.seenAt);
-  state.prs = Object.fromEntries(prs.slice(0, WATCH_PRS));
-  state.pending.push(...out.lines);
-  out.dropped = Math.max(0, state.pending.length - WATCH_PENDING);
-  state.pending.splice(WATCH_PENDING);
+  else if (out.ciUnavailable) warnings.push("Watch could not read Actions CI with these permissions.");
+  const delivery = !dry && state.pending.length && core
+    ? await watchDelivery(state, project.key, main, core, path, deadline, runHc, runGit, panes)
+    : null;
+  // Keep delivery preparation inside the pass budget and reserve time for the final state write.
+  const sendDeadline = deadline - 1000;
+  remainingTimeout(delivery?.text ? sendDeadline : deadline);
   if (!dry) {
+    if (corrupt) quarantineWatchState(file, warnings);
+    // Save the complete sweep with its notices queued until delivery is confirmed.
     if (before !== JSON.stringify(state) || !existsSync(file)) saveWatchState(file, state);
-    if (state.pending.length && core) {
-      await deliverWatch(file, state, out, project.key, main, view);
+    if (delivery) {
+      const result = delivery.text && await watchProgram(hcExecutable(realHcPath()),
+        ["send", delivery.terminal, delivery.text, "--json"],
+        { env: localHcEnv(), deadline, limit: remainingTimeout(sendDeadline) });
+      if (!result || (result.code === 0 && !result.killed)) {
+        const changed = state.pending.length !== delivery.pending.length;
+        state.pending = delivery.pending;
+        out.sent = Boolean(result);
+        if (result && delivery.workerMerges.length) {
+          const merges = [...(state.workerMerges ?? []), ...delivery.workerMerges];
+          state.workerMerges = [...new Set(merges)];
+        }
+        if (changed) saveWatchState(file, state);
+      } else if (!["blocked", "not_found", "finished"].includes(hcErrorKind(result))) {
+        out.deliveryUnconfirmed = true;
+        warnings.push("Watch delivery was unconfirmed.");
+      }
     }
   }
   out.pending = state.pending.length;
@@ -14351,7 +14867,24 @@ async function cmdWatch(opts, rest) {
         || dry || !/^[1-9]\d*$/.test(number) || !watchNumber(n))) {
     throw new CliError(WATCH_USAGE, 2);
   }
-  const project = loadProject(await commandKeyOf(opts));
+  const deadline = performance.now() + WATCH_BUDGET;
+  const run = () => runWatchCommand(opts, { pass, dry, op, n, deadline });
+  return pass ? withWatchDeadline(run) : run();
+}
+
+async function runWatchCommand(opts, { pass, dry, op, n, deadline }) {
+  const runGit = async (args, cwd) => {
+    const result = await watchProgram("git", args, { cwd, deadline });
+    return result.code === 0 ? result.stdout : null;
+  };
+  const timeoutWarning = "Watch reached its pass deadline.";
+  const key = await commandKeyOf(opts, pass ? runGit : git).catch((err) => {
+    if (err instanceof WatchDeadline) return null;
+    throw err;
+  });
+  if (!key) return opts.json ? { passTimedOut: true, forgeCalls: 0, sent: false,
+    lines: [], warnings: [timeoutWarning] } : timeoutWarning;
+  const project = loadProject(key);
   const main = project.file.bots.find((bot) => bot.kind === "main" && !bot.planned);
   if (!main) return opts.json ? { skipped: "no-main", forgeCalls: 0, sent: false, lines: [] } : "";
   const projectHome = workerProjectHome(project.key, { create: !dry });
@@ -14366,20 +14899,28 @@ async function cmdWatch(opts, rest) {
   const file = join(dir, "watch.json");
   const run = async () => {
     const warnings = [];
-    const state = readWatchState(file, warnings, dry);
+    const { state, corrupt } = readWatchState(file);
     if (pass) {
-      const result = await watchPass(file, state, project, main, dry, warnings);
+      if (dry && corrupt) warnings.push("Watch found corrupt state.");
+      const out = { forgeCalls: 0, sent: false, lines: [], warnings };
+      const pending = state.pending.length;
+      const result = await watchPass(file, state, project, main, dry, out, deadline, runGit,
+        corrupt).catch((err) => {
+          if (!(err instanceof WatchDeadline)) throw err;
+          return { ...out, passTimedOut: true, lines: [], warnings: [timeoutWarning], pending };
+        });
       if (opts.json) return result;
       const lines = dry ? result.lines : result.sent ? ["Watch notified the lead."] : [];
-      return [...warnings, ...lines].join("\n");
+      return [...result.warnings, ...lines].join("\n");
     }
     const followed = new Set(state.followed);
-    if (op === "follow") followed.add(n);
-    else if (followed.delete(n) && state.prs[n]) state.prs[n].unfollowed = true;
-    if (followed.size > WATCH_FOLLOW) {
-      throw new CliError(`Watch can follow up to ${WATCH_FOLLOW} PRs.`);
-    }
+    if (op === "follow" && !followed.has(n)) {
+      const tracked = new Set([...followed, ...Object.keys(state.prs).map(Number), n]);
+      if (tracked.size > WATCH_PR_LIMIT) throw new CliError(WATCH_CAP);
+      followed.add(n);
+    } else if (op === "unfollow") followed.delete(n);
     state.followed = [...followed].sort((a, b) => a - b);
+    if (corrupt) quarantineWatchState(file, warnings);
     saveWatchState(file, state);
     return opts.json ? { followed: state.followed, ...(warnings.length ? { warnings } : {}) }
       : [...warnings, `PR #${n} ${op === "follow" ? "followed" : "unfollowed"}.`].join("\n");
@@ -14394,135 +14935,134 @@ async function cmdWatch(opts, rest) {
   }
 }
 
-async function liveProcesses() {
-  // Both Linux and macOS ps support these columns. Use the host's ps with untruncated argv.
-  const columns = ["-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "command="];
-  const result = await runProgram("/bin/ps", ["-axww", ...columns], { timeout: 5000 });
-  const processes = new Map();
-  if (result.code !== 0) return processes;
-  for (const line of result.stdout.split("\n")) {
-    const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
-    if (!row || /^[ZX]/.test(row[3])) continue;
-    processes.set(Number(row[1]), { parent: Number(row[2]), command: row[4] });
-  }
-  return processes;
-}
-
-function descendsFrom(processes, pid, ancestor) {
-  if (!processes.has(ancestor)) return false;
-  const seen = new Set([pid]);
-  let parent = processes.get(pid)?.parent;
-  while (parent && !seen.has(parent)) {
-    if (parent === ancestor) return true;
-    seen.add(parent);
-    parent = processes.get(parent)?.parent;
-  }
-  return false;
-}
-
-export async function workerCallerProven(terminalPid, token, helperPid) {
-  if (terminalPid === 1 || terminalPid === helperPid) return false;
-  const processes = await liveProcesses();
-  if (descendsFrom(processes, helperPid, terminalPid)) return false;
-  return [...processes].some(([pid, { command }]) =>
-    command.trimEnd().split(/\s+/).at(-1) === token && descendsFrom(processes, pid, terminalPid));
-}
-
-async function proveWorkerCaller(core, terminal, created, token) {
+/** Like a queued restart, the core owns this background run independently of both callers. */
+export async function runWorkerReportRetirement(core, terminal, created, callerToken, nonce) {
   if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
-      || typeof token !== "string" || !/^[a-f0-9-]{36}$/.test(token)) throw workerDoneRefusal();
-  const route = await localCoreStatus();
-  if (!route.socket || route.status?.core?.id !== core) throw workerDoneRefusal();
-  discoveredCoreSocket = pinnedCoreSocket = route.socket;
-  const pane = await workerDoneLivePane(terminal, created);
-  if (!Number.isSafeInteger(pane.pid) || pane.pid <= 0
-      || !await workerCallerProven(pane.pid, token, process.pid)) throw workerDoneRefusal();
-}
-
-/** Spawned by the core, detached from both its exec request and the worker's terminal. */
-export async function retireSelfWorker(core, terminal, created, callerToken) {
+      || !isWorkerReportToken(nonce)) throw workerDoneRefusal();
+  const lock = workerReportLock(terminal, created);
+  const resultPath = workerReportResultPath(lock, nonce);
+  const fd = openSync(resultPath, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    await proveWorkerCaller(core, terminal, created, callerToken);
-    await workerDonePane(core, terminal, created);
-  } catch (error) {
-    process.send(workerReportError(error));
-    process.disconnect();
-    return;
-  }
-  const token = randomUUID();
-  const proof = randomUUID();
-  const host = "127.0.0.1";
-  const server = createServer((socket) => {
-    socket.setTimeout(WORKER_REPORT_TIMEOUT, () => socket.destroy());
-    void (async () => {
-      const frames = workerReportFrames(socket);
-      try {
-        const { value: identity } = await frames.next();
-        if (identity?.token !== token || !server.listening) return;
-        server.close();
-        workerReportSend(socket, { proof });
-        const { value: request } = await frames.next();
-        if (!request) return;
-        const warnings = [];
-        await finishWorkerReport(core, terminal, created, request, async (data, notice) => {
-          workerReportSend(socket, { data, notice });
-          return (await frames.next()).value?.retire === true;
-        }, (line) => warnings.push(line));
-        socket.end(JSON.stringify({ warnings }) + "\n");
-      } catch (error) {
-        if (!socket.destroyed) socket.end(JSON.stringify(workerReportError(error)) + "\n");
-      } finally {
-        // The reply is flushed by end; an unauthenticated connection receives no data.
-        if (!socket.writableEnded) socket.destroy();
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0
+        || info.size !== 0) throw workerDoneRefusal();
+    // The confirming exec already holds the reader. The watcher can finish after it dies.
+    unlinkSync(resultPath);
+    let result;
+    try {
+      const proof = await proveWorkerCaller(core, terminal, created, callerToken);
+      const handover = await withWorkerReportGuard(lock, LOCK_WAIT, () => {
+        const pending = readWorkerReportHandover(lock, core, callerToken, proof);
+        if (pending.nonce !== nonce) throw workerDoneRefusal();
+        workerReportTimeLeft(pending.deadline);
+        claimWorkerReport(lock);
+        const token = workerReportLockToken();
+        try { writePrivateStateFile(lock, token); } catch (error) {
+          dropLock(lock, pending.token);
+          throw error;
+        }
+        return { ...pending, token };
+      });
+      result = await finishWorkerReport(core, terminal, created, lock, handover);
+    } catch (error) {
+      result = workerReportError(error);
+    }
+    writeFileSync(fd, JSON.stringify(result) + "\n");
+  } finally { closeSync(fd); }
+}
+
+async function startWorkerReportWatcher(core, terminal, created, callerToken, lock, handover) {
+  const nonce = randomUUID();
+  const path = workerReportResultPath(lock, nonce);
+  const receipt = workerReportReceiptPath(lock);
+  const { deadline, token } = handover;
+  let fd;
+  try {
+    workerReportTimeLeft(deadline);
+    fd = openSync(path, "wx+", 0o600);
+    holdWorkerReportUntil(lock, deadline);
+    writePrivateStateFile(receipt, JSON.stringify({ ...handover, token, nonce }));
+    const code = `import { runWorkerReportRetirement } from ${JSON.stringify(import.meta.url)};
+      await runWorkerReportRetirement(...JSON.parse(process.argv[1]));`;
+    const args = JSON.stringify([core, terminal, created, callerToken, nonce]);
+    // Use the core exec's app home and pinned socket. The worker supplies neither.
+    const r = await hcReal(["run", "--bg", "--json", "--rm", "--no-parent", "--",
+      "/usr/bin/env", `HERDR_APP_HOME=${appHome()}`, `HC_SOCKET=${pinnedCoreSocket}`,
+      process.execPath, "--input-type=module", "-e", code, args],
+    { timeout: workerReportTimeLeft(deadline) });
+    if (r.code !== 0 && existsSync(path)) {
+      workerReportTimeLeft(deadline);
+      throw new Error(`Couldn't start report retirement. ${WORKER_DONE_FALLBACK}`);
+    }
+    const last = Buffer.alloc(1);
+    for (;;) {
+      const { size } = fstatSync(fd);
+      if (size && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] === 10) {
+        return JSON.parse(readFileSync(fd, "utf8"));
       }
-    })();
-  });
-  const timer = setTimeout(() => { if (server.listening) server.close(); }, 10_000);
-  server.once("close", () => clearTimeout(timer));
-  server.listen({ host, port: 0 }, () => {
-    process.send({ host, port: server.address().port, token, proof });
-    process.disconnect();
-  });
-}
-
-/** A local core exec is the sandbox crossing. Detached spawn on its own only changes sessions. */
-export async function startWorkerRetirement(core, terminal, created, callerToken) {
-  const code = `import { retireSelfWorker } from ${JSON.stringify(import.meta.url)};
-    await retireSelfWorker(...JSON.parse(process.argv[1]));`;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", code,
-    JSON.stringify([core, terminal, created, callerToken])], {
-    detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
-  });
-  await new Promise((done, reject) => {
-    child.once("message", (ready) => {
-      process.stdout.write(JSON.stringify(ready) + "\n");
-      done();
-    });
-    child.once("exit", () => reject(new Error("Outside report helper exited before hand-over.")));
-    child.once("error", reject);
-  });
-  child.unref();
-}
-
-async function workerRetirementSocket(core, pane, callerToken) {
-  const code = `import { startWorkerRetirement } from ${JSON.stringify(import.meta.url)};
-    await startWorkerRetirement(...JSON.parse(process.argv[1]));`;
-  const result = await hcReal(["exec", "--json", "--timeout", "15", "--",
-    process.execPath, "--input-type=module", "-e", code,
-    JSON.stringify([core, pane.address, pane.created_ms, callerToken])], { timeout: 20_000 });
-  const launch = decodeExec(result, 15);
-  const ready = launch.code === 0 && terminalReply(launch);
-  if (ready?.error) throw new CliError(ready.error, ready.code);
-  if (ready?.host !== "127.0.0.1" || !Number.isInteger(ready.port)
-      || typeof ready.token !== "string" || typeof ready.proof !== "string") {
-    throw workerDoneUnavailable("The local core could not start the outside report helper.");
+      await sleep(Math.min(25, workerReportTimeLeft(deadline)));
+    }
+  } catch (error) {
+    if (Date.now() < deadline) throw error;
+    throw new Error(
+      `Report saved at ${handover.path}. The hand-in is pending. The worker report hand-in timed out.`);
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+      unlinkReportFile(path);
+    }
+    // The watcher owns the lock after consuming the receipt. Before that, clean up a failed run.
+    if (readText(lock) === token && unlinkReportFile(receipt)) {
+      dropLock(lock, token);
+    }
   }
-  return { socket: createConnection({ host: ready.host, port: ready.port }),
-    token: ready.token, proof: ready.proof };
 }
 
-const writeReportReceipt = (stream, line) => new Promise((done, reject) =>
-  stream.write(line + "\n", (error) => error ? reject(error) : done()));
+export async function confirmWorkerRetirement(core, terminal, created, callerToken) {
+  let result;
+  try {
+    const { ticket, retire, secret } = JSON.parse(await readWorkerReportStdin(160)) ?? {};
+    if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
+        || !isWorkerReportToken(ticket) || typeof retire !== "boolean"
+        || !hasWorkerReportSecret(callerToken, secret)) throw workerDoneRefusal();
+    // The secret and ticket can withdraw a pending receipt even if the pane proof changed.
+    const proof = retire ? await proveWorkerCaller(core, terminal, created, callerToken) : undefined;
+    const lock = workerReportLock(terminal, created);
+    const handover = await withWorkerReportGuard(lock, LOCK_WAIT, () => {
+      const pending = readWorkerReportHandover(lock, core, callerToken, proof);
+      if (pending.ticket !== ticket || pending.nonce) throw workerDoneRefusal();
+      if (!retire) {
+        claimWorkerReport(lock);
+        dropLock(lock, pending.token);
+        return null;
+      }
+      const token = workerReportLockToken();
+      writePrivateStateFile(lock, token);
+      return { ...pending, token };
+    });
+    result = handover
+      ? await startWorkerReportWatcher(core, terminal, created, callerToken, lock, handover)
+      : { warnings: [] };
+  } catch (error) {
+    result = workerReportError(error);
+  }
+  await writeReportReceipt(process.stdout, JSON.stringify(result));
+}
+
+async function workerRetirementExec(method, args, input, deadline) {
+  const code = `import { ${method} } from ${JSON.stringify(import.meta.url)};
+    await ${method}(...JSON.parse(process.argv[1]));`;
+  // Apply no worker-side environment overrides to the program started by the core.
+  // Leave time for the outside helper to withdraw an expired receipt and return the error.
+  const seconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000)) + 5;
+  const result = await hcReal(["exec", "-i", "--json", "--timeout", String(seconds), "--",
+    process.execPath, "--input-type=module", "-e", code, JSON.stringify(args)],
+  { input, timeout: (seconds + 5) * 1000 });
+  const run = decodeExec(result, seconds);
+  const reply = run.code === 0 && terminalReply(run);
+  if (reply?.error) throw new CliError(reply.error, reply.code);
+  return reply;
+}
 
 async function cmdWorkerDone(opts, rest) {
   const state = opts.state ?? "done";
@@ -14534,49 +15074,50 @@ async function cmdWorkerDone(opts, rest) {
   const worktree = realDir(pane.cwd);
   if (!worktree) throw workerDoneRefusal();
   const input = readWorkerReport(opts.report, worktree);
-  const callerToken = randomUUID();
+  const secret = randomUUID();
+  const callerToken = workerReportCallerToken(secret);
   // EOF also ends the proof when the CLI is killed with its pane.
   const witness = spawn(process.execPath, ["-e", "process.stdin.resume()", callerToken],
     { stdio: ["pipe", "ignore", "ignore"] });
-  let socket;
+  const caller = [core, pane.address, pane.created_ms, callerToken];
+  const deadline = workerReportDeadline();
+  let ticket;
   let accepted = false;
   try {
     await new Promise((done, reject) => {
       witness.once("spawn", done);
       witness.once("error", reject);
     });
-    const connection = await workerRetirementSocket(core, pane, callerToken);
-    ({ socket } = connection);
-    socket.setTimeout(WORKER_REPORT_TIMEOUT, () => socket.destroy());
-    const frames = workerReportFrames(socket);
-    workerReportSend(socket, { token: connection.token });
-    if ((await frames.next()).value?.proof !== connection.proof) {
-      throw new Error("Could not verify the outside report helper.");
+    const { contents, ...metadata } = input;
+    const header = JSON.stringify({ state, ...metadata, bytes: contents.length, secret });
+    const response = await workerRetirementExec("startWorkerRetirement", [...caller, deadline],
+      Buffer.concat([Buffer.from(header + "\n"), contents]), deadline);
+    if (!response?.data || typeof response.ticket !== "string") {
+      throw workerDoneUnavailable("The local core could not start the outside report helper.");
     }
-    await checkWorkerReportStatus(worktree, state);
-    workerReportSend(socket, { state, ...input });
-    const { value: response } = await frames.next();
-    if (response?.error) throw new CliError(response.error, response.code);
-    if (!response?.data) throw new Error("Outside helper closed before accepting the report.");
-    const { data, notice } = response;
-    if (notice) await writeReportReceipt(process.stderr, `am: ${workerReportText(notice)}`);
+    const { data } = response;
+    ticket = response.ticket;
+    try { workerReportTimeLeft(deadline); }
+    catch (error) { throw new CliError(`Report saved at ${data.report}. ${error.message}`); }
     const output = opts.json ? JSON.stringify({ ...data, accepted: true })
       : `Report hand-over accepted. Saved at ${workerReportText(data.report)}.`;
     // Flush the receipt while the worker still owns its PTY. Only then authorize retirement.
     await writeReportReceipt(process.stdout, output);
     accepted = true;
-    workerReportSend(socket, { retire: true });
-    const { value: result } = await frames.next();
-    if (result?.error) throw new CliError(result.error, result.code);
+    const result = await workerRetirementExec("confirmWorkerRetirement", caller,
+      JSON.stringify({ ticket, retire: true, secret }), deadline);
     if (!result) throw new Error("The outside report helper did not confirm retirement.");
     if (result.warnings.length) report(result.warnings);
     return PRINTED;
   } catch (error) {
+    if (ticket) {
+      await workerRetirementExec("confirmWorkerRetirement", caller,
+        JSON.stringify({ ticket, retire: false, secret }), deadline).catch(() => {});
+    }
     if (error instanceof CliError) throw error;
     if (!accepted) throw workerDoneUnavailable(workerReportError(error).error);
     throw new CliError(workerReportError(error).error);
   } finally {
-    socket?.destroy();
     witness.stdin.destroy();
     witness.kill();
   }
@@ -17063,7 +17604,7 @@ function readAccountsFleet() {
 // by rename prevents a waiter cleaning up a dead owner from removing a new holder's lock.
 function processStart(pid) {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const stat = readBoundedFile(`/proc/${pid}/stat`, 4096).toString("utf8");
     const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
     const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
     return start && boot ? `${boot}:${start}` : null;
@@ -17092,7 +17633,7 @@ function clearAbandonedAccountsLock(path) {
   } catch { /* A competing waiter or an unreadable owner leaves the lock alone. */ }
 }
 
-function accountsLockWaiter(path, wait) {
+function ownerDirectoryLockWaiter(path, wait) {
   const token = randomUUID().replaceAll("-", "");
   const holder = { pid: process.pid, host: hostname(), start: processStart(process.pid), version: RELEASE };
   const stage = mkdtempSync(`${path}.owner-`);
@@ -17120,7 +17661,7 @@ function accountsLockWaiter(path, wait) {
 }
 
 function withLoginLock(path, fn) {
-  const lock = accountsLockWaiter(path, LOCK_WAIT);
+  const lock = ownerDirectoryLockWaiter(path, LOCK_WAIT);
   try {
     while (!lock.take()) pause(retryIn());
     return fn();
@@ -17131,7 +17672,7 @@ async function withAccountsLock(fn, wait = LOCK_WAIT) {
   requirePlanHome();
   const path = join(appHome(), ACCOUNTS_LOCK);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const lock = accountsLockWaiter(path, wait);
+  const lock = ownerDirectoryLockWaiter(path, wait);
   try {
     while (!lock.take()) await new Promise((resolve) => setTimeout(resolve, retryIn()));
     return await fn();
