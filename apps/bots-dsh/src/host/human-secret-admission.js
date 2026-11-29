@@ -71,8 +71,13 @@ export function installHumanSecretAdmission(rt, copyIdentities) {
     const roomId = rt.roomOwners.get(id) ?? seat?.roomId
     if (roomId !== undefined) {
       const room = rt.roomOf(roomId)
-      if (!room || !Number.isFinite(room.createdAt) || (seat?.botId !== undefined && !room.members.includes(seat.botId))) return
-      return { id: ['room', room.id, room.createdAt], sessions: [...(room.parts ?? []).map(part => part.sessionId), rt.sessionOfRoom(room)], room, writable: rt.roomOwners.get(id) === room.id }
+      if (!room || !Number.isFinite(room.createdAt)) return
+      const seatBot = seat?.botId
+      const bot = seatBot === undefined ? undefined : rt.botOf(seatBot)
+      if (seatBot !== undefined && (bot === undefined || !room.members.includes(seatBot) ||
+        (room.sessions?.[seatBot] !== id && !room.segments?.[seatBot]?.some(part => part.sessionId === id)))) return
+      return { id: ['room', room.id, room.createdAt], sessions: [...(room.parts ?? []).map(part => part.sessionId), rt.sessionOfRoom(room)],
+        seat: bot === undefined ? undefined : [bot.id, bot.createdAt], room, writable: rt.roomOwners.get(id) === room.id }
     }
     const bot = rt.botOf(rt.chatOwners.get(id) ?? past?.botId)
     if (!bot || !Number.isFinite(bot.createdAt)) return
@@ -92,21 +97,52 @@ export function installHumanSecretAdmission(rt, copyIdentities) {
     } catch { return undefined }
   }
 
+  const taskOf = id => rt.own(rt.state.tasks ?? {}, id)
+  const ownerIdentity = owner => owner === undefined ? undefined : digest([owner.id, owner.sessions, owner.seat ?? null])
+  const childIdentity = header => digest([...sessionIdentity(header), header.isSeeded === true])
+  const taskIdentity = task => digest([task.from, task.at, task.secretOpeningSession])
+
   async function rootOf(id) {
     const children = []
     const visited = new Set()
+    const edges = []
+    const checks = []
     while (typeof id === 'string' && visited.size < 32 && !visited.has(id)) {
-      visited.add(id)
-      const owner = ownerOf(id)
-      if (owner !== undefined) return { ...owner, children, writable: children.length > 0 || owner.writable }
-      children.push(id)
-      const task = rt.own(rt.state.tasks ?? {}, id)
+      const sessionId = id
+      visited.add(sessionId)
+      const owner = ownerOf(sessionId)
+      if (owner !== undefined) {
+        const identity = ownerIdentity(owner)
+        return {
+          ...owner, children, writable: children.length > 0 || owner.writable,
+          lineage: digest([identity, edges]),
+          current: () => ownerIdentity(ownerOf(sessionId)) === identity && checks.every(check => check()),
+        }
+      }
+      children.push(sessionId)
+      const task = taskOf(sessionId)
       if (task !== undefined) {
+        const identity = taskIdentity(task)
+        edges.push(['task', sessionId, identity])
+        checks.push(() => {
+          const current = taskOf(sessionId)
+          return ownerOf(sessionId) === undefined && current !== undefined && taskIdentity(current) === identity
+        })
         id = task.secretOpeningSession
         continue
       }
-      const header = liveSession(id)?.header ?? (await history(id))?.header
-      if (header?.id !== id || header.origin !== 'subagent' || header.isSeeded) return
+      const live = liveSession(sessionId)?.header
+      const header = live ?? (await history(sessionId))?.header
+      if (header?.id !== sessionId || header.origin !== 'subagent' || header.isSeeded) return
+      const identity = childIdentity(header)
+      edges.push(['subagent', sessionId, identity])
+      checks.push(() => {
+        if (ownerOf(sessionId) !== undefined || taskOf(sessionId) !== undefined) return false
+        const current = liveSession(sessionId)?.header
+        // A historical ancestor can stay unloaded. If it is loaded, its live
+        // header must agree with the durable identity read for this traversal.
+        return current === undefined ? live === undefined : childIdentity(current) === identity
+      })
       id = header.parentSession
     }
   }
@@ -178,18 +214,18 @@ export function installHumanSecretAdmission(rt, copyIdentities) {
     if (key === undefined) return new Set()
     const root = await rootOf(id)
     if (root === undefined) return new Set()
-    const lineage = digest([root.id, root.sessions, root.children])
     const names = new Map()
     for (const sessionId of new Set([...root.sessions, ...root.children])) {
       const log = await history(sessionId)
       if (log !== undefined) collectGrants(log, root, key, names)
     }
     const current = await rootOf(id)
-    if (!available() || !rt.sameTeam(generation) || current === undefined
-      || digest([current.id, current.sessions, current.children]) !== lineage || !keyOf()?.equals(key)) return new Set()
+    if (!available() || !rt.sameTeam(generation) || current?.lineage !== root.lineage
+      || !current.current() || !keyOf()?.equals(key)) return new Set()
     // Recheck at consumption, including calls that awaited a provider or reconciled an Agent.
     // A signed record from before copy identities existed is authority only for non-copies.
-    return { has: name => names.get(name)?.has(copyIdentities([name]).get(name) ?? null) === true }
+    return { has: name => available() && rt.sameTeam(generation) && current.current()
+      && names.get(name)?.has(copyIdentities([name]).get(name) ?? null) === true }
   }
 
   // The actual dispatch holds a one-shot scope. A stale, aborted or merely queued

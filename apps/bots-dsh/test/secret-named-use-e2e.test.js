@@ -39,6 +39,7 @@ async function fixture(t, { name = 'NAMED_KEY', installed = true, on = true, leg
   }), { mode: 0o600 })
   if (Object.keys(sources).length > 0) writeFileSync(join(home, 'vault-sources.json'), JSON.stringify({ version: 1, sources }))
   let reads = 0
+  let beforeRead
   let managerOn = true
   const vault = {
     providers: ['bitwarden'],
@@ -47,6 +48,7 @@ async function fixture(t, { name = 'NAMED_KEY', installed = true, on = true, leg
     read: async ref => {
       reads++
       assert.equal(ref.item, mapping.item)
+      await beforeRead?.()
       return managerOn ? { ok: true, value } : { ok: false, code: 'locked' }
     },
   }
@@ -126,7 +128,18 @@ async function fixture(t, { name = 'NAMED_KEY', installed = true, on = true, leg
     const storage = createSecretStore(home, { service: () => undefined })
     return storage.view(storage.snapshot()).rows.get(key)
   }
-  return { ...shell, ctx, rt, home, value, save, row, prompt, commands, delivered, reads: () => reads, lock: () => { managerOn = false } }
+  const pauseRead = () => {
+    const entered = Promise.withResolvers()
+    const released = Promise.withResolvers()
+    beforeRead = () => {
+      beforeRead = undefined
+      entered.resolve()
+      return released.promise
+    }
+    return { entered: entered.promise, release: released.resolve }
+  }
+  return { ...shell, ctx, rt, home, value, save, row, prompt, commands, delivered, pauseRead,
+    reads: () => reads, lock: () => { managerOn = false } }
 }
 
 test('an old shared scope alone cannot inject a saved value into bash', async t => {
@@ -247,22 +260,69 @@ test('feature writes and current feature references bar a named row', async t =>
 test('verified group input opens a key to the group seats and their children only', async t => {
   const id = 'fixture-room'
   const room = { id, name: 'Fixture group', createdAt: 1, named: true, members: [main, other],
-    admin: main, mode: 'everyone', sessions: { [main]: 'seat-main', [other]: 'seat-other' }, log: [] }
-  const h = await fixture(t, { state: { rooms: { [id]: room } } })
+    admin: main, mode: 'everyone', sessions: { [main]: 'seat-main', [other]: 'seat-other' },
+    segments: { [other]: [{ sessionId: 'past-seat' }] }, log: [] }
+  const key = 'GROUP_LIVE'
+  const h = await fixture(t, { sources: { [key]: mapping }, state: { rooms: { [id]: room } } })
   await h.save('NAMED_KEY')
   await h.assertNoRead({ sessionId: 'seat-main' })
-  const agent = await h.send('NAMED_KEY', id)
+  const text = 'NAMED_KEY ' + key
+  const agent = await h.send(text, id)
   const current = h.rt.roomOf(id)
   const input = agent.session.ownEvents().findLast(event => event.type === 'user/message')
   const witness = h.rt.humanSecretAdmission.witnessRoom(agent.session, input)
   assert.ok(witness)
-  const record = { seq: 1, kind: 'user', text: 'NAMED_KEY', time: 1 }
+  const record = { seq: 1, kind: 'user', text, time: 1 }
   h.rt.ledger.append('group-' + id, record)
   h.rt.humanSecretAdmission.commitRoom(witness, current, record)
   await h.rt.ledger.written('group-' + id)
   h.rt.state.tasks = { 'group-child': { from: main, secretOpeningSession: 'seat-main' } }
   for (const sessionId of ['seat-main', 'seat-other', 'group-child']) await h.assertRead({ sessionId })
   for (const sessionId of [main, other]) await h.assertNoRead({ sessionId })
+  await h.assertRead({ sessionId: 'past-seat', key })
+  const child = 'live-subagent'
+  const task = 'moving-group-task'
+  const childAgent = { id: child, session: Session.create(child, undefined, {
+    version: 4, id: child, createdAt: 1, isSeeded: false, origin: 'subagent', parentSession: task, cwd: h.home,
+  }) }
+  h.agents.set(child, childAgent)
+  h.rt.state.tasks[task] = { from: other, secretOpeningSession: 'seat-other' }
+  await h.assertRead({ sessionId: child, key })
+
+  const interrupted = async (change, stillInGroup = false) => {
+    const before = h.reads()
+    const paused = h.pauseRead()
+    const pending = h.execute({ sessionId: child, key })
+    try {
+      await Promise.race([paused.entered, pending.then(() => assert.fail('the fake provider was not reached'))])
+      change()
+      assert.equal(h.agents.get(child), childAgent)
+    } finally {
+      paused.release()
+    }
+    const outcome = await pending
+    assert.equal(h.reads(), before + 1)
+    assert.equal(outcome.ran, false)
+    assert.equal(outcome.observed, undefined)
+    assert.equal(outcome.result.isError, true)
+    assert.equal(JSON.stringify(outcome.result).includes(h.value), false)
+    if (stillInGroup) await h.assertRead({ sessionId: child, key })
+    else {
+      await h.assertNoRead({ sessionId: child, key })
+      assert.equal(h.reads(), before + 1)
+    }
+  }
+  await interrupted(() => { h.rt.state.tasks[task].secretOpeningSession = 'seat-main' }, true)
+  await interrupted(() => { h.rt.state.tasks[task].secretOpeningSession = other })
+  h.rt.state.tasks[task].secretOpeningSession = 'seat-other'
+  await interrupted(() => {
+    current.members = [main]
+    delete current.sessions[other]
+    h.rt.indexSessions()
+  })
+  await h.assertRead({ sessionId: 'seat-main', key })
+  await h.assertNoRead({ sessionId: 'past-seat', key })
+
 })
 
 test('the GitHub connector keeps its token row and verified named use', async t => {
