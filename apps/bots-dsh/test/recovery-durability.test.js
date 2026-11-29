@@ -10,7 +10,16 @@ import { install as installResume } from '../src/host/resume.js'
 import { install as installReview } from '../src/host/review-mark.js'
 import { install as installRoster } from '../src/host/roster.js'
 import { install as installStore } from '../src/host/store.js'
+import { rosterBytes } from './fixtures/w1-format-profile.mjs'
 import { fakeContext } from './fake-ctx.js'
+
+function assertLegacyWriter(home) {
+  const disk = JSON.parse(fs.readFileSync(join(home, 'state.json')))
+  assert.equal(disk.version, 2)
+  assert.equal(disk.stateActivations, undefined)
+  assert.equal(disk.solverMigrationV1, undefined)
+  assert.equal(fs.readdirSync(home).some(name => name.startsWith('state.json.pre-solver-')), false)
+}
 
 test('review state and run notes flush in order while an ordinary save only renames', {
   skip: process.platform === 'win32' && 'observes POSIX replacements and directory syncs',
@@ -28,6 +37,7 @@ test('review state and run notes flush in order while an ordinary save only rena
       reviewer: { id: 'reviewer', name: 'Reviewer', sessionId: 'reviewer' },
     },
   }))
+  rt.stateWriteProof = () => 'held'
   installStore(rt)
   installHandoffs(rt)
   installReview(rt)
@@ -40,6 +50,7 @@ test('review state and run notes flush in order while an ordinary save only rena
     fs.rmSync(home, { recursive: true, force: true })
   })
   await rt.load()
+  assertLegacyWriter(home)
   let stateWrite
   const save = rt.save
   rt.save = (...args) => (stateWrite = save(...args))
@@ -133,7 +144,7 @@ test('review state and run notes flush in order while an ordinary save only rena
 
 const posix = { skip: process.platform === 'win32' && 'observes POSIX replacements and directory syncs' }
 
-async function recoveryHost(t, setup) {
+async function recoveryHost(t, setup, { held = false, format = 2 } = {}) {
   const home = fs.mkdtempSync(join(tmpdir(), 'omni-recovery-durability-'))
   const statePath = join(home, 'state.json')
   const ctx = fakeContext()
@@ -141,14 +152,19 @@ async function recoveryHost(t, setup) {
   const write = (name, data) => fs.writeFileSync(join(home, name), JSON.stringify(data))
   const read = name => JSON.parse(fs.readFileSync(join(home, name), 'utf8'))
   write('state.json', {
-    version: 2,
+    version: format,
+    ...(format >= 4 ? { stateActivations: ['w1-registry-pin-v1'] } : {}),
+    ...(format === 5 ? { connectors: JSON.parse(rosterBytes(5)).connectors } : {}),
     workspaceId: 'team',
     mainBotIds: ['solver'],
     bots: {
       solver: { id: 'solver', name: 'Solver', role: 'Solver', sessionId: 'solver' },
-      reviewer: { id: 'reviewer', name: 'Reviewer', sessionId: 'reviewer' },
+      reviewer: { id: 'reviewer', name: 'Reviewer', sessionId: 'reviewer',
+        ...(format >= 4 ? { roles: [{ id: 'orchestrator', version: '1.0.0', attachedAt: new Date(0).toISOString(), source: 'registry', grants: [] }] } : {}),
+      },
     },
   })
+  if (held) rt.stateWriteProof = () => 'held'
   installStore(rt)
   const save = rt.save
   let stateWrite
@@ -187,9 +203,13 @@ function watchSyncs(t, home, onSync) {
   return calls
 }
 
-test('a published Solver copy keeps its Session when directory sync fails', posix, async (t) => {
+const copyCases = [2, 4, 5].flatMap(format => ['before', 'after', 'none'].map(fault => ({ format, fault })))
+copyCases.push({ format: 4, fault: 'before', lockLoss: true }, { format: 4, fault: 'after', lockLoss: true })
+for (const fault of ['before', 'after', 'none']) copyCases.push({ format: 2, fault, held: true })
+for (const { format, fault, lockLoss, held = false } of copyCases) test(`copy publication format ${format}${held ? ' held' : ''} fault ${lockLoss ? 'lock loss ' : ''}${fault}`, posix, async (t) => {
   const archived = []
-  const { rt, home, read } = await recoveryHost(t, (rt) => {
+  const greetings = []
+  const { rt, home, read, write } = await recoveryHost(t, (rt) => {
     Object.assign(rt.ctx, {
       workspaceRegistry: { get: () => true, archiveSession: async id => { archived.push(id) } },
       sessionController: { create: async () => ({ sessionId: 'copy' }) },
@@ -198,32 +218,112 @@ test('a published Solver copy keeps its Session when directory sync fails', posi
     Object.assign(rt, {
       catalog: async () => [],
       teamFolder: () => undefined,
-      defaultBotModel: async () => undefined,
+      defaultBotModel: async () => format === 2 ? undefined : 'test/model',
+      resolveEffort: async () => undefined,
+      defaultEffort: async () => undefined,
+      waitForModel: async () => {},
+      applyModel: async () => {},
+      assertNotOffCli() {},
+      deliver: async args => { greetings.push(args) },
       resolveAgent: async id => ({ session: { id } }),
       applyPermission: async () => {},
       withSolverCopy: (_, create) => create({ pin: { id: 'solver', version: '1.0.0', attachedAt: new Date(0).toISOString(), grants: [] }, check() {} }),
     })
     installRoster(rt)
     installReview(rt)
-  })
+  }, { format, held })
+  const initial = read('state.json')
+  if (held) assertLegacyWriter(home)
+  else {
+    assert.equal(initial.version, format === 5 ? 5 : 4)
+    assert.ok(initial.stateActivations.includes('w1-solver-stage-v1'))
+  }
   rt.botOf('solver').waitingRole = { id: 'solver' }
   rt.botOf('solver').instructions = 'Custom instructions'
   let fail = true
+  let afterWrites = 0
+  const injected = new Error(fault === 'after' ? 'injected directory sync failure' : 'injected state sync failure')
   const calls = watchSyncs(t, home, (kind) => {
-    if (kind === 'directory' && fail) throw new Error('injected directory sync failure')
+    if (fail && ((kind === 'directory' && fault === 'after') || (kind === 'state' && fault === 'before'))) {
+      if (lockLoss) write('state.lock', { host: 'other-host', pid: 1, token: 'other-owner' })
+      else throw injected
+    }
+  })
+  const published = []
+  const saveCopy = rt.saveCopy
+  rt.saveCopy = (change, callbacks) => saveCopy(change, {
+    ...callbacks,
+    afterPublish(current) {
+      published.push(current)
+      callbacks.afterPublish(current)
+    },
+    afterWrite() { afterWrites++ },
   })
   let acknowledged = 0
   rt.onSaved(() => acknowledged++)
-  await assert.rejects(rt.duplicateBot('solver'), /injected directory sync failure/)
-  assert.equal(acknowledged, 0)
-  assert.equal(read('state.json').bots.copy.id, 'copy', 'rename already published the copy')
-  assert.deepEqual(archived, [], 'a published copy retains its Session')
-  assert.equal(rt.selfOf('copy'), 'copy', 'the live roster indexes the published copy')
+  const result = rt.duplicateBot('solver')
+  if (fault === 'none') await result
+  else await assert.rejects(result, lockLoss ? { code: 'ELOCKLOST' } : error => error === injected)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(greetings.map(({ toId, role }) => [toId, role]),
+    format !== 2 && fault === 'none' ? [['copy', 'kickoff']] : [])
+  assert.ok(calls.includes('state'))
+  assert.equal(afterWrites, fault === 'none' ? 1 : 0)
+  assert.equal(acknowledged, fault === 'none' ? 1 : 0)
+  const legacy = initial.version === 2
+  switch (fault) {
+    case 'before':
+      assert.deepEqual(published, [])
+      assert.deepEqual(archived, ['copy'])
+      assert.equal(read('state.json').bots.copy, undefined)
+      assert.equal(rt.selfOf('copy'), undefined)
+      assert.equal(rt.holdsLock(), !lockLoss)
+      break
+    case 'after':
+      assert.deepEqual(published, [legacy])
+      assert.deepEqual(archived, [])
+      assert.equal(read('state.json').bots.copy.id, 'copy')
+      assert.equal(rt.selfOf('copy'), legacy ? 'copy' : undefined)
+      assert.equal(rt.holdsLock(), legacy)
+      break
+    default:
+      assert.deepEqual(published, [true])
+      assert.deepEqual(archived, [])
+      assert.equal(read('state.json').bots.copy.id, 'copy')
+      assert.equal(rt.selfOf('copy'), 'copy')
+      assert.equal(rt.holdsLock(), true)
+  }
   fail = false
-  assert.equal(await rt.save(), true)
-  assert.deepEqual(calls, ['state', 'directory', 'state', 'directory'])
-  assert.equal(acknowledged, 1)
-  assert.equal(read('state.json').bots.copy.id, 'copy')
+  await rt.refresh()
+  assert.equal(rt.holdsLock(), !lockLoss && (fault !== 'after' || legacy))
+  if (fault === 'after' && !legacy) {
+    assert.match(rt.readOnly(), /activation could not be confirmed/i)
+    await assert.rejects(rt.save({ required: true }), /cannot save/)
+  } else if (lockLoss) {
+    await assert.rejects(rt.save({ required: true }), /cannot save/)
+  } else if (legacy && fault === 'after') {
+    assert.equal(await rt.save(), true)
+    assert.deepEqual(calls, ['state', 'directory', 'state', 'directory'])
+    assert.equal(acknowledged, 1)
+    assert.equal(read('state.json').bots.copy.id, 'copy')
+  }
+  await rt.ctx.dispose()
+  if (lockLoss) fs.rmSync(join(home, 'state.lock'))
+  const ctx = fakeContext()
+  const fresh = { ctx, home, statePath: join(home, 'state.json'), warn() {} }
+  if (held) fresh.stateWriteProof = () => 'held'
+  installStore(fresh)
+  try {
+    await fresh.load()
+    assert.equal(fresh.readOnly(), undefined)
+    assert.equal(fresh.botOf('copy')?.id, fault === 'before' ? undefined : 'copy')
+    assert.equal(fresh.chatOf('solver'), 'solver')
+    assert.equal(fresh.chatOf('reviewer'), 'reviewer')
+    assert.equal(fresh.selfOf('copy'), fault === 'before' ? undefined : 'copy')
+    for (const bot of Object.values(read('state.json').bots)) assert.ok(!archived.includes(bot.sessionId))
+    assert.equal(await fresh.save({ required: true }), true)
+    assert.equal(read('state.json').bots.copy?.id, fault === 'before' ? undefined : 'copy')
+  } finally { await ctx.dispose() }
 })
 
 test('durable work closure is refused across adoption and lock terms', posix, async (t) => {
@@ -260,7 +360,8 @@ test('only pending durability for the adopted checkpoint survives takeover', pos
   const { rt, home, read, write, stateWrite, noteWrite } = await recoveryHost(t, rt => {
     installReview(rt)
     installResume(rt)
-  })
+  }, { held: true })
+  assertLegacyWriter(home)
   const foreignLock = () => write('state.lock', { host: 'other-host', pid: 1, token: 'other-owner' })
   const takeOver = async () => {
     foreignLock()

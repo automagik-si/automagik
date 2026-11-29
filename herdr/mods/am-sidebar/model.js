@@ -151,7 +151,23 @@ export function agentHomePathProblem(path) {
 }
 
 /** The agent a bot's workers run by default: its worker agent, else its own (the default table's aliases resolved). */
-const workerAgentOf = (bot) => resolveAgent(bot?.worker?.agent ?? bot?.agent);
+export const workerAgentOf = (bot) => resolveAgent(bot?.worker?.agent ?? bot?.agent);
+
+/** Why a worker tier value is invalid. An omitted tier is valid, but null is an explicit value. */
+export const workerTierValueProblem = (tier) => tier === null ? "service tier must be fast or standard" : tierProblem(tier);
+
+/** A stored service tier belongs to a direct Codex worker launch. */
+export function workerTierProblem(bot) {
+  const tier = bot?.worker?.tier;
+  if (tier === undefined) return null;
+  return workerTierValueProblem(tier)
+    ?? (bot.worker.template ? "a worker template owns its command" : null)
+    ?? (workerAgentOf(bot) !== "codex" ? "service tier is for Codex workers" : null);
+}
+
+/** Whether an edit away from Codex leaves a stale worker tier. */
+export const workerTierClearsOnEdit = (before, after) => after.worker?.tier !== undefined
+  && workerAgentOf(before) === "codex" && workerAgentOf(after) !== "codex";
 /**
  * #1208: a worker object parseBots had to drop (a field not text, a bad template) keeps its
  * `agentHome` and the reason here, beside the bot object, so a launch that would use that home is
@@ -400,6 +416,8 @@ export function parseBots(text) {
     else if (isObject(bot.worker) && typeof bot.worker.agyMode === "string" && !AGY_MODES.includes(bot.worker.agyMode)) {
       warnings.push(`${where}: worker agyMode ${JSON.stringify(bot.worker.agyMode)} isn't one of ${AGY_MODES.join(", ")}`);
     }
+    const workerTierWhy = workerTierValueProblem(bot.worker?.tier);
+    if (workerTierWhy) warnings.push(`${where}: worker.tier: ${workerTierWhy}`);
     const homeWhy = workerHomeLaunchProblem(bot);
     if (homeWhy) warnings.push(`${where}: worker.agentHome: ${homeWhy}; launches using it will be refused`);
     const retired = (k) => (typeof k === "string" && Object.hasOwn(LEGACY_AGENTS, k) ? k : null);
@@ -851,6 +869,8 @@ export function checkBots(file, before = null, { project = null, projects = null
     if (isObject(b.worker) && b.worker.agyMode !== undefined && b.worker.agyMode !== "" && !AGY_MODES.includes(b.worker.agyMode)) {
       errors.push(`${at}: worker agyMode ${JSON.stringify(b.worker.agyMode)} isn't one of ${AGY_MODES.join(", ")}`);
     }
+    const workerTierIssue = workerTierProblem(b);
+    if (workerTierIssue) errors.push(`${at}: worker tier: ${workerTierIssue}`);
     if (hasWorkerHome(b.worker)) {
       // workerPlan resolves an explicit worker agent and uses the seat agent's raw key as its fallback.
       const why = workerProblem(b.worker) ?? workerHomeProblem(b)
@@ -1094,8 +1114,10 @@ export function newCategoryId(title, categories = []) {
  * with the main bot as lead; `newCategory` ({ title, sub }) is added to the categories and used.
  * `workerHomeGiven`: the entry's `worker.agentHome` is the person's own (create/edit
  * --worker-agent-home, #1208); without it the stored one is kept or dropped as said below.
+ * `workerTierGiven`: the edit names a worker tier explicitly, so it takes precedence over
+ * clearing a tier left over from a change of worker agent.
  */
-export function applyBotEdit(raw, entry, newCategory = null, { workerHomeGiven = false } = {}) {
+export function applyBotEdit(raw, entry, newCategory = null, { workerHomeGiven = false, workerTierGiven = false } = {}) {
   const out = JSON.parse(JSON.stringify(raw ?? { version: 1, categories: [], bots: [] }));
   out.version ??= 1;
   if (!Array.isArray(out.categories)) out.categories = [];
@@ -1162,12 +1184,17 @@ export function applyBotEdit(raw, entry, newCategory = null, { workerHomeGiven =
     if (!Object.keys(merged.worker).length) delete merged.worker;
   }
   if ("worker" in bot && (!isObject(bot.worker) || Object.keys(bot.worker).length === 0)) delete merged.worker;
+  const previous = i >= 0 ? out.bots[i] : null;
+  if (!workerTierGiven && workerTierClearsOnEdit(previous, merged)) {
+    merged.worker = { ...merged.worker };
+    delete merged.worker.tier;
+    if (!Object.keys(merged.worker).length) delete merged.worker;
+  }
   // #1208: worker.agentHome belongs to the default worker agent. Only a writer that gives it
   // (`workerHomeGiven`: create/edit --worker-agent-home; empty clears) sets it. Any other writer
   // (the Herdr form, restart --save, an edit without the flag) keeps the stored one while the
   // default worker agent stays the same, drops it when that agent changes, and never brings back
   // one its own copy of the entry still carries.
-  const previous = i >= 0 ? out.bots[i] : null;
   if ((hasWorkerHome(previous?.worker) || hasWorkerHome(merged.worker)) && (merged.worker === undefined || isObject(merged.worker))) {
     const worker = { ...merged.worker };
     if (workerHomeGiven) {

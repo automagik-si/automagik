@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { CHARACTERS, SOLVER_SHAPES } from '../src/client/characters.js'
+import { CHARACTERS, characterMarkup, MASK_ID, SOLVER_SHAPES } from '../src/client/characters.js'
+import { BODY, CELL, FLOOR } from '../src/client/pet-poses.js'
 
 const bundle = await build({
   stdin: { contents: "export { botState, BotAvatar, BotMark, petOf } from './src/client/mark.js'\nexport { SHELL_CSS } from './src/client/styles.js'", resolveDir: dirname(dirname(fileURLToPath(import.meta.url))) },
@@ -225,4 +227,72 @@ test('useBaked clears the old sprite while a different look is baking', async ()
   pending.get('blue')(blue)
   await Promise.resolve()
   assert.equal(draw('blue'), blue)
+})
+
+test('fitted character previews match Proposta in the vector and baked paths', async t => {
+  const options = JSON.parse(readFileSync(new URL('./fixtures/character-fit-opcao3.json', import.meta.url), 'utf8'))
+  const size = 88
+  const color = 'red'
+  // On the base this is the ungrouped vector preview.
+  const still = shape => BotMark({ look: { shape, color }, size, fit: true }).children[0].props.dangerouslySetInnerHTML.__html
+  assert.match(still('whale'), /^<g transform="translate\([^)]*\) scale\([^)]*\)">/)
+  const { bakedPlacement, fitTransform } = await import('../src/client/character-fit.js')
+  const placement = bakedPlacement(size)
+  assert.deepEqual(placement, { drawn: 128, left: -20, top: -30 })
+  const close = (expected, actual, tolerance, shape) => {
+    for (let index = 0; index < expected.length; index += 1) {
+      assert.ok(Math.abs(expected[index] - actual[index]) <= tolerance, `${shape} edge ${index}: ${actual[index]} vs ${expected[index]}`)
+    }
+  }
+  for (const shape of Object.keys(CHARACTERS)) {
+    const markup = still(shape)
+    const transform = fitTransform(shape)
+    const normalized = markup.replace(/bt-mark-\d+/g, MASK_ID)
+    assert.equal(normalized, `<g transform="${transform}">${characterMarkup(shape, color)}</g>`)
+    const [, tx, ty, scale] = transform.match(/^translate\(([^ ]+) ([^)]+)\) scale\(([^)]+)\)$/).map(Number)
+    const offsets = [tx, ty]
+    const option = options[shape]
+    // Bulb's approved option B outline replaces the old Bulb measured by sizes.json.
+    const raw = option
+      ? [option.emptyLeft, option.emptyTop, 100 - option.emptyRight, 100 - option.emptyBottom]
+        .map((edge, index) => (edge - option.translate[index % 2]) / option.scale)
+      : [18, 4, 83, 97.1]
+    const reference = option
+      ? [option.emptyLeft, option.emptyTop, 100 - option.emptyRight, 100 - option.emptyBottom].map(edge => edge * .88)
+      : raw.map((edge, index) => (50 + 96 / 93.1 * (edge - (index % 2 ? 50.55 : 50.5))) * .88)
+    close(reference, raw.map((edge, index) => (edge * scale + offsets[index % 2]) * .88), .5, shape)
+
+    const pet = { sheet: 'fixture', version: 2 }
+    states.push({ key: `|${shape}|${color}`, pet })
+    const mark = BotMark({ look: { shape, color }, size, fit: true, live: true, gaze: true, pokeable: true })
+    const [positioned] = mark.children
+    assert.equal(mark.props.style.width, size)
+    assert.equal(mark.props.style.height, size)
+    assert.equal(mark.props.style.overflow, undefined)
+    assert.equal(typeof mark.props.onClick, 'function')
+    assert.equal(positioned.props.style.position, 'absolute')
+    assert.equal(positioned.props.style.left, placement.left)
+    assert.equal(positioned.props.style.top, placement.top)
+    const [sprite] = positioned.children
+    assert.equal(sprite.props.size, placement.drawn)
+    assert.equal(sprite.props.pet, pet)
+    assert.equal(sprite.props.live, true)
+    assert.equal(sprite.props.gaze, true)
+    assert.equal(sprite.props.state, 'idle')
+    const unit = placement.drawn / CELL.height
+    const origin = [placement.left + (placement.drawn - BODY * unit) / 2, placement.top + (FLOOR - BODY) * unit]
+    const baked = raw.map((edge, index) => origin[index % 2] + edge * BODY * unit / 100)
+    close(reference, baked, 2.5, shape)
+    if (['whale', 'octopus', 'bulb'].includes(shape)) t.diagnostic(`${shape} reference=${reference} baked=${baked}`)
+  }
+})
+
+test('without fit a mark keeps its original markup and size', () => {
+  const shape = 'whale'
+  const color = 'red'
+  const mark = BotMark({ look: { shape, color }, size: 36 })
+  const [svg] = mark.children
+  assert.equal(mark.props.style.width, 36)
+  assert.equal(mark.props.style.height, 36)
+  assert.equal(svg.props.dangerouslySetInnerHTML.__html.replace(/bt-mark-\d+/g, MASK_ID), characterMarkup(shape, color))
 })

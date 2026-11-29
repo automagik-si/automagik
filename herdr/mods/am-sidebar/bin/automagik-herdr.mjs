@@ -25,7 +25,8 @@ import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsR
 
 import { BOT_LABEL, BOTS_PATH, CHARACTERS, COLOURS, KINDS, MAX_INSTRUCTIONS, OMNI_LOOK, applyBotEdit, checkBots, restartAtOf,
   CATEGORY_ID, PROJECTS_FILE, RANKS, cleanProjectPath, collectProjectMap, crossMemberWarnings, crossMembersOf, defaultLook, descendantsOf, effectiveLead, leadsBackTo, listedProjects, mainBotOf, newBotId, newCategoryId, rateLimitModeOf,
-  botsText, isSendGrantRole, paneKeyOf, parseBots, plannedOf, projectKeyOf, projectOf, squadOf, wakeAutomationName, wakeCron, wakeProblem, withListedProject, workerHomeOf, writeFolderOf } from "../model.js";
+  botsText, isSendGrantRole, paneKeyOf, parseBots, plannedOf, projectKeyOf, projectOf, squadOf, wakeAutomationName, wakeCron, wakeProblem,
+  withListedProject, workerAgentOf, workerHomeOf, workerTierClearsOnEdit, workerTierProblem, writeFolderOf } from "../model.js";
 import { AGENT_HOME_VARS, agentHomeAgent, agentHomeFor, agentHomePathProblem, agentHomeRunProblem, agentHomeSettingsFiles, agentHomeSettingsProblem,
   chosenHomeOfArgv, chosenHomeWords, LAUNCH_VAR } from "../agentHome.js";
 import { UNANSWERED, agentInForeground, attachRefusal, attachWords, detachWords, hcName, isClaude, leadIdOf, leadPane, newest,
@@ -50,6 +51,10 @@ import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, 
   workLeft, writesWorktree } from "../workers.js";
 import { SESSION_MASK, carriedLabels, maskSession, commandArgv, continueRefusal, contextTokensOf, doomedHelpers, helperArgs, helperCwd, helperPlan, launchChange, ledgerSession, maskedArgv,
   isPaneIdle, keptLaunch, pendingDialog, paneCommand, planText as restartText, rateLimitDialog, rateLimitLine, restartAnswer, restartPlan, sharedFresh, claudeSlug, claudeTranscriptPath, paneSession, restartRefusal, sameSessions, sessionFor, sessionId, sharedFolders, wakeWait } from "../restart.js";
+import {
+  WATCH_RATE_HOLD, watchApi, watchBranch, watchBuildFailed, watchNumber, watchPullRequests,
+  watchRepository, watchRuns, watchSha,
+} from "./watch-forge.mjs";
 import { screenLines } from "../dialog.js";
 import { automaticDelivery, hasRateLimitHold } from "../delivery.mjs";
 export { hasRateLimitHold } from "../delivery.mjs";
@@ -859,6 +864,10 @@ const remoteIo = {
 // What hc said: its error's message when it printed one as JSON.
 const hcSaid = (text) => { try { return JSON.parse(text)?.error?.message ?? text; } catch { return text; } };
 
+function checkMachineName(machine) {
+  if (!MACHINE_NAME.test(machine)) throw new CliError(`--machine: "${machine}" isn't a machine name (hc machine ls).`, 2);
+}
+
 /**
  * The project `--project <dir>` names on `--machine`, by namedKeyOf's rule there (its git
  * main checkout in git, else the folder itself). The folder is an absolute path on that
@@ -866,7 +875,7 @@ const hcSaid = (text) => { try { return JSON.parse(text)?.error?.message ?? text
  */
 export async function remoteKeyOf(opts, target = opts.machine) {
   const machine = opts.machine;
-  if (!MACHINE_NAME.test(machine)) throw new CliError(`--machine: "${machine}" isn't a machine name (hc machine ls).`, 2);
+  checkMachineName(machine);
   if (opts.project === undefined) throw new CliError(`--machine needs --project: the project's folder on ${machine}, as an absolute path.`, 2);
   if (!opts.project.startsWith("/")) throw new CliError(`--project: ${opts.project} is a folder on ${machine}, so give it as an absolute path.`, 2);
   const dir = opts.project.replace(/\/+$/, "") || "/";
@@ -1082,16 +1091,23 @@ class LockHeld extends Error {}
 // (15 s each) never reads as stale; a holder that dies stops touching it (#225, #223).
 const LOCK_REFRESH = Math.max(10, Math.floor(LOCK_STALE / 3));
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const stale = (path) => { try { return Date.now() - statSync(path).mtimeMs > LOCK_STALE; } catch { return false; } };
+const stale = (path, maxFuture = Infinity) => {
+  try {
+    const age = Date.now() - statSync(path).mtimeMs;
+    return age > LOCK_STALE || age < -maxFuture;
+  } catch { return false; }
+};
 
 // A stale lock is moved aside first, so of two waiters only one takes it. Aside, it is checked
 // again: a lock made fresh in between goes back (by link, which never replaces a newer one).
-function takeOverStale(lock) {
-  if (!stale(lock)) return;
+function takeOverStale(lock, maxFuture) {
+  if (!stale(lock, maxFuture)) return false;
   const aside = `${lock}.${process.pid}`;
-  try { renameSync(lock, aside); } catch { return; } // another waiter moved it first
-  if (!stale(aside)) { try { linkSync(aside, lock); } catch { /* a newer lock is there */ } }
+  try { renameSync(lock, aside); } catch { return false; } // another waiter moved it first
+  const expired = stale(aside, maxFuture);
+  if (!expired) { try { linkSync(aside, lock); } catch { /* a newer lock is there */ } }
   try { unlinkSync(aside); } catch { /* gone already */ }
+  return expired;
 }
 
 /**
@@ -1116,7 +1132,11 @@ function tryLock(lock, w) {
   try { writeFileSync(lock, w.token, { flag: "wx" }); return true; } catch (e) {
     if (e?.code !== "EEXIST") throw e;
   }
-  takeOverStale(lock);
+  if (takeOverStale(lock, w.maxFuture)) {
+    try { writeFileSync(lock, w.token, { flag: "wx" }); return true; } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+    }
+  }
   if (Date.now() > w.start + w.wait) {
     const who = lockHolder(lock);
     throw new LockHeld(`${w.what ? `${w.what} (${lock})` : lock} is held by another am${who ? ` (${who})` : ""}`
@@ -1143,8 +1163,9 @@ function takeLock(lock, wait = LOCK_WAIT, what = null) {
  * this CLI already holds (a task's name lock while it waits for its worktree's, #552) keeps
  * being refreshed and never goes stale under a long wait.
  */
-async function takeLockAsync(lock, wait = LOCK_WAIT, what = null) {
+async function takeLockAsync(lock, wait = LOCK_WAIT, what = null, maxFuture = Infinity) {
   const w = waiter(wait, what);
+  w.maxFuture = maxFuture;
   while (!tryLock(lock, w)) await new Promise((resolve) => setTimeout(resolve, retryIn()));
   return w.token;
 }
@@ -1172,8 +1193,8 @@ function keepFresh(lock, token) {
  * `wait` ms for it without holding the event loop (takeLockAsync), a long wait named as
  * `what` on stderr.
  */
-async function withLockAsync(lock, fn, { wait = LOCK_WAIT, what = null } = {}) {
-  const token = await takeLockAsync(lock, wait, what);
+async function withLockAsync(lock, fn, { wait = LOCK_WAIT, what = null, maxFuture } = {}) {
+  const token = await takeLockAsync(lock, wait, what, maxFuture);
   const stop = keepFresh(lock, token);
   try { return await fn(); } finally { stop(); dropLock(lock, token); }
 }
@@ -1414,6 +1435,85 @@ export function readAttachFile(path = attachPath(appHome())) {
   } finally {
     try { closeSync(fd); } catch { /* ignore */ }
   }
+}
+
+/** A missing path exits 3. A dangling link or any other unsafe entry exits 1. */
+const REMOTE_FILE_MODE = 'if ! entry=$(LC_ALL=C ls -d -- "$1" 2>&1); then '
+  + 'case "$entry" in *": No such file or directory") exit 3;; *) exit 1;; esac; fi; '
+  + '[ -f "$1" ] && [ ! -L "$1" ] || exit 1; stat -c %a -- "$1" 2>/dev/null || stat -f %Lp "$1"';
+
+async function readLinkedAttach(machine, path) {
+  const mode = await remoteIo.exec("sh", ["-c", REMOTE_FILE_MODE, "sh", path], machine, { timeout: AGENT_WAIT_S });
+  if (mode.code === 3) return null;
+  if (mode.code !== 0 || !/^[0-7]{3,4}$/.test(mode.stdout.trim())) {
+    throw new Error(`could not verify ${path} is a regular file and read its mode`);
+  }
+  const why = modeProblem(path, Number.parseInt(mode.stdout, 8));
+  if (why) throw new Error(why);
+  const text = await readRemoteText(remoteIo, machine, path);
+  if (text === null) throw new Error(`${path} disappeared after checking it`);
+  const parsed = readAttach(text);
+  if (parsed.skipped) throw new Error(`${path} contains ${parsed.skipped} invalid row(s)`);
+  return parsed.rows;
+}
+
+/** The target's own bindings. A row this computer wrote for that core is a different record. */
+async function linkedAttachOn(machine, core, project) {
+  const refuse = (why) => new LedgerRefusal(`Can't read the attach ledger on ${machine}: ${why}`);
+  const bindings = [];
+  const inProject = (row) => !project || row.project == null || row.project === project;
+  try {
+    const paneEnv = project ? await paneEnvOn(machine, project) : null;
+    if (paneEnv?.refused || paneEnv?.unread) throw new Error(`could not use the project's ${PANE_ENV_PATH}`);
+    const dir = paneEnv?.appHome ?? await appHomeOn(machine);
+    if (!dir) throw new Error("could not resolve its app home");
+    const home = dir.replace(/\/+$/, "") || "/";
+    const own = project && !paneEnv.appHome ? projectAppHomeOf(project) : null;
+    const defaultRows = await readLinkedAttach(machine, attachPath(home));
+    const ownRows = own && own !== home ? await readLinkedAttach(machine, attachPath(own)) : null;
+    if (!defaultRows && !ownRows) {
+      throw new Error(`${attachPath(home)} is missing; initialize the attach ledger in that app home on ${machine}`);
+    }
+    for (const binding of foldAttach(defaultRows ?? []).byBot.values()) {
+      if (binding.core === core) bindings.push({ binding, home });
+    }
+    for (const binding of foldAttach(ownRows ?? []).byBot.values()) {
+      if (binding.core === core && inProject(binding)) bindings.push({ binding, home: own });
+    }
+  } catch (e) { throw refuse(e?.message ?? e); }
+
+  const address = (terminal) => `${machine}/${terminal}`;
+  const held = async (entry, known) => {
+    const { binding } = entry;
+    const pane = address(binding.terminal);
+    let get;
+    try { get = known?.address === pane ? known : await checkedPane(pane, { strictNotFound: true }); }
+    catch (e) { throw new LedgerRefusal(`Can't verify the attach ledger on ${machine}: ${e.message}`); }
+    return sameLivePane(get, pane, binding.created_ms) ? { ...entry, get } : null;
+  };
+  const liveBindings = async (entries = bindings, known = null) => {
+    const live = (await Promise.all(entries.map((entry) => held(entry, known)))).filter(Boolean);
+    const byBot = new Map();
+    return live.filter((row) => {
+      if (!inProject(row.binding)) return true;
+      const id = row.binding.bot;
+      const first = byBot.get(id);
+      if (!first) { byBot.set(id, row); return true; }
+      if (attachKey(first.binding) !== attachKey(row.binding)) {
+        throw appHomeConflict({ name: id }, [first.home, row.home], "continuing");
+      }
+      return false;
+    });
+  };
+  const botEntries = (id) => bindings.filter(({ binding }) => binding.bot === id && inProject(binding));
+  const heldBot = async (id) => (await liveBindings(botEntries(id)))[0] ?? null;
+  const bindingAt = async (pane, get) => {
+    const entry = bindings.find(({ binding }) => address(binding.terminal) === pane
+      && sameLivePane(get, pane, binding.created_ms));
+    if (entry && inProject(entry.binding)) await liveBindings(botEntries(entry.binding.bot), get);
+    return entry?.binding;
+  };
+  return { core, address, heldBot, liveBindings, bindingAt };
 }
 
 /** Appends rows, one O_APPEND write each, the file made 0600 when new (`flag` "ax": only when absent). */
@@ -1730,6 +1830,29 @@ function shownCodexSetting({ argv, pinned, levels = [], fallback = null, fallbac
   }
   if (fallback !== null && fallback !== undefined) return { value: map(fallback), source: fallbackSource };
   return { value: null, source: null };
+}
+
+/** The tier a worker launched with the default options would get. */
+function shownWorkerTier(bot, io) {
+  const plan = workerPlan(bot, {}, io ? agentTable() : AGENTS);
+  if (plan.error) return { value: null, source: null };
+  if (plan.template || plan.tier) return { value: plan.tier, source: plan.tierSource };
+  if (plan.agent !== "codex" || !io) return { value: null, source: null };
+  let login;
+  try { login = botLogin(plan.argv, { agent: "codex", readOnly: true }); } catch (error) {
+    if (error instanceof CliError) return { value: null, source: null };
+    throw error;
+  }
+  const configuredHome = process.env[LAUNCH_VAR] === undefined ? process.env.CODEX_HOME : null;
+  const workerHome = bot.worker?.agentHome;
+  const dir = login?.dir ?? codexHomeOf(io.home, {
+    CODEX_HOME: typeof workerHome === "string" && isAbsolute(workerHome) ? workerHome : configuredHome,
+  });
+  const name = codexProfileName(plan.argv);
+  const profile = name ? codexSettingsFrom(io.read(join(dir, `${name}.config.toml`))) : null;
+  const global = codexSettingsFrom(io.read(join(dir, "config.toml")));
+  return shownCodexSetting({ argv: plan.argv, key: "service_tier", map: tierName, fallback: "standard",
+    levels: [["profile", profile?.tier], ["global", global.tier]] });
 }
 
 /**
@@ -2154,6 +2277,7 @@ function writeAgySettingsFile(settings, bot) {
 // ---- arguments ----
 
 const OPTIONS = {
+  pass: { type: "boolean" },
   json: { type: "boolean" }, all: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean" },
   project: { type: "string" }, "app-home": { type: "boolean" }, name: { type: "string" }, agent: { type: "string" }, kind: { type: "string" },
   role: { type: "string" }, instructions: { type: "string" }, "instructions-file": { type: "string" },
@@ -2177,6 +2301,7 @@ const OPTIONS = {
   title: { type: "string" }, sub: { type: "string" }, id: { type: "string" },
   check: { type: "boolean" }, rollback: { type: "boolean" }, "retry-skipped": { type: "boolean" }, auto: { type: "string" },
   "worker-agent": { type: "string" }, "worker-model": { type: "string" }, "worker-effort": { type: "string" },
+  "worker-tier": { type: "string" },
   "worker-template": { type: "string" }, template: { type: "string" },
   "agent-home": { type: "string" }, "worker-agent-home": { type: "string" },
   branch: { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, effort: { type: "string" }, tier: { type: "string" },
@@ -2237,6 +2362,7 @@ Usage: am <command> [options]                   (every command takes --json and 
          [--planned-wave N [--planned-note T]]          prints the new bot's id
          [--wake daily@HH:MM | --no-wake]   daily wake in the owning machine's local time
          [--worker-agent A] [--worker-model M] [--worker-effort E]   its workers' defaults
+         [--worker-tier fast|standard]                              (Codex workers only)
          [--worker-agy-mode accept-edits|auto|plan]                  (Antigravity's --mode)
          [--hc-proxy on|off]            per-bot Linux proxy; default off. Edit, proxy approve
                                        (review the preview, then --confirm), then restart
@@ -2251,7 +2377,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                        a main bot defaults to 250000, a member has none
              [--wake daily@HH:MM | --no-wake]   set or clear the bot's daily wake
              [--permission-mode=] [--worker-agent=] [--worker-model=] [--worker-effort=] [--worker-template=]
-             [--worker-agent-home=]
+             [--worker-agent-home=] [--worker-tier=]
              [--agy-mode=auto] [--worker-agy-mode=auto]   (empty: cleared; auto is the default)
              [--person-features on|off]   (Claude Code only; default off)
              [--agy-allow=] [--agy-deny=] [--no-agy-permissions] [--cross-member=]   (empty: cleared)
@@ -2262,6 +2388,10 @@ Usage: am <command> [options]                   (every command takes --json and 
   that names no --tier runs the new model on standard, said explicitly on the launch line, so
   a Fast a profile, a template or the host config still names never applies to it. am show
   --json reports the effective values and their source.
+  Worker tier (Codex): --worker-tier fast|standard pins the bot's workers. am worker --tier
+  overrides this pin. A different --model with no --tier runs standard, explicitly on its
+  launch line. --tier requires Codex and can't be combined with --template. am show --json
+  reports workerTier and workerTierSource for a default worker launch.
   Permission mode (Claude Code): --permission-mode MODE stores one of Claude Code's own
   --permission-mode names (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan); every
   start, restart and revive passes it, independent of the model, effort and tier, and a value
@@ -2304,6 +2434,10 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 macOS: a launchd agent in your own ~/Library/LaunchAgents,
                                 written and left for launchd to load at your next login).
                                 install.sh asks before it installs it.
+  watch --pass [--project DIR] [--dry-run] [--json]
+                                Sweep pull requests, default-branch CI and seats without a model.
+  watch follow <n> | watch unfollow <n>  [--project DIR] [--json]
+                                Add or remove a pull request by number.
   rate-limit [--all] [--dry-run] [--json]
                                 Park seats waiting on the Claude Code rate-limit dialog. An
                                 attention item names the original pane for the person to resume.
@@ -2387,6 +2521,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 moves or restarts a pane
   whois <terminal> | whois --bot <bot> | whois --all
                                 who plays where, by the attach ledger (--all: every place it holds)
+                                --machine M reads the ledger there, with --project DIR for its pane-env
   history <bot>                 what the bot did, by the attach and workers ledgers: its panes,
                                 starts, sessions (and the newest transcript) and workers. With
                                 --machine M --project <folder there>, the attach, detach and end
@@ -2405,7 +2540,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 restart, attach and create already drop an entry whose folder
                                 is gone, with a note when the command succeeds
   worker "<task>" (--branch B [--base REF] | --worktree DIR)
-         [[--agent A] [--model M] [--effort E] | --template T] [--name N]
+         [[--agent A] [--model M] [--effort E] [--tier fast|standard] | --template T] [--name N]
          [--role dev|test|review|fix] [--task ID [--lead BOT]] [--agent-home DIR]
                                 from a bot's pane: start one worker for the task, an hc
                                 child of the bot in the task's worktree (prints its terminal);
@@ -2961,7 +3096,7 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
     if (allow.length || deny.length) entry.agyPermissions = { allow, deny };
     else delete entry.agyPermissions;
   }
-  workerDefaults(opts, entry);
+  workerDefaults(opts, entry, creating ? null : base);
   // Lead (A1): the main bot or another non-planned member in this project, or a non-planned bot
   // in another project (--lead-project), never itself or one of its own.
   if (opts["no-lead-project"] && opts["lead-project"] !== undefined && opts["lead-project"] !== "") {
@@ -3112,15 +3247,15 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
 }
 
 /**
- * The bot's worker defaults (`worker: { agent?, model?, effort?, template?, agyMode?, agentHome? }`) from
- * --worker-agent, --worker-model, --worker-effort, --worker-template, --worker-agy-mode and
+ * The bot's worker defaults (`worker: { agent?, model?, effort?, tier?, template?, agyMode?, agentHome? }`) from
+ * --worker-agent, --worker-model, --worker-effort, --worker-tier, --worker-template, --worker-agy-mode and
  * --worker-agent-home; an empty value clears that one. A template is an hc template name; it isn't looked up here (edit runs anywhere). The agent is canonical
  * (`claude-code` is stored as `claude`); a model must be on the worker agent's list when it
  * has one (an agent with no list takes any model: workers' models are swap-test data). An
  * Antigravity mode is one of AGY_MODES; auto, the default, clears a stored one.
  */
-function workerDefaults(opts, entry) {
-  const given = ["agent", "model", "effort", "template", "agy-mode", "agent-home"].filter((k) => opts[`worker-${k}`] !== undefined);
+function workerDefaults(opts, entry, previous) {
+  const given = ["agent", "model", "effort", "tier", "template", "agy-mode", "agent-home"].filter((k) => opts[`worker-${k}`] !== undefined);
   if (!given.length) return;
   const w = entry.worker && typeof entry.worker === "object" && !Array.isArray(entry.worker) ? { ...entry.worker } : {};
   // #1208: the login folder the default worker agent runs on. The save checks its shape only (it
@@ -3173,6 +3308,18 @@ function workerDefaults(opts, entry) {
   // dsh-tui workers take neither (#598): refused here, as workerPlan refuses them at a worker's start.
   const refusal = modelRefusal(w.agent ?? entry.agent);
   if (refusal && (w.model || w.effort)) throw new CliError(`--worker-model / --worker-effort: ${refusal}`, 2);
+  const tier = opts["worker-tier"];
+  if (tier === "") delete w.tier;
+  else if (tier !== undefined) w.tier = tier;
+  const updated = { ...entry, worker: w };
+  if (previous && model !== undefined && w.model !== (previous.worker?.model || undefined)
+    && tier === undefined && !w.template && workerAgentOf(updated) === "codex") {
+    w.tier = "standard";
+    report([`${entry.name}: its worker service tier changed for the new model, which runs standard unless --worker-tier fast is passed with --worker-model.`]);
+  }
+  // applyBotEdit clears a stored tier when this edit switches the default agent away from Codex.
+  const tierWhy = tier === undefined && workerTierClearsOnEdit(previous, updated) ? null : workerTierProblem(updated);
+  if (tierWhy) throw new CliError(`--worker-tier: ${tierWhy}. Use --worker-tier= to clear it.`, 2);
   entry.worker = w; // empty: applyBotEdit removes it
 }
 
@@ -3590,7 +3737,7 @@ function lsLines(projects) {
 const workerText = (w) => {
   if (!w) return "";
   const mode = w.agyMode ? [`agy mode ${w.agyMode}`] : [];
-  return ["template", "agent", "model", "effort"].filter((k) => typeof w[k] === "string" && w[k])
+  return ["template", "agent", "model", "effort", "tier"].filter((k) => typeof w[k] === "string" && w[k])
     .map((k) => `${k} ${w[k]}`).concat(mode).join(" · ");
 };
 
@@ -3628,11 +3775,7 @@ async function readApprovedOn({ key, machine }) {
     const hash = createHash("sha256").update(canonical).digest("hex").slice(0, 32);
     // Same canonical key and suffix as approved.js recordFileOf; fixture test pins both.
     path = `${root}/${hash}.json`;
-    const mode = await remoteIo.exec("sh", ["-c",
-      'if ! entry=$(LC_ALL=C ls -d -- "$1" 2>&1); then '
-      + 'case "$entry" in *": No such file or directory") exit 3;; *) exit 1;; esac; fi; '
-      + '[ -f "$1" ] && [ ! -L "$1" ] || exit 1; stat -c %a -- "$1" 2>/dev/null || stat -f %Lp "$1"',
-      "sh", path], machine, { timeout: AGENT_WAIT_S });
+    const mode = await remoteIo.exec("sh", ["-c", REMOTE_FILE_MODE, "sh", path], machine, { timeout: AGENT_WAIT_S });
     if (mode.code === 3) return null;
     if (mode.code !== 0 || !/^[0-7]{3,4}\s*$/.test(mode.stdout)
       || (parseInt(mode.stdout, 8) & 0o077) !== 0) {
@@ -3686,7 +3829,10 @@ async function cmdShow(opts, [ref]) {
     : approvedProxyState({ project: project.key, bot });
   const wake = bot.wake ? wakeStatus(project, bot, await readWakeScheduler(project)) : null;
   if (wake) Object.assign(info, { wake: bot.wake, wakeStatus: wake.status });
-  if (opts.json) return info;
+  if (opts.json) {
+    const tier = shownWorkerTier(bot, project.machine ? null : modelIo());
+    return { ...info, workerTier: tier.value, workerTierSource: tier.source };
+  }
   const crossProjects = info.crossMembers?.length ? localProjectsFor(project) : null;
   return [
     `${info.name} (${info.id})`, `  project      ${info.project}${info.machine ? ` on ${info.machine}` : ""}`, `  kind         ${info.kind}`,
@@ -3741,7 +3887,7 @@ async function cmdShow(opts, [ref]) {
   ].join("\n");
 }
 
-// ---- A16 pane labels (launchArgs.js): this computer's panes only ----
+// ---- A16 pane labels (launchArgs.js) ----
 
 /** The `hc get` of a bot's attached live pane on this computer, as a list (launchArgs relabel's io.rows). */
 async function liveRows(botId, view) {
@@ -3757,12 +3903,12 @@ const labelIo = {
 };
 
 /**
- * After a write, the live local panes of every bot whose labels the edit changed (rank, lead
+ * After a write, the live panes of every bot whose labels the edit changed (rank, lead
  * or category, and a lead's captain status) get them rewritten, by launchArgs.js relabel as
  * the sidebar does. The file is saved already, so a failure only warns. Resolves with the
  * terminals relabelled.
  */
-async function relabelAfter(beforeFile, afterRaw, editedId) {
+async function relabelAfter(beforeFile, afterRaw, editedId, io = labelIo) {
   let afterFile;
   try { afterFile = parseBots(JSON.stringify(afterRaw)).file; } catch { return []; }
   if (editedId) {
@@ -3772,7 +3918,7 @@ async function relabelAfter(beforeFile, afterRaw, editedId) {
       report([`${after.name}: role=${after.rank} takes effect at its next start (it needs the approved roster)`]);
     }
   }
-  const out = await relabel(relabelPlan(beforeFile, afterFile), labelIo);
+  const out = await relabel(relabelPlan(beforeFile, afterFile), io);
   const warning = relabelWarning(out);
   if (warning) report([warning]);
   return out.done;
@@ -3830,8 +3976,16 @@ async function cmdEdit(opts, [ref]) {
   const bot = await botIn(project, ref, opts);
   const stored = project.raw.bots.find((b) => b?.id === bot.id);
   const entry = entryFrom(opts, stored, project, { creating: false });
-  const raw = applyBotEdit(project.raw, entry, null, { workerHomeGiven: opts["worker-agent-home"] !== undefined });
+  const raw = applyBotEdit(project.raw, entry, null, {
+    workerHomeGiven: opts["worker-agent-home"] !== undefined,
+    workerTierGiven: opts["worker-tier"] !== undefined,
+  });
   await saveProject(project, raw);
+  const saved = raw.bots.find((b) => b?.id === bot.id);
+  if (entry.worker?.tier !== undefined && saved.worker?.tier === undefined) {
+    if (saved.worker) entry.worker = saved.worker; else delete entry.worker;
+    report([`${entry.name}: its worker service tier was cleared because its workers no longer run Codex.`]);
+  }
   if (!project.machine) {
     if (entry.leadProject) listProject(entry.leadProject);
     for (const m of crossMembersOf(entry)) listProject(m.project);
@@ -3949,9 +4103,28 @@ async function cmdRm(opts, [ref]) {
     throw new CliError(`${bot.name} is the project's last bot and ${fileName(project)} isn't there, so nothing was removed; `
       + `remove it from ${project.key}.`);
   }
+  const machine = project.machine;
+  const target = machine ? await connectedMachine(machine) : null;
+  if (target) {
+    const ledger = await linkedAttachOn(machine, target.id, project.key);
+    const held = await ledger.heldBot(bot.id);
+    if (held) {
+      throw new CliError(`${bot.name} is still attached to ${held.get.address}; detach it first. `
+        + `On ${machine}, run: HERDR_APP_HOME=${shellWord(held.home)} am detach ${bot.id} `
+        + `--project ${shellWord(project.key)}`);
+    }
+  }
   await saveProject(project, last ? null : raw, { list: false });
   await removeBotWake(project, bot.id);
-  if (!last && !project.machine) await relabelAfter(file, raw); // its lead may stop being a captain
+  // Its lead may stop being a captain. Read the saved project's current bindings and labels.
+  if (!last) await relabelAfter(file, raw, undefined, target ? {
+    rows: async (id) => {
+      const ledger = await linkedAttachOn(machine, target.id, project.key);
+      const held = await ledger.heldBot(id);
+      return held?.get.labels?.[BOT_LABEL] === id ? [held.get] : [];
+    },
+    label: labelIo.label,
+  } : labelIo);
   const notes = [];
   if (last) notes.push(`${bot.name} was the project's last bot: ${fileName(project)} was deleted.`);
   if (holders.length) notes.push(`${holders.join(", ")} is still attached to it; detach it with: am detach ${bot.id}`);
@@ -10362,9 +10535,9 @@ async function endedLaunchHomes(project, bot, core) {
 }
 
 /** Two app homes both name the bot: never pick one, and never write a third row (#1128). */
-function appHomeConflict(bot, homes) {
+function appHomeConflict(bot, homes, action = "restarting") {
   return new CliError(`${bot.name} has bindings in two app homes (${homes.map((h) => attachPath(h)).join(", ")}); `
-    + `inspect both ledgers before restarting, and set HERDR_APP_HOME to the home that owns it.`,
+    + `inspect both ledgers before ${action}, and set HERDR_APP_HOME to the home that owns it.`,
     1, { refused: "app-home" });
 }
 
@@ -11981,48 +12154,72 @@ async function cmdImport(opts) {
 }
 
 async function cmdWhois(opts, [terminal]) {
+  if (opts.all && (terminal !== undefined || opts.bot !== undefined)) {
+    throw new CliError("whois --all takes no terminal and no --bot.", 2);
+  }
+  if (!opts.all && (opts.bot === undefined) === (terminal === undefined)) {
+    throw new CliError("whois needs a terminal or --bot <id>: am whois <terminal> | whois --bot <id>.", 2);
+  }
+  if (terminal?.startsWith("-")) throw new CliError(`"${terminal}" isn't a terminal; name one like t7.`, 2);
+  const machine = opts.machine;
+  const bare = opts.bot !== undefined && (BOT_ID_SHAPE.test(opts.bot) || opts.bot.startsWith("session-"));
+  let project = null, target = null;
+  if (machine !== undefined) {
+    if (terminal?.includes("/") && !terminal.startsWith(`${machine}/`)) {
+      throw new CliError(`${terminal} isn't on ${machine}; give a terminal on ${machine}.`, 2);
+    }
+    if (opts.project !== undefined || (opts.bot !== undefined && !bare)) checkMachineName(machine);
+    const { id: core } = await connectedMachine(machine, "nothing to answer");
+    if (opts.bot !== undefined && !bare) project = await projectFor(opts);
+    const key = project?.key ?? (opts.project !== undefined ? await remoteKeyOf(opts) : null);
+    target = await linkedAttachOn(machine, core, key);
+  }
   if (opts.all) {
-    if (terminal !== undefined || opts.bot !== undefined) throw new CliError("whois --all takes no terminal and no --bot.", 2);
-    if (opts.machine !== undefined) throw new CliError("whois --all lists every place the ledger holds; --machine goes with one terminal or --bot.", 2);
-    const view = await attachView();
-    const row = (binding, state) => ({ ...whoisOf({ binding }), address: addressOf(binding, view.machines),
-      machine: view.machines.get(binding.core)?.name ?? binding.machine ?? null, state });
+    const view = target ? null : await attachView();
+    const row = (binding, state) => ({ ...whoisOf({ binding }),
+      address: target ? target.address(binding.terminal) : addressOf(binding, view.machines),
+      machine: machine ?? view.machines.get(binding.core)?.name ?? binding.machine ?? null, state });
+    const live = target ? await target.liveBindings() : view.liveAt.values();
     const bindings = [
-      ...[...view.liveAt.values()].map(({ binding }) => row(binding, "live")),
-      ...[...view.unknownAt.values()].map((binding) => row(binding, "unknown")),
+      ...[...live].map(({ binding }) => row(binding, "live")),
+      ...(view ? [...view.unknownAt.values()].map((binding) => row(binding, "unknown")) : []),
     ].sort((a, b) => `${a.address}\n${a.bot}`.localeCompare(`${b.address}\n${b.bot}`));
-    if (opts.json) return { core: view.core, bindings };
+    if (opts.json) return { core: target?.core ?? view.core, bindings };
     return bindings.map((b) => `${b.address} ${b.state === "live" ? "plays" : "last played"} ${b.bot} `
       + `(${b.project ?? "no project"}) since ${b.since}${b.state === "unknown" ? " (machine away)" : ""}`).join("\n") || "No bot is attached.";
   }
-  if ((opts.bot === undefined) === (terminal === undefined)) {
-    throw new CliError("whois needs a terminal or --bot <id>: am whois <terminal> | whois --bot <id>.", 2);
-  }
   if (opts.bot !== undefined) {
-    const bare = BOT_ID_SHAPE.test(opts.bot) || opts.bot.startsWith("session-");
     // The project is the one --project names or the folder keys to; a bare id still answers
     // outside one, as it always has, but the project's app home is only readable with it.
-    let project = null;
-    try { project = await projectFor(opts); } catch (e) { if (!bare) throw e; }
+    if (!target) {
+      try { project = await projectFor(opts); } catch (e) { if (!bare) throw e; }
+    }
     const id = bare ? opts.bot : findBot(project.file, opts.bot).id;
-    // --machine: the bot's binding on that linked machine (its core), else this computer's.
-    const there = opts.machine !== undefined ? await connectedMachine(opts.machine, "nothing to answer") : null;
-    const view = await attachView();
+    const view = target ? null : await attachView();
     // #1128: the same resolver start and restart read, so a live binding in the project's own
     // app home answers here too, over a stale row in the selected one, and a two-live split
     // refuses rather than showing one. A bare id outside a project still answers from the
     // view's own row, which the project filter would hide.
-    const held = there ? view.liveAt.get(atKey(id, there.id)) ?? null
+    const held = target ? await target.heldBot(id)
       : await readHeld(project, { id }, view, { refuseTwins: true, direct: view.live.get(id) ?? null });
-    const out = held ? whoisOf(held) : { terminal: null, core: there ? there.id : view.core, created_ms: null, bot: id, project: null, since: null };
+    const out = held ? whoisOf(held) : { terminal: null, core: target?.core ?? view.core, created_ms: null, bot: id, project: null, since: null };
+    const address = target ? held?.get.address : held && addressOf(held.binding, view.machines);
     if (opts.json) return out;
-    return held ? `${id} plays in ${addressOf(held.binding, view.machines)} (${out.project}) since ${out.since}.` : `${id} is attached to no terminal.`;
+    return held ? `${id} plays in ${address} (${out.project}) since ${out.since}.` : `${id} is attached to no terminal.`;
   }
-  if (terminal.startsWith("-")) throw new CliError(`"${terminal}" isn't a terminal; name one like t7.`, 2);
+  if (target) {
+    const query = terminal.includes("/") ? terminal : target.address(terminal);
+    const get = await hcLookup(query, { strictNotFound: true });
+    const address = get?.address ?? query;
+    if (get) verifyPaneIdentity(typeof address === "string" && address.startsWith(`${machine}/`) ? address : query, get);
+    const binding = await target.bindingAt(address, get);
+    const out = binding ? whoisOf({ binding })
+      : { terminal: address.slice(machine.length + 1), core: target.core, created_ms: get?.created_ms ?? null, bot: null };
+    if (opts.json) return out;
+    return binding ? `${address} plays ${out.bot} (${out.project}) since ${out.since}.` : `${address} plays no bot.`;
+  }
   // A linked machine's terminal, "<machine>/tN": the answer keeps whois' shape, its terminal
   // the bare id and its core that machine's, as the ledger holds them; never the address.
-  // A bare id with --machine is that machine's.
-  if (opts.machine !== undefined && !terminal.includes("/")) terminal = `${opts.machine}/${terminal}`;
   const slash = terminal.indexOf("/");
   const there = slash >= 0 ? await connectedMachine(terminal.slice(0, slash), "nothing to answer") : null;
   const view = await attachView();
@@ -12599,7 +12796,7 @@ const firstLine = (r) => (r.stderr || r.stdout || `exit ${r.code}`).trim().split
 
 /** The forge tool a project's remote names, or the one installed (gh first) when the host is unknown. */
 const forgeByProject = new Map();
-async function forgeOn(cwd) {
+async function projectForge(cwd) {
   const project = resolvePath(cwd);
   if (forgeByProject.has(project)) return forgeByProject.get(project);
   const remote = (await git(["remote", "get-url", "origin"], project))?.trim()
@@ -12611,9 +12808,12 @@ async function forgeOn(cwd) {
   const tool = named ?? (forgeHost(remote)
     ? (programPath("glab") ? "glab" : programPath("gh") ? "gh" : null)
     : (programPath("gh") ? "gh" : programPath("glab") ? "glab" : null));
-  forgeByProject.set(project, tool);
-  return tool;
+  const route = { tool, remote };
+  forgeByProject.set(project, route);
+  return route;
 }
+
+const forgeOn = async (cwd) => (await projectForge(cwd)).tool;
 
 /** The states both forges' list calls use, as the cleanup and its rows read them (gh's words). */
 const FORGE_STATES = { open: "OPEN", opened: "OPEN", merged: "MERGED", closed: "CLOSED", locked: "OPEN" };
@@ -13227,9 +13427,20 @@ async function cmdWorkerKill(opts, panes) {
   if (pane.includes("/")) throw new CliError(`worker kill ends a worker on this computer only; ${pane} names another machine. Nothing was ended.`);
   const { me, bot } = await callingBot(opts);
   const self = me.address ?? process.env.HC_TERMINAL_ID;
+  const result = await killWorker(pane, { bot, self, view: await attachView() });
+  const { address, state, branch } = result;
+  if (!result.ended) {
+    return opts.json ? { terminal: address, ended: false, state }
+      : `${address} has already ended (${state}).`;
+  }
+  return opts.json ? { terminal: address, ended: true, branch }
+    : `${address} ended (${bot.name}'s worker${branch ? ` on ${branch}` : ""}).`;
+}
+
+/** Shared worker kill authorization, generation checks and retirement. */
+async function killWorker(pane, { bot, self, view, beforeKill, say }) {
   const target = await hcGet(pane);
   const address = target ? (target.address ?? pane) : pane;
-  const view = await attachView();
   const bound = target ? Boolean(view.byTerminal.get(address)?.binding?.bot) : false;
   const why = workerKillRefusal({ target: target ? { ...target, address } : null, botId: bot.id, self, bound });
   if (why) throw new CliError(`${why === "that isn't a terminal hc knows" ? `${pane} isn't a terminal hc knows` : why}. Nothing was ended.`);
@@ -13263,13 +13474,17 @@ async function cmdWorkerKill(opts, panes) {
     if (changed) throw new CliError(`${changed}. Nothing was ended.`);
   }
   if (current.state !== "live") {
-    return opts.json ? { terminal: address, ended: false, state: current.state } : `${address} has already ended (${current.state}).`;
+    return { address, ended: false, state: current.state };
   }
   // The real hc (in a sandbox, the proxy's socket, which ends only the caller's own worker):
   // the pane's guard refuses a member's own `hc kill`, and this verb is the checked way around it.
-  const r = await hcKill(address, { before: current, kind: "worker", core: view.core, children });
+  if (beforeKill) await beforeKill(current, children);
+  const r = await hcKill(address, {
+    before: current, kind: "worker", core: view.core, children, say,
+  });
   if (r.code !== 0) throw new CliError(`hc kill ${address} failed: ${hcSaid((r.stderr || r.stdout).trim())}`);
-  return opts.json ? { terminal: address, ended: true, branch: target.labels?.branch ?? null } : `${address} ended (${bot.name}'s worker${target.labels?.branch ? ` on ${target.labels.branch}` : ""}).`;
+  return { address, ended: true, confirmed: Boolean(r.endedPane),
+    branch: target.labels?.branch ?? null };
 }
 
 const WORKER_REPORT_BYTES = 64 * 1024;
@@ -13352,15 +13567,16 @@ function ensureWorkerReportDir(dir) {
   }
 }
 
-function workerReportProject(dir, project, name, source) {
+function claimWorkerProject(dir, project, { name, source, create }) {
   if (insideHerdrFiles(dir)) throw new Error("Reports belong outside Herdr's managed folders.");
-  ensureWorkerReportDir(dir);
+  if (create) ensureWorkerReportDir(dir);
   const marker = join(dir, "project.json");
   const key = readWorkerProjectMarker(marker);
   if (key !== null && key !== project) return false;
-  const path = join(dir, "reports", `${name}.md`);
-  if (source === path) throw new CliError("Use a report file outside its save destination.", 2);
-  if (key === project) return true;
+  if (source && source === join(dir, "reports", `${name}.md`)) {
+    throw new CliError("Use a report file outside its save destination.", 2);
+  }
+  if (key === project || !create) return true;
 
   const temp = `${marker}.${randomUUID()}.tmp`;
   try {
@@ -13374,7 +13590,7 @@ function workerReportProject(dir, project, name, source) {
   return readWorkerProjectMarker(marker) === project;
 }
 
-function workerReportsDir(project, name, source) {
+function workerProjectHome(project, options = { create: true }) {
   const slug = basename(project).replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 64) || "project";
   const state = resolvePath(process.env.AM_HOME || join(home(), ".automagik"));
   const canonical = realPathPrefix(state);
@@ -13384,16 +13600,20 @@ function workerReportsDir(project, name, source) {
   }
   if (canonical !== state) throw new Error("AM_HOME contains a symlink.");
   const projects = join(state, "projects");
-  ensureWorkerReportDir(projects);
+  if (options.create) ensureWorkerReportDir(projects);
   let projectHome = join(projects, slug);
-  if (!workerReportProject(projectHome, project, name, source)) {
+  if (!claimWorkerProject(projectHome, project, options)) {
     const digest = createHash("sha256").update(project).digest("hex").slice(0, 12);
     projectHome = join(projects, `${slug}-${digest}`);
-    if (!workerReportProject(projectHome, project, name, source)) {
+    if (!claimWorkerProject(projectHome, project, options)) {
       throw new Error("Project report folders collide.");
     }
   }
-  const reports = join(projectHome, "reports");
+  return projectHome;
+}
+
+function workerReportsDir(project, name, source) {
+  const reports = join(workerProjectHome(project, { name, source, create: true }), "reports");
   if (insideHerdrFiles(reports)) throw new Error("Reports belong outside Herdr's managed folders.");
   ensureWorkerReportDir(reports);
   return reports;
@@ -13515,6 +13735,9 @@ async function workerReportPr(branch, worktree) {
   return Number.isSafeInteger(pr) && pr > 0 ? pr : null;
 }
 
+const sendWorkerNotice = (terminal, line) =>
+  hcReal(["send", terminal, line, "--json"], { timeout: 65_000 });
+
 async function workerReportLead({ row, bindings, pane }, core) {
   const bot = row.lead && !String(row.lead).startsWith("session-") ? row.lead : row.botId;
   const binding = heldIn(bindings, bot);
@@ -13607,7 +13830,7 @@ async function finishWorkerReport(core, address, created, request, accept, say) 
       });
       if (record.error) throw new Error(`Couldn't record the report in ${LEDGER_FILE}.`);
       if (attempted) {
-        told = await hcReal(["send", lead, line, "--json"], { timeout: 65_000 })
+        told = await sendWorkerNotice(lead, line)
           .then((result) => result.code === 0, () => false);
       }
     }
@@ -13631,6 +13854,544 @@ async function finishWorkerReport(core, address, created, request, accept, say) 
     if (!saved) throw error;
     throw new CliError(`Report saved at ${saved}. ${error.message}`);
   } finally { stop(); dropLock(lock, token); }
+}
+
+// ---- am watch: a local, read-only forge sweep and checked worker retirement ----
+
+const WATCH_WEEK = 7 * 24 * 60 * 60_000;
+const WATCH_BYTES = 2 * 1024 * 1024;
+const WATCH_FOLLOW = 100;
+const WATCH_PENDING = 1024;
+const WATCH_LINE = 240;
+const WATCH_MESSAGE = 8000;
+const WATCH_ATTEMPTS = 6;
+const WATCH_PRS = 320;
+const WATCH_PANES = 1024;
+const WATCH_OPTIONS = new Set(["pass", "dry-run", "project", "json"]);
+const WATCH_USAGE = "Use am watch --pass or am watch follow|unfollow <number>.";
+const watchState = () => ({ version: 1, followed: [], pending: [], prs: {}, workers: {},
+  blocked: [], runs: {}, prsSeenAt: 0, seatsSeen: false, runsSeen: false, rateLimitUntil: 0 });
+
+const watchTime = (value) => Number.isSafeInteger(value) && value >= 0;
+const watchString = (value, limit) => typeof value === "string" && value.length <= limit;
+const watchArray = (value, limit, valid) =>
+  Array.isArray(value) && value.length <= limit && value.every(valid);
+const watchObject = (value) => value && typeof value === "object" && !Array.isArray(value);
+const watchEntries = (value, limit, valid) => watchObject(value)
+  && Object.keys(value).length <= limit
+  && Object.entries(value).every(([key, entry]) => valid(key, entry));
+const watchOptional = (value, valid) => value == null || valid(value);
+const watchBool = (value) => typeof value === "boolean";
+const watchHashes = (value, limit) => watchArray(value, limit,
+  (id) => typeof id === "string" && /^[a-f0-9]{16}$/.test(id));
+const watchMark = (value) =>
+  watchObject(value) && watchTime(value.time) && watchHashes(value.seen, 30);
+const watchSeat = (value) =>
+  watchString(value, 128) && /^t[0-9a-z]+:\d+$/.test(value);
+const WATCH_KEEP = ["kept (head differs)", "kept (head unverified)"];
+const WATCH_WORKER_STATES = ["blocked", "ended", "working", "kept", ...WATCH_KEEP,
+  "dirty", "idle", "removed", "baseline"];
+
+function validWatchState(state) {
+  return watchObject(state) && state.version === 1
+    && watchArray(state.followed, WATCH_FOLLOW, watchNumber)
+    && watchArray(state.pending, WATCH_PENDING, (line) => watchString(line, WATCH_LINE))
+    && watchEntries(state.prs, WATCH_PRS, (key, pr) =>
+      /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key)) && watchObject(pr)
+      && ["OPEN", "CLOSED", "MERGED"].includes(pr.state)
+      && watchTime(pr.closed) && watchTime(pr.seenAt)
+      && watchOptional(pr.sha, watchSha)
+      && watchOptional(pr.checks, (value) => ["pending", "red", "green"].includes(value))
+      && watchOptional(pr.merge, (value) => ["mergeable", "conflicting"].includes(value))
+      && watchMark(pr.reviews) && watchMark(pr.comments)
+      && watchOptional(pr.approvals, (value) => watchHashes(value, 40))
+      && watchOptional(pr.unfollowed, watchBool))
+    && watchEntries(state.workers, WATCH_PANES, (key, value) => {
+      const [core, seat, extra] = key.split("/");
+      const [n, prState, status, tail] = watchString(value, 80) ? value.split(":") : [];
+      return extra === undefined && core && watchString(core, 128) && watchSeat(seat)
+        && tail === undefined && /^[1-9]\d{0,9}$/.test(n) && watchNumber(Number(n))
+        && ["CLOSED", "MERGED"].includes(prState) && WATCH_WORKER_STATES.includes(status);
+    })
+    && watchEntries(state.runs, 20, (key, value) =>
+      /^\d{1,16}:\d{1,16}$/.test(key) && value === true)
+    && watchArray(state.blocked, WATCH_PANES, watchSeat)
+    && watchTime(state.prsSeenAt) && watchTime(state.rateLimitUntil)
+    && watchBool(state.seatsSeen) && watchBool(state.runsSeen)
+    && watchOptional(state.seatCore, (value) => watchString(value, 128))
+    && watchOptional(state.repository, (value) => watchString(value, 1286))
+    && watchOptional(state.branch, watchBranch)
+    && watchOptional(state.noRemote, watchBool)
+    && watchOptional(state.delivery, (value) => watchObject(value)
+      && Number.isSafeInteger(value.count) && value.count > 0 && value.count <= state.pending.length
+      && Number.isSafeInteger(value.attempts)
+      && value.attempts > 0 && value.attempts <= WATCH_ATTEMPTS);
+}
+
+function readWatchState(file, warnings, dry) {
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return watchState();
+  if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw new CliError("Couldn't verify private watch state.");
+  }
+  try {
+    const state = JSON.parse(readBoundedFile(file, WATCH_BYTES, { noFollow: true }));
+    if (validWatchState(state)) return state;
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && error.code !== "INVALID_BOUNDED_FILE") throw error;
+  }
+  if (dry) warnings.push("Watch found corrupt state.");
+  else {
+    const stamp = new Date().toISOString().replaceAll(":", "-");
+    const aside = `${file}.corrupt-${stamp}-${randomUUID()}`;
+    renameSync(file, aside);
+    chmodSync(aside, 0o600);
+    warnings.push(`Watch moved corrupt state to ${basename(aside)}.`);
+  }
+  return watchState();
+}
+
+export function saveWatchState(file, state) {
+  const text = JSON.stringify(state) + "\n";
+  if (Buffer.byteLength(text) > WATCH_BYTES) {
+    throw new CliError("Watch state exceeds its size limit.");
+  }
+  writePrivateStateFile(file, text);
+}
+
+const cleanWatchLine = (text) => cutNotice(workerReportText(text), WATCH_LINE);
+export function watchLine(...fields) {
+  const line = `[am] watch ${fields.filter(Boolean).join(" ")}`;
+  return cleanWatchLine(line);
+}
+
+// The queue is local state. Only watch's fact vocabulary goes back into a terminal.
+const WATCH_LINK = / https:\/\/[a-zA-Z0-9_.\/-]+$/;
+const WATCH_PR_FACT = /^(?:head [a-f0-9]{8}|checks (?:red|green)|conflicting|closed|merged)$/;
+
+function watchFact(line) {
+  if (/^\[am\] watch pane t[0-9a-z]+ blocked$/.test(line)) return true;
+  const link = WATCH_LINK.exec(line);
+  if (!link) return false;
+  const fact = line.slice(0, link.index);
+  const pr = /^\[am\] watch PR #(\d+) (.*)$/.exec(fact);
+  if (pr) return watchNumber(Number(pr[1]))
+    && (WATCH_PR_FACT.test(pr[2]) || /^(?:review|comment) \d+$/.test(pr[2]));
+  const worker = /^\[am\] watch worker t[0-9a-z]+ #(\d+) (?:merged|closed) (.*)$/.exec(fact);
+  if (worker) return watchNumber(Number(worker[1])) && WATCH_WORKER_STATES.includes(worker[2]);
+  return /^\[am\] watch CI #\d+ red$/.test(fact);
+}
+
+const watchPrLink = (repo, number) =>
+  `${repo.base}/${repo.github ? "pull" : "-/merge_requests"}/${number}`;
+const watchRunLink = (repo, id) =>
+  `${repo.base}/${repo.github ? "actions/runs" : "-/pipelines"}/${id}`;
+
+function watchActivity(items, previous, since) {
+  let time = previous?.time ?? since;
+  const seen = new Set(previous?.seen);
+  let count = 0;
+  for (const item of [...items].sort((a, b) => a.time - b.time)) {
+    if (item.time < time) continue;
+    const id = createHash("sha256").update(item.id).digest("hex").slice(0, 16);
+    if (item.time === time && seen.has(id)) continue;
+    if (item.time > time) seen.clear();
+    seen.add(id);
+    time = item.time;
+    count++;
+  }
+  return { mark: { time, seen: [...seen].slice(-30) }, count };
+}
+
+function watchPrChanges(state, repo, prs, now, add) {
+  for (const pr of prs) {
+    const old = state.prs[pr.number];
+    if (pr.state !== "OPEN" && pr.closed && now - pr.closed >= WATCH_WEEK) continue;
+    // Start from the last good read for a new PR, and from its own activity watermark thereafter.
+    const reviews = watchActivity(pr.reviews, old?.reviews, state.prsSeenAt);
+    const comments = watchActivity(pr.comments, old?.comments, state.prsSeenAt);
+    const approvals = pr.approvals.map((id) =>
+      createHash("sha256").update(id).digest("hex").slice(0, 16));
+    const reviewCount = reviews.count + (old ? approvals.filter((id) =>
+      !old.approvals?.includes(id)).length : 0);
+    const line = (...fields) => add(watchLine("PR", `#${pr.number}`, ...fields,
+      watchPrLink(repo, pr.number)));
+    if (state.prsSeenAt) {
+      if (pr.sha && pr.sha !== old?.sha) line("head", pr.sha.slice(0, 8));
+      if (["red", "green"].includes(pr.checks)
+          && (pr.checks !== old?.checks || pr.sha !== old?.sha)) {
+        line("checks", pr.checks);
+      }
+      if (pr.merge === "conflicting" && old?.merge === "mergeable") line("conflicting");
+      if (reviewCount) line("review", reviewCount);
+      if (comments.count) line("comment", comments.count);
+      if (pr.state !== "OPEN" && (old ? old.state !== pr.state : pr.closed > state.prsSeenAt)) {
+        line(pr.state.toLowerCase());
+      }
+    }
+    state.prs[pr.number] = { state: pr.state, closed: pr.state === "OPEN" ? 0 : pr.closed
+      || old?.closed || now, sha: pr.sha ?? old?.sha,
+    checks: pr.checks ?? old?.checks, merge: pr.merge ?? old?.merge,
+    reviews: reviews.mark, comments: comments.mark, approvals: pr.full ? approvals : old?.approvals,
+    seenAt: now };
+  }
+  const observed = new Set(prs.map(({ number }) => String(number)));
+  for (const [number, pr] of Object.entries(state.prs)) {
+    if (pr.state === "OPEN" && !observed.has(number)) delete state.prs[number];
+  }
+  state.prsSeenAt = now;
+}
+
+async function watchCiChanges(state, repo, api, runs, now, add, out) {
+  const next = {};
+  const workflows = new Map();
+  for (const run of runs) {
+    if (!workflows.has(run.workflow)) workflows.set(run.workflow, { green: false, red: false });
+    const workflow = workflows.get(run.workflow);
+    if (run.result === "green") workflow.green = true;
+    if (run.result !== "red") continue;
+    const qualifies = !workflow.green && (workflow.red || now - run.created > 2 * 60 * 60_000);
+    workflow.red = true;
+    if (state.runs[run.key]) next[run.key] = true;
+    if (!qualifies || next[run.key]) continue;
+    if (state.runsSeen) {
+      const failed = await watchBuildFailed(repo, api, run);
+      if (failed === null) {
+        if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+        continue;
+      }
+      if (failed) add(watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id)));
+    }
+    next[run.key] = true;
+  }
+  state.runs = next;
+  state.runsSeen = true;
+}
+
+/** Local bindings are read from disk every time. A clone may have the same bot IDs. */
+async function watchBinding(bot, project, core, path) {
+  const binding = heldIn(foldAttach(readAttachFile(path) ?? []), bot.id);
+  if (binding?.core !== core || !isHcTerminalId(binding.terminal)
+      || (binding.project && binding.project !== project)) return null;
+  const pane = await retirementGet(binding.terminal).catch(() => null);
+  if (!sameLivePane(pane, binding.terminal, binding.created_ms)
+      || (!binding.project && (!isAbsolute(pane.cwd ?? "") || await keyOf(pane.cwd) !== project))) {
+    return null;
+  }
+  return binding;
+}
+
+async function watchBlocked(state, { terms, project, core, byTerminal }, add) {
+  if (!terms) return;
+  const blocked = [];
+  const before = new Set(state.seatCore === core ? state.blocked : []);
+  for (const listed of terms) {
+    if (listed.state !== "live" || !paneIsBlocked(listed) || !isHcTerminalId(listed.address)) {
+      continue;
+    }
+    const pane = await retirementGet(listed.address).catch(() => null);
+    if (!pane) {
+      const known = state.blocked.find((id) => id.startsWith(`${listed.address}:`));
+      if (known && before.has(known)) blocked.push(known);
+      continue;
+    }
+    if (pane.address !== listed.address || pane.state !== "live" || !paneIsBlocked(pane)
+        || !Number.isSafeInteger(pane.created_ms)) continue;
+    const bound = byTerminal.get(pane.address)?.binding;
+    const folder = bound?.created_ms === pane.created_ms && bound.project;
+    if ((folder || (isAbsolute(pane.cwd ?? "") && await keyOf(pane.cwd))) !== project) continue;
+    const identity = `${pane.address}:${pane.created_ms}`;
+    blocked.push(identity);
+    if (state.seatsSeen && !before.has(identity)) {
+      add(watchLine("pane", pane.address, "blocked"));
+    }
+  }
+  state.blocked = blocked.slice(-WATCH_PANES);
+  state.seatsSeen = true;
+  state.seatCore = core;
+}
+
+async function watchWorktree(row, pane, sha) {
+  const dir = row.worktree;
+  if (!isAbsolute(dir ?? "") || dir === row.project || nativeDir(dir) !== dir
+      || pane.cwd !== dir || !await stillWorktree(dir, row.project, workerReportGit)) return "kept";
+  const branch = await workerReportGit(["symbolic-ref", "--quiet", "--short", "HEAD"], dir);
+  if (branch?.trim() !== row.branch) return "kept";
+  const status = await workerReportGit(["--no-optional-locks", "status", "--porcelain"], dir);
+  if (status === null) return "kept";
+  if (status) return "dirty";
+  const head = (await workerReportGit(["rev-parse", "--verify", "HEAD"], dir))?.trim();
+  if (!watchSha(sha) || !watchSha(head)) return "kept (head unverified)";
+  return head === sha ? null : "kept (head differs)";
+}
+
+function workerPaneState(pane) {
+  if (paneIsBlocked(pane)) return "blocked";
+  if (pane.state === "finished") return "ended";
+  const status = pane.status?.state;
+  return status === "working" ? status : pane.state === "live" && status === "idle" ? null : "kept";
+}
+
+async function watchRetire(row, pane, project, view, dry, sha) {
+  const status = workerPaneState(pane);
+  if (status) return status;
+  const worktree = await watchWorktree(row, pane, sha);
+  if (worktree) return worktree;
+  const bot = project.file.bots.find(({ id, planned }) => id === row.botId && !planned);
+  const owner = bot && await watchBinding(bot, project.key, view.core, view.path);
+  if (!owner) return "kept";
+  if (dry) {
+    const bound = view.byTerminal.get(pane.address)?.binding?.created_ms === pane.created_ms;
+    return workerKillRefusal({ target: pane, botId: bot.id, self: owner.terminal, bound })
+      ? "kept" : "idle";
+  }
+  try {
+    const result = await killWorker(pane.address, {
+      bot, self: owner.terminal, view, say: () => {},
+      async beforeKill(current, children) {
+        const problem = workerPaneState(current) || await watchWorktree(row, current, sha);
+        if (problem) throw new CliError("Worker changed.", 1, { watchState: problem });
+        if (children.length || heldTarget(realHcPath(), { get: current, address: current.address },
+          localHcEnv()) || await freshCoreId() !== view.core) throw new CliError("Worker held.");
+        const fresh = await retirementGet(current.address);
+        if (!sameLivePane(fresh, current.address, row.created_ms) || fresh.cwd !== row.worktree
+            || workerKillRefusal({ target: fresh, botId: bot.id, self: owner.terminal })) {
+          throw new CliError("Worker changed.");
+        }
+        const changed = workerPaneState(fresh);
+        if (changed) throw new CliError("Worker changed.", 1, { watchState: changed });
+      },
+    });
+    if (!result.ended) return "ended";
+    if (!result.confirmed) return "kept";
+    const after = await retirementGet(row.terminal).catch(() => undefined);
+    return after === null || (after && after.created_ms !== row.created_ms) ? "removed" : "ended";
+  } catch (error) { return error.detail?.watchState ?? "kept"; }
+}
+
+async function watchWorkers(state, repo, prs, workers, project, view, terms, baseline, dry, add) {
+  const latest = new Map();
+  for (const pr of prs) {
+    if (!pr.match) continue;
+    const old = latest.get(pr.branch);
+    if (!old || pr.state === "OPEN" || (old.state !== "OPEN" && pr.number > old.number)) {
+      latest.set(pr.branch, pr);
+    }
+  }
+  const listed = new Set(terms.map((pane) => pane.address));
+  const next = {};
+  for (const row of workers) {
+    const id = `${view.core}/${row.terminal}:${row.created_ms}`;
+    const pr = latest.get(row.branch);
+    const begun = Date.parse(row.at) || row.created_ms;
+    if (!listed.has(row.terminal) || !pr || pr.state === "OPEN" || !pr.closed
+        || pr.closed < begun) continue;
+    const pane = await retirementGet(row.terminal).catch(() => null);
+    if (!pane && state.workers[id]) next[id] = state.workers[id];
+    if (pane?.address !== row.terminal || pane.created_ms !== row.created_ms
+        || pane.labels?.[WORKER_OF_LABEL] !== row.botId) continue;
+    const status = baseline ? "baseline" : await watchRetire(row, pane, project, view, dry, pr.sha);
+    const value = `${pr.number}:${pr.state}:${status}`;
+    next[id] = value;
+    if (state.workers[id] !== value && status !== "baseline") {
+      add(watchLine("worker", row.terminal, `#${pr.number}`, pr.state.toLowerCase(),
+        status, watchPrLink(repo, pr.number)));
+    }
+  }
+  state.workers = Object.fromEntries(Object.entries(next).slice(-WATCH_PANES));
+}
+
+async function deliverWatch(file, state, out, project, main, view) {
+  const dropBatch = (count) => {
+    state.pending.splice(0, count);
+    delete state.delivery;
+  };
+  const abandon = (count) => {
+    dropBatch(count);
+    saveWatchState(file, state);
+    out.warnings.push("Watch dropped a batch after six unconfirmed delivery attempts.");
+  };
+  const previous = state.delivery;
+  if (previous?.attempts === WATCH_ATTEMPTS) return abandon(previous.count);
+  const binding = await watchBinding(main, project, view.core, view.path);
+  if (!binding) return;
+  // Delivery resolves the roster again and checks the current generation and screen.
+  const current = loadProject(project).file.bots.find((bot) => bot.kind === "main" && !bot.planned);
+  if (current?.id !== main.id || await freshCoreId() !== view.core) return;
+  const ready = await deliveryStatus(binding.terminal, hcReal, binding).catch(() => null);
+  if (!ready || ready.held) return;
+  const currentBinding = heldIn(foldAttach(readAttachFile(view.path) ?? []), main.id);
+  if (!currentBinding || attachKey(currentBinding) !== attachKey(binding)
+      || currentBinding.project !== binding.project) return;
+  let length = 0;
+  let count = 0;
+  const batch = [];
+  for (const pending of state.pending.slice(0, previous?.count)) {
+    const line = cleanWatchLine(pending);
+    if (!watchFact(line)) { count++; continue; }
+    length += line.length + 1;
+    if (length > WATCH_MESSAGE) break;
+    count++;
+    batch.push(line);
+  }
+  if (!batch.length) {
+    dropBatch(count);
+    saveWatchState(file, state);
+    return;
+  }
+  // Persist the attempt and its batch boundary before handing text to hc.
+  // An ambiguous reply leaves the facts queued, even when another sweep adds new facts.
+  state.delivery = { count, attempts: (previous?.attempts ?? 0) + 1 };
+  saveWatchState(file, state);
+  const result = await sendWorkerNotice(binding.terminal, batch.join("\n")).catch(() => null);
+  if (result?.code === 0) {
+    out.sent = true;
+    dropBatch(count);
+  } else if (result && ["blocked", "not_found", "finished"].includes(hcErrorKind(result))) {
+    if (previous) state.delivery = previous;
+    else delete state.delivery;
+  } else {
+    out.deliveryUnconfirmed = true;
+    if (state.delivery.attempts === WATCH_ATTEMPTS) return abandon(count);
+    out.warnings.push("Watch delivery was unconfirmed.");
+  }
+  saveWatchState(file, state);
+}
+
+async function watchPass(file, state, project, main, dry, warnings) {
+  const now = Date.now();
+  const before = JSON.stringify(state);
+  const out = { forgeCalls: 0, sent: false, lines: [], warnings };
+  const add = (line) => out.lines.push(line);
+  const core = await pinIdentityCore().then(() => coreId()).catch(() => null);
+  const path = attachPath(appHome());
+  const byTerminal = new Map();
+  if (core) for (const binding of foldAttach(readAttachFile(path) ?? []).byBot.values()) {
+    if (binding.core === core) byTerminal.set(binding.terminal, { binding });
+  }
+  const terms = core && await hcTerminals(true).catch(() => null);
+  const ledger = workerLedgerRows().filter((row) => row.project === project.key);
+  const workers = ledger.filter((row) => core && row.core === core && row.kind === "worker"
+    && row.event === "start" && typeof row.branch === "string" && launchKey(row)
+    && isHcTerminalId(row.terminal));
+  const view = { core, path, byTerminal };
+  await watchBlocked(state, { terms, project: project.key, core, byTerminal }, add);
+  const { tool, remote } = await projectForge(project.key);
+  const repo = watchRepository(tool, remote);
+  const forge = tool && programPath(tool);
+  if (state.rateLimitUntil > now + WATCH_RATE_HOLD) state.rateLimitUntil = 0;
+  const hasHost = Boolean(forgeHost(remote));
+  if (hasHost) delete state.noRemote;
+  if (repo && forge) {
+    if (state.repository !== repo.base) Object.assign(state, {
+      repository: repo.base, prs: {}, prsSeenAt: 0, runs: {}, runsSeen: false, rateLimitUntil: 0,
+      branch: null, workers: {},
+    });
+    const api = watchApi(repo, (args) => runProgram(forge, args, {
+      cwd: project.key, timeout: GH_TIMEOUT, killSignal: "SIGKILL",
+      env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
+    }), state, now, out);
+    const baseline = !state.prsSeenAt;
+    const tracked = Object.entries(state.prs)
+      .filter(([, pr]) => pr.state === "OPEN" && !pr.unfollowed).map(([n]) => Number(n));
+    const workerBranches = prBranches(ledger, now);
+    const branches = new Set(workerBranches.map(({ branch }) => branch));
+    const active = new Set((terms || []).map((pane) => pane.address));
+    const recent = new Set(workerBranches.filter(({ last }) => now - last < WATCH_WEEK)
+      .map(({ branch }) => branch));
+    for (const worker of workers) if (active.has(worker.terminal)) recent.add(worker.branch);
+    const sample = await watchPullRequests(repo, api, normalizedPr, {
+      branches, recent, tracked, followed: state.followed, branch: state.branch,
+    });
+    if (sample) {
+      watchPrChanges(state, repo, sample.prs, now, add);
+      if (state.branch !== sample.branch) {
+        state.runs = {};
+        state.runsSeen = false;
+      }
+      state.branch = sample.branch ?? null;
+      const runs = await watchRuns(repo, api, sample);
+      if (runs) await watchCiChanges(state, repo, api, runs, now, add, out);
+      else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+      if (terms) await watchWorkers(state, repo, sample.prs, workers, project, view, terms,
+        baseline, dry, add);
+    } else if (state.rateLimitUntil <= now) out.forgeUnavailable = true;
+  } else if (hasHost) out.forgeUnavailable = true;
+  else if (!state.noRemote) {
+    warnings.push("Watch found no forge remote.");
+    state.noRemote = true;
+  }
+  if (out.forgeUnavailable) warnings.push("Watch could not read the forge.");
+  else if (out.forgeBackoff) warnings.push("Watch paused forge reads after a rate limit.");
+  const prs = Object.entries(state.prs)
+    .filter(([, pr]) => !pr.closed || now - pr.closed < WATCH_WEEK);
+  prs.sort(([, a], [, b]) => b.seenAt - a.seenAt);
+  state.prs = Object.fromEntries(prs.slice(0, WATCH_PRS));
+  state.pending.push(...out.lines);
+  out.dropped = Math.max(0, state.pending.length - WATCH_PENDING);
+  state.pending.splice(WATCH_PENDING);
+  if (!dry) {
+    if (before !== JSON.stringify(state) || !existsSync(file)) saveWatchState(file, state);
+    if (state.pending.length && core) {
+      await deliverWatch(file, state, out, project.key, main, view);
+    }
+  }
+  out.pending = state.pending.length;
+  if (state.rateLimitUntil > now) out.rateLimited = true;
+  return out;
+}
+
+async function cmdWatch(opts, rest) {
+  const [op, number] = rest;
+  const pass = opts.pass === true;
+  const dry = opts["dry-run"] === true;
+  const n = Number(number);
+  if (Object.keys(opts).some((key) => !WATCH_OPTIONS.has(key))
+      || (pass ? rest.length : !["follow", "unfollow"].includes(op) || rest.length !== 2
+        || dry || !/^[1-9]\d*$/.test(number) || !watchNumber(n))) {
+    throw new CliError(WATCH_USAGE, 2);
+  }
+  const project = loadProject(await commandKeyOf(opts));
+  const main = project.file.bots.find((bot) => bot.kind === "main" && !bot.planned);
+  if (!main) return opts.json ? { skipped: "no-main", forgeCalls: 0, sent: false, lines: [] } : "";
+  const projectHome = workerProjectHome(project.key, { create: !dry });
+  const dir = join(projectHome, "state");
+  for (const path of [projectHome, dir]) {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (info && (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077))) {
+      throw new CliError("Couldn't verify private watch folder.");
+    }
+  }
+  if (!dry) ensureWorkerReportDir(dir);
+  const file = join(dir, "watch.json");
+  const run = async () => {
+    const warnings = [];
+    const state = readWatchState(file, warnings, dry);
+    if (pass) {
+      const result = await watchPass(file, state, project, main, dry, warnings);
+      if (opts.json) return result;
+      const lines = dry ? result.lines : result.sent ? ["Watch notified the lead."] : [];
+      return [...warnings, ...lines].join("\n");
+    }
+    const followed = new Set(state.followed);
+    if (op === "follow") followed.add(n);
+    else if (followed.delete(n) && state.prs[n]) state.prs[n].unfollowed = true;
+    if (followed.size > WATCH_FOLLOW) {
+      throw new CliError(`Watch can follow up to ${WATCH_FOLLOW} PRs.`);
+    }
+    state.followed = [...followed].sort((a, b) => a - b);
+    saveWatchState(file, state);
+    return opts.json ? { followed: state.followed, ...(warnings.length ? { warnings } : {}) }
+      : [...warnings, `PR #${n} ${op === "follow" ? "followed" : "unfollowed"}.`].join("\n");
+  };
+  if (dry) return run();
+  try {
+    return await withLockAsync(`${file}.lock`, run,
+      { wait: pass ? 0 : LOCK_WAIT, what: "this watch", maxFuture: 60_000 });
+  } catch (error) {
+    if (!pass || !(error instanceof LockHeld)) throw error;
+    return opts.json ? { skipped: "locked", forgeCalls: 0, sent: false, lines: [] } : "";
+  }
 }
 
 async function liveProcesses() {
@@ -14284,10 +15045,11 @@ async function cmdWorker(opts, rest) {
   if (opts.base !== undefined && opts.branch === undefined) throw new CliError("--base goes with --branch.", 2);
   if (opts.template === "") throw new CliError("--template needs a name: --template <name> (hc templates lists them).", 2);
   if (opts.role !== undefined && !ROLES.includes(opts.role)) throw new CliError(`--role is one of ${ROLES.join(", ")}, not "${opts.role}".`, 2);
-  const given = { template: opts.template, agent: opts.agent, model: opts.model, effort: opts.effort };
+  const given = { template: opts.template, agent: opts.agent, model: opts.model, effort: opts.effort, tier: opts.tier };
   const alongside = ["agent", "model", "effort"].filter((k) => given[k] !== undefined);
-  if (given.template !== undefined && alongside.length) {
-    throw new CliError(`A template owns its command: --template goes alone, without --${alongside.join(", --")}.`, 2);
+  const templateConflicts = given.tier === undefined ? alongside : [...alongside, "tier"];
+  if (given.template !== undefined && templateConflicts.length) {
+    throw new CliError(`A template owns its command: --template goes alone, without --${templateConflicts.join(", --")}.`, 2);
   }
   // The task contract (Genie R1-17): --task is Genie's short id; the worker is named after it.
   const taskId = opts.task;
@@ -14330,7 +15092,7 @@ async function cmdWorker(opts, rest) {
   }
   if (arm && Object.keys(arm).length) {
     swap = true;
-    pick = { ...arm };
+    pick = { ...arm, tier: given.tier };
     if (alongside.length) {
       overrideRequested = Object.fromEntries(alongside.map((k) => [k, given[k]]));
       warnings.push(`${taskId} is one of ${bot.name}'s planned swap tasks, so it runs ${workerText(arm)}; `
@@ -14680,6 +15442,7 @@ async function cmdWorker(opts, rest) {
   report(warnings);
   const out = { terminal, bot: bot.id, role, parent: me.address, worktree: place.worktree, branch: place.branch, created: place.created,
     base: place.base, template: plan.template, agent: plan.agent, model: plan.model, effort: plan.effort, agyMode: plan.agyMode, pid,
+    tier: plan.tier, tierSource: plan.tierSource,
     argv: maskedArgv(workerArgv, session),
     warnings: [...fileWarnings, ...warnings],
     task: taskId ?? null, project: project.key, lead, baseCommit: base, swap, override, override_requested: overrideRequested,
@@ -14689,6 +15452,7 @@ async function cmdWorker(opts, rest) {
   const what = plan.template ? [`  template  ${plan.template}${runs ? ` (runs ${runs})` : ""}`]
     : [`  agent     ${plan.agent}`, `  model     ${plan.model ?? "(the agent's default)"}`,
       `  effort    ${plan.effort ?? "(the agent's default)"}`,
+      ...(plan.tier ? [`  tier      ${plan.tier}`] : []),
       ...(plan.agyMode ? [`  agy mode  ${plan.agyMode}`] : []),
       ...(chosen ? [`  home      ${chosen.home} (outlives its lead)`] : [])];
   const contract = taskId !== undefined ? [`  task      ${taskId} (lead ${lead})`] : [];
@@ -17014,7 +17778,8 @@ function cmdLoginEnv(opts, rest) {
 
 const COMMANDS = { ls: cmdLs, show: cmdShow, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, category: cmdCategory,
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
-  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, skill: cmdSkill, reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
+  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, watch: cmdWatch, skill: cmdSkill,
+  reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
   proxy: cmdProxy, "launch-path": cmdLaunchPath, accounts: cmdAccounts, revive: cmdRevive, "rate-limit": cmdRateLimit, "delivery-status": cmdDeliveryStatus, holders: cmdHolders, login: cmdLogin, "login-env": cmdLoginEnv };
 const NEEDS_BOT = new Set(["show", "edit", "rm", "start", "restart", "attach", "detach", "history", "brief"]);
 
@@ -17080,7 +17845,12 @@ async function dispatch(argv, io) {
       return refusal.code;
     }
   }
-  const preview = opts["dry-run"] && (command === "rate-limit" || (command === "restart" && opts.due));
+  if (opts.pass !== undefined && command !== "watch") {
+    report(["--pass goes with am watch only."]);
+    return 2;
+  }
+  const preview = opts["dry-run"] && (["rate-limit", "watch"].includes(command)
+    || (command === "restart" && opts.due));
   const linkedInstall = command === "machines" && rest[0] === "install";
   // #1208: --agent-home starts one new worker (am worker "<task>") on a chosen login folder, and
   // --worker-agent-home is a create or edit field. Anywhere else (help, worker kill, any other
@@ -17091,6 +17861,14 @@ async function dispatch(argv, io) {
     return 2;
   }
   const killing = command === "worker" && rest[0] === "kill" && opts.branch === undefined && opts.worktree === undefined;
+  if ((endingWorker || killing) && opts.tier !== undefined) {
+    report(['--tier goes with am worker "<task>" only.']);
+    return 2;
+  }
+  if (opts["worker-tier"] !== undefined && !["create", "edit"].includes(command)) {
+    report(["--worker-tier goes with am create or am edit only."]);
+    return 2;
+  }
   if (!linkedInstall && opts["agent-home"] !== undefined
       && (command !== "worker" || killing || endingWorker || opts.help || opts.version)) {
     process.stderr.write(`am: --agent-home goes with am worker "<task>" only: it starts one new worker on a chosen login folder.\n\n${USAGE}\n`);
@@ -17108,7 +17886,8 @@ async function dispatch(argv, io) {
     // The accounts read is read-only on every machine (RFC 0043), so it repairs nothing either;
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
-    if (!preview && !callerAction && !endingWorker && command !== "accounts" && command !== "proxy"
+    if (!preview && !callerAction && !endingWorker
+        && !["accounts", "proxy", "watch"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
   }

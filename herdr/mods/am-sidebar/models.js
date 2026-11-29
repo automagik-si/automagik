@@ -431,8 +431,8 @@ export const tierProblem = (tier) => (tier === undefined || tier === null
   ? null : TIERS.includes(tier) ? null : `service tier ${JSON.stringify(tier)} isn't fast or standard`);
 
 /** The arguments that start `agentKey` on service tier `tier`, [] when none is given or not Codex. */
-export function tierArgs(agentKey, tier) {
-  const id = serviceTierId(tier);
+export function tierArgs(agentKey, tier, { fast = "priority" } = {}) {
+  const id = tier === "fast" ? fast : serviceTierId(tier);
   return agentKey === "codex" && id ? ["-c", `service_tier=${id}`] : [];
 }
 
@@ -441,7 +441,7 @@ export function tierArgs(agentKey, tier) {
  * effortArgs then tierArgs, [] for every other agent and for a Codex bot with neither stored.
  * They go after the agent's own words, so they win over its profile and global config, and
  * after a template's own words, so the roster wins there too. Workers never take them: their
- * agent, model and effort come from the worker defaults or a template.
+ * agent, model, effort and tier come from the worker defaults or a template.
  */
 export function seatSettingsArgs(agentKey, bot) {
   if (agentKey !== "codex" || !bot) return [];

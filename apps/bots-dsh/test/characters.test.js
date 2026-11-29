@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { CHARACTERS, DEFAULT_SHAPES, FALLBACK_SHAPE, PICKER_SHAPES, SOLVER_SHAPES, bakeMarkup, bodyOf, characterMarkup, defaultShape, hasShape, lookOf, maskOf, shapeOf } from '../src/client/characters.js'
 
@@ -18,15 +19,48 @@ test('every character draws its markup and mask without a missing layer', () => 
   }
 })
 
-test('the catalogue is the first 21 characters, then the twelve Solvers; any Bot may pick only the 21', () => {
+test('the pickers offer the 33 in catalogue order, the 21 then the 12', () => {
   assert.deepEqual(Object.keys(CHARACTERS), [...FIRST, ...SOLVERS])
-  // The characters any Bot may pick hold no Solver: only a Solver Bot's chooser offers those.
-  assert.deepEqual(PICKER_SHAPES, FIRST)
-  assert.ok(!PICKER_SHAPES.some(id => SOLVERS.includes(id)))
+  assert.deepEqual(PICKER_SHAPES, [...FIRST, ...SOLVERS])
   assert.deepEqual(SOLVERS.map(id => shapeOf(id).label), ['Puff', 'Sprout', 'Cap', 'Bell', 'Cloud', 'Spike', 'Floppy', 'Antenna', 'Cactus', 'Bulb', 'Chick', 'Frog'])
   for (const id of SOLVERS) assert.ok(hasShape(id), id)
-  // The list a Solver Bot's "Solvers" section is built from: the table's last twelve.
+  // The twelve still supply the Solver defaults.
   assert.deepEqual(SOLVER_SHAPES, SOLVERS)
+})
+
+const bulb = JSON.parse(readFileSync(new URL('./fixtures/bulb-option-b.json', import.meta.url), 'utf8'))
+
+test('Bulb is option B', () => {
+  assert.deepEqual(CHARACTERS.bulb, bulb.optionB)
+})
+
+function headEdges(path) {
+  const edges = []
+  let point
+  let start
+  const move = (next) => {
+    if (point[1] <= 55 && next[1] <= 55) edges.push([point, next])
+    point = next
+  }
+  for (const [, command, coordinates] of path.matchAll(/([Mlz])([^Mlz]*)/g)) {
+    const values = (coordinates.match(/-?\d*\.?\d+/g) ?? []).map(Number)
+    if (command === 'M') start = point = values
+    else if (command === 'z') move(start)
+    else for (let index = 0; index < values.length; index += 2) {
+      move([Math.round((point[0] + values[index]) * 10) / 10, Math.round((point[1] + values[index + 1]) * 10) / 10])
+    }
+  }
+  return edges
+}
+
+test("Bulb's head is today's", () => {
+  const { today } = bulb
+  const worn = CHARACTERS.bulb
+  assert.equal(worn.label, today.label)
+  assert.deepEqual(worn.eyes, today.eyes)
+  assert.deepEqual(worn.paints[1], today.paints[1])
+  for (const layer of ['body', 'shade', 'light']) assert.deepEqual(headEdges(worn[layer]), headEdges(today[layer]), layer)
+  for (const [index, [path]] of worn.paints.entries()) assert.deepEqual(headEdges(path), headEdges(today.paints[index][0]))
 })
 
 test('a Solver is a table entry like any other: body, shade, light and two eyes, in the catalogue\'s fixed tones', () => {

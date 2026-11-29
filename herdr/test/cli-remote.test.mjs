@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { checkBots, PROJECTS_FILE } from "../mods/am-sidebar/model.js";
+import { attachPath } from "../mods/am-sidebar/attach.js";
 import { readJsonLines } from "./log-lines.mjs";
 import { scratchProject, scratchRoot } from "./scratch-project.mjs";
 
@@ -23,6 +24,9 @@ function scene(t, { state = "connected" } = {}) {
   const root = scratchRoot(t, "hb-remote-cli-");
   const bin = join(root, "bin"), home = join(root, "home"), app = join(root, "app"), vm = join(root, "vm");
   for (const d of [bin, home, app, vm]) mkdirSync(d, { recursive: true });
+  const targetApp = join(vm, ".config/herdr-app");
+  mkdirSync(join(targetApp, "automagik-herdr"), { recursive: true });
+  writeFileSync(attachPath(targetApp), "", { mode: 0o600 });
   writeFileSync(join(bin, "hc"), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_HC}" "$@"\n`);
   chmodSync(join(bin, "hc"), 0o755);
   // Never the real window: a herdr-app that fails, first on PATH.

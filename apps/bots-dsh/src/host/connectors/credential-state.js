@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { credentialFields, credentialParts } from './credential-fields.js'
-import { CONNECTOR_KEY, publishConnectorKey, readConnectorKey } from './credential-key.js'
+import { CREDENTIAL_UNAVAILABLE, CONNECTOR_KEY, publishConnectorKey, readConnectorKey } from './credential-key.js'
 
 export const ENCRYPTED_STATE_VERSION = 3
 export const encryptedStateFormat = version => version === ENCRYPTED_STATE_VERSION || version === 5
@@ -84,6 +84,24 @@ export function connectorState(home, mayCreateKey) {
   const path = join(home, CONNECTOR_KEY)
   let committed = new Map()
   const unavailable = new WeakSet()
+
+  const preimageProblem = raw => {
+    const wrapped = encryptedStateFormat(raw.version)
+    const fields = [...credentialFields(raw.connectors)]
+    const unsealed = fields.find(({ kind, name, value }) =>
+      credentialParts(kind, name, wrapped && isLiteral(value) && !isEnvelope(value) ? value.literal : value)
+        .some(part => part.forms !== undefined))
+    if (unsealed === undefined) return
+    const key = wrapped && fields.some(field => isEnvelope(field.value)) ? readConnectorKey(path) : undefined
+    if (key && fields.some(field => isEnvelope(field.value) && decrypt(field, field.value, key) === undefined)) {
+      return { message: CREDENTIAL_UNAVAILABLE, code: 'bot/connector-key-unavailable' }
+    }
+    const { id, kind, name } = unsealed
+    return {
+      message: `Unsealed connector credential at ${JSON.stringify([id, kind, name])}. Save the Bot team to seal it, then retry.`,
+      code: 'bot/credentials-unsealed',
+    }
+  }
 
   const decode = (parsed) => {
     committed = new Map()
@@ -202,7 +220,7 @@ export function connectorState(home, mayCreateKey) {
       commit: () => { committed = snapshot } }
   }
 
-  return { clone, decode, encode, retry, hasUnavailable: custom => {
+  return { clone, decode, encode, retry, preimageProblem, hasUnavailable: custom => {
     return Object.values(custom?.headers ?? {}).some(value => unavailable.has(value))
       || Object.values(custom?.env ?? {}).some(value => unavailable.has(value))
   } }

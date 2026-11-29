@@ -5,13 +5,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { piAiClaudeOf } from './claude-models.js'
 import { KEY_ERROR } from './connectors/credential-key.js'
 import { connectorState, encryptedStateFormat } from './connectors/credential-state.js'
 import { DRAFT_SWEEP_MAX, LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_MAX, TEXT_KEPT } from './constants.js'
 import { publishHostFile, replaceFile, syncDirectory, syncDirectorySync, syncFile } from './files.js'
 import { homeLock } from './home-lock.js'
+import { planSolverMigration } from './legacy-solver.js'
 import { GENIE_CLAY, shippedPet, shipsPet } from './pets.js'
 import { refusal } from './refusal.js'
 import { activationIds, protectedStateFormat, STATE_ACTIVATIONS } from './state-format.js'
@@ -22,8 +23,9 @@ import { effectiveMarkOf, nativeToolsOn, restrictedBot } from '../shared/native-
 import { TASK_ROUTE_DEFAULT } from '../shared/route-policy.js'
 import { shellHoldModelOf, shellHoldText } from '../shared/routes.js'
 import { GUARD_OFF_NOTICE } from '../shared/guard-groups.js'
-import { packageAttachment } from '../shared/roles.js'
+import { packageAttachment, registryAttachment } from '../shared/roles.js'
 import updateContract from './update-contract.json' with { type: 'json' }
+import plugin from '../../package.json' with { type: 'json' }
 
 // The saved team's format. A file may carry an older version this build still reads and
 // migrates (the formats before the stamp count as LEGACY_VERSION); any other value means a
@@ -32,6 +34,9 @@ const STATE_VERSION = 2
 const LEGACY_VERSION = 0
 const activationDeferred = 'The Bot team change can be retried after the update commits.'
 const changedTeam = 'The Bot team changed. Try again.'
+const SOLVER_STAGE = 'w1-solver-stage-v1'
+const solverSources = bots => JSON.stringify(bots.map(({ id, source, status }) =>
+  JSON.stringify([id, source, status])).sort())
 
 function attachmentProblem(team, active) {
   for (const bot of Object.values(team.bots ?? {})) {
@@ -39,10 +44,10 @@ function attachmentProblem(team, active) {
     const pins = bot.roles
     // ID-only legacy recovery entries are not package pins. They continue to
     // follow the old reader, including the built-in Genie carrier.
-    const stack = pins.length > 1 && pins.some(pin => packageAttachment({ roles: [pin] }))
+    const stack = pins.length > 1 && pins.some(pin => registryAttachment(pin) || packageAttachment({ roles: [pin] }))
     if (stack && (!active.includes('w1-role-stack-v1') || new Set(pins.map(pin => pin?.id)).size !== pins.length)) return true
     if (pins.some(pin => Object.hasOwn(pin ?? {}, 'source')
-      && (pin.source !== 'registry' || !active.includes('w1-registry-pin-v1')))) return true
+      && (!registryAttachment(pin) || !active.includes('w1-registry-pin-v1')))) return true
   }
   return false
 }
@@ -61,10 +66,47 @@ export function stateFormatProblem(team, contract = updateContract) {
     || (!protectedStateFormat(version) && Object.hasOwn(team, STATE_ACTIVATIONS))) {
     return 'unrecognized saved state activations; update Omni or restore a valid team backup'
   }
+  const stage = team.solverMigrationV1
+  if (active.includes(SOLVER_STAGE)
+    ? !Array.isArray(stage?.bots) || !Array.isArray(stage.backups)
+    : Object.hasOwn(team, 'solverMigrationV1')) {
+    return 'inconsistent saved Solver migration; restore a valid team backup'
+  }
   if (attachmentProblem(team, active)) return 'unrecognized saved Bot role attachments; restore a valid team backup'
 }
 
+// Callers have already parsed the source. Scan only strings and container
+// boundaries, and recognize member names by the colon following the string.
+function hasDuplicateMember(bytes) {
+  const source = bytes.toString('utf8')
+  const scopes = []
+  for (let i = 0; i < source.length; i++) {
+    const token = source[i]
+    if (token === '{') scopes.push(new Set())
+    else if (token === '[') scopes.push(null)
+    else if (token === '}' || token === ']') scopes.pop()
+    else if (token === '"') {
+      const start = i++
+      while (source[i] !== '"') {
+        if (source[i] === '\\') i++
+        i++
+      }
+      const end = i + 1
+      while (/[ \t\r\n]/.test(source[i + 1] ?? '')) i++
+      if (source[i + 1] !== ':') continue
+      const members = scopes.at(-1)
+      const key = JSON.parse(source.slice(start, end))
+      if (members.has(key)) return true
+      members.add(key)
+    }
+  }
+  return false
+}
+
 function savePreimage(path, bytes, backup) {
+  if (hasDuplicateMember(bytes)) {
+    throw refusal('The saved Bot team has duplicate JSON member names. Save the team and retry.', { code: 'bot/state-ambiguous' })
+  }
   const digest = createHash('sha256').update(bytes).digest('hex')
   const base = `${path}.pre-${backup ?? `roles-${digest}`}`
   const verify = target => {
@@ -80,6 +122,7 @@ function savePreimage(path, bytes, backup) {
   if (!verify(target)) throw new Error('Bot team activation backup differs from the source')
   syncFileSync(target)
   syncDirectorySync(dirname(target))
+  return { file: basename(target), sha256: digest }
 }
 
 // A table read that sees only the keys the table holds itself. Ids that come from
@@ -96,7 +139,7 @@ const recoveryFields = ({ bots, works }) => JSON.stringify({
   open: Object.keys(works ?? {}).sort().map(id => [id, works[id]?.at, works[id]?.open]),
 })
 
-export function install(rt, { contract = updateContract } = {}) {
+export function install(rt, { contract = updateContract, pluginVersion = plugin.version } = {}) {
   const { ctx, home, statePath } = rt
   const sidecarAllowed = (predecessor = false, proof = rt.stateWriteProof?.()) => proof === undefined || proof === 'steady'
     || (predecessor && proof === 'returned' && teamRead
@@ -767,6 +810,30 @@ export function install(rt, { contract = updateContract } = {}) {
     }
   }
 
+  const stageFailed = error => {
+    warn('ds-bot: Solver stage was not committed: %s', error)
+    return false
+  }
+  // Return no promise for unrelated teams, keeping the ordinary load and
+  // adoption path synchronous until its existing first await.
+  const stageSolver = () => {
+    if (!teamRead || !seen || !rt.holdsLock() || stopped || !allowedActivations?.includes(SOLVER_STAGE)) return
+    try {
+      // A takeover must not wait on the writer when the raw roster has no
+      // staging work. The queued write reads and proves its own preimage.
+      const raw = JSON.parse(regularBytes(statePath))
+      if (!raw?.solverMigrationV1 && !planSolverMigration(raw ?? {}, {}).bots.length) return
+      const backup = `solver-${pluginVersion}`
+      if (!/^solver-[a-zA-Z0-9.-]{1,64}$/.test(backup)) throw refusal('Invalid Solver stage backup name.')
+      return writeSnapshot(undefined, {
+        required: true, durable: true, admitted: rt.teamGeneration(), requested: [SOLVER_STAGE], backup,
+        afterWrite: data => { state.solverMigrationV1 = data.solverMigrationV1 },
+      }).catch(stageFailed)
+    } catch (error) {
+      stageFailed(error)
+    }
+  }
+
   const importIfSafe = () => {
     if (!rt.holdsLock() || stopped) return false
     try { return rt.importTeam?.(rt.holdsLock) === true } catch (error) {
@@ -786,7 +853,8 @@ export function install(rt, { contract = updateContract } = {}) {
     if (teamPresentAtLoad === false && rt.config?.routePolicy === undefined) state.taskRoutePolicySeed = TASK_ROUTE_DEFAULT
     // A file set aside just now stays where it is: the person's bytes were copied, and the
     // fresh team reaches the disk on the next real save rather than within this read.
-    if ((migrated || retiredSeed) && stuck === undefined && !aside) {
+    const staging = stageSolver()
+    if ((!staging || !await staging) && (migrated || retiredSeed) && stuck === undefined && !aside) {
       // A failed write must not poison `loaded`: the migrated state stays in
       // memory and the next save() writes it.
       await saveMigration(repaired || retiredSeed)
@@ -801,9 +869,11 @@ export function install(rt, { contract = updateContract } = {}) {
   // `writing` — and behind any adopt already queued — so no save or second
   // refresh slips between finding the change and the adopt.
   let adopting
+  let adoptionRead = false
+  let adoptionSuperseded = false
   let recoveryPending = false
-  const adoptAfterReclaim = ({ archive = true } = {}) => {
-    const run = (adopting ?? writing).then(async () => {
+  const adoptOnce = archive => {
+    const run = writing.then(async () => {
       if (activationFence) return false
       if (committedActivations.length && !lstatSync(statePath, { throwIfNoEntry: false })) {
         fenceActivation()
@@ -832,19 +902,38 @@ export function install(rt, { contract = updateContract } = {}) {
         }
       }
       const { repaired, retiredSeed } = adopt(readFileState())
+      adoptionRead = true
       recoveryPending = false
       return repaired || retiredSeed
     })
     writing = run.catch(() => {})
-    let adopted = false
-    const tracked = run.then(async required => { adopted = !required || await saveMigration(true) })
-      .finally(() => {
-        if (adopting !== tracked) return
-        adopting = undefined
-        if (adopted) teamAdopted()
-      })
-    adopting = tracked
-    return tracked
+    return run
+  }
+
+  const adoptAfterReclaim = ({ archive = true } = {}) => {
+    if (adopting !== undefined) return adopting
+    adopting = (async () => {
+      let adopted
+      do {
+        adoptionRead = false
+        adoptionSuperseded = false
+        const required = await adoptOnce(archive)
+        archive = true
+        const staging = stageSolver()
+        const staged = staging && await staging
+        adopted = !required || staged || await saveMigration(true)
+        // A write after this adopt's read saw a newer roster. Finish that
+        // write before starting the next read on the same writer queue.
+      } while (adoptionSuperseded && rt.holdsLock() && stamp() !== seen)
+      return adopted
+    })().then(adopted => {
+      adopting = undefined
+      if (adopted) teamAdopted()
+    }, error => {
+      adopting = undefined
+      throw error
+    })
+    return adopting
   }
 
   // The lock was this host's and is its own again. An adopt still queued is
@@ -869,7 +958,8 @@ export function install(rt, { contract = updateContract } = {}) {
         warn('omni-ui: the other dsh has closed; this one now saves the Bot team')
         warnedReadOnly = false
         const { repaired, retiredSeed } = adopt(readFileState())
-        if (repaired || retiredSeed) await saveMigration(true)
+        const staging = stageSolver()
+        if ((!staging || !await staging) && (repaired || retiredSeed)) await saveMigration(true)
         lockGained()
         return
       }
@@ -881,7 +971,8 @@ export function install(rt, { contract = updateContract } = {}) {
       claimLock()
       if (lockBroken) return
       if (holder === undefined) {
-        await reclaimHeld()
+        const pending = reclaimHeld() ?? stageSolver()
+        if (pending) await pending
         lockGained()
         return
       }
@@ -906,8 +997,11 @@ export function install(rt, { contract = updateContract } = {}) {
       if (stuck === undefined && holder === undefined) return adoptAfterReclaim()
       const wasStuck = stuck !== undefined
       const { repaired, retiredSeed } = adopt(readFileState())
-      if (retiredSeed) await save({ required: true })
-      else if (repaired && holder === undefined && !await saveMigration(true)) return
+      const staging = stageSolver()
+      if (!staging || !await staging) {
+        if (retiredSeed) await save({ required: true })
+        else if (repaired && holder === undefined && !await saveMigration(true)) return
+      }
       if (wasStuck) teamAdopted()
     }
   }
@@ -937,8 +1031,8 @@ export function install(rt, { contract = updateContract } = {}) {
       claimLock()
       if (holder === undefined) {
         // A changed file is adopted first; the save queues behind that adopt.
-        const pending = reclaimHeld()
-        if (pending !== undefined) void pending.then(lockGained, () => {})
+        const pending = reclaimHeld() ?? stageSolver()
+        if (pending) void pending.then(lockGained, () => {})
         else queueMicrotask(lockGained)
         return true
       }
@@ -1087,7 +1181,7 @@ export function install(rt, { contract = updateContract } = {}) {
   // publish their live view from afterWrite, once the new format is durable.
   rt.commitStateActivation = async (ids, change, { backup, beforeCommit, afterWrite, retry = false } = {}) => {
     const requested = activationIds(ids, { required: true })
-    if (!requested?.every(id => allowedActivations?.includes(id))
+    if (!requested?.every(id => id !== SOLVER_STAGE && allowedActivations?.includes(id))
       || ![4, 5].every(version => contract.stateFormats.includes(version))) throw refusal('Unsupported Bot team state activation.')
     if (typeof afterWrite !== 'function') throw new TypeError('A state activation requires a live-state commit.')
     if (backup !== undefined && (typeof backup !== 'string' || !/^(?:solver|positions)-[a-zA-Z0-9.-]{1,64}$/.test(backup))) {
@@ -1123,7 +1217,14 @@ export function install(rt, { contract = updateContract } = {}) {
   rt.committedUpdate = async () => {
     if (!sidecarAllowed() || stopped) return
     await refresh()
+    const staging = stageSolver()
+    if (staging) await staging
     await rt.retryStateActivations()
+  }
+
+  const checkBackupCredentials = raw => {
+    const problem = credentials.preimageProblem(raw)
+    if (problem) throw refusal(problem.message, { code: problem.code })
   }
 
   const writeSnapshot = (snapshotOf, {
@@ -1145,17 +1246,21 @@ export function install(rt, { contract = updateContract } = {}) {
       // Ordinary saves use the adopted state, not a snapshot of the replaced team.
       const generation = admitted ?? rt.teamGeneration()
       const activating = requested.some(id => !committedActivations.includes(id))
+      const stagingSolver = requested[0] === SOLVER_STAGE
       const strict = requested.length > 0 || committedActivations.length > 0
       const bootstrap = !strict && teamPresentAtLoad === false && teamRead && seen === '' && !lockBroken
       const temp = strict ? `${statePath}.${randomUUID()}.tmp` : `${statePath}.${process.pid}.tmp`
       let flush = durable || bootstrap
       let renamed = false
       let confirmed = false
+      let preimage
+      let solverSource
+      let restoreSolverStage
       try {
         if (copyActivationEpoch !== undefined && copyActivationEpoch !== activationEpoch) throw refusal(changedTeam)
         if (strict && (lockBroken || !teamRead)) throw refusal(changedTeam)
-        if (activating && !activationAllowed()) throw activationError()
-        if (durable && sameGeneration(generation)) pendingDurability = generation
+        if (!stagingSolver && activating && !activationAllowed()) throw activationError()
+        if (!stagingSolver && !activating && durable && sameGeneration(generation)) pendingDurability = generation
         await mkdir(home, { recursive: true })
         const ensureLock = () => {
           const owned = lockBroken ? !strict : lock.owns()
@@ -1164,7 +1269,12 @@ export function install(rt, { contract = updateContract } = {}) {
           const changed = owned && (strict || current !== '') && current !== seen
           if (changed && current === '' && committedActivations.length
             && !lstatSync(statePath, { throwIfNoEntry: false })) fenceActivation()
-          else if (changed) void adoptAfterReclaim().catch(() => {})
+          // A queued adopt reads the newest file when it reaches the writer.
+          // Scheduling another here could make that adopt's stage wait on itself.
+          else if (changed) {
+            if (adopting === undefined) void adoptAfterReclaim().catch(() => {})
+            else if (adoptionRead) adoptionSuperseded = true
+          }
           if (!owned || changed || lockEpoch !== epoch || (strict && stopped) || (flush && !sameGeneration(generation))) {
             const error = new Error(changed ? 'ds-bot: the Bot team file changed under this host\'s lock' : 'ds-bot lost the state lock to another dsh')
             error.code = 'ELOCKLOST'
@@ -1173,24 +1283,62 @@ export function install(rt, { contract = updateContract } = {}) {
           }
         }
         ensureLock()
-        const data = setActivations(snapshotOf(), requested)
+        let data
+        if (stagingSolver) {
+          preimage = regularBytes(statePath)
+          const raw = JSON.parse(preimage)
+          if (stateFormatProblem(raw, contract)) throw refusal(changedTeam)
+          const env = { attachedAt: new Date().toISOString() }
+          const { bots } = planSolverMigration(raw, env)
+          const previous = raw.solverMigrationV1
+          const identities = solverSources(bots)
+          if (previous && identities === solverSources(previous.bots)) return false
+          const held = bots.filter(bot => bot.status === 'held')
+          if (!previous && held.length === bots.length) {
+            for (const { id, reason } of held) warn('ds-bot: Solver staging held for Bot %s: %s', id.slice(0, 64), reason)
+            return false
+          }
+          if (activating && !activationAllowed()) throw activationError()
+          solverSource = () => identities === solverSources(planSolverMigration(state, env).bots)
+          if (!solverSource()) throw refusal(changedTeam)
+          checkBackupCredentials(raw)
+          const receipt = savePreimage(statePath, preimage, backup)
+          ensureLock()
+          const history = previous?.backups ?? []
+          const backups = history.some(entry => entry.file === receipt.file && entry.sha256 === receipt.sha256)
+            ? history : [...history, receipt]
+          const saved = new Map(previous?.bots.map(bot => [bot.id, bot]))
+          const entries = planSolverMigration(JSON.parse(preimage), env).bots.map(bot => {
+            const prior = saved.get(bot.id)
+            if (prior?.source === bot.source && prior.status === bot.status) return prior
+            return bot.status === 'ready' ? { ...bot, backupDigest: receipt.sha256 } : bot
+          })
+          const copy = credentials.clone(state)
+          copy.solverMigrationV1 = { backups, bots: entries }
+          const revision = Math.max(state.revision, raw.revision ?? 0) + 1
+          if (!Number.isSafeInteger(revision)) throw refusal(changedTeam)
+          copy.revision = copy.autoStamp = revision
+          data = setActivations(copy, requested)
+        } else {
+          data = setActivations(snapshotOf(), requested)
+        }
         const recovery = recoveryFields(data)
         flush ||= strict || recovery !== savedRecovery || unconfirmedState !== undefined || sameGeneration(pendingDurability)
-        if (flush) {
-          ensureLock()
-          pendingDurability = generation
-        }
-        if (activating) {
-          const preimage = regularBytes(statePath, { optional: true })
+        if (flush) ensureLock()
+        if (!stagingSolver && activating) {
+          preimage = regularBytes(statePath, { optional: true })
           ensureLock()
           if (preimage) {
-            const revision = JSON.parse(preimage).revision ?? 0
+            const raw = JSON.parse(preimage)
+            const revision = raw.revision ?? 0
             if (!Number.isSafeInteger(data.revision) || data.revision <= revision) throw refusal(changedTeam)
+            checkBackupCredentials(raw)
             savePreimage(statePath, preimage, backup)
             ensureLock()
           }
           else if (seen !== '' || teamPresentAtLoad !== false || lstatSync(statePath, { throwIfNoEntry: false })) throw refusal(changedTeam)
         }
+        if (flush) pendingDurability = generation
         const snapshot = credentials.encode(data, { protectedState: strict })
         const savedPins = pinsIn(data)
         if (activating && snapshot.keyDeferred && !sidecarAllowed()) throw activationError()
@@ -1210,6 +1358,7 @@ export function install(rt, { contract = updateContract } = {}) {
             ensureLock()
             ensureKey()
             if (activating && !activationAllowed()) throw activationError()
+            if (stagingSolver && (!regularBytes(statePath).equals(preimage) || !solverSource())) throw refusal(changedTeam)
           }
           ensureLock()
           const checked = beforeCommit?.()
@@ -1221,6 +1370,32 @@ export function install(rt, { contract = updateContract } = {}) {
         // The file can become visible before rename resolves. Recognize only
         // the exact file this host is publishing, including during that gap.
         const nextStamp = fileStamp(temp)
+        if (stagingSolver && preimage) {
+          restoreSolverStage = async () => {
+            const prove = (expectedStamp, expectedBytes) => {
+              if (stopped || lockBroken || lockEpoch !== epoch || !sameGeneration(generation)
+                || !lock.owns() || !sameGeneration(generation) || !snapshot.keyIsCurrent()
+                || stamp() !== expectedStamp || !regularBytes(statePath).equals(expectedBytes)
+                || stamp() !== expectedStamp) throw refusal(changedTeam)
+            }
+            const publishedBytes = Buffer.from(snapshot.bytes)
+            prove(nextStamp, publishedBytes)
+            await writeFile(temp, preimage, { flag: 'wx', mode: 0o600 })
+            await syncFile(temp)
+            const restoredStamp = fileStamp(temp)
+            await replaceFile(temp, statePath, () => prove(nextStamp, publishedBytes), {
+              rename: (from, to) => {
+                prove(nextStamp, publishedBytes)
+                renameSync(from, to)
+              },
+            })
+            await syncDirectory(dirname(statePath))
+            prove(restoredStamp, preimage)
+            seen = restoredStamp
+            pendingDurability = undefined
+            unconfirmedState = undefined
+          }
+        }
         publishing = nextStamp
         try {
           await replaceFile(temp, statePath, ensureCommit, strict ? { rename: renameSync } : undefined)
@@ -1232,7 +1407,7 @@ export function install(rt, { contract = updateContract } = {}) {
         } finally {
           publishing = undefined
         }
-        savedRecovery = recovery
+        if (!stagingSolver) savedRecovery = recovery
         if (flush) {
           pendingDurability = undefined
           unconfirmedState = snapshot.bytes
@@ -1254,6 +1429,7 @@ export function install(rt, { contract = updateContract } = {}) {
           confirmed = true
           afterPublish?.(true)
         }
+        if (stagingSolver) savedRecovery = recovery
         snapshot.commit()
         committedPins = savedPins
         afterWrite?.(data)
@@ -1265,7 +1441,22 @@ export function install(rt, { contract = updateContract } = {}) {
         }
         return true
       } catch (error) {
-        if (strict && renamed && !confirmed) fenceActivation()
+        if (strict && renamed && !confirmed) {
+          if (restoreSolverStage) {
+            try {
+              await restoreSolverStage()
+            } catch (restoreError) {
+              fenceActivation()
+              warn('ds-bot: restoring the Solver stage preimage failed: %s', restoreError)
+            }
+          } else {
+            fenceActivation()
+            // The renamed roster may still reference the copy's Session.
+            try { afterPublish?.(false) } catch (notifyError) {
+              warn('ds-bot: notifying an unconfirmed copy publication failed: %s', notifyError)
+            }
+          }
+        }
         await unlink(temp).catch(() => {})
         throw error
       }

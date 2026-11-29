@@ -185,7 +185,7 @@ test('Usage resolves live Bot glyphs and passes the catalogue look for a deleted
   }
   const current = markFor(live.id)
   assert.equal(current.props.look, undefined)
-  assert.equal(shapeOfMark(current), defaultShape(live.id))
+  assert.equal(shapeOfMark(current), 'frog')
   const fallback = markFor(deleted.id)
   assert.equal(fallback.props.look?.shape, defaultShape(deleted.id))
   assert.equal(shapeOfMark(fallback), defaultShape(deleted.id))

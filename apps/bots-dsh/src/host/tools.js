@@ -1,5 +1,6 @@
 // Team tools: the roster, bot-to-bot messages, group chat settings and posts, and the
 // question and view cards. Group rounds and reading chats are in groups.js.
+import { SCHEDULE_TARGET_REFUSAL } from '../shared/tool-policy-copy.js'
 import { SKILL_TOOL, skillTool } from './skill-library-call.js'
 import { randomUUID } from 'node:crypto'
 import { createEditInput } from './image-input.js'
@@ -94,7 +95,7 @@ const GOAL_REFUSAL = 'A group Session does not run /goal: set the group\'s goal 
 // DSH 0.2.2's schedule tools can deliver to a new Session, which is outside the team and
 // has no Bot; a Bot's tasks deliver to its own chat, which Omni moves on with each part.
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
+
 const MODE_PARAM = {
   type: 'string',
   enum: ROOM_MODES,
@@ -117,8 +118,8 @@ const DENY_TOOLS_PARAM = {
     + '(for example omni_send, bash, write): a hard read-only list enforced on every Session '
     + 'of the Bot, not an instruction. '
     + 'A name this DSH does not serve refuses the save. '
-    + 'Any non-empty list also denies schedule_create and schedule_edit, whose fresh-Session '
-    + 'targets no Bot lineage could bind. '
+    + 'List schedule_create or schedule_edit to deny that tool explicitly. '
+    + 'Managed Bots can schedule only for this_session when the host verifies the Session belongs to the Bot. '
     + 'An existing Bot\'s list changes only through the user\'s settings: no Bot can set or clear '
     + 'its own, and no Main Bot can set it for another Bot.',
 }
@@ -147,7 +148,8 @@ export function install(rt) {
   // Only the Bot's own chat and its group Sessions take the role mask and guard.
   // Genie itself refuses calls from task runs, subagents and fresh schedule Sessions.
   const roleBotOf = id => (rt.chatOwners?.has(id) || rt.groupOwners?.has(id) ? rt.botOf(rt.selfOf(id)) : undefined)
-  const withheldRoleTools = bot => (genieDetached(bot, state.prefs) ? BUILTIN_ROLES.genie.tools : [])
+  const withheldRoleTools = bot => rt.roleRegistry?.toolsWithheldFrom(bot)
+    ?? (genieDetached(bot, state.prefs) ? BUILTIN_ROLES.genie.tools : [])
   const callerRoom = (exec) => {
     const roomId = rt.groupOwners.get(exec.agent?.id)?.roomId
     return roomId ? { fromRoomId: roomId } : {}
@@ -1512,6 +1514,7 @@ export function install(rt) {
   // goal is the group's own. The restricts are kept with the Session's scope, so they
   // lift with it. A native DSH Bot keeps DSH's own question and goal tools.
   const nativeDshSession = id => rt.botOf(rt.selfOf(id))?.kind === 'dsh'
+  rt.nativeDshScheduleSession = nativeDshSession
   const hideBotUnusedTools = (agent) => {
     shareBotTools(agent)
     const id = agent?.session?.id
@@ -1561,7 +1564,10 @@ export function install(rt) {
     if (!rt.isBotSession(exec.agent?.id) || nativeDshSession(exec.agent?.id)) return undefined
     if (exec.name === BLOCKING_QUESTION_TOOL) return `Bots cannot use ${BLOCKING_QUESTION_TOOL}. Ask with ask_user in your own chat, or ask in your reply.`
     const bot = roleBotOf(exec.agent?.id)
-    if (withheldRoleTools(bot).includes(exec.name)) return `${bot.name} does not have the ${exec.name} tool: its Genie role is off.`
+    if (withheldRoleTools(bot).includes(exec.name)) {
+      const role = BUILTIN_ROLES.genie.tools.includes(exec.name) ? 'Genie role' : 'role'
+      return `${bot?.name ?? 'This Bot'} does not have the ${exec.name} tool: its ${role} is off.`
+    }
     const target = exec.arguments?.target
     return SCHEDULE_TARGET_TOOLS.includes(exec.name) && target !== undefined && target !== 'this_session' ? SCHEDULE_TARGET_REFUSAL : undefined
   })

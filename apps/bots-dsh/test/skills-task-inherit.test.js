@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -50,7 +50,7 @@ async function until(observe, label) {
   assert.fail(label)
 }
 
-async function fixture(t, { program = false, depth, respond, reopen } = {}) {
+async function fixture(t, { program = false, depth, respond, reopen, roster = {} } = {}) {
   if (!reopen) t.mock.method(globalThis, 'fetch', () => { throw new Error('Network unavailable in fixture') })
   const home = reopen ?? mkdtempSync(join(tmpdir(), 'skills-worker-'))
   const root = new Context()
@@ -68,6 +68,7 @@ async function fixture(t, { program = false, depth, respond, reopen } = {}) {
       admin: botA, members: [botA, botB], sessions: { [botA]: 'fixture-member' }, log: [], seq: 0 } },
     exchanges: [], exchangeTurns: {}, questions: {}, capabilities: { items: {} },
     prefs: { backgroundModel: ref },
+    ...roster,
   }))
   const requests = []
   let nextCall = 0
@@ -211,6 +212,71 @@ async function fixture(t, { program = false, depth, respond, reopen } = {}) {
   }
 }
 
+// Strict writers publish with renameSync and then sync the directory.
+async function checkStrictPublication(t, f, task, original) {
+  const path = join(f.home, 'state.json')
+  // The Windows writer returns after rename without opening the directory for sync.
+  if (process.platform === 'win32') {
+    assert.equal(await f.team.save({ required: true }), true)
+    assert.deepEqual(JSON.parse(readFileSync(path)).tasks[task.id].skills, original)
+    assert.equal(f.team.teamCurrent(), true)
+    f.team.reapplyToolMasks()
+    assert.equal(f.team.skillCalls.load(task.id, marker.name)?.text, marker.content)
+    return
+  }
+  const renameSync = fs.renameSync
+  const rename = fsp.rename
+  const open = fsp.open
+  const published = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let renamed = 0
+  let asyncRenamed = 0
+  let paused = false
+  const before = statSync(path).ino
+  const spies = [
+    t.mock.method(fs, 'renameSync', (from, to, ...rest) => {
+      const result = renameSync(from, to, ...rest)
+      if (to === path) renamed++
+      return result
+    }),
+    t.mock.method(fsp, 'rename', async (from, to, ...rest) => {
+      if (to === path) asyncRenamed++
+      return rename(from, to, ...rest)
+    }),
+    t.mock.method(fsp, 'open', async (target, flags, ...rest) => {
+      const handle = await open(target, flags, ...rest)
+      if (target === f.home && flags === 'r' && !paused && renamed === 1) {
+        paused = true
+        const sync = handle.sync.bind(handle)
+        handle.sync = async () => {
+          await sync()
+          published.resolve(true)
+          await release.promise
+        }
+      }
+      return handle
+    }),
+  ]
+  syncBuiltinESMExports()
+  const saving = f.team.save({ required: true })
+  try {
+    const observed = await Promise.race([published.promise, saving.then(() => false)])
+    assert.equal(observed, true, 'fixture paused after the directory sync that follows publication')
+    assert.equal(renamed, 1, 'published once with the strict writer')
+    assert.equal(asyncRenamed, 0)
+    assert.notEqual(statSync(path).ino, before, 'the published file replaced the old one')
+    assert.deepEqual(JSON.parse(readFileSync(path)).tasks[task.id].skills, original, 'the original snapshot is on disk')
+    assert.equal(f.team.teamCurrent(), true, 'owned state publication stays current before the save returns')
+    f.team.reapplyToolMasks()
+    assert.equal(f.team.skillCalls.load(task.id, marker.name)?.text, marker.content)
+  } finally {
+    release.resolve()
+    for (const spy of spies) spy.mock.restore()
+    syncBuiltinESMExports()
+    await saving
+  }
+}
+
 async function checkPublication(t, f, task) {
   const path = join(f.home, 'state.json')
   const rename = fsp.rename
@@ -344,12 +410,22 @@ test('2083 verified opener and group member bind a snapshot while attribution ca
   assert.ok(!unrelated.session.deriveMessages().some(row => textOf(row).includes('The skill manual-one is not active')))
 })
 
-test('2083 removals, downgrades and edits keep the original snapshot and cannot revive its eligibility', async t => {
-  const f = await fixture(t)
+async function checkSkillSnapshot(t, roster, checkWrite) {
+  const f = await fixture(t, { roster })
+  const assertWriter = () => {
+    const state = JSON.parse(readFileSync(join(f.home, 'state.json')))
+    if (roster.version === 4) assert.ok(state.stateActivations?.length)
+    else {
+      assert.equal(state.stateActivations, undefined)
+      assert.notEqual(state.positions, 1)
+    }
+  }
+  assertWriter()
   const a = await f.start(f.a)
   const original = structuredClone(f.team.state.tasks[a.id].skills)
   assert.deepEqual(original.map(pin => pin.name), [marker.name, manual.name])
-  await checkPublication(t, f, a)
+  assertWriter()
+  await checkWrite(t, f, a, original)
   const assignment = { id: botA, name: marker.name, mode: 'automatic' }
   await f.owner('bot-skill-remove', assignment)
   await f.owner('bot-skill-add', assignment)
@@ -373,6 +449,7 @@ test('2083 removals, downgrades and edits keep the original snapshot and cannot 
   assert.equal(f.team.skillCalls.load(newer.id, late.name), undefined, 'restoring the old hash cannot revive it')
   await f.owner('bot-skill-mode', assignment)
   await f.reload()
+  assertWriter()
   assert.deepEqual(f.team.state.tasks[a.id].skills, original)
   assert.equal(f.team.skillCalls.catalog(a.id).text, '')
   assert.equal(f.team.skillCalls.catalog(newer.id).text, '')
@@ -388,7 +465,12 @@ test('2083 removals, downgrades and edits keep the original snapshot and cannot 
   latest.followup(prompt('/manual-one'))
   await latest.whenIdle()
   assert.ok(f.requests.some(request => request.sessionId === latest.id && sentText(request).includes(manual.content)))
-})
+}
+
+test('2083 removals, downgrades and edits keep the original snapshot and cannot revive its eligibility', t =>
+  checkSkillSnapshot(t, { mainBotIds: [] }, checkPublication))
+test('2083 strict publication preserves the skill snapshot through downgrade, edit and reload', t =>
+  checkSkillSnapshot(t, { version: 4, stateActivations: ['w1-registry-pin-v1'] }, checkStrictPublication))
 
 test('2083 inherited delivery uses the merged review decision and a later authorized reconfirmation', async t => {
   const f = await fixture(t)

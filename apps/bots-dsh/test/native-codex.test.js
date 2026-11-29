@@ -1,10 +1,11 @@
 // #1564 PR B: the native-tools switch on Codex, bound to the agent a Bot runs on.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { failStatePublication } from './fixtures/state-write-fault.mjs'
 import { format } from 'node:util'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
@@ -209,19 +210,17 @@ test('S3 a failed ON leaves no key; a failed OFF restores every field it cleared
     omp,
   }))
   const h = await open()
-  const blocker = join(home, 'state.json.' + process.pid + '.tmp')
-  mkdirSync(blocker)
-  const failedOn = await h.call('update-bot', { id: 'a', nativeTools: true })
+  const failUpdate = payload => failStatePublication(t, join(home, 'state.json'), () => h.call('update-bot', payload))
+  const failedOn = await failUpdate({ id: 'a', nativeTools: true })
   assert.equal(failedOn.ok, false, JSON.stringify(failedOn))
   assert.deepEqual(fields(h.rt.botOf('a')), NONE)
   assert.deepEqual(fields(h.stored().bots.a), NONE)
   for (const [id, before] of [['b', [true, CODEX, undefined]], ['omp', [true, OMP, OMP]]]) {
-    const failedOff = await h.call('update-bot', { id, nativeTools: false })
+    const failedOff = await failUpdate({ id, nativeTools: false })
     assert.equal(failedOff.ok, false, JSON.stringify(failedOff))
     assert.deepEqual(fields(h.rt.botOf(id)), before, id)
     assert.deepEqual(fields(h.stored().bots[id]), before, id)
   }
-  rmSync(blocker, { recursive: true })
   // OFF clears all three before its save, so a refused save cannot leave a half-cleared Bot.
   const normalSave = h.rt.save
   const seen = []

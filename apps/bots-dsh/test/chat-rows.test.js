@@ -137,7 +137,7 @@ test('archived chat marks resolve live identities and keep the catalogue look fo
     return node.type?.name === 'BotMark' ? [node] : marks(node.children)
   }
   for (const [byId, shape] of [
-    [{ b: { id: 'b', name: 'Fixture', role: 'Solver', avatar: { shape: 'frog' } } }, defaultShape('b')],
+    [{ b: { id: 'b', name: 'Fixture', role: 'Solver', avatar: { shape: 'frog' } } }, 'frog'],
     [{ b: { id: 'b', name: 'Fixture', role: 'Solver', reviewerId: 'r', avatar: { shape: 'frog' } } }, 'frog'],
     [{}, defaultShape('b')],
   ]) {

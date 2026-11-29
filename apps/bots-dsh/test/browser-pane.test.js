@@ -25,7 +25,7 @@ test('the browser tab strip and empty view draw the owner character and stored c
       useBrowserPages: select => select({}),
     })
     const [strip, view] = ['PanelStrip', 'BrowserView'].map(name => nodes(tree).find(node => node.type?.name === name))
-    const shape = reviewerId ? 'frog' : defaultShape(bot.id)
+    const shape = bot.avatar?.shape ?? defaultShape(bot.id)
     for (const [surface, className] of [[strip, 'bt-ptab bt-ptab-bot'], [view, 'bt-browser-empty']]) {
       const subject = nodes(surface.type(surface.props)).find(node => node.props.className === className)
       const mark = subject.props.children.find(node => node?.type?.name === 'BotMark')

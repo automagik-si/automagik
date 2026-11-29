@@ -23,7 +23,7 @@ import {
 } from './solver-draft.js'
 import { CHOOSE_DIFFERENT, chosenIdentityOf } from '../shared/solver-model.js'
 import { REVIEW_GUARD_COPY, reviewGuardReach } from '../shared/review-guard.js'
-import { DEFAULT_COLORS, DEFAULT_SHAPES, SOLVER_SHAPES } from './characters.js'
+import { DEFAULT_COLORS, DEFAULT_SHAPES, PICKER_SHAPES } from './characters.js'
 
 addStrings(nativeToolsZh)
 
@@ -154,10 +154,10 @@ export function NewSolver({ roster, actions, brief = '', sectionId = null, onBac
     h('div', { className: 'bt-create-body' },
       h('div', { className: 'bt-create-card' },
         h('div', { className: 'bt-create-preview' },
-          h('span', { className: 'bt-create-pop' }, h(BotMark, { look, bot: { id: 'new-solver' }, size: 88, live: true, gaze: true, pokeable: true })),
+          h('span', { className: 'bt-create-pop' }, h(BotMark, { look, bot: { id: 'new-solver' }, size: 88, fit: true, live: true, gaze: true, pokeable: true })),
           h('span', { className: 'bt-create-name' }, finalName)),
         h('div', { className: 'bt-create-looks' }, h(CharacterGrid, {
-          look, shapes: SOLVER_SHAPES,
+          look, shapes: PICKER_SHAPES,
           onShape: shape => setLook(current => ({ ...current, shape })),
           onColor: color => setLook(current => ({ ...current, color })),
         })),
