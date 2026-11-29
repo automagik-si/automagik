@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
@@ -265,16 +264,22 @@ test('a request with an id in a group calls the member once', async (t) => {
   assert.equal(posts, 1)
 })
 
-test('a request that was in the air when DS Bot stopped is not sent again', async (t) => {
+test('a request that was in the air when DS Bot stopped is not sent again', { timeout: 5000 }, async (t) => {
   const home = tempHome()
   const first = await boot(home, team())
   // The delivery hangs, as it would when DS Bot stops in the middle of it.
-  first.ctx.sessions.flush = async () => new Promise(() => {})
+  const deliveryStarted = Promise.withResolvers()
+  first.ctx.sessions.flush = () => {
+    deliveryStarted.resolve()
+    return new Promise(() => {})
+  }
   const inFlight = first.tool('message_bot', { to: 'Writer', message: 'do the thing', request_id: 'r-1' }, 'a')
-  inFlight.catch(() => {})
-  for (let count = 0; count < 200 && Object.keys(first.rt.state.requests).length === 0; count += 1) await delay(10)
-  assert.equal(Object.keys(first.rt.state.requests).length, 1)
-  assert.equal(Object.values(first.rt.state.requests)[0].outcome, 'pending')
+  await Promise.race([deliveryStarted.promise, inFlight.then(() => assert.fail('delivery completed before the fixture paused it'))])
+  const pending = Object.values(first.rt.state.requests)
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].outcome, 'pending')
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.deepEqual(Object.values(saved.requests), pending)
   await first.stop()
 
   const again = await boot(home)
@@ -282,6 +287,49 @@ test('a request that was in the air when DS Bot stopped is not sent again', asyn
   // The outcome of that admission is not known, so it is not sent again.
   await assert.rejects(again.tool('message_bot', { to: 'Writer', message: 'do the thing', request_id: 'r-1' }, 'a'), /outcome of request_id "r-1" is not known/)
   assert.equal(freshSends(again.agentOf('b')).length, 0)
+})
+
+for (const version of [2, 4]) test(`stopping during request admission delivers at most once (format ${version} seed)`, { timeout: 5000 }, async t => {
+  const home = tempHome()
+  t.after(() => cleanup(home))
+  const seed = { ...team(), version }
+  if (version === 4) seed.stateActivations = ['w1-registry-pin-v1']
+  const first = await boot(home, seed)
+  const admission = Promise.withResolvers()
+  const save = first.rt.save
+  let firstDeliveries = 0
+  first.rt.save = (...args) => {
+    const write = save(...args)
+    if (Object.values(first.rt.state.requests).some(record => record.outcome === 'pending')) admission.resolve()
+    return write
+  }
+  first.ctx.sessions.flush = () => {
+    firstDeliveries++
+    admission.resolve()
+    return new Promise(() => {})
+  }
+  const args = { to: 'Writer', message: 'do the thing', request_id: 'r-1' }
+  const attempt = first.tool('message_bot', args, 'a')
+  let firstAnswer = 'pending'
+  attempt.then(() => { firstAnswer = 'resolved' }, () => { firstAnswer = 'rejected' })
+  await Promise.race([admission.promise, attempt.then(() => assert.fail('request finished before shutdown'))])
+  await first.stop()
+  const next = await boot(home)
+  try {
+    const saved = Object.values(next.rt.state.requests)
+    const retry = next.tool('message_bot', args, 'a')
+    if (firstDeliveries || saved.some(record => record.outcome === 'pending')) {
+      await assert.rejects(retry, /outcome of request_id "r-1" is not known/)
+    } else {
+      // Nothing went out and no receipt was kept: the first caller was told it failed.
+      assert.equal(firstAnswer, 'rejected')
+      await retry
+      assert.equal(freshSends(next.agentOf('b')).length, 1)
+    }
+    assert.ok(firstDeliveries + freshSends(next.agentOf('b')).length <= 1)
+  } finally {
+    await next.stop()
+  }
 })
 
 test('a name whose receipt is no longer kept is not used again', async (t) => {

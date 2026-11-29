@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -585,8 +587,11 @@ async function loadSettings() {
     const tree = render('form', () => module.exports.BotSettingsForm({ bot: BOT, roster, actions, run }))
     const packages = findNode(tree, node => node.type?.name === 'RolePackagesCard')
     const card = packages && render('roles', () => packages.type(packages.props))
-    const picker = findNode(tree, node => node.type?.name === 'Segmented' && node.props.label === 'Role')
-    return { card, picker }
+    const stack = findNode(tree, node => node.type?.name === 'StackedRolePicker')
+    const picker = stack && render('picker', () => stack.type(stack.props))
+    const attached = findNode(tree, node => node.type?.name === 'PackageAttachmentCard'
+      || (node.type?.name === 'Card' && node.props.title === 'Role'))
+    return { card, picker, attached }
   }
 }
 
@@ -630,8 +635,17 @@ test('mounted settings discover a missing catalog once, preserve the picker, and
   assert.equal((await f.disk()).revision, revision)
   const settled = settings(roster, actions, run)
   assert.equal(settled.card, null)
-  const picker = value => Array.from(value.props.children, button => [button.props.children[0], button.props['aria-pressed'], button.props.disabled])
+  const picker = value => Array.from(value.props.children, row => {
+    const [button] = row.props.children
+    return [button.props.children[0], button.props['aria-label'], button.props.disabled, row.props.hint]
+  })
+  assert.deepEqual(picker(first.picker), [
+    ['Orchestrator', 'Attach Orchestrator', false, undefined],
+    ['Genie', 'Attach Genie', true, 'Genie can be given to another Bot after the next Genie update.'],
+  ])
   assert.deepEqual(picker(settled.picker), picker(first.picker))
+  assert.equal(first.attached, undefined)
+  assert.equal(settled.attached, undefined)
   assert.deepEqual(ownerCalls, ['role-catalog'])
   assert.deepEqual(f.fetches, [INDEX])
 })
@@ -753,12 +767,21 @@ test('checks authority, raw slot and write success in the serialized attach edit
   refused(await attachTo(f), /does not hold the Bot team/)
   f.rt.holdsLock = holdsLock
   const before = await fs.readFile(f.statePath, 'utf8')
-  const temp = `${f.statePath}.${process.pid}.tmp`
-  await fs.mkdir(temp)
+  const write = fsPromises.writeFile
+  const statePath = f.statePath
+  const fault = t.mock.method(fsPromises, 'writeFile', (file, ...args) => {
+    if (String(file).startsWith(statePath + '.') && String(file).endsWith('.tmp')) {
+      throw Object.assign(new Error('fixture roster temp write failure'), { code: 'EIO' })
+    }
+    return write(file, ...args)
+  })
+  syncBuiltinESMExports()
+  const restore = () => { fault.mock.restore(); syncBuiltinESMExports() }
+  t.after(restore)
   assert.equal((await attachTo(f)).ok, false)
   assert.equal(Object.hasOwn(f.rt.state.bots[BOT.id], 'roles'), false)
   assert.equal(await fs.readFile(f.statePath, 'utf8'), before)
-  await fs.rm(temp, { recursive: true })
+  restore()
   await detachFrom(f, genie.id)
   assert.equal((await attachTo(f, genie.id)).ok, true)
   refused(await attachTo(f, genie.id, 'genie'), /Detach Sample role first/)
@@ -1062,7 +1085,8 @@ test('the real Apps and Bot settings surfaces complete the package flow through 
   const settings = () => surfaces.settings({ roster, bot: roster.bots.find(bot => bot.id === BOT.id), actions,
     run: work => { pending.push(work); return work } })
   const first = app()
-  assert.equal(first.roles, undefined, 'discovery starts before the Roles section has rows')
+  assert.match(surfaceText(first.roles), /Orchestrator/)
+  assert.doesNotMatch(surfaceText(first.roles), /Sample role|Community fixture/, 'discovery is still pending for catalog roles')
   await Promise.all(pending.splice(0))
   assert.deepEqual(posted, [['role-catalog', undefined]])
   const open = name => findNode(app().roles, node => node.props?.className === 'bt-app-main'
@@ -1085,8 +1109,8 @@ test('the real Apps and Bot settings surfaces complete the package flow through 
   await install()
   assert.equal(posted.at(-1)[0], 'role-install')
   assert.ok(findNode(app().page, node => node.props?.role === 'status' && surfaceText(node).includes('futureField')))
-  const picker = findNode(settings().form, node => node.props?.role === 'group' && node.props['aria-label'] === 'Role')
-  surfaceButton(picker, 'Sample role').props.onClick()
+  const picker = findNode(settings().form, node => node.type?.name === 'StackedRolePicker')
+  surfaceButton(picker.type(picker.props), 'Sample role').props.onClick()
   await Promise.all(pending.splice(0))
   assert.deepEqual(posted.at(-1), ['role-attach', { id: BOT.id, role: ID }])
   const attached = settings()
@@ -1103,7 +1127,7 @@ test('the real Apps and Bot settings surfaces complete the package flow through 
   assert.equal(surfaceButton(app().roles, 'Uninstall').props.disabled, true)
   surfaceButton(attached.card, 'Detach').props.onClick()
   await Promise.all(pending.splice(0))
-  assert.deepEqual(posted.at(-1), ['role-detach', { id: BOT.id }])
+  assert.deepEqual(posted.at(-1), ['role-detach', { id: BOT.id, role: ID }])
   assert.equal(settings().card, undefined)
   await surfaceButton(app().roles, 'Uninstall').props.onClick()
   assert.equal(posted.at(-1)[0], 'role-uninstall')
@@ -1475,7 +1499,8 @@ test('D2S the Solver card keeps recovery usable pending verification and shows t
   const app = roster => surfaces.app({ roster, actions })
   const before = (await f.call('state')).value
   assert.equal(before.roleDetails.solver.installed.sha256, undefined)
-  findNode(app(before).roles, node => node.props?.className === 'bt-app-main').props.onClick()
+  findNode(app(before).roles, node => node.props?.className === 'bt-app-main'
+    && /^solver\b/i.test(surfaceText(node).trim())).props.onClick()
   let recovery
   assert.doesNotThrow(() => { recovery = app(before).roles })
   assert.match(surfaceText(recovery), /Installed SHA-256\s+Details unavailable/)
@@ -1985,6 +2010,51 @@ test('D2S Details sends None for an unpinned waiter, including with roles turned
   })
 })
 
+test('D2S canceling a Solver wait from Settings keeps every saved role pin', async t => {
+  const voice = { id: 'voice-mouth', version: VERSION, attachedAt: '2026-11-20', grants: ['audio-out'] }
+  const guide = { id: 'guide', source: 'registry', version: VERSION, attachedAt: '2026-11-21', grants: ['task-start'] }
+  const surfaces = await mountRoleSurfaces()
+  for (const roles of [true, false]) {
+    for (const pins of [[voice], [guide], [voice, guide], [guide, voice]]) {
+      await t.test(`roles=${roles}, ${pins.map(pin => pin.id).join(' + ')}`, async t => {
+        const activations = [activationIds.registry, ...(pins.length > 1 ? [activationIds.stack] : [])]
+        const waiter = { ...BOT, roles: pins, waitingRole: waitFor(BOT.instructions, BOT.role) }
+        const f = await fixture(t, { offline: true, roleDeps: {}, extra: {
+          ...(pins.includes(guide) ? { version: 4, stateActivations: activations } : { version: 2 }),
+          bots: { [BOT.id]: waiter }, prefs: { roles },
+        } })
+        f.rt.hooks.role({ id: guide.id, name: 'Guide', capabilities: ['task-start'] })
+        const roster = (await f.call('state')).value
+        const shown = roster.bots.find(bot => bot.id === BOT.id)
+        assert.equal(shown.canCancelSolverWait, true)
+        assert.deepEqual(shown.roles, pins)
+        const posted = []
+        const operations = []
+        const actions = teamActions({ after: work => work, async call(endpoint, payload) {
+          posted.push([endpoint, payload])
+          const reply = await f.call(endpoint, payload)
+          assert.equal(reply.ok, true, reply.error?.message)
+          return reply.value
+        } })
+        actions.roleCatalog = undefined
+        actions.refreshModels = undefined
+        const { form } = surfaces.settings({ roster, bot: shown, actions, run: work => operations.push(work) })
+        surfaceButton(form, 'None').props.onClick()
+        await Promise.all(operations)
+        assert.deepEqual(posted, [['role-detach', { id: BOT.id, role: 'solver' }]])
+        const stored = (await f.disk()).bots[BOT.id]
+        assert.equal(stored.waitingRole, undefined)
+        assert.equal(stored.instructions, BOT.instructions)
+        assert.deepEqual(stored.roles, pins)
+        const refreshed = (await f.call('state')).value
+        assert.equal(refreshed.bots.find(bot => bot.id === BOT.id).canCancelSolverWait, undefined)
+        for (const pin of pins) assert.deepEqual(refreshed.roleRuntimeByRole[BOT.id][pin.id].pin,
+          roster.roleRuntimeByRole[BOT.id][pin.id].pin)
+      })
+    }
+  }
+})
+
 test('D2 manual attachment preserves an edit already present at Phase B', async t => {
   const f = await catalogSolverFixture(t)
   await officialSolver(f)
@@ -2026,6 +2096,7 @@ test('D2 the settler finishes a waiting Solver in one pass and rechecks a stale 
 test('ordinary duplicate and reload preserve the activated source and sticky roster stamp', async t => {
   const f = await fixture(t, { roleDeps: {} })
   const def = { id: 'operator', name: 'Operator', tools: [], capabilities: [] }
+  const loaded = await f.disk()
   f.rt.hooks.role(def)
   assert.equal((await attachTo(f, BOT.id, def.id)).ok, true)
   const activated = await f.disk()
@@ -2033,7 +2104,7 @@ test('ordinary duplicate and reload preserve the activated source and sticky ros
   assert.equal(duplicate.ok, true, JSON.stringify(duplicate))
   const saved = await f.disk()
   assert.equal(saved.version, 4)
-  assert.deepEqual(saved.stateActivations, ['w1-registry-pin-v1'])
+  assert.deepEqual(saved.stateActivations, [...(loaded.stateActivations ?? []), activationIds.registry].sort())
   assert.deepEqual(saved.bots[BOT.id].roles, activated.bots[BOT.id].roles)
   assert.equal(saved.bots[duplicate.value.id].roles, undefined)
   await f.close()
@@ -2054,15 +2125,17 @@ for (const format of [2, 3]) {
     for (const name of [ID, id]) assert.equal((await f.install({ id: name })).ok, true)
     await f.rt.attachRole(BOT.id, ID)
     const before = await fs.readFile(f.statePath)
-    assert.equal(JSON.parse(before).version, format)
+    const loaded = JSON.parse(before)
+    assert.equal(loaded.version, loaded.positions === 1 ? format + 2 : format)
+    const expected = [...(loaded.stateActivations ?? []), activationIds.stack].sort()
     await f.rt.attachRole(BOT.id, id)
     const stacked = await f.disk()
     assert.equal(stacked.version, format + 2)
-    assert.deepEqual(stacked.stateActivations, [activationIds.stack])
+    assert.deepEqual(stacked.stateActivations, expected)
     assert.deepEqual(stacked.bots[BOT.id].roles.map(pin => pin.id), [ID, id])
     assert.deepEqual(await fs.readFile(f.statePath + '.pre-roles-' + SHA256(before)), before)
     await f.rt.detachRole(BOT.id, id)
-    assert.deepEqual((await f.disk()).stateActivations, [activationIds.stack])
+    assert.deepEqual((await f.disk()).stateActivations, expected)
     assert.equal((await f.disk()).version, format + 2)
   })
 }

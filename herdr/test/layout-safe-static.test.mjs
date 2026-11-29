@@ -159,6 +159,8 @@ export const ALLOWLIST = [
     "the private watcher result under <app home>/automagik-herdr/locks, once both ends open it"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(old)", 1,
     "an expired Markdown file in the worker's reports directory, outside mods/ and layouts/"],
+  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "renameSync(file, aside)", 1,
+    "quarantine watch.json beside itself in am's checked state folder, outside mods/ and layouts/"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(temp)", 1,
     "the temporary project marker in am's checked projects directory, outside mods/ and layouts/"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(path)", 6,

@@ -24,13 +24,14 @@
 // `schedule_create` and `schedule_edit`: their `new` and `new_once` targets open a Session
 // that is neither a subagent child nor a task record, so no lineage would bind the
 // restriction to it (#584).
+import { POLICY_UNAVAILABLE_TEXT } from '../shared/tool-policy-copy.js'
 import { isComputerTool } from './computer/catalog.js'
 import { changesWorkingFolder } from './folders.js'
 import { refusal } from './refusal.js'
 import { teamToolOf } from './approvals.js'
 import { solverTracked } from './solver-progress.js'
 import { WHY_EN } from './stops.js'
-import { actualSolver, POLICY_UNAVAILABLE_TEXT, solverCallId } from './review-guard.js'
+import { actualSolver, solverCallId } from './review-guard.js'
 import { solverReadPolicy } from './solver-confine.js'
 
 /** The most names one Bot may deny. */
@@ -47,6 +48,24 @@ const RETRY_TRIES = 15
 // every terminal tool the profile offers now or adds later.
 const SHELL_NAMES = new Set(['bash', 'pwsh', 'powershell'])
 const SHELL_PREFIXES = ['terminal_', 'user_terminal_']
+
+export function sessionOwnerClaims(rt, id) {
+  const direct = rt.botOf(id)
+  const self = rt.selfOf?.(id)
+  const taskOwner = rt.state?.tasks?.[id]?.from
+  const scheduledOwner = rt.scheduledNativeOwner?.(id)
+  const past = rt.pastOwners?.get(id)
+  const claims = [direct?.id, self, taskOwner, scheduledOwner, past?.botId]
+  return { direct, self, taskOwner, scheduledOwner, past,
+    conflict: new Set(claims.filter(claim => claim !== undefined)).size > 1 }
+}
+
+export function isTerminalToolName(name) {
+  if (typeof name !== 'string') return false
+  const leaf = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name
+  return SHELL_NAMES.has(leaf) || SHELL_PREFIXES.some(prefix => name.startsWith(prefix) || leaf.startsWith(prefix))
+}
+
 // Tools that start a worker, spawn a program from outside the tool surface, or approve a
 // local agent CLI's command. They are scope-local, so the executor guard is what refuses
 // them; the restriction only hides the ones the registry lets it name.
@@ -88,9 +107,7 @@ export function reachesShell(name, definition) {
   if (typeof name !== 'string' || name === '') return false
   // An MCP tool is `mcp__<server>__<tool>`; a server may alias a shell tool under its own
   // prefix, so the last segment is checked too.
-  const leaf = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name
-  if (SHELL_NAMES.has(name) || SHELL_NAMES.has(leaf)) return rememberShell(definition, true)
-  if (SHELL_PREFIXES.some(prefix => name.startsWith(prefix) || leaf.startsWith(prefix))) return rememberShell(definition, true)
+  if (isTerminalToolName(name)) return rememberShell(definition, true)
   if (isComputerTool(name)) return rememberShell(definition, true)
   // A definition already known to run a shell, registered under one more name.
   if (shellDefinitions.has(definition) || shellExecutes.has(definition?.execute)) return true
@@ -231,12 +248,13 @@ export function install(rt) {
 
   const same = (left, right) => left.length === right.length && left.every((name, index) => name === right[index])
 
-  // The names this Bot's sessions must not get now: the user's list, the schedule tools a
-  // restricted Bot loses, and every shell tool and launcher when the Bot has no shell.
+  // Resolve explicit denials and the tools blocked by the Bot’s capabilities.
   // Shell tools are found from the Session's own surface, so a renamed copy is named too.
   const deniedNames = (bot, agent) => {
     const names = new Set(Array.isArray(bot?.denyTools) ? bot.denyTools : [])
-    if (isRestricted(bot)) for (const name of SCHEDULE_TOOLS) names.add(name)
+    if (isRestricted(bot) && (bot?.kind === 'dsh' || rt.multiuserHold?.())) {
+      for (const name of SCHEDULE_TOOLS) names.add(name)
+    }
     if (noShell(bot)) {
       for (const name of SHELL_LAUNCHERS) names.add(name)
       for (const name of shellNamesOf(agent, bot)) names.add(name)
@@ -357,15 +375,15 @@ export function install(rt) {
 
   // ACP supplies only the Session ID. Both entry points must see the registered
   // lineage as well as any stored header or explicitly supplied live Session.
-  const provenanceOf = (id, agent) => {
+  const provenanceOf = (id, agent, durable) => {
     const registered = ctx.get?.('agents')?.get?.(id)
     const stored = ctx.sessions?.get?.(id)
     if (registered !== undefined && (registered?.id !== id || registered.session?.id !== id)) return null
     if ((agent?.id !== undefined && agent.id !== id) || (agent?.session?.id !== undefined && agent.session.id !== id)
       || (stored?.id !== undefined && stored.id !== id)) return null
     const registeredHeader = registered?.session?.header
-    const storedHeader = stored?.header
-    const headers = [registeredHeader, storedHeader, agent?.session?.header].filter(header => header !== undefined)
+    const storedHeader = stored?.header ?? durable?.get(id)
+    const headers = [registeredHeader, storedHeader, agent?.session?.header, durable?.get(id)].filter(header => header !== undefined)
     const [first] = headers
     if (headers.some(header => !header || typeof header !== 'object' || Array.isArray(header)
       || header.id !== id || header.origin !== first.origin || header.parentSession !== first.parentSession
@@ -378,7 +396,7 @@ export function install(rt) {
     return first
   }
 
-  const solverPolicyOf = (sessionId, agent) => {
+  const resolveSessionPolicy = (sessionId, agent, solverOnly, durable) => {
     const unavailable = { state: 'unavailable' }
     try {
       if (rt.teamLoaded?.() === false) return unavailable
@@ -387,7 +405,7 @@ export function install(rt) {
       for (let depth = 0; depth < 32; depth += 1) {
         if (typeof current !== 'string' || current === '' || seen.has(current)) return unavailable
         seen.add(current)
-        const header = provenanceOf(current, depth === 0 ? agent : undefined)
+        const header = provenanceOf(current, depth === 0 ? agent : undefined, durable)
         if (header === null) return unavailable
         const child = header?.origin === 'subagent'
         if (child) {
@@ -395,15 +413,19 @@ export function install(rt) {
             || (header.delegationDepth !== undefined && (!Number.isSafeInteger(header.delegationDepth) || header.delegationDepth < 1))) return unavailable
         } else if (header && (header.origin !== undefined
           || (header.delegationDepth !== undefined && header.delegationDepth !== 0))) return unavailable
-        const scheduled = rt.scheduledNativeOwner?.(current) !== undefined
-        const past = rt.pastOwners?.get(current)
+        const { direct, self, taskOwner, scheduledOwner, past, conflict } = sessionOwnerClaims(rt, current)
+        const scheduled = scheduledOwner !== undefined
         const excluded = rt.groupOwners?.has(current) || rt.roomOwners?.has(current) || past?.roomId !== undefined
           || rt.taskOwners?.has(current) || !!rt.state?.tasks?.[current]
-        const direct = rt.botOf(current)
-        const owner = rt.selfOf(current) ?? rt.state?.tasks?.[current]?.from
+        const owner = self ?? taskOwner
         const bot = direct ?? (owner === undefined ? undefined : rt.botOf(owner))
+        if (!solverOnly && conflict) return { ...unavailable, conflict: true }
         if (child && (scheduled || excluded || bot !== undefined)) return unavailable
-        if (scheduled || excluded) return { state: 'none', bot, own: false }
+        if (scheduled || excluded) {
+          if (solverOnly) return { state: 'none', bot, own: false }
+          const managed = bot ?? (scheduledOwner === undefined ? undefined : rt.botOf(scheduledOwner))
+          return managed === undefined ? unavailable : { state: 'none', bot: managed, own: false }
+        }
         if (owner !== undefined && bot === undefined) return unavailable
         if (bot) {
           const own = direct === bot || rt.chatOwners?.get(current) === bot.id || past?.botId === bot.id
@@ -419,6 +441,9 @@ export function install(rt) {
     } catch {}
     return unavailable
   }
+
+  const solverPolicyOf = (sessionId, agent) => resolveSessionPolicy(sessionId, agent, true)
+  const sessionPolicyOf = (sessionId, agent, durable) => resolveSessionPolicy(sessionId, agent, false, durable)
 
   const ownChatLineage = (sessionId, agent, bot) => {
     const policy = solverPolicyOf(sessionId, agent)
@@ -583,9 +608,11 @@ export function install(rt) {
     if (name === '' || exec?.agent === undefined) return next()
     const sessionId = exec.agent.session?.id ?? exec.agent.id
     const policy = solverPolicyOf(sessionId, exec.agent)
-    if (policy.state === 'unavailable') throw refusal(POLICY_UNAVAILABLE_TEXT)
-    const bot = policy.bot
+    const livePolicy = SCHEDULE_TOOLS.includes(name) ? sessionPolicyOf(sessionId, exec.agent) : policy
+    if (policy.state === 'unavailable' || livePolicy.state === 'unavailable') throw refusal(POLICY_UNAVAILABLE_TEXT)
+    const bot = livePolicy.bot
     if (bot === undefined) return rt.inToolCall === undefined ? next() : rt.inToolCall(exec, next)
+    if (rt.omniPolicyUnavailable?.(bot.id)) throw refusal(POLICY_UNAVAILABLE_TEXT)
     const launch = taskLaunchOf(exec, bot)
     if (launch !== undefined) {
       rt.noteStop?.(launch.sessionId, { why: launch.held.why, tool: name, callId: exec.callId, text: launch.held.text }, exec.agent)
@@ -646,6 +673,7 @@ export function install(rt) {
           rt.noteStop?.(sessionId, { ...detail, mayHaveRun: name === 'acp_tool' }, exec.agent)
           throw refusal(held.text)
         }
+        if (SCHEDULE_TOOLS.includes(name)) await rt.assertScheduleToolTarget?.(exec, livePolicy)
         const observed = own ? rt.solverCall?.(bot, name, exec.arguments, definition, base) : undefined
         const nativeCall = name === 'acp_tool' ? {
           sessionId: exec.agent.session?.id, callId: exec.callId, toolCallId: exec.arguments?.id,
@@ -660,6 +688,7 @@ export function install(rt) {
           await finish?.(result)
         }
       }
+      if (SCHEDULE_TOOLS.includes(name)) await rt.assertScheduleToolTarget?.(exec, livePolicy)
       return rt.inToolCall === undefined ? next() : rt.inToolCall(exec, next)
     }
     rt.noteStop?.(exec.agent?.id ?? exec.agent?.session?.id, { why: 'tool', tool: name, callId: exec.callId }, exec.agent)
@@ -702,7 +731,10 @@ export function install(rt) {
     if (held !== undefined) return { held, sessionId: exec.agent?.id ?? exec.agent?.session?.id }
   }
 
+  rt.teamAvailable = () => rt.teamLoaded?.() !== false && rt.holdsLock?.() !== false
+    && rt.readOnly?.() === undefined && rt.teamCurrent?.() !== false
+
   // Retries stop on a Session that leaves the team, so a lift is not attempted on a gone agent.
   Object.assign(rt, { botOfSession, ownChatLineage, applyToolDeny, applyToolDenyToAgent: apply, cleanDenyTools, unknownDenyTools, assertDenyTools })
-  Object.assign(rt, { reviewGuardOfExec: heldOfExec, solverPolicyOf })
+  Object.assign(rt, { reviewGuardOfExec: heldOfExec, sessionPolicyOf, solverPolicyOf })
 }

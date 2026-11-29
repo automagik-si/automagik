@@ -5,7 +5,7 @@
 import { MACHINE_MESSAGES } from '../shared/machine-reservations.js'
 import { GUARD_GROUP_COPY, guardGroupZh } from '../shared/guard-groups.js'
 import { OWN_TOOLS_CREATE_TEXT, OWN_TOOLS_DENY_TEXT, OWN_TOOLS_MENU_HINT, OWN_TOOLS_MODEL_TEXT, OWN_TOOLS_NOTICE } from '../shared/own-tools.js'
-import { LOOK_INVALID, SOLVER_BY_PERSON, SOLVER_ONLY, SOLVER_WEARS } from '../shared/solver-looks.js'
+import { LOOK_INVALID, SOLVER_BY_PERSON, SOLVER_ONLY } from '../shared/solver-looks.js'
 
 export const NAMESPACE = 'omni-ui'
 
@@ -20,7 +20,6 @@ const ZH = {
   'Could not save the chief of staff.': '无法保存首席选择。',
   'The recovery choices changed. Choose a Bot again.': '恢复选项已更改。请重新选择一个 Bot。',
   [SOLVER_ONLY]: '只有 Solver 才能使用 Solver 角色。请选择其他角色。',
-  [SOLVER_WEARS]: 'Solver 只能使用 Solver 角色。请从这些角色中选择一个。',
   [SOLVER_BY_PERSON]: '只有本人才能把 Bot 设为 Solver。',
   [LOOK_INVALID]: '这个形象无效。请选择其他角色。',
   "Automatic": "自动",
@@ -1663,6 +1662,14 @@ const ZH = {
   'Its tools arrive with the role runtime.': '角色运行环境推出后，这些工具即可使用。',
   'Detach it from every Bot, uninstall, then install again.': '从所有 Bot 移除此角色后，卸载并重新安装。',
   'Detach': '移除角色',
+  'Add a role': '添加角色',
+  'Attach {name}': '添加 {name}',
+  'Detach {name}': '移除 {name}',
+  '{label} ({name})': '{label}（{name}）',
+  'Attach it from the Bot’s settings.': '请在 Bot 的设置中添加此角色。',
+  'Attach Genie first to keep it, or detach it before choosing another role.': '要保留 Genie，请先添加 Genie，也可以先移除 Genie，再选择其他角色。',
+  'This role cannot be attached.': '无法添加此角色。',
+  'Tool {tool} is already supplied by {name}.': '工具 {tool} 已由 {name} 提供。',
   'Missing': '缺失',
   'Version mismatch': '版本不匹配',
   'Choose None first.': '请先选择“无”。',
@@ -4218,6 +4225,7 @@ const HOST_TEMPLATES = [
   "The name {name} is reserved for the /{name} command. Choose another name.",
   { template: "{name} is held: {reason} Open it on the Skills screen and save it again.", host: ["reason"] },
   'Detach {name} first.',
+  'Tool {tool} is already supplied by {name}.',
   "{name} is already moving to a new conversation.",
   "{name} is still handing on earlier messages; try again shortly.",
   "Answer or dismiss {name}'s open card first.",

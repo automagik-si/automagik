@@ -815,17 +815,22 @@ export function install(rt) {
     return Object.values(grants).find(grant => grantRecord(grant) && normName(grant.name) === wanted)
   }
   const recordGrant = async (bot, app) => {
-    bot.computer ??= {}
-    bot.computer.apps = {
-      ...bot.computer.apps,
+    const previous = bot.computer
+    const next = bot.computer = { ...previous, apps: {
+      ...previous?.apps,
       [grantKeyOf(app)]: {
         name: app.name,
         ...(app.id !== undefined ? { id: app.id } : {}),
         ...(app.path !== undefined ? { path: app.path } : {}),
         grantedAt: Date.now(),
       },
+    } }
+    try { await rt.save({ required: true, durable: true }) }
+    catch (error) {
+      if (bot.computer === next) bot.computer = previous
+      for (const agent of service('agents')?.list?.() ?? []) applyComputer(agent)
+      throw refusal('The app grant was not saved. Try again.', { cause: error })
     }
-    await rt.save()
   }
   // A check stays cancellable while the card is open and while an answer is saved.
   const checkAccess = async (bot, sessionId, kind, app, signal, run) => {
@@ -1294,6 +1299,16 @@ export function install(rt) {
     refreshComputer()
     return rt.computerView()
   }
+  const applyComputerMasks = () => {
+    for (const agent of service('agents')?.list?.() ?? []) applyComputer(agent)
+  }
+  const containLevel = (botId, level) => {
+    abortCalls(botId, call => !levelAllows(level, call.kind))
+    if (level === 'off') {
+      leases.releaseBot(botId)
+      settleControl(botId)
+    }
+  }
   const setLevel = async (botId, level) => {
     await rt.load()
     const readOnly = rt.readOnly()
@@ -1301,35 +1316,27 @@ export function install(rt) {
     const bot = rt.botOf(botId)
     if (bot === undefined) throw refusal('Unknown Bot')
     if (!LEVELS.includes(level)) throw refusal(`Level must be one of ${LEVELS.join(', ')}`)
-    bot.computer ??= {}
-    // A Bot with no level of its own is off (levelOf), so every other level is written.
-    if (level === 'off') delete bot.computer.level
-    else bot.computer.level = level
-    abortCalls(bot.id, call => !levelAllows(level, call.kind))
-    if (level === 'off') {
-      leases.releaseBot(bot.id)
-      settleControl(bot.id)
+    const previous = bot.computer
+    const narrowing = LEVELS.indexOf(level) <= LEVELS.indexOf(levelOf(bot))
+    const next = bot.computer = { ...previous }
+    if (level === 'off') delete next.level
+    else next.level = level
+    containLevel(bot.id, level)
+    try { await rt.save({ required: true, durable: true }) }
+    catch (error) {
+      if (!narrowing && bot.computer === next) bot.computer = previous
+      throw refusal(narrowing
+        ? 'Computer use was restricted here, but the setting was not saved. Try again.'
+        : 'The Computer use setting was not saved. Try again.', { cause: error })
+    } finally {
+      applyComputerMasks()
     }
-    await rt.save()
-    for (const agent of service('agents')?.list?.() ?? []) applyComputer(agent)
     return true
   }
-  const revokeApp = async (botId, appKey) => {
-    await rt.load()
-    const readOnly = rt.readOnly()
-    if (readOnly !== undefined) throw new Error(readOnly)
-    const bot = rt.botOf(botId)
-    if (bot === undefined) throw refusal('Unknown Bot')
-    const grants = grantsOf(bot)
-    const grant = ownGrant(grants, appKey)
-    const removed = Object.hasOwn(grants, appKey)
-    if (removed) {
-      delete bot.computer.apps[appKey]
-      if (Object.keys(bot.computer.apps).length === 0) delete bot.computer.apps
-    }
+  const containApp = (botId, appKey, grant, { explicit = false } = {}) => {
     // The provider's own session decisions are per Session, so a revoked Bot's next
-    // getApp asks again through the card. The provider's persistent store is only
-    // touched when no other Bot holds an Always grant for that app id.
+    // getApp asks again through the card. Explicit owner revocation also clears
+    // the provider decision even when another Bot retains its own grant.
     // DSH's "Allow for this session" outlives the grant, so a revoke must deny
     // the provider's decision too or the Bot keeps using the app. Other Bots'
     // grants are unaffected: their next getApp is answered by Omni again.
@@ -1376,23 +1383,94 @@ export function install(rt) {
         }
       }
     }
-    if (removed) await rt.save()
-    // The provider's CuaApplicationId is an opaque hash, so a bundle id cannot be
-    // revoked directly; and its per-agent session grants cannot be addressed at
-    // all — the guard above is what enforces a revoke. What applications() can
-    // reach is the provider's saved/session-wide decision records, matched by
-    // executable path (or by name when the record carries no path).
-    if (access !== undefined && typeof access.applications === 'function' && typeof access.revoke === 'function') {
-      try {
-        const state = await access.applications()
-        const wantedPath = grant?.path ?? recorded?.path
-        for (const entry of [...(state?.allowedApps ?? []), ...(state?.blockedApps ?? [])]) {
-          const match = wantedPath !== undefined ? entry.executablePath === wantedPath : normName(entry.name) === wanted
-          if (match && typeof entry.id === 'string') await access.revoke(entry.id).catch(() => {})
-        }
-      } catch (error) { rt.warn('omni-ui: revoking %s in the provider failed: %s', wanted, error) }
+    return async () => {
+      // The provider's CuaApplicationId is an opaque hash, so a bundle id cannot be
+      // revoked directly; and its per-agent session grants cannot be addressed at
+      // all — the guard above is what enforces a revoke. What applications() can
+      // reach is the provider's saved/session-wide decision records, matched by
+      // executable path (or by name when the record carries no path).
+      // A provider decision can be shared even though host handles are per Bot.
+      if (!explicit && Object.values(state.bots).some(bot => Object.values(grantsOf(bot)).some(matches))) return
+      if (access !== undefined && typeof access.applications === 'function' && typeof access.revoke === 'function') {
+        try {
+          const state = await access.applications()
+          const wantedPath = grant?.path ?? recorded?.path
+          for (const entry of [...(state?.allowedApps ?? []), ...(state?.blockedApps ?? [])]) {
+            const match = wantedPath !== undefined ? entry.executablePath === wantedPath : normName(entry.name) === wanted
+            if (match && typeof entry.id === 'string') await access.revoke(entry.id).catch(() => {})
+          }
+        } catch (error) { rt.warn('omni-ui: revoking %s in the provider failed: %s', wanted, error) }
+      }
+    }
+  }
+  const revokeApp = async (botId, appKey) => {
+    await rt.load()
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw new Error(readOnly)
+    const bot = rt.botOf(botId)
+    if (bot === undefined) throw refusal('Unknown Bot')
+    const grants = grantsOf(bot)
+    const grant = ownGrant(grants, appKey)
+    const removed = Object.hasOwn(grants, appKey)
+    if (removed) {
+      const apps = { ...grants }
+      delete apps[appKey]
+      bot.computer = { ...bot.computer, apps }
+      if (Object.keys(apps).length === 0) delete bot.computer.apps
+    }
+    const revoke = containApp(botId, appKey, grant, { explicit: true })
+    try {
+      await rt.save({ required: true, durable: true })
+    } catch (error) {
+      throw refusal('The app access was stopped here, but the revocation was not saved. Try again.', { cause: error })
+    } finally {
+      await revoke()
     }
     return true
+  }
+  const prepareComputerSwitch = (bot, { level, apps }) => {
+    if (level === undefined && apps === undefined) return undefined
+    const previous = bot.computer
+    const current = levelOf(bot)
+    const next = { ...previous }
+    if (level === 'off') delete next.level
+    else if (level !== undefined) next.level = level
+    if (apps !== undefined) {
+      if (Object.keys(apps).length === 0) delete next.apps
+      else next.apps = apps
+    }
+    const downgraded = level !== undefined && LEVELS.indexOf(level) < LEVELS.indexOf(current)
+    const removed = apps === undefined ? [] : Object.entries(grantsOf(bot)).filter(([key, grant]) => {
+      const retained = ownGrant(apps, key)
+      return retained === undefined || retained.name !== grant?.name || retained.id !== grant?.id || retained.path !== grant?.path
+    })
+    const narrowed = { ...previous }
+    if (downgraded) {
+      if (level === 'off') delete narrowed.level
+      else narrowed.level = level
+    }
+    if (removed.length) {
+      const kept = { ...narrowed.apps }
+      for (const [key] of removed) delete kept[key]
+      if (Object.keys(kept).length === 0) delete narrowed.apps
+      else narrowed.apps = kept
+    }
+    const revokes = []
+    return {
+      next,
+      narrowing: downgraded || removed.length > 0,
+      contain() {
+        if (!downgraded && !removed.length) return
+        bot.computer = narrowed
+        if (downgraded) containLevel(bot.id, level)
+        for (const [key, grant] of removed) revokes.push(containApp(bot.id, key, grant))
+        applyComputerMasks()
+      },
+      async finish() {
+        for (const revoke of revokes) await revoke()
+        applyComputerMasks()
+      },
+    }
   }
   const stopBot = async (botId) => {
     abortCalls(botId)
@@ -1545,6 +1623,7 @@ export function install(rt) {
     holds: Object.fromEntries(holds),
   })
   rt.computerEndpoint = computerEndpoint
+  rt.prepareComputerSwitch = prepareComputerSwitch
   rt.computerLevelOf = levelOf
   rt.computerEnabled = enabled
   rt.isProtectedApp = isProtectedApp

@@ -101,3 +101,18 @@ test('a name another Bot has blocks Create', () => {
   assert.match(flatten(concrete).join(' '), /A Bot named Ada already exists/)
   assert.equal(button('Create').props.disabled, true)
 })
+
+test('New Bot fits the 88 px preview and draws a photo as before', () => {
+  render({ models: MODELS })
+  const preview = () => collect(node => node.props?.className?.split(' ').includes('bt-mark') && node.props.style.width === 88)[0]
+  const [svg] = preview().props.children
+  assert.match(svg.props.dangerouslySetInnerHTML.__html, /^<g transform="translate\([^)]*\) scale\([^)]*\)">/)
+  const image = 'data:image/png;base64,AA=='
+  slots[1] = image
+  rerender()
+  const [photo] = preview().props.children
+  assert.equal(photo.type, 'img')
+  assert.equal(photo.props.src, image)
+  assert.equal(photo.props.className, 'bt-mark-img')
+  assert.equal(preview().props.style.height, 88)
+})

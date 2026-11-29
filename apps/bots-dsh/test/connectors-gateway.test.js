@@ -66,11 +66,11 @@ test('a hold refuses new mail accounts and removal, and lets an admitted login f
   assert.equal(rt.secretValue(name), password)
 })
 
-async function refreshAcrossHold(t, failRosterSave = false) {
+async function refreshAcrossHold(t, failRosterSave = false, staged = false) {
   const ctx = fakeContext()
   t.after(() => ctx.dispose())
   const home = scratch(t)
-  writeFileSync(join(home, 'state.json'), rosterBytes(2))
+  writeFileSync(join(home, 'state.json'), rosterBytes(2, staged ? {} : { roles: [] }))
   const rt = createRuntime(ctx, { home, github: false })
   await rt.load()
   rt.state.connectors = { notion: {
@@ -79,6 +79,14 @@ async function refreshAcrossHold(t, failRosterSave = false) {
   await rt.save({ required: true })
   await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_NOTION_REFRESH', value: 'fixture-old-refresh', scope: [] })
   const beforeRoster = JSON.parse(readFileSync(rt.statePath))
+  assert.equal(beforeRoster.version, staged ? 4 : 2)
+  const expectedActivations = beforeRoster.positions === 1
+    ? ['w1-positions-v1', 'w1-solver-stage-v1']
+    : ['w1-solver-stage-v1']
+  if (staged) {
+    assert.deepEqual(beforeRoster.stateActivations, expectedActivations)
+    assert.ok(beforeRoster.solverMigrationV1.bots.length > 0)
+  }
   const secretPath = join(home, 'secrets.json')
   let proof = 'steady'
   rt.stateWriteProof = () => proof
@@ -114,7 +122,10 @@ async function refreshAcrossHold(t, failRosterSave = false) {
   const after = JSON.parse(readFileSync(rt.statePath))
   assert.deepEqual(after.connectors, beforeRoster.connectors)
   assert.equal(after.version, beforeRoster.version)
-  assert.equal(after.stateActivations, undefined)
+  if (staged) {
+    assert.deepEqual(after.stateActivations, expectedActivations)
+    assert.deepEqual(after.solverMigrationV1, beforeRoster.solverMigrationV1)
+  } else assert.equal(after.stateActivations, undefined)
   assert.equal(existsSync(join(home, 'connector-key')), false)
   const requests = fetch.mock.callCount()
   assert.equal(await rt.connectorsInternals.refreshConnector('notion'), false)
@@ -123,6 +134,8 @@ async function refreshAcrossHold(t, failRosterSave = false) {
 
 test('an admitted OAuth refresh retains the provider response across an update hold', t => refreshAcrossHold(t))
 test('a roster save failure after storing an OAuth response preserves the rotated refresh token', t => refreshAcrossHold(t, true))
+test('an admitted OAuth refresh retains the provider response across a hold on a staged roster', t => refreshAcrossHold(t, false, true))
+test('a failed staged roster save preserves the rotated refresh token', t => refreshAcrossHold(t, true, true))
 
 test('Gmail refresh retains rotated credentials during an update hold', async t => {
   const ctx = fakeContext()

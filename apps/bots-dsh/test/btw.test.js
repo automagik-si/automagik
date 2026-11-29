@@ -230,6 +230,7 @@ test('a user deletes saved cards from current and earlier parts', async (t) => {
     },
   })
   t.after(() => env.stop())
+  assert.equal((await env.call('state', {})).ok, true)
   const revision = env.rt.state.revision
   const deleted = await env.call('btw-delete', { sessionId: 's-now', cardId: 'first' })
   assert.deepEqual(deleted, { ok: true, value: { deleted: true } })

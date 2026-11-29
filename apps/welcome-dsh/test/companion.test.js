@@ -73,12 +73,12 @@ test('the vendored characters and inks are still the team plugin\'s own', () => 
   }
 })
 
-test('the companion picker lists the 21 characters any Bot may pick, and no Solver', async () => {
+test('the companion picker offers the 33 in catalogue order', async () => {
   // The vendored catalogue itself (pure): companion-art.js draws React, so it is read as text.
-  const { PICKER_SHAPES, SOLVER_SHAPES } = await import('../src/client/vendor/characters.js')
-  assert.deepEqual(PICKER_SHAPES, ['whale', 'octopus', 'star', 'moon', 'wave', 'squircle', 'zed', 'hex', 'gumdrop', 'peanut', 'saucer', 'bunny', 'kitty', 'beacon', 'plus', 'magnet', 'acorn', 'pebbles', 'cushion', 'ring', 'gem'])
+  const { CHARACTERS, PICKER_SHAPES, SOLVER_SHAPES } = await import('../src/client/vendor/characters.js')
+  assert.deepEqual(PICKER_SHAPES, ['whale', 'octopus', 'star', 'moon', 'wave', 'squircle', 'zed', 'hex', 'gumdrop', 'peanut', 'saucer', 'bunny', 'kitty', 'beacon', 'plus', 'magnet', 'acorn', 'pebbles', 'cushion', 'ring', 'gem', ...SOLVER_SHAPES])
   assert.equal(SOLVER_SHAPES.length, 12)
-  assert.deepEqual(PICKER_SHAPES.filter(id => SOLVER_SHAPES.includes(id)), [])
+  assert.deepEqual(PICKER_SHAPES, Object.keys(CHARACTERS))
   // The picker draws exactly that list, as one grid.
   const art = readFileSync(new URL('../src/client/companion-art.js', import.meta.url), 'utf8')
   assert.ok(art.includes('export const SHAPES = PICKER_SHAPES\n'))
@@ -363,13 +363,14 @@ test('Omni joining the team adds the Omni Bot once, in its own project, with its
 test('the Welcome team step reports the same look refusal as companion save', async () => {
   const bots = readFileSync(new URL('../../bots-dsh/src/shared/solver-looks.js', import.meta.url), 'utf8')
   const welcome = readFileSync(new URL('../src/host/companion.js', import.meta.url), 'utf8')
-  assert.equal(bots.match(/^export const SOLVER_WEARS = '(.+)'$/m)[1], welcome.match(/^const SOLVER_LOOK_REFUSAL = '(.+)'$/m)[1])
+  assert.equal(bots.match(/^export const LOOK_INVALID = '(.+)'$/m)[1], welcome.match(/^const SOLVER_LOOK_REFUSAL = '(.+)'$/m)[1])
 
   const team = fakeTeam({ mainName: 'Mochi' })
-  const message = 'A Solver wears one of the Solver characters. Choose one of those characters.'
+  const message = 'That look is not valid. Choose another character.'
   team.updateBot = async () => { throw Object.assign(new Error(message), { code: 'bot/refused' }) }
   const fake = host({ team, entries: { 'omni-ai': { companionName: 'Pip', companionShape: 'octopus' } } })
   const direct = await fake.handle('companion-save', { name: 'Pip', shape: 'octopus' })
+  assert.equal(direct.error?.code, 'omni-ai/refused')
   assert.equal(direct.error?.message, message)
   const result = await fake.handle('team-save', { omni: true })
   assert.deepEqual(result, direct)

@@ -395,6 +395,12 @@ test("helperPlan: a worker rebuilt from its ledger row (its task not sent again)
   const w = helperPlan({ get, worker, session: SID, agents: AGENTS });
   assert.deepEqual([w.name, w.replaced, w.cwd, w.agent, w.mode, w.session], ["fix-dev", "t7", "/w", "omp", "resume", SID]);
   assert.deepEqual(w.argv, ["omp", "--model=k", "--thinking=high", `--resume=${SID}`]);
+  for (const tier of ["fast", "default"]) {
+    const launched = ["/usr/bin/env", "PATH=/x", "codex", "-c", `service_tier=${tier}`, "the task"];
+    const codex = helperPlan({ get: { ...get, argv: launched, foreground: { argv: ["codex"] } },
+      worker: { agent: "codex", model: "gpt-6.2-sol" }, session: SID, agents: AGENTS });
+    assert.deepEqual(codex.argv.slice(-4), ["-c", `service_tier=${tier}`, "resume", SID]);
+  }
   const tpl = helperPlan({ get: { address: "t8", cwd: "/r", foreground: { argv: ["codex", "-m", "g"] }, argv: ["sh", "-c", "codex -m g"], template: "rev" }, agents: AGENTS });
   // #1125: an hc template's pane that is no template worker keeps its command, with the launch-mode words after it.
   assert.deepEqual(tpl.argv, ["sh", "-c", 'codex -m g "$@"', "sh", "--approve-for-me", "--disable", "hooks", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true", "-c", "allow_login_shell=false", "resume", "--last"]);

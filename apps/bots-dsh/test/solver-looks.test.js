@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { botLookOf } from '../src/client/bot-look.js'
-import { fnv1a as characterHash, SOLVER_SHAPES } from '../src/client/characters.js'
+import { CHARACTERS, fnv1a as characterHash, SOLVER_SHAPES } from '../src/client/characters.js'
 import { isSolverLooks, solverDefaultShape } from '../src/client/solver-looks.js'
 import { solverInstructions } from '../src/shared/solver-method.js'
 
@@ -30,13 +30,13 @@ test('the Solver default is stable and belongs to the twelve', () => {
   }
 })
 
-test('losing Solver identity changes only the drawn shape and restoring it brings back the stored shape', () => {
+test('botLookOf shows a stored Solver character on an ordinary Bot', () => {
   const bot = { id: 'b-aaaaaaaaaa', role: 'Writer', avatar: { shape: 'frog' }, color: 'red' }
   const before = structuredClone(bot)
-  assert.deepEqual(botLookOf(bot), { shape: 'peanut', color: 'red', image: undefined, pet: undefined })
+  assert.deepEqual(botLookOf(bot), { shape: 'frog', color: 'red', image: undefined, pet: undefined })
   assert.deepEqual(bot, before)
   assert.equal(botLookOf({ ...bot, role: 'Solver', reviewerId: 'r' }).shape, 'frog')
-  assert.equal(botLookOf({ ...bot, kind: 'dsh' }).shape, 'whale')
+  assert.equal(botLookOf({ ...bot, kind: 'dsh' }).shape, 'frog')
   const image = 'data:image/png;base64,AA=='
   assert.equal(botLookOf({ ...bot, avatar: { ...bot.avatar, image } }).image, image)
 })
@@ -64,40 +64,29 @@ test('the shared look module has only the dependency-free Solver method import',
   assert.doesNotMatch(source('solver-method'), /(?:^|\s)import\s/m)
 })
 
-test('displaying a carried Solver shape removes only the ordinary Bot shape', async () => {
-  const { displayAvatar } = await import('../src/shared/solver-looks.js')
-  const image = 'data:image/png;base64,AA=='
-  const solver = { role: 'Solver', reviewerId: 'reviewer' }
-  for (const [bot, expected] of [
-    [{ avatar: { shape: 'frog', image } }, { image }],
-    [{ avatar: { shape: 'frog' } }, undefined],
-    [{ ...solver, avatar: { shape: 'frog' } }, { shape: 'frog' }],
-    [{ ...solver, kind: 'dsh', avatar: { shape: 'frog' } }, undefined],
-  ]) {
-    const before = structuredClone(bot)
-    assert.deepEqual(displayAvatar(bot), expected)
-    assert.deepEqual(bot, before)
-    if (expected?.shape === undefined && expected !== undefined) assert.notEqual(displayAvatar(bot), bot.avatar)
-  }
-})
-
-test('the avatar rule checks the whole Solver look and allows an unchanged ordinary carry', async () => {
-  const { SOLVER_ONLY, SOLVER_WEARS, avatarProblem } = await import('../src/shared/solver-looks.js')
+test('the avatar rule shares all 33 characters and preserves the Solver look restrictions', async () => {
+  const { LOOK_INVALID, avatarProblem } = await import('../src/shared/solver-looks.js')
   const solver = { role: 'Solver', reviewerId: 'reviewer' }
   const frog = { shape: 'frog' }
   const image = 'data:image/png;base64,AA=='
   const pet = { source: 'team', id: 'fixture', version: 1 }
-  for (const [identity, avatar, stored, problem] of [
-    [solver, frog, undefined, undefined],
-    [solver, { ...frog, image }, undefined, SOLVER_WEARS],
-    [solver, { ...frog, pet }, undefined, SOLVER_WEARS],
-    [solver, { shape: 'star' }, undefined, SOLVER_WEARS],
-    [solver, undefined, undefined, SOLVER_WEARS],
-    [{}, frog, undefined, SOLVER_ONLY],
-    [{}, { ...frog, image }, frog, undefined],
-    [{}, { shape: 'cactus' }, frog, SOLVER_ONLY],
-    [{}, { pet }, undefined, undefined],
-  ]) {
-    assert.equal(avatarProblem(identity, avatar, stored), problem)
+  for (const shape of Object.keys(CHARACTERS)) {
+    assert.equal(avatarProblem(solver, { shape }, 'red'), undefined, shape)
+    assert.equal(avatarProblem({}, { shape }, 'red'), undefined, shape)
   }
+  for (const [avatar, color] of [
+    [{ ...frog, image }, 'red'], [{ ...frog, pet }, 'red'], [{ shape: 'octopus' }, 'deepseek'],
+    [undefined, 'red'], [{ shape: 'theme-shape' }, 'red'],
+  ]) assert.equal(avatarProblem(solver, avatar, color), LOOK_INVALID)
+  assert.equal(avatarProblem({}, { ...frog, image }, 'red'), undefined)
+  assert.equal(avatarProblem({}, { pet }, 'red'), undefined)
+})
+
+test('the shared catalogue and refusal exports match the client and existing copy', async () => {
+  const { LOOK_SHAPES, LOOK_INVALID, SOLVER_WEARS, SOLVER_ONLY, SOLVER_BY_PERSON } = await import('../src/shared/solver-looks.js')
+  assert.deepEqual(LOOK_SHAPES, Object.keys(CHARACTERS))
+  assert.equal(LOOK_INVALID, 'That look is not valid. Choose another character.')
+  assert.equal(SOLVER_WEARS, LOOK_INVALID)
+  assert.equal(SOLVER_ONLY, 'Only a Solver wears the Solver characters. Choose another character.')
+  assert.equal(SOLVER_BY_PERSON, 'Only the person can make a Bot a Solver.')
 })

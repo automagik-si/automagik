@@ -3456,9 +3456,9 @@ test("#1262: hc's first_message sent false is said as started without its task, 
   assert.equal(s.ledger().find((x) => x.kind === "worker").terminal, "t100");
 });
 
-test("worker --template with --agent, --model or --effort is refused; an unknown template too, before any worktree", (t) => {
+test("worker --template with --agent, --model, --effort or --tier is refused before any worktree", (t) => {
   const s = scene(t);
-  for (const extra of [["--model", "gpt-6.1-sol"], ["--agent", "codex"], ["--effort", "high"]]) {
+  for (const extra of [["--model", "gpt-6.1-sol"], ["--agent", "codex"], ["--effort", "high"], ["--tier", "fast"]]) {
     const r = s.cli(["worker", "x", "--branch", "feat/x", "--template", "dev-sol", ...extra]);
     assert.equal(r.code, 2, extra.join(" "));
     assert.match(r.err, /A template owns its command: --template goes alone/);
@@ -3500,7 +3500,8 @@ test("worker: a bots.json template default is used; a per-task --agent sets it a
   const m = s.cli(["worker", "tune it", "--branch", "feat/tune", "--model", "gpt-6", "--json"]);
   assert.equal(m.code, 0, m.err);
   const tuned = grantsApart(after(s.runs()[3]));
-  assert.deepEqual(tuned.words, ["codex", ...CODEX_MODE, ...TRUST(m.json().worktree), "--model", "gpt-6", "-c", "model_reasoning_effort=medium", "tune it"]);
+  assert.deepEqual(tuned.words, ["codex", ...CODEX_MODE, ...TRUST(m.json().worktree), "--model", "gpt-6",
+    "-c", "model_reasoning_effort=medium", "-c", "service_tier=default", "tune it"]);
   assert.deepEqual(tuned.dirs.slice(0, 2), workerGitDirs(s, "feat-tune"));
 });
 
@@ -6619,6 +6620,155 @@ const codexConfig = (s, text, dir = join(s.root, "home", ".codex")) => {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "config.toml"), text);
 };
+
+test("Codex worker tier is stored, shown with its source, edited, and cleared", (t) => {
+  const s = scene(t);
+  const global = 'service_tier = "priority"\n';
+  codexConfig(s, global);
+  const created = s.cli(["create", "--name", "Tier Bot", "--agent", "claude", "--worker-agent", "codex",
+    "--worker-tier", "fast", "--json"], { from: null });
+  assert.equal(created.code, 0, created.err);
+  assert.deepEqual(created.json().bot.worker, { agent: "codex", tier: "fast" });
+  function verifyTier(value, source) {
+    const shown = s.cli(["show", "Tier Bot", "--json"], { from: null });
+    assert.equal(shown.code, 0, shown.err);
+    assert.deepEqual([shown.json().workerTier, shown.json().workerTierSource], [value, source]);
+  }
+  verifyTier("fast", "roster");
+  const editTier = (...args) => s.cli(["edit", "Tier Bot", ...args], { from: null });
+  assert.equal(editTier("--worker-tier", "standard").code, 0);
+  verifyTier("standard", "roster");
+  assert.equal(editTier("--worker-tier", "flex").code, 2);
+  assert.equal(editTier("--worker-agent", "claude", "--worker-tier", "fast").code, 2);
+  assert.equal(editTier("--worker-template", "dev-sol", "--worker-tier", "fast").code, 2);
+  verifyTier("standard", "roster");
+  assert.equal(editTier("--worker-tier=").code, 0);
+  assert.deepEqual(s.bots().bots.find((b) => b.name === "Tier Bot").worker, { agent: "codex" });
+  verifyTier("fast", "global");
+});
+
+test("show ignores empty and relative Codex worker homes", (t) => {
+  const file = team();
+  file.bots[2].worker.agentHome = "";
+  const relativeHome = { ...bot(ID.stray, "member", { name: "Other" }),
+    worker: { agent: "codex", agentHome: "relative" } };
+  file.bots.push(relativeHome);
+  const s = scene(t, { file });
+  codexConfig(s, 'service_tier = "priority"\n', s.project);
+  codexConfig(s, 'service_tier = "priority"\n', join(s.project, "relative"));
+  codexConfig(s, 'service_tier = "default"\n');
+  const cases = [["Captain", ""], ["Captain", "relative"], ["Dev", undefined], ["Other", undefined]];
+  const shown = cases.map(([name, CODEX_HOME]) => {
+    const result = s.cli(["show", name, "--json"], { from: null, env: { CODEX_HOME } });
+    assert.equal(result.code, 0, result.err);
+    const { workerTier, workerTierSource } = result.json();
+    return [name, CODEX_HOME, workerTier, workerTierSource];
+  });
+  assert.deepEqual(shown, cases.map(([name, dir]) => [name, dir, "standard", "global"]));
+});
+
+test("edit clears the worker tier when inherited workers stop running Codex", (t) => {
+  const file = team();
+  file.bots[1].worker = { tier: "fast" };
+  const s = scene(t, { file });
+  const edit = s.cli(["edit", "Captain", "--agent", "claude", "--json"], { from: null });
+  assert.equal(edit.code, 0, edit.err);
+  assert.match(edit.err, /worker service tier was cleared/);
+  assert.equal(edit.json().bot.worker, undefined);
+  const saved = s.bots().bots.find((b) => b.id === ID.cap);
+  assert.equal(saved.agent, "claude");
+  assert.equal(saved.worker, undefined);
+});
+
+test("edit resets a changed Codex worker model to standard unless a tier was given", (t) => {
+  const file = team();
+  file.bots[2].worker = { agent: "codex", model: "gpt-6.2-sol", tier: "fast" };
+  const s = scene(t, { file });
+  const edit = (...args) => s.cli(["edit", "Dev", "--worker-model", ...args], { from: null });
+  const same = edit("gpt-6.2-sol");
+  assert.equal(same.code, 0, same.err);
+  assert.equal(s.bots().bots[2].worker.tier, "fast");
+  const changed = edit("gpt-6.2-astra");
+  assert.equal(changed.code, 0, changed.err);
+  assert.deepEqual(s.bots().bots[2].worker, { agent: "codex", model: "gpt-6.2-astra", tier: "standard" });
+  assert.match(changed.err, /worker service tier.*runs standard/);
+  const explicit = edit("gpt-6.2-sol", "--worker-tier", "fast");
+  assert.equal(explicit.code, 0, explicit.err);
+  assert.equal(s.bots().bots[2].worker.tier, "fast");
+  const cleared = edit("gpt-6.2-astra", "--worker-tier=");
+  assert.equal(cleared.code, 0, cleared.err);
+  assert.equal(s.bots().bots[2].worker.tier, undefined);
+});
+
+test("invalid roster worker tiers warn on read and are refused by the planner", () => {
+  for (const tier of [null, "flex"]) {
+    const file = team();
+    file.bots[2].worker.tier = tier;
+    const parsed = parseBots(JSON.stringify(file));
+    const dev = parsed.file.bots.find((b) => b.id === ID.dev);
+    assert.equal(dev.worker.tier, tier);
+    assert.deepEqual({
+      warned: parsed.warnings.some((w) => w.startsWith(`${ID.dev}: worker.tier:`)),
+      refused: /^--worker-tier: service tier/.test(workerPlan(dev).error ?? ""),
+    }, { warned: true, refused: true }, `worker.tier = ${JSON.stringify(tier)}`);
+  }
+});
+
+test("Codex worker launch passes its tier, with explicit tier winning over the pin and model change", (t) => {
+  const file = team();
+  file.bots[2].worker = { agent: "codex", model: "gpt-6.2-sol", tier: "fast" };
+  const s = scene(t, { file });
+  const global = 'service_tier = "default"\n';
+  codexConfig(s, global);
+  const launches = [
+    { args: ["--model", "gpt-6.2-sol"], tier: "fast", id: "fast", source: "roster" },
+    { args: ["--tier", "standard"], tier: "standard", id: "default", source: "override" },
+    { args: ["--model", "gpt-6.2-astra", "--tier", "fast"], tier: "fast", id: "fast", source: "override" },
+  ];
+  for (const [i, { args, tier, id, source }] of launches.entries()) {
+    const r = s.cli(["worker", "review", "--branch", `feat/tier-${i}`, "--json", ...args]);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual([r.json().tier, r.json().tierSource], [tier, source]);
+    const words = after(s.runs()[i]);
+    const at = words.indexOf(`service_tier=${id}`);
+    assert.ok(at > 0 && words[at - 1] === "-c", words.join(" "));
+  }
+  assert.equal(readFileSync(join(s.root, "home", ".codex", "config.toml"), "utf8"), global);
+});
+
+test("Codex worker model change resets Fast to standard and prints the tier", (t) => {
+  const file = team();
+  file.bots[2].worker = { agent: "codex", model: "gpt-6.2-sol", tier: "fast" };
+  const s = scene(t, { file });
+  codexConfig(s, 'service_tier = "fast"\n');
+  const r = s.cli(["worker", "review", "--branch", "feat/astra", "--model", "gpt-6.2-astra"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^  tier +standard$/m);
+  const words = after(s.runs()[0]);
+  assert.deepEqual(words.filter((word) => word.startsWith("service_tier=")), ["service_tier=default"]);
+});
+
+test("worker refuses a tier on a non-Codex agent or an invalid explicit tier before launch", (t) => {
+  const file = team();
+  file.bots[2].worker.tier = "fast";
+  const s = scene(t, { file });
+  const args = ["worker", "review", "--branch", "feat/no-tier"];
+  const claude = s.cli([...args, "--agent", "claude", "--tier", "fast"]);
+  assert.equal(claude.code, 2, claude.err);
+  assert.match(claude.err, /--tier is for Codex workers; this worker runs claude/);
+  for (const tier of ["--tier=", "--tier=flex"]) {
+    const invalid = s.cli([...args, tier]);
+    assert.equal(invalid.code, 2, invalid.err);
+    assert.match(invalid.err, /--tier: service tier .* isn't fast or standard/);
+  }
+  assert.equal(s.runs().length, 0);
+  assert.equal(existsSync(join(s.project, ".claude/worktrees/feat-no-tier")), false);
+  const plainClaude = s.cli([...args, "--agent", "claude", "--json"]);
+  assert.equal(plainClaude.code, 0, plainClaude.err);
+  assert.equal(plainClaude.json().tier, null);
+  assert.equal(after(s.runs()[0]).some((word) => word.startsWith("service_tier=")), false);
+});
+
 const untrustedToml = (path) => `[projects.${JSON.stringify(path)}]\ntrust_level = "untrusted"\n`;
 const TRUST_LOST = /Dev's Codex worker: (.+), so its folder wasn't pre-trusted and Codex may stop at its folder-trust prompt until a person answers it in the worker's pane\./;
 

@@ -9,7 +9,7 @@
 // tracing, plus a black .15 lock layer as their last decal.
 //
 //   node dev/characters.mjs                   prints the CHARACTERS block for src/client/characters.js:
-//                                             every entry but `octopus`, Omni's hand-drawn mark
+//                                             except the hand-drawn octopus and the approved Bulb row
 //   node dev/characters.mjs --preview a.html  also writes a preview gallery
 import { writeFileSync } from 'node:fs'
 import { BLOSSOM_PETALS, MOON_BODY, SQUIRCLE_BODY, STAR_BODY, WAVE_BODY } from './mascot-outlines.mjs'
@@ -503,6 +503,7 @@ const SOLVERS = {
       capsule([0.4, 0.12, 0], [0.82, 0.12, 0], 0.18), capsule([0.82, 0.12, 0], [0.82, 0.62, 0], 0.18)),
     feet: [0.24, -0.98, 0.3], eyes: [0.21, -0.32], eyeHeight: 0.68,
   }),
+  // The shipped row is the owner's Opção B (2026-11-27), kept out of the printed block.
   bulb: solver('Bulb', {
     // A globe on a screw base: a short straight cylinder under it with three ridges and a
     // notch above each, cut square and deep (no corner is cut) to show in the outline at 24 px.
@@ -1334,7 +1335,7 @@ function build(model) {
 
 export const CHARACTERS = Object.fromEntries(Object.entries(MODELS).map(([id, model]) => [id, Object.hasOwn(SOLVERS, id) ? buildFur(id).character : build(model)]))
 
-const block = Object.entries(CHARACTERS).map(([id, character]) => `  ${id}: ${JSON.stringify(character).replace(/"(\w+)":/g, '$1:').replaceAll('"', "'")},`).join('\n')
+const block = Object.entries(CHARACTERS).filter(([id]) => id !== 'bulb').map(([id, character]) => `  ${id}: ${JSON.stringify(character).replace(/"(\w+)":/g, '$1:').replaceAll('"', "'")},`).join('\n')
 console.log(`export const CHARACTERS = {\n${block}\n}`)
 
 const out = process.argv.indexOf('--preview')

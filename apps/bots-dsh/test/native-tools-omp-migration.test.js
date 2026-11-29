@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -205,15 +207,24 @@ test('identity carries the migrated provider, and an explicit ON or OFF clears t
   const bot = h.rt.botOf('a')
   bot.model = 'acp-claude/default'
   await h.rt.save()
-  const blocker = join(home, 'state.json.' + process.pid + '.tmp')
-  mkdirSync(blocker)
+  const write = fsPromises.writeFile
+  const statePath = join(home, 'state.json')
+  const fault = t.mock.method(fsPromises, 'writeFile', (file, ...args) => {
+    if (String(file).startsWith(statePath + '.') && String(file).endsWith('.tmp')) {
+      throw Object.assign(new Error('fixture roster temp write failure'), { code: 'EIO' })
+    }
+    return write(file, ...args)
+  })
+  syncBuiltinESMExports()
+  const restore = () => { fault.mock.restore(); syncBuiltinESMExports() }
+  t.after(restore)
   for (const nativeTools of [true, false]) {
     const failure = await h.call('update-bot', { id: 'a', nativeTools })
     assert.equal(failure.ok, false)
     assert.deepEqual(fields(bot), [true, OMP])
     assert.deepEqual(fields(h.stored().bots.a), [true, OMP])
   }
-  rmSync(blocker, { recursive: true })
+  restore()
   const enabled = await h.call('update-bot', { id: 'a', nativeTools: true })
   assert.equal(enabled.ok, true, JSON.stringify(enabled))
   assert.deepEqual(fields(bot), [true, undefined])

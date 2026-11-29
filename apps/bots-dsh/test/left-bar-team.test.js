@@ -10,7 +10,7 @@ import { defaultShape } from '../src/client/characters.js'
 test('the bar resolves owner looks and keeps linked seats on their catalogue default', () => {
   const owner = { id: 'b', name: 'Fixture', role: 'Solver', avatar: { shape: 'frog' } }
   const mark = node => findAll(render(node), hasClass('bt-mark'))[0].props['data-shape']
-  assert.equal(mark(parts.renderArt(owner, 28, 'idle')), defaultShape('b'))
+  assert.equal(mark(parts.renderArt(owner, 28, 'idle')), 'frog')
   assert.equal(mark(parts.renderArt({ ...owner, reviewerId: 'r' }, 28, 'idle')), 'frog')
   const seat = parts.renderArt({ ...owner, seat: true, artId: 'b' }, 28, 'idle')
   assert.equal(seat.props.look.shape, defaultShape('b'))
@@ -399,4 +399,17 @@ test('a team Bot keeps its package name literal in the left bar and hides it wit
   }
   assert.deepEqual(shown({}), ['<Catalog fixture>'])
   assert.deepEqual(shown({ roles: false }), [])
+})
+
+test('the preview uses the left bar baked placement at 36, 42 and 88 px', async t => {
+  const { bakedPlacement } = await import('../src/client/character-fit.js')
+  const { fit, lift } = bakedFit({ shape: 'star' })
+  for (const size of [36, 42, 88]) {
+    const margin = Math.round((size * fit - size) / 2)
+    const drawn = size + 2 * margin
+    const expected = { drawn, left: -margin, top: -margin - Math.round(drawn * lift) }
+    const actual = bakedPlacement(size)
+    t.diagnostic(`${size} px ${JSON.stringify(actual)}`)
+    assert.deepEqual(actual, expected)
+  }
 })
