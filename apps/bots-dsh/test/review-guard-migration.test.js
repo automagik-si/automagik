@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -28,6 +30,7 @@ const FIXTURE = {
 }
 const write = (home, state) => writeFileSync(join(home, 'state.json'), JSON.stringify(state))
 const read = home => readFileSync(join(home, 'state.json'), 'utf8')
+const solverBackups = async home => (await fs.readdir(home)).filter(name => name.startsWith('state.json.pre-solver-'))
 
 function workspace(t, state = team(FIXTURE)) {
   const home = mkdtempSync(join(tmpdir(), 'review-guard-migration-'))
@@ -115,13 +118,15 @@ test('RG-M2 a second load changes nothing: same bytes, same notice', async (t) =
 })
 
 test('RG-M3 nothing to change writes nothing; the flag rides the next real save', async (t) => {
-  const { home, open } = workspace(t, team({ fresh: FIXTURE.fresh, orphan: FIXTURE.orphan, plain: FIXTURE.plain }, { mainBotIds: ['plain'] }))
+  const { home, open } = workspace(t, team({ fresh: { ...FIXTURE.fresh, role: 'Helper' }, orphan: { ...FIXTURE.orphan, role: 'Helper' }, plain: FIXTURE.plain }, { mainBotIds: ['plain'] }))
   const bytes = read(home)
   const mtime = statSync(join(home, 'state.json')).mtimeMs
   const h = open()
   await h.rt.load()
   assert.equal(read(home), bytes)
   assert.equal(statSync(join(home, 'state.json')).mtimeMs, mtime)
+  assert.deepEqual(await solverBackups(home), [])
+  assert.equal(h.stored().stateActivations, undefined)
   assert.equal(h.rt.state.reviewGuardMigrated, true)
   for (const id of ['fresh', 'orphan', 'plain']) assert.equal(h.rt.botOf(id).reviewGuardNotice, undefined, id)
   const color = await h.call('update-bot', { id: 'plain', color: 'blue' })
@@ -130,12 +135,24 @@ test('RG-M3 nothing to change writes nothing; the flag rides the next real save'
 })
 
 test('RG-M3b a team already flagged is not migrated', async (t) => {
-  const { home, open } = workspace(t, team(FIXTURE, { reviewGuardMigrated: true }))
+  const { home, open } = workspace(t, team(FIXTURE, { reviewGuardMigrated: true, rooms: {} }))
   const bytes = read(home)
   const h = open()
   await h.rt.load()
-  assert.equal(read(home), bytes)
+  assert.ok(h.stored().stateActivations.includes('w1-solver-stage-v1'))
+  const { version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const backup = 'state.json.pre-solver-' + version
+  assert.deepEqual(await solverBackups(home), [backup])
+  assert.equal(readFileSync(join(home, backup), 'utf8'), bytes)
+  if (process.platform !== 'win32') assert.equal(statSync(join(home, backup)).mode & 0o777, 0o600)
+  assert.deepEqual(new Set(h.stored().solverMigrationV1.bots.map(bot => bot.id)), new Set(['solver', 'fresh', 'orphan']))
+  const old = JSON.parse(bytes)
+  for (const field of ['bots', 'reviewGuardMigrated', 'rooms', 'mainBotIds']) assert.deepEqual(h.stored()[field], old[field])
   assert.equal(h.rt.botOf('solver').reviewGuard, undefined)
+  const staged = read(home)
+  await h.dispose()
+  await open().rt.load()
+  assert.equal(read(home), staged)
 })
 
 test('RG-M4 a person\'s OFF after the upgrade survives a restart', async (t) => {
@@ -220,14 +237,41 @@ test('RG-M9 a failed save at load keeps the guard in memory; the next save write
   const statePath = join(home, 'state.json')
   mkdirSync(`${statePath}.${process.pid}.tmp`)
   const h = open()
-  await h.rt.load()
+  const initial = read(home)
+  const writeFile = fs.writeFile
+  const uuidTemp = /\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/
+  let injected = 0
+  const fault = t.mock.method(fs, 'writeFile', async (path, ...args) => {
+    if (String(path).startsWith(statePath + '.') && uuidTemp.test(String(path))) {
+      injected++
+      throw Object.assign(new Error('injected Solver stage write failure'), { code: 'EIO' })
+    }
+    return writeFile(path, ...args)
+  })
+  syncBuiltinESMExports()
+  try { await h.rt.load() } finally {
+    fault.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(injected, 1)
+  assert.ok(h.warnings.some(line => /Solver stage was not committed/.test(line)))
   assert.ok(h.warnings.some(line => /saving the migrated Bot team failed/.test(line)))
+  assert.equal(read(home), initial)
+  assert.equal(h.stored().solverMigrationV1, undefined)
+  assert.equal(h.stored().stateActivations, undefined)
+  const backups = await solverBackups(home)
+  assert.equal(backups.length, 1)
+  assert.equal(readFileSync(join(home, backups[0]), 'utf8'), initial)
   assert.equal(h.rt.botOf('solver').reviewGuard, true)
   assert.equal(h.stored().reviewGuardMigrated, undefined)
   await assert.rejects(h.guard({ name: 'write', callId: 'c1', arguments: { file_path: 'a.md' }, agent: { id: 'solver' } }), /review guard/)
   rmSync(`${statePath}.${process.pid}.tmp`, { recursive: true })
   await h.rt.save()
   assertMigrated(h.stored())
+  assert.equal(h.stored().version, 2)
+  assert.equal(h.stored().stateActivations, undefined)
+  assert.equal(h.stored().solverMigrationV1, undefined)
+  assert.equal(h.rt.botOf('solver').reviewGuard, true)
 })
 
 test('RG-M10 an outside write of an unflagged team adopted at reclaim migrates in memory; the next save writes the flag', async (t) => {
@@ -297,6 +341,7 @@ test('K-G1 / PD4C-2 keeps ON effective while an OFF write fails', async (t) => {
   const room = groupedRoom(['plain', 'rev'])
   const h = workspace(t, guardTeam({ group: room }, { ...FIXTURE.solver, reviewGuard: true })).open()
   await h.rt.load()
+  assert.ok(h.stored().stateActivations.includes('w1-solver-stage-v1'))
   const writing = Promise.withResolvers()
   const resume = Promise.withResolvers()
   t.after(() => resume.resolve())
@@ -312,11 +357,27 @@ test('K-G1 / PD4C-2 keeps ON effective while an OFF write fails', async (t) => {
   await Promise.race([writing.promise, off])
   const held = h.rt.botOf('solver').reviewGuard
   const join = await h.call('update-room', { id: 'group', add: ['solver'] })
-  const temp = `${h.rt.statePath}.${process.pid}.tmp`
-  mkdirSync(temp)
-  resume.resolve()
-  const failed = await off
-  rmSync(temp, { recursive: true })
+  const bytes = read(h.rt.home)
+  const original = fs.writeFile
+  let injected = 0
+  const fault = t.mock.method(fs, 'writeFile', async (path, ...args) => {
+    if (String(path).startsWith(h.rt.statePath + '.') && String(path).endsWith('.tmp')) {
+      injected++
+      throw Object.assign(new Error('injected state write failure'), { code: 'EIO' })
+    }
+    return original(path, ...args)
+  })
+  syncBuiltinESMExports()
+  let failed
+  try {
+    resume.resolve()
+    failed = await off
+  } finally {
+    fault.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(injected, 1)
+  assert.equal(read(h.rt.home), bytes)
   assert.equal(failed.ok, false)
   assert.equal(held, true)
   assert.equal(join.ok, false)

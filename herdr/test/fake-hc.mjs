@@ -4,7 +4,7 @@
 // change. Only the calls automagik-herdr makes: ls [--all] [--label k=v], get, read, label, run (its
 // launch argv kept as `argv`, `sh -c <command>` for a template, as hc's own get shows), server
 // status (state.core), kill (the terminal finishes, and its live die_with_parent children with
-// it, as hc ends them), templates (state.templates:
+// it, as hc ends them), rm (only a finished terminal), templates (state.templates:
 // [{ name, command }]), machine ls and exec --on (state.machines: [{ name, state, uname, home,
 // path?, temporary? }]: a linked machine is a scratch home folder; its `uname -sm` is `uname`,
 // anything else runs here with HOME=home and `path` (a folder of fakes) first on PATH, in
@@ -17,7 +17,7 @@
 // state.connectBefore: raw lines printed before any answer (a notification, a broken line);
 // state.connectAnswer: a raw line printed in place of every answer.
 import net from "node:net";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { appendLine, readJsonLines } from "./log-lines.mjs";
 
@@ -122,7 +122,7 @@ if (lockProbe && words[1] === lockProbe.terminal && ["get", "kill"].includes(wor
 }
 
 // A linked machine's terminal ("vm/t8") on a machine that isn't connected: unavailable, as hc says.
-if (["get", "label", "kill", "read", "send", "keys", "interrupt"].includes(words[0]) && words[1]?.includes("/")) {
+if (["get", "label", "kill", "rm", "read", "send", "keys", "interrupt"].includes(words[0]) && words[1]?.includes("/")) {
   const prefix = words[1].split("/")[0];
   const m = machineAt(prefix);
   const peer = twoCore && words[0] === "send" && (state.peers ?? []).find((p) => [p.id, p.name].includes(prefix));
@@ -226,7 +226,7 @@ switch (words[0]) {
     // Like the real one: rows carry no labels and no created_ms.
     out({ terminals: rows.map(({ address, name, cwd, state: s, parent, status }) => ({ address, name, cwd, state: s, parent, status: status?.state, agent: status?.app })) });
     // state.addAfterLs: a terminal that appears just after this answer (between two checks).
-    if (state.addAfterLs) {
+    if (state.addAfterLs && (!state.addAfterLs.allOnly || all)) {
       state.addAfterLs.seen = (state.addAfterLs.seen ?? 0) + 1;
       if (state.addAfterLs.seen === state.addAfterLs.nth) {
         const pane = state.addAfterLs.terminal;
@@ -296,8 +296,18 @@ switch (words[0]) {
   case "wait": {
     const t = find(words[1]);
     if (!t) fail(`no terminal ${words[1]}`, 3);
+    if (state.delayWaitOnce?.terminal === t.address) {
+      const { ready, ms } = state.delayWaitOnce;
+      delete state.delayWaitOnce;
+      save();
+      writeFileSync(ready, "");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    }
     if (state.idleOnWait === t.address) { t.status = { state: "idle" }; t.screen = "❯ "; save(); }
-    out(t);
+    // A working fake agent reaches its next idle during the wait unless the test overrides it.
+    const status = t.status?.state === "working" ? "idle" : t.status?.state ?? null;
+    out(state.waitReply ?? { terminal: t.address, ended: true,
+      reason: t.state === "finished" ? "exit" : "status", status });
     break;
   }
   case "read": {
@@ -373,6 +383,20 @@ switch (words[0]) {
       else if (words[i] === "--keep") keep = true;
     }
     const given = words.slice(words[i] === "--" ? i + 1 : i);
+    if (state.localExec && given.at(-2)?.includes("import { runWorkerReportRetirement }")) {
+      if (!noParent || !words.includes("--bg") || !words.includes("--rm")) {
+        fail("report retirement must run independently and remove its own pane");
+      }
+      // The fixture's terminal layer owns this run outside the exec's descendant tracking.
+      delete process.env.HC_FAKE_EXEC_CHILD;
+      const child = spawn(given[0], given.slice(1), {
+        detached: true, stdio: "ignore",
+        env: { ...process.env, ...state.localExec.env, HC_FAKE_EXEC_CHILD: undefined },
+      });
+      child.unref();
+      out({ address: "report-watcher" });
+      break;
+    }
     // A template (no `--`, a name state.templates lists): hc runs its command through sh -c
     // and types the task in as the first message; its foreground is the command's program.
     const template = words[i] !== "--" ? (state.templates ?? []).find((x) => x.name === given[0]) ?? null : null;
@@ -476,6 +500,7 @@ switch (words[0]) {
     break;
   }
   case "send": {
+    const text = words.slice(words[2] === "--" ? 3 : 2).join(" ");
     const [prefix, target] = words[1]?.split("/") ?? [];
     const here = target && ownPrefix(prefix);
     const m = target && !here && machineAt(prefix);
@@ -487,7 +512,7 @@ switch (words[0]) {
       if (!m && !pane?.grants?.includes(state.core.id)) fail(JSON.stringify({ error: { kind: "denied", message: "no return grant" } }), 1);
       if (!pane) fail(JSON.stringify({ error: { kind: "not_found", message: `no terminal ${words[1]}` } }), 3);
       const from = m ? m.peerName : peer.callsMe;
-      (remote.sent ??= []).push({ to: target, from: `${from}/${HC_TERMINAL_ID}`, text: words.slice(2).join(" ") });
+      (remote.sent ??= []).push({ to: target, from: `${from}/${HC_TERMINAL_ID}`, text });
       saveState(path, remote);
       if (state.loseSendReply) peerLoss();
       out({ address: words[1] });
@@ -497,7 +522,7 @@ switch (words[0]) {
     const t = find(here ? target : words[1]);
     if (!t || t.state !== "live") fail(JSON.stringify({ error: { kind: "not_found", message: `no terminal ${words[1]}` } }), 3);
     if ((state.failSend ?? []).includes(t.address)) fail(JSON.stringify({ error: { kind: "blocked", message: `${t.address} is blocked` } }), 9);
-    state.sent = [...(state.sent ?? []), { to: t.address, text: words.slice(2).join(" ") }];
+    state.sent = [...(state.sent ?? []), { to: t.address, text }];
     // state.onSendWrite: { terminal, path, text }: the file the seat was just asked to write
     // lands during the send's own round trip (the handoff is ready on the very next look).
     if (state.onSendWrite && t.address === state.onSendWrite.terminal) {
@@ -508,31 +533,60 @@ switch (words[0]) {
     out({ address: t.address });
     break;
   }
-  case "kill": {
+  case "kill":
+  case "rm": {
+    const remove = words[0] === "rm";
     const [machine, terminal] = words[1]?.split("/") ?? [];
     const m = machineAt(machine);
+    const finish = (pane, at) => {
+      if (pane.state === "live") Object.assign(pane, { state: "finished", finished_ms: at, reason: "killed" });
+    };
+    const removePane = (pane, record) => {
+      if (state.failRm === words[1]) fail(`rm refused on ${words[1]}\nsecond diagnostic`);
+      if (pane.state !== "finished") fail(`terminal ${words[1]} is still running`);
+      record.terminals = record.terminals.filter((p) => p !== pane);
+      out({ address: words[1] });
+    };
     if (terminal && m?.remoteState) {
       const remote = readState(m.remoteState);
       const pane = remote.terminals.find((p) => p.address === terminal);
       if (!pane) fail(JSON.stringify({ error: { kind: "not_found", message: `no terminal ${words[1]}` } }), 3);
+      if (remove) {
+        removePane(pane, remote);
+        saveState(m.remoteState, remote);
+        break;
+      }
       if ([words[1], nameAddress(words[1])].includes(state.failKill)) peerLoss();
-      pane.state = "finished";
+      finish(pane, Date.now());
       saveState(m.remoteState, remote);
       if (state.loseCleanupReply) {
         if (state.loseCleanupGet) (state.failGet ??= []).push(words[1]);
         save();
         peerLoss();
       }
-      out({ address: words[1], state: pane.state });
+      out(remotePane(m, pane));
       break;
     }
     const t = find(nameAddress(words[1]));
-    if (!t) fail(`no terminal ${words[1]}`);
+    if (!t) fail(`no terminal ${words[1]}`, 3);
+    if (remove) {
+      removePane(t, state);
+      save();
+      break;
+    }
     if ([words[1], nameAddress(words[1])].includes(state.failKill)) fail(`kill refused on ${words[1]}`);
-    t.state = "finished";
-    t.finished_ms = Date.now();
+    const at = Date.now();
+    const wasLive = t.state === "live";
+    finish(t, at);
     // state.surviveParent: children that outlive their parent's end anyway (a kill that didn't take).
-    for (const c of state.terminals) if (c.parent === t.address && c.state === "live" && c.die_with_parent && !(state.surviveParent ?? []).includes(c.address)) c.state = "finished";
+    const finishChildren = (parent) => {
+      for (const c of state.terminals) {
+        if (c.parent !== parent || c.state !== "live" || !c.die_with_parent || (state.surviveParent ?? []).includes(c.address)) continue;
+        finish(c, at);
+        finishChildren(c.address);
+      }
+    };
+    if (wasLive) finishChildren(t.address);
     // A file changes exactly when the selected pane is ended.
     if (state.onKillWrite?.terminal === t.address) {
       writeFileSync(state.onKillWrite.path, state.onKillWrite.text);
@@ -546,17 +600,21 @@ switch (words[0]) {
       delete state.afterKill;
     }
     save();
-    out({ address: t.address, state: t.state });
-    // Killing the caller's own terminal ends the caller (this fake runs exec'd by the wrapper,
-    // so its parent is the program that called hc).
-    if (process.env.HC_TERMINAL_ID && [t.address, t.name].includes(process.env.HC_TERMINAL_ID)) process.kill(process.ppid, "SIGKILL");
+    // Older hc can return fewer fields than the record available from get.
+    out(state.killReply?.[words[1]] ?? t);
+    // A caller in the old terminal dies with it. A detached retirement process is outside it.
+    if (process.env.HC_TERMINAL_ID && [t.address, t.name].includes(process.env.HC_TERMINAL_ID)) {
+      const sid = spawnSync("ps", ["-o", "pgid=", "-p", String(process.ppid)], { encoding: "utf8" }).stdout?.trim();
+      if (sid !== String(process.ppid)) process.kill(process.ppid, "SIGKILL");
+    }
     break;
   }
   case "server": {
     // `hc server status`: the core's permanent id (state.core, else a fixed one).
     if (words[1] === "stop") { out({ stopped: true }); break; }
     if (words[1] !== "status") fail(`fake hc: no server ${words[1]}`, 2);
-    out({ core: state.core ?? { id: "fakecore0000", name: "fake" }, live: state.terminals.filter((t) => t.state === "live").length });
+    out({ core: state.core ?? { id: "fakecore0000", name: "fake" }, pid: state.pid,
+      live: state.terminals.filter((t) => t.state === "live").length });
     break;
   }
   case "templates": {
@@ -602,13 +660,17 @@ switch (words[0]) {
     break;
   }
   case "exec": {
-    // hc exec [--json] [--timeout N] [--on M] -- argv… (argv as given: not filtered for --json).
-    let i = args.indexOf("exec") + 1, on = null, cwd = null;
+    // hc exec [-i] [--json] [--timeout N] [--on M] -- argv… (argv as given).
+    let i = args.indexOf("exec") + 1, on = null, cwd = null, input;
     for (; i < args.length && args[i] !== "--"; i += 1) {
-      if (args[i] === "--on") on = args[++i]; else if (args[i] === "--cwd") cwd = args[++i]; else if (args[i] === "--timeout") i += 1;
+      if (args[i] === "--on") on = args[++i];
+      else if (args[i] === "--cwd") cwd = args[++i];
+      else if (args[i] === "--timeout") i += 1;
+      else if (args[i] === "-i" || args[i] === "--stdin") input = readFileSync(0);
     }
     const argv = args.slice(i + 1);
-    const m = machineAt(on);
+    // A local core exec receives its fixture login environment independently of its caller.
+    const m = on ? machineAt(on) : state.localExec && { state: "connected", ...state.localExec };
     if (!m) fail(JSON.stringify({ error: { kind: "not_found", message: `no machine "${on}"` } }), 3);
     if (m.state !== "connected") fail(`hc: ${on} is not connected`);
     const b64 = (s) => Buffer.from(s ?? "").toString("base64");
@@ -643,8 +705,10 @@ switch (words[0]) {
     const mapped = argv.map(toDisk);
     // In an isolated remote fixture, the scratch PATH stands in for the remote OS bin folders.
     if (m.execPath && program?.includes("agent=$1 path=")) mapped[2] = mapped[2].replace(" /usr/bin /bin;", ";");
-    const r = spawnSync(mapped[0], mapped.slice(1), { cwd: toDisk(cwd) ?? m.home, encoding: "utf8",
-      env: { ...process.env, HOME: m.home, PATH: m.execPath ?? `${m.path ? `${m.path}:` : ""}/usr/bin:/bin:/usr/sbin:/sbin`,
+    const r = spawnSync(mapped[0], mapped.slice(1), { cwd: toDisk(cwd) ?? m.home, input,
+      encoding: m.paths ? "utf8" : "buffer",
+      env: { ...(on ? process.env : {}), HOME: m.home,
+        PATH: m.execPath ?? `${m.path ? `${m.path}:` : ""}/usr/bin:/bin:/usr/sbin:/sbin`,
         SHELL: new URL("./fake-login-shell", import.meta.url).pathname, FAKE_LOGIN_PATH: m.login?.path ?? "",
         FAKE_LOGIN_NOISE: m.login?.noise ?? "", FAKE_LOGIN_EXIT: m.login?.exit ?? "", ...(m.env ?? {}) } });
     // state.loseExecAnswer: a program (by name) ran there, then the link dropped: unavailable, as hc says.
@@ -694,6 +758,14 @@ switch (words[0]) {
       fail(JSON.stringify({ error: { kind: "unavailable", message: `${on} stopped answering` } }));
     }
     writeFileSync(path, current.slice(0, at) + now + current.slice(at + old.length));
+    if (state.onFileEdit?.path === givenPath) {
+      const { ledger, text, terminal, labels } = state.onFileEdit;
+      writeFileSync(ledger, text);
+      const pane = state.terminals.find((p) => p.address === terminal);
+      if (labels) pane.labels = labels;
+      delete state.onFileEdit;
+      save();
+    }
     // state.loseEditAnswer: the edit lands, then the link drops: hc's real answer, unavailable.
     if (state.loseEditAnswer) { delete state.loseEditAnswer; save(); fail(JSON.stringify({ error: { kind: "unavailable", message: `${on} stopped answering` } })); }
     out({ bytes: now.length, path: givenPath });

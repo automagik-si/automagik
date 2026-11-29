@@ -4,7 +4,7 @@
 // types. That home is $AUTOMAGIK_BOTS_HOME, else $AUTOMAGIK_HOME/bots (~/.automagik/bots),
 // never under DSH_HOME: installed into someone's own DSH, the team keeps its files apart from
 // DSH's and from other plugins'.
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs, { cpSync, existsSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { selectorRoutePolicy } from './src/shared/routes.js'
@@ -15,7 +15,8 @@ import * as store from './src/host/store.js'
 import { CONNECTOR_KEY, CONNECTOR_KEY_ORIGINS, connectorKeyOriginName, keyFileName, publishConnectorKey, readConnectorKey, readConnectorKeyOrigins } from './src/host/connectors/credential-key.js'
 import { checkImportedCredentials } from './src/host/connectors/credential-state.js'
 import { hasOnlyHostPublicationLinks, isHostPublicationTemp, publishHostFile, syncDirectorySync } from './src/host/files.js'
-import { writeBytesAtomic } from './src/host/supervisor/store.js'
+import { regularBytes, writeBytesAtomic } from './src/host/supervisor/store.js'
+import { homeLock } from './src/host/home-lock.js'
 import * as addressPolicy from './src/host/address-policy.js'
 import * as models from './src/host/models.js'
 import * as modelState from './src/host/model-state.js'
@@ -88,6 +89,8 @@ import * as update from './src/host/update.js'
 import * as selfUpdate from './src/host/self-update.js'
 import * as selfUpdateCheck from './src/host/self-update-check.js'
 import * as selfUpdateHold from './src/host/self-update-hold.js'
+import { bindRoleSettings } from './src/host/role-settings.js'
+import { installOrchestrator } from './src/host/role-orchestrator.js'
 import * as dshUpdate from './src/host/dsh-update.js'
 import * as thinking from './src/host/thinking.js'
 import * as fallback from './src/host/fallback.js'
@@ -131,7 +134,7 @@ const instanceId = () => process.env.AUTOMAGIK_INSTANCE_ID
 // Upstream's chat-app layer (src/host/im) and its local agents (src/host/local-agents) are carried but not
 // installed: channels are Omni's, and a local CLI runs a Bot through the ACP plugin's routes only.
 const MODULES = [
-  diagnostics, extend, store, ledger, addressPolicy, models, acpAdoption, subscriptionMove, providers, permissions, auto, ladder, autoJudge, permissionDiagnostics,
+  diagnostics, extend, { install: installOrchestrator }, store, ledger, addressPolicy, models, acpAdoption, subscriptionMove, providers, permissions, auto, ladder, autoJudge, permissionDiagnostics,
   turns, steer, handoffs, requests, delivery, roster, nativeTools, ownTools, installed, folders, agents, toolDeny, reviewMark, reviewGuard, botSessions, botRunner, readScope, privateBots, prompt, timeContext,
   tools, chatIndex, groups, goals, approvals, stops, whoRefused, subagentAsks, resume, wakeLog, memory,
   parts, callerAccess, callerView, callerFeed, callerRoutes, fallback, modelState,
@@ -229,20 +232,30 @@ function prepareSkillImport(home, from, hasSkills) {
 
 // A team kept elsewhere before (config.importHome, e.g. ~/.dsh/bot) is copied in once,
 // when the home has no team yet. Only on request: the source is left as it was.
-function importTeam(home, from, warn) {
+function importTeam(home, from, warn, ownsLock) {
   if (!from) return false
   const sourceState = join(from, 'state.json')
   const destinationState = join(home, 'state.json')
-  if (existsSync(destinationState) || !existsSync(sourceState)) return false
+  if (fs.lstatSync(destinationState, { throwIfNoEntry: false }) || !existsSync(sourceState)) return false
   const sourceEntries = fs.readdirSync(from, { withFileTypes: true })
   const skillSources = sourceEntries.filter(entry => skillAlias(entry.name) === skillLibraryName)
   if (skillSources.some(entry => entry.name !== skillLibraryName || !entry.isDirectory())) throw skillImportFailure()
-  const stateBytes = fs.readFileSync(sourceState)
+  const stateBytes = regularBytes(sourceState)
+  const document = JSON.parse(stateBytes)
+  if (document === null || typeof document !== 'object' || Array.isArray(document)) throw new Error('Invalid imported Bot team.')
+  const problem = store.stateFormatProblem(document)
+  if (problem) throw new Error(`The imported Bot team cannot be read: ${problem}.`)
   const sourceKey = readConnectorKey(join(from, CONNECTOR_KEY))
   checkImportedCredentials(stateBytes, sourceKey)
   const copySkills = prepareSkillImport(home, from, skillSources.length !== 0)
+  const checkSource = () => {
+    const key = readConnectorKey(join(from, CONNECTOR_KEY))
+    if (!ownsLock() || fs.lstatSync(destinationState, { throwIfNoEntry: false }) || !regularBytes(sourceState).equals(stateBytes)
+      || key.identity !== sourceKey.identity || key.missing !== sourceKey.missing) throw new Error('The Bot team changed during import.')
+  }
+  checkSource()
   const { staged: stagedSecrets, check: checkSecretStage } = prepareSecretStoreImport(home, from, stateBytes)
-  const stageState = !sourceKey.missing || copySkills !== undefined || stagedSecrets
+  const stageState = !sourceKey.missing || copySkills !== undefined || document.version >= 4 || stagedSecrets
   const entryAt = path => fs.lstatSync(path, { bigint: true, throwIfNoEntry: false })
   const sameEntry = (left, right) => left !== undefined && right !== undefined && left.dev === right.dev && left.ino === right.ino
   const linksToSecretStore = (path, info) => {
@@ -251,13 +264,13 @@ function importTeam(home, from, warn) {
     try { target = fs.realpathSync(path) } catch {}
     return target !== undefined && storeFileName(target)
   }
-  let publishedStateName
-  const copyHome = () => cpSync(from, home, { recursive: true, force: false, filter: (source, destination) => {
+  let reviewedStateName
+  const copyHome = (copyStateAliases = false) => cpSync(from, home, { recursive: true, force: false, filter: (source, destination) => {
     const relativePath = relative(from, source)
     if (storeFileName(relativePath)) return false
     if (linksToSecretStore(source, fs.lstatSync(source))) return false
     const [first, second] = relativePath.split(sep)
-    if (skillAlias(first) === 'skills') {
+    if (!copyStateAliases && skillAlias(first) === 'skills') {
       if (second !== undefined && skillAlias(second) === '.bots') return false
       if (second === undefined && !fs.lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) {
         warn('ds-bot: skipped the imported skills entry because it is not a folder')
@@ -268,51 +281,63 @@ function importTeam(home, from, warn) {
     if (dirname(source) !== from) return true
     const name = basename(source)
     const alias = skillAlias(name)
-    if (!stageState && alias === 'state.json') {
-      if (publishedStateName === undefined) {
-        const reviewed = fs.lstatSync(sourceState, { bigint: true })
-        if (linksToSecretStore(sourceState, reviewed)) return false
-        let reviewedName = 'state.json'
-        if (!sourceEntries.some(entry => entry.name === reviewedName)) {
-          const matches = sourceEntries.filter(entry => skillAlias(entry.name) === reviewedName &&
-            sameEntry(entryAt(join(from, entry.name)), reviewed))
-          if (matches.length !== 1) throw new Error('The imported Bot team has an ambiguous source state file.')
-          reviewedName = matches[0].name
-        }
-        const mode = fs.statSync(sourceState).mode & 0o777
-        // Establish the canonical state before copying any differently spelled sibling.
-        checkSecretStage()
-        const fd = fs.openSync(destinationState, 'wx', mode)
-        try {
-          fs.writeFileSync(fd, stateBytes)
-        } catch (error) {
-          // Keep the descriptor open so the created inode stays identifiable during cleanup.
-          const incomplete = fs.fstatSync(fd, { bigint: true })
-          if (sameEntry(incomplete, entryAt(destinationState))) fs.unlinkSync(destinationState)
-          throw error
-        } finally { fs.closeSync(fd) }
-        publishedStateName = reviewedName
-      }
-      if (name === publishedStateName) return false
+    if (copyStateAliases) {
+      if (alias !== 'state.json' || name === 'state.json' || name === reviewedStateName) return false
       const target = entryAt(destination)
       const names = fs.readdirSync(home)
       const canonicalTarget = entryAt(destinationState)
       if (canonicalTarget === undefined || !names.includes('state.json')) return false
-      if (target !== undefined && (!names.includes(name) || sameEntry(target, canonicalTarget))) return false
+      return target === undefined || (names.includes(name) && !sameEntry(target, canonicalTarget))
+    }
+    if (!stageState && alias === 'state.json' && name !== 'state.json' && reviewedStateName === undefined) {
+      checkSecretStage()
+      reviewedStateName = 'state.json'
+      if (!sourceEntries.some(entry => entry.name === reviewedStateName)) {
+        const reviewed = entryAt(sourceState)
+        const matches = sourceEntries.filter(entry => skillAlias(entry.name) === reviewedStateName &&
+          sameEntry(entryAt(join(from, entry.name)), reviewed))
+        if (matches.length !== 1) throw new Error('The imported Bot team has an ambiguous source state file.')
+        reviewedStateName = matches[0].name
+      }
     }
     return !skillImportNames.has(alias) && !alias.startsWith('.skill-import-') &&
       ![skillLibrary.SKILL_REVIEW_KEY, skillLibrary.SKILL_IMPORT_MARK, 'state.json'].some(name => isHostPublicationTemp(alias, name)) &&
       !/^\.write-[a-f0-9-]{36}\.tmp$/.test(alias) &&
       // The destination may treat a distinct source entry as the state file.
-      !keyFileName(name) && name !== CONNECTOR_KEY_ORIGINS && (!stageState || alias !== 'state.json')
+      !keyFileName(name) && name !== CONNECTOR_KEY_ORIGINS && alias !== 'state.json'
   } })
 
-  const publishState = () => {
-    copySkills?.()
+  const publishState = (checkKey = () => {}) => {
+    if (copySkills) {
+      checkSource()
+      copySkills()
+    }
+    checkSource()
+    checkKey()
     try {
       checkSecretStage()
-      if (copySkills || stagedSecrets) publishHostFile(destinationState, stateBytes)
-      else writeBytesAtomic(destinationState, stateBytes, { exclusive: true })
+      if (stageState) publishHostFile(destinationState, stateBytes)
+      else {
+        // An ordinary import also works on volumes without hard links. Copy the
+        // validated bytes exclusively so a newly arrived roster wins the race.
+        const staged = join(home, `.write-${randomUUID()}.tmp`)
+        const fd = fs.openSync(staged, 'wx', 0o600)
+        try {
+          try { fs.writeFileSync(fd, stateBytes) } finally { fs.closeSync(fd) }
+          checkSecretStage()
+          checkSource()
+          fs.copyFileSync(staged, destinationState, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE)
+          const published = fs.openSync(destinationState, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+          try {
+            const stat = fs.fstatSync(published)
+            if (!ownsLock() || !stat.isFile() || stat.size !== stateBytes.length || !fs.readFileSync(published).equals(stateBytes)) {
+              throw new Error('The Bot team changed during import.')
+            }
+            fs.fsyncSync(published)
+          } finally { fs.closeSync(published) }
+          syncDirectorySync(home)
+        } finally { fs.rmSync(staged, { force: true }) }
+      }
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
       return false
@@ -321,8 +346,11 @@ function importTeam(home, from, warn) {
   }
   if (sourceKey.missing) {
     if (!stageState) checkSecretStage()
+    checkSource()
     copyHome()
-    return stageState ? publishState() : true
+    const imported = publishState()
+    if (imported && reviewedStateName !== undefined && ownsLock()) copyHome(true)
+    return imported
   }
   if (sourceKey.bytes === undefined) throw new Error('The imported Bot team needs a readable connector key.')
 
@@ -333,6 +361,7 @@ function importTeam(home, from, warn) {
     return destination
   }
   const destination = checkDestination()
+  checkSource()
   // Remember the other homes that hold this key before publishing the copy.
   const origins = new Set([from, fs.realpathSync(from), ...readConnectorKeyOrigins(from)])
   const originDir = join(home, CONNECTOR_KEY_ORIGINS)
@@ -341,21 +370,21 @@ function importTeam(home, from, warn) {
     writeBytesAtomic(join(originDir, connectorKeyOriginName(origin)), origin, { durable: process.platform !== 'win32' })
   }
   if (destination.missing) {
+    checkSource()
     try { publishConnectorKey(destinationPath, sourceKey.bytes) } catch (error) {
       if (error?.code !== 'EEXIST') throw error
       checkDestination()
     }
   }
   copyHome()
-  if (checkDestination().missing) throw new Error('The imported Bot team needs a matching connector key.')
-  return publishState()
+  return publishState(() => {
+    if (checkDestination().missing) throw new Error('The imported Bot team needs a matching connector key.')
+  })
 }
 
 export function createRuntime(ctx, config = {}) {
   const dshHome = folders.dshHomeOf(process.env.DSH_HOME)
   const home = folders.expandPath(config.home ?? folders.teamHomeOf(process.env))
-  const imported = importTeam(home, config.importHome && resolve(folders.expandPath(config.importHome)),
-    message => ctx.logger.warn(message))
   const rt = {
     ctx,
     config,
@@ -374,12 +403,31 @@ export function createRuntime(ctx, config = {}) {
       mainRole: config.mainRole ?? 'Orchestrator',
     },
   }
+  rt.stateWriteProof = selfUpdate.stateWriteProof(rt)
+  const from = config.importHome && folders.expandPath(config.importHome)
+  let pendingImport = Boolean(from && !existsSync(rt.statePath) && existsSync(join(from, 'state.json')))
+  rt.teamImportPending = () => pendingImport
+  rt.importTeam = owns => {
+    if (!pendingImport || rt.stateWriteProof() !== 'steady') return false
+    const imported = importTeam(home, from, message => ctx.logger.warn(message), () => owns() && rt.stateWriteProof() === 'steady')
+    pendingImport = false
+    if (imported) ctx.logger.warn('omni-ui: copied the team from %s into %s', config.importHome, home)
+    return imported
+  }
+  if (pendingImport && rt.stateWriteProof() === 'steady') {
+    fs.mkdirSync(home, { recursive: true })
+    const lock = homeLock(join(home, 'state.lock'))
+    try {
+      if (lock.claim() === undefined) rt.importTeam(lock.owns)
+    } finally { lock.release() }
+  }
   const disposers = []
   for (const module of MODULES) {
     const dispose = module.install(rt)
     if (typeof dispose === 'function') disposers.push(dispose)
   }
   let disposed = false
+  disposers.push(bindRoleSettings(rt))
   rt.dispose = () => {
     if (disposed) return
     disposed = true
@@ -400,6 +448,5 @@ export function createRuntime(ctx, config = {}) {
   // Reloading the plugin while DSH is live must retain turns and child agents already running.
   void rt.adoptLiveWork?.().catch(error => rt.warn?.('omni-ui: adopting the work still running failed: %s', error))
   void rt.resumeFallbackWayBacks?.().catch(error => rt.warn?.('ds-bot: resuming model fallback failed: %s', error))
-  if (imported) rt.warn?.('omni-ui: copied the team from %s into %s', config.importHome, home)
   return rt
 }

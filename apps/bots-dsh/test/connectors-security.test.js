@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
 import os, { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { test } from 'node:test'
 import { setImmediate as immediate } from 'node:timers/promises'
@@ -14,6 +14,7 @@ import { createRuntime } from '../index.js'
 import { createGateway } from '../src/host/connectors/gateway.js'
 import { CONNECTOR_KEY, CREDENTIAL_UNAVAILABLE, KEY_ERROR } from '../src/host/connectors/credential-key.js'
 import { fakeContext } from './fake-ctx.js'
+import { activationIds, rosterBytes } from './fixtures/w1-format-profile.mjs'
 
 // Exercise the real gateway routing without opening sockets or resolving names.
 function transport(t) {
@@ -42,7 +43,7 @@ function transport(t) {
   return io
 }
 
-async function team(t, extra = {}, learning) {
+async function team(t, extra = {}, learning, { load = true } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-connector-security-'))
   const contexts = []
   t.after(async () => {
@@ -82,7 +83,7 @@ async function team(t, extra = {}, learning) {
     await rt.load()
     return { ctx, rt, mounts, warnings, post, call: (name, body) => rt.connectorEndpoint(`connector-${name}`, body) }
   }
-  const first = await open()
+  const first = load ? await open() : {}
   return { ...first, home, path, open }
 }
 
@@ -271,7 +272,7 @@ test('add, import and dispatch accept HTTPS, localhost and IPv4 loopback', async
 
 test('connector snapshots keep credentials encrypted at rest and preserve settings through restart', async (t) => {
   const io = transport(t)
-  const { ctx, home, path, open } = await team(t)
+  const { home, path, open } = await team(t, {}, undefined, { load: false })
   const legacyObject = { enc: 'v1', kid: '1'.repeat(16), iv: 'AAAAAAAAAAAAAAAA', data: 'YQ==', tag: 'AAAAAAAAAAAAAAAAAAAAAA==', parts: [null] }
   const mixed = `  Bearer ${fakeValue}  $DSH_SECRET_REF  extra text repeats ${fakeValue}  `
   const headers = { Authorization: mixed, 'X-Mode': ' one ', 'X-Token': legacyObject, 'X-Secret': 'Bearer $DSH_SECRET_REF' }
@@ -282,14 +283,22 @@ test('connector snapshots keep credentials encrypted at rest and preserve settin
   } }
   assert.equal(onDisk(path).version, 2)
   writeFileSync(path, JSON.stringify({ ...onDisk(path), ...baseline }))
-  await ctx.dispose()
   const writer = await open()
-  assert.equal(onDisk(path).version, 2)
+  const loaded = onDisk(path)
+  if (loaded.positions === 1) {
+    assert.equal(loaded.version, 5)
+    assert.deepEqual(loaded.stateActivations, ['w1-positions-v1'])
+  } else {
+    assert.ok([2, 3].includes(loaded.version))
+    assert.equal(loaded.stateActivations, undefined)
+  }
+  if (loaded.version !== 2) assert.equal(readFileSync(path, 'utf8').includes(fakeValue), false)
   assert.deepEqual(writer.rt.state.connectors, baseline.connectors)
   await writer.call('set', { id: 'remote', readOnly: true })
   await writer.rt.secretEndpoint('secret-set', { name: 'REF', value: 'before-rotation', scope: [] })
   const saved = onDisk(path)
-  assert.equal(saved.version, 3)
+  assert.equal(saved.version, saved.positions === 1 ? 5 : 3)
+  if (loaded.positions === 1) assert.deepEqual(saved.stateActivations, loaded.stateActivations)
   const key = join(home, CONNECTOR_KEY)
   if (process.platform !== 'win32') assert.equal(statSync(key).mode & 0o777, 0o600)
   const keyBytes = readFileSync(key)
@@ -314,6 +323,18 @@ test('connector snapshots keep credentials encrypted at rest and preserve settin
   const reader = await open()
   await reader.rt.secretEndpoint('secret-set', { name: 'REF', value: 'after-rotation', scope: [] })
   await reader.call('retry', { id: 'remote' })
+  const restarted = onDisk(path)
+  if (typeof reader.rt.positionReadiness === 'function') {
+    assert.equal(restarted.positions, 1)
+    assert.equal(restarted.version, 5)
+    assert.deepEqual(restarted.stateActivations, ['w1-positions-v1'])
+  } else {
+    assert.equal(restarted.version, 3)
+    assert.equal(restarted.stateActivations, undefined)
+  }
+  assert.equal(restarted.connectors.remote.readOnly, true)
+  assert.equal(readFileSync(path, 'utf8').includes(fakeValue), false)
+  assert.equal(readFileSync(key).equals(keyBytes), true)
   assert.deepEqual(reader.rt.state.connectors.remote.custom.headers, headers)
   assert.deepEqual(reader.mounts.find(mount => mount.serverName === 'local').env, { ...env, OBJECT_TOKEN: '[object Object]' })
   assert.deepEqual(await dispatchTo(io, reader.rt.connectorsInternals.gateways.gw, 'remote'), { status: 200, body: 'ok' })
@@ -555,16 +576,50 @@ test('file tools guard both copies of an imported connector key after restart', 
 })
 
 test('importing an ordinary team works without hard-link support', async (t) => {
-  const { home, path } = await team(t)
+  // The source is a keyless team as a predecessor left it. A host that loads it
+  // first commits positions there, and a protected team needs hard links to import.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-connector-security-'))
+  const path = join(home, 'state.json')
+  writeFileSync(path, JSON.stringify({
+    version: 2, mainBotIds: ['m1'], revision: 1, bots: { m1: { id: 'm1', sessionId: 'm1', name: 'm1', role: 'Reader', instructions: '', createdAt: 1 } },
+    rooms: {}, exchanges: [], exchangeTurns: {}, questions: {},
+  }))
   const dest = mkdtempSync(join(tmpdir(), 'dsb-connector-import-'))
   const ctx = fakeContext()
-  t.after(async () => { await ctx.dispose(); rmSync(dest, { recursive: true, force: true }) })
-  const link = t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('hard links unavailable'), { code: 'ENOTSUP' }) })
+  t.after(async () => { await ctx.dispose(); for (const dir of [dest, home]) rmSync(dir, { recursive: true, force: true }) })
+  const protectedDest = mkdtempSync(join(tmpdir(), 'dsb-protected-import-'))
+  t.after(() => rmSync(protectedDest, { recursive: true, force: true }))
+  const realLink = fs.linkSync
+  const link = t.mock.method(fs, 'linkSync', (from, to) => {
+    if ([dest, protectedDest].some(dir => String(to).startsWith(dir + sep))) {
+      throw Object.assign(new Error('hard links unavailable'), { code: 'ENOTSUP' })
+    }
+    return realLink(from, to)
+  })
+  const source = readFileSync(path)
   const imported = createRuntime(ctx, { home: dest, importHome: home })
   assert.deepEqual(readFileSync(imported.statePath), readFileSync(path))
   assert.equal(link.mock.callCount(), 0)
   await imported.load()
   assert.equal(onDisk(imported.statePath).version, 2)
+  // Positions need a preimage backup this volume cannot publish, so they wait.
+  assert.ok(imported.positionReadiness === undefined || imported.positionReadiness() === 'position-write-deferred')
+  assert.deepEqual(readdirSync(dest).filter(name => /\.publish-|\.pre-|\.write-/.test(name)), [])
+  assert.ok(link.mock.calls.every(call => String(call.arguments[1]).startsWith(dest + sep)))
+  assert.equal(await imported.save({ required: true }), true)
+  assert.equal(onDisk(imported.statePath).version, 2)
+  assert.equal(readFileSync(path).equals(source), true)
+
+  const protectedSource = rosterBytes(4, { stateActivations: [activationIds.stack] })
+  writeFileSync(path, protectedSource)
+  const refusedCtx = fakeContext()
+  t.after(() => refusedCtx.dispose())
+  assert.throws(() => createRuntime(refusedCtx, { home: protectedDest, importHome: home }), { code: 'ENOTSUP' })
+  assert.equal(existsSync(join(protectedDest, 'state.json')), false)
+  assert.equal(existsSync(join(protectedDest, CONNECTOR_KEY)), false)
+  assert.equal(existsSync(join(protectedDest, 'state.lock')), false)
+  assert.equal(readFileSync(path).equals(protectedSource), true)
+  assert.ok(link.mock.calls.some(call => String(call.arguments[1]).startsWith(protectedDest + sep)))
 })
 
 function caseFoldedStateImport(t, { occupied = false, variantOnly = false } = {}) {

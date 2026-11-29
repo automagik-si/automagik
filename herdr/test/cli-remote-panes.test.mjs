@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -673,6 +673,24 @@ test("linked worker scope: launch uses the linked project's git state and code s
   }
 });
 
+test("am worker leaves the report command out of a linked worker's brief", (t) => {
+  const s = scene(t);
+  exe(join(s.root, "bin", "claude"), "#!/bin/sh\nexit 0\n");
+  packAt(vmApp(s));
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t",
+    "commit", "-qm", "initial", "--allow-empty"], { cwd: s.project });
+  const start = s.cli(["start", "Hedge", ...s.on, "--json"]);
+  assert.equal(start.code, 0, start.err);
+  const from = `vm/${start.json().terminal}`;
+  const result = s.cli(["worker", "linked task", "--branch", "fix/report", "--agent", "claude",
+    "--json"], { HC_TERMINAL_ID: from });
+  assert.equal(result.code, 0, result.err);
+  const launch = s.calls().find((args) =>
+    args[0] === "run" && args[args.indexOf("--parent") + 1] === from);
+  assert.match(launch?.at(-1) ?? "", /Before you report done: commit or discard/);
+  assert.doesNotMatch(launch.at(-1), /am worker done/);
+});
+
 test("start --machine of a Claude bot: the briefing file and the per-turn hook in that project, both pointing at vm's app home", (t) => {
   const s = scene(t);
   packAt(vmApp(s));
@@ -872,6 +890,7 @@ test("attach --machine vm/t8 as it is: labels only, the row's terminal is t8; wh
   assert.ok(s.calls().some((c) => c[0] === "label" && c[1] === "vm/t8" && c.includes(`bot=${ATLAS}`)));
   // The bare id with --machine names the same pane.
   assert.match(s.cli(["attach", "Atlas", "t8", ...s.on]).out, /Atlas is already vm\/t8/);
+  seedCallerLedger({ app: vmApp(s) }, [{ ...row, machine: null }]);
   for (const args of [["whois", "vm/t8", "--json"], ["whois", "t8", "--machine", "vm", "--json"], ["whois", "--bot", ATLAS, "--machine", "vm", "--json"]]) {
     const w = s.cli(args);
     assert.equal(w.code, 0, w.err);
@@ -950,8 +969,8 @@ test("linked --tree runs the real local tree restart on the holding machine and 
   assert.equal(result.machine, "vm");
   assert.equal(result.replaced, "t8");
   const panes = s.hcState().terminals;
-  assert.equal(panes.find((p) => p.address === "vm/t8").state, "finished");
-  assert.equal(panes.find((p) => p.address === "vm/t9").state, "finished");
+  assert.equal(panes.some((p) => p.address === "vm/t8"), false);
+  assert.equal(panes.some((p) => p.address === "vm/t9"), false);
   const replacements = panes.filter((p) => p.state === "live");
   assert.equal(replacements.length, 2);
   const child = replacements.find((p) => p.parent === `vm/${result.terminal}` && p.die_with_parent);
@@ -981,15 +1000,21 @@ test("linked --tree delegates the local tree restart with a Claude plan present 
   exe(join(bin, "herdr-app"), "#!/bin/sh\nexit 1\n");
   const holdingCli = new URL("./fake-holding-cli.mjs", import.meta.url).pathname;
   exe(join(bin, "automagik-herdr"), `#!/bin/sh\nexec "${process.execPath}" "${holdingCli}" "$@"\n`);
-  s.setState((state) => { Object.assign(state.machines[0].env, { HOLDING_CLI: CLI, HOLDING_APP: app }); });
+  s.setState((state) => {
+    Object.assign(state.machines[0].env, { HOLDING_CLI: CLI, HOLDING_APP: app });
+    state.failRm = "t9";
+  });
   const r = s.cli(["restart", "Atlas", ...s.on, "--tree", "--force", "--fresh", "--json"]);
   assert.equal(r.code, 0, r.err);
   const result = r.json();
   assert.equal(result.machine, "vm");
   assert.equal(result.replaced, "t8");
   const panes = s.hcState().terminals;
-  assert.equal(panes.find((p) => p.address === "vm/t8").state, "finished");
+  assert.equal(panes.some((p) => p.address === "vm/t8"), false);
   assert.equal(panes.find((p) => p.address === "vm/t9").state, "finished");
+  assert.deepEqual(result.warnings.filter((line) => line.includes("hc rm")), ["vm/t9 was left listed. Run hc rm vm/t9"]);
+  assert.deepEqual(r.err.split("\n").filter((line) => line.includes("hc rm")),
+    ["am: vm/t9 was left listed. Run hc rm vm/t9"]);
   const replacements = panes.filter((p) => p.state === "live");
   assert.equal(replacements.length, 2);
   const child = replacements.find((p) => p.parent === `vm/${result.terminal}` && p.die_with_parent);
@@ -1022,8 +1047,14 @@ test("linked --tree without an installed CLI fails without ending the lead or it
 
 for (const state of ["idle", "working"]) test(`linked restart with helpers offers both actions when the lead is ${state}`, (t) => {
   const helper = atlasPane({ address: "vm/t9", created_ms: 1700000000009, parent: "vm/t8", die_with_parent: true,
-    status: { state: "working", app: "claude" } });
+    labels: { "worker.of": ATLAS }, status: { state: "working", app: "claude" } });
   const s = scene(t, { terminals: [atlasPane({ status: { state, app: "hermes" } }), helper] });
+  exe(join(s.root, "vm-bin/node"), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`);
+  const ledgerDir = join(s.project, ".herdr/app-home/automagik-herdr");
+  mkdirSync(ledgerDir, { recursive: true });
+  const ledger = join(ledgerDir, "workers.jsonl");
+  writeFileSync(ledger, JSON.stringify({ event: "start", kind: "worker", terminal: "t9", core: CORE,
+    created_ms: helper.created_ms, worktree: s.project }) + "\n", { mode: 0o600 });
   assert.equal(s.cli(["attach", "Atlas", "vm/t8", ...s.on]).code, 0);
   const r = s.cli(["restart", "Atlas", ...s.on, "--fresh", "--json"]);
   assert.equal(r.code, 1);
@@ -1033,7 +1064,10 @@ for (const state of ["idle", "working"]) test(`linked restart with helpers offer
   assert.equal(s.calls().filter((c) => c[0] === "run" || c[0] === "kill").length, 0);
   const ok = s.cli(["restart", "Atlas", ...s.on, "--fresh", "--force", "--json"]);
   assert.equal(ok.code, 0, ok.err);
-  assert.equal(s.hcState().terminals.find((p) => p.address === "vm/t9").state, "finished");
+  assert.equal(s.hcState().terminals.some((p) => p.address === "vm/t9"), false, ok.err);
+  const end = readJsonLines(ledger).find((row) => row.event === "end");
+  assert.deepEqual([end?.terminal, end?.core, end?.created_ms, end?.hc_reason],
+    ["t9", CORE, helper.created_ms, "killed"]);
 });
 
 test("restart --machine: --continue is refused while another bot's same agent runs in that folder there", (t) => {
@@ -1061,6 +1095,7 @@ test("detach --machine: the detach row and the labels off the pane there", (t) =
 test("a machine away: its rows stay as saved (unknown), never ended; start and whois there are refused, not guessed", (t) => {
   const s = scene(t, { terminals: [atlasPane()] });
   assert.equal(s.cli(["attach", "Atlas", "vm/t8", ...s.on]).code, 0);
+  seedCallerLedger({ app: vmApp(s) }, [{ ...s.rows()[0], machine: null }]);
   s.setState((st) => { st.machines[0].state = "disconnected"; });
   const ls = s.cli(["ls", ...s.on, "--json"]);
   assert.equal(ls.code, 1, "the file there can't be read either");
@@ -1852,6 +1887,200 @@ function linkedRow(s, extra = {}) {
   return { v: 1, event: "attach", bot: ATLAS, project: s.project, terminal: "t8", core: CORE,
     created_ms: 1700000000008, machine: "vm", at: "2026-11-18T00:00:00.000Z", by: "attach", ...extra };
 }
+
+test("whois --machine reads the target ledger for a bot, terminal and --all", (t) => {
+  const s = scene(t, { terminals: [atlasPane(), atlasPane({ address: "vm/t9", created_ms: 9 })] });
+  const target = join(s.root, "vm", "selected-app-home");
+  writeFileSync(join(s.project, ".herdr/pane-env"), `HERDR_APP_HOME=${target}\n`);
+  const row = linkedRow(s, { machine: null });
+  seedCallerLedger({ app: target }, [row]);
+  seedCallerLedger({ app: vmApp(s) }, [linkedRow(s, { machine: null, terminal: "t9", created_ms: 9 })]);
+  seedCallerLedger(s, [linkedRow(s, { bot: HEDGE, terminal: "t9", created_ms: 9 })]);
+  const expected = { bot: ATLAS, terminal: "t8", core: CORE, project: s.project, created_ms: row.created_ms, since: row.at };
+  for (const args of [["--bot", ATLAS], ["--bot", "Atlas"], ["t8"], ["vm/t8"]]) {
+    const answer = s.cli(["whois", ...args, ...s.on, "--json"]);
+    assert.equal(answer.code, 0, answer.err);
+    assert.deepEqual(answer.json(), expected);
+  }
+  const all = s.cli(["whois", "--all", ...s.on, "--json"]);
+  assert.equal(all.code, 0, all.err);
+  assert.deepEqual(all.json(), { core: CORE, bindings: [{ ...expected, machine: "vm", address: "vm/t8", state: "live" }] });
+  assert.equal(s.cli(["whois", "--all", "--machine", "vm", "--json"]).json().bindings[0].terminal, "t9");
+  assert.ok(s.calls().some((c) => c[0] === "file" && c[1] === "read" && c.includes("--on") && c.at(-1) === attachPath(target)));
+  assert.equal(s.cli(["whois", "other/t8", ...s.on]).code, 2);
+});
+
+test("rm --machine refuses a live binding in the target ledger until detach", (t) => {
+  const s = scene(t, { terminals: [atlasPane()] });
+  const path = join(s.project, ".herdr/bots.json");
+  const before = readFileSync(path, "utf8");
+  const row = linkedRow(s, { bot: HEDGE, machine: null });
+  const app = join(s.root, "vm", "selected app home");
+  writeFileSync(join(s.project, ".herdr/pane-env"), `HERDR_APP_HOME=${app}\n`);
+  seedCallerLedger({ app }, [row]);
+  const refused = s.cli(["rm", HEDGE, ...s.on]);
+  assert.equal(refused.code, 1, refused.err);
+  assert.match(refused.err, /still attached to vm\/t8; detach it first/);
+  assert.ok(refused.err.includes(`On vm, run: HERDR_APP_HOME='${app}' am detach ${HEDGE} --project `), refused.err);
+  assert.equal(readFileSync(path, "utf8"), before);
+  seedCallerLedger({ app }, [row, closingRow(row, "detach", "detach")]);
+  const removed = s.cli(["rm", HEDGE, ...s.on, "--json"]);
+  assert.equal(removed.code, 0, removed.err);
+  assert.equal(removed.json().removed, HEDGE);
+});
+
+test("rm --machine relabels the target captain after its last member is removed", (t) => {
+  const labels = { bot: HEDGE, role: "captain" };
+  const s = scene(t, { terminals: [atlasPane({ labels }), atlasPane({ address: "t8", labels })] });
+  const path = join(s.project, ".herdr/bots.json");
+  const raw = JSON.parse(readFileSync(path, "utf8"));
+  const member = "b-memberaaaa";
+  raw.bots.push({ ...raw.bots[1], id: member, name: "Member", lead: HEDGE });
+  writeFileSync(path, JSON.stringify(raw));
+  seedCallerLedger({ app: vmApp(s) }, [linkedRow(s, { bot: HEDGE, machine: null })]);
+  const removed = s.cli(["rm", member, ...s.on]);
+  assert.equal(removed.code, 0, removed.err);
+  assert.deepEqual(s.calls().filter((c) => c[0] === "label"), [["label", "vm/t8", "role="]]);
+  assert.deepEqual(s.hcState().terminals.map((p) => p.labels.role), [undefined, "captain"]);
+});
+
+test("whois and rm --machine fail closed on an unreadable ledger or unverifiable binding", (t) => {
+  const s = scene(t, { terminals: [atlasPane()] });
+  const path = join(s.project, ".herdr/bots.json");
+  const before = readFileSync(path, "utf8");
+  const commands = [["whois", "--bot", HEDGE], ["whois", "t8"], ["whois", "--all"], ["rm", HEDGE]];
+  const refuse = (pattern) => {
+    for (const command of commands) {
+      const r = s.cli([...command, ...s.on]);
+      assert.equal(r.code, 1, r.err);
+      assert.match(r.err, pattern);
+      assert.equal(r.out, "");
+    }
+    assert.equal(readFileSync(path, "utf8"), before);
+  };
+  refuse(/Can't read the attach ledger on vm: .* is missing/);
+  seedCallerLedger({ app: vmApp(s) }, [linkedRow(s, { bot: HEDGE, machine: null })]);
+  const ledger = attachPath(vmApp(s));
+  chmodSync(ledger, 0o622);
+  refuse(/Can't read the attach ledger on vm: .*group- or world-writable/);
+  chmodSync(ledger, 0o600);
+  s.setState((st) => { st.failGet = ["vm/t8"]; });
+  refuse(/hc get vm\/t8 failed/);
+  s.setState((st) => { st.failGet = []; st.terminals[0].created_ms += 1; });
+  const unbound = s.cli(["whois", "--bot", HEDGE, ...s.on, "--json"]);
+  assert.equal(unbound.json().terminal, null, "a reused pane id does not hold the bot");
+  assert.equal(s.cli(["rm", HEDGE, ...s.on]).code, 0, "a stale binding does not block removal");
+});
+
+test("#2207 linked whois and rm check the project app home and refuse two live panes", (t) => {
+  const s = scene(t, { terminals: [atlasPane(), atlasPane({ address: "vm/t9", created_ms: 9 })] });
+  const app = join(s.project, ".herdr/app-home");
+  const defaults = vmApp(s);
+  const path = join(s.project, ".herdr/bots.json");
+  const before = readFileSync(path, "utf8");
+  const row = linkedRow(s, { bot: HEDGE, machine: null });
+  seedCallerLedger({ app }, [row]);
+  writeFileSync(join(s.project, ".herdr/pane-env"), `PATH_PREPEND=${join(s.root, "bin")}\n`);
+  for (const args of [["--bot", HEDGE], ["--bot", "Hedge"], ["t8"]]) {
+    const r = s.cli(["whois", ...args, ...s.on, "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json().bot, HEDGE);
+    assert.equal(r.json().terminal, "t8");
+  }
+  assert.deepEqual(s.cli(["whois", "--all", ...s.on, "--json"]).json().bindings.map((b) => b.terminal), ["t8"]);
+  const rm = () => s.cli(["rm", HEDGE, ...s.on]);
+  const refused = rm();
+  assert.equal(refused.code, 1, refused.err);
+  assert.match(refused.err, /still attached to vm\/t8/);
+  assert.ok(refused.err.includes(`HERDR_APP_HOME=${app} am detach ${HEDGE} --project `), refused.err);
+
+  seedCallerLedger({ app: defaults }, [row]);
+  const samePane = s.cli(["whois", "--all", ...s.on, "--json"]);
+  assert.equal(samePane.code, 0, samePane.err);
+  assert.deepEqual(samePane.json().bindings.map((b) => b.terminal), ["t8"]);
+  const defaultRefused = rm();
+  assert.equal(defaultRefused.code, 1, defaultRefused.err);
+  assert.ok(defaultRefused.err.includes(`HERDR_APP_HOME=${defaults} am detach ${HEDGE} --project `), defaultRefused.err);
+  seedCallerLedger({ app: defaults }, [{ ...row, terminal: "t9", created_ms: 9 }]);
+  for (const args of [["--bot", HEDGE], ["t9"], ["--all"]]) {
+    const twin = s.cli(["whois", ...args, ...s.on]);
+    assert.equal(twin.code, 1, twin.err);
+    assert.match(twin.err, /bindings in two app homes/);
+    assert.ok(twin.err.includes(attachPath(app)) && twin.err.includes(attachPath(defaults)));
+  }
+  assert.match(rm().err, /bindings in two app homes/);
+  chmodSync(attachPath(app), 0o622);
+  assert.match(s.cli(["whois", "--bot", HEDGE, ...s.on]).err, /group- or world-writable/);
+  assert.match(rm().err, /group- or world-writable/);
+  assert.equal(readFileSync(path, "utf8"), before);
+});
+
+test("#2207 linked rm refreshes the ledger and preserves a rebound pane's labels", (t) => {
+  for (const change of ["both", "ledger", "label"]) {
+    const labels = { bot: HEDGE, role: "captain" };
+    const s = scene(t, { terminals: [atlasPane({ labels })] });
+    const path = join(s.project, ".herdr/bots.json");
+    const raw = JSON.parse(readFileSync(path, "utf8"));
+    const member = "b-memberaaaa";
+    raw.bots.push({ ...raw.bots[1], id: member, name: "Member", lead: HEDGE });
+    writeFileSync(path, JSON.stringify(raw));
+    const row = linkedRow(s, { bot: HEDGE, machine: null });
+    const app = vmApp(s);
+    seedCallerLedger({ app }, [row]);
+    const rebound = { bot: ATLAS, role: "captain" };
+    const rows = change === "label" ? [row] : [row, closingRow(row, "detach", "detach"), { ...row, bot: ATLAS }];
+    s.setState((st) => {
+      st.onFileEdit = { path, ledger: attachPath(app), terminal: "vm/t8",
+        text: rows.map(attachLine).join(""), ...(change === "ledger" ? {} : { labels: rebound }) };
+    });
+    const removed = s.cli(["rm", member, ...s.on]);
+    assert.equal(removed.code, 0, removed.err);
+    assert.ok(!JSON.parse(readFileSync(path, "utf8")).bots.some((b) => b.id === member));
+    assert.deepEqual(s.hcState().terminals[0].labels, change === "ledger" ? labels : rebound, change);
+    assert.deepEqual(s.calls().filter(([verb]) => verb === "label"), []);
+  }
+});
+
+test("#2207 linked ledger verifies file type and mode before transferring any bytes", (t) => {
+  const s = scene(t);
+  const ledger = attachPath(vmApp(s));
+  const read = () => {
+    const from = s.calls().length;
+    const r = s.cli(["whois", "--all", ...s.on]);
+    assert.equal(r.code, 1, r.err);
+    assert.ok(!s.calls().slice(from).some(([verb, op, ...args]) => verb === "file" && op === "read"
+      && args.at(-1) === ledger), "refuse the ledger before hc file read");
+    return r.err;
+  };
+  const target = join(s.root, "target");
+  writeFileSync(target, "", { mode: 0o600 });
+  mkdirSync(dirname(ledger), { recursive: true });
+  symlinkSync(target, ledger);
+  assert.match(read(), /regular file/);
+  rmSync(target);
+  assert.match(read(), /regular file/, "a dangling symlink is still an unsafe entry");
+  unlinkSync(ledger);
+  execFileSync("mkfifo", [ledger]);
+  assert.match(read(), /regular file/);
+  unlinkSync(ledger);
+  writeFileSync(ledger, "", { mode: 0o600 });
+  chmodSync(ledger, 0o622);
+  assert.match(read(), /group- or world-writable/);
+  rmSync(ledger);
+  assert.match(read(), / is missing/);
+});
+
+test("#2207 linked whois on a disconnected machine says nothing to answer", (t) => {
+  const s = scene(t);
+  s.setState((st) => { st.machines[0].state = "disconnected"; });
+  for (const args of [["--all", "--machine", "vm"], ["--bot", HEDGE, ...s.on],
+    ["--bot", "Hedge", ...s.on], ["t8", ...s.on]]) {
+    const r = s.cli(["whois", ...args]);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /isn't connected; nothing to answer\./);
+  }
+});
+
 function linkedBytes(s) {
   return [attachPath(s.app), join(s.project, ".herdr/bots.json")].map((p) => existsSync(p) ? readFileSync(p, "utf8") : null);
 }
@@ -2735,8 +2964,8 @@ test("#1635 a lead removed after the final pre-run read triggers confirmed clean
   assert.equal(r.code, 1, r.err);
   assert.match(r.err, /the lead terminal ended during the start; no return route; nothing left running/);
   assert.equal(s.hcState().terminals.some((p) => p.address === "t1"), false);
-  assert.deepEqual(s.remote().terminals.filter((p) => p.labels?.bot === HEDGE).map((p) => [p.parent, p.state]), [["origin/t1", "finished"]]);
-  assert.deepEqual(s.calls().filter(([op]) => op === "kill"), [["kill", `${CORE}/t100`]]);
+  assert.equal(s.remote().terminals.some((p) => p.labels?.bot === HEDGE), false);
+  assert.deepEqual(s.calls().filter(([op]) => op === "kill"), [["kill", `${CORE}/t100`, "--json"]]);
   assert.deepEqual(parentedBriefings(s), []);
   assert.deepEqual(s.rows(), []);
 });
@@ -2769,9 +2998,9 @@ for (const failGet of [false, true]) test(`#1635 rebinding after run leaves an u
   assert.match(r.err, failGet ? /vm\/t100: .*cleanup is unconfirmed/ : /vm\/t100: .*nothing left running/);
   assert.equal(switched.read().terminals[0].state, "live");
   assert.ok(s.calls().some(([verb, at]) => verb === "get" && at === `${CORE}/t100`));
-  assert.deepEqual(s.calls().filter(([verb]) => verb === "kill"), failGet ? [] : [["kill", `${CORE}/t100`]]);
-  const pane = s.remote().terminals.at(-1);
-  assert.equal(pane.state, failGet ? "live" : "finished");
+  assert.deepEqual(s.calls().filter(([verb]) => verb === "kill"), failGet ? [] : [["kill", `${CORE}/t100`, "--json"]]);
+  const pane = s.remote().terminals.find((p) => p.address === "t100");
+  assert.equal(pane?.state, failGet ? "live" : undefined);
   assert.deepEqual(s.rows(), []);
   assert.deepEqual(parentedBriefings(s), failGet ? [briefingFileOf(pane.argv)] : []);
 });
@@ -2782,7 +3011,7 @@ test("#1635 an origin core change after run cleans up the verified pane and its 
   const r = s.cli(["start", "Hedge", ...s.on]);
   assert.equal(r.code, 1, r.err);
   assert.match(r.err, /vm\/t100: no return route was confirmed; nothing left running/);
-  assert.equal(s.remote().terminals.at(-1).state, "finished");
+  assert.equal(s.remote().terminals.some((p) => p.address === "t100"), false);
   assert.deepEqual(parentedBriefings(s), []);
   assert.deepEqual(s.rows(), []);
 });
@@ -2956,9 +3185,9 @@ test("#1635 wrong parent and lost replies report cleanup only when observed", as
     assert.match(r.err, message);
     assert.doesNotMatch(r.err, /nothing was started/);
     assert.equal(r.err.includes("nothing left running"), finished && !flags.loseCleanupGet);
-    assert.equal(s.remote().terminals.at(-1).state, finished ? "finished" : "live");
+    const pane = s.remote().terminals.find((p) => p.address === "t100");
+    assert.equal(pane?.state, finished ? (flags.loseCleanupReply ? "finished" : undefined) : "live");
     assert.deepEqual(s.rows(), []);
-    const pane = s.remote().terminals.at(-1);
     assert.deepEqual(parentedBriefings(s), finished && !flags.loseCleanupGet ? [] : [briefingFileOf(pane.argv)]);
   });
 });
@@ -3038,7 +3267,7 @@ test("restart --machine --expect-pane: the shown binding restarts", (t) => {
   assert.equal(r.code, 0, r.err);
   assert.deepEqual([r.json().terminal, r.json().machine, r.json().replaced], ["t100", "vm", "t8"]);
   assert.equal(r.json().retired, "ended");
-  assert.equal(s.hcState().terminals.find((p) => p.address === "vm/t8").state, "finished");
+  assert.equal(s.hcState().terminals.some((p) => p.address === "vm/t8"), false);
 });
 
 for (const pinned of [true, false]) {
@@ -3054,12 +3283,41 @@ for (const pinned of [true, false]) {
     assert.equal(r.code, 0, r.err);
     if (!pinned) assert.equal(Object.hasOwn(r.json(), "retired"), false);
     const { terminals, lockProbe: { seen } } = s.hcState();
-    assert.equal(terminals.find((p) => p.address === "vm/t8").state, "finished");
+    assert.equal(terminals.some((p) => p.address === "vm/t8"), false);
     const kill = seen.findIndex(({ call }) => call === "kill");
     assert.deepEqual(seen[kill], { call: "kill", held: pinned });
     assert.deepEqual(seen.slice(0, kill).findLast(({ call }) => call === "get"), { call: "get", held: pinned });
   });
 }
+
+test("restart --machine rechecks the linked old pane before killing it", (t) => {
+  const pane = atlasPane({ status: { state: "idle", app: "hermes" } });
+  const s = scene(t, { terminals: [pane] });
+  assert.equal(s.cli(["attach", ATLAS, "vm/t8", ...s.on]).code, 0);
+  s.setState((state) => { state.failGetOnRun = ["vm/t8"]; });
+  const r = s.cli(["restart", ATLAS, ...s.on, "--fresh", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().terminal, "t100");
+  assert.equal(heldIn(foldAttach(s.rows()), ATLAS, CORE).terminal, "t100");
+  const calls = s.calls();
+  const replacement = calls.findLastIndex(([op, id]) => op === "get" && id === "vm/t100");
+  assert.ok(replacement > calls.findIndex(([op]) => op === "run"));
+  assert.ok(calls.slice(replacement + 1).some(([op, id]) => op === "get" && id === "vm/t8"));
+  assert.ok(!calls.some(([op, id]) => op === "kill" && id === "vm/t8"));
+  assert.equal(s.hcState().terminals.find((p) => p.address === "vm/t8").state, "live");
+});
+
+test("restart --machine leaves an old pane that finishes before the kill listed", (t) => {
+  const pane = atlasPane({ status: { state: "idle", app: "hermes" } });
+  const s = scene(t, { terminals: [pane] });
+  assert.equal(s.cli(["attach", ATLAS, "vm/t8", ...s.on]).code, 0);
+  s.setState((state) => { state.terminals[0].exitAfterGets = 3; });
+  const r = s.cli(["restart", ATLAS, ...s.on, "--fresh", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().terminal, "t100");
+  assert.ok(!s.calls().some(([op, id]) => op === "kill" && id === "vm/t8"));
+  assert.equal(s.hcState().terminals.find((p) => p.address === "vm/t8")?.state, "finished");
+});
 
 test("restart --machine --expect-pane: a pane given to another bot while the replacement starts is refused and that pane is never ended", (t) => {
   const pane = atlasPane({ status: { state: "idle", app: "hermes" } });
@@ -3078,7 +3336,7 @@ test("restart --machine --expect-pane: a pane given to another bot while the rep
   assert.equal(r.code, 1, r.err);
   assert.equal(r.json().refused, "binding");
   assert.equal(r.json().error, "Atlas's pane couldn't be confirmed as the one shown (vm/t8); nothing was restarted.");
-  assert.deepEqual(s.calls().filter((call) => call[0] === "kill"), [["kill", "vm/t100"]]);
+  assert.deepEqual(s.calls().filter((call) => call[0] === "kill"), [["kill", "vm/t100", "--json"]]);
   assert.equal(s.hcState().terminals.find((p) => p.address === "vm/t8").state, "live");
   assert.equal(heldIn(foldAttach(s.rows()), other, CORE).terminal, "t8");
   assert.ok(s.rows().every((row) => row.terminal !== "t100"));
@@ -3102,7 +3360,7 @@ test("restart --machine --expect-pane: the shown pane attached to the same bot i
   const r = s.cli(["restart", ATLAS, ...s.on, "--expect-pane", shown, "--fresh", "--json"]);
   assert.equal(r.code, 1, r.err);
   assert.equal(r.json().refused, "binding");
-  assert.deepEqual(s.calls().filter((call) => call[0] === "kill"), [["kill", "vm/t100"]]);
+  assert.deepEqual(s.calls().filter((call) => call[0] === "kill"), [["kill", "vm/t100", "--json"]]);
   assert.equal(s.hcState().terminals.find((p) => p.address === "vm/t8").state, "live");
   const now = heldIn(foldAttach(s.rows()), ATLAS, CORE);
   assert.deepEqual([now.project, now.terminal], [other, "t8"]);
@@ -3183,7 +3441,8 @@ test("#1208 linked start recovery uses argv when ls supplies it and keeps dev's 
     const calls = s.calls();
     const ledgerRead = ["file", "read", "--json", "--on", "vm", join(s.project, ".herdr/app-home/automagik-herdr/workers.jsonl")];
     assert.deepEqual(calls.slice(calls.findIndex((c) => c[0] === "run") + 1),
-      chosen ? [["ls", "--json"]] : [["ls", "--json"], ledgerRead, ["kill", "vm/t100"]]);
+      chosen ? [["ls", "--json"]] : [["ls", "--json"], ledgerRead, ["get", "vm/t100", "--json"],
+        ["kill", "vm/t100", "--json"], ["get", "vm/t100", "--json"], ["rm", "vm/t100", "--json"]]);
     assert.deepEqual(s.rows(), []);
   }
 });
@@ -3205,8 +3464,9 @@ if (process.argv[1] === ${JSON.stringify(CLI)}) {
   assert.match(r.err, /hc run on vm didn't answer within 5 s; the pane it started \(vm\/t100, named atlas\) was ended\./);
   const calls = s.calls();
   const ledgerRead = ["file", "read", "--json", "--on", "vm", join(s.project, ".herdr/app-home/automagik-herdr/workers.jsonl")];
-  assert.deepEqual(calls.slice(calls.findIndex((c) => c[0] === "run") + 1), [["ls", "--json"], ledgerRead, ["kill", "vm/t100"]]);
-  assert.equal(s.hcState().terminals.find((p) => p.address === "vm/t100").state, "finished");
+  assert.deepEqual(calls.slice(calls.findIndex((c) => c[0] === "run") + 1), [["ls", "--json"], ledgerRead, ["get", "vm/t100", "--json"],
+    ["kill", "vm/t100", "--json"], ["get", "vm/t100", "--json"], ["rm", "vm/t100", "--json"]]);
+  assert.equal(s.hcState().terminals.some((p) => p.address === "vm/t100"), false);
   assert.deepEqual(s.rows(), []);
 });
 
@@ -3235,7 +3495,7 @@ test("#1208 linked restart ends an ordinary replacement without created_ms as on
   const calls = s.calls();
   assert.deepEqual(calls.slice(calls.findIndex(([verb]) => verb === "run") + 1), [["get", "vm/t100", "--json"],
     ["file", "read", "--json", "--on", "vm", join(s.project, ".herdr/app-home/automagik-herdr/workers.jsonl")],
-    ["kill", "vm/t100"]]);
+    ["get", "vm/t100", "--json"], ["kill", "vm/t100", "--json"]]);
   assert.deepEqual(s.hcState().terminals.map((x) => [x.address, x.state]), [["vm/t8", "live"], ["vm/t100", "finished"]]);
 });
 

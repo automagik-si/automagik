@@ -2666,9 +2666,13 @@ test('what is said after a member leaves is still reviewed, for the group', asyn
   const { ctx, call, read, requests, stop } = start({ home, replies: [JSON.stringify({ changes: [{ op: 'add', text: 'The launch moved to Friday' }] })], config: { memoryReviewDelayMs: 200 } })
   t.after(() => stop())
   await call('state', {})
+  // The review's timer fires only after the removal and the later line, however slow.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   ctx.emit('agent/status', { agent: { id: 'g2' }, status: 'idle' })
   assert.equal((await call('update-room', { id: 'r1', remove: ['b2'] })).ok, true)
   await postToGroup(ctx, ['The launch moved to Friday'])
+  t.mock.timers.tick(200)
+  t.mock.timers.reset()
   await reviewed(call)
   assert.equal(requests.length, 1)
   const text = requests[0].messages[0].content[0].text
@@ -3905,3 +3909,50 @@ test('the registered ACP login-ready event lifts its provider mark and the memor
   assert.ok(h.read('bots', 'b2', 'MEMORY.md').includes(fact))
   assert.equal((await h.call('memory-review-status', { botId: 'b2' })).value.failure, null)
 })
+
+for (const strict of [false, true]) {
+  for (const [label, endpoint, change, who] of [
+    ['remove', 'update-room', { remove: ['b2'] }, 'The group chat: "Launch", with the user and Coder (admin), Temp.'],
+    ['add', 'update-room', { add: ['m1'] }, 'The group chat: "Launch", with the user and Writer, Coder (admin), Temp, Omni.'],
+    ['rename', 'update-room', { name: 'Launch 2' }, 'The group chat: "Launch 2", with the user and Writer, Coder (admin), Temp.'],
+    ['delete', 'delete-room', {}, undefined],
+  ]) test(`synthetic dispatch after committed room ${label} (protected fixture: ${strict})`, { timeout: 10000 }, async t => {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-seat-'))
+    twoMembers(home)
+    const path = join(home, 'state.json')
+    if (strict) {
+      const seed = JSON.parse(readFileSync(path))
+      writeFileSync(path, JSON.stringify({ ...seed, version: 4, stateActivations: ['w1-registry-pin-v1'] }))
+    }
+    const { ctx, call, requests, stop } = start({ home, replies: [JSON.stringify({ changes: [] })], config: { memoryReviewDelayMs: 0 } })
+    t.after(() => stop())
+    assert.equal((await call('state', {})).ok, true)
+    const started = Promise.withResolvers(), release = Promise.withResolvers()
+    const memoryModel = rt.memoryModel
+    rt.memoryModel = async (...args) => {
+      started.resolve()
+      await release.promise
+      return memoryModel(...args)
+    }
+    ctx.emit('agent/status', { agent: { id: 'g2' }, status: 'idle' })
+    try {
+      await started.promise
+      assert.equal(requests.length, 0)
+      assert.equal((await call(endpoint, { id: 'r1', ...change })).ok, true)
+      const live = rt.roomOf('r1')
+      const saved = JSON.parse(readFileSync(path)).rooms.r1
+      assert.equal(live?.name, saved?.name)
+      assert.deepEqual(live?.members, saved?.members)
+      assert.equal(requests.length, 0)
+    } finally { release.resolve() }
+    await reviewed(call)
+    assert.equal(requests.length, who === undefined ? 0 : 1)
+    if (who === undefined) {
+      assert.equal(rt.roomOf('r1'), undefined)
+      return
+    }
+    const sent = requests[0].messages[0].content[0].text
+    assert.equal(sent.split('\n')[0], who)
+    assert.match(sent, /Keep everything you send me under one page/)
+  })
+}

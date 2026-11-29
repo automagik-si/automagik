@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { failStatePublication } from './fixtures/state-write-fault.mjs'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { until } from './until.js'
 
-async function start(t) {
+async function start(t, rosterFormat = { version: 1 }) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-approval-end-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify({
-    version: 1, mainBotIds: ['a'], bots: { a: { id: 'a', name: 'Omni', role: 'Boss', sessionId: 'a', createdAt: 1 } },
+    ...rosterFormat, mainBotIds: ['a'], bots: { a: { id: 'a', name: 'Omni', role: 'Boss', sessionId: 'a', createdAt: 1 } },
     tasks: { t1: { title: 'Fix', from: 'a', status: 'working', at: 1 } },
     rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, prefs: {}, revision: 0,
   }))
@@ -146,19 +147,25 @@ test('rfc0039 [C] B2c task end after lock loss withdraws nothing', async t => {
   assert.equal(await answer, 'allowed-once')
 })
 
-test('rfc0039 [C] B2d task end with a failed save withdraws nothing', async t => {
-  const { home, rt, emit, held } = await start(t)
-  const { answer, entry } = held('t1', 'own')
-  const warnings = []
-  const original = rt.warn
-  t.mock.method(rt, 'warn', (...args) => { warnings.push(args); original(...args) })
-  mkdirSync(join(home, `state.json.${process.pid}.tmp`))
-  emit('t1', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
-  await until(() => warnings.some(([message]) => message === 'ds-bot: saving a task failed: %s'), { ms: 5000 })
-  await drainWithdrawals()
-  assert.equal(rt.state.tasks.t1.status, 'done')
-  assert.deepEqual(liveIds(rt), [entry.id])
-  assert.deepEqual(rt.withdrawnView?.() ?? [], [])
-  rt.answerApproval(entry.id, 'allow')
-  assert.equal(await answer, 'allowed-once')
-})
+for (const [profile, rosterFormat] of [
+  ['legacy input', { version: 1 }],
+  ['activated input', { version: 4, stateActivations: ['w1-registry-pin-v1'] }],
+]) {
+  test(`rfc0039 [C] B2d task end with a failed save withdraws nothing (${profile})`, async t => {
+    const { home, rt, emit, held } = await start(t, rosterFormat)
+    const { answer, entry } = held('t1', 'own')
+    const warnings = []
+    const original = rt.warn
+    t.mock.method(rt, 'warn', (...args) => { warnings.push(args); original(...args) })
+    await failStatePublication(t, join(home, 'state.json'), async () => {
+      emit('t1', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+      await until(() => warnings.some(([message]) => message === 'ds-bot: saving a task failed: %s'), { ms: 5000 })
+    })
+    await drainWithdrawals()
+    assert.equal(rt.state.tasks.t1.status, 'done')
+    assert.deepEqual(liveIds(rt), [entry.id])
+    assert.deepEqual(rt.withdrawnView?.() ?? [], [])
+    rt.answerApproval(entry.id, 'allow')
+    assert.equal(await answer, 'allowed-once')
+  })
+}

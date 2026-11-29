@@ -2,7 +2,7 @@ import { createElement as h } from 'react'
 import { SKILLS_PANEL, SkillsScreen } from './skills-screen.js'
 import { SessionFileApproval, selectSessionFileApproval } from './session-file-approval.js'
 import { call } from './api.js'
-import { bootView, checkViewer, isRetired, onRetire, requestViewer, revalidateViewerOnRefusal, startViewer } from './viewer.js'
+import { bootView, checkViewer, isRetired, mountedViewer, onRetire, requestViewer, revalidateViewerOnRefusal, startViewer } from './viewer.js'
 import { OmniMark, installFavicon } from './logo.js'
 import * as icons from './icons.js'
 import { setCanvasRenderer } from './canvas-slot.js'
@@ -20,7 +20,7 @@ import { LAMP_CSS } from './lamp.js'
 import { isHex, inkText, paintCss } from './inks.js'
 import { CHARACTERS, DEFAULT_MASK, MAIN_LOOK, SHAPES, markupCache, maskOf } from './characters.js'
 import { createSource, EMPTY_ROSTER, indexRoster, isAgentSession } from './sources.js'
-import { teamActions } from './team-actions.js'
+import { clientRoles, ownRole, roleContributions, roleContributionVisible, teamActions } from './team-actions.js'
 import { createDraftSweep, liveSessionIds, unarchivedSessionIds } from './draft-sweep.js'
 import { themeCss, shellTokens, registry, registerShape, registerTheme, allThemes, layoutOf, widthOf, flatWidthOf } from './themes.js'
 import { markConversation } from './stage.js'
@@ -116,6 +116,7 @@ import { ReadScopeControl } from './read-scope.js'
 import { installSelfUpdate } from './self-update.js'
 import { installPeopleCard } from './bot-settings.js'
 import * as gatedShared from './gated-shared.js'
+import { MIGRATION_NOTICE_CSS, MigrationNotices, migrationFace } from './migration-notice.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'slots', 'theme', 'layout']
 // What a state answer carries that is not roster data, or is kept apart from it.
@@ -184,14 +185,24 @@ function OpeningAwareHeader(props) {
 // bundle through `dsh.client.external`). They share this module instance: one interface
 // dictionary, one roster, and the registries of extend.js.
 let currentFace = null
+const roleToolCards = Object.freeze({
+  ...toolCards,
+  register: (names, render, options) => toolCards.register(names, typeof render === 'function' ? props => {
+    const bot = ownRole(props.roster?.byId, props.sessionId)
+    return roleContributionVisible('toolCards', props.tool, bot, props.roster) ? render(props) : null
+  } : render, options),
+})
+// Transcript cells already subscribe to the tool card source. Role contributions can
+// arrive or dispose independently of an outlet's renderer.
+roleContributions.source.subscribe(() => toolCards.source.set(cards => [...cards]))
 export const omni = Object.freeze({
   // The host's POST /api/omni-ui, which their own host halves extend.
   call,
   // Copy in this plugin's namespace; addStrings brings a plugin's Chinese copy.
   t, addStrings, hostText, language, dateLocale,
   // The Bot surface: what runs while it is up, and what draws in its places.
-  onShell, toolCards, nav, badges, botChildren, botChannels, headerButtons, sidebarTools,
-  botSettings, officialInstall, chatSuggestions, registerComposerPack, setCanvasRenderer,
+  onShell, toolCards: roleToolCards, nav, badges, botChildren, botChannels, headerButtons, sidebarTools,
+  botSettings, officialInstall, chatSuggestions, registerComposerPack, setCanvasRenderer, roles: clientRoles,
   // Parts of the Bot surface a plugin's own views are drawn with.
   ui: Object.freeze({ icons, OmniMark, BotMark, MAIN_LOOK, CHARACTERS, relativeShort, createSource }),
   // The shared gen-UI kit (#1326): live rows and the person card, drawn inside a plugin's
@@ -1353,6 +1364,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => installCompiledStyles(USAGE_CSS, 'usage'),
     () => installCompiledStyles(SCHEDULE_CSS, 'schedules'),
     () => installCompiledStyles(FEEDBACK_CSS, 'feedback'),
+    () => installCompiledStyles(MIGRATION_NOTICE_CSS, 'migration-notice'),
     () => installCompiledStyles(ABOUT_CSS, 'about'),
     () => installCompiledStyles(MEMBER_CSS, 'members'),
     () => installCompiledStyles(GOAL_CSS, 'goal'),
@@ -1429,6 +1441,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => shadow('shell.overlay', { id: 'bot-computer', order: 40, inject: face }, ComputerIndicator),
     () => shadow('shell.overlay', { id: 'bot', order: 50, inject: face }, Overlays),
     () => shadow('shell.overlay', { id: 'bot-signin', order: 55, inject: face }, DeepSeekSignIn),
+    () => shadow('shell.overlay', { id: 'bot-migration', order: 58, inject: () => migrationFace({ actions, roster, gated, mountedViewer, after }) }, MigrationNotices),
     () => shadow('shell.overlay', { id: 'bot-toast', order: 60, inject: face }, ErrorToast),
   ]
   // DSH draws the user's own messages itself here (no projectUserText), so each one gets the

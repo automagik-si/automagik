@@ -345,9 +345,25 @@ test('a full deny list deduplicates before its limit and refuses a larger union 
   assert.equal(larger.made(), before)
 })
 
-test('a scheduled new_once Session is lowered before delivery', async (t) => {
+// These cases exercise the original level floor on the native DSH path.
+function nativeScheduleTeam(t, options) {
+  const bots = Object.fromEntries(['m1', 'b2'].map(id => [id, { ...options.bots?.[id], kind: 'dsh' }]))
+  return team(t, { ...options, bots })
+}
+
+test('a managed desktop new_once delivery is refused before changing its preset', async t => {
   const schedule = scheduleService()
   const h = team(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
+  await arm(schedule, { kind: 'new_once', sessionId: 'fresh-1' }, 'b2')
+  const guard = await guardOf(h)
+  h.service.set({ id: 'fresh-1' }, FULL)
+  await assert.rejects(guard('fresh-1', assert.fail), /blocked until its task can be paused/)
+  assert.deepEqual(h.presets('fresh-1'), [FULL])
+})
+
+test('a scheduled new_once Session is lowered before delivery', async (t) => {
+  const schedule = scheduleService()
+  const h = nativeScheduleTeam(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
   await arm(schedule, { kind: 'new_once', sessionId: 'fresh-1' }, 'b2')
   const guard = await guardOf(h)
   await delivery(h, guard, 'fresh-1')
@@ -356,20 +372,28 @@ test('a scheduled new_once Session is lowered before delivery', async (t) => {
 
 test('anonymous new deliveries count paused tasks and fold every Bot but keep their level when a person may have armed them', async (t) => {
   const schedule = scheduleService()
-  const h = team(t, { bots: { b2: { permission: 'read-only' }, m1: { permission: WRITE } }, custom: READ, services: { schedule } })
+  const h = nativeScheduleTeam(t, { bots: { b2: { permission: 'read-only' }, m1: { permission: WRITE } }, custom: READ, services: { schedule } })
   const paused = await arm(schedule, { kind: 'new' }, 'b2')
   await schedule.edit({ id: paused.id, action: 'update', patch: { active: false } })
   await arm(schedule, { kind: 'new' }, 'm1')
   const guard = await guardOf(h)
   await delivery(h, guard, 'fresh-2')
   assert.equal(h.presets('fresh-2').at(-1), 'read-only')
-  const own = await arm(schedule, { kind: 'new' })
-  await schedule.edit({ id: own.id, action: 'update', patch: { active: false } })
-  const warnings = []
-  h.rt.warn = (...args) => warnings.push(args.join(' '))
-  await delivery(h, guard, 'fresh-3')
-  assert.deepEqual(h.presets('fresh-3'), [FULL])
-  assert.ok(warnings.some(line => line.includes('a task no Bot armed may be the one it is for')))
+  const personSchedule = scheduleService()
+  const personHost = team(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule: personSchedule } })
+  const botTask = await arm(personSchedule, { kind: 'new' }, 'b2')
+  await personSchedule.edit({ id: botTask.id, action: 'update', patch: { active: false } })
+  const own = await arm(personSchedule, { kind: 'new' })
+  const personGuard = await guardOf(personHost)
+  await assert.rejects(personGuard('fresh-3', assert.fail), /blocked until its task can be paused/)
+  personHost.ctx.provide('storageDomain', { get: () => ({ table: () => ({
+    get: id => ({
+      record: { id },
+      ...(id === own.id ? { pendingDelivery: { targetSessionId: 'fresh-3' } } : {}),
+    }),
+  }) }) })
+  await delivery(personHost, personGuard, 'fresh-3')
+  assert.deepEqual(personHost.presets('fresh-3'), [FULL])
 })
 
 test('scheduled work never raises a Session or touches a person\'s or an existing Session', async (t) => {
@@ -384,14 +408,17 @@ test('scheduled work never raises a Session or touches a person\'s or an existin
     await arm(schedule, { kind, sessionId: 'mine' }, actor)
     if (kind === 'session') await arm(schedule, { kind: 'new' }, 'b2')
     const guard = await guardOf(h)
-    await delivery(h, guard, 'mine', initial)
+    if (actor === 'b2') {
+      h.service.set({ id: 'mine' }, initial)
+      await assert.rejects(guard('mine', assert.fail), /blocked until its task can be paused/)
+    } else await delivery(h, guard, 'mine', initial)
     assert.deepEqual(h.presets('mine'), [initial])
   }
 })
 
 test('a scheduled delivery is held when the required lowering fails', async (t) => {
   const schedule = scheduleService()
-  const h = team(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
+  const h = nativeScheduleTeam(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
   await arm(schedule, { kind: 'new_once', sessionId: 'fresh-1' }, 'b2')
   const guard = await guardOf(h)
   h.service.set({ id: 'fresh-1' }, FULL)
@@ -409,12 +436,12 @@ test('a Session a task already delivered to keeps its level, the person\'s own i
     const agent = await delivery(h, guard, 'mine')
     recordDelivery(schedule, own.id, 'mine')
     retarget(schedule, own.id, { kind: 'new', create: {} }, 'b2')
-    assert.equal(await guard('mine', async () => agent), agent)
+    await assert.rejects(guard('mine', async () => agent), /blocked until its task can be paused/)
     assert.deepEqual(h.presets('mine'), [FULL])
   }
   {
     const schedule = scheduleService()
-    const h = team(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
+    const h = nativeScheduleTeam(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
     const task = await arm(schedule, { kind: 'new' }, 'b2')
     const guard = await guardOf(h)
     const agent = await delivery(h, guard, 'fresh-2')
@@ -442,7 +469,7 @@ test('a Session a task already delivered to keeps its level, the person\'s own i
 
 test('a stuck pause still lowers a Bot\'s fresh Session', async (t) => {
   const schedule = scheduleService()
-  const h = team(t, { bots: { m1: { denyTools: ['bash'] }, b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
+  const h = nativeScheduleTeam(t, { bots: { m1: { denyTools: ['bash'] }, b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
   schedule.edit = async () => { throw new Error('store busy') }
   await arm(schedule, { kind: 'new' }, 'm1')
   await arm(schedule, { kind: 'new_once', sessionId: 'fresh-1' }, 'b2')
@@ -454,7 +481,7 @@ test('a stuck pause still lowers a Bot\'s fresh Session', async (t) => {
 
 test('a schedule armed from a lowered chat opens no wider than that chat', async (t) => {
   const schedule = scheduleService()
-  const h = team(t, { bots: { m1: { permission: WRITE } }, custom: READ, services: { schedule } })
+  const h = nativeScheduleTeam(t, { bots: { m1: { permission: WRITE } }, custom: READ, services: { schedule } })
   await arm(schedule, { kind: 'new_once', sessionId: 'fresh-1' }, 'm1')
   const guard = await guardOf(h)
   await h.ctx.sessionController.resolveAgent('m1')
@@ -465,7 +492,7 @@ test('a schedule armed from a lowered chat opens no wider than that chat', async
 
 test('a schedule armed from an unloaded group Session keeps its group\'s narrower level', async (t) => {
   const schedule = scheduleService()
-  const h = team(t, { bots: { b2: { permission: FULL } }, room: { permission: 'read-only' }, custom: READ, services: { schedule } })
+  const h = nativeScheduleTeam(t, { bots: { b2: { permission: FULL } }, room: { permission: 'read-only' }, custom: READ, services: { schedule } })
   await arm(schedule, { kind: 'new' }, 'g2')
   const guard = await guardOf(h)
   assert.equal(h.ctx.sessions.list().some(session => session.id === 'g2'), false)
@@ -475,7 +502,7 @@ test('a schedule armed from an unloaded group Session keeps its group\'s narrowe
 
 test('a scheduled delivery is held when its current level cannot be compared', async (t) => {
   const schedule = scheduleService()
-  const h = team(t, { bots: { b2: { permission: 'read-only' } }, custom: { ...READ, ...ODD }, services: { schedule } })
+  const h = nativeScheduleTeam(t, { bots: { b2: { permission: 'read-only' } }, custom: { ...READ, ...ODD }, services: { schedule } })
   await arm(schedule, { kind: 'new_once', sessionId: 'fresh-1' }, 'b2')
   const guard = await guardOf(h)
   h.service.set({ id: 'fresh-1' }, 'odd')
@@ -485,7 +512,7 @@ test('a scheduled delivery is held when its current level cannot be compared', a
 
 test('a scheduled delivery is held when its catalog cannot be read', async (t) => {
   const schedule = scheduleService()
-  const h = team(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
+  const h = nativeScheduleTeam(t, { bots: { b2: { permission: 'read-only' } }, custom: READ, services: { schedule } })
   await arm(schedule, { kind: 'new_once', sessionId: 'fresh-1' }, 'b2')
   const guard = await guardOf(h)
   h.service.set({ id: 'fresh-1' }, FULL)
@@ -522,12 +549,12 @@ test('an unreadable opener still narrows a task and a new Bot', async (t) => {
 test('a schedule armed by an unloaded task child or earlier group part keeps its owner\'s narrower level', async (t) => {
   for (const child of [true, false]) {
     const schedule = scheduleService()
-    const h = team(t, {
+    const h = nativeScheduleTeam(t, {
       bots: { m1: { permission: FULL }, b2: { permission: FULL } }, custom: READ, services: { schedule },
       ...(child ? { tasks: { t1: { title: 'Task', from: 'm1', at: 1, status: 'done', permissionCap: 'read-only' } } }
         : { room: { permission: 'read-only', segments: { b2: [{ sessionId: 'old-g2' }] } } }),
     })
-    h.ctx.sessionPersistence = { stat: async id => id === 'kid' ? { header: { origin: 'subagent', parentSession: 't1' } } : undefined }
+    h.ctx.sessionPersistence = { stat: async id => id === 'kid' ? { header: { id, origin: 'subagent', parentSession: 't1' } } : undefined }
     await arm(schedule, { kind: 'new' }, child ? 'kid' : 'old-g2')
     const guard = await guardOf(h)
     assert.equal(h.ctx.sessions.list().some(session => session.id === 'kid'), false)

@@ -462,9 +462,12 @@ export function loginRecordTests(cli) {
     const source = readFileSync(cli, "utf8");
     const since = (name) => source.slice(source.indexOf(`async function ${name}(`)).split("\n}")[0];
     const restart = since("restartResolved");
-    assert.match(restart, /const beforeMove = managedTree \? \(\) => checkHelperLogins\(plans\) : undefined;/);
+    const beforeMove = restart.slice(restart.indexOf("const beforeMove ="));
+    assert.match(beforeMove, /^const beforeMove = selfHandoff \? async \(\) => \{/);
+    assert.match(beforeMove,
+      /^\s*\} : managedTree \? \(\) => checkHelperLogins\(plans\) : undefined;$/m);
     assert.match(restart, /await attachMoved\(bot, held\.binding, seat\.terminal, created, key, beforeMove\);[\s\S]+const treeKill = managedTree \? await killTree\(\) : null;/);
-    assert.match(restart, /const killTree = async \(\) => \{\s*await captureHelperSkills\(plans, old, \{ project, bot, view \}\);\s*return hcKill\(old\.address\);\s*\};/);
+    assert.match(restart, /const killTree = async \(\) => \{\s*await captureHelperSkills\(plans, old, \{ project, bot, view \}\);\s*return endOld\(\);\s*\};/);
     assert.match(since("attachMoved"), /beforeWrite\?\.\(\);\s*write\(rows\);/);
     assert.match(since("commitAdoption"), /beforeWrite\?\.\(\);\s*appendAttach\(path, rows\);/);
   });

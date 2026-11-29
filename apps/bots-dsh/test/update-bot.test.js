@@ -332,8 +332,7 @@ test('the review guard: only the person turns it on or off, on its own, with a r
   assert.equal(state().bots.m1.reviewGuard, undefined)
 })
 
-const SOLVER_ONLY = 'Only a Solver wears the Solver characters. Choose another character.'
-const SOLVER_WEARS = 'A Solver wears one of the Solver characters. Choose one of those characters.'
+const LOOK_INVALID = 'That look is not valid. Choose another character.'
 const solverProfile = () => ({ role: 'Solver', instructions: solverInstructions() })
 const lookImage = 'data:image/png;base64,AA=='
 const lookPet = { source: 'team', id: 'fixture', version: 1 }
@@ -353,24 +352,29 @@ async function refuseLook(host, id, patch, message) {
   assert.equal(result.error.message, message)
 }
 
-test('an ordinary Bot refuses a mixed name, colour and Solver shape update', async t => {
+test('an ordinary Bot saves a mixed name, colour and shared shape update', async t => {
   const host = start()
   t.after(host.stop)
-  await refuseLook(host, 'b2', { name: 'Changed', color: 'red', avatar: { shape: 'frog' } }, SOLVER_ONLY)
+  const patch = { name: 'Changed', color: 'red', avatar: { shape: 'frog' } }
+  const result = await host.call('update-bot', { id: 'b2', ...patch })
+  assert.equal(result.ok, true, result.error?.message)
+  for (const record of [host.state().bots.b2, rt.botOf('b2')]) {
+    assert.deepEqual({ name: record.name, color: record.color, avatar: record.avatar }, patch)
+  }
 })
 
 for (const [name, look] of [['photo', { image: lookImage }], ['pet', { pet: lookPet }]]) {
   test(`a Solver refuses a mixed update keeping a ${name} alongside a Solver shape`, async t => {
     const host = start(lookTeam({ ...solverProfile(), avatar: look }))
     t.after(host.stop)
-    await refuseLook(host, 'b2', { name: 'Changed', color: 'red', avatar: { shape: 'frog', ...look } }, SOLVER_WEARS)
+    await refuseLook(host, 'b2', { name: 'Changed', color: 'red', avatar: { shape: 'frog', ...look } }, LOOK_INVALID)
   })
 }
 
 test('a Solver refuses both kinds of Default look removal', async t => {
   const host = start(lookTeam({ ...solverProfile(), avatar: { shape: 'cactus' } }))
   t.after(host.stop)
-  for (const avatar of [null, {}]) await refuseLook(host, 'b2', { avatar }, SOLVER_WEARS)
+  for (const avatar of [null, {}]) await refuseLook(host, 'b2', { avatar }, LOOK_INVALID)
 })
 
 test('an ordinary Bot can still clear its avatar', async t => {
@@ -388,14 +392,16 @@ test('a Solver can choose a Solver shape and colour together', async t => {
   assert.equal(host.state().bots.b2.color, 'red')
 })
 
-test('an ordinary Bot can carry its stored Solver shape but cannot choose a different one', async t => {
+test('an ordinary Bot can carry its stored Solver shape and choose a different one', async t => {
   const host = start(lookTeam({ avatar: { shape: 'frog' } }))
   t.after(host.stop)
   assert.equal((await host.call('update-bot', { id: 'b2', name: 'Changed' })).ok, true)
   assert.deepEqual(host.state().bots.b2.avatar, { shape: 'frog' })
   assert.equal((await host.call('update-bot', { id: 'b2', avatar: { shape: 'frog', image: lookImage } })).ok, true)
   assert.deepEqual(host.state().bots.b2.avatar, { shape: 'frog', image: lookImage })
-  await refuseLook(host, 'b2', { avatar: { shape: 'cactus' } }, SOLVER_ONLY)
+  const result = await host.call('update-bot', { id: 'b2', avatar: { shape: 'cactus' } })
+  assert.equal(result.ok, true, result.error?.message)
+  assert.deepEqual(host.state().bots.b2.avatar, { shape: 'cactus' })
 })
 
 test('an unrelated edit preserves a Solver’s grandfathered ordinary shape', async t => {
@@ -405,45 +411,71 @@ test('an unrelated edit preserves a Solver’s grandfathered ordinary shape', as
   assert.deepEqual(host.state().bots.b2.avatar, { shape: 'star' })
 })
 
-test('a queued model and avatar edit checks the identity after the model slot opens', async t => {
+test('a queued model and avatar edit uses the ordinary identity after the slot opens', async t => {
   const host = start(lookTeam({ ...solverProfile(), avatar: { shape: 'cactus' } }))
   t.after(host.stop)
   await rt.load()
   const gate = Promise.withResolvers()
   const held = rt.withModelChange('b2', () => gate.promise, true)
-  const queued = rt.updateBot('b2', { model: 'deepseek/v4', avatar: { shape: 'frog' } })
-  const refused = queued.then(value => ({ value }), error => ({ error }))
-  let disk
-  let live
+  const patch = { model: 'deepseek/v4', avatar: { shape: 'frog', image: lookImage } }
+  const queued = rt.updateBot('b2', patch).then(value => ({ value }), error => ({ error }))
   try {
+    assert.equal(rt.botOf('b2').instructions, solverProfile().instructions)
     assert.equal((await host.call('update-bot', { id: 'b2', instructions: '' })).ok, true)
-    await rt.save()
-    disk = host.state().bots.b2
-    live = structuredClone(rt.botOf('b2'))
+    assert.deepEqual(rt.botOf('b2').avatar, { shape: 'cactus' })
   } finally {
     gate.resolve()
     await held
   }
-  const { error } = await refused
+  const { error } = await queued
+  assert.equal(error, undefined)
+  await rt.save()
+  for (const record of [host.state().bots.b2, rt.botOf('b2')]) {
+    assert.deepEqual(record.avatar, patch.avatar)
+    assert.equal(record.model, patch.model)
+    assert.equal(record.instructions, '')
+  }
+})
+
+test('a queued model and avatar edit refuses a Solver photo after the slot opens', async t => {
+  const host = start(lookTeam({ ...solverProfile(), avatar: { shape: 'cactus' } }))
+  t.after(host.stop)
+  await rt.load()
+  await rt.save()
+  const selectModel = t.mock.method(host.ctx.sessionController, 'selectModel')
+  const gate = Promise.withResolvers()
+  const held = rt.withModelChange('b2', () => gate.promise, true)
+  const queued = rt.updateBot('b2', { model: 'deepseek/v4', avatar: { shape: 'frog', image: lookImage } })
+    .then(value => ({ value }), error => ({ error }))
+  const disk = host.state().bots.b2
+  const live = structuredClone(rt.botOf('b2'))
+  gate.resolve()
+  await held
+  const { error } = await queued
   await rt.save()
   assert.deepEqual(host.state().bots.b2, disk)
   assert.deepEqual(rt.botOf('b2'), live)
-  assert.equal(error?.message, SOLVER_ONLY)
+  assert.equal(error?.message, LOOK_INVALID)
+  assert.deepEqual(host.sent, [])
+  assert.equal(selectModel.mock.callCount(), 0)
 })
 
 test('a mixed look refusal precedes the grant hold and keeps the scoped grant', async t => {
   const host = await grantBench(t, { models: [{ id: 'v4' }] })
   const id = await host.grant()
+  const solver = await host.request('update-bot', { id: 'a', ...solverProfile() })
+  assert.equal(solver.ok, true, solver.error?.message)
+  assert.equal(host.rt.botOf('a').instructions, solverProfile().instructions)
   const hold = t.mock.method(host.rt, 'holdGrants')
   await host.rt.save()
   const state = () => JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
   const disk = state().bots.a
   const live = structuredClone(host.rt.botOf('a'))
-  const response = await host.request('update-bot', { id: 'a', model: 'deepseek/v4', avatar: { shape: 'frog' } })
+  const response = await host.request('update-bot', { id: 'a', model: 'deepseek/v4', avatar: { shape: 'frog', image: lookImage } })
   await host.rt.save()
   assert.deepEqual(state().bots.a, disk)
   assert.deepEqual(host.rt.botOf('a'), live)
-  assert.equal(response.error?.message, SOLVER_ONLY)
+  assert.equal(response.error?.message, LOOK_INVALID)
   assert.equal(hold.mock.callCount(), 0)
   assert.ok(host.rt.grantsView().some(grant => grant.id === id && grant.botId === 'a'))
 })
@@ -480,8 +512,11 @@ test('a Solver’s colour-only save keeps the current Solver shape', async t => 
   assert.equal(host.state().bots.b2.color, 'red')
 })
 
-test('a colour-only save refuses an ordinary Bot’s stored Solver shape', async t => {
+test('a colour-only save keeps an ordinary Bot’s stored Solver shape', async t => {
   const host = start(lookTeam({ avatar: { shape: 'frog' }, color: 'blue' }))
   t.after(host.stop)
-  await refuseLook(host, 'b2', { color: 'red' }, SOLVER_ONLY)
+  const result = await host.call('update-bot', { id: 'b2', color: 'red' })
+  assert.equal(result.ok, true, result.error?.message)
+  assert.equal(host.state().bots.b2.color, 'red')
+  assert.deepEqual(host.state().bots.b2.avatar, { shape: 'frog' })
 })

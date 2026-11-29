@@ -32,7 +32,7 @@ test('member rows draw the projected Solver avatar while the owner resolver uses
   const tree = expand(MemberRows({ roster, botId: bot.id, pages: [[{ kind: 'bot', text: 'Reply' }]] }))
   assert.equal(nodes(tree).find(node => node.props['data-shape']).props['data-shape'], 'frog')
   const ordinary = expand(BotMark({ bot: { ...bot, kind: undefined, role: 'Writer' } }))
-  assert.equal(ordinary.props['data-shape'], defaultShape(bot.id))
+  assert.equal(ordinary.props['data-shape'], bot.avatar?.shape ?? defaultShape(bot.id))
 })
 
 test('member and guest rows use the chat activity styling for a checked skill name', () => {

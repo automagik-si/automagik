@@ -11,18 +11,24 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync,
-  readSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
-import { homedir, hostname, uptime } from "node:os";
-import { basename, dirname, isAbsolute, join, relative as relativePath, resolve as resolvePath } from "node:path";
+  readSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync,
+  writeSync } from "node:fs";
+import { homedir, hostname, tmpdir, uptime } from "node:os";
+import { basename, dirname, extname, isAbsolute, join, relative as relativePath,
+  resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createInterface } from "node:readline";
 import { parseArgs, stripVTControlCharacters } from "node:util";
+import { Worker } from "node:worker_threads";
 import { hermesPairEnv } from "../hermesPair.js";
 import { actionError } from "../actionError.js";
-import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsReal, readBoundedFile, userCoreSockets } from "../coreSocket.mjs";
+import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsReal,
+  readBoundedFile, realPathPrefix, userCoreSockets } from "../coreSocket.mjs";
 
 import { BOT_LABEL, BOTS_PATH, CHARACTERS, COLOURS, KINDS, MAX_INSTRUCTIONS, OMNI_LOOK, applyBotEdit, checkBots, restartAtOf,
   CATEGORY_ID, PROJECTS_FILE, RANKS, cleanProjectPath, collectProjectMap, crossMemberWarnings, crossMembersOf, defaultLook, descendantsOf, effectiveLead, leadsBackTo, listedProjects, mainBotOf, newBotId, newCategoryId, rateLimitModeOf,
-  botsText, isSendGrantRole, parseBots, plannedOf, projectKeyOf, projectOf, squadOf, wakeAutomationName, wakeCron, wakeProblem, withListedProject, workerHomeOf, writeFolderOf } from "../model.js";
+  botsText, isSendGrantRole, paneKeyOf, parseBots, plannedOf, projectKeyOf, projectOf, squadOf, wakeAutomationName, wakeCron, wakeProblem,
+  withListedProject, workerAgentOf, workerHomeOf, workerTierClearsOnEdit, workerTierProblem, writeFolderOf } from "../model.js";
 import { AGENT_HOME_VARS, agentHomeAgent, agentHomeFor, agentHomePathProblem, agentHomeRunProblem, agentHomeSettingsFiles, agentHomeSettingsProblem,
   chosenHomeOfArgv, chosenHomeWords, LAUNCH_VAR } from "../agentHome.js";
 import { UNANSWERED, agentInForeground, attachRefusal, attachWords, detachWords, hcName, isClaude, leadIdOf, leadPane, newest,
@@ -35,7 +41,7 @@ import { PANE_ENV_PATH, agentOnMachine, interpreterPath, paneEnvOf } from "../ag
 import { amPartEntryPath, amPartRunnerPath, briefingFilePath, briefingPath, installHook, launchBriefingText, runnerPath, screenTail, stableBriefingPath, withExclude } from "../briefingText.mjs";
 import { gatherBriefing } from "../briefing.mjs";
 import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
-  promptByMessage, sessionIdArgs, shownModel, withAgySettings, withBriefing, withOverrides } from "../models.js";
+  promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgySettings, withBriefing, withOverrides } from "../models.js";
 import { AG_MODELS_TIMEOUT_MS, agModelsSpawnResult, refreshAgModelsSync } from "../modelCache.js";
 import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, WORKER_OF_LABEL, WORKER_ROLE_LABEL, WORKER_TEMPLATE_LABEL, WORKTREES_EXCLUDE,
   GUARD_DIR, KILL_GUARD_DIR, KILL_GUARD_NAME, SESSION_LABEL, TRANSCRIPT_LABEL, baseCandidates, branchNamesTask, branchSlug, guardPathWith,
@@ -47,6 +53,10 @@ import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, 
   workLeft, writesWorktree } from "../workers.js";
 import { SESSION_MASK, carriedLabels, maskSession, commandArgv, continueRefusal, contextTokensOf, doomedHelpers, helperArgs, helperCwd, helperPlan, launchChange, ledgerSession, maskedArgv,
   isPaneIdle, keptLaunch, pendingDialog, paneCommand, planText as restartText, rateLimitDialog, rateLimitLine, restartAnswer, restartPlan, sharedFresh, claudeSlug, claudeTranscriptPath, paneSession, restartRefusal, sameSessions, sessionFor, sessionId, sharedFolders, wakeWait } from "../restart.js";
+import {
+  WATCH_PR_LIMIT, WATCH_RATE_HOLD, watchActivity, watchApi, watchBranch, watchBuildFailed,
+  watchNumber, watchPullRequests, watchRepository, watchRuns, watchSha,
+} from "./watch-forge.mjs";
 import { screenLines } from "../dialog.js";
 import { automaticDelivery, hasRateLimitHold } from "../delivery.mjs";
 export { hasRateLimitHold } from "../delivery.mjs";
@@ -85,6 +95,7 @@ import { paneLogin } from "../loginProbe.js";
 import { DIRECT_LOGIN_PROBLEM, VENDORS, botLoginWords, directLoginVendor, loginLaunchHome, loginLaunchProblem, loginPolicyActive, loginPolicyEnv, loginPolicyForward, loginReadIo, resolveLogin } from "../loginRecord.js";
 import { DocError, docGet } from "../docGet.mjs";
 import { isGuardFolder } from "../hcGuard.mjs";
+import { heldTarget } from "../hcGuard.mjs";
 import { SHARED_ROLES, SHARED_SEND_RANKS } from "../hcGuard.mjs";
 import { isInstalledGuardFolder } from "../hcGuard.mjs";
 import { looksLikeGuardFolder } from "../hcGuard.mjs";
@@ -139,7 +150,9 @@ async function slot(fn) {
 
 /** Runs a program: stderr falls back to the exec error, while rawStderr is the child's output.
  * Code 127 when it isn't there; killed: true when its timeout ended it. */
-export function runProgram(command, args, { cwd, env, timeout = 15000, prepareArgs } = {}) {
+export function runProgram(command, args, {
+  cwd, env, timeout = 15000, killSignal, prepareArgs, input, encoding = "utf8",
+} = {}) {
   return slot(() => new Promise((done) => {
     const prepared = prepareArgs ? prepareArgs(command, args, env ?? process.env) : args;
     const start = (words) => {
@@ -151,13 +164,19 @@ export function runProgram(command, args, { cwd, env, timeout = 15000, prepareAr
         return true;
       };
       try {
-        child = execFile(command, words, { cwd, env, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+        const options = { cwd, env, timeout, killSignal, encoding, maxBuffer: 16 * 1024 * 1024 };
+        child = execFile(command, words, options, (err, stdout, stderr) => {
           if (!err) return done({ code: 0, stdout, stderr, rawStderr: stderr });
           if (originalOnSizeError(err)) return;
           done({ code: err.code === "ENOENT" ? 127 : (typeof err.code === "number" ? err.code : 1), stdout: stdout ?? "", stderr: stderr || String(err.message),
             rawStderr: stderr ?? "",
             ...(err.killed ? { killed: true } : {}) });
         });
+        if (input !== undefined) {
+          // Early exit can close stdin. The program's exit and output explain the failure.
+          child.stdin.on("error", () => {});
+          child.stdin.end(input);
+        }
       } catch (e) {
         if (!originalOnSizeError(e)) done({ code: 127, stdout: "", stderr: String(e?.message ?? e), rawStderr: "" });
       }
@@ -184,17 +203,18 @@ export const keyOf = (folder) => projectKeyOf(resolvePath(folder), git, exists);
  * The project `--project <dir>` names: the folder itself outside git, never a parent
  * project's (its git main checkout in git). A folder that isn't there is refused.
  */
-export async function namedKeyOf(folder) {
+export async function namedKeyOf(folder, runGit = git) {
   const dir = resolvePath(folder);
   let isDir = false;
   try { isDir = statSync(dir).isDirectory(); } catch { /* not there */ }
   if (!isDir) throw new CliError(`--project: ${dir} is not a folder.`, 2);
-  return (await projectOf(dir, git, exists)).own;
+  return (await projectOf(dir, runGit, exists)).own;
 }
 // The projects this run named, for the attach ledger's one-time import (projectDefining).
 const namedKeys = new Set();
-const commandKeyOf = async (opts) => {
-  const key = await (opts.project !== undefined ? namedKeyOf(opts.project) : keyOf(process.cwd()));
+const commandKeyOf = async (opts, runGit = git) => {
+  const key = await (opts.project !== undefined ? namedKeyOf(opts.project, runGit)
+    : projectKeyOf(process.cwd(), runGit, exists));
   namedKeys.add(key);
   return key;
 };
@@ -489,21 +509,71 @@ function realHcPath() {
   }
   return null;
 }
-async function hcReal(args, { timeout, prepareArgs } = {}) {
-  const r = await runProgram(hcExecutable(realHcPath()), args, { timeout, prepareArgs, env: localHcEnv() });
+async function hcReal(args, { timeout, prepareArgs, input } = {}) {
+  const r = await runProgram(hcExecutable(realHcPath()), args,
+    { timeout, prepareArgs, input, env: localHcEnv() });
   if (r.code === 127) throw new CliError("hc (herdr-core) is not on PATH.");
   return r;
 }
 /**
- * End a pane for a checked CLI verb such as restart or worker kill. The pane's guard or shim
+ * End and remove a pane for a checked CLI verb such as restart or worker kill. The guard or shim
  * allows direct kills only from a project's main bot (#955). If an unvouched guard fails the
  * CLI's kill, explain how to resolve the version skew (#1728).
  */
-async function hcKill(terminal, { timeout } = {}) {
+export async function hcKill(terminal, {
+  timeout, before, kind, core, reason = "finished", children = [], record, deferRemoval = false,
+  say = (line) => report([line]),
+} = {}) {
+  const linked = terminal.includes("/");
+  // A linked core's clock need not agree with ours. Use its live observation instead.
+  if (linked && before === undefined) before = await retirementGet(terminal, timeout).catch(() => null);
+  const started = Date.now();
   const file = realHcPath();
-  const r = await runProgram(hcExecutable(file), ["kill", terminal], { timeout, env: localHcEnv() });
+  const r = await runProgram(hcExecutable(file), ["kill", terminal, "--json"],
+    { timeout, env: localHcEnv() });
   if (r.code === 127) throw new CliError("hc (herdr-core) is not on PATH.");
-  if (r.code === 0 || !file) return r;
+  if (r.code === 0) {
+    let ended = terminalReply(r);
+    if (ended?.state !== "live" && !hasFinishFacts(ended)) {
+      const get = await retirementGet(terminal, timeout).catch(() => null);
+      if (get?.address === (ended?.address ?? before?.address ?? terminal)
+          && (ended?.created_ms == null || ended.created_ms === get.created_ms)
+          && (before?.created_ms == null || before.created_ms === get.created_ms)
+          && (!ended?.state || ended.state === get.state)) {
+        ended = { ...get, reason: ended?.reason ?? get.reason,
+          finished_ms: ended?.finished_ms ?? get.finished_ms,
+          exit_code: ended?.exit_code ?? get.exit_code, signal: ended?.signal ?? get.signal };
+      }
+    }
+    if (ended?.state === "live") {
+      return { ...r, code: 1, stillRunning: true, stderr: `${terminal} is still running.` };
+    }
+    if (!hasFinishFacts(ended)) {
+      // Restart recorded a successful kill even on hc versions that omit the finish facts.
+      if (kind === "seat" && !linked) {
+        const unlogged = appendEnd(endRow({ kind, terminal, core: core ?? await rowCore(),
+          createdMs: before?.created_ms ?? ended?.created_ms, reason }));
+        if (unlogged) say(unlogged);
+      }
+      say(leftListed(terminal));
+      return r;
+    }
+    const ownEnd = ended.reason === "killed"
+      && (!before || before.created_ms === ended.created_ms)
+      && (!before?.address || before.address === ended.address)
+      && (!before?.state || before.state === "live")
+      && (linked ? before?.state === "live" : ended.finished_ms >= started);
+    if (ownEnd) {
+      const options = { timeout, core, reason, record, say };
+      const endSince = linked ? ended.finished_ms : started;
+      const workerOf = kind === "worker" ? before?.labels?.[WORKER_OF_LABEL] : undefined;
+      await removeEndedChildren(children, endSince, { ...options, workerOf });
+      if (!deferRemoval) await removeEndedPane(terminal, ended, { ...options, kind });
+      return { ...r, endSince, endedPane: ended };
+    }
+    return r;
+  }
+  if (!file) return r;
   const dir = dirname(file);
   let real;
   try { real = realpathSync(dir); } catch { return r; }
@@ -511,6 +581,139 @@ async function hcKill(terminal, { timeout } = {}) {
   if ((name !== "guard" && name !== KILL_GUARD_NAME) || !looksLikeGuardFolder(real)) return r;
   const folder = dir === real ? dir : `${dir} (${real})`;
   return { ...r, stderr: `the first hc on this pane's PATH is in ${folder}, a guard folder this am cannot vouch for (another version's copy, or one outside the install); update am and the pack to one version, then restart this pane (#1728)` };
+}
+
+function terminalReply(result) {
+  try { return JSON.parse(result.stdout); } catch { return null; }
+}
+
+async function retirementGet(terminal, timeout) {
+  const r = await hcReal(["get", terminal, "--json"], { timeout });
+  if (r.code === HC_NOT_FOUND && hcErrorKind(r) === "not_found") return null;
+  const get = r.code === 0 && terminalReply(r);
+  if (!get?.address || !get.state) throw new CliError(`couldn't verify ${terminal}`);
+  return get;
+}
+
+const leftListed = (terminal) => `${terminal} was left listed. Run hc rm ${terminal}`;
+
+function hasFinishFacts(pane) {
+  return pane?.state === "finished" && typeof pane.reason === "string"
+    && typeof pane.address === "string" && Number.isSafeInteger(pane.created_ms)
+    && Number.isSafeInteger(pane.finished_ms);
+}
+
+function killedSince(pane, since) {
+  return Number.isSafeInteger(since) && hasFinishFacts(pane) && pane.reason === "killed"
+    && pane.finished_ms >= since;
+}
+
+/** Children can take a moment to finish after the parent. Share one wait across the group. */
+async function removeEndedChildren(children, since, options) {
+  const until = Date.now() + 5000;
+  for (const child of children) {
+    for (;;) {
+      const get = await retirementGet(child.address, options.timeout).catch(() => undefined);
+      if (get === undefined) options.say(`Couldn't verify ${child.address} finished. If it did, run hc rm ${child.address}`);
+      if (!get || get.parent !== child.parent || get.created_ms !== child.created_ms) break;
+      if (get.state === "finished") {
+        if (killedSince(get, since)) {
+          if (options.workerOf && await protectedWorkerChild(child, get, options)) {
+            options.say(`${child.address} was left listed because it belongs to a bot.`);
+          } else {
+            await removeEndedPane(child.address, get, { ...options, kind: child.kind });
+          }
+        }
+        break;
+      }
+      if (Date.now() >= until) break;
+      await later(100);
+    }
+  }
+}
+
+async function protectedWorkerChild(child, pane, { workerOf, core }) {
+  const foreign = (bot) => bot && bot !== workerOf;
+  if (child.kind === "seat" || child.bot || pane.labels?.[BOT_LABEL]
+      || foreign(child.workerOf) || foreign(pane.labels?.[WORKER_OF_LABEL])) return true;
+  const identity = { core, terminal: child.address, created_ms: child.created_ms };
+  const key = launchKey(identity);
+  const cwd = child.cwd ?? pane.cwd;
+  const project = typeof cwd === "string" && isAbsolute(cwd)
+    ? await keyOf(cwd).catch(() => cwd) : null;
+  const homes = new Set([appHome(), appHome({}), child.appHome, launchHomeOf(pane),
+    project && projectAppHomeOf(project)]);
+  try {
+    for (const dir of homes) {
+      if (!dir) continue;
+      const attached = foldAttach(readAttachFile(attachPath(dir)) ?? []).byKey;
+      if (attached.has(attachKey(identity))) return true;
+      if (key && workerLedgerRows(dir).some((row) => row?.event === "start" && row.kind === "worker"
+        && launchKey(row) === key && foreign(row.botId))) return true;
+    }
+    return false;
+  } catch {
+    // An unreadable ledger cannot establish that the descendant is ours.
+    return true;
+  }
+}
+
+/** Save the finish facts before hc forgets the launch. A failed cleanup is advisory. */
+async function removeEndedPane(terminal, ended, { timeout, kind, core, reason, record, say }) {
+  try {
+    const save = record ?? (terminal.includes("/") ? null : recordRetiredPane);
+    if (!Number.isSafeInteger(ended.created_ms)
+        || (save && !await save(terminal, ended, { kind, core, reason, say }))) {
+      say(leftListed(terminal));
+      return;
+    }
+    const current = await retirementGet(terminal, timeout);
+    if (current === null) return;
+    if (current.address !== ended.address || current.created_ms !== ended.created_ms) return;
+    if (current.state !== "finished" || current.finished_ms !== ended.finished_ms || current.reason !== "killed") {
+      say(leftListed(terminal));
+      return;
+    }
+    // Like kill, am already checked the target. Keep the same socket and caller identity,
+    // including a sandbox proxy, and let hc enforce that the target is finished.
+    const r = await hcReal(["rm", terminal, "--json"], { timeout });
+    if (r.code === 0 || (r.code === HC_NOT_FOUND && hcErrorKind(r) === "not_found")) return;
+  } catch { /* Removal is best effort after a successful kill. */ }
+  say(leftListed(terminal));
+}
+
+/** A self-restart's old PTY hangs up the calling CLI, so its last operation needs its own session. */
+export async function retireSelfRestart(terminal, createdMs, core, children) {
+  const pane = await retirementGet(terminal);
+  const self = process.env.HC_TERMINAL_ID;
+  if (!self || !sameLivePane(pane, terminal, createdMs) || ![terminal, pane.name].includes(self)) return;
+  const r = await hcKill(terminal, { before: pane, kind: "seat", core, reason: "replaced", children });
+  if (r.code !== 0) {
+    const warning = `${terminal} wasn't ended. End it with hc kill ${terminal}.`;
+    report([r.stillRunning ? r.stderr : warning]);
+  }
+}
+
+function detachedRetirement(action, args) {
+  const code = `import { ${action} } from ${JSON.stringify(import.meta.url)};
+    await ${action}(...JSON.parse(process.argv[1])).catch(() => { process.exitCode = 1; });`;
+  return new Promise((done, reject) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code, JSON.stringify(args)],
+      { env: localHcEnv(), detached: true, stdio: ["ignore", "ignore", "inherit"] });
+    child.once("error", reject);
+    child.once("exit", (status) => {
+      if (status === 0) done();
+      else reject(new Error("retirement process failed"));
+    });
+  });
+}
+
+async function endSelfRestart(terminal, createdMs, core, children) {
+  try {
+    await detachedRetirement("retireSelfRestart", [terminal, createdMs, core, children]);
+  } catch {
+    report([`Couldn't confirm ${terminal} ended. Check it with hc get ${terminal}.`]);
+  }
 }
 /** `hc <args> --json` through the real hc, parsed; a failed call throws (as hcJson does). */
 async function hcRealJson(args) {
@@ -670,6 +873,10 @@ const remoteIo = {
 // What hc said: its error's message when it printed one as JSON.
 const hcSaid = (text) => { try { return JSON.parse(text)?.error?.message ?? text; } catch { return text; } };
 
+function checkMachineName(machine) {
+  if (!MACHINE_NAME.test(machine)) throw new CliError(`--machine: "${machine}" isn't a machine name (hc machine ls).`, 2);
+}
+
 /**
  * The project `--project <dir>` names on `--machine`, by namedKeyOf's rule there (its git
  * main checkout in git, else the folder itself). The folder is an absolute path on that
@@ -677,7 +884,7 @@ const hcSaid = (text) => { try { return JSON.parse(text)?.error?.message ?? text
  */
 export async function remoteKeyOf(opts, target = opts.machine) {
   const machine = opts.machine;
-  if (!MACHINE_NAME.test(machine)) throw new CliError(`--machine: "${machine}" isn't a machine name (hc machine ls).`, 2);
+  checkMachineName(machine);
   if (opts.project === undefined) throw new CliError(`--machine needs --project: the project's folder on ${machine}, as an absolute path.`, 2);
   if (!opts.project.startsWith("/")) throw new CliError(`--project: ${opts.project} is a folder on ${machine}, so give it as an absolute path.`, 2);
   const dir = opts.project.replace(/\/+$/, "") || "/";
@@ -893,28 +1100,40 @@ class LockHeld extends Error {}
 // (15 s each) never reads as stale; a holder that dies stops touching it (#225, #223).
 const LOCK_REFRESH = Math.max(10, Math.floor(LOCK_STALE / 3));
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const stale = (path) => { try { return Date.now() - statSync(path).mtimeMs > LOCK_STALE; } catch { return false; } };
+const stale = (path, maxFuture = Infinity) => {
+  try {
+    const age = Date.now() - statSync(path).mtimeMs;
+    return age > LOCK_STALE || age < -maxFuture;
+  } catch { return false; }
+};
 
 // A stale lock is moved aside first, so of two waiters only one takes it. Aside, it is checked
 // again: a lock made fresh in between goes back (by link, which never replaces a newer one).
-function takeOverStale(lock) {
-  if (!stale(lock)) return;
+function takeOverStale(lock, maxFuture) {
+  if (!stale(lock, maxFuture)) return false;
   const aside = `${lock}.${process.pid}`;
-  try { renameSync(lock, aside); } catch { return; } // another waiter moved it first
-  if (!stale(aside)) { try { linkSync(aside, lock); } catch { /* a newer lock is there */ } }
+  try { renameSync(lock, aside); } catch { return false; } // another waiter moved it first
+  const expired = stale(aside, maxFuture);
+  if (!expired) { try { linkSync(aside, lock); } catch { /* a newer lock is there */ } }
   try { unlinkSync(aside); } catch { /* gone already */ }
+  return expired;
 }
 
-/**
- * Who holds `lock`, from its token's pid: "pid N", "pid N, no longer running" (taken once
- * stale), or null when the file is gone or names no pid.
- */
-function lockHolder(lock) {
+function lockPid(lock) {
   let pid;
   try { pid = Number(readFileSync(lock, "utf8").split(" ")[0]); } catch { return null; }
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  try { process.kill(pid, 0); } catch (e) { if (e?.code === "ESRCH") return `pid ${pid}, no longer running`; }
-  return `pid ${pid}`;
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+function lockPidGone(pid) {
+  if (pid === null) return false;
+  try { process.kill(pid, 0); } catch (error) { return error.code === "ESRCH"; }
+  return false;
+}
+
+function lockHolder(lock) {
+  const pid = lockPid(lock);
+  return pid === null ? null : `pid ${pid}${lockPidGone(pid) ? ", no longer running" : ""}`;
 }
 
 /**
@@ -927,7 +1146,16 @@ function tryLock(lock, w) {
   try { writeFileSync(lock, w.token, { flag: "wx" }); return true; } catch (e) {
     if (e?.code !== "EEXIST") throw e;
   }
-  takeOverStale(lock);
+  if (takeOverStale(lock, w.maxFuture)) {
+    try { writeFileSync(lock, w.token, { flag: "wx" }); return true; } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+    }
+  }
+  lockRetry(lock, w);
+  return false;
+}
+
+function lockRetry(lock, w) {
   if (Date.now() > w.start + w.wait) {
     const who = lockHolder(lock);
     throw new LockHeld(`${w.what ? `${w.what} (${lock})` : lock} is held by another am${who ? ` (${who})` : ""}`
@@ -939,7 +1167,6 @@ function tryLock(lock, w) {
     const line = `am: waiting for ${w.what ?? lock} (${lock}), held by ${who}; up to ${Math.round(w.wait / 1000)} s in all.\n`;
     try { writeSync(2, line); } catch { /* stderr closed */ }
   }
-  return false;
 }
 const waiter = (wait, what) => ({ token: `${process.pid} ${randomUUID()}`, start: Date.now(), wait, what, noted: wait <= LOCK_NOTE_AFTER });
 const retryIn = () => 5 + Math.floor(Math.random() * 20);
@@ -954,8 +1181,9 @@ function takeLock(lock, wait = LOCK_WAIT, what = null) {
  * this CLI already holds (a task's name lock while it waits for its worktree's, #552) keeps
  * being refreshed and never goes stale under a long wait.
  */
-async function takeLockAsync(lock, wait = LOCK_WAIT, what = null) {
+async function takeLockAsync(lock, wait = LOCK_WAIT, what = null, maxFuture = Infinity) {
   const w = waiter(wait, what);
+  w.maxFuture = maxFuture;
   while (!tryLock(lock, w)) await new Promise((resolve) => setTimeout(resolve, retryIn()));
   return w.token;
 }
@@ -983,8 +1211,8 @@ function keepFresh(lock, token) {
  * `wait` ms for it without holding the event loop (takeLockAsync), a long wait named as
  * `what` on stderr.
  */
-async function withLockAsync(lock, fn, { wait = LOCK_WAIT, what = null } = {}) {
-  const token = await takeLockAsync(lock, wait, what);
+async function withLockAsync(lock, fn, { wait = LOCK_WAIT, what = null, maxFuture } = {}) {
+  const token = await takeLockAsync(lock, wait, what, maxFuture);
   const stop = keepFresh(lock, token);
   try { return await fn(); } finally { stop(); dropLock(lock, token); }
 }
@@ -1126,11 +1354,11 @@ let coreOnce = null;
  * This computer's hc core id: `hc server status`'s core.id, "permanent random id, reset only
  * when state is wiped" (hc schema CoreInfo). Asked once per run; a failure throws.
  */
-function coreId() {
+function coreId(timeoutMs) {
   coreOnce ??= workerTransport().then(async (transport) => {
     let status = transport;
     if (!status) {
-      const r = await localCoreStatus();
+      const r = await localCoreStatus(timeoutMs);
       if (r.none) throw new CliError(`hc server status failed: herdr-core isn't answering on this computer (tried ${r.tried.join(", ") || "no socket"}); nothing was started.`);
       if (r.error !== undefined) throw new CliError(`hc server status failed: ${r.error}`);
       discoveredCoreSocket = r.socket;
@@ -1144,8 +1372,8 @@ function coreId() {
 }
 
 /** Route pane reads and writes that rely on core identity through its verified endpoint. */
-async function pinIdentityCore() {
-  await coreId();
+async function pinIdentityCore(timeoutMs) {
+  await coreId(timeoutMs);
   if (discoveredCoreSocket) pinnedCoreSocket = discoveredCoreSocket;
 }
 
@@ -1199,11 +1427,12 @@ async function pinLocalStartCore() {
 }
 
 /** Read the core again on the same endpoint used for the pane operations. */
-async function freshCoreId(timeoutMs) {
+async function freshCoreStatus(timeoutMs) {
   if (!discoveredCoreSocket) return null;
   const { status } = await coreStatus(localHcEnv(), { sockets: [discoveredCoreSocket], timeoutMs });
-  return status?.core?.id ?? null;
+  return status;
 }
+const freshCoreId = async (timeoutMs) => (await freshCoreStatus(timeoutMs))?.core?.id ?? null;
 
 /** The ledger's rows, or null when there is no file. A group- or world-writable file is refused. */
 export function readAttachFile(path = attachPath(appHome())) {
@@ -1224,6 +1453,85 @@ export function readAttachFile(path = attachPath(appHome())) {
   } finally {
     try { closeSync(fd); } catch { /* ignore */ }
   }
+}
+
+/** A missing path exits 3. A dangling link or any other unsafe entry exits 1. */
+const REMOTE_FILE_MODE = 'if ! entry=$(LC_ALL=C ls -d -- "$1" 2>&1); then '
+  + 'case "$entry" in *": No such file or directory") exit 3;; *) exit 1;; esac; fi; '
+  + '[ -f "$1" ] && [ ! -L "$1" ] || exit 1; stat -c %a -- "$1" 2>/dev/null || stat -f %Lp "$1"';
+
+async function readLinkedAttach(machine, path) {
+  const mode = await remoteIo.exec("sh", ["-c", REMOTE_FILE_MODE, "sh", path], machine, { timeout: AGENT_WAIT_S });
+  if (mode.code === 3) return null;
+  if (mode.code !== 0 || !/^[0-7]{3,4}$/.test(mode.stdout.trim())) {
+    throw new Error(`could not verify ${path} is a regular file and read its mode`);
+  }
+  const why = modeProblem(path, Number.parseInt(mode.stdout, 8));
+  if (why) throw new Error(why);
+  const text = await readRemoteText(remoteIo, machine, path);
+  if (text === null) throw new Error(`${path} disappeared after checking it`);
+  const parsed = readAttach(text);
+  if (parsed.skipped) throw new Error(`${path} contains ${parsed.skipped} invalid row(s)`);
+  return parsed.rows;
+}
+
+/** The target's own bindings. A row this computer wrote for that core is a different record. */
+async function linkedAttachOn(machine, core, project) {
+  const refuse = (why) => new LedgerRefusal(`Can't read the attach ledger on ${machine}: ${why}`);
+  const bindings = [];
+  const inProject = (row) => !project || row.project == null || row.project === project;
+  try {
+    const paneEnv = project ? await paneEnvOn(machine, project) : null;
+    if (paneEnv?.refused || paneEnv?.unread) throw new Error(`could not use the project's ${PANE_ENV_PATH}`);
+    const dir = paneEnv?.appHome ?? await appHomeOn(machine);
+    if (!dir) throw new Error("could not resolve its app home");
+    const home = dir.replace(/\/+$/, "") || "/";
+    const own = project && !paneEnv.appHome ? projectAppHomeOf(project) : null;
+    const defaultRows = await readLinkedAttach(machine, attachPath(home));
+    const ownRows = own && own !== home ? await readLinkedAttach(machine, attachPath(own)) : null;
+    if (!defaultRows && !ownRows) {
+      throw new Error(`${attachPath(home)} is missing; initialize the attach ledger in that app home on ${machine}`);
+    }
+    for (const binding of foldAttach(defaultRows ?? []).byBot.values()) {
+      if (binding.core === core) bindings.push({ binding, home });
+    }
+    for (const binding of foldAttach(ownRows ?? []).byBot.values()) {
+      if (binding.core === core && inProject(binding)) bindings.push({ binding, home: own });
+    }
+  } catch (e) { throw refuse(e?.message ?? e); }
+
+  const address = (terminal) => `${machine}/${terminal}`;
+  const held = async (entry, known) => {
+    const { binding } = entry;
+    const pane = address(binding.terminal);
+    let get;
+    try { get = known?.address === pane ? known : await checkedPane(pane, { strictNotFound: true }); }
+    catch (e) { throw new LedgerRefusal(`Can't verify the attach ledger on ${machine}: ${e.message}`); }
+    return sameLivePane(get, pane, binding.created_ms) ? { ...entry, get } : null;
+  };
+  const liveBindings = async (entries = bindings, known = null) => {
+    const live = (await Promise.all(entries.map((entry) => held(entry, known)))).filter(Boolean);
+    const byBot = new Map();
+    return live.filter((row) => {
+      if (!inProject(row.binding)) return true;
+      const id = row.binding.bot;
+      const first = byBot.get(id);
+      if (!first) { byBot.set(id, row); return true; }
+      if (attachKey(first.binding) !== attachKey(row.binding)) {
+        throw appHomeConflict({ name: id }, [first.home, row.home], "continuing");
+      }
+      return false;
+    });
+  };
+  const botEntries = (id) => bindings.filter(({ binding }) => binding.bot === id && inProject(binding));
+  const heldBot = async (id) => (await liveBindings(botEntries(id)))[0] ?? null;
+  const bindingAt = async (pane, get) => {
+    const entry = bindings.find(({ binding }) => address(binding.terminal) === pane
+      && sameLivePane(get, pane, binding.created_ms));
+    if (entry && inProject(entry.binding)) await liveBindings(botEntries(entry.binding.bot), get);
+    return entry?.binding;
+  };
+  return { core, address, heldBot, liveBindings, bindingAt };
 }
 
 /** Appends rows, one O_APPEND write each, the file made 0600 when new (`flag` "ax": only when absent). */
@@ -1542,6 +1850,29 @@ function shownCodexSetting({ argv, pinned, levels = [], fallback = null, fallbac
   return { value: null, source: null };
 }
 
+/** The tier a worker launched with the default options would get. */
+function shownWorkerTier(bot, io) {
+  const plan = workerPlan(bot, {}, io ? agentTable() : AGENTS);
+  if (plan.error) return { value: null, source: null };
+  if (plan.template || plan.tier) return { value: plan.tier, source: plan.tierSource };
+  if (plan.agent !== "codex" || !io) return { value: null, source: null };
+  let login;
+  try { login = botLogin(plan.argv, { agent: "codex", readOnly: true }); } catch (error) {
+    if (error instanceof CliError) return { value: null, source: null };
+    throw error;
+  }
+  const configuredHome = process.env[LAUNCH_VAR] === undefined ? process.env.CODEX_HOME : null;
+  const workerHome = bot.worker?.agentHome;
+  const dir = login?.dir ?? codexHomeOf(io.home, {
+    CODEX_HOME: typeof workerHome === "string" && isAbsolute(workerHome) ? workerHome : configuredHome,
+  });
+  const name = codexProfileName(plan.argv);
+  const profile = name ? codexSettingsFrom(io.read(join(dir, `${name}.config.toml`))) : null;
+  const global = codexSettingsFrom(io.read(join(dir, "config.toml")));
+  return shownCodexSetting({ argv: plan.argv, key: "service_tier", map: tierName, fallback: "standard",
+    levels: [["profile", profile?.tier], ["global", global.tier]] });
+}
+
 /**
  * The bytes at the end of `path` when it is at or under `max` (all of it), else its last
  * `max` bytes with a partial first line dropped (#1556): a transcript can be tens of MB.
@@ -1854,6 +2185,7 @@ async function checkLinkedRestartPane(project, bot, old, opts) {
   if (!old.status && !opts.force) throw new CliError(`${old.address} doesn't tell hc whether ${bot.name}'s agent is busy or waiting for an approval, so a restart `
     + `could end it mid-turn. Nothing was restarted. Look at the pane first, then pass --force to restart anyway `
     + `(it sends the pane no keys: it starts a new pane, then ends this one).`);
+  return observed;
 }
 
 // ---- the briefing hook (briefingText.mjs installHook, as launch.js afterBind uses it) ----
@@ -1963,6 +2295,7 @@ function writeAgySettingsFile(settings, bot) {
 // ---- arguments ----
 
 const OPTIONS = {
+  pass: { type: "boolean" },
   json: { type: "boolean" }, all: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean" },
   project: { type: "string" }, "app-home": { type: "boolean" }, name: { type: "string" }, agent: { type: "string" }, kind: { type: "string" },
   role: { type: "string" }, instructions: { type: "string" }, "instructions-file": { type: "string" },
@@ -1986,11 +2319,14 @@ const OPTIONS = {
   title: { type: "string" }, sub: { type: "string" }, id: { type: "string" },
   check: { type: "boolean" }, rollback: { type: "boolean" }, "retry-skipped": { type: "boolean" }, auto: { type: "string" },
   "worker-agent": { type: "string" }, "worker-model": { type: "string" }, "worker-effort": { type: "string" },
+  "worker-tier": { type: "string" },
   "worker-template": { type: "string" }, template: { type: "string" },
   "agent-home": { type: "string" }, "worker-agent-home": { type: "string" },
   branch: { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, effort: { type: "string" }, tier: { type: "string" },
+  report: { type: "string" }, state: { type: "string" },
   task: { type: "string" }, bot: { type: "string" }, move: { type: "boolean" },
   queued: { type: "boolean" }, cancel: { type: "boolean" }, "run-queued": { type: "string" },
+  self: { type: "boolean" }, handoff: { type: "string" },
   fresh: { type: "boolean" }, force: { type: "boolean" }, save: { type: "boolean" }, tree: { type: "boolean" }, "fresh-shared": { type: "boolean" },
   cwd: { type: "string" }, "expect-pane": { type: "string" },
   revive: { type: "boolean" }, boot: { type: "boolean" }, wait: { type: "string" }, "dry-run": { type: "boolean" }, last: { type: "boolean" },
@@ -2044,6 +2380,7 @@ Usage: am <command> [options]                   (every command takes --json and 
          [--planned-wave N [--planned-note T]]          prints the new bot's id
          [--wake daily@HH:MM | --no-wake]   daily wake in the owning machine's local time
          [--worker-agent A] [--worker-model M] [--worker-effort E]   its workers' defaults
+         [--worker-tier fast|standard]                              (Codex workers only)
          [--worker-agy-mode accept-edits|auto|plan]                  (Antigravity's --mode)
          [--hc-proxy on|off]            per-bot Linux proxy; default off. Edit, proxy approve
                                        (review the preview, then --confirm), then restart
@@ -2058,7 +2395,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                        a main bot defaults to 250000, a member has none
              [--wake daily@HH:MM | --no-wake]   set or clear the bot's daily wake
              [--permission-mode=] [--worker-agent=] [--worker-model=] [--worker-effort=] [--worker-template=]
-             [--worker-agent-home=]
+             [--worker-agent-home=] [--worker-tier=]
              [--agy-mode=auto] [--worker-agy-mode=auto]   (empty: cleared; auto is the default)
              [--person-features on|off]   (Claude Code only; default off)
              [--agy-allow=] [--agy-deny=] [--no-agy-permissions] [--cross-member=]   (empty: cleared)
@@ -2069,6 +2406,10 @@ Usage: am <command> [options]                   (every command takes --json and 
   that names no --tier runs the new model on standard, said explicitly on the launch line, so
   a Fast a profile, a template or the host config still names never applies to it. am show
   --json reports the effective values and their source.
+  Worker tier (Codex): --worker-tier fast|standard pins the bot's workers. am worker --tier
+  overrides this pin. A different --model with no --tier runs standard, explicitly on its
+  launch line. --tier requires Codex and can't be combined with --template. am show --json
+  reports workerTier and workerTierSource for a default worker launch.
   Permission mode (Claude Code): --permission-mode MODE stores one of Claude Code's own
   --permission-mode names (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan); every
   start, restart and revive passes it, independent of the model, effort and tier, and a value
@@ -2111,6 +2452,10 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 macOS: a launchd agent in your own ~/Library/LaunchAgents,
                                 written and left for launchd to load at your next login).
                                 install.sh asks before it installs it.
+  watch --pass [--project DIR] [--dry-run] [--json]
+                                Sweep pull requests, default-branch CI and seats without a model.
+  watch follow <n> | watch unfollow <n>  [--project DIR] [--json]
+                                Add or remove a pull request by number.
   rate-limit [--all] [--dry-run] [--json]
                                 Park seats waiting on the Claude Code rate-limit dialog. An
                                 attention item names the original pane for the person to resume.
@@ -2118,6 +2463,9 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 watcher checks for recovery and never answers the dialog.
   restart --queued [--project DIR] [--json]   List queued restarts (with a parked seat's wake time).
   restart --cancel <bot> [--project DIR] [--json]   Cancel a queued restart.
+  restart --self --handoff FILE  From your own bot pane, queue a fresh restart from FILE once idle.
+                                The handoff must be a recent .md file in its worktree or system
+                                temp folder. Finish the pane's live helpers and workers first.
   restart --due [--all] [--dry-run] [--json]   Restart from a handoff the seats whose Claude Code
                                 context is over their threshold (restartAt; a main bot defaults
                                 to 250000 tokens). Each due seat is asked to write its handoff to
@@ -2191,6 +2539,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 moves or restarts a pane
   whois <terminal> | whois --bot <bot> | whois --all
                                 who plays where, by the attach ledger (--all: every place it holds)
+                                --machine M reads the ledger there, with --project DIR for its pane-env
   history <bot>                 what the bot did, by the attach and workers ledgers: its panes,
                                 starts, sessions (and the newest transcript) and workers. With
                                 --machine M --project <folder there>, the attach, detach and end
@@ -2209,7 +2558,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 restart, attach and create already drop an entry whose folder
                                 is gone, with a note when the command succeeds
   worker "<task>" (--branch B [--base REF] | --worktree DIR)
-         [[--agent A] [--model M] [--effort E] | --template T] [--name N]
+         [[--agent A] [--model M] [--effort E] [--tier fast|standard] | --template T] [--name N]
          [--role dev|test|review|fix] [--task ID [--lead BOT]] [--agent-home DIR]
                                 from a bot's pane: start one worker for the task, an hc
                                 child of the bot in the task's worktree (prints its terminal);
@@ -2235,6 +2584,10 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 project's main bot can end a plain hc run child, including after a
                                 handoff or restart. The CLI rechecks the ledger and target before
                                 kill. hc has no conditional kill.
+  worker done --report <file> [--state done|blocked]
+                                from a worker's pane: save its Markdown report, notify its task
+                                lead and end this worker. Use a clean worktree for done. Put
+                                the report in the worktree or the system temp folder (64 KiB).
   skill [name]                  from a worker's pane: list its Bot's Automatic skills or load one body
   reap                          explicitly check all ended workers' created worktrees, across
                                 repositories. Remove only with verified ownership and current
@@ -2761,7 +3114,7 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
     if (allow.length || deny.length) entry.agyPermissions = { allow, deny };
     else delete entry.agyPermissions;
   }
-  workerDefaults(opts, entry);
+  workerDefaults(opts, entry, creating ? null : base);
   // Lead (A1): the main bot or another non-planned member in this project, or a non-planned bot
   // in another project (--lead-project), never itself or one of its own.
   if (opts["no-lead-project"] && opts["lead-project"] !== undefined && opts["lead-project"] !== "") {
@@ -2912,15 +3265,15 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
 }
 
 /**
- * The bot's worker defaults (`worker: { agent?, model?, effort?, template?, agyMode?, agentHome? }`) from
- * --worker-agent, --worker-model, --worker-effort, --worker-template, --worker-agy-mode and
+ * The bot's worker defaults (`worker: { agent?, model?, effort?, tier?, template?, agyMode?, agentHome? }`) from
+ * --worker-agent, --worker-model, --worker-effort, --worker-tier, --worker-template, --worker-agy-mode and
  * --worker-agent-home; an empty value clears that one. A template is an hc template name; it isn't looked up here (edit runs anywhere). The agent is canonical
  * (`claude-code` is stored as `claude`); a model must be on the worker agent's list when it
  * has one (an agent with no list takes any model: workers' models are swap-test data). An
  * Antigravity mode is one of AGY_MODES; auto, the default, clears a stored one.
  */
-function workerDefaults(opts, entry) {
-  const given = ["agent", "model", "effort", "template", "agy-mode", "agent-home"].filter((k) => opts[`worker-${k}`] !== undefined);
+function workerDefaults(opts, entry, previous) {
+  const given = ["agent", "model", "effort", "tier", "template", "agy-mode", "agent-home"].filter((k) => opts[`worker-${k}`] !== undefined);
   if (!given.length) return;
   const w = entry.worker && typeof entry.worker === "object" && !Array.isArray(entry.worker) ? { ...entry.worker } : {};
   // #1208: the login folder the default worker agent runs on. The save checks its shape only (it
@@ -2973,6 +3326,18 @@ function workerDefaults(opts, entry) {
   // dsh-tui workers take neither (#598): refused here, as workerPlan refuses them at a worker's start.
   const refusal = modelRefusal(w.agent ?? entry.agent);
   if (refusal && (w.model || w.effort)) throw new CliError(`--worker-model / --worker-effort: ${refusal}`, 2);
+  const tier = opts["worker-tier"];
+  if (tier === "") delete w.tier;
+  else if (tier !== undefined) w.tier = tier;
+  const updated = { ...entry, worker: w };
+  if (previous && model !== undefined && w.model !== (previous.worker?.model || undefined)
+    && tier === undefined && !w.template && workerAgentOf(updated) === "codex") {
+    w.tier = "standard";
+    report([`${entry.name}: its worker service tier changed for the new model, which runs standard unless --worker-tier fast is passed with --worker-model.`]);
+  }
+  // applyBotEdit clears a stored tier when this edit switches the default agent away from Codex.
+  const tierWhy = tier === undefined && workerTierClearsOnEdit(previous, updated) ? null : workerTierProblem(updated);
+  if (tierWhy) throw new CliError(`--worker-tier: ${tierWhy}. Use --worker-tier= to clear it.`, 2);
   entry.worker = w; // empty: applyBotEdit removes it
 }
 
@@ -3390,7 +3755,7 @@ function lsLines(projects) {
 const workerText = (w) => {
   if (!w) return "";
   const mode = w.agyMode ? [`agy mode ${w.agyMode}`] : [];
-  return ["template", "agent", "model", "effort"].filter((k) => typeof w[k] === "string" && w[k])
+  return ["template", "agent", "model", "effort", "tier"].filter((k) => typeof w[k] === "string" && w[k])
     .map((k) => `${k} ${w[k]}`).concat(mode).join(" · ");
 };
 
@@ -3428,11 +3793,7 @@ async function readApprovedOn({ key, machine }) {
     const hash = createHash("sha256").update(canonical).digest("hex").slice(0, 32);
     // Same canonical key and suffix as approved.js recordFileOf; fixture test pins both.
     path = `${root}/${hash}.json`;
-    const mode = await remoteIo.exec("sh", ["-c",
-      'if ! entry=$(LC_ALL=C ls -d -- "$1" 2>&1); then '
-      + 'case "$entry" in *": No such file or directory") exit 3;; *) exit 1;; esac; fi; '
-      + '[ -f "$1" ] && [ ! -L "$1" ] || exit 1; stat -c %a -- "$1" 2>/dev/null || stat -f %Lp "$1"',
-      "sh", path], machine, { timeout: AGENT_WAIT_S });
+    const mode = await remoteIo.exec("sh", ["-c", REMOTE_FILE_MODE, "sh", path], machine, { timeout: AGENT_WAIT_S });
     if (mode.code === 3) return null;
     if (mode.code !== 0 || !/^[0-7]{3,4}\s*$/.test(mode.stdout)
       || (parseInt(mode.stdout, 8) & 0o077) !== 0) {
@@ -3486,7 +3847,10 @@ async function cmdShow(opts, [ref]) {
     : approvedProxyState({ project: project.key, bot });
   const wake = bot.wake ? wakeStatus(project, bot, await readWakeScheduler(project)) : null;
   if (wake) Object.assign(info, { wake: bot.wake, wakeStatus: wake.status });
-  if (opts.json) return info;
+  if (opts.json) {
+    const tier = shownWorkerTier(bot, project.machine ? null : modelIo());
+    return { ...info, workerTier: tier.value, workerTierSource: tier.source };
+  }
   const crossProjects = info.crossMembers?.length ? localProjectsFor(project) : null;
   return [
     `${info.name} (${info.id})`, `  project      ${info.project}${info.machine ? ` on ${info.machine}` : ""}`, `  kind         ${info.kind}`,
@@ -3541,7 +3905,7 @@ async function cmdShow(opts, [ref]) {
   ].join("\n");
 }
 
-// ---- A16 pane labels (launchArgs.js): this computer's panes only ----
+// ---- A16 pane labels (launchArgs.js) ----
 
 /** The `hc get` of a bot's attached live pane on this computer, as a list (launchArgs relabel's io.rows). */
 async function liveRows(botId, view) {
@@ -3557,12 +3921,12 @@ const labelIo = {
 };
 
 /**
- * After a write, the live local panes of every bot whose labels the edit changed (rank, lead
+ * After a write, the live panes of every bot whose labels the edit changed (rank, lead
  * or category, and a lead's captain status) get them rewritten, by launchArgs.js relabel as
  * the sidebar does. The file is saved already, so a failure only warns. Resolves with the
  * terminals relabelled.
  */
-async function relabelAfter(beforeFile, afterRaw, editedId) {
+async function relabelAfter(beforeFile, afterRaw, editedId, io = labelIo) {
   let afterFile;
   try { afterFile = parseBots(JSON.stringify(afterRaw)).file; } catch { return []; }
   if (editedId) {
@@ -3572,7 +3936,7 @@ async function relabelAfter(beforeFile, afterRaw, editedId) {
       report([`${after.name}: role=${after.rank} takes effect at its next start (it needs the approved roster)`]);
     }
   }
-  const out = await relabel(relabelPlan(beforeFile, afterFile), labelIo);
+  const out = await relabel(relabelPlan(beforeFile, afterFile), io);
   const warning = relabelWarning(out);
   if (warning) report([warning]);
   return out.done;
@@ -3630,8 +3994,16 @@ async function cmdEdit(opts, [ref]) {
   const bot = await botIn(project, ref, opts);
   const stored = project.raw.bots.find((b) => b?.id === bot.id);
   const entry = entryFrom(opts, stored, project, { creating: false });
-  const raw = applyBotEdit(project.raw, entry, null, { workerHomeGiven: opts["worker-agent-home"] !== undefined });
+  const raw = applyBotEdit(project.raw, entry, null, {
+    workerHomeGiven: opts["worker-agent-home"] !== undefined,
+    workerTierGiven: opts["worker-tier"] !== undefined,
+  });
   await saveProject(project, raw);
+  const saved = raw.bots.find((b) => b?.id === bot.id);
+  if (entry.worker?.tier !== undefined && saved.worker?.tier === undefined) {
+    if (saved.worker) entry.worker = saved.worker; else delete entry.worker;
+    report([`${entry.name}: its worker service tier was cleared because its workers no longer run Codex.`]);
+  }
   if (!project.machine) {
     if (entry.leadProject) listProject(entry.leadProject);
     for (const m of crossMembersOf(entry)) listProject(m.project);
@@ -3749,9 +4121,28 @@ async function cmdRm(opts, [ref]) {
     throw new CliError(`${bot.name} is the project's last bot and ${fileName(project)} isn't there, so nothing was removed; `
       + `remove it from ${project.key}.`);
   }
+  const machine = project.machine;
+  const target = machine ? await connectedMachine(machine) : null;
+  if (target) {
+    const ledger = await linkedAttachOn(machine, target.id, project.key);
+    const held = await ledger.heldBot(bot.id);
+    if (held) {
+      throw new CliError(`${bot.name} is still attached to ${held.get.address}; detach it first. `
+        + `On ${machine}, run: HERDR_APP_HOME=${shellWord(held.home)} am detach ${bot.id} `
+        + `--project ${shellWord(project.key)}`);
+    }
+  }
   await saveProject(project, last ? null : raw, { list: false });
   await removeBotWake(project, bot.id);
-  if (!last && !project.machine) await relabelAfter(file, raw); // its lead may stop being a captain
+  // Its lead may stop being a captain. Read the saved project's current bindings and labels.
+  if (!last) await relabelAfter(file, raw, undefined, target ? {
+    rows: async (id) => {
+      const ledger = await linkedAttachOn(machine, target.id, project.key);
+      const held = await ledger.heldBot(id);
+      return held?.get.labels?.[BOT_LABEL] === id ? [held.get] : [];
+    },
+    label: labelIo.label,
+  } : labelIo);
   const notes = [];
   if (last) notes.push(`${bot.name} was the project's last bot: ${fileName(project)} was deleted.`);
   if (holders.length) notes.push(`${holders.join(", ")} is still attached to it; detach it with: am detach ${bot.id}`);
@@ -3860,6 +4251,50 @@ function sameLivePane(get, terminal, createdMs) {
     && Number.isSafeInteger(createdMs) && get.created_ms === createdMs);
 }
 
+/** Only the live descendants reached through die-with-parent edges can be ended by this kill. */
+function retirementChildren(root, panes, bindings) {
+  const edges = Map.groupBy(panes.filter((pane) => pane?.state === "live" && pane.die_with_parent === true
+    && typeof pane.address === "string" && Number.isSafeInteger(pane.created_ms)), (pane) => pane.parent);
+  const seen = new Set([root]);
+  const parents = [root];
+  const children = [];
+  for (const parent of parents) {
+    for (const pane of edges.get(parent) ?? []) {
+      if (seen.has(pane.address)) continue;
+      seen.add(pane.address);
+      parents.push(pane.address);
+      children.push({ address: pane.address, parent, created_ms: pane.created_ms,
+        cwd: pane.cwd, appHome: launchHomeOf(pane),
+        bot: pane.labels?.[BOT_LABEL], workerOf: pane.labels?.[WORKER_OF_LABEL],
+        kind: bindings?.get(pane.address)?.binding ? "seat" : undefined });
+    }
+  }
+  return children.reverse();
+}
+
+/** Some hc versions omit the launch identity and die-with-parent flag from ls. */
+async function readRetirementChildren(root, listed, bindings, worker) {
+  const edges = Map.groupBy(listed.filter((pane) => pane?.address && pane.state !== "finished"),
+    (pane) => pane.parent);
+  const seen = new Set([root]);
+  const parents = [root];
+  const panes = [];
+  for (const parent of parents) {
+    for (const { address } of edges.get(parent) ?? []) {
+      if (seen.has(address)) continue;
+      seen.add(address);
+      const pane = await retirementGet(address).catch(() => null);
+      if (pane?.address !== address || pane.parent !== parent
+        || pane.state !== "live" || pane.die_with_parent !== true) continue;
+      panes.push(pane);
+      if (edges.has(address) && (!worker || !await protectedWorkerChild({
+        ...pane, kind: bindings?.get(address)?.binding ? "seat" : undefined,
+      }, pane, worker))) parents.push(address);
+    }
+  }
+  return retirementChildren(root, panes, bindings);
+}
+
 function seatGrant(project, bot, ref) {
   const role = roleOf(project.file, bot.id);
   if (!isSendGrantRole(role)) return null;
@@ -3957,6 +4392,51 @@ function appendEnd(row) {
   const key = launchKey(row);
   if (key && workerLedgerRows().some((r) => r?.event === "end" && launchKey(r) === key)) return null;
   return appendLedger(row);
+}
+
+function retiredEndRow(terminal, get, { kind, core, reason }) {
+  return endRow({ kind, terminal, core, createdMs: get.created_ms, reason,
+    hcReason: get.reason, exitCode: get.exit_code, signal: get.signal, at: get.finished_ms });
+}
+
+async function recordRetiredPane(terminal, get, { kind, core, reason, say }) {
+  const rows = workerLedgerRows();
+  const starts = rows.filter((row) => row?.event === "start" && row.terminal === terminal
+    && (row.created_ms == null || row.created_ms === get.created_ms));
+  if (!starts.length && !kind) return true;
+  core ??= await rowCore();
+  const current = starts.filter((row) => !row.core || row.core === core).at(-1);
+  if (!current && !kind) return !starts.some((row) => row.worktree && !core);
+  const row = retiredEndRow(terminal, get, { kind: kind ?? current?.kind, core, reason });
+  const key = launchKey(row);
+  if (!key) return false;
+  if (rows.some((r) => r?.event === "end" && launchKey(r) === key)) return true;
+  const { notes, error } = writeLedgerRow(row);
+  if (error) return false;
+  if (notes.length) say(notes.join("; "));
+  return true;
+}
+
+/** A linked worker's worktree sweep reads the ledger on the machine that launched it. */
+async function recordLinkedRetiredPane(project, core, terminal, get) {
+  if (!get.labels?.bot && !get.labels?.[WORKER_OF_LABEL]) return true;
+  const { machine, key } = await paneProject(get.cwd, project);
+  const paneEnv = await paneEnvOn(machine, key);
+  if (paneEnv.refused) return false;
+  const homes = new Set([paneEnv.appHome, projectAppHomeOf(key), await appHomeOn(machine)]);
+  const address = terminal.split("/").at(-1);
+  for (const dir of homes) {
+    if (!dir) continue;
+    const rows = readLedger(await readRemoteText(remoteIo, machine, ledgerPath(dir)));
+    const start = rows.findLast((row) => row?.event === "start" && row.terminal === address
+      && (!row.core || row.core === core) && (row.created_ms == null || row.created_ms === get.created_ms));
+    if (!start) continue;
+    const row = retiredEndRow(address, get, { kind: start.kind, core, reason: "replaced" });
+    if (rows.some((r) => r?.event === "end" && launchKey(r) === launchKey(row))) continue;
+    const result = await appendWorkerRowOn(machine, dir, row);
+    if (result.code !== 0) return false;
+  }
+  return true;
 }
 
 /** The app homes keepAppHomeOutOfGit has looked at in this run: each is checked once. */
@@ -4251,10 +4731,13 @@ function writePrivateStateFile(path, text) {
   ensurePrivateStateDir(dirname(path));
   try { if (lstatSync(path).isSymbolicLink()) throw new Error(`${path} is a symlink`); } catch (e) { if (e?.code !== "ENOENT") throw e; }
   const tmp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
-  chmodSync(path, 0o600);
+  try {
+    writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, path);
+  } finally {
+    try { unlinkSync(tmp); } catch (e) { if (e?.code !== "ENOENT") throw e; }
+  }
 }
 
 function checkHolderPoolSize(text) {
@@ -6121,7 +6604,7 @@ async function stopParentedRun(terminal, returnTo) {
   if (finished(get)) return linkedTargetReachable(returnTo);
   bound = linkedCleanupBound();
   if (!bound || !sameLinkedLaunch(get, terminal, returnTo.launch)) return false;
-  await hcKill(at, bound).catch(() => null);
+  await hcKill(at, { ...bound, before: get }).catch(() => null);
   bound = linkedCleanupBound();
   return Boolean(bound && finished(await launchGet(at, bound)) && await linkedTargetReachable(returnTo));
 }
@@ -6318,8 +6801,21 @@ exec "$restart_cli" "$@"`;
     }
   }
   exitAfter.code = result.code === 0 ? 0 : 1;
-  report(out.warnings ?? []);
-  if (result.code !== 0 && result.stderr) console.error(result.stderr);
+  const qualifyRemoval = (line) => {
+    const terminal = /\bhc rm[ ](t[0-9a-z]+)$/.exec(line)?.[1];
+    if (!terminal) return line;
+    return line.split(" ").map((word) => word === terminal ? `${machine}/${terminal}` : word).join(" ");
+  };
+  const stderr = result.stderr.trimEnd().split("\n").filter(Boolean);
+  if (Array.isArray(out.warnings)) out.warnings = out.warnings.map(qualifyRemoval);
+  const reported = new Set(out.warnings ?? []);
+  report([...reported]);
+  for (const line of stderr) {
+    const qualified = qualifyRemoval(line);
+    if ((result.code !== 0 || qualified !== line) && !reported.has(qualified.replace(/^am: /, ""))) {
+      console.error(qualified);
+    }
+  }
   return opts.json ? { ...out, machine } : `${bot.name}: ${out.queued ? "restart queued in" : "restarted in"} ${machine}/${out.terminal}.`;
 }
 
@@ -6338,7 +6834,8 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
   const m = await connectedMachine(machine, "nothing was restarted");
   const held = await linkedRestartHeld(project, bot, observed);
   const old = held?.get ?? null;
-  if (old) await checkLinkedRestartPane(project, bot, old, opts);
+  const children = old ? retirementChildren(old.address,
+    [...(await checkLinkedRestartPane(project, bot, old, opts)).values()].map(({ get }) => get)) : [];
   const recheck = () => recheckLinkedRestart(project, bot, observed, opts);
   const agentKey = entry?.agent ?? bot.agent;
   const run = agentTable()[agentKey]?.run;
@@ -6451,13 +6948,16 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
         warnings.push(w); report([w]);
         return "kept";
       } else if (before) {
+        if (!sameLivePane(before, old.address, held.binding.created_ms)) return "unconfirmed";
         const proof = await paneProof({ get: before, project });
         if (protectsChosenHome(proof)) {
           const w = chosenSeatRefusal(old.address, proof, "It was left as it is.");
           warnings.push(w); report([w]);
           return "kept";
         }
-        const kill = hcKill(old.address);
+        const kill = hcKill(old.address, { before, children,
+          record: (terminal, get) => recordLinkedRetiredPane(project, m.id, terminal, get),
+          say: (w) => { warnings.push(w); report([w]); } });
         const killed = await (opts._expectPane ? kill.catch(() => ({ code: 1, stdout: "", stderr: "" })) : kill);
         if (killed.code !== 0) {
           const w = `${old.address} wasn't ended (hc kill: ${hcSaid((killed.stderr || killed.stdout).trim())}); end it with hc kill ${old.address}.`;
@@ -6768,6 +7268,8 @@ async function launchSeat(project, bot, over = {}) {
   const parent = parentArgs(file, bot.id, (id) => (id === lead ? leadLive : null));
   const carry = over.carry ?? {};
   const labels = { ...paneLabels(file, bot.id, carry, lead ? leadPane(await liveRows(lead, over.view))?.labels ?? null : null), ...carry }; // A16
+  const { restartLaunch } = over;
+  if (restartLaunch) labels[RESTART_LAUNCH_LABEL] = restartLaunch.id;
   const taken = new Set(rowsOf(await hcJson(["ls"])).map((r) => r?.name).filter(Boolean));
   // A Start's command, on a new session whose id Herdr chooses (Claude), unless it picks its own.
   const source = over.argv ?? [...launchRun(agentKey, agent.run, bot, localWhere()), ...agyModeArgs(agentKey, agyMode), ...modelArgs(bot.agent, bot.model),
@@ -6778,6 +7280,18 @@ async function launchSeat(project, bot, over = {}) {
   // The briefing goes into the command itself (start and restart alike), so no hook prints it every turn.
   const seatArgv = chosen ? [...source, ...sessionIdArgs(agentKey, chosen)] : source;
   const briefed = await briefedLaunch(project, bot, agentKey, agyGuarded(agentKey, withAgySettings(agentKey, seatArgv, agySettings?.path)));
+  const proxyOn = agentKey === "dsh-tui" && proxyEnabled(
+    approvedProxyState({ project: key, bot }), process.platform,
+    (warning) => briefed.warnings.push(warning));
+  const handoffInPrompt = Boolean(over.handoffText && agentKey === "dsh-tui" && !proxyOn
+    && agentKeyOfArgv(briefed.argv, agentTable()) === agentKey);
+  if (handoffInPrompt) {
+    const { args } = agentArgv(briefed.argv);
+    const cut = args.indexOf("--");
+    const at = cut < 0 ? briefed.argv.length : briefed.argv.length - args.length + cut;
+    const prompt = [...briefed.argv.slice(at + 1), handoffMessage(over.handoffText)].join("\n\n");
+    briefed.argv = [...briefed.argv.slice(0, at), ...promptArgs(agentKey, prompt)];
+  }
   if (agySettings?.warnings?.length) briefed.warnings.push(...agySettings.warnings);
   // #955: a roster that names Antigravity's auto mode on a host that can't run it is told so.
   const modeWarning = agentKey === "antigravity" ? agyModeWarning({ name: bot.name, explicit: bot.agyMode ?? null, sandbox: hostAgySandbox() }) : null;
@@ -6811,9 +7325,6 @@ async function launchSeat(project, bot, over = {}) {
   // record (#453) chooses at the same point as a start without the Bot login policy.
   const login = readerLogin?.words ?? over.login?.words ?? claudeLogin(argv, briefed.warnings);
   if (!readerLogin && over.login) briefed.warnings.push(...over.login.warnings);
-  const proxyOn = agentKey === "dsh-tui" && proxyEnabled(
-    approvedProxyState({ project: key, bot }), process.platform,
-    (warning) => briefed.warnings.push(warning));
   // #1490: a discovered agent's launch records its own home (HOME, DSH_HOME, CODEX_HOME or
   // KIMI_CODE_HOME) in its seat row, and a restart keeps the home the old launch recorded: the
   // replacement runs where that launch did, never where the reviving process happens to run. A
@@ -6837,7 +7348,12 @@ async function launchSeat(project, bot, over = {}) {
     // above that wait; a timeout after hc made the terminal is a start looked up by its name
     // (the attach row is still written), never a failed start.
     ledgerLogin = launchLogin(freshLogin);
-    const recover = over.localOnly ? (name) => localRunStartedByName(name, bot.id) : undefined;
+    const recover = restartLaunch ? async () => {
+      const get = await findRestartLaunch(restartLaunch.id, bot.id);
+      return get && { address: get.address, get };
+    } : over.localOnly ? (name) => localRunStartedByName(name, bot.id) : undefined;
+    const delivery = handoffInPrompt ? "launch-prompt" : "pending";
+    restartLaunch?.noteLaunch(delivery);
     const { address, late, get: recovered } = await hcStartRun(hc, args, name, recover);
     if (over.localOnly && !isHcTerminalId(address)) throw localLaunchAddressRefusal(address);
     if (late) {
@@ -6857,6 +7373,12 @@ async function launchSeat(project, bot, over = {}) {
     }
     const proof = await paneProof({ get, project });
     if (protectsChosenHome(proof)) throw new CliError(chosenSeatRefusal(address, proof));
+    if (restartLaunch) {
+      if (!matchesRestartLaunch(get, address, bot.id, restartLaunch.id)) {
+        throw new CliError(`Could not identify ${address} as the queued replacement.`);
+      }
+      restartLaunch.noteReplacement({ terminal: address, created_ms: get.created_ms, delivery });
+    }
     if (ledger) {
       if (!Number.isSafeInteger(get?.created_ms)) {
         throw new CliError(`${address} runs, but hc get gave no created_ms, so it has no attach row: attach it with am attach ${bot.id} ${address}`);
@@ -7019,7 +7541,7 @@ const later = (ms) => new Promise((go) => setTimeout(go, ms));
  * RESTART_STABLE_MS (RESTART_SETTLE_MS once it reports): { state: "live" | "ended" | "late",
  * get }. "ended": its program exited (a resume that found nothing, say).
  */
-async function agentUp(terminal, { project, reviveBot }) {
+async function agentUp(terminal, { project, reviveBot, replacement }) {
   const until = Date.now() + RESTART_WAIT_MS;
   let since = null;
   for (;;) {
@@ -7027,6 +7549,10 @@ async function agentUp(terminal, { project, reviveBot }) {
     // never read as an ended pane (#1125).
     let get;
     try { get = await hcGet(terminal); } catch { get = undefined; }
+    if (get && replacement && (get.address !== terminal || get.created_ms !== replacement.created_ms
+      || !Number.isSafeInteger(replacement.created_ms))) {
+      throw new CliError(`${terminal}'s replacement identity could not be confirmed.`);
+    }
     const proof = await paneProof({ get, project });
     if (protectsChosenHome(proof)) {
       const other = reviveBot ? await chosenReviveBinding(terminal, reviveBot, get) : null;
@@ -7409,7 +7935,7 @@ async function attachMoved(bot, oldBinding, terminal, created_ms, key, beforeWri
     if (now && attachKey(now) === attachKey(oldBinding)) rows.push(closingRow(oldBinding, "detach", "start", "moved"));
     else if (now && (await holds(now))) return { lost: now.terminal };
     rows.push(attachRow({ event: "attach", bot: bot.id, project: key, terminal, core, created_ms, by: "start" }));
-    beforeWrite?.();
+    await beforeWrite?.();
     write(rows);
     return { lost: undefined, core };
   });
@@ -7525,23 +8051,46 @@ async function treeIdle(old, plans, say, { force = false, revive = false } = {})
  * live, why }: `live` when it still runs (never run a second time then, nor offered by hand),
  * else hc can't say (unknown is never gone).
  */
-async function helperEnded(terminal, project, ms = 5000) {
+async function helperEnded(terminal, project, {
+  createdMs, parent, since, kind, core, say, children,
+}, ms = 5000) {
+  const finished = (get) => {
+    const pane = get?.address === terminal && get.parent === parent && get.created_ms === createdMs
+      && killedSince(get, since) ? get : null;
+    return { ended: true, pane };
+  };
+  const replaced = (get) => Number.isSafeInteger(createdMs) && get?.address === terminal
+    && Number.isSafeInteger(get.created_ms) && get.created_ms !== createdMs;
   const wait = async (limit) => {
     const until = Date.now() + limit;
     for (;;) {
       const now = await hcState(terminal);
-      if (now.state === "gone" || now.state === "finished") return { ended: true };
+      if (now.state === "gone") return { ended: true };
+      if (now.state === "finished") return finished(now.get);
       if (now.state === "unknown") return { ended: false, live: false, why: `${now.why}, so it may still run` };
+      if (replaced(now.get)) return { ended: true };
       if (protectsChosenHome(await paneProof({ get: now.get, project }))) return { ended: true };
-      if (Date.now() >= until) return null;
+      if (Date.now() >= until) return { before: now.get };
       await later(100);
     }
   };
   const first = await wait(ms);
-  if (first) return first;
-  const k = await hcKill(terminal);
+  if (!Object.hasOwn(first, "before")) return first;
+  const before = await retirementGet(terminal).catch(() => undefined);
+  if (!sameLivePane(before, terminal, createdMs)) {
+    if (before === undefined) {
+      return { ended: false, live: false, why: `couldn't verify ${terminal} before ending it` };
+    }
+    if (before === null || replaced(before)) return { ended: true };
+    if (before.state === "finished") return finished(before);
+    return { ended: false, live: true, why: "its launch identity couldn't be verified" };
+  }
+  const k = await hcKill(terminal, {
+    kind, core, reason: "replaced", say, children, before, deferRemoval: true,
+  });
+  if (k.endedPane) return { ended: true, pane: k.endedPane };
   const second = await wait(k.code === 0 ? ms : 0);
-  if (second) return second;
+  if (!Object.hasOwn(second, "before")) return second;
   return { ended: false, live: true, why: `it still runs after its parent ended${k.code === 0 ? ` and ${ms / 1000}s after hc kill ${terminal}` : ` (hc kill ${terminal} failed: ${(k.stderr || k.stdout).trim()})`}` };
 }
 
@@ -7596,7 +8145,7 @@ function helperCommand(p, warn = () => {}) {
  * go on. `say` takes the warnings. Resolves [{ name,
  * replaced, terminal, bot, agent, mode, session, up, note, error, by_hand, still_running }].
  */
-async function rerunHelpers(plans, parent, say) {
+async function rerunHelpers(plans, parent, say, retiring, old, since) {
   const out = plans.map((p) => ({ name: p.name, replaced: p.replaced, terminal: null, bot: p.binding?.bot ?? null, agent: p.agent ?? null,
     mode: p.mode ?? null, session: p.session ?? null, up: false, note: p.note ?? null, error: null, cause: null, by_hand: null, still_running: false }));
   for (const [i, p] of plans.entries()) {
@@ -7617,13 +8166,19 @@ async function rerunHelpers(plans, parent, say) {
       say(`${who} wasn't run again: ${why}. Its conversation is kept; to run it again by hand:\n  ${hand.line}\n  ${hand.notes.join("\n  ")}`);
     };
     const project = { key: p.binding?.project ?? p.worker?.project ?? await keyOf(p.cwd).catch(() => p.cwd) };
-    const end = await helperEnded(p.replaced, project);
+    const kind = p.binding ? "seat" : p.worker ? "worker" : undefined;
+    const oldCore = p.binding?.core ?? p.worker?.core;
+    const end = await helperEnded(p.replaced, project, { createdMs: p.createdMs, parent: old, since,
+      children: retirementChildren(p.replaced, retiring),
+      kind, core: oldCore, say });
     // Ended (its parent's kill took it, or its own): a logged launch's end row (RFC 0021 (f) 4).
     if (end.ended && (p.worker || p.binding)) {
       // Keyed as its own start row or binding keyed the launch, so the sweep sees it ended.
-      const unlogged = appendEnd(endRow({ kind: p.binding ? "seat" : "worker", terminal: p.replaced,
-        core: p.binding?.core ?? p.worker?.core ?? await rowCore(),
-        createdMs: p.binding?.created_ms ?? p.worker?.created_ms ?? p.createdMs, reason: "replaced" }));
+      const unlogged = appendEnd(endRow({
+        kind, terminal: p.replaced, core: oldCore ?? await rowCore(),
+        createdMs: p.binding?.created_ms ?? p.worker?.created_ms ?? p.createdMs, reason: "replaced",
+        hcReason: end.pane?.reason, at: end.pane?.finished_ms,
+        exitCode: end.pane?.exit_code, signal: end.pane?.signal }));
       if (unlogged) say(unlogged);
     }
     if (!end.ended) {
@@ -7734,6 +8289,9 @@ async function rerunHelpers(plans, parent, say) {
     if (p.session && (p.worker || p.binding)) {
       const unrow = appendLedger(sessionRow({ terminal: address, session: p.session, transcript: null, agent: p.agent, core, createdMs }));
       if (unrow) say(unrow);
+    }
+    if (end.pane) {
+      await removeEndedPane(p.replaced, end.pane, { kind, core: oldCore, reason: "replaced", say });
     }
   }
   return out;
@@ -7894,6 +8452,7 @@ async function treePlans({ project, bot, old, helpers, view, ledger, agents, kno
 
 // Queue mutations share a lock: cancel, replace and watcher consumption cannot lose rows.
 const queuePath = (dir = appHome()) => join(dir, "automagik-herdr", "queued-restarts.json");
+const RESTART_LAUNCH_LABEL = "herdr.restart-launch";
 function readRestartQueue(dir = appHome()) {
   const text = readText(queuePath(dir));
   if (text === null) return [];
@@ -7901,10 +8460,12 @@ function readRestartQueue(dir = appHome()) {
   throw new CliError(`Can't read ${queuePath(dir)}: invalid restart queue`);
 }
 function saveRestartQueue(rows, dir) {
-  const file = queuePath(dir);
+  writePrivateFile(queuePath(dir), JSON.stringify(rows));
+}
+function writePrivateFile(file, bytes) {
   const tmp = `${file}.${process.pid}.${randomUUID()}`;
   try {
-    writeFileSync(tmp, JSON.stringify(rows), { mode: 0o600 });
+    writeFileSync(tmp, bytes, { mode: 0o600, flag: "wx" });
     chmodSync(tmp, 0o600);
     renameSync(tmp, file);
   } finally { try { unlinkSync(tmp); } catch {} }
@@ -7925,6 +8486,11 @@ const isPark = (row) => row.options?.rateLimit === true && !row.options?.handoff
 const hasEpisode = (row) => Boolean(row.episode || isPark(row));
 const sameSeat = (row, project, bot, pane, core) => row.project === project && row.botId === bot
   && row.terminal === pane.address && row.created_ms === pane.created_ms && (!row.core || row.core === core);
+const hasSelfHandoff = (rows, project, bot, pane, core) =>
+  rows.some((row) => row.selfHandoff && sameSeat(row, project, bot, pane, core));
+const queuedLaunchRefusal = (row) => new CliError(row.replacement
+  ? `${row.botName}'s queued restart already started in ${row.replacement.terminal}.`
+  : `${row.botName}'s queued restart is launching. Check it with am restart --queued.`);
 const paneIsBlocked = (pane) => pane?.status === "blocked" || pane?.status?.state === "blocked";
 
 /** No screen capture is treated as absent, just as pure callers without a capture are. */
@@ -7963,8 +8529,54 @@ async function killQueuedWatcher(entry) {
   const current = await hcState(entry.watcher);
   if (current.state === "unknown") return false;
   if (current.state !== "live" || !matchesQueueWatcher(entry, current.get) || current.get.created_ms !== get.created_ms) return true;
-  const killed = await hcKill(entry.watcher);
+  const killed = await hcKill(entry.watcher, { before: current.get });
   return killed.code === 0 || ["gone", "finished"].includes((await hcState(entry.watcher)).state);
+}
+
+function matchesRestartLaunch(pane, address, botId, launchId) {
+  return isHcTerminalId(address) && pane?.address === address && Number.isSafeInteger(pane.created_ms)
+    && pane.labels?.[BOT_LABEL] === botId && pane.labels[RESTART_LAUNCH_LABEL] === launchId;
+}
+
+async function findRestartLaunch(id, botId) {
+  const reply = await hcJson(["ls", "--all", "--label", `${RESTART_LAUNCH_LABEL}=${id}`]);
+  if (!Array.isArray(reply) && !Array.isArray(reply?.terminals)) throw new CliError("hc ls gave no pane list.");
+  const matches = rowsOf(reply).filter(row => row?.state !== "finished");
+  if (!matches.length) return null;
+  const [row] = matches;
+  if (matches.length !== 1 || !isHcTerminalId(row?.address)) {
+    throw new CliError("Could not identify the queued replacement uniquely.");
+  }
+  const pane = await hcGet(row.address);
+  if (!pane || pane.state === "finished") return null;
+  if (pane.state !== "live" || !matchesRestartLaunch(pane, row.address, botId, id)
+    || Number.isSafeInteger(row.created_ms) && pane.created_ms !== row.created_ms) {
+    throw new CliError("The queued replacement changed while it was checked.");
+  }
+  return pane;
+}
+
+/** True when ended, false when no stray is verified, null when cleanup must retry. */
+async function endStrayRestartLaunch(entry, dir) {
+  const { terminal, created_ms } = entry.replacement;
+  if (!isHcTerminalId(terminal) || !entry.launch.id) return false;
+  const matches = (pane) => sameLivePane(pane, terminal, created_ms)
+    && matchesRestartLaunch(pane, terminal, entry.botId, entry.launch.id);
+  const path = attachPath(entry.ownerHome ?? dir);
+  return withLockAsync(ledgerLock(path), async () => {
+    const bindings = foldAttach(readAttachFile(path) ?? []);
+    const old = heldIn(bindings, entry.botId);
+    if (old?.terminal !== entry.terminal || old.created_ms !== entry.created_ms || old.core !== entry.core
+      || old.machine || old.project && old.project !== entry.project
+      || bindings.byKey.has(attachKey({ core: entry.core, terminal, created_ms }))) return false;
+    const pane = await hcGet(terminal);
+    if (!matches(pane)) return false;
+    if (protectsChosenHome(await paneProof({ get: pane, project: { key: entry.project } }))) return false;
+    if (!sameLivePane(await hcGet(old.terminal), old.terminal, old.created_ms)) return false;
+    const current = await hcGet(terminal);
+    if (!matches(current)) return false;
+    return (await hcKill(terminal, { before: current })).code === 0 ? true : null;
+  });
 }
 
 function queueHomes(projects) {
@@ -7986,16 +8598,57 @@ async function queuedRestarts(opts, ref) {
       for (let i = rows.length - 1; i >= 0; i -= 1) {
         const e = rows[i];
         if (project && e.project !== project) continue;
-        const state = await hcState(e.terminal);
-        // A lost watcher is terminal only for an ordinary queue entry.
-        let stale = (e.core == null || e.core === await coreId())
+        const sameCore = e.core == null || e.core === await coreId();
+        const launched = e.launch || e.replacement;
+        const state = launched ? null : await hcState(e.terminal);
+        // Once the replacement starts, the watcher owns delivery even after the old pane ends.
+        let stale = !launched && sameCore
           && (["gone", "finished"].includes(state.state) || (Number.isSafeInteger(state.get?.created_ms)
             && e.created_ms != null && state.get.created_ms !== e.created_ms));
-        if (!stale && !hasEpisode(e) && !e.wasHeld && e.watcher) {
+        if (launched && !sameCore) stale = true;
+        if (!stale && (launched || !hasEpisode(e) && (!e.wasHeld || e.selfHandoff)) && e.watcher) {
           const wState = await hcState(e.watcher);
-          stale = ["gone", "finished"].includes(wState.state);
+          stale = ["gone", "finished"].includes(wState.state)
+            || wState.state === "live" && !matchesQueueWatcher(e, wState.get);
+        }
+        if (!stale && launched && !e.watcher) {
+          const found = await findQueueWatcher(e);
+          if (found?.address) rememberQueueWatcher(e, found);
+          else stale = !found?.unknown;
         }
         if (stale) {
+          let endedStray = false;
+          if (e.launch && sameCore) {
+            await pinIdentityCore();
+            if (!e.replacement) {
+              const pane = await findRestartLaunch(e.launch.id, e.botId).catch(() => undefined);
+              // The run can still be in flight. Keep its claim until a later sweep can settle it.
+              if (pane === undefined || !pane && Date.now() - e.launch.at < HC_RUN_TIMEOUT_MS) continue;
+              if (pane) {
+                e.replacement = { terminal: pane.address, created_ms: pane.created_ms, delivery: e.launch.delivery };
+                saveRestartQueue(rows, dir);
+              }
+            }
+            if (e.replacement) {
+              endedStray = await endStrayRestartLaunch(e, dir).catch(() => null);
+              // An unreadable pane or failed kill leaves cleanup for the next sweep.
+              if (endedStray === null) continue;
+            }
+          }
+          if (e.replacement) {
+            const { terminal, delivery } = e.replacement;
+            const why = endedStray ? `The watcher was interrupted during launch. The unattached replacement ${terminal} was ended.`
+              : delivery === "pending"
+              ? `The watcher was interrupted before sending the handoff to ${terminal}.`
+              : `The watcher was interrupted before it could confirm the handoff to ${terminal}.`;
+            const { recorded } = await noteHandoffFailure({ ...e, terminal, ownerHome: e.ownerHome ?? dir },
+              endedStray ? "dropped" : "send", why, e.handoffFile, { notify: false });
+            if (!recorded) continue;
+          } else if (e.options?.handoff) {
+            await noteHandoffFailure({ ...e, ownerHome: e.ownerHome ?? dir },
+              "dropped", "The pane or its watcher ended before restart.",
+              e.handoffFile);
+          }
           await closeQueuedHold(e, "its pane ended", dir);
           await killQueuedWatcher(e);
           rows.splice(i, 1);
@@ -8035,6 +8688,7 @@ async function queuedRestarts(opts, ref) {
     const i = rows.findIndex((e) => e.id === matches[0]?.id && e.botId === id && (!project || e.project === project));
     if (i < 0) return null;
     const e = rows[i];
+    if (e.launch || e.replacement) throw queuedLaunchRefusal(e);
     await closeQueuedHold(e, "its queued restart was canceled", matches[0]?.dir);
     rows.splice(i, 1);
     await killQueuedWatcher(e);
@@ -8059,8 +8713,115 @@ const HANDOFF_MAX_CHARS = 64 * 1024;
 
 /** Keep the file named by a legacy ask, and put each new ask in its project's folder. */
 const legacyHandoffPath = (botId, dir = appHome()) => join(dir, HANDOFF_DIR, `${botId}.md`);
-const handoffPathOf = (project, botId, dir = appHome()) =>
-  join(dir, HANDOFF_DIR, createHash("sha256").update(project).digest("hex"), `${botId}.md`);
+const handoffPathOf = (project, botId, dir = appHome(), self = false) =>
+  join(dir, HANDOFF_DIR, createHash("sha256").update(project).digest("hex"), `${botId}${self ? ".self" : ""}.md`);
+
+const SELF_HANDOFF_AGE_MS = 15 * 60_000;
+const SELF_HANDOFF_MAX_BYTES = 64 * 1024;
+
+function selfHandoffTempRoot() {
+  const dir = resolvePath(tmpdir());
+  const real = realDir(dir);
+  const systemRoots = ["/tmp", "/var/tmp"];
+  if (process.platform === "darwin") systemRoots.push("/var/folders");
+  const canonicalRoots = systemRoots.map(realDir).filter(Boolean);
+  return canonicalRoots.some((root) => real === root || (real && insideReportRoot(real, root)))
+    ? dir : "/tmp";
+}
+
+function readSelfHandoff(file, roots, maxAge = Infinity) {
+  const path = resolvePath(file);
+  const refuse = (why) => new CliError(`Handoff ${JSON.stringify(file)} ${why}.`);
+  if (extname(path) !== ".md") throw refuse("must be a .md file");
+  const root = roots.find((dir) => insideReportRoot(path, dir));
+  if (!root) throw refuse("is outside the allowed roots");
+  try {
+    const info = lstatSync(path);
+    if (info.isSymbolicLink() || (info.isFile() && info.nlink !== 1)) throw refuse("uses a link");
+    const realRoot = realpathSync(root);
+    const real = realpathSync(path);
+    if (real !== join(realRoot, relativePath(root, path))) throw refuse("uses a link");
+    if (!info.isFile()) throw refuse("must be a regular file");
+    if (Date.now() - info.mtimeMs > maxAge) throw refuse("is older than 15 minutes");
+    const bytes = readBoundedFile(real, SELF_HANDOFF_MAX_BYTES, { noFollow: true, checkStat: (opened) => {
+      if (opened.uid !== process.getuid()) throw refuse("must be owned by the calling user");
+      if (opened.mode & 0o022) throw refuse("must not be group or world writable");
+      if (opened.nlink !== 1) throw refuse("uses a link");
+      if (reportFileIdentity(opened) !== reportFileIdentity(info)) throw refuse("changed while being read");
+    } });
+    if (reportFileIdentity(info) !== reportFileIdentity(lstatSync(path))
+        || realpathSync(path) !== real) throw refuse("changed while being read");
+    const text = bytes.toString("utf8");
+    if (/[^\P{Cc}\s]/u.test(text)) throw refuse("contains a non-whitespace control character");
+    if (!text.trim()) throw refuse("is empty");
+    return bytes;
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") throw refuse("is missing");
+    if (error.code === "ELOOP") throw refuse("uses a link");
+    if (error.code === "INVALID_BOUNDED_FILE") throw refuse("changed or exceeds 64 KiB");
+    throw refuse("could not be read");
+  }
+}
+
+function saveSelfHandoff(path, bytes, ownerHome) {
+  const home = realpathSync(ownerHome);
+  // Only the app home itself may be reached through an alias.
+  for (const part of ["automagik-herdr", HANDOFF_DIR, dirname(relativePath(ownerHome, path))]) {
+    const dir = join(home, part);
+    try { mkdirSync(dir, { mode: 0o700 }); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    if (!lstatSync(dir).isDirectory()) {
+      throw new CliError(`Handoff folder ${dir} is not a regular directory.`);
+    }
+  }
+  const before = lstatSync(path, { throwIfNoEntry: false });
+  if (before && (!before.isFile() || before.nlink !== 1)) {
+    throw new CliError(`Handoff destination ${path} is not a regular unlinked file.`);
+  }
+  writePrivateFile(path, bytes);
+}
+
+async function selfRestartHelperRefusal(terminal, botId, project, ownerHome) {
+  const [reply, workers] = await Promise.all([
+    hcJson(["ls", "--all"]), hcJson(["ls", "--label", `${WORKER_OF_LABEL}=${botId}`]),
+  ]);
+  const valid = (list) => Array.isArray(list) || Array.isArray(list?.terminals);
+  if (!valid(reply) || !valid(workers)) {
+    throw new CliError("Could not verify the pane's helpers and workers.");
+  }
+  const byParent = Map.groupBy(rowsOf(reply), (row) => row?.parent);
+  const seen = new Set([terminal]);
+  const pending = [terminal];
+  const live = new Set();
+  for (const parent of pending) {
+    for (const child of byParent.get(parent) ?? []) {
+      if (!child.address) throw new CliError("Could not verify the pane's helpers and workers.");
+      if (seen.has(child.address)) continue;
+      seen.add(child.address);
+      const pane = await hcGet(child.address);
+      if (pane) verifyPaneIdentity(child.address, pane);
+      // A member that outlives the lead owns its pane and the helpers below it.
+      if (pane?.labels?.[BOT_LABEL] && pane.die_with_parent === false) continue;
+      pending.push(child.address);
+      if (pane?.state === "live") live.add(child.address);
+    }
+  }
+  const ledger = workerLedgerRows(ownerHome);
+  const core = await coreId();
+  for (const worker of rowsOf(workers)) {
+    if (!worker?.address) throw new CliError("Could not verify the pane's helpers and workers.");
+    if (worker.state === "finished" || !local(worker.address) || live.has(worker.address)) continue;
+    const pane = await checkedPane(worker.address);
+    if (!pane || pane.labels?.[WORKER_OF_LABEL] !== botId) continue;
+    const launch = workerStartForLaunch(ledger, launchKey({ core, terminal: pane.address, created_ms: pane.created_ms }));
+    const owner = launch?.botId === botId && launch.project
+      || (isAbsolute(pane.cwd ?? "") ? await paneKeyOf(pane.cwd, git, exists) : null);
+    if (!owner || owner === project) live.add(pane.address);
+  }
+  if (!live.size) return null;
+  return `${terminal} has live helpers or workers: ${[...live].join(", ")}. Finish them first.`;
+}
 
 /** What the seat is asked to write (#1556): the handoff's three parts, then end the turn. */
 const handoffRequestText = (bot, path) => `Context handoff for ${bot.name} (${bot.id}): your context is over its restart threshold. `
@@ -8155,20 +8916,42 @@ async function waitForHandoff({ terminal, path, since, waitMs = HANDOFF_WAIT_MS,
   }
 }
 
+const handoffMessage = (text) => `Handoff from your previous session, written by you before the restart:\n${text}`;
+
 /**
  * Sends a written handoff as the new conversation's first message (#1556), once its agent is
  * ready (hc's own order: wait, then send; a send to a booting agent can be dropped). Never
  * throws: null, or one warning line naming the file and how to send it by hand.
  */
-async function sendHandoffMessage(terminal, handoff, path) {
-  let said;
+async function sendHandoffMessage(replacement, handoff, path, beforeSend) {
+  const { terminal } = replacement;
+  let operation = "hc wait", said;
   try {
-    await hc(["wait", terminal, "--timeout", String(FIRST_TASK_WAIT_S), "--json"], { timeout: (FIRST_TASK_WAIT_S + 10) * 1000 });
-    const r = await sendAutomatically(terminal, handoff);
+    const args = ["wait", terminal, "--timeout", String(FIRST_TASK_WAIT_S), "--json"];
+    const wait = await hc(args, { timeout: (FIRST_TASK_WAIT_S + 10) * 1000 });
+    if (wait.code !== 0) throw new CliError(hcFailure(wait));
+    const ready = parsed(wait, args);
+    if (ready?.terminal !== terminal || ready.reason !== "status" || ready.ended !== true
+      || !["idle", "done"].includes(ready.status)) {
+      throw new CliError(ready?.reason === "timeout" ? "timeout" : "terminal readiness was not confirmed");
+    }
+    operation = "hc send";
+    const run = async (args, options) => {
+      if (args[0] === "send") {
+        await beforeSend?.();
+        const live = await hcGet(terminal);
+        if (!sameLivePane(live, terminal, replacement.created_ms)) {
+          throw new CliError("Could not identify the live terminal for automatic delivery.");
+        }
+      }
+      return hc(args, options);
+    };
+    const r = await sendAutomatically(terminal, handoffMessage(handoff), run, replacement,
+      (_command, [verb, target, message]) => [verb, target, "--", message]);
     if (r.code === 0) return null;
     said = hcSaid((r.stderr || r.stdout).trim()).split("\n")[0] || `exit ${r.code}`;
   } catch (e) { said = e?.message ?? String(e); }
-  return `${path} wasn't sent to ${terminal} as its first message (hc send: ${said}); the file is still there: send it by hand with hc send ${terminal} "<handoff>".`;
+  return `${path} wasn't sent to ${terminal} as its first message (${operation}: ${said}); the file is still there: send it by hand with hc send ${terminal} "<handoff>".`;
 }
 
 const RETRY_QUEUED = Symbol("retry-queued");
@@ -8301,11 +9084,13 @@ async function noteHandoffFailure({ botId, botName, project, terminal, ownerHome
   if (notify) {
     try { notified = await reportToMainBot(project, report, ownerHome); } catch (e) { notified = { sent: null, unsent: `the report wasn't sent (${e?.message ?? e})` }; }
   }
+  let recorded = false;
   try {
     await recordHandoffFailure({ at: new Date().toISOString(), kind, botId, botName, project: project ?? null, terminal: terminal ?? null,
       handoff: handoff ?? null, why: said, report, notified }, ownerHome);
+    recorded = true;
   } catch { /* the thrown error and the queue entry already say it */ }
-  return { report, notified };
+  return { report, notified, recorded };
 }
 
 
@@ -8325,9 +9110,10 @@ async function runQueuedRestart(opts) {
   const parkPollMs = Math.max(10, envMs("AUTOMAGIK_HERDR_RATE_LIMIT_POLL_MS", 60_000));
   let helperBlockedSince = null;
   let handoff = false, handoffFile = null;
-  let dropped = false;
+  let dropped = false, claimedSelfHandoff = false, deliverySettled = false;
+  const sameKind = (row) => row && row.selfHandoff === entry?.selfHandoff;
   const drop = (why) => editRestartQueue(async rows => {
-    const i = rows.findIndex(owns);
+    const i = rows.findIndex(e => owns(e) && sameKind(e) && !e.launch && !e.replacement);
     if (i < 0) return;
     if (why) await closeQueuedHold(rows[i], why, dir);
     rows.splice(i, 1);
@@ -8335,6 +9121,7 @@ async function runQueuedRestart(opts) {
   }, dir);
   try {
     while ((entry = current())) {
+      if (entry.launch || entry.replacement) return PRINTED;
       handoff = entry.options?.handoff === true;
       handoffFile = handoff ? entry.handoffFile ?? (entry.handoffAsk
         ? legacyHandoffPath(entry.botId, entry.ownerHome ?? dir)
@@ -8342,7 +9129,7 @@ async function runQueuedRestart(opts) {
       const wake = hasEpisode(entry) ? Date.parse(entry.wake_at) : NaN;
       const deadline = Math.max(began + maxMs, Number.isFinite(wake) ? wake + 120_000 : 0);
       if (Date.now() >= deadline && !entry.handoffAsk) {
-        if (handoff && !entry.wasHeld && !hasEpisode(entry)) {
+        if (handoff && (!entry.wasHeld || entry.selfHandoff) && !hasEpisode(entry)) {
           await noteHandoffFailure(entry, "dropped", `${entry.botName}: its queued handoff restart waited `
             + `${Math.round(maxMs / 1000)}s without the seat becoming idle, so it was dropped.`, handoffFile);
         }
@@ -8413,21 +9200,26 @@ async function runQueuedRestart(opts) {
       // The watcher's own helper check: a live helper is waited out before cmdRestart is asked.
       let helpers = [];
       try {
-        if (idle) helpers = await helpersOf(entry.terminal, { strict: Boolean(entry.options?.tree) });
+        if (idle && !entry.selfHandoff) {
+          helpers = await helpersOf(entry.terminal, { strict: Boolean(entry.options?.tree) });
+        }
       } catch (error) {
         if (!entry.wasHeld) throw error;
         await sleep(Math.min(parkPollMs, 2000));
         continue;
       }
-      let helperRefusal = idle
-        ? restartRefusal({ name: entry.botName, old: { ...state.get, status: { state: "idle" } }, helpers,
-          force: false, tree: entry.options?.tree })
-        : null;
-      if (idle && !helperRefusal && handoff && !entry.handoffAsk) {
+      let helperRefusal = null;
+      if (idle) {
+        helperRefusal = entry.selfHandoff
+          ? await selfRestartHelperRefusal(entry.terminal, entry.botId, entry.project, entry.ownerHome ?? dir)
+          : restartRefusal({ name: entry.botName, old: { ...state.get, status: { state: "idle" } },
+            helpers, force: false, tree: entry.options?.tree });
+      }
+      if (idle && !helperRefusal && handoff && !entry.handoffAsk && !entry.selfHandoff) {
         await checkDueLogins(entry.project, entry.botId, entry);
         const result = await editRestartQueue(async rows => {
           const live = rows.find(owns);
-          if (!live || hasEpisode(live) || live.handoffAsk) return null;
+          if (!live || hasEpisode(live) || live.handoffAsk || live.selfHandoff) return null;
           const why = handoffRefusal(handoffFile) ?? clearHandoff(handoffFile);
           if (why) throw new CliError(`${entry.botName}: ${why}, so it was not asked and was not restarted; `
             + `the seat still runs in ${entry.terminal}.`, 1, { refused: "handoff", terminal: entry.terminal, handoffKind: "refused" });
@@ -8479,22 +9271,26 @@ async function runQueuedRestart(opts) {
       if (idle && !helperRefusal) {
         // The handoff has to be there and readable BEFORE anything starts: an empty or missing
         // file refuses here, with the seat still running, never a fresh conversation with nothing.
-        const handoffText = handoff ? readHandoff(handoffFile) : null;
-        if (handoff && !handoffText) {
+        const handoffText = handoff && !entry.selfHandoff ? readHandoff(handoffFile) : null;
+        if (handoff && !entry.selfHandoff && !handoffText) {
           await drop();
+          if (!dropped && current()?.selfHandoff) continue;
           throw new CliError(`${entry.botName}: ${handoffFile} is missing or empty, so it was not restarted; `
             + `the seat still runs in ${entry.terminal}.`, 1, { refused: "handoff", terminal: entry.terminal, handoffKind: "refused" });
         }
         const saved = Object.fromEntries(Object.entries(entry.options ?? {}).filter(([, value]) => value !== null));
         const callOpts = { ...saved, "fresh-shared": saved.freshShared, project: entry.project, force: false,
           json: handoff ? true : opts.json, _queuedTarget: entry };
-        const result = await cmdRestart(callOpts, [entry.botId]);
+        let result;
+        try { result = await cmdRestart(callOpts, [entry.botId]); }
+        finally { claimedSelfHandoff = Boolean(callOpts._handoffText); }
         if (result !== RETRY_QUEUED) {
           if (!handoff) return result;
           if (result === PRINTED) {
             // cmdRestart's fire-time look can find the seat no longer its live pane. A person's
             // cancel already removed the entry, so only a surviving entry is a drop (#1556).
-            if (current()) {
+            const pending = current();
+            if (pending && !pending.replacement) {
               const now = await hcState(entry.terminal);
               const moved = Boolean(now.get && entry.created_ms != null && now.get.created_ms !== entry.created_ms);
               const why = ["gone", "finished"].includes(now.state)
@@ -8507,14 +9303,25 @@ async function runQueuedRestart(opts) {
             return PRINTED;
           }
           const terminal = typeof result === "object" && result ? result.terminal : null;
-          const warning = terminal
-            ? await sendHandoffMessage(terminal, handoffText, handoffFile)
+          const replacement = callOpts._replacement;
+          const beforeSend = entry.selfHandoff ? () => editRestartQueue(rows => {
+            const live = rows.find(owns);
+            if (!live?.replacement) throw new CliError("The queued handoff is no longer recorded.");
+            live.replacement.delivery = "sending";
+          }, dir) : undefined;
+          const warning = replacement
+            ? replacement.delivery === "launch-prompt" ? null
+              : await sendHandoffMessage(replacement, callOpts._handoffText ?? handoffText, handoffFile, beforeSend)
             : `${handoffFile} wasn't sent: the restart gave no new terminal; read it by hand.`;
           if (warning) {
             report([warning]);
-            await noteHandoffFailure(entry, "send", warning, handoffFile);
+            const { recorded } = await noteHandoffFailure(entry.selfHandoff ? { ...entry, terminal } : entry,
+              "send", warning, handoffFile, { notify: !entry.selfHandoff });
+            deliverySettled = recorded;
+            if (entry.selfHandoff) exitAfter.code = 1;
           } else {
             await clearHandoffFailure(entry.project, entry.botId, entry.ownerHome ?? dir);
+            deliverySettled = true;
           }
           return opts.json ? { ...result, handoff: handoffFile, ...(warning ? { warning } : {}) }
             : `${entry.botName}: restarted from ${handoffFile}${terminal ? ` in ${terminal}` : ""}${warning ? `; ${warning}` : ""}.`;
@@ -8525,8 +9332,10 @@ async function runQueuedRestart(opts) {
       const blockedByHelpers = Boolean(helperRefusal);
       if (blockedByHelpers) {
         helperBlockedSince ??= Date.now();
-        if (!entry.wasHeld && Date.now() - helperBlockedSince >= helperMaxMs) {
+        const canDrop = !entry.wasHeld || entry.selfHandoff;
+        if (canDrop && Date.now() - helperBlockedSince >= helperMaxMs) {
           await drop(); // out of the queue before the person hears why
+          if (!dropped && current()?.selfHandoff) continue;
           if (isPaneIdle(state.get, screen)) {
             try { await sendAutomatically(entry.terminal, `${entry.botName}: queued restart refused — ${helperRefusal}`); } catch {}
           }
@@ -8552,18 +9361,23 @@ async function runQueuedRestart(opts) {
   } catch (e) {
     // #1556: a detached watcher's stderr dies with its --rm pane, so a failed or dropped
     // handoff is kept under the app home and the project's main bot is told before it exits.
-    if (handoff && (dropped || current())) {
+    if (handoff && (dropped || claimedSelfHandoff || sameKind(current()))) {
       const kind = e?.detail?.handoffKind ?? (e instanceof CliError ? "refused" : "dropped");
-      await noteHandoffFailure(entry, kind, e?.message ?? String(e), handoffFile);
+      const replacement = current()?.replacement;
+      const { recorded } = await noteHandoffFailure(replacement ? { ...entry, terminal: replacement.terminal } : entry,
+        kind, e?.message ?? String(e), handoffFile,
+        { notify: replacement?.delivery !== "launch-prompt" });
+      deliverySettled = recorded;
     }
     throw e;
   } finally {
     // An expired or failed watcher releases only its invocation. A sweep can reattach it.
     await editRestartQueue(rows => {
-      const i = rows.findIndex(owns);
+      const i = rows.findIndex(e => owns(e) && sameKind(e));
       if (i < 0) return;
       const row = rows[i];
-      if (hasEpisode(row) || row.wasHeld) {
+      if (row.launch && !row.replacement || row.replacement && !deliverySettled) return;
+      if (hasEpisode(row) || row.wasHeld && !row.selfHandoff) {
         row.watcher = null;
         // Invalidate the old process immediately, even before the new watcher exists.
         row.invocation = randomUUID();
@@ -8577,6 +9391,7 @@ async function startQueueWatcher(rows, entry, dir) {
   entry.watcher = null;
   delete entry.watcherCreatedMs;
   entry.invocation = randomUUID();
+  entry.watcherSupportsSelfHandoff = true;
   // The detached watcher may read immediately. Its invocation is durable before hc run.
   saveRestartQueue(rows, dir);
   // env -i: herdr-core's environment does not leak into the watcher. Only these explicit
@@ -8651,6 +9466,7 @@ async function findQueueWatcher(entry) {
 }
 
 async function ensureQueueWatcher(rows, entry, dir) {
+  if (entry.launch || entry.replacement) return null;
   if (entry.watcher) {
     const state = await hcState(entry.watcher);
     if (state.state === "unknown") return "the previous watcher could not be checked";
@@ -8664,7 +9480,7 @@ async function ensureQueueWatcher(rows, entry, dir) {
       }
       // Old watchers cleared their handoff before sending and kept the ask in memory.
       // A file changed during this operation may still be its reply, even if it's empty.
-      if (entry.options?.handoff && !entry.handoffAsk) {
+      if (entry.options?.handoff && !entry.handoffAsk && !entry.selfHandoff) {
         const path = legacyHandoffPath(entry.botId, dir);
         const stamp = lstatSync(path, { throwIfNoEntry: false });
         if (stamp?.isFile() && stamp.mtimeMs >= Date.parse(entry.at)) {
@@ -8698,15 +9514,31 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
     checkHelperLogins(helpers);
     const i = rows.findIndex((row) => row.project === key && row.botId === bot.id);
     const previous = rows[i];
+    if (previous?.launch || previous?.replacement) throw queuedLaunchRefusal(previous);
+    const reuse = previous && sameSeat(previous, key, bot.id, old, core) && (hasEpisode(previous) || opts.handoff);
+    const self = opts._selfHandoff;
+    const selfFile = self ? handoffPathOf(key, bot.id, ownerHome, true) : null;
+    if (self) {
+      // Invocation-bearing watchers can be reused. Older ones read any handoff as a request.
+      if (reuse && !previous.selfHandoff && previous.invocation && !previous.watcherSupportsSelfHandoff) {
+        throw new CliError(`${bot.name}'s queued restart uses an older watcher. Retry --self after that restart finishes.`);
+      }
+      const why = await selfRestartHelperRefusal(old.address, bot.id, key, ownerHome);
+      if (why) throw new CliError(why);
+      saveSelfHandoff(selfFile, self, ownerHome);
+    }
     const options = { fresh: Boolean(opts.fresh), agent: opts.agent ?? null,
       model: opts.model ?? null, save: Boolean(opts.save), tree: Boolean(opts.tree), freshShared: Boolean(opts["fresh-shared"]),
       cwd: wanted ?? null, space: opts.space ?? null, tab: opts.tab ?? null, force: Boolean(opts.force),
       ...(opts.handoff ? { handoff: true, contextTokens: opts.contextTokens ?? null, restartAt: opts.restartAt ?? null } : {}),
       ...(recovered || !sameHome(dir, ownerHome) ? { recoveredHome: true } : {}) };
     let e;
-    if (previous && sameSeat(previous, key, bot.id, old, core) && (hasEpisode(previous) || opts.handoff)) {
+    const reusedHandoff = reuse && previous.options?.handoff;
+    if (reuse) {
       e = previous;
-      if (!e.options?.handoff || opts._handoffAsk) e.options = options;
+      if (self || (!e.selfHandoff && (!e.options?.handoff || opts._handoffAsk))) {
+        e.options = options;
+      }
       if (e.options.handoff) e.handoffFile ??= opts._handoffFile ?? handoffPathOf(key, bot.id, ownerHome);
     } else {
       if (previous) {
@@ -8721,7 +9553,14 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
     }
     e.ownerHome ??= ownerHome;
     e.core ??= core;
-    if (opts._handoffAsk) {
+    if (self) {
+      e.selfHandoff = true;
+      e.handoffFile = selfFile;
+      e.ownerHome = ownerHome;
+      if (!hasEpisode(e)) e.reason = "self";
+      delete e.handoffAsk;
+    }
+    if (opts._handoffAsk && !e.selfHandoff) {
       e.handoffAsk = { ...opts._handoffAsk,
         ...(opts._holdForScreen || hasEpisode(e) ? { pausedAt: Date.now() } : {}) };
     }
@@ -8733,16 +9572,26 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
         if (current) await openQueuedHold(rows, e, { ...current, resets_at: rate.resets_at ?? current.resets_at }, dir);
       }
     }
-    if (hasEpisode(e) || opts._holdForScreen || opts._handoffAsk) e.wasHeld = true;
+    if (hasEpisode(e) || opts._holdForScreen || (opts._handoffAsk && !e.selfHandoff)) {
+      e.wasHeld = true;
+    }
     const error = await ensureQueueWatcher(rows, e, dir);
-    if (error && !hasEpisode(e) && !e.wasHeld) {
+    const retained = hasEpisode(e) || (self ? reusedHandoff : e.wasHeld);
+    if (error && !retained) {
       rows.splice(rows.indexOf(e), 1);
       saveRestartQueue(rows, dir);
       throw new CliError(`Could not queue ${bot.name}'s restart: ${error}`);
     }
+    if (error && self) {
+      saveRestartQueue(rows, dir);
+      throw new CliError(`Could not start ${bot.name}'s restart watcher: ${error}. The queued restart was kept.`);
+    }
     if (error) report([`${bot.name}: the hold was kept, but its watcher could not start (${error}). A later sweep will retry.`]);
     return e;
   }, dir);
+  if (opts._selfHandoff) {
+    return `${bot.name}: restart queued for ${old.address}. The pane is replaced when idle.`;
+  }
   if (opts.json) return { id: bot.id, queued: true, terminal: old.address, reason: entry.reason, dialog,
     ...(entry.episode ? { episode: entry.episode } : {}),
     ...(entry.wake_at ? { wake_at: entry.wake_at } : {}), ...(entry.resets_at ? { resets_at: entry.resets_at } : {}),
@@ -8984,6 +9833,7 @@ async function applyRateLimitObservation({ project, bot, pane, core, ownerHome, 
   if (!dialog && !expected && !attention) return null;
   return editRestartQueue(async rows => {
     let entry = rows.find(row => sameSeat(row, project, bot.id, pane, core));
+    if (entry?.launch || entry?.replacement) return null;
     if (!queueMatches(entry, expected ?? undefined)) {
       // A newer episode or operation won the lock. A delayed healthy read cannot close it.
       return dialog && entry && hasEpisode(entry) ? { entry } : null;
@@ -9020,7 +9870,8 @@ async function applyRateLimitObservation({ project, bot, pane, core, ownerHome, 
     }
     if (!entry) {
       const stale = rows.find(row => row.project === project && row.botId === bot.id
-        && row.terminal === pane.address && row.created_ms !== pane.created_ms && (!row.core || row.core === core));
+        && !row.launch && !row.replacement && row.terminal === pane.address && row.created_ms !== pane.created_ms
+        && (!row.core || row.core === core));
       if (stale) {
         await closeQueuedHold(stale, "its pane was reused", dir);
         await killQueuedWatcher(stale);
@@ -9102,14 +9953,14 @@ async function rateLimitPass(opts, keys, dry, recovered = new Set()) {
   return out;
 }
 
-async function deliveryStatus(terminal, run = hc, expected = null) {
+async function deliveryStatus(terminal, run = hc, expected = null, projectKey = keyOf) {
   const got = await run(["get", terminal, "--json"]);
   const pane = got.code === 0 ? JSON.parse(got.stdout) : null;
   if (pane?.state !== "live" || !pane.address || !Number.isSafeInteger(pane.created_ms)) {
     throw new CliError("Could not identify the live terminal for automatic delivery.");
   }
   const folders = [...new Set([pane.cwd, pane.foreground?.cwd].filter(dir => typeof dir === "string" && isAbsolute(dir)))];
-  const projects = process.env.HERDR_APP_HOME ? [] : await Promise.all(folders.map(keyOf));
+  const projects = process.env.HERDR_APP_HOME ? [] : await Promise.all(folders.map(projectKey));
   const roots = queueHomes(projects);
   if (expected?.ownerHome && !roots.some(dir => sameHome(dir, expected.ownerHome))) roots.push(expected.ownerHome);
   const held = paneIsBlocked(pane)
@@ -9329,16 +10180,22 @@ async function restartDuePass(opts, keys, dry) {
         continue;
       }
       await checkDueLogins(r.key, r.bot.id, r);
-      // Empty before asking: only what the seat writes for THIS request can be sent (#1556).
-      const cleared = clearHandoff(path);
-      if (cleared) {
-        await refuse(`${cleared}; it was not asked for a handoff and was not restarted.`);
+      // The bot may have queued its own handoff since this pass measured the seat.
+      const ask = await editRestartQueue(async (rows) => {
+        if (hasSelfHandoff(rows, r.key, r.bot.id, now.get, view.core)) return null;
+        const cleared = clearHandoff(path);
+        if (cleared) return { cleared };
+        const since = Date.now();
+        const sent = await sendAutomatically(r.terminal, handoffRequestText(r.bot, path),
+          hc, { terminal: r.terminal, created_ms: r.created_ms });
+        return { since, sent };
+      }, r.queueHome);
+      if (!ask) continue;
+      if (ask.cleared) {
+        await refuse(`${ask.cleared}; it was not asked for a handoff and was not restarted.`);
         continue;
       }
-      // Ask now, then wait for a file written after the ask and an idle seat.
-      const since = Date.now();
-      const sent = await sendAutomatically(r.terminal, handoffRequestText(r.bot, path),
-        hc, { terminal: r.terminal, created_ms: r.created_ms });
+      const { since, sent } = ask;
       if (sent.held) {
         const pane = await paneNow(r.terminal);
         if (pane.get?.created_ms !== r.created_ms) continue;
@@ -9368,16 +10225,19 @@ async function restartDuePass(opts, keys, dry) {
         continue;
       }
       const pending = locateQueue(r.key, r.bot.id, now.get, view.core, r.ownerHome).entry;
+      if (pending?.selfHandoff) continue;
       if (pending && hasEpisode(pending)) {
         const pane = await paneNow(r.terminal);
         if (pane.get?.created_ms !== r.created_ms) continue;
         queued.push(queuedResult(r, await queueDue(r, pane, { since, expiresAt: since + HANDOFF_WAIT_MS })));
         continue;
       }
-      const result = await cmdRestart({ fresh: true, tree: true, handoff: true, json: true, project: r.key,
+      const callOpts = { fresh: true, tree: true, handoff: true, json: true, project: r.key,
         _ownerHome: r.ownerHome, _queueHome: r.queueHome, _handoffFile: path,
         _handoffAsk: { since, expiresAt: since + HANDOFF_WAIT_MS }, contextTokens: r.tokens, restartAt: r.threshold,
-        _targetPin: r }, [r.bot.id]);
+        _targetPin: r };
+      const result = await cmdRestart(callOpts, [r.bot.id]);
+      if (result === RETRY_QUEUED) continue;
       if (result === PRINTED) {
         say.push(`${r.bot.name}: restarted in place from ${path}.`);
         restarted.push({ id: r.bot.id, name: r.bot.name, terminal: null, handoff: path });
@@ -9387,7 +10247,8 @@ async function restartDuePass(opts, keys, dry) {
         const state = await hcState(r.terminal);
         if (["gone", "finished"].includes(state.state)) {
           await editRestartQueue(async rows => {
-            const index = rows.findIndex(row => row.watcher === result.watcher && sameSeat(row, r.key, r.bot.id, now.get, view.core));
+            const index = rows.findIndex(row => !row.launch && !row.replacement && row.watcher === result.watcher
+              && sameSeat(row, r.key, r.bot.id, now.get, view.core));
             if (index < 0) return;
             await closeQueuedHold(rows[index], "its pane ended", r.queueHome);
             await killQueuedWatcher(rows[index]);
@@ -9401,7 +10262,8 @@ async function restartDuePass(opts, keys, dry) {
         continue;
       }
       const terminal = result && typeof result === "object" ? result.terminal : null;
-      const warning = terminal ? await sendHandoffMessage(terminal, handoff, path) : `${path} wasn't sent: the restart gave no new terminal.`;
+      const warning = callOpts._replacement ? await sendHandoffMessage(callOpts._replacement, handoff, path)
+        : `${path} wasn't sent: the restart gave no new terminal.`;
       if (warning) {
         report([warning]);
         await noteHandoffFailure({ botId: r.bot.id, botName: r.bot.name, project: r.key, terminal, ownerHome: r.ownerHome }, "send", warning, path, { notify: false });
@@ -9691,9 +10553,9 @@ async function endedLaunchHomes(project, bot, core) {
 }
 
 /** Two app homes both name the bot: never pick one, and never write a third row (#1128). */
-function appHomeConflict(bot, homes) {
+function appHomeConflict(bot, homes, action = "restarting") {
   return new CliError(`${bot.name} has bindings in two app homes (${homes.map((h) => attachPath(h)).join(", ")}); `
-    + `inspect both ledgers before restarting, and set HERDR_APP_HOME to the home that owns it.`,
+    + `inspect both ledgers before ${action}, and set HERDR_APP_HOME to the home that owns it.`,
     1, { refused: "app-home" });
 }
 
@@ -10023,7 +10885,73 @@ async function shownLinkedObservation(project, bot, want) {
   return observed;
 }
 
-async function cmdRestart(opts, [ref], _warnedRelabels, repairCliLinks) {
+async function cmdRestartSelf(opts, refs) {
+  const invalid = Object.keys(opts).find((flag) => !["self", "handoff"].includes(flag));
+  if (refs.length || invalid || !opts.handoff) {
+    const why = refs.length ? "takes no bot name"
+      : invalid ? `takes no --${invalid}` : "needs --handoff FILE";
+    throw new CliError(`restart --self ${why}.`, 2);
+  }
+  const terminal = process.env.HC_TERMINAL_ID;
+  const refuse = () => new CliError("restart --self needs to run inside a pane bound to a bot.");
+  if (!isHcTerminalId(terminal)) throw refuse();
+  const socket = process.env.HC_SOCKET || process.env.HC_TERMINAL_SOCKET;
+  if (socket && (await linkedOriginRpc({ socket }, "proxy.status"))?.v === 1) {
+    throw new CliError("A proxied dsh-tui pane cannot restart itself. Ask the project owner to run "
+      + "am restart <bot> --fresh from outside this pane.");
+  }
+  const guidance = "Run am restart --self from an unsandboxed shell, or ask the owner.";
+  const unavailable = () => new CliError(`Could not verify the host core from this pane. ${guidance}`);
+  const core = await coreId().catch(() => { throw unavailable(); });
+  await pinIdentityCore();
+  const pane = await checkedPane(terminal).catch(() => { throw unavailable(); });
+  if (!pane || !Number.isSafeInteger(pane.pid) || pane.pid <= 1) throw refuse();
+  const status = await freshCoreStatus();
+  if (status?.core?.id !== core || !Number.isSafeInteger(status.pid) || status.pid <= 1) throw unavailable();
+  const processes = await liveProcesses();
+  if (!processes.has(status.pid) || !processes.has(pane.pid)) throw unavailable();
+  if (pane.pid === status.pid || descendsFrom(processes, status.pid, pane.pid)
+      || !descendsFrom(processes, process.pid, pane.pid)) throw refuse();
+
+  const paneProject = pane.cwd ? await keyOf(pane.cwd) : await commandKeyOf({});
+  const homes = [appHome()];
+  if (!process.env.HERDR_APP_HOME) {
+    const carried = paneLaunchEnv(pane)?.get("HERDR_APP_HOME");
+    if (carried && isAbsolute(carried) && !sameHome(carried, homes[0])) homes.push(carried);
+    const projectHome = projectAppHomeOf(paneProject);
+    if (!homes.some((dir) => sameHome(dir, projectHome))) homes.push(projectHome);
+  }
+  const identity = attachKey({ core, terminal, created_ms: pane.created_ms });
+  const bindings = homes.flatMap((home) => {
+    const binding = foldAttach(readAttachFile(attachPath(home)) ?? []).byKey.get(identity);
+    return binding && !binding.machine ? [{ home, binding }] : [];
+  });
+  if (!bindings.length) throw refuse();
+  const [{ home, binding }] = bindings;
+  const project = binding.project ?? paneProject;
+  if (bindings.some((row) => row.binding.bot !== binding.bot
+      || (row.binding.project ?? paneProject) !== project)) {
+    throw new CliError(`${terminal} has conflicting bot attachments in its app homes.`);
+  }
+  const worktree = (pane.cwd && await writeFolderOf(pane.cwd, git)) || project;
+  const roots = [worktree, selfHandoffTempRoot()];
+  const bytes = readSelfHandoff(opts.handoff, roots, SELF_HANDOFF_AGE_MS);
+  const pin = { core, terminal, created_ms: binding.created_ms, ownerHome: home };
+  const queue = locateQueue(project, binding.bot, pane, core, home);
+  try {
+    return await cmdRestart({ project, fresh: true, handoff: true,
+      _selfHandoff: bytes, _targetPin: pin, _queueHome: queue.dir }, [binding.bot]);
+  } catch (error) {
+    if (["EACCES", "EPERM", "EROFS"].includes(error?.code)) {
+      throw new CliError(`Could not write to the pane's Herdr app home. ${guidance}`);
+    }
+    throw error;
+  }
+}
+
+async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
+  if (opts.self) return cmdRestartSelf(opts, rest);
+  const [ref] = rest;
   if (opts.machine !== undefined && process.env.HC_TERMINAL_ID) {
     refuseLinkedCaller(opts.machine, "Linked restarts from an HC terminal do not preserve its return route.");
   }
@@ -10069,7 +10997,7 @@ async function cmdRestart(opts, [ref], _warnedRelabels, repairCliLinks) {
     const agent = opts.agent === undefined ? bot.agent : resolveAgent(opts.agent, agents);
     refuseLinkedLogin(agents[agent]?.run, agent, opts.tree);
   }
-  warnProject(project, bot.id);
+  if (!opts._selfHandoff) warnProject(project, bot.id);
   const why = startRefusal(file, bot.id);
   if (why) throw new CliError(why);
   // #1432: a bot whose live pane is on a holder restarts there, through the machine path.
@@ -10201,6 +11129,15 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   const bare = Boolean(opts.revive && old && isBareShell(old));
   if (bare) old = { ...old, status: null };
   const screen = old && !bare ? await readScreenText(old.address) : null;
+  const selfHandoff = opts._selfHandoff || opts._queuedTarget?.selfHandoff;
+  if (old && selfHandoff) {
+    const why = await selfRestartHelperRefusal(old.address, bot.id, key, target.dir);
+    if (why) {
+      if (!opts._queuedTarget) throw new CliError(why);
+      opts._queuedRefusal = why;
+      return RETRY_QUEUED;
+    }
+  }
   const listed = old ? rowsOf(await hcJson(["ls"])) : [];
   const observed = new Map();
   const helpers = old ? await helpersOf(old.address, { strict: Boolean(opts.tree), listed, observed }) : [];
@@ -10280,7 +11217,8 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     newSession: newSessionId(),
   };
   let plan = restartPlan(planned);
-  const shouldQueue = old && (opts._queueDue || (!opts.force && !isPaneIdle(old, screen)
+  const shouldQueue = old && (opts._selfHandoff || opts._queueDue
+    || (!opts.force && !isPaneIdle(old, screen)
     && (["working", "blocked"].includes(old.status?.state) || pendingDialog(screen) || rateLimitDialog(screen))));
   if (shouldQueue && !(opts.tree && loginPolicyActive(process.env))) {
     await recheck(plan);
@@ -10352,7 +11290,8 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   checkHelperLogins(plans);
   // A queued restart claims its entry only once every check passed and the seat is about to
   // start: a cancel between the watcher's read and here wins, and nothing is launched.
-  const launch = () => launchSeat(project, bot, { grant, agent: plan.agent, model: plan.model, argv: plan.argv, cwd, place, sessionEnv,
+  const launch = (restartLaunch) => launchSeat(project, bot, { grant, agent: plan.agent, model: plan.model,
+    argv: plan.argv, cwd, place, sessionEnv, handoffText: opts._handoffText, restartLaunch,
     carry: { ...carry, ...(plan.sessionId ? { [SESSION_LABEL]: plan.sessionId } : {}) }, session: sessionOfPlan(plan, resumeId),
     replacing: old ? held.binding : null, granted: plan.granted, login });
   const targetRow = opts._queuedTarget;
@@ -10369,8 +11308,34 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     seat = await editRestartQueue(async rows => {
       const i = rows.findIndex(e => e.id === targetRow.id && e.invocation === targetRow.invocation);
       if (i < 0) return PRINTED;
-      if (hasEpisode(rows[i])) return RETRY_QUEUED;
-      if (!rows[i].wasHeld) {
+      const entry = rows[i];
+      if (entry.launch || entry.replacement) return PRINTED;
+      if (hasEpisode(entry) || entry.selfHandoff !== targetRow.selfHandoff) return RETRY_QUEUED;
+      if (entry.selfHandoff) {
+        const now = await paneNow(entry.terminal);
+        if (now.state === "unknown") return RETRY_QUEUED;
+        if (!sameLivePane(now.get, entry.terminal, entry.created_ms)) return PRINTED;
+        if (!now.idle) return RETRY_QUEUED;
+        opts._queuedRefusal = await selfRestartHelperRefusal(entry.terminal, entry.botId, entry.project,
+          entry.ownerHome ?? opts._queueHome);
+        if (opts._queuedRefusal) return RETRY_QUEUED;
+        opts._handoffText = readSelfHandoff(entry.handoffFile, [entry.ownerHome]).toString("utf8");
+        const id = randomUUID();
+        return launch({
+          id,
+          noteLaunch(delivery) {
+            // hc can create the pane before replying. Persist the claim before crossing that boundary.
+            entry.launch = { id, at: Date.now(), delivery };
+            saveRestartQueue(rows, opts._queueHome);
+          },
+          noteReplacement(replacement) {
+            entry.replacement = replacement;
+            opts._replacement = { ...replacement, ownerHome: entry.ownerHome };
+            saveRestartQueue(rows, opts._queueHome);
+          },
+        });
+      }
+      if (!entry.wasHeld) {
         rows.splice(i, 1);
         return true;
       }
@@ -10380,6 +11345,12 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     }, opts._queueHome);
     if (seat === PRINTED || seat === RETRY_QUEUED) return seat;
     if (seat === true) seat = await launch();
+  } else if (old && opts._handoffAsk && opts._targetPin) {
+    seat = await editRestartQueue(async (rows) => {
+      if (hasSelfHandoff(rows, key, bot.id, old, held.binding.core)) return RETRY_QUEUED;
+      return launch();
+    }, opts._queueHome);
+    if (seat === RETRY_QUEUED) return seat;
   } else {
     seat = await launch();
   }
@@ -10397,6 +11368,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
         const i = rows.findIndex((e) => sameSeat(e, key, bot.id, old, view.core));
         if (i < 0) return null;
         const e = rows[i];
+        if (e.launch || e.replacement) return null;
         await closeQueuedHold(e, "its restart was superseded", queued.dir);
         await killQueuedWatcher(e);
         rows.splice(i, 1);
@@ -10432,15 +11404,27 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   for (const w of [...treeWarnings, ...early]) say(w);
   let rerun = [];
   let oldEnded = false;
-  // The old launch's end row (RFC 0021 (f) 4), written only after hc kill of it succeeded.
+  const retiring = [...observed.values()].map(({ get }) => get);
+  const plannedHelpers = new Set(plans.map((plan) => plan.replaced));
+  const children = old ? retirementChildren(old.address, retiring, view.byTerminal)
+    .filter((child) => !plannedHelpers.has(child.address)) : [];
   const endOld = async () => {
-    const unlogged = appendEnd(endRow({ kind: "seat", terminal: old.address, core: held.binding.core ?? await rowCore(),
-      createdMs: held.binding.created_ms ?? old.created_ms, reason: "replaced" }));
-    if (unlogged) say(unlogged);
+    const before = await retirementGet(old.address).catch(() => null);
+    if (!sameLivePane(before, old.address, held.binding.created_ms ?? old.created_ms)) {
+      return { code: 1, stderr: "couldn't confirm it is still the same live terminal" };
+    }
+    return hcKill(old.address, { before, kind: "seat", core: held.binding.core,
+      reason: "replaced", children, say });
   };
   if (old) {
+    const endReplacement = async () => {
+      if (!selfHandoff) return hcKill(seat.terminal);
+      const get = await hcGet(seat.terminal).catch(() => null);
+      if (sameLivePane(get, seat.terminal, opts._replacement?.created_ms)) return hcKill(seat.terminal, { before: get });
+      return null;
+    };
     // The old pane ends only once the new one has kept its agent up: the space is never left empty.
-    let up = await agentUp(seat.terminal, { project });
+    let up = await agentUp(seat.terminal, { project, replacement: opts._replacement });
     // Codex can't resume the thread at all (its model provider is gone, #413): one new pane on a
     // new thread, the old one named in the note; any other failure stays a failure.
     const gone = up.state === "ended" ? await endedCause(seat.terminal) : null;
@@ -10466,33 +11450,47 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
         throw await exitedBefore(seat.terminal, `${old.address} still runs ${bot.name}, untouched.`
           + (plan.mode === "resume" ? ` Try am restart ${bot.id} --fresh.` : ""));
       }
-      const ended = (await hcKill(seat.terminal)).code === 0;
+      const ended = (await endReplacement())?.code === 0;
       throw new CliError(`${seat.terminal} didn't keep an agent in front within ${RESTART_WAIT_MS / 1000}s${ended ? ", so it was ended" : ` and couldn't be ended (hc kill ${seat.terminal})`}; `
           + `${old.address} still runs ${bot.name}, untouched.`);
     }
     // Up: the ledger moves the bot to the new terminal, under its lock.
     const created = Number.isSafeInteger(up.get?.created_ms) ? up.get.created_ms : seat.created_ms;
+    if (opts.handoff && !opts._replacement) {
+      opts._replacement = { terminal: seat.terminal, created_ms: seat.created_ms ?? created, ownerHome: target.dir };
+    }
     let moved;
     // Check after taking the attachment lock, before the old binding can move. A refusal
     // ends the replacement alone, just as when its agent failed to come up.
-    const beforeMove = managedTree ? () => checkHelperLogins(plans) : undefined;
+    const beforeMove = selfHandoff ? async () => {
+      const why = await selfRestartHelperRefusal(old.address, bot.id, key, target.dir);
+      if (why) throw new CliError(why);
+      const now = await paneNow(old.address);
+      if (!sameLivePane(now.get, old.address, old.created_ms) || !now.idle) {
+        throw new CliError(`${old.address} could no longer be confirmed idle.`);
+      }
+      const replacement = await hcGet(seat.terminal);
+      if (!sameLivePane(replacement, seat.terminal, created)) {
+        throw new CliError(`${seat.terminal}'s replacement identity could not be confirmed.`);
+      }
+    } : managedTree ? () => checkHelperLogins(plans) : undefined;
     try {
       if (!Number.isSafeInteger(created)) throw new CliError(`hc get gave no created_ms for ${seat.terminal}`);
       moved = target.adopted
         ? await commitAdoption(bot, target.adoption, seat.terminal, created, key, beforeMove)
         : await attachMoved(bot, held.binding, seat.terminal, created, key, beforeMove);
     } catch (e) {
-      await hcKill(seat.terminal);
+      await endReplacement();
       if (e instanceof CliError && e.loginCode) throw e;
       throw new CliError(`${seat.terminal} was ended and ${old.address} still runs ${bot.name}: the attach ledger wasn't written (${e?.message ?? e}).`);
     }
     if (moved.lost !== undefined) {
-      await hcKill(seat.terminal);
+      await endReplacement();
       throw new CliError(`${bot.name} was attached to ${moved.lost} while it restarted, so ${seat.terminal} was ended and nothing changed.`);
     }
     const killTree = async () => {
       await captureHelperSkills(plans, old, { project, bot, view });
-      return hcKill(old.address);
+      return endOld();
     };
     const treeKill = managedTree ? await killTree() : null;
     if (managedTree) {
@@ -10517,8 +11515,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       const k = treeKill ?? await killTree();
       if (k.code === 0) {
         oldEnded = true;
-        await endOld();
-        rerun = await rerunHelpers(plans, seat.terminal, say);
+        rerun = await rerunHelpers(plans, seat.terminal, say, retiring, old.address, k.endSince);
       } else {
         const why = `${old.address} wasn't ended (hc kill: ${(k.stderr || k.stdout).trim()}), so its helpers still run under it`;
         say(`${why}; none was run again. End it with hc kill ${old.address}, then restart them.`);
@@ -10584,20 +11581,17 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   };
   if (!old || oldEnded || (opts.tree && plans.length)) return answer();
   // A bot restarting itself runs this inside the pane the kill ends: everything is written and
-  // printed first, then the kill, the last thing it does.
+  // printed first, then a detached process ends and removes the old pane.
   if (process.env.HC_TERMINAL_ID && [old.address, old.name].includes(process.env.HC_TERMINAL_ID)) {
     const out = answer();
     // Flushed (a pipe's write can be asynchronous) before the kill takes this process with it.
     await new Promise((done) => process.stdout.write(unprinted(opts.json ? `${JSON.stringify(out, null, 2)}\n` : `${out}\n`), done));
     await new Promise((done) => process.stderr.write("", done));
-    // The end row only once the kill succeeded: this process usually ends with the pane first,
-    // and then the old launch has none (usagemeter's snapshot ends it instead).
-    if ((await hcKill(old.address)).code === 0) await endOld();
+    await endSelfRestart(old.address, held.binding.created_ms ?? old.created_ms, held.binding.core, children);
     return PRINTED;
   }
-  const killed = await hcKill(old.address);
+  const killed = await endOld();
   if (killed.code !== 0) say(`${old.address} wasn't ended (hc kill: ${(killed.stderr || killed.stdout).trim()}); end it with hc kill ${old.address}.`);
-  else await endOld();
   return answer();
 }
 
@@ -11178,48 +12172,72 @@ async function cmdImport(opts) {
 }
 
 async function cmdWhois(opts, [terminal]) {
+  if (opts.all && (terminal !== undefined || opts.bot !== undefined)) {
+    throw new CliError("whois --all takes no terminal and no --bot.", 2);
+  }
+  if (!opts.all && (opts.bot === undefined) === (terminal === undefined)) {
+    throw new CliError("whois needs a terminal or --bot <id>: am whois <terminal> | whois --bot <id>.", 2);
+  }
+  if (terminal?.startsWith("-")) throw new CliError(`"${terminal}" isn't a terminal; name one like t7.`, 2);
+  const machine = opts.machine;
+  const bare = opts.bot !== undefined && (BOT_ID_SHAPE.test(opts.bot) || opts.bot.startsWith("session-"));
+  let project = null, target = null;
+  if (machine !== undefined) {
+    if (terminal?.includes("/") && !terminal.startsWith(`${machine}/`)) {
+      throw new CliError(`${terminal} isn't on ${machine}; give a terminal on ${machine}.`, 2);
+    }
+    if (opts.project !== undefined || (opts.bot !== undefined && !bare)) checkMachineName(machine);
+    const { id: core } = await connectedMachine(machine, "nothing to answer");
+    if (opts.bot !== undefined && !bare) project = await projectFor(opts);
+    const key = project?.key ?? (opts.project !== undefined ? await remoteKeyOf(opts) : null);
+    target = await linkedAttachOn(machine, core, key);
+  }
   if (opts.all) {
-    if (terminal !== undefined || opts.bot !== undefined) throw new CliError("whois --all takes no terminal and no --bot.", 2);
-    if (opts.machine !== undefined) throw new CliError("whois --all lists every place the ledger holds; --machine goes with one terminal or --bot.", 2);
-    const view = await attachView();
-    const row = (binding, state) => ({ ...whoisOf({ binding }), address: addressOf(binding, view.machines),
-      machine: view.machines.get(binding.core)?.name ?? binding.machine ?? null, state });
+    const view = target ? null : await attachView();
+    const row = (binding, state) => ({ ...whoisOf({ binding }),
+      address: target ? target.address(binding.terminal) : addressOf(binding, view.machines),
+      machine: machine ?? view.machines.get(binding.core)?.name ?? binding.machine ?? null, state });
+    const live = target ? await target.liveBindings() : view.liveAt.values();
     const bindings = [
-      ...[...view.liveAt.values()].map(({ binding }) => row(binding, "live")),
-      ...[...view.unknownAt.values()].map((binding) => row(binding, "unknown")),
+      ...[...live].map(({ binding }) => row(binding, "live")),
+      ...(view ? [...view.unknownAt.values()].map((binding) => row(binding, "unknown")) : []),
     ].sort((a, b) => `${a.address}\n${a.bot}`.localeCompare(`${b.address}\n${b.bot}`));
-    if (opts.json) return { core: view.core, bindings };
+    if (opts.json) return { core: target?.core ?? view.core, bindings };
     return bindings.map((b) => `${b.address} ${b.state === "live" ? "plays" : "last played"} ${b.bot} `
       + `(${b.project ?? "no project"}) since ${b.since}${b.state === "unknown" ? " (machine away)" : ""}`).join("\n") || "No bot is attached.";
   }
-  if ((opts.bot === undefined) === (terminal === undefined)) {
-    throw new CliError("whois needs a terminal or --bot <id>: am whois <terminal> | whois --bot <id>.", 2);
-  }
   if (opts.bot !== undefined) {
-    const bare = BOT_ID_SHAPE.test(opts.bot) || opts.bot.startsWith("session-");
     // The project is the one --project names or the folder keys to; a bare id still answers
     // outside one, as it always has, but the project's app home is only readable with it.
-    let project = null;
-    try { project = await projectFor(opts); } catch (e) { if (!bare) throw e; }
+    if (!target) {
+      try { project = await projectFor(opts); } catch (e) { if (!bare) throw e; }
+    }
     const id = bare ? opts.bot : findBot(project.file, opts.bot).id;
-    // --machine: the bot's binding on that linked machine (its core), else this computer's.
-    const there = opts.machine !== undefined ? await connectedMachine(opts.machine, "nothing to answer") : null;
-    const view = await attachView();
+    const view = target ? null : await attachView();
     // #1128: the same resolver start and restart read, so a live binding in the project's own
     // app home answers here too, over a stale row in the selected one, and a two-live split
     // refuses rather than showing one. A bare id outside a project still answers from the
     // view's own row, which the project filter would hide.
-    const held = there ? view.liveAt.get(atKey(id, there.id)) ?? null
+    const held = target ? await target.heldBot(id)
       : await readHeld(project, { id }, view, { refuseTwins: true, direct: view.live.get(id) ?? null });
-    const out = held ? whoisOf(held) : { terminal: null, core: there ? there.id : view.core, created_ms: null, bot: id, project: null, since: null };
+    const out = held ? whoisOf(held) : { terminal: null, core: target?.core ?? view.core, created_ms: null, bot: id, project: null, since: null };
+    const address = target ? held?.get.address : held && addressOf(held.binding, view.machines);
     if (opts.json) return out;
-    return held ? `${id} plays in ${addressOf(held.binding, view.machines)} (${out.project}) since ${out.since}.` : `${id} is attached to no terminal.`;
+    return held ? `${id} plays in ${address} (${out.project}) since ${out.since}.` : `${id} is attached to no terminal.`;
   }
-  if (terminal.startsWith("-")) throw new CliError(`"${terminal}" isn't a terminal; name one like t7.`, 2);
+  if (target) {
+    const query = terminal.includes("/") ? terminal : target.address(terminal);
+    const get = await hcLookup(query, { strictNotFound: true });
+    const address = get?.address ?? query;
+    if (get) verifyPaneIdentity(typeof address === "string" && address.startsWith(`${machine}/`) ? address : query, get);
+    const binding = await target.bindingAt(address, get);
+    const out = binding ? whoisOf({ binding })
+      : { terminal: address.slice(machine.length + 1), core: target.core, created_ms: get?.created_ms ?? null, bot: null };
+    if (opts.json) return out;
+    return binding ? `${address} plays ${out.bot} (${out.project}) since ${out.since}.` : `${address} plays no bot.`;
+  }
   // A linked machine's terminal, "<machine>/tN": the answer keeps whois' shape, its terminal
   // the bare id and its core that machine's, as the ledger holds them; never the address.
-  // A bare id with --machine is that machine's.
-  if (opts.machine !== undefined && !terminal.includes("/")) terminal = `${opts.machine}/${terminal}`;
   const slash = terminal.indexOf("/");
   const there = slash >= 0 ? await connectedMachine(terminal.slice(0, slash), "nothing to answer") : null;
   const view = await attachView();
@@ -11515,10 +12533,10 @@ async function makeBranchWorktree(place, base, key, warnings) {
 }
 
 /** `path` is still a folder and one of `key`'s worktrees (git worktree list); false when git can't say. */
-async function stillWorktree(path, key) {
+async function stillWorktree(path, key, runGit = git) {
   const real = realDir(path);
   if (!real || !isDir(real)) return false;
-  const listed = await git(["worktree", "list", "--porcelain"], key);
+  const listed = await runGit(["worktree", "list", "--porcelain"], key);
   return listed !== null && parseWorktrees(listed).some((w) => (realDir(w.path) ?? w.path) === real);
 }
 
@@ -11779,15 +12797,28 @@ async function settled(names, terms, gets = new Map()) {
   }));
   return ends.every((ms) => ms !== null && Date.now() - ms >= REAP_SETTLE_MS);
 }
+
+/** A removed terminal's end row still holds its worktree for the same settle interval. */
+function worktreesSettling(rows, terms, gets = new Map()) {
+  const cutoff = Date.now() - REAP_SETTLE_MS;
+  const listed = new Map(terms.map((pane) => [pane?.address, gets.get(pane?.address)?.created_ms ?? pane?.created_ms]));
+  const ends = rows.filter((row) => row?.event === "end" && Date.parse(row.at) > cutoff
+    && (!listed.has(row.terminal)
+      || (Number.isSafeInteger(listed.get(row.terminal)) && listed.get(row.terminal) !== row.created_ms)));
+  const keys = new Set(ends.map(launchKey).filter(Boolean));
+  const terminals = new Set(ends.map((row) => row.terminal));
+  return new Set(rows.filter((row) => row?.event === "start" && row.worktree
+    && (launchKey(row) ? keys.has(launchKey(row)) : terminals.has(row.terminal))).map((row) => row.worktree));
+}
 const firstLine = (r) => (r.stderr || r.stdout || `exit ${r.code}`).trim().split("\n")[0];
 
 /** The forge tool a project's remote names, or the one installed (gh first) when the host is unknown. */
 const forgeByProject = new Map();
-async function forgeOn(cwd) {
+async function projectForge(cwd, runGit = git) {
   const project = resolvePath(cwd);
   if (forgeByProject.has(project)) return forgeByProject.get(project);
-  const remote = (await git(["remote", "get-url", "origin"], project))?.trim()
-    || (await git(["remote", "get-url", "upstream"], project))?.trim() || null;
+  const remote = (await runGit(["remote", "get-url", "origin"], project))?.trim()
+    || (await runGit(["remote", "get-url", "upstream"], project))?.trim() || null;
   const named = forgeOf(remote);
   // A named forge is never swapped for the other tool: a GitLab host asked of gh is no answer.
   // An unknown remote host prefers glab (the non-GitHub forge); a local path or no remote prefers
@@ -11795,9 +12826,12 @@ async function forgeOn(cwd) {
   const tool = named ?? (forgeHost(remote)
     ? (programPath("glab") ? "glab" : programPath("gh") ? "gh" : null)
     : (programPath("gh") ? "gh" : programPath("glab") ? "glab" : null));
-  forgeByProject.set(project, tool);
-  return tool;
+  const route = { tool, remote };
+  forgeByProject.set(project, route);
+  return route;
 }
+
+const forgeOn = async (cwd) => (await projectForge(cwd)).tool;
 
 /** The states both forges' list calls use, as the cleanup and its rows read them (gh's words). */
 const FORGE_STATES = { open: "OPEN", opened: "OPEN", merged: "MERGED", closed: "CLOSED", locked: "OPEN" };
@@ -12087,8 +13121,10 @@ async function reapOne(c, asked = new Map(), project = null) {
   // Looked at once more just before the remove: a pane started in it without the worktree lock
   // (a hand-made one, hc run) since the first look. No --force: git itself refuses a tree that
   // has gained changes since the status above.
-  const last = await hcTerminals(false);
-  if (!last || liveIn(last, path).length) return { result: "waiting" };
+  const last = await hcTerminals(true);
+  const gets = new Map();
+  if (!last || liveIn(last, path).length || !await settled(c.terminals, last, gets)
+    || worktreesSettling(workerLedgerRows(), last, gets).has(path)) return { result: "waiting" };
   // #1143: `git worktree remove` deletes git-ignored files too (build output, local env files).
   // Name them before the remove, so a cleanup that loses them is never silent; an unreadable
   // list keeps the checkout, because the sweep cannot say what it would remove.
@@ -12144,8 +13180,16 @@ async function endMergedWorkers({ terms, rows, every, start, budget, lines, out 
     if (!pr || (pr.state !== "MERGED" && pr.state !== "CLOSED")) continue;
     const closedAt = Date.parse(pr.state === "MERGED" ? pr.mergedAt : pr.closedAt);
     if (!Number.isSafeInteger(closedAt) || Date.now() - closedAt < REAP_SETTLE_MS) continue;
-    let kill = null;
-    try { kill = await hcKill(row.terminal); } catch (e) {
+    let kill;
+    try {
+      const children = await readRetirementChildren(row.terminal, terms);
+      const current = await hcGet(row.terminal);
+      if (!sameLivePane(current, row.terminal, row.created_ms) || current.labels?.bot
+        || current.labels?.[WORKER_OF_LABEL] !== get.labels[WORKER_OF_LABEL]
+        || !["idle", "done"].includes(current.status?.state)) continue;
+      kill = await hcKill(row.terminal, { before: current, kind: "worker", core: row.core, children,
+        say: (w) => lines.push(w) });
+    } catch (e) {
       lines.push(`couldn't end ${row.terminal}: ${e?.message ?? e}`);
       continue;
     }
@@ -12154,9 +13198,6 @@ async function endMergedWorkers({ terms, rows, every, start, budget, lines, out 
       continue;
     }
     ended.add(key);
-    const unlogged = appendEnd(endRow({ kind: "worker", terminal: row.terminal, core: row.core ?? await rowCore(),
-      createdMs: row.created_ms, reason: "finished", hcReason: get.reason, exitCode: get.exit_code, signal: get.signal }));
-    if (unlogged) lines.push(unlogged);
     out.ended.push(row.terminal);
     lines.push(`ended ${row.terminal}: its branch's pull request ${pr.state.toLowerCase()}`);
   }
@@ -12310,6 +13351,7 @@ async function reapWorktrees({ max = REAP_MAX, budget = REAP_BUDGET_MS,
       const start = Date.now();
       // A finished worker's terminal, ended once its branch's pull request merged or closed (#1278).
       await endMergedWorkers({ terms, rows: ledger, every, start, budget, lines: out.lines, out });
+      const settling = worktreesSettling(workerLedgerRows(), terms);
       // The finished workers' terminals hc answered for: their end rows, after the loop.
       const gets = new Map();
       // What gh answered for a candidate's branch: its pull requests' rows, after the loop.
@@ -12328,7 +13370,7 @@ async function reapWorktrees({ max = REAP_MAX, budget = REAP_BUDGET_MS,
         if (out.removed.length >= max) { out.more += 1; continue; }
         const path = c.worktree;
         let done;
-        if (!ready) {
+        if (!ready || settling.has(path)) {
           done = { result: "waiting" };
         } else if (!isDir(path)) {
           // A missing checkout cannot prove its actual repository. Keep its registration; a
@@ -12403,15 +13445,30 @@ async function cmdWorkerKill(opts, panes) {
   if (pane.includes("/")) throw new CliError(`worker kill ends a worker on this computer only; ${pane} names another machine. Nothing was ended.`);
   const { me, bot } = await callingBot(opts);
   const self = me.address ?? process.env.HC_TERMINAL_ID;
+  const result = await killWorker(pane, { bot, self, view: await attachView() });
+  const { address, state, branch } = result;
+  if (!result.ended) {
+    return opts.json ? { terminal: address, ended: false, state }
+      : `${address} has already ended (${state}).`;
+  }
+  return opts.json ? { terminal: address, ended: true, branch }
+    : `${address} ended (${bot.name}'s worker${branch ? ` on ${branch}` : ""}).`;
+}
+
+/** Shared worker kill authorization, generation checks and retirement. */
+async function killWorker(pane, { bot, self, view, say }) {
   const target = await hcGet(pane);
   const address = target ? (target.address ?? pane) : pane;
-  const view = await attachView();
   const bound = target ? Boolean(view.byTerminal.get(address)?.binding?.bot) : false;
   const why = workerKillRefusal({ target: target ? { ...target, address } : null, botId: bot.id, self, bound });
   if (why) throw new CliError(`${why === "that isn't a terminal hc knows" ? `${pane} isn't a terminal hc knows` : why}. Nothing was ended.`);
 
   let current = target;
+  let children = [];
   if (!target.state || target.state === "live") {
+    const listed = await hcTerminals(false).catch(() => null);
+    children = await readRetirementChildren(address, listed ?? [], view.byTerminal,
+      { workerOf: bot.id, core: view.core });
     // Read the ledger again without importing, sweeping or locking it. The first view is cached.
     try {
       const { byKey } = foldAttach(readAttachFile(view.path) ?? []);
@@ -12435,13 +13492,1635 @@ async function cmdWorkerKill(opts, panes) {
     if (changed) throw new CliError(`${changed}. Nothing was ended.`);
   }
   if (current.state !== "live") {
-    return opts.json ? { terminal: address, ended: false, state: current.state } : `${address} has already ended (${current.state}).`;
+    return { address, ended: false, state: current.state };
   }
   // The real hc (in a sandbox, the proxy's socket, which ends only the caller's own worker):
   // the pane's guard refuses a member's own `hc kill`, and this verb is the checked way around it.
-  const r = await hcKill(address);
+  const r = await hcKill(address, {
+    before: current, kind: "worker", core: view.core, children, say,
+  });
   if (r.code !== 0) throw new CliError(`hc kill ${address} failed: ${hcSaid((r.stderr || r.stdout).trim())}`);
-  return opts.json ? { terminal: address, ended: true, branch: target.labels?.branch ?? null } : `${address} ended (${bot.name}'s worker${target.labels?.branch ? ` on ${target.labels.branch}` : ""}).`;
+  return { address, ended: true, confirmed: Boolean(r.endedPane),
+    branch: target.labels?.branch ?? null };
+}
+
+const WORKER_REPORT_BYTES = 64 * 1024;
+const WORKER_REPORT_AGE_MS = 30 * 24 * 60 * 60_000;
+const WORKER_REPORT_HEADER_BYTES = 32 * 1024;
+const WORKER_REPORT_EXEC_SECONDS = 120;
+const workerReportDeadline = () => Date.now() + WORKER_REPORT_EXEC_SECONDS * 1000;
+function workerReportTimeLeft(deadline) {
+  const left = deadline - Date.now();
+  if (left <= 0) throw new Error("The worker report hand-in timed out.");
+  return left;
+}
+const WORKER_DONE_FALLBACK = "Its bot can use am worker kill <pane>.";
+const workerDoneRefusal = () => new CliError(
+  `Only a verified am worker can finish its own pane. ${WORKER_DONE_FALLBACK}`, 2);
+const workerDoneUnavailable = (why) => new CliError(`${why} ${WORKER_DONE_FALLBACK}`, 2);
+const workerReportText = (value) => String(value)
+  .replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "");
+const workerReportError = (error) => ({
+  error: workerReportText(error?.message ?? error),
+  code: error instanceof CliError ? error.code : 1,
+});
+const isWorkerReportToken = (token) => typeof token === "string" && /^[a-f0-9-]{36}$/.test(token);
+// The witness's argv is public. Only the worker and its core exec receive the preimage.
+const workerReportCallerToken = (secret) => createHash("sha256").update(secret).digest("hex");
+const hasWorkerReportSecret = (token, secret) =>
+  isWorkerReportToken(secret) && workerReportCallerToken(secret) === token;
+
+async function workerDoneCore() {
+  const { HC_TERMINAL_ID: terminal, HC_TERMINAL_SOCKET: endpoint, HC_SOCKET: socketPath } =
+    process.env;
+  if (!isHcTerminalId(terminal)) throw workerDoneRefusal();
+  const route = socketPath || endpoint;
+  if (route && (await linkedOriginRpc({ socket: route }, "proxy.status"))?.v === 1) {
+    throw workerDoneUnavailable("The per-pane hc proxy cannot start the outside report helper.");
+  }
+  const core = await rowCore();
+  const socket = discoveredCoreSocket;
+  if (!core || !socket || (endpoint && endpoint !== socket)) throw workerDoneRefusal();
+  pinnedCoreSocket = socket;
+  const hello = await linkedOriginRpc({ socket }, "hello");
+  if ((hello?.you?.terminal && hello.you.terminal !== terminal) || await freshCoreId() !== core) {
+    throw workerDoneRefusal();
+  }
+  return core;
+}
+
+async function workerDoneLivePane(terminal, expected) {
+  const pane = await retirementGet(terminal).catch(() => null);
+  if (!sameLivePane(pane, terminal, expected ?? pane?.created_ms) || pane.labels?.[BOT_LABEL]
+      || !pane.labels?.[WORKER_OF_LABEL]) throw workerDoneRefusal();
+  return pane;
+}
+
+/** The caller has already been proven. Bind that launch to the core's own ledgers. */
+async function workerDonePane(core, terminal, created) {
+  const pane = await workerDoneLivePane(terminal, created);
+  const identity = { core, terminal, created_ms: created };
+  const row = workerStartForLaunch(workerLedgerRows(), launchKey(identity));
+  if (!row) throw workerDoneUnavailable("No worker launch was found in the core's Herdr app home.");
+  let attachments;
+  try { attachments = readAttachFile(); } catch {}
+  if (!attachments) {
+    throw workerDoneUnavailable("The core's Herdr app home has no readable attach ledger.");
+  }
+  const bindings = foldAttach(attachments);
+  if (!isAbsolute(row.project ?? "") || !isAbsolute(row.worktree ?? "") || !row.branch
+      || row.botId !== pane.labels[WORKER_OF_LABEL] || row.worktree !== pane.cwd
+      || bindings.byKey.has(attachKey(identity))) throw workerDoneRefusal();
+  return { pane, row, bindings };
+}
+
+function readWorkerProjectMarker(marker) {
+  const info = lstatSync(marker, { throwIfNoEntry: false });
+  if (!info) return null;
+  if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw new Error(`Couldn't verify private project marker ${marker}.`);
+  }
+  let key;
+  try { key = JSON.parse(readBoundedFile(marker, 64 * 1024, { noFollow: true }))?.key; } catch {}
+  if (typeof key !== "string" || !isAbsolute(key)) {
+    throw new Error(`Invalid project marker ${marker}.`);
+  }
+  return key;
+}
+
+function ensureWorkerReportDir(dir) {
+  let fd;
+  try {
+    ensurePrivateStateDir(dir);
+    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const info = fstatSync(fd);
+    if (info.uid !== process.getuid()) throw new Error(`Report folder ${dir} is not owned.`);
+    const current = lstatSync(dir);
+    if (!current.isDirectory() || current.dev !== info.dev || current.ino !== info.ino
+        || current.uid !== process.getuid()) {
+      throw new Error(`Report folder ${dir} changed while being verified.`);
+    }
+    if ((info.mode | current.mode) & 0o022) {
+      throw new Error(`Report folder ${dir} is writable by group or others.`);
+    }
+  } catch (error) {
+    if (!error.code) throw error;
+    throw new Error(`Couldn't create report folder ${dir}.`);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function claimWorkerProject(dir, project, { name, source, create }) {
+  if (insideHerdrFiles(dir)) throw new Error("Reports belong outside Herdr's managed folders.");
+  if (create) ensureWorkerReportDir(dir);
+  const marker = join(dir, "project.json");
+  const key = readWorkerProjectMarker(marker);
+  if (key !== null && key !== project) return false;
+  if (source && source === join(dir, "reports", `${name}.md`)) {
+    throw new CliError("Use a report file outside its save destination.", 2);
+  }
+  if (key === project || !create) return true;
+
+  const temp = `${marker}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify({ key: project }) + "\n", { mode: 0o600, flag: "wx" });
+    chmodSync(temp, 0o600);
+    // Only one caller can claim an unmarked folder. The marker is complete when it appears.
+    try { linkSync(temp, marker); } catch (e) { if (e?.code !== "EEXIST") throw e; }
+  } finally {
+    if (existsSync(temp)) unlinkSync(temp);
+  }
+  return readWorkerProjectMarker(marker) === project;
+}
+
+function workerProjectHome(project, options = { create: true }) {
+  const slug = basename(project).replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 64) || "project";
+  const state = resolvePath(process.env.AM_HOME || join(home(), ".automagik"));
+  const canonical = realPathPrefix(state);
+  if (!canonical) throw new Error("Couldn't verify AM_HOME.");
+  if (insideHerdrFiles(join(canonical, "projects"))) {
+    throw new Error("Reports belong outside Herdr's managed folders.");
+  }
+  if (canonical !== state) throw new Error("AM_HOME contains a symlink.");
+  const projects = join(state, "projects");
+  if (options.create) {
+    const owners = [statSync(sep).uid, process.getuid()];
+    const parents = [];
+    for (let parent = dirname(state); parent !== dirname(parent); parent = dirname(parent)) {
+      parents.unshift(parent);
+    }
+    for (const parent of parents) {
+      if (!lstatSync(parent, { throwIfNoEntry: false })) {
+        try { mkdirSync(parent, { mode: 0o700 }); } catch (error) {
+          if (error.code !== "EEXIST") throw error;
+        }
+      }
+      const info = lstatSync(parent);
+      if (!info.isDirectory() || !owners.includes(info.uid)
+          || ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)) {
+        throw new Error(`Couldn't verify report folder ancestor ${parent}.`);
+      }
+    }
+    ensureWorkerReportDir(state);
+    ensureWorkerReportDir(projects);
+  }
+  let projectHome = join(projects, slug);
+  if (!claimWorkerProject(projectHome, project, options)) {
+    const digest = createHash("sha256").update(project).digest("hex").slice(0, 12);
+    projectHome = join(projects, `${slug}-${digest}`);
+    if (!claimWorkerProject(projectHome, project, options)) {
+      throw new Error("Project report folders collide.");
+    }
+  }
+  return projectHome;
+}
+
+function workerReportsDir(project, name, source) {
+  const reports = join(workerProjectHome(project, { name, source, create: true }), "reports");
+  if (insideHerdrFiles(reports)) throw new Error("Reports belong outside Herdr's managed folders.");
+  ensureWorkerReportDir(reports);
+  return reports;
+}
+
+function insideReportRoot(file, root) {
+  if (!root) return false;
+  const rel = relativePath(root, file);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function insideHerdrFiles(file) {
+  return [appHome(), appHome({})].some((base) => ["mods", "layouts"].some((name) => {
+    const root = resolvePath(base, name);
+    const canonical = realDir(root);
+    return file === root || file === canonical
+      || insideReportRoot(file, root) || insideReportRoot(file, canonical);
+  }));
+}
+
+const reportInputError = () => new CliError(
+  "Use a readable .md file up to 64 KiB inside the worktree or the system temp folder.", 2);
+
+// The outside helper reads worker repositories with the core's permissions.
+const workerReportGitConfig = [
+  ["core.fsmonitor", "false"], ["core.hooksPath", "/dev/null"],
+  ["diff.external", ""], ["credential.helper", ""],
+];
+const workerReportGit = (args, cwd) => git([
+  "--no-pager", ...workerReportGitConfig.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+  ...args,
+], cwd);
+
+async function checkWorkerReportStatus(worktree, state, runGit = git) {
+  // Git status may refresh its index unless told to keep this check read-only.
+  const status = await runGit(["--no-optional-locks", "status", "--porcelain"], worktree);
+  if (status === null) throw new CliError("Couldn't read git status. Nothing was ended.");
+  if (status !== "" && state !== "blocked") {
+    throw new CliError("The worktree has uncommitted changes. Commit or discard them, move any "
+      + "untracked report to the system temp folder, or run am worker done with --state blocked.");
+  }
+}
+
+const reportFileIdentity = (info) =>
+  info && [info.dev, info.ino, info.mtimeMs, info.size].join(":");
+
+function readWorkerReport(file, worktree) {
+  const input = resolvePath(file);
+  const source = join(realDir(dirname(input)) ?? dirname(input), basename(input));
+  const temp = realDir(tmpdir());
+  const inWorktree = insideReportRoot(source, worktree);
+  try {
+    if ((!inWorktree && !insideReportRoot(source, temp)) || extname(source) !== ".md") {
+      throw reportInputError();
+    }
+    const before = lstatSync(source);
+    const real = realpathSync(source);
+    if (!insideReportRoot(real, worktree) && !insideReportRoot(real, temp)) {
+      throw reportInputError();
+    }
+    const contents = readBoundedFile(real, WORKER_REPORT_BYTES, { noFollow: true });
+    return { source, identity: reportFileIdentity(before), contents };
+  } catch { throw reportInputError(); }
+}
+
+async function untrackedWorkerReport(source, worktree) {
+  if (!insideReportRoot(source, worktree) || insideHerdrFiles(source)
+      || realDir(dirname(source)) !== dirname(source)) return false;
+  const repo = await workerReportGit(["rev-parse", "--show-toplevel"], dirname(source));
+  if (!repo || realDir(repo.trimEnd()) !== worktree) return false;
+  const tracked = await workerReportGit(
+    ["--literal-pathspecs", "ls-files", "--cached", "--", source], worktree);
+  return tracked === "";
+}
+
+function expireWorkerReports(dir, path) {
+  const cutoff = Date.now() - WORKER_REPORT_AGE_MS;
+  for (const entry of readdirSync(dir)) {
+    if (extname(entry) !== ".md" || entry === basename(path)) continue;
+    const old = join(dir, entry);
+    const info = lstatSync(old, { throwIfNoEntry: false });
+    if (info?.isFile() && info.mtimeMs < cutoff) {
+      try { unlinkSync(old); } catch (e) { if (e?.code !== "ENOENT") throw e; }
+    }
+  }
+}
+
+const cutNotice = (text, length) => text.slice(0, length).replace(/[\uD800-\uDBFF]$/u, "");
+
+function workerReportSummary(contents) {
+  const lines = contents.toString("utf8").split(/\r\n?|\n/u);
+  let fence = null;
+  for (const line of lines) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line);
+    if (fence) {
+      if (marker?.[1].startsWith(fence) && /^[ \t]*$/.test(marker[2])) fence = null;
+      continue;
+    }
+    if (marker && (marker[1][0] === "~" || !marker[2].includes("`"))) {
+      fence = marker[1];
+      continue;
+    }
+    if (line.startsWith("# ")) {
+      const [heading] = line.split(/[\u2028\u2029]/u, 1);
+      return cutNotice(workerReportText(heading).trimEnd(), 240);
+    }
+  }
+}
+
+const WORKER_REPORT_OUTCOMES = {
+  retiring: ", retiring", dirty: " · kept: worktree dirty",
+};
+
+function workerWakeLine({ worker, state, branch, pr, report, summary }, outcome) {
+  const start = `[am] worker ${workerReportText(worker)} ${state}`
+    + `${WORKER_REPORT_OUTCOMES[outcome]} · branch `;
+  const reportField = `${pr ? ` · PR #${pr}` : ""} · report `;
+  let path = workerReportText(report);
+  let room = 240 - start.length - reportField.length - path.length;
+  if (room < 0) {
+    path = workerReportText(basename(report));
+    summary = undefined;
+    room = 240 - start.length - reportField.length - path.length;
+  }
+  let branchText = workerReportText(branch);
+  if (branchText.length > room) branchText = room ? cutNotice(branchText, room - 1) + "…" : "";
+  const sample = summary && cutNotice(summary, Math.max(0, room - branchText.length - 3));
+  return `${start}${branchText}${reportField}${path}${sample ? ` · ${sample}` : ""}`;
+}
+
+async function workerReportPr(branch, worktree) {
+  const gh = programPath("gh");
+  if (!gh) return null;
+  // Apply the same overrides to Git subprocesses started by gh.
+  const env = { ...process.env, GIT_PAGER: "cat", GIT_CONFIG_COUNT: workerReportGitConfig.length };
+  workerReportGitConfig.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = key;
+    env[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
+  const result = await runProgram(gh, ["pr", "view", "--json", "number", "--", branch],
+    { cwd: worktree, env, timeout: GH_TIMEOUT, killSignal: "SIGKILL" });
+  const pr = result.code === 0 && terminalReply(result)?.number;
+  return Number.isSafeInteger(pr) && pr > 0 ? pr : null;
+}
+
+const sendWorkerNotice = (terminal, line, timeout) =>
+  hcReal(["send", terminal, line, "--json"], { timeout });
+
+async function workerReportLead({ row, bindings, pane }, core) {
+  const bot = row.lead && !String(row.lead).startsWith("session-") ? row.lead : row.botId;
+  const binding = heldIn(bindings, bot);
+  if (binding?.core !== core || binding.terminal === pane.address) return null;
+  const lead = await retirementGet(binding.terminal).catch(() => null);
+  if (!sameLivePane(lead, binding.terminal, binding.created_ms)
+      || heldTarget(realHcPath(), { address: lead.address, get: lead }, localHcEnv())) return null;
+  return lead.address;
+}
+
+/** Confirm delivery before applying the hand-in's outcome. */
+async function tellWorkerReportLead(core, terminal, created, row, handover, outcome) {
+  const { data, digest, deadline } = handover;
+  try {
+    const key = launchKey({ core, terminal, created_ms: created });
+    const receipt = workerLedgerRows().findLast((entry) =>
+      entry.event === "report" && launchKey(entry) === key);
+    const repeated = receipt?.outcome === outcome && receipt.report === data.report
+      && receipt.digest === digest && receipt.state === data.state;
+    if (repeated && receipt.delivered) return null;
+    if (repeated && receipt.attempted) return "The lead's notice could not be confirmed.";
+
+    const lead = await freshCoreId() === core ? await workerReportLead(
+      { row, bindings: foldAttach(readAttachFile()), pane: { address: terminal } },
+      core) : null;
+    const attempted = Boolean(lead) && Date.now() < deadline;
+    const report = { event: "report", kind: "worker", terminal, core,
+      created_ms: created, at: new Date().toISOString(), report: data.report, digest,
+      state: data.state, outcome, attempted };
+    // Keep ambiguous attempts deduplicated, but require a confirmed send to retire.
+    if ((!repeated || attempted) && !writeLedgerRow(report).error && attempted) {
+      const sent = await sendWorkerNotice(lead, workerWakeLine(data, outcome),
+        Math.min(65_000, workerReportTimeLeft(deadline)));
+      if (sent.code === 0) {
+        writeLedgerRow({ ...report, delivered: true });
+        return null;
+      }
+      if (["blocked", "not_found"].includes(hcErrorKind(sent))) {
+        writeLedgerRow({ ...report, attempted: false });
+      }
+    }
+  } catch { /* The hand-in stays pending if delivery cannot be confirmed. */ }
+  return "The lead was not told.";
+}
+
+async function prepareWorkerReport(core, address, created, callerToken, proof, request, deadline) {
+  if (await freshCoreId() !== core) throw workerDoneRefusal();
+  const { pane: { name } } = await workerDonePane(core, address, created);
+  const lock = workerReportLock(address, created);
+  ensurePrivateStateDir(dirname(lock));
+  reapWorkerReportReceipts(dirname(lock));
+  const wait = Math.min(LOCK_WAIT, workerReportTimeLeft(deadline));
+  const token = await takeWorkerReportLock(lock, wait);
+  let saved, handedOver = false;
+  try {
+    unlinkReportFile(workerReportReceiptPath(lock));
+    const context = await workerDonePane(core, address, created);
+    const { row } = context;
+    const { state, source, identity, contents } = request;
+    const worktree = realDir(row.worktree);
+    if (!worktree || !await stillWorktree(worktree, row.project, workerReportGit)) {
+      throw new CliError("Couldn't verify the worker's worktree. Nothing was ended.");
+    }
+    await checkWorkerReportStatus(worktree, state, workerReportGit);
+    if (typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,32}$/.test(name)
+        || context.pane.name !== name) {
+      throw new CliError("Couldn't verify the worker's report filename. Nothing was ended.");
+    }
+    const pr = await workerReportPr(row.branch, worktree);
+    const { pane } = await workerDonePane(core, address, created);
+    if (await proveWorkerCaller(core, address, created, callerToken, pane) !== proof
+        || readText(lock) !== token) throw workerDoneRefusal();
+    workerReportTimeLeft(deadline);
+    const dir = workerReportsDir(row.project, name, source);
+    const path = join(dir, `${name}.md`);
+    const summary = workerReportSummary(contents);
+    const data = { worker: name, state, branch: row.branch,
+      ...(pr ? { pr } : {}), report: path, ...(summary ? { summary } : {}) };
+    const digest = createHash("sha256").update(contents).digest("hex");
+    writePrivateStateFile(path, contents);
+    saved = path;
+    expireWorkerReports(dir, path);
+    if (await freshCoreId() !== core) throw workerDoneRefusal();
+    await workerDonePane(core, address, created);
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    workerReportTimeLeft(deadline);
+    const ticket = randomUUID();
+    writePrivateStateFile(workerReportReceiptPath(lock), JSON.stringify({
+      core, callerToken, proof, ticket, token, path, worktree, state, source, identity, deadline,
+      data, digest,
+    }));
+    holdWorkerReportUntil(lock, deadline);
+    handedOver = true;
+    return { data, ticket };
+  } catch (error) {
+    if (!saved) throw error;
+    throw new CliError(`Report saved at ${saved}. ${error.message}`);
+  } finally {
+    if (!handedOver && readText(lock) === token) {
+      unlinkReportFile(workerReportReceiptPath(lock));
+      dropLock(lock, token);
+    }
+  }
+}
+
+async function liveProcesses() {
+  // The restart --self ancestry walk uses the host process table and the core's own PID.
+  const columns = ["-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart=", "-o", "command="];
+  const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
+  const result = await runProgram("/bin/ps", ["-axww", ...columns], { env, timeout: 5000 });
+  const processes = new Map();
+  if (result.code !== 0) return processes;
+  for (const line of result.stdout.split("\n")) {
+    const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.{24})\s+(.*)$/.exec(line);
+    if (!row || /^[ZXx]/.test(row[3])) continue;
+    processes.set(Number(row[1]), { parent: Number(row[2]), birth: row[4], command: row[5] });
+  }
+  return processes;
+}
+
+function descendsFrom(processes, pid, ancestor) {
+  if (!processes.has(ancestor)) return false;
+  const seen = new Set([pid]);
+  let parent = processes.get(pid)?.parent;
+  while (parent && !seen.has(parent)) {
+    if (parent === ancestor) return true;
+    seen.add(parent);
+    parent = processes.get(parent)?.parent;
+  }
+  return false;
+}
+
+function workerProcessBirth(processes, pid) {
+  const entry = processes.get(pid);
+  if (!entry || !Number.isFinite(Date.parse(entry.birth + " UTC"))) throw workerDoneRefusal();
+  if (process.platform !== "linux") return `${pid}:${entry.birth}`;
+  const stat = parseProcStat(readText(`/proc/${pid}/stat`) ?? "", pid);
+  if (!stat || !liveProc(stat) || stat.ppid !== entry.parent) throw workerDoneRefusal();
+  return `${pid}:${stat.starttime}`;
+}
+
+export async function workerCallerProven(terminalPid, token, helperPid, coreStatus) {
+  if (!Number.isSafeInteger(terminalPid) || terminalPid <= 1 || terminalPid === helperPid) {
+    return false;
+  }
+  const processes = await liveProcesses();
+  if (descendsFrom(processes, helperPid, terminalPid)) return false;
+  const corePid = coreStatus?.pid;
+  let holder;
+  if (coreStatus) {
+    if (!Number.isSafeInteger(corePid) || corePid <= 1) return false;
+    const holders = Array.isArray(coreStatus.holders) ? coreStatus.holders : [];
+    const owners = [corePid, ...holders.map((entry) => entry?.pid)]
+      .filter((pid) => Number.isSafeInteger(pid) && pid > 1);
+    // A holder can outlive the core that started it. Trust only holders named by this core.
+    holder = owners.find((pid) => descendsFrom(processes, terminalPid, pid));
+    if (!holder || !owners.some((pid) => descendsFrom(processes, helperPid, pid))
+        || owners.some((pid) => pid === terminalPid
+          || descendsFrom(processes, pid, terminalPid))) return false;
+  }
+  const witnesses = [...processes].filter(([pid, { command }]) =>
+    command.trimEnd().split(/\s+/).at(-1) === token && descendsFrom(processes, pid, terminalPid));
+  if (witnesses.length !== 1) return false;
+  const [[witnessPid, { parent }]] = witnesses;
+  return [...new Set([corePid, holder, terminalPid, parent, witnessPid])]
+    .filter((pid) => pid !== undefined).map((pid) => workerProcessBirth(processes, pid)).join("/");
+}
+
+async function proveWorkerCaller(core, terminal, created, token, pane) {
+  if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
+      || typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) throw workerDoneRefusal();
+  const route = await localCoreStatus();
+  if (!route.socket || route.status?.core?.id !== core
+      || !Number.isSafeInteger(route.status.pid)) throw workerDoneRefusal();
+  discoveredCoreSocket = pinnedCoreSocket = route.socket;
+  const target = pane ?? await workerDoneLivePane(terminal, created);
+  const proof = await workerCallerProven(target.pid, token, process.pid, route.status);
+  if (!proof) throw workerDoneRefusal();
+  return proof;
+}
+
+const workerReportLock = (address, created) =>
+  join(appHome(), "automagik-herdr", "locks", `worker-done-${address}-${created}.lock`);
+const workerReportReceiptPath = (lock) => `${lock}.receipt`;
+const workerReportResultPath = (lock, nonce) => `${lock}.${nonce}.result`;
+
+function unlinkReportFile(path) {
+  try { unlinkSync(path); return true; }
+  catch (error) { if (error.code !== "ENOENT") throw error; return false; }
+}
+
+function holdWorkerReportUntil(lock, deadline) {
+  // Between execs there may be no holder. Keep the lock until the shared deadline in that gap.
+  utimesSync(lock, new Date(), new Date(deadline - LOCK_STALE));
+}
+
+function workerReportProcessBirthTime(pid) {
+  const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, encoding: "utf8", timeout: 1000,
+  });
+  return result.status === 0 ? Date.parse(result.stdout.trim() + " UTC") : NaN;
+}
+
+function workerReportProcessStart(pid) {
+  if (process.platform === "linux") return processStart(pid);
+  const start = workerReportProcessBirthTime(pid);
+  return Number.isFinite(start) ? String(start) : null;
+}
+
+function workerReportLockToken() {
+  const start = workerReportProcessStart(process.pid);
+  const token = `${process.pid} ${randomUUID()}`;
+  return start === null ? token : `${token} ${start}`;
+}
+
+function reclaimWorkerReportLock(lock) {
+  if (!stale(lock)) return;
+  const token = readText(lock);
+  // An older CLI could die after creating an empty file and before writing its token.
+  if (token === "") {
+    unlinkReportFile(lock);
+    return;
+  }
+  const [holder, , recordedStart] = token?.split(" ") ?? [];
+  const pid = Number(holder);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
+  let reused;
+  if (recordedStart) {
+    const start = workerReportProcessStart(pid);
+    reused = start !== null && start !== recordedStart;
+  } else {
+    // Legacy tokens carry no birth identity. A process born after the stale lock cannot own it.
+    const mtime = lstatSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+    reused = workerReportProcessBirthTime(pid) > mtime;
+  }
+  if (reused || lockPidGone(pid)) unlinkReportFile(lock);
+}
+
+function tryWorkerReportGuard(lock, action) {
+  // Acquire the directory guard first for both admission and reclamation. Its unique
+  // owner entry lets even concurrent reclaimers remove only the dead guard's entry.
+  const guard = ownerDirectoryLockWaiter(`${lock}.claim`, 0);
+  try {
+    try { guard.take(); } catch (error) {
+      if (error instanceof LockHeld) return;
+      throw error;
+    }
+    return action();
+  } finally { guard.drop(); }
+}
+
+async function withWorkerReportGuard(lock, wait, action) {
+  const w = waiter(wait, "this worker's report");
+  for (;;) {
+    const result = tryWorkerReportGuard(lock, action);
+    if (result !== undefined) return result;
+    lockRetry(lock, w);
+    await sleep(retryIn());
+  }
+}
+
+async function takeWorkerReportLock(lock, wait) {
+  const token = workerReportLockToken();
+  return withWorkerReportGuard(lock, wait, () => {
+    reclaimWorkerReportLock(lock);
+    if (lstatSync(lock, { throwIfNoEntry: false })) return;
+    writePrivateStateFile(lock, token);
+    return token;
+  });
+}
+
+function reapWorkerReportReceipts(dir) {
+  for (const name of readdirSync(dir)) {
+    const match = /^(worker-done-t[0-9a-z]+-[0-9]+\.lock)\.(?:receipt|[a-f0-9-]{36}\.result)$/
+      .exec(name);
+    if (!match) continue;
+    const receipt = join(dir, name);
+    if (!stale(receipt)) continue;
+    const lock = join(dir, match[1]);
+    tryWorkerReportGuard(lock, () => {
+      reclaimWorkerReportLock(lock);
+      if (!lstatSync(lock, { throwIfNoEntry: false }) && stale(receipt)) unlinkReportFile(receipt);
+    });
+  }
+}
+
+async function readWorkerReportStdin(limit, framed = false) {
+  let bytes = 0;
+  let header = framed;
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    if (header) {
+      const newline = chunk.indexOf(10);
+      if (newline >= 0 && bytes + newline < WORKER_REPORT_HEADER_BYTES) {
+        limit = bytes + newline + 1 + WORKER_REPORT_BYTES;
+        header = false;
+      } else if (bytes + chunk.length >= WORKER_REPORT_HEADER_BYTES) throw reportInputError();
+    }
+    bytes += chunk.length;
+    if (bytes > limit) throw reportInputError();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, bytes);
+}
+
+async function readWorkerReportRequest() {
+  const frame = await readWorkerReportStdin(WORKER_REPORT_HEADER_BYTES, true);
+  const newline = frame.indexOf(10);
+  if (newline < 0 || newline >= WORKER_REPORT_HEADER_BYTES) throw reportInputError();
+  let header;
+  try {
+    header = JSON.parse(frame.toString("utf8", 0, newline));
+  } catch { throw reportInputError(); }
+  const { state, source, identity, bytes, secret } = header ?? {};
+  const contents = frame.subarray(newline + 1);
+  if (contents.length !== bytes || contents.length > WORKER_REPORT_BYTES
+      || !["done", "blocked"].includes(state) || typeof identity !== "string"
+      || typeof source !== "string" || !isAbsolute(source) || extname(source) !== ".md") {
+    throw reportInputError();
+  }
+  return { state, source, identity, contents, secret };
+}
+
+const writeReportReceipt = (stream, line) => new Promise((done, reject) => {
+  stream.once("error", reject);
+  stream.write(line + "\n", (error) => {
+    if (error) return reject(error);
+    stream.off("error", reject);
+    done();
+  });
+});
+
+/** hc exec captures the receipt and reaps descendants at exit. Save the hand-over on the host. */
+export async function startWorkerRetirement(
+  core, terminal, created, callerToken, deadline = workerReportDeadline(),
+) {
+  let result;
+  try {
+    const { secret, ...request } = await readWorkerReportRequest();
+    if (!hasWorkerReportSecret(callerToken, secret)) throw workerDoneRefusal();
+    if (!Number.isSafeInteger(deadline) || deadline > workerReportDeadline()) throw workerDoneRefusal();
+    workerReportTimeLeft(deadline);
+    const proof = await proveWorkerCaller(core, terminal, created, callerToken);
+    result = await prepareWorkerReport(core, terminal, created, callerToken, proof, request, deadline);
+  } catch (error) {
+    result = workerReportError(error);
+  }
+  await writeReportReceipt(process.stdout, JSON.stringify(result));
+}
+
+function readWorkerReportHandover(lock, core, callerToken, proof) {
+  const receipt = workerReportReceiptPath(lock);
+  const info = lstatSync(receipt, { throwIfNoEntry: false });
+  if (!info?.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw workerDoneRefusal();
+  }
+  const handover = JSON.parse(readBoundedFile(
+    receipt, 2 * WORKER_REPORT_HEADER_BYTES, { noFollow: true }));
+  if (handover.core !== core || handover.callerToken !== callerToken
+      || (proof !== undefined && handover.proof !== proof)
+      || !Number.isSafeInteger(handover.deadline)
+      || readText(lock) !== handover.token) throw workerDoneRefusal();
+  return handover;
+}
+
+function claimWorkerReport(lock) {
+  // Whoever unlinks the receipt owns the next step. The confirmer can withdraw it on failure.
+  unlinkSync(workerReportReceiptPath(lock));
+}
+
+async function finishWorkerReport(core, terminal, created, lock, handover) {
+  const { token, path, worktree, state, source, identity, deadline } = handover;
+  const warnings = [];
+  const checkedPane = async () => {
+    const { pane } = await workerDonePane(core, terminal, created);
+    if (await proveWorkerCaller(core, terminal, created, handover.callerToken, pane)
+        !== handover.proof || readText(lock) !== token) throw workerDoneRefusal();
+    return pane;
+  };
+  const cleanWorktree = async () => {
+    let status;
+    try {
+      await checkWorkerReportStatus(worktree, state, async (args, cwd) => {
+        status = await workerReportGit(args, cwd);
+        return status;
+      });
+    } catch (error) {
+      if (!status) throw error;
+      return false;
+    }
+    return true;
+  };
+  try {
+    const { row } = await workerDonePane(core, terminal, created);
+    if (realDir(row.worktree) !== worktree) throw workerDoneRefusal();
+    const listed = await hcTerminals(false);
+    if (!listed) throw new CliError("Couldn't check the worker's helpers.");
+    const children = await readRetirementChildren(terminal, listed, undefined,
+      { workerOf: row.botId, core });
+    await checkedPane();
+    const clean = await cleanWorktree();
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    const notice = await tellWorkerReportLead(core, terminal, created, row, handover,
+      clean ? "retiring" : "dirty");
+    if (notice) throw new CliError(`The hand-in is pending. ${notice}`);
+
+    // Delivery can take time. Keep the pane and worktree checks next to retirement.
+    if (!clean) throw new CliError("The worktree became dirty. The pane is still open.");
+    const pane = await checkedPane();
+    if (!await cleanWorktree()) {
+      throw new CliError("The worktree became dirty. The pane is still open.");
+    }
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    const killed = await hcKill(terminal, { timeout: workerReportTimeLeft(deadline),
+      before: pane, kind: "worker", core, children,
+      say: (line) => warnings.push(line) });
+    if (killed.code !== 0) {
+      throw new Error(`Couldn't end ${terminal}. Ask its bot to run am worker kill ${terminal}.`);
+    }
+    if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
+      const current = lstatSync(source, { throwIfNoEntry: false });
+      if (current && reportFileIdentity(current) === identity) unlinkSync(source);
+    }
+    return { warnings };
+  } catch (error) {
+    throw new CliError(`Report saved at ${path}. ${error.message}`);
+  } finally {
+    dropLock(lock, token);
+  }
+}
+
+// ---- am watch: read-only forge and pane sweeps ----
+
+const WATCH_BUDGET = 120_000;
+const WATCH_GRACE = 200;
+const WATCH_BYTES = 2 * 1024 * 1024;
+const WATCH_PENDING = 1024;
+const WATCH_LINE = 240;
+const WATCH_MESSAGE = 8000;
+const WATCH_PANES = 1024;
+const WATCH_OPTIONS = new Set(["pass", "dry-run", "project", "json"]);
+const WATCH_USAGE = "Use am watch --pass or am watch follow|unfollow <number>.";
+const WATCH_CAP = `Watch reached its ${WATCH_PR_LIMIT} PR limit.`;
+const watchState = () => ({ version: 1, followed: [], pending: [], prs: {}, blocked: [],
+  runs: {}, prsSeenAt: 0, seatsSeen: false, runsSeen: false, rateLimitUntil: 0 });
+
+class WatchDeadline extends Error {}
+
+// A separate event loop enforces the wall clock even during synchronous ledger reads.
+async function withWatchDeadline(run) {
+  const watchdog = new Worker(`
+    const { workerData } = require("node:worker_threads");
+    const remaining = Number(workerData - process.hrtime.bigint()) / 1e6;
+    setTimeout(() => process.kill(process.pid, "SIGKILL"), Math.max(1, remaining));
+  `, { eval: true, workerData: process.hrtime.bigint() + BigInt(WATCH_BUDGET) * 1_000_000n });
+  try { return await run(); } finally { await watchdog.terminate(); }
+}
+
+function remainingTimeout(deadline, limit = 15_000) {
+  const remaining = Math.floor(deadline - performance.now());
+  if (remaining < 1) throw new WatchDeadline();
+  return Math.min(limit, remaining);
+}
+
+function watchProgram(command, args, { cwd, env, deadline, limit }) {
+  const timeout = remainingTimeout(deadline, limit);
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env, detached: true,
+      stdio: ["ignore", "pipe", "pipe"] });
+    const signal = (name) => {
+      if (child.pid) try { process.kill(-child.pid, name); } catch { /* Already exited. */ }
+    };
+    let killed = false, missing = false, bytes = 0;
+    const stdout = [], stderr = [];
+    const collect = (chunks) => (chunk) => {
+      bytes += chunk.length;
+      if (bytes <= 16 * 1024 * 1024) chunks.push(chunk);
+      else signal("SIGKILL");
+    };
+    child.stdout.on("data", collect(stdout));
+    child.stderr.on("data", collect(stderr));
+    child.once("error", (err) => { missing = err.code === "ENOENT"; });
+    const term = setTimeout(() => {
+      killed = true;
+      signal("SIGTERM");
+    }, Math.max(0, timeout - WATCH_GRACE));
+    const hard = setTimeout(() => {
+      signal("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, timeout);
+    child.once("close", (code) => {
+      clearTimeout(term);
+      clearTimeout(hard);
+      if (killed) signal("SIGKILL");
+      if (performance.now() >= deadline) return reject(new WatchDeadline());
+      resolve({ code: missing ? 127 : code ?? 1, killed,
+        stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() });
+    });
+  });
+}
+
+const watchTime = (value) => Number.isSafeInteger(value) && value >= 0;
+const watchString = (value, limit) => typeof value === "string" && value.length <= limit;
+const watchArray = (value, limit, valid) =>
+  Array.isArray(value) && value.length <= limit && value.every(valid);
+const watchObject = (value) => value && typeof value === "object" && !Array.isArray(value);
+const watchEntries = (value, limit, valid) => watchObject(value)
+  && Object.keys(value).length <= limit
+  && Object.entries(value).every(([key, entry]) => valid(key, entry));
+const watchOptional = (value, valid) => value == null || valid(value);
+const watchBool = (value) => typeof value === "boolean";
+const watchHashes = (value, limit) => watchArray(value, limit,
+  (id) => typeof id === "string" && /^[a-f0-9]{16}$/.test(id));
+const watchMark = (value) =>
+  watchObject(value) && watchTime(value.time) && watchHashes(value.seen, 30);
+const watchPrKey = (key) => /^[1-9]\d{0,9}$/.test(key) && watchNumber(Number(key));
+const watchRunKey = (key) => /^\d{1,16}:\d{1,16}$/.test(key);
+const watchSeat = (value) => watchString(value, 128) && /^t[0-9a-z]+:\d+$/.test(value);
+const watchWorkerMergeKey = (value) => watchSeat(value) && watchPrKey(value.split(":")[1]);
+const watchWorkerName = /^[a-z0-9][a-z0-9_.-]{0,31}$/i;
+const watchOwnerName = /^[a-z0-9][a-z0-9_. -]{0,63}$/i;
+const WATCH_LINK = / https:\/\/[a-zA-Z0-9_.\/-]+$/;
+const watchMergeKey = ({ address, number }) => `${address}:${number}`;
+const watchQueuedMerge = (value) => watchObject(value) && isHcTerminalId(value.address)
+  && watchNumber(value.number) && typeof value.name === "string" && watchWorkerName.test(value.name)
+  && watchTime(value.created_ms) && watchString(value.core, 128)
+  && typeof value.owner === "string"
+  && watchString(value.link, 1400) && /^https:\/\/[a-zA-Z0-9_.\/-]+$/.test(value.link);
+
+function validWatchState(state) {
+  return watchObject(state) && state.version === 1
+    && watchArray(state.followed, WATCH_PR_LIMIT, watchNumber)
+    && watchArray(state.pending, WATCH_PENDING,
+      (entry) => watchString(entry, WATCH_LINE) || watchQueuedMerge(entry))
+    && watchObject(state.prs) && Object.entries(state.prs).every(([key, pr]) =>
+      watchPrKey(key) && watchObject(pr)
+      && ["OPEN", "CLOSED", "MERGED"].includes(pr.state)
+      && watchTime(pr.seenAt)
+      && watchOptional(pr.opened, watchTime) && watchOptional(pr.lastClose, watchTime)
+      && watchOptional(pr.sha, watchSha)
+      && watchOptional(pr.checks, (value) => ["pending", "red", "green"].includes(value))
+      && watchOptional(pr.merge, (value) => ["mergeable", "conflicting"].includes(value))
+      && watchMark(pr.reviews) && watchMark(pr.comments)
+      && watchOptional(pr.approvals, (value) => watchHashes(value, 40)))
+    && watchEntries(state.runs, 20, (key, value) => watchRunKey(key) && value === true)
+    && watchArray(state.blocked, WATCH_PANES, watchSeat)
+    && watchOptional(state.workerMerges, (value) =>
+      Array.isArray(value) && value.every(watchWorkerMergeKey))
+    && watchOptional(state.closedNotices, (value) =>
+      watchEntries(value, WATCH_PENDING, (key, closed) => watchPrKey(key) && watchTime(closed)))
+    && watchTime(state.prsSeenAt) && watchTime(state.rateLimitUntil)
+    && watchBool(state.seatsSeen) && watchBool(state.runsSeen)
+    && watchOptional(state.seatCore, (value) => watchString(value, 128))
+    && watchOptional(state.repository, (value) => watchString(value, 1286))
+    && watchOptional(state.branch, watchBranch)
+    && watchOptional(state.noRemote, watchBool);
+}
+
+function readWatchState(file) {
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return { state: watchState() };
+  if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw new CliError("Couldn't verify private watch state.");
+  }
+  try {
+    const state = JSON.parse(readBoundedFile(file, WATCH_BYTES, { noFollow: true }));
+    if (validWatchState(state)) {
+      delete state.workers;
+      delete state.progress;
+      // A legacy delivery ID did not confirm a send. Keep its notices pending.
+      delete state.delivery;
+      return { state };
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && error.code !== "INVALID_BOUNDED_FILE") throw error;
+  }
+  return { state: watchState(), corrupt: true };
+}
+
+function quarantineWatchState(file, warnings) {
+  const stamp = new Date().toISOString().replaceAll(":", "-");
+  const aside = `${file}.corrupt-${stamp}-${randomUUID()}`;
+  renameSync(file, aside);
+  chmodSync(aside, 0o600);
+  warnings.push(`Watch moved corrupt state to ${basename(aside)}.`);
+}
+
+export function saveWatchState(file, state) {
+  const text = JSON.stringify(state) + "\n";
+  if (Buffer.byteLength(text) > WATCH_BYTES) {
+    throw new CliError("Watch state exceeds its size limit.");
+  }
+  writePrivateStateFile(file, text);
+}
+
+const cleanWatchLine = (text) => cutNotice(workerReportText(text), WATCH_LINE);
+export function watchLine(...fields) {
+  const line = `[am] watch ${fields.filter(Boolean).join(" ")}`;
+  return cleanWatchLine(line);
+}
+
+// The queue is local state. Only watch's fact vocabulary goes back into a terminal.
+const WATCH_PR_FACT = /^(?:head [a-f0-9]{8}|checks (?:red|green)|conflicting|closed|merged)$/;
+
+function watchWorkerMerge(entry) {
+  if (typeof entry !== "string") return entry;
+  // Older queued advice has no generation. Only its merge fact can be delivered.
+  const worker = /^\[am\] watch worker (\S+) pane (t[0-9a-z]+) PR #(\d+) merged: (.*)$/
+    .exec(cleanWatchLine(entry));
+  if (!worker || !watchWorkerName.test(worker[1])
+      || worker[4] !== `end it with am worker kill ${worker[2]}`) return null;
+  return watchPrKey(worker[3]) ? { name: worker[1], address: worker[2], number: Number(worker[3]) }
+    : null;
+}
+
+function watchMergeLine({ address, name, number, link }, owner, main) {
+  const merged = `PR #${number} merged`;
+  const worker = ["worker", name, "pane", address];
+  if (!owner) return link ? watchLine(merged, link) : watchLine(...worker, merged);
+  const ownerName = typeof owner.name === "string" && watchOwnerName.test(owner.name)
+    ? owner.name : owner.id;
+  const advice = owner.id === main.id ? `end it with am worker kill ${address}`
+    : `ask ${ownerName} to end it`;
+  return watchLine(...worker, `${merged}:`, advice);
+}
+
+function watchFact(line) {
+  if (/^\[am\] watch pane t[0-9a-z]+ blocked$/.test(line)) return true;
+  const link = WATCH_LINK.exec(line);
+  if (!link) return false;
+  const fact = line.slice(0, link.index);
+  const pr = /^\[am\] watch PR #(\d+) (.*)$/.exec(fact);
+  if (pr) return watchNumber(Number(pr[1]))
+    && (WATCH_PR_FACT.test(pr[2]) || /^(?:review|comment) \d+$/.test(pr[2]));
+  return /^\[am\] watch CI #\d+ red$/.test(fact);
+}
+
+const watchPrLink = (repo, number) =>
+  `${repo.base}/${repo.github ? "pull" : "-/merge_requests"}/${number}`;
+const watchRunLink = (repo, id) =>
+  `${repo.base}/${repo.github ? "actions/runs" : "-/pipelines"}/${id}`;
+
+function queueWatch(state, lines, facts, output = facts) {
+  if (state.pending.length + facts.length > WATCH_PENDING) return false;
+  state.pending.push(...facts);
+  lines.push(...output);
+  return true;
+}
+
+const newestWatchPrs = (state) => Object.keys(state.prs).map(Number).sort((a, b) => {
+  const age = (n) => state.prs[n].opened ?? state.prs[n].seenAt;
+  return age(b) - age(a) || b - a;
+});
+
+function pendingWatchEnds(state) {
+  return new Set(state.pending.flatMap((line) => {
+    if (typeof line !== "string") return [];
+    const ended = /^\[am\] watch PR #(\d+) (?:closed|merged) https:\/\//.exec(line);
+    const n = Number(ended?.[1]);
+    return watchNumber(n) && state.prs[n] ? [n] : [];
+  }));
+}
+
+function watchNumbers(state, repo, warn) {
+  const tracked = repo.github ? newestWatchPrs(state)
+    .filter((n) => state.prs[n].state === "OPEN") : [];
+  const pending = repo.github ? pendingWatchEnds(state) : [];
+  const numbers = [...new Set([...pending, ...state.followed, ...tracked])];
+  if (numbers.length > WATCH_PR_LIMIT) warn();
+  return numbers.slice(0, WATCH_PR_LIMIT);
+}
+
+function watchPrChanges(state, repo, sample, { panes, core, main }, now, lines, warn) {
+  const followed = new Set(state.followed);
+  const workerMerges = new Set([...(state.workerMerges ?? []),
+    ...state.pending.map(watchWorkerMerge).filter(Boolean).map(watchMergeKey)]);
+  const closedNotices = { ...state.closedNotices };
+  const workers = Map.groupBy(panes.filter(({ branch }) => sample.workers.has(branch)),
+    ({ branch }) => sample.workers.get(branch));
+  const tracked = new Set([...followed, ...pendingWatchEnds(state)]);
+  for (const number of newestWatchPrs(state)) {
+    if (tracked.size >= WATCH_PR_LIMIT) break;
+    if (workers.has(number) || (repo.github && state.prs[number].state === "OPEN")) {
+      tracked.add(number);
+    }
+  }
+  let full = false;
+  const deferred = new Set();
+  // Read tracked PRs before admitting discoveries, including when the set is full.
+  const numbers = [...new Set([...Object.keys(state.prs).map(Number), ...sample.prs.keys()])];
+  for (const number of numbers) {
+    const pr = sample.prs.get(number);
+    if (!pr) continue;
+    if (!tracked.has(number)) {
+      if (tracked.size >= WATCH_PR_LIMIT) { warn(); continue; }
+      tracked.add(number);
+    }
+    const old = state.prs[number];
+    const since = old?.seenAt ?? state.prsSeenAt;
+    // Recover an unqueued close from the forge if the PR has already reopened.
+    const reopened = pr.state === "OPEN" && (!old || old.state === "OPEN")
+      && pr.lastClose > (old?.lastClose ?? since);
+    const reviews = watchActivity(pr.reviews, old?.reviews, state.prsSeenAt);
+    const comments = watchActivity(pr.comments, old?.comments, state.prsSeenAt);
+    const approvals = pr.approvals.map((id) =>
+      createHash("sha256").update(id).digest("hex").slice(0, 16));
+    const reviewCount = reviews.count + (old ? approvals.filter((id) =>
+      !old.approvals?.includes(id)).length : 0);
+    const facts = [];
+    const merges = [];
+    const advice = [];
+    let closeAt = null;
+    const line = (...fields) => facts.push(watchLine("PR", `#${number}`, ...fields,
+      watchPrLink(repo, number)));
+    if (state.prsSeenAt) {
+      if (pr.sha && pr.sha !== old?.sha) line("head", pr.sha.slice(0, 8));
+      if (["red", "green"].includes(pr.checks)
+          && (pr.checks !== old?.checks || pr.sha !== old?.sha)) line("checks", pr.checks);
+      if (pr.merge === "conflicting" && old?.merge === "mergeable") line("conflicting");
+      if (reviewCount) line("review", reviewCount);
+      if (comments.count) line("comment", comments.count);
+      const ended = pr.state !== "OPEN" && (old ? old.state !== pr.state : pr.closed > since);
+      // A failed listing can advance the project watermark before a worker's PR is visible.
+      const endedWorkers = pr.state !== "OPEN" && pr.match && pr.closed
+        ? (workers.get(number) ?? []).filter(({ created_ms }) => pr.closed >= created_ms) : [];
+      if (reopened) closeAt = pr.lastClose;
+      if (pr.state === "CLOSED" && (ended || endedWorkers.length)) closeAt = pr.closed;
+      if (closeAt !== null && (!closeAt || closeAt > (closedNotices[number] ?? 0))) line("closed");
+      if (pr.state === "MERGED") {
+        if (ended) line("merged");
+        for (const { name, address, created_ms, owner } of endedWorkers) {
+          const merge = { name, address, created_ms, owner: owner.id, core, number,
+            link: watchPrLink(repo, number) };
+          if (workerMerges.has(watchMergeKey(merge))) continue;
+          merges.push(merge);
+          advice.push(watchMergeLine(merge, owner, main));
+        }
+      }
+    }
+    if (!queueWatch(state, lines, [...facts, ...merges], [...facts, ...advice])) {
+      full = true;
+      if (old?.state === "OPEN" && (pr.state !== "OPEN" || reopened)) deferred.add(number);
+      continue;
+    }
+    if (closeAt > (closedNotices[number] ?? 0)) closedNotices[number] = closeAt;
+    state.prs[number] = { state: pr.state, opened: old?.opened ?? (pr.created || now),
+      sha: pr.sha ?? old?.sha, checks: pr.checks ?? old?.checks, merge: pr.merge ?? old?.merge,
+      reviews: reviews.mark, comments: comments.mark, approvals, seenAt: now,
+      lastClose: pr.lastClose };
+  }
+  const closes = Object.entries(closedNotices);
+  if (closes.length) {
+    // Keep close notices through snapshot pruning and commit them together with the queue.
+    state.closedNotices = Object.fromEntries(closes.sort((a, b) => b[1] - a[1])
+      .slice(0, WATCH_PENDING));
+  }
+  if (!full) state.prsSeenAt = now;
+
+  const pending = pendingWatchEnds(state);
+  const keep = new Set([...state.followed, ...deferred, ...pending]);
+  for (const number of newestWatchPrs(state)) {
+    if (!followed.has(number) && !workers.has(number) && !pending.has(number)
+        && (!repo.github || state.prs[number].state !== "OPEN")) delete state.prs[number];
+    else if (!keep.has(number)) {
+      if (keep.size < WATCH_PR_LIMIT) keep.add(number);
+      else {
+        delete state.prs[number];
+        warn();
+      }
+    }
+  }
+}
+
+async function watchCiChanges(state, repo, api, runs, now, lines) {
+  const next = {};
+  const workflows = new Map();
+  for (const run of runs) {
+    if (!workflows.has(run.workflow)) workflows.set(run.workflow, { green: false, red: false });
+    const workflow = workflows.get(run.workflow);
+    if (run.result === "green") workflow.green = true;
+    if (run.result !== "red") continue;
+    const qualifies = !workflow.green && (workflow.red || now - run.created > 2 * 60 * 60_000);
+    workflow.red = true;
+    if (state.runs[run.key]) next[run.key] = true;
+    if (!qualifies || next[run.key]) continue;
+    if (state.runsSeen) {
+      const failed = await watchBuildFailed(repo, api, run);
+      if (failed === null) continue;
+      const line = watchLine("CI", `#${run.id}`, "red", watchRunLink(repo, run.id));
+      if (failed && !queueWatch(state, lines, [line])) continue;
+    }
+    next[run.key] = true;
+  }
+  state.runs = next;
+  state.runsSeen = true;
+}
+
+async function watchBlocked(state, { terms, project, core, byTerminal }, lines, runHc, runGit) {
+  if (!terms) return;
+  const blocked = [];
+  const before = new Set(state.seatCore === core ? state.blocked : []);
+  for (const listed of terms) {
+    if (listed.state !== "live" || !paneIsBlocked(listed) || !isHcTerminalId(listed.address)) {
+      continue;
+    }
+    const pane = await watchPane(listed.address, runHc);
+    if (!pane) {
+      const known = state.blocked.find((id) => id.startsWith(`${listed.address}:`));
+      if (known && before.has(known)) blocked.push(known);
+      continue;
+    }
+    if (pane.address !== listed.address || pane.state !== "live" || !paneIsBlocked(pane)
+        || !Number.isSafeInteger(pane.created_ms)) continue;
+    const bound = byTerminal.get(pane.address)?.binding;
+    const folder = bound?.created_ms === pane.created_ms && bound.project;
+    const key = folder || (isAbsolute(pane.cwd ?? "")
+      && await projectKeyOf(resolvePath(pane.cwd), runGit, exists));
+    if (key !== project) continue;
+    const identity = `${pane.address}:${pane.created_ms}`;
+    if (state.seatsSeen && !before.has(identity)) {
+      if (!queueWatch(state, lines, [watchLine("pane", pane.address, "blocked")])) continue;
+    }
+    blocked.push(identity);
+  }
+  state.blocked = blocked.slice(-WATCH_PANES);
+  state.seatsSeen = true;
+  state.seatCore = core;
+}
+
+async function watchPane(address, runHc) {
+  return hcLookup(address, { ask: runHc }).catch((err) => {
+    if (err instanceof WatchDeadline) throw err;
+    return null;
+  });
+}
+
+async function watchWorkerPanes(project, terms, runHc, runGit) {
+  // hc ls omits labels and generation. Only inspect panes in this project's linked worktrees.
+  const live = terms?.filter(({ address, cwd, state }) => state === "live"
+    && isHcTerminalId(address) && typeof cwd === "string" && isAbsolute(cwd)
+    && cwd !== project.key) ?? [];
+  if (!live.length) return [];
+  const worktrees = parseWorktrees(await runGit(["worktree", "list", "--porcelain"], project.key));
+  const branches = new Map(worktrees.slice(1).flatMap(({ path, branch }) => {
+    const dir = nativeDir(path);
+    return dir && watchBranch(branch) ? [[dir, branch]] : [];
+  }));
+  const owners = new Map(project.file.bots.filter((bot) => !bot.planned)
+    .map((bot) => [bot.id, bot]));
+  const workers = [];
+  for (const listed of live) {
+    const branch = branches.get(nativeDir(listed.cwd));
+    if (!branch) continue;
+    const pane = await watchPane(listed.address, runHc);
+    const owner = owners.get(pane?.labels?.[WORKER_OF_LABEL]);
+    if (!sameLivePane(pane, listed.address, pane?.created_ms) || pane.cwd !== listed.cwd
+        || !watchTime(pane.created_ms) || pane.labels?.[BOT_LABEL] || !owner) continue;
+    const { address, created_ms } = pane;
+    const name = typeof pane.name === "string" && watchWorkerName.test(pane.name)
+      ? pane.name : address;
+    workers.push({ branch, name, address, created_ms, owner });
+  }
+  return workers.sort((a, b) => b.created_ms - a.created_ms);
+}
+
+async function watchDelivery(state, project, main, core, path, deadline, runHc, runGit, panes) {
+  const bindingNow = () => heldIn(foldAttach(readAttachFile(path) ?? []), main.id);
+  const binding = bindingNow();
+  if (binding?.core !== core || !isHcTerminalId(binding.terminal)
+      || (binding.project && binding.project !== project)) return null;
+  const bots = loadProject(project).file.bots.filter((bot) => !bot.planned);
+  const current = bots.find((bot) => bot.kind === "main");
+  if (current?.id !== main.id || await freshCoreId(remainingTimeout(deadline, 3000)) !== core) {
+    return null;
+  }
+  const projectKey = (dir) => projectKeyOf(resolvePath(dir), runGit, exists);
+  const ready = await deliveryStatus(binding.terminal, runHc, binding, projectKey).catch((err) => {
+    if (err instanceof WatchDeadline) throw err;
+    return null;
+  });
+  if (!ready || ready.held) return null;
+  if (!binding.project) {
+    const pane = await watchPane(binding.terminal, runHc);
+    if (!sameLivePane(pane, binding.terminal, binding.created_ms)
+        || !isAbsolute(pane.cwd ?? "") || await projectKey(pane.cwd) !== project) return null;
+  }
+  let count = 0, length = 0;
+  const batch = [], held = [], workerMerges = [];
+  const live = new Set(panes?.filter(({ state }) => state === "live")
+    .map(({ address }) => address));
+  const checked = new Map();
+  for (const pending of state.pending) {
+    const workerMerge = watchWorkerMerge(pending);
+    if (workerMerge && !panes) { held.push(pending); count++; continue; }
+    let line;
+    if (workerMerge) {
+      const { address, core: queuedCore, created_ms, owner } = workerMerge;
+      let bot;
+      if (queuedCore === core && live.has(address)) {
+        if (!checked.has(address)) checked.set(address, await watchPane(address, runHc));
+        const pane = checked.get(address);
+        if (sameLivePane(pane, address, created_ms) && !pane.labels?.[BOT_LABEL]
+            && pane.labels?.[WORKER_OF_LABEL] === owner) bot = bots.find(({ id }) => id === owner);
+      }
+      line = watchMergeLine(workerMerge, bot, main);
+      if (batch.includes(line)) {
+        count++;
+        workerMerges.push(watchMergeKey(workerMerge));
+        continue;
+      }
+    } else line = cleanWatchLine(pending);
+    if (!workerMerge && !watchFact(line)) { count++; continue; }
+    length += line.length + 1;
+    if (length > WATCH_MESSAGE) break;
+    count++;
+    batch.push(line);
+    if (workerMerge) workerMerges.push(watchMergeKey(workerMerge));
+  }
+  const latest = bindingNow();
+  if (!latest || attachKey(latest) !== attachKey(binding)
+      || latest.project !== binding.project) return null;
+  return { pending: [...held, ...state.pending.slice(count)], workerMerges,
+    text: batch.join("\n"), terminal: binding.terminal };
+}
+
+async function watchPass(file, state, project, main, dry, out, deadline, runGit, corrupt) {
+  const now = Date.now();
+  const before = JSON.stringify(state);
+  const pending = state.pending.length;
+  const { warnings, lines } = out;
+  const runHc = (args) => watchProgram(hcExecutable(realHcPath()), args,
+    { env: localHcEnv(), deadline });
+  const core = await pinIdentityCore(remainingTimeout(deadline, 3000))
+    .then(() => coreId()).catch(() => null);
+  const path = attachPath(appHome());
+  const byTerminal = new Map();
+  if (core) for (const binding of foldAttach(readAttachFile(path) ?? []).byBot.values()) {
+    if (binding.core === core) byTerminal.set(binding.terminal, { binding });
+  }
+  const listed = core && await runHc(["ls", "--all", "--json"]);
+  const terms = listed?.code === 0 ? terminalReply(listed)?.terminals : null;
+  const panes = Array.isArray(terms) ? terms : null;
+  if (panes && state.workerMerges?.length) {
+    const live = new Set(panes.filter(({ state }) => state === "live")
+      .map(({ address }) => address));
+    state.workerMerges = state.workerMerges.filter((key) => live.has(key.split(":")[0]));
+  }
+  await watchBlocked(state, { terms: panes, project: project.key, core, byTerminal },
+    lines, runHc, runGit);
+  const { tool, remote } = await projectForge(project.key, runGit);
+  const repo = watchRepository(tool, remote);
+  const forge = tool && programPath(tool);
+  if (state.rateLimitUntil > now + WATCH_RATE_HOLD) state.rateLimitUntil = 0;
+  const hasHost = Boolean(forgeHost(remote));
+  if (hasHost) delete state.noRemote;
+  if (repo && forge) {
+    if (state.repository !== repo.base) {
+      Object.assign(state, { repository: repo.base, prs: {}, prsSeenAt: 0, runs: {},
+        runsSeen: false, rateLimitUntil: 0, branch: null });
+      delete state.closedNotices;
+    }
+    const api = watchApi(repo, (args, limit) => watchProgram(forge, args, {
+      cwd: project.key, limit, deadline,
+      env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
+    }), state, now, out);
+    if (state.rateLimitUntil <= now) {
+      const warn = () => { if (!warnings.includes(WATCH_CAP)) warnings.push(WATCH_CAP); };
+      const workers = await watchWorkerPanes(project, panes, runHc, runGit);
+      const branches = [...new Set(workers.map(({ branch }) => branch))];
+      if (branches.length > WATCH_PR_LIMIT) warn();
+      const numbers = watchNumbers(state, repo, warn);
+      const sample = await watchPullRequests(repo, api, normalizedPr, numbers,
+        branches.slice(0, WATCH_PR_LIMIT), state.branch, warn);
+      if (sample) {
+        watchPrChanges(state, repo, sample, { panes: workers, core, main }, now, lines, warn);
+        if (state.branch !== sample.branch) {
+          state.runs = {};
+          state.runsSeen = false;
+        }
+        state.branch = sample.branch ?? null;
+        const runs = await watchRuns(repo, api, sample);
+        if (runs) await watchCiChanges(state, repo, api, runs, now, lines);
+      }
+    }
+  } else if (hasHost) out.forgeUnavailable = true;
+  else if (!state.noRemote) {
+    warnings.push("Watch found no forge remote.");
+    state.noRemote = true;
+  }
+  if (out.forgeTimedOut) {
+    warnings.push("Watch timed out reading the forge.");
+    return { ...out, lines: [], pending };
+  }
+  if (out.forgeUnavailable) warnings.push("Watch could not read the forge.");
+  else if (out.forgeBackoff) warnings.push("Watch paused forge reads after a rate limit.");
+  else if (out.ciUnavailable) warnings.push("Watch could not read Actions CI with these permissions.");
+  const delivery = !dry && state.pending.length && core
+    ? await watchDelivery(state, project.key, main, core, path, deadline, runHc, runGit, panes)
+    : null;
+  // Keep delivery preparation inside the pass budget and reserve time for the final state write.
+  const sendDeadline = deadline - 1000;
+  remainingTimeout(delivery?.text ? sendDeadline : deadline);
+  if (!dry) {
+    if (corrupt) quarantineWatchState(file, warnings);
+    // Save the complete sweep with its notices queued until delivery is confirmed.
+    if (before !== JSON.stringify(state) || !existsSync(file)) saveWatchState(file, state);
+    if (delivery) {
+      const result = delivery.text && await watchProgram(hcExecutable(realHcPath()),
+        ["send", delivery.terminal, delivery.text, "--json"],
+        { env: localHcEnv(), deadline, limit: remainingTimeout(sendDeadline) });
+      if (!result || (result.code === 0 && !result.killed)) {
+        const changed = state.pending.length !== delivery.pending.length;
+        state.pending = delivery.pending;
+        out.sent = Boolean(result);
+        if (result && delivery.workerMerges.length) {
+          const merges = [...(state.workerMerges ?? []), ...delivery.workerMerges];
+          state.workerMerges = [...new Set(merges)];
+        }
+        if (changed) saveWatchState(file, state);
+      } else if (!["blocked", "not_found", "finished"].includes(hcErrorKind(result))) {
+        out.deliveryUnconfirmed = true;
+        warnings.push("Watch delivery was unconfirmed.");
+      }
+    }
+  }
+  out.pending = state.pending.length;
+  if (state.rateLimitUntil > now) out.rateLimited = true;
+  return out;
+}
+
+async function cmdWatch(opts, rest) {
+  const [op, number] = rest;
+  const pass = opts.pass === true;
+  const dry = opts["dry-run"] === true;
+  const n = Number(number);
+  if (Object.keys(opts).some((key) => !WATCH_OPTIONS.has(key))
+      || (pass ? rest.length : !["follow", "unfollow"].includes(op) || rest.length !== 2
+        || dry || !/^[1-9]\d*$/.test(number) || !watchNumber(n))) {
+    throw new CliError(WATCH_USAGE, 2);
+  }
+  const deadline = performance.now() + WATCH_BUDGET;
+  const run = () => runWatchCommand(opts, { pass, dry, op, n, deadline });
+  return pass ? withWatchDeadline(run) : run();
+}
+
+async function runWatchCommand(opts, { pass, dry, op, n, deadline }) {
+  const runGit = async (args, cwd) => {
+    const result = await watchProgram("git", args, { cwd, deadline });
+    return result.code === 0 ? result.stdout : null;
+  };
+  const timeoutWarning = "Watch reached its pass deadline.";
+  const key = await commandKeyOf(opts, pass ? runGit : git).catch((err) => {
+    if (err instanceof WatchDeadline) return null;
+    throw err;
+  });
+  if (!key) return opts.json ? { passTimedOut: true, forgeCalls: 0, sent: false,
+    lines: [], warnings: [timeoutWarning] } : timeoutWarning;
+  const project = loadProject(key);
+  const main = project.file.bots.find((bot) => bot.kind === "main" && !bot.planned);
+  if (!main) return opts.json ? { skipped: "no-main", forgeCalls: 0, sent: false, lines: [] } : "";
+  const projectHome = workerProjectHome(project.key, { create: !dry });
+  const dir = join(projectHome, "state");
+  for (const path of [projectHome, dir]) {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (info && (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077))) {
+      throw new CliError("Couldn't verify private watch folder.");
+    }
+  }
+  if (!dry) ensureWorkerReportDir(dir);
+  const file = join(dir, "watch.json");
+  const run = async () => {
+    const warnings = [];
+    const { state, corrupt } = readWatchState(file);
+    if (pass) {
+      if (dry && corrupt) warnings.push("Watch found corrupt state.");
+      const out = { forgeCalls: 0, sent: false, lines: [], warnings };
+      const pending = state.pending.length;
+      const result = await watchPass(file, state, project, main, dry, out, deadline, runGit,
+        corrupt).catch((err) => {
+          if (!(err instanceof WatchDeadline)) throw err;
+          return { ...out, passTimedOut: true, lines: [], warnings: [timeoutWarning], pending };
+        });
+      if (opts.json) return result;
+      const lines = dry ? result.lines : result.sent ? ["Watch notified the lead."] : [];
+      return [...result.warnings, ...lines].join("\n");
+    }
+    const followed = new Set(state.followed);
+    if (op === "follow" && !followed.has(n)) {
+      const tracked = new Set([...followed, ...Object.keys(state.prs).map(Number), n]);
+      if (tracked.size > WATCH_PR_LIMIT) throw new CliError(WATCH_CAP);
+      followed.add(n);
+    } else if (op === "unfollow") followed.delete(n);
+    state.followed = [...followed].sort((a, b) => a - b);
+    if (corrupt) quarantineWatchState(file, warnings);
+    saveWatchState(file, state);
+    return opts.json ? { followed: state.followed, ...(warnings.length ? { warnings } : {}) }
+      : [...warnings, `PR #${n} ${op === "follow" ? "followed" : "unfollowed"}.`].join("\n");
+  };
+  if (dry) return run();
+  try {
+    return await withLockAsync(`${file}.lock`, run,
+      { wait: pass ? 0 : LOCK_WAIT, what: "this watch", maxFuture: 60_000 });
+  } catch (error) {
+    if (!pass || !(error instanceof LockHeld)) throw error;
+    return opts.json ? { skipped: "locked", forgeCalls: 0, sent: false, lines: [] } : "";
+  }
+}
+
+/** Like a queued restart, the core owns this background run independently of both callers. */
+export async function runWorkerReportRetirement(core, terminal, created, callerToken, nonce) {
+  if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
+      || !isWorkerReportToken(nonce)) throw workerDoneRefusal();
+  const lock = workerReportLock(terminal, created);
+  const resultPath = workerReportResultPath(lock, nonce);
+  const fd = openSync(resultPath, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0
+        || info.size !== 0) throw workerDoneRefusal();
+    // The confirming exec already holds the reader. The watcher can finish after it dies.
+    unlinkSync(resultPath);
+    let result;
+    try {
+      const proof = await proveWorkerCaller(core, terminal, created, callerToken);
+      const handover = await withWorkerReportGuard(lock, LOCK_WAIT, () => {
+        const pending = readWorkerReportHandover(lock, core, callerToken, proof);
+        if (pending.nonce !== nonce) throw workerDoneRefusal();
+        workerReportTimeLeft(pending.deadline);
+        claimWorkerReport(lock);
+        const token = workerReportLockToken();
+        try { writePrivateStateFile(lock, token); } catch (error) {
+          dropLock(lock, pending.token);
+          throw error;
+        }
+        return { ...pending, token };
+      });
+      result = await finishWorkerReport(core, terminal, created, lock, handover);
+    } catch (error) {
+      result = workerReportError(error);
+    }
+    writeFileSync(fd, JSON.stringify(result) + "\n");
+  } finally { closeSync(fd); }
+}
+
+async function startWorkerReportWatcher(core, terminal, created, callerToken, lock, handover) {
+  const nonce = randomUUID();
+  const path = workerReportResultPath(lock, nonce);
+  const receipt = workerReportReceiptPath(lock);
+  const { deadline, token } = handover;
+  let fd;
+  try {
+    workerReportTimeLeft(deadline);
+    fd = openSync(path, "wx+", 0o600);
+    holdWorkerReportUntil(lock, deadline);
+    writePrivateStateFile(receipt, JSON.stringify({ ...handover, token, nonce }));
+    const code = `import { runWorkerReportRetirement } from ${JSON.stringify(import.meta.url)};
+      await runWorkerReportRetirement(...JSON.parse(process.argv[1]));`;
+    const args = JSON.stringify([core, terminal, created, callerToken, nonce]);
+    // Use the core exec's app home and pinned socket. The worker supplies neither.
+    const r = await hcReal(["run", "--bg", "--json", "--rm", "--no-parent", "--",
+      "/usr/bin/env", `HERDR_APP_HOME=${appHome()}`, `HC_SOCKET=${pinnedCoreSocket}`,
+      process.execPath, "--input-type=module", "-e", code, args],
+    { timeout: workerReportTimeLeft(deadline) });
+    if (r.code !== 0 && existsSync(path)) {
+      workerReportTimeLeft(deadline);
+      throw new Error(`Couldn't start report retirement. ${WORKER_DONE_FALLBACK}`);
+    }
+    const last = Buffer.alloc(1);
+    for (;;) {
+      const { size } = fstatSync(fd);
+      if (size && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] === 10) {
+        return JSON.parse(readFileSync(fd, "utf8"));
+      }
+      await sleep(Math.min(25, workerReportTimeLeft(deadline)));
+    }
+  } catch (error) {
+    if (Date.now() < deadline) throw error;
+    throw new Error(
+      `Report saved at ${handover.path}. The hand-in is pending. The worker report hand-in timed out.`);
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+      unlinkReportFile(path);
+    }
+    // The watcher owns the lock after consuming the receipt. Before that, clean up a failed run.
+    if (readText(lock) === token && unlinkReportFile(receipt)) {
+      dropLock(lock, token);
+    }
+  }
+}
+
+export async function confirmWorkerRetirement(core, terminal, created, callerToken) {
+  let result;
+  try {
+    const { ticket, retire, secret } = JSON.parse(await readWorkerReportStdin(160)) ?? {};
+    if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
+        || !isWorkerReportToken(ticket) || typeof retire !== "boolean"
+        || !hasWorkerReportSecret(callerToken, secret)) throw workerDoneRefusal();
+    // The secret and ticket can withdraw a pending receipt even if the pane proof changed.
+    const proof = retire ? await proveWorkerCaller(core, terminal, created, callerToken) : undefined;
+    const lock = workerReportLock(terminal, created);
+    const handover = await withWorkerReportGuard(lock, LOCK_WAIT, () => {
+      const pending = readWorkerReportHandover(lock, core, callerToken, proof);
+      if (pending.ticket !== ticket || pending.nonce) throw workerDoneRefusal();
+      if (!retire) {
+        claimWorkerReport(lock);
+        dropLock(lock, pending.token);
+        return null;
+      }
+      const token = workerReportLockToken();
+      writePrivateStateFile(lock, token);
+      return { ...pending, token };
+    });
+    result = handover
+      ? await startWorkerReportWatcher(core, terminal, created, callerToken, lock, handover)
+      : { warnings: [] };
+  } catch (error) {
+    result = workerReportError(error);
+  }
+  await writeReportReceipt(process.stdout, JSON.stringify(result));
+}
+
+async function workerRetirementExec(method, args, input, deadline) {
+  const code = `import { ${method} } from ${JSON.stringify(import.meta.url)};
+    await ${method}(...JSON.parse(process.argv[1]));`;
+  // Apply no worker-side environment overrides to the program started by the core.
+  // Leave time for the outside helper to withdraw an expired receipt and return the error.
+  const seconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000)) + 5;
+  const result = await hcReal(["exec", "-i", "--json", "--timeout", String(seconds), "--",
+    process.execPath, "--input-type=module", "-e", code, JSON.stringify(args)],
+  { input, timeout: (seconds + 5) * 1000 });
+  const run = decodeExec(result, seconds);
+  const reply = run.code === 0 && terminalReply(run);
+  if (reply?.error) throw new CliError(reply.error, reply.code);
+  return reply;
+}
+
+async function cmdWorkerDone(opts, rest) {
+  const state = opts.state ?? "done";
+  if (rest.length || !opts.report || !["done", "blocked"].includes(state)) {
+    throw new CliError("Use am worker done --report <file> [--state done|blocked].", 2);
+  }
+  const core = await workerDoneCore();
+  const pane = await workerDoneLivePane(process.env.HC_TERMINAL_ID);
+  const worktree = realDir(pane.cwd);
+  if (!worktree) throw workerDoneRefusal();
+  const input = readWorkerReport(opts.report, worktree);
+  const secret = randomUUID();
+  const callerToken = workerReportCallerToken(secret);
+  // EOF also ends the proof when the CLI is killed with its pane.
+  const witness = spawn(process.execPath, ["-e", "process.stdin.resume()", callerToken],
+    { stdio: ["pipe", "ignore", "ignore"] });
+  const caller = [core, pane.address, pane.created_ms, callerToken];
+  const deadline = workerReportDeadline();
+  let ticket;
+  let accepted = false;
+  try {
+    await new Promise((done, reject) => {
+      witness.once("spawn", done);
+      witness.once("error", reject);
+    });
+    const { contents, ...metadata } = input;
+    const header = JSON.stringify({ state, ...metadata, bytes: contents.length, secret });
+    const response = await workerRetirementExec("startWorkerRetirement", [...caller, deadline],
+      Buffer.concat([Buffer.from(header + "\n"), contents]), deadline);
+    if (!response?.data || typeof response.ticket !== "string") {
+      throw workerDoneUnavailable("The local core could not start the outside report helper.");
+    }
+    const { data } = response;
+    ticket = response.ticket;
+    try { workerReportTimeLeft(deadline); }
+    catch (error) { throw new CliError(`Report saved at ${data.report}. ${error.message}`); }
+    const output = opts.json ? JSON.stringify({ ...data, accepted: true })
+      : `Report hand-over accepted. Saved at ${workerReportText(data.report)}.`;
+    // Flush the receipt while the worker still owns its PTY. Only then authorize retirement.
+    await writeReportReceipt(process.stdout, output);
+    accepted = true;
+    const result = await workerRetirementExec("confirmWorkerRetirement", caller,
+      JSON.stringify({ ticket, retire: true, secret }), deadline);
+    if (!result) throw new Error("The outside report helper did not confirm retirement.");
+    if (result.warnings.length) report(result.warnings);
+    return PRINTED;
+  } catch (error) {
+    if (ticket) {
+      await workerRetirementExec("confirmWorkerRetirement", caller,
+        JSON.stringify({ ticket, retire: false, secret }), deadline).catch(() => {});
+    }
+    if (error instanceof CliError) throw error;
+    if (!accepted) throw workerDoneUnavailable(workerReportError(error).error);
+    throw new CliError(workerReportError(error).error);
+  } finally {
+    witness.stdin.destroy();
+    witness.kill();
+  }
 }
 
 /** How long a worker that takes its task as a message may take to say it is ready, in seconds (hc wait's check-in). */
@@ -12556,13 +15235,22 @@ async function projectWorkerRowsOn(machine, dir, byName) {
   return readLedger(text);
 }
 
-/** Append one observation to the ledger that owns its intent, including on a linked project. */
-async function recordPaneProof(row, { dir, machine }, address) {
-  const { notes, error } = machine ? await remoteIo.exec("node", ["-e", `
+function appendWorkerRowOn(machine, dir, row) {
+  return remoteIo.exec("node", ["-e", `
 const fs = require("node:fs");
 const fd = fs.openSync(process.argv[1], fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW);
-try { fs.writeSync(fd, process.argv[2]); } finally { fs.closeSync(fd); }
-`, ledgerPath(dir), ledgerLine(row)], machine, { timeout: AGENT_WAIT_S })
+try {
+  const mode = fs.fstatSync(fd).mode & 0o777;
+  if (mode & ~0o600) fs.fchmodSync(fd, mode & 0o600);
+  const line = Buffer.from(process.argv[2]);
+  if (fs.writeSync(fd, line) < line.length) process.exitCode = 1;
+} finally { fs.closeSync(fd); }
+`, ledgerPath(dir), ledgerLine(row)], machine, { timeout: AGENT_WAIT_S });
+}
+
+/** Append one observation to the ledger that owns its intent, including on a linked project. */
+async function recordPaneProof(row, { dir, machine }, address) {
+  const { notes, error } = machine ? await appendWorkerRowOn(machine, dir, row)
     .then((r) => ({ notes: [], error: r.code === 0 ? null : `exit ${r.code}` }), (e) => ({ notes: [], error: e }))
     : writeLedgerRow(row, dir);
   if (error) notes.push(`The unresolved pane ${address} couldn't be recorded in ${LEDGER_FILE} (${error?.message ?? error}).`);
@@ -12615,7 +15303,9 @@ async function chosenRetirementRefusal(root, listed, observed, project) {
       const { address } = row;
       if (seen.has(address)) continue;
       seen.add(address);
-      const { get, state, confirmedGone } = observed.get(address) ?? await hcState(address).catch(() => ({ state: "unknown" }));
+      const observation = observed.get(address) ?? await hcState(address).catch(() => ({ state: "unknown" }));
+      observed.set(address, observation);
+      const { get, state, confirmedGone } = observation;
       const dies = get?.die_with_parent ?? row.die_with_parent;
       if (confirmedGone || (state === "finished" && get?.address === address) || dies === false) continue;
       const proof = await paneProof({ get, row, project: await paneProject(get?.cwd ?? row.cwd, project) });
@@ -12886,6 +15576,7 @@ async function cmdSkill(opts, [name, ...extra]) {
 }
 
 async function cmdWorker(opts, rest) {
+  if (isWorkerDone("worker", rest, opts)) return cmdWorkerDone(opts, rest.slice(1));
   // `worker kill <pane>`: a task call always names --branch or --worktree, so the two never mix.
   if (rest[0] === "kill" && opts.branch === undefined && opts.worktree === undefined) return cmdWorkerKill(opts, rest.slice(1));
   const task = rest.join(" ").trim();
@@ -12895,10 +15586,11 @@ async function cmdWorker(opts, rest) {
   if (opts.base !== undefined && opts.branch === undefined) throw new CliError("--base goes with --branch.", 2);
   if (opts.template === "") throw new CliError("--template needs a name: --template <name> (hc templates lists them).", 2);
   if (opts.role !== undefined && !ROLES.includes(opts.role)) throw new CliError(`--role is one of ${ROLES.join(", ")}, not "${opts.role}".`, 2);
-  const given = { template: opts.template, agent: opts.agent, model: opts.model, effort: opts.effort };
+  const given = { template: opts.template, agent: opts.agent, model: opts.model, effort: opts.effort, tier: opts.tier };
   const alongside = ["agent", "model", "effort"].filter((k) => given[k] !== undefined);
-  if (given.template !== undefined && alongside.length) {
-    throw new CliError(`A template owns its command: --template goes alone, without --${alongside.join(", --")}.`, 2);
+  const templateConflicts = given.tier === undefined ? alongside : [...alongside, "tier"];
+  if (given.template !== undefined && templateConflicts.length) {
+    throw new CliError(`A template owns its command: --template goes alone, without --${templateConflicts.join(", --")}.`, 2);
   }
   // The task contract (Genie R1-17): --task is Genie's short id; the worker is named after it.
   const taskId = opts.task;
@@ -12941,7 +15633,7 @@ async function cmdWorker(opts, rest) {
   }
   if (arm && Object.keys(arm).length) {
     swap = true;
-    pick = { ...arm };
+    pick = { ...arm, tier: given.tier };
     if (alongside.length) {
       overrideRequested = Object.fromEntries(alongside.map((k) => [k, given[k]]));
       warnings.push(`${taskId} is one of ${bot.name}'s planned swap tasks, so it runs ${workerText(arm)}; `
@@ -12974,7 +15666,12 @@ async function cmdWorker(opts, rest) {
     || /^hermes(-agent)?$/.test(agentArgv(plan.argv ?? []).program)
     || (Boolean(plan.template) && runs === undefined
       && /(^|[\s'"`/;&|(=])hermes(-agent)?([\s'"`;&|)<>]|$)/.test(templateCommand ?? ""));
-  const taskText = catalog => workerTaskText(task, hermes ? "hermes" : runs, catalog);
+  const sandbox = !plan.template && plan.agent === "dsh-tui" && proxyEnabled(
+    approvedProxyState({ project: project.key, bot }), process.platform,
+    (warning) => warnings.push(warning));
+  const linked = Boolean(project.machine) || !local(me.address);
+  const taskText = catalog => workerTaskText(task, hermes ? "hermes" : runs, catalog,
+    { sandbox, linked });
   const prompt = taskText("");
   const agentKnown = plan.template ? t?.runs !== undefined : Boolean(plan.agent ?? agentKeyOfArgv(plan.argv ?? [], agents));
   const skillSelection = !hermes && agentKnown && isHcTerminalId(me.address) ? bindWorkerSkillTeam(bot.id, { home: home() }) : {};
@@ -13186,9 +15883,7 @@ async function cmdWorker(opts, rest) {
       agySettingsPath: agySettings && !templateArgv ? agySettings.path : null,
       // #955: the proxy matches a worker's `hc kill` shim as the stable folder's copy.
       ...(proxied ? { killGuard: stableKillDir(stableRootOf()) } : {}),
-      sandbox: plan.agent === "dsh-tui" && proxyEnabled(
-        approvedProxyState({ project: project.key, bot }), process.platform,
-        (warning) => warnings.push(warning)) };
+      sandbox };
     // commandArgv places the task after the shell's fixed command and its positional arguments.
     const serialize = text => workerArgs({ ...launch, task: text,
       templateArgv: templateArgv ? [...templateArgv.slice(0, -1), text] : null });
@@ -13288,6 +15983,7 @@ async function cmdWorker(opts, rest) {
   report(warnings);
   const out = { terminal, bot: bot.id, role, parent: me.address, worktree: place.worktree, branch: place.branch, created: place.created,
     base: place.base, template: plan.template, agent: plan.agent, model: plan.model, effort: plan.effort, agyMode: plan.agyMode, pid,
+    tier: plan.tier, tierSource: plan.tierSource,
     argv: maskedArgv(workerArgv, session),
     warnings: [...fileWarnings, ...warnings],
     task: taskId ?? null, project: project.key, lead, baseCommit: base, swap, override, override_requested: overrideRequested,
@@ -13297,6 +15993,7 @@ async function cmdWorker(opts, rest) {
   const what = plan.template ? [`  template  ${plan.template}${runs ? ` (runs ${runs})` : ""}`]
     : [`  agent     ${plan.agent}`, `  model     ${plan.model ?? "(the agent's default)"}`,
       `  effort    ${plan.effort ?? "(the agent's default)"}`,
+      ...(plan.tier ? [`  tier      ${plan.tier}`] : []),
       ...(plan.agyMode ? [`  agy mode  ${plan.agyMode}`] : []),
       ...(chosen ? [`  home      ${chosen.home} (outlives its lead)`] : [])];
   const contract = taskId !== undefined ? [`  task      ${taskId} (lead ${lead})`] : [];
@@ -13305,6 +16002,9 @@ async function cmdWorker(opts, rest) {
     ...swapped,
     `End it once the task merges: am worker kill ${terminal}`].join("\n");
 }
+
+const isWorkerDone = (command, rest, opts) => command === "worker" && rest[0] === "done"
+  && opts.branch === undefined && opts.worktree === undefined;
 
 // ---- updates (A14) ----
 
@@ -13506,7 +16206,14 @@ const firstSentence = (text) => { const t = String(text ?? "").trim().replace(/^
  */
 async function reviveOne(target, bot) {
   const args = ["restart", bot.id, "--project", target.project, "--tree", "--revive", "--json"];
-  const read = (r) => { let out = null; try { out = JSON.parse(r.stdout); } catch { out = null; } return { code: r.code, out, err: r.stderr, killed: r.killed === true }; };
+  const read = (r) => {
+    let out = null;
+    try { out = JSON.parse(r.stdout); } catch { /* Failed restart or missing output. */ }
+    for (const line of r.stderr.split("\n")) {
+      if (/^am: .*\bhc rm t[0-9a-z]+$/.test(line)) console.error(line);
+    }
+    return { code: r.code, out, err: r.stderr, killed: r.killed === true };
+  };
   const helpersOfAnswer = (out) => (Array.isArray(out?.helpers) ? out.helpers : []).map((h) => ({ name: h.name ?? h.replaced, bot: h.bot ?? null,
     outcome: !h.up ? "failed" : h.mode === "resume" ? "resumed" : "fresh", why: !h.up ? (h.login ? h.error : firstSentence(h.error)) : h.note ?? null,
     ...(h.login ? { login: h.login } : {}),
@@ -14897,7 +17604,7 @@ function readAccountsFleet() {
 // by rename prevents a waiter cleaning up a dead owner from removing a new holder's lock.
 function processStart(pid) {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const stat = readBoundedFile(`/proc/${pid}/stat`, 4096).toString("utf8");
     const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
     const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
     return start && boot ? `${boot}:${start}` : null;
@@ -14926,7 +17633,7 @@ function clearAbandonedAccountsLock(path) {
   } catch { /* A competing waiter or an unreadable owner leaves the lock alone. */ }
 }
 
-function accountsLockWaiter(path, wait) {
+function ownerDirectoryLockWaiter(path, wait) {
   const token = randomUUID().replaceAll("-", "");
   const holder = { pid: process.pid, host: hostname(), start: processStart(process.pid), version: RELEASE };
   const stage = mkdtempSync(`${path}.owner-`);
@@ -14954,7 +17661,7 @@ function accountsLockWaiter(path, wait) {
 }
 
 function withLoginLock(path, fn) {
-  const lock = accountsLockWaiter(path, LOCK_WAIT);
+  const lock = ownerDirectoryLockWaiter(path, LOCK_WAIT);
   try {
     while (!lock.take()) pause(retryIn());
     return fn();
@@ -14965,7 +17672,7 @@ async function withAccountsLock(fn, wait = LOCK_WAIT) {
   requirePlanHome();
   const path = join(appHome(), ACCOUNTS_LOCK);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const lock = accountsLockWaiter(path, wait);
+  const lock = ownerDirectoryLockWaiter(path, wait);
   try {
     while (!lock.take()) await new Promise((resolve) => setTimeout(resolve, retryIn()));
     return await fn();
@@ -15612,7 +18319,8 @@ function cmdLoginEnv(opts, rest) {
 
 const COMMANDS = { ls: cmdLs, show: cmdShow, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, category: cmdCategory,
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
-  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, skill: cmdSkill, reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
+  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, watch: cmdWatch, skill: cmdSkill,
+  reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
   proxy: cmdProxy, "launch-path": cmdLaunchPath, accounts: cmdAccounts, revive: cmdRevive, "rate-limit": cmdRateLimit, "delivery-status": cmdDeliveryStatus, holders: cmdHolders, login: cmdLogin, "login-env": cmdLoginEnv };
 const NEEDS_BOT = new Set(["show", "edit", "rm", "start", "restart", "attach", "detach", "history", "brief"]);
 
@@ -15655,6 +18363,11 @@ async function dispatch(argv, io) {
   }
   const { values: opts, positionals, tokens } = parsed;
   const [command, ...rest] = positionals;
+  if ((opts.self !== undefined && command !== "restart")
+      || (opts.handoff !== undefined && !opts.self)) {
+    report(["--self and --handoff FILE go with am restart --self only."]);
+    return 2;
+  }
   if (opts.confirm !== undefined) {
     if (command !== "proxy" || rest[0] !== "approve" || opts.help || opts.version) {
       report([CONFIRM_USAGE]);
@@ -15673,13 +18386,32 @@ async function dispatch(argv, io) {
       return refusal.code;
     }
   }
-  const preview = opts["dry-run"] && (command === "rate-limit" || (command === "restart" && opts.due));
+  if (opts.pass !== undefined && command !== "watch") {
+    report(["--pass goes with am watch only."]);
+    return 2;
+  }
+  const preview = opts["dry-run"] && (["rate-limit", "watch"].includes(command)
+    || (command === "restart" && opts.due));
   const linkedInstall = command === "machines" && rest[0] === "install";
   // #1208: --agent-home starts one new worker (am worker "<task>") on a chosen login folder, and
   // --worker-agent-home is a create or edit field. Anywhere else (help, worker kill, any other
   // verb) each is refused before anything runs, as an unknown option is.
+  const endingWorker = isWorkerDone(command, rest, opts);
+  if (!endingWorker && (opts.report !== undefined || opts.state !== undefined)) {
+    report(["--report and --state go with am worker done only."]);
+    return 2;
+  }
   const killing = command === "worker" && rest[0] === "kill" && opts.branch === undefined && opts.worktree === undefined;
-  if (!linkedInstall && opts["agent-home"] !== undefined && (command !== "worker" || killing || opts.help || opts.version)) {
+  if ((endingWorker || killing) && opts.tier !== undefined) {
+    report(['--tier goes with am worker "<task>" only.']);
+    return 2;
+  }
+  if (opts["worker-tier"] !== undefined && !["create", "edit"].includes(command)) {
+    report(["--worker-tier goes with am create or am edit only."]);
+    return 2;
+  }
+  if (!linkedInstall && opts["agent-home"] !== undefined
+      && (command !== "worker" || killing || endingWorker || opts.help || opts.version)) {
     process.stderr.write(`am: --agent-home goes with am worker "<task>" only: it starts one new worker on a chosen login folder.\n\n${USAGE}\n`);
     return 2;
   }
@@ -15688,13 +18420,16 @@ async function dispatch(argv, io) {
     return 2;
   }
   if (opts["app-home"] && !linkedInstall) { report(["--app-home is only for machines install."]); return 2; }
-  const callerAction = process.env.HC_TERMINAL_ID && (command === "start" || command === "restart");
+  const callerAction = opts.self
+    || (process.env.HC_TERMINAL_ID && (command === "start" || command === "restart"));
   if (command !== "main" && !linkedInstall) {
     if (opts["old-lead"] !== undefined) { report(["--old-lead is only for main."]); return 2; }
     // The accounts read is read-only on every machine (RFC 0043), so it repairs nothing either;
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
-    if (!preview && !callerAction && command !== "accounts" && command !== "proxy" && (command !== "login" || !opts.check))
+    if (!preview && !callerAction && !endingWorker
+        && !["accounts", "proxy", "watch"].includes(command)
+        && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
   }
   // The pack this command belongs to (its VERSION file; 0.0.0 for a checkout never released).
@@ -15715,13 +18450,17 @@ async function dispatch(argv, io) {
   workerTransportOnce = coreOnce = machinesOnce = viewOnce = discoveredCoreSocket = pinnedCoreSocket = null;
   try {
     if (command === "main") checkMainArgs(rest, tokens);
-    if (NEEDS_BOT.has(command) && !rest[0] && !(command === "restart" && (opts.queued || opts["run-queued"] || opts.due))) throw new CliError(`${command} needs a bot (its id or name).`, 2);
+    const restartWithoutBot = command === "restart"
+      && (opts.queued || opts["run-queued"] || opts.due || opts.self);
+    if (NEEDS_BOT.has(command) && !rest[0] && !restartWithoutBot) {
+      throw new CliError(`${command} needs a bot (its id or name).`, 2);
+    }
     if (opts.machine !== undefined && !ON_MACHINE.has(command)) {
       throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, create, edit, main, rm, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
     }
     exitAfter.code = 0;
     // Tidy is this computer's window and labels: never after a command on a linked machine.
-    const tidy = !preview && TIDIES.has(command) && opts.machine === undefined;
+    const tidy = !preview && !opts.self && TIDIES.has(command) && opts.machine === undefined;
     const warnedRelabels = tidy && (command === "start" || command === "attach") ? new Set() : undefined;
     const skipRelabels = tidy && command === "attach" ? new Set() : undefined;
     const out = command === "proxy" ? await run(opts, rest, io)

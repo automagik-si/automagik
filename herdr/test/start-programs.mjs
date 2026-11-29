@@ -8,7 +8,7 @@ import { join, dirname } from "node:path";
 import { scratchProject, scratchRoot } from "./scratch-project.mjs";
 import { readJsonLines } from "./log-lines.mjs";
 import { ledgerPath, readLedger } from "../mods/am-sidebar/workers.js";
-import { attachPath } from "../mods/am-sidebar/attach.js";
+import { attachPath, foldAttach, heldIn, readAttach } from "../mods/am-sidebar/attach.js";
 import { recordFileOf } from "../mods/am-sidebar/approved.js";
 import { loginFixture, loginPointerFixture, privateFixtureHome } from "./login-fixture.mjs";
 import { POINTER_VAR, REQUIRED_VAR } from "../mods/am-sidebar/loginRecord.js";
@@ -346,8 +346,12 @@ export function startProgramsTests(cli) {
     assert.equal(r.status, mode === "partial" ? 1 : 0, r.stderr);
     const result = JSON.parse(r.stdout);
     const after = JSON.parse(readFileSync(s.statePath, "utf8"));
-    assert.equal(after.terminals.find((p) => p.address === "vm/t1").state, "finished");
-    assert.equal(after.terminals.find((p) => p.address === "vm/t2").state, "finished");
+    assert.equal(after.terminals.some((p) => p.address === "vm/t1"), false);
+    const oldHelper = after.terminals.find((p) => p.address === "vm/t2");
+    if (mode === "partial") {
+      assert.equal(oldHelper?.state, "finished");
+      assert.equal(oldHelper.labels["agent.session"], "helper-session");
+    } else assert.equal(oldHelper, undefined);
     const live = after.terminals.filter((p) => p.state === "live");
     assert.equal(live.length, mode === "tree" ? 2 : 1);
     const lead = live.find((p) => p.address === `vm/${result.terminal}`);
@@ -360,9 +364,10 @@ export function startProgramsTests(cli) {
         assert.ok(helper.argv.includes("helper-session"), "helper conversation resumed");
         assert.equal(helper.cwd, helperFolder);
       } else assert.match(result.helpers[0].error, /hc run failed/);
-      const who = s.run(["whois", lead.address]);
-      assert.equal(who.status, 0, who.stderr);
-      assert.equal(JSON.parse(who.stdout).bot, id, "controller attachment moved");
+      const ledger = foldAttach(readAttach(readFileSync(attachPath(s.app), "utf8")).rows);
+      const held = heldIn(ledger, id, state.machines[0].id);
+      assert.equal(`vm/${held?.terminal}`, lead.address, "controller attachment moved");
+      assert.equal(held.created_ms, lead.created_ms);
     }
   });
 }

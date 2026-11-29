@@ -17,7 +17,6 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { AGENT_NAME, AGENT_SESSION_TITLE_MAX, DSH_BOT_NAME_MAX, TEAM_TOOLS } from './constants.js'
 import { nameProblem } from '../shared/mentions.js'
-import { displayAvatar } from '../shared/solver-look-policy.js'
 import { leavesCli, routeOf, routeOfRef } from '../shared/routes.js'
 import { routeLabel, taskRoutes } from '../shared/route-policy.js'
 import { configured } from './models.js'
@@ -626,10 +625,6 @@ export function install(rt) {
       // Keep the original registration intact for rollback, but out of the standalone
       // roster and restriction index. Only persist before changing live tool access.
       delete state.bots[chatId].sessions
-      const adopted = state.bots[chatId]
-      const avatar = displayAvatar(adopted)
-      if (avatar === undefined) delete adopted.avatar
-      else adopted.avatar = avatar
       // A Solver's review fields are the New Solver dialog's and the person's: an adopted record
       // carries none of them, so no adopted Bot is held with no reviewer (RFC 0048 delivery 1.5).
       for (const key of ['reviewGuard', 'reviewerId', 'reviewGuardNotice', 'guardOffNotice', 'reviewTrack', 'waitingRole', 'reviewerMade', 'solverAuto']) delete state.bots[chatId][key]
@@ -1076,12 +1071,18 @@ export function install(rt) {
 
   function taskAdmission(botId, sessionId, roomId, named) {
     const roles = rt.roleRuntime
-    const held = roles?.heldOf(botId)
+    const held = roles?.heldsOf?.(botId) ?? [roles?.heldOf(botId)]
+    const pins = JSON.stringify(rt.botOf(botId)?.roles)
+    const generation = rt.teamGeneration?.()
     const measure = () => {
       const bot = rt.botOf(botId)
       if (bot === undefined || !rt.isBotSession(sessionId) || rt.selfOf(sessionId) !== botId
         || rt.callerSessionId?.() !== sessionId || rt.groupOwners.get(sessionId)?.roomId !== roomId
-        || roles?.heldOf(botId) !== held) return undefined
+        || rt.roleRuntime !== roles || JSON.stringify(bot.roles) !== pins) return undefined
+      const current = roles?.heldsOf?.(botId) ?? [roles?.heldOf(botId)]
+      const liveGeneration = rt.teamGeneration?.()
+      if (current.length !== held.length || current.some((role, i) => role !== held[i])
+        || (generation && (!liveGeneration || Object.keys(generation).some(key => generation[key] !== liveGeneration[key])))) return undefined
       const opener = rt.callerLevel({ proven: true })
       const openerRank = rt.taskOpenerRank(opener)
       const parent = rt.callerTask?.()
@@ -1092,7 +1093,7 @@ export function install(rt) {
         opener, openerRank, ...bound, parent, ...rt.taskAskerState(bot), kind: bot.kind, name: bot.name,
         routes: taskRoutes(bot, rt.taskRoutePolicy).join(','),
         catalogEpoch: rt.modelsEpoch(),
-        taskGrant: roles?.grantOf(botId, 'task-start'), routeGrant: roles?.grantOf(botId, 'route-policy'),
+        taskGrant: roles?.legacyTaskGrant(botId, 'task-start'), routeGrant: roles?.legacyTaskGrant(botId, 'route-policy'),
         verdict: bot.reviewTrack?.planVerdictAt,
       }
     }
@@ -1468,8 +1469,8 @@ export function install(rt) {
           if (self !== undefined && rt.isBotSession(callerSession)) await rt.roleRuntime?.ready(self)
           assertTaskGuard(rt.botOfSession?.(callerSession, exec.agent)?.id, self)
           const current = self !== undefined && rt.isBotSession(callerSession) && rt.selfOf(callerSession) === self
-          const taskGrant = current ? rt.roleRuntime?.grantOf(self, 'task-start') : undefined
-          if (named && (taskGrant !== 'granted' || rt.roleRuntime?.grantOf(self, 'route-policy') !== 'granted')) throw modelRefusal(MODEL_GRANT)
+          const taskGrant = current ? rt.roleRuntime?.legacyTaskGrant(self, 'task-start') : undefined
+          if (named && (taskGrant !== 'granted' || rt.roleRuntime?.legacyTaskGrant(self, 'route-policy') !== 'granted')) throw modelRefusal(MODEL_GRANT)
           if (taskGrant === 'declared') throw refusal(TASK_GRANT)
           if (taskGrant !== 'granted') return OLD_TASK_GATE
         }

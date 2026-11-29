@@ -3,12 +3,11 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import fsPromises from 'node:fs/promises'
-import { syncBuiltinESMExports } from 'node:module'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { failStatePublication } from './fixtures/state-write-fault.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { format } from 'node:util'
 import { createRuntime } from '../index.js'
@@ -701,14 +700,8 @@ test('T21 addendum #6 a title or team save failure is unknown and shows the live
     const h = await setup(t)
     const c = await h.connect()
     const rev = await revision(c)
-    const write = fsPromises.writeFile
-    const mock = t.mock.method(fsPromises, 'writeFile', async (path, ...args) => {
-      if (path === `${h.statePath}.${process.pid}.tmp`) throw new Error('SecretSaveMarker')
-      return write(path, ...args)
-    })
-    syncBuiltinESMExports()
-    t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
-    const { line, wire: { result } } = await c.send('settings-model', { rev, model: NEXT })
+    const { line, wire: { result } } = await failStatePublication(t, h.statePath,
+      () => c.send('settings-model', { rev, model: NEXT }), 'SecretSaveMarker')
     assert.equal(result.state, 'unknown')
     assert.equal(result.reason, 'pending')
     assert.equal(result.settings.model.saved, NEXT)
@@ -967,16 +960,7 @@ test('astra-code #2 a failed save after selection invalidates an open desktop Au
   const c = await h.connect()
   const rev = await revision(c)
   const permissionRev = h.rt.botOf(A).permissionRev ?? 0
-  const write = fsPromises.writeFile
-  const mock = t.mock.method(fsPromises, 'writeFile', async (path, ...args) => {
-    if (path === `${h.statePath}.${process.pid}.tmp`) throw new Error('Fixture save failure')
-    return write(path, ...args)
-  })
-  syncBuiltinESMExports()
-  const restore = () => { mock.mock.restore(); syncBuiltinESMExports() }
-  t.after(restore)
-  const result = await c.model(rev, NEXT)
-  restore()
+  const result = await failStatePublication(t, h.statePath, () => c.model(rev, NEXT))
   assert.equal(result.state, 'unknown')
   assert.equal(result.settings.model.applied, NEXT)
   assert.equal(h.disk().bots[A].model, NATIVE)

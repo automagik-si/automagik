@@ -160,11 +160,22 @@ test('while another dsh holds the team, the channel reads it, refuses changes, t
   assert.equal(followed.prefs.theme, 'light')
 
   // The other host exits: the next request takes over and saves.
+  const prior = readFileSync(join(home, 'state.json'))
   rmSync(join(home, 'state.lock'))
+  const takeover = (await call('state', {})).value
+  const afterTakeover = JSON.parse(readFileSync(join(home, 'state.json')))
+  assert.equal(takeover.readOnly, null)
+  const positionsBuild = existsSync(new URL('../src/shared/positions.js', import.meta.url))
+  assert.equal(afterTakeover.revision, followed.revision + (positionsBuild ? 1 : 0))
+  assert.equal(afterTakeover.positions, positionsBuild ? 1 : undefined)
+  if (positionsBuild) {
+    assert.equal(afterTakeover.chiefId, TEAM.mainBotIds[0])
+    assert.deepEqual(readFileSync(join(home, afterTakeover.positionsFrom.source.file)), prior)
+  }
   assert.equal((await call('set-prefs', { theme: 'dark' })).ok, true)
   const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   assert.equal(saved.prefs.theme, 'dark')
-  assert.equal(saved.revision, 9)
+  assert.equal(saved.revision, afterTakeover.revision + 1)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.lock'), 'utf8')).pid, process.pid)
   assert.equal((await call('state', {})).value.readOnly, null)
 })
