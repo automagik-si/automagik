@@ -327,9 +327,10 @@ for (const backend of ['keychain', 'file']) {
     const beforeRevocation = digest(readFileSync(storePath))
     assert.equal((await hostRun.call('secret-update', { name: 'TYPED', scope: [main], store: await hostRun.proof() })).ok, true)
     assert.equal(digest(readFileSync(storePath)) === beforeRevocation, true, 'the revocation is effective from the journal alone')
-    await t.test('the journal withdraws the previously admitted Bot scope', async () => {
-      assert.equal(await hostRun.receives(second, 'TYPED', undefined), true, 'the prior verified name must lose access')
+    await t.test('the journal preserves metadata without withdrawing verified chat admission', async () => {
+      assert.equal(await hostRun.receives(second, 'TYPED', typed), true, 'the prior verified name keeps access in its conversation')
       assert.equal(await hostRun.receives(main, 'TYPED', typed), true)
+      assert.deepEqual(hostRun.rt.secretsView().find(row => row.name === 'TYPED').scope, [main])
     })
     assert.equal((await hostRun.call('secret-delete', { name: 'CONFLICT', store: await hostRun.proof() })).ok, true)
     assert.equal(existsSync(legacyPath), false)
@@ -570,9 +571,10 @@ test('legacy-delete-withheld-until-verified-cleanup', async t => {
   await owner.nameInChat(second, name)
   assert.equal(await owner.receives(main, name, undefined), true)
   assert.equal(await owner.receives(second, name, successor), true)
-  await t.test('verified input preserves the successor’s saved Bot scope', async () => {
+  await t.test('verified input authorizes the successor in each conversation', async () => {
     await owner.nameInChat(main, name)
-    assert.equal(await owner.receives(main, name, undefined), true)
+    assert.equal(await owner.receives(main, name, successor), true)
+    assert.deepEqual(owner.rt.secretsView().find(row => row.name === name).scope, [second])
   })
 
   const legacyOnly = 'LEGACY_ONLY'
@@ -587,7 +589,6 @@ test('legacy-delete-withheld-until-verified-cleanup', async t => {
   assert.equal((await owner.call('secret-delete', { name: legacyOnly, store: await owner.proof() })).ok, true)
 })
 
-// The old session-projection assertions still need the approved migration contract.
 test('settings-metadata-and-conflict-consent', async t => {
   const { home, start } = teamFixture(t)
   const legacyPath = join(home, 'secrets.json')
@@ -602,15 +603,20 @@ test('settings-metadata-and-conflict-consent', async t => {
   const writer = await start(provider('file').service)
   await until(() => !existsSync(legacyPath), 'Session migration finished')
   const operation = async (endpoint, data) => writer.call(endpoint, { ...data, store: await writer.proof() })
-  assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), true)
+  const metadata = () => JSON.parse(readFileSync(storePath, 'utf8')).items[sessionName]
+  assert.equal(metadata().session, sessionId)
+  assert.deepEqual(metadata().scope, [main])
+  assert.equal(await writer.receives(sessionId, sessionName, undefined), true)
   assert.equal((await operation('secret-update', { name: sessionName, purpose: 'Updated purpose' })).ok, true)
-  for (const bot of [main, second]) assert.equal(Object.hasOwn(writer.env(bot), envName(sessionName)), false)
-  assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), true)
-  assert.equal(writer.rt.canUseSecretInSession(sessionName, 'another-fixture-session'), false)
+  assert.equal(metadata().session, sessionId)
+  assert.deepEqual(metadata().scope, [main])
+  for (const bot of [main, second]) assert.equal(await writer.receives(bot, sessionName, undefined), true)
   const next = canary()
   assert.equal((await operation('secret-set', { name: sessionName, value: next })).ok, true)
-  assert.equal(writer.rt.secretValue(sessionName) === next && writer.rt.canUseSecretInSession(sessionName, sessionId), true)
-  assert.equal(Object.hasOwn(writer.env(main), envName(sessionName)), false)
+  assert.equal(writer.rt.secretValue(sessionName) === next, true)
+  assert.equal(metadata().session, sessionId)
+  assert.deepEqual(metadata().scope, [main])
+  assert.equal(await writer.receives(sessionId, sessionName, undefined), true)
 
   await writer.rt.secretEndpoint('secret-set', { name: conflict, value: canary(), scope: [main] })
   const at = JSON.parse(readFileSync(storePath, 'utf8')).items[conflict].updatedAt
@@ -619,46 +625,56 @@ test('settings-metadata-and-conflict-consent', async t => {
   const replacement = canary()
   assert.equal((await operation('secret-set', { name: conflict, value: replacement })).ok, true)
   assert.equal(writer.rt.secretValue(conflict) === replacement, true)
-  assert.equal(writer.rt.canUseSecretInSession(conflict, sessionId), false)
+  assert.equal(await writer.receives(sessionId, conflict, undefined), true)
   for (const bot of [main, second]) assert.equal(Object.hasOwn(writer.env(bot), envName(conflict)), false)
   assert.equal((await operation('secret-update', { name: sessionName, scope: [second] })).ok, true)
-  assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), false)
-  assert.equal(writer.env(second)[envName(sessionName)] === next, true)
+  assert.equal(metadata().session, sessionId)
+  assert.deepEqual(metadata().scope, [second])
+  assert.equal(await writer.receives(second, sessionName, undefined), true)
+  await writer.nameInChat(second, sessionName)
+  assert.equal(await writer.receives(second, sessionName, next), true)
 })
 
-// No direct replacement for releaseSessionSecrets is established here.
 test('restrictive-effects-compose-until-durable', async t => {
   const { home, start } = teamFixture(t)
   const { service } = provider('file')
   const writer = await start(service)
   const name = 'TWO_BOTS'
-  const sessionName = 'WITHDRAW_SESSION'
-  const sessionId = 'fixture-session'
+  const removedName = 'WITHDRAW_KEY'
   const value = canary()
-  await writer.rt.secretEndpoint('secret-set', { name, value, scope: [main, second] })
-  await writer.rt.secretEndpoint('secret-set', { name: sessionName, value: canary(), scope: [] })
-  await writer.rt.bindSessionSecrets([sessionName], sessionId)
-  assert.equal(writer.env(main)[envName(name)] === value && writer.env(second)[envName(name)] === value, true)
-  assert.equal(writer.rt.canUseSecretInSession(sessionName, sessionId), true)
+  const removedValue = canary()
+  await writer.call('secret-set', { name, value, scope: [main, second], store: await writer.proof() })
+  await writer.call('secret-set', { name: removedName, value: removedValue, scope: [], store: await writer.proof() })
+  await writer.nameInChat(main, name + ' ' + removedName)
+  await writer.nameInChat(second, name)
+  assert.equal(await writer.receives(main, name, value), true)
+  assert.equal(await writer.receives(second, name, value), true)
+  assert.equal(await writer.receives(main, removedName, removedValue), true)
   const restore = failFileOp(t, 'renameSync', join(home, 'secret-store-pending.json'), ([, target]) => target)
   const withdrawal = await writer.call('secret-update', { name, scope: [second], store: await writer.proof() })
   assert.equal(withdrawal.ok, false)
   assert.match(withdrawal.error.message, /Not saved; it applies until the app restarts/)
-  await assert.rejects(writer.rt.releaseSessionSecrets([sessionName], sessionId), /Not saved; it applies until the app restarts/)
-  assert.equal(Object.hasOwn(writer.env(main), envName(name)), false)
-  assert.equal(writer.env(second)[envName(name)] === value, true)
-  assert.deepEqual(await writer.rt.sessionSecretNames(sessionId), [])
+  const restoreStore = failFileOp(t, 'renameSync', join(home, 'secret-store.json'), ([, target]) => target)
+  const deletion = await writer.call('secret-delete', { name: removedName, store: await writer.proof() })
+  assert.equal(deletion.ok, false)
+  assert.match(deletion.error.message, /Not saved; it applies until the app restarts/)
+  assert.equal(await writer.receives(main, name, value), true)
+  assert.equal(await writer.receives(second, name, value), true)
+  assert.equal(await writer.rt.canUseSecret(removedName, main, main), false)
+  restoreStore()
   restore()
 
   await writer.rt.forgetBotSecrets(second)
-  assert.equal(Object.hasOwn(writer.env(main), envName(name)), false)
-  assert.equal(Object.hasOwn(writer.env(second), envName(name)), false)
-  assert.deepEqual(await writer.rt.sessionSecretNames(sessionId), [])
+  assert.deepEqual(writer.rt.secretsView().find(row => row.name === name).scope, [])
+  assert.equal(await writer.receives(main, name, value), true)
+  assert.equal(await writer.rt.canUseSecret(removedName, main, main), false)
+  assert.equal((await writer.call('secret-delete', { name: removedName, store: await writer.proof() })).ok, true)
   await writer.close()
   const restarted = await start(service)
-  assert.equal(Object.hasOwn(restarted.env(main), envName(name)), false)
-  assert.equal(Object.hasOwn(restarted.env(second), envName(name)), false)
-  assert.deepEqual(await restarted.rt.sessionSecretNames(sessionId), [])
+  assert.deepEqual(restarted.rt.secretsView().find(row => row.name === name).scope, [])
+  assert.equal(await restarted.receives(main, name, undefined), true)
+  assert.equal(await restarted.receives(second, name, undefined), true)
+  assert.equal(restarted.rt.secretValue(removedName), undefined)
 })
 
 test('update-authenticates-before-provider-reads', async t => {

@@ -7,7 +7,6 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
-import { canUse, canUseInSession } from '../src/host/secrets.js'
 import { copySourceId, createSecretStore, inventoryLegacy, mergeLegacy, STORE_FILE, STORE_IMPORT, STORE_KEY, STORE_PENDING } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -25,7 +24,7 @@ function homes(t) {
   return root
 }
 
-test('grant-preserved', async t => {
+test('legacy metadata preserved', async t => {
   const home = homes(t)
   const store = writable(home)
   const sessionValue = canary(), shellValue = canary()
@@ -37,11 +36,10 @@ test('grant-preserved', async t => {
   const saved = await store.save(store.snapshot(), desired.rows)
   const available = store.view(saved).rows
   assert.equal(available.get(name).value === sessionValue, true)
-  assert.equal(canUseInSession(available.get(name), 'fixture-session'), true)
-  assert.equal(canUseInSession(available.get(name), 'another-fixture-session'), false)
-  assert.equal(canUse(available.get(name), 'first'), false, 'a Session-only secret cannot be projected to any shell')
-  assert.equal(canUse(available.get('BOT_KEY'), 'first') && available.get('BOT_KEY').value === shellValue, true)
-  assert.equal(canUse(available.get('BOT_KEY'), 'second'), false)
+  assert.equal(available.get(name).session, 'fixture-session')
+  assert.deepEqual(available.get(name).scope, ['first'])
+  assert.equal(available.get('BOT_KEY').value === shellValue, true)
+  assert.deepEqual(available.get('BOT_KEY').scope, ['first'])
   assert.equal(fs.readFileSync(join(home, STORE_FILE), 'utf8').includes(sessionValue), false)
 })
 
@@ -59,11 +57,13 @@ test('interrupted-rerun', async t => {
   const conflicting = mergeLegacy(inventoryLegacy([{ name, value: old, scope: ['second'] }]), current.rows, current.unavailable)
   assert.equal(conflicting.unresolved.has(name), true)
   const newerLegacy = mergeLegacy(inventoryLegacy([{ name, value: replacement, scope: ['second'], updatedAt: 1 }]), current.rows, current.unavailable)
-  assert.equal(newerLegacy.rows.get(name).value === replacement && canUse(newerLegacy.rows.get(name), 'second'), true)
+  assert.equal(newerLegacy.rows.get(name).value === replacement, true)
+  assert.deepEqual(newerLegacy.rows.get(name).scope, ['second'])
   const newerStore = await first.save(reviewed, newerLegacy.rows)
   const secondRead = restart.view(newerStore)
   const resolved = mergeLegacy(original, secondRead.rows, secondRead.unavailable)
-  assert.equal(resolved.rows.get(name).value === replacement && !canUse(resolved.rows.get(name), 'first'), true)
+  assert.equal(resolved.rows.get(name).value === replacement, true)
+  assert.deepEqual(resolved.rows.get(name).scope, ['second'])
   const unreliable = inventoryLegacy([{ name, value: old, scope: 'first' }, { name, value: old, scope: [] }])
   assert.equal(unreliable.unresolved.has(name), true)
   assert.equal(unreliable.rows.size, 0)
@@ -79,7 +79,8 @@ test('journal-only-warm-session-and-bot-reader', async t => {
   ]))
   const reader = readOnly(home)
   const warm = reader.view(reader.snapshot()).rows
-  assert.equal(canUseInSession(warm.get(name), sessionId) && canUse(warm.get('BOT_KEY'), 'second'), true)
+  assert.equal(warm.get(name).session, sessionId)
+  assert.deepEqual(warm.get('BOT_KEY').scope, ['first', 'second'])
   const edited = await source.restrict(initial, [
     { name, keyId: initial.doc.keyId, rowId: initial.doc.items[name].rowId, kind: 'session', session: sessionId },
     { name: 'BOT_KEY', keyId: initial.doc.keyId, rowId: initial.doc.items.BOT_KEY.rowId, kind: 'scope', scope: ['first'] },
@@ -88,14 +89,13 @@ test('journal-only-warm-session-and-bot-reader', async t => {
   assert.notEqual(initial.storeRev, edited.storeRev)
   for (const following of [reader, readOnly(home)]) {
     const current = following.view(following.snapshot()).rows
-    assert.equal(canUseInSession(current.get(name), sessionId), false)
-    assert.equal(canUse(current.get(name), 'first'), false)
-    assert.equal(canUse(current.get('BOT_KEY'), 'second'), false)
-    assert.equal(canUse(current.get('BOT_KEY'), 'first'), true)
+    assert.equal(current.get(name).session, undefined)
+    assert.deepEqual(current.get(name).scope, [])
+    assert.deepEqual(current.get('BOT_KEY').scope, ['first'])
   }
   const reconciled = await source.maintain(source.snapshot())
   assert.equal(reconciled.journal.entries.length, 0)
-  assert.equal(canUseInSession(reader.view(reader.snapshot()).rows.get(name), sessionId), false)
+  assert.equal(reader.view(reader.snapshot()).rows.get(name).session, undefined)
 })
 
 test('same-home-recreation-fences-old-request', async t => {
@@ -184,8 +184,8 @@ test('warm-reader-revocation-survives-keychain-restart', async t => {
   ]))
   const warm = reader()
   await warm.acquire(warm.snapshot())
-  assert.equal(canUseInSession(warm.view(warm.snapshot()).rows.get(name), sessionId), true)
-  assert.equal(canUse(warm.view(warm.snapshot()).rows.get('BOT_KEY'), 'second'), true)
+  assert.equal(warm.view(warm.snapshot()).rows.get(name).session, sessionId)
+  assert.deepEqual(warm.view(warm.snapshot()).rows.get('BOT_KEY').scope, ['first', 'second'])
   service.silent = true
   const revoked = await writer.restrict(initial, [
     { name, rowId: initial.doc.items[name].rowId, keyId: initial.doc.keyId, kind: 'session', session: sessionId },
@@ -193,19 +193,18 @@ test('warm-reader-revocation-survives-keychain-restart', async t => {
   ])
   assert.equal(revoked.storeStamp === initial.storeStamp && revoked.keyStamp === initial.keyStamp, true)
   const narrowed = warm.view(warm.snapshot()).rows
-  assert.equal(canUseInSession(narrowed.get(name), sessionId), false)
-  assert.equal(canUse(narrowed.get('BOT_KEY'), 'first'), true)
-  assert.equal(canUse(narrowed.get('BOT_KEY'), 'second'), false)
+  assert.equal(narrowed.get(name).session, undefined)
+  assert.deepEqual(narrowed.get('BOT_KEY').scope, ['first'])
   const restarted = reader()
   await restarted.acquire(restarted.snapshot())
   assert.equal(restarted.view(restarted.snapshot()).rows.size, 0)
   service.silent = false
   await restarted.acquire(restarted.snapshot(), { force: true })
-  assert.equal(canUseInSession(restarted.view(restarted.snapshot()).rows.get(name), sessionId), false)
+  assert.equal(restarted.view(restarted.snapshot()).rows.get(name).session, undefined)
   const reconciled = await writer.maintain(writer.snapshot())
   assert.equal(reconciled.journal.entries.length, 0)
-  assert.equal(canUseInSession(writer.view(reconciled).rows.get(name), sessionId), false)
-  assert.equal(canUse(writer.view(reconciled).rows.get('BOT_KEY'), 'second'), false)
+  assert.equal(writer.view(reconciled).rows.get(name).session, undefined)
+  assert.deepEqual(writer.view(reconciled).rows.get('BOT_KEY').scope, ['first'])
 })
 
 test('keychain-appears-and-pending-key-delete-retries', async t => {
@@ -396,7 +395,8 @@ test('connection-only and mixed stores retain the proper keys on rewrite, promot
   snapshot = await store.writeConnection(snapshot, connection, undefined)
   assert.equal((await store.connection(snapshot, connection)), undefined)
   assert.equal(fake.keys.size, 1)
-  assert.equal(canUse(store.view(snapshot).rows.get(name), 'first') && store.view(snapshot).rows.get(name).value === value, true)
+  assert.equal(store.view(snapshot).rows.get(name).value === value, true)
+  assert.deepEqual(store.view(snapshot).rows.get(name).scope, ['first'])
   assert.equal(fs.readFileSync(join(home, STORE_FILE), 'utf8').includes(credential), false)
 })
 
@@ -452,7 +452,7 @@ for (const backend of ['file', 'keychain']) test('mixed team import strips provi
   const rows = store.view(next).rows
   const digest = text => createHash('sha256').update(text).digest('hex')
   assert.equal(digest(rows.get(name).value), digest(value))
-  assert.equal(canUse(rows.get(name), 'first'), false)
+  assert.deepEqual(rows.get(name).scope, [])
   assert.deepEqual(copied.map(row => digest(rows.get(row.name).value)), copied.map(row => digest(row.value)))
   assert.equal(fs.readFileSync(join(from, STORE_FILE)).equals(sourceBytes), true)
 })

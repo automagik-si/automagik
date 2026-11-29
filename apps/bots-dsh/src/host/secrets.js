@@ -61,15 +61,6 @@ const OP_FIELD_ID = /^(?:[A-Za-z0-9_-]{1,128}\/)?[A-Za-z0-9_-]{1,128}$/
 const AUDIT_LIMIT = 1024 * 1024
 
 export const envName = name => `${ENV_PREFIX}${name}`
-// A secret scoped to one Session (`session`, set by a Session mount, capabilities.js
-// mountCapability) is never a Bot's, whatever its Bot list says.
-export const canUse = (secret, botId) => secret !== undefined && botId !== undefined && secret.session === undefined
-  && (secret.scope === 'all' || (Array.isArray(secret.scope) && secret.scope.includes(botId)))
-export const canUseInSession = (secret, sessionId) => secret !== undefined && typeof sessionId === 'string'
-  && sessionId !== '' && secret.session === sessionId
-// A secret no Bot may use, which a Session mount may scope to its Session.
-const forNoBot = secret => Array.isArray(secret?.scope) && secret.scope.length === 0
-
 // A value below the write floor can only reach the store by hand-editing secrets.json, and
 // nothing can use it safely: the redactor cannot match a 1-3 character value (it sits inside
 // ordinary words), so it would leak wherever it appeared. Such an entry is held instead of
