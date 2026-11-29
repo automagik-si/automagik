@@ -13099,10 +13099,8 @@ function workerReportSummary(contents) {
   }
 }
 
-// A retired worker keeps the plain line. A kept or unconfirmed pane is named before the branch.
 const WORKER_REPORT_OUTCOMES = {
-  retired: "", dirty: " · worktree dirty, pane still open",
-  unconfirmed: " · retirement not confirmed",
+  retiring: ", retiring", dirty: " · kept: worktree dirty",
 };
 
 function workerWakeLine({ worker, state, branch, pr, report, summary }, outcome) {
@@ -13147,37 +13145,38 @@ async function workerReportLead({ row, bindings, pane }, core) {
   return lead.address;
 }
 
-/** The hand-in's one notice, once its outcome is known. A new outcome is new news on a retry. */
-async function tellWorkerReportLead(core, terminal, created, handover, outcome) {
-  const { data, digest, deadline, owner } = handover;
+/** Confirm delivery before applying the hand-in's outcome. */
+async function tellWorkerReportLead(core, terminal, created, row, handover, outcome) {
+  const { data, digest, deadline } = handover;
   try {
     const key = launchKey({ core, terminal, created_ms: created });
-    const rows = workerLedgerRows();
-    const receipt = rows.findLast((entry) => entry.event === "report"
-      && launchKey(entry) === key && entry.report === data.report && entry.digest === digest
-      && entry.state === data.state);
-    const repeated = receipt?.outcome === outcome;
-    if (repeated && receipt.attempted) return "The lead's notice was already attempted.";
-    // The end row closes the launch, so the hand-over carries who started this worker.
+    const receipt = workerLedgerRows().findLast((entry) =>
+      entry.event === "report" && launchKey(entry) === key);
+    const repeated = receipt?.outcome === outcome && receipt.report === data.report
+      && receipt.digest === digest && receipt.state === data.state;
+    if (repeated && receipt.delivered) return null;
+    if (repeated && receipt.attempted) return "The lead's notice could not be confirmed.";
+
     const lead = await freshCoreId() === core ? await workerReportLead(
-      { row: owner, bindings: foldAttach(readAttachFile()), pane: { address: terminal } },
+      { row, bindings: foldAttach(readAttachFile()), pane: { address: terminal } },
       core) : null;
-    const remaining = deadline - Date.now();
-    const attempted = Boolean(lead) && remaining > 0;
-    if (!repeated || attempted) {
-      // Record before attempting delivery. On an ambiguous send outcome, a retry with the
-      // same outcome must not type the same notice again.
-      const record = writeLedgerRow({ event: "report", kind: "worker", terminal, core,
-        created_ms: created, at: new Date().toISOString(), report: data.report, digest,
-        state: data.state, outcome, attempted,
-      });
-      if (!record.error && attempted) {
-        const sent = await hcReal(["send", lead, workerWakeLine(data, outcome), "--json"],
-          { timeout: Math.min(65_000, remaining) });
-        if (sent.code === 0) return null;
+    const attempted = Boolean(lead) && Date.now() < deadline;
+    const report = { event: "report", kind: "worker", terminal, core,
+      created_ms: created, at: new Date().toISOString(), report: data.report, digest,
+      state: data.state, outcome, attempted };
+    // Keep ambiguous attempts deduplicated, but require a confirmed send to retire.
+    if ((!repeated || attempted) && !writeLedgerRow(report).error && attempted) {
+      const sent = await hcReal(["send", lead, workerWakeLine(data, outcome), "--json"],
+        { timeout: Math.min(65_000, workerReportTimeLeft(deadline)) });
+      if (sent.code === 0) {
+        writeLedgerRow({ ...report, delivered: true });
+        return null;
+      }
+      if (["blocked", "not_found"].includes(hcErrorKind(sent))) {
+        writeLedgerRow({ ...report, attempted: false });
       }
     }
-  } catch { /* The report is saved. A failed notice never changes the retirement. */ }
+  } catch { /* The hand-in stays pending if delivery cannot be confirmed. */ }
   return "The lead was not told.";
 }
 
@@ -13225,7 +13224,7 @@ async function prepareWorkerReport(core, address, created, callerToken, proof, r
     const ticket = randomUUID();
     writePrivateStateFile(workerReportReceiptPath(lock), JSON.stringify({
       core, callerToken, proof, ticket, token, path, worktree, state, source, identity, deadline,
-      data, digest, owner: { lead: row.lead, botId: row.botId },
+      data, digest,
     }));
     holdWorkerReportUntil(lock, deadline);
     handedOver = true;
@@ -13509,19 +13508,13 @@ function claimWorkerReport(lock) {
 async function finishWorkerReport(core, terminal, created, lock, handover) {
   const { token, path, worktree, state, source, identity, deadline } = handover;
   const warnings = [];
-  let outcome = "unconfirmed";
-  let failure;
-  try {
-    const { row } = await workerDonePane(core, terminal, created);
-    if (realDir(row.worktree) !== worktree) throw workerDoneRefusal();
-    const listed = await hcTerminals(false);
-    if (!listed) throw new CliError("Couldn't check the worker's helpers.");
-    const children = await readRetirementChildren(terminal, listed, undefined,
-      { workerOf: row.botId, core });
-    const context = await workerDonePane(core, terminal, created);
-    const { pane } = context;
+  const checkedPane = async () => {
+    const { pane } = await workerDonePane(core, terminal, created);
     if (await proveWorkerCaller(core, terminal, created, handover.callerToken, pane)
         !== handover.proof || readText(lock) !== token) throw workerDoneRefusal();
+    return pane;
+  };
+  const cleanWorktree = async () => {
     let status;
     try {
       await checkWorkerReportStatus(worktree, state, async (args, cwd) => {
@@ -13530,7 +13523,28 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
       });
     } catch (error) {
       if (!status) throw error;
-      outcome = "dirty";
+      return false;
+    }
+    return true;
+  };
+  try {
+    const { row } = await workerDonePane(core, terminal, created);
+    if (realDir(row.worktree) !== worktree) throw workerDoneRefusal();
+    const listed = await hcTerminals(false);
+    if (!listed) throw new CliError("Couldn't check the worker's helpers.");
+    const children = await readRetirementChildren(terminal, listed, undefined,
+      { workerOf: row.botId, core });
+    await checkedPane();
+    const clean = await cleanWorktree();
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    const notice = await tellWorkerReportLead(core, terminal, created, row, handover,
+      clean ? "retiring" : "dirty");
+    if (notice) throw new CliError(`The hand-in is pending. ${notice}`);
+
+    // Delivery can take time. Keep the pane and worktree checks next to retirement.
+    if (!clean) throw new CliError("The worktree became dirty. The pane is still open.");
+    const pane = await checkedPane();
+    if (!await cleanWorktree()) {
       throw new CliError("The worktree became dirty. The pane is still open.");
     }
     if (readText(lock) !== token) throw workerDoneRefusal();
@@ -13540,22 +13554,13 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
     if (killed.code !== 0) {
       throw new Error(`Couldn't end ${terminal}. Ask its bot to run am worker kill ${terminal}.`);
     }
-    outcome = "retired";
     if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
       const current = lstatSync(source, { throwIfNoEntry: false });
       if (current && reportFileIdentity(current) === identity) unlinkSync(source);
     }
-  } catch (error) {
-    failure = error;
-  }
-  try {
-    const notice = await tellWorkerReportLead(core, terminal, created, handover, outcome);
-    if (failure) {
-      throw new CliError(
-        `Report saved at ${path}. ${failure.message}${notice ? ` ${notice}` : ""}`);
-    }
-    if (notice) warnings.push(`${notice} Report saved at ${path}.`);
     return { warnings };
+  } catch (error) {
+    throw new CliError(`Report saved at ${path}. ${error.message}`);
   } finally {
     dropLock(lock, token);
   }
@@ -13628,6 +13633,10 @@ async function startWorkerReportWatcher(core, terminal, created, callerToken, lo
       }
       await sleep(Math.min(25, workerReportTimeLeft(deadline)));
     }
+  } catch (error) {
+    if (Date.now() < deadline) throw error;
+    throw new Error(
+      `Report saved at ${handover.path}. The hand-in is pending. The worker report hand-in timed out.`);
   } finally {
     if (fd !== undefined) {
       closeSync(fd);
