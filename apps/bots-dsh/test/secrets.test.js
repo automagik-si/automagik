@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -1687,4 +1689,132 @@ test('actual tool executor composes redaction and the position guard without exp
   assert.equal(serialized.includes(value), false)
   assert.equal(serialized.includes('[secret:DEMO_TOKEN]'), true)
   assert.equal(serialized.includes('kept'), true)
+})
+
+test('secrets written on disk redact synchronously on install before ctx.effect fires', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const earlyVal = fresh()
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  writeFileSync(join(home, 'secrets.json'), JSON.stringify({
+    version: 1,
+    secrets: [{ name: 'EARLY_TOKEN', value: earlyVal, purpose: 'early', scope: 'all', requestedBy: null, createdAt: 1, updatedAt: 1 }],
+  }))
+
+  const ctx = fakeContext()
+  // Defer/disable ctx.effect so the background loadSecrets() effect never runs.
+  ctx.effect = () => {}
+  const listeners = {}
+  const on = ctx.on
+  ctx.on = (name, listener, options) => {
+    ;(listeners[name] ??= []).push(listener)
+    return on(name, listener, options)
+  }
+  ctx.sessionController = { resolveAgent: async () => ({ agent: { session: {}, followup() {} } }) }
+  ctx.sessions = { flush: async () => {} }
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
+
+  apply(ctx, { home })
+  const earlyRt = ctx.provided.get('omniTeam')
+
+  assert.equal(earlyRt.redactSecrets(`prefix ${earlyVal} suffix`), 'prefix [secret:EARLY_TOKEN] suffix')
+  assert.equal(earlyRt.redactSecretsAnywhere(`x${earlyVal}y`), 'x[secret:EARLY_TOKEN]y')
+  const fields = earlyRt.redactModelFields({
+    messages: [{ role: 'user', content: [{ type: 'text', text: earlyVal }] }],
+    system: `sys ${earlyVal}`,
+  })
+  assert.equal(fields.messages[0].content[0].text, '[secret:EARLY_TOKEN]')
+  assert.equal(fields.system, 'sys [secret:EARLY_TOKEN]')
+
+  const execute = listeners['tools/execute'].find(listener => listener.name === 'redactToolResult')
+  const errObj = new Error(`boom ${earlyVal}`)
+  const nullProto = Object.assign(Object.create(null), { key: earlyVal })
+  const toolOut = await execute({}, async () => ({
+    isError: false,
+    content: [{ type: 'text', text: earlyVal }],
+    meta: { error: errObj, bag: nullProto },
+    additionalContexts: [{ role: 'user', content: [{ type: 'text', text: earlyVal }] }],
+  }))
+  assert.equal(toolOut.content[0].text, '[secret:EARLY_TOKEN]')
+  assert.equal(toolOut.additionalContexts[0].content[0].text, '[secret:EARLY_TOKEN]')
+  assert.equal(toolOut.meta.error.message, 'boom [secret:EARLY_TOKEN]')
+  assert.equal(Object.getPrototypeOf(toolOut.meta.bag), null)
+  assert.equal(toolOut.meta.bag.key, '[secret:EARLY_TOKEN]')
+
+  t.mock.method(console, 'error', () => {})
+  earlyRt.warn('early diagnostic %s', earlyVal)
+  const diagEntries = await earlyRt.diagnostics.entries()
+  assert.equal(diagEntries.length, 1)
+  assert.equal(diagEntries[0].text.includes(earlyVal), false)
+  assert.match(diagEntries[0].text, /\[secret:EARLY_TOKEN\]/)
+})
+
+test('failed persist or rt.save rolls back in-memory secrets and request state without notifying Bots or activating redaction', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const value = fresh()
+  const asked = await bench.tool('request_secret', { name: 'ROLLBACK_TOKEN', purpose: 'rollback test' }, 'b2')
+  assert.equal(asked.concluded, true)
+  const [request] = (await bench.view()).secretRequests.b2
+  assert.equal(request.status, 'pending')
+
+  const originalWrite = fsp.writeFile
+  let failSecretsWrite = true
+  fsp.writeFile = async (target, ...args) => {
+    if (failSecretsWrite && String(target).includes('secrets.json')) {
+      throw Object.assign(new Error('disk write refused'), { code: 'EACCES' })
+    }
+    return originalWrite(target, ...args)
+  }
+  syncBuiltinESMExports()
+  t.after(() => { fsp.writeFile = originalWrite; syncBuiltinESMExports() })
+
+  const deliveredBefore = bench.delivered.length
+  const failedSet = await bench.call('secret-set', { requestId: request.id, value })
+  assert.equal(failedSet.ok, false)
+  assert.equal(bench.delivered.length, deliveredBefore, 'Bot must not be notified on failed persist')
+  assert.equal(rt.redactSecrets(value), value, 'redactor must not activate on failed persist')
+  assert.equal(rt.secretStored('ROLLBACK_TOKEN'), false)
+  assert.deepEqual((await bench.view()).secrets, [])
+  assert.equal((await bench.view()).secretRequests.b2[0].status, 'pending')
+
+  // Retry succeeds once disk is writable again.
+  failSecretsWrite = false
+  const okSet = await bench.call('secret-set', { requestId: request.id, value, scope: 'bot' })
+  assert.equal(okSet.ok, true, JSON.stringify(okSet.error))
+  assert.equal(rt.secretStored('ROLLBACK_TOKEN'), true)
+  assert.equal((await bench.view()).secretRequests.b2[0].status, 'saved')
+
+  // secret-allow failure on save rolls back scope & request status.
+  const askedAllow = await bench.tool('request_secret', { name: 'ROLLBACK_TOKEN', purpose: 'allow test' }, 'c3')
+  assert.equal(askedAllow.concluded, true)
+  const allowReq = (await bench.view()).secretRequests.c3[0]
+  assert.equal(allowReq.status, 'pending')
+
+  const originalSave = rt.save
+  let failStateSave = true
+  rt.save = async (...args) => {
+    if (failStateSave) throw Object.assign(new Error('state write refused'), { code: 'EACCES' })
+    return originalSave(...args)
+  }
+  t.after(() => { rt.save = originalSave })
+
+  const deliveredBeforeAllow = bench.delivered.length
+  const failedAllow = await bench.call('secret-allow', { requestId: allowReq.id })
+  assert.equal(failedAllow.ok, false)
+  assert.equal(bench.delivered.length, deliveredBeforeAllow)
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2'])
+  assert.equal(rt.state.secretRequests.c3[0].status, 'pending')
+
+  // secret-update failure rolls back scope and purpose.
+  const failedUpdate = await bench.call('secret-update', { name: 'ROLLBACK_TOKEN', scope: 'all', purpose: 'changed' })
+  assert.equal(failedUpdate.ok, false)
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2'])
+  assert.equal(rt.secretsView()[0].purpose, 'rollback test')
+
+  // secret-delete failure rolls back deleted secret.
+  const failedDelete = await bench.call('secret-delete', { name: 'ROLLBACK_TOKEN' })
+  assert.equal(failedDelete.ok, false)
+  assert.equal(rt.secretStored('ROLLBACK_TOKEN'), true)
+  assert.equal(rt.secretsView().length, 1)
 })

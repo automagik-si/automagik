@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserAddress, createBotBrowsers, PREVIEW_SCRIPT, READ_PAGE_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
+import { browserAddress, blockedAddress, createBotBrowsers, PREVIEW_SCRIPT, READ_PAGE_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
 import { migrateStorage, STORAGE } from '../src/client/storage.js'
 
 function createSource(initial) {
@@ -438,4 +438,44 @@ test('browserAddress opens hosts over https, local addresses over http, and sear
 
 test('the page reader is one valid expression', () => {
   assert.doesNotThrow(() => new Function(`return ${READ_PAGE_SCRIPT}`))
+})
+
+test('blockedAddress blocks normalized metadata variants, subframes, and redirects', async () => {
+  const blocked = [
+    'http://169.254.169.254/latest/meta-data/',
+    'http://169.254.0.1/',
+    'http://[::ffff:169.254.169.254]/latest/meta-data/',
+    'http://[::ffff:a9fe:a9fe]/latest/meta-data/',
+    'http://[0:0:0:0:0:ffff:a9fe:a9fe]/latest/meta-data/',
+    'http://100.100.100.200/latest/meta-data/',
+    'http://[::ffff:100.100.100.200]/',
+    'http://[fd00:ec2::254]/latest/meta-data/',
+    'http://[fe80::1]/',
+    'http://[fc00::1]/',
+    'http://metadata.google.internal./computeMetadata/v1/',
+    'http://metadata.goog/computeMetadata/v1/',
+    'http://instance-data/',
+  ]
+  for (const url of blocked) {
+    assert.equal(blockedAddress(url), true, `blockedAddress must block ${url}`)
+  }
+  assert.equal(blockedAddress('https://example.com/'), false)
+  assert.equal(blockedAddress('http://127.0.0.1:8080/'), false)
+  assert.equal(blockedAddress('http://192.168.1.8/'), false)
+
+  const desktop = fakeDesktop()
+  const browsers = createBotBrowsers({ bridge: desktop.bridge, createSource, storage: desktop.storage, document: desktop.doc })
+  const tab = browsers.openTab('a')
+  await browsers.show(tab, BOX)
+  const [view] = desktop.created
+  view.stopped = false
+  view.emit('did-start-navigation', { isMainFrame: false, url: 'http://169.254.169.254/latest/meta-data/' })
+  assert.equal(view.stopped, true)
+  assert.match(browsers.pages.getSnapshot()[tab].error, /metadata/)
+
+  view.stopped = false
+  await browsers.navigate(tab, 'https://example.com/')
+  view.emit('did-redirect-navigation', { isMainFrame: true, url: 'http://[::ffff:169.254.169.254]/latest/' })
+  assert.equal(view.stopped, true)
+  assert.match(browsers.pages.getSnapshot()[tab].error, /metadata/)
 })

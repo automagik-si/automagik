@@ -489,3 +489,35 @@ test('an adopt refusal reaches the toast and the browser errors with its code an
   ])
   clearClientErrors()
 })
+
+test('diagnostics.clear rejects in read-only mode and on write failure without dropping entries, and diagnostics-clear is not in READS', async t => {
+  const source = readFileSync(new URL('../src/host/channel.js', import.meta.url), 'utf8')
+  const reads = source.match(/const READS = new Set\(\[([^\]]+)\]\)/)[1]
+  assert.equal(reads.includes("'diagnostics-clear'"), false)
+
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  let readOnlyReason
+  const rt = host(home, { readOnly: () => readOnlyReason })
+  rt.noteFailure({ text: 'must stay on failure' })
+
+  readOnlyReason = 'The Bot team is open in another dsh.'
+  await assert.rejects(rt.diagnostics.clear(), /another dsh/)
+  assert.equal((await rt.diagnostics.entries()).length, 1)
+
+  readOnlyReason = undefined
+  const originalWrite = fsp.writeFile
+  fsp.writeFile = async (target, ...args) => {
+    if (String(target).endsWith('diagnostics.jsonl')) throw Object.assign(new Error('read-only disk'), { code: 'EACCES' })
+    return originalWrite(target, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(rt.diagnostics.clear(), /EACCES|read-only disk/)
+  } finally {
+    fsp.writeFile = originalWrite
+    syncBuiltinESMExports()
+  }
+  assert.equal((await rt.diagnostics.entries()).length, 1)
+})

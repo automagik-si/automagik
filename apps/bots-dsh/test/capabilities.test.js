@@ -692,3 +692,128 @@ test('capabilitySave rechecks chief authority after an async HTTP probe', async 
   )
   assert.equal(rt.state.capabilities.items['raced-cap'].kind, 'skill')
 })
+
+test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe, and drops on orphan delete', async t => {
+  const env = await setup({
+    secret: { name: 'TOKEN', value: 'fake-secret-value', purpose: '', scope: ['chief', 'worker'], requestedBy: null, createdAt: 1, updatedAt: 1 },
+    beforeLoad: ({ ctx }) => { ctx.workspaceRegistry = { archiveSession: async () => {} } },
+  })
+  t.after(() => env.dispose())
+  const { ctx, rt, mounts, skills } = env
+  const fetched = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    fetched.push({ url: String(url), init })
+    return new Response('{"jsonrpc":"2.0","id":1,"result":{}}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const saved = await rt.capabilitySave({
+    name: 'remote-api',
+    kind: 'mcp',
+    description: 'Remote',
+    transport: 'streamable-http',
+    url: 'https://example.test/mcp',
+    headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' },
+  }, { botId: 'chief' })
+  assert.equal(fetched.length, 0, 'Bot save must not probe pre-approval')
+  assert.equal(saved.approved, false)
+  assert.equal(saved.verification?.status, 'unverified')
+
+  await rt.changeCapabilityAttachment('attach', { name: 'remote-api' }, 'chief')
+  const chief = testAgent('chief', mounts, skills)
+  ctx.emit('agent/created', { agent: chief })
+  await rt.scheduleCapabilitiesReconcile()
+  assert.equal(mounts.some(mount => mount.config?.serverName === 'remote-api'), false)
+  assert.equal(rt.capabilityStatusesView().chief['remote-api'].state, 'needs-approval')
+
+  const listed = await rt.teamTools.find(d => d.name === 'list_capabilities').execute({}, { agent: { id: 'chief' } })
+  assert.match(listed, /remote-api \(mcp\); needs user approval/)
+  const attachMsg = await rt.teamTools.find(d => d.name === 'attach_capability').execute({ name: 'remote-api' }, { agent: { id: 'chief' } })
+  assert.match(attachMsg, /The user must allow remote-api before it can work/)
+
+  const approved = await rt.capabilityEndpoint('capability-approve', { name: 'remote-api' })
+  assert.equal(approved.approved, true)
+  assert.equal(approved.verification?.status, 'verified')
+  assert.equal(fetched.length, 1)
+  assert.equal(fetched[0].init.headers.Authorization, 'Bearer fake-secret-value')
+  await rt.scheduleCapabilitiesReconcile()
+  assert.equal(rt.capabilityStatusesView().chief['remote-api'].state, 'ready')
+  assert.equal(mounts.some(mount => mount.config?.serverName === 'remote-api'), true)
+
+  const descOnly = await rt.capabilitySave({
+    name: 'remote-api',
+    kind: 'mcp',
+    description: 'Updated description',
+    transport: 'streamable-http',
+    url: 'https://example.test/mcp',
+    headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' },
+  }, { botId: 'chief' })
+  assert.equal(descOnly.approved, true)
+
+  const urlChanged = await rt.capabilitySave({
+    name: 'remote-api',
+    kind: 'mcp',
+    description: 'Changed url',
+    transport: 'streamable-http',
+    url: 'https://other.example.test/mcp',
+    headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' },
+  }, { botId: 'chief' })
+  assert.equal(urlChanged.approved, false)
+  assert.equal(fetched.length, 2, 'changing url resets approved to false without probing')
+
+  await rt.capabilitySave({
+    name: 'worker-http',
+    kind: 'mcp',
+    description: 'Orphan',
+    transport: 'streamable-http',
+    url: 'https://example.test/worker-mcp',
+    headers: {},
+  }, { botId: 'worker' })
+  await rt.changeCapabilityAttachment('attach', { name: 'worker-http' }, 'worker')
+  await rt.deleteBot('worker')
+  assert.equal(rt.state.capabilities.items['worker-http'], undefined)
+})
+
+test('Bot-submitted streamable-http MCP blocks loopback, private, link-local, metadata, and DNS-resolved private URLs', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { rt } = env
+  let fetched = 0
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => { fetched += 1; return new Response('{}', { status: 200 }) }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const blockedUrls = [
+    'http://127.0.0.1:8080/mcp',
+    'http://10.0.0.1/mcp',
+    'http://172.16.0.1/mcp',
+    'http://192.168.1.1/mcp',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://100.64.0.1/mcp',
+    'http://100.100.100.200/mcp',
+    'http://[::1]:8080/mcp',
+    'http://[fc00::1]/mcp',
+    'http://[fe80::1]/mcp',
+    'http://[fd00:ec2::254]/mcp',
+    'http://[::ffff:169.254.169.254]/mcp',
+    'http://metadata.google.internal/mcp',
+    'http://metadata.goog/mcp',
+    'http://service.local/mcp',
+    'http://service.internal/mcp',
+  ]
+  for (const url of blockedUrls) {
+    await assert.rejects(
+      rt.capabilitySave({ name: 'ssrf-test', kind: 'mcp', description: '', transport: 'streamable-http', url, headers: {} }, { botId: 'chief' }),
+      /not allowed|private|local|metadata|refus/i,
+      `expected rejection for ${url}`,
+    )
+  }
+
+  rt.dnsLookup = async () => [{ address: '169.254.169.254', family: 4 }]
+  await assert.rejects(
+    rt.capabilitySave({ name: 'dns-rebind', kind: 'mcp', description: '', transport: 'streamable-http', url: 'https://public.example.com/mcp', headers: {} }, { botId: 'chief' }),
+    /not allowed|private|local|metadata|refus/i,
+  )
+  assert.equal(fetched, 0)
+})

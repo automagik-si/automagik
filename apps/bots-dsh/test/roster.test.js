@@ -3072,3 +3072,50 @@ test('duplicate numeric members require manual correction during marked chief re
   assert.equal((await reopened.call('set-chief', { id: 'a' })).ok, true)
   assert.equal(rt.chiefOf(), 'a')
 })
+
+test('deleteBot and deleteRoom reject upfront in read-only mode without archiving memory or mutating state', async t => {
+  const h = start({
+    ...OLD_TEAM,
+    mainBotIds: ['m1'],
+    rooms: { r1: { id: 'r1', name: 'Ops', named: true, members: ['m1', 'w2'], admin: 'm1', mode: 'everyone', sessions: { w2: 'g-w2' } } },
+  })
+  t.after(h.stop)
+  await rt.load()
+  await rt.save()
+  const path = join(h.home, 'state.json')
+  const beforeDisk = readFileSync(path)
+  let botArchived = 0
+  let groupArchived = 0
+  let groupDropped = 0
+  let tasksReapplied = 0
+  const archiveBotMemory = rt.archiveBotMemory
+  const archiveGroupMemory = rt.archiveGroupMemory
+  const dropGroupSession = rt.dropGroupSession
+  const reapplyTasks = rt.reapplyTasks
+  rt.archiveBotMemory = (...args) => { botArchived += 1; return archiveBotMemory(...args) }
+  rt.archiveGroupMemory = (...args) => { groupArchived += 1; return archiveGroupMemory(...args) }
+  rt.dropGroupSession = (...args) => { groupDropped += 1; return dropGroupSession(...args) }
+  rt.reapplyTasks = (...args) => { tasksReapplied += 1; return reapplyTasks(...args) }
+  rt.readOnly = () => 'The Bot team is open in another dsh.'
+
+  await assert.rejects(rt.deleteBot('w2'), /another dsh/)
+  await assert.rejects(rt.deleteRoom('r1'), /another dsh/)
+  assert.equal(botArchived, 0)
+  assert.equal(groupArchived, 0)
+  assert.equal(groupDropped, 0)
+  assert.equal(tasksReapplied, 0)
+  assert.ok(rt.botOf('w2'))
+  assert.ok(rt.roomOf('r1'))
+  assert.deepEqual(rt.roomOf('r1').members, ['m1', 'w2'])
+  assert.equal(rt.roomOf('r1').sessions.w2, 'g-w2')
+  assert.deepEqual(readFileSync(path), beforeDisk)
+
+  // Calling archiveGroupMemory directly while read-only also must not clear news.
+  const remember = rt.teamTools.find(tool => tool.name === 'remember')
+  rt.readOnly = () => undefined
+  await remember.execute({ text: 'keep this group memory', scope: 'group' }, { agent: { id: 'g-w2', session: { id: 'g-w2' } } })
+  assert.ok(rt.memoryNews().r1, 'expected group memory news before read-only archive')
+  rt.readOnly = () => 'The Bot team is open in another dsh.'
+  await archiveGroupMemory(rt.roomOf('r1'))
+  assert.ok(rt.memoryNews().r1, 'archiveGroupMemory in read-only mode must not clear group news')
+})
