@@ -1,3 +1,4 @@
+import { installFakeShellExecutable } from './fixtures/named-vault-use.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -364,6 +365,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
   }
   const services = { shellEnv, secretSources: {}, shell: { execute() {} }, subprocess: { spawn() {} } }
   const ctx = fakeContext({ services })
+  installFakeShellExecutable(ctx)
   ctx.inject = (names, mount) => {
     if (Array.isArray(names) && names.every(name => Object.hasOwn(services, name))) mount({ ...services, get: ctx.get, effect: ctx.effect })
   }

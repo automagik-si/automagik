@@ -1,3 +1,4 @@
+import { installFakeShellExecutable } from './fixtures/named-vault-use.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -174,6 +175,7 @@ for (const provider of ['bitwarden', 'bitwarden-secrets']) {
       shellEnv: { register(entry) { shellEnv = entry; return () => {} } },
     }
     const ctx = fakeContext({ services })
+    installFakeShellExecutable(ctx)
     ctx.inject = (names, mount) => {
       if (Array.isArray(names) && names.every(name => Object.hasOwn(services, name))) {
         mount({ ...services, get: ctx.get, effect: ctx.effect })

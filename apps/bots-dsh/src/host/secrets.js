@@ -3125,11 +3125,11 @@ export function install(rt) {
     },
   }))
 
-  ctx.on('tools/execute', async function prepareNamedShell(exec, next) {
+  async function prepareNamedShell(exec, next) {
     if (!shellTool(exec.name) || typeof exec.arguments?.command !== 'string') return next()
-    // The DSH execute waterfall runs before its final tool lookup. When the caller
-    // supplied an admitted set, do not read a key for a shell that set excludes.
-    const shellAdmitted = () => exec.toolSet === undefined || exec.toolSet.view(exec.agent).has(exec.name)
+    // The execute waterfall runs before DSH's final tool lookup. Use the same
+    // lookup to avoid reading a key for a command its tool scope cannot run.
+    const shellAdmitted = () => ctx.tools?.executable?.(exec.name, exec.agent, exec.toolSet) !== undefined
     if (!shellAdmitted()) return next()
     const command = exec.arguments.command
     const nested = nestedCalls.getStore()
@@ -3204,7 +3204,7 @@ export function install(rt) {
       entries.length = 0
       bindings.length = 0
     }
-  }, { prepend: true })
+  }
 
   function resolveEnv(exec) {
     const frame = shellCalls.getStore()
@@ -3237,6 +3237,9 @@ export function install(rt) {
       }
     }
   })
+
+  // Earlier execute listeners keep their normal policy and folder checks before prefetch.
+  ctx.on('tools/execute', prepareNamedShell)
 
   // Anything that still carries a value (the user pasted it, an earlier part kept it)
   // is replaced before the request leaves. `next` cannot take new options, so the

@@ -1,3 +1,4 @@
+import { installFakeShellExecutable } from './fixtures/named-vault-use.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fsSync, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -89,6 +90,7 @@ async function host(home, service, window, { lifecycle = false, observeRuntime, 
     shellEnv: { register(entry) { shellEnv = entry; return () => { shellEnv = undefined } } },
   }
   const ctx = fakeContext({ services: serviceSet })
+  installFakeShellExecutable(ctx)
   let attachVault, detachVault
   ctx.inject = (names, attach) => {
     if (!Array.isArray(names)) return

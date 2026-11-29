@@ -9,10 +9,17 @@ const digest = value => createHash('sha256').update(value).digest('hex')
 export const needsName = /Ask the person in the chat to send the key's name/
 export const managerRefusal = /I can't use .*: its password manager is off\./
 
+export function installFakeShellExecutable(ctx) {
+  const shell = new Map(['bash', 'pwsh'].map(name => [name, { name }]))
+  ctx.tools.executable = (name, agent, toolSet) => toolSet === undefined
+    ? shell.get(name) : toolSet.view(agent).get(name)
+}
+
 // Exercise named admission, assembly of the shell environment, audit and result
 // masking while replacing execution of the command itself with an echo.
 export function namedVaultUse(ctx, { id, cwd, name, value }) {
   let shellEnv
+  installFakeShellExecutable(ctx)
   const services = {
     shell: { execute() {} },
     subprocess: { spawn() {} },
