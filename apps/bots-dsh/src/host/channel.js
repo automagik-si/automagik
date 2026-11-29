@@ -135,11 +135,12 @@ export function install(rt) {
     const { reviewTrack, ...view } = publicBot(bot)
     return ok(view)
   }
-  const fail = (message, code = 'bot/error', reason) => ({
+  const fail = (message, code = 'bot/error', reason, endpoint) => ({
     ok: false,
     error: { code, message, details: {},
       ...(isGuardGroupRefusal({ code, reason })
-        || (code === 'bot/refused' && ['needs-new-conversation', 'reply-running', ROLES_OFF_REASON].includes(reason))
+        || (code === 'bot/refused' && (['needs-new-conversation', 'reply-running', ROLES_OFF_REASON].includes(reason)
+          || endpoint === 'vault-login' && reason === 'code'))
         ? { reason } : {}) },
   })
   // Keep native holds and releases for one Bot in order across all browser controls.
@@ -1576,7 +1577,7 @@ export function install(rt) {
       // or `memory/` code (memory writes `memory/*`). Any other error may be a
       // provider's, carrying its request or endpoint text, or a file system's, carrying
       // a path: neither the log nor the reply says its message, only its kind.
-      if (code !== 'bot/internal' && exposition(error) !== undefined) return fail(error.message, code, error.reason)
+      if (code !== 'bot/internal' && exposition(error) !== undefined) return fail(error.message, code, error.reason, endpoint)
       if (VAULT.has(endpoint)) return fail('The vault did not answer.', 'bot/internal')
       const kind = errorKind(error)
       rt.noteFailure({ source: 'api', text: `${endpoint}: ${kind}`, code: kind, stack: error?.stack })

@@ -1,0 +1,460 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
+import { initProfile } from '@deepseek-ai/dsh-app-boot'
+import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
+import { apply } from '../index.js'
+import { STORE_FILE } from '../src/host/secret-store.js'
+import { completed, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
+import { fakeContext } from './fake-ctx.js'
+import { renderVaultSettings, visit } from './fixtures/vault-settings-render.mjs'
+
+const vault = '@automagik/vault-dsh'
+const bitwarden = '@automagik/vault-bitwarden-dsh'
+const bws = '@automagik/vault-bitwarden-secrets-dsh'
+const names = [vault, bitwarden, bws]
+const members = [
+  { pkg: vault, row: 'vault-dsh', title: 'Vault' },
+  { pkg: bitwarden, row: 'vault-bitwarden', title: 'Bitwarden' },
+  { pkg: bws, row: 'vault-bitwarden-secrets', title: 'Bitwarden Secrets Manager' },
+]
+const apps = resolve(import.meta.dirname, '../..')
+const manifestOf = file => JSON.parse(readFileSync(file, 'utf8'))
+const json = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + '\n')
+const harness = process.env.DSH_HARNESS ?? resolve(import.meta.dirname, '../dev/harness')
+const fixtureHook = Symbol.for('automagik.test.vault-provider-io')
+
+async function until(check, message) {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return
+    await delay(10)
+  }
+  assert.fail(message)
+}
+
+async function setup(t, { live = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'provider-cards-'))
+  const profileName = 'provider-cards'
+  const home = join(root, 'dsh')
+  const profile = join(home, 'profiles', profileName)
+  const packageFile = join(profile, 'package.json')
+  const appHome = join(root, 'app')
+  const packages = join(profile, 'node_modules')
+  const previous = { DSH_HOME: process.env.DSH_HOME, AUTOMAGIK_HOME: process.env.AUTOMAGIK_HOME }
+  Object.assign(process.env, { DSH_HOME: home, AUTOMAGIK_HOME: appHome })
+  let ctx, hook
+  t.after(async () => {
+    await ctx?.fiber.dispose()
+    hook?.deregister()
+    delete globalThis[fixtureHook]
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
+  const desktop = manifestOf(join(apps, 'desktop/profile/package.json'))
+  initProfile(profile, [])
+  const initial = manifestOf(packageFile)
+  const archives = new Map()
+  const vendor = join(profile, 'vendor')
+  mkdirSync(vendor)
+  const offline = { ...process.env, CI: '1', npm_config_offline: 'true', COREPACK_ENABLE_NETWORK: '0' }
+  const pnpmEnvironment = { ...offline, npm_config_store_dir: join(root, 'pnpm-store') }
+  const pack = pkg => {
+    if (!archives.has(pkg)) {
+      const cmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+      const [answer] = JSON.parse(execFileSync(cmd, ['pack', '--json', '--offline', '--ignore-scripts', '--pack-destination', vendor], {
+        cwd: join(apps, basename(pkg)), env: offline, encoding: 'utf8', timeout: 30000,
+      }))
+      assert.equal(answer.name, pkg)
+      archives.set(pkg, join(vendor, answer.filename))
+    }
+    return archives.get(pkg)
+  }
+  json(packageFile, {
+    ...initial,
+    dependencies: Object.fromEntries(names.filter(name => Object.hasOwn(desktop.dependencies, name))
+      .map(name => [name, 'file:vendor/' + basename(pack(name))])),
+    dsh: { profile: { bundles: desktop.dsh.profile.bundles.filter(name => names.includes(name)) } },
+  })
+  const dshBin = join(harness, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+  execFileSync(process.execPath, [dshBin, 'plugin', '--profile', profileName, 'install', '--prod', '--ignore-scripts'],
+    { cwd: profile, env: pnpmEnvironment, encoding: 'utf8', timeout: 30000 })
+  const lock = readFileSync(join(profile, 'pnpm-lock.yaml'), 'utf8')
+  for (const [pkg, archive] of archives) {
+    assert.equal(manifestOf(join(packages, pkg, 'package.json')).name, pkg)
+    assert.ok(lock.includes('file:vendor/' + basename(archive)))
+    assert.equal(realpathSync(join(packages, pkg)), join(packages, pkg))
+  }
+  const vaultManifest = join(vault, 'package.json')
+  assert.deepEqual(readdirSync(packages, { recursive: true }).filter(file => file.endsWith(vaultManifest)), [vaultManifest])
+  writeFileSync(join(profile, 'cordis.patch.yml'), `- insert:
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+${live ? `    - id: hmr
+      name: '@deepseek-ai/dsh-hmr'
+      config: {root: []}
+` : ''}    - id: plugin-manager
+      name: '@deepseek-ai/dsh-plugin-manager'
+      config: {registry: 'https://registry.fixture.invalid/', fallbackRegistries: [], idleTimeoutMs: 3000, lockWaitMs: 3000}
+`)
+  const requests = []
+  const downloads = []
+  const packageLog = join(root, 'package-operations.jsonl')
+  const driver = join(root, 'offline-pnpm.cjs')
+  writeFileSync(driver, [
+    "const { spawnSync } = require('node:child_process')",
+    "const { appendFileSync } = require('node:fs')",
+    "const args = process.argv.slice(2)",
+    "if (!['add', 'remove'].includes(args[0])) process.exit(77)",
+    "if (args[0] === 'add' && !args[1]?.startsWith('file:')) process.exit(77)",
+    "appendFileSync(" + JSON.stringify(packageLog) + ", JSON.stringify(args.slice(0, 2)) + '\\n')",
+    "const child = spawnSync('pnpm', args, { stdio: 'inherit' })",
+    "process.exit(child.status ?? 1)",
+  ].join('\n'))
+  const providerLoads = []
+  const cliCalls = []
+  let checkInstall = async () => undefined
+  const userId = randomUUID()
+  const password = randomBytes(16).toString('hex')
+  const sessionToken = randomBytes(32).toString('base64')
+  const items = [
+    { id: randomUUID(), name: 'Copied Key', value: randomBytes(24).toString('hex') },
+    { id: randomUUID(), name: 'Copied Key', value: randomBytes(24).toString('hex') },
+    { id: randomUUID(), name: '!!!', value: randomBytes(24).toString('hex') },
+  ]
+  const bwItem = ({ id, name, value }) => ({ id, name, type: 1, login: { password: value } })
+  const bwResponse = data => completed(0, JSON.stringify({ success: true, data }))
+  const keychain = memoryKeychain()
+  keychain.present = async id => ({ ok: true, present: keychain.entries.has(id) })
+  const supplied = {
+    keychain,
+    async ensure(id) {
+      requests.push(id)
+      const failure = await checkInstall(id)
+      if (failure !== undefined) return failure
+      const dir = join(appHome, id)
+      const receipt = join(dir, '.installed')
+      mkdirSync(dir, { recursive: true })
+      if (!existsSync(receipt)) {
+        downloads.push(id)
+        writeFileSync(receipt, 'fixture receipt\n')
+      }
+      return { ok: true, launch: { file: join(dir, id), prefix: [] } }
+    },
+    async sweep() {},
+    async run(args, options) {
+      cliCalls.push(args[0])
+      if (options.dataDir === undefined) return completed(0, 'bws 2.1.0')
+      const file = join(options.dataDir, 'data.json')
+      if (args[0] === '--version') return completed(0, '2026.10.1')
+      if (args[0] === 'login') {
+        assert.equal(options.password === password, true)
+        if (!args.includes('--code')) return completed(1, '', 'Two-step login code is required.')
+        writeFileSync(file, JSON.stringify({ userId }), { mode: 0o600 })
+        return completed(0, sessionToken)
+      }
+      if (args[0] === 'unlock') return completed(0, sessionToken)
+      if (args[0] === 'status') return bwResponse({ template: {
+        status: existsSync(file) ? options.session ? 'unlocked' : 'locked' : 'unauthenticated', userId, serverUrl: null,
+      } })
+      if (args[0] === 'sync') return bwResponse({ object: 'message', title: 'Syncing complete.' })
+      if (args[0] === 'list') return bwResponse({ object: 'list', data: items.map(bwItem) })
+      if (args[0] === 'get') {
+        const item = items.find(item => item.id === args[2])
+        return item === undefined ? completed(1) : bwResponse(bwItem(item))
+      }
+      return completed()
+    },
+  }
+  globalThis[fixtureHook] = supplied
+  const packedCore = pathToFileURL(join(packages, vault) + '/').href
+  hook = registerHooks({
+    load(url, context, next) {
+      const result = next(url, context)
+      if (!url.startsWith(packedCore) || ![
+        packedCore + 'index.js', packedCore + 'providers/bitwarden.js', packedCore + 'providers/bitwarden-secrets.js',
+      ].includes(url)) return result
+      if (url.includes('/providers/')) providerLoads.push(url)
+      // Pass the same optional I/O parameters used by provider-plugins-e2e.
+      // Loader, carriers, provider registration and Vault stay the shipped code.
+      const source = Buffer.from(result.source).toString('utf8')
+      const changed = source.replace('} = {}) {', "} = globalThis[Symbol.for('automagik.test.vault-provider-io')]) {")
+      assert.notEqual(changed, source, 'the test must bind the declared provider I/O parameters')
+      return { ...result, source: changed }
+    },
+  })
+  const { runProfile } = await import(pathToFileURL(join(harness, 'node_modules/@deepseek-ai/dsh/lib/profile-boot.js')))
+  let manager
+  async function boot() {
+    ;({ ctx } = await runProfile({
+      profile: profileName,
+      packageManager: { command: process.execPath, args: [driver], env: pnpmEnvironment },
+      environment: createLaunchEnvironmentSnapshot([]), patchFiles: [], args: [],
+    }))
+    manager = ctx.get('pluginManager')
+
+  }
+  await boot()
+  return {
+    root, profile, requests, downloads, providerLoads, cliCalls, password, items,
+    packageCalls: () => existsSync(packageLog) ? readFileSync(packageLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
+    selection: () => manifestOf(packageFile).dsh.profile.bundles,
+    service: () => ctx.get('secretSources'),
+    rows: () => [...ctx.loader.entries()].map(entry => entry.options.id),
+    bindVault: attach => ctx.inject(['secretSources'], attach),
+    interceptCli: check => { checkInstall = check },
+    rawSet: (pkg, on) => manager.setBundleEnabled(pkg, on),
+    bundles: () => manager.listBundles(),
+    async set(pkg, on) {
+      const answer = await manager.setBundleEnabled(pkg, on)
+      assert.equal(answer.application, 'applied', JSON.stringify(answer))
+    },
+    async uninstall(pkg) {
+      const result = await manager.removeBundle(pkg)
+      assert.equal(result.packageResult?.exitCode, 0, JSON.stringify(result))
+      assert.equal(existsSync(join(packages, pkg)), false)
+      assert.equal(Object.hasOwn(manifestOf(packageFile).dependencies, pkg), false)
+    },
+    async typedInstall(pkg) {
+      const result = await manager.installBundle('file:' + pack(pkg))
+      assert.equal(result.bundle, pkg, JSON.stringify(result))
+      assert.equal(result.application, 'applied', JSON.stringify(result))
+    },
+    async restart() { await ctx.fiber.dispose(); await boot() },
+    receipt: id => statSync(join(appHome, id, '.installed')).mtimeMs,
+  }
+}
+
+const provides = (h, name) => h.service()?.providers.includes(name) === true
+
+async function storedCopy(t, h) {
+  const home = join(h.root, 'team')
+  const bot = 'fixture-bot'
+  mkdirSync(home)
+  json(join(home, 'state.json'), { version: 1, mainBotIds: [bot], rooms: {}, exchanges: [], questions: {},
+    bots: { [bot]: { id: bot, name: 'Fixture', sessionId: bot, role: 'Coordinator', createdAt: 1 } } })
+  const name = 'COPIED_KEY'
+  const value = h.items[0].value
+  const ctx = fakeContext()
+  ctx.registry = new Map()
+  ctx.inject = (keys, attach) => {
+    if (Array.isArray(keys) && keys.length === 1 && keys[0] === 'secretSources') {
+      h.bindVault(sub => attach({ secretSources: sub.get('secretSources'), effect: sub.effect.bind(sub) }))
+    }
+  }
+  let route
+  ctx.connection.fetch.register = entry => { route = entry; return () => {} }
+  apply(ctx, { home, github: false, diagnosticsFile: false })
+  const rt = ctx.get('omniTeam')
+  await rt.load()
+  await rt.loadSecrets()
+  await until(() => rt.secretSourcesPresent(), 'the Bots host did not see the Loader Vault service')
+  assert.equal(rt.readOnly(), undefined)
+  const window = randomBytes(32).toString('hex')
+  const env = { AUTOMAGIK_APP_BROWSER: '1', AUTOMAGIK_WINDOW_DIGEST: createHash('sha256').update(window).digest('hex') }
+  const previous = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]))
+  Object.assign(process.env, env)
+  const send = process.send
+  process.send = () => true
+  t.after(async () => {
+    await ctx.dispose()
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    if (send === undefined) delete process.send
+    else process.send = send
+  })
+  const failures = []
+  const call = async (endpoint, payload = {}) => {
+    const response = await route.fetch(new Request('http://localhost/api/omni-ui', {
+      method: 'POST', headers: { 'x-automagik-window': window }, body: JSON.stringify({ endpoint, payload }),
+    }))
+    const result = await response.json()
+    if (result.ok !== true) {
+      failures.push([endpoint, result.error?.code, result.error?.reason, result.error?.message])
+      throw Object.assign(new Error(result.error?.message), result.error)
+    }
+    return result.value
+  }
+  const page = async () => {
+    const roster = { byId: {}, bots: [], ...await call('state') }
+    if (provides(h, 'bitwarden')) {
+      assert.ok(roster.secretSources.providers.includes('bitwarden'), 'the provider is in the Settings roster')
+      const status = await call('vault-status', { provider: 'bitwarden' })
+      assert.notEqual(status.state, 'unavailable', status.reason ?? 'Bitwarden status is unavailable')
+    }
+    const settings = renderVaultSettings({ roster, call,
+      after: async operation => {
+        const result = await operation
+        Object.assign(roster, await call('state'))
+        return result
+      },
+      run: async operation => { try { await operation; return true } catch { return false } },
+    })
+    await settings.ready()
+    return settings
+  }
+  let bytes
+  return { rt, name, value, page, failures,
+    remember: () => { bytes = readFileSync(join(home, STORE_FILE)) },
+    intact: () => bytes?.equals(readFileSync(join(home, STORE_FILE))) ?? false }
+
+}
+
+test('desktop and server ship all three packages installed and OFF without starting provider I/O', async t => {
+  for (const path of ['desktop/profile/package.json', '../server/profile/package.json']) {
+    const manifest = manifestOf(join(apps, path))
+    for (const name of names) {
+      assert.ok(Object.hasOwn(manifest.dependencies, name), path + ' must ship ' + name)
+      assert.equal(manifest.dsh.profile.bundles.includes(name), false, path + ' must ship ' + name + ' OFF')
+    }
+  }
+  const h = await setup(t, { live: false })
+  const cards = (await h.bundles()).filter(row => names.includes(row.name))
+  assert.deepEqual(new Set(cards.map(({ name }) => name)), new Set(names))
+  for (const { pkg, row, title } of members) {
+    const info = cards.find(item => item.name === pkg)
+    assert.equal(info.installed, true)
+    assert.equal(info.enabled, false)
+    assert.equal(h.rows().includes(row), false)
+    for (const locale of ['en', 'pt']) {
+      assert.equal(manifestOf(join(h.profile, 'node_modules', pkg, 'locale', locale + '.json')).meta.title, title)
+    }
+  }
+  assert.equal(h.service(), undefined)
+  assert.deepEqual(h.requests, [])
+  assert.deepEqual(h.cliCalls, [])
+  assert.deepEqual(h.packageCalls(), [])
+})
+
+test('outside-page install stays inert, providers apply when Vault returns and copies survive manager OFF', async t => {
+  const h = await setup(t)
+  await h.uninstall(bitwarden)
+  await h.typedInstall(bitwarden)
+  assert.ok(h.selection().includes(bitwarden))
+  assert.ok(h.rows().includes('vault-bitwarden'))
+  assert.equal(h.service(), undefined)
+  assert.deepEqual(h.requests, [])
+  assert.deepEqual(h.providerLoads, [])
+  await h.set(vault, true)
+  await until(() => provides(h, 'bitwarden'), 'the existing typed selection should apply without another switch')
+  await h.set(bws, true)
+  await until(() => provides(h, 'bitwarden-secrets'), 'Secrets Manager did not apply')
+  assert.deepEqual(h.downloads, ['bw', 'bws'])
+  for (const leaf of ['bitwarden.js', 'bitwarden-secrets.js']) {
+    assert.ok(h.providerLoads.some(url => url === pathToFileURL(join(h.profile, 'node_modules', vault, 'providers', leaf)).href))
+  }
+  const copied = await storedCopy(t, h)
+  const page = await copied.page()
+  await until(() => page.button('Import from Bitwarden') !== undefined, 'Settings did not offer the Bitwarden picker')
+  page.button('Import from Bitwarden').props.onClick()
+  await page.ready()
+  assert.ok(page.input('Email'))
+  assert.ok(page.input('Bitwarden master password'))
+  assert.equal(page.input('Bitwarden verification code'), undefined)
+  const submit = async (code) => {
+    page.input('Email').props.ref.current.value = 'fixture@example.invalid'
+    page.input('Bitwarden master password').props.ref.current.value = h.password
+    if (code) page.input('Bitwarden verification code').props.ref.current.value = code
+    await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+    await page.ready()
+  }
+  await submit()
+  assert.ok(page.input('Bitwarden verification code'), JSON.stringify({ failures: copied.failures, cli: h.cliCalls }))
+  await submit('123456')
+  await until(() => page.input('Search the vault') !== undefined, 'the successful connection did not open the picker')
+  const keyNames = () => visit(page.render(), node => node.props['aria-label'] === 'Key name')
+  for (const [index, item] of h.items.entries()) {
+    if (index > 0) page.button('Select another item').props.onClick()
+    await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+    page.fill('Vault item', item.id)
+    assert.equal(keyNames().at(-1).props.value, index < 2 ? 'COPIED_KEY' : 'BITWARDEN_ITEM_1')
+    await page.button('Select item').props.onClick()
+  }
+  assert.equal(page.button('Import selected items').props.disabled, true)
+  keyNames()[1].props.onChange({ target: { value: 'RENAMED_KEY' } })
+  assert.equal(page.button('Import selected items').props.disabled, false)
+  await page.button('Import selected items').props.onClick()
+  assert.equal(copied.rt.secretValue(copied.name) === copied.value, true)
+  assert.equal(copied.rt.secretValue('RENAMED_KEY') === h.items[1].value, true)
+  assert.equal(copied.rt.secretValue('BITWARDEN_ITEM_1') === h.items[2].value, true)
+  copied.remember()
+  const receipt = h.receipt('bw')
+  await h.set(bitwarden, false)
+  await until(() => !provides(h, 'bitwarden'), 'the managed provider did not retire')
+  assert.equal(copied.rt.secretValue(copied.name), undefined)
+  assert.ok(copied.intact())
+  assert.equal((await copied.page()).button('Import from Bitwarden'), undefined)
+  assert.ok((await copied.page()).button('Import from Bitwarden Secrets Manager'))
+  assert.equal(provides(h, 'bitwarden-secrets'), true)
+  await h.set(bitwarden, true)
+  await until(() => provides(h, 'bitwarden'), 'the managed provider did not reapply')
+  assert.equal(h.receipt('bw'), receipt)
+  assert.deepEqual(h.downloads, ['bw', 'bws'])
+  assert.equal(copied.rt.secretValue(copied.name) === copied.value, true)
+
+  await h.set(vault, false)
+  await until(() => h.service() === undefined, 'Vault service still active')
+  assert.ok(h.selection().includes(bitwarden))
+  assert.ok(h.selection().includes(bws))
+  assert.equal(copied.rt.secretValue(copied.name), undefined)
+  assert.ok(copied.intact())
+  await h.set(vault, true)
+  await until(() => provides(h, 'bitwarden') && provides(h, 'bitwarden-secrets'), 'waiting providers did not return')
+  await until(() => copied.rt.secretValue(copied.name) === copied.value, 'the kept copy did not become usable')
+
+  await h.set(bitwarden, false)
+  await h.restart()
+  await until(() => provides(h, 'bitwarden-secrets'), 'the selected provider did not restore on boot')
+  assert.equal(provides(h, 'bitwarden'), false)
+  assert.deepEqual(h.downloads, ['bw', 'bws'])
+
+  await h.uninstall(bws)
+  await until(() => !provides(h, 'bitwarden-secrets'), 'uninstall retained the provider registration')
+  await h.typedInstall(bws)
+  await until(() => provides(h, 'bitwarden-secrets'), 'reinstall did not apply with Vault live')
+  await h.uninstall(vault)
+  await until(() => h.service() === undefined, 'uninstall retained Vault')
+  assert.ok(h.selection().includes(bws), 'dependent carrier selection survives Vault removal')
+  assert.deepEqual(h.packageCalls().map(([action]) => action), ['remove', 'add', 'remove', 'add', 'remove'])
+  assert.deepEqual(h.downloads, ['bw', 'bws'])
+})
+
+test('a held or failed managed CLI install does not publish the provider', async t => {
+  const h = await setup(t)
+  await h.set(vault, true)
+  let markStarted, finish
+  const started = new Promise(resolve => { markStarted = resolve })
+  const blocked = new Promise(resolve => { finish = resolve })
+  h.interceptCli(async id => {
+    assert.equal(id, 'bw')
+    markStarted()
+    return blocked
+  })
+  const pending = h.rawSet(bitwarden, true)
+  await Promise.race([started, pending.then(() => assert.fail('provider setup did not reach the CLI boundary'))])
+  try {
+    assert.equal(provides(h, 'bitwarden'), false)
+    assert.deepEqual(h.downloads, [])
+  } finally {
+    finish({ ok: false, code: 'checksum' })
+  }
+  await pending
+  assert.equal(provides(h, 'bitwarden'), false)
+  assert.deepEqual(h.downloads, [])
+  await h.set(bitwarden, false)
+  h.interceptCli(async () => undefined)
+  await h.set(bitwarden, true)
+  await until(() => provides(h, 'bitwarden'), 'the successful control did not publish its provider')
+  assert.deepEqual(h.downloads, ['bw'])
+})
