@@ -7033,6 +7033,59 @@ test("restart --self U3 refuses registration while a foreground due pass awaits 
   assert.equal(JSON.parse(result.out).restarted.length, 1);
 });
 
+for (const dueUsesProjectHome of [true, false]) {
+  const direction = dueUsesProjectHome ? "P2A project-home pass" : "P2B default-home pass";
+  test(`restart --self F-J2 refuses registration during the ${direction} for a recovered seat`, async (t) => {
+    const s = selfRestartScene(t, { attached: false, status: "idle",
+      paneArgv: ["/usr/bin/env", "-u", "CLAUDE_CONFIG_DIR", "claude"] });
+    const projectHome = join(s.project, ".herdr/app-home");
+    const owner = { ...s, app: projectHome };
+    const dueHome = dueUsesProjectHome ? projectHome : "";
+    const selfHome = dueUsesProjectHome ? "" : projectHome;
+    if (selfHome) {
+      const state = s.hcState();
+      state.terminals[0].argv.splice(3, 0, `HERDR_APP_HOME=${selfHome}`);
+      saveRateState(s, state);
+    }
+    mkdirSync(join(projectHome, "mods/am-sidebar"), { recursive: true });
+    writeFileSync(join(projectHome, "mods/am-sidebar/briefing.mjs"), "// stand-in\n");
+    const attached = s.cli(["attach", "Genie", "t5"], { env: { HERDR_APP_HOME: projectHome } });
+    assert.equal(attached.code, 0, attached.err);
+    assert.equal(s.cli(["edit", "Genie", "--restart-at", "1000"]).code, 0);
+    seatTranscript(s, SID, [assistantUsage(5000)]);
+
+    const args = ["restart", "--due", "--json"];
+    const { child, result } = s.startCli(args, { env: {
+      HERDR_APP_HOME: dueHome, AUTOMAGIK_HERDR_HANDOFF_WAIT_MS: "30000", AUTOMAGIK_HERDR_HANDOFF_POLL_MS: "10",
+    } });
+    const asked = () => s.hcState().sent?.some(row => row.to === "t5");
+    try {
+      await waitUntil("the project home's foreground handoff request", asked);
+      const dueApp = dueHome || join(s.home, ".config/herdr-app");
+      assert.ok(existsSync(join(dueApp, "automagik-herdr/restart-due.lock")));
+      const self = s.self(s.file, [], { HERDR_APP_HOME: selfHome });
+      assert.equal(self.code, 1, self.out || self.err);
+      assert.match(self.err, /restart --due.*Retry --self/);
+      assert.equal(existsSync(selfHandoffFile(owner, ID.main)), false);
+      assert.deepEqual(watcherRuns(s), []);
+
+      const competing = s.cli(args, { env: {
+        HERDR_APP_HOME: selfHome, AUTOMAGIK_HERDR_HANDOFF_WAIT_MS: "100", AUTOMAGIK_HERDR_HANDOFF_POLL_MS: "10",
+      } });
+      assert.equal(competing.code, 0, competing.err);
+      assert.match(competing.json().notes.join(" "), /another restart --due pass is already running/);
+      assert.deepEqual(s.hcState().sent.map(row => row.to), ["t5"]);
+    } finally {
+      if (asked()) writeFileSync(handoffFile(owner, ID.main), "Foreground handoff.\n");
+      else child.kill("SIGTERM");
+      await result;
+    }
+    const finished = await result;
+    assert.equal(finished.code, 0, finished.err);
+    assert.equal(JSON.parse(finished.out).restarted.length, 1);
+  });
+}
+
 test("restart --self R2 rejects non-whitespace controls on both reads", async (t) => {
   for (const [name, control] of [["NUL", "\0"], ["BEL", "\x07"]]) {
     for (const stage of ["source", "watcher"]) {
@@ -7232,25 +7285,54 @@ test("restart --queued U1 retires the predecessor after its watcher dies just af
   assert.deepEqual(s.hcState().sent ?? [], []);
 });
 
+test("restart --queued F-J1 preserves a rate-limit-held self handoff without a watcher", (t) => {
+  const s = selfRestartScene(t, { status: "idle", runAs: "exit" });
+  setScreen(s, "t5", rateDialog());
+  const held = s.self();
+  assert.equal(held.code, 1, held.err);
+  assert.match(held.err, /The queued restart was kept/);
+  const [entry] = savedRateQueue(s);
+  assert.equal(entry.selfHandoff, true);
+  assert.equal(entry.watcher, null);
+  assert.equal(entry.watcherStartedAt, undefined);
+  const [attention] = openItems(s);
+  assert.ok(attention);
+  assert.equal(entry.episode, attention.id);
+
+  const sweep = s.cli(["restart", "--queued", "--json"], { env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "1" } });
+  assert.equal(sweep.code, 0, sweep.err);
+  assert.deepEqual(sweep.json().queued.map(row => row.id), [entry.id]);
+  assert.deepEqual(savedRateQueue(s), [entry]);
+  assert.deepEqual(sweep.json().handoff_failures ?? [], []);
+  assert.deepEqual(openItems(s), [attention]);
+  assert.equal(at(s.calls(), "kill", "t5"), -1);
+});
+
 for (const started of [true, false]) {
   test(`restart --queued U2 ${started ? "finds" : "drops"} the watcher after Ctrl-C interrupts registration`, async (t) => {
     const s = selfRestartScene(t);
-    saveRateState(s, { ...s.hcState(), runDelayMs: 3000, ...(started ? {} : { runAs: "exit" }) });
+    const release = join(s.root, "release-watcher-reply");
+    saveRateState(s, { ...s.hcState(), pauseRunReply: release, ...(started ? {} : { runAs: "exit" }) });
     const { child, result } = s.startCli(["restart", "--self", "--handoff", s.file], {
       env: { HC_TERMINAL_ID: "t5" },
     });
-    let pending, watcher;
+    let pending, watcher, interrupted;
     try {
-      await waitUntil("the watcher launch with its reply pending", () =>
-        (watcher = s.hcState().terminals.find(pane => pane.labels?.["herdr.queued-restart"] === ID.main)));
+      await waitUntil("the watcher reply barrier or CLI exit", () => existsSync(`${release}.ready`) || child.exitCode !== null);
+      assert.ok(existsSync(`${release}.ready`), "the watcher reply must wait for release");
+      assert.equal(child.exitCode, null);
+      watcher = s.hcState().terminals.find(pane => pane.labels?.["herdr.queued-restart"] === ID.main);
+      assert.ok(watcher);
       [pending] = savedRateQueue(s);
       assert.equal(pending.watcher, null);
       assert.ok(pending.invocation);
     } finally {
       child.kill("SIGINT");
-      const interrupted = await result;
-      assert.equal(interrupted.signal, "SIGINT", interrupted.err);
+      // Wait for SIGINT to take effect before allowing the fake to reply.
+      interrupted = await result;
+      writeFileSync(release, "");
     }
+    assert.equal(interrupted.signal, "SIGINT", interrupted.err);
     const sweep = (timeout) => s.cli(["restart", "--queued", "--json"], { env: {
       AUTOMAGIK_HERDR_LOCK_STALE_MS: "100",
       ...(timeout ? { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: timeout } : {}),

@@ -72,6 +72,7 @@ function pauseAt(path) {
   const until = Date.now() + 20_000;
   const sleep = new Int32Array(new SharedArrayBuffer(4));
   while (!existsSync(path) && Date.now() < until) Atomics.wait(sleep, 0, 0, 20);
+  return existsSync(path);
 }
 const peerLoss = () => fail(JSON.stringify({ error: { kind: "unavailable", message: "reply lost after dispatch" } }));
 // The log, read once: other calls append to it at the same time, so only its complete lines
@@ -490,6 +491,8 @@ switch (words[0]) {
     // state.onRunWrite: { path, text }: a file edit that lands while this run happens.
     if (state.onRunWrite) writeFileSync(state.onRunWrite.path, state.onRunWrite.text);
     save();
+    // Save the pane first so an interrupted caller can recover it while the reply is held.
+    if (state.pauseRunReply && !pauseAt(state.pauseRunReply)) fail("timed out waiting to release the run reply");
     // state.runDelayMs: the answer waits that long, as hc's own does for a template whose program
     // never reports a status (its first-status wait). The terminal is saved before the wait, so a
     // call killed at its own timeout still leaves the terminal behind (#1262).

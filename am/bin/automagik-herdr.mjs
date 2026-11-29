@@ -8636,7 +8636,7 @@ async function queuedRestarts(opts, ref) {
           const found = await findQueueWatcher(e);
           if (found?.address) rememberQueueWatcher(e, found);
           else if (!found?.unknown) {
-            registrationInterrupted = !launched && !queueWatcherInFlight(e, Date.parse(e.at));
+            registrationInterrupted = !launched && !hasEpisode(e) && !queueWatcherInFlight(e, Date.parse(e.at));
             stale = launched || registrationInterrupted;
           }
         }
@@ -10061,20 +10061,46 @@ async function cmdRestartDue(opts) {
   const keys = [await commandKeyOf(opts)];
   if (opts.all) for (const key of rememberedKeys()) if (!keys.includes(key)) keys.push(key);
   if (dry) return restartDuePass(opts, keys, true);
-  // One pass at a time per app home: two timers must not measure the same seat and race its
-  // restart (#1556). A second pass says so instead of waiting behind a handoff wait.
-  const lock = restartDueLock();
-  mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
-  let token;
-  try { token = await takeLockAsync(lock, LOCK_WAIT, "another restart --due pass"); } catch (e) {
-    const why = `another restart --due pass is already running, so this pass did nothing (${e?.message ?? e}).`;
+  const selected = appHome();
+  const projectHomes = keys.map(projectAppHomeOf);
+  const homes = [selected];
+  // A host timer can recover a seat from its project's ledger. An explicitly selected project
+  // home also takes the default lock, which older host timers use for the same seat.
+  if (!process.env.HERDR_APP_HOME) homes.push(...projectHomes.filter(home => existsSync(attachPath(home))));
+  else if (projectHomes.some(home => sameHome(home, selected))) homes.push(appHome({}));
+  return withRestartDueLocks(homes, { wait: LOCK_WAIT, what: "another restart --due pass", onHeld: (error) => {
+    const why = `another restart --due pass is already running, so this pass did nothing (${error.message}).`;
     return opts.json ? { due: [], restarted: [], queued: [], failed: [], notes: [why] } : why;
-  }
-  const stop = keepFresh(lock, token);
-  try { return await restartDuePass(opts, keys, false); } finally { stop(); dropLock(lock, token); }
+  } }, () => restartDuePass(opts, keys, false));
 }
 
-const restartDueLock = () => join(appHome(), "automagik-herdr", "restart-due.lock");
+async function withRestartDueLocks(homes, { wait, what, onHeld }, run) {
+  const paths = homes.map(home => {
+    const dir = join(realDir(home) ?? resolvePath(home), "automagik-herdr");
+    return join(realDir(dir) ?? dir, "restart-due.lock");
+  });
+  const locks = [...new Set(paths)].sort();
+  const held = [];
+  const deadline = Date.now() + wait;
+  try {
+    for (const lock of locks) {
+      mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
+      let token;
+      try { token = await takeLockAsync(lock, Math.max(0, deadline - Date.now()), what); }
+      catch (error) {
+        if (error instanceof LockHeld) return onHeld(error);
+        throw error;
+      }
+      held.push({ lock, token, stop: keepFresh(lock, token) });
+    }
+    return await run();
+  } finally {
+    for (const { lock, token, stop } of held.reverse()) {
+      stop();
+      dropLock(lock, token);
+    }
+  }
+}
 
 /** Check the same seat and helper commands the handoff restart will launch. */
 async function checkDueLogins(project, botId, pin) {
@@ -10974,25 +11000,18 @@ async function cmdRestartSelf(opts, refs) {
   const roots = [worktree, selfHandoffTempRoot()];
   const bytes = readSelfHandoff(opts.handoff, roots, SELF_HANDOFF_AGE_MS);
   const pin = { core, terminal, created_ms: binding.created_ms, ownerHome: home };
-  const lock = restartDueLock();
+  const lockHomes = [appHome(), home];
+  if (sameHome(home, projectAppHomeOf(project))) lockHomes.push(appHome({}));
   try {
-    mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
     // A foreground pass from an older installation can still replace this seat with its own
-    // handoff. Use the same lock while registering, including when the two versions overlap.
-    let token;
-    try { token = await takeLockAsync(lock, 0); }
-    catch (error) {
-      if (error instanceof LockHeld) {
-        throw new CliError("restart --due or another self-restart registration is running. Retry --self after it finishes.");
-      }
-      throw error;
-    }
-    const stop = keepFresh(lock, token);
-    try {
+    // handoff. Hold every lock such a pass could use before writing the queue or handoff.
+    return await withRestartDueLocks(lockHomes, { wait: 0, onHeld: () => {
+      throw new CliError("restart --due or another self-restart registration is running. Retry --self after it finishes.");
+    } }, () => {
       const queue = locateQueue(project, binding.bot, pane, core, home);
-      return await cmdRestart({ project, fresh: true, handoff: true,
+      return cmdRestart({ project, fresh: true, handoff: true,
         _selfHandoff: bytes, _targetPin: pin, _queueHome: queue.dir }, [binding.bot]);
-    } finally { stop(); dropLock(lock, token); }
+    });
   } catch (error) {
     if (["EACCES", "EPERM", "EROFS"].includes(error?.code)) {
       throw new CliError(`Could not write to the pane's Herdr app home. ${guidance}`);
