@@ -8556,26 +8556,46 @@ async function findRestartLaunch(id, botId) {
   return pane;
 }
 
-/** True when ended, false when no stray is verified, null when cleanup must retry. */
-async function endStrayRestartLaunch(entry, dir) {
+/** Reconcile either side of the attachment move while attachment writers are excluded. */
+async function reconcileRestartLaunch(entry, dir, { predecessorOnly = false } = {}) {
   const { terminal, created_ms } = entry.replacement;
-  if (!isHcTerminalId(terminal) || !entry.launch.id) return false;
+  if (!isHcTerminalId(terminal) || !isHcTerminalId(entry.terminal) || !entry.launch.id) return null;
+  if (entry.core !== await coreId()) return "retry";
+  await pinIdentityCore();
   const matches = (pane) => sameLivePane(pane, terminal, created_ms)
     && matchesRestartLaunch(pane, terminal, entry.botId, entry.launch.id);
-  const path = attachPath(entry.ownerHome ?? dir);
+  const ownerHome = entry.ownerHome ?? dir;
+  const path = attachPath(ownerHome);
+  const replacementKey = attachKey({ core: entry.core, terminal, created_ms });
+  const predecessorKey = attachKey(entry);
   return withLockAsync(ledgerLock(path), async () => {
     const bindings = foldAttach(readAttachFile(path) ?? []);
-    const old = heldIn(bindings, entry.botId);
-    if (old?.terminal !== entry.terminal || old.created_ms !== entry.created_ms || old.core !== entry.core
-      || old.machine || old.project && old.project !== entry.project
-      || bindings.byKey.has(attachKey({ core: entry.core, terminal, created_ms }))) return false;
+    const binding = heldIn(bindings, entry.botId);
+    if (!binding || binding.machine || (binding.project && binding.project !== entry.project)) return null;
+    const key = attachKey(binding);
+    if (entry.selfHandoff && key === replacementKey) {
+      const old = await retirementGet(entry.terminal);
+      if (!old || (old.address === entry.terminal && (old.state === "finished"
+        || Number.isSafeInteger(old.created_ms) && old.created_ms !== entry.created_ms))) return "predecessor-ended";
+      if (bindings.byKey.has(predecessorKey) || !sameLivePane(old, entry.terminal, entry.created_ms)
+        || (old.labels?.[BOT_LABEL] && old.labels[BOT_LABEL] !== entry.botId) || old.labels?.[WORKER_OF_LABEL]
+        || protectsChosenHome(await paneProof({ get: old, project: { key: entry.project }, readOnly: true }))
+        || await selfRestartHelperRefusal(entry.terminal, entry.botId, entry.project, ownerHome)) return "retry";
+      const now = await paneNow(entry.terminal);
+      if (!now.idle || !sameLivePane(now.get, entry.terminal, entry.created_ms)
+        || !matches(await hcGet(terminal))) return "retry";
+      const killed = await hcKill(entry.terminal,
+        { before: now.get, kind: "seat", core: entry.core, reason: "replaced" });
+      return killed.code === 0 ? "predecessor-ended" : "retry";
+    }
+    if (predecessorOnly || key !== predecessorKey || bindings.byKey.has(replacementKey)) return null;
     const pane = await hcGet(terminal);
-    if (!matches(pane)) return false;
-    if (protectsChosenHome(await paneProof({ get: pane, project: { key: entry.project } }))) return false;
-    if (!sameLivePane(await hcGet(old.terminal), old.terminal, old.created_ms)) return false;
+    if (!matches(pane)) return null;
+    if (protectsChosenHome(await paneProof({ get: pane, project: { key: entry.project } }))) return null;
+    if (!sameLivePane(await hcGet(binding.terminal), binding.terminal, binding.created_ms)) return null;
     const current = await hcGet(terminal);
-    if (!matches(current)) return false;
-    return (await hcKill(terminal, { before: current })).code === 0 ? true : null;
+    if (!matches(current)) return null;
+    return (await hcKill(terminal, { before: current })).code === 0 ? "stray-ended" : "retry";
   });
 }
 
@@ -8611,10 +8631,14 @@ async function queuedRestarts(opts, ref) {
           stale = ["gone", "finished"].includes(wState.state)
             || wState.state === "live" && !matchesQueueWatcher(e, wState.get);
         }
-        if (!stale && launched && !e.watcher) {
+        let registrationInterrupted = false;
+        if (!stale && !e.watcher && (launched || sameCore && e.selfHandoff)) {
           const found = await findQueueWatcher(e);
           if (found?.address) rememberQueueWatcher(e, found);
-          else stale = !found?.unknown;
+          else if (!found?.unknown) {
+            registrationInterrupted = !launched && !queueWatcherInFlight(e, Date.parse(e.at));
+            stale = launched || registrationInterrupted;
+          }
         }
         if (stale) {
           let endedStray = false;
@@ -8630,9 +8654,9 @@ async function queuedRestarts(opts, ref) {
               }
             }
             if (e.replacement) {
-              endedStray = await endStrayRestartLaunch(e, dir).catch(() => null);
-              // An unreadable pane or failed kill leaves cleanup for the next sweep.
-              if (endedStray === null) continue;
+              const cleanup = await reconcileRestartLaunch(e, dir).catch(() => "retry");
+              if (cleanup === "retry") continue;
+              endedStray = cleanup === "stray-ended";
             }
           }
           if (e.replacement) {
@@ -8645,9 +8669,11 @@ async function queuedRestarts(opts, ref) {
               endedStray ? "dropped" : "send", why, e.handoffFile, { notify: false });
             if (!recorded) continue;
           } else if (e.options?.handoff) {
-            await noteHandoffFailure({ ...e, ownerHome: e.ownerHome ?? dir },
-              "dropped", "The pane or its watcher ended before restart.",
-              e.handoffFile);
+            const why = registrationInterrupted ? "The watcher launch was interrupted before restart."
+              : "The pane or its watcher ended before restart.";
+            const { recorded } = await noteHandoffFailure({ ...e, ownerHome: e.ownerHome ?? dir },
+              "dropped", why, e.handoffFile, { notify: !registrationInterrupted });
+            if (registrationInterrupted && !recorded) continue;
           }
           await closeQueuedHold(e, "its pane ended", dir);
           await killQueuedWatcher(e);
@@ -9110,7 +9136,7 @@ async function runQueuedRestart(opts) {
   const parkPollMs = Math.max(10, envMs("AUTOMAGIK_HERDR_RATE_LIMIT_POLL_MS", 60_000));
   let helperBlockedSince = null;
   let handoff = false, handoffFile = null;
-  let dropped = false, claimedSelfHandoff = false, deliverySettled = false;
+  let dropped = false, claimedSelfHandoff = false, deliverySettled = false, retirementPending = false;
   const sameKind = (row) => row && row.selfHandoff === entry?.selfHandoff;
   const drop = (why) => editRestartQueue(async rows => {
     const i = rows.findIndex(e => owns(e) && sameKind(e) && !e.launch && !e.replacement);
@@ -9283,7 +9309,10 @@ async function runQueuedRestart(opts) {
           json: handoff ? true : opts.json, _queuedTarget: entry };
         let result;
         try { result = await cmdRestart(callOpts, [entry.botId]); }
-        finally { claimedSelfHandoff = Boolean(callOpts._handoffText); }
+        finally {
+          claimedSelfHandoff = Boolean(callOpts._handoffText);
+          retirementPending = callOpts._retirementPending;
+        }
         if (result !== RETRY_QUEUED) {
           if (!handoff) return result;
           if (result === PRINTED) {
@@ -9366,7 +9395,7 @@ async function runQueuedRestart(opts) {
       const replacement = current()?.replacement;
       const { recorded } = await noteHandoffFailure(replacement ? { ...entry, terminal: replacement.terminal } : entry,
         kind, e?.message ?? String(e), handoffFile,
-        { notify: replacement?.delivery !== "launch-prompt" });
+        { notify: !retirementPending && replacement?.delivery !== "launch-prompt" });
       deliverySettled = recorded;
     }
     throw e;
@@ -9376,7 +9405,7 @@ async function runQueuedRestart(opts) {
       const i = rows.findIndex(e => owns(e) && sameKind(e));
       if (i < 0) return;
       const row = rows[i];
-      if (row.launch && !row.replacement || row.replacement && !deliverySettled) return;
+      if (row.launch && !row.replacement || row.replacement && (!deliverySettled || retirementPending)) return;
       if (hasEpisode(row) || row.wasHeld && !row.selfHandoff) {
         row.watcher = null;
         // Invalidate the old process immediately, even before the new watcher exists.
@@ -9392,6 +9421,7 @@ async function startQueueWatcher(rows, entry, dir) {
   delete entry.watcherCreatedMs;
   entry.invocation = randomUUID();
   entry.watcherSupportsSelfHandoff = true;
+  if (entry.selfHandoff) entry.watcherStartedAt = Date.now();
   // The detached watcher may read immediately. Its invocation is durable before hc run.
   saveRestartQueue(rows, dir);
   // env -i: herdr-core's environment does not leak into the watcher. Only these explicit
@@ -9428,11 +9458,14 @@ async function startQueueWatcher(rows, entry, dir) {
   if (pane?.address && !matchesQueueWatcher(entry, pane)) pane = (await hcState(pane.address)).get;
   if (!matchesQueueWatcher(entry, pane)) pane = await findQueueWatcher(entry);
   if (matchesQueueWatcher(entry, pane)) rememberQueueWatcher(entry, pane);
+  else if (!pane?.unknown) delete entry.watcherStartedAt;
   if (entry.watcher) saveRestartQueue(rows, dir);
   return entry.watcher ? null : (r.stderr || r.stdout).trim() || "hc gave no watcher address";
 }
 
 const queueWatcherName = (entry) => entry.invocation && `am-watch-${entry.invocation.replaceAll("-", "").slice(0, 22)}`;
+const queueWatcherInFlight = (entry, fallback) =>
+  Date.now() - (entry.watcherStartedAt ?? fallback) < HC_RUN_TIMEOUT_MS;
 
 function matchesQueueWatcher(entry, pane) {
   if (!local(pane?.address) || pane.state !== "live" || !Number.isSafeInteger(pane.created_ms)
@@ -9453,6 +9486,7 @@ function matchesQueueWatcher(entry, pane) {
 
 function rememberQueueWatcher(entry, pane) {
   entry.watcher = pane?.address ?? null;
+  delete entry.watcherStartedAt;
   if (Number.isSafeInteger(pane?.created_ms)) entry.watcherCreatedMs = pane.created_ms;
 }
 
@@ -9499,6 +9533,7 @@ async function ensureQueueWatcher(rows, entry, dir) {
       rememberQueueWatcher(entry, found);
       return null;
     }
+    if (queueWatcherInFlight(entry)) return "the previous watcher may still be starting";
   }
   return startQueueWatcher(rows, entry, dir);
 }
@@ -10028,7 +10063,7 @@ async function cmdRestartDue(opts) {
   if (dry) return restartDuePass(opts, keys, true);
   // One pass at a time per app home: two timers must not measure the same seat and race its
   // restart (#1556). A second pass says so instead of waiting behind a handoff wait.
-  const lock = join(appHome(), "automagik-herdr", "restart-due.lock");
+  const lock = restartDueLock();
   mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
   let token;
   try { token = await takeLockAsync(lock, LOCK_WAIT, "another restart --due pass"); } catch (e) {
@@ -10038,6 +10073,8 @@ async function cmdRestartDue(opts) {
   const stop = keepFresh(lock, token);
   try { return await restartDuePass(opts, keys, false); } finally { stop(); dropLock(lock, token); }
 }
+
+const restartDueLock = () => join(appHome(), "automagik-herdr", "restart-due.lock");
 
 /** Check the same seat and helper commands the handoff restart will launch. */
 async function checkDueLogins(project, botId, pin) {
@@ -10937,10 +10974,25 @@ async function cmdRestartSelf(opts, refs) {
   const roots = [worktree, selfHandoffTempRoot()];
   const bytes = readSelfHandoff(opts.handoff, roots, SELF_HANDOFF_AGE_MS);
   const pin = { core, terminal, created_ms: binding.created_ms, ownerHome: home };
-  const queue = locateQueue(project, binding.bot, pane, core, home);
+  const lock = restartDueLock();
   try {
-    return await cmdRestart({ project, fresh: true, handoff: true,
-      _selfHandoff: bytes, _targetPin: pin, _queueHome: queue.dir }, [binding.bot]);
+    mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
+    // A foreground pass from an older installation can still replace this seat with its own
+    // handoff. Use the same lock while registering, including when the two versions overlap.
+    let token;
+    try { token = await takeLockAsync(lock, 0); }
+    catch (error) {
+      if (error instanceof LockHeld) {
+        throw new CliError("restart --due or another self-restart registration is running. Retry --self after it finishes.");
+      }
+      throw error;
+    }
+    const stop = keepFresh(lock, token);
+    try {
+      const queue = locateQueue(project, binding.bot, pane, core, home);
+      return await cmdRestart({ project, fresh: true, handoff: true,
+        _selfHandoff: bytes, _targetPin: pin, _queueHome: queue.dir }, [binding.bot]);
+    } finally { stop(); dropLock(lock, token); }
   } catch (error) {
     if (["EACCES", "EPERM", "EROFS"].includes(error?.code)) {
       throw new CliError(`Could not write to the pane's Herdr app home. ${guidance}`);
@@ -11295,7 +11347,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     carry: { ...carry, ...(plan.sessionId ? { [SESSION_LABEL]: plan.sessionId } : {}) }, session: sessionOfPlan(plan, resumeId),
     replacing: old ? held.binding : null, granted: plan.granted, login });
   const targetRow = opts._queuedTarget;
-  let seat;
+  let seat, selfRestartEntry;
   if (old && !opts.force && (opts.handoff || targetRow?.wasHeld || resolveAgent(bot.agent) === "claude")) {
     const capture = await readScreenCapture(old.address);
     if ((!capture.ok && (opts.handoff || targetRow?.wasHeld)) || rateLimitDialog(capture.text)) {
@@ -11320,6 +11372,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
           entry.ownerHome ?? opts._queueHome);
         if (opts._queuedRefusal) return RETRY_QUEUED;
         opts._handoffText = readSelfHandoff(entry.handoffFile, [entry.ownerHome]).toString("utf8");
+        selfRestartEntry = entry;
         const id = randomUUID();
         return launch({
           id,
@@ -11488,6 +11541,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       await endReplacement();
       throw new CliError(`${bot.name} was attached to ${moved.lost} while it restarted, so ${seat.terminal} was ended and nothing changed.`);
     }
+    if (selfRestartEntry) opts._retirementPending = true;
     const killTree = async () => {
       await captureHelperSkills(plans, old, { project, bot, view });
       return endOld();
@@ -11580,6 +11634,14 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       ...(opts.tree ? { helpers: rerun.map((h) => ({ ...h, session: h.session ? SESSION_MASK : null })) } : {}) } : seat.terminal;
   };
   if (!old || oldEnded || (opts.tree && plans.length)) return answer();
+  if (selfRestartEntry) {
+    const cleanup = await reconcileRestartLaunch(selfRestartEntry, opts._queueHome, { predecessorOnly: true });
+    if (cleanup !== "predecessor-ended") {
+      throw new CliError(`${old.address} could not be retired safely. Its queued restart was kept for recovery.`);
+    }
+    opts._retirementPending = false;
+    return answer();
+  }
   // A bot restarting itself runs this inside the pane the kill ends: everything is written and
   // printed first, then a detached process ends and removes the old pane.
   if (process.env.HC_TERMINAL_ID && [old.address, old.name].includes(process.env.HC_TERMINAL_ID)) {

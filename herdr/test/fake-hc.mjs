@@ -244,6 +244,9 @@ switch (words[0]) {
     break;
   }
   case "get": {
+    const pause = state.pauseGetAfterAttach;
+    if (pause && words[1] === pause.terminal && !existsSync(pause.release)
+      && readFileSync(pause.ledger, "utf8").includes(`"terminal":"${pause.replacement}"`)) pauseAt(pause.release);
     if (Object.hasOwn(state.getReply ?? {}, words[1])) { out(state.getReply[words[1]]); break; }
     // state.failGet: terminals hc can't answer for (a server error, not "no such terminal"); with
     // state.failGetExit, that exit code and hc's JSON error of another kind instead of exit 1.
