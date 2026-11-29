@@ -128,3 +128,85 @@ test('publication summary distinguishes the feed, release alone, tagged failure,
     expect(handoff.permissions).toEqual({ actions: 'write', contents: 'read' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('release-verify.yml runs all plugin suites, desktop suite, and boot-check before release cut (F8)', () => {
+  const verify = workflow('release-verify') as any;
+  const plugins = verify.jobs.plugins;
+  expect(plugins).toBeDefined();
+  expect(plugins.needs).toBe('plan');
+  expect(plugins.if).toBe("needs.plan.outputs.release == 'true'");
+  expect(plugins.strategy.matrix.app).toEqual([
+    'acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', 'welcome-dsh',
+  ]);
+  const pluginRun = plugins.steps.map((s: any) => s.run ?? '').join('\n');
+  expect(pluginRun).toContain('scripts/release-gates.sh plugin');
+  expect(pluginRun).toContain('CHROME_BIN');
+  expect(pluginRun).toContain('MEMBER_WALL_CASEFOLD_DIR');
+  expect(pluginRun).toContain('ELECTRON_BIN');
+  expect(pluginRun).toContain('RESERVATION_TWO_USERS');
+  expect(pluginRun).toContain('OMNI_CHECKOUT');
+
+  const desktop = verify.jobs.desktop;
+  expect(desktop).toBeDefined();
+  expect(desktop.needs).toBe('plan');
+  expect(desktop.if).toBe("needs.plan.outputs.release == 'true'");
+  expect(desktop.steps.map((s: any) => s.run ?? '').join('\n')).toContain('scripts/release-gates.sh desktop');
+
+  const boot = verify.jobs.boot;
+  expect(boot).toBeDefined();
+  expect(boot.needs).toBe('plan');
+  expect(boot.if).toBe("needs.plan.outputs.release == 'true'");
+  expect(boot.uses).toBe('./.github/workflows/boot-check.yml');
+  expect(boot.with?.ref).toBe('${{ needs.plan.outputs.sha }}');
+});
+
+test('boot-check.yml runs full welcome-dsh, bots-dsh, sibling plugins, and desktop suites on candidate Omni (F8)', () => {
+  const boot = workflow('boot-check') as any;
+  const candidateSteps = (boot.jobs.boot.steps as any[])
+    .filter(s => String(s.if ?? '').includes("inputs.omni_version != ''"))
+    .map(s => s.run ?? '')
+    .join('\n');
+  expect(candidateSteps).toContain('scripts/release-gates.sh plugin');
+  expect(candidateSteps).toContain('scripts/release-gates.sh desktop');
+  for (const app of ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', 'welcome-dsh']) {
+    expect(candidateSteps).toContain(app);
+  }
+  expect(candidateSteps).toContain('CHROME_BIN');
+  expect(candidateSteps).toContain('RESERVATION_TWO_USERS');
+});
+
+test('scripts/release-gates.sh plugin and desktop subcommands run lint, tests, and smoke-sharp (F8)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-gates-f8-'));
+  try {
+    mkdirSync(join(dir, 'bin'));
+    mkdirSync(join(dir, 'apps', 'welcome-dsh', 'scripts'), { recursive: true });
+    mkdirSync(join(dir, 'apps', 'welcome-dsh', 'dev', 'harness', 'node_modules'), { recursive: true });
+    mkdirSync(join(dir, 'apps', 'desktop'), { recursive: true });
+    writeFileSync(join(dir, 'apps', 'welcome-dsh', 'scripts', 'build-client.mjs'), '');
+    mkdirSync(join(dir, 'scripts'));
+    writeFileSync(join(dir, 'scripts', 'release-gates.sh'), readFileSync(join(root, 'scripts', 'release-gates.sh'), 'utf8'));
+    const log = join(dir, 'calls.log');
+    writeFileSync(log, '');
+    const stub = (cmd: string) => {
+      writeFileSync(join(dir, 'bin', cmd), `#!/bin/sh\necho "${cmd} $*" >> "${log}"\n`, { mode: 0o755 });
+    };
+    stub('bun');
+    stub('node');
+    stub('npm');
+    const env = { ...process.env, PATH: `${join(dir, 'bin')}:/usr/bin:/bin` };
+    execFileSync('bash', [join(dir, 'scripts', 'release-gates.sh'), 'plugin', 'welcome-dsh'], { cwd: dir, env });
+    execFileSync('bash', [join(dir, 'scripts', 'release-gates.sh'), 'desktop'], { cwd: dir, env });
+    const calls = readFileSync(log, 'utf8').trim().split('\n');
+    expect(calls).toEqual([
+      'bun install --frozen-lockfile',
+      'node scripts/build-client.mjs --check',
+      'bun run lint',
+      'bun run test',
+      'npm ci --no-fund --no-audit',
+      'npm test',
+      'node scripts/smoke-sharp.mjs --fixture',
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

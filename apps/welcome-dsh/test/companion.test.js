@@ -501,3 +501,98 @@ test('a provider Connect AI just turned on is waited for', async () => {
   assert.deepEqual(await assignModels(team, { waitMs: 5_000, pauseMs: 1 }), ['Omni'])
   assert.deepEqual(team.calls, [['updateBot', 'main', { model: 'anthropic/claude-opus-5-5' }]])
 })
+
+test('teamOmniAbilities defaults computer off, maps computer to shell and files, and restricts disabled OMNI_TOOLS groups on Omni sessions', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'omni-ai-abilities-'))
+  try {
+    const team = fakeTeam({ mainName: 'Mochi', folder })
+    team.botOfSession = (sessionId) => Object.values(team.state.bots).find(bot => bot.id === sessionId || bot.sessionId === sessionId)
+    team.sessionsOfBot = (botId) => (team.botOf(botId) ? [botId] : [])
+    const restricted = new Map()
+    const lifted = []
+    const makeAgent = (id) => ({
+      id,
+      session: { id },
+      ctx: {
+        tools: {
+          restrict({ deny }) {
+            restricted.set(id, [...deny])
+            return () => { lifted.push(id); restricted.delete(id) }
+          },
+        },
+      },
+    })
+    const agents = new Map()
+    team.resolveAgent = async (sessionId) => agents.get(sessionId)
+
+    const fake = host({ team })
+    // Default (unset omniAbilities): computer is off -> shell: false, files: false.
+    const joined = await fake.handle('team-save', {
+      omni: true,
+      genie: false,
+      omniAbilities: { read: false, send: false, connect: false, api: false, canvases: false },
+    })
+    assert.equal(joined.ok, true)
+    const omniId = joined.value.omniBot.id
+    const [, createOpts] = team.calls.find(call => call[0] === 'createBot')
+    assert.equal(createOpts.shell, false)
+    assert.equal(createOpts.files, false)
+
+    const omniAgent = makeAgent(omniId)
+    const mainAgent = makeAgent('main')
+    agents.set(omniId, omniAgent)
+    agents.set('main', mainAgent)
+
+    await fake.ctx.emit('agent/created', { agent: omniAgent })
+    await fake.ctx.emit('agent/created', { agent: mainAgent })
+    // Async agent/created handler settles on microtasks.
+    await new Promise(resolve => setImmediate(resolve))
+
+    const expectedDenied = ['omni_send', 'omni_react', 'omni_media', 'omni_delete', 'omni_connect', 'omni_endpoints', 'omni_call', 'show_canvas']
+    assert.deepEqual(restricted.get(omniId)?.sort(), [...expectedDenied].sort())
+    assert.equal(restricted.get('main'), undefined)
+
+    // tools/execute refuses disabled Omni tools on Omni sessions, allows locked `read`, and allows non-Omni Bots.
+    const executeHooks = fake.ctx.listeners.get('tools/execute') ?? []
+    assert.ok(executeHooks.length > 0, 'tools/execute guard should be registered')
+    const runExecute = (exec) => executeHooks.reduceRight((next, fn) => () => fn(exec, next), async () => 'allowed')()
+
+    await assert.rejects(runExecute({ name: 'omni_send', agent: omniAgent }), /not allowed|refused/i)
+    await assert.rejects(runExecute({ name: 'show_canvas', agent: omniAgent }), /not allowed|refused/i)
+    assert.equal(await runExecute({ name: 'omni_channels', agent: omniAgent }), 'allowed')
+    assert.equal(await runExecute({ name: 'omni_send', agent: mainAgent }), 'allowed')
+
+    // Re-saving team-save updates an already-joined Omni Bot and re-applies restrictions cleanly.
+    const updated = await fake.handle('team-save', {
+      omni: true,
+      genie: false,
+      omniAbilities: { send: true, connect: false, api: true, canvases: true, computer: true },
+    })
+    assert.equal(updated.ok, true)
+    assert.ok(team.calls.some(call => call[0] === 'updateBot' && call[1] === omniId && call[2]?.switches?.terminal === true && call[2]?.switches?.files === true))
+    assert.ok(lifted.includes(omniId))
+    assert.deepEqual(restricted.get(omniId), ['omni_connect'])
+    assert.equal(await runExecute({ name: 'omni_send', agent: omniAgent }), 'allowed')
+    await assert.rejects(runExecute({ name: 'omni_connect', agent: omniAgent }), /not allowed|refused/i)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test('omni-add honors saved teamOmniAbilities and defaults computer to false', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'omni-ai-add-abilities-'))
+  try {
+    const team = fakeTeam({ mainName: 'Mochi', folder })
+    const endpoints = new Map()
+    team.hooks = { view: () => () => {}, endpoint: (name, fn) => { endpoints.set(name, fn); return () => {} } }
+    const fake = fakeContext({ entries: { 'omni-ai': {} }, services: { omniTeam: team } })
+    fake.ctx.inject = (_names, callback) => callback({ omniTeam: team, omniChannels: {}, effect: fn => fn() })
+    install(fake.ctx, {})
+    await endpoints.get('omni-add')()
+    const [, options] = team.calls.find(call => call[0] === 'createBot')
+    assert.equal(options.shell, false)
+    assert.equal(options.files, false)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})

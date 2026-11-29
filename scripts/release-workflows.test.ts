@@ -1523,4 +1523,113 @@ describe('the desktop asset sweep preserving a release\'s role catalog', () => {
       gh.cleanup();
     }
   });
+
+  test('fails closed without deleting any release asset when PLUGINS.SHA256SUMS download fails (F13)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'desktop-sums-fail-'));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      mkdirSync(join(dir, 'assets'));
+      writeFileSync(join(dir, 'assets', 'Automagik-9.9.9-mac-arm64.dmg'), 'dmg');
+      writeFileSync(join(dir, 'assets', 'latest-mac.yml'), 'feed');
+      const log = join(dir, 'gh.log');
+      writeFileSync(log, '');
+      writeFileSync(join(bin, 'gh'), [
+        '#!/bin/sh',
+        `echo "$*" >> "${log}"`,
+        'case "$*" in',
+        '  *"release view v9.9.9"*--json\\ assets*)',
+        '    printf "PLUGINS.SHA256SUMS\\naddons.json\\ndsh-oh-my-claude-1.0.0.tgz\\n"',
+        '    ;;',
+        '  *"release view v9.9.9"*)',
+        '    exit 0',
+        '    ;;',
+        '  *"release download v9.9.9"*)',
+        '    echo "HTTP 502: Bad Gateway" >&2',
+        '    exit 1',
+        '    ;;',
+        '  *) exit 0 ;;',
+        'esac',
+      ].join('\n'), { mode: 0o755 });
+      const run = bash(runOf(workflow('desktop-build.yml'), 'Add the builds to the release'), [], {
+        PATH: `${bin}:/usr/bin:/bin`,
+        GITHUB_REPOSITORY: 'owner/repo',
+        VERSION: '9.9.9',
+        TAG: 'v9.9.9',
+        SHA: '0123456789012345678901234567890123456789',
+        PRERELEASE: 'false',
+        WINDOWS: 'false',
+        REPLACE: 'true',
+      }, dir);
+      expect(run.status).not.toBe(0);
+      const calls = readFileSync(log, 'utf8').trim().split('\n');
+      expect(calls.some(call => call.startsWith('release delete-asset'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('preserves addons.json during desktop asset sweep (F13)', () => {
+    const gh = fakeGh({ assets: ['lane.json', 'addons.json', 'stale.tmp'] });
+    try {
+      expect(gh.run(runOf(workflow('desktop-build.yml'), 'Add the builds to the release'), { REPLACE: 'true' }).status).toBe(0);
+      expect(gh.calls().filter(call => call.startsWith('release delete-asset'))).toEqual([
+        'release delete-asset v9.9.9 stale.tmp --yes --repo owner/repo',
+      ]);
+    } finally {
+      gh.cleanup();
+    }
+  });
+});
+
+describe('listing the release in marketplace/automagik.json (F14)', () => {
+  const lines = workflow('release.yml');
+  const scriptBody = runOf(lines, 'Pin the index to the release');
+
+  function runPin(pushFailures: number) {
+    const dir = mkdtempSync(join(tmpdir(), 'release-pin-push-'));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      const gitLog = join(dir, 'git.log');
+      const pushCount = join(dir, 'push.count');
+      writeFileSync(gitLog, '');
+      writeFileSync(pushCount, '0');
+      writeFileSync(join(bin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'git'), [
+        '#!/bin/sh',
+        `echo "$*" >> "${gitLog}"`,
+        'case "$1" in',
+        '  diff) exit 1 ;;',
+        '  push)',
+        `    n=$(cat "${pushCount}")`,
+        '    n=$((n + 1))',
+        `    echo "$n" > "${pushCount}"`,
+        `    if [ "$n" -le ${pushFailures} ]; then exit 1; fi`,
+        '    exit 0',
+        '    ;;',
+        '  *) exit 0 ;;',
+        'esac',
+      ].join('\n'), { mode: 0o755 });
+      const run = bash(scriptBody, [], { PATH: `${bin}:/usr/bin:/bin`, VERSION: '9.9.9' }, dir);
+      const calls = readFileSync(gitLog, 'utf8').trim().split('\n');
+      return { status: run.status, out: run.out, err: run.err, calls };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test('fails non-zero when all 3 git push attempts fail even if git pull --rebase succeeds', () => {
+    const res = runPin(3);
+    expect(res.status).toBe(1);
+    expect(res.calls.filter(c => c.startsWith('push '))).toHaveLength(3);
+    expect(res.calls.filter(c => c.startsWith('pull '))).toHaveLength(2);
+  });
+
+  test('succeeds when a retry push lands within 3 attempts', () => {
+    const res = runPin(2);
+    expect(res.status).toBe(0);
+    expect(res.calls.filter(c => c.startsWith('push '))).toHaveLength(3);
+    expect(res.calls.filter(c => c.startsWith('pull '))).toHaveLength(2);
+  });
 });

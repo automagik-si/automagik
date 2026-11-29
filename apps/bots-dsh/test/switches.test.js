@@ -408,3 +408,36 @@ test('explicit revoke retries the shared provider decision without changing othe
   assert.deepEqual(bots.b.computer.apps, { Other: other })
   assert.deepEqual(bots.c.computer.apps, { Editor: shared, Other: other })
 })
+
+test('createBot with files: false disables FILE_TOOLS and sets filesMirror cleanly at creation', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-create-files-off-'))
+  const ctx = fakeContext()
+  const workspaces = new Map()
+  let sessions = 0
+  Object.assign(ctx, {
+    workspaceRegistry: {
+      get: id => workspaces.get(id),
+      resolveByPath: async path => [...workspaces.values()].find(w => w.path === path),
+      create: async path => {
+        const w = { id: `w${workspaces.size + 1}`, path }
+        workspaces.set(w.id, w)
+        return w
+      },
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup: () => {} } }),
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+  const bot = await rt.createBot({ name: 'Omni', kind: 'omni', shell: false, files: false, pickModel: true })
+  assert.equal(bot.shell, false)
+  assert.deepEqual(switchesOf(bot), { terminal: false, files: false, computerUse: 'off' })
+  assert.ok(FILE_TOOLS.every(name => bot.denyTools?.includes(name)))
+  assert.ok(bot.filesMirror !== undefined)
+})
