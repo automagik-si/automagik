@@ -13508,13 +13508,14 @@ async function killWorker(pane, { bot, self, view, say }) {
 }
 
 const WORKER_REPORT_BYTES = 64 * 1024;
+const WORKER_REPORT_RECEIPT_BYTES = 2 * WORKER_REPORT_BYTES;
 const WORKER_REPORT_AGE_MS = 30 * 24 * 60 * 60_000;
 const WORKER_REPORT_HEADER_BYTES = 32 * 1024;
 const WORKER_REPORT_EXEC_SECONDS = 120;
 const workerReportDeadline = () => Date.now() + WORKER_REPORT_EXEC_SECONDS * 1000;
 function workerReportTimeLeft(deadline) {
   const left = deadline - Date.now();
-  if (left <= 0) throw new Error("The worker report hand-in timed out.");
+  if (left <= 0) throw new CliError("The worker report hand-in timed out.");
   return left;
 }
 const WORKER_DONE_FALLBACK = "Its bot can use am worker kill <pane>.";
@@ -13814,7 +13815,7 @@ function workerReportSummary(contents) {
 }
 
 const WORKER_REPORT_OUTCOMES = {
-  retiring: ", retiring", dirty: " · kept: worktree dirty",
+  received: " · retirement pending", dirty: " · kept: worktree dirty",
 };
 
 function workerWakeLine({ worker, state, branch, pr, report, summary }, outcome) {
@@ -13853,6 +13854,7 @@ const sendWorkerNotice = (terminal, line, timeout) =>
   hcReal(["send", terminal, line, "--json"], { timeout });
 
 async function workerReportLead({ row, bindings, pane }, core) {
+  if (await freshCoreId() !== core) return null;
   const bot = row.lead && !String(row.lead).startsWith("session-") ? row.lead : row.botId;
   const binding = heldIn(bindings, bot);
   if (binding?.core !== core || binding.terminal === pane.address) return null;
@@ -13874,9 +13876,9 @@ async function tellWorkerReportLead(core, terminal, created, row, handover, outc
     if (repeated && receipt.delivered) return null;
     if (repeated && receipt.attempted) return "The lead's notice could not be confirmed.";
 
-    const lead = await freshCoreId() === core ? await workerReportLead(
-      { row, bindings: foldAttach(readAttachFile()), pane: { address: terminal } },
-      core) : null;
+    const lead = await workerReportLead(
+      { row, bindings: foldAttach(readAttachFile()), pane: { address: terminal } }, core
+    ).catch(() => null);
     const attempted = Boolean(lead) && Date.now() < deadline;
     const report = { event: "report", kind: "worker", terminal, core,
       created_ms: created, at: new Date().toISOString(), report: data.report, digest,
@@ -13897,6 +13899,14 @@ async function tellWorkerReportLead(core, terminal, created, row, handover, outc
   return "The lead was not told.";
 }
 
+function workerReportPath(dir, name, digest) {
+  const path = join(dir, `${name}.md`);
+  const previous = workerLedgerRows().findLast((entry) => entry.event === "report"
+    && entry.report === path && entry.attempted);
+  // A notice (even an ambiguous send) can already refer to the old bytes.
+  return previous && previous.digest !== digest ? join(dir, `${name}-${digest}.md`) : path;
+}
+
 async function prepareWorkerReport(core, address, created, callerToken, proof, request, deadline) {
   if (await freshCoreId() !== core) throw workerDoneRefusal();
   const { pane: { name } } = await workerDonePane(core, address, created);
@@ -13905,7 +13915,7 @@ async function prepareWorkerReport(core, address, created, callerToken, proof, r
   reapWorkerReportReceipts(dirname(lock));
   const wait = Math.min(LOCK_WAIT, workerReportTimeLeft(deadline));
   const token = await takeWorkerReportLock(lock, wait);
-  let saved, handedOver = false;
+  let handedOver = false;
   try {
     unlinkReportFile(workerReportReceiptPath(lock));
     const context = await workerDonePane(core, address, created);
@@ -13929,29 +13939,23 @@ async function prepareWorkerReport(core, address, created, callerToken, proof, r
         || readText(lock) !== token) throw workerDoneRefusal();
     workerReportTimeLeft(deadline);
     const dir = workerReportsDir(row.project, name, source);
-    const path = join(dir, `${name}.md`);
+    const ticket = randomUUID();
+    const digest = createHash("sha256").update(contents).digest("hex");
+    const path = workerReportPath(dir, name, digest);
     const summary = workerReportSummary(contents);
     const data = { worker: name, state, branch: row.branch,
       ...(pr ? { pr } : {}), report: path, ...(summary ? { summary } : {}) };
-    const digest = createHash("sha256").update(contents).digest("hex");
-    writePrivateStateFile(path, contents);
-    saved = path;
-    expireWorkerReports(dir, path);
     if (await freshCoreId() !== core) throw workerDoneRefusal();
     await workerDonePane(core, address, created);
     if (readText(lock) !== token) throw workerDoneRefusal();
     workerReportTimeLeft(deadline);
-    const ticket = randomUUID();
     writePrivateStateFile(workerReportReceiptPath(lock), JSON.stringify({
       core, callerToken, proof, ticket, token, path, worktree, state, source, identity, deadline,
-      data, digest,
+      data, digest, contents: contents.toString("base64"),
     }));
     holdWorkerReportUntil(lock, deadline);
     handedOver = true;
     return { data, ticket };
-  } catch (error) {
-    if (!saved) throw error;
-    throw new CliError(`Report saved at ${saved}. ${error.message}`);
   } finally {
     if (!handedOver && readText(lock) === token) {
       unlinkReportFile(workerReportReceiptPath(lock));
@@ -14212,7 +14216,7 @@ function readWorkerReportHandover(lock, core, callerToken, proof) {
     throw workerDoneRefusal();
   }
   const handover = JSON.parse(readBoundedFile(
-    receipt, 2 * WORKER_REPORT_HEADER_BYTES, { noFollow: true }));
+    receipt, WORKER_REPORT_RECEIPT_BYTES, { noFollow: true }));
   if (handover.core !== core || handover.callerToken !== callerToken
       || (proof !== undefined && handover.proof !== proof)
       || !Number.isSafeInteger(handover.deadline)
@@ -14225,8 +14229,50 @@ function claimWorkerReport(lock) {
   unlinkSync(workerReportReceiptPath(lock));
 }
 
+async function workerReportCanRetire({ worktree, state }) {
+  return await workerReportIsClean(worktree) || state === "blocked";
+}
+
+async function deliverWorkerReport(core, terminal, created, lock, handover) {
+  const { token, path, worktree, deadline, contents, ...receipt } = handover;
+  let saved = false;
+  try {
+    const { row, pane } = await workerDonePane(core, terminal, created);
+    if (realDir(row.worktree) !== worktree) throw workerDoneRefusal();
+    if (await proveWorkerCaller(core, terminal, created, receipt.callerToken, pane)
+        !== receipt.proof) throw workerDoneRefusal();
+    const clean = await workerReportCanRetire(handover);
+    workerReportTimeLeft(deadline);
+    if (readText(lock) !== token) throw workerDoneRefusal();
+    const dir = workerReportsDir(row.project, receipt.data.worker, receipt.source);
+    if (dir !== dirname(path)) throw workerDoneRefusal();
+    writePrivateStateFile(path, Buffer.from(contents, "base64"));
+    saved = true;
+    expireWorkerReports(dir, path);
+    const notice = await tellWorkerReportLead(core, terminal, created, row, handover,
+      clean ? "received" : "dirty");
+    if (notice) throw new CliError(`The hand-in is pending. ${notice}`);
+    if (clean && !await workerReportCanRetire(handover)) {
+      await tellWorkerReportLead(core, terminal, created, row, handover, "dirty");
+      throw new CliError("The worktree became dirty. The pane is still open.");
+    }
+    if (!clean) throw new CliError("The worktree became dirty. The pane is still open.");
+    writePrivateStateFile(workerReportReceiptPath(lock), JSON.stringify({
+      ...receipt, token, path, worktree, deadline, delivered: true,
+    }));
+    return { delivered: true };
+  } catch (error) {
+    if (!saved) throw error;
+    throw new CliError(`Report saved at ${path}. ${error.message}`);
+  } finally {
+    // Delivery claims the staged receipt. Only a successful delivery opens the next phase.
+    if (!existsSync(workerReportReceiptPath(lock))) dropLock(lock, token);
+    else holdWorkerReportUntil(lock, deadline);
+  }
+}
+
 async function finishWorkerReport(core, terminal, created, lock, handover) {
-  const { token, path, worktree, state, source, identity, deadline } = handover;
+  const { token, path, worktree, source, identity, deadline } = handover;
   const warnings = [];
   const checkedPane = async () => {
     const { pane } = await workerDonePane(core, terminal, created);
@@ -14234,7 +14280,6 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
         !== handover.proof || readText(lock) !== token) throw workerDoneRefusal();
     return pane;
   };
-  const cleanWorktree = async () => await workerReportIsClean(worktree) || state === "blocked";
   try {
     const { row } = await workerDonePane(core, terminal, created);
     if (realDir(row.worktree) !== worktree) throw workerDoneRefusal();
@@ -14242,17 +14287,11 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
     if (!listed) throw new CliError("Couldn't check the worker's helpers.");
     const children = await readRetirementChildren(terminal, listed, undefined,
       { workerOf: row.botId, core });
-    await checkedPane();
-    const clean = await cleanWorktree();
-    if (readText(lock) !== token) throw workerDoneRefusal();
-    const notice = await tellWorkerReportLead(core, terminal, created, row, handover,
-      clean ? "retiring" : "dirty");
-    if (notice) throw new CliError(`The hand-in is pending. ${notice}`);
-
-    // Delivery can take time. Keep the pane and worktree checks next to retirement.
-    if (!clean) throw new CliError("The worktree became dirty. The pane is still open.");
+    // Delivery and acknowledgement can take time. Keep the checks next to retirement.
     const pane = await checkedPane();
-    if (!await cleanWorktree()) {
+    if (!await workerReportCanRetire(handover)) {
+      if (readText(lock) !== token) throw workerDoneRefusal();
+      await tellWorkerReportLead(core, terminal, created, row, handover, "dirty");
       throw new CliError("The worktree became dirty. The pane is still open.");
     }
     if (readText(lock) !== token) throw workerDoneRefusal();
@@ -14970,7 +15009,7 @@ export async function runWorkerReportRetirement(core, terminal, created, callerT
       const proof = await proveWorkerCaller(core, terminal, created, callerToken);
       const handover = await withWorkerReportGuard(lock, LOCK_WAIT, () => {
         const pending = readWorkerReportHandover(lock, core, callerToken, proof);
-        if (pending.nonce !== nonce) throw workerDoneRefusal();
+        if (pending.nonce !== nonce || pending.delivered !== true) throw workerDoneRefusal();
         workerReportTimeLeft(pending.deadline);
         claimWorkerReport(lock);
         const token = workerReportLockToken();
@@ -15038,28 +15077,35 @@ async function startWorkerReportWatcher(core, terminal, created, callerToken, lo
 export async function confirmWorkerRetirement(core, terminal, created, callerToken) {
   let result;
   try {
-    const { ticket, retire, secret } = JSON.parse(await readWorkerReportStdin(160)) ?? {};
+    const { ticket, action, secret } = JSON.parse(await readWorkerReportStdin(160)) ?? {};
     if (!isHcTerminalId(terminal) || !Number.isSafeInteger(created)
-        || !isWorkerReportToken(ticket) || typeof retire !== "boolean"
+        || !isWorkerReportToken(ticket) || !["deliver", "retire", "withdraw"].includes(action)
         || !hasWorkerReportSecret(callerToken, secret)) throw workerDoneRefusal();
     // The secret and ticket can withdraw a pending receipt even if the pane proof changed.
-    const proof = retire ? await proveWorkerCaller(core, terminal, created, callerToken) : undefined;
+    const proof = action === "withdraw" ? undefined
+      : await proveWorkerCaller(core, terminal, created, callerToken);
     const lock = workerReportLock(terminal, created);
     const handover = await withWorkerReportGuard(lock, LOCK_WAIT, () => {
       const pending = readWorkerReportHandover(lock, core, callerToken, proof);
       if (pending.ticket !== ticket || pending.nonce) throw workerDoneRefusal();
-      if (!retire) {
+      if (action === "withdraw") {
         claimWorkerReport(lock);
         dropLock(lock, pending.token);
         return null;
       }
+      if ((pending.delivered === true) !== (action === "retire")) throw workerDoneRefusal();
       const token = workerReportLockToken();
       writePrivateStateFile(lock, token);
+      if (action === "deliver") claimWorkerReport(lock);
       return { ...pending, token };
     });
-    result = handover
-      ? await startWorkerReportWatcher(core, terminal, created, callerToken, lock, handover)
-      : { warnings: [] };
+    if (action === "deliver") {
+      result = await deliverWorkerReport(core, terminal, created, lock, handover);
+    } else if (action === "retire") {
+      result = await startWorkerReportWatcher(core, terminal, created, callerToken, lock, handover);
+    } else {
+      result = { warnings: [] };
+    }
   } catch (error) {
     result = workerReportError(error);
   }
@@ -15099,6 +15145,8 @@ async function cmdWorkerDone(opts, rest) {
   const caller = [core, pane.address, pane.created_ms, callerToken];
   const deadline = workerReportDeadline();
   let ticket;
+  const confirm = (action) => workerRetirementExec("confirmWorkerRetirement", caller,
+    JSON.stringify({ ticket, action, secret }), deadline);
   let accepted = false;
   try {
     await new Promise((done, reject) => {
@@ -15114,6 +15162,9 @@ async function cmdWorkerDone(opts, rest) {
     }
     const { data } = response;
     ticket = response.ticket;
+    workerReportTimeLeft(deadline);
+    const delivered = await confirm("deliver");
+    if (!delivered?.delivered) throw new Error("The outside report helper did not confirm delivery.");
     try { workerReportTimeLeft(deadline); }
     catch (error) { throw new CliError(`Report saved at ${data.report}. ${error.message}`); }
     const output = opts.json ? JSON.stringify({ ...data, accepted: true })
@@ -15121,16 +15172,12 @@ async function cmdWorkerDone(opts, rest) {
     // Flush the receipt while the worker still owns its PTY. Only then authorize retirement.
     await writeReportReceipt(process.stdout, output);
     accepted = true;
-    const result = await workerRetirementExec("confirmWorkerRetirement", caller,
-      JSON.stringify({ ticket, retire: true, secret }), deadline);
+    const result = await confirm("retire");
     if (!result) throw new Error("The outside report helper did not confirm retirement.");
     if (result.warnings.length) report(result.warnings);
     return PRINTED;
   } catch (error) {
-    if (ticket) {
-      await workerRetirementExec("confirmWorkerRetirement", caller,
-        JSON.stringify({ ticket, retire: false, secret }), deadline).catch(() => {});
-    }
+    if (ticket) await confirm("withdraw").catch(() => {});
     if (error instanceof CliError) throw error;
     if (!accepted) throw workerDoneUnavailable(workerReportError(error).error);
     throw new CliError(workerReportError(error).error);
