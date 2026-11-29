@@ -799,6 +799,32 @@ for (const allowsState of [true, false]) {
   })
 }
 
+test('a confirmed held handoff binds the reviewer verdict without updating the ledger', async t => {
+  const { home, start } = bench(t)
+  const { first, turns } = await prepareHandoff(start, strictSeed())
+  first.rt.designatedReplyRequest = () => ({})
+  const unread = new Map()
+  function remember(id, entry) {
+    unread.set(id, entry)
+    return () => { if (unread.get(id) === entry) unread.delete(id) }
+  }
+  first.rt.reviewVerdict = (_from, _to, _room, _text, _at, reply) => Object.assign(
+    id => remember(id, { receipt: reply.reviewReceipt }),
+    { begin: id => remember(id, { pending: true }) },
+  )
+  const ledger = join(home, 'ledger', 'pair-b-c.jsonl')
+  const before = readFileSync(ledger)
+  first.rt.stateWriteProof = () => 'held'
+  assert.equal(first.rt.sidecarWritable({ legacy: true }), false)
+  turns.end('c', LONG)
+  await settled(() => callsOf(first.agents, 'b').length === 2)
+  const { source } = callsOf(first.agents, 'b')[1][1]
+  assert.ok(source.reviewReceipt)
+  assert.deepEqual([...unread], [[source.exchangeId, { receipt: source.reviewReceipt }]])
+  assert.deepEqual(readFileSync(ledger), before)
+  await first.stop()
+})
+
 test('a failed-delivery notice keeps the original review exchange, receipt and recorded binding', async t => {
   const { home, start } = bench(t)
   const { first, turns } = await prepareHandoff(start, strictSeed())

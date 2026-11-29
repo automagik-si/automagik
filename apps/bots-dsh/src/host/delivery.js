@@ -309,7 +309,8 @@ export function install(rt) {
         queued?.fail(new Error('The handed-on result was not saved.'))
         return undefined
       }
-      if (canRecord() && fromId !== undefined && from !== undefined && recordExchange
+      const ledgerHeld = !canRecord()
+      if (!ledgerHeld && fromId !== undefined && from !== undefined && recordExchange
         && EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried) book = pairBook(fromId, toId)
       if (book !== undefined) {
         const fresh = merged || !rt.ledger.records(book).some(record => record.event === undefined && record.id === exchangeId)
@@ -319,6 +320,9 @@ export function install(rt) {
           lost = onReplyRecorded?.(exchangeId)
         }
         if (fresh) await rt.ledger.written(book)
+      } else if (ledgerHeld && queued !== undefined && confirmHandoff !== undefined) {
+        // The team snapshot confirmed this reply while the exchange ledger is held.
+        lost = onReplyRecorded?.(exchangeId)
       }
       if (closeReviewWork) await closeReviewWork()
       rt.assertShellChoice?.(targetSessionId, toId)

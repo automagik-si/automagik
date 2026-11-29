@@ -1446,7 +1446,7 @@ export function install(rt) {
     if (!ownsTeam()) return
     if (sent !== undefined && answeredIn(sent, workId)) {
       settled()
-      rt.closeWork?.(workId, name, rt.answerText(workId, said, name))
+      rt.closeWork?.(workId, name, rt.answerText(workId, said, name), { externalNotice: true })
       return
     }
     const sendReply = async (selected, model) => {
@@ -1772,7 +1772,7 @@ export function install(rt) {
         const work = rt.state?.works?.[args.replyTo]
         if (work && work.from === args.toId && work.to === args.fromId && work.at === args.reviewReply.workAt
           && work.room === undefined && work.fromRoom === undefined) {
-          rt.closeWork?.(args.replyTo, rt.botOf(args.fromId)?.name ?? 'The other Bot', args.text)
+          rt.closeWork?.(args.replyTo, rt.botOf(args.fromId)?.name ?? 'The other Bot', args.text, { externalNotice: true })
         }
       }
       if (pendingBack.has(args.exchangeId) || (liveClaims && !liveClaims.has(args.exchangeId))) continue
