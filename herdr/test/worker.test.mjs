@@ -833,7 +833,7 @@ test("worker report helper rejects a wrong handover token", (t) => {
   const { data, ticket } = startReportHelper(s);
   assert.equal(data?.report, s.report);
   assert.ok(confirmReportHelper(s, randomUUID(), true).error);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
   assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
   assert.equal(s.pane()?.state, "live");
 });
@@ -854,7 +854,7 @@ test("worker done accepts a clean checkout with a local hooks path", (t) => {
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm", "send"]);
   assert.equal(s.pane(), undefined);
 });
 
@@ -871,6 +871,25 @@ test("worker report honors the core account's protected safe.directory", (t) => 
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   assert.equal(s.pane(), undefined);
+});
+
+test("worker report PR discovery honors the core account's safe.directory", (t) => {
+  const s = doneScene(t);
+  withOrigin(s);
+  const config = join(s.root, "core.gitconfig");
+  writeFileSync(config, `[safe]\n  directory = ${s.project}\n  directory = ${s.worktree}\n`);
+  s.helperEnv({ GIT_CONFIG_GLOBAL: config, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" });
+  // Like gh, find the repository through Git. The command overrides must still apply.
+  exe(join(s.root, "bin", "gh"), `#!/bin/sh
+"${gitBin}" remote get-url origin >/dev/null || exit 1
+[ "$("${gitBin}" config core.fsmonitor)" = false ] || exit 1
+[ "$("${gitBin}" config core.hooksPath)" = /dev/null ] || exit 1
+echo '{"number":42}'
+`);
+  const r = s.done();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().pr, 42);
+  assert.match(s.hcState().sent[0].text, / · PR #42 · report /);
 });
 
 test("worker report uses the core Git environment for the base status command", (t) => {
@@ -923,7 +942,7 @@ for (const file of ["tracked", "untracked"]) {
     assert.match(git(s.worktree, "status", "--porcelain", "--ignore-submodules=none"), / M sub/);
     const r = s.done();
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+    assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm", "send"]);
     assert.equal(s.pane(), undefined);
   });
 }
@@ -933,7 +952,7 @@ test("worker report helper waits for acknowledgement before killing", (t) => {
   const { data, ticket } = startReportHelper(s);
   assert.equal(data?.report, s.report);
   assert.equal(s.pane()?.state, "live");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
   assert.ok(s.ledger().every((row) => row.event !== "end"));
   s.helperEnv({ HC_FAKE_REPORT_PROCESSES: "7001 1 Ss worker shell" });
   assert.match(confirmReportHelper(s, ticket, true).error, /Only a verified am worker/);
@@ -941,25 +960,36 @@ test("worker report helper waits for acknowledgement before killing", (t) => {
   assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
   assert.ok(confirmReportHelper(s, ticket, true).error);
   assert.equal(s.pane()?.state, "live");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
 });
 
 test("worker report watcher keeps the pane when the worktree becomes dirty after preparation", (t) => {
   const s = doneScene(t);
   const { data, ticket } = startReportHelper(s);
   assert.equal(data?.report, s.report);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
 
-  writeFileSync(join(s.worktree, "late-edit.txt"), "untracked\n");
+  const late = join(s.worktree, "late-edit.txt");
+  writeFileSync(late, "untracked\n");
   const result = confirmReportHelper(s, ticket, true);
   assert.match(result.error ?? "", /Report saved at .*The worktree became dirty/);
   assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
   assert.equal(s.pane()?.state, "live");
   assert.ok(s.ledger().every((row) => row.event !== "end"));
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "send"]);
-  assert.deepEqual(s.hcState().sent.at(-1), { to: "t1",
-    text: `[am] worker ${s.name}: The worktree became dirty. The pane is still open.`,
-  });
+  const tail = `branch ${s.branch} · report ${s.report} · # Finished`;
+  const open = { to: "t1",
+    text: `[am] worker ${s.name} done · worktree dirty, pane still open · ${tail}` };
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.hcState().sent, [open]);
+
+  rmSync(late);
+  const retry = s.done();
+  assert.equal(retry.code, 0, retry.err);
+  assert.equal(retry.err, "");
+  assert.equal(s.pane(), undefined);
+  assert.ok(s.ledger().some((row) => row.event === "end" && row.terminal === s.terminal));
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm", "send"]);
+  assert.deepEqual(s.hcState().sent, [open, { to: "t1", text: `[am] worker ${s.name} done · ${tail}` }]);
 });
 
 test("worker report helper rejects a symlinked reports folder", (t) => {
@@ -1074,7 +1104,7 @@ test("worker report confirmation refuses a witness with a different process birt
   s.helperEnv({ HC_FAKE_REPORT_BIRTH: "101" });
   assert.match(confirmReportHelper(s, ticket, true).error ?? "", /Only a verified am worker/);
   assert.equal(s.pane()?.state, "live");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
 });
 
 test("worker report helper refuses a caller token with the wrong shape", (t) => {
@@ -1282,7 +1312,7 @@ net.Server.prototype.listen = function () {
   assert.equal(result.code, 0, result.err);
   assert.equal(result.json().accepted, true);
   assert.deepEqual(readFileSync(s.report), bytes);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm", "send"]);
 });
 
 test("worker done retires when hc exec reaps detached descendants at exit", (t) => {
@@ -1324,7 +1354,7 @@ test("worker report deadline covers a sixteen-second watcher startup", (t) => {
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   assert.equal(s.pane(), undefined);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm", "send"]);
   assert.equal(s.ledger().filter(({ event }) => event === "end").length, 1);
 });
 
@@ -1344,7 +1374,7 @@ test("worker report withdraws its receipt when preparation used up the deadline"
   const reply = confirmReportHelper(s, ticket, true);
   assert.match(reply.error ?? "", /hand-in timed out/);
   assert.equal(s.pane()?.state, "live");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
   assert.equal(s.ledger().filter(({ event }) => event === "end").length, 0);
   assert.deepEqual(readdirSync(dir), []);
 });
@@ -1373,7 +1403,7 @@ esac
   assert.equal(r.out, "");
   assert.equal(readFileSync(s.report, "utf8"), "# Finished\n");
   assert.equal(s.pane()?.state, "live");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
   assert.ok(s.ledger().every(({ event }) => event !== "end"));
   assert.deepEqual(readdirSync(join(s.app, "automagik-herdr/locks")), []);
 });
@@ -1395,7 +1425,7 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
   assert.equal(r.code, 1, r.err);
   assert.match(r.err, /did not confirm retirement/);
   assert.equal(s.pane()?.state, "live");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.deepEqual(s.retirement(), []);
   assert.deepEqual(readdirSync(join(s.app, "automagik-herdr/locks")), []);
 });
 
@@ -1496,7 +1526,7 @@ syncBuiltinESMExports();
   s.helperEnv();
   const retry = s.done();
   assert.equal(retry.code, 0, retry.err);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm", "send"]);
 });
 
 test("worker report reclaimers cannot move a newly acquired live lock", async (t) => {
@@ -1572,7 +1602,7 @@ syncBuiltinESMExports();
     await Promise.all([first, second]);
   }
   assert.equal(existsSync(replaced), false, "a reclaimer moved another helper's live lock");
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm", "send"]);
 });
 
 test("worker report watcher startup failure releases its lock and receipt", (t) => {
@@ -1739,8 +1769,13 @@ test("worker done does not end a pane after losing its report lock token", (t) =
   const s = doneScene(t);
   const locks = join(s.app, "automagik-herdr/locks");
   const lock = join(locks, `worker-done-${s.terminal}-${s.pane().created_ms}.lock`);
+  const watching = join(s.root, "watching");
   exe(join(s.root, "bin/hc"), `#!/bin/sh
-if [ "$1" = send ]; then printf 'other token' > "${lock}"; fi
+[ "$1" != run ] || : > "${watching}"
+if [ "$1" = ls ] && [ -e "${watching}" ]; then
+  "${process.execPath}" "${FAKE_HC}" "$@" && printf 'other token' > "${lock}"
+  exit $?
+fi
 exec "${process.execPath}" "${FAKE_HC}" "$@"
 `);
   const r = s.done();
@@ -1973,7 +2008,7 @@ test("worker done keeps a tracked report and a failed PR lookup cannot stop reti
   assert.equal(readFileSync(s.report, "utf8"), "# Tracked\n");
   assert.equal(readFileSync(file, "utf8"), "# Tracked\n");
   assert.equal(Object.hasOwn(r.json(), "pr"), false);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm", "send"]);
 });
 
 test("worker done refuses oversized reports and paths outside the allowed roots", (t) => {
@@ -2024,7 +2059,8 @@ case "$1" in
   send|kill|rm) cmp -s "${s.input}" "${s.report}" || exit 88 ;;
 esac
 case "$1" in
-  send) [ ! -e "${old}" ] && grep -q '"event":"report"' "${ledger}" || exit 89 ;;
+  send) [ ! -e "${old}" ] && grep -q '"event":"end"' "${ledger}" \\
+    && grep -q '"event":"report"' "${ledger}" || exit 89 ;;
   rm) grep -q '"event":"end"' "${ledger}" || exit 90 ;;
 esac
 exec "${process.execPath}" "${FAKE_HC}" "$@"
@@ -2043,7 +2079,7 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
   assert.equal(line.length, 240);
   assert.deepEqual(s.hcState().sent, [{ to: "t1", text: line }]);
   assert.deepEqual(s.retirement().map((call) => call.slice(0, 2)),
-    [["send", "t1"], ["kill", s.terminal], ["rm", s.terminal]]);
+    [["kill", s.terminal], ["rm", s.terminal], ["send", "t1"]]);
   const end = s.ledger().find((row) => row.event === "end" && row.terminal === s.terminal);
   assert.equal(end.hc_reason, "killed");
   assert.ok(Date.now() - Date.parse(end.at) < 15 * 60_000);
@@ -2091,12 +2127,18 @@ test("worker done leaves one fallback line and a killable pane when retirement f
   ]);
   assert.equal(s.pane().state, "live");
   assert.equal(s.hcState().sent.length, 1);
+  assert.match(s.hcState().sent[0].text, / done · retirement not confirmed · branch /);
+  const again = s.done();
+  assert.equal(again.code, 1, again.err);
+  assert.match(again.err, /Couldn't end .* The lead's notice was already attempted\.$/m);
+  assert.equal(s.hcState().sent.length, 1);
   const refreshed = s.hcState();
   delete refreshed.failKill;
   writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(refreshed));
   const retry = s.done();
   assert.equal(retry.code, 0, retry.err);
-  assert.equal(s.hcState().sent.length, 1);
+  assert.equal(s.hcState().sent.length, 2);
+  assert.match(s.hcState().sent[1].text, / done · branch /);
   assert.equal(s.pane(), undefined);
 });
 
@@ -2110,15 +2152,17 @@ test("worker done reports failed lead delivery and still ends the pane", (t) => 
   assert.equal(r.err.trim(), `am: The lead was not told. Report saved at ${s.report}.`);
   assert.equal(existsSync(s.report), true);
   assert.equal(s.pane(), undefined);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm", "send"]);
   assert.equal(s.hcState().sent, undefined);
 });
 
-test("worker done rechecks its generation after notification and before killing", (t) => {
+test("worker done rechecks its generation after hand-over and before killing", (t) => {
   const s = doneScene(t);
   const change = patchWorkerPaneCommand(s, s.terminal, { created_ms: s.pane().created_ms + 1 });
+  const watching = join(s.root, "watching");
   exe(join(s.root, "bin/hc"), `#!/bin/sh
-if [ "$1" = send ]; then
+[ "$1" != run ] || : > "${watching}"
+if [ "$1" = ls ] && [ -e "${watching}" ]; then
   "${process.execPath}" "${FAKE_HC}" "$@" && ${change}
   exit $?
 fi
@@ -2130,7 +2174,7 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
   assert.equal(s.pane().state, "live");
 });
 
-test("worker done rechecks the core after notification and before killing", (t) => {
+test("worker done rechecks the core after hand-over and before killing", (t) => {
   const s = doneScene(t);
   const script = join(s.root, "change-core.mjs");
   writeFileSync(script, `import { readFileSync, writeFileSync } from "node:fs";
@@ -2139,8 +2183,10 @@ const state = JSON.parse(readFileSync(file, "utf8"));
 state.core = { id: "othercore0000", name: "other-core" };
 writeFileSync(file, JSON.stringify(state));
 `);
+  const watching = join(s.root, "watching");
   exe(join(s.root, "bin/hc"), `#!/bin/sh
-if [ "$1" = send ]; then
+[ "$1" != run ] || : > "${watching}"
+if [ "$1" = ls ] && [ -e "${watching}" ]; then
   "${process.execPath}" "${FAKE_HC}" "$@" && "${process.execPath}" "${script}"
   exit $?
 fi
@@ -2148,7 +2194,8 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
 `);
   const r = s.done();
   assert.equal(r.code, 1, r.err);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send"]);
+  assert.match(r.err, /The lead was not told\./);
+  assert.deepEqual(s.retirement(), []);
   assert.equal(s.pane().state, "live");
 });
 
@@ -2162,7 +2209,7 @@ test("worker done resolves session leads through the worker ledger's bot", (t) =
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(s.retirement().map(([verb, address]) => [verb, address]),
-    [["send", "t1"], ["kill", s.terminal], ["rm", s.terminal]]);
+    [["kill", s.terminal], ["rm", s.terminal], ["send", "t1"]]);
 });
 
 test("worker done strips terminal controls and bidi characters from the wake fields", (t) => {
@@ -2265,7 +2312,7 @@ test("worker done keeps a pane with changed identity at the removal recheck", (t
   writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
   const r = s.done();
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "send"]);
   assert.equal(s.pane().state, "finished");
 });
 
@@ -2279,7 +2326,7 @@ test("worker done keeps a cascade child whose generation changed", (t) => {
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(s.retirement().map(([verb, address]) => [verb, address]),
-    [["send", "t1"], ["kill", s.terminal], ["rm", s.terminal]]);
+    [["kill", s.terminal], ["rm", s.terminal], ["send", "t1"]]);
   assert.equal(s.hcState().terminals.find((p) => p.address === "t501")?.state, "finished");
 });
 
@@ -2296,7 +2343,7 @@ test("worker done keeps the pane and source when the kill replies for another ge
   writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
   const r = s.done(source, { state: "blocked" });
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "send"]);
   assert.equal(s.pane().state, "finished");
   assert.ok(existsSync(source), "keep the source until this pane's kill is confirmed");
   assert.equal(readFileSync(source, "utf8"), "Keep me");
@@ -2314,7 +2361,7 @@ test("worker done keeps a pane whose finish reason changed at the removal rechec
   writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
   const r = s.done();
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "send"]);
   assert.equal(s.pane().state, "finished");
 });
 
@@ -2348,7 +2395,7 @@ test("concurrent worker done calls keep one report and send one wake", async (t)
   const text = `[am] worker ${s.name} done · branch fix/report · report ${s.report}`
     + ` · ${result.summary}`;
   assert.deepEqual(s.hcState().sent, [{ to: "t1", text }]);
-  assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
+  assert.deepEqual(s.retirement().map(([verb]) => verb), ["kill", "rm", "send"]);
 });
 
 test("worker kill reports a live reply without claiming it ended", (t) => {

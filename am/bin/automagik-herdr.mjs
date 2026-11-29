@@ -13099,8 +13099,15 @@ function workerReportSummary(contents) {
   }
 }
 
-function workerWakeLine({ worker, state, branch, pr, report, summary }) {
-  const start = `[am] worker ${workerReportText(worker)} ${state} · branch `;
+// A retired worker keeps the plain line. A kept or unconfirmed pane is named before the branch.
+const WORKER_REPORT_OUTCOMES = {
+  retired: "", dirty: " · worktree dirty, pane still open",
+  unconfirmed: " · retirement not confirmed",
+};
+
+function workerWakeLine({ worker, state, branch, pr, report, summary }, outcome) {
+  const start = `[am] worker ${workerReportText(worker)} ${state}`
+    + `${WORKER_REPORT_OUTCOMES[outcome]} · branch `;
   const reportField = `${pr ? ` · PR #${pr}` : ""} · report `;
   let path = workerReportText(report);
   let room = 240 - start.length - reportField.length - path.length;
@@ -13115,17 +13122,11 @@ function workerWakeLine({ worker, state, branch, pr, report, summary }) {
   return `${start}${branchText}${reportField}${path}${sample ? ` · ${sample}` : ""}`;
 }
 
-const workerReportGitEnv = () => ({
-  ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "",
-});
-
 async function workerReportPr(branch, worktree) {
   const gh = programPath("gh");
   if (!gh) return null;
   // Apply the same overrides to Git subprocesses started by gh.
-  const env = { ...workerReportGitEnv(), GIT_PAGER: "cat",
-    GIT_CONFIG_COUNT: workerReportGitConfig.length };
+  const env = { ...process.env, GIT_PAGER: "cat", GIT_CONFIG_COUNT: workerReportGitConfig.length };
   workerReportGitConfig.forEach(([key, value], i) => {
     env[`GIT_CONFIG_KEY_${i}`] = key;
     env[`GIT_CONFIG_VALUE_${i}`] = value;
@@ -13144,6 +13145,40 @@ async function workerReportLead({ row, bindings, pane }, core) {
   if (!sameLivePane(lead, binding.terminal, binding.created_ms)
       || heldTarget(realHcPath(), { address: lead.address, get: lead }, localHcEnv())) return null;
   return lead.address;
+}
+
+/** The hand-in's one notice, once its outcome is known. A new outcome is new news on a retry. */
+async function tellWorkerReportLead(core, terminal, created, handover, outcome) {
+  const { data, digest, deadline, owner } = handover;
+  try {
+    const key = launchKey({ core, terminal, created_ms: created });
+    const rows = workerLedgerRows();
+    const receipt = rows.findLast((entry) => entry.event === "report"
+      && launchKey(entry) === key && entry.report === data.report && entry.digest === digest
+      && entry.state === data.state);
+    const repeated = receipt?.outcome === outcome;
+    if (repeated && receipt.attempted) return "The lead's notice was already attempted.";
+    // The end row closes the launch, so the hand-over carries who started this worker.
+    const lead = await freshCoreId() === core ? await workerReportLead(
+      { row: owner, bindings: foldAttach(readAttachFile()), pane: { address: terminal } },
+      core) : null;
+    const remaining = deadline - Date.now();
+    const attempted = Boolean(lead) && remaining > 0;
+    if (!repeated || attempted) {
+      // Record before attempting delivery. On an ambiguous send outcome, a retry with the
+      // same outcome must not type the same notice again.
+      const record = writeLedgerRow({ event: "report", kind: "worker", terminal, core,
+        created_ms: created, at: new Date().toISOString(), report: data.report, digest,
+        state: data.state, outcome, attempted,
+      });
+      if (!record.error && attempted) {
+        const sent = await hcReal(["send", lead, workerWakeLine(data, outcome), "--json"],
+          { timeout: Math.min(65_000, remaining) });
+        if (sent.code === 0) return null;
+      }
+    }
+  } catch { /* The report is saved. A failed notice never changes the retirement. */ }
+  return "The lead was not told.";
 }
 
 async function prepareWorkerReport(core, address, created, callerToken, proof, request, deadline) {
@@ -13170,7 +13205,6 @@ async function prepareWorkerReport(core, address, created, callerToken, proof, r
       throw new CliError("Couldn't verify the worker's report filename. Nothing was ended.");
     }
     const pr = await workerReportPr(row.branch, worktree);
-    const lead = await workerReportLead(context, core);
     const { pane } = await workerDonePane(core, address, created);
     if (await proveWorkerCaller(core, address, created, callerToken, pane) !== proof
         || readText(lock) !== token) throw workerDoneRefusal();
@@ -13180,33 +13214,10 @@ async function prepareWorkerReport(core, address, created, callerToken, proof, r
     const summary = workerReportSummary(contents);
     const data = { worker: name, state, branch: row.branch,
       ...(pr ? { pr } : {}), report: path, ...(summary ? { summary } : {}) };
-    const line = workerWakeLine(data);
-    const key = launchKey(row);
     const digest = createHash("sha256").update(contents).digest("hex");
-    const receipt = workerLedgerRows().findLast((entry) => entry.event === "report"
-      && launchKey(entry) === key && entry.report === path && entry.digest === digest
-      && entry.state === state);
     writePrivateStateFile(path, contents);
     saved = path;
     expireWorkerReports(dir, path);
-    // Record this report before attempting delivery. On an ambiguous send outcome, a retry
-    // must not type the same notice again. The real end row follows the confirmed kill.
-    const attempted = Boolean(lead && line);
-    let told = false;
-    if (!receipt || (!receipt.attempted && attempted)) {
-      const record = writeLedgerRow({ event: "report", kind: "worker", terminal: address, core,
-        created_ms: created, at: new Date().toISOString(), report: path, digest, state, attempted,
-      });
-      if (record.error) throw new Error(`Couldn't record the report in ${LEDGER_FILE}.`);
-      if (attempted) {
-        told = await hcReal(["send", lead, line, "--json"],
-          { timeout: Math.min(65_000, workerReportTimeLeft(deadline)) })
-          .then((result) => result.code === 0, () => false);
-      }
-    }
-    const notice = told ? null : receipt?.attempted
-      ? `The lead's notice was already attempted. Report saved at ${path}.`
-      : `The lead was not told. Report saved at ${path}.`;
     if (await freshCoreId() !== core) throw workerDoneRefusal();
     await workerDonePane(core, address, created);
     if (readText(lock) !== token) throw workerDoneRefusal();
@@ -13214,10 +13225,11 @@ async function prepareWorkerReport(core, address, created, callerToken, proof, r
     const ticket = randomUUID();
     writePrivateStateFile(workerReportReceiptPath(lock), JSON.stringify({
       core, callerToken, proof, ticket, token, path, worktree, state, source, identity, deadline,
+      data, digest, owner: { lead: row.lead, botId: row.botId },
     }));
     holdWorkerReportUntil(lock, deadline);
     handedOver = true;
-    return { data, notice, ticket };
+    return { data, ticket };
   } catch (error) {
     if (!saved) throw error;
     throw new CliError(`Report saved at ${saved}. ${error.message}`);
@@ -13497,6 +13509,8 @@ function claimWorkerReport(lock) {
 async function finishWorkerReport(core, terminal, created, lock, handover) {
   const { token, path, worktree, state, source, identity, deadline } = handover;
   const warnings = [];
+  let outcome = "unconfirmed";
+  let failure;
   try {
     const { row } = await workerDonePane(core, terminal, created);
     if (realDir(row.worktree) !== worktree) throw workerDoneRefusal();
@@ -13516,15 +13530,8 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
       });
     } catch (error) {
       if (!status) throw error;
-      const message = "The worktree became dirty. The pane is still open.";
-      const lead = await workerReportLead(context, core).catch(() => null);
-      const remaining = deadline - Date.now();
-      if (lead && remaining > 0) {
-        const line = `[am] worker ${basename(path, ".md")}: ${message}`;
-        await hcReal(["send", lead, line, "--json"],
-          { timeout: Math.min(65_000, remaining) }).catch(() => {});
-      }
-      throw new CliError(message);
+      outcome = "dirty";
+      throw new CliError("The worktree became dirty. The pane is still open.");
     }
     if (readText(lock) !== token) throw workerDoneRefusal();
     const killed = await hcKill(terminal, { timeout: workerReportTimeLeft(deadline),
@@ -13533,13 +13540,22 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
     if (killed.code !== 0) {
       throw new Error(`Couldn't end ${terminal}. Ask its bot to run am worker kill ${terminal}.`);
     }
+    outcome = "retired";
     if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
       const current = lstatSync(source, { throwIfNoEntry: false });
       if (current && reportFileIdentity(current) === identity) unlinkSync(source);
     }
-    return { warnings };
   } catch (error) {
-    throw new CliError(`Report saved at ${path}. ${error.message}`);
+    failure = error;
+  }
+  try {
+    const notice = await tellWorkerReportLead(core, terminal, created, handover, outcome);
+    if (failure) {
+      throw new CliError(
+        `Report saved at ${path}. ${failure.message}${notice ? ` ${notice}` : ""}`);
+    }
+    if (notice) warnings.push(`${notice} Report saved at ${path}.`);
+    return { warnings };
   } finally {
     dropLock(lock, token);
   }
@@ -13701,9 +13717,8 @@ async function cmdWorkerDone(opts, rest) {
     if (!response?.data || typeof response.ticket !== "string") {
       throw workerDoneUnavailable("The local core could not start the outside report helper.");
     }
-    const { data, notice } = response;
+    const { data } = response;
     ticket = response.ticket;
-    if (notice) await writeReportReceipt(process.stderr, `am: ${workerReportText(notice)}`);
     try { workerReportTimeLeft(deadline); }
     catch (error) { throw new CliError(`Report saved at ${data.report}. ${error.message}`); }
     const output = opts.json ? JSON.stringify({ ...data, accepted: true })
