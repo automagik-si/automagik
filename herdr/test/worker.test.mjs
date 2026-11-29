@@ -858,16 +858,34 @@ test("worker done accepts a clean checkout with a local hooks path", (t) => {
   assert.equal(s.pane(), undefined);
 });
 
-test("worker report honors the core account's protected safe.directory", (t) => {
-  const s = doneScene(t);
+function useCoreSafeDirectory(t, s) {
   const config = join(s.root, "core.gitconfig");
-  const env = { GIT_CONFIG_GLOBAL: config, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
-  s.helperEnv(env);
+  const env = {
+    GIT_CONFIG_GLOBAL: config,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_COUNT: "0",
+    GIT_CONFIG_PARAMETERS: "",
+    GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+  };
+  writeFileSync(config, "");
   const standalone = spawnSync(gitBin, ["status", "--porcelain"], {
-    cwd: s.worktree, env: { ...s.env, ...env }, encoding: "utf8",
+    cwd: s.worktree, encoding: "utf8",
+    env: { ...s.env, ...env, LC_ALL: "C" },
   });
+  assert.ifError(standalone.error);
+  if (standalone.status === 0 && standalone.stderr === "") {
+    t.skip("This Git does not honor GIT_TEST_ASSUME_DIFFERENT_OWNER");
+    return false;
+  }
   assert.match(standalone.stderr, /dubious ownership/);
   writeFileSync(config, `[safe]\n  directory = ${s.project}\n  directory = ${s.worktree}\n`);
+  s.helperEnv(env);
+  return true;
+}
+
+test("worker report honors the core account's protected safe.directory", (t) => {
+  const s = doneScene(t);
+  if (!useCoreSafeDirectory(t, s)) return;
   const r = s.done();
   assert.equal(r.code, 0, r.err);
   assert.equal(s.pane(), undefined);
@@ -875,10 +893,8 @@ test("worker report honors the core account's protected safe.directory", (t) => 
 
 test("worker report PR discovery honors the core account's safe.directory", (t) => {
   const s = doneScene(t);
+  if (!useCoreSafeDirectory(t, s)) return;
   withOrigin(s);
-  const config = join(s.root, "core.gitconfig");
-  writeFileSync(config, `[safe]\n  directory = ${s.project}\n  directory = ${s.worktree}\n`);
-  s.helperEnv({ GIT_CONFIG_GLOBAL: config, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" });
   // Like gh, find the repository through Git. The command overrides must still apply.
   exe(join(s.root, "bin", "gh"), `#!/bin/sh
 "${gitBin}" remote get-url origin >/dev/null || exit 1
