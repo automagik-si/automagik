@@ -990,7 +990,7 @@ export function install(rt) {
         // closes, with an explicit result for the work above it.
         case 'abandon-work':
           await rt.load()
-          if (rt.abandonWork?.(String(body.id ?? '')) !== true) return fail('That wait is no longer open', 'bot/stale')
+          if (await rt.abandonWork?.(String(body.id ?? '')) !== true) return fail('That wait is no longer open', 'bot/stale')
           return ok(true)
         // The repair card's Retry, once the user fixed what failed the Bot's turn.
         case 'resume': {

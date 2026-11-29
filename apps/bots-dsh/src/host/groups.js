@@ -2442,7 +2442,7 @@ export function install(rt) {
       report: { role: 'report', note: room.name, text: body, ...(work ? { work, replyTo: sub } : {}) },
       ...(sub ? { sub } : {}), ...(late ? { late: true } : {}),
     }) === 'written'
-    const closed = sub === undefined ? undefined : rt.closeWork(sub, `Group "${room.name}"`, text)
+    const closed = sub === undefined ? undefined : rt.closeWork(sub, `Group "${room.name}"`, text, { externalNotice: true })
     if (closed === undefined && late) rt.abandonedWork?.(sub)
     if (closed !== work) rt.warn('omni-ui: group report %s closed %s, expected %s', id, closed, work)
     return { id, written, post, sessionId, body, work, sub }
