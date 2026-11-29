@@ -118,7 +118,12 @@ export function install(rt) {
     if (!allowedToEdit(item, botId)) throw refusal(`Only ${item.createdBy ? 'its creator or a Main Bot' : 'a Main Bot'} can ${verb} ${item.name}.`)
     if (!rt.isMain(botId) && usedByOthers(item.name, botId)) throw refusal(`Another Bot uses ${item.name}, so only a Main Bot can ${verb} it.`)
   }
-  const itemInput = (body, { botId, ui, chatGrants }) => {
+  const checkBotSecrets = (item, { ui, chatGrants }) => {
+    if (ui || item.kind !== 'mcp') return
+    const others = [...referencedSecrets(item)].filter(name => !chatGrants?.has(name) || !rt.capabilitySecretAvailable(name))
+    if (others.length > 0) throw refusal(`Not saved: ${item.name} uses ${others.join(', ')}, which ${others.length === 1 ? 'is' : 'are'} not saved for you. Ask the person in the chat, saying what the key is for, to send its exact name.`)
+  }
+  const itemInput = (body, { botId, ui }) => {
     const name = validateCapabilityName(body.name)
     const kind = body.kind
     if (!['mcp', 'skill', 'pack'].includes(kind)) throw refusal('Choose an MCP server, skill, or pack.')
@@ -158,11 +163,6 @@ export function install(rt) {
         } catch { throw refusal('Enter a valid HTTP or HTTPS URL.') }
         Object.assign(item, { transport, url, headers: stringMap(body.headers, 'Headers'), approved: true })
       }
-      // A Bot may name only eligible keys from the conversation that saved the capability.
-      if (!ui) {
-        const others = [...referencedSecrets(item)].filter(secret => !chatGrants?.has(secret) || !rt.capabilitySecretAvailable(secret))
-        if (others.length > 0) throw refusal(`Not saved: ${item.name} uses ${others.join(', ')}, which ${others.length === 1 ? 'is' : 'are'} not saved for you. Ask the person in the chat, saying what the key is for, to send its exact name.`)
-      }
       // Only the person's own save in Settings marks it as theirs; a Session mount takes no other.
       if (ui) item.fromSettings = true
     } else if (kind === 'skill') {
@@ -183,10 +183,12 @@ export function install(rt) {
     writeCheck()
     const owner = { ...options, chatGrants }
     const item = itemInput(body ?? {}, owner)
+    checkBotSecrets(item, owner)
     if (item.kind === 'mcp' && item.transport === 'streamable-http') {
       item.verification = options.ui && body?.unverified === true
         ? { checkedAt: new Date().toISOString(), status: 'unverified' }
         : await probeHttpCapability(item, owner)
+      checkBotSecrets(item, owner)
     }
     options.admit?.(item)
     ensureLibrary()[item.name] = item
@@ -339,7 +341,8 @@ export function install(rt) {
   const mayResolve = (name, owner) => {
     if (owner.botId !== undefined) return (owner.fromSettings || owner.chatGrants?.has(name)) && rt.capabilitySecretAvailable(name)
     return owner.grant !== undefined && grants.get(owner.sessionId)?.get(owner.name) === owner.grant
-      && owner.grant.secrets.has(name) && rt.capabilitySecretAvailable(name) && !botOwned(owner.sessionId)
+      && owner.grant.secrets.has(name) && owner.grant.matchesCopy(name)
+      && rt.capabilitySecretAvailable(name) && !botOwned(owner.sessionId)
   }
   function secretFor(name, owner) {
     const value = mayResolve(name, owner) ? rt.secretValue(name) : undefined
@@ -509,6 +512,14 @@ export function install(rt) {
       if (needsRunner(item, sessionId, agent)) return suspended()
       if (attachment?.signal.aborted || own(library(), name) !== item
         || (owner.botId === undefined && grants.get(sessionId)?.get(name) !== owner.grant)) return
+      const checkMountGrants = () => {
+        if (item.kind !== 'mcp' || owner.fromSettings) return
+        // Recheck after each await without keeping a second copy of the value.
+        for (const name of referencedSecrets(item)) if (!mayResolve(name, owner)) {
+          throw refusal(`Secret ${name} is missing or unavailable for this ${owner.botId !== undefined ? 'Bot' : 'Session'}.`)
+        }
+      }
+      checkMountGrants()
       const fiber = item.kind === 'skill' ? agent.ctx.plugin(plugin) : agent.ctx.plugin(plugin, config)
       const mount = { key, fiber, attachment, retire() {
         if (agentMounts.get(name) === mount) agentMounts.delete(name)
@@ -518,6 +529,7 @@ export function install(rt) {
       attachment?.signal.addEventListener('abort', mount.retire, { once: true })
       await fiber.await()
       if (stopped || attachment?.signal.aborted || agentMounts.get(name) !== mount || agents.get(sessionId)?.deref() !== agent) return
+      checkMountGrants()
       setStatus(owner, name, sessionId, { state: 'ready' })
     } catch (error) {
       if (attachment?.signal.aborted) return
@@ -699,7 +711,7 @@ export function install(rt) {
     }
     if (stopped) throw refusal('The Bot team has stopped.')
     if (needsRunner(item, sessionId, agent)) throw runnerWarning(item.name)
-    await rt.bindSessionSecrets([...secrets], sessionId)
+    const matchesCopy = await rt.bindSessionSecrets([...secrets], sessionId)
     if (botOwned(sessionId)) throw refusal('This Session belongs to a Bot. A Bot takes capabilities through its own list, never through a Session mount.')
     const current = own(library(), item.name)
     if (current === undefined) throw refusal(`No capability named ${name}.`)
@@ -709,8 +721,9 @@ export function install(rt) {
     let byName = grants.get(sessionId)
     if (!byName) grants.set(sessionId, byName = new Map())
     const previous = byName.get(item.name)
-    const same = previous !== undefined && previous.secrets.size === secrets.size && [...secrets].every(secret => previous.secrets.has(secret))
-    if (!same) byName.set(item.name, { secrets })
+    const same = previous !== undefined && previous.secrets.size === secrets.size
+      && [...secrets].every(secret => previous.secrets.has(secret) && previous.matchesCopy(secret))
+    if (!same) byName.set(item.name, { secrets, matchesCopy })
     trackAgent(agent)
     await prepare(agent, sessionId)
     return mountView(sessionId, item.name)

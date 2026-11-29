@@ -17,7 +17,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-executor-native'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { createRuntime } from '../index.js'
-import { createSecretStore } from '../src/host/secret-store.js'
+import { copySourceId, createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 import { verifiedSecretInput } from './fixtures/verified-secret-input.mjs'
 
@@ -366,6 +366,59 @@ test('a capability a Bot saves may use only keys named in its conversation', asy
   await env.open('support')
   await env.nameInChat('support', 'SUPPORT_KEY')
   assert.equal((await botSave(env, 'support', 'support-space', 'SUPPORT_KEY')).name, 'support-space')
+})
+
+test('a verified Bot grant follows a copied row through refresh and expires on replacement', async (t) => {
+  const home = makeHome([])
+  const env = await setup(t, { home })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const bot = await env.open('support')
+  const store = createSecretStore(home, { canWrite() {}, service: () => undefined })
+  const source = { provider: 'bitwarden', connection: 'bw:https://vault.bitwarden.com#00000000-0000-4000-8000-000000000001', updatedAt: 1 }
+  const sourceId = copySourceId(source)
+  const name = 'COPIED_KEY'
+  const row = secret(name, KEY, [], {
+    owner: 'person', source: sourceId, item: '00000000-0000-4000-8000-000000000002', field: 'login.password',
+  })
+  const sources = { [sourceId]: source }
+  const write = (base, row) => store.save(base, new Map([[name, row]]), { sources })
+  const use = () => env.rt.teamTools.find(tool => tool.name === 'use_secret').execute({ name }, { agent: bot })
+  // Mentions recorded before an import must not authorize the new copy either.
+  await env.nameInChat(bot.id, name)
+  const first = await write(store.snapshot(), row)
+  const session = await env.open('person-a')
+  await env.rt.capabilitySave({
+    name: 'copied-settings-space', kind: 'mcp', transport: 'stdio', command: process.execPath, args: [SERVER],
+    env: { PERSON_KEY: '$DSH_SECRET_COPIED_KEY' },
+  }, { ui: true })
+  const mount = () => env.rt.mountCapability(session.id, 'copied-settings-space', { secrets: [name] })
+  const sessionTool = 'mcp__copied-settings-space__read_key'
+  assert.equal((await mount()).state, 'ready')
+  assert.match(await use(), /send the key's name/)
+  await env.nameInChat(bot.id, name)
+  const grant = await env.rt.humanSecretAdmission.grantsFor(bot.id)
+  assert.equal(grant.has(name), true)
+  assert.match(await use(), /DSH_SECRET_COPIED_KEY/)
+  const current = store.view(first).rows.get(name)
+  const refreshed = await write(first, { ...current, value: OTHER_KEY, updatedAt: 2 })
+  assert.equal(grant.has(name), true)
+  await env.rt.reconcileCapabilities()
+  assert.equal(textOf(await env.call(session, sessionTool)), 'key: [secret:COPIED_KEY]')
+  assert.equal(await env.rt.canUseSecret(name, bot.id, bot.id), true)
+  await store.remove(refreshed, new Set([name]))
+  await write(store.snapshot(), { ...row, value: OTHER_KEY })
+  await env.rt.reconcileCapabilities()
+  assert.equal(env.tools(session).includes(sessionTool), false)
+  assert.equal((await mount()).state, 'ready')
+  assert.equal(textOf(await env.call(session, sessionTool)), 'key: [secret:COPIED_KEY]')
+  assert.equal(grant.has(name), false)
+  assert.equal(await env.rt.canUseSecret(name, bot.id, bot.id), false)
+  assert.match(await use(), /send the key's name/)
+  await assert.rejects(botSave(env, bot.id, 'copied-space', name), /not saved for you/)
+  await env.nameInChat(bot.id, name)
+  assert.equal(await env.rt.canUseSecret(name, bot.id, bot.id), true)
+  assert.match(await use(), /DSH_SECRET_COPIED_KEY/)
+  assert.equal((await botSave(env, bot.id, 'copied-space', name)).name, 'copied-space')
 })
 
 // A Streamable HTTP MCP server with one tool, answering in JSON; it counts what reaches it.

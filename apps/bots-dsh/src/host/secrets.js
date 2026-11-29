@@ -800,7 +800,7 @@ export function freezeLoopRequest(request) {
 
 export function install(rt) {
   const { ctx, home, state } = rt
-  const humanSecretAdmission = installHumanSecretAdmission(rt)
+  const humanSecretAdmission = installHumanSecretAdmission(rt, copyIdentities)
   const path = join(home, 'secrets.json')
   const sourcesPath = join(home, 'vault-sources.json')
   const auditPath = join(home, 'vault-audit.jsonl')
@@ -2909,6 +2909,16 @@ export function install(rt) {
     })
   }
 
+  function copyIdentities(names) {
+    refreshSecrets()
+    const copies = new Map()
+    for (const name of names) {
+      const row = rt.own(storeState?.doc?.items ?? {}, name)
+      if (row !== undefined && row.source !== 'typed') copies.set(name, row.rowId)
+    }
+    return copies
+  }
+
   // Person-saved capabilities may resolve eligible keys while Vault is active.
   function capabilitySecretAvailable(name) {
     refreshSecrets()
@@ -2926,6 +2936,8 @@ export function install(rt) {
       if (unavailableReason !== undefined) throw refusal(unavailableReason)
       if (!capabilitySecretAvailable(name)) throw refusal(`No secret named ${name}. Save it in Settings → Secrets first.`)
     }
+    const copies = copyIdentities(names)
+    return name => copies.get(name) === copyIdentities([name]).get(name)
   }
 
   // A deleted Bot leaves every list it was on, and its cards go with it.
@@ -3038,11 +3050,6 @@ export function install(rt) {
       && rt.teamCurrent() && attachment === vaultAttachment && !attachment?.signal.aborted
   }
   const toolFailure = message => ({ isError: true, error: { message }, content: [{ type: 'text', text: message }] })
-  async function verifyName(exec, name) {
-    if (name === undefined) return false
-    const grants = await humanSecretAdmission.grantsFor(sessionIdOf(exec))
-    return !exec.signal?.aborted && agentCurrent(exec) && grants.has(name)
-  }
 
   rt.teamTools.push(defineTool({
     name: 'use_secret',
@@ -3055,9 +3062,12 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const name = exactNameOr(args.name)
-      if (!await verifyName(exec, name)) return askForName
+      if (name === undefined) return askForName
+      const grants = await humanSecretAdmission.grantsFor(sessionIdOf(exec))
+      if (exec.signal?.aborted || !agentCurrent(exec) || !grants.has(name)) return askForName
       const attachment = vaultAttachment
-      const current = callFence(exec, attachment)
+      const fence = callFence(exec, attachment)
+      const current = () => fence() && grants.has(name)
       if (attachment === undefined) return namedRefusal(name, await vaultState())
       await loadSecrets()
       if (!current()) return namedRefusal(name, await vaultState())
@@ -3073,7 +3083,7 @@ export function install(rt) {
       if (!current()) return namedRefusal(name, 'off')
       const tool = process.platform === 'win32' ? 'pwsh' : 'bash'
       const callId = randomUUID()
-      const nested = { agent: exec.agent, attachment, callId, name, command: args.command, open: true }
+      const nested = { agent: exec.agent, attachment, grants, callId, name, command: args.command, open: true }
       try {
         const result = await nestedCalls.run(nested, () => ctx.tools.execute({
           calls: [{ id: callId, name: tool, arguments: JSON.stringify({ description: args.command, command: args.command }) }],
@@ -3138,7 +3148,7 @@ export function install(rt) {
     const attachment = isNested ? nested.attachment : vaultAttachment
     const fence = callFence(exec, attachment)
     const grants = await humanSecretAdmission.grantsFor(sessionIdOf(exec))
-    if (isNested && !grants.has(nested.name)) return toolFailure(askForName)
+    if (isNested && (!nested.grants.has(nested.name) || !grants.has(nested.name))) return toolFailure(askForName)
     for (const name of names) if (!grants.has(name)) names.delete(name)
     if (names.size === 0) return next()
     if (attachment === undefined || !fence()) return toolFailure(namedRefusal(names.values().next().value, await vaultState()))
@@ -3147,7 +3157,9 @@ export function install(rt) {
     const values = new Map()
     const entries = []
     const bindings = []
-    const current = () => fence() && captureReady() && bindings.every(check => check())
+    const current = () => fence() && captureReady()
+      && (!isNested || nested.grants.has(nested.name))
+      && [...names].every(name => grants.has(name)) && bindings.every(check => check())
     const deliver = value => entries.length > 0 ? redactDeep(value, redactor(entries, { wholeWords: false })) : value
     try {
       for (const name of names) {

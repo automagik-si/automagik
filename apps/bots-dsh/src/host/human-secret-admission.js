@@ -37,7 +37,7 @@ function readKey(path) {
   } finally { closeSync(fd) }
 }
 
-export function installHumanSecretAdmission(rt) {
+export function installHumanSecretAdmission(rt, copyIdentities) {
   const ctx = rt.ctx
   const scope = new AsyncLocalStorage()
   const roomWitnesses = new WeakMap()
@@ -125,13 +125,20 @@ export function installHumanSecretAdmission(rt) {
     return event?.data.inserted.find(message => message.id === body.message && digest(message.content) === body.content)
   }
 
-  function namesIn({ header, events }, root, key) {
+  function collectGrants({ header, events }, root, key, names) {
     const signed = new Map()
     const inserted = new Map()
     const claimed = new Map()
     const queues = { 'next-step': [], 'next-turn': [] }
-    const names = new Set()
-    const add = content => { for (const name of tokens(content)) names.add(name) }
+    const add = (name, copy = null) => {
+      const identities = names.get(name) ?? new Set()
+      identities.add(copy)
+      names.set(name, identities)
+    }
+    const addInput = (content, proof) => {
+      const copies = new Map(proof.copies ?? [])
+      for (const name of tokens(content)) add(name, copies.get(name))
+    }
     for (const event of events) {
       const { data } = event
       if (event.type === 'agent/inbox/spliced') {
@@ -142,7 +149,7 @@ export function installHumanSecretAdmission(rt) {
         const entry = claimed.get(data.id)
         const proof = entry === undefined ? undefined : signed.get(entry.seq)?.get(data.id)
         claimed.delete(data.id)
-        if (proof !== undefined && digest(data.content) === proof.content) add(data.content)
+        if (proof !== undefined && digest(data.content) === proof.content) addInput(data.content, proof)
       } else if (event.type === recordType) {
         const body = bodyOf(event, key, root, header)
         if (body?.kind === 'input') {
@@ -157,12 +164,11 @@ export function installHumanSecretAdmission(rt) {
           const line = rt.ledger.record(`group-${root.room.id}`, body.line)
           if (line !== undefined && body.lineDigest === digest(line)) {
             const message = occurrenceAt(events, proof)
-            if (message !== undefined) add(message.content)
+            if (message !== undefined) addInput(message.content, proof)
           }
-        } else if (body?.kind === 'fill') names.add(body.name)
+        } else if (body?.kind === 'fill') add(body.name)
       }
     }
-    return names
   }
 
   async function grantsFor(id) {
@@ -172,24 +178,29 @@ export function installHumanSecretAdmission(rt) {
     if (key === undefined) return new Set()
     const root = await rootOf(id)
     if (root === undefined) return new Set()
-    const names = new Set()
+    const lineage = digest([root.id, root.sessions, root.children])
+    const names = new Map()
     for (const sessionId of new Set([...root.sessions, ...root.children])) {
       const log = await history(sessionId)
-      if (log !== undefined) for (const name of namesIn(log, root, key)) names.add(name)
+      if (log !== undefined) collectGrants(log, root, key, names)
     }
     const current = await rootOf(id)
     if (!available() || !rt.sameTeam(generation) || current === undefined
-      || digest(current.id) !== digest(root.id) || !keyOf()?.equals(key)) return new Set()
-    return names
+      || digest([current.id, current.sessions, current.children]) !== lineage || !keyOf()?.equals(key)) return new Set()
+    // Recheck at consumption, including calls that awaited a provider or reconciled an Agent.
+    // A signed record from before copy identities existed is authority only for non-copies.
+    return { has: name => names.get(name)?.has(copyIdentities([name]).get(name) ?? null) === true }
   }
 
   // The actual dispatch holds a one-shot scope. A stale, aborted or merely queued
   // request cannot supply authority when the conversation later uses a key.
   async function dispatch({ id, requestId, itemId, content, current }, run) {
     const generation = rt.teamGeneration()
-    const root = available() && current() ? await rootOf(id) : undefined
+    if (!available() || !current()) return run()
+    const copies = [...copyIdentities(new Set(tokens(content)))]
+    const root = await rootOf(id)
     if (!root?.writable || !available() || !rt.sameTeam(generation) || !current()) return run()
-    const proof = { root, id, requestId, itemId, text: digest(texts(content)), key: randomUUID(), generation, current, open: true }
+    const proof = { root, id, requestId, itemId, text: digest(texts(content)), key: randomUUID(), generation, current, copies, open: true }
     try { return await scope.run(proof, run) } finally { proof.open = false }
   }
 
@@ -207,7 +218,7 @@ export function installHumanSecretAdmission(rt) {
     const owner = ownerOf(session.id)
     if (owner !== undefined && (!owner.writable || digest(owner.id) !== digest(proof.root.id))) return
     append(session, { kind: 'input', root: proof.root.id, session: sessionIdentity(session.header),
-      input: event.seq, message: message.id, request: proof.key, content: digest(message.content) })
+      input: event.seq, message: message.id, request: proof.key, content: digest(message.content), copies: proof.copies })
   })
 
   function witnessRoom(session, input, pending = false) {
@@ -258,11 +269,11 @@ export function installHumanSecretAdmission(rt) {
   async function recordFill(id, name, generation) {
     const root = await rootOf(id)
     const session = liveSession(id)
-    if (!root?.writable || session?.id !== id || !rt.sameTeam(generation)) return false
+    if (!root?.writable || session?.id !== id || !rt.sameTeam(generation) || copyIdentities([name]).has(name)) return false
     const receipt = append(session, { kind: 'fill', root: root.id, session: sessionIdentity(session.header), name })
     if (receipt === undefined) return false
     try {
-      return await ctx.sessions.flush(session) !== false && rt.sameTeam(generation)
+      return await ctx.sessions.flush(session) !== false && rt.sameTeam(generation) && !copyIdentities([name]).has(name)
     } catch { return false }
   }
 
