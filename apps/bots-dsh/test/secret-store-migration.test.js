@@ -602,38 +602,6 @@ for (const backend of ['file', 'keychain']) test('mixed team import strips provi
   assert.equal(fs.readFileSync(join(from, STORE_FILE)).equals(sourceBytes), true)
 })
 
-test('a key deleted during a held update trial is acknowledged and leaves the legacy file until the update commits', async t => {
-  const home = homes(t)
-  const legacyPath = join(home, 'secrets.json')
-  const otherValue = canary()
-  const legacy = Buffer.from(JSON.stringify({ version: 1, secrets: [
-    { name: 'LEGACY_KEY', value: canary(), scope: [], createdAt: 1, updatedAt: 1 },
-    { name: 'OTHER_KEY', value: otherValue, scope: [], createdAt: 1, updatedAt: 1 },
-  ] }))
-  fs.writeFileSync(join(home, 'state.json'), importRoster)
-  fs.writeFileSync(legacyPath, legacy)
-  const ctx = fakeContext({ services: { secretSources: {} } })
-  const rt = createRuntime(ctx, { home, github: false })
-  let proof = 'held'
-  rt.stateWriteProof = () => proof
-  t.after(() => { rt.dispose(); return ctx.dispose() })
-  await rt.load()
-  await rt.loadSecrets()
-  await delay(200)
-  assert.equal(await rt.secretEndpoint('secret-delete', { name: 'LEGACY_KEY' }), true)
-  assert.equal(rt.secretValue('LEGACY_KEY'), undefined)
-  assert.deepEqual(fs.readFileSync(legacyPath), legacy)
-
-  proof = 'steady'
-  await rt.committedUpdate()
-  for (let attempt = 0; attempt < 100 && fs.existsSync(legacyPath); attempt++) await delay(10)
-  assert.equal(fs.existsSync(legacyPath), false)
-  const store = writable(home)
-  const rows = store.view(store.snapshot()).rows
-  assert.equal(rows.get('OTHER_KEY')?.value, otherValue)
-  assert.equal(rows.has('LEGACY_KEY'), false)
-})
-
 test('an import deferred by a held start promotes its staged secrets on the next refresh', async t => {
   const root = homes(t)
   const from = join(root, 'from')

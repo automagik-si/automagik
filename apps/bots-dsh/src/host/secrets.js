@@ -1939,7 +1939,6 @@ export function install(rt) {
     }).map(entry => entry.name))
     if (finished.size === 0) return base
     const remaining = legacy.entries.filter(entry => !finished.has(entry?.name))
-    if (rt.sidecarWritable?.({ predecessor: true }) === false) return base
     if (remaining.length !== legacy.entries.length) await clearLegacy(base, remaining, check)
 
     const cleanedStamp = typedFileStamp()
@@ -1982,8 +1981,7 @@ export function install(rt) {
       // retired after publication, the next attachment can finish housekeeping.
       if (!attachment.signal.aborted) {
         base = await recoverLegacyDeletes(base)
-        if (legacyDeletes(base.journal).some(entry => names.has(entry.name))
-          && rt.sidecarWritable?.({ predecessor: true }) !== false) throw secretsChanged()
+        if (legacyDeletes(base.journal).some(entry => names.has(entry.name))) throw secretsChanged()
       }
       cancelStoredCards(names)
       for (const key of local) restrictedLocally.delete(key)
