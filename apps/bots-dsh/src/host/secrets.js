@@ -11,7 +11,7 @@ import { isAbsolute, join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { GITHUB_TOKEN_DAYS, GITHUB_WORK, cleanGitHubWork, githubPermissions, isGitHubTokenName } from '../shared/github-token.js'
-import { replaceFile, syncDirectory, syncDirectorySync } from './files.js'
+import { replaceFile, syncDirectorySync } from './files.js'
 import { windowEndpoint } from './extend.js'
 import { fromWindow } from './desktop-window.js'
 import { copyRef, copySourceId, createSecretStore, intersectScope, inventoryLegacy, legacyDeletes, mergeLegacy, secretsChanged, storeStamp, writePrivate } from './secret-store.js'
@@ -126,8 +126,6 @@ const matchesLiveConnection = (service, mapping) => {
 const supportedProvider = (service, provider) => Array.isArray(service?.providers)
   ? service.providers.includes(provider) : provider === 'bitwarden'
 const managerActivationOf = service => service?.activationId?.({ provider: secretsManager })
-const matchesManagerActivation = (service, activation) =>
-  activation?.id !== undefined && activation.service === service && managerActivationOf(service) === activation.id
 const validScope = scope => scope === 'all' || (Array.isArray(scope) && scope.every(id => typeof id === 'string'))
 const plainObject = value => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype
 const purposeOf = purpose => typeof purpose === 'string' ? purpose.trim().slice(0, 300) : ''

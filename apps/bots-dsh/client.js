@@ -8732,7 +8732,7 @@ var protonFieldLabels = {
   ssid: "Wi-Fi name",
   private_key: "Private key"
 };
-function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, roster, run: run3, onDone, onPick, fallbackName }) {
+function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, run: run3, onDone, onPick, fallbackName }) {
   const [name, setName] = (0, import_react11.useState)("");
   const [purpose, setPurpose] = (0, import_react11.useState)("");
   const [search, setSearch] = (0, import_react11.useState)("");
@@ -9213,7 +9213,7 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
         t(hashicorp ? "Connect" : onePassword || proton || machineAccount ? state2 === "unlocked" ? "Replace token" : "Set token" : windows && status?.retry ? "Retry" : "Unlock")
       )
     ) : null,
-    state2 === "unlocked" && !status?.mismatch && !roster.secretSources?.broken ? adding ? (0, import_react11.createElement)(AddVaultKey, { key: managerStatusKey ?? provider + "/" + connection, actions, provider, connection, credentialRevision, roster, run: run3, onDone: () => setAdding(false) }) : (0, import_react11.createElement)("div", { className: "bt-set-row" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setAdding(true) }, t("Add a vault key"))) : null
+    state2 === "unlocked" && !status?.mismatch && !roster.secretSources?.broken ? adding ? (0, import_react11.createElement)(AddVaultKey, { key: managerStatusKey ?? provider + "/" + connection, actions, provider, connection, credentialRevision, run: run3, onDone: () => setAdding(false) }) : (0, import_react11.createElement)("div", { className: "bt-set-row" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setAdding(true) }, t("Add a vault key"))) : null
   );
 }
 function ImportBitwarden({ provider = "bitwarden", managed = false, roster, actions, run: run3, onDone }) {
@@ -9322,7 +9322,6 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
       managed,
       connection: status.connection,
       actions,
-      roster,
       run: run3,
       onPick: add,
       fallbackName,

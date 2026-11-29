@@ -24,7 +24,6 @@ const direct = { origin: 'http://localhost', host: 'localhost' }
 const secondConnection = "The first cut supports one vault connection. Remove the other vault's mappings first."
 const changedConnection = 'The vault connection changed. Check it and try again.'
 const couldNotSet = 'The Bitwarden Secrets Manager access token could not be set.'
-const locked = 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.'
 
 async function team(t, { initial, keychain = memoryKeychain(), identity: sharedIdentity, validateSet = true,
   timers, legacyService, hashicorpPicker } = {}) {

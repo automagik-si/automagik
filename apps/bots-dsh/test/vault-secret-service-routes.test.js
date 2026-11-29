@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
-import { managerRefusal, namedVaultUse, needsName } from './fixtures/named-vault-use.mjs'
+import { namedVaultUse, needsName } from './fixtures/named-vault-use.mjs'
 
 const provider = 'secret-service'
 const bot = 'fixture-bot'

@@ -349,7 +349,7 @@ const protonFieldLabels = {
   pin: 'PIN', ssid: 'Wi-Fi name', private_key: 'Private key',
 }
 
-function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, roster, run, onDone, onPick, fallbackName }) {
+function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, run, onDone, onPick, fallbackName }) {
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
   const [search, setSearch] = useState('')
@@ -676,7 +676,7 @@ function VaultSection({ roster, actions, run, Section }) {
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || (machineAccount && !target), onClick: unlock },
           t(hashicorp ? 'Connect' : (onePassword || proton || machineAccount) ? (state === 'unlocked' ? 'Replace token' : 'Set token') : windows && status?.retry ? 'Retry' : 'Unlock'))) : null,
     state === 'unlocked' && !status?.mismatch && !roster.secretSources?.broken
-      ? adding ? h(AddVaultKey, { key: managerStatusKey ?? provider + '/' + connection, actions, provider, connection, credentialRevision, roster, run, onDone: () => setAdding(false) })
+      ? adding ? h(AddVaultKey, { key: managerStatusKey ?? provider + '/' + connection, actions, provider, connection, credentialRevision, run, onDone: () => setAdding(false) })
         : h('div', { className: 'bt-set-row' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setAdding(true) }, t('Add a vault key')))
       : null)
 }
@@ -760,7 +760,7 @@ function ImportBitwarden({ provider = 'bitwarden', managed = false, roster, acti
         onClick: () => setSelected(items => items.filter(item => item !== row)) }, t('Remove')))),
     picker || refused > 0 ? h('p', { className: 'bt-set-hint', role: refused > 0 ? 'status' : undefined }, refused > 0
       ? t('Some selected items could not be copied.') : t('Choose only the Bitwarden items you want to copy.')) : null,
-    picker ? h(AddVaultKey, { provider, managed, connection: status.connection, actions, roster, run, onPick: add, fallbackName,
+    picker ? h(AddVaultKey, { provider, managed, connection: status.connection, actions, run, onPick: add, fallbackName,
       onDone: () => { if (selected.length > 0) setPicker(false); else onDone() } }) : null,
     !picker ? h('div', { className: 'bt-secret-row-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onDone }, t('Cancel')),

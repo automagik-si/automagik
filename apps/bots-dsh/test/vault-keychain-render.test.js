@@ -29,7 +29,7 @@ function setup({ hostname = 'localhost', platform = 'darwin', card = false } = {
   const hooks = new Map()
   const effects = []
   const calls = []
-  let current, saved
+  let current
   let chosen = 'bitwarden'
   let state = 'locked'
   const slot = initial => {
@@ -82,7 +82,6 @@ function setup({ hostname = 'localhost', platform = 'darwin', card = false } = {
           return { items: [{ id: item, service, account, fields: [{ selector: 'password', label: 'Password' }] }] }
         case 'secret-source-set':
           same(body, { name: 'FIXTURE_KEY', purpose: '', connection, item, field: 'password', scope: 'all', provider })
-          saved = JSON.parse(JSON.stringify(body))
           return true
         default: assert.fail('unexpected endpoint')
       }

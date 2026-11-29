@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
-import { managerRefusal, namedVaultUse, needsName, pauseVaultFile } from './fixtures/named-vault-use.mjs'
+import { namedVaultUse, needsName, pauseVaultFile } from './fixtures/named-vault-use.mjs'
 import { PROTON_FIELDS, protonItems, validProtonConnection, validProtonItem, validProtonToken } from '../src/host/vault-proton.js'
 import { FIELDS, validToken } from '../../vault-dsh/src/proton-pass/parse.js'
 

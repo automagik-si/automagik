@@ -398,7 +398,6 @@ test('a D3 token clear refusal leaves an admitted Bitwarden unlock running', asy
 
 test('token clear reports a supported provider returning false from lock', async t => {
   const calls = []
-  const value = randomBytes(24).toString('hex')
   const service = {
     providers: ['bitwarden', provider],
     async lock(options) { calls.push(options); return false },
