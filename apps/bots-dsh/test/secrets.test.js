@@ -1785,12 +1785,38 @@ test('failed persist or rt.save rolls back in-memory secrets and request state w
   assert.equal(rt.secretStored('ROLLBACK_TOKEN'), true)
   assert.equal((await bench.view()).secretRequests.b2[0].status, 'saved')
 
-  // secret-allow failure on save rolls back scope & request status.
+  // secret-allow / secret-update / secret-delete failure on persist() rolls back secrets and request state.
   const askedAllow = await bench.tool('request_secret', { name: 'ROLLBACK_TOKEN', purpose: 'allow test' }, 'c3')
   assert.equal(askedAllow.concluded, true)
   const allowReq = (await bench.view()).secretRequests.c3[0]
   assert.equal(allowReq.status, 'pending')
 
+  failSecretsWrite = true
+  const deliveredBeforeAllow = bench.delivered.length
+  const failedAllowWrite = await bench.call('secret-allow', { requestId: allowReq.id })
+  assert.equal(failedAllowWrite.ok, false)
+  assert.equal(bench.delivered.length, deliveredBeforeAllow)
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2'])
+  assert.equal(rt.state.secretRequests.c3[0].status, 'pending')
+  assert.equal(rt.redactSecrets(value), '[secret:ROLLBACK_TOKEN]')
+
+  const failedUpdate = await bench.call('secret-update', { name: 'ROLLBACK_TOKEN', scope: 'all', purpose: 'changed' })
+  assert.equal(failedUpdate.ok, false)
+  assert.equal(bench.delivered.length, deliveredBeforeAllow)
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2'])
+  assert.equal(rt.secretsView()[0].purpose, 'rollback test')
+  assert.equal(rt.state.secretRequests.c3[0].status, 'pending')
+
+  const failedDelete = await bench.call('secret-delete', { name: 'ROLLBACK_TOKEN' })
+  assert.equal(failedDelete.ok, false)
+  assert.equal(bench.delivered.length, deliveredBeforeAllow)
+  assert.equal(rt.secretStored('ROLLBACK_TOKEN'), true)
+  assert.equal(rt.secretsView().length, 1)
+  assert.equal(rt.redactSecrets(value), '[secret:ROLLBACK_TOKEN]')
+  assert.equal(rt.state.secretRequests.c3[0].status, 'pending')
+
+  // When persist() succeeds and rt.save() fails, secrets stay synced with disk while request state rolls back for retry.
+  failSecretsWrite = false
   const originalSave = rt.save
   let failStateSave = true
   rt.save = async (...args) => {
@@ -1799,22 +1825,18 @@ test('failed persist or rt.save rolls back in-memory secrets and request state w
   }
   t.after(() => { rt.save = originalSave })
 
-  const deliveredBeforeAllow = bench.delivered.length
-  const failedAllow = await bench.call('secret-allow', { requestId: allowReq.id })
-  assert.equal(failedAllow.ok, false)
+  const failedAllowSave = await bench.call('secret-allow', { requestId: allowReq.id })
+  assert.equal(failedAllowSave.ok, false)
   assert.equal(bench.delivered.length, deliveredBeforeAllow)
-  assert.deepEqual(rt.secretsView()[0].scope, ['b2'])
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2', 'c3'])
+  assert.equal(rt.canUseSecret('ROLLBACK_TOKEN', 'c3'), true)
   assert.equal(rt.state.secretRequests.c3[0].status, 'pending')
 
-  // secret-update failure rolls back scope and purpose.
-  const failedUpdate = await bench.call('secret-update', { name: 'ROLLBACK_TOKEN', scope: 'all', purpose: 'changed' })
-  assert.equal(failedUpdate.ok, false)
-  assert.deepEqual(rt.secretsView()[0].scope, ['b2'])
-  assert.equal(rt.secretsView()[0].purpose, 'rollback test')
-
-  // secret-delete failure rolls back deleted secret.
-  const failedDelete = await bench.call('secret-delete', { name: 'ROLLBACK_TOKEN' })
-  assert.equal(failedDelete.ok, false)
-  assert.equal(rt.secretStored('ROLLBACK_TOKEN'), true)
-  assert.equal(rt.secretsView().length, 1)
+  // Retry succeeds cleanly once state.json is writable again.
+  failStateSave = false
+  const retriedAllow = await bench.call('secret-allow', { requestId: allowReq.id })
+  assert.equal(retriedAllow.ok, true, JSON.stringify(retriedAllow.error))
+  assert.equal(bench.delivered.length, deliveredBeforeAllow + 1)
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2', 'c3'])
+  assert.equal(rt.state.secretRequests.c3[0].status, 'allowed')
 })

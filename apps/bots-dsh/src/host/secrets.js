@@ -983,20 +983,20 @@ export function install(rt) {
 
   let loading = false
   const ensureLoaded = () => {
-    if (loading) return
+    if (loaded === null) void loadSecrets()
+  }
+  const loadSecrets = () => {
+    if (loading) return loaded
     loading = true
     try {
-      void loadSecrets()
+      const first = readSourceFile()
+      if (loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
+        || sourcesBroken || !sameSourceFile(sourcesSnapshot, first)
+        || (sources.size > 0 && typedStamp !== typedFileStamp())) loaded = readSecrets(first)
+      return loaded
     } finally {
       loading = false
     }
-  }
-  const loadSecrets = () => {
-    const first = readSourceFile()
-    if (loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
-      || sourcesBroken || !sameSourceFile(sourcesSnapshot, first)
-      || (sources.size > 0 && typedStamp !== typedFileStamp())) loaded = readSecrets(first)
-    return loaded
   }
 
   function readTypedFile() {
@@ -1300,8 +1300,7 @@ export function install(rt) {
     return { secretsCopy, requestsCopy }
   }
 
-  const restoreSecretState = ({ secretsCopy, requestsCopy }) => {
-    secrets = secretsCopy
+  const restoreRequestState = (requestsCopy) => {
     if (state.secretRequests !== undefined) {
       for (const [botId, list] of requestsCopy) state.secretRequests[botId] = list
       for (const botId of Object.keys(state.secretRequests)) {
@@ -1310,15 +1309,34 @@ export function install(rt) {
     }
   }
 
+  const restoreSecretState = ({ secretsCopy, requestsCopy }) => {
+    secrets = secretsCopy
+    restoreRequestState(requestsCopy)
+  }
+
   async function commit(notes, snap) {
     try {
       await persist()
-      await rt.save({ required: true })
     } catch (error) {
       if (snap !== undefined) restoreSecretState(snap)
       throw error
     }
+    let saveError
+    try {
+      await rt.save({ required: true })
+    } catch (error) {
+      saveError = error
+      if (snap !== undefined) restoreRequestState(snap.requestsCopy)
+    }
     const learningScrub = changed()
+    if (saveError !== undefined) {
+      try {
+        await learningScrub
+      } catch (error) {
+        rt.warn('ds-bot: secret change notification failed (%s)', reason(error))
+      }
+      throw saveError
+    }
     await learningScrub
     for (const [botId, text] of notes) await tell(botId, text)
   }

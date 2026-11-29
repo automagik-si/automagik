@@ -3268,6 +3268,7 @@ var ZH2 = {
   "Microphone access is blocked": "麦克风权限被阻止了",
   "Couldn't hear that": "没听清",
   "Couldn't start dictation": "无法开始听写",
+  "Couldn't send that": "没能发送",
   "Stop dictation": "停止听写",
   Dictate: "听写",
   "Start voice chat": "开始语音对话",

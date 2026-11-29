@@ -1716,6 +1716,7 @@ const pack = createPack({
     "Microphone access is blocked": "O acesso ao microfone está bloqueado",
     "Couldn't hear that": "Não foi possível ouvir",
     "Couldn't start dictation": "Não foi possível iniciar o ditado",
+    "Couldn't send that": "Não foi possível enviar",
     "Stop dictation": "Parar ditado",
     "Dictate": "Ditar",
     "Start voice chat": "Iniciar chat de voz",
