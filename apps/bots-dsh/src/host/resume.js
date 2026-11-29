@@ -583,6 +583,9 @@ export function install(rt) {
   rt.noteHandoffReply = async (args, generation) => {
     if (stopped || notesFenced() || !rt.sameTeam(generation)) return false
     noteDelivery(args.sessionId ?? rt.chatOf(args.toId), args, args.handoffFailure === true)
+    const saved = await rt.flushUpdateNotes()
+    if (saved || stopped || notesFenced() || !rt.sameTeam(generation)
+      || rt.sidecarWritable?.({ legacy: true }) === false) return saved
     return rt.flushUpdateNotes()
   }
   rt.handoffNoteForWork = (id, at) => Object.values(queued).flat().find(item =>
@@ -1062,8 +1065,21 @@ export function install(rt) {
       && rt.handoffCanSend(args.work, args.replyTo, args.exchangeId)
   }
 
-  const waitingFor = agent => new Set([...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
+  const waitingFor = agent => new Set([...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
     .map(message => message.source?.exchangeId))
+
+  rt.handoffInInbox = (reply, work, child) => {
+    const target = reply.roomId === undefined ? rt.chatOf(reply.toId) : rt.roomOf(reply.roomId)?.sessions?.[reply.toId]
+    if (target === undefined) return false
+    const agent = ctx.get?.('agents')?.get?.(target)
+    const matches = message => {
+      const source = message?.source
+      return source?.kind === SOURCE_KIND && source.role === 'reply' && source.work === work && source.replyTo === child
+        && source.exchangeId === reply.exchangeId && source.senderSessionId === reply.fromId
+    }
+    return [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? []),
+      ...(claims.get(target)?.values() ?? [])].some(matches)
+  }
 
   // Build each message through ordinary delivery (including its ledger and capabilities)
   // before waking the destination. A distinct user/message still acknowledges each item.
@@ -1095,9 +1111,11 @@ export function install(rt) {
         if (note === undefined ? item.liveClaim || item.args.reviewReply != null
           : note.sessionId !== item.savedId && note.sessionId !== destination) return false
       }
-      if ([...(claims.get(destination)?.values() ?? [])].some(message => message.source?.exchangeId === id)) return false
-      if (waitingFor(agent).has(id)) {
-        received(item)
+      const claimed = [...(claims.get(destination)?.values() ?? [])].some(message => message.source?.exchangeId === id)
+      const inInbox = waitingFor(agent).has(id)
+      if (claimed || inInbox) {
+        if (item.args.handoffReply === true) rt.handoffAccepted(item.args.work, item.args.replyTo, id)
+        if (inInbox) received(item)
         return false
       }
       return true
@@ -1582,8 +1600,8 @@ export function install(rt) {
       for (const { args } of list.filter(Boolean)) {
         if (args?.handoffReply !== true || args.handoffFailure === true) continue
         const child = rt.state.works?.[args.replyTo]
-        if (!child || child.parent !== args.work || child.at !== args.handoffAt
-          || typeof args.handoffText !== 'string') continue
+        const answer = args.handoffText ?? args.text
+        if (!child || child.parent !== args.work || child.at !== args.handoffAt || typeof answer !== 'string') continue
         const reply = { exchangeId: args.exchangeId, fromId: args.fromId, toId: args.toId,
           sessionId: args.sessionId ?? rt.chatOf(args.toId),
           ...(args.handoffRoomId ? { roomId: args.handoffRoomId } : {}),
@@ -1591,7 +1609,7 @@ export function install(rt) {
         const givingUp = rt.handoffGiveUp?.(args.replyTo)
         if (givingUp !== undefined) await givingUp
         if (!ownsTeam() || !rt.canSettleHandoff?.(args.replyTo, reply)) continue
-        const closed = rt.closeWork(args.replyTo, rt.botOf(args.fromId)?.name ?? 'The other Bot', args.handoffText, undefined, { replyIntent: reply })
+        const closed = rt.closeWork(args.replyTo, rt.botOf(args.fromId)?.name ?? 'The other Bot', answer, undefined, { replyIntent: reply })
         try {
           if (await closed?.saved === true && ownsTeam()) settledHandoffs.add(args.exchangeId)
           else blockedHandoffs.add(args.exchangeId)

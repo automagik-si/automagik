@@ -282,8 +282,10 @@ export function install(rt) {
     let deliveredTo = targetSessionId
     // On disk before it goes out: a message the book could not keep is not sent, so none is
     // delivered with no record of it. A resend keeps the record it has; only a merged request
-    // replaces it with its added text.
-    const book = fromId !== undefined && from !== undefined && recordExchange && EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried ? pairBook(fromId, toId) : undefined
+    // replaces it with its added text. A confirmed handoff can use the team
+    // snapshot while its sidecars are held.
+    const canRecord = () => onHandoffAccepted === undefined || rt.sidecarWritable?.({ legacy: true }) !== false
+    let book
     // A steered message cuts into a running turn at its next step; a follow-up
     // queues for the next turn (see turns.js for how each is routed).
     const header = headerText(role, fromName, audience, note, deferred, { roomId, work, resumed, resumedByUpdate, retried, resent, abandoned, hasSender: fromId !== undefined || senderName !== undefined, noReply, plural: (joined?.length ?? 0) > 0 })
@@ -307,6 +309,8 @@ export function install(rt) {
         queued?.fail(new Error('The handed-on result was not saved.'))
         return undefined
       }
+      if (canRecord() && fromId !== undefined && from !== undefined && recordExchange
+        && EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried) book = pairBook(fromId, toId)
       if (book !== undefined) {
         const fresh = merged || !rt.ledger.records(book).some(record => record.event === undefined && record.id === exchangeId)
         if (fresh) rt.ledger.append(book, { id: exchangeId, from: fromId, to: toId, role, text, time: Date.now(), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })
@@ -343,7 +347,7 @@ export function install(rt) {
     } catch (error) {
       if (queued?.acceptedBy === undefined || (lost === undefined && reviewReceipt === undefined && onHandoffAccepted === undefined)) {
         queued?.fail(error)
-        lost?.()
+        if (onHandoffAccepted === undefined) lost?.()
         throw error
       }
       // The original review reply is already actionable. Keep its recovery note
@@ -351,11 +355,11 @@ export function install(rt) {
       deliveredTo = queued.acceptedBy
       rt.warn('omni-ui: review reply %s was accepted before its batch failed: %s', exchangeId, error)
     }
-    if (book !== undefined) {
+    if (book !== undefined && canRecord()) {
       rt.ledger.append(book, { event: 'delivered', id: exchangeId, sessionId: deliveredTo, time: Date.now() })
       // The message went out either way; a mark that is lost only hides it from the dialog.
       await rt.ledger.written(book).catch(() => {})
-    } else if (recordExchange && EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried) {
+    } else if (book === undefined && recordExchange && EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried) {
       // A message no Bot of the team sent keeps the record it had before the ledger.
       // Recorded once the message is in the Session: an earlier record would show
       // a failed delivery as delivered. The whole text is in its file, or in the

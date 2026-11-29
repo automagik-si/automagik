@@ -159,7 +159,7 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
     if (durableResult && (rt.sameTeam?.(generation) === false || rt.state?.works?.[source.exchangeId] !== answered)) {
       throw new Error('The reviewer work changed before its reply was saved.')
     }
-    const result = rt.closeWork?.(source.exchangeId, name, text)
+    const result = rt.closeWork?.(source.exchangeId, name, text, durableResult ? { externalNotice: true } : undefined)
     closed = true
     return result
   }
@@ -176,19 +176,19 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
     role: 'reply', replyTo: source.exchangeId, exchangeId,
     ...(reviewReceipt ? { reviewReceipt } : {}),
     ...(work ? { work } : {}),
-    ...(managed ? { handoffReply: true, handoffAt: answered.at, handoffText: text,
+    ...(managed ? { handoffReply: true, handoffAt: answered.at, ...(body === text ? {} : { handoffText: text }),
       ...(back ? { handoffRoomId: source.senderRoomId } : {}) } : {}),
   }
   // Register the recoverable note before the team write so orderly stop can
-  // drain it even when the strict writer refuses to close the work.
+  // drain it even when the strict writer refuses to close the work. If the
+  // note is unavailable, only a confirmed team write can authorize delivery.
   if (managed) closingReviews.add(answered)
   const confirmed = managed ? rt.noteHandoffReply(args, generation).then(async noted => {
-    if (!noted) return false
     const givingUp = rt.handoffGiveUp(source.exchangeId)
     if (givingUp !== undefined) await givingUp
     if (rt.sameTeam?.(generation) !== true || rt.state.works[source.exchangeId] !== answered
       || !rt.canSettleHandoff(source.exchangeId, replyIntent)) return false
-    return await rt.closeWork(source.exchangeId, name, text, undefined, { replyIntent })?.saved === true
+    return await rt.closeWork(source.exchangeId, name, text, undefined, { replyIntent, inlineResult: !noted })?.saved === true
   }).catch(error => {
     rt.warn('omni-ui: could not save the handed-on result: %s', error)
     return false
@@ -205,10 +205,13 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
     if (managed) {
       if (!await confirmed || canSend?.() === false) return
       const prefix = `${name} could not send its reply to you (${failureLine(turnFailure(error))}); what it had answered:\n`
-      if (!await rt.failHandoffReply(work, source.exchangeId, exchangeId, prefix, generation)) return
+      const recordedReview = rt.handoffNoteForWork(source.exchangeId, answered.at)?.reviewReply
+      if (!await rt.failHandoffReply(work, source.exchangeId, exchangeId, prefix, generation, recordedReview)) return
       const notice = { ...args, text: prefix + body, handoffFailure: true,
+        ...(recordedReview ? { reviewReply: recordedReview } : {}),
         ...(length === undefined ? {} : { length: prefix.length + length }) }
-      if (!await rt.noteHandoffReply(notice, generation)) return
+      await rt.noteHandoffReply(notice, generation)
+      if (!canSend()) return
       void rt.deliver(notice, { shouldSend: canSend,
         onHandoffAccepted: () => rt.handoffAccepted(work, source.exchangeId, exchangeId) })
         .catch(again => rt.warn('omni-ui: reply failure notice not delivered: %s', again))

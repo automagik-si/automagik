@@ -12,6 +12,8 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { readSelfUpdate, stateWriteProof } from '../src/host/self-update.js'
+import { fixture as supervisorFixture, write as writeFixture } from './fixtures/supervisor.mjs'
 import { install as installHandoffs } from '../src/host/handoffs.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 
@@ -628,6 +630,224 @@ test('startup keeps the saved review receipt and recorded binding on a handoff r
   assert.equal(readWorks(home).parent.results[0].reply.reviewReceipt, 'receipt')
 })
 
+for (const version of [1, 4]) {
+  const team = version === 1 ? seed : strictSeed
+  test(`format ${version} retries a transient reply-note write and delivers the answer once`, async t => {
+    const { home, start } = bench(t)
+    const { first, turns } = await prepareHandoff(start, team())
+    const write = fsp.writeFile
+    let failures = 0
+    const spy = t.mock.method(fsp, 'writeFile', (path, bytes, ...args) => {
+      if (failures === 0 && typeof path === 'string' && path.startsWith(join(home, '.inflight-'))
+        && typeof bytes === 'string' && bytes.includes(LONG)) {
+        failures++
+        throw Object.assign(new Error('injected reply-note ENOSPC'), { code: 'ENOSPC' })
+      }
+      return write(path, bytes, ...args)
+    })
+    syncBuiltinESMExports()
+    t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+    turns.end('c', LONG)
+    await settled(() => callsOf(first.agents, 'b').length >= 2)
+    assert.equal(failures, 1)
+    const replies = callsOf(first.agents, 'b').slice(1)
+    assert.equal(replies.length, 1)
+    assert.ok(textOf(replies[0][1].content).includes(LONG))
+    const notes = JSON.parse(readFileSync(join(home, 'inflight.json'), 'utf8'))
+    assert.ok(notes.queued.b.some(({ args }) => args.exchangeId === replies[0][1].source.exchangeId))
+  })
+
+  test(`format ${version} retains an accepted inbox reply on plugin reload without another send`, async t => {
+    const { start } = bench(t)
+    const { first, result } = await handedOn({ start }, LONG, team())
+    await first.stop()
+    const reopened = await start()
+    reopened.agentOf('b').inbox.nextTurn.push(result)
+    await awaitRecovery(reopened)
+    assert.match(reopened.rt.statusOf('b'), /whose results came back/)
+    assert.deepEqual(reopened.rt.waitingView(), {})
+    assert.equal((await reopened.call('abandon-work', { id: result.source.replyTo })).ok, false)
+    assert.equal(callsOf(reopened.agents, 'b').length, 0)
+    assert.deepEqual(reopened.agentOf('b').inbox.nextTurn, [result])
+  })
+}
+
+test('a persistently refused reply-note write recovers from the confirmed team snapshot', async t => {
+  const { home, start } = bench(t)
+  const { first, turns } = await prepareHandoff(start, strictSeed())
+  const write = fsp.writeFile
+  let faults = 0
+  const spy = t.mock.method(fsp, 'writeFile', (path, bytes, ...args) => {
+    if (typeof path === 'string' && path.startsWith(join(home, '.inflight-'))
+      && typeof bytes === 'string' && bytes.includes(LONG)) {
+      faults++
+      throw Object.assign(new Error('fixture reply note refused'), { code: 'ENOSPC' })
+    }
+    return write(path, bytes, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    turns.end('c', LONG)
+    await settled(() => callsOf(first.agents, 'b').length === 2)
+    assert.ok(faults >= 2)
+    const [[, reply]] = callsOf(first.agents, 'b').slice(1)
+    const [result] = Object.values(readWorks(home)).flatMap(work => work.results)
+    assert.equal(result.text, LONG)
+    assert.equal(reply.source.exchangeId, result.reply.exchangeId)
+    assert.ok(!readFileSync(join(home, 'inflight.json'), 'utf8').includes(result.reply.exchangeId))
+    await first.stop()
+  } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+  }
+  const reopened = await start()
+  const replay = await recoveredReply(reopened)
+  assert.ok(textOf(replay.content).includes(LONG))
+  assert.equal(replay.source.exchangeId, Object.values(readWorks(home))[0].results[0].reply.exchangeId)
+})
+
+for (const allowsState of [true, false]) {
+  test(`during a sidecar hold, ${allowsState ? 'the authorized team snapshot recovers the handoff' : 'a refused team write cannot confirm delivery'}`, async t => {
+    const { home, start } = bench(t)
+    const { first, turns } = await prepareHandoff(start, strictSeed())
+    const { profileDir, store, env } = supervisorFixture(t)
+    first.ctx.provided.set('profileContext', { dir: profileDir })
+    const bootId = 'unchanged-host'
+    const runId = 'held-handoff'
+    const announce = id => writeFixture(join(store, 'supervisor.json'), { version: 1, bootId, runId: id })
+    const phase = (phase, reason) => writeFixture(join(store, 'state.json'), {
+      version: 1, bootId, runId, phase, reason, from: '3.178.19', to: '3.178.20', sequence: 12, requestId: 'owner-request',
+      startedBy: 'owner-route', startedAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
+    })
+    await first.rt.flushUpdateNotes()
+    const notesPath = join(home, 'inflight.json')
+    const priorNotes = readFileSync(notesPath)
+    const ledgerPath = join(home, 'ledger', 'pair-b-c.jsonl')
+    const priorLedger = readFileSync(ledgerPath)
+    announce(runId)
+    phase('health', null)
+    const proofEnv = { ...env, AUTOMAGIK_BOTS_HOME: home, AUTOMAGIK_SUPERVISOR_BOOT: bootId,
+      AUTOMAGIK_SUPERVISOR_VERSION: '3.178.20', AUTOMAGIK_SUPERVISOR_RUN: runId }
+    first.rt.stateWriteProof = stateWriteProof(first.rt, proofEnv)
+    const heldVerdict = readSelfUpdate({ profileDir, bootId })
+    assert.equal(heldVerdict.run?.phase, 'health', JSON.stringify(heldVerdict))
+    assert.equal(first.rt.stateWriteProof(), 'held')
+    assert.equal(first.rt.sidecarWritable({ legacy: true }), false)
+
+    // Keep the first host's recipient unavailable until it has stopped.
+    const release = Promise.withResolvers()
+    let attemptedDelivery = false
+    t.after(() => release.resolve())
+    const resolveAgent = first.ctx.sessionController.resolveAgent
+    first.ctx.sessionController.resolveAgent = async id => {
+      if (id === 'b') {
+        attemptedDelivery = true
+        await release.promise
+      }
+      return resolveAgent(id)
+    }
+    let refused = 0
+    const restore = allowsState ? undefined : stateTempWrites(t, home, () => {
+      refused++
+      throw Object.assign(new Error('fixture state write refused'), { code: 'ENOSPC' })
+    })
+    turns.end('c', LONG)
+    await settled(() => allowsState ? attemptedDelivery : refused >= 2)
+    const result = Object.values(readWorks(home)).flatMap(work => work.results)[0]
+    if (allowsState) {
+      assert.equal(attemptedDelivery, true)
+      assert.equal(result?.text, LONG)
+      assert.equal(result.file, undefined)
+    } else {
+      assert.ok(refused >= 2)
+      assert.equal(attemptedDelivery, false)
+      assert.equal(result, undefined)
+      assert.ok(Object.values(readWorks(home)).some(work => work.to === 'c'))
+    }
+    assert.deepEqual(keptIn(home), [])
+    assert.deepEqual(readFileSync(notesPath), priorNotes)
+    assert.deepEqual(readFileSync(ledgerPath), priorLedger)
+    assert.equal(callsOf(first.agents, 'b').length, 1)
+    await first.stop()
+    release.resolve()
+    restore?.()
+
+    phase('healthy', 'health-check-finished')
+    writeFixture(join(store, 'current.json'), { version: 1, live: { version: '3.178.20', sequence: 12 }, kept: null, lastSequence: 12 })
+    const verdict = readSelfUpdate({ profileDir, bootId })
+    assert.equal(verdict.problem, null)
+    assert.equal(verdict.run?.phase, 'healthy')
+    assert.equal(verdict.current?.live?.sequence, 12)
+    assert.equal(first.rt.statePath, join(home, 'state.json'))
+    assert.equal(first.rt.stateWriteProof(), 'steady')
+    const reopened = await start()
+    reopened.ctx.provided.set('profileContext', { dir: profileDir })
+    reopened.rt.stateWriteProof = stateWriteProof(reopened.rt, proofEnv)
+    assert.equal(reopened.rt.stateWriteProof(), 'steady')
+    if (!allowsState) {
+      await awaitRecovery(reopened)
+      assert.equal(callsOf(reopened.agents, 'b').length, 0)
+      return
+    }
+    const reply = await recoveredReply(reopened)
+    assert.equal(reply.source.exchangeId, result.reply.exchangeId)
+    assert.ok(textOf(reply.content).includes(LONG))
+    await reopened.stop()
+    const acknowledged = await start(undefined, { b: [{ seq: 1, type: 'user/message', data: reply }] })
+    await awaitRecovery(acknowledged)
+    assert.equal(callsOf(acknowledged.agents, 'b').length, 0)
+  })
+}
+
+test('a failed-delivery notice keeps the original review exchange, receipt and recorded binding', async t => {
+  const { home, start } = bench(t)
+  const { first, turns } = await prepareHandoff(start, strictSeed())
+  first.rt.designatedReplyRequest = () => ({})
+  let original
+  let binding
+  let released = 0
+  first.rt.reviewVerdict = (_from, _to, _room, _text, workAt, reply) => {
+    original = reply
+    binding = { requestAt: 1, workAt, request: 'fixture-plan', receipt: reply.reviewReceipt }
+    return id => {
+      first.rt.noteReviewReply(id, binding)
+      return () => { released++; first.rt.forgetDelivery(id) }
+    }
+  }
+  const resolveAgent = first.ctx.sessionController.resolveAgent
+  let refuses = true
+  first.ctx.sessionController.resolveAgent = async id => {
+    if (id === 'b' && refuses) {
+      refuses = false
+      throw new Error('fixture recipient unavailable')
+    }
+    return resolveAgent(id)
+  }
+  turns.end('c', LONG)
+  await settled(() => callsOf(first.agents, 'b').length >= 2)
+  const replies = callsOf(first.agents, 'b').slice(1)
+  assert.equal(replies.length, 1)
+  const [, notice] = replies[0]
+  assert.match(textOf(notice.content), /could not send its reply/)
+  assert.ok(textOf(notice.content).includes(LONG))
+  assert.equal(notice.source.exchangeId, original.exchangeId)
+  assert.equal(notice.source.reviewReceipt, original.reviewReceipt)
+  assert.equal(released, 0)
+  const notes = JSON.parse(readFileSync(join(home, 'inflight.json'), 'utf8'))
+  const [saved] = notes.queued.b.filter(({ args }) => args.exchangeId === original.exchangeId)
+  assert.deepEqual(saved.args.reviewReply, binding)
+
+  await first.stop()
+  // The state fallback must retain the same identity even without the note.
+  rmSync(join(home, 'inflight.json'))
+  const reopened = await start()
+  const replay = await recoveredReply(reopened)
+  assert.match(textOf(replay.content), /could not send its reply/)
+  assert.equal(replay.source.exchangeId, original.exchangeId)
+  assert.equal(replay.source.reviewReceipt, original.reviewReceipt)
+  assert.deepEqual(reopened.rt.unreadReviewReplies('b')[0]?.reviewReply, binding)
+})
+
 test('handoff restart retains encrypted format 5 and its usable credential', async t => {
   const { home, start } = bench(t)
   const key = randomBytes(32)
@@ -785,6 +1005,10 @@ test('a subagent a Bot delegated to hands its result into the work the turn answ
   // The child settles; its closing message is the sub-work's result. DSH opens
   // the turn first, then records the notice that filled its inbox.
   emitScoped('b', 'subagent/end', { runId: 'r1', provider: 'spawn', id: 'sub1', local: true, stopReason: 'completed', lastAssistantMessage: textBlock('reviewed: three findings') })
+  assert.match(first.rt.statusOf('b'), /whose results came back/)
+  assert.deepEqual(first.rt.waitingView(), {})
+  assert.equal((await first.call('abandon-work', { id: 'r1' })).ok, false)
+  assert.equal(callsOf(agents, 'b').length, 1)
   emit('b', 'turn/start', { turn: 2 })
   emit('b', 'user/message', { content: textBlock('Background subagent sub1 finished.\nIts closing message:\nreviewed: three findings'), source: { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent sub1 finished.', senderSessionId: 'sub1' } })
   emit('b', 'assistant/message', assistantText('all reviewed'))

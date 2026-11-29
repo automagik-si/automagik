@@ -21,7 +21,7 @@ const minutes = since => {
 export function install(rt) {
   const { ctx, state } = rt
   const works = () => (state.works ??= {})
-  // What came back, whole; state.json keeps the start of each.
+  // Whole results are held in memory until their parent work closes.
   const whole = new Map()
   const liveReplies = new WeakSet()
   const acceptedReplies = new WeakSet()
@@ -31,9 +31,9 @@ export function install(rt) {
   const save = (durable = false) => void rt.save(durable ? { durable } : undefined).catch(() => {})
   const nameOf = id => rt.botOf(id)?.name
 
-  // The whole result of a work, in a file of its own: state.json is written whole on
-  // every save, so it keeps only the start of a long result, and a restart would cut
-  // that result short before it reached the Bot that asked for it.
+  // Usually state.json keeps a preview and names the file containing the whole
+  // result. If the inflight note cannot be saved, the authorized team write
+  // keeps the whole answer inline so restart does not depend on a sidecar.
   const resultsDir = join(rt.home, 'handoff-results')
   const resultPath = name => join(resultsDir, name)
   // A work id is a UUID, but a saved team could carry any name: it stays inside the
@@ -44,6 +44,7 @@ export function install(rt) {
   }
   const keptName = file => (typeof file === 'string' && /^[A-Za-z0-9_-]+\.txt$/.test(file) ? file : undefined)
   const writes = () => rt.readOnly?.() === undefined
+    && rt.sidecarWritable?.({ legacy: true }) !== false
 
   // The result of a work, whole, in a file of its own. The file is written before the
   // team file names it, so a result that is claimed to exist is there.
@@ -142,7 +143,7 @@ export function install(rt) {
 
   // The answer to work `id` is on its way, with `result` from `name`. Returns the work
   // it goes on with. That work keeps waiting until a turn reads the answer (`taken`).
-  function closeWork(id, name, text, extra = {}, { replyIntent } = {}) {
+  function closeWork(id, name, text, extra = {}, { replyIntent, inlineResult = false } = {}) {
     const work = works()[id]
     if (work === undefined) return undefined
     const reply = replyIntent && canSettleHandoff(id, replyIntent) ? replyIntent : undefined
@@ -151,9 +152,10 @@ export function install(rt) {
     for (const child of Object.values(works())) if (child.parent === id) delete child.parent
     const above = works()[work.parent]
     if (above !== undefined) {
-      // The whole result goes into a file of its own before the team file names it.
-      const file = keepResult(id, text)
-      const result = { id, name, text: headOf(text, TEXT_KEPT), ...(work.child ? { child: work.child } : {}), ...(text.length > TEXT_KEPT ? { length: text.length } : {}), ...(file ? { file } : {}), at: Date.now(), ...extra, ...(reply ? { reply } : {}) }
+      // The whole result goes into a file before the team file names it.
+      const inline = inlineResult || rt.sidecarWritable?.({ legacy: true }) === false
+      const file = inline ? undefined : keepResult(id, text)
+      const result = { id, name, text: inline ? text : headOf(text, TEXT_KEPT), ...(work.child ? { child: work.child } : {}), ...(!inline && text.length > TEXT_KEPT ? { length: text.length } : {}), ...(file ? { file } : {}), at: Date.now(), ...extra, ...(reply ? { reply } : {}) }
       above.results.push(result)
       if (reply) liveReplies.add(result)
       whole.set(id, text)
@@ -201,11 +203,12 @@ export function install(rt) {
     }
   }
 
-  function failHandoffReply(parentId, id, exchangeId, prefix, generation) {
+  function failHandoffReply(parentId, id, exchangeId, prefix, generation, recordedReview) {
     return saveHandoffChange(team => {
       const result = team.works[parentId].results.find(item => item.id === id)
       result.failed = true
       result.reply.failure = prefix
+      if (recordedReview !== undefined) result.reply.reviewReply = recordedReview
     }, () => handoffCanSend(parentId, id, exchangeId), generation)
   }
 
@@ -225,6 +228,7 @@ export function install(rt) {
           exchangeId: reply.exchangeId, toId: reply.toId, fromId: reply.fromId, fromName: result.name,
           text: (reply.failure ?? '') + text, role: 'reply', work: parentId, replyTo: result.id, handoffReply: true,
           ...(reply.failure ? { handoffFailure: true } : {}), ...(reply.reviewReceipt ? { reviewReceipt: reply.reviewReceipt } : {}),
+          ...(reply.reviewReply ? { reviewReply: reply.reviewReply } : {}),
           ...(reply.roomId === undefined ? {} : { sessionId }),
         } })
       }
@@ -261,7 +265,7 @@ export function install(rt) {
       return undefined
     }
     const { parent } = work
-    closeWork(key, work.name ?? 'subagent', text)
+    closeWork(key, work.name ?? 'subagent', text, { externalNotice: true })
     return parent
   }
   // The closing text of a run whose wait was given up: delivered like a late reply,
@@ -403,11 +407,14 @@ export function install(rt) {
 
   // The works their Bots wait on, outside a turn that does them (`busy`): each with what
   // it handed on that has not come back yet. One that came back waits only to be read.
+  const returnedToInbox = (id, result) => result.externalNotice === true || result.child !== undefined
+    || acceptedReplies.has(result) || (result.reply !== undefined && rt.handoffInInbox?.(result.reply, id, result.id) === true)
+
   const held = (busy, includeReturned = false) => Object.entries(works())
     .filter(([id, work]) => work.to !== undefined && work.open.length > 0 && !busy.has(id))
     .map(([id, work]) => ({ id, work, out: work.open.map(childId => {
       const result = work.results?.find(item => item.id === childId)
-      return { id: childId, work: works()[childId] ?? (includeReturned && result && !acceptedReplies.has(result) ? { to: result.reply?.fromId, name: result.name } : undefined) }
+      return { id: childId, work: works()[childId] ?? (includeReturned && result && !returnedToInbox(id, result) ? { to: result.reply?.fromId, name: result.name } : undefined) }
     }).filter(child => child.work !== undefined) }))
   const busyWith = sessionIds => new Set(sessionIds.map(sessionId => rt.live.get(sessionId)).filter(entry => entry?.turn !== undefined).map(entry => workOf(entry.info)).filter(Boolean))
 
@@ -474,7 +481,7 @@ export function install(rt) {
     const marker = { at, from: work.from, to: work.to, room: work.room, parent: work.parent, name, reason,
       ...(parent.to !== undefined ? { waiting: parent.to } : {}) }
     const waitingReply = rt.handoffNoteForWork?.(id, work.at)
-    const answer = waitingReply?.handoffText
+    const answer = waitingReply?.handoffText ?? waitingReply?.text
     const file = answer === undefined ? undefined : keepResult(id, answer)
     const result = { id, name, text: headOf(answer ?? text, TEXT_KEPT), at, abandoned: true, abandonedAt: at, abandonedReason: reason,
       ...(answer === undefined ? {} : { abandonedDelivery: true, ...(file ? { file } : {}),
@@ -526,10 +533,10 @@ export function install(rt) {
     for (const [parentId, parent] of Object.entries(works())) {
       if (!parent.open.includes(id) || rt.botOf(parent.to) === undefined) continue
       const result = parent.results?.find(item => item.id === id)
-      if (!result || acceptedReplies.has(result) || givingUp.has(result)) continue
+      if (!result || returnedToInbox(parentId, result) || givingUp.has(result)) continue
       givingUp.add(result)
       const current = () => works()[parentId] === parent && parent.open.includes(id)
-        && parent.results.includes(result) && !acceptedReplies.has(result)
+        && parent.results.includes(result) && !returnedToInbox(parentId, result)
       let saved
       try {
         saved = await saveHandoffChange(team => {
@@ -623,11 +630,11 @@ export function install(rt) {
       const entry = rt.live.get(sessionId)
       lines.push(`working ${place(sessionId)} ${minutes(entry.since ?? Date.now())}${forWhom(sessionId, entry.info)}${doing(entry)}`)
     }
-    for (const { work, out } of held(busyWith(running))) {
+    for (const { id, work, out } of held(busyWith(running))) {
       if (work.to !== botId) continue
       const forName = nameOf(work.from) ? `, for ${nameOf(work.from)}` : ''
       const on = [...new Set(out.map(({ work: child }) => (child.room ? `group "${rt.roomOf(child.room)?.name ?? 'a group'}"` : child.name ?? nameOf(child.to) ?? 'a teammate')))]
-      const awaitingDelivery = work.results?.some(result => result.reply && work.open.includes(result.id) && !acceptedReplies.has(result))
+      const awaitingDelivery = work.results?.some(result => result.reply && work.open.includes(result.id) && !returnedToInbox(id, result))
       if (on.length > 0) lines.push(`waiting for ${on.join(' and ')} to hand back work${forName}`)
       else if (awaitingDelivery) lines.push(`waiting for a returned reply to reach this Bot${forName}`)
       else lines.push(`about to go on with work${forName}, whose results came back`)
