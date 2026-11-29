@@ -133,9 +133,11 @@ async function call(params, requestId) {
   inflight.set(requestId, controller)
   let answer
   try {
-    const callId = typeof params._meta?.callId === 'string' ? params._meta.callId : undefined
+    const hasSecretCallId = name === 'use_secret' && params._meta != null && Object.hasOwn(params._meta, 'callId')
+    const callId = hasSecretCallId || typeof params._meta?.callId === 'string' ? params._meta.callId : undefined
     answer = await rpc('call', { name, arguments: params.arguments ?? {}, callId,
-      ...((name === 'load_skill' || name === 'read_own_chat') && callId === undefined && { requestId }),
+      ...(((name === 'load_skill' || name === 'read_own_chat') && callId === undefined ||
+        name === 'use_secret' && !hasSecretCallId) && { requestId }),
     }, { signal: controller.signal })
   } catch (error) {
     // A cancelled request gets no response (MCP): the agent already stopped waiting for it.

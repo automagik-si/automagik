@@ -59,6 +59,37 @@ function historyCancelled() {
   return { content: [], isError: true, error: CANCELLED_INFO }
 }
 
+const secretRequests = new WeakMap()
+const secretRequestIds = new WeakMap()
+const digestArguments = args => createHash('sha256').update(JSON.stringify(args ?? {})).digest('hex')
+
+function currentSecretRequest(record, prompt, attachmentSignal) {
+  return record.listed && !record.closed && !record.disconnected &&
+    attachmentSignal !== undefined && !attachmentSignal.aborted && attachmentSignal === record.attachmentAbort?.signal &&
+    prompt !== undefined && !prompt.aborted && prompt === record.historyPrompt?.() &&
+    record.restrictedSecretRequest?.(prompt) === true
+}
+
+function issueSecretRequest(record, body, id, prompt, attachmentSignal) {
+  if (body.name !== 'use_secret' || Object.hasOwn(body, 'callId') || id === undefined || id !== record.attachment ||
+      !currentSecretRequest(record, prompt, attachmentSignal)) return
+  const { requestId } = body
+  if (!(typeof requestId === 'string' && requestId !== '' || Number.isSafeInteger(requestId))) return
+  let ids = secretRequestIds.get(attachmentSignal)
+  if (ids === undefined) secretRequestIds.set(attachmentSignal, ids = new Set())
+  if (ids.has(requestId)) return
+  ids.add(requestId)
+  const proof = Object.freeze({})
+  secretRequests.set(proof, { record, prompt, attachmentSignal, digest: digestArguments(body.arguments) })
+  return proof
+}
+
+function secretRequestAllowed(proof, record, args, prompt, attachmentSignal) {
+  const binding = secretRequests.get(proof)
+  return binding?.record === record && binding.prompt === prompt && binding.attachmentSignal === attachmentSignal &&
+    currentSecretRequest(record, prompt, attachmentSignal) && binding.digest === digestArguments(args)
+}
+
 const requestHistory = (record, name) => name === HISTORY_TOOL_NAME && record.restrictedRequest !== undefined
 
 function historyRequestAllowed(record, name, callId, prompt) {
@@ -607,12 +638,13 @@ export class Backchannel {
    *   historyPrompt?: () => AbortSignal | undefined,
    *   restrictedCall?: (callId: string | undefined, name: string, prompt?: AbortSignal, claim?: { refused?: boolean }) => any,
    *   restrictedRequest?: (name: string, prompt?: AbortSignal) => boolean,
+   *   restrictedSecretRequest?: (prompt?: AbortSignal) => boolean,
    *   restrictedClaim?: (callId: string, operation: string) => 'unknown' | 'retired' | 'conflict' | 'live',
    *   promptSkillRefusals?: () => Set<string> | undefined,
    *   native?: boolean, only?: Set<string>, skillRefusal?: boolean, skillOnly?: boolean, canList?: () => boolean }} options
    */
   mint({ sessionId, agent, name, promptRunning, historyPrompt, restrictedCall, restrictedRequest, restrictedClaim,
-    promptSkillRefusals, native = false, only, skillRefusal = false, skillOnly = false, canList }) {
+    promptSkillRefusals, native = false, only, skillRefusal = false, skillOnly = false, canList, restrictedSecretRequest }) {
     if (only === undefined && skillOnly) only = new Set(['load_skill'])
     const credential = randomBytes(32).toString('hex')
     const record = {
@@ -626,6 +658,7 @@ export class Backchannel {
       historyPrompt,
       restrictedCall,
       restrictedRequest,
+      restrictedSecretRequest,
       restrictedClaim,
       restrictedCalls: restrictedCall === undefined ? undefined : new WeakSet(),
       historyCallIds: restrictedRequest === undefined ? undefined : new Set(),
@@ -846,6 +879,7 @@ export class Backchannel {
       }
       const attachment = record.attachment
       const attachmentSignal = record.attachmentAbort?.signal
+      const secretRequest = issueSecretRequest(record, body, id, historyPrompt, attachmentSignal)
       // The bridge puts no deadline on a call (a long wait, a slow command and an open approval
       // dialog are all legitimate), so the caller going away is what ends one: an MCP
       // `notifications/cancelled` or a dead bridge closes this request before its answer.
@@ -866,7 +900,7 @@ export class Backchannel {
           callId,
           signal: gone.signal,
           attachmentSignal,
-          historyRequest: { prompt: historyPrompt },
+          historyRequest: { prompt: historyPrompt, secretRequest },
           onSkillDelivered: confirm => { confirmSkill = confirm },
         })
       } finally {
@@ -879,7 +913,9 @@ export class Backchannel {
       if (record.only?.has(HISTORY_TOOL_NAME) &&
           !(requestHistory(record, body.name)
             ? !gone.signal.aborted && historyRequestAllowed(record, body.name, callId, historyPrompt)
-            : record.restrictedCall?.(callId, body.name, historyPrompt))) {
+            : body.name === 'use_secret' && callId === undefined
+              ? !gone.signal.aborted && secretRequestAllowed(secretRequest, record, body.arguments, historyPrompt, attachmentSignal)
+              : record.restrictedCall?.(callId, body.name, historyPrompt))) {
         return reply(200, historyCancelled())
       }
       if (confirmSkill === undefined || result?.isError !== false) return reply(200, result)
@@ -1033,7 +1069,7 @@ export class Backchannel {
    * call and its result; the bridge's call is the single record for it.
    * @param {any} record
    * @param {{ name: string, arguments: any, callId?: string, signal?: AbortSignal, attachmentSignal?: AbortSignal,
-   *   historyRequest?: { prompt?: AbortSignal }, onSkillDelivered?: Function }} call
+   *   historyRequest?: { prompt?: AbortSignal, secretRequest?: object }, onSkillDelivered?: Function }} call
    */
   async call(record, { name, arguments: args, callId, signal: callerGone,
     attachmentSignal = record.attachmentAbort?.signal, historyRequest = { prompt: record.historyPrompt?.() }, onSkillDelivered }) {
@@ -1054,6 +1090,7 @@ export class Backchannel {
     const restrictedHistory = restricted && name === HISTORY_TOOL_NAME
     const prompt = restricted ? historyRequest.prompt : undefined
     const requestScoped = restrictedHistory && requestHistory(record, name)
+    const secretScoped = restricted && name === 'use_secret' && callId === undefined
     const binding = typeof callId === 'string' && callId !== '' && prompt !== undefined
       ? record.restrictedCall?.(callId, name, prompt) : undefined
     const claim = binding?.skillAbort?.signal
@@ -1061,13 +1098,15 @@ export class Backchannel {
       prompt !== undefined && !prompt.aborted && !claim?.aborted && !callerGone?.aborted && !ended() &&
       session?.id === record.sessionId && session === record.session && record.agent.session === session &&
       (requestScoped ? historyRequestAllowed(record, name, callId, prompt)
-        : binding !== undefined && binding === record.restrictedCall(callId, name, prompt))
+        : secretScoped
+          ? secretRequestAllowed(historyRequest.secretRequest, record, args, prompt, attachmentSignal)
+          : binding !== undefined && binding === record.restrictedCall(callId, name, prompt))
     )
     if (!restrictedAllowed()) return historyCancelled()
     if (restricted) {
       // An Antigravity history decision covers this bridge request. Other restricted calls
       // spend their verified ACP binding once, including across attachment changes.
-      const grant = requestScoped ? historyRequest : binding
+      const grant = requestScoped ? historyRequest : secretScoped ? historyRequest.secretRequest : binding
       if (record.restrictedCalls.has(grant)) return historyCancelled()
       record.restrictedCalls.add(grant)
     }

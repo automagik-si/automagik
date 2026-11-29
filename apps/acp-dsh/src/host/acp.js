@@ -49,7 +49,7 @@ export function structuredNameOf(update) {
   return undefined
 }
 
-const SKILL_OPERATIONS = ['load_skill', HISTORY_TOOL_NAME]
+const SKILL_OPERATIONS = ['load_skill', HISTORY_TOOL_NAME, 'use_secret']
 
 function skillIdentity(spec, tool, update) {
   if (!spec.skillBridge) return undefined
@@ -63,8 +63,9 @@ function skillIdentity(spec, tool, update) {
   const { server, serverName, tool: rawTool, toolName } = update?.rawInput ?? {}
   const pair = op => server === bridge && rawTool === op
   const agyPair = op => pair(op) || (serverName === bridge && toolName === op)
-  const op = tool.skillOperation ?? SKILL_OPERATIONS.find(op => names.some(name => exact(name, op)) ||
-    pair(op) || (agy && agyPair(op)))
+  const op = tool.skillOperation ?? SKILL_OPERATIONS.find(op =>
+    (op !== 'use_secret' || (skillTools?.has('use_secret') && skillTools.has(HISTORY_TOOL_NAME))) &&
+    (names.some(name => exact(name, op)) || pair(op) || (agy && agyPair(op))))
   // History on a full bridge has the same routing as other ordinary DSH tools.
   if (op === undefined || (op === HISTORY_TOOL_NAME && skillTools === undefined)) return undefined
   const disagrees = !names.every(name => exact(name, op)) ||
