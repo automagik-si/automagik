@@ -3,6 +3,7 @@ import { createMigrateActions } from './hermes-migrate.js'
 import { createAiActions } from './ais.js'
 import { createProviderActions, saveRoute, unsetRoute } from './providers.js'
 import { createCompanionActions } from './companion.js'
+import { createOmniAbilityGuard } from './omni-abilities.js'
 import { createBotTypeActions } from './bot-types.js'
 import { createOmniServerCheck } from './release-resolve.js'
 import { createOmniInstaller, omniInstallAvailable } from './omni-github.js'
@@ -244,7 +245,14 @@ export function install(ctx, deps = {}) {
   }
   const ai = createAiActions(ctx, { fetch: deps.fetch, saveRoute: (provider, patch) => saveRoute(ctx, provider, patch), unsetRoute: provider => unsetRoute(ctx, provider) })
   const { anyOn, ...aiEndpoints } = ai
-  const { team, omniProjectOf, assignModels, joinOmni, ...companion } = createCompanionActions(ctx, { env: deps.env ?? process.env, ...deps.companion })
+  let abilityGuard
+  const { team, omniProjectOf, assignModels, joinOmni, ...companion } = createCompanionActions(ctx, {
+    env: deps.env ?? process.env,
+    onAbilitiesChanged: () => abilityGuard?.refresh(),
+    ...deps.companion,
+  })
+  abilityGuard = createOmniAbilityGuard(ctx, { team })
+  abilityGuard.install()
   // A deleted Omni Bot comes back from the Bot team's New menu (Add Omni), made the way the
   // team step makes it: while the Bot team and Omni's channels run, the team view says
   // whether it is missing, and the omni-add endpoint makes it.
@@ -256,6 +264,7 @@ export function install(ctx, deps = {}) {
       sub.effect(() => rt.hooks.endpoint('omni-add', async () => {
         await ctx.settings.update('omni-ai', { teamOmni: true })
         const bot = await joinOmni(rt)
+        await abilityGuard.refresh()
         return { id: bot.id, name: bot.name }
       }), 'omni-ai: Add Omni')
     })

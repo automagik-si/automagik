@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { hostOf } from './host.js'
+import { resolveOmniAbilities } from './omni-abilities.js'
 import { CompanionPayload, GeneratePayload, TeamPayload, parse } from './payloads.js'
 
 // Where DSH keeps each sign-in (dsh-llm-pi-ai's recordKeyFor): a ChatGPT grant, or a key.
@@ -155,7 +156,7 @@ function firstImage(body) {
   return undefined
 }
 
-export function createCompanionActions(ctx, { fetch: fetchImpl = globalThis.fetch, env = process.env, now = () => Date.now() } = {}) {
+export function createCompanionActions(ctx, { fetch: fetchImpl = globalThis.fetch, env = process.env, now = () => Date.now(), onAbilitiesChanged } = {}) {
   const team = () => {
     try {
       return ctx.get?.('omniTeam') ?? undefined
@@ -180,14 +181,22 @@ export function createCompanionActions(ctx, { fetch: fetchImpl = globalThis.fetc
   // until it has one, so joining sends nothing anywhere. Once Connect AI succeeds,
   // assignModels gives it and the companion a model, and the held greetings go out then,
   // without a click.
-  async function joinOmni(rt) {
+  async function joinOmni(rt, abilitiesInput) {
     await mainBotOf(rt)
+    const abilities = resolveOmniAbilities(abilitiesInput ?? ownEntry(ctx).teamOmniAbilities)
+    const computer = abilities.computer === true
     const existing = Object.values(rt.state?.bots ?? {}).find(bot => bot.kind === OMNI_BOT.kind)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) {
+      const hasFiles = existing.files !== undefined ? existing.files : existing.filesMirror === undefined
+      if (typeof rt.updateBot === 'function' && (existing.shell !== computer || hasFiles !== computer)) {
+        await rt.updateBot(existing.id, { switches: { terminal: computer, files: computer } })
+      }
+      return existing
+    }
     const project = await omniProjectOf(rt)
     if (project !== undefined) mkdirSync(project, { recursive: true })
     const name = rt.findBot?.(OMNI_BOT.name) === undefined ? OMNI_BOT.name : OMNI_BOT_FALLBACK
-    return rt.createBot({ ...OMNI_BOT, name, workDir: project, pickModel: true })
+    return rt.createBot({ ...OMNI_BOT, name, workDir: project, pickModel: true, shell: computer, files: computer })
   }
 
   // The companion made before the Omni plugins ran here (installed by the team step) is
@@ -367,9 +376,11 @@ export function createCompanionActions(ctx, { fetch: fetchImpl = globalThis.fetc
         ctx.logger?.warn?.('omni-ai: the companion was not applied: %s', error?.message ?? error)
       })
       if (omni && rt !== undefined) {
-        const bot = await joinOmni(rt).catch((error) => { throw refused(String(error?.message ?? error)) })
+        const abilities = resolveOmniAbilities(omniAbilities ?? ownEntry(ctx).teamOmniAbilities)
+        const bot = await joinOmni(rt, abilities).catch((error) => { throw refused(String(error?.message ?? error)) })
         omniBot = { id: bot.id, name: bot.name }
       }
+      await onAbilitiesChanged?.()
       return { omni, genie, abilities: omniAbilities ?? null, omniBot }
     },
   }

@@ -192,3 +192,160 @@ jobs:
       - name: Report verification failure
         if: failure()
         run: echo "Verification failed for \`$GATE\`. Publication is blocked." >> "$GITHUB_STEP_SUMMARY"
+
+  plugins:
+    name: Verify ${{ matrix.app }} (plugin tests)
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [acp-dsh, bots-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, welcome-dsh]
+    env:
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ needs.plan.outputs.node }}
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Cache the pinned DSH harness
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: apps/${{ matrix.app }}/dev/harness/node_modules
+          key: dsh-harness-bun-${{ matrix.app }}-${{ runner.os }}-${{ hashFiles(format('apps/{0}/dev/harness/package.json', matrix.app)) }}
+
+      - name: ACP plugin dependencies for the role identity test
+        if: matrix.app == 'bots-dsh'
+        working-directory: apps/acp-dsh
+        run: bun install --frozen-lockfile
+
+      - name: Bots plugin dependencies for the ACP history approval test
+        if: matrix.app == 'acp-dsh'
+        working-directory: apps/bots-dsh
+        run: bun install --frozen-lockfile
+
+      - name: Desktop dependencies for ACP lifecycle tests
+        if: matrix.app == 'acp-dsh'
+        working-directory: apps/desktop
+        run: npm ci --omit=dev --ignore-scripts --no-fund --no-audit
+
+      - name: Omni's plugins at the pinned release
+        if: matrix.app == 'welcome-dsh'
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/omni"
+          commit=$(node -p "require('./apps/desktop/omni.json').commit")
+          git init -q "${dir}"
+          git -C "${dir}" remote add origin https://github.com/automagik-si/omni
+          git -C "${dir}" sparse-checkout set --no-cone /apps/omni-channels-dsh/ /apps/omni-canvas-dsh/
+          git -C "${dir}" fetch -q --depth 1 --filter=blob:none origin "${commit}"
+          git -C "${dir}" checkout -q FETCH_HEAD
+          echo "OMNI_CHECKOUT=${dir}" >> "$GITHUB_ENV"
+
+      - name: Python's YAML reader for the Hermes migration helper
+        if: matrix.app == 'welcome-dsh'
+        run: python3 -c 'import yaml' || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml)
+
+      - name: Chrome for the Bot team's layout check
+        if: matrix.app == 'bots-dsh'
+        run: echo "CHROME_BIN=/usr/bin/google-chrome" >> "$GITHUB_ENV"
+
+      - name: A case-insensitive folder for the member wall's spelling check
+        if: matrix.app == 'bots-dsh'
+        run: |
+          set -euo pipefail
+          img="${RUNNER_TEMP}/casefold.img"
+          dir="${RUNNER_TEMP}/casefold"
+          truncate -s 64M "${img}"
+          mkfs.ext4 -q -O casefold "${img}"
+          mkdir -p "${dir}"
+          sudo mount -o loop "${img}" "${dir}"
+          sudo mkdir "${dir}/w"
+          sudo chattr +F "${dir}/w"
+          sudo chown "$(id -u):$(id -g)" "${dir}/w"
+          echo "MEMBER_WALL_CASEFOLD_DIR=${dir}/w" >> "$GITHUB_ENV"
+
+      - name: Electron for the Bot team's script wall check
+        if: matrix.app == 'bots-dsh'
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          npm ci --no-fund --no-audit
+          node node_modules/electron/install.js
+          bin="$(node -p "require('electron')")"
+          test -x "${bin}"
+          echo "ELECTRON_BIN=${bin}" >> "$GITHUB_ENV"
+
+      - name: Two OS users for the machine reservation record
+        if: matrix.app == 'bots-dsh'
+        working-directory: apps/bots-dsh
+        run: |
+          set -euo pipefail
+          shellcheck -s sh scripts/reservations-setup.sh
+          root=/srv/automagik-ci
+          sudo groupadd automagik-ci
+          sudo useradd -M -N -g automagik-ci -s /usr/sbin/nologin amres-a
+          sudo useradd -M -N -g automagik-ci -s /usr/sbin/nologin amres-b
+          sudo sh scripts/reservations-setup.sh --group automagik-ci "${root}/reservations"
+          sudo install -d -m 0755 "${root}/bin" "${root}/plugin" \
+            "${root}/acp/src/host" "${root}/run"
+          sudo install -m 0755 "$(command -v node)" "${root}/bin/node"
+          sudo cp -R src "${root}/plugin/src"
+          sudo install -m 0644 test/fixtures/reservation-driver.mjs "${root}/plugin/"
+          sudo install -m 0644 ../acp-dsh/src/host/reservation-evidence.js "${root}/acp/src/host/"
+          sudo chmod -R a+rX "${root}/plugin" "${root}/acp"
+          for u in amres-a amres-b; do
+            (cd "${root}/run" && sudo -n -u "$u" -- "${root}/bin/node" \
+              "${root}/plugin/reservation-driver.mjs" probe "{\"dir\":\"${root}/reservations\"}")
+          done
+          printf 'RESERVATION_TWO_USERS={"root":"%s","dir":"%s","a":"%s","b":"%s"}\n' \
+            "$root" "${root}/reservations" amres-a amres-b >> "$GITHUB_ENV"
+
+      - name: Run plugin verification gate
+        run: bash scripts/release-gates.sh plugin "${{ matrix.app }}"
+
+  desktop:
+    name: Verify Desktop (main-process tests)
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ needs.plan.outputs.node }}
+
+      - name: Run desktop verification gate
+        run: bash scripts/release-gates.sh desktop
+
+  boot:
+    name: Verify Boot with Omni's plugins
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    uses: ./.github/workflows/boot-check.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ needs.plan.outputs.sha }}

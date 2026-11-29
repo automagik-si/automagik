@@ -344,14 +344,14 @@ test('Omni joining the team adds the Omni Bot once, in its own project, with its
   try {
     const team = fakeTeam({ mainName: 'Mochi', folder })
     const fake = host({ team })
-    const reply = await fake.handle('team-save', { omni: true, genie: false, omniAbilities: { channels: true, shell: false } })
+    const reply = await fake.handle('team-save', { omni: true, genie: false, omniAbilities: { send: true, computer: false } })
     assert.equal(reply.value.omniBot.name, 'Omni')
     const [, options] = team.calls.find(call => call[0] === 'createBot')
-    assert.deepEqual({ ...options, avatar: { ...options.avatar } }, { ...OMNI_BOT, avatar: { ...OMNI_BOT.avatar }, workDir: join(folder, 'omni'), pickModel: true })
+    assert.deepEqual({ ...options, avatar: { ...options.avatar } }, { ...OMNI_BOT, avatar: { ...OMNI_BOT.avatar }, workDir: join(folder, 'omni'), pickModel: true, shell: false, files: false })
     assert.equal(team.botOf(reply.value.omniBot.id).kind, 'omni')
     assert.deepEqual(team.botOf(reply.value.omniBot.id).avatar, { shape: 'octopus' })
     assert.ok(statSync(join(folder, 'omni')).isDirectory())
-    assert.deepEqual(fake.valueOf('omni-ai'), { teamOmni: true, teamGenie: false, teamOmniAbilities: '{"channels":true,"shell":false}' })
+    assert.deepEqual(fake.valueOf('omni-ai'), { teamOmni: true, teamGenie: false, teamOmniAbilities: '{"send":true,"computer":false}' })
 
     await fake.handle('team-save', { omni: true })
     assert.equal(team.calls.filter(call => call[0] === 'createBot').length, 1)
@@ -553,7 +553,7 @@ test('teamOmniAbilities defaults computer off, maps computer to shell and files,
     assert.equal(restricted.get('main'), undefined)
 
     // tools/execute refuses disabled Omni tools on Omni sessions, allows locked `read`, and allows non-Omni Bots.
-    const executeHooks = fake.ctx.listeners.get('tools/execute') ?? []
+    const executeHooks = fake.listeners.get('tools/execute') ?? []
     assert.ok(executeHooks.length > 0, 'tools/execute guard should be registered')
     const runExecute = (exec) => executeHooks.reduceRight((next, fn) => () => fn(exec, next), async () => 'allowed')()
 

@@ -441,11 +441,16 @@ jobs:
             # binaries, usagemeter.SHA256SUMS and signed pointer (release.yml's meter jobs), are
             # its jobs' own, and server-image.json is server-image.yml's record of the pushed
             # image digest.
-            cut=$(gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" -p PLUGINS.SHA256SUMS -O - 2>/dev/null | awk '{print $2}' || true)
+            cut=""
+            if grep -qxF -- 'PLUGINS.SHA256SUMS' <<< "${assets}"; then
+              sums=$(gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" -p PLUGINS.SHA256SUMS -O -)
+              cut=$(awk '{print $2}' <<< "${sums}")
+            fi
             for name in ${assets}; do
               case "${name}" in automagik-*.tgz|plugins.json|PLUGINS.SHA256SUMS|lane.json|lane.json.sig|automagik-pocket-*.apk|latest.json|usagemeter-*|usagemeter.SHA256SUMS|meter.json|meter.json.sig|server-image.json) continue ;; esac
               case "${name}" in roles.json|roles.json.sig) continue ;; esac
               case "${name}" in automagik-role-*.tgz.sha256) continue ;; esac
+              case "${name}" in addons.json) continue ;; esac
               grep -qxF -- "${name}" <<< "${cut}" && continue
               [[ -e "assets/${name}" ]] || gh release delete-asset "${TAG}" "${name}" --yes --repo "${GITHUB_REPOSITORY}"
             done

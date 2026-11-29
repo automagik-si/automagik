@@ -469,7 +469,7 @@ export function install(rt) {
   }
 
   async function buildBot(cleanName, options, readScopeSource, preparedModel) {
-    const { color, brief = '', createdBy, main = false, avatar, model, effort, workDir, copyOf, existingSessionId, inheritAuto, private: privateInput, shell: shellInput, denyTools: denyToolsInput, section, sectionId, reviewerId, reviewGuard, reviewerMade, waitingRole, solverCopy, solverAuto } = options
+    const { color, brief = '', createdBy, main = false, avatar, model, effort, workDir, copyOf, existingSessionId, inheritAuto, private: privateInput, shell: shellInput, files: filesInput, denyTools: denyToolsInput, section, sectionId, reviewerId, reviewGuard, reviewerMade, waitingRole, solverCopy, solverAuto } = options
     if (existingSessionId !== undefined && (createdBy !== undefined || reviewerId !== undefined || reviewGuard !== undefined)) {
       throw refusal('An adopted Session takes no creator or reviewer.')
     }
@@ -483,6 +483,7 @@ export function install(rt) {
     // leaves no orphan.
     const denyTools = cleanDenyTools(denyToolsInput)
     const shell = cleanShell(shellInput)
+    const files = filesInput === undefined ? undefined : typeof filesInput === 'boolean' ? filesInput : (() => { throw refusal('files is true or false') })()
     const isPrivate = privateInput === true
     // The model is fixed at creation, so a later change of the DSH default leaves it alone.
     const { modelRef, strictChoice } = preparedModel ?? await resolveCreateModel(next, options)
@@ -537,8 +538,17 @@ export function install(rt) {
     const copied = rt.botOf(copyOf)
     const source = creator ?? (filesMirrorState(copied) === 'on' ? undefined : copied)
     const carried = Array.isArray(source?.denyTools) ? source.denyTools : []
-    const denied = carried.length === 0 ? denyTools : cleanDenyTools([...new Set([...carried, ...(denyTools ?? [])])])
-    const filesMirror = carryFilesMirror(source, denied, denyTools)
+    const baseDenied = carried.length === 0 ? denyTools : cleanDenyTools([...new Set([...carried, ...(denyTools ?? [])])])
+    let denied = baseDenied
+    let filesMirror = carryFilesMirror(source, baseDenied, denyTools)
+    if (files === false) {
+      const mirror = filesDenyMirror({}, false, baseDenied ?? [], DENY_MAX)
+      denied = cleanDenyTools(mirror.denyTools)
+      filesMirror = mirror.filesMirror
+      if (modelRef && rt.nativeModelKeepsTools?.({ model: modelRef })) {
+        throw refusal('This route keeps its own file tools. Pick a model that uses DeepSeek Harness tools first.')
+      }
+    }
     // A Bot that denies acp_tool cannot start on a model that runs its own tools (#2026), the
     // team default included. A list carried from the creator says so in the refusal.
     if (modelRef) {

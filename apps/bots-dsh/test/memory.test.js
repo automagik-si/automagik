@@ -3349,18 +3349,18 @@ test('a group review that starts while its group is being deleted writes no plac
   assert.deepEqual(JSON.parse(read('reviewed.json')), { 'chat:b3': 4 })
 })
 
-test('a delete on a reading host lists no composer sweep', async (t) => {
+test('a delete on a reading host refuses without deleting or listing a composer sweep', async (t) => {
   const { call, tool, stop } = start()
   t.after(() => stop())
   await call('state', {})
   const readOnly = rt.readOnly
   rt.readOnly = () => 'read-only'
   try {
-    await tool('delete_bot', { bot: 'Coder' }, 'm1').catch(() => {})
+    await assert.rejects(tool('delete_bot', { bot: 'Coder' }, 'm1'), /read-only/)
   } finally {
     rt.readOnly = readOnly
   }
-  assert.equal(rt.botOf('b3'), undefined)
+  assert.equal(rt.botOf('b3')?.id, 'b3')
   assert.equal(rt.state.draftSweep, undefined)
 })
 
