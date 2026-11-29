@@ -5,7 +5,7 @@ import { callerService, hasCallerLock } from './multiuser.js'
 import { refusal } from './refusal.js'
 import { isColor, textOf } from './text.js'
 
-export const CALLER_BOT_KEYS = Object.freeze(['id', 'name', 'role', 'color', 'kind', 'avatar', 'main'])
+export const CALLER_BOT_KEYS = Object.freeze(['id', 'name', 'role', 'color', 'kind', 'avatar', 'main', 'chief', 'teams'])
 const emptyPage = () => ({ items: [], cursor: null })
 const unknown = () => refusal('Unknown Bot', { code: 'bot/not-found' })
 
@@ -110,6 +110,8 @@ export function install(rt) {
       kind: typeof bot.kind === 'string' ? bot.kind : null,
       avatar: avatarOf(bot.avatar) ?? null,
       main: rt.isMain(bot.id),
+      chief: rt.isChief?.(bot.id) === true,
+      teams: [],
     }
   }
 

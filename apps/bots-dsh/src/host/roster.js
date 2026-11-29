@@ -22,6 +22,7 @@ import { contextPatch } from '../shared/context-policy.js'
 import { commandCapableAgent, crossesHarness, shellHoldModelOf, shellHoldText } from '../shared/routes.js'
 import { cleanPetId, shippedPet } from './pets.js'
 import { cleanDenyTools, cleanShell, DENY_MAX } from './tool-deny.js'
+import { LEGACY_OMNI_DENIALS } from './positions.js'
 import { peopleOf } from './people.js'
 import { OWN_TOOLS_CREATE_TEXT, OWN_TOOLS_MODEL_TEXT, addsAcpToolDeny, deniesAcpTool } from '../shared/own-tools.js'
 import { avatarProblem, isSolverLooks } from '../shared/solver-look-policy.js'
@@ -631,6 +632,7 @@ export function install(rt) {
         createdBy: createdBy ?? null,
         capabilities: [],
       }
+      rt.coverNewOmni?.(bot)
       if (!solverCopy) state.bots[id] = bot
       if (main) state.mainBotIds.push(id)
       const original = rt.botOf(copyOf)
@@ -652,6 +654,11 @@ export function install(rt) {
       const greeting = { text, from: createdBy ?? null, ...(main ? { main: true } : {}) }
       // The Bot is saved by now; a failure here must not archive it in the catch below.
       const saveBot = async () => {
+        rt.coverNewOmni?.(bot)
+        if (main && rt.canCommitFirstChief?.()) {
+          await rt.commitFirstChief(id, () => { copyPublished = true })
+          return
+        }
         if (solverCopy) {
           const check = () => {
             checkSolverAgent()
@@ -996,6 +1003,10 @@ export function install(rt) {
     }
     const settings = switchPatch(patch)
     const replacement = submittedDenials(bot, patch.denyTools)
+    if (replacement !== undefined && rt.recordedOmniOperator?.(bot.id)
+      && LEGACY_OMNI_DENIALS.some(name => !(replacement ?? []).includes(name))) {
+      throw refusal('Update Omni or unlink it before changing the required denied tools.')
+    }
     const files = settings.files ?? switchesOf(bot).files
     const recovering = settings.files === undefined && replacement !== undefined && filesMirrorState(bot) === 'stale'
     const mirrors = recovering ? filesDenyMirror({}, true, replacement, DENY_MAX)
@@ -1136,6 +1147,10 @@ export function install(rt) {
     // The tool deny list is checked with the rest, before anything is written: a name this
     // DSH does not serve refuses the update, so a typo cannot quietly weaken the list.
     const explicitDeny = submittedDenials(bot, patch.denyTools)
+    if (explicitDeny !== undefined && rt.recordedOmniOperator?.(bot.id)
+      && LEGACY_OMNI_DENIALS.some(name => !(explicitDeny ?? []).includes(name))) {
+      throw refusal('Update Omni or unlink it before changing the required denied tools.')
+    }
     const mirrorEdit = explicitDeny !== undefined && filesMirrorState(bot) === 'off'
       ? filesDenyMirror(bot, false, explicitDeny, DENY_MAX) : undefined
     const denyTools = mirrorEdit?.denyTools ?? explicitDeny
@@ -1418,7 +1433,10 @@ export function install(rt) {
     const shellBefore = bot.shell
     const holdBefore = bot.shellHeld
     if (shell !== undefined) bot.shell = shell
-    if (flag === true) bot.private = true
+    if (flag === true) {
+      bot.private = true
+      if (state.positions === 1) state.legacyTaskStart = state.legacyTaskStart.filter(member => member !== id)
+    }
     else if (flag === false) delete bot.private
     if (patch.section !== undefined || patch.sectionId !== undefined) {
       const nextSecId = id === state.mainBotIds[0] ? null : resolveSectionInput({ section: patch.section, sectionId: patch.sectionId })
@@ -1909,24 +1927,71 @@ export function install(rt) {
       if (added.length > 0) changes.push(`added ${names(added)}`)
       // A deleted Bot still listed goes without a word.
       if (names(removed) !== '') changes.push(`removed ${names(removed)}`)
-      // A member who leaves and comes back starts from a fresh look at the log.
-      for (const member of removed) {
-        if (room.seen) delete room.seen[member]
-        // Its group Session leaves the team's maps here, and that Session is the only lineage
-        // a fresh-Session task armed there has (#584, L5): capture the ids now and let the
-        // pause finish on its own, so this change stays written without an await.
-        const parts = (room.segments?.[member] ?? []).map(part => part.sessionId)
-        const lost = [room.sessions?.[member], ...parts].filter(Boolean)
-        if (lost.length > 0) {
-          void rt.revokeNewSchedules?.(member, lost)
-            .catch(error => rt.warn('ds-bot: the fresh-Session tasks of %s were not paused: %s',
-              member, error))
+      const publishMembership = () => {
+        // A member who leaves and comes back starts from a fresh look at the log.
+        for (const member of removed) {
+          if (room.seen) delete room.seen[member]
+          // Its group Session leaves the team's maps here, and that Session is the only lineage
+          // a fresh-Session task armed there has (#584, L5): capture the ids now and let the
+          // pause finish on its own, so this change stays written without an await.
+          const parts = (room.segments?.[member] ?? []).map(part => part.sessionId)
+          const lost = [room.sessions?.[member], ...parts].filter(Boolean)
+          if (lost.length > 0) {
+            void rt.revokeNewSchedules?.(member, lost)
+              .catch(error => rt.warn('ds-bot: the fresh-Session tasks of %s were not paused: %s',
+                member, error))
+          }
+          rt.dropGroupSession(room, member)
         }
-        rt.dropGroupSession(room, member)
+        room.members = members
+        room.admin = admin
       }
-      room.members = members
       if (admin !== (room.admin ?? null)) changes.push(admin ? `made ${rt.botOf(admin).name} the admin` : 'removed the admin')
-      room.admin = admin
+      const before = room.name
+      const strictMembership = [4, 5].includes(state.version) && removed.length > 0
+      if (strictMembership) {
+        const original = JSON.stringify(room)
+        const check = () => {
+          if (rt.roomOf(id) !== room || JSON.stringify(room) !== original) throw refusal('The group changed. Try again.')
+          const current = planRoomChange(room, patch, actorId)
+          if (JSON.stringify(current.members) !== JSON.stringify(members) || current.admin !== admin) {
+            throw refusal('The group changed. Try again.')
+          }
+        }
+        await rt.saveCopy(team => {
+          check()
+          const target = rt.own(team.rooms, id)
+          for (const member of removed) {
+            const sessionId = target.sessions?.[member]
+            if (target.seen) delete target.seen[member]
+            if (target.memberDirs) delete target.memberDirs[member]
+            if (sessionId === undefined) continue
+            delete target.sessions[member]
+            for (const part of target.segments?.[member] ?? []) delete team.switching[part.sessionId]
+            if (target.segments) delete target.segments[member]
+            delete team.switching[sessionId]
+          }
+          target.members = members
+          target.admin = admin
+          if (!target.named) target.name = autoRoomName(members)
+        }, { beforeCommit: check, afterWrite: () => {
+          const releaseScope = rt.holdRemovedRoomScopes?.(removed.map(member => room.sessions?.[member]).filter(Boolean))
+          publishMembership()
+          if (!room.named) room.name = autoRoomName(members)
+          rt.syncScopedTools?.()
+          releaseScope?.()
+        } })
+        if (!moving && patch.mode === undefined && notice === undefined && name === undefined && permission === undefined
+          && patch.section === undefined && patch.sectionId === undefined) {
+          if (room.name !== before) {
+            changes.push(`renamed it "${room.name}"`)
+            await retitleRoom(room)
+          }
+          return { room, changes }
+        }
+      } else {
+        publishMembership()
+      }
       if (patch.mode !== undefined && patch.mode !== room.mode) {
         room.mode = patch.mode
         changes.push(patch.mode === 'admin' ? 'plain messages now go to the admin first' : 'every member now replies in turn')
@@ -1951,7 +2016,6 @@ export function install(rt) {
         changes.push(workDir ? `every member now works in ${workDir} here` : 'every member works in its own folder again')
         void rt.followFolder({ roomId: room.id })
       }
-      const before = room.name
       if (name !== undefined) {
         if (name !== '') {
           room.named = true
@@ -2075,8 +2139,19 @@ export function install(rt) {
     return rt.peopleQueue(() => writeMain(id, main, options))
   }
 
+  // A legacy provider reads the Main mirror, including before positions commit.
+  // An existing Main or Omni-kind Bot is already in the provider's operator set.
+  const enlargesLegacyOmni = next => next.some(member => !state.mainBotIds.includes(member)
+    && rt.botOf(member)?.kind !== 'omni' && !rt.omniRolePolicyReady?.(member))
+  const checkOmniMembership = next => {
+    if (enlargesLegacyOmni(next) && rt.positionOmniLink?.() !== false) {
+      throw refusal('Update Omni or unlink it before changing Main Bots.')
+    }
+  }
+
   async function writeMain(id, main, { primary = false, replace } = {}) {
     const bot = rt.botOf(id)
+    if (rt.chiefRecovery?.()) throw refusal('Pick the chief again before changing Main Bots.')
     if (bot === undefined) throw refusal('Unknown Bot')
     if (main && bot.private === true) throw refusal(`${bot.name} is private, so it cannot be a Main Bot`)
     const others = state.mainBotIds.filter(other => other !== id)
@@ -2090,6 +2165,10 @@ export function install(rt) {
         const demoted = rt.own(team.bots, other)
         if (demoted?.kickoff?.main) delete demoted.kickoff
       }
+      if (team.positions === 1) {
+        team.chiefId = next[0]
+        team.legacyTaskStart = team.legacyTaskStart.filter(member => !team.mainBotIds.includes(member) || next.includes(member))
+      }
       team.mainBotIds = next
       if (next[0] && team.bots[next[0]]) delete team.bots[next[0]].sectionId
       if (sharing && main) {
@@ -2097,10 +2176,21 @@ export function install(rt) {
         if (people.mode === 'workspace') chosen.people = { ...people, mode: 'allowlist' }
       }
     }
-    const commit = next => rt.saveCopy(team => apply(team, next), { afterWrite: () => {
-      apply(state, next)
-      if (sharing) rt.accessChanged()
-    } })
+    const prior = JSON.stringify(state.mainBotIds)
+    const commit = next => {
+      const check = () => {
+        if (rt.botOf(id) !== bot || deletions.has(id) || (main && bot.private)
+          || JSON.stringify(state.mainBotIds) !== prior || rt.chiefRecovery?.()) throw refusal('The Bot team changed. Try again.')
+        checkOmniMembership(next)
+      }
+      return rt.saveCopy(team => {
+        check()
+        apply(team, next)
+      }, { beforeCommit: check, afterWrite: () => {
+        apply(state, next)
+        if (sharing) rt.accessChanged()
+      } })
+    }
     if (main && replace !== undefined) {
       const unavailable = rt.readOnly()
       if (unavailable !== undefined) throw refusal(unavailable)
@@ -2115,6 +2205,7 @@ export function install(rt) {
     let next
     if (!main) {
       if (!rt.isMain(id)) return
+      if (rt.isChief?.(id)) throw refusal('Choose a replacement chief first.')
       if (others.length === 0) throw refusal('The team needs at least one Main Bot')
       next = others
     } else if (primary) {
@@ -2123,7 +2214,7 @@ export function install(rt) {
       next = rt.isMain(id) ? state.mainBotIds : [...others, id]
     }
     // With caller access active, the role and its narrower grant reach disk together.
-    if (sharing) return commit(next)
+    if (sharing || state.positions === 1 || enlargesLegacyOmni(next)) return commit(next)
     apply(state, next)
     await rt.save()
   }
@@ -2226,6 +2317,7 @@ export function install(rt) {
     // Read while the Bot is still in the team: after, its current part reads as its id.
     const currentPart = rt.chatOf(id)
     delete state.bots[id]
+    if (state.positions === 1) state.legacyTaskStart = state.legacyTaskStart.filter(member => member !== id)
     rt.forgetShare?.(id)
     rt.dropGrantsForBot?.(id)
     rt.roleRuntime?.reconcile?.()
@@ -2359,8 +2451,18 @@ export function install(rt) {
     }
   }
 
+  async function setChief(id) {
+    await rt.load()
+    await rt.refresh()
+    if (deletions.has(id)) throw refusal('This Bot is being deleted')
+    if (rt.chiefRecovery?.()) return rt.recoverChief(id, () => checkOmniMembership([id]))
+    await setMain(id, true, { primary: true })
+    await rt.stagePositions?.()
+  }
+
   async function bootstrap() {
     await rt.load()
+    if (rt.chiefRecovery?.()) return
     void rt.syncModels()
     if (state.mainBotIds.some(id => rt.botOf(id))) return
     // Only the team's first Main Bot is stored as the DeepSeek whale; other Bots get a
@@ -2383,6 +2485,7 @@ export function install(rt) {
     bootstrapping ??= (maker ? fromMaker() : makeDefault())
       .finally(() => { bootstrapping = null })
     await bootstrapping
+    await rt.stagePositions?.()
   }
 
   function askMaker(maker) {
@@ -2413,6 +2516,6 @@ export function install(rt) {
     newBotStoredPermission, duplicateBot, updateBot, setFlags,
     saveSection, reorderSections, deleteSection,
     roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom,
-    setMain, deleteBot, beforeBotDelete, unlistDraftSweep, draftsSwept, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, userWrote, userAnswered,
+    setMain, setChief, deleteBot, beforeBotDelete, unlistDraftSweep, draftsSwept, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, userWrote, userAnswered,
   })
 }
