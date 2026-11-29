@@ -10,7 +10,7 @@ import { build } from 'esbuild'
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { ToolCell, TriggerCell, TurnProcessCell, callTree, stackReplies, CellEmpty, Bubbles, ChatRows } from './src/client/cells.js'",
+      "export { ToolCell, ToolActivityCell, registerToolActivity, TriggerCell, TurnProcessCell, callTree, stackReplies, CellEmpty, Bubbles, ChatRows } from './src/client/cells.js'",
       "export { toolCards } from './src/client/extend.js'",
       "export { QuestionDock, SettledQuestion } from './src/client/questions.js'",
       "export { SecretDock } from './src/client/secret-card.js'",
@@ -77,7 +77,7 @@ const page = {
   },
 }
 runInNewContext(outputFiles[0].text, page)
-const { ToolCell, TriggerCell, TurnProcessCell, callTree, stackReplies, CellEmpty, Bubbles, ChatRows, toolCards, QuestionDock, SettledQuestion, SecretDock, countCards, ViewMenuList, WidgetView, WidgetDock } = module.exports
+const { ToolCell, ToolActivityCell, registerToolActivity, TriggerCell, TurnProcessCell, callTree, stackReplies, CellEmpty, Bubbles, ChatRows, toolCards, QuestionDock, SettledQuestion, SecretDock, countCards, ViewMenuList, WidgetView, WidgetDock } = module.exports
 
 // Runs the effects collected since the last render; returns the cleanups.
 const mount = () => {
@@ -241,6 +241,43 @@ const show = (root, options) => {
   return out
 }
 const shown = (root, options) => text(show(root, options))
+
+test('use_secret draws only the existing shell view with the original command and masked result', () => {
+  const command = 'printf "%s" "$DSH_SECRET_DEMO_TOKEN"'
+  const masked = '[secret:DEMO_TOKEN]'
+  const originalArgs = { name: 'DEMO_TOKEN', command }
+  function renderSlot(slot, owner, { entryKey }) {
+    assert.equal(slot, 'tool.call.toolview')
+    assert.equal(entryKey, 'bash')
+    assert.equal(owner.toolName, 'bash')
+    const block = owner.phase === 'result' ? owner.block.call : owner.block
+    assert.equal(block.name, 'bash')
+    assert.equal(JSON.parse(block.argsRaw).command, command)
+    return h('div', {}, JSON.parse(block.argsRaw).command, ...(owner.block.content?.map(part => part.text) ?? []))
+  }
+  for (const tool of ['use_secret', 'mcp__dsh__use_secret']) {
+    const running = call(tool, 'key-call', { args: originalArgs, running: true })
+    const done = call(tool, 'key-call', { args: originalArgs, content: masked })
+    const draw = root => text(expand(ToolCell({ ...props(root), renderSlot })))
+    assert.equal(draw(running), command)
+    assert.equal(draw(done), command + masked)
+    assert.equal(draw(program([done])), command + masked)
+    for (const args of [{ name: 'DEMO_TOKEN' }, { name: 'DEMO_TOKEN', command: ' ' }]) {
+      assert.equal(draw(call(tool, 'commandless', { args, content: 'Use it as $DSH_SECRET_DEMO_TOKEN.' })), '')
+    }
+
+    // Committed calls pass through the activity event projection, including on reload.
+    let definition
+    registerToolActivity({ uiConversation: { events: { register: spec => { definition = spec } } } })
+    const location = { turn: { turn: 1 } }
+    const start = { location, event: { type: 'tool/call', seq: 2, data: { callId: running.callId, name: tool, arguments: originalArgs, turn: 1 } } }
+    const state = definition.start({}, start)
+    const result = { location, event: { type: 'tool/result', data: { message: { content: done.content } } } }
+    const projected = definition.buildViewNode({ key: 'committed', id: running.callId, start, state: definition.update({ state }, result) })
+    assert.equal(text(expand(ToolActivityCell({ ...props(done), node: projected, renderSlot }))), command + masked)
+  }
+  effects = []
+})
 
 // One finished call of every kind ToolCell draws, and what it shows.
 const BRANCHES = [

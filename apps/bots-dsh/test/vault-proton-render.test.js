@@ -81,7 +81,8 @@ function fixture() {
     async vaultLock(choice) { calls.push(['lock', choice]); state = 'locked' },
     async vaultItems(query, choice) { calls.push(['items', query, choice]); return { items } },
     async secretSourceSet(mapping) { calls.push(['mapping', mapping.provider, mapping.connection, mapping.field, mapping.item === item]) },
-    async secretSourceDetail() { return { commandDigest: 'digest', snapshot: 'snapshot', provider, item, field: 'number' } },
+    async secretSourceDetail() { calls.push(['detail']) },
+    async secretAllow() { calls.push(['allow']) },
   }
   const props = { roster, actions, run: async promise => { await promise; return true },
     Section: ({ title, children }) => react.createElement('section', {}, title, ...children) }
@@ -127,7 +128,7 @@ function fixture() {
     },
     async card() {
       const input = { sessionId: 'fixture', bot: { id: 'fixture', name: 'Bot' }, roster, actions,
-        request: { id: 'req', sessionId: 'fixture', name: 'KEY', source: 'vault', commandDigest: 'digest',
+        request: { id: 'req', sessionId: 'fixture', name: 'KEY', source: 'vault', kind: 'allow', status: 'pending', commandDigest: 'digest',
           shell: 'bash', workdir: '/fixture', command: 'fixture-command' } }
       render(SecretCard, input)
       await setImmediate()
@@ -149,10 +150,10 @@ test('Proton settings omit the panel and saved mappings are unavailable and dele
   assert.deepEqual(h.calls, [])
 })
 
-test('Proton approval card shows the provider name', async () => {
-  const card = await fixture().card()
-  assert.match(text(card), /Proton Pass/)
-  assert.equal(text(card).includes(provider), false)
+test('legacy Proton approval draws no provider details and sends no requests', async () => {
+  const h = fixture()
+  assert.equal(text(await h.card()), '')
+  assert.deepEqual(h.calls, [])
 })
 
 test('every Proton picker field and Settings hint has a pt-BR translation', () => {

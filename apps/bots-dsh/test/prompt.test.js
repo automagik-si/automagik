@@ -41,6 +41,16 @@ test('a Main Bot\'s prompt is the text it was before the Omni parts moved out', 
   assert.equal(plain.prompt('main'), fixture('main-prompt.txt'))
 })
 
+test('Bots ask for the exact saved key name and relay refusals verbatim', t => {
+  const { ctx, prompt } = start()
+  t.after(() => ctx.dispose())
+  const line = "- When you need a saved key, ask the person in the chat, saying what it is for, to send the key's exact name; then call use_secret. Never guess names. Repeat its refusal line as is."
+  for (const id of ['main', 'worker', 'group-worker']) {
+    assert.ok(prompt(id).split('\n').includes(line))
+    assert.doesNotMatch(prompt(id), /list_secrets/)
+  }
+})
+
 test('the parts other Omni plugins add go between the Main Bot\'s rules and the team\'s, for Main Bots and the Omni Bot only', (t) => {
   const { ctx, rt, prompt } = start()
   t.after(() => ctx.dispose())

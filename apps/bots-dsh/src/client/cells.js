@@ -1576,7 +1576,7 @@ function renderCall(call, { sessionId, roster, actions, useUi, useWork, useSessi
       const command = arg('command')
       if (!command?.trim() || !renderSlot) return h(CellEmpty)
       const argsRaw = JSON.stringify({ command, description: command })
-      const block = done ? { ...call, call: { ...call.call, name: 'bash', argsRaw } }
+      const block = done ? { ...call, name: 'bash', call: { ...call.call, name: 'bash', argsRaw } }
         : { ...call, name: 'bash', argsRaw }
       return renderSlot('tool.call.toolview', {
         callId: call.callId, toolName: 'bash', block, useDisclosure,
@@ -1667,7 +1667,8 @@ export function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessio
     }
     const name = toolName(call)
     const allowFallback = !hidden && !roster.roomsById[sessionId] && call.phase !== 'preparing' &&
-      !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop
+      !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop &&
+      name !== 'use_secret' && name !== 'mcp__dsh__use_secret'
     const activity = allowFallback ? toolActivityOf({ name, arguments: call.argsRaw ?? call.call?.argsRaw }) : undefined
     const fallback = activity && h(ToolActivityRow, activity)
     const card = renderCall(call, env, fallback)

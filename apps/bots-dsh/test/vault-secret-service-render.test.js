@@ -16,12 +16,12 @@ const { outputFiles } = await build({
 })
 
 const provider = 'secret-service'
-const same = (a, b) => assert.equal(JSON.stringify(a) === JSON.stringify(b), true, 'rendered actions send only the selected handle or snapshot')
+const same = (a, b) => assert.equal(JSON.stringify(a) === JSON.stringify(b), true, 'rendered actions send only the selected handle')
 const find = (node, match) => Array.isArray(node) ? node.flatMap(child => find(child, match))
   : node && typeof node === 'object' ? [...(match(node) ? [node] : []), ...find(node.props.children, match)] : []
 const text = node => Array.isArray(node) ? node.map(text).join('') : node && typeof node === 'object' ? text(node.props.children) : String(node ?? '')
 
-function setup({ hostname = 'localhost', card = false, invalidDetail = false } = {}) {
+function setup({ hostname = 'localhost', card = false } = {}) {
   const [label, collection, locked, handle, alternate] = Array.from({ length: 5 }, () => randomBytes(16).toString('hex'))
   const created = '1710000000'
   const module = { exports: {} }
@@ -83,13 +83,6 @@ function setup({ hostname = 'localhost', card = false, invalidDetail = false } =
       if (endpoint === 'secret-source-set') {
         same(body, { name: 'FIXTURE_KEY', purpose: '', scope: 'all', provider, handle })
       }
-      if (endpoint === 'secret-source-detail') return {
-        provider, name: label, collection, field: 'secret', created: invalidDetail ? undefined : created,
-        commandDigest: request.commandDigest, snapshot: 'fixture-snapshot',
-      }
-      if (endpoint === 'secret-allow') {
-        same(body, { commandDigest: request.commandDigest, snapshot: 'fixture-snapshot', requestId: request.id })
-      }
       return true
     },
   })
@@ -138,19 +131,10 @@ test('Secret Service (GNOME Keyring) is unavailable in Settings and saved mappin
   }
 })
 
-test('card renders person-only item details and approves the displayed snapshot', async () => {
+test('legacy Secret Service approval reveals no item or collection and sends no requests', async () => {
   const h = setup({ card: true })
   await h.ready()
-  const displayed = text(h.render())
-  assert.equal(displayed.includes(h.label) && displayed.includes(h.collection), true)
-  assert.match(displayed, /Secret Service \(GNOME Keyring\)/)
-  assert.match(displayed, /Created: /)
-  h.button('Allow').props.onClick()
-  await setImmediate()
-  assert.deepEqual(h.calls, ['secret-source-detail', 'secret-allow'])
-
-  const incomplete = setup({ card: true, invalidDetail: true })
-  await incomplete.ready()
-  assert.equal(incomplete.button('Allow').props.disabled, true)
-  assert.equal(text(incomplete.render()).includes(incomplete.label), false)
+  assert.equal(text(h.render()), '')
+  assert.equal(h.button('Allow'), undefined)
+  assert.deepEqual(h.calls, [])
 })

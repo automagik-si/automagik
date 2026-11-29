@@ -10,7 +10,6 @@ const connection = 'login-keychain'
 const service = ' fixture  service  '
 const account = '  fixture account '
 const item = JSON.stringify(['/Users/Fixture/Library/Keychains/login.keychain-db', service, account])
-const snapshot = 'fixture-snapshot'
 const { outputFiles } = await build({
   stdin: { contents: `
     export { SecretsPage, SecretCard } from './src/client/secret-card.js'
@@ -85,12 +84,6 @@ function setup({ hostname = 'localhost', platform = 'darwin', card = false } = {
           same(body, { name: 'FIXTURE_KEY', purpose: '', connection, item, field: 'password', scope: 'all', provider })
           saved = JSON.parse(JSON.stringify(body))
           return true
-        case 'secret-source-detail': return {
-          provider, item: saved?.item ?? item, field: 'password', commandDigest: request.commandDigest, snapshot,
-        }
-        case 'secret-allow':
-          same(body, { requestId: request.id, commandDigest: request.commandDigest, snapshot })
-          return true
         default: assert.fail('unexpected endpoint')
       }
     },
@@ -127,7 +120,7 @@ function setup({ hostname = 'localhost', platform = 'darwin', card = false } = {
   }
 }
 
-test('macOS Keychain keeps the private card and shows an unavailable Settings row', async () => {
+test('macOS Keychain shows an unavailable Settings row and hides old approval details', async () => {
   const h = setup()
   const settings = await h.ready()
   assert.equal(h.button('Unlock'), undefined)
@@ -139,16 +132,10 @@ test('macOS Keychain keeps the private card and shows an unavailable Settings ro
   assert.deepEqual(h.calls, [])
 
   const card = await h.viewCard()
-  assert.ok(text(card).includes('Provider: macOS Keychain'))
-  assert.ok(text(card).includes('Field: Password'))
-  assert.equal(text(h.label('Service', 'pre')), service)
-  assert.equal(text(h.label('Account', 'pre')), account)
-  assert.equal(text(card).includes('/Library/Keychains/'), false)
+  assert.equal(text(card), '')
   assert.equal(JSON.stringify(h.roster).includes(item), false)
-  assert.equal(h.button('Allow').props.disabled, false)
-  h.button('Allow').props.onClick()
-  await setImmediate()
-  assert.deepEqual(h.calls.slice(-2), ['secret-source-detail', 'secret-allow'])
+  assert.equal(h.button('Allow'), undefined)
+  assert.deepEqual(h.calls, [])
 })
 
 test('Linux and remote Settings do not expose the macOS Keychain gate', async () => {

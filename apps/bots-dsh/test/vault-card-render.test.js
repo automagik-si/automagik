@@ -97,119 +97,64 @@ const card = {
   shell: 'bash', workdir: '/fixture/folder with spaces', command: '\n  fixture <literal>\n  fixture "two words"\n',
   commandDigest: 'a'.repeat(64), kind: 'allow', status: 'pending',
 }
-const details = {
-  provider: 'fixture-provider', item: 'fixture-item', field: 'fixture-field',
-  commandDigest: card.commandDigest, snapshot: 'fixture-snapshot',
-}
 const rosterFor = request => ({ byId: { [bot.sessionId]: bot }, bots: [bot], secrets: [], secretRequests: { [bot.id]: [request] } })
 
 function fixture(request = { ...card }) {
   const calls = []
-  const response = Promise.withResolvers()
   const roster = rosterFor(request)
   const actions = teamActions({
     after: promise => promise,
     call: (endpoint, payload) => {
       calls.push([endpoint, { ...payload }])
-      return endpoint === 'secret-source-detail' ? response.promise : Promise.resolve(true)
+      return Promise.resolve(true)
     },
   })
   const render = renderer(() => react.createElement(SecretToolCell, {
     sessionId: bot.sessionId, callId: card.callId, roster, actions,
   }))
-  return { request, roster, render, calls, response }
+  return { roster, render, calls }
 }
 
-test('vault Allow waits for the private detail and submits the returned digest and snapshot', async () => {
-  const h = fixture()
-  let tree = h.render()
-  assert.equal(button(tree, 'Allow').props.disabled, true)
-  assert.ok(button(tree, 'Cancel'))
-  assert.equal(find(tree, node => node.type === 'input').length, 0)
-  assert.equal(button(tree, 'Replace value'), undefined)
-  assert.match(contents(tree), /VAULT_FIXTURE.*Use the fixture.*From a vault.*Shell: bash.*Folder: \/fixture\/folder with spaces/)
-  const [pre] = find(tree, node => node.type === 'pre')
-  assert.equal(contents(pre), card.command)
-  h.render()
-  await setImmediate()
-  assert.deepEqual(h.calls, [['secret-source-detail', { requestId: card.id }]])
-  h.response.resolve(details)
-  await setImmediate()
-  tree = h.render()
-  assert.match(contents(tree), /Provider: fixture-providerItem: fixture-itemField: fixture-field/)
-  assert.doesNotMatch(JSON.stringify(h.roster), /fixture-provider|fixture-item|fixture-field|fixture-snapshot/)
-  assert.equal(button(tree, 'Allow').props.disabled, false)
-  button(tree, 'Allow').props.onClick()
-  await setImmediate()
-  assert.deepEqual(h.calls.slice(1), [
-    ['secret-allow', { requestId: card.id, commandDigest: details.commandDigest, snapshot: details.snapshot }],
-  ])
-})
-
-test('missing or mismatched detail leaves Allow disabled and Cancel working', async () => {
-  for (const settle of [
-    response => response.reject(new Error('fixture detail failure')),
-    response => response.resolve({ ...details, commandDigest: 'b'.repeat(64) }),
-    response => response.resolve({ ...details, snapshot: undefined }),
-  ]) {
-    const h = fixture()
-    h.render()
-    await setImmediate()
-    settle(h.response)
-    await setImmediate()
-    const tree = h.render()
-    assert.equal(button(tree, 'Allow').props.disabled, true)
-    assert.match(contents(tree), /vault item details could not be loaded/)
-    button(tree, 'Allow').props.onClick()
-    await button(tree, 'Cancel').props.onClick()
-    assert.deepEqual(h.calls.map(([endpoint]) => endpoint), ['secret-source-detail', 'secret-cancel'])
+test('legacy mapped and typed approvals render no card and make no detail or approval calls', async () => {
+  for (const source of ['vault', undefined]) {
+    for (const status of ['pending', 'locked', 'allowed', 'canceled']) {
+      const h = fixture({ ...card, source, status, scope: 'all', item: 'fixture-private-item', snapshot: 'fixture-private-snapshot' })
+      const tree = h.render()
+      assert.equal(contents(tree), '')
+      assert.equal(find(tree, node => ['button', 'input', 'pre'].includes(node.type)).length, 0)
+      await setImmediate()
+      assert.deepEqual(h.calls, [])
+    }
   }
 })
 
-test('a changed rendered command invalidates an already loaded detail', async () => {
-  const h = fixture()
-  h.render()
-  h.response.resolve(details)
-  await setImmediate()
-  assert.equal(button(h.render(), 'Allow').props.disabled, false)
-  h.request.command = 'edited fixture'
-  assert.equal(button(h.render(), 'Allow').props.disabled, true)
-  await setImmediate()
-  assert.deepEqual(h.calls, [['secret-source-detail', { requestId: card.id }]])
-  assert.equal(button(h.render(), 'Allow').props.disabled, true)
-})
-
-test('locked and settled vault cards show their outcome without detail fetches or typed controls', async () => {
-  for (const [status, expected] of [
-    ['locked', /The vault is locked\. Unlock it in Settings › Vault and ask again; nothing was read\./],
-    ['allowed', /Allowed once/],
-    ['canceled', /Canceled/],
-  ]) {
-    const h = fixture({ ...card, status, scope: 'all' })
-    const tree = h.render()
-    assert.match(contents(tree), expected)
-    assert.match(contents(tree), /From a vault/)
-    assert.doesNotMatch(contents(tree), /All Bots|Replace value|fixture-item/)
-    assert.equal(find(tree, node => node.type === 'button' || node.type === 'input').length, 0)
-    await setImmediate()
-    assert.deepEqual(h.calls, [])
-  }
-})
-
-test('typed Allow submits the reviewed store proof and keeps the replace option', async () => {
-  const h = fixture({ ...card, source: undefined })
+test('a new key still uses a masked Fill card with the reviewed store proof and no scope switch', async () => {
+  const h = fixture({ ...card, source: undefined, kind: 'fill' })
   const store = { teamTag: 'a'.repeat(32), storeId: 'b'.repeat(32), storeRev: 'c'.repeat(64) }
   h.roster.secretSources = { store: { ...store, keyStore: 'file' } }
-  const tree = h.render()
-  assert.ok(button(tree, 'Replace value'))
-  button(tree, 'Allow').props.onClick()
+  let tree = h.render()
+  assert.equal(button(tree, 'Allow'), undefined)
+  assert.equal(button(tree, 'Replace value'), undefined)
+  assert.doesNotMatch(contents(tree), /All Bots|No Bot|Who may use/)
+  assert.equal(find(tree, node => node.props.role === 'switch').length, 0)
+  const [input] = find(tree, node => node.type === 'input')
+  assert.equal(input.props.type, 'password')
+  assert.equal(button(tree, 'Save').props.disabled, true)
+  input.props.onChange({ target: { value: 'mock-typed-value' } })
+  tree = h.render()
+  assert.doesNotMatch(contents(tree), /mock-typed-value/)
+  button(tree, 'Save').props.onClick()
   await setImmediate()
-  assert.deepEqual(structuredClone(h.calls), [['secret-allow', { requestId: card.id, store }]])
+  assert.deepEqual(structuredClone(h.calls), [['secret-set', { requestId: card.id, value: 'mock-typed-value', store }]])
 })
 
 test('the mapped-only settings hint follows service presence without overriding the dual hint', () => {
   const roster = {
     ...rosterFor(card),
+    secrets: [
+      { name: 'TYPED_ALL', scope: 'all' },
+      { name: 'TYPED_NONE', scope: [] },
+    ],
     secretSourcesPresent: true,
     secretSources: { rows: [
       { name: 'VAULT_FIXTURE', purpose: 'Mapped fixture' },
@@ -218,26 +163,21 @@ test('the mapped-only settings hint follows service presence without overriding 
   }
   const Section = ({ title, children }) => react.createElement('section', {}, title, ...children)
   const render = renderer(() => react.createElement(SecretsPage, { roster, actions: {}, Section }))
-  assert.match(contents(render()), /Each use asks you first, in the Bot's chat\./)
-  assert.match(contents(render()), /DUAL_FIXTUREDefined twice/)
+  const tree = render()
+  assert.doesNotMatch(contents(tree), /Each use asks you first|New keys are for all Bots|All Bots|No Bot/)
+  assert.match(contents(tree), /DUAL_FIXTUREDefined twice/)
+  for (const name of ['TYPED_ALL', 'TYPED_NONE']) {
+    const [row] = find(render(), node => node.type === 'button' && node.props.className?.includes('bt-secret-summary') && contents(node).startsWith(name))
+    row.props.onClick()
+    assert.doesNotMatch(contents(render()), /Who may use|All Bots|No Bot/)
+  }
   roster.secretSourcesPresent = false
-  assert.match(contents(render()), /Unavailable: the vault plugin cannot serve it yet/)
+  assert.match(contents(render()), /VAULT_FIXTUREMapped fixtureUnavailable/)
 })
 
-test('shipped vault copy includes both translations and documents the one-command limit', () => {
-  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
-  const zhSource = read('../src/client/i18n.js')
-  const zhBundle = read('../client.js')
-  const ptSource = JSON.parse(read('../../locale-pt-br-dsh/src/client/locales/pt-BR/omni-ui.json'))
-  const ptBundle = read('../../locale-pt-br-dsh/client.js')
-  for (const key of ['From a vault', 'Allowed once', 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.',
-    'Shell: {shell}', 'Folder: {folder}', "Each use asks you first, in the Bot's chat."]) {
-    assert.ok(zhSource.includes(key), `missing Chinese source key: ${key}`)
-    assert.ok(zhBundle.includes(key), `missing Chinese bundle key: ${key}`)
-    assert.equal(typeof ptSource[key], 'string', `missing Portuguese source key: ${key}`)
-    assert.ok(ptBundle.includes(ptSource[key]), `missing Portuguese bundle text: ${key}`)
-  }
-  const readme = read('../README.md')
-  assert.match(readme, /Each approval covers one attempt at the exact command, in the shell and folder shown on the card\./)
-  assert.match(readme, /Vault values cannot reach a shell in this version\./)
+test('vault documentation describes verified exact names and command-local mapped values', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+  assert.match(readme, /exact key name/)
+  assert.match(readme, /\$DSH_SECRET_/)
+  assert.doesNotMatch(readme, /Each approval covers one attempt|Vault values cannot reach a shell/)
 })

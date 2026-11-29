@@ -94,13 +94,6 @@ function setup({ hostname = 'localhost', card = false } = {}) {
       if (endpoint === 'secret-source-set') {
         same(body, { name: 'FIXTURE_KEY', purpose: '', connection, item: JSON.stringify([input.mount, 'folder/' + input.path]), field: ' ' + input.field + ' ', scope: 'all', provider })
       }
-      if (endpoint === 'secret-source-detail') return {
-        provider, item: JSON.stringify([input.mount, input.path]), field: input.field,
-        commandDigest: request.commandDigest, snapshot: 'fixture-snapshot',
-      }
-      if (endpoint === 'secret-allow') {
-        same(body, { commandDigest: request.commandDigest, snapshot: 'fixture-snapshot', requestId: request.id })
-      }
       return true
     },
   })
@@ -164,11 +157,10 @@ test('HashiCorp Vault is unavailable in Settings and saved mappings can be delet
   }
 })
 
-test('approval shows HashiCorp Vault and mount/path only in the person-facing card', async () => {
+test('legacy HashiCorp approval reveals no mount, path, or field and sends no requests', async () => {
   const h = setup({ card: true })
   await h.ready()
-  assert.equal(text(h.render()).includes('Provider: HashiCorp VaultItem: ' + h.input.mount + '/' + h.input.path), true)
-  h.button('Allow').props.onClick()
-  await setImmediate()
-  assert.deepEqual(h.calls, ['secret-source-detail', 'secret-allow'])
+  assert.equal(text(h.render()), '')
+  assert.equal(h.button('Allow'), undefined)
+  assert.deepEqual(h.calls, [])
 })

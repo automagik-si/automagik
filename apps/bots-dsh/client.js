@@ -25584,7 +25584,7 @@ function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSess
       const command = arg("command");
       if (!command?.trim() || !renderSlot) return (0, import_react50.createElement)(CellEmpty);
       const argsRaw = JSON.stringify({ command, description: command });
-      const block = done ? { ...call2, call: { ...call2.call, name: "bash", argsRaw } } : { ...call2, name: "bash", argsRaw };
+      const block = done ? { ...call2, name: "bash", call: { ...call2.call, name: "bash", argsRaw } } : { ...call2, name: "bash", argsRaw };
       return renderSlot("tool.call.toolview", {
         callId: call2.callId,
         toolName: "bash",
@@ -25684,7 +25684,7 @@ function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus
       );
     }
     const name = toolName(call2);
-    const allowFallback = !hidden && !roster.roomsById[sessionId] && call2.phase !== "preparing" && !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop3;
+    const allowFallback = !hidden && !roster.roomsById[sessionId] && call2.phase !== "preparing" && !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop3 && name !== "use_secret" && name !== "mcp__dsh__use_secret";
     const activity = allowFallback ? toolActivityOf({ name, arguments: call2.argsRaw ?? call2.call?.argsRaw }) : void 0;
     const fallback = activity && (0, import_react50.createElement)(ToolActivityRow, activity);
     const card = renderCall(call2, env, fallback);
@@ -52349,7 +52349,13 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => shadow("conversation.chat.node", { key: SKILL_ACTIVITY, priority: BOT_PRIORITY, locale: "chat", inject: face }, SkillActivityCell),
     () => shadow("conversation.chat.node", { key: "turn-trigger", priority: BOT_PRIORITY, locale: "chat", inject: openingFace }, TriggerCell),
     () => registerToolActivity(ctx),
-    () => shadow("conversation.chat.node", { key: TOOL_ACTIVITY, priority: BOT_PRIORITY, locale: "chat", inject: face }, ToolActivityCell),
+    () => shadow("conversation.chat.node", {
+      key: TOOL_ACTIVITY,
+      priority: BOT_PRIORITY,
+      locale: "chat",
+      inject: face,
+      children: { "tool.call.toolview": { kind: "keyed", scope: "session" } }
+    }, ToolActivityCell),
     () => shadow("conversation.chat.node", {
       key: "tool-call",
       priority: BOT_PRIORITY,
