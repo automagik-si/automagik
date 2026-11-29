@@ -14395,7 +14395,15 @@ function readWatchState(file) {
   try {
     const state = JSON.parse(readBoundedFile(file, WATCH_BYTES, { noFollow: true }));
     if (validWatchState(state)) {
-      state.pending = state.pending.map(upgradeWatchNotice);
+      // Keep every plain fact in place; several closes may have happened before delivery.
+      const queued = new Set(state.pending);
+      state.pending = state.pending.flatMap((entry) => {
+        const fact = upgradeWatchNotice(entry);
+        if (fact === entry) return [entry];
+        if (queued.has(fact)) return [];
+        queued.add(fact);
+        return [fact];
+      });
       delete state.workers;
       delete state.progress;
       // A legacy delivery ID did not confirm a send. Keep its notices pending.
@@ -14709,7 +14717,8 @@ async function watchWorkerPanes(project, terms, runHc, runGit) {
   return workers.sort((a, b) => b.created_ms - a.created_ms);
 }
 
-async function watchDelivery(state, project, main, core, path, deadline, runHc, runGit, panes) {
+async function watchDelivery(state, project, main, core, path, deadline, runHc, runGit, panes,
+  workerPrs) {
   const bindingNow = () => heldIn(foldAttach(readAttachFile(path) ?? []), main.id);
   const binding = bindingNow();
   if (binding?.core !== core || !isHcTerminalId(binding.terminal)
@@ -14743,7 +14752,8 @@ async function watchDelivery(state, project, main, core, path, deadline, runHc, 
     if (workerMerge) {
       const { address, core: queuedCore, created_ms, owner, branch, factDelivered } = workerMerge;
       let bot;
-      if (branch && queuedCore === core && live.has(address)) {
+      if (branch && workerPrs?.get(branch) === workerMerge.number
+          && queuedCore === core && live.has(address)) {
         if (!checked.has(address)) checked.set(address, await watchPane(address, runHc));
         const pane = checked.get(address);
         if (sameLivePane(pane, address, created_ms) && !pane.labels?.[BOT_LABEL]
@@ -14805,6 +14815,7 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
   const { tool, remote } = await projectForge(project.key, runGit);
   const repo = watchRepository(tool, remote);
   const forge = tool && programPath(tool);
+  let workerPrs;
   if (state.rateLimitUntil > now + WATCH_RATE_HOLD) state.rateLimitUntil = 0;
   const hasHost = Boolean(forgeHost(remote));
   if (hasHost) delete state.noRemote;
@@ -14827,6 +14838,7 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
       const sample = await watchPullRequests(repo, api, normalizedPr, numbers,
         branches.slice(0, WATCH_PR_LIMIT), state.branch, warn);
       if (sample) {
+        workerPrs = sample.workers;
         watchPrChanges(state, repo, sample, { panes: workers, core, main }, now, lines, warn);
         if (state.branch !== sample.branch) {
           state.runs = {};
@@ -14850,7 +14862,8 @@ async function watchPass(file, state, project, main, dry, out, deadline, runGit,
   else if (out.forgeBackoff) warnings.push("Watch paused forge reads after a rate limit.");
   else if (out.ciUnavailable) warnings.push("Watch could not read Actions CI with these permissions.");
   const delivery = !dry && state.pending.length && core
-    ? await watchDelivery(state, project.key, main, core, path, deadline, runHc, runGit, panes)
+    ? await watchDelivery(state, project.key, main, core, path, deadline, runHc, runGit, panes,
+      workerPrs)
     : null;
   // Keep delivery preparation inside the pass budget and reserve time for the final state write.
   const sendDeadline = deadline - 1000;

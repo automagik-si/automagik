@@ -737,6 +737,29 @@ test("R17 watch delivers standalone worker notices retained by the released CLI"
   assert.equal((await s.pass()).sent, false);
 });
 
+test("J1 watch deduplicates upgraded notices while keeping repeated plain closes", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  const merged = notice(2, "merged");
+  const closed = notice(4, "closed");
+  s.setState({ ...s.state(), pending: [
+    merged,
+    `[am] watch worker t2 #2 merged working ${BASE}/pull/2`,
+    `[am] watch worker t3 #3 closed working ${BASE}/pull/3`,
+    `[am] watch worker t3 #3 closed removed ${BASE}/pull/3`,
+    `[am] watch worker t4 #4 closed working ${BASE}/pull/4`,
+    closed,
+    notice(4, "head bbbbbbbb"),
+    closed,
+  ] });
+
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s), [merged, notice(3, "closed"), closed,
+    notice(4, "head bbbbbbbb"), closed]);
+  assert.deepEqual(s.state().pending, []);
+  assert.equal((await s.pass()).sent, false);
+});
+
 test("R18 watch drops retried kill advice after the worker switches branches", async (t) => {
   const s = scene(t);
   await s.pass();
@@ -754,6 +777,26 @@ test("R18 watch drops retried kill advice after the worker switches branches", a
   assert.equal((await s.pass()).sent, true);
   assert.deepEqual(sentLines(s),
     [notice(2, "head aaaaaaaa"), notice(2, "merged"), notice(3, "head aaaaaaaa")]);
+  assert.deepEqual(s.state().pending, []);
+});
+
+test("J2 watch drops retried kill advice when the same branch has a new open PR", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  const headRefName = "work/head";
+  s.worker("t2", headRefName);
+  const merged = pr(2, { headRefName, state: "MERGED", mergedAt: time(-60_000) });
+  s.fixture({ prs: [merged], runs: [] });
+  s.setHc({ ...s.hc(), failSend: ["t1"] });
+  const refused = await s.pass();
+  assert.equal(refused.sent, false);
+  assert.match(refused.lines.at(-1), /end it with am worker kill t2$/);
+
+  s.fixture({ prs: [merged, pr(3, { headRefName, headRefOid: NEXT_SHA })], runs: [] });
+  s.setHc({ ...s.hc(), failSend: [] });
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s),
+    [notice(2, "head aaaaaaaa"), notice(2, "merged"), notice(3, "head bbbbbbbb")]);
   assert.deepEqual(s.state().pending, []);
 });
 
