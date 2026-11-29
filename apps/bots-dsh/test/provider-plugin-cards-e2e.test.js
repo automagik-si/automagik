@@ -70,12 +70,13 @@ async function setup(t, { live = true } = {}) {
   const pnpmEnvironment = { ...offline, npm_config_store_dir: join(root, 'pnpm-store') }
   const pack = pkg => {
     if (!archives.has(pkg)) {
-      const cmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-      const [answer] = JSON.parse(execFileSync(cmd, ['pack', '--json', '--offline', '--ignore-scripts', '--pack-destination', vendor], {
-        cwd: join(apps, basename(pkg)), env: offline, encoding: 'utf8', timeout: 30000,
-      }))
-      assert.equal(answer.name, pkg)
-      archives.set(pkg, join(vendor, answer.filename))
+      const cwd = join(apps, basename(pkg))
+      const archive = join(vendor, basename(pkg) + '.tgz')
+      assert.equal(manifestOf(join(cwd, 'package.json')).name, pkg)
+      execFileSync('bun', ['pm', 'pack', '--ignore-scripts', '--filename', archive, '--quiet'], {
+        cwd, env: offline, timeout: 30000, stdio: 'pipe',
+      })
+      archives.set(pkg, archive)
     }
     return archives.get(pkg)
   }
