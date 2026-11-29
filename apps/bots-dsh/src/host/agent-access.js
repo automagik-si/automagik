@@ -18,8 +18,8 @@ const BOT_FIELDS = ['id', 'name', 'role', 'color', 'instructions', 'model', 'eff
 const ROOM_FIELDS = ['id', 'name', 'notice', 'members', 'admin', 'permission', 'mode']
 const pick = (value, fields) => value == null ? null
   : Object.fromEntries(fields.filter(key => value[key] !== undefined).map(key => [key, value[key]]))
-export const botConfig = (bot, mainBotIds = []) => bot == null ? null
-  : { ...pick(bot, BOT_FIELDS), main: mainBotIds.includes(bot.id) }
+export const botConfig = (bot, mainBotIds = [], chiefId = null) => bot == null ? null
+  : { ...pick(bot, BOT_FIELDS), main: mainBotIds.includes(bot.id), chief: bot.id === chiefId, teams: [] }
 export const roomConfig = room => pick(room, ROOM_FIELDS)
 const string = { type: 'string', maxLength: 16000 }
 const nullable = { anyOf: [string, { type: 'null' }] }
@@ -183,7 +183,7 @@ export function createAgentAccess(rt, handle, { now = Date.now, transaction = fn
     }
   }
   const snapshot = () => structuredClone({
-    bots: Object.values(rt.state.bots).map(bot => botConfig(bot, rt.state.mainBotIds)),
+    bots: Object.values(rt.state.bots).map(bot => botConfig(bot, rt.state.mainBotIds, rt.chiefOf?.())),
     groups: Object.values(rt.state.rooms).map(roomConfig), mainBotIds: [...rt.state.mainBotIds],
   })
   const changes = (before, after) => {

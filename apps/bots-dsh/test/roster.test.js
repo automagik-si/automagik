@@ -36,9 +36,9 @@ function keyed(ctx, stored, records) {
 // Enough of the dsh services for the roster to make Sessions; kickoff messages are dropped.
 // With `keys`, the models' route takes an API key and these are the ones set.
 let rt
-function start(team, { models = [], reasoning = {}, archiveError, renameError, config = {}, keys, selection } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'ds-bot-roster-'))
-  if (team !== undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+function start(team, { models = [], reasoning = {}, archiveError, renameError, config = {}, keys, selection, connectorKey, home = mkdtempSync(join(tmpdir(), 'ds-bot-roster-')) } = {}) {
+  if (team !== undefined) writeFileSync(join(home, 'state.json'), Buffer.isBuffer(team) ? team : JSON.stringify(team))
+  if (connectorKey) writeFileSync(join(home, 'connector-key'), connectorKey, { mode: 0o600 })
   const services = {}
   const ctx = fakeContext({ services })
   const records = new Set()
@@ -97,11 +97,12 @@ function start(team, { models = [], reasoning = {}, archiveError, renameError, c
     const response = await route.fetch(new Request('http://localhost/api/omni-ui', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
   }
+  const close = () => ctx.dispose()
   const stop = async () => {
-    await ctx.dispose()
+    await close()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { call, stop, home, sent, selected, ctx, archived, titles, warnings, records }
+  return { call, close, stop, home, sent, selected, ctx, archived, titles, warnings, records }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
@@ -413,6 +414,7 @@ test('a team from before the octopus was stored gets it once, on its first Main 
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).whaleStored, true)
 
   // The octopus is now an ordinary look: it does not pass on when its Bot is deleted.
+  assert.equal((await call('set-chief', { id: 'w2' })).ok, true)
   assert.equal((await call('set-main', { id: 'm1', main: false })).ok, true)
   assert.equal((await call('delete-bot', { id: 'm1' })).ok, true)
   team = await bots()
@@ -420,8 +422,32 @@ test('a team from before the octopus was stored gets it once, on its first Main 
   assert.equal(team.w2.color, undefined)
 })
 
+async function refuseRosterWrite(t, home, action) {
+  const path = join(home, 'state.json')
+  const before = readFileSync(path)
+  const write = fsp.writeFile
+  let refused = 0
+  const fault = t.mock.method(fsp, 'writeFile', async (target, ...args) => {
+    if (String(target).startsWith(path + '.') && String(target).endsWith('.tmp')) {
+      refused++
+      throw new Error('injected roster staging failure')
+    }
+    return write(target, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await action()
+    assert.ok(refused > 0)
+    assert.deepEqual(readFileSync(path), before)
+    return result
+  } finally {
+    fault.mock.restore()
+    syncBuiltinESMExports()
+  }
+}
+
 test('set-main keeps one Main Bot and replaces only a Main Bot', async (t) => {
-  const { call, stop, home } = start()
+  const { call, close, stop, home } = start()
   t.after(stop)
   const chief = (await call('state', {})).value.mainBotId
   const writer = (await call('create-bot', { name: 'Writer' })).value
@@ -435,13 +461,11 @@ test('set-main keeps one Main Bot and replaces only a Main Bot', async (t) => {
   // later ordinary save shows the roster that never reached the file.
   await call('set-flags', { id: writer.id, hidden: true })
   const saved = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
-  const blocker = join(home, `state.json.${process.pid}.tmp`)
-  mkdirSync(blocker)
-  assert.equal((await call('set-main', { id: writer.id, main: true, replace: chief })).ok, false)
+  const replace = () => call('set-main', { id: writer.id, main: true, replace: chief })
+  assert.equal((await refuseRosterWrite(t, home, replace)).ok, false)
   let team = (await call('state', {})).value
   assert.deepEqual(team.mainBotIds, [chief])
   assert.equal(team.bots.find(bot => bot.id === writer.id).hidden, true)
-  rmSync(blocker, { recursive: true })
   assert.equal((await call('set-prefs', { theme: 'dark' })).ok, true)
   assert.deepEqual(saved().mainBotIds, [chief])
   assert.equal(saved().bots[writer.id].hidden, true)
@@ -452,6 +476,11 @@ test('set-main keeps one Main Bot and replaces only a Main Bot', async (t) => {
   assert.equal(team.bots.find(bot => bot.id === writer.id).hidden, undefined)
   assert.deepEqual(saved().mainBotIds, [writer.id])
   assert.equal(saved().bots[writer.id].hidden, undefined)
+  await close()
+  const reopened = start(undefined, { home })
+  t.after(reopened.stop)
+  await rt.load()
+  assert.equal(rt.chiefOf(), writer.id)
 })
 
 test('deleting a Bot or group chat stops its Session, so its tasks are removed', async (t) => {
@@ -830,68 +859,81 @@ test('a host that loses its lock to another dsh refuses changes instead of makin
 })
 
 test('a delete whose save fails still stops the Sessions, and the next save writes it', async (t) => {
-  const { call, stop, home, archived } = start(TEAM_WITH_PART, { models: ['deepseek-v4-flash'] })
+  const { call, close, stop, home, archived } = start(TEAM_WITH_PART, { models: ['deepseek-v4-flash'] })
   t.after(stop)
   await call('state', {})
   archived.length = 0
-  const blocker = join(home, `state.json.${process.pid}.tmp`)
-  mkdirSync(blocker)
-  const answer = await call('delete-bot', { id: 'w1' })
+  const answer = await refuseRosterWrite(t, home, () => call('delete-bot', { id: 'w1' }))
   assert.equal(answer.ok, false)
   // The Bot is gone from the team, so nothing could stop its tasks later.
   assert.deepEqual(archived, [
     ['w1', { stopActivity: true }],
     ['w2', { stopActivity: true }],
   ])
-  rmSync(blocker, { recursive: true })
   await call('set-prefs', { theme: 'dark' })
   const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   assert.equal(saved.bots.w1, undefined)
+  await close()
+  const reopened = start(undefined, { home })
+  t.after(reopened.stop)
+  await rt.load()
+  assert.equal(rt.botOf('w1'), undefined)
 })
 
 test('a rolled-back Bot does not come back with a save queued before the rollback', async (t) => {
   const { call, stop, home } = start({ version: 1, mainBotIds: ['chief'], bots: { chief: { id: 'chief', name: 'Omni' } } })
-  t.after(async () => {
-    fsp.rename = rename
-    syncBuiltinESMExports()
-    await stop()
-  })
-  // The first Bot also saves the team's workspace; later ones save only themselves.
-  await call('create-bot', { name: 'Warm' })
-  const statePath = join(home, 'state.json')
-  const rename = fsp.rename
-  let entered
+  const write = fsp.writeFile
+  const restore = () => { fsp.writeFile = write; syncBuiltinESMExports() }
+  t.after(async () => { restore(); await stop() })
+  assert.equal((await call('create-bot', { name: 'Warm' })).ok, true)
+  const path = join(home, 'state.json')
+  const before = readFileSync(path)
+  let prepared
   let release
-  const first = new Promise(resolve => { entered = resolve })
   const gate = new Promise(resolve => { release = resolve })
-  let failed = false
-  fsp.rename = async (from, to) => {
-    if (to === statePath && !failed) {
-      failed = true
-      entered()
+  let injected = 0
+  fsp.writeFile = async (target, bytes, ...args) => {
+    if (typeof target === 'string' && target.startsWith(path + '.') && target.endsWith('.tmp') && injected === 0) {
+      injected++
+      prepared = JSON.parse(bytes)
       await gate
-      throw Object.assign(new Error('rename failed'), { code: 'EIO' })
+      throw Object.assign(new Error('staged roster write failed'), { code: 'EIO' })
     }
-    return rename(from, to)
+    return write(target, bytes, ...args)
   }
   syncBuiltinESMExports()
   const phantom = call('create-bot', { name: 'Phantom' })
-  await first
-  // A second Bot's save queues a snapshot that still holds Phantom.
-  const kept = call('create-bot', { name: 'Kept' })
-  await settle()
-  release()
+  let kept
+  const names = bots => Object.values(bots).map(bot => bot.name).sort()
+  try {
+    await until(() => prepared !== undefined)
+    assert.deepEqual(names(prepared.bots), ['Omni', 'Phantom', 'Warm'])
+    assert.deepEqual(readFileSync(path), before)
+    kept = call('create-bot', { name: 'Kept' })
+    await until(() => names(rt.state.bots).includes('Kept'))
+    assert.deepEqual(readFileSync(path), before)
+  } finally { release() }
   assert.equal((await phantom).ok, false)
+  assert.equal(injected, 1)
   assert.equal((await kept).ok, true)
-  // The rollback queues a save after Kept's without waiting for it, and no later change may
-  // be what drops Phantom, so wait for that save itself.
-  const names = () => Object.values(JSON.parse(readFileSync(statePath, 'utf8')).bots).map(bot => bot.name).sort()
-  await until(() => !names().includes('Phantom'))
-  assert.deepEqual(names(), ['Kept', 'Omni', 'Warm'])
+  const expected = ['Kept', 'Omni', 'Warm']
+  const savedNames = () => names(JSON.parse(readFileSync(path)).bots)
+  await until(() => !savedNames().includes('Phantom'))
+  assert.deepEqual(savedNames(), expected)
+  assert.deepEqual(names(rt.state.bots), expected)
+  const saved = readFileSync(path)
+  restore()
+  await stop()
+  const reopened = start(saved)
+  t.after(reopened.stop)
+  const reopenedPath = join(reopened.home, 'state.json')
+  await rt.load()
+  assert.deepEqual(names(rt.state.bots), expected)
+  assert.deepEqual(readFileSync(reopenedPath), saved)
 })
 
 test('a write that fails at save time archives the Session it made', async (t) => {
-  const { call, stop, home, ctx } = start({ version: 1, mainBotIds: ['chief'], bots: { chief: { id: 'chief', name: 'Omni' } } })
+  const { call, close, stop, home, ctx } = start({ version: 1, mainBotIds: ['chief'], bots: { chief: { id: 'chief', name: 'Omni' } } })
   t.after(stop)
   await call('state', {})
   const created = []
@@ -899,21 +941,24 @@ test('a write that fails at save time archives the Session it made', async (t) =
   ctx.sessionController.create = async (...args) => {
     const made = await create(...args)
     created.push(made.sessionId)
-    // The disk write fails after this request's refresh, before its save.
-    mkdirSync(join(home, `state.json.${process.pid}.tmp`))
     return made
   }
   const archived = []
   const archive = ctx.workspaceRegistry.archiveSession
   ctx.workspaceRegistry.archiveSession = async (id) => { archived.push(id); return archive(id) }
-  const answer = await call('create-bot', { name: 'Phantom' })
+  const answer = await refuseRosterWrite(t, home, () => call('create-bot', { name: 'Phantom' }))
   assert.equal(answer.ok, false)
-  assert.equal(answer.error.code, 'bot/internal')
+  assert.match(answer.error.code, /^bot\/(?:internal|refused)$/)
   assert.deepEqual(archived, created)
   const team = (await call('state', {})).value
   assert.equal(team.bots.some(bot => bot.name === 'Phantom'), false)
   const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   assert.equal(Object.values(saved.bots).some(bot => bot.name === 'Phantom'), false)
+  await close()
+  const reopened = start(undefined, { home })
+  t.after(reopened.stop)
+  await rt.load()
+  assert.equal(Object.values(rt.state.bots).some(bot => bot.name === 'Phantom'), false)
 })
 
 // 公开#178: "User" is how a group log names the user, so a Bot may not take it.
@@ -1679,7 +1724,9 @@ for (const phase of ['folder approval', 'folder approval and deletion', 'read-sc
     let saves
     try {
       await Promise.race([gate.entered, creating.then(answer => assert.fail(answer))])
+      assert.equal((await host.call('set-chief', { id: 'w2' })).ok, true)
       assert.equal((await host.call('set-main', { id: 'm1', main: false })).ok, true)
+      assert.equal(rt.isMain('m1'), false)
       if (phase.endsWith('deletion')) assert.equal((await host.call('delete-bot', { id: 'm1' })).ok, true)
       await rt.save()
       before = botSnapshot(host)
@@ -1736,7 +1783,9 @@ for (const hasWorkspace of [true, false]) {
     let saves
     try {
       await Promise.race([gate.entered, creating.then(answer => assert.fail(answer))])
+      assert.equal((await host.call('set-chief', { id: 'w2' })).ok, true)
       assert.equal((await host.call('set-main', { id: 'm1', main: false })).ok, true)
+      assert.equal(rt.isMain('m1'), false)
       await rt.save()
       before = botSnapshot(host)
       saves = t.mock.method(rt, 'save')
@@ -2127,4 +2176,899 @@ test('shared host looks persist and open with the matching chooser tile pressed'
     assert.deepEqual(pressed.map(node => node.props['data-key']), [`shape:${shape}`])
     assert.ok(nodes(tree).filter(node => node.type === 'h3').every(node => node.props.children[0] !== 'Solvers'))
   }
+})
+
+function observeRoomSeat(host, id) {
+  const names = new Set()
+  const agent = { session: { id }, ctx: { tools: {
+    register(def) { names.add(def.name); return () => names.delete(def.name) },
+    restrict() { return () => {} },
+  } } }
+  const get = host.ctx.get
+  host.ctx.get = key => key === 'agents' ? { list: () => [agent] } : get(key)
+  rt.hideBotUnusedTools(agent)
+  return { agent, names }
+}
+
+for (const version of [4, 5]) {
+  test(`strict format ${version} keeps group membership on a refused write and retries after reopen`, async t => {
+    const h = start({
+      version, revision: 7, autoStamp: 7, stateActivations: ['w1-registry-pin-v1'],
+      mainBotIds: ['a'], bots: {
+        a: { id: 'a', name: 'Chief', sessionId: 'a', createdAt: 1 },
+        b: { id: 'b', name: 'Member', sessionId: 'b', createdAt: 2 },
+        c: { id: 'c', name: 'Other', sessionId: 'c', createdAt: 3 },
+      },
+      rooms: { r: { id: 'r', name: 'Team', named: true, members: ['a', 'b', 'c'], admin: 'a', sessions: { b: 'seat-b' } } },
+      ...(version === 5 ? { connectors: { service: { custom: { env: {
+        TOKEN: { enc: 'v1', kid: '1'.repeat(16), iv: 'AAAAAAAAAAAAAAAA', data: 'YQ==',
+          tag: 'AAAAAAAAAAAAAAAAAAAAAA==', parts: [null] },
+      } } } } } : {}),
+    })
+    t.after(h.stop)
+    await rt.load()
+    const path = join(h.home, 'state.json')
+    const before = readFileSync(path)
+    const live = rt.roomOf('r')
+    const seat = observeRoomSeat(h, 'seat-b')
+    const tools = [...seat.names]
+    assert.ok(tools.includes('show_view'))
+    const write = fsp.writeFile
+    let injected = 0
+    let replacement
+    const restore = () => { fsp.writeFile = write; syncBuiltinESMExports() }
+    t.after(restore)
+    fsp.writeFile = async (target, ...args) => {
+      if (typeof target === 'string' && target.startsWith(path + '.') && target.endsWith('.tmp')) {
+        injected++
+        if (!replacement) throw new Error('injected room write refusal')
+        const result = await write(target, ...args)
+        writeFileSync(path, replacement)
+        return result
+      }
+      return write(target, ...args)
+    }
+    syncBuiltinESMExports()
+    const remove = { id: 'r', remove: ['b'] }
+    try {
+      assert.equal((await h.call('update-room', remove)).ok, false)
+      assert.equal(injected, 1)
+      assert.deepEqual(readFileSync(path), before)
+      assert.deepEqual(live.members, ['a', 'b', 'c'])
+      assert.equal(live.sessions.b, 'seat-b')
+      assert.deepEqual([...seat.names], tools)
+      replacement = Buffer.from(JSON.stringify({ ...JSON.parse(before), revision: 81, autoStamp: 81, prefs: { accent: 'replacement' } }))
+      assert.equal((await h.call('update-room', remove)).ok, false)
+      assert.deepEqual(readFileSync(path), replacement)
+      assert.deepEqual(rt.roomOf('r').members, ['a', 'b', 'c'])
+      assert.deepEqual([...seat.names], tools)
+    } finally { restore() }
+    await h.stop()
+    const reopened = start(JSON.parse(replacement))
+    t.after(reopened.stop)
+    await rt.load()
+    assert.deepEqual(rt.roomOf('r').members, ['a', 'b', 'c'])
+    assert.equal(JSON.parse(readFileSync(join(reopened.home, 'state.json'))).version, version)
+    const reopenedSeat = observeRoomSeat(reopened, 'seat-b')
+    assert.deepEqual([...reopenedSeat.names], tools)
+    assert.equal((await reopened.call('update-room', remove)).ok, true)
+    assert.equal(reopenedSeat.names.size, 0)
+    assert.deepEqual(rt.roomOf('r').members, ['a', 'c'])
+    assert.deepEqual(JSON.parse(readFileSync(join(reopened.home, 'state.json'))).rooms.r.members, ['a', 'c'])
+    const reopenPath = join(reopened.home, 'state.json')
+    const replaceMembers = async (revision, includeSeat) => {
+      const next = JSON.parse(readFileSync(reopenPath))
+      next.revision = next.autoStamp = revision
+      next.rooms.r.members = includeSeat ? ['a', 'b', 'c'] : ['a', 'c']
+      next.rooms.r.sessions = includeSeat ? { b: 'seat-b' } : {}
+      writeFileSync(reopenPath, JSON.stringify(next))
+      await rt.refresh()
+    }
+    await replaceMembers(100, true)
+    assert.deepEqual([...reopenedSeat.names], tools)
+    await replaceMembers(101, false)
+    assert.equal(reopenedSeat.names.size, 0)
+
+    await replaceMembers(102, true)
+    const sync = rt.syncScopedTools
+    rt.syncScopedTools = () => {
+      if (!rt.roomOf('r').members.includes('b')) throw new Error('injected scope synchronization failure')
+      sync()
+    }
+    try {
+      assert.equal((await reopened.call('update-room', remove)).ok, false)
+      assert.deepEqual(rt.roomOf('r').members, ['a', 'c'])
+      assert.deepEqual(JSON.parse(readFileSync(reopenPath)).rooms.r.members, ['a', 'c'])
+      const guard = reopened.ctx.listeners.get('tools/execute').find(fn => fn.name === 'omniTaskGuard')
+      let executed = 0
+      await assert.rejects(guard({ name: 'show_view', agent: reopenedSeat.agent }, async () => { executed++ }), /no longer belongs/)
+      assert.equal(executed, 0)
+    } finally { rt.syncScopedTools = sync }
+
+  })
+}
+
+test('owner chief and legacy Main routes write one chief-first mirror', async t => {
+  const h = start({
+    version: 2, mainBotIds: ['a', 'b'], bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2 },
+      c: { id: 'c', name: 'Gamma', sessionId: 'c', createdAt: 3 },
+    },
+  })
+  t.after(h.stop)
+  await rt.load()
+  const saved = () => JSON.parse(readFileSync(join(h.home, 'state.json')))
+  assert.equal(saved().positions, 1)
+  assert.equal(saved().chiefId, 'a')
+  assert.ok(!Object.hasOwn(saved().bots.a, 'roles'))
+  assert.equal(rt.legacyTaskAuthority('a'), true)
+  assert.equal(rt.legacyTaskAuthority('b'), true)
+  assert.equal(rt.legacyTaskAuthority('c'), false)
+  assert.equal((await h.call('set-main', { id: 'b', main: false })).ok, true)
+  assert.deepEqual(saved().legacyTaskStart, ['a'])
+  assert.equal((await h.call('set_main', { id: 'b' })).ok, true)
+  assert.equal(rt.legacyTaskAuthority('b'), false)
+  assert.equal((await h.call('set_main', { id: 'c' })).ok, true)
+  assert.equal(saved().chiefId, 'a')
+  assert.deepEqual(saved().mainBotIds, ['a', 'b', 'c'])
+  assert.equal(rt.legacyTaskAuthority('c'), false)
+  const refused = await h.call('set-main', { id: 'a', main: false })
+  assert.equal(refused.ok, false)
+  const changed = await h.call('set_chief', { id: 'c' })
+  assert.equal(changed.ok, true, JSON.stringify(changed))
+  assert.equal(changed.value.chiefId, 'c')
+  assert.deepEqual(changed.value.mainBotIds, ['c', 'a', 'b'])
+  assert.equal(changed.value.bots.find(bot => bot.id === 'c').chief, true)
+  assert.equal(saved().chiefId, 'c')
+  assert.deepEqual(saved().positionsFrom.mainBotIds, ['a', 'b'])
+  const bytes = readFileSync(join(h.home, 'state.json'))
+  const backup = saved().positionsFrom.source.file
+  const original = readFileSync(join(h.home, backup))
+  await h.stop()
+  const reopened = start(bytes)
+  t.after(reopened.stop)
+  writeFileSync(join(reopened.home, backup), original, { mode: 0o600 })
+  await rt.load()
+  assert.equal(rt.legacyTaskAuthority('a'), true)
+  assert.equal(rt.legacyTaskAuthority('b'), false)
+})
+
+test('owner Omni preparation binds the approved Bot and switches to the durable attempt', async t => {
+  const h = start({
+    version: 2, mainBotIds: ['a'], bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2, denyTools: ['read'], computer: { level: 'foreground' } },
+    },
+  })
+  t.after(h.stop)
+  await rt.load()
+  const saved = () => JSON.parse(readFileSync(join(h.home, 'state.json')))
+  assert.equal(saved().positions, 1)
+  let accepted
+  let serving = false
+  let identity = { version: '1.0.0', source: 'fixture-source', archive: 'fixture-archive' }
+  const service = {
+    omniNamed: () => false,
+    operatorPolicyIdentity: () => identity,
+    prepareOperator: request => { accepted = request; return true },
+    operatorPolicyReady: (attempt, policy) => serving && attempt === accepted.linkAttempt && policy.botId === accepted.botId,
+  }
+  const get = h.ctx.get
+  h.ctx.get = name => name === 'omniChannels' ? service : get(name)
+  const unregister = rt.hooks.role({ id: 'omni', name: 'Omni', version: '1.0.0', tools: [] })
+  const request = { botId: 'b', switches: { terminal: false, files: false, computerUse: 'off' }, linkAttempt: 'fixture-attempt' }
+  const path = join(h.home, 'state.json')
+  const original = readFileSync(path)
+  const refused = await h.call('prepare-omni-operator', request)
+  assert.equal(refused.ok, true, JSON.stringify(refused))
+  const write = fsp.writeFile
+  fsp.writeFile = async (file, ...args) => {
+    if (String(file).startsWith(path + '.') && String(file).endsWith('.tmp')) throw new Error('injected handoff write refusal')
+    return write(file, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(rt.commitOmniOperator(refused.value.token, request.linkAttempt), /injected handoff/)
+  } finally {
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(readFileSync(path), original)
+  assert.equal(rt.botOf('b').computer.level, undefined)
+  assert.equal(rt.botOf('b').shell, undefined)
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  const prepared = await h.call('prepare-omni-operator', request)
+  assert.equal(prepared.ok, true, JSON.stringify(prepared))
+  assert.deepEqual(accepted, request)
+  assert.equal(saved().omniOperator, undefined)
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  await assert.rejects(rt.commitOmniOperator(prepared.value.token, 'wrong-attempt'), /Prepare/)
+  assert.deepEqual(await rt.commitOmniOperator(prepared.value.token, request.linkAttempt), { botId: 'b' })
+  assert.equal(saved().omniOperator.botId, 'b')
+  assert.equal(saved().bots.b.shell, false)
+  assert.equal(saved().bots.b.computer.level, undefined)
+  assert.equal(saved().bots.b.permissionRev, 1)
+  assert.deepEqual(saved().omniOperator.provider, identity)
+  assert.ok(saved().bots.b.denyTools.includes('read'))
+  assert.equal(saved().bots.b.roles[0].id, 'omni')
+  assert.equal(rt.omniRolePolicyReady('a'), false)
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  serving = true
+  assert.equal(rt.omniRolePolicyReady('b'), true)
+  await assert.rejects(rt.commitOmniOperator(prepared.value.token, request.linkAttempt), /Prepare/)
+  identity = { ...identity, version: '1.0.1' }
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  unregister()
+  rt.hooks.role({ id: 'omni', name: 'Omni', version: '1.0.1', tools: [] })
+  const retry = { ...request, linkAttempt: 'fixture-new-attempt' }
+  const again = await h.call('prepare-omni-operator', retry)
+  assert.equal(again.ok, true, JSON.stringify(again))
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  await rt.commitOmniOperator(again.value.token, retry.linkAttempt)
+  assert.equal(rt.omniRolePolicyReady('b'), true)
+  assert.equal(saved().bots.b.roles.length, 1)
+  assert.deepEqual(saved().omniOperator.provider, identity)
+  assert.equal(saved().omniOperator.version, '1.0.1')
+
+  assert.equal((await h.call('delete-bot', { id: 'b' })).ok, true)
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  const successor = { ...request, botId: 'a', linkAttempt: 'fixture-successor-attempt' }
+  const next = await h.call('prepare-omni-operator', successor)
+  assert.equal(next.ok, true, JSON.stringify(next))
+  assert.equal(rt.omniRolePolicyReady('a'), false)
+  await rt.commitOmniOperator(next.value.token, successor.linkAttempt)
+  assert.equal(saved().omniOperator.botId, 'a')
+  assert.equal(rt.omniRolePolicyReady('a'), true)
+})
+
+async function operatorFixture(t) {
+  const h = start({ version: 2, mainBotIds: ['a'], bots: {
+    a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1 },
+    b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2 },
+    c: { id: 'c', name: 'Gamma', sessionId: 'c', createdAt: 3 },
+  } })
+  t.after(h.stop)
+  await rt.load()
+  const service = {
+    omniNamed: () => false,
+    operatorPolicyIdentity: () => ({ version: '1', source: 'fixture', archive: 'fixture' }),
+    prepareOperator: () => true,
+    operatorPolicyReady: () => true,
+  }
+  const get = h.ctx.get
+  h.ctx.get = key => key === 'omniChannels' ? service : get(key)
+  rt.hooks.role({ id: 'omni', name: 'Omni', version: '1.0.0', tools: [] })
+  const prepare = (botId, linkAttempt) => h.call('prepare-omni-operator', {
+    botId, linkAttempt, switches: { terminal: false, files: false, computerUse: 'off' },
+  })
+  const handoff = async (botId, attempt) => {
+    const reply = await prepare(botId, attempt)
+    assert.equal(reply.ok, true, JSON.stringify(reply))
+    return rt.commitOmniOperator(reply.value.token, attempt)
+  }
+  return { h, service, prepare, handoff, path: join(h.home, 'state.json') }
+}
+
+test('Omni handoff stays incomplete after a revision-only roster adoption', async t => {
+  const { handoff, path } = await operatorFixture(t)
+  const apply = rt.applyToolDeny
+  rt.applyToolDeny = async () => { throw new Error('injected unfinished containment') }
+  await assert.rejects(handoff('b', 'partial'), /unfinished containment/)
+  rt.applyToolDeny = apply
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  const raw = JSON.parse(readFileSync(path))
+  raw.autoStamp = ++raw.revision
+  writeFileSync(path, JSON.stringify(raw))
+  const previous = rt.state.omniOperator
+  await rt.refresh()
+  assert.notEqual(rt.state.omniOperator, previous)
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  await handoff('b', 'retry')
+  assert.equal(rt.omniRolePolicyReady('b'), true)
+})
+
+test('adopting a second Omni pin holds the operator until the pin is removed', async t => {
+  const { handoff, path } = await operatorFixture(t)
+  await handoff('a', 'first')
+  assert.equal(rt.omniRolePolicyReady('a'), true)
+  const adoptRoles = async roles => {
+    const saved = JSON.parse(readFileSync(path))
+    saved.bots.c.roles = roles
+    saved.autoStamp = ++saved.revision
+    writeFileSync(path, JSON.stringify(saved))
+    await rt.refresh()
+    assert.deepEqual(rt.botOf('c').roles, roles)
+  }
+  const pin = { id: 'omni', version: '1.0.0', attachedAt: '2026-01-01T00:00:00.000Z', grants: [] }
+  for (const other of [{ ...pin, source: 'registry' }, pin]) {
+    await adoptRoles([other])
+    assert.equal(rt.omniRolePolicyReady('a'), false)
+    await adoptRoles([])
+    assert.equal(rt.omniRolePolicyReady('a'), true)
+  }
+})
+
+test('only an Omni handoff can move the operator pin and the prior Bot keeps its restrictions', async t => {
+  const { h, service, prepare, handoff, path } = await operatorFixture(t)
+  rt.hooks.role({ id: 'xrole', name: 'X', version: '1.0.0', tools: [] })
+  await rt.attachRole('a', 'xrole')
+  const originalRoles = structuredClone(rt.botOf('a').roles)
+  await handoff('a', 'first')
+  const before = readFileSync(path)
+  assert.equal((await h.call('role-attach', { id: 'b', role: 'omni' })).ok, false)
+  assert.deepEqual(readFileSync(path), before)
+  await rt.attachRole('c', 'omni')
+  assert.equal(rt.omniRolePolicyReady('a'), false)
+  await rt.detachRole('c', 'omni')
+  assert.equal(rt.omniRolePolicyReady('a'), true)
+  service.operatorPolicyIdentity = () => ({ version: '2', source: 'fixture', archive: 'updated' })
+  const pending = await prepare('b', 'contested')
+  assert.equal(pending.ok, true)
+  await rt.attachRole('c', 'omni')
+  const contested = readFileSync(path)
+  const refused = await prepare('b', 'competing')
+  assert.equal(refused.ok, false)
+  assert.match(refused.error.message, /Detach the existing Omni role/)
+  await assert.rejects(rt.commitOmniOperator(pending.value.token, 'contested'), /Detach the existing Omni role/)
+  assert.deepEqual(readFileSync(path), contested)
+  await rt.detachRole('c', 'omni')
+  await handoff('b', 'second')
+  const state = JSON.parse(readFileSync(path))
+  assert.deepEqual(state.bots.a.roles, originalRoles)
+  assert.deepEqual(rt.botOf('a').roles, originalRoles)
+  assert.equal(await rt.save({ required: true }), true)
+  assert.deepEqual(JSON.parse(readFileSync(path)).bots.a.roles, originalRoles)
+  assert.equal(state.bots.a.shell, false)
+  assert.equal(rt.hasCommittedRole('a', 'omni'), false)
+  assert.equal(rt.hasRole('a', 'omni'), false)
+  assert.equal(rt.omniRolePolicyReady('b'), true)
+  assert.equal((await h.call('role-detach', { id: 'b', role: 'omni' })).ok, true)
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+})
+
+test('Omni handoff requires provider-owned methods and supplies a frozen policy copy', async t => {
+  const { service, prepare, handoff } = await operatorFixture(t)
+  const methods = { ...service }
+  Object.setPrototypeOf(service, methods)
+  for (const name of ['operatorPolicyIdentity', 'prepareOperator']) {
+    delete service[name]
+    assert.equal((await prepare('a', name)).ok, false, name)
+    service[name] = methods[name]
+  }
+  await handoff('a', 'owned')
+  delete service.operatorPolicyReady
+  assert.equal(rt.omniRolePolicyReady('a'), false)
+  let received
+  service.operatorPolicyReady = (_attempt, policy) => { received = policy; return true }
+  assert.equal(rt.omniRolePolicyReady('a'), true)
+  assert.notEqual(received, rt.state.omniOperator)
+  assert.notEqual(received.provider, rt.state.omniOperator.provider)
+  assert.ok(Object.isFrozen(received) && Object.isFrozen(received.provider))
+})
+
+test('linked legacy Omni keeps durable coverage after provider disappearance', async t => {
+  const h = start({ version: 2, mainBotIds: ['a'], bots: {
+    a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1, shell: true, denyTools: ['bash'], computer: { level: 'view' } },
+    b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2 },
+  } })
+  t.after(h.stop)
+  let provider = { omniNamed: () => true }
+  const get = h.ctx.get
+  h.ctx.get = name => name === 'omniChannels' ? provider : get(name)
+  await rt.load()
+  const path = join(h.home, 'state.json')
+  const saved = () => JSON.parse(readFileSync(path))
+  assert.equal(saved().positions, 1)
+  assert.deepEqual(saved().positionsFrom.omni.operators, ['a'])
+  assert.equal(saved().bots.a.shell, true)
+  assert.equal(saved().bots.a.computer.level, 'view')
+  assert.ok(saved().bots.a.denyTools.includes('bash'))
+  assert.equal(rt.legacyTaskAuthority('a'), false)
+  const before = readFileSync(path)
+  assert.equal((await h.call('set-chief', { id: 'b' })).ok, false)
+  assert.deepEqual(readFileSync(path), before)
+  provider = undefined
+  assert.equal(rt.recordedOmniOperator('a'), true)
+  assert.equal(rt.effectiveBotSwitches(rt.botOf('a')).files, false)
+  const withoutBash = saved().bots.a.denyTools.filter(name => name !== 'bash')
+  for (const patch of [{ switches: { files: true } }, { denyTools: [] }, { denyTools: null }, { denyTools: withoutBash }, { name: 'Alpha', denyTools: [] }, { name: 'Alpha', denyTools: withoutBash }]) {
+    assert.equal((await h.call('update-bot', { id: 'a', ...patch })).ok, false)
+  }
+  assert.deepEqual(readFileSync(path), before)
+})
+
+const omniRetrySeed = () => ({
+  version: 2, revision: 7, autoStamp: 7, capabilities: { items: {} },
+  whaleStored: true, octopusStored: true, genieClayStored: true, claudeCodeMoved: true,
+  reviewGuardMigrated: true, guardGroupMigrated: true, mainBotIds: ['a', 'b'], rooms: {}, agents: {}, prefs: {},
+  bots: { a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1 }, b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2 }, c: { id: 'c', name: 'Gamma', sessionId: 'c', createdAt: 3 } },
+})
+
+test('late Omni registration retries durable positions and refreshes resolved tool scopes', async t => {
+  const h = start(omniRetrySeed(), { config: { omni: { url: 'http://127.0.0.1:1' } } })
+  t.after(h.stop)
+  let provider
+  const installed = { omniNamed: () => true }
+  const served = ['bash', 'office_render', 'start_task', 'fixture_noop']
+  const masks = new Set()
+  const agent = { id: 'a', session: { id: 'a' }, ctx: { tools: {
+    restrict({ deny }) {
+      const held = new Set(deny)
+      masks.add(held)
+      return () => masks.delete(held)
+    },
+  } } }
+  const hidden = name => [...masks].some(mask => mask.has(name))
+  const get = h.ctx.get
+  h.ctx.get = name => name === 'omniChannels' ? provider : name === 'agents' ? { list: () => [agent] } : get(name)
+  h.ctx.tools.view = () => ({ restrictableNames: served, knownNames: served })
+  h.ctx.tools.schemas = () => served.filter(name => !hidden(name)).map(name => ({ name }))
+  const path = join(h.home, 'state.json')
+  await rt.load()
+  const original = readFileSync(path)
+  assert.equal(JSON.parse(original).version, 2)
+  assert.equal(rt.positionReadiness(), 'unknown-omni-linkage')
+  assert.equal(rt.isMain('a'), true)
+  assert.equal(rt.omniPolicyUnavailable('a'), false)
+  await rt.refresh()
+  assert.deepEqual(readFileSync(path), original)
+  assert.equal(hidden('bash'), false)
+
+  const proof = rt.stateWriteProof
+  rt.stateWriteProof = () => 'held'
+  provider = installed
+  await h.ctx.emitAsync('internal/service', 'omniChannels')
+  assert.deepEqual(readFileSync(path), original)
+  assert.equal(rt.positionReadiness(), 'unknown-omni-linkage')
+  rt.stateWriteProof = proof
+  let observerNames
+  const stopObserving = rt.onSaved(() => {
+    if (rt.state.positions === 1) observerNames = h.ctx.tools.schemas().map(row => row.name)
+  })
+  await h.ctx.emitAsync('internal/service', 'omniChannels')
+  stopObserving()
+  assert.deepEqual(observerNames, ['fixture_noop'])
+  assert.equal(rt.positionReadiness(), null)
+  const committed = readFileSync(path)
+  const snapshot = JSON.parse(committed)
+  assert.equal(snapshot.chiefId, 'a')
+  assert.equal(snapshot.positions, 1)
+  for (const name of ['bash', 'office_render', 'start_task']) assert.equal(hidden(name), true, name)
+  assert.equal(hidden('fixture_noop'), false)
+  const guard = h.ctx.listeners.get('tools/execute')[0]
+  const taskGuard = h.ctx.listeners.get('tools/execute').find(fn => fn.name === 'omniTaskGuard')
+  let dispatched = 0
+  const noEffect = async () => { dispatched++; return 'ran' }
+  const exec = name => ({ name, agent, callId: 'fixture', arguments: {} })
+  await assert.rejects(guard(exec('bash'), noEffect), /bash/)
+  await assert.rejects(guard(exec('office_render'), noEffect), /office_render/)
+  assert.equal(await guard(exec('fixture_noop'), noEffect), 'ran')
+  assert.equal(dispatched, 1)
+  await assert.rejects(taskGuard(exec('start_task'), noEffect), /Omni policy/)
+  assert.match(await h.ctx.registeredTools.get('start_task').execute({ title: '', instructions: '' }, exec('start_task')), /did not start/)
+  provider = undefined
+  await h.ctx.emitAsync('internal/service', 'omniChannels')
+  for (const name of ['bash', 'office_render', 'start_task']) assert.equal(hidden(name), true, name)
+  await assert.rejects(guard(exec('bash'), noEffect))
+  await assert.rejects(taskGuard(exec('start_task'), noEffect), /Omni policy/)
+  assert.match(await h.ctx.registeredTools.get('start_task').execute({ title: '', instructions: '' }, exec('start_task')), /did not start/)
+  assert.equal(dispatched, 1)
+  provider = installed
+  await h.ctx.emitAsync('internal/service', 'omniChannels')
+  for (const name of ['bash', 'office_render', 'start_task']) assert.equal(hidden(name), true, name)
+  assert.deepEqual(readFileSync(path), committed)
+})
+
+test('deferred Main writes preserve the live Omni operator set at queue and rename', async t => {
+  const h = start(omniRetrySeed())
+  t.after(h.stop)
+  let linked = true
+  const provider = { omniNamed: () => linked }
+  const get = h.ctx.get
+  h.ctx.get = name => name === 'omniChannels' ? provider : get(name)
+  rt.stateWriteProof = () => 'held'
+  await rt.load()
+  assert.equal(rt.state.positions, undefined)
+  const path = join(h.home, 'state.json')
+  const initial = readFileSync(path)
+  for (const [endpoint, body] of [['set-main', { id: 'c' }], ['set_main', { id: 'c', replace: 'a' }], ['set-chief', { id: 'c' }]]) {
+    const refused = await h.call(endpoint, body)
+    assert.equal(refused.ok, false)
+    assert.match(refused.error.message, /Update Omni or unlink/)
+    assert.deepEqual(readFileSync(path), initial)
+    assert.deepEqual(rt.state.mainBotIds, ['a', 'b'])
+  }
+  assert.equal((await h.call('set-chief', { id: 'b' })).ok, true)
+  assert.deepEqual(rt.state.mainBotIds, ['b', 'a'])
+  const before = readFileSync(path)
+  linked = false
+  const write = fsp.writeFile
+  const restore = () => { fsp.writeFile = write; syncBuiltinESMExports() }
+  t.after(restore)
+  fsp.writeFile = async (target, ...args) => {
+    const value = await write(target, ...args)
+    if (typeof target === 'string' && target.startsWith(path + '.') && target.endsWith('.tmp')) linked = true
+    return value
+  }
+  syncBuiltinESMExports()
+  try {
+    const outcome = await h.call('set-main', { id: 'c' })
+    assert.equal(outcome.ok, false)
+    assert.match(outcome.error.message, /Update Omni or unlink/)
+    assert.deepEqual(readFileSync(path), before)
+    assert.deepEqual(rt.state.mainBotIds, ['b', 'a'])
+  } finally { restore() }
+  linked = false
+  const legacy = h.ctx.registeredTools.get('start_task')
+  assert.match(await legacy.execute({ title: '', instructions: '' }, { agent: { id: 'b' } }), /needs a title and instructions/)
+  assert.equal((await h.call('set-main', { id: 'c' })).ok, true)
+  assert.deepEqual(rt.state.mainBotIds, ['b', 'a', 'c'])
+})
+
+test('incumbent reselect and the post-save retry share one positions publication', async t => {
+  const config = { omni: { url: 'http://127.0.0.1:1' } }
+  const prepared = start(omniRetrySeed(), { config })
+  t.after(prepared.stop)
+  await rt.load()
+  await rt.save()
+  const seed = JSON.parse(readFileSync(join(prepared.home, 'state.json')))
+  await prepared.stop()
+  seed.connectors = { local: { custom: { env: { TOKEN: 'synthetic-reselect-marker-27583' } } } }
+  const host = start(seed, { config })
+  t.after(host.stop)
+  const path = join(host.home, 'state.json')
+  await rt.load()
+  const get = host.ctx.get
+  host.ctx.get = name => name === 'omniChannels' ? { omniNamed: () => false } : get(name)
+  await host.ctx.emitAsync('internal/service', 'omniChannels')
+  assert.equal(rt.positionReadiness(), 'credentials-unsealed')
+
+  const observed = []
+  t.after(rt.onSaved(() => observed.push(readFileSync(path))))
+  const write = fsp.writeFile
+  const pause = t.mock.method(fsp, 'writeFile', async (target, bytes, ...args) => {
+    if (String(target).startsWith(path + '.') && JSON.parse(bytes).positions === 1) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    return write(target, bytes, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.equal((await host.call('set-chief', { id: 'a' })).ok, true)
+  } finally { pause.mock.restore(); syncBuiltinESMExports() }
+  assert.equal(rt.chiefOf(), 'a')
+  assert.equal(rt.legacyTaskAuthority('a'), true)
+  assert.equal(await rt.save({ required: true }), true)
+  const [sealed, activation, ordinary] = observed.map(bytes => JSON.parse(bytes))
+  assert.equal(observed.length, 3)
+  assert.equal(sealed.version, 3)
+  assert.equal(sealed.connectors.local.custom.env.TOKEN.enc, 'v1')
+  assert.equal(activation.positions, 1)
+  assert.equal(ordinary.revision, activation.revision + 1)
+  const backups = readdirSync(host.home).filter(name => name.startsWith('state.json.pre-positions-'))
+  assert.deepEqual({
+    backups, refusedStage: host.warnings.some(line => /Bot positions were not committed/.test(line)),
+  }, { backups: [activation.positionsFrom.source.file], refusedStage: false })
+  assert.deepEqual(readFileSync(join(host.home, backups[0])), observed[0])
+})
+
+test('positions wait for an owner save to seal the exact connector preimage', async t => {
+  const marker = 'synthetic-inline-marker-13791'
+  const config = { omni: { url: 'http://127.0.0.1:1' } }
+  const prepared = start(omniRetrySeed(), { config })
+  t.after(prepared.stop)
+  await rt.load()
+  await rt.save()
+  const seed = JSON.parse(readFileSync(join(prepared.home, 'state.json')))
+  await prepared.stop()
+  seed.connectors = { local: { custom: { name: 'Local', command: 'unused', env: { TOKEN: marker } } } }
+  const h = start(seed, { config })
+  t.after(h.stop)
+  const path = join(h.home, 'state.json')
+  const backups = () => readdirSync(h.home).filter(name => name.startsWith('state.json.pre-positions-'))
+  const before = readFileSync(path)
+  assert.equal(before.includes(marker), true)
+  await rt.load()
+  assert.equal(readFileSync(path).equals(before), true)
+  assert.equal(rt.positionReadiness(), 'unknown-omni-linkage')
+  const get = h.ctx.get
+  h.ctx.get = name => name === 'omniChannels' ? { omniNamed: () => false } : get(name)
+  await h.ctx.emitAsync('internal/service', 'omniChannels')
+  assert.equal(rt.positionReadiness(), 'credentials-unsealed')
+  assert.match(rt.positionCredentialReason(), /Save the Bot team to seal it/)
+  assert.equal(readFileSync(path).equals(before), true)
+  assert.deepEqual(backups(), [])
+  assert.equal(rt.legacyTaskAuthority('a'), false)
+
+  // Use the ordinary connector owner path. Capture the sealed preimage before
+  // the next roster refresh has a chance to commit positions.
+  let activations = 0
+  const stopObserving = rt.onSaved(() => { if (rt.state.positions === 1) activations++ })
+  t.after(stopObserving)
+  await rt.connectorEndpoint('connector-set', { id: 'local', readOnly: true })
+  const sealed = readFileSync(path)
+  assert.equal(sealed.includes(marker), false)
+  const stored = JSON.parse(sealed)
+  assert.equal(stored.version, 3)
+  assert.equal(stored.connectors.local.custom.env.TOKEN.enc, 'v1')
+  assert.deepEqual(backups(), [])
+  await until(() => rt.chiefOf() === 'a')
+  assert.equal(activations, 1)
+  const [backup] = backups()
+  assert.equal(backups().length, 1)
+  assert.equal(readFileSync(join(h.home, backup)).equals(sealed), true)
+  const key = readFileSync(join(h.home, 'connector-key'))
+  const committed = readFileSync(path)
+  assert.equal(committed.includes(marker), false)
+  await h.stop()
+  const restored = start(sealed, { config, connectorKey: key })
+  t.after(restored.stop)
+  await rt.load()
+  assert.equal(rt.state.connectors.local.custom.env.TOKEN === marker, true)
+})
+
+test('provider registration cannot advance positions past a failed required adoption', async t => {
+  const h = start(omniRetrySeed(), { config: { omni: { url: 'http://127.0.0.1:1' } } })
+  t.after(h.stop)
+  let provider
+  const get = h.ctx.get
+  h.ctx.get = name => name === 'omniChannels' ? provider : get(name)
+  await rt.load()
+  assert.equal(rt.positionReadiness(), 'unknown-omni-linkage')
+  const path = join(h.home, 'state.json')
+  const replacement = omniRetrySeed()
+  replacement.revision = replacement.autoStamp = 20
+  delete replacement.guardGroupMigrated
+  replacement.bots.a.reviewerId = 'b'
+  replacement.bots.a.reviewGuard = true
+  replacement.bots.a.reviewGuardNotice = { at: 1, sessionId: 'a' }
+  replacement.rooms.r = { id: 'r', named: true, name: 'Working group', members: ['a', 'b'], admin: 'a', mode: 'everyone' }
+  const original = Buffer.from(JSON.stringify(replacement))
+  writeFileSync(path, original)
+  let adopted = 0
+  rt.onAdopted(() => { adopted++ })
+  const write = fsp.writeFile
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  fsp.writeFile = async (file, ...args) => {
+    if (String(file).startsWith(path + '.') && String(file).endsWith('.tmp')) {
+      entered.resolve()
+      await release.promise
+      throw new Error('required adoption write refused')
+    }
+    return write(file, ...args)
+  }
+  syncBuiltinESMExports()
+  const refreshing = rt.refresh()
+  try {
+    await Promise.race([entered.promise, refreshing.then(() => assert.fail('required write did not start'))])
+    provider = { omniNamed: () => true }
+    const registering = h.ctx.emitAsync('internal/service', 'omniChannels')
+    release.resolve()
+    await Promise.all([refreshing, registering])
+    await rt.refresh()
+    assert.deepEqual(readFileSync(path), original)
+    assert.equal(JSON.parse(readFileSync(path)).revision, 20)
+    assert.equal(rt.chiefOf(), null)
+    assert.equal(adopted, 0)
+    assert.deepEqual(readdirSync(h.home).filter(name => name.startsWith('state.json.pre-positions-')), [])
+  } finally {
+    release.resolve()
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+  }
+  await rt.committedUpdate()
+  assert.equal(rt.chiefOf(), 'a')
+  assert.equal(adopted, 1)
+  const saved = JSON.parse(readFileSync(path))
+  assert.ok(saved.revision > 20)
+  assert.equal(saved.guardGroupMigrated, true)
+  assert.ok(saved.positionsFrom.source.file)
+})
+
+test('strict unnamed group removal retitles only after publication and survives same-home restart', async t => {
+  const seed = omniRetrySeed()
+  seed.rooms.r = { id: 'r', name: 'Alpha, Beta, Gamma', members: ['a', 'b', 'c'], admin: 'a', sessionId: 'r' }
+  const h = start(seed)
+  t.after(h.stop)
+  await rt.load()
+  const path = join(h.home, 'state.json')
+  const original = readFileSync(path)
+  const oldName = rt.roomOf('r').name
+  const write = fsp.writeFile
+  fsp.writeFile = async (file, ...args) => {
+    if (String(file).startsWith(path + '.') && String(file).endsWith('.tmp')) throw new Error('group write refused')
+    return write(file, ...args)
+  }
+  syncBuiltinESMExports()
+  const remove = { id: 'r', remove: ['b'] }
+  h.titles.clear()
+  try {
+    assert.equal((await h.call('update-room', remove)).ok, false)
+    assert.deepEqual(readFileSync(path), original)
+    assert.equal(rt.roomOf('r').name, oldName)
+    assert.deepEqual(rt.roomOf('r').members, ['a', 'b', 'c'])
+    assert.deepEqual([...h.titles], [])
+  } finally {
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+  }
+  const result = await h.call('update-room', remove)
+  assert.equal(result.ok, true)
+  const name = result.value.room.name
+  assert.notEqual(name, oldName)
+  assert.ok(result.value.changes.includes(`renamed it "${name}"`))
+  assert.equal(h.titles.get('r'), name)
+  const saved = readFileSync(path)
+  await h.close()
+  const reopened = start(undefined, { home: h.home })
+  t.after(reopened.stop)
+  await rt.load()
+  assert.equal(rt.roomOf('r').name, name)
+  assert.deepEqual(rt.roomOf('r').members, ['a', 'c'])
+  assert.deepEqual(readFileSync(path), saved)
+})
+
+test('committed update retries required legacy publication before positions', async t => {
+  const h = start({ ...omniRetrySeed(), version: 0 })
+  t.after(h.stop)
+  const path = join(h.home, 'state.json')
+  const original = readFileSync(path)
+  const blocker = join(h.home, `state.json.${process.pid}.tmp`)
+  mkdirSync(blocker)
+  await rt.load()
+  assert.equal(rt.positionReadiness(), 'legacy-write-pending')
+  await rt.committedUpdate()
+  assert.equal(rt.chiefOf(), null)
+  assert.deepEqual(readFileSync(path), original)
+  assert.deepEqual(readdirSync(h.home).filter(name => name.startsWith('state.json.pre-positions-')), [])
+
+  rmSync(blocker, { recursive: true })
+  await rt.committedUpdate()
+  const saved = JSON.parse(readFileSync(path))
+  assert.equal(saved.chiefId, 'a')
+  const backup = JSON.parse(readFileSync(join(h.home, saved.positionsFrom.source.file)))
+  assert.equal(backup.version, 2)
+  assert.equal(backup.positions, undefined)
+})
+
+for (const format of [4, 5]) {
+  test(`format ${format} chief recovery holds an unsealed source across restart`, async t => {
+    const marker = 'synthetic-recovery-marker-31791'
+    const seed = healingSeed(format)
+    seed.connectors = { local: { custom: { env: { TOKEN: format === 5 ? { literal: marker } : marker } } } }
+    const h = start(seed)
+    t.after(h.stop)
+    const path = join(h.home, 'state.json')
+    const source = readFileSync(path)
+    const check = async host => {
+      await rt.load()
+      assert.equal(rt.chiefOf(), null)
+      assert.equal(rt.teamLoaded(), false)
+      assert.equal(rt.isMain('a'), false)
+      assert.equal(rt.legacyTaskAuthority('a'), false)
+      const view = await host.call('state', {})
+      assert.equal(view.ok, true)
+      assert.match(view.value.chiefRecovery.reason, /\["local","env","TOKEN"\]/)
+      const refusal = await host.call('set-chief', { id: 'a' })
+      assert.equal(refusal.ok, false)
+      assert.match(refusal.error.message, /remove.*DSH_SECRET_/i)
+      assert.equal(JSON.stringify({ refusal, warnings: host.warnings, recovery: view.value.chiefRecovery }).includes(marker), false)
+      assert.equal(readFileSync(path).equals(source), true)
+      assert.deepEqual(readdirSync(host.home).filter(name => /^(connector-key|state\.json\.)/.test(name)), [])
+      for (const entry of readdirSync(host.home, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile() || join(entry.parentPath, entry.name) === path) continue
+        assert.equal(readFileSync(join(entry.parentPath, entry.name)).includes(marker), false, entry.name)
+      }
+    }
+    await check(h)
+    await h.close()
+    const reopened = start(undefined, { home: h.home })
+    t.after(reopened.stop)
+    await check(reopened)
+  })
+}
+
+function healingSeed(version) {
+  return { ...omniRetrySeed(), version, positions: 1, chiefId: 'c', legacyTaskStart: [], stateActivations: ['w1-positions-v1'], positionsFrom: { mainBotIds: ['a', 'b'], kinds: {}, omni: { linked: false, operators: [] } }, teams: {} }
+}
+
+test('chief recovery with a wrong connector key leaves no backup and succeeds with the matching key', async t => {
+  const marker = 'synthetic-recovery-marker-51692'
+  const h = start(omniRetrySeed(), { config: { omni: { url: 'http://127.0.0.1:1' } } })
+  t.after(h.stop)
+  await rt.load()
+  rt.state.connectors = { local: { custom: { env: { TOKEN: marker } } } }
+  await rt.save({ required: true })
+  const key = readFileSync(join(h.home, 'connector-key'))
+  const sealed = JSON.parse(readFileSync(join(h.home, 'state.json')))
+  const source = { ...healingSeed(5), connectors: sealed.connectors }
+  assert.equal(JSON.stringify(source).includes(marker), false)
+  const held = start(source, { connectorKey: Buffer.alloc(32, 7) })
+  t.after(held.stop)
+  const path = join(held.home, 'state.json')
+  const original = readFileSync(path)
+  const check = async host => {
+    const refused = await host.call('set-chief', { id: 'a' })
+    assert.equal(refused.ok, false)
+    assert.match(refused.error.message, /matching connector key/)
+    assert.equal(readFileSync(path).equals(original), true)
+    assert.deepEqual(readdirSync(held.home).filter(name => name.startsWith('state.json.pre-')), [])
+    assert.equal(rt.chiefOf(), null)
+  }
+  await check(held)
+  await held.close()
+  const stillHeld = start(undefined, { home: held.home })
+  t.after(stillHeld.stop)
+  await check(stillHeld)
+  await stillHeld.close()
+  writeFileSync(join(held.home, 'connector-key'), key)
+  const reopened = start(undefined, { home: held.home })
+  t.after(reopened.stop)
+  assert.equal((await reopened.call('set-chief', { id: 'a' })).ok, true)
+  const [backup] = readdirSync(held.home).filter(name => name.startsWith('state.json.pre-positions-'))
+  assert.equal(readFileSync(join(held.home, backup)).equals(original), true)
+  assert.equal(rt.chiefOf(), 'a')
+})
+
+test('legacy literal-shaped connector values use the legacy classifier during chief recovery', async t => {
+  const seed = healingSeed(4)
+  seed.connectors = { local: { custom: { env: { TOKEN: { literal: 'synthetic-literal-control-35791' } } } } }
+  const h = start(seed)
+  t.after(h.stop)
+  const path = join(h.home, 'state.json')
+  const original = readFileSync(path)
+  assert.equal((await h.call('set-chief', { id: 'a' })).ok, true)
+  const [backup] = readdirSync(h.home).filter(name => name.startsWith('state.json.pre-positions-'))
+  assert.equal(readFileSync(join(h.home, backup)).equals(original), true)
+  assert.equal(rt.chiefOf(), 'a')
+})
+
+test('duplicate numeric members defer automatic positions until an ordinary save', async t => {
+  const config = { omni: { url: 'http://127.0.0.1:1' } }
+  const seed = start(omniRetrySeed(), { config })
+  t.after(seed.stop)
+  await rt.load()
+  await rt.save()
+  const path = join(seed.home, 'state.json')
+  const raw = Buffer.from('{"revision":1,' + readFileSync(path, 'utf8').slice(1))
+  await seed.close()
+  writeFileSync(path, raw)
+  const h = start(undefined, { home: seed.home })
+  t.after(h.stop)
+  rt.positionOmniLink = () => false
+  await rt.load()
+  await rt.stagePositions()
+  assert.equal(rt.positionReadiness(), 'state-ambiguous')
+  assert.deepEqual(readFileSync(path), raw)
+  const backups = () => readdirSync(h.home).filter(name => name.startsWith('state.json.pre-positions-'))
+  assert.deepEqual(backups(), [])
+  let clean
+  t.after(rt.onSaved(() => { if (rt.state.positions !== 1) clean = readFileSync(path) }))
+  assert.equal((await h.call('set-prefs', { theme: 'dark' })).ok, true)
+  await until(() => rt.chiefOf() === 'a')
+  assert.equal(backups().length, 1)
+  assert.deepEqual(readFileSync(join(h.home, backups()[0])), clean)
+})
+
+test('duplicate numeric members require manual correction during marked chief recovery', async t => {
+  const clean = Buffer.from(JSON.stringify(healingSeed(4)))
+  const raw = Buffer.concat([Buffer.from('{"revision":1,'), clean.subarray(1)])
+  const h = start(raw)
+  t.after(h.stop)
+  const path = join(h.home, 'state.json')
+  const view = await h.call('state', {})
+  assert.match(view.value.chiefRecovery.reason, /correct the duplicate names in the saved file/i)
+  assert.equal(rt.teamLoaded(), false)
+  assert.equal(rt.isMain('a'), false)
+  assert.match((await h.call('set-chief', { id: 'a' })).error.message, /correct the duplicate names/i)
+  assert.deepEqual(readFileSync(path), raw)
+  assert.deepEqual(readdirSync(h.home).filter(name => name.startsWith('state.json.')), [])
+  await h.close()
+  writeFileSync(path, clean)
+  const reopened = start(undefined, { home: h.home })
+  t.after(reopened.stop)
+  assert.equal((await reopened.call('set-chief', { id: 'a' })).ok, true)
+  assert.equal(rt.chiefOf(), 'a')
 })

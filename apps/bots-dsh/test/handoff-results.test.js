@@ -324,7 +324,7 @@ for (const missing of [false, true]) {
     const checkSaved = () => {
       const saved = readState()
       assert.equal(saved.version, 4)
-      assert.deepEqual(saved.stateActivations, ['w1-registry-pin-v1'])
+      assert.deepEqual(saved.stateActivations, ['w1-positions-v1', 'w1-registry-pin-v1'])
       const [work] = Object.values(saved.works)
       assert.equal(work.results.length, 1)
       assert.equal(work.results[0].text, LONG.slice(0, 2000))

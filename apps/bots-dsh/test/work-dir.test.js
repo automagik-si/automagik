@@ -1521,7 +1521,8 @@ test('Unfold Main Bot adopts the configured adapter root in either startup order
         assert.deepEqual(rootSession.deriveMessages(), history, 'the host conversation history stays intact')
         await createUnfold(env.ctx, rt).unfoldReady
         assert.equal(Object.keys(env.state().bots).length, 1, 'a repeated startup retains the same Bot')
-        await rt.createBot({ name: 'My Main Bot', main: true, pickModel: true })
+        const replacement = await rt.createBot({ name: 'My Main Bot', main: true, pickModel: true })
+        await rt.setChief(replacement.id)
         await rt.setMain(session.sessionId, false)
         await rt.deleteBot(session.sessionId)
         await createUnfold(env.ctx, rt).unfoldReady
