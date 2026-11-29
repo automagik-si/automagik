@@ -720,44 +720,39 @@ test("R16 explicit worker retirement has no watch callback", () => {
     "the worker kill path still has the orphaned beforeKill hook");
 });
 
-test("R17 watch delivers standalone worker notices retained by the released CLI", async (t) => {
-  const s = scene(t);
-  await s.pass();
-  // The released CLI saved these strings when hc refused delivery. The pane is gone
-  // and the forge has no rows from which the upgraded CLI could recreate the facts.
-  s.setState({ ...s.state(), pending: [
-    `[am] watch worker t2 #2 closed blocked ${BASE}/pull/2`,
-    `[am] watch worker t3 #3 merged kept (head differs) ${BASE}/pull/3`,
-    `[am] watch worker t4 #4 closed unknown ${BASE}/pull/4`,
-  ] });
-
-  assert.equal((await s.pass()).sent, true);
-  assert.deepEqual(sentLines(s), [notice(2, "closed"), notice(3, "merged")]);
-  assert.deepEqual(s.state().pending, []);
-  assert.equal((await s.pass()).sent, false);
-});
-
-test("J1 watch deduplicates upgraded notices while keeping repeated plain closes", async (t) => {
+test("watch drains released worker notices without translating them into PR facts", async (t) => {
   const s = scene(t);
   await s.pass();
   const merged = notice(2, "merged");
-  const closed = notice(4, "closed");
   s.setState({ ...s.state(), pending: [
     merged,
     `[am] watch worker t2 #2 merged working ${BASE}/pull/2`,
-    `[am] watch worker t3 #3 closed working ${BASE}/pull/3`,
-    `[am] watch worker t3 #3 closed removed ${BASE}/pull/3`,
-    `[am] watch worker t4 #4 closed working ${BASE}/pull/4`,
-    closed,
-    notice(4, "head bbbbbbbb"),
-    closed,
+    `[am] watch worker t3 #3 closed blocked ${BASE}/pull/3`,
   ] });
 
   assert.equal((await s.pass()).sent, true);
-  assert.deepEqual(sentLines(s), [merged, notice(3, "closed"), closed,
-    notice(4, "head bbbbbbbb"), closed]);
+  assert.deepEqual(sentLines(s), [merged]);
+  assert.deepEqual(s.state().pending, []);
+});
+
+test("watch sends one close for a live worker on a closed PR after upgrade", async (t) => {
+  const s = scene(t);
+  const headRefName = "work/closed";
+  s.worker("t2", headRefName);
+  s.fixture({ prs: [pr(2, { headRefName, state: "CLOSED", closedAt: time(-60_000) })], runs: [] });
+  await s.pass();
+  const state = s.state();
+  assert.equal(state.prs[2].state, "CLOSED");
+  assert.equal(state.closedNotices, undefined);
+  s.setState({ ...state, pending: [
+    `[am] watch worker t2 #2 closed blocked ${BASE}/pull/2`,
+  ] });
+
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s), [notice(2, "closed")]);
   assert.deepEqual(s.state().pending, []);
   assert.equal((await s.pass()).sent, false);
+  assert.equal(s.sent().length, 1);
 });
 
 test("R18 watch drops retried kill advice after the worker switches branches", async (t) => {

@@ -14395,15 +14395,6 @@ function readWatchState(file) {
   try {
     const state = JSON.parse(readBoundedFile(file, WATCH_BYTES, { noFollow: true }));
     if (validWatchState(state)) {
-      // Keep every plain fact in place; several closes may have happened before delivery.
-      const queued = new Set(state.pending);
-      state.pending = state.pending.flatMap((entry) => {
-        const fact = upgradeWatchNotice(entry);
-        if (fact === entry) return [entry];
-        if (queued.has(fact)) return [];
-        queued.add(fact);
-        return [fact];
-      });
       delete state.workers;
       delete state.progress;
       // A legacy delivery ID did not confirm a send. Keep its notices pending.
@@ -14436,17 +14427,6 @@ const cleanWatchLine = (text) => cutNotice(workerReportText(text), WATCH_LINE);
 export function watchLine(...fields) {
   const line = `[am] watch ${fields.filter(Boolean).join(" ")}`;
   return cleanWatchLine(line);
-}
-
-const WATCH_LEGACY_WORKER = /^\[am\] watch worker t[0-9a-z]+ #(\d+) (closed|merged) (?:blocked|ended|working|kept(?: \(head (?:differs|unverified)\))?|dirty|idle|removed|baseline)$/;
-
-function upgradeWatchNotice(entry) {
-  if (typeof entry !== "string") return entry;
-  const line = cleanWatchLine(entry);
-  const link = WATCH_LINK.exec(line);
-  const ended = link && WATCH_LEGACY_WORKER.exec(line.slice(0, link.index));
-  return ended && watchPrKey(ended[1])
-    ? watchLine("PR", `#${ended[1]}`, ended[2], link[0].trimStart()) : entry;
 }
 
 // The queue is local state. Only watch's fact vocabulary goes back into a terminal.
