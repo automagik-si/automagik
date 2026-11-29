@@ -19,15 +19,28 @@ function fromBase64(value, length) {
   return bytes
 }
 
-function decrypt(field, envelope, key) {
+function sealedShape(envelope, key) {
   try {
     const { enc, kid, iv, data, tag, parts } = envelope
     if (enc !== 'v1' || key.kid === undefined || kid !== key.kid || Object.keys(envelope).length !== 6
-      || !Array.isArray(parts) || !parts.includes(null) || !parts.every(part => part === null || typeof part === 'string')) return undefined
-    const cipher = createDecipheriv('aes-256-gcm', key.bytes, fromBase64(iv, 12), { authTagLength: 16 })
+      || !Array.isArray(parts) || !parts.includes(null) || !parts.every(part => part === null || typeof part === 'string')) return false
+    fromBase64(iv, 12)
+    fromBase64(tag, 16)
+    fromBase64(data)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function decrypt(field, envelope, key) {
+  if (!sealedShape(envelope, key)) return undefined
+  try {
+    const { iv, data, tag, parts } = envelope
+    const cipher = createDecipheriv('aes-256-gcm', key.bytes, Buffer.from(iv, 'base64'), { authTagLength: 16 })
     cipher.setAAD(aad(field, parts))
-    cipher.setAuthTag(fromBase64(tag, 16))
-    const literals = JSON.parse(Buffer.concat([cipher.update(fromBase64(data)), cipher.final()]).toString())
+    cipher.setAuthTag(Buffer.from(tag, 'base64'))
+    const literals = JSON.parse(Buffer.concat([cipher.update(Buffer.from(data, 'base64')), cipher.final()]).toString())
     if (!Array.isArray(literals) || literals.length !== parts.filter(part => part === null).length
       || !literals.every(literal => typeof literal === 'string')) return undefined
     let index = 0
@@ -69,14 +82,14 @@ function copyConnectorFields(state) {
   return copy
 }
 
-export function checkImportedCredentials(bytes, key) {
+export function checkImportedCredentials(bytes, key, authenticate = false) {
   let parsed
   try { parsed = JSON.parse(bytes) } catch { return }
   if (!encryptedStateFormat(parsed?.version)) return
   for (const field of credentialFields(parsed.connectors)) {
-    if (isEnvelope(field.value) && decrypt(field, field.value, key) === undefined) {
-      throw new Error('The imported Bot team needs a matching connector key.')
-    }
+    if (!isEnvelope(field.value)) continue
+    const ok = authenticate ? decrypt(field, field.value, key) !== undefined : sealedShape(field.value, key)
+    if (!ok) throw new Error('The imported Bot team needs a matching connector key.')
   }
 }
 
@@ -147,7 +160,7 @@ export function connectorState(home, mayCreateKey, vault) {
     return copy
   }
 
-  const encode = (state, { initializeKey = true, protectedState = false } = {}) => {
+  const encode = (state, { initializeKey = true, protectedState = false, recovery = false } = {}) => {
     const copy = copyConnectorFields(state)
     const snapshot = new Map()
     let key
@@ -190,7 +203,7 @@ export function connectorState(home, mayCreateKey, vault) {
             if (saved?.hash === digest) {
               if (protectedState) key ??= readConnectorKey(path)
             } else if (saved?.envelope === true || saved?.value !== value) vaultRefused = true
-            else if (protectedState) pending = true
+            else if (protectedState || recovery) pending = true
           } else {
             loadKeyForWrite()
             const matchesTeamKey = keyIds.size === 0 || (keyIds.size === 1 && keyIds.has(key.kid))

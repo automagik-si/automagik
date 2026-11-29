@@ -691,6 +691,36 @@ test('reclaim waits for a key before copying pending legacy credentials', async 
   assert.equal(JSON.parse(bytes).prefs.marker, 'our edits')
 })
 
+test('reclaim with Vault off keeps plaintext credentials out of the recovery copy until Vault is back', async t => {
+  const { rt, home, statePath, vault } = runtime(t, protectedTeam)
+  const key = join(home, 'connector-key')
+  const clear = protectedTeam.connectors.service.custom.env.TOKEN
+  vault.off()
+  await rt.load()
+  assert.equal(savedToken(fs.readFileSync(statePath)), clear)
+  rt.state.prefs.marker = 'our edits'
+  const outside = JSON.stringify({ version: 2, revision: 900, prefs: { marker: 'outside edit' } })
+  fs.writeFileSync(statePath, outside)
+  fs.unlinkSync(join(home, 'state.lock'))
+
+  const backups = () => fs.readdirSync(home).filter(name => name.startsWith('state.json.replaced-'))
+  await assert.rejects(rt.refresh(), { message: KEY_ERROR })
+  assert.deepEqual(backups(), [])
+  assert.equal(fs.readFileSync(statePath, 'utf8'), outside)
+  assert.equal(rt.state.prefs.marker, 'our edits')
+  assert.equal(rt.state.connectors.service.custom.env.TOKEN, clear)
+  assert.equal(fs.existsSync(key), false)
+
+  vault.on()
+  await rt.refresh()
+  assert.equal(rt.state.prefs.marker, 'outside edit')
+  assert.equal(backups().length, 1)
+  const bytes = fs.readFileSync(join(home, backups()[0]), 'utf8')
+  assert.equal(bytes.includes(clear), false)
+  assert.equal(savedToken(bytes).enc, 'v1')
+  assert.equal(JSON.parse(bytes).prefs.marker, 'our edits')
+})
+
 test('the original recovery bytes are retained when a connector state document cannot be read', async (t) => {
   const bytes = JSON.stringify(protectedTeam).slice(0, -1)
   const { rt, home, statePath } = runtime(t, bytes)

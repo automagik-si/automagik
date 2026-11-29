@@ -14,6 +14,7 @@ export const STORE_IMPORT = 'secret-store.import'
 const IMPORT_INTENT = 'secret-store.import-intent'
 const STAGE_OWNER = 'owner.json'
 const STAGE_COMPLETE = 'complete.json'
+const STAGE_PUBLISHED = 'published.json'
 const files = [STORE_FILE, STORE_KEY, STORE_PENDING, STORE_IMPORT, IMPORT_INTENT]
 const MAX_PENDING_ENTRIES = 4096
 const MAX_PENDING_BYTES = 1024 * 1024
@@ -380,7 +381,7 @@ export function prepareSecretStoreImport(home, from, stateBytes) {
         || pending.stamp !== 'missing' && (journal.epoch === undefined || journal.entries.length !== 0)) throw importError()
     }
     checkEmpty()
-    return { staged: false, check: checkEmpty }
+    return { staged: false, check: checkEmpty, published: () => {} }
   }
   const doc = readJSON(store)
   if (!validStore(doc) || doc.keyDelete) throw importError()
@@ -439,7 +440,7 @@ export function prepareSecretStoreImport(home, from, stateBytes) {
       || key.bytes !== undefined && readConnectorKey(join(source, STORE_KEY)).identity !== key.identity) throw importError()
     verifyStagedFiles(intent)
   }
-  return { staged: true, check }
+  return { staged: true, check, published: () => writeStaged(join(intent.stage, STAGE_PUBLISHED), json(intent)) }
 }
 
 export function inventoryLegacy(entries) {
@@ -840,13 +841,16 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     if (base.doc && base.doc.importAttempt !== intent.attempt) throw importError()
     let next = base
     if (base.doc === undefined) {
-      const staged = verifyStagedFiles(intent)
-      const answer = staged.key === undefined ? await service()?.storeKey?.({ keyId: staged.doc.keyId, signal: writeAttachment()?.signal }) : undefined
-      check(base, extra)
-      const key = staged.key ?? answer?.bytes
-      if (!Buffer.isBuffer(key) || key.length !== 32) throw unlock()
-      const opened = openRows(staged, key, true)
-      next = await save(base, opened.rows, { sources: staged.doc.sources, importAttempt: intent.attempt, extra })
+      const published = artifact(join(intent.stage, STAGE_PUBLISHED))
+      if (published.bytes?.equals(Buffer.from(json(intent)))) {
+        const staged = verifyStagedFiles(intent)
+        const answer = staged.key === undefined ? await service()?.storeKey?.({ keyId: staged.doc.keyId, signal: writeAttachment()?.signal }) : undefined
+        check(base, extra)
+        const key = staged.key ?? answer?.bytes
+        if (!Buffer.isBuffer(key) || key.length !== 32) throw unlock()
+        const opened = openRows(staged, key, true)
+        next = await save(base, opened.rows, { sources: staged.doc.sources, importAttempt: intent.attempt, extra })
+      } else if (!occupied(join(home, 'state.json'))) return base
     } else {
       await acquire(base)
       const key = currentKey(base)
@@ -858,7 +862,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     if (occupied(intent.stage)) {
       const owned = () => privateDirectory(intent.stage) && artifact(join(intent.stage, STAGE_OWNER)).bytes?.toString() === json(intent)
       if (owned()) {
-        for (const file of [STAGE_COMPLETE, STORE_FILE, STORE_PENDING, STORE_KEY]) {
+        for (const file of [STAGE_COMPLETE, STAGE_PUBLISHED, STORE_FILE, STORE_PENDING, STORE_KEY]) {
           if (!owned()) throw importError()
           fs.rmSync(join(intent.stage, file), { force: true })
         }

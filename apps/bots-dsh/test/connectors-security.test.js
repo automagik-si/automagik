@@ -324,6 +324,23 @@ test('add, import and dispatch accept HTTPS, localhost and IPv4 loopback', async
   }
 })
 
+test('queued connector reconciliation does not open a gateway after disposal', async t => {
+  const io = transport(t)
+  const remote = { custom: { name: 'Remote', url: 'https://mcp.example.test' } }
+  const { ctx, rt } = await team(t, { connectors: { remote } })
+  await rt.connectorStateChanged()
+  assert.equal(io.listeners.length, 1)
+  assert.equal(rt.secretSourcesPresent(), true)
+
+  const queued = rt.connectorStateChanged()
+  rt.dispose()
+  await ctx.dispose()
+  await queued
+  await immediate()
+  assert.equal(rt.secretSourcesPresent(), false)
+  assert.equal(io.listeners.length, 1)
+})
+
 test('connector snapshots keep credentials encrypted at rest and preserve settings through restart', async (t) => {
   const io = transport(t)
   const { home, path, open } = await team(t, {}, undefined, { load: false })

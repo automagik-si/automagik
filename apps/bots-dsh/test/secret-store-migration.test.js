@@ -153,6 +153,151 @@ test('team-import-crash-before-state', async t => {
   assert.equal(fs.readFileSync(join(from, STORE_FILE)).equals(sourceBytes), true)
 })
 
+const importRoster = Buffer.from(JSON.stringify({ version: 1, revision: 0, rooms: {}, mainBotIds: ['first'],
+  bots: { first: { id: 'first', name: 'Fixture', sessionId: 'first', role: 'Developer', lab: 'deepseek', instructions: '', createdAt: 1 } } }))
+
+test('a staged import whose roster lost publication never promotes its secrets', async t => {
+  const root = homes(t)
+  const from = join(root, 'from')
+  const destination = join(root, 'destination')
+  fs.mkdirSync(from)
+  fs.writeFileSync(join(from, 'state.json'), importRoster)
+  const source = writable(from)
+  await source.save(source.snapshot(), map([typed(canary())]))
+  const sourceBytes = fs.readFileSync(join(from, STORE_FILE))
+  const statePath = join(destination, 'state.json')
+  const stage = join(destination, STORE_IMPORT)
+  const link = fs.linkSync
+  const crash = t.mock.method(fs, 'linkSync', (temp, target) => {
+    if (target === statePath) throw Object.assign(new Error('fixture publication interrupted'), { code: 'EIO' })
+    return link(temp, target)
+  })
+  const first = fakeContext()
+  try {
+    assert.throws(() => createRuntime(first, { home: destination, importHome: from, github: false }), /fixture publication interrupted/)
+    assert.equal(fs.existsSync(statePath), false)
+    assert.equal(fs.existsSync(join(stage, STORE_KEY)), true)
+    assert.equal(fs.existsSync(join(destination, STORE_PENDING)), false)
+  } finally { crash.mock.restore(); await first.dispose() }
+
+  const otherRoster = Buffer.from(JSON.stringify({
+    version: 2, revision: 0, autoStamp: 0, rooms: {}, mainBotIds: ['other'], capabilities: { items: {} },
+    whaleStored: true, octopusStored: true, genieClayStored: true, claudeCodeMoved: true,
+    bots: { other: { id: 'other', name: 'Other roster', sessionId: 'other', role: 'Developer', instructions: '', createdAt: 1, capabilities: [] } },
+  }))
+  fs.writeFileSync(statePath, otherRoster)
+  const ctx = fakeContext({ services: { secretSources: {} } })
+  const rt = createRuntime(ctx, { home: destination, github: false })
+  t.after(() => { rt.dispose(); return ctx.dispose() })
+  await rt.load()
+  for (let attempt = 0; attempt < 100 && fs.existsSync(stage); attempt++) await delay(10)
+  assert.deepEqual(fs.readFileSync(statePath), otherRoster)
+  const store = writable(destination)
+  assert.equal(store.view(store.snapshot()).rows.has(name), false)
+  assert.equal(fs.existsSync(stage), false)
+  assert.deepEqual(fs.readFileSync(join(from, STORE_FILE)), sourceBytes)
+})
+
+test('a staged import checks the destination connector key after verifying its secret stage', async t => {
+  const root = fs.realpathSync(homes(t))
+  const from = join(root, 'from')
+  const destination = join(root, 'destination')
+  fs.mkdirSync(from)
+  fs.writeFileSync(join(from, 'state.json'), importRoster)
+  const source = writable(from)
+  await source.save(source.snapshot(), map([typed(canary())]))
+  const key = randomBytes(32)
+  fs.writeFileSync(join(from, 'connector-key'), key, { mode: 0o600 })
+  const destinationKey = join(destination, 'connector-key')
+  const complete = join(destination, STORE_IMPORT, 'complete.json')
+  const open = fs.openSync
+  let replaced = false
+  const replacement = t.mock.method(fs, 'openSync', (path, ...args) => {
+    if (!replaced && path === complete && fs.existsSync(destinationKey)) {
+      replaced = true
+      fs.writeFileSync(destinationKey, key.map(byte => byte ^ 0xff), { mode: 0o600 })
+    }
+    return open(path, ...args)
+  })
+  const ctx = fakeContext()
+  let rt
+  t.after(() => { rt?.dispose(); return ctx.dispose() })
+  try {
+    assert.throws(() => { rt = createRuntime(ctx, { home: destination, importHome: from, github: false }) }, /matching connector key/)
+  } finally { replacement.mock.restore() }
+  assert.equal(replaced, true)
+  assert.equal(fs.existsSync(join(destination, 'state.json')), false)
+})
+
+test('a held update trial keeps the legacy secrets file until the update commits', async t => {
+  const home = homes(t)
+  const legacyPath = join(home, 'secrets.json')
+  const value = canary()
+  const legacy = Buffer.from(JSON.stringify({ version: 1, secrets: [
+    { name: 'LEGACY_KEY', value, scope: [], createdAt: 1, updatedAt: 1 },
+  ] }))
+  fs.writeFileSync(join(home, 'state.json'), importRoster)
+  fs.writeFileSync(legacyPath, legacy)
+  const ctx = fakeContext({ services: { secretSources: {} } })
+  const rt = createRuntime(ctx, { home, github: false })
+  let proof = 'held'
+  rt.stateWriteProof = () => proof
+  t.after(() => { rt.dispose(); return ctx.dispose() })
+  await rt.load()
+  await rt.loadSecrets()
+  await delay(200)
+  assert.equal(fs.existsSync(legacyPath), true)
+  assert.deepEqual(fs.readFileSync(legacyPath), legacy)
+  assert.equal(fs.existsSync(join(home, STORE_FILE)), false)
+
+  proof = 'steady'
+  await rt.committedUpdate()
+  for (let attempt = 0; attempt < 100 && fs.existsSync(legacyPath); attempt++) await delay(10)
+  assert.equal(fs.existsSync(legacyPath), false)
+  const store = writable(home)
+  assert.equal(store.view(store.snapshot()).rows.get('LEGACY_KEY')?.value, value)
+})
+
+test('an import deferred until the update commits promotes its staged secrets without a restart', async t => {
+  const root = homes(t)
+  const from = join(root, 'from')
+  const destination = join(root, 'destination')
+  fs.mkdirSync(from)
+  fs.writeFileSync(join(from, 'state.json'), importRoster)
+  const source = writable(from)
+  const value = canary()
+  await source.save(source.snapshot(), map([typed(value)]))
+  const originalRun = process.env.AUTOMAGIK_SUPERVISOR_RUN
+  const restoreRun = () => {
+    if (originalRun === undefined) delete process.env.AUTOMAGIK_SUPERVISOR_RUN
+    else process.env.AUTOMAGIK_SUPERVISOR_RUN = originalRun
+  }
+  t.after(restoreRun)
+  process.env.AUTOMAGIK_SUPERVISOR_RUN = 'fixture-run'
+  const ctx = fakeContext({ services: { secretSources: {} } })
+  let rt
+  try { rt = createRuntime(ctx, { home: destination, importHome: from, github: false }) }
+  finally { restoreRun() }
+  let proof = 'held'
+  rt.stateWriteProof = () => proof
+  t.after(() => { rt.dispose(); return ctx.dispose() })
+  await rt.load()
+  // Let startup maintenance observe the empty destination before committing.
+  await delay(0)
+  const statePath = join(destination, 'state.json')
+  const stage = join(destination, STORE_IMPORT)
+  assert.equal(fs.existsSync(statePath), false)
+  assert.equal(fs.existsSync(join(destination, STORE_FILE)), false)
+
+  proof = 'steady'
+  await rt.committedUpdate()
+  for (let attempt = 0; attempt < 100 && fs.existsSync(stage); attempt++) await delay(10)
+  assert.deepEqual(fs.readFileSync(statePath), importRoster)
+  assert.equal(fs.existsSync(stage), false)
+  const store = writable(destination)
+  assert.equal(store.view(store.snapshot()).rows.get(name)?.value, value)
+})
+
 function fakeKeys() {
   const keys = new Map()
   const service = {

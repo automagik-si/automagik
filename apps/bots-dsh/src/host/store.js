@@ -839,7 +839,11 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
 
   const importIfSafe = () => {
     if (!rt.holdsLock() || stopped) return false
-    try { return rt.importTeam?.(rt.holdsLock) === true } catch (error) {
+    try {
+      const imported = rt.importTeam?.(rt.holdsLock) === true
+      if (imported) rt.queueSecretStoreMaintenance?.()
+      return imported
+    } catch (error) {
       warn('ds-bot: importing the saved Bot team failed: %s', error)
       return false
     }
@@ -890,7 +894,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         const aside = `${statePath}.replaced-${Date.now()}`
         const snapshot = credentials.encode({ ...state, ...(committedActivations.length ? { [STATE_ACTIVATIONS]: committedActivations } : {}) },
           { initializeKey: !refused && replacement !== undefined && !encryptedStateFormat(replacement?.version),
-            protectedState: committedActivations.length > 0 })
+            protectedState: committedActivations.length > 0, recovery: true })
         try {
           if (snapshot.pending || snapshot.refused || !snapshot.keyIsCurrent()) throw refusal(KEY_ERROR)
           await writeFile(aside, snapshot.bytes, { mode: 0o600, flag: 'wx' })
@@ -1223,6 +1227,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     const staging = stageSolver()
     if (staging) await staging
     await rt.retryStateActivations()
+    rt.queueSecretStoreMaintenance?.()
   }
 
   const checkBackupCredentials = raw => {

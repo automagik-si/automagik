@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import crypto, { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -177,6 +178,60 @@ test('format 5 retains a usable encrypted credential and an unmatched envelope',
       assert.ok(clear.equals(Buffer.from(JSON.stringify([value]))), 'the retained credential authenticates')
       clear.fill(0)
     }
+  })
+})
+
+test('team import checks encrypted credentials against the key without decrypting while Vault is off', async t => {
+  for (const format of [3, 5]) await t.test(`format ${format}`, async t => {
+    const key = randomBytes(32)
+    t.after(() => key.fill(0))
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', key, iv)
+    cipher.setAAD(Buffer.from(JSON.stringify(['v1', 'service', 'env', 'TOKEN', [null]])))
+    const envelope = {
+      enc: 'v1', kid: createHash('sha256').update(key).digest('hex').slice(0, 16), parts: [null],
+      iv: iv.toString('base64'),
+      data: Buffer.concat([cipher.update(JSON.stringify(['synthetic-test-credential9'])), cipher.final()]).toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+    }
+    const f = fixture(t, 3, {
+      connectors: { service: { custom: { command: 'fixture-never-exec', env: { TOKEN: envelope } } } },
+    })
+    const source = dirname(f.path)
+    const keyPath = join(source, 'connector-key')
+    writeFileSync(keyPath, key, { mode: 0o600 })
+    if (format === 5) {
+      const { rt, close } = await f.open()
+      rt.hooks.role(role)
+      await rt.attachRole('a', role.id)
+      await close()
+    }
+    const sourceBytes = readFileSync(f.path)
+    assert.equal(JSON.parse(sourceBytes).version, format)
+
+    const dest = scratch(t)
+    const mismatched = scratch(t)
+    const decipher = crypto.createDecipheriv
+    const mock = t.mock.method(crypto, 'createDecipheriv', (...args) => decipher(...args))
+    syncBuiltinESMExports()
+    t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+    const importInto = (ctx, home) => createRuntime(ctx, {
+      home, importHome: source, diagnosticsFile: false, github: false, updateCheck: false,
+    })
+
+    const ctx = fakeContext()
+    const rt = importInto(ctx, dest)
+    try {
+      assert.deepEqual(readFileSync(join(dest, 'state.json')), sourceBytes)
+      assert.equal(mock.mock.callCount(), 0)
+    } finally { rt.dispose(); await ctx.dispose() }
+
+    writeFileSync(keyPath, randomBytes(32), { mode: 0o600 })
+    const wrongCtx = fakeContext()
+    t.after(() => wrongCtx.dispose())
+    assert.throws(() => importInto(wrongCtx, mismatched), /matching connector key/)
+    assert.equal(existsSync(join(mismatched, 'state.json')), false)
+    assert.equal(mock.mock.callCount(), 0)
   })
 })
 

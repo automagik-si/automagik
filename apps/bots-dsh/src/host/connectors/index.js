@@ -209,6 +209,7 @@ export function install(rt) {
   }
 
   async function mountOne(id) {
+    if (stopped) return
     let fp
     let mask = rt.connectorDiagnosticRedactor()
     const attachment = needsVault(entryFor(id)) ? rt.vaultAttachment() : undefined

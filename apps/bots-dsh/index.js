@@ -232,7 +232,7 @@ function prepareSkillImport(home, from, hasSkills) {
 
 // A team kept elsewhere before (config.importHome, e.g. ~/.dsh/bot) is copied in once,
 // when the home has no team yet. Only on request: the source is left as it was.
-function importTeam(home, from, warn, ownsLock) {
+function importTeam(home, from, warn, ownsLock, authenticate) {
   if (!from) return false
   const sourceState = join(from, 'state.json')
   const destinationState = join(home, 'state.json')
@@ -246,7 +246,7 @@ function importTeam(home, from, warn, ownsLock) {
   const problem = store.stateFormatProblem(document)
   if (problem) throw new Error(`The imported Bot team cannot be read: ${problem}.`)
   const sourceKey = readConnectorKey(join(from, CONNECTOR_KEY))
-  checkImportedCredentials(stateBytes, sourceKey)
+  checkImportedCredentials(stateBytes, sourceKey, authenticate)
   const copySkills = prepareSkillImport(home, from, skillSources.length !== 0)
   const checkSource = () => {
     const key = readConnectorKey(join(from, CONNECTOR_KEY))
@@ -254,7 +254,7 @@ function importTeam(home, from, warn, ownsLock) {
       || key.identity !== sourceKey.identity || key.missing !== sourceKey.missing) throw new Error('The Bot team changed during import.')
   }
   checkSource()
-  const { staged: stagedSecrets, check: checkSecretStage } = prepareSecretStoreImport(home, from, stateBytes)
+  const { staged: stagedSecrets, check: checkSecretStage, published: markSecretStagePublished } = prepareSecretStoreImport(home, from, stateBytes)
   const stageState = !sourceKey.missing || copySkills !== undefined || document.version >= 4 || stagedSecrets
   const entryAt = path => fs.lstatSync(path, { bigint: true, throwIfNoEntry: false })
   const sameEntry = (left, right) => left !== undefined && right !== undefined && left.dev === right.dev && left.ino === right.ino
@@ -312,10 +312,10 @@ function importTeam(home, from, warn, ownsLock) {
       checkSource()
       copySkills()
     }
+    checkSecretStage()
     checkSource()
     checkKey()
     try {
-      checkSecretStage()
       if (stageState) publishHostFile(destinationState, stateBytes)
       else {
         // An ordinary import also works on volumes without hard links. Copy the
@@ -342,6 +342,7 @@ function importTeam(home, from, warn, ownsLock) {
       if (error?.code !== 'EEXIST') throw error
       return false
     }
+    if (stageState) markSecretStagePublished()
     return true
   }
   if (sourceKey.missing) {
@@ -409,7 +410,8 @@ export function createRuntime(ctx, config = {}) {
   rt.teamImportPending = () => pendingImport
   rt.importTeam = owns => {
     if (!pendingImport || rt.stateWriteProof() !== 'steady') return false
-    const imported = importTeam(home, from, message => ctx.logger.warn(message), () => owns() && rt.stateWriteProof() === 'steady')
+    const imported = importTeam(home, from, message => ctx.logger.warn(message),
+      () => owns() && rt.stateWriteProof() === 'steady', rt.vaultAttachment?.() !== undefined)
     pendingImport = false
     if (imported) ctx.logger.warn('omni-ui: copied the team from %s into %s', config.importHome, home)
     return imported

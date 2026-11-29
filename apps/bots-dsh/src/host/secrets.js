@@ -1254,6 +1254,7 @@ export function install(rt) {
   }
 
   async function clearLegacy(base, remaining, check) {
+    if (rt.sidecarWritable?.({ predecessor: true }) === false) return
     if (!legacyInventory || remaining.length === legacyInventory.entries.length && remaining.length > 0) return
     if (remaining.length > 0) {
       await writePrivate(path, JSON.stringify({ version: 1, secrets: remaining }), () => storage.check(base, check))
@@ -1304,7 +1305,8 @@ export function install(rt) {
       requireVault()
       await loadSecrets()
       requireVault()
-      if (!storeState?.valid || rt.readOnly() !== undefined || !rt.holdsLock()) return
+      if (!storeState?.valid || rt.readOnly() !== undefined || !rt.holdsLock()
+        || rt.sidecarWritable?.({ predecessor: true }) === false) return
       await recoverLegacyDeletes(storeState)
       refreshSecrets(true)
       await storage.maintain(storeState, publicationFence())
@@ -3339,6 +3341,7 @@ export function install(rt) {
     deleteSecretIfUnchanged,
     forgetBotSecrets,
     loadSecrets,
+    queueSecretStoreMaintenance: () => queueMicrotask(queueStoreMaintenance),
     redactSecrets: text => redact(text),
     connectorDiagnosticRedactor: redactorForOutput,
     redactModelFields,
