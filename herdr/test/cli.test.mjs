@@ -6982,6 +6982,26 @@ test("restart --self R1 uses its private file when converting a legacy due watch
   ]);
 });
 
+test("restart --self T2 refuses a due watcher started before self-handoff support", (t) => {
+  const s = selfRestartScene(t);
+  assert.equal(s.cli(["edit", "Genie", "--restart-at", "1000"]).code, 0);
+  seatTranscript(s, SID, [assistantUsage(5000)]);
+  assert.equal(s.cli(["restart", "--due", "--json"]).json().queued.length, 1);
+  const [legacy] = savedRateQueue(s);
+  // The pre-self-handoff launcher already recorded an invocation and a named watcher.
+  assert.ok(legacy.invocation && legacy.watcher);
+  delete legacy.watcherSupportsSelfHandoff;
+  writeWhole(queueFileOf(s), JSON.stringify([legacy]));
+  const before = s.calls().length;
+
+  const result = s.self();
+  assert.equal(result.code, 1, result.err);
+  assert.match(result.err, /Retry --self after that restart finishes\./);
+  assert.deepEqual(savedRateQueue(s), [legacy]);
+  assert.equal(existsSync(selfHandoffFile(s, ID.main)), false);
+  assert.deepEqual(s.calls().slice(before).filter(c => ["run", "kill", "send"].includes(c[0])), []);
+});
+
 test("restart --self R2 rejects non-whitespace controls on both reads", async (t) => {
   for (const [name, control] of [["NUL", "\0"], ["BEL", "\x07"]]) {
     for (const stage of ["source", "watcher"]) {
@@ -7092,6 +7112,43 @@ test("restart --queued S4 reconciles a spawn interrupted before its reply", asyn
   const [failure] = sweep.json().handoff_failures;
   assert.deepEqual([failure.terminal, failure.handoff], [replacement.address, queued.handoffFile]);
   assert.ok(pending.launch.id && replacement.labels["herdr.restart-launch"] === pending.launch.id);
+  assert.equal(s.hcState().terminals.some(pane => pane.address === replacement.address && pane.state === "live"), false);
+  assert.equal(s.hcState().terminals.find(pane => pane.address === "t5").state, "live");
+  assert.equal(foldRows(attachOf(s)).byBot.get(ID.main).terminal, "t5");
+  assert.deepEqual(s.hcState().sent ?? [], []);
+});
+
+test("restart --queued T1 ends a recorded replacement left unattached by its watcher", (t) => {
+  const s = selfRestartScene(t);
+  assert.equal(s.self().code, 0);
+  const [queued] = savedRateQueue(s);
+  const state = s.hcState();
+  const replacement = term("t101", { bot: ID.main, cwd: s.project, created: 101 });
+  const id = "interrupted-restart";
+  replacement.labels["herdr.restart-launch"] = id;
+  state.terminals = state.terminals.filter(pane => pane.address !== queued.watcher);
+  state.terminals.push(replacement);
+  state.failKill = replacement.address;
+  saveRateState(s, state);
+  // The watcher wrote both records before it died, leaving t5 attached.
+  queued.launch = { id, at: Date.now(), delivery: "pending" };
+  queued.replacement = { terminal: replacement.address, created_ms: replacement.created_ms, delivery: "pending" };
+  writeWhole(queueFileOf(s), JSON.stringify([queued]));
+
+  const retry = s.cli(["restart", "--queued", "--json"]);
+  assert.equal(retry.code, 0, retry.err);
+  assert.ok(at(s.calls(), "kill", replacement.address) >= 0, "the sweep must try to end the unattached pane");
+  assert.deepEqual(savedRateQueue(s), [queued]);
+
+  const ready = s.hcState();
+  delete ready.failKill;
+  saveRateState(s, ready);
+  const sweep = s.cli(["restart", "--queued", "--json"]);
+  assert.equal(sweep.code, 0, sweep.err);
+  assert.deepEqual(sweep.json().queued, []);
+  assert.deepEqual(savedRateQueue(s), []);
+  const [failure] = sweep.json().handoff_failures;
+  assert.deepEqual([failure.kind, failure.terminal], ["dropped", replacement.address]);
   assert.equal(s.hcState().terminals.some(pane => pane.address === replacement.address && pane.state === "live"), false);
   assert.equal(s.hcState().terminals.find(pane => pane.address === "t5").state, "live");
   assert.equal(foldRows(attachOf(s)).byBot.get(ID.main).terminal, "t5");

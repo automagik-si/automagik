@@ -8365,20 +8365,26 @@ async function findRestartLaunch(id, botId) {
   return pane;
 }
 
-async function endStrayRestartLaunch(entry, pane, dir) {
+/** True when ended, false when no stray is verified, null when cleanup must retry. */
+async function endStrayRestartLaunch(entry, dir) {
+  const { terminal, created_ms } = entry.replacement;
+  if (!isHcTerminalId(terminal) || !entry.launch.id) return false;
+  const matches = (pane) => sameLivePane(pane, terminal, created_ms)
+    && matchesRestartLaunch(pane, terminal, entry.botId, entry.launch.id);
   const path = attachPath(entry.ownerHome ?? dir);
   return withLockAsync(ledgerLock(path), async () => {
     const bindings = foldAttach(readAttachFile(path) ?? []);
     const old = heldIn(bindings, entry.botId);
     if (old?.terminal !== entry.terminal || old.created_ms !== entry.created_ms || old.core !== entry.core
       || old.machine || old.project && old.project !== entry.project
-      || bindings.byKey.has(attachKey({ core: entry.core, terminal: pane.address, created_ms: pane.created_ms }))) return false;
+      || bindings.byKey.has(attachKey({ core: entry.core, terminal, created_ms }))) return false;
+    const pane = await hcGet(terminal);
+    if (!matches(pane)) return false;
     if (protectsChosenHome(await paneProof({ get: pane, project: { key: entry.project } }))) return false;
     if (!sameLivePane(await hcGet(old.terminal), old.terminal, old.created_ms)) return false;
-    const current = await hcGet(pane.address);
-    if (!sameLivePane(current, pane.address, pane.created_ms)
-      || !matchesRestartLaunch(current, pane.address, entry.botId, entry.launch.id)) return false;
-    return (await hcKill(pane.address, { before: current })).code === 0;
+    const current = await hcGet(terminal);
+    if (!matches(current)) return false;
+    return (await hcKill(terminal, { before: current })).code === 0 ? true : null;
   });
 }
 
@@ -8421,15 +8427,21 @@ async function queuedRestarts(opts, ref) {
         }
         if (stale) {
           let endedStray = false;
-          if (e.launch && !e.replacement && sameCore) {
+          if (e.launch && sameCore) {
             await pinIdentityCore();
-            const pane = await findRestartLaunch(e.launch.id, e.botId).catch(() => undefined);
-            // The run can still be in flight. Keep its claim until a later sweep can settle it.
-            if (pane === undefined || !pane && Date.now() - e.launch.at < HC_RUN_TIMEOUT_MS) continue;
-            if (pane) {
-              e.replacement = { terminal: pane.address, created_ms: pane.created_ms, delivery: e.launch.delivery };
-              saveRestartQueue(rows, dir);
-              endedStray = await endStrayRestartLaunch(e, pane, dir).catch(() => false);
+            if (!e.replacement) {
+              const pane = await findRestartLaunch(e.launch.id, e.botId).catch(() => undefined);
+              // The run can still be in flight. Keep its claim until a later sweep can settle it.
+              if (pane === undefined || !pane && Date.now() - e.launch.at < HC_RUN_TIMEOUT_MS) continue;
+              if (pane) {
+                e.replacement = { terminal: pane.address, created_ms: pane.created_ms, delivery: e.launch.delivery };
+                saveRestartQueue(rows, dir);
+              }
+            }
+            if (e.replacement) {
+              endedStray = await endStrayRestartLaunch(e, dir).catch(() => null);
+              // An unreadable pane or failed kill leaves cleanup for the next sweep.
+              if (endedStray === null) continue;
             }
           }
           if (e.replacement) {
@@ -9188,6 +9200,7 @@ async function startQueueWatcher(rows, entry, dir) {
   entry.watcher = null;
   delete entry.watcherCreatedMs;
   entry.invocation = randomUUID();
+  entry.watcherSupportsSelfHandoff = true;
   // The detached watcher may read immediately. Its invocation is durable before hc run.
   saveRestartQueue(rows, dir);
   // env -i: herdr-core's environment does not leak into the watcher. Only these explicit
@@ -9311,9 +9324,14 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
     const i = rows.findIndex((row) => row.project === key && row.botId === bot.id);
     const previous = rows[i];
     if (previous?.launch || previous?.replacement) throw queuedLaunchRefusal(previous);
+    const reuse = previous && sameSeat(previous, key, bot.id, old, core) && (hasEpisode(previous) || opts.handoff);
     const self = opts._selfHandoff;
     const selfFile = self ? handoffPathOf(key, bot.id, ownerHome, true) : null;
     if (self) {
+      // Invocation-bearing watchers can be reused. Older ones read any handoff as a request.
+      if (reuse && !previous.selfHandoff && previous.invocation && !previous.watcherSupportsSelfHandoff) {
+        throw new CliError(`${bot.name}'s queued restart uses an older watcher. Retry --self after that restart finishes.`);
+      }
       const why = await selfRestartHelperRefusal(old.address, bot.id, key, ownerHome);
       if (why) throw new CliError(why);
       saveSelfHandoff(selfFile, self, ownerHome);
@@ -9324,7 +9342,6 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
       ...(opts.handoff ? { handoff: true, contextTokens: opts.contextTokens ?? null, restartAt: opts.restartAt ?? null } : {}),
       ...(recovered || !sameHome(dir, ownerHome) ? { recoveredHome: true } : {}) };
     let e;
-    const reuse = previous && sameSeat(previous, key, bot.id, old, core) && (hasEpisode(previous) || opts.handoff);
     const reusedHandoff = reuse && previous.options?.handoff;
     if (reuse) {
       e = previous;
