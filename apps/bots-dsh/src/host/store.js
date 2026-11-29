@@ -1073,7 +1073,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     }
     return dropped
   }
-  rt.saveCopy = (change, { beforeCommit, afterPublish, afterWrite, durable = false } = {}) => {
+  rt.saveCopy = (change, { beforeCommit, afterPublish, afterWrite, durable = false, fenceUnconfirmed = false } = {}) => {
     const admitted = rt.teamGeneration()
     const copyActivationEpoch = activationEpoch
     if (missingTeamHeld()) return Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`))
@@ -1102,6 +1102,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         durable,
         admitted,
         copyActivationEpoch,
+        fenceUnconfirmed,
         epoch: lockEpoch,
         beforeCommit,
         afterPublish: afterPublish && (current => {
@@ -1131,7 +1132,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     } })
   }
 
-  const save = ({ required = false, durable = false, copy, enableNativeTools, nativeToolsAgent } = {}) => {
+  const save = ({ required = false, durable = false, fenceUnconfirmed = false, copy, enableNativeTools, nativeToolsAgent } = {}) => {
     if (copy !== undefined) return rt.saveCopy(copy.change, { durable, ...copy })
     const admitted = durable ? rt.teamGeneration() : undefined
     if (stopped) return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
@@ -1155,7 +1156,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       const enabled = { ...bot, nativeTools: true, nativeToolsAgent }
       delete enabled.nativeToolsKept
       return { ...state, bots: { ...state.bots, [bot.id]: enabled } }
-    }, { required, durable, admitted })
+    }, { required, durable, admitted, fenceUnconfirmed })
   }
 
   let warnedCredentialSave = false
@@ -1228,7 +1229,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   }
 
   const writeSnapshot = (snapshotOf, {
-    required = false, durable = false, admitted, epoch: copyEpoch, copyActivationEpoch,
+    required = false, durable = false, fenceUnconfirmed = false, admitted, epoch: copyEpoch, copyActivationEpoch,
     beforeCommit, afterPublish, afterWrite, requested = [], backup,
   } = {}) => {
     const run = writing.then(async () => {
@@ -1441,7 +1442,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         }
         return true
       } catch (error) {
-        if (strict && renamed && !confirmed) {
+        if (renamed && ((strict && !confirmed) || (fenceUnconfirmed && unconfirmedState !== undefined))) {
           if (restoreSolverStage) {
             try {
               await restoreSolverStage()
