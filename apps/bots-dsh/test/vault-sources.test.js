@@ -561,3 +561,13 @@ test('the private-Bot file guard protects vault-sources.json even inside an open
   assert.equal(await execute('ordinary-fixture.txt'), true)
   await assert.rejects(execute('vault-sources.json'), /private Bot/)
 })
+
+test('a reading host asks for the name of a saved key instead of refusing a card', async t => {
+  const home = tempHome(t)
+  setTyped(home, [typed(NAME, fresh())])
+  json(join(home, 'state.lock'), { pid: process.ppid, host: hostname(), token: 'fixture-writer' })
+  const h = await start(home, { service: true })
+  assert.ok(h.rt.readOnly())
+  assert.match(await h.ask(), needsName)
+  assert.deepEqual((await h.view()).secretRequests, {})
+})

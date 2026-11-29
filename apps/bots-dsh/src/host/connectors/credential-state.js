@@ -170,6 +170,7 @@ export function connectorState(home, mayCreateKey, vault) {
     let pending = false
     let keyDeferred = false
     let vaultRefused = false
+    let vaultDeferred = false
     const attachment = vault?.attachment()
     const keyIds = new Set([...committed.values()].filter(entry => entry.envelope).map(entry => entry.value.kid))
     const loadKeyForWrite = () => {
@@ -203,7 +204,10 @@ export function connectorState(home, mayCreateKey, vault) {
             if (saved?.hash === digest) {
               if (protectedState) key ??= readConnectorKey(path)
             } else if (saved?.envelope === true || saved?.value !== value) vaultRefused = true
-            else if (protectedState || recovery) pending = true
+            else if (protectedState || recovery) {
+              pending = true
+              vaultDeferred = true
+            }
           } else {
             loadKeyForWrite()
             const matchesTeamKey = keyIds.size === 0 || (keyIds.size === 1 && keyIds.has(key.kid))
@@ -238,7 +242,7 @@ export function connectorState(home, mayCreateKey, vault) {
         }
       }
     }
-    return { bytes: JSON.stringify(copy), encrypted, refused, pending, keyDeferred, vaultRefused,
+    return { bytes: JSON.stringify(copy), encrypted, refused, pending, keyDeferred, vaultRefused, vaultDeferred,
       format: copy.version,
       checkVault: usedKey && vault !== undefined ? () => vault.require(attachment) : undefined,
       keyIsCurrent: () => {

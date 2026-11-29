@@ -900,7 +900,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
           await writeFile(aside, snapshot.bytes, { mode: 0o600, flag: 'wx' })
           warn('ds-bot: %s changed while no host held the team; it is adopted and this host\'s state is kept as %s', statePath, aside)
         } catch (error) {
-          if (!refused && (snapshot.encrypted || snapshot.pending || snapshot.refused)) {
+          if ((!refused || snapshot.vaultDeferred) && (snapshot.encrypted || snapshot.pending || snapshot.refused)) {
             recoveryPending = true
             warn('ds-bot: keeping the current Bot team open until its recovery copy can be saved: %s', error)
             throw error

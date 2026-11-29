@@ -1939,6 +1939,7 @@ export function install(rt) {
     }).map(entry => entry.name))
     if (finished.size === 0) return base
     const remaining = legacy.entries.filter(entry => !finished.has(entry?.name))
+    if (rt.sidecarWritable?.({ predecessor: true }) === false) return base
     if (remaining.length !== legacy.entries.length) await clearLegacy(base, remaining, check)
 
     const cleanedStamp = typedFileStamp()
@@ -1981,7 +1982,8 @@ export function install(rt) {
       // retired after publication, the next attachment can finish housekeeping.
       if (!attachment.signal.aborted) {
         base = await recoverLegacyDeletes(base)
-        if (legacyDeletes(base.journal).some(entry => names.has(entry.name))) throw secretsChanged()
+        if (legacyDeletes(base.journal).some(entry => names.has(entry.name))
+          && rt.sidecarWritable?.({ predecessor: true }) !== false) throw secretsChanged()
       }
       cancelStoredCards(names)
       for (const key of local) restrictedLocally.delete(key)
@@ -3104,7 +3106,11 @@ export function install(rt) {
       const attachment = vaultAttachment
       if (attachment === undefined) return namedRefusal(name, await vaultState())
       const initialReadOnly = rt.readOnly()
-      if (initialReadOnly !== undefined) return `No card can be shown now. ${initialReadOnly}`
+      if (initialReadOnly !== undefined) {
+        refreshSecrets()
+        if (sourcesBroken || hasStored(name) || sources.has(name)) return askForName
+        return `No card can be shown now. ${initialReadOnly}`
+      }
       const current = callFence(exec, attachment)
       await loadSecrets()
       if (!current()) return namedRefusal(name, await vaultState())

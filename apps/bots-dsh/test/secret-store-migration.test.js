@@ -601,3 +601,75 @@ for (const backend of ['file', 'keychain']) test('mixed team import strips provi
   assert.deepEqual(copied.map(row => digest(rows.get(row.name).value)), copied.map(row => digest(row.value)))
   assert.equal(fs.readFileSync(join(from, STORE_FILE)).equals(sourceBytes), true)
 })
+
+test('a key deleted during a held update trial is acknowledged and leaves the legacy file until the update commits', async t => {
+  const home = homes(t)
+  const legacyPath = join(home, 'secrets.json')
+  const otherValue = canary()
+  const legacy = Buffer.from(JSON.stringify({ version: 1, secrets: [
+    { name: 'LEGACY_KEY', value: canary(), scope: [], createdAt: 1, updatedAt: 1 },
+    { name: 'OTHER_KEY', value: otherValue, scope: [], createdAt: 1, updatedAt: 1 },
+  ] }))
+  fs.writeFileSync(join(home, 'state.json'), importRoster)
+  fs.writeFileSync(legacyPath, legacy)
+  const ctx = fakeContext({ services: { secretSources: {} } })
+  const rt = createRuntime(ctx, { home, github: false })
+  let proof = 'held'
+  rt.stateWriteProof = () => proof
+  t.after(() => { rt.dispose(); return ctx.dispose() })
+  await rt.load()
+  await rt.loadSecrets()
+  await delay(200)
+  assert.equal(await rt.secretEndpoint('secret-delete', { name: 'LEGACY_KEY' }), true)
+  assert.equal(rt.secretValue('LEGACY_KEY'), undefined)
+  assert.deepEqual(fs.readFileSync(legacyPath), legacy)
+
+  proof = 'steady'
+  await rt.committedUpdate()
+  for (let attempt = 0; attempt < 100 && fs.existsSync(legacyPath); attempt++) await delay(10)
+  assert.equal(fs.existsSync(legacyPath), false)
+  const store = writable(home)
+  const rows = store.view(store.snapshot()).rows
+  assert.equal(rows.get('OTHER_KEY')?.value, otherValue)
+  assert.equal(rows.has('LEGACY_KEY'), false)
+})
+
+test('an import deferred by a held start promotes its staged secrets on the next refresh', async t => {
+  const root = homes(t)
+  const from = join(root, 'from')
+  const destination = join(root, 'destination')
+  fs.mkdirSync(from)
+  fs.writeFileSync(join(from, 'state.json'), importRoster)
+  const source = writable(from)
+  const value = canary()
+  await source.save(source.snapshot(), map([typed(value)]))
+  const originalRun = process.env.AUTOMAGIK_SUPERVISOR_RUN
+  const restoreRun = () => {
+    if (originalRun === undefined) delete process.env.AUTOMAGIK_SUPERVISOR_RUN
+    else process.env.AUTOMAGIK_SUPERVISOR_RUN = originalRun
+  }
+  t.after(restoreRun)
+  process.env.AUTOMAGIK_SUPERVISOR_RUN = 'fixture-run'
+  const ctx = fakeContext({ services: { secretSources: {} } })
+  let rt
+  try { rt = createRuntime(ctx, { home: destination, importHome: from, github: false }) }
+  finally { restoreRun() }
+  let proof = 'held'
+  rt.stateWriteProof = () => proof
+  t.after(() => { rt.dispose(); return ctx.dispose() })
+  await rt.load()
+  // Let startup maintenance observe the empty destination before committing.
+  await delay(0)
+  const statePath = join(destination, 'state.json')
+  const stage = join(destination, STORE_IMPORT)
+  assert.equal(fs.existsSync(statePath), false)
+  assert.equal(fs.existsSync(join(destination, STORE_FILE)), false)
+
+  proof = 'steady'
+  await rt.refresh()
+  for (let attempt = 0; attempt < 100 && fs.existsSync(stage); attempt++) await delay(10)
+  assert.deepEqual(fs.readFileSync(statePath), importRoster)
+  assert.equal(fs.existsSync(stage), false)
+  const store = writable(destination)
+  assert.equal(store.view(store.snapshot()).rows.get(name)?.value, value)
+})

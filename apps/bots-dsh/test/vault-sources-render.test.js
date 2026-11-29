@@ -33,12 +33,13 @@ runInNewContext(outputFiles[0].text, {
 })
 const { SecretsPage } = module.exports
 
-function fixture({ rows, secrets = [], broken = false }) {
+function fixture({ rows, secrets = [], broken = false, present = undefined }) {
   const calls = []
   const states = new Map()
   const Section = ({ title, children }) => react.createElement('section', {}, title, ...children)
   const props = {
-    roster: { byId: {}, bots: [], secrets, secretSources: { rows, broken } },
+    roster: { byId: {}, bots: [], secrets, secretSources: { rows, broken },
+      ...(present === undefined ? {} : { secretSourcesPresent: present, vaultInstalled: true }) },
     Section,
     actions: {
       secretSourceClear: name => { calls.push(['clear', name]); return Promise.resolve() },
@@ -106,7 +107,7 @@ test('a dual source shows both recovery actions with a stale or duplicated typed
 })
 
 test('with Vault on, a mapped-only row shows its source and confirms removal', async () => {
-  const h = fixture({ rows: [source] })
+  const h = fixture({ rows: [source], present: true })
   const shown = text(h.render())
   assert.match(shown, /FIXTURE_KEYVault purposeFrom a vault/)
   assert.doesNotMatch(shown, /Unavailable/)
