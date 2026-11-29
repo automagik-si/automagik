@@ -5,7 +5,7 @@ import { BotMark, RoomAvatar } from './mark.js'
 import { speechApi, useDictation } from './composer.js'
 import { Shimmer } from './cells.js'
 import { useEscape, usePaneLeft } from './overlay-hooks.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
 import { speakWith } from './voice-settings.js'
 import { spokenLanguage, useRolePlayback } from './role-playback.js'
 import { openCapture, preparationStep, speechCatalog, transcribeWave, turnDetector } from './speech.js'
@@ -123,10 +123,16 @@ export function VoiceMode({ sessionId, roster, actions, useSessions, useSessionS
   }
   useEscape(close)
   const submit = (text) => {
+    const own = turn.current
     setHeard(text)
     setPhase('thinking')
     waiting.current = reply.current.split('|')[0]
-    void actions.send(sessionId, text.trim(), roleSpeech.paneId()).catch(() => setPhase('listening'))
+    void actions.send(sessionId, text.trim(), roleSpeech.paneId()).catch((error) => {
+      waiting.current = null
+      if (turn.current !== own) return
+      setNote(hostText(error?.message ?? String(error)) || t("Couldn't send that"))
+      setPhase('listening')
+    })
   }
   const dictation = useDictation((text, final) => {
     setHeard(text)

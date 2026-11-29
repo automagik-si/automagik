@@ -11,25 +11,35 @@ const POLL_MS = 30_000
 
 // One view for every surface that shows tasks; each asks again when it mounts.
 let shared = null
+let sharedError = null
 const listeners = new Set()
 function publish(view) {
   shared = view
-  for (const listener of listeners) listener(view)
+  sharedError = null
+  for (const listener of listeners) listener({ view: shared, error: sharedError })
 }
-export function useSchedules(actions) {
-  const [view, setView] = useState(shared)
+function publishError(error) {
+  sharedError = error
+  for (const listener of listeners) listener({ view: shared, error: sharedError })
+}
+function useSchedulesState(actions) {
+  const [state, setState] = useState(() => ({ view: shared, error: sharedError }))
+  const [tick, setTick] = useState(0)
   useEffect(() => {
-    listeners.add(setView)
+    listeners.add(setState)
     let stopped = false
     let timer
-    const load = () => actions.schedules?.()
+    const load = () => Promise.resolve(actions.schedules?.())
       .then((next) => { if (!stopped) publish(next) })
-      .catch(() => {})
+      .catch((failure) => { if (!stopped) publishError(hostText(failure?.message ?? String(failure))) })
       .finally(() => { if (!stopped) timer = setTimeout(load, POLL_MS) })
-    load()
-    return () => { stopped = true; clearTimeout(timer); listeners.delete(setView) }
-  }, [])
-  return view
+    void load()
+    return () => { stopped = true; clearTimeout(timer); listeners.delete(setState) }
+  }, [tick])
+  return { ...state, retry: () => setTick(count => count + 1) }
+}
+export function useSchedules(actions) {
+  return useSchedulesState(actions).view
 }
 
 const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -84,6 +94,7 @@ function TaskRow({ task, actions, onView, showBot, roster }) {
   const [confirming, setConfirming] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
   useEffect(() => {
     if (!confirming) return undefined
     const timer = setTimeout(() => setConfirming(false), 3000)
@@ -92,20 +103,27 @@ function TaskRow({ task, actions, onView, showBot, roster }) {
   const remove = () => {
     if (!confirming) { setConfirming(true); return }
     setBusy(true)
-    void actions.scheduleDelete(task.sessionId, task.id).then(onView, () => setBusy(false))
+    setError('')
+    void actions.scheduleDelete(task.sessionId, task.id).then(onView, (failure) => {
+      setError(hostText(failure?.message ?? String(failure)))
+      setConfirming(false)
+      setBusy(false)
+    })
   }
   const room = task.roomId ? roster.roomsById[task.roomId] : undefined
-  return h('div', { className: 'bt-set-row bt-task', 'data-done': task.status === 'active' ? undefined : '', 'data-busy': busy || undefined },
-    showBot ? h(BotAvatar, { bot: roster.byId[task.botId], size: 28, badge: false, live: false }) : null,
-    h('button', { type: 'button', className: 'bt-set-copy bt-task-copy', 'aria-expanded': expanded || undefined, onClick: () => setExpanded(open => !open) },
-      h('span', { className: 'bt-task-title' }, task.title),
-      h('span', { className: 'bt-set-hint' }, [timingText(task), room ? t('in {name}', { name: room.name }) : ''].filter(Boolean).join(' · ')),
-      task.prompt && task.prompt !== task.title ? h('span', { className: 'bt-task-prompt', 'data-open': expanded || undefined }, task.prompt) : null),
-    h('span', { className: 'bt-task-next', 'data-state': task.state === 'overdue' ? 'overdue' : undefined }, nextText(task)),
-    h('button', {
-      type: 'button', className: 'bt-mini bt-task-remove', 'data-confirm': confirming || undefined, disabled: busy,
-      'aria-label': confirming ? t('Click again to delete') : t('Delete task'), title: confirming ? undefined : t('Delete task'), onClick: remove,
-    }, confirming ? t('Delete') : h(TrashIcon)))
+  return h(Fragment, null,
+    h('div', { className: 'bt-set-row bt-task', 'data-done': task.status === 'active' ? undefined : '', 'data-busy': busy || undefined },
+      showBot ? h(BotAvatar, { bot: roster.byId[task.botId], size: 28, badge: false, live: false }) : null,
+      h('button', { type: 'button', className: 'bt-set-copy bt-task-copy', 'aria-expanded': expanded || undefined, onClick: () => setExpanded(open => !open) },
+        h('span', { className: 'bt-task-title' }, task.title),
+        h('span', { className: 'bt-set-hint' }, [timingText(task), room ? t('in {name}', { name: room.name }) : ''].filter(Boolean).join(' · ')),
+        task.prompt && task.prompt !== task.title ? h('span', { className: 'bt-task-prompt', 'data-open': expanded || undefined }, task.prompt) : null),
+      h('span', { className: 'bt-task-next', 'data-state': task.state === 'overdue' ? 'overdue' : undefined }, nextText(task)),
+      h('button', {
+        type: 'button', className: 'bt-mini bt-task-remove', 'data-confirm': confirming || undefined, disabled: busy,
+        'aria-label': confirming ? t('Click again to delete') : t('Delete task'), title: confirming ? undefined : t('Delete task'), onClick: remove,
+      }, confirming ? t('Delete') : h(TrashIcon))),
+    error ? h('div', { className: 'bt-set-row', role: 'alert' }, h('span', { className: 'bt-danger bt-set-hint' }, error)) : null)
 }
 
 const pad = number => String(number).padStart(2, '0')
@@ -191,9 +209,15 @@ function AutomationOff({ actions }) {
 // `bot:<id>`/`room:<id>` form asks for just that owner's tasks, which is how a
 // Bot's own view gets here.
 export function SchedulesPage({ roster, actions, start }) {
-  const view = useSchedules(actions)
+  const { view, error, retry } = useSchedulesState(actions)
   const owner = start?.startsWith('bot:') ? start.slice(4) : start?.startsWith('room:') ? start.slice(5) : null
   const [adding, setAdding] = useState(Boolean(start) && owner === null)
+  if (view === null && error) {
+    return h('div', { className: 'bt-set-card' },
+      h('div', { className: 'bt-set-row bt-bs-row', role: 'alert' },
+        h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-danger bt-set-hint' }, error)),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Try again'))))
+  }
   if (view === null) return h('div', { className: 'bt-set-hint' }, t('Loading…'))
   if (!view.available) return h(AutomationOff, { actions })
   const shown = next => { publish(next); setAdding(false) }
@@ -202,6 +226,10 @@ export function SchedulesPage({ roster, actions, start }) {
     ...roster.rooms.map(room => [room.id, h(RoomAvatar, { room, roster, size: 18 }), room.name, view.tasks.filter(task => task.botId === undefined && task.roomId === room.id)]),
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner))
   return [
+    error ? h('div', { key: 'error', className: 'bt-set-card' },
+      h('div', { className: 'bt-set-row bt-bs-row', role: 'alert' },
+        h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-danger bt-set-hint' }, error)),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Try again')))) : null,
     adding
       ? h(TaskForm, { key: 'form', roster, actions, start: owner ?? start, onDone: shown, onCancel: () => setAdding(false) })
       : h('div', { key: 'add', className: 'bt-actions' },
@@ -217,12 +245,23 @@ export function SchedulesPage({ roster, actions, start }) {
 
 // A Bot's tasks in its settings form, with the way to add one.
 export function BotSchedules({ bot, roster, actions }) {
-  const view = useSchedules(actions)
+  const { view, error, retry } = useSchedulesState(actions)
+  if (view === null && error) {
+    return h('section', { className: 'bt-set-section' },
+      h('h3', null, t('Scheduled tasks')),
+      h('div', { className: 'bt-set-card' },
+        h('div', { className: 'bt-set-row bt-bs-row', role: 'alert' },
+          h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-danger bt-set-hint' }, error)),
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Try again')))))
+  }
   if (view === null) return null
   const tasks = view.available ? view.tasks.filter(task => task.botId === bot.id) : []
   return h('section', { className: 'bt-set-section' },
     h('h3', null, t('Scheduled tasks')),
     h('div', { className: 'bt-set-card' },
+      error ? h('div', { className: 'bt-set-row bt-bs-row', role: 'alert' },
+        h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-danger bt-set-hint' }, error)),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Try again'))) : null,
       !view.available
         ? h('div', { className: 'bt-set-row bt-bs-row' },
             h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-set-hint' }, t('Switch on Automation tasks on the Plugins page in Harness settings.'))),
@@ -235,10 +274,16 @@ export function BotSchedules({ bot, roster, actions }) {
 
 // The details panel's line: the Bot's next tasks, or how to add one.
 export function ScheduleSummary({ bot, actions }) {
-  const view = useSchedules(actions)
+  const { view, error } = useSchedulesState(actions)
+  if (view === null && error) {
+    return h('div', null,
+      h('div', { className: 'bt-section-title' }, t('Scheduled tasks')),
+      h('div', { className: 'bt-danger bt-set-hint', role: 'alert' }, error))
+  }
   const tasks = view?.available ? view.tasks.filter(task => task.botId === bot.id && task.status === 'active') : []
   return h('div', null,
     h('div', { className: 'bt-section-title' }, tasks.length === 0 ? t('Scheduled tasks') : t('Scheduled tasks · {count}', { count: tasks.length })),
+    error ? h('div', { className: 'bt-danger bt-set-hint', role: 'alert' }, error) : null,
     tasks.length === 0
       ? h('button', { type: 'button', className: 'bt-more', onClick: () => actions.openSettings('schedules', bot.id) }, view?.available === false ? t('Switch on Automation tasks on the Plugins page in Harness settings.') : t('No scheduled tasks yet. Add one'))
       : h('div', { className: 'bt-task-list' }, tasks.slice(0, 3).map(task => h('button', { key: task.id, type: 'button', className: 'bt-task-line', onClick: () => actions.openSettings('schedules', `bot:${bot.id}`) },

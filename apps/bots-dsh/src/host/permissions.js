@@ -279,6 +279,14 @@ export function install(rt) {
     return withGrantHold(rt, { sessionIds: [sessionId] },
       () => grantPermissionState(sessionId, session),
       () => applyPermissionHeld(bot, sessionId, room, session, options))
+      .catch((error) => {
+        if (error?.autoClosed !== true && !options?.start) {
+          const targetRoom = room === undefined ? roomOfSession(sessionId) : room
+          const level = targetRoom?.permission ?? bot?.permission
+          if (level && offers(level) && !unapplied.has(sessionId)) mark(sessionId, level)
+        }
+        throw error
+      })
   }
 
   async function applyPermissionHeld(

@@ -26,7 +26,7 @@ export function readPage(limits) {
   const ROLES = { a: 'link', button: 'button', select: 'select', textarea: 'textbox', summary: 'button' }
   const INPUT_ROLES = { checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button', reset: 'button', image: 'button', search: 'searchbox', range: 'slider', file: 'button', color: 'button' }
   const NO_VALUE_TYPES = new Set(['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'color'])
-  const SECRET_HINT = /(^|[-_\s])(cvv|cvc|csc|cc-?(num|number|csc|exp)|card-?(num|number)|otp|one-?time-?code|pin)([-_\s]|$)/i
+  const SECRET_HINT = /(^|[-_\s])(cvv|cvc|csc|cc-?(num|number|csc|exp)|card-?(num|number)|otp|one-?time-?code|pin|password|passcode|secret|token|ssn)([-_\s]|$)/i
   const BLOCK_DISPLAY = /^(block|flex|grid|list-item|table|flow-root|table-caption|table-row-group|table-header-group|table-footer-group|table-row|-webkit-box)$/
   const INLINE_BLOCK = /^(inline-block|inline-flex|inline-grid|inline-table|table-cell|-webkit-inline-box)$/
   const SEMANTIC = /^(ul|ol|table|pre|blockquote|h[1-6]|code|details)$/
@@ -34,12 +34,14 @@ export function readPage(limits) {
   const items = []
   const stash = []
   const stats = { nodes: 0, frames: 0 }
+  const cuts = []
+  const cut = (reason) => { if (!cuts.includes(reason)) cuts.push(reason) }
   let chars = 0
   let stop = ''
 
   const collapse = value => String(value || '').replace(/\s+/g, ' ').trim()
   const isSecret = (el) => {
-    if (el.localName !== 'input' && el.localName !== 'textarea') return false
+    if (el.localName !== 'input' && el.localName !== 'textarea' && el.localName !== 'select') return false
     const auto = String(el.getAttribute('autocomplete') || '').toLowerCase()
     return el.type === 'password' || /(^|\s)(cc-|one-time-code)/.test(auto) || SECRET_HINT.test(`${el.getAttribute('name') || ''} ${el.id || ''}`)
   }
@@ -86,12 +88,16 @@ export function readPage(limits) {
   }
   // Numbered before its content is walked, so a control inside a link gets the next number.
   const itemFor = (el, style) => {
-    if (items.length >= limits.items || style.visibility !== 'visible' || !el.matches(ITEM) || !sized(el)) return null
+    if (style.visibility !== 'visible' || !el.matches(ITEM) || !sized(el)) return null
+    if (items.length >= limits.items) {
+      cut(`more than ${limits.items} controls`)
+      return null
+    }
     const item = { role: roleOf(el) }
     const secret = isSecret(el)
     if (el.href) item.href = String(el.href)
     if ((el.localName === 'input' || el.localName === 'textarea') && !secret && !NO_VALUE_TYPES.has(el.type) && el.value) item.value = String(el.value).slice(0, 120)
-    if (el.localName === 'select' && el.selectedOptions?.length) item.value = collapse([...el.selectedOptions].map(option => option.label || option.text).join(', ')).slice(0, 120)
+    if (el.localName === 'select' && !secret && el.selectedOptions?.length) item.value = collapse([...el.selectedOptions].map(option => option.label || option.text).join(', ')).slice(0, 120)
     if (el.checked) item.checked = true
     if (el.disabled) item.disabled = true
     items.push(item)
@@ -181,11 +187,14 @@ export function readPage(limits) {
       width = Math.max(width, line.length)
       grid.push(line)
     }
+    const droppedCols = width - limits.tableCols
+    if (droppedCols > 0) cut(`tables with more than ${limits.tableCols} columns`)
     width = Math.min(width, limits.tableCols)
     if (grid.length === 0 || width === 0) return caption ? `\n\n${caption}\n\n` : ''
     const format = cells => `| ${Array.from({ length: width }, (_, index) => cells[index] ?? '').join(' | ')} |`
     const out = [format(grid[0]), `|${' --- |'.repeat(width)}`, ...grid.slice(1).map(format)]
     if (rows.length > limits.tableRows + 1) out.push(`… (table cut: ${rows.length - limits.tableRows - 1} more rows)`)
+    if (droppedCols > 0) out.push(`… (table cut: ${droppedCols} more columns)`)
     return `${caption ? `\n\nTable: ${caption}` : ''}${keep(out.join('\n'))}`
   }
 
@@ -224,7 +233,11 @@ export function readPage(limits) {
     if (node.nodeType !== 1) return ''
     const el = node
     const tag = el.localName
-    if (SKIP.has(tag) || ctx.depth > limits.depth || over()) return ''
+    if (SKIP.has(tag) || over()) return ''
+    if (ctx.depth > limits.depth) {
+      cut(`deeper than ${limits.depth} levels`)
+      return ''
+    }
     const style = styleOf(el)
     const display = style.display
     if (display === 'none' || style.contentVisibility === 'hidden') return ''
@@ -325,7 +338,8 @@ export function readPage(limits) {
     items,
     stats: { ...stats, ms: Math.round(performance.now() - started) },
   }
-  if (stop) page.truncated = stop
+  const truncated = [stop, ...cuts].filter(Boolean).join('; ')
+  if (truncated) page.truncated = truncated
   return page
 }
 

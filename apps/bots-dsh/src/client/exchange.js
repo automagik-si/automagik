@@ -6,12 +6,13 @@ import { Bubbles } from './cells.js'
 import { stripLongNote } from './fold.js'
 import { useEscape, usePaneLeft } from './overlay-hooks.js'
 import { layoutOf } from './themes.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
 
 const SHEET_EXIT_MS = 220
 
 export function ExchangeDialog({ pair, roster, actions }) {
   const [entries, setEntries] = useState(null)
+  const [error, setError] = useState(null)
   const [leavingPair, setLeavingPair] = useState(null)
   const exitTimer = useRef(undefined)
   const log = useRef(null)
@@ -37,12 +38,19 @@ export function ExchangeDialog({ pair, roster, actions }) {
     let seen = null
     atEnd.current = true
     setEntries(null)
+    setError(null)
     const load = async () => {
-      const result = await actions.exchange(pair[0], pair[1])
-      if (stop) return
-      const key = JSON.stringify(result ?? [])
-      if (key !== seen) { seen = key; setEntries(result ?? []) }
-      timer = setTimeout(load, document.hidden ? 8000 : 2000)
+      try {
+        const result = await actions.exchange(pair[0], pair[1])
+        if (stop) return
+        setError(null)
+        const key = JSON.stringify(result ?? [])
+        if (key !== seen) { seen = key; setEntries(result ?? []) }
+      } catch (failure) {
+        if (stop) return
+        setError(hostText(failure?.message ?? String(failure)))
+      }
+      if (!stop) timer = setTimeout(load, document.hidden ? 8000 : 2000)
     }
     void load()
     return () => { stop = true; clearTimeout(timer) }
@@ -62,8 +70,9 @@ export function ExchangeDialog({ pair, roster, actions }) {
         const node = event.currentTarget
         atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight < 2
       } },
-        entries === null ? h('div', { className: 'bt-hint' }, t('Loading…'))
-          : entries.length === 0 ? h('div', { className: 'bt-hint' }, t('No messages yet'))
+        error ? h('div', { className: 'bt-hint bt-danger', role: 'alert' }, error) : null,
+        entries === null ? (error ? null : h('div', { className: 'bt-hint' }, t('Loading…')))
+          : entries.length === 0 ? (error ? null : h('div', { className: 'bt-hint' }, t('No messages yet')))
             : entries.map((entry) => {
               const live = roster.byId[entry.from]
               const bot = live ?? { id: entry.from, name: t('You'), color: 'gray' }

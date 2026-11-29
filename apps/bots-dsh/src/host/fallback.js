@@ -135,7 +135,9 @@ export function install(rt) {
     const events = session?.snapshotEvents?.()
     return events?.[newestSelection(events)]?.seq
   }
-  const savedModel = sessionId => rt.botOf?.(rt.selfOf?.(sessionId))?.model
+  const isTeamSession = id => id !== undefined && (rt.isBotSession?.(id) === true || rt.state?.tasks?.[id] !== undefined)
+  const sessionOwner = id => rt.botOf?.(rt.selfOf?.(id) ?? rt.state?.tasks?.[id]?.from)
+  const savedModel = sessionId => sessionOwner(sessionId)?.model
   const hasLiveReturn = sessionId => armed.has(sessionId)
     || Array.from(restore.values()).some(entry => entry.agent.session?.id === sessionId)
     || Array.from(waking.values()).some(entry => entry.agent.session?.id === sessionId)
@@ -144,7 +146,7 @@ export function install(rt) {
     const session = agent.session
     const sessionId = session?.id
     for (let round = 0; round < 3; round++) {
-      if (!rt.isBotSession(sessionId) || hasLiveReturn(sessionId)) return
+      if (!isTeamSession(sessionId) || hasLiveReturn(sessionId)) return
       if (agent.status === 'running') {
         if (typeof agent.whenIdle !== 'function') return
         await agent.whenIdle()
@@ -169,7 +171,7 @@ export function install(rt) {
   rt.resumeFallbackWayBacks = async () => {
     await rt.load()
     const agents = ctx.get?.('agents')?.list?.() ?? []
-    await Promise.all(agents.filter(agent => rt.isBotSession(agent.session?.id)).map(resumeFallbackWayBack))
+    await Promise.all(agents.filter(agent => isTeamSession(agent.session?.id)).map(resumeFallbackWayBack))
   }
 
   const fallbackRoute = async noCommands => splitRef(config.fallbackModel ?? await rt.defaultModel({ noCommands }))
@@ -191,8 +193,8 @@ export function install(rt) {
     // The outgoing agent's handoff note before an agent switch is never answered by another
     // model: no summary is the rule then (parts.js).
     if (rt.handoffNoteTurn?.(agent.session?.id ?? agent.id)) return decided
-    if (!rt.isBotSession(agent.id)) return decided
     const failedIn = agent.session?.id ?? agent.id
+    if (!isTeamSession(agent.id) && !isTeamSession(failedIn)) return decided
     if (goesBack(failedIn, failure)) return decided
     const failed = agent.session.requestHeader?.()?.config
     if (failed === undefined) return decided
@@ -207,7 +209,7 @@ export function install(rt) {
     // It is the Bot's saved model that says it is on that CLI, not only the route that failed:
     // a Session left on a CLI its Bot was moved off (a selection there that failed) is not one
     // the person keeps on it, so it falls back as before. So does one whose Bot is not known.
-    const owner = rt.botOf?.(rt.selfOf?.(failedIn))
+    const owner = sessionOwner(failedIn)
     const saved = typeof owner?.model === 'string' ? splitRef(owner.model).provider : undefined
     if (leavesCli(failed, fallback) && saved === failed.provider && rt.sessionWide?.(failedIn, agent.session) === true) {
       rt.warn(
@@ -259,7 +261,7 @@ export function install(rt) {
     if (sessionId !== undefined && typeof turn === 'number') armed.set(sessionId, turn)
     rt.warn(
       'ds-bot: %s failed on %s (%s); the next turn continues on %s',
-      rt.botOf?.(agent.id)?.name ?? agent.id, label(failed), failure.code, label(fallback),
+      owner?.name ?? rt.botOf?.(agent.id)?.name ?? agent.id, label(failed), failure.code, label(fallback),
     )
     wake(agent, fallbackNotice(failed, fallback, failure), fallback, turn, noCommands)
     return decided
