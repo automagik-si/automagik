@@ -601,9 +601,7 @@ test('tool results and model requests lose the values', async (t) => {
   t.after(bench.stop)
   const value = fresh()
   await bench.call('secret-set', { name: 'DEMO_TOKEN', value })
-  // The team tools' listener (working_directory) registers first; the schedule list's
-  // registers after this one.
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolResult')
   const ok = await execute({}, async () => ({ isError: false, value: { kind: 'foreground', stdout: { text: `${value}\n`, truncated: false } }, content: [{ type: 'text', text: value }], meta: { stdout: value } }))
   assert.equal(ok.isError, false)
   assert.deepEqual(ok.value, { kind: 'foreground', stdout: { text: '[secret:DEMO_TOKEN]\n', truncated: false } })
@@ -745,7 +743,7 @@ test('whole tool results preserve fields and redact auxiliary values on success 
   t.after(bench.stop)
   const value = fresh()
   await bench.call('secret-set', { name: 'DEMO_TOKEN', value })
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolResult')
   for (const isError of [false, true]) {
     for (const primary of ['clean', value]) {
       const result = {
@@ -1375,7 +1373,7 @@ test('cut pieces and Error details are redacted through the real tool-result hoo
   const filler = '\n' + 'z'.repeat(64000 - Buffer.byteLength(piece) - 1)
   const rendered = `[stderr]\n${dshTail('discard'.repeat(10000) + value + filler)}\n[output truncated; full output: /tmp/x]`
   const original = { isError: true, error: new Error(value, { cause: new Error(value) }), content: [{ type: 'text', text: rendered }] }
-  const execute = bench.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolResult')
   const result = await execute({}, async () => original)
   assert.equal(result.content[0].text, `[stderr]\n[secret:CUT]${filler}\n[output truncated; full output: /tmp/x]`)
   assert.ok(result.error instanceof Error)
