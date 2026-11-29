@@ -517,6 +517,7 @@ const implementation = {
       servers: (params.mcpServers ?? []).map(server => server.name),
     })
     const session = newSession(sessionId, params.cwd)
+    session.systemPrompt = params.systemPrompt?.content.map(block => block.text).join('\n')
     const registryMode = process.env.FAKE_ACP_AGY_REGISTRY
     if (registryMode) {
       session.listed = new Map()
@@ -622,6 +623,16 @@ const implementation = {
     if (FAST_ID !== undefined) trace({ event: 'prompt-speed', sessionId, model: session.model, fast: session.fast === true && fastOffered(session) })
     const update = u => conn.sessionUpdate({ sessionId, update: u })
     keep(sessionId, session)
+    const namedKey = /^fixture named key ([A-Z][A-Z0-9_]+)$/.exec(current)
+    if (namedKey) {
+      // Act on the fixed refusal supplied by the host, with no fixture-side translation.
+      const instruction = [session.systemPrompt, ...prompt.map(block => block.text)].filter(Boolean).join('\n')
+      const line = instruction.split('\n').find(line => line.includes('{NAME}:'))
+      await update({ sessionUpdate: 'agent_message_chunk', content: {
+        type: 'text', text: line?.replace('{NAME}', namedKey[1]) ?? 'Fixture did not receive a named-key refusal.',
+      } })
+      return { stopReason: 'end_turn' }
+    }
     // The agent turns its own speed on or off (a `/fast` typed in its own terminal) and says so.
     const selfFast = /\bself-fast (on|off)\b/.exec(current)
     if (FAST_ID !== undefined && selfFast !== null) {
@@ -1092,6 +1103,24 @@ const implementation = {
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ` MCP permission: ${outcome}.` } })
       return { stopReason: 'end_turn' }
     }
+    const ompKey = /^omp-key(-without-id)? (\{.*\})$/m.exec(current)
+    if (ompKey !== null) {
+      const name = 'use_secret'
+      const toolCallId = `omp-key-${session.turns}`
+      const connection = session.mcp.get('dsh')
+      let text = 'the bridge is not connected'
+      if (connection !== undefined) {
+        await update({ sessionUpdate: 'tool_call', toolCallId, name: 'mcp__dsh_use_secret', title: 'Use named key', kind: 'execute', status: 'in_progress' })
+        const answer = await connection.request('tools/call', {
+          name, arguments: JSON.parse(ompKey[2]), ...(ompKey[1] === undefined && { _meta: { callId: toolCallId } }),
+        })
+        trace({ event: 'mcp-key-result', sessionId, answer })
+        text = (answer.content ?? []).map(block => block.text ?? '').join('\n')
+        await update({ sessionUpdate: 'tool_call_update', toolCallId, status: answer.isError ? 'failed' : 'completed' })
+      }
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+      return { stopReason: 'end_turn' }
+    }
     const history = /^history-lookup omp (\S+)/m.exec(current)
     if (history !== null) {
       const name = 'read_own_chat'
@@ -1223,11 +1252,13 @@ const implementation = {
           const history = agyBridge && name === 'read_own_chat'
           // Skills on the combined history bridge still need the verified ACP binding.
           const combinedSkill = agyBridge && server !== 'dsh' && name === 'load_skill'
+          const namedKey = name === 'use_secret'
           const answer = await connection.request('tools/call', {
             name, arguments: args,
-            ...((history || combinedSkill) && style === 'agy-bridge' && { _meta: { callId: toolCallId } }),
+            ...((history || combinedSkill || namedKey) && style === 'agy-bridge' && { _meta: { callId: toolCallId } }),
           })
           if (history) trace({ event: 'mcp-history-result', sessionId, toolCallId, answer })
+          if (namedKey) trace({ event: 'mcp-key-result', sessionId, answer })
           text = (answer.content ?? []).map(block => block.text ?? '').join('\n') || '(no text)'
         } catch (error) {
           text = `bridge failed: ${error?.message ?? error}`
