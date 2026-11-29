@@ -3,10 +3,13 @@
 // MCP client are DSH's own from the pinned harness; the MCP server is a real stdio process.
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setImmediate as immediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionStore } from '@deepseek-ai/dsh-session'
@@ -17,7 +20,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-executor-native'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { createRuntime } from '../index.js'
-import { copySourceId, createSecretStore } from '../src/host/secret-store.js'
+import { copySourceId, createSecretStore, STORE_FILE } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 import { verifiedSecretInput } from './fixtures/verified-secret-input.mjs'
 
@@ -277,6 +280,52 @@ test('a Session mount follows its Session to a new Agent and ends when the Sessi
   assert.equal(savedSecret(env.home, 'PERSON_KEY').session, undefined)
 })
 
+test('a Session can bind its existing key throughout a Settings secret save', async (t) => {
+  const home = makeHome([secret('PERSON_KEY', KEY, [])])
+  const { rt } = await setup(t, { home })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await rt.deleteSecretIfUnchanged('OTHER_KEY', '')
+  const { teamTag, storeId, storeRev } = rt.secretStoreView()
+
+  // Keep the post-rename cleanup pending until a binding has started in that window.
+  const tempPrefix = `${join(home, STORE_FILE)}.`
+  const { promise: cleanupAllowed, resolve: allowCleanup } = Promise.withResolvers()
+  let cleaningStore = false
+  const unlink = fsPromises.unlink
+  const cleanup = t.mock.method(fsPromises, 'unlink', async file => {
+    if (typeof file === 'string' && file.startsWith(tempPrefix) && file.endsWith('.tmp')) {
+      cleaningStore = true
+      await cleanupAllowed
+    }
+    return unlink(file)
+  })
+  syncBuiltinESMExports()
+  try {
+    let settled = false
+    const saving = rt.settingsSecretEndpoint('secret-set', {
+      name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store: { teamTag, storeId, storeRev },
+    }).finally(() => { settled = true })
+    const refusals = []
+    const bindWhileSaving = async () => {
+      const bindings = []
+      while (!settled) {
+        await immediate()
+        if (settled) break
+        bindings.push(rt.bindSessionSecrets(['PERSON_KEY'], 'person-a').catch(error => { refusals.push(error.message) }))
+        if (cleaningStore) allowCleanup()
+      }
+      await Promise.all(bindings)
+    }
+    await Promise.all([saving, bindWhileSaving()])
+    assert.equal(cleaningStore, true)
+    assert.deepEqual(refusals, [])
+  } finally {
+    allowCleanup()
+    cleanup.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
 test('unmountCapability ends only a live mount and preserves a legacy session field', async (t) => {
   const home = makeHome([secret('PERSON_KEY', KEY, [], { session: 'old-session' })])
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -385,6 +434,8 @@ test('a verified Bot grant follows a copied row through refresh and expires on r
   const use = () => env.rt.teamTools.find(tool => tool.name === 'use_secret').execute({ name }, { agent: bot })
   // Mentions recorded before an import must not authorize the new copy either.
   await env.nameInChat(bot.id, name)
+  // The copy is still absent, so this only waits behind the host's startup maintenance.
+  await env.rt.deleteSecretIfUnchanged(name, '')
   const first = await write(store.snapshot(), row)
   const session = await env.open('person-a')
   await env.rt.capabilitySave({

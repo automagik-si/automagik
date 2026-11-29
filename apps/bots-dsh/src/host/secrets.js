@@ -836,6 +836,7 @@ export function install(rt) {
   let notifiedState
   let stopped = false
   let storeState
+  let readDuringPublication = false
   let storeUnavailable = new Set()
   let legacyInventory
   let legacyConflict = new Set()
@@ -1108,11 +1109,19 @@ export function install(rt) {
     } catch (error) { return reason(error) }
   }
 
-  const loadSecrets = () => {
-    refreshSecrets()
+  function refreshAfterPublication(force = false) {
+    const publication = storage.publication()
+    if (publication !== undefined) return publication.then(() => refreshAfterPublication(true))
+    // A synchronous reader may have cached an unavailable view during the save.
+    refreshSecrets(force || readDuringPublication)
+  }
+
+  const loadSecrets = async () => {
+    const pending = refreshAfterPublication()
+    if (pending !== undefined) await pending
     const base = storeState
     if (base?.valid && base.doc?.keyStore === 'keychain' && !base.doc.keyDelete && storeUnavailable.size > 0) {
-      return storage.acquire(base).then(() => refreshSecrets(true)).catch(() => {})
+      return storage.acquire(base).then(() => refreshAfterPublication(true)).catch(() => {})
     }
     return loaded
   }
@@ -1194,6 +1203,7 @@ export function install(rt) {
     sourcesBroken = mapping.error ?? false
     sources = mapping.rows ?? new Map()
     storeState = base
+    readDuringPublication = storage.publication() !== undefined
     legacyInventory = inventory
     legacyConflict = new Set([...withheld, ...(merge?.unresolved ?? [])])
     storeUnavailable = opened.unavailable

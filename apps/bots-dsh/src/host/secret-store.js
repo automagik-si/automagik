@@ -513,6 +513,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
   let failure
   let generation = 0
   let publishing
+  let publicationDone
   let unverified
   const snapshot = () => readSnapshot(home)
   const clear = () => { generation++; cached = undefined; acquisition = undefined; failure = undefined }
@@ -674,7 +675,9 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       sealedRows.set(name, expected)
     }
     let next
+    const { promise, resolve } = Promise.withResolvers()
     publishing = nextBase.storeStamp
+    publicationDone = promise
     try {
       const createKey = keyInfo?.create ? () => publishConnectorKey(keyPath, key) : undefined
       if (replaceLegacy === undefined) next = await publish(nextBase, doc, extra, createKey)
@@ -696,7 +699,11 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       const current = snapshot()
       if (current.storeStamp !== nextBase.storeStamp) unverified = current.storeStamp
       throw error
-    } finally { publishing = undefined }
+    } finally {
+      publishing = undefined
+      publicationDone = undefined
+      resolve()
+    }
     if (attachment?.signal.aborted || replaceLegacy !== undefined) return next
     if (next.journal.initial !== undefined) next = await clearInitial(next, extra)
     if (fileToRetire !== undefined) await cleanFileKey(next, fileToRetire, extra)
@@ -896,5 +903,6 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     return reconcile(base, extra)
   }
 
-  return { snapshot, clear, check, view, acquire, authenticate, connection, writeConnection, save, remove, restrict, writeJournal, maintain, reconcile, clientProof, initializedFrom }
+  return { snapshot, clear, check, view, acquire, authenticate, connection, writeConnection, save, remove, restrict, writeJournal, maintain, reconcile, clientProof, initializedFrom,
+    publication: () => publicationDone }
 }
