@@ -20,6 +20,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-executor-native'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { createRuntime } from '../index.js'
+import { credentialShapes } from '../src/host/redact.js'
 import { copySourceId, createSecretStore, STORE_FILE } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 import { verifiedSecretInput } from './fixtures/verified-secret-input.mjs'
@@ -280,6 +281,55 @@ test('a Session mount follows its Session to a new Agent and ends when the Sessi
   assert.equal(savedSecret(env.home, 'PERSON_KEY').session, undefined)
 })
 
+function holdStoreCleanup(t, home) {
+  const tempPrefix = `${join(home, STORE_FILE)}.`
+  const { promise: cleaning, resolve: startCleanup } = Promise.withResolvers()
+  const { promise: cleanupAllowed, resolve: allowCleanup } = Promise.withResolvers()
+  const unlink = fsPromises.unlink
+  const cleanup = t.mock.method(fsPromises, 'unlink', async file => {
+    if (typeof file === 'string' && file.startsWith(tempPrefix) && file.endsWith('.tmp')) {
+      startCleanup(true)
+      await cleanupAllowed
+    }
+    return unlink(file)
+  })
+  syncBuiltinESMExports()
+  return {
+    cleaning, allowCleanup,
+    restore() {
+      cleanup.mock.restore()
+      syncBuiltinESMExports()
+    },
+  }
+}
+
+test('an unawaited secret reload changes the handoff mask in the same tick during a Settings save', async (t) => {
+  const home = makeHome([secret('PERSON_KEY', KEY, [])])
+  const { rt } = await setup(t, { home })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await rt.deleteSecretIfUnchanged('OTHER_KEY', '')
+  const store = rt.secretStoreView()
+  const mask = () => rt.connectorDiagnosticRedactor() ?? credentialShapes
+  const before = mask()
+  assert.equal(before(KEY), '[secret:PERSON_KEY]')
+
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
+  const saving = rt.settingsSecretEndpoint('secret-set', { name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store })
+  let refreshing
+  try {
+    assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+    refreshing = rt.loadSecrets().then(() => mask()(OTHER_KEY))
+    assert.notStrictEqual(mask(), before)
+    allowCleanup()
+    assert.equal(await refreshing, '[secret:OTHER_KEY]')
+    await saving
+  } finally {
+    allowCleanup()
+    await Promise.allSettled([saving, refreshing])
+    restore()
+  }
+})
+
 test('a Session can bind its existing key throughout a Settings secret save', async (t) => {
   const home = makeHome([secret('PERSON_KEY', KEY, [])])
   const { rt } = await setup(t, { home })
@@ -288,31 +338,29 @@ test('a Session can bind its existing key throughout a Settings secret save', as
   const { teamTag, storeId, storeRev } = rt.secretStoreView()
 
   // Keep the post-rename cleanup pending until a binding has started in that window.
-  const tempPrefix = `${join(home, STORE_FILE)}.`
-  const { promise: cleanupAllowed, resolve: allowCleanup } = Promise.withResolvers()
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
   let cleaningStore = false
-  const unlink = fsPromises.unlink
-  const cleanup = t.mock.method(fsPromises, 'unlink', async file => {
-    if (typeof file === 'string' && file.startsWith(tempPrefix) && file.endsWith('.tmp')) {
-      cleaningStore = true
-      await cleanupAllowed
-    }
-    return unlink(file)
-  })
-  syncBuiltinESMExports()
+  void cleaning.then(() => { cleaningStore = true })
+  let settled = false
+  const saving = rt.settingsSecretEndpoint('secret-set', {
+    name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store: { teamTag, storeId, storeRev },
+  }).finally(() => { settled = true })
   try {
-    let settled = false
-    const saving = rt.settingsSecretEndpoint('secret-set', {
-      name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store: { teamTag, storeId, storeRev },
-    }).finally(() => { settled = true })
     const refusals = []
     const bindWhileSaving = async () => {
       const bindings = []
+      let checkedWhileCleaning = false
       while (!settled) {
         await immediate()
         if (settled) break
         bindings.push(rt.bindSessionSecrets(['PERSON_KEY'], 'person-a').catch(error => { refusals.push(error.message) }))
-        if (cleaningStore) allowCleanup()
+        if (cleaningStore && !checkedWhileCleaning) {
+          checkedWhileCleaning = true
+          assert.equal(rt.capabilitySecretAvailable('PERSON_KEY'), false)
+          const pending = Symbol('pending')
+          assert.equal(await Promise.race([bindings.at(-1), immediate(pending)]), pending)
+          allowCleanup()
+        }
       }
       await Promise.all(bindings)
     }
@@ -321,8 +369,8 @@ test('a Session can bind its existing key throughout a Settings secret save', as
     assert.deepEqual(refusals, [])
   } finally {
     allowCleanup()
-    cleanup.mock.restore()
-    syncBuiltinESMExports()
+    await saving.catch(() => {})
+    restore()
   }
 })
 
@@ -415,6 +463,59 @@ test('a capability a Bot saves may use only keys named in its conversation', asy
   await env.open('support')
   await env.nameInChat('support', 'SUPPORT_KEY')
   assert.equal((await botSave(env, 'support', 'support-space', 'SUPPORT_KEY')).name, 'support-space')
+})
+
+test('a Bot MCP mount keeps its existing key when a second Settings save overlaps the grant lookup', async (t) => {
+  const home = makeHome([secret('PERSON_KEY', KEY, [])])
+  const env = await setup(t, { home })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { rt } = env
+  await rt.deleteSecretIfUnchanged('OTHER_KEY', '')
+  const bot = await env.open('support')
+  await env.nameInChat(bot.id, 'PERSON_KEY')
+  const { name } = await botSave(env, bot.id, 'support-space', 'PERSON_KEY')
+  await rt.capabilityEndpoint('capability-approve', { name })
+  await rt.changeCapabilityAttachment('attach', { name }, bot.id)
+  const tool = `mcp__${name}__read_key`
+  const save = (name, value) => rt.settingsSecretEndpoint('secret-set', { name, value, scope: [], store: rt.secretStoreView() })
+  await save('OTHER_KEY', OTHER_KEY)
+  await rt.reconcileCapabilities()
+  assert.ok(env.tools(bot).includes(tool))
+
+  const { promise: readingGrants, resolve: startGrantLookup } = Promise.withResolvers()
+  const { promise: grantAllowed, resolve: allowGrant } = Promise.withResolvers()
+  const grantsFor = rt.humanSecretAdmission.grantsFor
+  const lookup = t.mock.method(rt.humanSecretAdmission, 'grantsFor', async sessionId => {
+    const grants = await grantsFor(sessionId)
+    startGrantLookup(true)
+    await grantAllowed
+    return grants
+  })
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
+  const reconciling = rt.reconcileCapabilities()
+  let saving
+  try {
+    assert.equal(await Promise.race([readingGrants, reconciling.then(() => false)]), true)
+    saving = save('THIRD_KEY', 'third-person-key-88a3-value')
+    assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+    // A check here would see the unverified store and drop the existing mount.
+    const available = t.mock.method(rt, 'capabilitySecretAvailable')
+    allowGrant()
+    await grantAllowed
+    // Give the caller of grantsFor its turn after the lookup returns.
+    await Promise.resolve()
+    assert.equal(available.mock.callCount(), 0)
+    allowCleanup()
+    await Promise.all([saving, reconciling])
+    assert.equal(rt.capabilityStatusesView()[bot.id][name].state, 'ready')
+    assert.ok(env.tools(bot).includes(tool))
+  } finally {
+    allowGrant()
+    allowCleanup()
+    await Promise.allSettled([saving, reconciling])
+    lookup.mock.restore()
+    restore()
+  }
 })
 
 test('a verified Bot grant follows a copied row through refresh and expires on replacement', async (t) => {

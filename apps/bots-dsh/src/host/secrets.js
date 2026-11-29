@@ -1109,19 +1109,21 @@ export function install(rt) {
     } catch (error) { return reason(error) }
   }
 
-  function refreshAfterPublication(force = false) {
+  function refreshAfterPublication() {
     const publication = storage.publication()
-    if (publication !== undefined) return publication.then(() => refreshAfterPublication(true))
-    // A synchronous reader may have cached an unavailable view during the save.
-    refreshSecrets(force || readDuringPublication)
+    if (publication !== undefined) return publication.then(refreshAfterPublication)
+    refreshSecrets(true)
   }
 
   const loadSecrets = async () => {
-    const pending = refreshAfterPublication()
-    if (pending !== undefined) await pending
+    // Redaction readers can compare masks in the same tick. Keep that refresh
+    // synchronous, including the fail-closed view while a save is publishing.
+    refreshSecrets(readDuringPublication && storage.publication() === undefined)
+    const publication = storage.publication()
+    if (publication !== undefined) await publication.then(refreshAfterPublication)
     const base = storeState
     if (base?.valid && base.doc?.keyStore === 'keychain' && !base.doc.keyDelete && storeUnavailable.size > 0) {
-      return storage.acquire(base).then(() => refreshAfterPublication(true)).catch(() => {})
+      return storage.acquire(base).then(refreshAfterPublication).catch(() => {})
     }
     return loaded
   }
