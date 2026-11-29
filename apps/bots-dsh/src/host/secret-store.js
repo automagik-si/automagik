@@ -185,8 +185,10 @@ function applyJournal(row, entries) {
 
 function aad(doc, row) {
   const source = Object.hasOwn(doc.sources, row.source) ? doc.sources[row.source] : undefined
-  return Buffer.from(json([1, doc.keyId, doc.importAttempt, row.rowId, row.name, row.source, source?.provider, source?.connection,
-    row.item, row.field, row.scope, row.session, row.purpose, row.requestedBy, row.createdAt, row.updatedAt, row.importedAt]))
+  const fields = [1, doc.keyId, doc.importAttempt, row.rowId, row.name, row.source, source?.provider, source?.connection,
+    row.item, row.field, row.scope, row.session, row.purpose, row.requestedBy, row.createdAt, row.updatedAt, row.importedAt]
+  if (row.owner !== undefined) fields.push(row.owner)
+  return Buffer.from(json(fields))
 }
 
 function seal(doc, { value, name, rowId = id(), ...metadata }, key) {
@@ -226,7 +228,8 @@ function openConnections(doc, key) {
 function openRow(doc, name, entry, key) {
   try {
     if (!object(entry) || !validId(entry.rowId) || !validScope(entry.scope) || typeof entry.purpose !== 'string'
-      || (entry.session !== undefined && typeof entry.session !== 'string') || !Number.isFinite(entry.createdAt)
+      || (entry.session !== undefined && typeof entry.session !== 'string')
+      || (entry.owner !== undefined && entry.owner !== 'feature' && entry.owner !== 'person') || !Number.isFinite(entry.createdAt)
       || !Number.isFinite(entry.updatedAt) || (entry.requestedBy !== null && typeof entry.requestedBy !== 'string')) return undefined
     if (entry.source !== 'typed' && (!Object.hasOwn(doc.sources, entry.source)
       || !copyRef({ ...doc.sources[entry.source], item: entry.item, field: entry.field }))) return undefined
@@ -456,6 +459,7 @@ export function inventoryLegacy(entries) {
     if (counts.get(name) !== 1 || typeof entry.value !== 'string'
       || Object.hasOwn(entry, 'scope') && !validScope(entry.scope)
       || Object.hasOwn(entry, 'session') && typeof entry.session !== 'string'
+      || Object.hasOwn(entry, 'owner') && entry.owner !== 'feature' && entry.owner !== 'person'
       || Object.hasOwn(entry, 'createdAt') && !Number.isFinite(entry.createdAt)
       || Object.hasOwn(entry, 'updatedAt') && !Number.isFinite(entry.updatedAt)) {
       unresolved.add(name)
@@ -464,6 +468,7 @@ export function inventoryLegacy(entries) {
     rows.set(name, {
       name, source: 'typed', value: entry.value, scope: entry.scope ?? 'all',
       ...(entry.session !== undefined ? { session: entry.session } : {}),
+      ...(entry.owner !== undefined ? { owner: entry.owner } : {}),
       purpose: typeof entry.purpose === 'string' ? entry.purpose : '',
       requestedBy: typeof entry.requestedBy === 'string' ? entry.requestedBy : null,
       createdAt: entry.createdAt ?? 0, updatedAt: entry.updatedAt ?? 0,
@@ -491,7 +496,8 @@ export function mergeLegacy(inventory, sealed, unavailable, withheld = new Set()
       rows.set(name, legacy)
       decisions.set(name, 'replaced')
     } else if (current.updatedAt > legacy.updatedAt) decisions.set(name, 'replaced')
-    else if (!isDeepStrictEqual(comparable(current), comparable(legacy))) unresolved.add(name)
+    else if (!isDeepStrictEqual(comparable(current), comparable(legacy))
+      || (legacy.owner !== undefined && current.owner !== legacy.owner)) unresolved.add(name)
   }
   return { rows, unresolved, decisions, remaining: inventory.entries.filter(entry => !inventory.rows.has(entry?.name) || unresolved.has(entry.name)) }
 }

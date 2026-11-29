@@ -89,6 +89,17 @@ export function install(rt) {
   installBtw(rt)
   installSide(rt)
   const { ctx, state } = rt
+  const browserSend = new AsyncLocalStorage()
+  ctx.on('connection/request', async (req, res, next) => {
+    if (req.method !== 'POST' || req.url?.split('?')[0] !== ROUTE) return next()
+    const connection = ctx.connection
+    const peer = rt.humanSecretAdmission?.browserPeer(connection, req)
+    if (peer === undefined) return next()
+    let open = true
+    const current = () => open && !peer.signal.aborted && !res.destroyed
+      && rt.humanSecretAdmission?.browserPeer(ctx.connection, req) === peer
+    try { return await browserSend.run(current, next) } finally { open = false }
+  })
   installRoles(rt)
   ctx.on('session/event', (session, event) => {
     const sessionId = session?.id
@@ -1141,13 +1152,11 @@ export function install(rt) {
           }
           return ok(true)
         case 'secret-set':
-        case 'secret-allow':
         case 'secret-cancel':
         case 'secret-update':
         case 'secret-delete':
         case 'secret-source-set':
         case 'secret-source-clear':
-        case 'secret-source-detail':
           await rt.load()
           return ok(await rt.settingsSecretEndpoint(endpoint, body))
         case 'connector-connect':
@@ -1255,6 +1264,7 @@ export function install(rt) {
           const images = ids.map(id => staged.get(id))
           if (images.some(entry => entry === undefined)) return fail('A photo did not arrive. Send it again.', 'bot/stale')
           await rt.load()
+          const admitted = browserSend.getStore()
           await rt.sendUser({
             sessionId: body.sessionId,
             voicePane: body.voicePane,
@@ -1262,7 +1272,7 @@ export function install(rt) {
               ...(text === '' ? [] : [{ type: 'text', text }]),
               ...images.map(({ mediaType, data }) => ({ type: 'image', mediaType, data })),
             ],
-          })
+          }, admitted === undefined ? undefined : () => !signal?.aborted && admitted())
           for (const id of ids) staged.delete(id)
           return ok(true)
         }
@@ -1660,7 +1670,7 @@ export function install(rt) {
     return true
   }
 
-  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, trustedImAuthor }) {
+  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, trustedImAuthor }, humanCurrent) {
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref)
     const sessionId = rt.botOf(ref) ? rt.chatOf(ref)
@@ -1674,7 +1684,12 @@ export function install(rt) {
       if (imAuthors.size > 1000) imAuthors.delete(imAuthors.keys().next().value)
     }
     try {
-      await ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content }, AbortSignal.timeout(30_000))
+      const signal = AbortSignal.timeout(30_000)
+      const send = () => ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content }, signal)
+      const admission = rt.humanSecretAdmission
+      if (admission === undefined || humanCurrent === undefined) await send()
+      else await admission.dispatch({ id: sessionId, requestId, content,
+        current: () => !signal.aborted && humanCurrent() }, send)
     } catch (error) {
       imAuthors.delete(requestId)
       throw error
@@ -1769,8 +1784,6 @@ export function install(rt) {
         }
         return handle(endpoint, body?.payload, request.signal, proof, ticket, viewer)
       }
-      // Read before the dispatch, as #1845 does: the dispatch can settle the request it names.
-      const keyringDetail = endpoint === 'secret-source-detail' && rt.secretServiceDetail?.(body?.payload?.requestId)
       const leave = enterRequestOwnership(endpoint, body?.payload)
       let result
       try {
@@ -1780,7 +1793,7 @@ export function install(rt) {
         desk.voidTicket(ticket)
         revokeWindowProof(proof)
       }
-      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || VOICE_ACTIONS.has(endpoint) || keyringDetail
+      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || VOICE_ACTIONS.has(endpoint)
         || endpoint === 'secret-source-set' && body?.payload?.confirm === true
         || ['automations-entry', 'accounts-codex'].includes(endpoint)
         || ['secret-source-detail', 'secret-import', 'secret-import-update', 'secret-import-remove'].includes(endpoint)

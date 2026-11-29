@@ -18,6 +18,10 @@ import { copyRef, copySourceId, createSecretStore, intersectScope, inventoryLega
 import { output } from './tools.js'
 import { envSecretOf } from './connectors/catalog.js'
 import { credentialParts } from './connectors/credential-fields.js'
+import { GITHUB_SECRET } from './connectors/index.js'
+import { isFeatureSecret } from './secret-ownership.js'
+import { installHumanSecretAdmission } from './human-secret-admission.js'
+import { installSecretShellCapture } from './secret-shell-capture.js'
 import {
   hashicorp, hashicorpCloud, hashicorpItem, hashicorpItems, hashicorpMismatch,
   validHashicorpConnection, validHashicorpField, validHashicorpMount, validHashicorpPath,
@@ -54,7 +58,6 @@ const VAULT_STATUS_MS = 5000
 const VAULT_ITEM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const OP_ITEM_ID = /^[a-z0-9]{26}\/[a-z0-9]{26}$/
 const OP_FIELD_ID = /^(?:[A-Za-z0-9_-]{1,128}\/)?[A-Za-z0-9_-]{1,128}$/
-const GRANT_MS = 10 * 60_000
 const AUDIT_LIMIT = 1024 * 1024
 
 export const envName = name => `${ENV_PREFIX}${name}`
@@ -155,17 +158,12 @@ function privateMappingMetadata(rows, editedName, editedPurpose) {
 const privateReference = 'PRIVATE_REFERENCE'
 const vaultUnavailable = 'The vault did not answer; nothing was read. Ask again when it is available.'
 const vaultLocked = 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.'
-const earlierChat = 'This card belongs to an earlier chat; ask again.'
-const approvalFailed = 'The approval could not be recorded; nothing was granted. Ask again.'
 const groupCard = 'Secret cards only work in your own chat. Tell the group you will ask the user in your own chat, and call request_secret there.'
 const ownChatCard = 'Secret cards only work in your current own chat.'
-const changedMapping = name => `The vault mapping for ${name} changed; ask again.`
-const outsideScope = name => `You may not ask for ${name}; the user did not let you ask for it.`
 const hash = data => createHash('sha256').update(JSON.stringify(data), 'utf8').digest('hex')
 const commandDigestOf = (tool, workdir, command) => hash({ v: 1, tool, workdir, command })
 const fingerprintOf = ({ provider, connection, item, field, scope, account }) => hash({ provider, connection, item, field, scope, account })
 const shellTool = name => name === 'bash' || name === 'pwsh'
-const grantKey = (botId, sessionId) => JSON.stringify([botId, sessionId])
 
 async function probeVault(service, provider, settings = false) {
   if (!supportedProvider(service, provider)) return undefined
@@ -572,6 +570,7 @@ export function redactor(entries, { wholeWords = true } = {}) {
   }
   const redact = text => apply(text, false)
   redact.cut = text => apply(text, true)
+  redact.lookahead = longest + 2
   redact.ranges = text => regions(text, Boolean(anchorPattern) && text.includes(TRUNCATED), true)
     .map(([start, end, names]) => [start, end, names.join('')])
   return redact
@@ -801,6 +800,7 @@ export function freezeLoopRequest(request) {
 
 export function install(rt) {
   const { ctx, home, state } = rt
+  const humanSecretAdmission = installHumanSecretAdmission(rt)
   const path = join(home, 'secrets.json')
   const sourcesPath = join(home, 'vault-sources.json')
   const auditPath = join(home, 'vault-audit.jsonl')
@@ -830,11 +830,6 @@ export function install(rt) {
   let credentialGeneration = new AbortController()
   const typedGateEntries = new Map([macosKeychain, windowsCredential].map(provider => [provider, new AbortController()]))
   let credentialSelection
-  let vaultExecutionInstalled = false
-  const vaultRequests = new Map()
-  const snapshots = new Map()
-  const approving = new Set()
-  const grants = new Map()
   let sourcesSnapshot
   let typedStamp
   // A value from a dual name may already have reached a consumer. Keep masking it
@@ -1044,12 +1039,6 @@ export function install(rt) {
     rt.resumeImVault?.()
     queueMicrotask(queueStoreMaintenance)
     queueProviderMaintenance(service)
-    // Keep the handoff on the host once a grant can be issued, even if the adapter
-    // later goes away. An existing grant still consumes and refuses the next attempt.
-    if (!vaultExecutionInstalled) {
-      ctx.on('tools/execute', refuseVaultExecution, { prepend: true })
-      vaultExecutionInstalled = true
-    }
     return attachment
   }
   if (typeof ctx.inject === 'function') {
@@ -1357,7 +1346,7 @@ export function install(rt) {
     })
   }
 
-  function appendVaultAudit({ name, botId, commandDigest }, decision, result) {
+  function appendVaultAudit({ name, botId, commandDigest }, decision, result, current) {
     const anonymousRefusal = name === undefined && commandDigest === undefined && decision === 'refused' && result === 'refused'
     if (!anonymousRefusal && (typeof name !== 'string' || !SECRET_NAME.test(name))) {
       return Promise.reject(new Error('Invalid vault audit name.'))
@@ -1366,12 +1355,12 @@ export function install(rt) {
       time: Date.now(), name, botId, consumer: 'shell',
       ...(typeof commandDigest === 'string' && /^[0-9a-f]{64}$/.test(commandDigest) ? { commandDigest } : {}),
       decision, result,
-    })
+    }, current)
   }
-  function writeVaultAudit(record) {
+  function writeVaultAudit(record, current) {
     const line = JSON.stringify(record) + '\n'
     const check = () => {
-      if (!rt.holdsLock()) throw refusal(rt.readOnly() ?? 'This host cannot record vault activity.')
+      if (!rt.holdsLock() || (current !== undefined && !current())) throw refusal(rt.readOnly() ?? 'This host cannot record vault activity.')
     }
     const flags = constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0)
     const job = writing.then(async () => {
@@ -1401,9 +1390,6 @@ export function install(rt) {
     })
     return job
   }
-  const auditVault = (entry, decision, result) => rt.holdsLock()
-    ? appendVaultAudit(entry, decision, result).catch(() => {})
-    : Promise.resolve()
   const auditStore = (consumer, name, source, decision) => rt.holdsLock()
     ? writeVaultAudit({ time: Date.now(), consumer, name, ...(consumer === 'import' ? { sourceId: source } : { source }), decision }).catch(() => {})
     : Promise.resolve()
@@ -1449,20 +1435,13 @@ export function install(rt) {
     }
     return undefined
   }
-  const trimRequests = (list) => {
+  const trimRequests = list => {
     while (list.length > MAX_REQUESTS) {
-      const settled = list.findIndex(entry => entry.status !== 'pending' && !approving.has(entry))
-      const [removed] = list.splice(settled === -1 ? 0 : settled, 1)
-      forgetVaultRequest(removed)
+      const settled = list.findIndex(entry => entry.status !== 'pending')
+      list.splice(settled === -1 ? 0 : settled, 1)
     }
   }
-  function forgetVaultRequest(request) {
-    const binding = vaultRequests.get(request.id)
-    if (binding?.snapshot !== undefined) snapshots.delete(binding.snapshot)
-    vaultRequests.delete(request.id)
-  }
   const stillListed = (botId, request) => state.secretRequests?.[botId]?.includes(request) === true
-  const vaultAuditOf = (botId, request) => vaultRequests.get(request.id) ?? { botId, name: request.name }
   const mappingFor = name => unavailableForMapping(name) ? undefined : sources.get(name)
   const unavailableForMapping = name => sourcesBroken || hasStored(name) || legacyConflict.has(name) || storeBlocked
   // Keep the service instance and token captured when the request was made.
@@ -1475,13 +1454,7 @@ export function install(rt) {
     return typeof folder === 'string' && isAbsolute(folder) ? folder : undefined
   }
 
-  const scopeText = (scope) => {
-    if (scope === 'all') return 'every Bot'
-    const names = scope.map(id => rt.botOf(id)?.name).filter(Boolean)
-    return names.length === 0 ? 'no Bot' : names.join(', ')
-  }
   const usage = name => `$${envName(name)} in bash, or $env:${envName(name)} in PowerShell`
-  const sessionOnly = name => `${name} is scoped to one Session's capability, and no Bot may use it.`
 
   async function tell(botId, text) {
     if (rt.botOf(botId) === undefined) return
@@ -1499,48 +1472,24 @@ export function install(rt) {
     if (status === 'saved' || status === 'allowed') request.scope = secrets.get(request.name)?.scope ?? 'all'
   }
 
-  function cancelVaultRequest(request, reason) {
-    request.status = 'canceled'
-    request.settledAt = Date.now()
-    if (reason !== undefined) request.reason = reason
-    forgetVaultRequest(request)
-  }
-
   async function revokeVault(name, { requireSave = false } = {}) {
-    const notes = []
-    const audits = []
-    for (const [botId, list] of Object.entries(state.secretRequests ?? {})) {
+    let canceled = false
+    for (const list of Object.values(state.secretRequests ?? {})) {
       for (const request of list) {
         if (request.name !== name || request.source !== 'vault' || request.status !== 'pending') continue
-        const entry = vaultAuditOf(botId, request)
-        cancelVaultRequest(request)
-        audits.push(auditVault(entry, 'canceled', 'revoked'))
-        notes.push(botId)
+        request.status = 'canceled'
+        request.settledAt = Date.now()
+        canceled = true
       }
     }
-    for (const [key, grant] of grants) {
-      if (grant.name !== name) continue
-      grants.delete(key)
-      audits.push(auditVault(grant, 'canceled', 'revoked'))
-    }
-    if (requireSave || notes.length > 0) await rt.save({ required: true })
-    await Promise.all(audits)
-    for (const botId of notes) await tell(botId, `The user changed the vault mapping for ${name}; ask again if you still need it.`)
+    if (requireSave || canceled) await rt.save({ required: true })
   }
 
-  // After any change to `name`, every pending card for it either resolves (its Bot can
-  // use the key now) or shows the form that still applies.
-  function reconcile(name, notes, except) {
-    const secret = unavailable(name) ? undefined : secrets.get(name)
+  function reconcile(name, _notes, except) {
+    if (!hasStored(name) && !sources.has(name)) return
     for (const [botId, list] of Object.entries(state.secretRequests ?? {})) {
       for (const request of list) {
-        if (request.status !== 'pending' || request.source === 'vault' || request.name !== name || request === except) continue
-        if (canUse(secret, botId) && !held(secret)) {
-          settle(botId, request, 'saved')
-          notes.push([botId, savedNote(name, `The user saved ${name}, and you may use it now.`)])
-        } else {
-          request.kind = secret ? 'allow' : 'fill'
-        }
+        if (request.name === name && request.status === 'pending' && request !== except) settle(botId, request, 'canceled')
       }
     }
   }
@@ -1563,6 +1512,10 @@ export function install(rt) {
     if (raw === 'all') return 'all'
     if (!Array.isArray(raw)) throw refusal('Choose every Bot or a list of Bots')
     return [...new Set(raw.filter(id => typeof id === 'string' && rt.botOf(id) !== undefined))]
+  }
+  const ownerOfWrite = (name, existing, person) => {
+    const owner = name === GITHUB_SECRET && !person ? existing?.owner : person ? 'person' : 'feature'
+    return owner === undefined ? {} : { owner }
   }
   const pendingRequest = (id) => {
     const found = findRequest(String(id ?? ''))
@@ -1629,123 +1582,6 @@ export function install(rt) {
     if (sourcesBroken) throw refusal(brokenSources)
   }
 
-  function checkVaultBinding(botId, request, status) {
-    // The loader reads both files synchronously, even though its callers can await it.
-    void loadSecrets()
-    const { id, sessionId, name, kind, source, command, shell, workdir, commandDigest } = request
-    const binding = vaultRequests.get(id)
-    const mapping = mappingFor(name)
-    if (!stillListed(botId, request) || request.status !== status || kind !== 'allow' || source !== 'vault'
-      || typeof command !== 'string' || !shellTool(shell) || typeof workdir !== 'string' || !isAbsolute(workdir)
-      || binding === undefined || binding.botId !== botId || binding.sessionId !== sessionId || binding.name !== name
-      || commandDigest !== binding.commandDigest || commandDigestOf(shell, workdir, command) !== binding.commandDigest
-      || mapping === undefined || fingerprintOf(mapping) !== binding.fingerprint) throw refusal(changedMapping(name))
-    if (typedGateProvider(mapping.provider) && !providerGateCurrent(binding.providerGate)) throw refusal(vaultLocked)
-    return { binding, mapping }
-  }
-
-  async function allowVault(botId, request, body) {
-    const { name, sessionId } = request
-    const entry = vaultAuditOf(botId, request)
-    const service = secretSources
-    const generation = credentialGeneration
-    const managerSignal = managerEntry.signal
-    const proton = mappingFor(name)?.provider === protonPass
-    const session = proton ? service?.sessionOf?.({ provider: protonPass }) : undefined
-    const checkSession = () => {
-      if (proton && (session === undefined || service?.sessionOf?.({ provider: protonPass }) !== session)) throw refusal(vaultLocked)
-    }
-    const checkManagerActivation = (mapping, binding) => {
-      if (mapping.provider === secretsManager && (managerSignal.aborted
-        || !matchesManagerActivation(secretSources, binding.managerActivation))) throw refusal(vaultLocked)
-    }
-    const check = (status) => {
-      const { binding, mapping } = checkVaultBinding(botId, request, status)
-      if (binding.commandDigest !== body.commandDigest || snapshots.get(body.snapshot) !== binding) {
-        throw refusal(changedMapping(name))
-      }
-      checkManagerActivation(mapping, binding)
-      if (service === undefined || service !== secretSources) throw refusal(`${name} is unavailable because the vault plugin is off.`)
-      if (wrongHashicorpConnection(service, mapping)) throw refusal(hashicorpMismatch)
-      if ((fencedProvider(mapping.provider) || mapping.provider === secretsManager) && generation !== credentialGeneration) throw refusal(vaultLocked)
-      if (mapping.provider === GNOME_PROVIDER_ID && !providerGateCurrent(binding.providerGate)) throw refusal(vaultLocked)
-      checkSession()
-      if (!canUse(mapping, botId)) throw refusal(outsideScope(name))
-      if (!rt.holdsLock()) throw refusal(rt.readOnly() ?? 'This host cannot approve vault requests.')
-      if (blocked !== undefined) throw blockedWrite(blocked)
-      if (rt.botOf(botId) === undefined || rt.chatOf(botId) !== sessionId) throw refusal(earlierChat)
-      if (!matchesLiveConnection(service, mapping)) throw refusal(vaultUnavailable)
-      return { binding, mapping }
-    }
-    let recorded = false
-    try {
-      if (typeof body.commandDigest !== 'string' || typeof body.snapshot !== 'string') {
-        throw refusal('Update the app to approve this request; the card must show the command and the vault item.')
-      }
-      const { binding, mapping } = check('pending')
-      const status = await vaultStatus(service, mapping)
-      check('pending')
-      if (status === undefined) throw refusal(vaultUnavailable)
-      if (status !== 'unlocked' || (mapping.provider === hashicorp && hashicorpConnection(service) === undefined)) throw refusal(vaultLocked)
-
-      approving.add(request)
-      request.status = 'allowed'
-      request.settledAt = Date.now()
-      try {
-        await rt.save({ required: true })
-      } catch {
-        if (stillListed(botId, request) && request.status === 'allowed') {
-          request.status = 'pending'
-          delete request.settledAt
-        }
-        checkManagerActivation(mapping, binding)
-        throw refusal(approvalFailed)
-      }
-      recorded = true
-      check('allowed')
-      const key = grantKey(botId, sessionId)
-      try {
-        await appendVaultAudit(binding, 'allowed', 'ok')
-      } catch {
-        checkManagerActivation(mapping, binding)
-        throw refusal(approvalFailed)
-      }
-      check('allowed')
-      const previous = grants.get(key)
-      if (previous !== undefined) {
-        grants.delete(key)
-        try {
-          await appendVaultAudit(previous, 'canceled', 'revoked')
-        } catch {
-          checkManagerActivation(mapping, binding)
-          throw refusal(approvalFailed)
-        }
-        check('allowed')
-      }
-      const issuedAt = Date.now()
-      checkSession()
-      grants.set(key, {
-        name, botId, sessionId, commandDigest: binding.commandDigest, shell: request.shell, workdir: request.workdir,
-        ...(mapping.provider === secretsManager ? { managerActivation: binding.managerActivation } : {}),
-        fingerprint: binding.fingerprint, issuedAt, expiresAt: issuedAt + GRANT_MS,
-        ...(gateBoundProvider(mapping.provider) ? { providerGate: binding.providerGate } : {}),
-      })
-      forgetVaultRequest(request)
-    } catch (error) {
-      if (stillListed(botId, request) && ((recorded && request.status === 'allowed')
-        || (error.message === earlierChat && request.status === 'pending'))) {
-        cancelVaultRequest(request, error.message === approvalFailed ? 'audit' : undefined)
-        if (rt.holdsLock()) await rt.save({ required: true }).catch(() => {})
-      }
-      const locked = error.message === vaultLocked
-      await auditVault(entry, locked ? 'locked' : 'refused', locked ? 'locked' : 'refused')
-      if (locked) await tell(botId, vaultLocked)
-      throw error
-    } finally { approving.delete(request) }
-    await tell(botId, 'The user approved this exact command once. Vault values cannot reach a shell on this version yet, so running it will be refused; tell the user.')
-    return true
-  }
-
   const endpoints = {
     // From a card (requestId) or from the settings page (name).
     async 'secret-set'(body, base, person) {
@@ -1753,36 +1589,35 @@ export function install(rt) {
       const notes = []
       if (sourcesBroken) throw refusal(brokenSources)
       if (body.requestId !== undefined) {
-        if (findRequest(String(body.requestId))?.request.source === 'vault') throw refusal('A vault request cannot take a typed value.')
         const { botId, request } = pendingRequest(body.requestId)
+        if (!person || request.kind !== 'fill' || request.source === 'vault'
+          || rt.chatOf(botId) !== request.sessionId) throw refusal('This request is gone')
+        const generation = rt.teamGeneration()
         refuseTypedWrite(request.name)
         const value = cleanValue(body.value)
         const draft = await draftRows(base, { person })
-        const existing = draft.rows.get(request.name)
+        if (draft.rows.has(request.name)) throw secretsChanged()
         const checked = draft.check
         draft.check = () => {
           checked()
-          if (!stillListed(botId, request) || request.status !== 'pending') throw secretsChanged()
+          if (!stillListed(botId, request) || request.status !== 'pending'
+            || !rt.sameTeam(generation) || rt.chatOf(botId) !== request.sessionId) throw secretsChanged()
         }
-        if (existing?.session !== undefined) throw refusal(sessionOnly(request.name))
-        let scope
-        if (existing === undefined || request.kind === 'fill') scope = body.scope === 'bot' ? [botId] : 'all'
-        else scope = existing.scope === 'all' ? 'all' : [...new Set([...existing.scope, botId])]
         draft.rows.set(request.name, {
           name: request.name,
           source: 'typed',
-          rowId: existing?.rowId,
           value,
-          purpose: existing?.purpose || request.purpose,
-          scope,
-          requestedBy: existing?.requestedBy ?? botId,
-          createdAt: existing?.createdAt ?? now,
+          purpose: request.purpose,
+          scope: 'all',
+          owner: 'person',
+          requestedBy: botId,
+          createdAt: now,
           updatedAt: now,
-          ...(existing?.lastUsedAt !== undefined ? { lastUsedAt: existing.lastUsedAt } : {}),
         })
         await saveDraft(base, draft, { resolved: request.name, person })
         settle(botId, request, 'saved')
-        notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`)])
+        const granted = await humanSecretAdmission.recordFill(request.sessionId, request.name, generation)
+        if (granted) notes.push([botId, savedNote(request.name, `The user saved ${request.name}, and you may use it now.`)])
         reconcile(request.name, notes, request)
         await commit(notes)
         return secretView(draft.rows.get(request.name))
@@ -1795,11 +1630,7 @@ export function install(rt) {
       const requestedScope = body.scope === undefined ? undefined : cleanScope(body.scope)
       const draft = await draftRows(base, { person })
       const existing = conflict ? undefined : draft.rows.get(name)
-      const scope = requestedScope ?? existing?.scope ?? (conflict ? [] : 'all')
-      // A value edit preserves the Session grant. Granting to Bots goes through secret-update.
-      if (existing?.session !== undefined && requestedScope !== undefined && !forNoBot({ scope })) {
-        throw refusal(`${sessionOnly(name)} Change who may use it under Who may use it.`)
-      }
+      const scope = existing?.scope ?? requestedScope ?? (conflict ? [] : 'all')
       draft.rows.set(name, {
         name,
         source: 'typed',
@@ -1808,6 +1639,7 @@ export function install(rt) {
         purpose: typeof body.purpose === 'string' && body.purpose.trim() !== '' ? body.purpose.trim().slice(0, 300) : existing?.purpose ?? '',
         scope,
         ...(existing?.session !== undefined ? { session: existing.session } : {}),
+        ...ownerOfWrite(name, existing, person),
         requestedBy: existing?.requestedBy ?? null,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
@@ -1818,49 +1650,10 @@ export function install(rt) {
       await commit(notes)
       return secretView(draft.rows.get(name))
     },
-    async 'secret-allow'(body, base, person) {
-      const found = findRequest(String(body.requestId ?? ''))
-      const previous = found?.request
-      if (previous?.source === 'vault' && previous.status === 'canceled') {
-        const mapping = sources.get(previous.name)
-        if (wrongHashicorpConnection(secretSources, mapping)) throw refusal(hashicorpMismatch)
-        if (mapping?.provider === secretsManager) {
-          await auditVault({ botId: found.botId, name: previous.name, commandDigest: previous.commandDigest }, 'refused', 'refused')
-        }
-      }
-      const { botId, request } = pendingRequest(body.requestId)
-      if (request.source === 'vault') return allowVault(botId, request, body)
-      const unavailableReason = sourceReason(request.name) ?? storedReason(request.name)
-      if (unavailableReason !== undefined) throw refusal(unavailableReason)
-      const draft = await draftRows(base, { person })
-      const secret = draft.rows.get(request.name)
-      if (secret === undefined) throw refusal(`${request.name} is not saved yet`)
-      if (held(secret)) throw refusal(heldReason(request.name))
-      if (secret.session !== undefined) throw refusal(sessionOnly(request.name))
-      if (!canUse(secret, botId)) {
-        secret.scope = [...new Set([...secret.scope, botId])]
-        if (base.journal.entries.some(entry => entry.rowId === secret.rowId)) delete secret.rowId
-      }
-      const checked = draft.check
-      draft.check = () => {
-        checked()
-        if (!stillListed(botId, request) || request.status !== 'pending') throw secretsChanged()
-      }
-      secret.updatedAt = Date.now()
-      await saveDraft(base, draft, { person })
-      settle(botId, request, 'allowed')
-      const notes = [[botId, savedNote(request.name, `The user let you use ${request.name}.`)]]
-      reconcile(request.name, notes, request)
-      await commit(notes)
-      return secretView(secret)
-    },
     async 'secret-cancel'(body) {
       const { botId, request } = pendingRequest(body.requestId)
-      const entry = request.source === 'vault' ? vaultAuditOf(botId, request) : undefined
-      if (entry !== undefined) cancelVaultRequest(request)
-      else settle(botId, request, 'canceled')
+      settle(botId, request, 'canceled')
       await rt.save()
-      if (entry !== undefined) await auditVault(entry, 'denied', 'refused')
       await tell(botId, `The user canceled your request for ${request.name}. Do not ask for it again unless the user brings it up; carry on without it, or tell the user what you cannot do without it.`)
       return true
     },
@@ -1883,8 +1676,6 @@ export function install(rt) {
       if (secret === undefined) throw refusal('No such key')
       secret.scope = scope
       if (body.scope !== undefined && base.journal.entries.some(entry => entry.rowId === secret.rowId)) delete secret.rowId
-      // The person who gives the key to Bots ends its Session scope.
-      if (body.scope !== undefined && !forNoBot(secret)) delete secret.session
       secret.purpose = purpose
       secret.updatedAt = Date.now()
       const notes = []
@@ -2004,38 +1795,6 @@ export function install(rt) {
       await revokeVault(name)
       return true
     },
-    async 'secret-source-detail'(body) {
-      const found = findRequest(String(body.requestId ?? ''))
-      if (found === undefined) throw refusal('This request is gone')
-      const { request, botId } = found
-      const { binding, mapping: { provider, item, field } } = checkVaultBinding(botId, request, 'pending')
-      if (provider === GNOME_PROVIDER_ID) {
-        const service = secretSources
-        const check = () => {
-          const latest = checkVaultBinding(botId, request, 'pending')
-          if (latest.binding !== binding || !canUse(latest.mapping, botId)
-            || rt.chatOf(botId) !== request.sessionId) throw refusal(changedMapping(request.name))
-          if (service !== secretSources || !providerGateCurrent(binding.providerGate)) throw refusal(vaultLocked)
-        }
-        check()
-        let detail
-        try { detail = await service.itemDetail({ provider, item }) } catch {}
-        check()
-        const [, created] = secretServiceItem(item)
-        if (detail?.ok !== true || typeof detail.name !== 'string' || typeof detail.collection !== 'string'
-          || detail.created !== created) throw refusal(secretServiceMessage(detail?.code, 'The vault item details could not be loaded.'))
-        snapshots.delete(binding.snapshot)
-        binding.snapshot = randomUUID()
-        snapshots.set(binding.snapshot, binding)
-        return { provider, name: detail.name, collection: detail.collection, created, field,
-          snapshot: binding.snapshot, commandDigest: binding.commandDigest }
-      }
-      if (binding.snapshot === undefined) {
-        binding.snapshot = randomUUID()
-        snapshots.set(binding.snapshot, binding)
-      }
-      return { provider, item, field, snapshot: binding.snapshot, commandDigest: binding.commandDigest }
-    },
   }
 
   function mutate(task) {
@@ -2056,7 +1815,7 @@ export function install(rt) {
     return base
   }
 
-  const storeMutations = new Set(['secret-set', 'secret-allow', 'secret-update', 'secret-delete'])
+  const storeMutations = new Set(['secret-set', 'secret-update', 'secret-delete'])
   function dispatchSecret(endpoint, body, person) {
     const dispatch = async () => {
       const writes = storeMutations.has(endpoint) || endpoint === 'secret-source-set' || endpoint === 'secret-source-clear'
@@ -2064,7 +1823,6 @@ export function install(rt) {
       if (endpoint === 'secret-source-set' && body.confirm === true && !person) throw refusal('Open Settings in the desktop window to confirm this key.')
       refreshSecrets()
       const storedMutation = storeMutations.has(endpoint)
-        && !(['secret-set', 'secret-allow'].includes(endpoint) && findRequest(String(body.requestId ?? ''))?.request.source === 'vault')
       if (!storedMutation) {
         await loadSecrets()
         if (writes) requireVault()
@@ -2076,9 +1834,7 @@ export function install(rt) {
       requireVault()
       return endpoints[endpoint](body, base, person)
     }
-    // This lookup waits on the keyring. A cancel or mapping edit may proceed meanwhile.
-    return endpoint === 'secret-source-detail' && vaultRequests.get(String(body?.requestId ?? ''))?.providerGate?.provider === GNOME_PROVIDER_ID
-      ? dispatch() : mutate(dispatch)
+    return mutate(dispatch)
   }
   const secretEndpoint = (endpoint, body = {}) => dispatchSecret(endpoint, body, false)
   const settingsSecretEndpoint = (endpoint, body = {}) => dispatchSecret(endpoint, body, true)
@@ -2391,7 +2147,7 @@ export function install(rt) {
         if (endpoint === 'secret-import' && current !== undefined) throw refusal('Choose a name that is not already saved.')
         draft.rows.set(name, current ? { ...current, value, updatedAt: now } : {
           name, value, source: sourceId, item: ref.item, field: ref.field, scope: refs[index].scope, purpose: refs[index].purpose,
-          requestedBy: null, createdAt: now, updatedAt: now, importedAt: now,
+          owner: 'person', requestedBy: null, createdAt: now, updatedAt: now, importedAt: now,
         })
         copied++
       }
@@ -3153,68 +2909,29 @@ export function install(rt) {
     })
   }
 
-  // Scopes each named secret to one Session, for a Session mount (capabilities.js). A secret
-  // qualifies only while no Bot may use it; one already scoped to this Session stays so, and
-  // one scoped to another Session is refused. The scope is saved, so it outlives a restart.
-  // Checks and changes run in one synchronous stretch after loading, so two mounts cannot both
-  // take one secret.
-  const bindSessionSecrets = (names, sessionId) => mutate(async () => {
+  // Person-saved capabilities may resolve eligible keys while Vault is active.
+  function capabilitySecretAvailable(name) {
+    refreshSecrets()
+    const secret = secrets.get(name)
+    return secret !== undefined && !unavailable(name) && !held(secret) && !isFeatureSecret(state, secret)
+  }
+
+  async function bindSessionSecrets(names, sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') throw refusal('Name the Session the secrets are for.')
+    const attachment = requireVault()
     await loadSecrets()
-    const base = storeState
-    const draft = await draftRows(base)
-    let touched = false
+    requireVault(attachment)
     for (const name of new Set(names)) {
       const unavailableReason = secretHeldReason(name)
       if (unavailableReason !== undefined) throw refusal(unavailableReason)
-      const secret = draft.rows.get(name)
-      if (secret === undefined) throw refusal(`No secret named ${name}. Save it in Settings → Secrets for no Bot first.`)
-      if (secret.session === sessionId) continue
-      if (secret.session !== undefined) throw refusal(`${name} is scoped to another Session.`)
-      if (!forNoBot(secret)) throw refusal(`${name} is for ${scopeText(secret.scope)}. A Session's secret is one no Bot may use: in Settings → Secrets, choose Chosen Bots with none picked.`)
-      const row = { ...secret, session: sessionId }
-      if (base.journal.entries.some(entry => entry.rowId === row.rowId)) delete row.rowId
-      draft.rows.set(name, row)
-      touched = true
+      if (!capabilitySecretAvailable(name)) throw refusal(`No secret named ${name}. Save it in Settings → Secrets first.`)
     }
-    if (touched) await saveDraft(base, draft)
-  })
-  async function sessionSecretNames(sessionId, { stored = false } = {}) {
-    await loadSecrets()
-    return [...secrets.values()].filter(secret => canUseInSession(secret, sessionId)
-      && (stored || !unavailable(secret.name))).map(secret => secret.name)
   }
-  // Ends the Session scope of each named secret still scoped to that Session: it is no Bot's
-  // and no Session's again until a mount scopes it anew.
-  const releaseSessionSecrets = (names, sessionId) => mutate(async () => {
-    if (typeof sessionId !== 'string' || sessionId === '') return false
-    await loadSecrets()
-    const base = storeState
-    const released = [...new Set(names)].filter(name => {
-      const row = base?.doc?.items[name] ?? secrets.get(name)
-      return row?.session === sessionId && !base.journal.entries.some(entry => entry.kind === 'session'
-        && entry.name === name && entry.rowId === row.rowId && entry.session === sessionId)
-    })
-    if (released.length === 0) return false
-    if (base.doc) {
-      await restrictRows(base, released.map(name => ({ name, rowId: base.doc.items[name].rowId, keyId: base.doc.keyId, kind: 'session', session: sessionId })))
-    } else {
-      const draft = await draftRows(base)
-      for (const name of released) {
-        const { session, ...row } = draft.rows.get(name)
-        draft.rows.set(name, { ...row, scope: [] })
-      }
-      await saveDraft(base, draft)
-    }
-    return true
-  })
 
   // A deleted Bot leaves every list it was on, and its cards go with it.
   const forgetBotSecrets = botId => mutate(async () => {
     await loadSecrets()
-    for (const request of state.secretRequests?.[botId] ?? []) forgetVaultRequest(request)
     if (state.secretRequests !== undefined) delete state.secretRequests[botId]
-    for (const [key, grant] of grants) if (grant.botId === botId) grants.delete(key)
     const base = storeState
     if (base?.doc) {
       const removed = Object.entries(base.doc.items).filter(([, row]) => Array.isArray(row?.scope) && row.scope.includes(botId))
@@ -3243,280 +2960,251 @@ export function install(rt) {
   const githubAsk = work => work.length === 0 ? ''
     : ` It shows the steps to make a fine-grained GitHub token with ${githubPermissions(work).map(entry => `${entry.label}: ${entry.access}`).join(', ')}, for ${GITHUB_TOKEN_DAYS} days. Do not ask for other permissions.`
 
-  const callerOf = exec => rt.selfOf(exec.agent?.session?.header?.id ?? exec.agent?.id)
+  const sessionIdOf = exec => exec.agent?.session?.header?.id ?? exec.agent?.session?.id ?? exec.agent?.id
+  const askForName = "Ask the person in the chat to send the key's name."
+  const localeIsPt = () => /^pt(?:-|$)/i.test(rt.uiLocale?.() ?? '')
+  const namedRefusal = (name, kind) => localeIsPt() ? {
+    off: `Não consigo usar ${name}: o Vault está desligado.`,
+    absent: `Não consigo usar ${name}: o Vault não está instalado.`,
+    manager: `Não consigo usar ${name}: o gerenciador de senhas dela está desligado.`,
+    missing: `Não existe chave com o nome ${name}.`,
+  }[kind] : {
+    off: `I can't use ${name}: Vault is off.`,
+    absent: `I can't use ${name}: Vault is not installed.`,
+    manager: `I can't use ${name}: its password manager is off.`,
+    missing: `There is no key named ${name}.`,
+  }[kind]
+  async function vaultState() {
+    try {
+      const bundles = await ctx.get?.('pluginManager')?.listBundles?.()
+      if (Array.isArray(bundles)) return bundles.some(bundle => bundle.name === '@automagik/vault-dsh' && bundle.installed === true) ? 'off' : 'absent'
+    } catch {}
+    return vaultDetached ? 'off' : 'absent'
+  }
+  const personalRow = name => {
+    const row = secrets.get(name)
+    return row !== undefined && !unavailable(name) && !held(row) && !isFeatureSecret(state, row) ? row : undefined
+  }
+  const missingOrManager = name => !unavailableForMapping(name) && sources.has(name)
+    && !isFeatureSecret(state, { ...sources.get(name), name }) ? 'manager' : 'missing'
 
-  async function requestVault(name, botId, args, exec) {
-    const entry = { name, botId }
-    const refuse = async (message, decision = 'refused') => {
-      // A failed load leaves no verified mapping names to audit.
-      if (sourcesBroken !== privateReference) await auditVault(sourcesBroken ? { botId } : entry, decision, decision)
-      return message
-    }
+  const shellCalls = new AsyncLocalStorage()
+  const nestedCalls = new AsyncLocalStorage()
+  const captureReady = installSecretShellCapture(ctx, {
+    currentFrame: () => shellCalls.getStore(),
+    redact: redactDeep,
+    failed: () => refusal(vaultUnavailable),
+  })
+  const containsVariable = command => [...command.matchAll(/(?<![\p{L}\p{N}_])DSH_SECRET_([A-Z][A-Z0-9_]{0,63})(?![\p{L}\p{N}_])/gu)].map(match => match[1])
+  const exactNameOr = name => typeof name === 'string' && SECRET_NAME.test(name) ? name : undefined
+  const agentCurrent = exec => {
+    const agents = ctx.get?.('agents')
+    return agents === undefined || agents.get?.(sessionIdOf(exec)) === exec.agent
+  }
+
+  // All provider calls, including status, are after the conversation's verified
+  // grant. Recheck the exact mapping and its live credential at every await.
+  function mappedUse(name, attachment, current) {
+    const mapping = mappingFor(name)
     const service = secretSources
-    const session = exec.agent?.session
-    const sessionId = session?.header?.id ?? exec.agent?.id
-    const check = () => {
-      if (unavailableForMapping(name)) return sourceReason(name) ?? storedReason(name)
-      if (service === undefined || secretSources !== service) return `${name} is unavailable because the vault plugin is off.`
-      const mapping = mappingFor(name)
-      if (!canUse(mapping, botId)) return outsideScope(name)
-      if (managerReplacing && mapping?.provider === secretsManager) return vaultLocked
-      if (rt.groupOwners.has(sessionId)) return groupCard
-      if (rt.botOf(botId) === undefined || rt.chatOf(botId) !== sessionId) return ownChatCard
-      const readOnly = rt.readOnly()
-      if (readOnly !== undefined || !rt.holdsLock()) return `No card can be shown now. ${readOnly ?? 'This host cannot save the Bot team.'}`
-    }
-    let message = check()
-    if (message !== undefined) return refuse(message)
-    const { command, shell } = args
-    if (typeof command !== 'string' || command.trim() === '' || typeof shell !== 'string' || shell.trim() === '') {
-      return refuse(`Name the exact command and shell you will run: ${name} comes from a vault and is approved per command.`)
-    }
-    if (!shellTool(shell)) return refuse('Name the shell as bash or pwsh.')
-    if (command.length > 4000) return refuse('The command is longer than 4,000 characters; shorten it and ask again.')
-    const workdir = sessionFolder(session)
-    if (workdir === undefined) return refuse('No working folder is set for this chat; nothing was asked.')
-    const purpose = String(args.purpose ?? '')
-    const hasSecretMaterial = row => {
-      const fields = [command, purpose, workdir]
-      if (fields.some(text => redactAnywhere(text) !== text)) return true
-      if (row.provider !== windowsCredential) return fields.some(text => text.includes(row.item))
-      for (const target of windowsTargets(sources)) {
-        if (fields.some(text => mentionsWindowsTarget(text, target))) return true
-      }
-      return false
-    }
-    const unsafe = 'That request cannot be shown on a card; ask again without secret material in it.'
-    const mapping = sources.get(name)
-    const providerGate = gateBoundProvider(mapping.provider) ? providerGateOf(service, mapping.provider) : undefined
+    if (mapping === undefined || service === undefined || isFeatureSecret(state, { ...mapping, name })
+      || !supportedProvider(service, mapping.provider)) return undefined
+    const provider = mapping.provider
     const generation = credentialGeneration
-    const managerSignal = managerEntry.signal
-    const manager = mapping.provider === secretsManager
-    const activationId = manager ? managerActivationOf(service) : undefined
-    const managerActivationChanged = () => manager
-      && (managerSignal.aborted || service !== secretSources || managerActivationOf(service) !== activationId)
-    if (mapping.provider === GNOME_PROVIDER_ID && providerGate.token === undefined) return refuse(vaultUnavailable)
-    if (wrongHashicorpConnection(service, mapping)) return refuse(vaultUnavailable)
-    if (hasSecretMaterial(mapping)) return refuse(unsafe)
+    const gate = gateBoundProvider(provider) ? providerGateOf(service, provider) : undefined
+    const account = supportsManagedProviders(service) && managedProviders.has(provider) ? service.connectionOf(provider) : undefined
+    const managerId = provider === secretsManager ? managerActivationOf(service) : undefined
+    const protonId = provider === protonPass ? service.sessionOf?.({ provider }) : undefined
+    const ref = boundVaultReference(service, mapping)
+    if (ref === undefined) return undefined
     const fingerprint = fingerprintOf(mapping)
-    const status = await vaultStatus(service, mapping)
-    if (managerActivationChanged()) return refuse(vaultLocked, 'locked')
-    void loadSecrets()
-    message = check()
-    if (message !== undefined) return refuse(message)
-    if (fingerprintOf(sources.get(name)) !== fingerprint) return refuse(changedMapping(name))
-    if (wrongHashicorpConnection(service, mapping)) return refuse(vaultUnavailable)
-    if (((fencedProvider(mapping.provider) || mapping.provider === secretsManager) && generation !== credentialGeneration)
-      || (mapping.provider === GNOME_PROVIDER_ID && !providerGateCurrent(providerGate))) return refuse(vaultLocked)
-    if (typedGateProvider(mapping.provider) && !providerGateCurrent(providerGate)) return refuse(vaultLocked)
-    if (sessionFolder(session) !== workdir) return refuse('No working folder is set for this chat; nothing was asked.')
-    if (hasSecretMaterial(sources.get(name))) return refuse(unsafe)
-    entry.commandDigest = commandDigestOf(shell, workdir, command)
-    if (status === undefined || !matchesLiveConnection(service, mapping)
-      || (status === 'unlocked' && mapping.provider === hashicorp && hashicorpConnection(service) === undefined)) {
-      return refuse(vaultUnavailable)
+    const alive = () => {
+      refreshSecrets()
+      const row = mappingFor(name)
+      return current() && attachment === vaultAttachment && !attachment.signal.aborted && service === secretSources
+        && row !== undefined && fingerprintOf(row) === fingerprint && !isFeatureSecret(state, { ...row, name })
+        && generation === credentialGeneration && (gate === undefined || providerGateCurrent(gate))
+        && (account === undefined || sameProviderProof(account, service.connectionOf(provider)))
+        && (provider !== secretsManager || (!managerReplacing && managerId !== undefined && managerId === managerActivationOf(service)))
+        && (provider !== protonPass || protonId !== undefined && service.sessionOf?.({ provider }) === protonId)
+        && matchesLiveConnection(service, row) && !wrongHashicorpConnection(service, row)
     }
+    return { mapping, service, ref, alive, signal: generation.signal }
+  }
 
-    const now = Date.now()
-    const pending = status === 'unlocked'
-    if (manager && pending && activationId === undefined) return refuse(vaultLocked, 'locked')
-    const proton = mapping.provider === protonPass
-    const protonSession = proton ? service.sessionOf?.({ provider: protonPass }) : undefined
-    if (proton && pending && protonSession === undefined) return refuse(vaultLocked)
-    const list = requestsOf(botId)
-    const audits = []
-    for (const previous of list) {
-      const active = previous.status === 'pending' || (previous.status === 'allowed' && approving.has(previous))
-      if (previous.name !== name || !active) continue
-      if (previous.source === 'vault') {
-        const entry = vaultAuditOf(botId, previous)
-        cancelVaultRequest(previous)
-        audits.push(auditVault(entry, 'canceled', 'revoked'))
-      } else settle(botId, previous, 'canceled')
-    }
-    const request = {
-      id: randomUUID(),
-      ...(exec.callId ? { callId: exec.callId } : {}),
-      sessionId, name, purpose: purposeOf(purpose), kind: 'allow', source: 'vault',
-      command, shell, workdir, commandDigest: entry.commandDigest,
-      status: pending ? 'pending' : 'locked',
-      askedAt: now, ...(!pending ? { settledAt: now } : {}),
-    }
-    list.push(request)
-    if (pending) vaultRequests.set(request.id, { botId, sessionId, name, fingerprint, commandDigest: entry.commandDigest,
-      ...(manager ? { managerActivation: { id: activationId, service } } : {}),
-      ...(providerGate === undefined ? {} : { providerGate }),
-    })
-    trimRequests(list)
-    audits.push(auditVault(entry, pending ? 'asked' : 'locked', pending ? 'ok' : 'locked'))
-    await rt.save()
-    const windowsGateClosed = mapping.provider === windowsCredential && !providerGateCurrent(providerGate)
-    await Promise.all(audits)
-    if (managerActivationChanged()) return refuse(vaultLocked, 'locked')
-    if (((mapping.provider === hashicorp || mapping.provider === secretsManager) && generation !== credentialGeneration)
-      || (mapping.provider === GNOME_PROVIDER_ID && !providerGateCurrent(providerGate))) {
-      if (mapping.provider === GNOME_PROVIDER_ID && request.status === 'pending') {
-        cancelVaultRequest(request)
-        await rt.save()
-      }
-      return vaultLocked
-    }
-    if (proton && (generation !== credentialGeneration || service.sessionOf?.({ provider: protonPass }) !== protonSession)) {
-      if (request.status !== 'canceled') {
-        cancelVaultRequest(request)
-        await auditVault(entry, 'canceled', 'revoked')
-        await rt.save()
-      }
-      return vaultLocked
-    }
-    if (pending && typedGateProvider(mapping.provider) && (windowsGateClosed || !providerGateCurrent(providerGate))) {
-      if (stillListed(botId, request) && request.status === 'pending') {
-        cancelVaultRequest(request)
-        await rt.save()
-      }
-      await auditVault(entry, 'locked', 'locked')
-      return vaultLocked
-    }
-    if (!pending) {
-      await tell(botId, vaultLocked)
-      return vaultLocked
-    }
-    exec.concludeTurn?.()
-    return `The card asking the user to approve the exact command for ${name} is on screen. A note arrives when the user answers.`
+  function callFence(exec, attachment) {
+    const generation = rt.teamGeneration()
+    return () => !exec.signal?.aborted && !stopped && agentCurrent(exec) && rt.sameTeam(generation)
+      && rt.teamCurrent() && attachment === vaultAttachment && !attachment?.signal.aborted
+  }
+  const toolFailure = message => ({ isError: true, error: { message }, content: [{ type: 'text', text: message }] })
+  async function verifyName(exec, name) {
+    if (name === undefined) return false
+    const grants = await humanSecretAdmission.grantsFor(sessionIdOf(exec))
+    return !exec.signal?.aborted && agentCurrent(exec) && grants.has(name)
   }
 
   rt.teamTools.push(defineTool({
-    name: 'request_secret',
-    description: 'Ask the user for a key, token, or password through a secure card in your own chat. The user types it into the card; you never see the value. It reaches your shell as an environment variable. When the key is already saved for you, this only tells you its variable. Showing a card ends your turn; a note arrives when the user saves or cancels.',
+    name: 'use_secret',
+    description: 'Use the exact key name the person sent in this conversation. Pass command to run it with the named environment variable. The value is hidden.',
     parameters: {
-      name: { type: 'string', required: true, description: 'Key name in capitals, digits, and underscores, e.g. GITHUB_TOKEN' },
-      purpose: { type: 'string', required: true, description: 'One short line for the user: what you need it for. For GitHub, leave the permissions out: the card lists them' },
-      command: { type: 'string', description: 'For a vault key, the exact command to approve' },
-      shell: { type: 'string', description: 'For a vault key, the shell that will run the command: bash or pwsh' },
-      github: { type: 'array', items: { type: 'string', enum: Object.keys(GITHUB_WORK) }, description: 'For a GitHub token (GITHUB_TOKEN, GH_TOKEN), required: the work you will do with it. edit_code to push commits, open_prs to open or update pull requests, read_code, read_prs, read_issues, edit_issues. The card shows the user how to make a fine-grained token with only the permissions this work needs' },
+      name: { type: 'string', required: true, description: 'The exact key name the person sent' },
+      command: { type: 'string', description: 'A command using $DSH_SECRET_<NAME>' },
     },
     output,
     async execute(args, exec) {
       await rt.load()
+      const name = exactNameOr(args.name)
+      if (!await verifyName(exec, name)) return askForName
+      const attachment = vaultAttachment
+      const current = callFence(exec, attachment)
+      if (attachment === undefined) return namedRefusal(name, await vaultState())
       await loadSecrets()
-      const id = exec.agent?.id
-      const bot = rt.botOf(callerOf(exec))
+      if (!current()) return namedRefusal(name, await vaultState())
+      const stored = personalRow(name)
+      const mapped = mappedUse(name, attachment, current)
+      if (stored === undefined && mapped === undefined) return namedRefusal(name, missingOrManager(name))
+      if (typeof args.command !== 'string' || args.command.trim() === '') {
+        if (mapped !== undefined && (!mapped.alive() || await vaultStatus(mapped.service, mapped.mapping) !== 'unlocked' || !mapped.alive())) {
+          return namedRefusal(name, 'manager')
+        }
+        return `Use it as $${envName(name)}.`
+      }
+      if (!current()) return namedRefusal(name, 'off')
+      const tool = process.platform === 'win32' ? 'pwsh' : 'bash'
+      const callId = randomUUID()
+      const nested = { agent: exec.agent, attachment, callId, name, command: args.command, open: true }
+      try {
+        const result = await nestedCalls.run(nested, () => ctx.tools.execute({
+          calls: [{ id: callId, name: tool, arguments: JSON.stringify({ description: args.command, command: args.command }) }],
+          agent: exec.agent, signal: exec.signal, toolSet: exec.toolSet,
+        }))
+        return result.results[0].result.content.map(block => block.type === 'text' ? block.text : '').join('\n')
+      } finally { nested.open = false }
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'request_secret',
+    description: 'Ask the person to save a new key in a secure card in your own chat. For a saved key, ask for its exact name in chat instead. Showing the card ends your turn.',
+    parameters: {
+      name: { type: 'string', required: true, description: 'Key name in capitals, digits, and underscores, e.g. GITHUB_TOKEN' },
+      purpose: { type: 'string', required: true, description: 'What you need it for. For GitHub, leave the permissions out: the card lists them' },
+      github: { type: 'array', items: { type: 'string', enum: Object.keys(GITHUB_WORK) }, description: 'For a new GitHub token, describe only the work it needs' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const id = sessionIdOf(exec)
+      const bot = rt.botOf(rt.selfOf(id))
       if (bot === undefined) return 'Only Bots on the team can use request_secret.'
-      const name = normalizeName(args.name)
-      if (!SECRET_NAME.test(name)) return 'Name the key with capitals, digits, and underscores, starting with a letter (for example GITHUB_TOKEN).'
-      if (sourcesBroken || sources.has(name)) return requestVault(name, bot.id, args, exec)
-      const unavailableReason = storedReason(name)
-      if (unavailableReason !== undefined) return unavailableReason
+      const name = exactNameOr(args.name)
+      if (name === undefined) return 'Name the key with capitals, digits, and underscores, starting with a letter (for example GITHUB_TOKEN).'
+      const attachment = vaultAttachment
+      if (attachment === undefined) return namedRefusal(name, await vaultState())
+      const current = callFence(exec, attachment)
+      await loadSecrets()
+      if (!current()) return namedRefusal(name, await vaultState())
+      if (sourcesBroken || hasStored(name) || sources.has(name)) return askForName
       const { work, unknown } = cleanGitHubWork(args.github)
       if (unknown.length > 0) return `Unknown GitHub work: ${unknown.join(', ')}. Pass github with ${Object.keys(GITHUB_WORK).join(', ')}.`
-      const stored = secrets.get(name)
-      // A Session's secret is never offered to a Bot, not even on a card.
-      if (stored?.session !== undefined) return `${sessionOnly(name)} Ask for your key under another name.`
-      // A held entry is invisible to a Bot: asking again shows the fill card, so the user
-      // can replace the unredactable value.
-      const secret = held(stored) ? undefined : stored
-      if (canUse(secret, bot.id)) return `${name} is already saved and you may use it: ${usage(name)}. You cannot see the value; never print it.`
-      // A new GitHub token is made for declared work only (#316), so the card never asks for a
-      // broader one; a saved key is only allowed or replaced.
-      if (secret === undefined && work.length === 0 && isGitHubTokenName(name)) return `Say what you will do with ${name}: pass github with ${Object.keys(GITHUB_WORK).join(', ')} (edit_code and open_prs to push commits and open pull requests). The card then asks for only the permissions that work needs.`
+      if (work.length === 0 && isGitHubTokenName(name)) return `Say what you will do with ${name}: pass github with ${Object.keys(GITHUB_WORK).join(', ')} (edit_code and open_prs to push commits and open pull requests). The card then asks for only the permissions that work needs.`
       if (rt.groupOwners.has(id)) return groupCard
       if (!rt.chatOwners.has(id)) return ownChatCard
       const readOnly = rt.readOnly()
       if (readOnly !== undefined) return `No card can be shown now. ${readOnly}`
       const list = requestsOf(bot.id)
-      const now = Date.now()
-      for (const request of list) {
-        if (request.status === 'pending' && request.name === name) {
-          request.status = 'canceled'
-          request.settledAt = now
-        }
-      }
-      list.push({
-        id: randomUUID(),
-        ...(exec.callId ? { callId: exec.callId } : {}),
-        sessionId: id,
-        name,
-        purpose: String(args.purpose ?? '').trim().slice(0, 300),
-        kind: secret ? 'allow' : 'fill',
-        ...(work.length > 0 ? { github: work } : {}),
-        status: 'pending',
-        askedAt: now,
-      })
+      for (const request of list) if (request.status === 'pending' && request.name === name) settle(bot.id, request, 'canceled')
+      list.push({ id: randomUUID(), ...(exec.callId ? { callId: exec.callId } : {}), sessionId: id, name,
+        purpose: purposeOf(args.purpose), kind: 'fill', ...(work.length > 0 ? { github: work } : {}), status: 'pending', askedAt: Date.now() })
       trimRequests(list)
       await rt.save()
       exec.concludeTurn?.()
-      return secret
-        ? `The card asking the user to let you use ${name} is on screen. A note arrives when the user answers; you will not see the value.`
-        : `The card asking the user for ${name} is on screen.${githubAsk(work)} A note arrives when the user saves or cancels; you will not see the value.`
+      return `The card asking the user for ${name} is on screen.${githubAsk(work)} A note arrives when the user saves or cancels; you will not see the value.`
     },
   }))
 
-  rt.teamTools.push(defineTool({
-    name: 'list_secrets',
-    description: 'List the keys the user saved for the team: name, purpose, which Bots may use them, and whether you may. Values are never shown.',
-    parameters: {},
-    output,
-    async execute(_args, exec) {
-      await rt.load()
-      await loadSecrets()
-      const self = callerOf(exec)
-      if (rt.botOf(self) === undefined) return 'Only Bots on the team can use list_secrets.'
-      if (sourcesBroken) return brokenSources
-      // A Session's secret is never offered to a Bot: not listed here, and a Bot that names it
-      // in request_secret is only told it cannot have it. A collision is still reported.
-      const listed = secretsView().filter(secret => (secret.session === undefined && !unavailable(secret.name)) || sources.has(secret.name))
-      for (const [name, row] of sources) if (!secrets.has(name)) listed.push(sourceView(name, row))
-      if (listed.length === 0) return 'No keys are saved yet. Ask for one with request_secret.'
-      const service = secretSources
-      const mapping = sources.values().next().value
-      const status = service !== undefined && [...sources.keys()].some(name => !secrets.has(name))
-        ? await vaultStatus(service, mapping) : undefined
-      const currentMapping = sources.values().next().value
-      const vaultUse = secretSources === undefined ? 'unavailable: it comes from a vault, and the vault plugin is off'
-        : secretSources !== service || status === undefined || currentMapping === undefined
-          || !sameConnection(mapping, currentMapping) || !matchesLiveConnection(service, currentMapping)
-          ? 'unavailable: the vault did not answer'
-          : status === 'unlocked' ? 'available: ask with request_secret, naming the exact command and shell'
-            : 'locked: the user must unlock the vault'
-      return [
-        'Saved keys (values are never shown):',
-        ...listed.sort((a, b) => a.name.localeCompare(b.name)).map((secret) => {
-          const stored = secrets.get(secret.name)
-          const use = sources.has(secret.name)
-            ? stored !== undefined ? 'unavailable: this name is defined both in secrets.json and in vault-sources.json'
-              : vaultUse
-            : held(stored)
-            ? `held: its saved value is shorter than ${MIN_VALUE} characters, so nothing uses it; save a new value`
-            : canUse(stored, self) ? `you may use it as $${envName(secret.name)}` : 'you may not use it; ask with request_secret'
-          return `- ${secret.name}${secret.purpose ? ` — ${secret.purpose}` : ''} — for ${scopeText(secret.scope)} — ${use}`
-        }),
-      ].join('\n')
-    },
-  }))
+  ctx.on('tools/execute', async function prepareNamedShell(exec, next) {
+    if (!shellTool(exec.name) || typeof exec.arguments?.command !== 'string') return next()
+    const command = exec.arguments.command
+    const nested = nestedCalls.getStore()
+    const isNested = nested?.open && nested.agent === exec.agent && nested.callId === exec.callId && nested.command === command
+    const names = new Set(containsVariable(command))
+    if (isNested) {
+      names.add(nested.name)
+      nested.open = false
+    }
+    if (names.size === 0) return next()
+    const attachment = isNested ? nested.attachment : vaultAttachment
+    const fence = callFence(exec, attachment)
+    const grants = await humanSecretAdmission.grantsFor(sessionIdOf(exec))
+    if (isNested && !grants.has(nested.name)) return toolFailure(askForName)
+    for (const name of names) if (!grants.has(name)) names.delete(name)
+    if (names.size === 0) return next()
+    if (attachment === undefined || !fence()) return toolFailure(namedRefusal(names.values().next().value, await vaultState()))
+    if (!captureReady()) return toolFailure(vaultUnavailable)
+    await loadSecrets()
+    const values = new Map()
+    const entries = []
+    const bindings = []
+    const current = () => fence() && captureReady() && bindings.every(check => check())
+    const deliver = value => entries.length > 0 ? redactDeep(value, redactor(entries, { wholeWords: false })) : value
+    try {
+      for (const name of names) {
+        if (!current()) return toolFailure(namedRefusal(name, 'off'))
+        const stored = personalRow(name)
+        let value
+        if (stored !== undefined) {
+          value = stored.value
+          bindings.push(() => { refreshSecrets(); return personalRow(name)?.value === value })
+        } else {
+          const use = mappedUse(name, attachment, fence)
+          if (use === undefined) return toolFailure(namedRefusal(name, missingOrManager(name)))
+          bindings.push(use.alive)
+          if (!current()) return toolFailure(namedRefusal(name, 'manager'))
+          const signal = AbortSignal.any([exec.signal, attachment.signal, use.signal].filter(Boolean))
+          const workdir = sessionFolder(exec.agent?.session)
+          const audit = workdir === undefined ? {} : { commandDigest: commandDigestOf(exec.name, workdir, command) }
+          try {
+            await appendVaultAudit({ name, botId: rt.selfOf(sessionIdOf(exec)), ...audit }, 'attempted', 'ok', current)
+          } catch { return toolFailure(vaultUnavailable) }
+          const answer = await Promise.resolve().then(() => current() && !signal.aborted
+            ? use.service.read(use.ref, { signal }) : undefined).catch(() => undefined)
+          if (!current() || signal.aborted) return toolFailure(namedRefusal(name, 'manager'))
+          if (answer?.ok !== true || typeof answer.value !== 'string' || answer.value.length < MIN_VALUE || answer.value.length > MAX_VALUE) {
+            return toolFailure(namedRefusal(name, answer?.code === 'field' || answer?.code === 'revoked' ? 'missing' : 'manager'))
+          }
+          value = answer.value
+        }
+        values.set(envName(name), value)
+        entries.push({ name, value })
+        if (stored?.rowId !== undefined) {
+          stored.lastUsedAt = Date.now()
+          lastUses.set(name, { time: stored.lastUsedAt, rowId: stored.rowId })
+          noteUsed()
+        }
+      }
+      const frame = { exec, values, command, current, capture() {
+        const mask = redactor(entries, { wholeWords: false })
+        return { mask, lookahead: mask.lookahead }
+      } }
+      if (!current()) return toolFailure(vaultUnavailable)
+      return await shellCalls.run(frame, async () => deliver(await next()))
+    } catch (error) {
+      throw deliver(error)
+    } finally {
+      values.clear()
+      entries.length = 0
+      bindings.length = 0
+    }
+  }, { prepend: true })
 
-  // The next shell attempt that reaches execute uses up the approval. Part 2a
-  // always refuses that attempt before either the tool body or an adapter read.
-  async function refuseVaultExecution(exec, next) {
-    if (!shellTool(exec.name)) return next()
-    const session = exec.agent?.session
-    const key = grantKey(callerOf(exec), session?.header?.id ?? exec.agent?.id)
-    const grant = grants.get(key)
-    if (grant === undefined) return next()
-    grants.delete(key)
-    const args = exec.arguments ?? {}
-    const activation = grant.managerActivation
-    const staleActivation = activation !== undefined && !matchesManagerActivation(secretSources, activation)
-    let message
-    if (staleActivation) message = vaultLocked
-    else if (Date.now() >= grant.expiresAt) message = `The approval for ${grant.name} expired; ask again.`
-    else if (grant.providerGate !== undefined && !providerGateCurrent(grant.providerGate)) message = vaultLocked
-    else if (exec.parent !== undefined || Object.hasOwn(args, 'workdir')
-      || commandDigestOf(exec.name, sessionFolder(session), args.command) !== grant.commandDigest) {
-      message = 'The approved command, shell or folder was different; ask again.'
-    } else message = 'Vault values cannot reach a shell on this version; nothing was read.'
-    const decision = staleActivation ? 'locked' : 'refused'
-    await auditVault(grant, decision, decision)
-    return { isError: true, error: { message }, content: [{ type: 'text', text: 'Error: ' + message }] }
+  function resolveEnv(exec) {
+    const frame = shellCalls.getStore()
+    if (frame?.exec !== exec) return {}
+    if (frame.collected || !frame.current()) throw refusal(vaultUnavailable)
+    frame.collected = true
+    return Object.fromEntries(frame.values)
   }
 
   // Tool results lose the values before the registry renders and saves them. Every
@@ -3568,46 +3256,23 @@ export function install(rt) {
     return ctx.llm.stream(request)
   })
 
-  function resolveEnv(execution) {
-    // loadSecrets reads synchronously, including on a host that follows another writer.
-    void loadSecrets()
-    if (sourcesBroken) return {}
-    const botId = rt.selfOf(execution?.agent?.session?.header?.id ?? execution?.agent?.id)
-    if (rt.botOf(botId) === undefined) return {}
-    const command = typeof execution.arguments?.command === 'string' ? execution.arguments.command : ''
-    const values = {}
-    let used = false
-    for (const secret of secrets.values()) {
-      if (unavailable(secret.name) || held(secret) || !canUse(secret, botId)) continue
-      values[envName(secret.name)] = secret.value
-      if (command.includes(envName(secret.name))) {
-        secret.lastUsedAt = Date.now()
-        if (secret.rowId !== undefined) lastUses.set(secret.name, { time: secret.lastUsedAt, rowId: secret.rowId })
-        used = true
-      }
-    }
-    if (used) noteUsed()
-    return values
-  }
-
   // Keys must be declared up front, so the contribution is registered again whenever
   // the set of names (or a purpose, which describes the key) changes.
   function attachShellEnv(sub) {
     let unregister = null
     let declared = ''
     refreshEnv = () => {
-      // A Session's secret reaches no shell, so it is not declared to any.
-      const list = [...secrets.values()].filter(secret => !unavailable(secret.name) && !held(secret) && secret.session === undefined).sort((a, b) => a.name.localeCompare(b.name))
-      const key = list.map(secret => `${secret.name}\u0000${secret.purpose}`).join('\n')
+      const names = [...new Set([...secrets.keys(), ...sources.keys()])].sort()
+      const key = names.join('\n')
       if (key === declared) return
       unregister?.()
       unregister = null
       declared = key
-      if (list.length === 0) return
+      if (names.length === 0) return
       try {
         unregister = sub.shellEnv.register({
           name: 'ds-bot-secrets',
-          variables: Object.fromEntries(list.map(secret => [envName(secret.name), { description: `Omni secret ${secret.name}${secret.purpose ? `: ${secret.purpose}` : ''}` }])),
+          variables: Object.fromEntries(names.map(name => [envName(name), { description: 'Secret' }])),
           resolve: resolveEnv,
         })
       } catch (error) {
@@ -3635,9 +3300,6 @@ export function install(rt) {
     return () => {
       stopped = true
       retireVault(vaultAttachment)
-      grants.clear()
-      vaultRequests.clear()
-      snapshots.clear()
       storage.clear()
       lastUses.clear()
       if (usedTimer !== null) clearTimeout(usedTimer)
@@ -3654,16 +3316,15 @@ export function install(rt) {
     requireVault,
     secretStored: name => { refreshSecrets(); return hasStored(name) && !held(secrets.get(name)) },
     secretValue: name => { refreshSecrets(); return unavailable(name) || held(secrets.get(name)) ? undefined : secrets.get(name)?.value },
-    canUseSecret: (name, botId) => { refreshSecrets(); return !unavailable(name) && !held(secrets.get(name)) && canUse(secrets.get(name), botId) },
-    canUseSecretInSession: (name, sessionId) => { refreshSecrets(); return !unavailable(name) && !held(secrets.get(name)) && canUseInSession(secrets.get(name), sessionId) },
+    humanSecretAdmission,
+    canUseSecret: async (name, botId, sessionId) => rt.botOf(botId) !== undefined
+      && (await humanSecretAdmission.grantsFor(sessionId)).has(name) && capabilitySecretAvailable(name),
+    capabilitySecretAvailable,
     bindSessionSecrets,
-    releaseSessionSecrets,
-    sessionSecretNames,
     secretHeldReason,
     secretSourceReason: sourceReason,
     secretEndpoint,
     settingsSecretEndpoint,
-    secretServiceDetail: requestId => vaultRequests.get(String(requestId ?? ''))?.providerGate?.provider === GNOME_PROVIDER_ID,
     vaultEndpoint,
     deleteSecretIfUnchanged,
     forgetBotSecrets,

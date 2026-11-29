@@ -1187,7 +1187,9 @@ function toolActivity(name, arg, findBot, self) {
   switch (name) {
     case 'ask_user': return null
     case 'request_secret': return null
-    case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
+    case 'use_secret':
+    case 'mcp__dsh__use_secret':
+      return arg('command')?.trim() ? { label: t('Running shell commands'), state: 'running' } : null
     case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
     case 'group_relay': return { relay: true, state: 'orbit' }
     case 'message_bot': {
@@ -1456,7 +1458,7 @@ function useShownCards(actions, sessionId, callIds) {
   }, [sessionId, key])
 }
 
-function renderCall(call, { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot, heldCards, hooks }, fallback) {
+function renderCall(call, { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot, heldCards, hooks, renderSlot, useDisclosure }, fallback) {
   const tool = toolName(call)
   const done = call.kind === 'tool-result'
   const { text: arg, value: argValue } = toolArgs(call)
@@ -1569,6 +1571,18 @@ function renderCall(call, { sessionId, roster, actions, useUi, useWork, useSessi
         : h(CellEmpty)
     case 'request_secret':
       return h(SecretToolCell, { sessionId, callId: call.callId, name: arg('name'), done, content: call.content, roster, actions, heldCards })
+    case 'use_secret':
+    case 'mcp__dsh__use_secret': {
+      const command = arg('command')
+      if (!command?.trim() || !renderSlot) return h(CellEmpty)
+      const argsRaw = JSON.stringify({ command, description: command })
+      const block = done ? { ...call, call: { ...call.call, name: 'bash', argsRaw } }
+        : { ...call, name: 'bash', argsRaw }
+      return renderSlot('tool.call.toolview', {
+        callId: call.callId, toolName: 'bash', block, useDisclosure,
+        phase: done ? 'result' : call.phase === 'preparing' ? 'preparing' : 'start',
+      }, { entryKey: 'bash', fallback: h(CellEmpty) })
+    }
     case 'request_connector':
       return h(ConnectorToolCell, { sessionId, callId: call.callId, done, content: call.content, roster, actions, heldCards })
     case 'mail_send':
@@ -1607,7 +1621,7 @@ function renderCall(call, { sessionId, roster, actions, useUi, useWork, useSessi
 // Solver stops still draw in a hidden turn.
 const GUARD_WHYS = new Set(['guard', 'guard-request', 'guard-launch', 'limit'])
 
-export function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions, orderedDispatch = false, activityDispatch = false }) {
+export function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions, renderSlot, useDisclosure, orderedDispatch = false, activityDispatch = false }) {
   const roster = useRoster(value => value)
   const heldCards = useHeldCards?.(state => state[sessionId])
   const root = node.data.root
@@ -1642,7 +1656,8 @@ export function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessio
   useLiveNote(actions, sessionId, `tool:${root.callId ?? node.key}`, note)
   useShownCards(actions, sessionId, atThisNode.filter(call => !guardOnly(call) && (CARDS.has(toolName(call)) || isComputerCall(toolName(call)) || toolCards.asks(toolName(call))) && call.callId).map(call => call.callId))
   if (atThisNode.length === 0) return h(CellEmpty)
-  const env = { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot, heldCards, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } }
+  const env = { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot, heldCards, renderSlot, useDisclosure,
+    hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } }
   return h(Fragment, null, atThisNode.map((call, index) => {
     const stop = stops.get(call.callId)
     if (guardOnly(call)) return h('div', { key: call.callId ?? index, className: 'bt-event bt-event-error', role: 'status', title: stop.why }, stop.line)

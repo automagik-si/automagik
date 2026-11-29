@@ -10,7 +10,7 @@
 // steers a turn or raises a Remote event.
 
 /** @param {any} controller  `ctx.sessionController` */
-export function createAdapter(controller) {
+export function createAdapter(controller, admission) {
   const address = sessionId => ({ kind: 'session', sessionId })
   return {
     // A passive follow (no `activate`), without the Web client's assistant frames.
@@ -26,11 +26,13 @@ export function createAdapter(controller) {
       ? {
           supportsReceipts: true,
           // `queue`, never `steer`: a phone message never redirects a running turn.
-          prompt: (sessionId, { requestId, text, receipts }, signal) => {
+          prompt: (sessionId, { requestId, text, receipts }, signal, current) => {
             const content = receipts
               ? [...(text ? [{ type: 'text', text }] : []), ...receipts.map(receiptId => ({ type: 'file', receiptId }))]
               : [{ type: 'text', text }]
-            return controller.prompt({ requestId, sessionId, mode: 'queue', content }, signal)
+            const send = () => controller.prompt({ requestId, sessionId, mode: 'queue', content }, signal)
+            return admission && current ? admission.dispatch({ id: sessionId, requestId, content,
+              current: () => !signal.aborted && current() }, send) : send()
           },
           cancel: sessionId => controller.cancel({ sessionId }),
         }

@@ -1277,6 +1277,7 @@ export function install(rt) {
                   attachmentId: block.attachment.attachmentId, kind: block.type }] : [])
             const skillRequests = requestedSkills(content)
             queueRoomMessage(rt.roomOf(id).id, {
+              humanSecretInput: rt.humanSecretAdmission?.witnessRoom(session, event),
               text: textOf(content),
               ...(skillRequests.length > 0 ? { skillRequests } : {}),
               ...(images.length > 0 ? { images } : {}),

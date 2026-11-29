@@ -8280,17 +8280,8 @@ var storeProof = (roster) => {
   return { teamTag: store.teamTag, storeId: store.storeId, storeRev: store.storeRev };
 };
 var reviewedKey = (roster, ...target) => JSON.stringify([storeProof(roster), ...target]);
-var requestKey = (roster, sessionId, request) => request.source === "vault" ? JSON.stringify([sessionId, request.id, request.kind]) : reviewedKey(
-  roster,
-  sessionId,
-  request.id,
-  request.kind,
-  request.name,
-  request.status,
-  request.purpose,
-  request.askedAt,
-  (roster.secrets ?? []).find((row2) => row2.name === request.name)?.scope
-);
+var requestKey = (roster, sessionId, request) => reviewedKey(roster, sessionId, request.id, request.name, request.status, request.purpose, request.askedAt);
+var fillRequest = (request) => request?.kind === "fill" && request.source !== "vault";
 var KeyIcon = () => (0, import_react11.createElement)(
   "svg",
   { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
@@ -8311,11 +8302,6 @@ var WarnIcon = () => (0, import_react11.createElement)(
 );
 var MASK_BY_CSS = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("-webkit-text-security", "disc");
 var insecure = () => typeof location !== "undefined" && !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(location.hostname);
-var scopeLabel = (scope, roster) => {
-  if (scope === "all") return t("All Bots");
-  const names = (scope ?? []).map((id) => roster.byId[id]?.name).filter(Boolean);
-  return names.length === 0 ? t("No Bot") : names.join(t(" and "));
-};
 var when = (time) => Number.isFinite(time) ? new Date(time).toLocaleString(dateLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false }) {
   const maskByCss = MASK_BY_CSS && !passwordType;
@@ -8344,22 +8330,6 @@ function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = fa
       onEnter?.();
     }
   });
-}
-function ScopeSwitch({ value, onChange, bot }) {
-  const options = [["all", t("All Bots")], ["bot", t("Only {name}", { name: bot.name })]];
-  return (0, import_react11.createElement)(
-    "div",
-    { className: "bt-secret-scope", role: "radiogroup", "aria-label": t("Who may use it") },
-    (0, import_react11.createElement)("span", { className: "bt-secret-glide", "data-at": value === "all" ? 0 : 1, "aria-hidden": true }),
-    options.map(([id, text2]) => (0, import_react11.createElement)("button", {
-      key: id,
-      type: "button",
-      role: "radio",
-      "aria-checked": value === id,
-      className: "bt-secret-seg",
-      onClick: () => onChange(id)
-    }, text2))
-  );
 }
 function SecretHead({ bot, title, detail, name, onClose }) {
   return (0, import_react11.createElement)(
@@ -8395,8 +8365,6 @@ function GitHubSteps({ bot, work }) {
     )
   );
 }
-var vaultLocked = "The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.";
-var vaultDetailUnavailable = "The vault item details could not be loaded.";
 var macosKeychain = "macos-keychain";
 var windowsCredential = "windows-credential";
 var windowsLabel = "Windows Credential Manager";
@@ -8408,73 +8376,13 @@ var createdLabel = (created) => {
   const time = new Date(Number(created) * 1e3);
   return t("Created: {time}", { time: Number.isFinite(time.getTime()) ? time.toISOString() : created });
 };
-function VaultRequestContext({ request }) {
-  return (0, import_react11.createElement)(
-    "div",
-    { className: "bt-secret-body" },
-    (0, import_react11.createElement)("div", { className: "bt-secret-saved" }, (0, import_react11.createElement)(KeyIcon), t("From a vault")),
-    (0, import_react11.createElement)("div", { className: "bt-secret-note" }, t("Shell: {shell}", { shell: request.shell })),
-    (0, import_react11.createElement)("div", { className: "bt-secret-note" }, t("Folder: {folder}", { folder: request.workdir })),
-    (0, import_react11.createElement)("pre", { className: "bt-aa-pre", tabIndex: 0, "aria-label": t("Command") }, (0, import_react11.createElement)("code", null, request.command))
-  );
-}
 function SecretCard({ sessionId, bot, request, roster, actions, inline = false }) {
   const [value, setValue] = (0, import_react11.useState)("");
-  const [scope, setScope] = (0, import_react11.useState)("all");
-  const [replacing, setReplacing] = (0, import_react11.useState)(false);
   const [busy, setBusy] = (0, import_react11.useState)(false);
   const [error, setError] = (0, import_react11.useState)("");
-  const [vaultDetail, setVaultDetail] = (0, import_react11.useState)(null);
   const busyRef = (0, import_react11.useRef)(false);
   const hold = useDockHold(sessionId, "secret", request.id, actions, inline);
   const noteId = (0, import_react11.useId)();
-  const vault = request.source === "vault";
-  const detailKey = vault ? JSON.stringify([request.id, request.name, request.sessionId, request.commandDigest, request.shell, request.workdir, request.command]) : null;
-  const detail = vaultDetail?.key === detailKey ? vaultDetail : null;
-  const displayed = (0, import_react11.useRef)({ id: request.id, key: detailKey, digest: request.commandDigest });
-  const fetchDetail = actions.secretSourceDetail;
-  (0, import_react11.useEffect)(() => {
-    const { id, key, digest } = displayed.current;
-    if (key === null) return;
-    let active2 = true;
-    Promise.resolve().then(() => fetchDetail(id)).then((value2) => {
-      if (!active2) return;
-      const { commandDigest, snapshot: snapshot2, provider, item, field, name, collection, created } = value2 ?? {};
-      let verified = commandDigest === digest && [commandDigest, snapshot2, provider, field].every((part) => typeof part === "string");
-      let displayItem = item;
-      let keychainDetails;
-      if (provider === GNOME_PROVIDER_ID) {
-        verified &&= field === "secret" && [name, collection, created].every((part) => typeof part === "string");
-        displayItem = name;
-      } else verified &&= typeof item === "string";
-      if (verified && provider === macosKeychain) {
-        try {
-          const parts = JSON.parse(item);
-          verified = field === "password" && Array.isArray(parts) && parts.length === 3 && parts.every((part) => typeof part === "string" && part !== "");
-          if (verified) keychainDetails = { service: parts[1], account: parts[2] };
-        } catch {
-          verified = false;
-        }
-      } else if (verified && provider === windowsCredential) {
-        verified = field === "password" && item.length >= 4;
-      } else if (verified && provider === "hashicorp-vault") {
-        try {
-          const parts = JSON.parse(item);
-          verified = Array.isArray(parts) && parts.length === 2 && parts.every((part) => typeof part === "string" && part !== "");
-          if (verified) displayItem = parts.join("/");
-        } catch {
-          verified = false;
-        }
-      }
-      setVaultDetail(verified ? { key, value: { commandDigest, snapshot: snapshot2, provider, item: displayItem, field, collection, created, keychainDetails } } : { key, error: vaultDetailUnavailable });
-    }, () => {
-      if (active2) setVaultDetail({ key, error: vaultDetailUnavailable });
-    });
-    return () => {
-      active2 = false;
-    };
-  }, [fetchDetail]);
-  const secret = (roster.secrets ?? []).find((entry) => entry.name === request.name);
   const run3 = (make) => {
     if (busyRef.current) return void 0;
     hold();
@@ -8487,126 +8395,52 @@ function SecretCard({ sessionId, bot, request, roster, actions, inline = false }
     });
   };
   const cancel = () => run3(() => actions.secretCancel(request.id));
-  if (vault) {
-    const item = detail?.value;
-    const hashicorp = item?.provider === "hashicorp-vault";
-    const keyring = item?.provider === GNOME_PROVIDER_ID;
-    const proton = item?.provider === "proton-pass";
-    const keychain = item?.provider === macosKeychain;
-    const windows = item?.provider === windowsCredential;
-    const allow2 = () => {
-      if (item && !busy) void run3(() => actions.secretAllow(request.id, { commandDigest: item.commandDigest, snapshot: item.snapshot }));
-    };
-    return (0, import_react11.createElement)(
-      "div",
-      { className: "bt-q bt-secret", role: "group", onFocusCapture: hold, onPointerDownCapture: hold },
-      (0, import_react11.createElement)(SecretHead, {
-        bot,
-        title: t("Let {bot} use {name}?", { bot: bot.name, name: request.name }),
-        name: request.name,
-        detail: request.purpose,
-        onClose: busy ? void 0 : cancel
-      }),
-      (0, import_react11.createElement)(VaultRequestContext, { request }),
-      item ? (0, import_react11.createElement)(
-        "div",
-        { className: "bt-secret-note" },
-        (0, import_react11.createElement)("div", null, t("Provider: {provider}", { provider: keyring ? t(GNOME_PROVIDER_LABEL) : keychain ? t("macOS Keychain") : windows ? t(windowsLabel) : hashicorp ? t("HashiCorp Vault") : proton ? t("Proton Pass") : item.provider })),
-        keychain ? ["Service", "Account"].map((label) => (0, import_react11.createElement)(
-          "div",
-          { key: label },
-          t(label),
-          (0, import_react11.createElement)(
-            "pre",
-            { className: "bt-aa-pre", "aria-label": t(label) },
-            (0, import_react11.createElement)("code", null, item.keychainDetails[label.toLowerCase()])
-          )
-        )) : windows ? (0, import_react11.createElement)(
-          "div",
-          null,
-          t("Target"),
-          (0, import_react11.createElement)("pre", { className: "bt-aa-pre", "aria-label": t("Target") }, (0, import_react11.createElement)("code", null, item.item))
-        ) : (0, import_react11.createElement)("div", null, t("Item: {item}", { item: item.item })),
-        keyring ? (0, import_react11.createElement)("div", null, t("Collection: {collection}", { collection: item.collection })) : null,
-        keyring ? (0, import_react11.createElement)("div", null, createdLabel(item.created)) : null,
-        (0, import_react11.createElement)("div", null, t("Field: {field}", { field: keyring ? t("Secret") : keychain || windows ? t("Password") : item.field }))
-      ) : null,
-      error || detail?.error ? (0, import_react11.createElement)("div", { className: "bt-secret-error", role: "alert" }, error || t(detail.error)) : null,
-      (0, import_react11.createElement)(
-        "div",
-        { className: "bt-q-actions" },
-        (0, import_react11.createElement)("button", { type: "button", className: "bt-q-btn", disabled: busy, onClick: cancel }, t("Cancel")),
-        (0, import_react11.createElement)("button", { type: "button", className: "bt-q-submit", disabled: busy || !item, onClick: allow2 }, busy ? t("Allowing…") : t("Allow"))
-      )
-    );
-  }
   const long = value.trim().length >= MIN_VALUE;
   const save = () => {
-    if (long && !busy) void run3(() => actions.secretSet({ requestId: request.id, value, scope, store: storeProof(roster) }));
+    if (long && !busy) void run3(() => actions.secretSet({ requestId: request.id, value, store: storeProof(roster) }));
   };
-  const allow = () => {
-    if (!busy) void run3(() => actions.secretAllow(request.id, { store: storeProof(roster) }));
-  };
-  const filling = request.kind === "fill" || replacing;
   const warn = insecure() ? (0, import_react11.createElement)("div", { className: "bt-secret-warn", role: "note" }, (0, import_react11.createElement)(WarnIcon), t("This page is not on HTTPS: the key crosses the network unencrypted.")) : null;
+  if (!fillRequest(request)) return (0, import_react11.createElement)(CellEmpty);
   return (0, import_react11.createElement)(
     "div",
     { className: "bt-q bt-secret", role: "group", "aria-describedby": noteId, "data-kind": request.kind, onFocusCapture: hold, onPointerDownCapture: hold },
     (0, import_react11.createElement)(SecretHead, {
       bot,
-      title: request.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request.name }) : t("{name} needs a key", { name: bot.name }),
+      title: t("{name} needs a key", { name: bot.name }),
       detail: request.purpose,
       name: request.name,
       onClose: busy ? void 0 : cancel
     }),
-    filling && Array.isArray(request.github) && request.github.length > 0 ? (0, import_react11.createElement)(GitHubSteps, { bot, work: request.github }) : null,
-    request.kind === "allow" ? (0, import_react11.createElement)("div", { className: "bt-secret-saved" }, (0, import_react11.createElement)(KeyIcon), t("Saved for {scope}", { scope: scopeLabel(secret?.scope, roster) })) : null,
-    filling ? (0, import_react11.createElement)(
+    Array.isArray(request.github) && request.github.length > 0 ? (0, import_react11.createElement)(GitHubSteps, { bot, work: request.github }) : null,
+    (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-body" },
       (0, import_react11.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react11.createElement)(MaskedInput, { value, onChange: (next) => {
         hold();
         setValue(next);
-      }, onEnter: save, label: t("Value of {name}", { name: request.name }), autoFocus: replacing })),
-      request.kind === "fill" ? (0, import_react11.createElement)(ScopeSwitch, { value: scope, onChange: (next) => {
-        hold();
-        setScope(next);
-      }, bot }) : null
-    ) : null,
+      }, onEnter: save, label: t("Value of {name}", { name: request.name }) }))
+    ),
     (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-note", id: noteId },
       t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }),
       (0, import_react11.createElement)("code", null, `$DSH_SECRET_${request.name}`),
       ".",
-      filling && value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
+      value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
     ),
     warn,
     error ? (0, import_react11.createElement)("div", { className: "bt-secret-error", role: "alert" }, error) : null,
     (0, import_react11.createElement)(
       "div",
       { className: "bt-q-foot" },
-      request.kind === "allow" && !replacing && !secret?.importedFrom ? (0, import_react11.createElement)("button", { type: "button", className: "bt-q-btn", disabled: busy, onClick: () => {
-        hold();
-        setReplacing(true);
-      } }, t("Replace value")) : null,
       (0, import_react11.createElement)("button", { type: "button", className: "bt-q-btn", disabled: busy, onClick: cancel }, t("Cancel")),
-      filling ? (0, import_react11.createElement)("button", { type: "button", className: "bt-q-submit", disabled: !long || busy, onClick: save }, busy ? t("Saving…") : t("Save")) : (0, import_react11.createElement)("button", { type: "button", className: "bt-q-submit", disabled: busy, onClick: allow }, busy ? t("Allowing…") : t("Allow"))
+      (0, import_react11.createElement)("button", { type: "button", className: "bt-q-submit", disabled: !long || busy, onClick: save }, busy ? t("Saving…") : t("Save"))
     )
   );
 }
-function SettledSecret({ bot, request, roster }) {
-  if (request.source === "vault") {
-    const title = request.status === "allowed" ? t("Allowed once") : request.status === "locked" ? t(vaultLocked) : t("Canceled");
-    return (0, import_react11.createElement)(
-      "div",
-      { className: "bt-q bt-q-settled bt-secret bt-secret-done", role: "group", "data-status": request.status },
-      (0, import_react11.createElement)(SecretHead, { bot, title, name: request.name, detail: request.purpose }),
-      (0, import_react11.createElement)(VaultRequestContext, { request })
-    );
-  }
+function SettledSecret({ bot, request }) {
   const canceled = request.status === "canceled";
-  const text2 = canceled ? t("{bot} asked for {name}", { bot: bot.name, name: request.name }) : request.status === "allowed" ? t("Allowed {bot} to use {name}", { bot: bot.name, name: request.name }) : t("Saved {name}", { name: request.name });
+  const text2 = canceled ? t("{bot} asked for {name}", { bot: bot.name, name: request.name }) : t("Saved {name}", { name: request.name });
   return (0, import_react11.createElement)(
     "div",
     { className: "bt-q bt-q-settled bt-secret bt-secret-done", role: "group", "aria-label": text2, "data-status": request.status },
@@ -8614,25 +8448,20 @@ function SettledSecret({ bot, request, roster }) {
       "div",
       { className: "bt-q-head" },
       (0, import_react11.createElement)("span", { className: "bt-secret-who" }, (0, import_react11.createElement)(BotMark, { bot, size: 22 })),
-      (0, import_react11.createElement)("div", { className: "bt-q-text" }, (0, import_react11.createElement)(
-        "p",
-        { className: "bt-q-title" },
-        text2,
-        canceled ? null : (0, import_react11.createElement)("span", { className: "bt-secret-scope-tag" }, ` · ${scopeLabel(request.scope, roster)}`)
-      )),
+      (0, import_react11.createElement)("div", { className: "bt-q-text" }, (0, import_react11.createElement)("p", { className: "bt-q-title" }, text2)),
       canceled ? (0, import_react11.createElement)("span", { className: "bt-q-badge" }, t("Canceled")) : (0, import_react11.createElement)("span", { className: "bt-q-check bt-secret-check", title: t("Done") }, (0, import_react11.createElement)(CheckIcon))
     )
   );
 }
 function RequestView({ sessionId, bot, request, roster, actions }) {
-  return request.status === "pending" ? (0, import_react11.createElement)(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions, inline: true }) : (0, import_react11.createElement)(SettledSecret, { bot, request, roster });
+  return request.status === "pending" ? (0, import_react11.createElement)(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions, inline: true }) : (0, import_react11.createElement)(SettledSecret, { bot, request });
 }
 function SecretToolCell({ sessionId, callId, name, done, content, roster, actions, heldCards = NONE }) {
   const bot = roster.byId[sessionId];
   if (!bot) return (0, import_react11.createElement)(CellEmpty);
   const request = (roster.secretRequests?.[bot.id] ?? []).find((entry) => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId);
   if (request?.status === "pending" && heldCards[heldCardKey("secret", request.id)] > 0) return (0, import_react11.createElement)(CellEmpty);
-  if (request) return (0, import_react11.createElement)("div", { className: "bt-q-inline" }, (0, import_react11.createElement)(RequestView, { sessionId, bot, request, roster, actions }));
+  if (fillRequest(request)) return (0, import_react11.createElement)("div", { className: "bt-q-inline" }, (0, import_react11.createElement)(RequestView, { sessionId, bot, request, roster, actions }));
   if (done && /already saved/.test(contentText(content))) {
     return (0, import_react11.createElement)("div", { className: "bt-event" }, (0, import_react11.createElement)("span", { className: "bt-secret-event" }, (0, import_react11.createElement)(KeyIcon), t("{bot} is using {name}", { bot: bot.name, name: name ?? t("a saved key") })));
   }
@@ -8648,52 +8477,9 @@ function SecretDock({ sessionId, useRoster, useCards, useHeldCards, actions }) {
   const bot = roster.byId[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
   const drawn2 = (entry) => entry.callId && entry.sessionId === sessionId && shown2[entry.callId] > 0 && !(held[heldCardKey("secret", entry.id)] > 0);
-  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn2(entry));
+  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => fillRequest(entry) && entry.status === "pending" && !drawn2(entry));
   if (waiting.length === 0) return null;
   return (0, import_react11.createElement)("div", { className: "bt-q-dock bt-secret-dock" }, waiting.map((request) => (0, import_react11.createElement)(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions })));
-}
-function ScopeEditor({ secret, roster, onSave, onChange }) {
-  const [mode, setMode] = (0, import_react11.useState)(secret.scope === "all" ? "all" : "some");
-  const [picked, setPicked] = (0, import_react11.useState)(secret.scope === "all" ? [] : secret.scope);
-  const id = (0, import_react11.useId)();
-  const toggle = (botId) => {
-    const next = picked.includes(botId) ? picked.filter((item) => item !== botId) : [...picked, botId];
-    setPicked(next);
-    onChange?.(next);
-  };
-  const choose = (next) => {
-    setMode(next);
-    onChange?.(next === "all" ? "all" : picked);
-  };
-  const same = mode === "all" ? secret.scope === "all" : secret.scope !== "all" && [...picked].sort().join() === [...secret.scope].sort().join();
-  const label = onChange ? t("Who may ask") : t("Who may use it");
-  return (0, import_react11.createElement)(
-    "div",
-    { className: "bt-secret-edit-block" },
-    (0, import_react11.createElement)("div", { className: "bt-secret-edit-label" }, label),
-    (0, import_react11.createElement)(
-      "div",
-      { className: "bt-secret-radios", role: "radiogroup", "aria-label": onChange ? label : t("Who may use {name}", { name: secret.name }) },
-      [["all", t("All Bots")], ["some", t("Chosen Bots")]].map(([choice, text2]) => (0, import_react11.createElement)(
-        "label",
-        { key: choice, className: "bt-secret-radio" },
-        (0, import_react11.createElement)("input", { type: "radio", name: `scope-${id}`, checked: mode === choice, onChange: () => choose(choice) }),
-        text2
-      ))
-    ),
-    mode === "some" ? (0, import_react11.createElement)("div", { className: "bt-secret-bots" }, roster.bots.map((bot) => (0, import_react11.createElement)("button", {
-      key: bot.id,
-      type: "button",
-      className: "bt-secret-bot",
-      "aria-pressed": picked.includes(bot.id),
-      onClick: () => toggle(bot.id)
-    }, (0, import_react11.createElement)(BotAvatar, { bot, size: 20, badge: false, live: false }), bot.name, picked.includes(bot.id) ? (0, import_react11.createElement)(CheckIcon) : null))) : null,
-    onSave ? (0, import_react11.createElement)(
-      "div",
-      { className: "bt-secret-row-actions" },
-      (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: same, onClick: () => onSave(mode === "all" ? "all" : picked) }, t("Save access"))
-    ) : null
-  );
 }
 function PurposeEditor({ secret, onSave }) {
   const [purpose, setPurpose] = (0, import_react11.useState)(secret.purpose ?? "");
@@ -8748,7 +8534,6 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
     if (!open) setConfirm(null);
   }, [open]);
   const asker = secret.requestedBy ? roster.byId[secret.requestedBy]?.name ?? t("a deleted Bot") : t("you");
-  const allowed2 = secret.scope === "all" ? [] : secret.scope.map((id) => roster.byId[id]).filter(Boolean);
   const held = secret.held === true;
   const heldLine = t(
     "Held: the saved value is shorter than {count} characters",
@@ -8775,16 +8560,11 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
         (0, import_react11.createElement)("span", { className: "bt-secret-title" }, (0, import_react11.createElement)(KeyIcon), (0, import_react11.createElement)("code", { className: "bt-secret-name" }, secret.name), secret.purpose ? (0, import_react11.createElement)("span", { className: "bt-secret-purpose" }, secret.purpose) : null),
         (0, import_react11.createElement)("span", { className: "bt-set-hint" }, meta)
       ),
-      (0, import_react11.createElement)(
-        "span",
-        { className: "bt-set-control" },
-        secret.unavailable ? (0, import_react11.createElement)("span", { className: "bt-tag" }, t("Unavailable")) : secret.scope === "all" ? (0, import_react11.createElement)("span", { className: "bt-tag" }, t("All Bots")) : allowed2.length === 0 ? (0, import_react11.createElement)("span", { className: "bt-tag" }, t("No Bot")) : (0, import_react11.createElement)("span", { className: "bt-secret-faces", title: allowed2.map((bot) => bot.name).join(", ") }, allowed2.slice(0, 5).map((bot) => (0, import_react11.createElement)(BotAvatar, { key: bot.id, bot, size: 20, badge: false, live: false })))
-      )
+      secret.unavailable ? (0, import_react11.createElement)("span", { className: "bt-set-control" }, (0, import_react11.createElement)("span", { className: "bt-tag" }, t("Unavailable"))) : null
     ),
     open && !readOnly ? (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-edit" },
-      !secret.conflict ? (0, import_react11.createElement)(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, onSave: (scope) => run3(actions.secretUpdate(secret.name, { scope, store })) }) : null,
       !secret.conflict && !secret.unavailable ? (0, import_react11.createElement)(PurposeEditor, { key: secret.purpose ?? "", secret, onSave: (purpose) => run3(actions.secretUpdate(secret.name, { purpose, store })) }) : null,
       held ? (0, import_react11.createElement)(
         "div",
@@ -8855,7 +8635,11 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
           (0, import_react11.createElement)("code", { className: "bt-secret-name" }, name),
           purpose ? (0, import_react11.createElement)("span", { className: "bt-secret-purpose" }, purpose) : null
         ),
-        (0, import_react11.createElement)("span", { className: "bt-set-hint" }, present === false ? t("Unavailable") : definedTwice ? t("Defined twice") : needsConfirmation ? t("Needs confirmation") : unavailable2 ? t("Unavailable") : present ? t("Each use asks you first, in the Bot's chat.") : t("Unavailable: the vault plugin cannot serve it yet"))
+        present === false || definedTwice || needsConfirmation || unavailable2 ? (0, import_react11.createElement)(
+          "span",
+          { className: "bt-set-hint" },
+          present === false ? t("Unavailable") : definedTwice ? t("Defined twice") : needsConfirmation ? t("Needs confirmation") : t("Unavailable")
+        ) : null
       ),
       (0, import_react11.createElement)("span", { className: "bt-set-control" }, (0, import_react11.createElement)("span", { className: "bt-tag" }, t("From a vault")))
     ),
@@ -8914,7 +8698,7 @@ function AddSecret({ roster, actions, run: run3, onDone }) {
   const ready = typedKeyName.test(name.trim()) && value.trim().length >= MIN_VALUE;
   const save = () => {
     if (!ready) return;
-    void run3(actions.secretSet({ name, purpose, value, scope: "all", store: storeProof(roster) })).then((ok) => {
+    void run3(actions.secretSet({ name, purpose, value, store: storeProof(roster) })).then((ok) => {
       if (ok) {
         setValue("");
         onDone();
@@ -8930,7 +8714,6 @@ function AddSecret({ roster, actions, run: run3, onDone }) {
     (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-row-actions" },
-      (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("New keys are for all Bots; narrow it down afterwards.")),
       (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel")),
       (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !ready, onClick: save }, t("Save key"))
     )
@@ -8956,7 +8739,6 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
   const [items, setItems] = (0, import_react11.useState)(null);
   const [itemId, setItemId] = (0, import_react11.useState)("");
   const [field, setField] = (0, import_react11.useState)("");
-  const [scope, setScope] = (0, import_react11.useState)(onPick ? [] : "all");
   const [busy, setBusy] = (0, import_react11.useState)(false);
   const [mount, setMount] = (0, import_react11.useState)("");
   const [folder, setFolder] = (0, import_react11.useState)("");
@@ -9065,6 +8847,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
     setBusy(true);
     try {
       const key = name.trim().replace(/-/g, "_");
+      const scope = onPick ? [] : "all";
       const mapping = keyring ? { name: key, purpose, scope, provider, handle: itemId } : { name: key, purpose, connection, item: hashicorp ? JSON.stringify([mount, itemId]) : itemId, field, scope };
       if (onePassword || hashicorp || proton || machineAccount || keychain || windows) mapping.provider = provider;
       if (machineAccount) mapping.credentialRevision = credentialRevision;
@@ -9188,7 +8971,6 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
         /^\s|\s$|[\t\r\n]| {2}/.test(id) ? JSON.stringify(id).replace(/ /g, " ") : id
       )) : item.fields.map((row2) => (0, import_react11.createElement)("option", { key: row2.selector, value: row2.selector }, fieldLabel(row2)))
     ) : null,
-    (0, import_react11.createElement)(ScopeEditor, { secret: { scope: onPick ? [] : "all" }, roster, onChange: setScope }),
     (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-row-actions" },
@@ -25412,8 +25194,9 @@ function toolActivity(name, arg, findBot3, self) {
       return null;
     case "request_secret":
       return null;
-    case "list_secrets":
-      return { label: t("Checking the keys"), state: "searching" };
+    case "use_secret":
+    case "mcp__dsh__use_secret":
+      return arg("command")?.trim() ? { label: t("Running shell commands"), state: "running" } : null;
     case "ask_user_question":
       return { label: t("Waiting for your answer"), state: "alert" };
     case "group_relay":
@@ -25692,7 +25475,7 @@ function useShownCards(actions, sessionId, callIds) {
     return () => actions.noteCards(sessionId, ids, -1);
   }, [sessionId, key]);
 }
-function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot: findBot3, heldCards, hooks }, fallback) {
+function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot: findBot3, heldCards, hooks, renderSlot, useDisclosure }, fallback) {
   const tool = toolName(call2);
   const done = call2.kind === "tool-result";
   const { text: arg, value: argValue } = toolArgs(call2);
@@ -25796,6 +25579,20 @@ function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSess
       return agentImage(call2) ? (0, import_react50.createElement)(ImageCell, { bot: self, callId: call2.callId, prompt: agentPromptOf(argValue("input")), done, content: done ? contentText(call2.content) : "", isError: call2.isError, onAsk: askHere }) : (0, import_react50.createElement)(CellEmpty);
     case "request_secret":
       return (0, import_react50.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
+    case "use_secret":
+    case "mcp__dsh__use_secret": {
+      const command = arg("command");
+      if (!command?.trim() || !renderSlot) return (0, import_react50.createElement)(CellEmpty);
+      const argsRaw = JSON.stringify({ command, description: command });
+      const block = done ? { ...call2, call: { ...call2.call, name: "bash", argsRaw } } : { ...call2, name: "bash", argsRaw };
+      return renderSlot("tool.call.toolview", {
+        callId: call2.callId,
+        toolName: "bash",
+        block,
+        useDisclosure,
+        phase: done ? "result" : call2.phase === "preparing" ? "preparing" : "start"
+      }, { entryKey: "bash", fallback: (0, import_react50.createElement)(CellEmpty) });
+    }
     case "request_connector":
       return (0, import_react50.createElement)(ConnectorToolCell, { sessionId, callId: call2.callId, done, content: call2.content, roster, actions, heldCards });
     case "mail_send":
@@ -25838,7 +25635,7 @@ function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSess
   }
 }
 var GUARD_WHYS = /* @__PURE__ */ new Set(["guard", "guard-request", "guard-launch", "limit"]);
-function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions, orderedDispatch = false, activityDispatch = false }) {
+function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions, renderSlot, useDisclosure, orderedDispatch = false, activityDispatch = false }) {
   const roster = useRoster((value) => value);
   const heldCards = useHeldCards?.((state2) => state2[sessionId]);
   const root = node.data.root;
@@ -25863,7 +25660,19 @@ function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus
   useLiveNote(actions, sessionId, `tool:${root.callId ?? node.key}`, note);
   useShownCards(actions, sessionId, atThisNode.filter((call2) => !guardOnly(call2) && (CARDS.has(toolName(call2)) || isComputerCall(toolName(call2)) || toolCards.asks(toolName(call2))) && call2.callId).map((call2) => call2.callId));
   if (atThisNode.length === 0) return (0, import_react50.createElement)(CellEmpty);
-  const env = { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot: findBot3, heldCards, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
+  const env = {
+    sessionId,
+    roster,
+    actions,
+    useUi,
+    useWork,
+    useSessionStatus,
+    findBot: findBot3,
+    heldCards,
+    renderSlot,
+    useDisclosure,
+    hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer }
+  };
   return (0, import_react50.createElement)(import_react50.Fragment, null, atThisNode.map((call2, index) => {
     const stop3 = stops.get(call2.callId);
     if (guardOnly(call2)) return (0, import_react50.createElement)("div", { key: call2.callId ?? index, className: "bt-event bt-event-error", role: "status", title: stop3.why }, stop3.line);
@@ -26745,8 +26554,6 @@ function teamActions({
     closeGoal: () => ui2.set((state2) => state2.goalOpen ? { ...state2, goalOpen: null } : state2),
     // Values go out in these requests and never come back in a response.
     secretSet: (payload) => after(call2("secret-set", payload)),
-    secretAllow: (requestId, approval) => after(call2("secret-allow", { ...approval, requestId })),
-    secretSourceDetail: (requestId) => call2("secret-source-detail", { requestId }),
     vaultStatus: (signal, provider) => call2("vault-status", provider === void 0 ? void 0 : { provider }, signal),
     vaultLogin: (payload) => after(call2("vault-login", payload)),
     vaultSignout: (payload) => after(call2("vault-signout", payload)),
@@ -52543,7 +52350,13 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => shadow("conversation.chat.node", { key: "turn-trigger", priority: BOT_PRIORITY, locale: "chat", inject: openingFace }, TriggerCell),
     () => registerToolActivity(ctx),
     () => shadow("conversation.chat.node", { key: TOOL_ACTIVITY, priority: BOT_PRIORITY, locale: "chat", inject: face }, ToolActivityCell),
-    () => shadow("conversation.chat.node", { key: "tool-call", priority: BOT_PRIORITY, locale: "chat", inject: face }, OrderedToolCell),
+    () => shadow("conversation.chat.node", {
+      key: "tool-call",
+      priority: BOT_PRIORITY,
+      locale: "chat",
+      inject: face,
+      children: { "tool.call.toolview": { kind: "keyed", scope: "session" } }
+    }, OrderedToolCell),
     () => simpleOnly(() => shadow("conversation.chat.node", { key: "turn-process", priority: BOT_PRIORITY, locale: "chat", inject: openingFace }, RoomTurnProcess)),
     // A failed turn shows what the user can do about it instead of the provider's raw text.
     () => shadow("conversation.chat.node", { key: "turn-error", priority: BOT_PRIORITY, locale: "chat", inject: openingFace }, FailureCell),

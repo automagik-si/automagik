@@ -620,8 +620,13 @@ export function install(rt) {
     }
     if (content.length === 0) return
     checkInbound()
+    const runner = inbound.getStore()
+    const current = runner !== undefined && (msg.origin === 'original' || msg.humanOriginal === true)
+      ? () => runner.current() && paired(conn, msg.sender.id)
+        && resolveTarget(conn, conn.chats[msg.chat.key] ?? {})?.[target.botId === undefined ? 'roomId' : 'botId'] === sessionId
+      : undefined
     await rt.sendUser({ sessionId, content, requestId: `im:${conn.platform}:${randomUUID()}`,
-      trustedImAuthor: msg.origin === 'original' && msg.chat.kind === 'direct' })
+      trustedImAuthor: msg.origin === 'original' && msg.chat.kind === 'direct' }, current)
   }
 
   const onAction = (conn) => async (action) => {

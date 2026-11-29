@@ -628,7 +628,8 @@ export class GroupSource {
     if (sent.size > GROUP_SENDS_KEPT) sent.delete(sent.keys().next().value)
     this.sends.set(room.id, { room, sent })
     try {
-      await this.rt.sendUser({ sessionId: room.id, content: [{ type: 'text', text: cleaned.text }], requestId })
+      await this.rt.sendUser({ sessionId: room.id, content: [{ type: 'text', text: cleaned.text }], requestId },
+        () => this.mutationReason(watch, mine, proof) === undefined && this.rt.sessionOfRoom(room) === attempt.sessionId)
       attempt.state = 'accepted'
       return { ok: true, state: 'sent', id }
     } catch {

@@ -159,6 +159,8 @@ test('G2/G17/G14b: every work call is refused with the guard text and a guard st
     // G14b: an unknown tool and held team tools.
     ['made_up_tool', {}], ['save_automation', {}], ['omni_send', {}], ['detach_capability', {}], ['create_bot', {}], ['delete_bot', {}],
     ['update_bot', { bot: other.name, role: 'x' }], ['mcp__dsh__save_automation', {}], ['exit_plan_mode', {}], ['find_chats', {}],
+    ['use_secret', { name: 'FIXTURE_KEY' }], ['use_secret', { name: 'FIXTURE_KEY', command: 'printf %s "$DSH_SECRET_FIXTURE_KEY"' }],
+    ['mcp__dsh__use_secret', { name: 'FIXTURE_KEY' }], ['mcp__dsh__use_secret', { name: 'FIXTURE_KEY', command: 'printf %s "$DSH_SECRET_FIXTURE_KEY"' }],
   ]) {
     await assert.rejects(run(bot, name, args), HELD, `${name} ${JSON.stringify(args)}`)
   }

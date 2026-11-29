@@ -1,10 +1,9 @@
 // Secret cards: a Bot's request_secret shows a card where the user types a key the
-// Bot never sees, or lets the Bot use a key that is already saved. The settings page
-// lists the saved keys and who may use them. Values only ever travel from these
+// Bot never sees. The settings page lists the saved keys. Values only travel from these
 // inputs to the host; nothing here reads one back.
 import { createElement as h, useEffect, useId, useRef, useState } from 'react'
 import { CheckIcon, CloseIcon, TrashIcon } from './icons.js'
-import { BotAvatar, BotMark } from './mark.js'
+import { BotMark } from './mark.js'
 import { contentText, currentPart } from './text.js'
 import { dateLocale, t } from './i18n.js'
 import { SPRING_POP, SPRING_SHAPE, spring } from './motion.js'
@@ -23,10 +22,8 @@ const storeProof = roster => {
   return { teamTag: store.teamTag, storeId: store.storeId, storeRev: store.storeRev }
 }
 const reviewedKey = (roster, ...target) => JSON.stringify([storeProof(roster), ...target])
-const requestKey = (roster, sessionId, request) => request.source === 'vault'
-  ? JSON.stringify([sessionId, request.id, request.kind])
-  : reviewedKey(roster, sessionId, request.id, request.kind, request.name, request.status, request.purpose, request.askedAt,
-    (roster.secrets ?? []).find(row => row.name === request.name)?.scope)
+const requestKey = (roster, sessionId, request) => reviewedKey(roster, sessionId, request.id, request.name, request.status, request.purpose, request.askedAt)
+const fillRequest = request => request?.kind === 'fill' && request.source !== 'vault'
 
 export const KeyIcon = () => h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
   h('path', { d: 'M7 9.5a3.5 3.5 0 1 1 0 .01z' }), h('path', { d: 'M10.4 10.6L17 10.6M14.5 10.6v2.4M16.6 10.6v1.8' }))
@@ -43,11 +40,6 @@ const MASK_BY_CSS = typeof CSS !== 'undefined' && typeof CSS.supports === 'funct
 const insecure = () => typeof location !== 'undefined'
   && !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(location.hostname)
 
-const scopeLabel = (scope, roster) => {
-  if (scope === 'all') return t('All Bots')
-  const names = (scope ?? []).map(id => roster.byId[id]?.name).filter(Boolean)
-  return names.length === 0 ? t('No Bot') : names.join(t(' and '))
-}
 const when = time => (Number.isFinite(time) ? new Date(time).toLocaleString(dateLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '')
 
 export function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false }) {
@@ -79,15 +71,6 @@ export function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFoc
   })
 }
 
-function ScopeSwitch({ value, onChange, bot }) {
-  const options = [['all', t('All Bots')], ['bot', t('Only {name}', { name: bot.name })]]
-  return h('div', { className: 'bt-secret-scope', role: 'radiogroup', 'aria-label': t('Who may use it') },
-    h('span', { className: 'bt-secret-glide', 'data-at': value === 'all' ? 0 : 1, 'aria-hidden': true }),
-    options.map(([id, text]) => h('button', {
-      key: id, type: 'button', role: 'radio', 'aria-checked': value === id, className: 'bt-secret-seg', onClick: () => onChange(id),
-    }, text)))
-}
-
 function SecretHead({ bot, title, detail, name, onClose }) {
   return h('div', { className: 'bt-q-head bt-secret-head' },
     h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 28 }), h('span', { className: 'bt-secret-lock' }, h(LockIcon))),
@@ -111,8 +94,6 @@ export function GitHubSteps({ bot, work }) {
       h('li', null, t('Click “{button}”, copy it and paste it below.', { button: GITHUB_FIELDS.generate }))))
 }
 
-const vaultLocked = 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.'
-const vaultDetailUnavailable = 'The vault item details could not be loaded.'
 const macosKeychain = 'macos-keychain'
 const windowsCredential = 'windows-credential'
 const windowsLabel = 'Windows Credential Manager'
@@ -126,66 +107,13 @@ const createdLabel = created => {
   return t('Created: {time}', { time: Number.isFinite(time.getTime()) ? time.toISOString() : created })
 }
 
-function VaultRequestContext({ request }) {
-  return h('div', { className: 'bt-secret-body' },
-    h('div', { className: 'bt-secret-saved' }, h(KeyIcon), t('From a vault')),
-    h('div', { className: 'bt-secret-note' }, t('Shell: {shell}', { shell: request.shell })),
-    h('div', { className: 'bt-secret-note' }, t('Folder: {folder}', { folder: request.workdir })),
-    h('pre', { className: 'bt-aa-pre', tabIndex: 0, 'aria-label': t('Command') }, h('code', null, request.command)))
-}
-
 export function SecretCard({ sessionId, bot, request, roster, actions, inline = false }) {
   const [value, setValue] = useState('')
-  const [scope, setScope] = useState('all')
-  const [replacing, setReplacing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [vaultDetail, setVaultDetail] = useState(null)
   const busyRef = useRef(false)
   const hold = useDockHold(sessionId, 'secret', request.id, actions, inline)
   const noteId = useId()
-  const vault = request.source === 'vault'
-  const detailKey = vault ? JSON.stringify([request.id, request.name, request.sessionId, request.commandDigest, request.shell, request.workdir, request.command]) : null
-  const detail = vaultDetail?.key === detailKey ? vaultDetail : null
-  const displayed = useRef({ id: request.id, key: detailKey, digest: request.commandDigest })
-  const fetchDetail = actions.secretSourceDetail
-  useEffect(() => {
-    const { id, key, digest } = displayed.current
-    if (key === null) return
-    let active = true
-    Promise.resolve().then(() => fetchDetail(id)).then(value => {
-      if (!active) return
-      const { commandDigest, snapshot, provider, item, field, name, collection, created } = value ?? {}
-      let verified = commandDigest === digest && [commandDigest, snapshot, provider, field].every(part => typeof part === 'string')
-      let displayItem = item
-      let keychainDetails
-      if (provider === GNOME_PROVIDER_ID) {
-        verified &&= field === 'secret' && [name, collection, created].every(part => typeof part === 'string')
-        displayItem = name
-      } else verified &&= typeof item === 'string'
-      if (verified && provider === macosKeychain) {
-        try {
-          const parts = JSON.parse(item)
-          verified = field === 'password' && Array.isArray(parts) && parts.length === 3
-            && parts.every(part => typeof part === 'string' && part !== '')
-          if (verified) keychainDetails = { service: parts[1], account: parts[2] }
-        } catch { verified = false }
-      } else if (verified && provider === windowsCredential) {
-        verified = field === 'password' && item.length >= 4
-      } else if (verified && provider === 'hashicorp-vault') {
-        try {
-          const parts = JSON.parse(item)
-          verified = Array.isArray(parts) && parts.length === 2 && parts.every(part => typeof part === 'string' && part !== '')
-          if (verified) displayItem = parts.join('/')
-        } catch { verified = false }
-      }
-      setVaultDetail(verified ? { key, value: { commandDigest, snapshot, provider, item: displayItem, field, collection, created, keychainDetails } } : { key, error: vaultDetailUnavailable })
-    }, () => {
-      if (active) setVaultDetail({ key, error: vaultDetailUnavailable })
-    })
-    return () => { active = false }
-  }, [fetchDetail])
-  const secret = (roster.secrets ?? []).find(entry => entry.name === request.name)
   const run = (make) => {
     if (busyRef.current) return undefined
     hold()
@@ -198,93 +126,46 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     })
   }
   const cancel = () => run(() => actions.secretCancel(request.id))
-  if (vault) {
-    const item = detail?.value
-    const hashicorp = item?.provider === 'hashicorp-vault'
-    const keyring = item?.provider === GNOME_PROVIDER_ID
-    const proton = item?.provider === 'proton-pass'
-    const keychain = item?.provider === macosKeychain
-    const windows = item?.provider === windowsCredential
-    const allow = () => {
-      if (item && !busy) void run(() => actions.secretAllow(request.id, { commandDigest: item.commandDigest, snapshot: item.snapshot }))
-    }
-    return h('div', { className: 'bt-q bt-secret', role: 'group', onFocusCapture: hold, onPointerDownCapture: hold },
-      h(SecretHead, {
-        bot, title: t('Let {bot} use {name}?', { bot: bot.name, name: request.name }),
-        name: request.name, detail: request.purpose, onClose: busy ? undefined : cancel,
-      }),
-      h(VaultRequestContext, { request }),
-      item ? h('div', { className: 'bt-secret-note' },
-        h('div', null, t('Provider: {provider}', { provider: keyring ? t(GNOME_PROVIDER_LABEL) : keychain ? t('macOS Keychain') : windows ? t(windowsLabel) : hashicorp ? t('HashiCorp Vault') : proton ? t('Proton Pass') : item.provider })),
-        keychain ? ['Service', 'Account'].map(label => h('div', { key: label }, t(label),
-          h('pre', { className: 'bt-aa-pre', 'aria-label': t(label) },
-            h('code', null, item.keychainDetails[label.toLowerCase()]))))
-          : windows ? h('div', null, t('Target'),
-            h('pre', { className: 'bt-aa-pre', 'aria-label': t('Target') }, h('code', null, item.item)))
-            : h('div', null, t('Item: {item}', { item: item.item })),
-        keyring ? h('div', null, t('Collection: {collection}', { collection: item.collection })) : null,
-        keyring ? h('div', null, createdLabel(item.created)) : null,
-        h('div', null, t('Field: {field}', { field: keyring ? t('Secret') : (keychain || windows) ? t('Password') : item.field }))) : null,
-      error || detail?.error ? h('div', { className: 'bt-secret-error', role: 'alert' }, error || t(detail.error)) : null,
-      h('div', { className: 'bt-q-actions' },
-        h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: cancel }, t('Cancel')),
-        h('button', { type: 'button', className: 'bt-q-submit', disabled: busy || !item, onClick: allow }, busy ? t('Allowing…') : t('Allow'))))
-  }
   const long = value.trim().length >= MIN_VALUE
-  const save = () => { if (long && !busy) void run(() => actions.secretSet({ requestId: request.id, value, scope, store: storeProof(roster) })) }
-  const allow = () => { if (!busy) void run(() => actions.secretAllow(request.id, { store: storeProof(roster) })) }
-  const filling = request.kind === 'fill' || replacing
+  const save = () => { if (long && !busy) void run(() => actions.secretSet({ requestId: request.id, value, store: storeProof(roster) })) }
   const warn = insecure() ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon), t('This page is not on HTTPS: the key crosses the network unencrypted.')) : null
+  if (!fillRequest(request)) return h(CellEmpty)
   return h('div', { className: 'bt-q bt-secret', role: 'group', 'aria-describedby': noteId, 'data-kind': request.kind, onFocusCapture: hold, onPointerDownCapture: hold },
     h(SecretHead, {
       bot,
-      title: request.kind === 'allow' ? t('Let {bot} use {name}?', { bot: bot.name, name: request.name }) : t('{name} needs a key', { name: bot.name }),
+      title: t('{name} needs a key', { name: bot.name }),
       detail: request.purpose,
       name: request.name,
       onClose: busy ? undefined : cancel,
     }),
-    filling && Array.isArray(request.github) && request.github.length > 0 ? h(GitHubSteps, { bot, work: request.github }) : null,
-    request.kind === 'allow' ? h('div', { className: 'bt-secret-saved' }, h(KeyIcon), t('Saved for {scope}', { scope: scopeLabel(secret?.scope, roster) })) : null,
-    filling ? h('div', { className: 'bt-secret-body' },
-      h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, onChange: next => { hold(); setValue(next) }, onEnter: save, label: t('Value of {name}', { name: request.name }), autoFocus: replacing })),
-      request.kind === 'fill' ? h(ScopeSwitch, { value: scope, onChange: next => { hold(); setScope(next) }, bot }) : null) : null,
+    Array.isArray(request.github) && request.github.length > 0 ? h(GitHubSteps, { bot, work: request.github }) : null,
+    h('div', { className: 'bt-secret-body' },
+      h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, onChange: next => { hold(); setValue(next) }, onEnter: save, label: t('Value of {name}', { name: request.name }) }))),
     h('div', { className: 'bt-secret-note', id: noteId },
       t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }), h('code', null, `$DSH_SECRET_${request.name}`), '.',
-      filling && value !== '' && !long ? t(' At least {count} characters.', { count: MIN_VALUE }) : ''),
+      value !== '' && !long ? t(' At least {count} characters.', { count: MIN_VALUE }) : ''),
     warn,
     error ? h('div', { className: 'bt-secret-error', role: 'alert' }, error) : null,
     h('div', { className: 'bt-q-foot' },
-      request.kind === 'allow' && !replacing && !secret?.importedFrom ? h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: () => { hold(); setReplacing(true) } }, t('Replace value')) : null,
       h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: cancel }, t('Cancel')),
-      filling
-        ? h('button', { type: 'button', className: 'bt-q-submit', disabled: !long || busy, onClick: save }, busy ? t('Saving…') : t('Save'))
-        : h('button', { type: 'button', className: 'bt-q-submit', disabled: busy, onClick: allow }, busy ? t('Allowing…') : t('Allow'))))
+      h('button', { type: 'button', className: 'bt-q-submit', disabled: !long || busy, onClick: save }, busy ? t('Saving…') : t('Save'))))
 }
 
-function SettledSecret({ bot, request, roster }) {
-  if (request.source === 'vault') {
-    const title = request.status === 'allowed' ? t('Allowed once')
-      : request.status === 'locked' ? t(vaultLocked) : t('Canceled')
-    return h('div', { className: 'bt-q bt-q-settled bt-secret bt-secret-done', role: 'group', 'data-status': request.status },
-      h(SecretHead, { bot, title, name: request.name, detail: request.purpose }),
-      h(VaultRequestContext, { request }))
-  }
+function SettledSecret({ bot, request }) {
   const canceled = request.status === 'canceled'
   const text = canceled ? t('{bot} asked for {name}', { bot: bot.name, name: request.name })
-    : request.status === 'allowed' ? t('Allowed {bot} to use {name}', { bot: bot.name, name: request.name })
-      : t('Saved {name}', { name: request.name })
+    : t('Saved {name}', { name: request.name })
   return h('div', { className: 'bt-q bt-q-settled bt-secret bt-secret-done', role: 'group', 'aria-label': text, 'data-status': request.status },
     h('div', { className: 'bt-q-head' },
       h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 22 })),
-      h('div', { className: 'bt-q-text' }, h('p', { className: 'bt-q-title' }, text,
-        canceled ? null : h('span', { className: 'bt-secret-scope-tag' }, ` · ${scopeLabel(request.scope, roster)}`))),
+      h('div', { className: 'bt-q-text' }, h('p', { className: 'bt-q-title' }, text)),
       canceled ? h('span', { className: 'bt-q-badge' }, t('Canceled')) : h('span', { className: 'bt-q-check bt-secret-check', title: t('Done') }, h(CheckIcon))))
 }
 
 function RequestView({ sessionId, bot, request, roster, actions }) {
   return request.status === 'pending'
     ? h(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions, inline: true })
-    : h(SettledSecret, { bot, request, roster })
+    : h(SettledSecret, { bot, request })
 }
 
 // The card at its request_secret call; a key that was already there gets one line.
@@ -294,7 +175,7 @@ export function SecretToolCell({ sessionId, callId, name, done, content, roster,
   // Call ids repeat across a Bot's chat parts.
   const request = (roster.secretRequests?.[bot.id] ?? []).find(entry => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId)
   if (request?.status === 'pending' && heldCards[heldCardKey('secret', request.id)] > 0) return h(CellEmpty)
-  if (request) return h('div', { className: 'bt-q-inline' }, h(RequestView, { sessionId, bot, request, roster, actions }))
+  if (fillRequest(request)) return h('div', { className: 'bt-q-inline' }, h(RequestView, { sessionId, bot, request, roster, actions }))
   if (done && /already saved/.test(contentText(content))) {
     return h('div', { className: 'bt-event' }, h('span', { className: 'bt-secret-event' }, h(KeyIcon), t('{bot} is using {name}', { bot: bot.name, name: name ?? t('a saved key') })))
   }
@@ -316,40 +197,13 @@ export function SecretDock({ sessionId, useRoster, useCards, useHeldCards, actio
   const bot = roster.byId[sessionId]
   if (!bot || currentPart(bot) !== sessionId) return null
   const drawn = entry => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey('secret', entry.id)] > 0)
-  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter(entry => entry.status === 'pending' && !drawn(entry))
+  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter(entry => fillRequest(entry) && entry.status === 'pending' && !drawn(entry))
   if (waiting.length === 0) return null
   return h('div', { className: 'bt-q-dock bt-secret-dock' }, waiting.map(request => h(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions })))
 }
 
 // -------------------------------------------------------------------------
 // Settings page
-
-function ScopeEditor({ secret, roster, onSave, onChange }) {
-  const [mode, setMode] = useState(secret.scope === 'all' ? 'all' : 'some')
-  const [picked, setPicked] = useState(secret.scope === 'all' ? [] : secret.scope)
-  const id = useId()
-  const toggle = botId => {
-    const next = picked.includes(botId) ? picked.filter(item => item !== botId) : [...picked, botId]
-    setPicked(next)
-    onChange?.(next)
-  }
-  const choose = next => {
-    setMode(next)
-    onChange?.(next === 'all' ? 'all' : picked)
-  }
-  const same = mode === 'all' ? secret.scope === 'all' : secret.scope !== 'all' && [...picked].sort().join() === [...secret.scope].sort().join()
-  const label = onChange ? t('Who may ask') : t('Who may use it')
-  return h('div', { className: 'bt-secret-edit-block' },
-    h('div', { className: 'bt-secret-edit-label' }, label),
-    h('div', { className: 'bt-secret-radios', role: 'radiogroup', 'aria-label': onChange ? label : t('Who may use {name}', { name: secret.name }) },
-      [['all', t('All Bots')], ['some', t('Chosen Bots')]].map(([choice, text]) => h('label', { key: choice, className: 'bt-secret-radio' },
-        h('input', { type: 'radio', name: `scope-${id}`, checked: mode === choice, onChange: () => choose(choice) }), text))),
-    mode === 'some' ? h('div', { className: 'bt-secret-bots' }, roster.bots.map(bot => h('button', {
-      key: bot.id, type: 'button', className: 'bt-secret-bot', 'aria-pressed': picked.includes(bot.id), onClick: () => toggle(bot.id),
-    }, h(BotAvatar, { bot, size: 20, badge: false, live: false }), bot.name, picked.includes(bot.id) ? h(CheckIcon) : null))) : null,
-    onSave ? h('div', { className: 'bt-secret-row-actions' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: same, onClick: () => onSave(mode === 'all' ? 'all' : picked) }, t('Save access'))) : null)
-}
 
 function PurposeEditor({ secret, onSave }) {
   const [purpose, setPurpose] = useState(secret.purpose ?? '')
@@ -385,7 +239,6 @@ export function SecretRow({ secret, roster, actions, run, open, onToggle }) {
   const readOnly = roster.secretSourcesPresent === false
   useEffect(() => { if (!open) setConfirm(null) }, [open])
   const asker = secret.requestedBy ? roster.byId[secret.requestedBy]?.name ?? t('a deleted Bot') : t('you')
-  const allowed = secret.scope === 'all' ? [] : secret.scope.map(id => roster.byId[id]).filter(Boolean)
   // A held key is in the list but used nowhere (the loader holds a hand-edited value below
   // the write floor), so the row says why instead of claiming it is merely unused.
   const held = secret.held === true
@@ -402,13 +255,8 @@ export function SecretRow({ secret, roster, actions, run, open, onToggle }) {
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-secret-title' }, h(KeyIcon), h('code', { className: 'bt-secret-name' }, secret.name), secret.purpose ? h('span', { className: 'bt-secret-purpose' }, secret.purpose) : null),
         h('span', { className: 'bt-set-hint' }, meta)),
-      h('span', { className: 'bt-set-control' },
-        secret.unavailable ? h('span', { className: 'bt-tag' }, t('Unavailable'))
-          : secret.scope === 'all' ? h('span', { className: 'bt-tag' }, t('All Bots'))
-          : allowed.length === 0 ? h('span', { className: 'bt-tag' }, t('No Bot'))
-            : h('span', { className: 'bt-secret-faces', title: allowed.map(bot => bot.name).join(', ') }, allowed.slice(0, 5).map(bot => h(BotAvatar, { key: bot.id, bot, size: 20, badge: false, live: false }))))),
+      secret.unavailable ? h('span', { className: 'bt-set-control' }, h('span', { className: 'bt-tag' }, t('Unavailable'))) : null),
     open && !readOnly ? h('div', { className: 'bt-secret-edit' },
-      !secret.conflict ? h(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, onSave: scope => run(actions.secretUpdate(secret.name, { scope, store })) }) : null,
       !secret.conflict && !secret.unavailable ? h(PurposeEditor, { key: secret.purpose ?? '', secret, onSave: purpose => run(actions.secretUpdate(secret.name, { purpose, store })) }) : null,
       held ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon),
         t('Held: nothing uses this key until you save a value of at least {count} characters.',
@@ -450,9 +298,8 @@ function VaultSourceRow({ source, present, roster, actions, run, open, onToggle 
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-secret-title' }, h(KeyIcon), h('code', { className: 'bt-secret-name' }, name),
           purpose ? h('span', { className: 'bt-secret-purpose' }, purpose) : null),
-        h('span', { className: 'bt-set-hint' }, present === false ? t('Unavailable') : definedTwice ? t('Defined twice') : needsConfirmation
-          ? t('Needs confirmation') : unavailable ? t('Unavailable') : present
-            ? t("Each use asks you first, in the Bot's chat.") : t('Unavailable: the vault plugin cannot serve it yet'))),
+        present === false || definedTwice || needsConfirmation || unavailable ? h('span', { className: 'bt-set-hint' },
+          present === false ? t('Unavailable') : definedTwice ? t('Defined twice') : needsConfirmation ? t('Needs confirmation') : t('Unavailable')) : null),
       h('span', { className: 'bt-set-control' }, h('span', { className: 'bt-tag' }, t('From a vault')))),
     open && present !== false ? h('div', { className: 'bt-secret-edit' },
       definedTwice ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon),
@@ -485,14 +332,13 @@ function AddSecret({ roster, actions, run, onDone }) {
   const ready = typedKeyName.test(name.trim()) && value.trim().length >= MIN_VALUE
   const save = () => {
     if (!ready) return
-    void run(actions.secretSet({ name, purpose, value, scope: 'all', store: storeProof(roster) })).then(ok => { if (ok) { setValue(''); onDone() } })
+    void run(actions.secretSet({ name, purpose, value, store: storeProof(roster) })).then(ok => { if (ok) { setValue(''); onDone() } })
   }
   return h('div', { className: 'bt-set-row bt-set-paste bt-secret-add' },
     h('input', { className: 'bt-input', 'aria-label': t('Key name'), placeholder: t('NAME, e.g. GITHUB_TOKEN'), value: name, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: event => setName(event.target.value.toUpperCase()) }),
     h('input', { className: 'bt-input', 'aria-label': t('What it is for'), placeholder: t('What it is for'), value: purpose, autoComplete: 'off', onChange: event => setPurpose(event.target.value) }),
     h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, onChange: setValue, onEnter: save, label: t('Value') })),
     h('div', { className: 'bt-secret-row-actions' },
-      h('span', { className: 'bt-set-hint' }, t('New keys are for all Bots; narrow it down afterwards.')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t('Save key'))))
 }
@@ -510,7 +356,6 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
   const [items, setItems] = useState(null)
   const [itemId, setItemId] = useState('')
   const [field, setField] = useState('')
-  const [scope, setScope] = useState(onPick ? [] : 'all')
   const [busy, setBusy] = useState(false)
   const [mount, setMount] = useState('')
   const [folder, setFolder] = useState('')
@@ -615,6 +460,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
     setBusy(true)
     try {
       const key = name.trim().replace(/-/g, '_')
+      const scope = onPick ? [] : 'all'
       const mapping = keyring ? { name: key, purpose, scope, provider, handle: itemId }
         : { name: key, purpose, connection, item: hashicorp ? JSON.stringify([mount, itemId]) : itemId, field, scope }
       if (onePassword || hashicorp || proton || machineAccount || keychain || windows) mapping.provider = provider
@@ -661,7 +507,6 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
     hashicorp ? fields.map(id => h('option', { key: id, value: id },
       /^\s|\s$|[\t\r\n]| {2}/.test(id) ? JSON.stringify(id).replace(/ /g, '\u00a0') : id))
       : item.fields.map(row => h('option', { key: row.selector, value: row.selector }, fieldLabel(row)))) : null,
-    h(ScopeEditor, { secret: { scope: onPick ? [] : 'all' }, roster, onChange: setScope }),
     h('div', { className: 'bt-secret-row-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t(onPick ? 'Select item' : 'Save key'))))
