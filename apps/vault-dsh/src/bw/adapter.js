@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { classifySync, envelope, isAuthFailure, supportedVersion } from './classify.js'
 import { guid, itemFields } from './fields.js'
 import { runBw, tracing } from './run.js'
-import { bitwardenAccount, loginBitwarden, sessionKey } from './connect.js'
+import { bitwardenAccount, sessionKey } from './connect.js'
 import { createLifecycle, untilAbort } from '../lifecycle.js'
 
 const fail = code => ({ ok: false, code })
@@ -19,8 +20,10 @@ function raw(result) {
 export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers = globalThis, managed = false } = {}) {
   let needsLock = false
   let pinnedVersion
+  let attempt
+  const expiredIds = new Set()
   const lifetime = createLifecycle({ idleLockMinutes, timers, run, timeouts, cleanup })
-  const { child, invalidate, finish, lock: lockSession, lifecycle, reads, renewIdle } = lifetime
+  const { child, track, invalidate, finish, lock: lockSession, lifecycle, reads, renewIdle } = lifetime
 
   async function cleanup() {
     if (!needsLock) return true
@@ -62,24 +65,82 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
     }
   }
 
-  function login(options = {}) {
-    if (!managed || lifetime.disposed || options.signal?.aborted) return Promise.resolve(fail('locked'))
+  function clearAttempt(active) {
+    timers.clearTimeout(active.timer)
+    active.signal.removeEventListener('abort', active.clear)
+    if (attempt === active) attempt = undefined
+  }
+
+  function settleLogin(active, answer) {
+    if (active.signal.aborted) return fail('login')
+    if (answer.kind !== undefined) {
+      const { kind, methods } = answer
+      const id = randomUUID()
+      active.step = { kind, attempt: id, ...(methods === undefined ? {} : { methods }),
+        ...(kind === 'code' && active.method !== undefined ? { method: active.method } : {}) }
+      active.timer = timers.setTimeout(() => {
+        expiredIds.add(id)
+        if (expiredIds.size > 4) expiredIds.delete(expiredIds.values().next().value)
+        clearAttempt(active)
+        active.handle.cancel()
+      }, 290000)
+      active.timer.unref?.()
+      return { ...fail('step'), step: active.step }
+    }
+    clearAttempt(active)
+    if (!answer.ok) return fail(answer.code === 'version' ? 'login' : answer.code)
+    needsLock = true
+    lifetime.set(answer.session, answer.account.identity)
+    return { ok: true }
+  }
+
+  function answerLogin(id, { cancel, method, code }) {
+    const active = attempt
+    const step = active?.step
+    const missing = () => fail(expiredIds.has(id) ? 'expired' : 'login')
+    if (step?.attempt !== id) return Promise.resolve(missing())
+    if (cancel === true) {
+      clearAttempt(active)
+      active.handle.cancel()
+      return Promise.resolve({ ok: true })
+    }
+    return lifecycle(async () => {
+      if (attempt !== active || active.step !== step) return missing()
+      if (step.kind === 'method') {
+        const position = step.methods.indexOf(method) + 1
+        if (position === 0 || !active.handle.choose(position)) return fail('format')
+        active.method = method
+      } else if (typeof code !== 'string' || !active.handle.answer(code)) return fail('format')
+      timers.clearTimeout(active.timer)
+      active.step = undefined
+      return settleLogin(active, await active.handle.next())
+    })
+  }
+
+  function login({ attempt: id, email, password, server, review, signal: caller, cancel, method, code } = {}) {
+    if (!managed || lifetime.disposed || caller?.aborted) return Promise.resolve(fail('locked'))
+    if (id !== undefined) return answerLogin(id, { cancel, method, code })
     const closing = invalidate()
-    const signal = options.signal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, options.signal])
+    const signal = caller === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, caller])
     return lifecycle(async () => {
       await closing
-      if (signal.aborted) return fail('locked')
-      let account
-      const answer = await loginBitwarden({ ...options, signal }, async (args, limits) => {
-        const result = await child(args, 'unlock', signal, { ...limits, review: options.review })
-        account = result.account
-        return result
+      if (signal.aborted) return fail('login')
+      const checked = await version(signal)
+      if (signal.aborted) return fail('login')
+      if (!checked.ok) {
+        if (checked.code === 'version') void lockSession()
+        return fail('login')
+      }
+      const handle = run.login({ email, password, server, review, signal })
+      password = undefined
+      const active = { handle, signal, clear: () => clearAttempt(active) }
+      attempt = active
+      signal.addEventListener('abort', active.clear, { once: true })
+      void track(handle.done).then(() => {
+        if (active.step !== undefined) clearAttempt(active)
       })
-      if (!answer.ok || signal.aborted || account === undefined) return answer.ok ? fail('locked') : answer
-      needsLock = true
-      lifetime.set(answer.session, account.identity)
-      return { ok: true }
-    })
+      return settleLogin(active, await handle.next())
+    }).finally(() => { password = undefined })
   }
 
   function signout(options = {}) {
@@ -110,7 +171,7 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
       const result = await cliStatus(signal)
       if (signal.aborted) return undefined
       if (!result.ok) {
-        if (result.code === 'auth') void lockSession()
+        if (result.code === 'auth' || result.code === 'version') void lockSession()
         return undefined
       }
       const { ok, ...answer } = result

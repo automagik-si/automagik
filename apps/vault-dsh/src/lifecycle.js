@@ -46,7 +46,10 @@ export function createLifecycle({ idleLockMinutes = 5, timers = globalThis, run,
   }
 
   function child(args, kind, signal, options = {}) {
-    const job = run(args, { ...options, timeout: timeouts[kind], signal })
+    return track(run(args, { ...options, timeout: timeouts[kind], signal }))
+  }
+
+  function track(job) {
     children.add(job)
     const forget = () => children.delete(job)
     void job.then(forget, forget)
@@ -79,7 +82,7 @@ export function createLifecycle({ idleLockMinutes = 5, timers = globalThis, run,
       connection = label
       renewIdle(maxIdleMs)
     },
-    invalidate, child, finish, lock, renewIdle, lifecycle, reads: serial(),
+    invalidate, child, track, finish, lock, renewIdle, lifecycle, reads: serial(),
     async dispose() {
       disposed = true
       return { ok: await lock() }

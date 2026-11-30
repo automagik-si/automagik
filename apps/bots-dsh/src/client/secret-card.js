@@ -805,17 +805,17 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
   const [replacing, setReplacing] = useState(false)
   const [statusVersion, setStatusVersion] = useState(0)
   const [server, setServer] = useState('us')
-  const [method, setMethod] = useState(0)
-  const [needsCode, setNeedsCode] = useState(false)
+  const [step, setStep] = useState(null)
+  const [address, setAddress] = useState('')
   const credential = useRef(null)
   const email = useRef(null)
-  const code = useRef(null)
+  const verification = useRef(null)
   const importOpen = useRef(false)
   const machine = provider === 'bitwarden-secrets'
   const readOnly = roster.readOnly != null
   const local = !insecure() && !readOnly
   const unlocked = status?.state === 'unlocked' && status.identity !== undefined
-  const importPanel = importing && unlocked
+  const importPanel = importing && unlocked && step === null
   importOpen.current = importPanel
   const connected = status?.connected === true
   const proof = storeProof(roster)
@@ -851,30 +851,39 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
       setStatusVersion(version => version + 1)
     }
   }
-  const resetCode = () => { setNeedsCode(false); setMethod(0) }
-  const cancelImport = () => { setImporting(false); resetCode() }
-  const login = async (address, password, verification) => {
+  const cancelImport = () => {
+    if (step !== null) void actions.vaultLogin({ provider, attempt: step.attempt, cancel: true }).catch(() => {})
+    setStep(null)
+    setImporting(false)
+  }
+  const login = async payload => {
     try {
-      await actions.vaultLogin({ provider, email: address, password, store: proof,
-        ...(verification ? { code: verification, method } : {}) })
-      resetCode()
+      const answer = await actions.vaultLogin({ provider, ...payload })
+      setStep(answer?.step ? answer : null)
     } catch (error) {
-      if (error?.reason === 'code') setNeedsCode(true)
+      if (error?.reason !== 'code') setStep(null)
       throw error
     }
   }
   const submit = event => {
     event.preventDefault()
+    if (step !== null) {
+      const input = verification.current
+      const value = input?.value
+      if (!value) return
+      if (step.step !== 'method') input.value = ''
+      return perform(() => login({ attempt: step.attempt,
+        ...(step.step === 'method' ? { method: Number(value) } : { code: value }) }))
+    }
     const input = credential.current
     const entered = input?.value
-    const verification = code.current?.value
-    const address = email.current?.value
-    if (!entered || !machine && !connected && !address) return
+    const enteredEmail = email.current?.value
+    if (!entered || !machine && !connected && !enteredEmail) return
     input.value = ''
-    if (code.current) code.current.value = ''
+    if (!machine && !connected) setAddress(enteredEmail)
     return perform(() => machine ? actions.vaultTokenSet(provider, entered, undefined, server, status?.credentialRevision, proof)
       : connected ? actions.vaultUnlock(entered, undefined, provider)
-        : login(address, entered, verification)).then(() => setReplacing(false))
+        : login({ email: enteredEmail, password: entered, server, store: proof })).then(() => setReplacing(false))
   }
   const signout = () => {
     cancelImport()
@@ -889,23 +898,35 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
   const entry = machine ? 'Import from Bitwarden Secrets Manager' : 'Import from Bitwarden'
   const canImport = local && status !== null && !unavailable
   const connecting = canImport && importing && !unlocked
-  const showCode = needsCode && !machine && !connected
+  const stepping = local && importing && step !== null && !machine
+  const methodLabels = { 0: 'Authenticator app', 1: 'Email', 3: 'YubiKey' }
+  const codeHints = {
+    0: 'Enter the code from your authenticator app.',
+    1: 'Bitwarden sent a code to your email. Enter it here.',
+    3: 'Touch your YubiKey.',
+  }
 
   return h(Section, { title: t(vaultProviders[provider]) },
     h('p', { className: 'bt-set-hint', role: 'status' }, t(statusText)),
     !local && !readOnly ? h('p', { className: 'bt-set-hint' }, t('Unlock the vault in Settings on this computer.')) : null,
-    canImport && (replacing || connecting && (!machine || !connected)) ? h('form', { className: 'bt-secret-inline', onSubmit: submit },
+    stepping ? h('form', { key: step.step, className: 'bt-secret-inline', onSubmit: submit },
+      h('p', { className: 'bt-set-hint' }, t(step.step === 'method' ? 'Choose how to get the Bitwarden code.'
+        : step.step === 'device' ? 'Bitwarden sent a code to your email to confirm this new device. Enter it here.'
+          : codeHints[step.method] ?? 'Enter the Bitwarden verification code.')),
+      step.step === 'method' ? h('select', { ref: verification, className: 'bt-input',
+        'aria-label': t('Verification method'), defaultValue: step.methods[0] },
+        step.methods.map(value => h('option', { key: value, value }, t(methodLabels[value]))))
+        : h('input', { ref: verification, className: 'bt-input', autoFocus: true, autoComplete: 'off', required: true,
+          inputMode: step.method === 0 || step.method === 1 ? 'numeric' : undefined,
+          'aria-label': t('Bitwarden verification code'), placeholder: t('Bitwarden verification code') }),
+      h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(step.step === 'method' ? 'Continue' : 'Connect'))) : null,
+    !stepping && canImport && (replacing || connecting && (!machine || !connected)) ? h('form', { className: 'bt-secret-inline', onSubmit: submit },
       !machine && !connected ? h('input', { ref: email, type: 'email', className: 'bt-input', required: true,
-        autoComplete: 'off', 'aria-label': t('Email'), placeholder: t('Email') }) : null,
+        defaultValue: address, autoComplete: 'off', 'aria-label': t('Email'), placeholder: t('Email') }) : null,
       h('input', { ref: credential, type: 'password', className: 'bt-input', required: true, autoComplete: 'new-password',
         'aria-label': t(machine ? 'Bitwarden Secrets Manager access token' : 'Bitwarden master password'),
         placeholder: t(machine ? 'Bitwarden Secrets Manager access token' : 'Bitwarden master password') }),
-      showCode ? h('input', { ref: code, className: 'bt-input', inputMode: 'numeric', autoComplete: 'off',
-        'aria-label': t('Bitwarden verification code'), placeholder: t('Bitwarden verification code') }) : null,
-      showCode ? h('select', { className: 'bt-input', 'aria-label': t('Verification method'), value: method,
-        onChange: event => setMethod(Number(event.target.value)) }, [[0, 'Authenticator app'], [1, 'Email'], [3, 'YubiKey']]
-        .map(([value, label]) => h('option', { key: value, value }, t(label)))) : null,
-      machine ? h('select', { className: 'bt-input', 'aria-label': t('Region'), value: server, onChange: event => setServer(event.target.value) },
+      machine || !connected ? h('select', { className: 'bt-input', 'aria-label': t('Region'), value: server, onChange: event => setServer(event.target.value) },
         h('option', { value: 'us' }, 'US'), h('option', { value: 'eu' }, 'EU')) : null,
       h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(replacing ? 'Set token' : connected ? 'Unlock' : 'Connect'))) : null,
     local && machine && connected && !replacing && !unavailable ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
@@ -915,10 +936,10 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
     local && connected ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: signout }, t('Sign out')) : null,
     local && unlocked ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
       onClick: () => { cancelImport(); return perform(() => actions.vaultLock(provider)) } }, t('Lock')) : null,
-    connecting ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancelImport }, t('Cancel')) : null,
+    stepping || connecting ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancelImport }, t('Cancel')) : null,
     canImport && !replacing && !importing ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
       onClick: () => setImporting(true) }, t(entry)) : null,
-    canImport && unlocked && importing ? h(ImportBitwarden, { provider, managed: true, roster, actions, run, onDone: cancelImport }) : null)
+    canImport && importPanel ? h(ImportBitwarden, { provider, managed: true, roster, actions, run, onDone: cancelImport }) : null)
 }
 
 export function SecretsPage({ roster, actions, run, Section }) {

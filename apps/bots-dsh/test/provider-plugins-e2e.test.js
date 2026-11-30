@@ -108,16 +108,28 @@ for (const { provider, unverifiedSignout = false } of [
     let identity404 = false
     let calls = 0
     let reads = 0
+    let promptLogin = false
+    let cancelledLogin = false
     const bwResponse = data => completed(0, JSON.stringify({ success: true, data }))
+    const fakeStart = (args, options) => {
+      calls++
+      assert.equal(options.password === password && args.includes(password) === false, true)
+      if (!promptLogin) {
+        writeFileSync(join(options.dataDir, 'data.json'), JSON.stringify({ userId, fixture: synthetic() }), { mode: 0o600 })
+        return { onStderr() {}, done: Promise.resolve(bwResponse({ raw: session })) }
+      }
+      const result = Promise.withResolvers()
+      const kill = () => { cancelledLogin = true; result.resolve({ failure: 'cancelled' }) }
+      options.signal.addEventListener('abort', kill, { once: true })
+      return {
+        done: result.promise.finally(() => options.signal.removeEventListener('abort', kill)), kill,
+        onStderr(receive) { receive('? Two-step login code: ') },
+        write() { assert.fail('malformed and cancelled answers must never reach the CLI') },
+      }
+    }
     const runBw = async (args, options) => {
       const file = join(options.dataDir, 'data.json')
       if (args[0] === '--version') return completed(0, '2026.10.1')
-      if (args[0] === 'login') {
-        calls++
-        assert.equal(options.password === password && args.includes(password) === false, true)
-        writeFileSync(file, JSON.stringify({ userId, fixture: synthetic() }), { mode: 0o600 })
-        return completed(0, session)
-      }
       if (args[0] === 'unlock') return completed(0, session)
       if (args[0] === 'status') return bwResponse({ template: {
         status: existsSync(file) ? options.session ? 'unlocked' : 'locked' : 'unauthenticated', userId, serverUrl: null,
@@ -207,7 +219,7 @@ for (const { provider, unverifiedSignout = false } of [
       return installed
     }
     const mount = () => coreCtx.plugin({ inject: entry.inject,
-      apply: ctx => entry.apply(ctx, undefined, { ensure, run: managed ? runBws : runBw }) })
+      apply: ctx => entry.apply(ctx, undefined, { ensure, run: managed ? runBws : runBw, start: fakeStart }) })
     let providerEntry
     let transport, shellEnv
     // The command body is simulated. The host still prepares the shell environment
@@ -290,6 +302,7 @@ for (const { provider, unverifiedSignout = false } of [
     assert.equal(login.ok, true, 'local connection succeeds through the real dispatcher')
     assert.equal(login.cache, 'no-store')
     assert.equal(calls, managed ? 2 : 1)
+    if (!managed) assert.equal(login.value, true)
     const storeFile = join(home, 'secret-store.json')
     if (unverifiedSignout) {
       const save = async name => call('secret-set', { name, value: synthetic(), store: await reviewed() })
@@ -464,6 +477,24 @@ for (const { provider, unverifiedSignout = false } of [
       const result = await service.read(reference, { fresh: true })
       assert.equal(result.ok, true)
       assert.equal(digest(result.value), digest(items.get(second)))
+      await t.test('Bitwarden login steps validate and cancel locally through the real dispatcher', async () => {
+        assert.equal((await call('vault-signout', { provider, ...service.connectionOf(provider), store: await reviewed() })).ok, true)
+        promptLogin = true
+        const started = await call(endpoint, { ...body, store: await reviewed() })
+        assert.equal(started.ok, true, started.error?.message)
+        const { attempt } = started.value
+        assert.match(attempt, /^[a-f\d-]{36}$/)
+        assert.deepEqual(started.value, { step: 'code', attempt })
+        const answer = { provider, attempt, code: 'bad' }
+        assert.equal((await call(endpoint, answer, { 'x-automagik-principal': 'fixture-remote' })).ok, false)
+        const malformed = await call(endpoint, answer)
+        assert.equal(malformed.ok, false)
+        assert.equal(malformed.error.reason, 'code')
+        const cancelled = await call(endpoint, { provider, attempt, cancel: true })
+        assert.equal(cancelled.value, true)
+        assert.equal(cancelledLogin, true)
+        assert.equal((await call(endpoint, { ...answer, code: '123456' })).ok, false)
+      })
     } else await t.test('failed legacy lookup keeps sign-out pending and suppresses an unreviewed replacement', async () => {
       inspectionFailed = true
       const legacy = { v: 1, token: fakeToken(), server: 'us' }

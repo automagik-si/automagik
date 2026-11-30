@@ -4,19 +4,22 @@ import { lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, statfs, u
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { vaultHome } from '../clis/managed.js'
-import { envelope } from './classify.js'
+import { envelope, supportedVersion } from './classify.js'
 import { guid } from './fields.js'
-import { runBw } from './run.js'
+import { runBw, startBw } from './run.js'
 
-const loginMethods = new Set([0, 1, 3])
 const address = /^[^\s@\0]+@[^\s@\0]+$/
-const noSession = code => ({ ok: false, code })
+const loginFailed = (code = 'login') => ({ ok: false, code })
+
+export function validSession(key) {
+  return typeof key === 'string' && /^(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{86}==)$/.test(key)
+    && Buffer.from(key, 'base64').toString('base64') === key
+}
 
 export function sessionKey(result) {
   if (result.failure !== undefined || result.code !== 0 || result.stderr !== '') return undefined
   const key = result.stdout.replace(/\r?\n$/, '')
-  if (!/^(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{86}==)$/.test(key)) return undefined
-  if (Buffer.from(key, 'base64').toString('base64') === key) return key
+  if (validSession(key)) return key
 }
 
 export function withoutDataFileNotice(result, folder) {
@@ -26,33 +29,67 @@ export function withoutDataFileNotice(result, folder) {
     ? { ...result, stderr: result.stderr.slice(notice.length) } : result
 }
 
-// @bitwarden/cli 2026.10.1 build/bw.js:39057, :39082, :39102
-const twoStepPrompt = /^(?:Code is required\.|Login failed\. No provider selected\.)\s*$/
-function loginFailure(result, withCode) {
-  if (result.failure === 'refused') return 'refused'
-  if (result.failure === 'cancelled') return 'locked'
-  if (!withCode && result.code === 1 && twoStepPrompt.test(result.stderr ?? '')) return 'code'
-  return 'login'
+// @bitwarden/cli 2026.10.1 build/bw.js
+export const prompts = Object.freeze({
+  method: 'Two-step login method:', // :39047
+  code: 'Two-step login code:', // :39077
+  device: 'New device verification required. Enter OTP sent to login email:', // :39097
+})
+const refusedPrompts = [
+  'Master password:', // :38938
+  'Email address:', // :38914
+  'client_id:', // :39203
+  'client_secret:', // :39232
+]
+// Names from locales/en/messages.json, in the provider order at build/bw.js:67436-67463.
+export const methodNames = Object.freeze([[0, 'Authenticator App'], [3, 'Yubico OTP Security Key'], [1, 'Email']])
+
+export function plainText(stderr) {
+  return stderr.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b[78]/g, '').replace(/\r/g, '\n')
 }
 
-export async function loginBitwarden({ email, password, code, method, signal } = {}, run = runBw) {
-  if (typeof email !== 'string' || email.length > 254 || email.startsWith('-') || !address.test(email)
-    || typeof password !== 'string' || password.length === 0 || password.length > 4096 || password.includes('\0')) return noSession('refused')
-  const codeFormat = method === 3 ? /^[cbdefghijklnrtuv]{44}$/i : /^\d{6,8}$/
-  if (code !== undefined && (typeof code !== 'string' || !codeFormat.test(code) || !loginMethods.has(method))) return noSession('code')
-  const args = ['login', email, '--passwordenv', 'BW_PASSWORD']
-  if (code !== undefined) args.push('--method', String(method), '--code', code)
-  args.push('--raw')
-  const withCode = code !== undefined
-  try {
-    const result = await run([...args], { password, signal, response: false, sensitive: true, timeout: 30000 })
-    const session = sessionKey(result)
-    return session === undefined ? noSession(loginFailure(result, withCode)) : { ok: true, session }
-  } finally {
-    password = undefined
-    if (code !== undefined) args[args.indexOf('--code') + 1] = ''
-    code = undefined
+export function readDemand(stderr, answered, folder) {
+  const text = folder === undefined ? plainText(stderr)
+    : plainText(withoutDataFileNotice({ stderr }, folder).stderr)
+  if (refusedPrompts.some(prompt => text.includes(prompt))) return { kind: 'refused' }
+  let kind, last = -1
+  for (const [name, prompt] of Object.entries(prompts)) {
+    const found = text.lastIndexOf(prompt)
+    if (found > last) { kind = name; last = found }
   }
+  if (kind === undefined || kind === answered) return undefined
+  if (kind !== 'method') return { kind }
+  const lines = text.slice(last + prompts.method.length).split('\n')
+    .map(line => line.trim().replace(/^(?:❯|>)\s+/, ''))
+  const end = lines.indexOf('Cancel') // build/bw.js:39041
+  if (end === -1) return undefined
+  const choices = lines.slice(0, end)
+  const methods = methodNames.filter(([, name]) => choices.includes(name)).map(([method]) => method)
+  return methods.length === 0 ? { kind: 'refused' } : { kind, methods }
+}
+
+const loginMessages = new Map([
+  ['Two-step token is invalid. Try again.', 'wrong-code'], // build/bw.js:39085, :31383 propagates the server message
+  ['invalid new device otp', 'wrong-code'], // build/bw.js:39104, :31383 propagates the server message
+  ['Code is required.', 'wrong-code'], // build/bw.js:39082, :39102
+  ['No providers available for this client.', 'unsupported'], // build/bw.js:39022
+  ['Rate limit exceeded. Try again later.', 'rate'], // build/bw.js:31382
+  ['Your session has timed out. Please go back and try logging in again.', 'expired'], // build/bw.js:38192, :31442
+])
+
+export function loginOutcome(result) {
+  // Interactive login draws prompts on stderr and sends its final envelope on stdout.
+  const answer = envelope({ ...result, stderr: '' })
+  if (answer?.success === true && validSession(answer.data?.raw)) return { ok: true, session: answer.data.raw } // build/bw.js:39188
+  if (answer?.success !== false) return loginFailed()
+  // build/bw.js:39155, locales/en/messages.json invalidMasterPasswordConfirmEmailAndHost
+  if (answer.message.startsWith('Invalid master password. Confirm your email is correct and your account was created on ')) {
+    return loginFailed('password')
+  }
+  const message = answer.message.replace(/^Error: (?=Your session has timed out\.)/, '') // build/bw.js:31442
+  return loginFailed(loginMessages.get(message))
 }
 
 const maximumState = 32 * 1024 * 1024
@@ -175,6 +212,7 @@ async function readState(folder) {
 }
 
 const defaultServer = 'https://vault.bitwarden.com'
+const euServer = 'https://vault.bitwarden.eu'
 export function bitwardenAccount(result) {
   const state = envelope(result)?.data?.template
   if (typeof state?.userId !== 'string' || !guid(state.userId) || !['locked', 'unlocked'].includes(state.status)) return undefined
@@ -186,7 +224,8 @@ export function bitwardenAccount(result) {
   } catch { return undefined }
 }
 
-export function createBitwardenRunner({ bridge, launch, run = runBw, ...scratch }) {
+export function createBitwardenRunner({ bridge, launch, run = runBw, start = startBw,
+  timers = globalThis, legTimeout = 120000, ...scratch }) {
   let previous = Promise.resolve()
   // Credentials go only to the CLI file that answered the last version check.
   const entryIdentity = () => {
@@ -199,13 +238,20 @@ export function createBitwardenRunner({ bridge, launch, run = runBw, ...scratch 
   }
   let verified
   const changed = () => verified !== undefined && entryIdentity() !== verified
+  const subprocessFor = folder => ({
+    parent: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^BITWARDENCLI_(?:APPDATA_DIR|DEBUG)$/i.test(key))),
+    cwd: folder, resolveHelper: () => launch,
+  })
+  const redirectedState = () => stat(join(dirname(launch.file), 'bw-data'))
+
   function invoke(args, options = {}) {
+    if (args[0] === 'login') return Promise.resolve({ failure: 'refused' })
     const job = previous.then(async () => {
       const kind = args[0]
       const { signal } = options
       if (signal?.aborted) return { failure: 'cancelled' }
       try {
-        if (await stat(join(dirname(launch.file), 'bw-data')) !== undefined) return { failure: 'refused' }
+        if (await redirectedState() !== undefined) return { failure: 'refused' }
         if (kind !== '--version' && changed()) return { failure: 'version' }
         const storage = bridge()
         if (storage === undefined && kind !== '--version') return { failure: 'unavailable' }
@@ -213,30 +259,21 @@ export function createBitwardenRunner({ bridge, launch, run = runBw, ...scratch 
         const saved = checkout?.record
         const input = saved?.value?.data === undefined ? undefined : Buffer.from(saved.value.data, 'base64')
         if (input?.length > maximumState) return { failure: 'refused' }
-        const { result, data, account } = await stageState(input, kind, async folder => {
-          const parent = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^BITWARDENCLI_(?:APPDATA_DIR|DEBUG)$/i.test(key)))
-          const subprocess = { parent, cwd: folder, resolveHelper: () => launch }
+        const { result, data } = await stageState(input, kind, async folder => {
+          const subprocess = subprocessFor(folder)
           const before = entryIdentity()
           if (kind !== '--version' && verified !== undefined && before !== verified) return { result: { failure: 'version' } }
           const answer = await run(args, { ...options, dataDir: folder, sensitive: true }, subprocess)
-          if (kind === '--version' && answer.code === 0 && entryIdentity() === before) verified = before
           const result = input === undefined ? withoutDataFileNotice(answer, folder) : answer
+          if (kind === '--version' && !signal?.aborted && result.failure === undefined && result.code === 0 && result.stderr === ''
+            && supportedVersion(result.stdout.replace(/\r?\n$/, '')) && before !== 'missing' && entryIdentity() === before) verified = before
           if (signal?.aborted || result.failure !== undefined) return { result }
-          const loginSession = kind === 'login' ? sessionKey(result) : undefined
-          const account = loginSession === undefined ? undefined
-            : bitwardenAccount(await run(['status'], { timeout: 10000, dataDir: folder, session: loginSession, signal }, subprocess))
-          return { result, account, data: result.code === 0 && kind !== '--version' ? await readState(folder) : undefined }
+          return { result, data: result.code === 0 && kind !== '--version' ? await readState(folder) : undefined }
         }, scratch)
         if (signal?.aborted) return { failure: 'cancelled' }
         if (kind === 'logout') {
           if (saved !== undefined && !await storage.commit(checkout, undefined, signal)) return { failure: 'cancelled' }
           return result
-        }
-        if (kind === 'login') {
-          if (result.code !== 0) return result
-          if (account === undefined || data === undefined || !await storage.commit(checkout,
-            { account: account.identity, value: { data: data.toString('base64') }, updatedAt: Date.now() }, signal)) return { failure: 'refused' }
-          return { ...result, account }
         }
         if (data !== undefined && saved !== undefined && !data.equals(input)
           && !await storage.commit(checkout, { account: saved.account, value: { data: data.toString('base64') }, updatedAt: Date.now() }, signal)) {
@@ -249,5 +286,141 @@ export function createBitwardenRunner({ bridge, launch, run = runBw, ...scratch 
     return job
   }
   invoke.identity = entryIdentity
+  invoke.changed = () => verified === undefined || changed()
+  invoke.login = function login({ email, password, server = 'us', review, signal: caller } = {}) {
+    const controller = new AbortController()
+    const signal = caller === undefined ? controller.signal : AbortSignal.any([caller, controller.signal])
+    const identity = verified
+    const cliChanged = () => invoke.changed() || identity !== verified
+    let child, leg, demand, answered, method, wake, final, stopped
+
+    function publish(value) {
+      const resolve = wake
+      wake = undefined
+      resolve?.(value)
+    }
+
+    function stop(code) {
+      stopped = code
+      demand = undefined
+      child.kill()
+    }
+
+    function startLeg() {
+      leg = timers.setTimeout(() => stop('login'), legTimeout)
+      leg.unref?.()
+    }
+
+    function send(kind, line) {
+      if (demand?.kind !== kind || final !== undefined || stopped !== undefined || signal.aborted) return true
+      if (cliChanged()) { stop('version'); return true }
+      answered = kind
+      demand = undefined
+      startLeg()
+      if (!child.write(line)) stop('login')
+      return true
+    }
+
+    async function signIn(folder) {
+      const subprocess = subprocessFor(folder)
+      if (signal.aborted) return loginFailed()
+      if (cliChanged()) return loginFailed('version')
+      if (server === 'eu') {
+        const config = withoutDataFileNotice(await run(['config', 'server', euServer],
+          { dataDir: folder, response: false, timeout: 15000, signal }, subprocess), folder)
+        // @bitwarden/cli 2026.10.1 build/bw.js:39782, :32144-32164
+        if (config.failure !== undefined || config.code !== 0 || config.stderr !== '' || config.stdout !== 'Saved setting `config`.') {
+          return loginFailed()
+        }
+      }
+      if (signal.aborted) return loginFailed()
+      if (cliChanged()) return loginFailed('version')
+      try {
+        child = start(['login', email, '--passwordenv', 'BW_PASSWORD'], { password, dataDir: folder, signal }, subprocess)
+      } finally { password = undefined }
+      let stderr = ''
+      startLeg()
+      child.onStderr(chunk => {
+        if (stopped !== undefined || signal.aborted) return
+        stderr += chunk
+        if (Buffer.byteLength(stderr) > 64 * 1024) { stop('login'); return }
+        const step = readDemand(stderr, answered, folder)
+        if (step?.kind === 'refused') { stop('login'); return }
+        if (step === undefined || demand !== undefined) return
+        timers.clearTimeout(leg)
+        demand = step
+        publish(step)
+      })
+      const result = await child.done
+      timers.clearTimeout(leg)
+      demand = undefined
+      stderr = ''
+      if (stopped !== undefined || signal.aborted) return loginFailed(stopped)
+      const outcome = loginOutcome(result)
+      if (!outcome.ok) return outcome
+      if (cliChanged()) return loginFailed('version')
+      const account = bitwardenAccount(await run(['status'],
+        { timeout: 10000, dataDir: folder, session: outcome.session, signal }, subprocess))
+      const data = account === undefined ? undefined : await readState(folder)
+      return data === undefined ? loginFailed() : { ...outcome, account, data }
+    }
+
+    // Login uses its own staged folder so status probes can run while a prompt waits.
+    const done = (async () => {
+      if (typeof email !== 'string' || email.length > 254 || email.startsWith('-') || !address.test(email)
+        || typeof password !== 'string' || password.length === 0 || password.length > 4096 || password.includes('\0')
+        || !['us', 'eu'].includes(server)) return loginFailed('refused')
+      if (cliChanged()) return loginFailed('version')
+      if (signal.aborted || await redirectedState() !== undefined) return loginFailed()
+      if (cliChanged()) return loginFailed('version')
+      const storage = bridge()
+      if (storage === undefined) return loginFailed()
+      const checkout = await storage.checkout(review)
+      if (checkout.record !== undefined || signal.aborted) return loginFailed()
+      const result = await stageState(undefined, 'login', signIn, scratch)
+      if (!result.ok || signal.aborted) return signal.aborted ? loginFailed() : result
+      const fresh = await storage.checkout()
+      if (fresh.record !== undefined || signal.aborted) return loginFailed()
+      const { account, session, data } = result
+      const saved = await storage.commit(fresh,
+        { account: account.identity, value: { data: data.toString('base64') }, updatedAt: Date.now() }, signal)
+      return saved && !signal.aborted ? { ok: true, session, account } : loginFailed()
+    })().catch(() => loginFailed()).then(result => {
+      password = undefined
+      timers.clearTimeout(leg)
+      final = result
+      publish(result)
+      return result
+    })
+    return {
+      done,
+      next() {
+        return final !== undefined || demand !== undefined ? Promise.resolve(final ?? demand)
+          : new Promise(resolve => { wake = resolve })
+      },
+      choose(position) {
+        if (demand === undefined) return true
+        const offered = demand.methods?.[position - 1]
+        if (!Number.isInteger(position) || offered === undefined) return false
+        method = offered
+        return send('method', String(position))
+      },
+      answer(text) {
+        if (demand === undefined) return true
+        if (demand.kind === 'method' || typeof text !== 'string') return false
+        let code = text.trim()
+        if (demand.kind === 'device') {
+          if (!/^[A-Za-z0-9]{4,12}$/.test(code)) return false
+        } else {
+          code = code.replace(/[ -]/g, '')
+          const digits = method !== 3 && /^\d{6,8}$/.test(code)
+          const yubikey = (method === undefined || method === 3) && /^[cbdefghijklnrtuv]{44}$/i.test(code)
+          if (!digits && !yubikey) return false
+        }
+        return send(demand.kind, code)
+      },
+      cancel: () => controller.abort(),
+    }
+  }
   return invoke
 }

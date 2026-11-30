@@ -167,6 +167,71 @@ test('Secrets Manager Connect keeps a typed token when Region changes to EU', as
   assert.deepEqual(requests, [{ endpoint: 'vault-token-set', provider, server: 'eu', tokenMatches: true }])
 })
 
+function loginRender() {
+  const provider = 'bitwarden'
+  const attempt = '00000000-0000-4000-8000-000000000001'
+  const requests = []
+  const store = { teamTag: 'fixture-team', storeId: 'fixture-store', storeRev: 'fixture-revision' }
+  let state = 'unauthenticated'
+  const h = renderVaultSettings({
+    roster: { byId: {}, bots: [], secretSourcesPresent: true, secretSources: { providers: [provider], rows: [], store } },
+    async call(endpoint, payload) {
+      if (endpoint === 'vault-status') return { provider, state, connected: false }
+      assert.equal(endpoint, 'vault-login')
+      requests.push(structuredClone(payload))
+      if (payload.cancel) return true
+      if (payload.attempt === undefined && payload.server !== undefined) return { step: 'code', attempt }
+      // The old form opens on a refusal and can reach the same polling assertion.
+      throw Object.assign(new Error('Enter the Bitwarden verification code.'), { reason: 'code' })
+    },
+    run: async promise => { try { await promise; return true } catch { return false } },
+  })
+  const submit = async () => {
+    await h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+    await h.ready()
+  }
+  const start = async (server = 'us') => {
+    await h.ready()
+    h.button('Import from Bitwarden').props.onClick()
+    await h.ready()
+    if (server === 'eu') h.fill('Region', 'eu')
+    h.input('Email').props.ref.current.value = 'fixture@example.invalid'
+    h.input('Bitwarden master password').props.ref.current.value = 'fixture password'
+    await submit()
+  }
+  return { ...h, attempt, requests, store, start, submit, unavailable: () => { state = 'unavailable' } }
+}
+
+test('Bitwarden Connect includes the selected region and switches to a code-only form', async () => {
+  const h = loginRender()
+  await h.start('eu')
+  assert.deepEqual(h.requests, [{ provider: 'bitwarden', email: 'fixture@example.invalid', password: 'fixture password',
+    server: 'eu', store: h.store }])
+  assert.equal(h.input('Email'), undefined)
+  assert.equal(h.input('Bitwarden master password'), undefined)
+  assert.equal(h.input('Bitwarden verification code').props.autoFocus, true)
+})
+
+test('a Bitwarden code step survives format refusal and two unavailable polls and cancels with its attempt id', async () => {
+  const h = loginRender()
+  await h.start()
+  assert.ok(h.input('Bitwarden verification code'))
+  h.unavailable()
+  await h.poll()
+  await h.poll()
+  assert.match(text(h.render()), /The vault did not answer\./)
+  assert.ok(h.input('Bitwarden verification code'))
+  h.input('Bitwarden verification code').props.ref.current.value = 'bad'
+  await h.submit()
+  assert.deepEqual(h.requests.at(-1), { provider: 'bitwarden', attempt: h.attempt, code: 'bad' })
+  assert.equal(h.input('Bitwarden verification code').props.ref.current.value, '')
+
+  h.button('Cancel').props.onClick()
+  await h.ready()
+  assert.deepEqual(h.requests.at(-1), { provider: 'bitwarden', attempt: h.attempt, cancel: true })
+  assert.equal(h.input('Bitwarden verification code'), undefined)
+})
+
 test('the picker imports only the selected exact field and gives new keys empty access', async () => {
   const h = fixture({ initial: 'unlocked' })
   await h.ready()

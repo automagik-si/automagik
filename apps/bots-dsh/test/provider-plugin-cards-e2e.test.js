@@ -14,7 +14,7 @@ import { apply } from '../index.js'
 import { STORE_FILE } from '../src/host/secret-store.js'
 import { completed, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
 import { fakeContext } from './fake-ctx.js'
-import { renderVaultSettings, visit } from './fixtures/vault-settings-render.mjs'
+import { renderVaultSettings, text, visit } from './fixtures/vault-settings-render.mjs'
 
 const vault = '@automagik/vault-dsh'
 const bitwarden = '@automagik/vault-bitwarden-dsh'
@@ -39,7 +39,7 @@ async function until(check, message) {
   assert.fail(message)
 }
 
-async function setup(t, { live = true } = {}) {
+async function setup(t, { live = true, loginScenario = 'code' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'provider-cards-'))
   const profileName = 'provider-cards'
   const home = join(root, 'dsh')
@@ -123,6 +123,7 @@ ${live ? `    - id: hmr
   ].join('\n'))
   const providerLoads = []
   const cliCalls = []
+  const serverConfigs = []
   let checkInstall = async () => undefined
   const userId = randomUUID()
   const password = randomBytes(16).toString('hex')
@@ -148,24 +149,65 @@ ${live ? `    - id: hmr
       if (!existsSync(receipt)) {
         downloads.push(id)
         writeFileSync(receipt, 'fixture receipt\n')
+        writeFileSync(join(dir, id), 'fixture CLI entry\n')
       }
       return { ok: true, launch: { file: join(dir, id), prefix: [] } }
     },
     async sweep() {},
+    start(args, { password: suppliedPassword, dataDir, signal }) {
+      cliCalls.push(args[0])
+      assert.equal(suppliedPassword === password, true)
+      assert.deepEqual(args, ['login', 'fixture@example.invalid', '--passwordenv', 'BW_PASSWORD'])
+      const file = join(dataDir, 'data.json')
+      const result = Promise.withResolvers()
+      const kill = () => result.resolve({ failure: 'cancelled' })
+      signal.addEventListener('abort', kill, { once: true })
+      let listener
+      let choosing = loginScenario === 'methods'
+      const codePrompt = '? Two-step login code: '
+      return {
+        done: result.promise.finally(() => signal.removeEventListener('abort', kill)), kill,
+        onStderr(receive) {
+          listener = receive
+          if (choosing) receive('? Two-step login method: (Use arrow keys)\n❯ Authenticator App\n  Email\n  ──────────────\n  Cancel')
+          else if (loginScenario === 'device') receive('? New device verification required. Enter OTP sent to login email: ')
+          else receive(codePrompt)
+        },
+        write(line) {
+          if (choosing) {
+            assert.equal(line, '2')
+            choosing = false
+            listener('\x1b[2K? Two-step login method: Email\n' + codePrompt)
+          } else {
+            assert.equal(line, '123456')
+            if (loginScenario === 'wrong-code') {
+              result.resolve(completed(1, JSON.stringify({ success: false, message: 'Two-step token is invalid. Try again.' })))
+            } else {
+              const { serverUrl = null } = existsSync(file) ? manifestOf(file) : {}
+              writeFileSync(file, JSON.stringify({ userId, serverUrl }), { mode: 0o600 })
+              result.resolve(bwResponse({ raw: sessionToken }))
+            }
+          }
+          return true
+        },
+      }
+    },
     async run(args, options) {
       cliCalls.push(args[0])
       if (options.dataDir === undefined) return completed(0, 'bws 2.1.0')
       const file = join(options.dataDir, 'data.json')
       if (args[0] === '--version') return completed(0, '2026.10.1')
-      if (args[0] === 'login') {
-        assert.equal(options.password === password, true)
-        if (!args.includes('--code')) return completed(1, '', 'Code is required.')
-        writeFileSync(file, JSON.stringify({ userId }), { mode: 0o600 })
-        return completed(0, sessionToken)
+      // The base checkout opens its old password-and-code form on this refusal.
+      if (args[0] === 'login') return completed(1, '', 'Code is required.')
+      if (args[0] === 'config') {
+        serverConfigs.push(args)
+        writeFileSync(file, JSON.stringify({ serverUrl: args[2] }), { mode: 0o600 })
+        return completed(0, 'Saved setting `config`.')
       }
       if (args[0] === 'unlock') return completed(0, sessionToken)
       if (args[0] === 'status') return bwResponse({ template: {
-        status: existsSync(file) ? options.session ? 'unlocked' : 'locked' : 'unauthenticated', userId, serverUrl: null,
+        status: existsSync(file) ? options.session ? 'unlocked' : 'locked' : 'unauthenticated', userId,
+        serverUrl: existsSync(file) ? manifestOf(file).serverUrl : null,
       } })
       if (args[0] === 'sync') return bwResponse({ object: 'message', title: 'Syncing complete.' })
       if (args[0] === 'list') return bwResponse({ object: 'list', data: items.map(bwItem) })
@@ -206,7 +248,7 @@ ${live ? `    - id: hmr
   }
   await boot()
   return {
-    root, profile, requests, downloads, providerLoads, cliCalls, password, items,
+    root, profile, requests, downloads, providerLoads, cliCalls, serverConfigs, password, items,
     packageCalls: () => existsSync(packageLog) ? readFileSync(packageLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
     selection: () => manifestOf(packageFile).dsh.profile.bundles,
     service: () => ctx.get('secretSources'),
@@ -306,7 +348,7 @@ async function storedCopy(t, h) {
     return settings
   }
   let bytes
-  return { rt, name, value, page, failures,
+  return { rt, name, value, page, failures, bitwardenStatus: () => call('vault-status', { provider: 'bitwarden' }),
     remember: () => { bytes = readFileSync(join(home, STORE_FILE)) },
     intact: () => bytes?.equals(readFileSync(join(home, STORE_FILE))) ?? false }
 
@@ -362,17 +404,21 @@ test('outside-page install stays inert, providers apply when Vault returns and c
   await page.ready()
   assert.ok(page.input('Email'))
   assert.ok(page.input('Bitwarden master password'))
+  const region = page.input('Region')
   assert.equal(page.input('Bitwarden verification code'), undefined)
-  const submit = async (code) => {
-    page.input('Email').props.ref.current.value = 'fixture@example.invalid'
-    page.input('Bitwarden master password').props.ref.current.value = h.password
-    if (code) page.input('Bitwarden verification code').props.ref.current.value = code
+  const submit = async () => {
     await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
     await page.ready()
   }
+  page.input('Email').props.ref.current.value = 'fixture@example.invalid'
+  page.input('Bitwarden master password').props.ref.current.value = h.password
   await submit()
   assert.ok(page.input('Bitwarden verification code'), JSON.stringify({ failures: copied.failures, cli: h.cliCalls }))
-  await submit('123456')
+  assert.equal(page.input('Bitwarden master password'), undefined)
+  assert.ok(region)
+  assert.match(text(page.render()), /Enter the Bitwarden verification code\./)
+  page.input('Bitwarden verification code').props.ref.current.value = '123456'
+  await submit()
   await until(() => page.input('Search the vault') !== undefined, 'the successful connection did not open the picker')
   const keyNames = () => visit(page.render(), node => node.props['aria-label'] === 'Key name')
   for (const [index, item] of h.items.entries()) {
@@ -429,6 +475,67 @@ test('outside-page install stays inert, providers apply when Vault returns and c
   assert.ok(h.selection().includes(bws), 'dependent carrier selection survives Vault removal')
   assert.deepEqual(h.packageCalls().map(([action]) => action), ['remove', 'add', 'remove', 'add', 'remove'])
   assert.deepEqual(h.downloads, ['bw', 'bws'])
+})
+
+test('shipped Bitwarden Settings imports after email, new-device and EU login and recovers from a wrong code', async t => {
+  const hints = {
+    methods: 'Bitwarden sent a code to your email. Enter it here.',
+    device: 'Bitwarden sent a code to your email to confirm this new device. Enter it here.',
+    eu: 'Enter the Bitwarden verification code.',
+    'wrong-code': 'Enter the Bitwarden verification code.',
+  }
+  for (const [loginScenario, hint] of Object.entries(hints)) await t.test(loginScenario, async t => {
+    const h = await setup(t, { loginScenario })
+    await h.set(vault, true)
+    await h.set(bitwarden, true)
+    await until(() => provides(h, 'bitwarden'), 'Bitwarden did not register')
+    const copied = await storedCopy(t, h)
+    const page = await copied.page()
+    const submit = async () => {
+      await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+      await page.ready()
+    }
+    page.button('Import from Bitwarden').props.onClick()
+    await page.ready()
+    const email = 'fixture@example.invalid'
+    page.input('Email').props.ref.current.value = email
+    page.input('Bitwarden master password').props.ref.current.value = h.password
+    if (loginScenario === 'eu') page.fill('Region', 'eu')
+    await submit()
+    if (loginScenario === 'methods') {
+      assert.ok(text(page.render()).includes('Choose how to get the Bitwarden code.'))
+      const offer = page.input('Verification method')
+      assert.deepEqual(Array.from(visit(offer, node => node.type === 'option'), text), ['Authenticator app', 'Email'])
+      assert.equal(page.input('Bitwarden verification code'), undefined)
+      assert.ok(page.button('Continue'))
+      offer.props.ref.current.value = '1'
+      await submit()
+    }
+    assert.ok(text(page.render()).includes(hint), JSON.stringify(copied.failures))
+    assert.equal(page.input('Bitwarden master password'), undefined)
+    page.input('Bitwarden verification code').props.ref.current.value = '123456'
+    await submit()
+    if (loginScenario === 'wrong-code') {
+      assert.equal(copied.failures.at(-1)?.[3], 'Bitwarden did not accept the code. Connect again to try another code.')
+      assert.equal(page.input('Email').props.defaultValue, email)
+      assert.equal(page.input('Bitwarden master password').props.ref.current.value, '')
+      assert.equal(page.input('Bitwarden verification code'), undefined)
+      assert.equal(h.service().connectionOf('bitwarden'), undefined)
+      assert.equal((await copied.bitwardenStatus()).connected, false)
+      assert.equal(copied.rt.secretValue(copied.name), undefined)
+      return
+    }
+    if (loginScenario === 'eu') {
+      assert.deepEqual(h.serverConfigs, [['config', 'server', 'https://vault.bitwarden.eu']])
+      assert.match(h.service().connectionOf('bitwarden').identity, /^bw:https:\/\/vault\.bitwarden\.eu#/)
+    }
+    await until(() => page.input('Search the vault') !== undefined, 'the successful connection did not open the picker')
+    await submit()
+    page.fill('Vault item', h.items[0].id)
+    await page.button('Select item').props.onClick()
+    await page.button('Import selected items').props.onClick()
+    assert.equal(copied.rt.secretValue(copied.name) === copied.value, true)
+  })
 })
 
 test('a held or failed managed CLI install does not publish the provider', async t => {

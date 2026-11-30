@@ -74,6 +74,14 @@ const dualSource = name => `${name} is defined both in secrets.json and in vault
 const mappedWrite = name => `The name ${name} is mapped to a vault item. A typed value cannot share it; delete the mapping first or use another name.`
 const secondConnection = "The first cut supports one vault connection. Remove the other vault's mappings first."
 const legacyConnection = 'The first cut supports one Bitwarden connection.'
+const bitwardenLoginFailed = 'Bitwarden could not sign in.'
+const bitwardenLoginReasons = new Map([
+  ['password', 'Bitwarden did not accept this email and master password. Check them and the region.'],
+  ['wrong-code', 'Bitwarden did not accept the code. Connect again to try another code.'],
+  ['unsupported', "This account's two-step login uses only methods Automagik cannot use, such as a passkey or Duo. In Bitwarden, add an authenticator app or email as a two-step login method, then connect again."],
+  ['expired', 'The sign-in waited too long. Connect again.'],
+  ['rate', 'Bitwarden asked to wait before another try. Try again in a few minutes.'],
+])
 const cloudVault = '1Password is unavailable in Automagik Cloud.'
 const secretsManager = 'bitwarden-secrets'
 const cloudSecretsManager = 'Bitwarden Secrets Manager is unavailable in Automagik Cloud.'
@@ -2743,10 +2751,25 @@ export function install(rt) {
     }
     if (provider === 'bitwarden') {
       if (endpoint === 'vault-login') {
-        const admission = await reviewBitwardenAction(service, body)
-        const result = await service.login({ provider, email: body.email, password: body.password, code: body.code, method: body.method, ...admission })
-        if (result?.code === 'code') throw refusal('Enter the Bitwarden verification code.', { reason: 'code' })
-        if (!result?.ok) throw refusal('Bitwarden could not sign in.')
+        const { attempt, code, method, cancel } = body
+        let result
+        if (attempt === undefined) {
+          const server = body.server === undefined ? 'us' : body.server
+          if (!['us', 'eu'].includes(server) || code !== undefined || method !== undefined || cancel !== undefined) {
+            throw refusal(bitwardenLoginFailed)
+          }
+          const admission = await reviewBitwardenAction(service, body)
+          result = await service.login({ provider, email: body.email, password: body.password, server, ...admission })
+        } else {
+          if (typeof attempt !== 'string' || attempt.length !== 36) throw refusal(bitwardenLoginFailed)
+          result = await service.login({ provider, attempt, code, method, cancel })
+        }
+        if (result?.code === 'step') {
+          const { kind, ...step } = result.step
+          return { step: kind, ...step }
+        }
+        if (result?.code === 'format') throw refusal('Enter the Bitwarden verification code.', { reason: 'code' })
+        if (!result?.ok) throw refusal(bitwardenLoginReasons.get(result?.code) ?? bitwardenLoginFailed)
         return true
       }
       if (endpoint === 'vault-unlock') {

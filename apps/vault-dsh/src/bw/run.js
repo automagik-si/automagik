@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { url as inspectorUrl } from 'node:inspector'
 import { delimiter, isAbsolute, join, win32 } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { debuglog } from 'node:util'
 import { managedPath, vaultHome } from '../clis/managed.js'
 import { isUnlockVariable } from './unlock-env.js'
@@ -63,13 +64,107 @@ export function runBw(args, { password, session, response = true, dataDir, ...li
   return runChild(args, limits, options, childEnv, options?.resolveHelper ?? resolveBw, {
     ...(password === undefined ? {} : { BW_PASSWORD: password }),
     ...(session === undefined ? {} : { BW_SESSION: session }),
-  }, (env, launch) => {
-    if (dataDir !== undefined) env.BITWARDENCLI_APPDATA_DIR = dataDir
-    if (response) env.BW_RESPONSE = 'true'
-    if (launch.node) env.ELECTRON_RUN_AS_NODE = '1'
-    env.NODE_NO_WARNINGS = '1'
-    for (const key of Object.keys(env)) if (key.toUpperCase() === 'FORCE_COLOR') delete env[key]
+  }, (env, launch) => configureBw(env, launch, dataDir, response))
+}
+
+function configureBw(env, launch, dataDir, response) {
+  if (dataDir !== undefined) env.BITWARDENCLI_APPDATA_DIR = dataDir
+  if (response) env.BW_RESPONSE = 'true'
+  if (launch.node) env.ELECTRON_RUN_AS_NODE = '1'
+  env.NODE_NO_WARNINGS = '1'
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'FORCE_COLOR') delete env[key]
+}
+
+function killTree(child, platform, parent, spawnChild, cleanEnv) {
+  const killChild = () => { try { child.kill('SIGKILL') } catch {} }
+  if (platform !== 'win32' || child.pid === undefined) { killChild(); return }
+  const root = Object.entries(parent).find(([name]) => name.toUpperCase() === 'SYSTEMROOT')?.[1]
+  const command = root ? win32.join(root, 'System32', 'taskkill.exe') : 'taskkill.exe'
+  try {
+    const killer = spawnChild(command, ['/PID', String(child.pid), '/T', '/F'], {
+      env: cleanEnv(parent), shell: false, windowsHide: true, stdio: 'ignore',
+    })
+    killer.on('error', killChild)
+    killer.once('close', code => { if (code !== 0) killChild() })
+  } catch { killChild() }
+}
+
+export function startBw(args, { password, dataDir, signal } = {},
+  { platform = process.platform, parent = process.env, spawnChild = spawn, exists = isFile,
+    execPath = process.execPath, cwd, resolveHelper = resolveBw } = {}) {
+  const failed = failure => ({ done: Promise.resolve({ failure }), write: () => false, onStderr() {}, kill() {} })
+  if (signal?.aborted) return failed('cancelled')
+  if (tracing()) return failed('refused')
+  const env = sensitiveEnv(parent)
+  const launch = resolveHelper({ platform, env, exists, execPath })
+  if (launch === undefined) return failed('unavailable')
+  configureBw(env, launch, dataDir, true)
+  if (platform !== 'win32' && isAbsolute(launch.file)) env.PATH = ''
+  if (password !== undefined) env.BW_PASSWORD = password
+  let child
+  try {
+    child = spawnChild(launch.file, [...launch.prefix, ...args], {
+      env, ...(cwd === undefined ? {} : { cwd }), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+    })
+  } catch { return failed('unavailable') }
+  finally {
+    delete env.BW_PASSWORD
+    password = undefined
+  }
+
+  let failure, closed, listener
+  const stdout = [], stderr = []
+  const decoder = new StringDecoder('utf8')
+  const stop = reason => {
+    if (failure !== undefined || closed) return
+    failure = reason
+    stdout.length = 0
+    stderr.length = 0
+    killTree(child, platform, parent, spawnChild, sensitiveEnv)
+  }
+  const abort = () => stop('cancelled')
+  const collect = (target, receive) => {
+    let bytes = 0
+    return chunk => {
+      if (failure !== undefined) return
+      bytes += chunk.length
+      if (bytes > 64 * 1024) stop('output')
+      else {
+        target.push(chunk)
+        receive?.(chunk)
+      }
+    }
+  }
+  const done = new Promise(resolve => {
+    signal?.addEventListener('abort', abort, { once: true })
+    child.stdout.on('data', collect(stdout))
+    child.stderr.on('data', collect(stderr, chunk => listener?.(decoder.write(chunk))))
+    for (const stream of [child.stdin, child.stdout, child.stderr, child]) {
+      stream.on('error', () => stop('unavailable'))
+    }
+    child.once('close', (code, endedBySignal) => {
+      closed = true
+      listener = undefined
+      signal?.removeEventListener('abort', abort)
+      try {
+        resolve(failure !== undefined || endedBySignal != null || !Number.isInteger(code)
+          ? { failure: failure ?? 'unavailable' } : { code, stdout: decode(stdout), stderr: decode(stderr) })
+      } catch { resolve({ failure: 'unavailable' }) }
+    })
+    if (signal?.aborted) abort()
   })
+  return {
+    write(line) {
+      if (failure !== undefined || closed || !child.stdin.writable || typeof line !== 'string'
+        || line.length > 128 || /[\x00-\x1f\x7f]/.test(line)) return false
+      try { child.stdin.write(line + '\n'); return true } catch { stop('unavailable'); return false }
+    },
+    onStderr(receive) {
+      listener = receive
+      for (const chunk of stderr) receive(decoder.write(chunk))
+    },
+    done, kill: abort,
+  }
 }
 
 function opEnv(parent) {
@@ -132,22 +227,12 @@ export function runChild(args, { timeout, signal, stdin, sensitive, onDispatch, 
     let bytes = 0
     let discardedStdout = 0
     let failure
-    const killChild = () => { try { child.kill('SIGKILL') } catch {} }
     const stop = (reason) => {
       if (failure !== undefined) return
       failure = reason
       stdout.length = 0
       stderr.length = 0
-      if (platform !== 'win32' || child.pid === undefined) { killChild(); return }
-      const root = Object.entries(parent).find(([name]) => name.toUpperCase() === 'SYSTEMROOT')?.[1]
-      const command = root ? win32.join(root, 'System32', 'taskkill.exe') : 'taskkill.exe'
-      try {
-        const killer = spawnChild(command, ['/PID', String(child.pid), '/T', '/F'], {
-          env: cleanEnv(parent), shell: false, windowsHide: true, stdio: 'ignore',
-        })
-        killer.on('error', killChild)
-        killer.once('close', code => { if (code !== 0) killChild() })
-      } catch { killChild() }
+      killTree(child, platform, parent, spawnChild, cleanEnv)
     }
     const abort = () => stop('cancelled')
     // A presence probe keeps only whether stdout had bytes and still bounds both streams.
