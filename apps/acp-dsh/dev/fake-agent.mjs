@@ -678,6 +678,12 @@ const implementation = {
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' Done.' } })
       return { stopReason: 'end_turn' }
     }
+    // A context report as the only answer, then a wait until it is cancelled (stand-in-models.test.js).
+    if (/\busage-hang\b/.test(current)) {
+      await update({ sessionUpdate: 'usage_update', used: 4321, size: 200000 })
+      if (!session.cancelled) await new Promise((resolve) => { session.wake = resolve })
+      return { stopReason: 'cancelled' }
+    }
     // A plan as the only answer, then a wait until it is cancelled (stand-in-models.test.js).
     if (/\bplan-hang\b/.test(current)) {
       await update({ sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'h1', entries: [{ content: 'wait', priority: 'high', status: 'in_progress' }] } })

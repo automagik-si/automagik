@@ -1139,6 +1139,10 @@ export class AgentRun {
         if (typeof sessionId !== 'string' || sessionId !== this.sessionId) break
         const context = contextOf(update)
         if (context !== undefined) this.context = context
+        // A context report for the open prompt is the agent at work on it: the prompt has a record
+        // (and its notice), even when the agent is stopped before it says anything. Its occupancy
+        // is never a token count.
+        if (context !== undefined) this.confirmPromptDelivery()
         break
       }
       default:
