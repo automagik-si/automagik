@@ -1595,7 +1595,7 @@ export function install(rt) {
             else bot.shellHeld = holdBefore
           }
           let rolledBackName = false
-          if (nextName !== undefined) {
+          if (nextName !== undefined && (actorId !== undefined || admit === undefined)) {
             if (wroteName) {
               bot.name = nameBefore
               rolledBackName = true

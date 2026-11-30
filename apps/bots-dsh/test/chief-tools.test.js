@@ -1351,8 +1351,10 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
     ctx.llm.listModels = async () => [{ id: 'v2' }, { id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
     rt.dropCatalog?.()
     let staleBeforeCommitRejected = false
+    let part4bIntercepted = false
     rt.save = async (opts) => {
-      if (!opts?.required && opts?.beforeWrite && opts?.botDraft) {
+      if (!part4bIntercepted && !opts?.required && opts?.beforeWrite && opts?.botDraft) {
+        part4bIntercepted = true
         const draft = opts.botDraft()
         assert.equal(draft.previousModel, 'deepseek/v4')
         gamma.model = 'deepseek/v5'
