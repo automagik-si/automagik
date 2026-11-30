@@ -1110,8 +1110,10 @@ export class AgentRun {
           break
         }
         const change = this.plans.take(plan)
-        // A plan the agent posts for the open prompt is its answer, as text or a tool call is.
-        if (change !== undefined) this.confirmPromptDelivery()
+        // A plan the agent posts for the open prompt is its answer, as text or a tool call is, even
+        // one the chat already shows (a replayed load's plans are quarantined before this); a
+        // removal is one only when it removes a plan.
+        if (update.sessionUpdate !== 'plan_removed' || change !== undefined) this.confirmPromptDelivery()
         if (change !== undefined) this.push({ type: 'plan', change, plans: this.plans.list() })
         break
       }

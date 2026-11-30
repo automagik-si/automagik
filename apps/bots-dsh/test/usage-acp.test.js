@@ -687,7 +687,21 @@ test('Bot Advanced Stats\' last request is the step that sent the latest prompt,
   const native = tool => [header('deepseek', 'v4'), stepStart(1, 2), settled(1, 2, { time, usage: { inputTokens: 4, outputTokens: 1 }, tool })]
   const stoppedAcp = [header('acp-claude', 'sonnet'), stepStart(1, 3), settled(1, 3, { time, interrupted: true })]
   const mirrored = [header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1, { time, tool: true })]
+  // A message the person adds after a mirrored tool makes the next step send a prompt of its own
+  // (the fold takes that step for the mirror's continuation): its record names it.
+  const named = (ordinal, tokens, step, model) => {
+    const event = record('acp-claude', 'm', ordinal, 'per-prompt', tokens, time)
+    return { ...event, data: { ...event.data, turn: 1, step, model } }
+  }
+  const steered = [
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1, { time, tool: true }),
+    stepStart(1, 2), named(1, acpTokens(3, 2, 0, 0), 1, 'sonnet'), settled(1, 2, { time, tool: true }),
+    header('deepseek', 'v4'), stepStart(1, 3), settled(1, 3, { time, usage: { inputTokens: 4, outputTokens: 1 } }),
+  ]
+  const steeredLate = [...steered, header('acp-claude', 'sonnet'), stepStart(1, 4), settled(1, 4, { time, interrupted: true }), turnStart(2)]
   const logs = {
+    'steered, then its record': [...steered, named(2, acpTokens(10, 7, 0, 0), 2, 'large')],
+    'steered, stopped ACP, then its record in the next turn': [...steeredLate, named(2, acpTokens(10, 7, 0, 0), 2, 'large')],
     'model changed': modelChange(time), 'late, step named': lateSecond({ turn: 1, step: 2 }), 'late, no step': lateSecond({ turn: 1 }),
     'late, step never sent': lateSecond({ turn: 1, step: 99 }), 'native between': nativeBetween,
     'mirror, native, then its record': [...mirrored, ...native(false), firstNamed],
@@ -698,6 +712,7 @@ test('Bot Advanced Stats\' last request is the step that sent the latest prompt,
     ],
   }
   const expected = {
+    'steered, then its record': [[4, 1], [17, 10]], 'steered, stopped ACP, then its record in the next turn': [[4, 1], [17, 10]],
     'model changed': [[5, 6], [8, 10]], 'late, step named': [[12, 9], [22, 16]], 'late, no step': [[12, 9], [22, 16]],
     'late, step never sent': [[12, 9], [22, 16]], 'native between': [[3, 2], [13, 9]],
     'mirror, native, then its record': [[4, 1], [14, 8]], 'mirror, native, stopped ACP, then its record in the next turn': [[4, 1], [14, 8]],

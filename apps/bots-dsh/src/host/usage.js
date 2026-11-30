@@ -178,19 +178,24 @@ export function foldCalls(events, from = {}) {
     return Number.isSafeInteger(state.turn) && data.turn < state.turn ? null : undefined
   }
   // A prompt is sent by a turn's first step, the first step after a prompt ended, or a retry.
-  // Every step of the current turn that sent a prompt, at the position of the event that sent it
-  // (its `step/start`, or a retry's start): a record that names its step takes that place, even
-  // after later steps, a mirror or the end of its turn (the turn's ACP state keeps them then).
+  // Every step the current turn started, at its position (its `step/start`, or a retry's start
+  // that sent a prompt): a record names the step that sent its prompt, and takes that place, even
+  // after later steps, a mirror or the end of its turn (the turn's ACP state keeps them then). A
+  // step the fold took for a mirror's continuation may have sent a prompt of its own (a message
+  // the person added), so every step is kept, not only those the fold saw send.
+  const note = (seq) => {
+    if (state.sends === undefined || state.sends.turn !== state.turn) state.sends = { turn: state.turn, list: [] }
+    state.sends.list = [...state.sends.list, { step: state.step, seq }].slice(-ACP_SEEN)
+  }
   // The turn's ACP state also keeps its latest send, for a record that names no step.
   const send = (seq) => {
     state.prompt = { open: false, step: state.step, seq, provider: state.provider, model: state.model }
-    if (state.sends === undefined || state.sends.turn !== state.turn) state.sends = { turn: state.turn, list: [] }
-    state.sends.list = [...state.sends.list, { step: state.step, seq }].slice(-ACP_SEEN)
+    note(seq)
     if (state.acp?.turn === state.turn) state.acp.sent = { step: state.step, seq }
   }
   const seqOf = event => (Number.isSafeInteger(event?.seq) ? event.seq : null)
   const sendsOf = acp => (acp.turn === state.sends?.turn ? state.sends.list : acp.sends ?? [])
-  // The send a record names (a step its turn sent, never one it did not), else undefined.
+  // The step a record names (one its turn started, never one it did not), else undefined.
   const namedSend = (acp, data) => (Number.isSafeInteger(data.step) ? sendsOf(acp).findLast(sent => sent.step === data.step) : undefined)
   // The turn's current prompt, put in the turn (a row of its own) by its record: the one that was
   // sent and not yet in the turn, else one with the latest request's provider and model.
@@ -223,6 +228,7 @@ export function foldCalls(events, from = {}) {
         // a step after a mirrored tool goes on with the prompt already sent.
         if (event.type === 'turn/start' || state.turn !== before) state.prompt = { open: true }
         if (event.type === 'step/start' && (state.prompt === undefined || state.prompt.open)) send(seqOf(event))
+        else if (event.type === 'step/start' && Number.isSafeInteger(state.step)) note(seqOf(event))
         break
       }
       case ACP_USAGE_RECORD: {
