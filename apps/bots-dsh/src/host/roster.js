@@ -1735,10 +1735,19 @@ export function install(rt) {
     return cleared
   }
   const clearOptimisticBlock = (botId) => {
+    let cleared = false
+    for (const entry of pendingClearedBlocks) {
+      if (entry.botId === botId && entry.switchState.clearedBlocked !== undefined) {
+        entry.switchState.clearedBlocked = undefined
+        cleared = true
+      }
+    }
     const entry = optimisticModels.get(botId)
-    if (entry?.clearedBlocked === undefined) return false
-    entry.clearedBlocked = undefined
-    return true
+    if (entry?.clearedBlocked !== undefined) {
+      entry.clearedBlocked = undefined
+      cleared = true
+    }
+    return cleared
   }
   const modelWrites = new Map()
   const modelWriteOf = botId => modelWrites.get(botId) ?? 0
@@ -1772,6 +1781,10 @@ export function install(rt) {
     const existing = optimisticModels.get(botId)
     if (existing !== undefined) {
       existing.count += 1
+      if (clearedBlocked !== undefined) {
+        existing.clearedBlocked = clearedBlocked
+        existing.clearedBlockedToken = clearedBlockedToken
+      }
     } else {
       optimisticModels.set(botId, {
         before: { ...before },
@@ -1812,6 +1825,17 @@ export function install(rt) {
       confirm: applied => end(true, applied),
       cancel: () => end(false),
       baseline: () => optimisticModels.get(botId)?.before ?? before,
+      restoreBlock: (target) => {
+        const entry = optimisticModels.get(botId)
+        if (entry?.clearedBlocked !== undefined
+          && entry.clearedBlockedToken !== undefined
+          && blockedWrites.get(botId) === entry.clearedBlockedToken
+          && target.blocked === undefined) {
+          target.blocked = entry.clearedBlocked
+          bumpBlockedWrite(botId)
+          entry.clearedBlocked = undefined
+        }
+      },
       wasConfirmed: () => confirmed,
     }
   }
@@ -1894,7 +1918,7 @@ export function install(rt) {
   }
 
   async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, movedSessions: new Map() }) {
-    const before = optimisticModels.has(bot.id) ? { ...optimisticModels.get(bot.id).before } : modelFields(bot)
+    let before = optimisticModels.has(bot.id) ? { ...optimisticModels.get(bot.id).before } : modelFields(bot)
     const blockedBefore = bot.blocked
     const choose = (target = bot, note = true, meta) => {
       if (patch.model !== undefined) {
@@ -1905,8 +1929,8 @@ export function install(rt) {
         rt.noteModelChoice?.(target, modelRef ?? undefined, { dryRun: !note, keepPrevious: useDrafted })
         // A failure that blocked the Bot was its old model's (turns.js).
         if ((modelRef ?? undefined) !== target.model) {
-          if (note) {
-            if (Object.hasOwn(target, 'blocked')) switchState.clearedBlocked = target.blocked
+          if (note && Object.hasOwn(target, 'blocked')) {
+            switchState.clearedBlocked = target.blocked
             switchState.clearedBlockedToken = bumpBlockedWrite(bot.id)
           }
           delete target.blocked
@@ -1958,6 +1982,7 @@ export function install(rt) {
         rt.assertOwnToolsModel?.(bot, { next: modelRef, denyTools: bot.denyTools })
       }
       checkSolverChange()
+      before = optimisticModels.has(bot.id) ? { ...optimisticModels.get(bot.id).before } : modelFields(bot)
       let preview
       let committed = false
       const commit = (meta) => {
@@ -2031,6 +2056,7 @@ export function install(rt) {
           restoreModelFields(bot, rollbackBefore)
           restoreToken = bumpModelWrite(bot.id)
           switchState.restoreBlocked?.(bot)
+          opt?.restoreBlock(bot)
         }
         opt?.cancel()
         if (sessionChanged) {
