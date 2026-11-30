@@ -4493,9 +4493,14 @@ export function install(rt) {
       if (!checkActor) {
         const token = putRoute()
         const opt = rt.trackOptimisticModel?.(bot.id, priorFields, targetBot => putRoute(targetBot, false))
+        const superseded = () => token !== undefined && rt.modelWriteOf?.(bot.id) !== token
+        const confirmOpt = (applied) => {
+          if (superseded()) opt?.cancel()
+          else opt?.confirm(applied)
+        }
         try {
-          await rt.applyModel(bot, { force: true, requireReadable: true, confirmOptimistic: applied => opt?.confirm(applied) })
-          opt?.confirm()
+          await rt.applyModel(bot, { force: true, requireReadable: true, confirmOptimistic: confirmOpt, superseded })
+          confirmOpt()
         } catch (error) {
           const rollbackFields = opt?.baseline() ?? priorFields
           const ownsWrite = token === undefined || rt.modelWriteOf?.(bot.id) === token

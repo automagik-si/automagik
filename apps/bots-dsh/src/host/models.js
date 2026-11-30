@@ -830,6 +830,7 @@ export function install(rt) {
     })
     const run = selecting.then(async () => {
       if (guard?.expectedGen !== undefined && sessionSelectGenOf(sessionId) !== guard.expectedGen) return undefined
+      if (guard?.superseded?.()) return undefined
       pocket?.check()
       guard?.check?.()
       rt.assertShellChoice?.(sessionId)
@@ -1000,9 +1001,11 @@ export function install(rt) {
 
   // Group Sessions already logged as keeping their route, so the warning comes once.
   const keptGroupRoutes = new Set()
-  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic } = {}) {
+  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
     const pinned = modelEntry !== undefined
-    const guard = !pinned && typeof checkChoice === 'function' ? { check: checkChoice, selected } : undefined
+    const guard = !pinned && (typeof checkChoice === 'function' || typeof superseded === 'function')
+      ? { check: checkChoice, selected, superseded }
+      : undefined
     const subject = preview ?? bot
     const deferSave = guard !== undefined && typeof commit === 'function' && typeof applyDraft === 'function'
     const commitSave = async (applyApplied) => {
@@ -1036,15 +1039,15 @@ export function install(rt) {
     }
     const accept = () => { check(); selected?.() }
     if (pinned) check()
-    else guard?.check()
-    if (!live()) return undefined
+    else guard?.check?.()
+    if (!live() || superseded?.()) return undefined
     // The Bot's own part is in a route switch: selecting the new model there would move the
     // old conversation, and restore() would then leave that Session on the target route. A
     // plain fresh part has no target and keeps taking the pick on the old part.
     const ref = pinned ? modelEntry.ref : await desiredModel(subject, { aside: true })
     if (ref === undefined) {
-      guard?.check()
-      if (!modelTargetLive(bot)) return undefined
+      guard?.check?.()
+      if (!modelTargetLive(bot) || superseded?.()) return undefined
       if (deferSave) await commitSave()
       else {
         commit?.()
@@ -1055,11 +1058,12 @@ export function install(rt) {
     // A move off the Bot's coding CLI skips each Session that is at Full access; the others
     // take the model as before. When every one stays, nothing moved and the record stands.
     const chat = rt.chatOf(bot.id)
-    if (!modelTargetLive(bot)) return undefined
+    if (!modelTargetLive(bot) || superseded?.()) return undefined
     const staying = offCli(subject, ref) ? wideAmong([chat, ...rt.groupSessionsOf(bot.id)]) : new Set()
     if (staying.size > 0) stays(subject, ref)
     if (staying.has(chat) && rt.groupSessionsOf(bot.id).every(sessionId => staying.has(sessionId))) {
-      guard?.check()
+      guard?.check?.()
+      if (superseded?.()) return undefined
       if (deferSave) await commitSave()
       else {
         commit?.()
@@ -1113,8 +1117,8 @@ export function install(rt) {
     // model. A record left naming the CLI would skip the selection when the CLI is served
     // again, and the Sessions moved here would stay off it. Nothing is returned as applied.
     if (pinned) check()
-    else guard?.check()
-    if (!modelTargetLive(bot) || carried === 'unreadable') return undefined
+    else guard?.check?.()
+    if (!modelTargetLive(bot) || carried === 'unreadable' || superseded?.()) return undefined
     if (deferSave) {
       if (staying.size > 0 && staying.has(chat)) {
         const clearApplied = bot.appliedModel !== undefined && bot.appliedModel !== ref

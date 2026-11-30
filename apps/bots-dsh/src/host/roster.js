@@ -1804,7 +1804,7 @@ export function install(rt) {
       if (entry === undefined) return
       entry.count -= 1
       if (entry.count <= 0) {
-        if (didConfirm && entry.clearedBlocked !== undefined
+        if (entry.clearedBlocked !== undefined
           && entry.clearedBlockedToken !== undefined
           && blockedWrites.get(botId) === entry.clearedBlockedToken) {
           const liveBot = rt.botOf(botId)
@@ -2020,8 +2020,13 @@ export function install(rt) {
         commit()
         opt = trackOptimisticModel(bot.id, before, target => choose(target, false), switchState.clearedBlocked, switchState.clearedBlockedToken)
       }
+      const superseded = () => !deferCommit && switchState.modelWriteToken !== undefined && modelWriteOf(bot.id) !== switchState.modelWriteToken
       const confirmOpt = (applied) => {
         if (opt === undefined) return
+        if (superseded()) {
+          opt.cancel()
+          return
+        }
         if (!opt.wasConfirmed()) switchState.modelBefore = { ...opt.baseline() }
         opt.confirm(applied)
       }
@@ -2030,7 +2035,7 @@ export function install(rt) {
         await rt.applyModel(bot, {
           force: true,
           requireReadable: true,
-          ...(deferCommit ? { preview, applyDraft: draft => choose(draft, false), commit } : { confirmOptimistic: confirmOpt }),
+          ...(deferCommit ? { preview, applyDraft: draft => choose(draft, false), commit } : { confirmOptimistic: confirmOpt, superseded }),
           checkChoice: checkSelection,
           selected: (info) => {
             sessionChanged = true
