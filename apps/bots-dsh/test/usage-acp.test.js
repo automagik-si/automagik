@@ -1,0 +1,197 @@
+// Settings › Usage counts the turns an ACP agent runs (#2229): an ACP turn is one row, its
+// tokens come only from acp-dsh's per-prompt record, and an agent whose numbers are not per
+// prompt counts its turns with its tokens not reported, never zero and never summed.
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { ACP_PROVENANCE, foldCalls } from '../src/host/usage.js'
+import { summarize, RANGES, tokensUnreported } from '../src/client/usage-data.js'
+import { CLAUDE, CODEX, HOUR, acpTokens, byOwnerModel, claudeLog, codexLog, header, record, settled, stepStart, turnStart, usageHost } from './support/acp-usage.js'
+
+const fields = row => [row.key, row.provider, row.model, row.input, row.cacheRead, row.cacheWrite, row.output]
+
+test('an ACP turn is one row, whatever its steps, with its tokens only from the prompt record', () => {
+  const { rows } = foldCalls(claudeLog(0))
+  assert.deepEqual(rows.map(fields), [
+    ['1:acp', 'acp-claude', 'sonnet', 1200, 900, 100, 330],
+    // The record read twice counts once.
+    ['2:acp', 'acp-claude', 'sonnet', 10, 0, 0, 5],
+  ])
+  assert.ok(rows.every(row => row.provenance === ACP_PROVENANCE && row.totalTokens !== null))
+  assert.deepEqual(rows.map(row => [row.step, row.outcome]), [[1, 'message'], [3, 'message']])
+})
+
+test('an agent whose numbers are not per prompt, or that sent none, counts its turns with tokens not reported', () => {
+  const { rows } = foldCalls(codexLog(0))
+  assert.deepEqual(rows.map(fields), [
+    ['1:acp', 'acp-codex', 'gpt-5', null, null, null, null],
+    ['2:acp', 'acp-codex', 'gpt-5', null, null, null, null],
+  ])
+  assert.ok(rows.every(row => row.totalTokens === null && row.provenance === ACP_PROVENANCE))
+})
+
+test('per-prompt records of one turn add up; a field one of them left out is unknown for the turn', () => {
+  const partial = { inputTokens: 3, outputTokens: 4, totalTokens: 7 }
+  const { rows } = foldCalls([
+    header('acp-claude', 'sonnet'), stepStart(1, 1),
+    record('acp-claude', 'r', 1, 'per-prompt', acpTokens(10, 20, 30, 40)),
+    record('acp-claude', 'r', 2, 'per-prompt', partial),
+    settled(1, 1),
+  ])
+  assert.deepEqual(rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 13, null, null, 24]])
+  assert.equal(rows[0].totalTokens, 107)
+})
+
+test('a fold that stops between a record and its step goes on with the same turn, and a record read again is not added twice', () => {
+  const log = claudeLog(0)
+  const cut = log.findIndex(event => event.type === 'plugin:acp-dsh/usage') + 1
+  const first = foldCalls(log.slice(0, cut))
+  assert.deepEqual(first.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 1200, 900, 100, 330]])
+  // The state is the ledger's mark: it goes through JSON.
+  const from = JSON.parse(JSON.stringify(first.state))
+  const second = foldCalls([log[cut - 1], ...log.slice(cut)], from)
+  assert.deepEqual(second.rows.map(fields), [
+    ['1:acp', 'acp-claude', 'sonnet', 1200, 900, 100, 330],
+    ['2:acp', 'acp-claude', 'sonnet', 10, 0, 0, 5],
+  ])
+})
+
+test('a fork does not count the ACP turn it inherited, and DSH\'s own turns beside it stay per attempt', () => {
+  const { rows, reset } = foldCalls([
+    header('acp-claude', 'sonnet'), stepStart(1, 1), record('acp-claude', 'r', 1, 'per-prompt', acpTokens(100, 100, 0, 0)), settled(1, 1),
+    { type: 'session/end-seed', data: { inherited: true } },
+    // The inherited prompt's record, met again after the cut, is not this fork's.
+    stepStart(2, 2), record('acp-claude', 'r', 1, 'per-prompt', acpTokens(100, 100, 0, 0)), record('acp-claude', 'r', 2, 'per-prompt', acpTokens(1, 1, 0, 0)), settled(2, 2),
+    header('deepseek', 'v4-flash'), turnStart(3), stepStart(3, 3), settled(3, 3, { usage: { inputTokens: 7, outputTokens: 7, cacheReadTokens: 0 } }),
+  ])
+  assert.equal(reset, true)
+  assert.deepEqual(rows.map(fields), [
+    ['2:acp', 'acp-claude', 'sonnet', 1, 0, 0, 1],
+    ['3:3:0', 'deepseek', 'v4-flash', 7, 0, null, 7],
+  ])
+})
+
+test('a fork cut inside an ACP turn counts only the prompts after the cut', () => {
+  const { rows } = foldCalls([
+    header('acp-claude', 'sonnet'), stepStart(4, 1), record('acp-claude', 'r', 1, 'per-prompt', acpTokens(100, 100, 0, 0)),
+    { type: 'session/end-seed', data: { inherited: true } },
+    stepStart(4, 2), record('acp-claude', 'f', 1, 'per-prompt', acpTokens(2, 3, 0, 0)), settled(4, 2),
+  ])
+  assert.deepEqual(rows.map(fields), [['4:acp', 'acp-claude', 'sonnet', 2, 0, 0, 3]])
+})
+
+function homeFor(t) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-acp-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  return home
+}
+
+function expectView(view) {
+  const sums = byOwnerModel(view)
+  assert.deepEqual(sums, {
+    // [input, cacheRead, cacheWrite, output, calls, unreported]
+    'Writer/acp-claude/sonnet': [CLAUDE.input, CLAUDE.cacheRead, CLAUDE.cacheWrite, CLAUDE.output, CLAUDE.turns, 0],
+    'Coder/acp-codex/gpt-5': [0, 0, 0, 0, CODEX.turns, CODEX.turns],
+  })
+}
+
+test('the usage view and the Bot stats count Claude Code\'s tokens and Codex\'s turns, once, across restarts', async (t) => {
+  const home = homeFor(t)
+  const time = Date.now() - HOUR
+  const claude = claudeLog(time)
+  // The first host reads Writer's log up to turn 1's record, before its step settles.
+  const cut = claude.findIndex(event => event.type === 'plugin:acp-dsh/usage') + 1
+  const logs = { 's-w': claude.slice(0, cut), 's-c': codexLog(time) }
+  const first = usageHost(home, logs)
+  const early = byOwnerModel(await first.rt.usageView({ timeZone: 'UTC' }))
+  assert.deepEqual(early['Writer/acp-claude/sonnet'], [1200, 900, 100, 330, 1, 0])
+  first.close()
+
+  logs['s-w'] = claude
+  const second = usageHost(home, logs)
+  const view = await second.rt.usageView({ timeZone: 'UTC' })
+  expectView(view)
+  const writer = await second.rt.usageStats('w')
+  assert.equal(writer.scopes.bot.allIn.attempts, CLAUDE.turns)
+  assert.equal(writer.scopes.bot.allIn.input, CLAUDE.input)
+  assert.equal(writer.scopes.bot.allIn.output, CLAUDE.output)
+  const coder = await second.rt.usageStats('c')
+  assert.equal(coder.scopes.bot.allIn.attempts, CODEX.turns)
+  assert.equal(coder.scopes.bot.allIn.input, null, 'Codex\'s tokens are unknown, not zero')
+  second.close()
+
+  // A third host with nothing new to read changes nothing.
+  const third = usageHost(home, logs)
+  expectView(await third.rt.usageView({ timeZone: 'UTC' }))
+  assert.deepEqual([...first.warnings, ...second.warnings, ...third.warnings], [])
+  third.close()
+
+  // The page's sums: Claude Code in the totals with its tokens; Codex's turns as attempts, its tokens not reported.
+  const week = summarize(view, RANGES.find(range => range.id === '7d'))
+  assert.equal(week.total.total, CLAUDE.input + CLAUDE.cacheRead + CLAUDE.cacheWrite + CLAUDE.output)
+  assert.equal(week.total.calls, CLAUDE.turns + CODEX.turns)
+  assert.equal(week.total.unreported, CODEX.turns)
+  const model = key => week.models.get(view.models.findIndex(entry => entry.key === key))
+  assert.equal(tokensUnreported(model('acp-claude/sonnet')), false)
+  assert.equal(tokensUnreported(model('acp-codex/gpt-5')), true)
+  assert.equal(model('acp-codex/gpt-5').calls, CODEX.turns)
+})
+
+test('the in-memory ledger counts ACP turns as the file does, and still leaves out DSH\'s calls with no count', async (t) => {
+  for (const memory of [false, true]) {
+    const home = homeFor(t)
+    if (memory) {
+      // A ledger from a newer version is never opened: the host keeps usage in memory.
+      const { DatabaseSync } = await import('node:sqlite')
+      const db = new DatabaseSync(join(home, 'usage.sqlite'))
+      db.exec('PRAGMA user_version = 999')
+      db.close()
+    }
+    const time = Date.now() - HOUR
+    // Writer goes back to DSH's own model for a turn whose step settled with no usage.
+    const writer = [...claudeLog(time), header('deepseek', 'v4-flash'), turnStart(3), stepStart(3, 4), settled(3, 4, { time })]
+    const host = usageHost(home, { 's-w': writer, 's-c': codexLog(time) })
+    const view = await host.rt.usageView({ timeZone: 'UTC' })
+    host.close()
+    expectView(view)
+    assert.equal(host.warnings.length, memory ? 1 : 0, 'only the newer ledger warns')
+  }
+})
+
+test('a v4 ledger\'s per-step ACP rows are replaced when its logs are read again; live rows stay', async (t) => {
+  const home = homeFor(t)
+  const time = Date.now() - HOUR
+  const logs = { 's-w': claudeLog(time), 's-c': codexLog(time) }
+  const first = usageHost(home, logs)
+  await first.rt.usageView({ timeZone: 'UTC' })
+  first.close()
+
+  // What the fold before #2229 left: one row per ACP step, with no tokens and no ACP provenance.
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  db.exec(`DELETE FROM usage_details WHERE provenance = '${ACP_PROVENANCE}'; DELETE FROM calls WHERE key NOT IN (SELECT key FROM usage_details)`)
+  const putCall = db.prepare('INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0)')
+  const putDetail = db.prepare("INSERT INTO usage_details (key, session_id, request_id, turn_id, attempt_id, turn, step, retry_ordinal, provenance) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'unknown')")
+  for (const [session, provider, model, steps] of [['s-w', 'acp-claude', 'sonnet', [[1, 1], [1, 2], [2, 3]]], ['s-c', 'acp-codex', 'gpt-5', [[1, 1], [2, 2]]]]) {
+    for (const [turn, step] of steps) {
+      const key = `${session}#${turn}:${step}:0`
+      putCall.run(key, session, time, provider, model, 'turn', 0)
+      putDetail.run(key, session, `r${key}`, `t${session}${turn}`, `a${key}`, turn, step)
+    }
+  }
+  // A metered call outside every log, which no log can rebuild.
+  db.prepare('INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, 1, 40, 0, 0, 4)').run('live:keep', 's-w', time, 'deepseek', 'v4-flash', 'compaction')
+  db.exec('PRAGMA user_version = 4')
+  db.close()
+
+  const second = usageHost(home, logs)
+  const view = await second.rt.usageView({ timeZone: 'UTC' })
+  const sums = byOwnerModel(view)
+  assert.deepEqual(sums['Writer/acp-claude/sonnet'], [CLAUDE.input, CLAUDE.cacheRead, CLAUDE.cacheWrite, CLAUDE.output, CLAUDE.turns, 0])
+  assert.deepEqual(sums['Coder/acp-codex/gpt-5'], [0, 0, 0, 0, CODEX.turns, CODEX.turns])
+  assert.deepEqual(sums['Writer/deepseek/v4-flash'], [40, 0, 0, 4, 1, 0])
+  assert.equal((await second.rt.usageStats('w')).scopes.bot.byKind.chat.attempts, CLAUDE.turns, 'no step row is left to count again')
+  second.close()
+})

@@ -1,10 +1,14 @@
 // The Usage page's numbers: the host's hourly rows, summed by hour, day, week, or month.
 
-// A view row: [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls].
+// A view row: [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls, unreported].
+// `unreported` counts the calls with no token count (an ACP agent whose numbers are not per
+// prompt): they are calls, and their tokens are in no column. A host before #2229 sends no
+// tenth column.
 export const HOUR = 0
 export const OWNER = 1
 export const MODEL = 2
 export const KIND = 3
+export const UNREPORTED = 9
 
 export const HOUR_MS = 3_600_000
 export const DAY_MS = 86_400_000
@@ -88,13 +92,17 @@ export function bucketsOf(range, now) {
 }
 
 export const tokensOf = row => row[4] + row[5] + row[6] + row[7]
-const blank = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, total: 0 })
+export const unreportedOf = row => row[UNREPORTED] ?? 0
+// A sum whose every call has no token count: its tokens show as not reported, never as zero.
+export const tokensUnreported = sum => sum.total === 0 && sum.unreported > 0
+const blank = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, unreported: 0, total: 0 })
 // Cache writes are billed as input, so they show as input.
 function addRow(sum, row) {
   sum.input += row[4] + row[6]
   sum.cacheRead += row[5]
   sum.output += row[7]
   sum.calls += row[8]
+  sum.unreported += unreportedOf(row)
   sum.total += tokensOf(row)
   return sum
 }

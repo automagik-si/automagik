@@ -3334,6 +3334,11 @@ var ZH2 = {
   "Tokens over time": "Token 走势",
   "{count} tokens": "{count} Token",
   "{tokens} tokens · {calls} calls": "{tokens} Token · {calls} 次调用",
+  "{tokens} tokens · {calls} calls, {unreported} without token counts": "{tokens} Token · {calls} 次调用，其中 {unreported} 次未报告 Token",
+  "Tokens not reported · {calls} calls": "未报告 Token · {calls} 次调用",
+  "Not reported": "未报告",
+  "1 attempt ran on an agent that does not report its tokens per prompt; its tokens are not in these totals.": "有 1 次尝试运行在不按提示报告 Token 的智能体上，其 Token 未计入这些总数。",
+  "{count} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.": "有 {count} 次尝试运行在不按提示报告 Token 的智能体上，其 Token 未计入这些总数。",
   "Active on 1 day in the last year": "近一年有 1 天在用",
   "Active on {count} days in the last year": "近一年有 {count} 天在用",
   Light: "少",
@@ -38102,6 +38107,7 @@ var HOUR = 0;
 var OWNER = 1;
 var MODEL = 2;
 var KIND = 3;
+var UNREPORTED = 9;
 var HOUR_MS = 36e5;
 var DAY_MS = 864e5;
 var RANGES = [
@@ -38166,12 +38172,15 @@ function bucketsOf(range, now) {
   return buckets;
 }
 var tokensOf = (row2) => row2[4] + row2[5] + row2[6] + row2[7];
-var blank2 = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, total: 0 });
+var unreportedOf = (row2) => row2[UNREPORTED] ?? 0;
+var tokensUnreported = (sum) => sum.total === 0 && sum.unreported > 0;
+var blank2 = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, unreported: 0, total: 0 });
 function addRow(sum, row2) {
   sum.input += row2[4] + row2[6];
   sum.cacheRead += row2[5];
   sum.output += row2[7];
   sum.calls += row2[8];
+  sum.unreported += unreportedOf(row2);
   sum.total += tokensOf(row2);
   return sum;
 }
@@ -38358,9 +38367,11 @@ ${names}`, { box: boxRef });
     options.map(([id, text2, icon3]) => (0, import_react87.createElement)("button", { key: id, type: "button", "aria-pressed": value === id, onClick: () => onChange(id) }, icon3 ? (0, import_react87.createElement)(icon3) : null, text2))
   );
 }
+var unreportedText = (count) => count === 1 ? t("1 attempt ran on an agent that does not report its tokens per prompt; its tokens are not in these totals.") : t("{count} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.", { count: full(count) });
 function Stats({ range, total, previous }) {
   const shown2 = useTween(total.total);
   const change = previous > 0 ? Math.round((total.total - previous) / previous * 100) : null;
+  const unreported = tokensUnreported(total);
   const cell = (label, value) => (0, import_react87.createElement)("div", { className: "bt-us-stat" }, (0, import_react87.createElement)("span", { className: "bt-us-stat-label" }, label), (0, import_react87.createElement)("span", { className: "bt-us-stat-value" }, value));
   return (0, import_react87.createElement)(
     "section",
@@ -38369,7 +38380,7 @@ function Stats({ range, total, previous }) {
       "div",
       { className: "bt-us-stat bt-us-stat-main" },
       (0, import_react87.createElement)("span", { className: "bt-us-stat-label" }, lastText(range)),
-      (0, import_react87.createElement)(
+      unreported ? (0, import_react87.createElement)("span", { className: "bt-us-stat-value" }, t("Not reported")) : (0, import_react87.createElement)(
         "span",
         { className: "bt-us-stat-value" },
         compact(shown2),
@@ -38382,8 +38393,9 @@ function Stats({ range, total, previous }) {
       )
     ),
     cell(t("Cache reporting"), t("Unknown")),
-    cell(t("Output"), compact(total.output)),
+    cell(t("Output"), unreported ? t("Not reported") : compact(total.output)),
     cell(t("Attempts"), full(total.calls)),
+    total.unreported > 0 ? (0, import_react87.createElement)("p", { className: "bt-set-hint", style: { gridColumn: "1 / -1", margin: 0 } }, unreportedText(total.unreported)) : null,
     (0, import_react87.createElement)("p", { className: "bt-set-hint", style: { gridColumn: "1 / -1", margin: 0 } }, t("Legacy aggregates may omit provider fields. Use Bot Advanced Stats for compatible cache ratios and coverage."))
   );
 }
@@ -38469,13 +38481,14 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
 }
 function Row2({ kind, glyph, name, sub, sum, whole, fill: fill3, index, onClick }) {
   const width = whole > 0 ? Math.max(sum.total > 0 ? 2 : 0, sum.total / whole * 100) : 0;
+  const unreported = tokensUnreported(sum);
   return (0, import_react87.createElement)(
     onClick ? "button" : "div",
     {
       className: "bt-us-row",
       "data-kind": kind,
       style: { "--i": index },
-      title: t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(sum.calls) }),
+      title: unreported ? t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : sum.unreported > 0 ? t("{tokens} tokens · {calls} calls, {unreported} without token counts", { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) }) : t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(sum.calls) }),
       ...onClick ? { type: "button", onClick } : {}
     },
     glyph ? (0, import_react87.createElement)("span", { className: "bt-us-row-glyph" }, glyph) : null,
@@ -38490,7 +38503,7 @@ function Row2({ kind, glyph, name, sub, sum, whole, fill: fill3, index, onClick 
       ),
       (0, import_react87.createElement)("span", { className: "bt-us-track" }, (0, import_react87.createElement)("span", { style: { width: `${width}%`, background: fill3 } }))
     ),
-    (0, import_react87.createElement)("span", { className: "bt-us-row-num" }, (0, import_react87.createElement)("b", null, compact(sum.total)), (0, import_react87.createElement)("small", null, `${percent2(sum.total, whole)}%`))
+    unreported ? (0, import_react87.createElement)("span", { className: "bt-us-row-num" }, (0, import_react87.createElement)("small", null, t("Not reported"))) : (0, import_react87.createElement)("span", { className: "bt-us-row-num" }, (0, import_react87.createElement)("b", null, compact(sum.total)), (0, import_react87.createElement)("small", null, `${percent2(sum.total, whole)}%`))
   );
 }
 function ListCard({ title, count, index, children }) {
@@ -38771,21 +38784,22 @@ function UsagePage({ roster, actions, focusId }) {
     let first = view.now;
     for (const row2 of view.rows) {
       if (row2[HOUR] < first) first = row2[HOUR];
-      if (keep2(row2) && tokensOf(row2) > 0) activeDays2.add(row2[HOUR].slice(0, 10));
+      if (keep2(row2) && (tokensOf(row2) > 0 || unreportedOf(row2) > 0)) activeDays2.add(row2[HOUR].slice(0, 10));
     }
     const oldest2 = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
-    const ranked2 = (map) => [...map].filter(([, sum]) => sum.total > 0).sort((a, b) => b[1].total - a[1].total);
+    const ranked2 = (map) => [...map].filter(([, sum]) => sum.total > 0 || sum.unreported > 0).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls);
+    const charted = (map) => ranked2(map).filter(([, sum]) => sum.total > 0);
     let series2;
     if (face2) {
       series2 = [{ key: "all", name: face2.name, fill: soften(face2.paint) }];
     } else {
       if (by === "bot") {
-        const bots = ranked2(all2.owners).filter(([at]) => isBot2(at));
+        const bots = charted(all2.owners).filter(([at]) => isBot2(at));
         series2 = bots.slice(0, TOP_SERIES).map(([at]) => ({ key: `o${at}`, name: faces2[at].name, paint: faces2[at].paint, pick: { kind: "owner", key: view.owners[at].key } }));
         if (bots.length > TOP_SERIES) series2.push({ key: "more", name: t("More Bots"), paint: "var(--bt-us-more)" });
-        if (ranked2(all2.owners).some(([at]) => !isBot2(at))) series2.push({ key: "rest", name: t("Other"), paint: "var(--bt-us-rest)" });
+        if (charted(all2.owners).some(([at]) => !isBot2(at))) series2.push({ key: "rest", name: t("Other"), paint: "var(--bt-us-rest)" });
       } else {
-        const used = ranked2(all2.models);
+        const used = charted(all2.models);
         series2 = used.slice(0, TOP_SERIES).map(([at]) => ({ key: `m${at}`, name: models2[at].name, paint: models2[at].paint, pick: { kind: "model", key: view.models[at].key } }));
         if (used.length > TOP_SERIES) series2.push({ key: "more", name: t("More models"), paint: "var(--bt-us-more)" });
       }

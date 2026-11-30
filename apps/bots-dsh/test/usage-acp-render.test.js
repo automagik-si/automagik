@@ -1,0 +1,132 @@
+// Settings › Usage end to end with fake ACP turns (#2229): synthetic Session logs go through
+// the usage host into the page, rendered by the React DSH ships. Claude Code (per prompt)
+// shows its tokens; Codex (numbers that may be session totals) shows its turns and its tokens
+// as not reported, never as zero.
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { test } from 'node:test'
+import { build } from 'esbuild'
+import { compact } from '../src/client/usage-data.js'
+import { CLAUDE, CODEX, HOUR, claudeLog, codexLog, usageHost } from './support/acp-usage.js'
+
+const CLAUDE_TOTAL = CLAUDE.input + CLAUDE.cacheRead + CLAUDE.cacheWrite + CLAUDE.output
+
+const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
+const harness = process.env.DSH_HARNESS
+const require = createRequire(join(harness, 'package.json'))
+const { JSDOM } = require('jsdom')
+// DSH ships React as module-loader seeds (see model-dock-render.test.js): only the seed prefix runs.
+const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
+const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
+const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
+assert.ok(seed, 'the declared native harness supplies its React seed factory')
+const seedsBuild = await build({ stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seedDom = new JSDOM('<!doctype html><html><body></body></html>')
+const seedContext = { window: seedDom.window, document: seedDom.window.document, navigator: seedDom.window.navigator, MutationObserver: seedDom.window.MutationObserver, fetch: async () => { throw new Error('seed bootstrap must not fetch') }, console, setTimeout, clearTimeout, performance, TextEncoder, TextDecoder }
+runInNewContext(seedsBuild.outputFiles[0].text, seedContext)
+const nativeRequire = name => seedContext.nativeSeeds[name] ?? require(name)
+const React = nativeRequire('react')
+const { createRoot } = nativeRequire('react-dom/client')
+const { flushSync } = nativeRequire('react-dom')
+
+const { outputFiles } = await build({
+  stdin: { contents: "export { UsagePage } from './usage-page.js'", resolveDir: join(plugin, 'src/client') },
+  bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+})
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 10))
+
+async function renderUsage(t, view, focusId) {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' })
+  const globals = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'MutationObserver']
+  const saved = globals.map(key => Object.getOwnPropertyDescriptor(globalThis, key))
+  for (const key of globals) Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] })
+  const module = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module, exports: module.exports, require: nativeRequire,
+    window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    // Each frame lands a second later, so the totals ease to their final value in one frame.
+    requestAnimationFrame: fn => setTimeout(() => fn(performance.now() + 1000), 0), cancelAnimationFrame: clearTimeout,
+    console, setTimeout, clearTimeout, Promise, Map, Set, Intl, performance,
+  })
+  const roster = { ready: true, byId: { w: { id: 'w', name: 'Writer' }, c: { id: 'c', name: 'Coder' } } }
+  const actions = { usage: async () => view, openSettings: () => {} }
+  const root = createRoot(dom.window.document.getElementById('root'))
+  flushSync(() => root.render(React.createElement(module.exports.UsagePage, { roster, actions, focusId })))
+  for (let tries = 0; dom.window.document.querySelector('.bt-us-stats') === null; tries += 1) {
+    assert.ok(tries < 200, 'the page never showed its totals')
+    await tick()
+  }
+  await tick()
+  t.after(() => {
+    flushSync(() => root.unmount())
+    dom.window.close()
+    globals.forEach((key, index) => saved[index] ? Object.defineProperty(globalThis, key, saved[index]) : delete globalThis[key])
+  })
+  return dom.window.document
+}
+
+async function hostView(t) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-acp-page-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const time = Date.now() - HOUR
+  const host = usageHost(home, { 's-w': claudeLog(time), 's-c': codexLog(time) })
+  const view = await host.rt.usageView({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+  host.close()
+  assert.deepEqual(host.warnings, [])
+  return view
+}
+
+const stat = (document, label) => [...document.querySelectorAll('.bt-us-stat')]
+  .find(cell => cell.querySelector('.bt-us-stat-label')?.textContent === label)?.querySelector('.bt-us-stat-value')?.textContent
+const listRows = (document, title) => {
+  const card = [...document.querySelectorAll('.bt-us-card')].find(section => section.querySelector('h3')?.firstChild?.textContent === title)
+  assert.ok(card, `the ${title} list is on the page`)
+  return [...card.querySelectorAll('.bt-us-row')].map(row => [row.querySelector('.bt-us-row-name').textContent, row.querySelector('.bt-us-row-num').textContent])
+}
+const hints = document => [...document.querySelectorAll('.bt-us-stats .bt-set-hint')].map(hint => hint.textContent)
+
+test('the overview counts Claude Code\'s tokens and both agents\' attempts, and says Codex\'s tokens are not reported', async (t) => {
+  const view = await hostView(t)
+  const document = await renderUsage(t, view)
+  assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, `${compact(CLAUDE_TOTAL)}tokens`)
+  assert.equal(stat(document, 'Attempts'), String(CLAUDE.turns + CODEX.turns))
+  assert.deepEqual(hints(document)[0], `${CODEX.turns} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.`)
+  assert.deepEqual(listRows(document, 'Models'), [['sonnet', `${compact(CLAUDE_TOTAL)}100%`], ['gpt-5', 'Not reported']])
+  assert.deepEqual(listRows(document, 'Bots'), [['Writer', `${compact(CLAUDE_TOTAL)}100%`], ['Coder', 'Not reported']])
+  // The chart draws Claude Code; Codex has no tokens to draw, so it is no series.
+  const legend = [...document.querySelectorAll('.bt-us-legend .bt-us-key')].map(key => key.textContent)
+  assert.ok(!legend.includes('Coder'), `the chart draws no Codex series: ${legend}`)
+  assert.equal(document.querySelectorAll('.bt-us-stack').length, 1, 'one bar holds the range\'s tokens')
+  assert.deepEqual(legend, ['Writer'])
+  // By model, the chart draws Claude Code's model.
+  const byModel = [...document.querySelectorAll('.bt-us-chart .bt-us-tabs button')].find(button => button.textContent === 'By model')
+  flushSync(() => byModel.click())
+  await tick()
+  assert.deepEqual([...document.querySelectorAll('.bt-us-legend .bt-us-key')].map(key => key.textContent), ['sonnet'])
+})
+
+test('a Bot that ran only on Codex shows its attempts and its model, with its tokens not reported, never zero', async (t) => {
+  const view = await hostView(t)
+  const document = await renderUsage(t, view, 'owner:c')
+  assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, 'Not reported')
+  assert.equal(stat(document, 'Output'), 'Not reported')
+  assert.equal(stat(document, 'Attempts'), String(CODEX.turns))
+  assert.deepEqual(listRows(document, 'Models'), [['gpt-5', 'Not reported']])
+})
+
+test('a Bot that ran on Claude Code shows its model and its tokens', async (t) => {
+  const view = await hostView(t)
+  const document = await renderUsage(t, view, 'owner:w')
+  assert.equal(stat(document, 'Output'), String(CLAUDE.output))
+  assert.equal(stat(document, 'Attempts'), String(CLAUDE.turns))
+  assert.deepEqual(hints(document).filter(text => /not report/.test(text)), [])
+  assert.deepEqual(listRows(document, 'Models'), [['sonnet', `${compact(CLAUDE_TOTAL)}100%`]])
+})
