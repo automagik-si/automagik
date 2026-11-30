@@ -273,3 +273,16 @@ test('a measured zero stays listed when a later prompt of its turn has no counts
   // The attempt (Codex's, unreported) ranks first; the zero Claude Code measured stays listed.
   assert.deepEqual(listRows(document, 'Models'), [['gpt-5', 'Not reported'], ['sonnet', '00%']])
 })
+
+test('a prompt that reported nothing stays listed, under its own agent and model, beside a counted one', async (t) => {
+  const view = await hostView(t, time => ({ 's-w': [
+    header('acp-codex', 'gpt-5'), turnStart(1), stepStart(1, 1), settled(1, 1, { time }),
+    stepStart(1, 2), header('acp-claude', 'sonnet'),
+    record('acp-claude', 'a', 1, 'per-prompt', acpTokens(6, 7, 0, 0), time), settled(1, 2, { time }),
+  ] }))
+  const document = await renderUsage(t, view)
+  assert.equal(stat(document, 'Attempts'), '1')
+  assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, '13tokens')
+  assert.equal(hints(document)[0], '1 prompt has no token counts; its tokens are not in these totals.')
+  assert.deepEqual(listRows(document, 'Models'), [['sonnet', '13100%'], ['gpt-5', 'Not reported']])
+})

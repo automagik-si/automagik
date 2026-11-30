@@ -78,7 +78,7 @@ const ACP_SEEN = 64
 // tokens }, tokens null when its counts are not whole), and the provider and model its
 // settlement named. A new turn starts with no prompt.
 function acpTurn(previous, turn, step, time) {
-  return { turn, step, time, provider: '', model: '', seq: null, outcome: null, prompts: [], seen: previous?.seen ?? [] }
+  return { turn, step, time, provider: '', model: '', seq: null, outcome: null, prompts: [], count: 0, seen: previous?.seen ?? [] }
 }
 
 // The rows of an ACP turn, one per prompt. An ACP prompt is one call to the agent, and the DSH
@@ -95,7 +95,7 @@ function acpRows(acp) {
   return [
     { ...base, key: `${acp.turn}:acp`, provider: latest?.provider ?? acp.provider, model: latest?.model ?? acp.model, time: latest?.time ?? acp.time, provenance: ACP_PROVENANCE, ...(latest?.tokens ?? nulls) },
     ...acp.prompts.slice(0, -1).map(prompt => ({
-      ...base, key: `${acp.turn}:acp:${prompt.id}`, promptId: prompt.id, provider: prompt.provider, model: prompt.model, time: prompt.time,
+      ...base, key: `${acp.turn}:acp:${prompt.key}`, promptId: prompt.key, provider: prompt.provider, model: prompt.model, time: prompt.time,
       provenance: ACP_PART_PROVENANCE, ...(prompt.tokens ?? nulls),
     })),
   ]
@@ -115,15 +115,10 @@ function wholeTotal(data) {
   return isCount(sum) && (declared === undefined || declared === sum) ? sum : null
 }
 
-// Adds one prompt's record to its turn, under the provider and model it ran on, once: a record
-// read again (a replay, a reconnect, a page read twice) is the same prompt.
-function addAcpPrompt(acp, data, provider, model, time) {
-  const id = `${data.runId}#${data.ordinal}`
-  if (acp.seen.includes(id) || acp.prompts.some(prompt => prompt.id === id)) return
-  acp.seen = [...acp.seen, id].slice(-ACP_SEEN)
+// A record's tokens as the row keeps them, or null when its counts are not whole.
+function recordTokens(data) {
   const total = wholeTotal(data)
-  const tokens = total === null ? null : Object.fromEntries(ACP_TOKENS.map(([field, name]) => [field, field === 'totalTokens' ? total : data.tokens[name]]))
-  acp.prompts.push({ id, provider, model, time, tokens })
+  return total === null ? null : Object.fromEntries(ACP_TOKENS.map(([field, name]) => [field, field === 'totalTokens' ? total : data.tokens[name]]))
 }
 
 // No sample is not a replacement sample. This matches DSH's projection: a
@@ -146,8 +141,9 @@ export function foldCalls(events, from = {}) {
     ...(Number.isSafeInteger(from.turn) ? { turn: from.turn, step: Number.isSafeInteger(from.step) ? from.step : null } : {}),
     // A copy: the fold changes its ACP turn in place, and the caller's state is never changed.
     ...(from.acp && typeof from.acp === 'object' ? { acp: structuredClone(from.acp) } : {}),
-    // The step that sent the turn's current ACP prompt, with the provider and model its request
-    // named, for a record that does not name its model (one from before acp-dsh did).
+    // The turn's current ACP prompt: `{ open: true }` once one ended, so the next step (or a
+    // retry) sends a new one; else the step that sent it, with the provider and model its request
+    // named, and the key of its row (`key`) once it is in the turn.
     ...(from.prompt && typeof from.prompt === 'object' ? { prompt: { ...from.prompt } } : {}),
   }
   const rows = new Map()
@@ -157,18 +153,34 @@ export function foldCalls(events, from = {}) {
     if (state.acp?.turn !== turn) state.acp = acpTurn(state.acp, turn, Number.isSafeInteger(step) ? step : 0, time)
     return state.acp
   }
+  // A prompt is sent by a turn's first step, the first step after a prompt ended, or a retry.
+  const send = () => { state.prompt = { open: false, step: state.step, provider: state.provider, model: state.model } }
+  // The turn's current prompt, put in the turn (a row of its own) if it is not yet: one that was
+  // sent and not yet in the turn, else one with the latest request's provider and model.
+  const promptIn = (acp, time) => {
+    const current = state.prompt
+    if (current?.key !== undefined && current.turn === acp.turn) return acp.prompts.find(prompt => prompt.key === current.key)
+    const sent = current?.open === false && current.key === undefined ? current : { open: false, step: state.step, provider: state.provider, model: state.model }
+    acp.count += 1
+    const prompt = { key: `p${acp.count}`, id: null, provider: sent.provider, model: sent.model, time, tokens: null }
+    acp.prompts.push(prompt)
+    state.prompt = { ...sent, key: prompt.key, turn: acp.turn }
+    return prompt
+  }
   for (const event of events) {
     const data = event?.data ?? {}
     const time = Number.isFinite(event?.time) ? event.time : 0
     switch (event?.type) {
       case 'turn/start':
-      case 'step/start':
+      case 'step/start': {
+        const before = state.turn
         if (Number.isSafeInteger(data.turn)) Object.assign(state, { turn: data.turn, step: Number.isSafeInteger(data.step) ? data.step : null })
-        // A turn's first step sends its prompt, and so does the first step after a prompt ended
-        // (its record); a step after a mirrored tool goes on with the prompt already sent.
-        if (event.type === 'turn/start') state.prompt = { open: true }
-        else if (state.prompt?.open) state.prompt = { step: state.step, provider: state.provider, model: state.model }
+        // A turn's first step sends its prompt, and so does the first step after a prompt ended;
+        // a step after a mirrored tool goes on with the prompt already sent.
+        if (event.type === 'turn/start' || state.turn !== before) state.prompt = { open: true }
+        if (event.type === 'step/start' && (state.prompt === undefined || state.prompt.open)) send()
         break
+      }
       case ACP_USAGE_RECORD: {
         if (event.ignorable !== true) break
         const turn = state.turn ?? state.acp?.turn
@@ -177,11 +189,20 @@ export function foldCalls(events, from = {}) {
         const provider = typeof data.provider === 'string' && data.provider !== '' ? data.provider : state.provider
         if (acp.provider === '') Object.assign(acp, { provider, model: state.model })
         acp.seq = event.seq ?? acp.seq
+        // A record read again (a replay, a reconnect, a page read twice) is the same prompt.
+        const id = `${data.runId}#${data.ordinal}`
+        if (acp.seen.includes(id) || acp.prompts.some(prompt => prompt.id === id)) break
+        acp.seen = [...acp.seen, id].slice(-ACP_SEEN)
+        // The record is the current prompt's; a second record in one step is another prompt's.
+        let prompt = promptIn(acp, time)
+        if (prompt.id !== null) {
+          state.prompt = { open: true }
+          prompt = promptIn(acp, time)
+        }
         // The model the prompt ran on, as acp-dsh records it; for a record from before it did,
         // the one the request of the step that sent the prompt named.
-        const model = typeof data.model === 'string' && data.model !== '' ? data.model
-          : state.prompt?.step !== undefined && state.prompt.provider === provider ? state.prompt.model : state.model
-        addAcpPrompt(acp, data, provider, model, time)
+        const model = typeof data.model === 'string' && data.model !== '' ? data.model : prompt.provider === provider ? prompt.model : state.model
+        Object.assign(prompt, { id, provider, model, time, tokens: recordTokens(data) })
         state.prompt = { open: true }
         for (const row of acpRows(acp)) rows.set(row.key, row)
         break
@@ -189,17 +210,19 @@ export function foldCalls(events, from = {}) {
       case 'request/header': {
         const config = data.header?.config
         if (config?.provider && config?.model) Object.assign(state, { provider: config.provider, model: config.model })
-        if (state.prompt?.step !== undefined && state.prompt.step === state.step) Object.assign(state.prompt, { provider: state.provider, model: state.model })
+        if (state.prompt?.open === false && state.prompt.key === undefined && state.prompt.step === state.step) Object.assign(state.prompt, { provider: state.provider, model: state.model })
         break
       }
       case 'request/context':
         if (data.provider && data.model) Object.assign(state, { provider: data.provider, model: data.model })
-        if (state.prompt?.step !== undefined && state.prompt.step === state.step) Object.assign(state.prompt, { provider: state.provider, model: state.model })
+        if (state.prompt?.open === false && state.prompt.key === undefined && state.prompt.step === state.step) Object.assign(state.prompt, { provider: state.provider, model: state.model })
         break
       case 'llm/retry-started':
         state.retry = state.retry?.turn === data.turn && state.retry.step === data.step
           ? { ...state.retry, count: state.retry.count + 1 }
           : { turn: data.turn, step: data.step, count: 1 }
+        // A retry after its prompt ended sends a new one, from the same step.
+        if (state.prompt?.open) send()
         break
       case 'session/end-seed':
         if (data.inherited === true) {
@@ -220,6 +243,9 @@ export function foldCalls(events, from = {}) {
           Object.assign(acp, { provider, model: data.message?.source?.model ?? state.model, seq: event.seq ?? acp.seq })
           if (event.type === 'assistant/message') acp.outcome = data.interrupted ? 'interrupted' : 'message'
           else acp.outcome ??= 'attempt'
+          // The prompt this step sent is in the turn, with its provider and model, whether or not
+          // a record ever comes for it (an agent that reports nothing): a prompt without counts.
+          if ((state.prompt?.open === false && state.prompt.key === undefined) || acp.prompts.length === 0) promptIn(acp, time)
           // A step that ends with no mirrored tool call ends its prompt, record or not: the next
           // step sends a new one.
           if (!(data.message?.content ?? []).some(block => block?.type === 'tool-call')) state.prompt = { open: true }

@@ -321,3 +321,12 @@ test('a missing stand-in on an agent with no model menu is recorded under the ag
   assert.deepEqual(linesIn(chunks).slice(-1), [LINE])
   assert.deepEqual(h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => event.data.model), ['default'])
 })
+
+test('a missing stand-in\'s prompt that reported nothing is still recorded, under the model it ran on', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness])
+  assert.equal(finishOf(await step(h, [said('plain')], { model: 'fake-small' })), 'stop')
+  assert.deepEqual(records(), [], 'an exact model with nothing to report writes no record')
+  assert.deepEqual(linesIn(await step(h, [said('plain again')])).slice(-1), [LINE])
+  assert.deepEqual(records(), [['fake-large', 'absent']])
+})

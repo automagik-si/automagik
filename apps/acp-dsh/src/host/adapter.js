@@ -3435,7 +3435,10 @@ export class AcpAdapter extends LlmAdapter {
         // chunk, since the meter reads these CLIs' own logs (RFC 0018) and would count it twice.
         const usage = live.run.promptUsage
         live.run.promptUsage = undefined
-        if (usage !== undefined && (usage.completeness !== 'absent' || usage.context !== undefined)) {
+        // A prompt that ran on another model than this step asks for (a stand-in the agent does not
+        // offer) is recorded even with no counts, so the Usage page names the model it ran on.
+        const ranOn = typeof live.promptModel === 'string' && live.promptModel !== options.model
+        if (usage !== undefined && (usage.completeness !== 'absent' || usage.context !== undefined || ranOn)) {
           const model = typeof live.promptModel === 'string' ? { model: live.promptModel } : {}
           try { appendPluginRecord(live.session, USAGE_RECORD, { provider: options.provider, ...model, runId: live.run.runId, ...usage }) } catch {}
         }

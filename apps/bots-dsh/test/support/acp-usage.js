@@ -10,9 +10,13 @@ export const HOUR = 3_600_000
 export const header = (provider, model) => ({ type: 'request/header', data: { header: { config: { provider, model } }, reason: 'change' } })
 export const turnStart = turn => ({ type: 'turn/start', data: { turn } })
 export const stepStart = (turn, step) => ({ type: 'step/start', data: { turn, step } })
-export const settled = (turn, step, { time = 0, usage, interrupted } = {}) => ({
+// `tool`: the step ends with a mirrored tool call (DSH runs it and goes on with the same prompt).
+export const settled = (turn, step, { time = 0, usage, interrupted, tool } = {}) => ({
   type: 'assistant/message', time,
-  data: { turn, step, message: { role: 'assistant', content: [] }, stream: [], ...(usage ? { usage } : {}), ...(interrupted ? { interrupted } : {}) },
+  data: {
+    turn, step, message: { role: 'assistant', content: tool ? [{ type: 'tool-call', id: `call-${turn}-${step}`, name: 'acp_tool', arguments: '{}' }] : [] },
+    stream: [], ...(usage ? { usage } : {}), ...(interrupted ? { interrupted } : {}),
+  },
 })
 export const record = (provider, runId, ordinal, semantics, tokens, time = 0) => ({
   type: 'plugin:acp-dsh/usage', ignorable: true, time,
@@ -28,7 +32,7 @@ export const acpTokens = (inputTokens, outputTokens, cachedReadTokens, cachedWri
 export function claudeLog(time) {
   return [
     header('acp-claude', 'sonnet'),
-    turnStart(1), stepStart(1, 1), settled(1, 1, { time }),
+    turnStart(1), stepStart(1, 1), settled(1, 1, { time, tool: true }),
     stepStart(1, 2), record('acp-claude', 'run-a', 1, 'per-prompt', acpTokens(1200, 330, 900, 100), time),
     settled(1, 2, { time, usage: { inputTokens: 999_999, outputTokens: 999_999 } }),
     turnStart(2), stepStart(2, 3), record('acp-claude', 'run-a', 2, 'per-prompt', acpTokens(10, 5, 0, 0), time),
