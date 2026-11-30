@@ -1401,6 +1401,7 @@ export function install(rt) {
       }
       const nameBefore = bot.name
       let renamedSession
+      let wroteName = false
       try {
         if (nextName !== undefined) {
           if (actorId === undefined) bot.name = nextName
@@ -1413,6 +1414,7 @@ export function install(rt) {
           }
           assertActor()
           bot.name = nextName
+          wroteName = true
           await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))
         }
         // A model apply or Session rename can yield before the Solver method is written.
@@ -1445,11 +1447,19 @@ export function install(rt) {
         // model that runs its own tools (#2026): a list that does not add it goes back first.
         // Only a list that is still this update's own write goes back: a save made meanwhile
         // is newer and stays (`denyTools` is the cleaned list putDeny stored, so identity tells).
+        let rolledBackName = false
         if (nextName !== undefined && actorId !== undefined) {
-          const changedName = bot.name !== nameBefore
-          if (changedName) bot.name = nameBefore
-          if (renamedSession !== undefined) await ctx.sessionTitle.rename(renamedSession, nameBefore).catch(() => {})
-          if (changedName) await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id))).catch(() => {})
+          const stillNamedOurs = wroteName && bot.name === nextName
+          if (stillNamedOurs) {
+            bot.name = nameBefore
+            rolledBackName = true
+          }
+          if (renamedSession !== undefined && (!wroteName || stillNamedOurs)) {
+            await ctx.sessionTitle.rename(renamedSession, nameBefore).catch(() => {})
+          }
+          if (stillNamedOurs) {
+            await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id))).catch(() => {})
+          }
         }
         const stillOurs = () => denyTools !== undefined
           && (denyTools === null ? !Object.hasOwn(bot, 'denyTools') : bot.denyTools === denyTools)
@@ -1465,10 +1475,10 @@ export function install(rt) {
             rt.warn('ds-bot: acp_tool stays allowed for %s: %s', bot.name, refusalError?.message ?? refusalError)
           }
         }
-        // A save during the step may already hold the refused list, and restoreModel's own save
-        // can be skipped when its apply fails: whenever the list was ours, save it again.
-        if (ours) {
-          await rt.save().catch(failure => rt.warn('ds-bot: the Denied tools of %s were not saved back: %s', bot.name, failure?.message ?? failure))
+        // A save during the step may already hold the refused list or name, and restoreModel's own
+        // save can be skipped when its apply fails: whenever the write was ours, save it again.
+        if (ours || rolledBackName) {
+          await rt.save().catch(failure => rt.warn('ds-bot: the refused update of %s was not saved back: %s', bot.name, failure?.message ?? failure))
         }
         throw error
       }

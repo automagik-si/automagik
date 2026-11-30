@@ -1385,7 +1385,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     // Permission copies belong to the state the caller inspected. Never apply one
     // to a replacement team adopted while this write waited.
     const posKeys = ['positions', 'chiefId', 'mainBotIds', 'teams', 'positionsFrom', 'legacyTaskStart']
-    const modelKeys = ['model', 'effort', 'speed', 'previousModel', 'appliedModel', 'appliedEffort', 'shellHeld']
+    const modelKeys = ['model', 'effort', 'speed', 'previousModel', 'appliedModel', 'appliedEffort', 'shellHeld', 'blocked']
     const useLiveConnectors = JSON.stringify(copy.connectors) === JSON.stringify(state.connectors)
     const useLiveNotices = JSON.stringify(copy.migrationNotices) === JSON.stringify(state.migrationNotices)
     const useLivePositions = posKeys.every(key => JSON.stringify(copy[key]) === JSON.stringify(state[key]))
