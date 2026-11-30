@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import fs from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -29,6 +31,18 @@ const digest = (workdir, command = COMMAND, tool = 'bash') => createHash('sha256
   .update(JSON.stringify({ v: 1, tool, workdir, command }), 'utf8').digest('hex')
 const typed = (name, value, scope = 'all') => ({ name, value, scope, purpose: 'Typed fixture' })
 const json = (path, data) => writeFileSync(path, JSON.stringify(data))
+
+function failTypedRead(t, path) {
+  const original = fs.readFileSync
+  let failing = false
+  const hook = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (failing && file === path) throw Object.assign(new Error('fixture typed read failure'), { code: 'EIO' })
+    return original(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports() })
+  return { fail() { failing = true }, heal() { failing = false } }
+}
 
 async function fixture(t, { headerCwd = true, sealed = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'vault-grant-'))
@@ -339,6 +353,42 @@ test('a changed mapping fences an in-flight read while this host is saving a key
       disk.resume()
       await Promise.allSettled([saving])
     }
+  })
+})
+
+test('an unreadable or invalid typed file fences an in-flight read while this host is saving a key', async t => {
+  // On 5ea43aafc the shell runs in both subtests, failing the assertion on ran.
+  for (const [change, mutate] of [
+    ['unreadable', (h, typedRead) => { h.writeTyped([typed(NAME, VALUE)]); typedRead.fail() }],
+    ['invalid JSON', h => writeFileSync(h.paths.typed, '{')],
+  ]) await t.test(change, async t => {
+    const h = await fixture(t, { sealed: true })
+    const typedRead = failTypedRead(t, h.paths.typed)
+    await h.send()
+    const disk = pauseVaultFile(t, 'open', path => typeof path === 'string' && path.startsWith(h.paths.store + '.') && path.endsWith('.tmp'))
+    const saving = h.rt.settingsSecretEndpoint('secret-set', {
+      name: 'HOLD_FIXTURE', value: 'hold-fixture-value-8812', scope: [], store: h.rt.secretStoreView(),
+    })
+    try {
+      assert.equal(await Promise.race([disk.entered.then(() => true), saving.then(() => false)]), true)
+      assert.equal(h.rt.secretStorePublishing(), true)
+      const reading = Promise.withResolvers(), release = Promise.withResolvers()
+      h.setRead(async () => { reading.resolve(true); await release.promise; return { ok: true, value: LIVE } })
+      const pending = h.execute()
+      try {
+        assert.equal(await Promise.race([reading.promise, pending.then(() => false)]), true)
+        mutate(h, typedRead)
+      } finally { release.resolve() }
+      assert.equal((await pending).ran, false)
+      assert.equal(h.readCalls(), 1)
+    } finally {
+      disk.resume()
+      await Promise.allSettled([saving])
+    }
+    typedRead.heal()
+    h.writeTyped([typed(TYPED, VALUE, [MAIN])])
+    h.setRead(() => ({ ok: true, value: LIVE }))
+    await h.assertRead()
   })
 })
 

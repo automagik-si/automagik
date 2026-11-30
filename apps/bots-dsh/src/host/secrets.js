@@ -1089,11 +1089,14 @@ export function install(rt) {
     }
   }
 
-  // Whether secrets.json lists this exact name, read from disk without a backup or warning.
-  function typedHolds(name) {
+  // Whether secrets.json shows, read from disk without a backup or warning, that this exact name is absent.
+  // If the file cannot be read or parsed, the check refuses the call and reads again on the next call.
+  function typedAbsent(name) {
+    let contents
+    try { contents = readFileSync(path, 'utf8') } catch (error) { return error?.code === 'ENOENT' }
     try {
-      const parsed = JSON.parse(readFileSync(path, 'utf8'))
-      return Array.isArray(parsed?.secrets) && parsed.secrets.some(entry => entry?.name === name)
+      const parsed = JSON.parse(contents)
+      return Array.isArray(parsed?.secrets) && !parsed.secrets.some(entry => entry?.name === name)
     } catch { return false }
   }
 
@@ -3137,7 +3140,7 @@ export function install(rt) {
       const onDisk = parseSources(readSourceFile()).rows?.get(name)
       return current() && attachment === vaultAttachment && !attachment.signal.aborted && service === secretSources
         && row !== undefined && fingerprintOf(row) === fingerprint && !isFeatureSecret(state, { ...row, name })
-        && onDisk !== undefined && fingerprintOf(onDisk) === fingerprint && !typedHolds(name)
+        && onDisk !== undefined && fingerprintOf(onDisk) === fingerprint && typedAbsent(name)
         && generation === credentialGeneration && (gate === undefined || providerGateCurrent(gate))
         && (account === undefined || sameProviderProof(account, service.connectionOf(provider)))
         && (provider !== secretsManager || (!managerReplacing && managerId !== undefined && managerId === managerActivationOf(service)))
