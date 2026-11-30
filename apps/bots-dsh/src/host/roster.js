@@ -1400,11 +1400,16 @@ export function install(rt) {
         else delete bot.filesMirror
       }
       const nameBefore = bot.name
+      const nameTokenBefore = nameWrites.get(id) ?? 0
       let renamedSession
       let wroteName = false
+      let myNameToken
       try {
         if (nextName !== undefined) {
-          if (actorId === undefined) bot.name = nextName
+          if (actorId === undefined) {
+            myNameToken = bumpNameWrite(id)
+            bot.name = nextName
+          }
           const sessionId = rt.chatOf(id)
           const session = bot.shellHeld !== undefined ? ctx.sessions?.get?.(sessionId) : (await rt.resolveAgent(sessionId)).session
           assertActor()
@@ -1413,6 +1418,7 @@ export function install(rt) {
             renamedSession = session
           }
           assertActor()
+          if (myNameToken === undefined) myNameToken = bumpNameWrite(id)
           bot.name = nextName
           wroteName = true
           await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))
@@ -1449,12 +1455,13 @@ export function install(rt) {
         // is newer and stays (`denyTools` is the cleaned list putDeny stored, so identity tells).
         let rolledBackName = false
         if (nextName !== undefined && actorId !== undefined) {
-          const stillNamedOurs = wroteName && bot.name === nextName
+          const stillNamedOurs = wroteName && nameWrites.get(id) === myNameToken && bot.name === nextName
+          const titleStillOurs = wroteName ? stillNamedOurs : (nameWrites.get(id) ?? 0) === nameTokenBefore
           if (stillNamedOurs) {
             bot.name = nameBefore
             rolledBackName = true
           }
-          if (renamedSession !== undefined && (!wroteName || stillNamedOurs)) {
+          if (renamedSession !== undefined && titleStillOurs) {
             await ctx.sessionTitle.rename(renamedSession, nameBefore).catch(() => {})
           }
           if (stillNamedOurs) {
@@ -1608,6 +1615,13 @@ export function install(rt) {
     const count = (settling.get(id) ?? 0) + step
     if (count > 0) settling.set(id, count)
     else settling.delete(id)
+  }
+
+  const nameWrites = new Map()
+  const bumpNameWrite = (botId) => {
+    const next = (nameWrites.get(botId) ?? 0) + 1
+    nameWrites.set(botId, next)
+    return next
   }
 
   const picking = new Map()
