@@ -1816,7 +1816,7 @@ export function install(rt) {
           else nextBefore.appliedEffort = applied.appliedEffort
         }
         entry.before = nextBefore
-        if (entry.clearedBlocked !== undefined && nextBefore.blocked === undefined) {
+        if (clearedBlockedToken !== undefined && entry.clearedBlockedToken === clearedBlockedToken) {
           entry.clearedBlocked = undefined
         }
       }
