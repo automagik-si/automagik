@@ -843,13 +843,18 @@ export function install(rt) {
       const remove = async () => {
         const bot = state.bots[id]
         if (bot?.dshAgentId !== agentId) throw refusal('No adoption to roll back')
-        if (rt.isMain(bot.id) || Object.values(state.rooms).some(room => room.members.includes(bot.id))
+        if (rt.isChief(bot.id) || (state.positions !== 1 && rt.isMain(bot.id))
+          || Object.values(state.rooms).some(room => room.members.includes(bot.id))
           || !adoptionHistoryMatches(bot.id)
           || Object.values(state.tasks ?? {}).some(task => task.from === bot.id)) {
-          throw refusal('Remove Main Bot/group roles and resolve new team history before rolling back adoption')
+          throw refusal('Remove chief of staff/group roles and resolve new team history before rolling back adoption')
         }
         const generation = rt.teamGeneration()
+        const mainIndex = Array.isArray(state.mainBotIds) ? state.mainBotIds.indexOf(bot.id) : -1
+        const hadLegacyTask = Array.isArray(state.legacyTaskStart) && state.legacyTaskStart.includes(bot.id)
         delete state.bots[bot.id]
+        if (mainIndex !== -1) state.mainBotIds = state.mainBotIds.filter(member => member !== bot.id)
+        if (hadLegacyTask) state.legacyTaskStart = state.legacyTaskStart.filter(member => member !== bot.id)
         rt.dropGrantsForBot?.(bot.id)
         delete original.adoptedBotId
         try {
@@ -858,6 +863,12 @@ export function install(rt) {
           if (!rt.canRestoreTeamInMemory(generation) || rt.own(state.agents, agentId) !== original
             || rt.botOf(bot.id) !== undefined || (bot.reviewGuard === true && rt.groupsOf(bot.id).length > 0)) throw error
           state.bots[bot.id] = bot
+          if (mainIndex !== -1 && Array.isArray(state.mainBotIds) && !state.mainBotIds.includes(bot.id)) {
+            state.mainBotIds = [...state.mainBotIds.slice(0, mainIndex), bot.id, ...state.mainBotIds.slice(mainIndex)]
+          }
+          if (hadLegacyTask && Array.isArray(state.legacyTaskStart) && !state.legacyTaskStart.includes(bot.id)) {
+            state.legacyTaskStart = [...state.legacyTaskStart, bot.id]
+          }
           rt.dropGrantsForBot?.(bot.id)
           original.adoptedBotId = bot.id
           rt.indexSessions()

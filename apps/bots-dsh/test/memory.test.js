@@ -981,20 +981,21 @@ test('a mixed word keeps its Latin part in recall', async (t) => {
   assert.match(await tool('recall', { query: 'AI中文' }, 'b2'), /^Entries with "AI中文" in your memory and the team memory:\n\[yours · MEMORY\.md\] AI中文教程在书架上 \[id: [0-9a-f]{4}; source: /)
 })
 
-test('Main Bots and group admins write the team memory; only Main Bots touch another Bot\'s', async (t) => {
+test('Only the chief of staff writes the instance memory or touches another Bot\'s', async (t) => {
   const { tool, read, stop } = start()
   t.after(() => stop())
-  await assert.rejects(tool('remember', { text: 'Ship on Friday', scope: 'team', always: true }, 'b2'), /Only Main Bots and group admins write the team memory/)
-  // Coder is the admin of Launch, and speaks there from its group Session.
-  assert.match(await tool('remember', { text: 'Ship on Friday', scope: 'team', always: true }, 'g3'), /^Saved to the team memory/)
-  assert.match(read('team', 'MEMORY.md'), /- Ship on Friday \[id: [0-9a-f]{4}; source: group "Launch" #\d+; by: Coder; added: /)
+  await assert.rejects(tool('remember', { text: 'Ship on Friday', scope: 'instance', always: true }, 'b2'), /Only the chief of staff writes the instance memory/)
+  // Coder is the responsible member of Launch, and no longer writes instance memory.
+  await assert.rejects(tool('remember', { text: 'Ship on Friday', scope: 'team', always: true }, 'g3'), /Only the chief of staff writes the instance memory/)
+  assert.match(await tool('remember', { text: 'Ship on Friday', scope: 'instance', always: true }, 'm1'), /^Saved to the team memory/)
+  assert.match(read('team', 'MEMORY.md'), /- Ship on Friday \[id: [0-9a-f]{4}; source: part 1 #10; by: Omni; added: /)
   assert.match(await tool('remember', { text: 'Writes in Chinese', scope: 'Writer' }, 'm1'), /^Saved to Writer's memory/)
   assert.match(read('bots', 'b2', 'MEMORY.md'), /- Writes in Chinese \[id: [0-9a-f]{4}; source: part 1 #10; by: Omni; added: /)
-  await assert.rejects(tool('remember', { text: 'Bossy', scope: 'Omni' }, 'b2'), /Only a Main Bot can change another Bot's memory/)
+  await assert.rejects(tool('remember', { text: 'Bossy', scope: 'Omni' }, 'b2'), /Only the chief of staff can change another Bot's memory/)
   assert.doesNotMatch(await tool('recall', { scope: 'Writer' }, 'b3'), /private/)
   assert.match(await tool('recall', { scope: 'Nobody' }, 'b3'), /^No Bot named Nobody/)
   assert.match(await tool('recall', { query: 'friday' }, 'b2'), /\[team · MEMORY\.md\] Ship on Friday/)
-  await assert.rejects(tool('forget', { entry: 'Friday', scope: 'team' }, 'b2'), /Only Main Bots and group admins/)
+  await assert.rejects(tool('forget', { entry: 'Friday', scope: 'team' }, 'b2'), /Only the chief of staff writes the instance memory/)
   assert.match(await tool('forget', { entry: 'Friday', scope: 'team' }, 'm1'), /^Removed from the team memory/)
   await assert.rejects(tool('remember', { text: 'x' }, 'stranger'), /Only Bots on the team keep a memory\./)
 })
@@ -1029,7 +1030,7 @@ test('a write that changed nothing fails the call with a code, and a saved one k
   // A refusal is a failure, with the kind of failure in its code.
   await assert.rejects(tool('remember', { text: 'Ship on Friday', scope: 'team', always: true }, 'b2'), (error) => {
     assert.equal(error.code, 'memory/refused')
-    assert.match(error.message, /Only Main Bots and group admins write the team memory/)
+    assert.match(error.message, /Only the chief of staff writes the instance memory/)
     return true
   })
   // A write with nothing in it says what is missing.
@@ -1053,9 +1054,9 @@ test('a Session keeps the memory it began with, across restarts, until its snaps
   const opened = first.section('b2')
   assert.match(opened, /^# Your memory\n/)
   assert.match(opened, /## Your memory \(MEMORY\.md\)\n- Likes tea \[[0-9a-f]{4} · \d\d-\d\d\]\n\n## Team memory, shared by every Bot \(team\/MEMORY\.md\)\n\(nothing saved yet\)$/)
-  assert.match(opened, /when the whole team should know something, tell a Main Bot with message_bot/)
-  assert.match(first.section('m1'), /As a Main Bot you write it with remember scope "team"/)
-  assert.match(first.section('g3'), /As a group admin you write it/)
+  assert.match(opened, /the chief of staff writes it\. When every Bot should know something, tell the chief of staff with message_bot/)
+  assert.match(first.section('m1'), /As the chief of staff you write it with remember scope "instance"/)
+  assert.match(first.section('g3'), /the chief of staff writes it/)
   assert.equal(first.section('nobody'), '')
 
   await first.tool('remember', { text: 'Lives in Hangzhou', topic: 'home' }, 'b2')
@@ -1090,30 +1091,29 @@ test('a memory file that cannot be read is left alone, and the section says so',
   assert.match(after, /\(nothing saved yet\)/)
 })
 
-test('a change of role freezes the section again, so its team rule matches the tools', async (t) => {
+test('a change of chief freezes the section again, so its instance rule matches the tools', async (t) => {
   const { call, tool, section, stop } = start()
   t.after(() => stop())
   await tool('remember', { text: 'Likes tea' }, 'b2')
   const before = section('b2')
-  assert.match(before, /tell a Main Bot with message_bot/)
+  assert.match(before, /tell the chief of staff with message_bot/)
   await tool('remember', { text: 'Lives in Hangzhou' }, 'b2')
   assert.equal(section('b2'), before)
 
-  assert.equal((await call('set-main', { id: 'b2', main: true })).ok, true)
+  assert.equal((await call('set-chief', { id: 'b2' })).ok, true)
   const promoted = section('b2')
-  assert.match(promoted, /As a Main Bot you write it with remember scope "team"/)
-  assert.doesNotMatch(promoted, /tell a Main Bot with message_bot/)
+  assert.match(promoted, /As the chief of staff you write it with remember scope "instance"/)
+  assert.doesNotMatch(promoted, /tell the chief of staff with message_bot/)
   // Frozen anew, so entries saved since come along; then it holds still again.
   assert.match(promoted, /- Lives in Hangzhou \[/)
   assert.equal(section('b2'), promoted)
 
-  assert.equal((await call('set-main', { id: 'b2', main: false })).ok, true)
-  assert.match(section('b2'), /tell a Main Bot with message_bot/)
-  // Coder loses the admin seat of Launch, and with it the team rule in its group Session.
-  assert.match(section('g3'), /As a group admin you write it/)
+  assert.equal((await call('set-chief', { id: 'm1' })).ok, true)
+  assert.match(section('b2'), /tell the chief of staff with message_bot/)
+  assert.match(section('g3'), /tell the chief of staff with message_bot/)
   assert.equal((await call('update-room', { id: 'r1', admin: 'b2' })).ok, true)
-  assert.match(section('g3'), /tell a Main Bot with message_bot/)
-  assert.match(section('b2'), /As a group admin you write it/)
+  assert.match(section('g3'), /tell the chief of staff with message_bot/)
+  assert.match(section('b2'), /tell the chief of staff with message_bot/)
 })
 
 test('deleting a Bot moves its memory to the archive', async (t) => {
@@ -2375,6 +2375,47 @@ test('a team tidy never offers what every Bot always reads', async (t) => {
   await rt.tidyMemoryNow('team')
   assert.match(requests[0].messages[0].content[0].text, /Shared note 0/)
   assert.doesNotMatch(requests[0].messages[0].content[0].text, /Always there/)
+})
+
+test('instance memory tidy drops its write if the chief hands off during the model call', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-'))
+  const dir = join(home, 'memory', 'team')
+  mkdirSync(dir, { recursive: true })
+  const sharedPath = join(dir, 'shared.md')
+  const before = `# shared\n\n${Array.from({ length: 9 }, (_, at) => `- Shared note ${at} [id: s${String(at).padStart(3, '0')}; added: 2026-10-01]`).join('\n')}\n`
+  writeFileSync(join(dir, 'MEMORY.md'), '# Memory\n\n- Always there\n\n## Index\n- [[shared]]\n')
+  writeFileSync(sharedPath, before)
+  const { call, stop } = start({
+    home,
+    replyWith: async () => {
+      if (rt.chiefOf() !== 'b2') await rt.setChief('b2')
+      return JSON.stringify({ changes: [{ op: 'retire', entry: 1, why: 'stale' }] })
+    },
+  })
+  t.after(() => stop())
+  await call('state', {})
+  assert.equal(rt.chiefOf(), 'm1')
+  await rt.tidyMemoryNow('team')
+  assert.equal(rt.chiefOf(), 'b2')
+  assert.equal(readFileSync(sharedPath, 'utf8'), before)
+  assert.equal(existsSync(join(dir, 'tidied.json')), false)
+
+  // Handoff right at the publish boundary (after the queued entry check passes) also aborts publication.
+  let chiefChecks = 0
+  const origIsChief = rt.isChief
+  rt.isChief = id => {
+    if (id === 'b2') {
+      chiefChecks += 1
+      if (chiefChecks >= 2) return false
+    }
+    return origIsChief(id)
+  }
+  try {
+    await rt.tidyMemoryNow('team')
+  } finally { rt.isChief = origIsChief }
+  assert.ok(chiefChecks >= 2, `expected publish-boundary recheck (got ${chiefChecks})`)
+  assert.equal(readFileSync(sharedPath, 'utf8'), before)
+  assert.equal(existsSync(join(dir, 'tidied.json')), false)
 })
 
 // The daily tidy asks a model without anyone asking, so it is off until someone
