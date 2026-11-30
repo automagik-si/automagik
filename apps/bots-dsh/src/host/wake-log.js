@@ -293,7 +293,7 @@ export function install(rt) {
     if (!sub) return false
     if (state.works?.[sub]) {
       const text = intent.late && report.text.startsWith(LATE_ANSWER) ? report.text.slice(LATE_ANSWER.length) : report.text
-      rt.closeWork(sub, `Group "${report.note}"`, text)
+      rt.closeWork(sub, `Group "${report.note}"`, text, { externalNotice: true })
       return true
     }
     if (intent.late && state.abandonedWorks?.[sub]) {

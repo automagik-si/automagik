@@ -19,13 +19,11 @@ export const memoryRules = review => [
   '- An entry below ends with its id and the day it was saved; remember with replace and forget also take the id. recall shows where it came from, as source: …: a part anchor such as part 2 #1234 opens with read_own_chat around, in your own chat, or, when the entry has by: and a Bot\'s name, in that Bot\'s chat, which you can ask about with message_bot. A group anchor such as group "Launch" #88 opens with read_group_chat seq, for its members.',
 ].join('\n')
 
-export const teamRule = (main, writer, privateBot) => (main
-  ? '- The team memory is shared by every Bot. As a Main Bot you write it with remember scope "team": that saves it where any Bot can find it with recall. Add always true only when the user says every Bot must always know it. When only some Bots need something, save it for them: with scope set to a Bot\'s name you read or change that Bot\'s memory, when the user asks.'
+export const instanceRule = (isChief, privateBot) => (isChief
+  ? '- The instance memory is shared by every Bot. As the chief of staff you write it with remember scope "instance": that saves it where any Bot can find it with recall. Add always true only when the user says every Bot must always know it. When only some Bots need something, save it for them: with scope set to a Bot\'s name you read or change that Bot\'s memory, when the user asks.'
   : privateBot
-    ? '- The team memory is shared by every Bot. Main Bots and group admins write it.'
-    : writer
-      ? '- The team memory is shared by every Bot. As a group admin you write it with remember scope "team": that saves it where any Bot can find it with recall. Add always true only when the user says every Bot must always know it.'
-      : '- The team memory is shared by every Bot. Main Bots and group admins write it; when the whole team should know something, tell a Main Bot with message_bot.')
+    ? '- The instance memory is shared by every Bot; the chief of staff writes it.'
+    : '- The instance memory is shared by every Bot; the chief of staff writes it. When every Bot should know something, tell the chief of staff with message_bot.')
 
 export const GROUP_HEADING = '## Group memory, shared by the members of this group chat'
 export const GROUP_MEMORY_SOURCE = 'ds-bot-group-memory'

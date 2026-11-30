@@ -144,6 +144,11 @@ test('every tool uses the channel handler and edits appear in the ordinary team 
   assert.deepEqual(listed.result.tools.map(item => item.name), AGENT_TOOLS.map(item => item.name))
   assert.equal((await tool('list_bots')).value.items.length, 3)
   assert.equal((await tool('get_bot', { id: 'a' })).value.name, 'Alpha')
+  const beforeChief = (await call('state', {})).value.chiefId
+  assert.equal(beforeChief, 'a')
+  const chief = await tool('set_chief', { id: 'b' })
+  assert.ok(chief.error || chief.isError)
+  assert.equal((await call('state', {})).value.chiefId, beforeChief)
   const seen = []
   for (const key of ['createBot', 'updateBot', 'deleteBot', 'setMain',
     'createRoom', 'updateRoom', 'deleteRoom']) {

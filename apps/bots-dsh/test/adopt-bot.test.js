@@ -184,27 +184,29 @@ test('an adopted original refuses delete until adoption is rolled back; rollback
   let view = (await call('state', {})).value
   assert.equal(view.bots.some(bot => bot.id === botId), true)
 
-  // Rollback refuses while the Bot is Main, and the record is unchanged.
-  assert.equal((await call('set-main', { id: botId, main: true })).ok, true)
+  // Rollback refuses while the Bot is chief of staff, and the record is unchanged.
+  const origChief = rt.chiefOf()
+  assert.equal((await call('set-chief', { id: botId })).ok, true)
   const mainRefused = await call('agent-bot-rollback', { agentId: agent.id })
   assert.equal(mainRefused.ok, false)
-  assert.match(mainRefused.error.message, /Remove Main Bot\/group roles and resolve new team history/)
-  // Main, group and task blocks are the menu's own to read; the history flag stays true.
+  assert.match(mainRefused.error.message, /Remove chief of staff\/group roles and resolve new team history/)
+  // Chief, group and task blocks are the menu's own to read; the history flag stays true.
   assert.equal((await call('state', {})).value.bots.find(adoptedView).adoptionHistoryMatches, true)
+  assert.equal((await call('set-chief', { id: origChief })).ok, true)
   assert.equal((await call('set-main', { id: botId, main: false })).ok, true)
 
   // Membership in any group also blocks rollback, even without an admin role.
   rt.state.rooms.synthetic = { id: 'synthetic', name: 'Synthetic group', members: [botId], admin: null, mode: 'chat', sessions: {}, log: [], seq: 0 }
   const groupRefused = await call('agent-bot-rollback', { agentId: agent.id })
   assert.equal(groupRefused.ok, false)
-  assert.match(groupRefused.error.message, /Remove Main Bot\/group roles and resolve new team history/)
+  assert.match(groupRefused.error.message, /Remove chief of staff\/group roles and resolve new team history/)
   delete rt.state.rooms.synthetic
 
   // A task from the adopted Bot is new team history too.
   await rt.startTask({ title: 'Synthetic task', text: 'Synthetic instructions', from: botId })
   const taskRefused = await call('agent-bot-rollback', { agentId: agent.id })
   assert.equal(taskRefused.ok, false)
-  assert.match(taskRefused.error.message, /Remove Main Bot\/group roles and resolve new team history/)
+  assert.match(taskRefused.error.message, /Remove chief of staff\/group roles and resolve new team history/)
 
   // A fresh adoption with no roles, changed history or tasks rolls back cleanly.
   const clean = (await call('add-agent', { name: 'Cogna Two', workDir: project })).value
@@ -250,7 +252,7 @@ test('after New conversation an adopted original reports changed history and rol
   assert.equal(await flag(), false)
   const refused = await call('agent-bot-rollback', { agentId: agent.id })
   assert.equal(refused.ok, false)
-  assert.match(refused.error.message, /Remove Main Bot\/group roles and resolve new team history/)
+  assert.match(refused.error.message, /Remove chief of staff\/group roles and resolve new team history/)
   const view = (await call('state', {})).value
   assert.equal(view.bots.some(bot => bot.id === botId), true)
   assert.equal(view.agents.some(entry => entry.id === agent.id), false)
@@ -280,7 +282,7 @@ test('a drifted part makes the history flag false and rollback refuse', async (t
   assert.equal(await flag(), false)
   const extra = await call('agent-bot-rollback', { agentId: agent.id })
   assert.equal(extra.ok, false)
-  assert.match(extra.error.message, /Remove Main Bot\/group roles and resolve new team history/)
+  assert.match(extra.error.message, /Remove chief of staff\/group roles and resolve new team history/)
 
   // So is an original that would hand back a different set of Sessions.
   bot.segments = segments
@@ -289,7 +291,7 @@ test('a drifted part makes the history flag false and rollback refuse', async (t
   const sessionsChanged = await call('agent-bot-rollback', { agentId: agent.id })
   assert.equal(sessionsChanged.ok, false)
   assert.match(sessionsChanged.error.message,
-    /Remove Main Bot\/group roles and resolve new team history/)
+    /Remove chief of staff\/group roles and resolve new team history/)
 
   // Restoring the exact parts restores eligibility; nothing above wrote over the Bot.
   original.sessions = sessions
@@ -318,4 +320,40 @@ test('the history flag fails closed when the original record is missing or names
   assert.equal(await flag(), true)
   // An ordinary Bot carries no flag at all.
   assert.equal((await call('state', {})).value.bots.find(bot => bot.id === 'm1').adoptionHistoryMatches, undefined)
+})
+
+test('rolling back a former chief cleans mainBotIds and legacyTaskStart, and pre-positions Main rollback is refused', async (t) => {
+  const { call, stop, ctx } = start()
+  t.after(stop)
+  await call('state', {})
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-adopt-folder-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const rt = ctx.provided.get('omniTeam')
+  const origChief = rt.chiefOf()
+  const agent = (await call('add-agent', { name: 'Former Chief', workDir: project })).value
+  const botId = (await call('agent-session', { agentId: agent.id })).value.sessionId
+  await call('agent-bot-adopt', { agentId: agent.id })
+  assert.equal((await call('set-chief', { id: botId })).ok, true)
+  // Hand chief back to original chief without demoting botId from mainBotIds.
+  assert.equal((await call('set-chief', { id: origChief })).ok, true)
+  assert.equal(rt.state.mainBotIds.includes(botId), true)
+  rt.state.legacyTaskStart = [...(rt.state.legacyTaskStart ?? []), botId]
+
+  // Before positions: 1 commits, rolling back a Main Bot is still refused.
+  rt.state.positions = 0
+  const prePositions = await call('agent-bot-rollback', { agentId: agent.id })
+  assert.equal(prePositions.ok, false)
+  assert.match(prePositions.error.message, /Remove chief of staff\/group roles/)
+  rt.state.positions = 1
+
+  // With positions committed, rolling back a former chief succeeds and purges stale membership.
+  const rolled = await call('agent-bot-rollback', { agentId: agent.id })
+  assert.equal(rolled.ok, true)
+  assert.equal(rt.state.mainBotIds.includes(botId), false)
+  assert.equal(rt.state.legacyTaskStart.includes(botId), false)
+
+  // Re-adopting the same DSH agent reuses botId without resurrecting Main or legacyTaskStart.
+  await call('agent-bot-adopt', { agentId: agent.id })
+  assert.equal(rt.isMain(botId), false)
+  assert.equal(rt.state.legacyTaskStart.includes(botId), false)
 })

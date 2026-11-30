@@ -59,7 +59,7 @@ export function createSpaceReads(rt) {
       : work || activity ? 'running' : 'idle',
       lastActivity: last.get(id) ?? work?.since ?? room?.log?.at(-1)?.time ?? null }
   }
-  const botOf = bot => ({ ...botConfig(bot, rt.state.mainBotIds),
+  const botOf = bot => ({ ...botConfig(bot, rt.state.mainBotIds, rt.chiefOf?.()),
     role: bot.role ?? '', instructions: bot.instructions ?? '',
     model: bot.model ?? rt.cachedDefault() ?? null, effort: bot.effort ?? null,
     permission: bot.permission ?? rt.state.prefs.permission
@@ -132,7 +132,7 @@ export function createSpaceReads(rt) {
       case 'space-settings': return {
         prefs: pick(rt.state.prefs, ['theme', 'accent', 'motion', 'layout', 'width', 'flatWidth',
           'thinking', 'permission', 'backgroundModel']),
-        mainBotIds: rt.state.mainBotIds, defaultModel: rt.cachedDefault() ?? null,
+        mainBotIds: rt.state.mainBotIds, chiefId: rt.chiefOf?.() ?? null, teams: {}, defaultModel: rt.cachedDefault() ?? null,
         permissions: rt.permissionCatalog?.() ?? null,
         models: pageOf(rt.cachedCatalog().map(model => pick(model, ['ref', 'name', 'provider',
           'reasoning', 'needsKey', 'needsSignIn'])), body),
