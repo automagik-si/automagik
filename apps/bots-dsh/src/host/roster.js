@@ -1407,7 +1407,7 @@ export function install(rt) {
       try {
         if (nextName !== undefined) {
           if (actorId === undefined) {
-            myNameToken = bumpNameWrite(id)
+            bumpNameWrite(id)
             bot.name = nextName
           }
           const sessionId = rt.chatOf(id)
@@ -1418,7 +1418,7 @@ export function install(rt) {
             renamedSession = session
           }
           assertActor()
-          if (myNameToken === undefined) myNameToken = bumpNameWrite(id)
+          myNameToken = bumpNameWrite(id)
           bot.name = nextName
           wroteName = true
           await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))
