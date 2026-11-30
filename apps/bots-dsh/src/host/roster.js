@@ -1414,8 +1414,7 @@ export function install(rt) {
           const session = bot.shellHeld !== undefined ? ctx.sessions?.get?.(sessionId) : (await rt.resolveAgent(sessionId)).session
           assertActor()
           if (session !== undefined) {
-            await ctx.sessionTitle.rename(session, nextName)
-            myTitleToken = bumpTitleWrite(id)
+            myTitleToken = await renameBotTitle(id, session, nextName)
             renamedSession = session
           }
           assertActor()
@@ -1461,8 +1460,8 @@ export function install(rt) {
             bot.name = nameBefore
             rolledBackName = true
           }
-          if (renamedSession !== undefined && titleWrites.get(id) === myTitleToken) {
-            await ctx.sessionTitle.rename(renamedSession, bot.name).catch(() => {})
+          if (renamedSession !== undefined && myTitleToken !== undefined) {
+            await renameBotTitle(id, renamedSession, () => bot.name, () => titleWrites.get(id) === myTitleToken).catch(() => {})
           }
           if (stillNamedOurs) {
             await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id))).catch(() => {})
@@ -1619,15 +1618,26 @@ export function install(rt) {
 
   const nameWrites = new Map()
   const titleWrites = new Map()
+  const titleChains = new Map()
   const bumpNameWrite = (botId) => {
     const next = (nameWrites.get(botId) ?? 0) + 1
     nameWrites.set(botId, next)
     return next
   }
-  const bumpTitleWrite = (botId) => {
-    const next = (titleWrites.get(botId) ?? 0) + 1
-    titleWrites.set(botId, next)
-    return next
+  function renameBotTitle(botId, session, title, check) {
+    const prev = titleChains.get(botId) ?? Promise.resolve()
+    const run = prev.catch(() => {}).then(async () => {
+      if (check && !check()) return undefined
+      const label = typeof title === 'function' ? title() : title
+      await ctx.sessionTitle.rename(session, label)
+      const next = (titleWrites.get(botId) ?? 0) + 1
+      titleWrites.set(botId, next)
+      return next
+    })
+    titleChains.set(botId, run)
+    const release = () => { if (titleChains.get(botId) === run) titleChains.delete(botId) }
+    run.then(release, release)
+    return run
   }
 
   const picking = new Map()
