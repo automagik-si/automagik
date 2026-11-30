@@ -72,6 +72,20 @@ val versionFromName: Long = Regex("""^(\d+)\.(\d+)\.(\d+)$""").matchEntire(appVe
 // Testing self-update locally: -Ppocket.versionCode=1 builds an "older" copy that a normal build then updates.
 val versionCodeOverride = providers.gradleProperty("pocket.versionCode").map { it.toLong() }
 
+// These are the SDKs selected by @Config in the unit tests, using Robolectric 4.14.1's SDK coordinates.
+val robolectricSdks = listOf(
+    "org.robolectric:android-all-instrumented:8.0.0_r4-robolectric-r1-i7", // API 26
+    "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7", // API 35
+).map { sdk ->
+    // Each SDK resolves separately so Gradle keeps both versions of android-all-instrumented.
+    configurations.detachedConfiguration(dependencies.create(sdk)).apply { isTransitive = false }
+}
+val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdk")
+val stageRobolectricSdks = tasks.register<Sync>("stageRobolectricSdks") {
+    from(robolectricSdks)
+    into(robolectricSdkDir)
+}
+
 android {
     namespace = "ai.namastex.automagik"
     compileSdk = 36
@@ -128,23 +142,11 @@ android {
         unitTests.isReturnDefaultValues = true
         // The Compose UI test launches the app's test activity, so Robolectric needs the merged resources and manifest.
         unitTests.isIncludeAndroidResources = true
-        // Robolectric takes a lock at <user.home>/.robolectric-download-lock and reads its android-all
-        // jar from <user.home>/.m2/repository. A sandboxed pane has a read-only home, so the lock fails
-        // ("Couldn't create lock file"). Only then give the test JVMs a writable home under build/ (the
-        // lock lands there) and point Robolectric's resolver at the shared repository: a preset
-        // -Dmaven.repo.local wins, otherwise the shared ~/.m2/repository is read in place. In that
-        // sandbox/read-only-home case a settings.xml localRepository is not consulted. A writable home
-        // (developer machine, CI) sets nothing, so the test JVMs keep the real user.home and Robolectric
-        // keeps its normal resolution (~/.m2, a settings.xml localRepository honoured) as before #773.
-        if (!File(System.getProperty("user.home")).canWrite()) {
-            val sharedMavenRepository = System.getProperty("maven.repo.local")?.takeIf { it.isNotBlank() }
-                ?: File(System.getProperty("user.home"), ".m2/repository").absolutePath
-            unitTests.all { test ->
-                val robolectricHome = project.layout.buildDirectory.dir("robolectric-home").get().asFile
-                test.doFirst { robolectricHome.mkdirs() }
-                test.systemProperty("user.home", robolectricHome.absolutePath)
-                test.systemProperty("maven.repo.local", sharedMavenRepository)
-            }
+        // A local dependency directory keeps SDK resolution inside Gradle and out of the test JVM.
+        unitTests.all { test ->
+            test.dependsOn(stageRobolectricSdks)
+            test.inputs.dir(robolectricSdkDir)
+            test.systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
         }
     }
 }

@@ -152,7 +152,8 @@ export function pinIndex(value: Index, repoDir: string, ref: string): Index {
     if (!latest || !isOurs(latest.source)) continue;
     const manifest = packageAt(repoDir, commit, latest.source.path ?? '.');
     if (!manifest?.version) throw new Error(`${plugin.name}: ${ref} has no package.json at ${latest.source.path}`);
-    const source: GitSource = { ...latest.source, commit };
+    // Under this repository's own name: an entry listed under its old one (automagik-dev) moves too.
+    const source: GitSource = { ...latest.source, url: REPO_URL, commit };
     const same = plugin.versions.find((entry) => entry.version === manifest.version);
     if (same && isOurs(same.source) && same.source.commit !== commit) {
       const unchanged = gitOk(repoDir, ['diff', '--quiet', same.source.commit, commit, '--', same.source.path ?? '.']);

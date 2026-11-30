@@ -107,16 +107,16 @@ export function install(rt) {
     const readOnly = rt.readOnly()
     if (readOnly !== undefined) throw refusal(readOnly)
   }
-  const allowedToEdit = (item, botId) => rt.isMain(botId) || item.createdBy === botId
+  const allowedToEdit = (item, botId) => rt.isChief(botId) || item.createdBy === botId
   const usedByOthers = (name, botId) => Object.values(state.bots).some(bot => bot.id !== botId
     && (bot.capabilities ?? []).some((attached) => {
       const item = own(library(), attached)
       return attached === name || (item?.kind === 'pack' && (item.items ?? []).includes(name))
     }))
-  // A creator that is not a Main Bot could otherwise rewrite what a Main Bot runs.
+  // A creator that is not the chief of staff could otherwise rewrite what the chief of staff runs.
   const editCheck = (item, botId, verb) => {
-    if (!allowedToEdit(item, botId)) throw refusal(`Only ${item.createdBy ? 'its creator or a Main Bot' : 'a Main Bot'} can ${verb} ${item.name}.`)
-    if (!rt.isMain(botId) && usedByOthers(item.name, botId)) throw refusal(`Another Bot uses ${item.name}, so only a Main Bot can ${verb} it.`)
+    if (!allowedToEdit(item, botId)) throw refusal(`Only ${item.createdBy ? 'its creator or the chief of staff' : 'the chief of staff'} can ${verb} ${item.name}.`)
+    if (!rt.isChief(botId) && usedByOthers(item.name, botId)) throw refusal(`Another Bot uses ${item.name}, so only the chief of staff can ${verb} it.`)
   }
   const checkBotSecrets = (item, { ui, chatGrants }) => {
     if (ui || item.kind !== 'mcp') return
@@ -183,11 +183,19 @@ export function install(rt) {
     writeCheck()
     const owner = { ...options, chatGrants }
     const item = itemInput(body ?? {}, owner)
+    const previousBeforeProbe = own(ensureLibrary(), item.name)
     checkBotSecrets(item, owner)
     if (item.kind === 'mcp' && item.transport === 'streamable-http') {
       item.verification = options.ui && body?.unverified === true
         ? { checkedAt: new Date().toISOString(), status: 'unverified' }
         : await probeHttpCapability(item, owner)
+    }
+    writeCheck()
+    const livePrevious = own(ensureLibrary(), item.name)
+    if (livePrevious !== previousBeforeProbe) throw refusal('The capability changed while being checked. Try again.')
+    if (!options.ui) {
+      if (options.botId && !rt.botOf(options.botId)) throw refusal('This Bot no longer exists.')
+      if (livePrevious) editCheck(livePrevious, options.botId, 'change')
       checkBotSecrets(item, owner)
     }
     options.admit?.(item)
@@ -230,7 +238,7 @@ export function install(rt) {
     if (!caller) throw refusal('Only Bots on the team can change capabilities.')
     const target = targetRef ? rt.findBot(targetRef) : caller
     if (!target) throw refusal(`No Bot named ${targetRef}.`)
-    if (target.id !== caller.id && !rt.isMain(callerId)) throw refusal('Only a Main Bot can change another Bot’s capabilities.')
+    if (target.id !== caller.id && !rt.isChief(callerId)) throw refusal('Only the chief of staff can change another Bot’s capabilities.')
     const item = own(ensureLibrary(), String(name ?? ''))
     if (!item) throw refusal(`No capability named ${name}.`)
     await setAttached(target, item.name, endpoint === 'attach')

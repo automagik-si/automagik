@@ -843,13 +843,18 @@ export function install(rt) {
       const remove = async () => {
         const bot = state.bots[id]
         if (bot?.dshAgentId !== agentId) throw refusal('No adoption to roll back')
-        if (rt.isMain(bot.id) || Object.values(state.rooms).some(room => room.members.includes(bot.id))
+        if (rt.isChief(bot.id) || (state.positions !== 1 && rt.isMain(bot.id))
+          || Object.values(state.rooms).some(room => room.members.includes(bot.id))
           || !adoptionHistoryMatches(bot.id)
           || Object.values(state.tasks ?? {}).some(task => task.from === bot.id)) {
-          throw refusal('Remove Main Bot/group roles and resolve new team history before rolling back adoption')
+          throw refusal('Remove chief of staff/group roles and resolve new team history before rolling back adoption')
         }
         const generation = rt.teamGeneration()
+        const mainIndex = Array.isArray(state.mainBotIds) ? state.mainBotIds.indexOf(bot.id) : -1
+        const hadLegacyTask = Array.isArray(state.legacyTaskStart) && state.legacyTaskStart.includes(bot.id)
         delete state.bots[bot.id]
+        if (mainIndex !== -1) state.mainBotIds = state.mainBotIds.filter(member => member !== bot.id)
+        if (hadLegacyTask) state.legacyTaskStart = state.legacyTaskStart.filter(member => member !== bot.id)
         rt.dropGrantsForBot?.(bot.id)
         delete original.adoptedBotId
         try {
@@ -858,6 +863,12 @@ export function install(rt) {
           if (!rt.canRestoreTeamInMemory(generation) || rt.own(state.agents, agentId) !== original
             || rt.botOf(bot.id) !== undefined || (bot.reviewGuard === true && rt.groupsOf(bot.id).length > 0)) throw error
           state.bots[bot.id] = bot
+          if (mainIndex !== -1 && Array.isArray(state.mainBotIds) && !state.mainBotIds.includes(bot.id)) {
+            state.mainBotIds = [...state.mainBotIds.slice(0, mainIndex), bot.id, ...state.mainBotIds.slice(mainIndex)]
+          }
+          if (hadLegacyTask && Array.isArray(state.legacyTaskStart) && !state.legacyTaskStart.includes(bot.id)) {
+            state.legacyTaskStart = [...state.legacyTaskStart, bot.id]
+          }
           rt.dropGrantsForBot?.(bot.id)
           original.adoptedBotId = bot.id
           rt.indexSessions()
@@ -911,7 +922,7 @@ export function install(rt) {
     return settleTaskAllocation(launch, () => allocateTaskSession(title, options, launch))
   }
 
-  function taskLaunch(from, admission) {
+  function taskLaunch(from, admission, checkAuthority) {
     // Capture the executor's identity before any await. The independent host API's
     // `from` is for attribution and cannot stand in for the actual caller.
     const callerSessionId = rt.callerSessionId?.()
@@ -921,6 +932,7 @@ export function install(rt) {
       check() {
         const current = callerSessionId === undefined ? undefined : rt.botOfSession?.(callerSessionId)?.id
         assertTaskGuard(callerBotId, current, from)
+        checkAuthority?.()
         admission?.check()
       },
     }
@@ -986,13 +998,18 @@ export function install(rt) {
     }
   }
 
-  async function recoverTaskStarts() {
+  let recoveringTaskStarts
+  function recoverTaskStarts() {
+    if (recoveringTaskStarts) return recoveringTaskStarts
     if (rt.readOnly() !== undefined) return
-    for (const agent of Object.values(state.agents)) {
-      if (agent.kind !== TASKS || !Array.isArray(agent.refusedStarts)) continue
-      for (const pending of agent.refusedStarts) await cleanTaskStart(agent, pending)
-    }
-    for (const [launch, summary] of deferredTaskStarts) await recordRefusedTaskStart(launch, summary)
+    recoveringTaskStarts = (async () => {
+      for (const agent of Object.values(state.agents)) {
+        if (agent.kind !== TASKS || !Array.isArray(agent.refusedStarts)) continue
+        for (const pending of agent.refusedStarts) await cleanTaskStart(agent, pending)
+      }
+      for (const [launch, summary] of deferredTaskStarts) await recordRefusedTaskStart(launch, summary)
+    })().finally(() => { recoveringTaskStarts = undefined })
+    return recoveringTaskStarts
   }
 
   async function recordRefusedTaskStart(launch, summary) {
@@ -1176,8 +1193,8 @@ export function install(rt) {
     if (Object.hasOwn(result, 'flushError')) throw result.flushError
     return result.sessionId
   }
-  async function startTaskWithAdmission(args, admission, secretOpeningSession = rt.callerSessionId?.()) {
-    const launch = taskLaunch(args.from, admission)
+  async function startTaskWithAdmission(args, admission, checkAuthority, secretOpeningSession = rt.callerSessionId?.()) {
+    const launch = taskLaunch(args.from, admission, checkAuthority)
     // DSH's turn loop reads every input's source: the instructions arrive as the user's.
     const instructions = createUserMessage({ content: [{ type: 'text', text: args.text }], source: { kind: 'user' } })
     let started
@@ -1458,12 +1475,25 @@ export function install(rt) {
       const callerSession = exec.agent?.id ?? exec.agent?.session?.id
       const self = rt.selfOf(callerSession)
       const named = args.model !== undefined
-      const legacy = !named && self !== undefined && (rt.isMain(self) || rt.botOf(self)?.kind === OMNI_KIND)
+      const legacy = !named && self !== undefined && (state.positions === 1
+        ? rt.legacyTaskAuthority?.(self) === true
+        : rt.isMain(self) || rt.botOf(self)?.kind === OMNI_KIND)
       const title = String(args.title ?? '').trim()
       const text = String(args.instructions ?? '').trim()
       let admission
+      const checkAuthority = () => {
+        if (rt.chiefRecovery?.() || rt.omniTaskPolicyHeld?.(self)) {
+          throw refusal(TASK_GRANT)
+        }
+        if (state.positions === 1 && (rt.teamAvailable?.() === false
+          || (legacy && rt.legacyTaskAuthority?.(self) !== true)
+          || rt.botOf(self)?.shell === false || rt.botOf(self)?.denyTools?.includes('start_task'))) {
+          throw refusal(TASK_GRANT)
+        }
+      }
       // Called in a group, the task belongs to that group: its report goes back there.
       try {
+        checkAuthority()
         assertTaskGuard(rt.botOfSession?.(callerSession, exec.agent)?.id, self)
         if (!legacy) {
           if (self !== undefined && rt.isBotSession(callerSession)) await rt.roleRuntime?.ready(self)
@@ -1481,7 +1511,7 @@ export function install(rt) {
           admission = await taskModels(admission, args.model)
         }
         const readScopeSource = exec.agent?.session?.id ?? rt.callerSessionId?.() ?? callerSession
-        const { sessionId, persistenceUncertain } = await startTaskWithAdmission({ title, text, from: self, roomId, readScopeSource }, admission,
+        const { sessionId, persistenceUncertain } = await startTaskWithAdmission({ title, text, from: self, roomId, readScopeSource }, admission, checkAuthority,
           exec.agent?.session?.id ?? rt.callerSessionId?.())
         if (persistenceUncertain) return `The first turn was queued for task "${title.slice(0, AGENT_SESSION_TITLE_MAX)}" in Session ${sessionId}. DeepSeek Harness could not confirm that it saved the turn.`
         const cap = state.tasks?.[sessionId]?.permissionCap

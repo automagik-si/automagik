@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readFileSync } from 'node:fs'
 import { install as installHooks } from '../src/host/extend.js'
-import { install } from '../src/host/prompt.js'
+import { CHIEF_RULES, install } from '../src/host/prompt.js'
 import { install as installNative } from '../src/host/native-tools.js'
 import { install as installToolDeny } from '../src/host/tool-deny.js'
 import { fakeContext } from './fake-ctx.js'
@@ -30,7 +29,7 @@ test('the Orchestrator prompt follows the live task and result flow only while a
   assert.equal(render('b'), before)
 })
 
-// The prompt section and the hooks other Omni plugins add the Main Bot's rules through.
+// The prompt section and the hooks other plugins add rules through.
 function start(config = {}, bots = new Map(BOTS)) {
   const ctx = fakeContext()
   const rt = {
@@ -39,6 +38,7 @@ function start(config = {}, bots = new Map(BOTS)) {
     botOf: id => bots.get(id),
     roomOf: id => id === 'room' ? {} : undefined,
     isMain: id => id === 'main',
+    isChief: id => id === 'main',
     config,
   }
   installHooks(rt)
@@ -47,15 +47,20 @@ function start(config = {}, bots = new Map(BOTS)) {
   return { ctx, rt, prompt }
 }
 
-// Written by the prompt before its Omni parts moved out of prompt.js, which joined them
-// into one list. The hooks must give a Main Bot the very same text, byte for byte, or its
-// provider's prompt cache starts over. main-prompt-omni.txt is the same Main Bot with an
-// Omni named; the channels and canvas plugins check it with their parts added.
-test('a Main Bot\'s prompt is the text it was before the Omni parts moved out', (t) => {
-  const fixture = name => readFileSync(new URL(`fixtures/${name}`, import.meta.url), 'utf8')
-  const plain = start({}, new Map([['main', { name: 'Omni', role: 'Channel orchestrator', instructions: 'Keep it short.' }]]))
+test('the chief of staff prompt renders CHIEF_RULES before ordered rules and TEAM_RULES', (t) => {
+  const plain = start({}, new Map([
+    ['main', { name: 'Omni', role: 'Channel orchestrator', instructions: 'Keep it short.' }],
+    ['worker', { name: 'Dev', role: 'Code', instructions: 'Check files.' }],
+  ]))
   t.after(() => plain.ctx.dispose())
-  assert.equal(plain.prompt('main'), fixture('main-prompt.txt'))
+  const chief = plain.prompt('main')
+  assert.ok(chief.includes(CHIEF_RULES))
+  assert.ok(chief.includes('Only the chief of staff can change other Bots'))
+  assert.ok(!chief.includes('## You are the Main Bot'))
+  assert.equal(plain.prompt('main'), chief)
+  const worker = plain.prompt('worker')
+  assert.ok(!worker.includes(CHIEF_RULES))
+  assert.ok(worker.includes('Only the chief of staff can change other Bots'))
 })
 
 test('Bots ask for the exact saved key name and relay refusals verbatim', t => {
@@ -68,20 +73,23 @@ test('Bots ask for the exact saved key name and relay refusals verbatim', t => {
   }
 })
 
-test('the parts other Omni plugins add go between the Main Bot\'s rules and the team\'s, for Main Bots and the Omni Bot only', (t) => {
+test('the parts other Omni plugins add go between CHIEF_RULES and TEAM_RULES, for Main/Omni via legacy mainRules and scoped hooks in order', (t) => {
   const { ctx, rt, prompt } = start()
   t.after(() => ctx.dispose())
   const before = prompt('main')
   const off = rt.hooks.mainRules(self => `## Part for ${self}`, { order: 100 })
+  const offScoped = rt.hooks.rules({ position: 'chief' }, self => `## Chief hook for ${self}`, { order: 50 })
   const main = prompt('main')
-  assert.ok(main.includes('\n\n## Part for main\n\n## How your Bot team works'))
-  assert.ok(main.indexOf('## You are the Main Bot') < main.indexOf('## Part for main'))
+  assert.ok(main.includes('\n\n## Chief hook for main\n\n## Part for main\n\n## How your Bot team works'))
+  assert.ok(main.indexOf('## You are the chief of staff') < main.indexOf('## Chief hook for main'))
   assert.ok(!prompt('worker').includes('## Part for'))
-  // The Omni Bot operates Omni without being a Main Bot: the parts, not the Main Bot's rules.
+  assert.ok(!prompt('worker').includes('## Chief hook for'))
+  // The Omni Bot operates Omni without being chief: legacy mainRules, not CHIEF_RULES.
   const keeper = prompt('keeper')
   assert.ok(keeper.includes('\n\n## Part for keeper\n\n## How your Bot team works'))
-  assert.ok(!keeper.includes('## You are the Main Bot'))
+  assert.ok(!keeper.includes('## You are the chief of staff'))
   off()
+  offScoped()
   assert.equal(prompt('main'), before)
 })
 

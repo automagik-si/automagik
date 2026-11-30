@@ -1521,34 +1521,6 @@ jobs:
         with:
           packages: 'platforms;android-36 build-tools;35.0.0'
 
-      # Robolectric fetches its android-all jars into ~/.m2 while the tests run, outside Gradle's
-      # cache, so a download miss failed unrelated PRs (#549). The jars depend only on the
-      # Robolectric version and the SDKs the tests ask for (@Config(sdk = ...)), so those are the key.
-      - name: Robolectric cache key
-        id: robolectric
-        run: |
-          set -euo pipefail
-          android=apps/pocket/android
-          version="$(grep -oE 'org\.robolectric:robolectric:[0-9][0-9A-Za-z.-]*' "$android/app/build.gradle.kts" | head -n 1 | cut -d: -f3 || true)"
-          sdks="$(grep -rhoE '@Config\(sdk = \[[0-9, ]+\]' "$android/app/src"/test* | grep -oE '[0-9]+' | sort -un | paste -sd- - || true)"
-          if [ -z "$version" ]; then
-            echo "::warning::Robolectric's version not found in $android/app/build.gradle.kts; caching ~/.m2 under 'unknown'"
-            version=unknown
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "sdks=${sdks:-default}" >> "$GITHUB_OUTPUT"
-          echo "Robolectric $version, SDKs ${sdks:-default}"
-
-      # A miss still builds and tests: Robolectric downloads what is missing and the job saves it.
-      - name: Cache Robolectric's jars (~/.m2)
-        id: m2
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.m2/repository
-          key: robolectric-m2-${{ runner.os }}-${{ steps.robolectric.outputs.version }}-sdk${{ steps.robolectric.outputs.sdks }}-${{ hashFiles('apps/pocket/android/**/robolectric.properties') }}
-          restore-keys: |
-            robolectric-m2-${{ runner.os }}-${{ steps.robolectric.outputs.version }}-
-
       # Gradle's dependencies and wrapper, keyed on the files that can change resolution: a Gradle
       # file change starts a fresh key (the restore-key still seeds it) and a source-only change
       # reuses the warm cache, so a normal run resolves nothing over the network (#1675).
@@ -1593,7 +1565,6 @@ jobs:
         working-directory: apps/pocket/android
         run: |
           set -euo pipefail
-          touch "$RUNNER_TEMP/m2-marker"
           args=(--no-daemon --max-workers=2 --stacktrace :app:assembleGithubDebug
             :app:testGithubDebugUnitTest :app:lintGithubDebug :app:testPlayDebugUnitTest :app:lintPlayDebug)
           first="$RUNNER_TEMP/gradle-first-attempt.log"
@@ -1630,21 +1601,6 @@ jobs:
       - name: Remove the shared debug keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/pocket-debug.keystore"
-
-      # Evidence only, never a failure: Gradle hides the tests' "Downloading" lines, so this lists
-      # the jars this run fetched into ~/.m2. A warm cache fetches none.
-      - name: Robolectric jars fetched in this run
-        if: always()
-        run: |
-          echo "cache-hit=${{ steps.m2.outputs.cache-hit }}"
-          if [ -f "$RUNNER_TEMP/m2-marker" ] && [ -d ~/.m2/repository ]; then
-            fetched="$(find ~/.m2/repository -name '*.jar' -newer "$RUNNER_TEMP/m2-marker" || true)"
-            echo "fetched: $(printf '%s' "$fetched" | grep -c . || true) jar(s)"
-            [ -z "$fetched" ] || printf '%s\n' "$fetched"
-          else
-            echo "fetched: unknown (no marker or no ~/.m2/repository)"
-          fi
-          find ~/.m2/repository -name '*.jar' -exec ls -l {} + 2>/dev/null || true
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

@@ -13,7 +13,7 @@ const reference = /^[A-Za-z_][A-Za-z0-9_]*$/
 // Public field names are protocol vocabulary, not user-supplied dictionary keys.
 const fields = new Set(('id name role color instructions model effort permission main '
   + 'notice members admin mode status lastActivity folder items nextOffset nextCursor '
-  + 'kind text time seq turn who prefs mainBotIds defaultModel permissions models '
+  + 'kind text time seq turn who prefs mainBotIds chiefId chief teams defaultModel permissions models '
   + 'theme accent motion layout width flatWidth thinking backgroundModel ref provider '
   + 'reasoning needsKey needsSignIn type target callId tokenName action outcome reason '
   + 'changes bots groups before after error code url webPath tokens audit createdAt revokedAt')

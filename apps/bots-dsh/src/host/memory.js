@@ -37,7 +37,7 @@ import { inside, pendingPath, read as readPending, record as pendingRecord, rela
 import { estimateTokens, splitRef, textOf, unquote } from './text.js'
 import { EMPTY_MAIN, GONE, DENIED, HEADING, MAIN, MEMORY_LIMITS, NO_MATCH, ROUTED, addLink, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, fitWindow, formatEntry, insertEntry, isExpired, isPinned, joinLines, looksSecret, matchEntries, newEntryId, parseAsk, parseMemory, promptEntry, TEAM_SHARED, removeLink, splitMeta, squash, topicAbout, WINDOW_SHARE } from './memory-entries.js'
 import { pickRecalled, rankEntries } from './memory-search.js'
-import { GROUP_HEADING, GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, memoryRules, summaryRequest, teamRule } from './memory-copy.js'
+import { GROUP_HEADING, GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, instanceRule, memoryRules, summaryRequest } from './memory-copy.js'
 import { installReview } from './memory-review.js'
 import { installTidy } from './memory-tidy.js'
 import { output } from './tools.js'
@@ -269,11 +269,25 @@ export function install(rt) {
   // The temporary name sits next to the file and stays short even for a long file name.
   const tempFor = path => join(dirname(path), `.${basename(path).slice(0, 32)}.${process.pid}.${randomUUID()}.tmp`)
 
-  async function writeText(path, text) {
+  async function writeText(path, text, admit) {
     await mkdir(dirname(path), { recursive: true })
     const temp = tempFor(path)
-    await writeFile(temp, text, 'utf8')
-    await replaceFile(temp, path)
+    try {
+      await writeFile(temp, text, 'utf8')
+      if (admit !== undefined) {
+        if (!admit()) {
+          unlinkSync(temp)
+          return false
+        }
+        renameSync(temp, path)
+        return true
+      }
+      await replaceFile(temp, path)
+      return true
+    } catch (error) {
+      try { unlinkSync(temp) } catch (failure) { if (failure?.code !== 'ENOENT') throw failure }
+      throw error
+    }
   }
 
   async function acceptPocketChange(path, text, allowed) {
@@ -444,7 +458,7 @@ export function install(rt) {
     return changes
   }
 
-  async function publish({ op, scope, steps, row, pocket }) {
+  async function publish({ op, scope, steps, row, pocket, admit }) {
     if (pocket !== undefined) {
       const sizes = new Map(pocket.files.filter(file => file.bytes !== undefined).map(file => [file.path, file.bytes]))
       for (const step of steps) sizes.set(inside(root, step.path), Buffer.byteLength(step.text))
@@ -456,8 +470,9 @@ export function install(rt) {
     // The record has to be readable back, so its size is checked before the change
     // is accepted: a record that cannot be read would stop the memory for good.
     const text = serializePending(record)
-    if (pocket === undefined) await writeText(pendingPath(root), text)
-    else await acceptPocketChange(pendingPath(root), text, pocket.allowed)
+    if (pocket === undefined) {
+      if (await writeText(pendingPath(root), text, admit) === false) return
+    } else await acceptPocketChange(pendingPath(root), text, pocket.allowed)
     try {
       await applySteps(steps)
       await journalRow(record.row)
@@ -520,9 +535,9 @@ export function install(rt) {
   // only from their conversations in that group. The user may do everything from
   // the memory panel.
 
-  const writesTeam = botId => rt.isMain(botId) || Object.values(state.rooms).some(room => room.admin === botId)
+  const writesInstance = botId => rt.isChief(botId)
 
-  // `raw` names a scope: "own", "group", "team", or a Bot. Undefined for the default.
+  // `raw` names a scope: "own", "group", "instance" (or legacy "team"), or a Bot. Undefined for the default.
   // "group" is the group the caller speaks in, so no other group's memory can be named.
   function namedScope(raw, botId, roomId) {
     const value = unquote(raw)
@@ -531,15 +546,15 @@ export function install(rt) {
     if (/^(group|this group|群|本群|群聊)$/i.test(value)) {
       return roomId === undefined ? { error: 'There is no group memory here: scope "group" is for the group chat you speak in, from your conversation there.' } : { scope: groupScope(roomId) }
     }
-    if (/^(team|团队|共享)$/i.test(value)) return { scope: TEAM }
+    if (/^(instance|team|实例|团队|共享)$/i.test(value)) return { scope: TEAM }
     const bot = rt.findBot(value)
-    if (bot === undefined) return { error: `No Bot named ${value}. scope is "own", ${roomId === undefined ? '' : '"group", '}"team", or a Bot's name.` }
+    if (bot === undefined) return { error: `No Bot named ${value}. scope is "own", ${roomId === undefined ? '' : '"group", '}"instance", or a Bot's name.` }
     return { scope: ownScope(bot.id) }
   }
   function writeDenied(scope, botId) {
-    if (scope.kind === 'team') return writesTeam(botId) ? undefined : 'Only Main Bots and group admins write the team memory. Tell a Main Bot with message_bot what the team should know.'
+    if (scope.kind === 'team') return writesInstance(botId) ? undefined : 'Only the chief of staff writes the instance memory. Tell the chief of staff with message_bot what every Bot should know.'
     if (scope.kind === 'group') return rt.roomOf(scope.roomId)?.members.includes(botId) ? undefined : 'Only the members of a group chat write its memory.'
-    if (scope.botId !== botId && !rt.isMain(botId)) return 'Only a Main Bot can change another Bot\'s memory. Use message_bot to tell that Bot instead.'
+    if (scope.botId !== botId && !rt.isChief(botId)) return 'Only the chief of staff can change another Bot\'s memory. Use message_bot to tell that Bot instead.'
     return undefined
   }
   const labelOf = (scope, botId) => (scope.kind === 'team' ? 'the team memory' : scope.kind === 'group' ? 'the group memory' : scope.botId === botId ? 'your memory' : `${rt.botOf(scope.botId)?.name ?? 'that Bot'}'s memory`)
@@ -643,6 +658,11 @@ export function install(rt) {
     })
   }
 
+  const admitWrite = (scope, actor) => () => {
+    writable(scope, actor)
+    return true
+  }
+
   async function addEntryNow({ scope, topic, text, meta, actor, label, moving = false, files, pocket }) {
     writable(scope, actor)
     files ??= loadScope(scope)
@@ -672,7 +692,7 @@ export function install(rt) {
     const steps = target === main
       ? [writeStep(main.path, joinLines(room.lines))]
       : [writeStep(target.path, joinLines(written)), ...(room.lines === mainLines ? [] : [writeStep(main.path, joinLines(room.lines))])]
-    await publish({ op: 'add', scope: scopeKey(scope), steps: [...steps, ...room.steps], row: { op: 'add', scope: scopeKey(scope), file: target.file, ...actorOf(actor), after: line, ...movedRow(room) }, pocket })
+    await publish({ op: 'add', scope: scopeKey(scope), steps: [...steps, ...room.steps], row: { op: 'add', scope: scopeKey(scope), file: target.file, ...actorOf(actor), after: line, ...movedRow(room) }, pocket, admit: admitWrite(scope, actor) })
     if (pocket !== undefined) return { changed: true, file: target.file, line }
     noteNews(scope, actor, 'add', line)
     const where = target === main ? MAIN : fresh ? `the new topic [[${name}]], linked from MEMORY.md` : `topic [[${name}]]`
@@ -737,6 +757,7 @@ export function install(rt) {
       steps: [writeStep(old.file.path, joinLines(room.lines)), ...room.steps],
       row: { op: 'replace', scope: scopeKey(scope), file: old.file.file, ...actorOf(actor), before, after: line, ...movedRow(room) },
       pocket,
+      admit: admitWrite(scope, actor),
     })
     if (pocket !== undefined) return { changed: true, file: old.file.file, line }
     noteNews(scope, actor, 'replace', line)
@@ -771,6 +792,7 @@ export function install(rt) {
       scope: scopeKey(scope),
       steps,
       row: { op: 'remove', scope: scopeKey(scope), file: old.file.file, ...actorOf(actor), before, ...(empty ? { removedTopic: true } : {}) },
+      admit: admitWrite(scope, actor),
     })
     noteNews(scope, actor, 'remove', before)
     return { changed: true, file: old.file, message: `Removed from ${label} (${fileName(old.file)}): "${old.text}", all of it, so save again with remember any part that is still true. The change log keeps a copy.${empty ? ` The topic [[${old.file.topic}]] was empty, so it is gone too.` : ''}` }
@@ -907,7 +929,7 @@ export function install(rt) {
     const lines = [
       '# Your memory',
       memoryRules(reviewOn),
-      teamRule(rt.isMain(bot.id), writesTeam(bot.id), rt.isPrivate(bot.id)),
+      instanceRule(rt.isChief(bot.id), rt.isPrivate(bot.id)),
       '',
       '## Your memory (MEMORY.md)',
       ...sectionEntries(main, ownTopics.lines, bot),
@@ -975,7 +997,7 @@ export function install(rt) {
     // A group Session's section is the Bot's own; its group's memory comes as a message
     // (see the agent/pre-step below), so both share the provider's cached prefix, tools
     // included: the provider puts the tools after the whole system prompt.
-    const marks = [teamRule(rt.isMain(bot.id), writesTeam(bot.id), rt.isPrivate(bot.id))]
+    const marks = [instanceRule(rt.isChief(bot.id), rt.isPrivate(bot.id))]
     const holds = text => marks.every(mark => text.includes(mark))
     const kept = frozen.get(sessionId)
     if (kept !== undefined && holds(kept)) return kept
@@ -1206,7 +1228,7 @@ export function install(rt) {
     added: today(),
   })
 
-  const SCOPE_WRITE = { type: 'string', description: '"own" for your memory, the default in your own chat; "group" for the memory of the group chat you speak in, the default there; "team" for the memory every Bot reads (Main Bots and group admins only); or a Bot\'s name to change that Bot\'s memory (Main Bots only, when the user asks)' }
+  const SCOPE_WRITE = { type: 'string', description: '"own" for your memory, the default in your own chat; "group" for the memory of the group chat you speak in, the default there; "instance" for the instance memory every Bot reads (chief of staff only); or a Bot\'s name to change that Bot\'s memory (chief of staff only, when the user asks)' }
   const TOPIC_WHERE = { type: 'string', description: 'The topic the entry is in, if you know it; omit to look in every file' }
 
   // What remember and forget share: the caller, the scope, and the right to write it.
@@ -1250,7 +1272,7 @@ export function install(rt) {
       topic: { type: 'string', description: 'A topic for details not every conversation needs, such as "travel" or "project-x"; omit for MEMORY.md, which every conversation reads' },
       until: { type: 'string', description: 'The day this stops holding, YYYY-MM-DD, for a temporary arrangement or a plan with an end. After it the entry no longer shows' },
       pin: { type: 'boolean', description: 'True only when the user says to always keep this. A pinned entry is never moved or changed automatically' },
-      always: { type: 'boolean', description: 'With scope "team": true only when the user says every Bot must always know this, so it goes in what every Bot reads in every conversation. Also required when replacing a team entry that every conversation reads. Other new entries wait where any Bot can find them with recall' },
+      always: { type: 'boolean', description: 'With scope "instance": true only when the user says every Bot must always know this, so it goes in what every Bot reads in every conversation. Also required when replacing an instance entry that every conversation reads. Other new entries wait where any Bot can find them with recall' },
       scope: SCOPE_WRITE,
     },
     output,
@@ -2219,7 +2241,7 @@ export function install(rt) {
   }
 
   const { memoryReviews, memoryReviewStatus, forgetCursors, liftMemoryHolds } =
-    installReview(rt, { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesTeam,
+    installReview(rt, { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesInstance,
       labelOf, today, writeText, settled, loadScope, addEntry, replaceEntry, removeEntry,
       entryProblem, secretEntry, botShot: memoryShot, languageNow })
 

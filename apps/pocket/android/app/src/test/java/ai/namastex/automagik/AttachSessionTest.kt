@@ -45,8 +45,8 @@ internal fun thumbnailReply(): JSONObject {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AttachSessionTest {
     private class Run(scope: TestScope, offer: Attach.Offer = testOffer()) {
-        var ref = TerminalRef("box", "dsh:bot")
-        var chat = Chat.State(ref.address, connected = true, dshWrite = true)
+        var chat = Chat.State("dsh:bot", connected = true, dshWrite = true)
+        var ref: TerminalRef? = TerminalRef("box", chat.terminal)
         var link = AttachTestLink(Attach.Peer.Offered(offer))
         var gen = 1
         val notices = mutableListOf<String>()
@@ -344,9 +344,19 @@ class AttachSessionTest {
         assertNull(r.session.pick())
         r.session.linkClosed(1)
         r.session.picked((1..6).map { Uri.parse("content://test/$it") })
+
+        // Run the waiting worker during openChat's teardown of the old link, before it restores the ref.
+        val ref = r.ref
+        r.session.closed(keep = true, gen = r.gen++)
+        r.ref = null
         runCurrent()
+        assertNotNull(r.state.waiting)
         assertTrue(seen.isEmpty())
-        r.reconnect(AttachTestLink(Attach.Peer.Offered(testOffer().copy(files = 2, fileBytes = 20))))
+
+        r.ref = ref
+        r.link = AttachTestLink(Attach.Peer.Offered(testOffer().copy(files = 2, fileBytes = 20)))
+        r.session.linkOpened(r.gen, r.link.attach)
+        r.watch()
         runCurrent()
         assertEquals(listOf("content://test/1" to 20, "content://test/2" to 20), seen)
         assertEquals(2, r.state.draft.size)

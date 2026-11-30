@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { install } from '../src/host/memory.js'
@@ -19,6 +19,7 @@ async function fixture(t, config = {}) {
     // The memory tools are team tools, served to each Bot Session's own scope.
     teamTools: [],
     isMain: () => false,
+    isChief: () => false,
   }
   install(rt)
   t.after(async () => { await ctx.dispose(); await rm(home, { recursive: true, force: true }) })
@@ -77,6 +78,7 @@ test('T5 a thrown server failure shows without a hold and the next idle tries ag
   rt.desiredModel = async () => undefined
   rt.answersAside = () => false
   rt.quotaHeld = () => false
+  rt.clearAsideQuota = () => {}
   rt.ctx.llm.resolveModelInfo = async () => undefined
   let calls = 0
   rt.assembleLlm = async () => {
@@ -131,4 +133,66 @@ test('a part already queued for the same Bot cannot run through a new quota hold
   assert.equal(rt.memoryReviewStatus('b').failure.reason, 'quota')
   assert.equal(rt.memoryReviewStatus('b').pending, false)
   assert.equal(rt.memoryReviews(), 0)
+})
+
+test('memory review routes team and other-Bot entries only for the chief of staff, not a group admin', async t => {
+  const { rt, bots, idle } = await fixture(t, { memoryReviewDelayMs: 0 })
+  bots.a.memoryReview = true
+  rt.state.rooms.g1 = { id: 'g1', name: 'Ops', members: ['a', 'b'], admin: 'b' }
+  rt.isChief = id => id === 'a'
+  rt.isMain = () => true
+  rt.isPrivate = () => false
+  rt.findBot = name => Object.values(bots).find(bot => bot.name === name || bot.id === name)
+  rt.partLines = async function* () {
+    yield { seq: 1, who: 'user', text: 'User: Keep this for the team and for the other Bot.' }
+  }
+  rt.memoryModel = async () => undefined
+  rt.memoryBackground = async () => ({ ref: 'deepseek/v4' })
+  rt.backgroundModel = async () => 'deepseek/v4'
+  rt.desiredModel = async () => undefined
+  rt.answersAside = () => false
+  rt.quotaHeld = () => false
+  rt.clearAsideQuota = () => {}
+  rt.ctx.llm.resolveModelInfo = async () => undefined
+  let replyJson = ''
+  rt.assembleLlm = async () => ({
+    finish: { kind: 'stop' },
+    blocks: () => [{ type: 'text', text: replyJson }],
+  })
+  const drain = async () => {
+    for (let tries = 0; tries < 200 && (rt.memoryReviews() || rt.memoryReviewStatus('a').pending || rt.memoryReviewStatus('b').pending); tries++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  const readMem = async path => {
+    const dir = join(rt.home, 'memory', path)
+    const names = await readdir(dir).catch(() => [])
+    const chunks = await Promise.all(names.filter(n => n.endsWith('.md')).map(n => readFile(join(dir, n), 'utf8')))
+    return chunks.join('\n')
+  }
+
+  // Group admin (non-chief) b cannot route to team or to Bot a.
+  replyJson = JSON.stringify({
+    changes: [
+      { op: 'add', text: 'Admin tried team note', team: true },
+      { op: 'add', text: 'Admin tried cross-bot note', for: 'A' },
+    ],
+  })
+  idle('b')
+  await drain()
+  assert.equal((await readMem('team')).includes('Admin tried team note'), false)
+  assert.equal((await readMem('bots/a')).includes('Admin tried cross-bot note'), false)
+
+  // Chief a can route to both team (instance) and Bot b.
+  replyJson = JSON.stringify({
+    changes: [
+      { op: 'add', text: 'Chief team note', team: true },
+      { op: 'add', text: 'Chief routed note', for: 'B' },
+    ],
+  })
+  idle('a')
+  await drain()
+  assert.equal((await readMem('team')).includes('Chief team note'), true)
+  assert.equal((await readMem('bots/b')).includes('Chief routed note'), true)
 })

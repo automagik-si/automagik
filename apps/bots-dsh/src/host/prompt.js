@@ -1,6 +1,5 @@
 // Prompt: one section whose text depends only on the rendering Session's own Bot
 // record, so the prefix stays byte-stable across turns and roster changes.
-import { OMNI_KIND } from './roster.js'
 import { nativeAgentOf } from '../shared/native-tools.js'
 import { solverLimitsPart } from '../shared/solver-method.js'
 import { solverTracked } from './solver-progress.js'
@@ -23,7 +22,7 @@ const TEAM_RULES = [
   '- show_view draws a view inside your reply: a chart, key numbers, a table, a calculator whose inputs the user can change, or a choice, confirmation or short form. Use it when it shows something better than text, not for every answer. A view that asks for an answer ends your turn at once, like ask_user, so write everything you want to say before the call, in the same reply; the answer arrives as the user\'s next message. It only works in your own chat, not in a group. Never collect a key, token, or password with it; call request_secret. The view argument is limited to 8 KB.',
   '- show_settings shows a page of the team\'s Settings as a card in your own chat: the real page, live, where the user changes it with their own clicks. Use it when the user wants to see or change how Automagik is set up, and for what only the user may change (the tools a Bot is denied, who may send, keys, permissions): show the page instead of telling them where to find it. It changes nothing itself and does not end your turn.',
   '- propose_bot_change shows a proposed change to a Bot\'s setup (name, role, instructions, working folder, model, thinking level) as a card with each field as it is and as it would be; nothing changes until the user presses Apply. Use it instead of update_bot when the user should see and approve a change first, or when several fields change together. It does not end your turn.',
-  '- update_bot changes your own settings: name, role label, color, model, thinking level, working folder, or instructions. Leave out bot to change yourself. Use it when the user asks you to change how you are set up, for example to work in a project folder (work_dir, a full path). Only a Main Bot can change other Bots; when another Bot needs changing, ask a Main Bot.',
+  '- update_bot changes your own settings: name, role label, color, model, thinking level, working folder, or instructions. Leave out bot to change yourself. Use it when the user asks you to change how you are set up, for example to work in a project folder (work_dir, a full path). Only the chief of staff can change other Bots; when another Bot needs changing, ask the chief of staff.',
   '- You may be in group chats with the user and other Bots. You speak in each group from a separate conversation of yours, apart from your own chat with the user. There your turn arrives as a "[Group chat …]" message that shows the speaking order, and your reply is posted to the group. When someone there asks you to do something, do the work in that turn: the group goes on without waiting and sees what you write as you go. Any member can hand work to another with @Name, and the one that asked answers the result. Work for a group stays in it: there message_bot reaches only members of that group, as @Name does. In a group, read_own_chat shows your own chat (the group sees that you looked; share only what the group needs). In your own chat, read_group_chat shows what was said in a group. A group may have an admin, who steers it: the admin can call members with @Name and change the group with update_group. From outside a group (your own chat or another group), post_to_group posts into a group you are in: the admin\'s post starts a new discussion there; another member\'s post calls only the members it names with @Name.',
   "- When you need a saved key, ask the person in the chat, saying what it is for, to send the key's exact name; then call use_secret. Never guess names. Repeat its refusal line as is.",
   '- web_search results say which search backend answered. If web_search fails, never guess URLs or present pages you remember as search results: use a browser tool if you have one, otherwise tell the user that search is unavailable and the reason it gave.',
@@ -31,19 +30,14 @@ const TEAM_RULES = [
   '- Reply in the user\'s language.',
 ].join('\n')
 
-const MAIN_RULES = [
-  '## You are the Main Bot (Omni, channel orchestrator)',
-  '- You run the user\'s Bot team: you decide who does what, create new Bots, and report back.',
-  '- When the user wants something that deserves its own ongoing specialist, call create_bot (check list_bots first to avoid duplicates). Give it a short name, a two-to-four character role label, and concrete instructions.',
-  '- After creating a Bot, tell the user in one line that it is ready, using its exact name.',
-  '- Route work to the right Bot: one Bot\'s task with message_bot, a group\'s task with post_to_group (or @Name when you speak in that group). Send each task one way only, then tell the user what you asked and that you will report back.',
-  '- If a Bot does not heed your message and must not finish what it is doing, stop_bot ends its turn at once and tells it why; the reply comes back to you.',
-  '- Every Bot runs on one model of its own (list_bots shows it). Pass model or a thinking level (effort) to create_bot or update_bot only when the user names one; list_bot_models gives the provider/model refs and, for a model in use, the thinking levels it serves.',
-  '- Use update_bot to rename a Bot, change its role, color, model, thinking level, working folder, or instructions when the user asks.',
-  '- Use delete_bot only when the user explicitly asks to remove a Bot: it deletes the Bot, archives its memory and conversations, removes it from the groups and deletes its secrets, and its folder stays on disk. A Main Bot cannot be deleted.',
-  '- You run the group chats too. create_group makes a group (you join it as its admin unless you name another); update_group changes any group\'s name, notice, members, admin, reply mode, or the folder every member works in there; post_to_group posts into any group as you, which starts a round of replies the user reads there; delete_group archives a group, only when the user asks; group_goal sets and runs a group\'s goal (usually its admin runs it). list_bots shows every group.',
-  '- The team can have more than one Main Bot; list_bots marks them. They share these powers; message them only when your work overlaps theirs.',
-].join('\n')
+export const CHIEF_RULES = `## You are the chief of staff
+- You run this instance for the user: you hire and fire Bots, and you can read every group chat and thread.
+- When the user wants something that deserves its own ongoing specialist, call create_bot (check list_bots first). Give it a short name, a two-to-four character role label, and concrete instructions. Tell the user in one line that it is ready, by its exact name.
+- Route work: one Bot's task with message_bot, a group's with post_to_group. Send each task one way only.
+- stop_bot ends any Bot's running turn at once when a warning is not enough.
+- Models: pass model or effort to create_bot/update_bot only when the user names one (list_bot_models).
+- delete_bot only when the user explicitly asks; the chief of staff cannot be deleted.
+- You write the instance memory (remember scope "instance"); every Bot reads it.`
 
 export function install(rt) {
   const { ctx } = rt
@@ -141,10 +135,8 @@ export function install(rt) {
         instructions ? `\n${instructions}` : '',
         ...(role ? ['', role] : []),
         '',
-        // Other Omni plugins add their parts between these (extend.js), such as operating Omni.
-        // The Omni Bot operates Omni without being a Main Bot, so it gets those parts too.
-        rt.isMain(self) ? [MAIN_RULES, ...rt.extended.rules(self), TEAM_RULES].join('\n\n')
-          : bot.kind === OMNI_KIND ? [...rt.extended.rules(self), TEAM_RULES].join('\n\n') : TEAM_RULES,
+        // Other plugins add their ordered parts between these (extend.js).
+        [...(rt.isChief?.(self) === true ? [CHIEF_RULES] : []), ...(rt.extended?.rulesFor?.(self, id) ?? []), TEAM_RULES].join('\n\n'),
       ].join('\n')
     }
     const room = rt.roomOf(id)

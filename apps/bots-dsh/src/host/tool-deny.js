@@ -24,6 +24,7 @@
 // `schedule_create` and `schedule_edit`: their `new` and `new_once` targets open a Session
 // that is neither a subagent child nor a task record, so no lineage would bind the
 // restriction to it (#584).
+import { DENY_MAX } from '../shared/positions.js'
 import { POLICY_UNAVAILABLE_TEXT } from '../shared/tool-policy-copy.js'
 import { isComputerTool } from './computer/catalog.js'
 import { changesWorkingFolder } from './folders.js'
@@ -34,8 +35,7 @@ import { WHY_EN } from './stops.js'
 import { actualSolver, solverCallId } from './review-guard.js'
 import { solverReadPolicy } from './solver-confine.js'
 
-/** The most names one Bot may deny. */
-export const DENY_MAX = 64
+export { DENY_MAX }
 /** The longest tool name accepted. */
 export const DENY_NAME_MAX = 64
 // The tools that can start or retarget a scheduled task on a Session outside the team's

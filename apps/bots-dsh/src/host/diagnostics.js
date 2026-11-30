@@ -197,6 +197,7 @@ export function install(rt) {
       node: process.version,
       team: `${count(bots.length, 'Bot', 'Bots')}, ${rt.state.mainBotIds.length} Main, ${count(groups, 'group chat', 'group chats')}`,
       models: models.length > 0 ? models.join(', ') : undefined,
+      positionReadiness: rt.chiefRecovery?.() ? 'chief-recovery' : rt.positionReadiness?.() ?? undefined,
       readOnly: rt.readOnly?.() ? 'yes, another dsh holds the team' : undefined,
       // The host log the report's entries are appended to, so a reader can attach it.
       logPath: cleanText(logPath),
