@@ -1399,12 +1399,20 @@ export function install(rt) {
         if (mirrorEdit) bot.filesMirror = mirrorEdit.filesMirror
         else delete bot.filesMirror
       }
+      const nameBefore = bot.name
+      let renamedSession
       try {
         if (nextName !== undefined) {
-          bot.name = nextName
+          if (actorId === undefined) bot.name = nextName
           const sessionId = rt.chatOf(id)
           const session = bot.shellHeld !== undefined ? ctx.sessions?.get?.(sessionId) : (await rt.resolveAgent(sessionId)).session
-          if (session !== undefined) await ctx.sessionTitle.rename(session, nextName)
+          assertActor()
+          if (session !== undefined) {
+            await ctx.sessionTitle.rename(session, nextName)
+            renamedSession = session
+          }
+          assertActor()
+          bot.name = nextName
           await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))
         }
         // A model apply or Session rename can yield before the Solver method is written.
@@ -1437,6 +1445,12 @@ export function install(rt) {
         // model that runs its own tools (#2026): a list that does not add it goes back first.
         // Only a list that is still this update's own write goes back: a save made meanwhile
         // is newer and stays (`denyTools` is the cleaned list putDeny stored, so identity tells).
+        if (nextName !== undefined && actorId !== undefined) {
+          const changedName = bot.name !== nameBefore
+          if (changedName) bot.name = nameBefore
+          if (renamedSession !== undefined) await ctx.sessionTitle.rename(renamedSession, nameBefore).catch(() => {})
+          if (changedName) await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id))).catch(() => {})
+        }
         const stillOurs = () => denyTools !== undefined
           && (denyTools === null ? !Object.hasOwn(bot, 'denyTools') : bot.denyTools === denyTools)
         const ours = stillOurs()
@@ -1622,7 +1636,6 @@ export function install(rt) {
           bot.name, error?.message ?? error)
       }
       putModelFields(bot, before)
-      restoreBlocked?.(bot)
       if (before.model === undefined) await rt.save().catch(() => {})
     })
   }
@@ -1728,12 +1741,7 @@ export function install(rt) {
             rt.warn('ds-bot: the model of %s was not selected again: %s',
               bot.name, restoreError?.message ?? restoreError)
           }
-          if (committed) {
-            putModelFields(bot, before)
-            if (switchState.clearedBlocked !== undefined && bot.blocked === undefined) {
-              bot.blocked = switchState.clearedBlocked
-            }
-          }
+          if (committed) putModelFields(bot, before)
         }
         rt.warn('ds-bot: the model of %s was not changed: %s', bot.name, error?.message ?? error)
         if (typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error

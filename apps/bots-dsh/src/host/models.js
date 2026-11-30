@@ -834,8 +834,12 @@ export function install(rt) {
       const before = defaults?.currentSelection?.()
       let prior
       if (guard !== undefined) {
-        const liveModel = ctx.agents?.get?.(sessionId)?.model?.current?.()
-          ?? ctx.get?.('agents')?.get?.(sessionId)?.model?.current?.()
+        let agents
+        try { agents = ctx.get?.('agents') } catch {}
+        if (agents === undefined) {
+          try { agents = ctx.agents } catch {}
+        }
+        const liveModel = agents?.get?.(sessionId)?.model?.current?.()
         prior = readableRoute(liveModel) ?? sessionSelections.get(sessionId)
         if (!prior) {
           const stored = await storedRoute(sessionId)

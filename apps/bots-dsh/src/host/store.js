@@ -1385,17 +1385,42 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     // Permission copies belong to the state the caller inspected. Never apply one
     // to a replacement team adopted while this write waited.
     const posKeys = ['positions', 'chiefId', 'mainBotIds', 'teams', 'positionsFrom', 'legacyTaskStart']
+    const modelKeys = ['model', 'effort', 'speed', 'previousModel', 'appliedModel', 'appliedEffort', 'shellHeld']
     const useLiveConnectors = JSON.stringify(copy.connectors) === JSON.stringify(state.connectors)
     const useLiveNotices = JSON.stringify(copy.migrationNotices) === JSON.stringify(state.migrationNotices)
     const useLivePositions = posKeys.every(key => JSON.stringify(copy[key]) === JSON.stringify(state[key]))
+    const unchangedBots = new Set()
+    const unchangedBotModels = new Set()
+    for (const id of Object.keys(copy.bots ?? {})) {
+      const liveBot = own(state.bots, id)
+      if (liveBot === undefined) continue
+      if (JSON.stringify(copy.bots[id]) === JSON.stringify(liveBot)) unchangedBots.add(id)
+      else if (modelKeys.every(key => Object.hasOwn(copy.bots[id], key) === Object.hasOwn(liveBot, key)
+        && JSON.stringify(copy.bots[id][key]) === JSON.stringify(liveBot[key]))) {
+        unchangedBotModels.add(id)
+      }
+    }
     return writeSnapshot(() => {
-      // Permission copies take the current connector rows, committed positions, and notices when their changes only touch other settings.
+      // Permission copies take the current connector rows, committed positions, untouched Bots/models, and notices when their changes only touch other settings.
       if (useLiveConnectors && state.connectors !== undefined) copy.connectors = state.connectors
       else if (useLiveConnectors) delete copy.connectors
       if (useLivePositions) {
         for (const key of posKeys) {
           if (Object.hasOwn(state, key)) copy[key] = structuredClone(state[key])
           else delete copy[key]
+        }
+      }
+      for (const id of unchangedBots) {
+        const liveBot = own(state.bots, id)
+        if (liveBot !== undefined) copy.bots[id] = credentials.clone(liveBot)
+        else delete copy.bots[id]
+      }
+      for (const id of unchangedBotModels) {
+        const liveBot = own(state.bots, id)
+        if (liveBot === undefined || copy.bots[id] === undefined) continue
+        for (const key of modelKeys) {
+          if (Object.hasOwn(liveBot, key)) copy.bots[id][key] = structuredClone(liveBot[key])
+          else delete copy.bots[id][key]
         }
       }
       if (useLiveNotices && state.migrationNotices !== undefined) copy.migrationNotices = state.migrationNotices
