@@ -144,6 +144,8 @@ export function foldCalls(events, from = {}) {
     ...(Number.isSafeInteger(from.turn) ? { turn: from.turn, step: Number.isSafeInteger(from.step) ? from.step : null } : {}),
     // A copy: the fold changes its ACP turn in place, and the caller's state is never changed.
     ...(from.acp && typeof from.acp === 'object' ? { acp: structuredClone(from.acp) } : {}),
+    // The ACP turns before it a late record can still reach, kept across scans as the turn is.
+    ...(Array.isArray(from.earlier) ? { earlier: structuredClone(from.earlier) } : {}),
     // The turn's current ACP prompt: `{ open: true }` once one ended, so the next step (or a
     // retry) sends a new one; else the step that sent it, with the provider and model its request
     // named, and the key of its row (`key`) once it is in the turn.
@@ -162,10 +164,14 @@ export function foldCalls(events, from = {}) {
   // A record acp-dsh wrote after the turn that sent its prompt ended (a Stop it settled after, a
   // mirror DSH never continued) belongs to that turn: its prompt joins it, and the turn's rows
   // are written again, never a row of the turn it landed in.
+  // A turn too far back to be kept is still that turn's: `null`, and the record is a part row of
+  // its own there (its tokens, no attempt), never the current turn's.
   const lateTurn = (data) => {
     if (!Number.isSafeInteger(data.turn) || data.turn === state.turn) return undefined
     if (state.acp?.turn === data.turn) return state.acp
-    return (state.earlier ?? []).find(acp => acp.turn === data.turn)
+    const kept = (state.earlier ?? []).find(acp => acp.turn === data.turn)
+    if (kept !== undefined) return kept
+    return Number.isSafeInteger(state.turn) && data.turn < state.turn ? null : undefined
   }
   // A prompt is sent by a turn's first step, the first step after a prompt ended, or a retry.
   const send = () => { state.prompt = { open: false, step: state.step, provider: state.provider, model: state.model } }
@@ -200,6 +206,20 @@ export function foldCalls(events, from = {}) {
       case ACP_USAGE_RECORD: {
         if (event.ignorable !== true) break
         const late = lateTurn(data)
+        if (late === null) {
+          const id = `${data.runId}#${data.ordinal}`
+          if ((state.acp?.seen ?? []).includes(id)) break
+          if (state.acp) state.acp.seen = [...state.acp.seen, id].slice(-ACP_SEEN)
+          const nulls = Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
+          const key = `${data.turn}:acp:${id}`
+          rows.set(key, {
+            usageReported: true, turn: data.turn, step: null, retryOrdinal: 0, sourceSeq: event.seq ?? null, outcome: null, cacheSemantics: null,
+            key, promptId: id, provider: typeof data.provider === 'string' && data.provider !== '' ? data.provider : state.provider,
+            model: typeof data.model === 'string' && data.model !== '' ? data.model : state.model, time,
+            provenance: ACP_PART_PROVENANCE, ...(recordTokens(data) ?? nulls),
+          })
+          break
+        }
         if (late !== undefined) {
           const id = `${data.runId}#${data.ordinal}`
           if (late.prompts.some(prompt => prompt.id === id) || (state.acp?.seen ?? []).includes(id)) break

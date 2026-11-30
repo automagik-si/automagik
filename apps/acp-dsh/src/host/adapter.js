@@ -2554,7 +2554,7 @@ export class AcpAdapter extends LlmAdapter {
               onPromptUsage: (usage, sink) => {
                 const record = { provider: options.provider, runId: run.runId, ...usage }
                 try { appendPluginRecord(sink ?? dshAgent?.session, USAGE_RECORD, record) } catch {
-                  const now = this.live.get(sessionId)?.session
+                  const now = this.ctx.sessions?.get?.(sessionId) ?? this.live.get(sessionId)?.session
                   if (now !== undefined && now !== sink) try { appendPluginRecord(now, USAGE_RECORD, record) } catch {}
                 }
               },
@@ -3334,9 +3334,11 @@ export class AcpAdapter extends LlmAdapter {
         : named(live.run.option('model')?.currentValue) ?? named(live.run.startModel) ?? DEFAULT_MODEL
       // The model and the DSH turn that sends the prompt ride with it to its usage record,
       // written as it settles (acp.js), maybe in a later turn: the record says which.
-      const sentTurn = turnNow(live.session)
+      // This step's chat: a run reused for a restored chat still holds the first chat object.
+      const sentIn = entry.session ?? live.session
+      const sentTurn = turnNow(sentIn)
       live.run.promptMeta = { ...(typeof live.promptModel === 'string' ? { model: live.promptModel } : {}), ...(sentTurn === undefined ? {} : { turn: sentTurn }) }
-      live.run.promptSink = live.session
+      live.run.promptSink = sentIn
       live.run.prompt(prompt, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })
         skills?.admit({ ...send, messages: rows }, session)

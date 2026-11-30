@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ACP_PROVENANCE, foldCalls } from '../src/host/usage.js'
+import { ACP_PART_PROVENANCE } from '../src/shared/usage-stats.js'
 import { summarize, RANGES, tokensUnreported } from '../src/client/usage-data.js'
 import { CLAUDE, CODEX, HOUR, acpTokens, byOwnerModel, claudeLog, codexLog, header, record, settled, stepStart, turnStart, usageHost } from './support/acp-usage.js'
 
@@ -624,4 +625,22 @@ test('a record that settles after its turn ended counts in the turn that sent it
   // Read again (a replay), the late record is the same prompt.
   const replayed = foldCalls([...first, ...second, late(1, 'large', acpTokens(10, 7, 0, 0))])
   assert.deepEqual(byKey(replayed.rows), byKey(whole.rows))
+})
+
+test('a late record reaches its turn across a scan cut after a later ACP turn, and one too far back is a part of its own turn', () => {
+  const late = (turn, tokens) => ({ ...record('acp-claude', 'l', 1, 'per-prompt', tokens), data: { ...record('acp-claude', 'l', 1, 'per-prompt', tokens).data, turn, model: 'large' } })
+  const byKey = rows => Object.fromEntries(rows.map(row => [row.key, [...fields(row).slice(1), row.provenance]]))
+  const first = [header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1, { interrupted: true })]
+  const second = [header('acp-claude', 'small'), turnStart(2), stepStart(2, 1), settled(2, 1, { interrupted: true })]
+  const cut = foldCalls([...first, ...second])
+  const rest = foldCalls([late(1, acpTokens(10, 7, 0, 0))], JSON.parse(JSON.stringify(cut.state)))
+  assert.deepEqual(byKey(rest.rows), { '1:acp': ['acp-claude', 'large', 10, 0, 0, 7, ACP_PROVENANCE] })
+  // Nine ACP turns later, turn 1 is no longer kept: its record is a part row of turn 1 (no
+  // attempt), never a row of the current turn.
+  const many = [...first]
+  for (let turn = 2; turn <= 10; turn += 1) many.push(turnStart(turn), stepStart(turn, 1), settled(turn, 1, { interrupted: true }))
+  const far = foldCalls([...many, late(1, acpTokens(10, 7, 0, 0))])
+  const lateRows = far.rows.filter(row => row.key.startsWith('1:acp:'))
+  assert.deepEqual(lateRows.map(row => [row.key, row.turn, row.model, row.provenance, row.input]), [['1:acp:l#1', 1, 'large', ACP_PART_PROVENANCE, 10]])
+  assert.equal(far.rows.find(row => row.key === '10:acp').input, null)
 })
