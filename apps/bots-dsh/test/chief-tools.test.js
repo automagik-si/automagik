@@ -394,9 +394,111 @@ test('updateBot refuses model switches when chief authority is lost before or du
     /chief of staff can change another Bot/,
   )
   assert.equal(savedModels.includes('deepseek/v4'), false)
+  assert.equal(f.saved().bots.c.model, 'deepseek/v3')
   assert.deepEqual(selectedRoutes, ['deepseek/v4', 'deepseek/v3'])
   assert.equal(gamma.model, 'deepseek/v3')
   assert.equal(gamma.appliedModel, 'deepseek/v3')
   assert.equal(gamma.effort, 'medium')
   assert.deepEqual(gamma.blocked, blocked)
+
+  // Case 4: queued save behind an in-flight setChief handoff never publishes the refused model,
+  // and a concurrent newer bot.blocked written while selection was pending is preserved.
+  await rt.setChief('a')
+  selectedRoutes.length = 0
+  const newerBlocked = { kind: 'balance', message: 'out of credit' }
+  const origSaveCopy = rt.saveCopy
+  let holdChiefSave
+  let chiefWriteStarted
+  const chiefSaveGate = new Promise((resolve) => { holdChiefSave = resolve })
+  const chiefEnteredSave = new Promise((resolve) => { chiefWriteStarted = resolve })
+  rt.saveCopy = async (change, opts = {}) => {
+    const beforeCommit = opts.beforeCommit
+    return origSaveCopy(change, {
+      ...opts,
+      beforeCommit: async () => {
+        chiefWriteStarted()
+        await chiefSaveGate
+        return beforeCommit?.()
+      },
+    })
+  }
+  ctx.sessionController.selectModel = async (opts) => {
+    selectedRoutes.push(`${opts.provider}/${opts.model}`)
+    // Simulate a turn recording a newer failure while model selection is in flight.
+    if (opts.sessionId === 'c' && opts.model === 'v4') gamma.blocked = newerBlocked
+    return origSelect.call(ctx.sessionController, opts)
+  }
+  try {
+    const handoff = rt.setChief('b')
+    await chiefEnteredSave
+    // state.chiefId is still 'a' until handoff's rename/afterWrite commits!
+    assert.equal(rt.chiefOf(), 'a')
+    const racedUpdate = assert.rejects(
+      rt.updateBot('c', { model: 'deepseek/v4', effort: null }, 'a'),
+      /chief of staff can change another Bot/,
+    )
+    // Wait until updateBot's selectModel has run and queued its save behind handoff.
+    await new Promise(resolve => setTimeout(resolve, 20))
+    holdChiefSave()
+    await handoff
+    await racedUpdate
+    assert.equal(rt.chiefOf(), 'b')
+    assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+    assert.equal(gamma.model, 'deepseek/v3')
+    assert.deepEqual(gamma.blocked, newerBlocked)
+    assert.deepEqual(selectedRoutes, ['deepseek/v4', 'deepseek/v3'])
+  } finally {
+    rt.saveCopy = origSaveCopy
+  }
+
+  // Case 5: rejected first model pick (before.model === undefined) restores the Session's prior route.
+  await rt.setChief('a')
+  delete gamma.model
+  delete gamma.appliedModel
+  delete gamma.effort
+  delete gamma.appliedEffort
+  await rt.save()
+  selectedRoutes.length = 0
+  ctx.sessionController.selectModel = async (opts) => {
+    selectedRoutes.push(`${opts.provider}/${opts.model}`)
+    if (opts.sessionId === 'c' && opts.model === 'v4' && rt.chiefOf() === 'a') await rt.setChief('b')
+    return origSelect.call(ctx.sessionController, opts)
+  }
+  await assert.rejects(
+    rt.updateBot('c', { model: 'deepseek/v4' }, 'a'),
+    /chief of staff can change another Bot/,
+  )
+  assert.equal(gamma.model, undefined)
+  assert.equal(f.saved().bots.c.model, undefined)
+  assert.deepEqual(selectedRoutes, ['deepseek/v4', 'deepseek/v3'])
+
+  // Case 6: cross-harness pick on an empty chat (switchRoute) refuses when chief is lost mid-switch.
+  await rt.setChief('a')
+  gamma.model = 'deepseek/v3'
+  gamma.appliedModel = 'deepseek/v3'
+  await rt.save()
+  const origListProviders = ctx.llm.listProviders
+  const origListModels = ctx.llm.listModels
+  ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'acp-codex', name: 'Codex' }]
+  ctx.llm.listModels = async (provider) => provider === 'acp-codex' ? [{ id: 'gpt-5.5' }] : [{ id: 'v3' }, { id: 'v4' }]
+  rt.dropCatalog?.()
+  selectedRoutes.length = 0
+  ctx.sessionController.selectModel = async (opts) => {
+    selectedRoutes.push(`${opts.provider}/${opts.model}`)
+    if (opts.sessionId === 'c' && opts.provider === 'acp-codex' && rt.chiefOf() === 'a') await rt.setChief('b')
+    return origSelect.call(ctx.sessionController, opts)
+  }
+  try {
+    await assert.rejects(
+      rt.updateBot('c', { model: 'acp-codex/gpt-5.5' }, 'a'),
+      /chief of staff can change another Bot/,
+    )
+    assert.equal(gamma.model, 'deepseek/v3')
+    assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+    assert.deepEqual(selectedRoutes, ['acp-codex/gpt-5.5', 'deepseek/v3'])
+  } finally {
+    ctx.llm.listProviders = origListProviders
+    ctx.llm.listModels = origListModels
+    rt.dropCatalog?.()
+  }
 })

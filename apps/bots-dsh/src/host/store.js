@@ -1408,7 +1408,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     } })
   }
 
-  const save = ({ required = false, durable = false, fenceUnconfirmed = false, copy, enableNativeTools, nativeToolsAgent } = {}) => {
+  const save = ({ required = false, durable = false, fenceUnconfirmed = false, copy, enableNativeTools, nativeToolsAgent, beforeWrite, botDraft, afterWrite } = {}) => {
     if (copy !== undefined) return rt.saveCopy(copy.change, { durable, ...copy })
     const admitted = durable ? rt.teamGeneration() : undefined
     if (stopped) return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
@@ -1416,9 +1416,23 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
     if (missingTeamHeld() || !writable()) return required ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    let nextRevision
     return writeSnapshot(() => {
+      beforeWrite?.()
       refreshShellHolds(state.bots)
       rt.sweepAuto?.()
+      if (botDraft !== undefined) {
+        const draft = botDraft(state)
+        if (!draft?.id || own(state.bots, draft.id) === undefined) throw refusal('The Bot team changed. Try again.')
+        nextRevision = Math.max(state.revision, lastWrittenRevision) + 1
+        return {
+          ...state,
+          revision: nextRevision,
+          autoStamp: nextRevision,
+          exchanges: state.exchanges.slice(-MAX_EXCHANGES),
+          bots: { ...state.bots, [draft.id]: draft },
+        }
+      }
       state.revision += 1
       state.autoStamp = state.revision
       state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
@@ -1432,7 +1446,16 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       const enabled = { ...bot, nativeTools: true, nativeToolsAgent }
       delete enabled.nativeToolsKept
       return { ...state, bots: { ...state.bots, [bot.id]: enabled } }
-    }, { required, durable, admitted, fenceUnconfirmed })
+    }, {
+      required, durable, admitted, fenceUnconfirmed,
+      ...(beforeWrite === undefined ? {} : { beforeCommit: beforeWrite }),
+      ...(botDraft === undefined && afterWrite === undefined ? {} : {
+        afterWrite: () => {
+          if (nextRevision !== undefined && nextRevision > state.revision) state.revision = state.autoStamp = nextRevision
+          afterWrite?.()
+        },
+      }),
+    })
   }
 
   let warnedCredentialSave = false

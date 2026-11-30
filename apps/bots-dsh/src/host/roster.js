@@ -1285,8 +1285,13 @@ export function install(rt) {
           throw refusal(`${bot.name} changes agent in a step of its own, so change only its model in this step.`)
         }
       }
+      assertActor()
       commit(modelRef)
-      await rt.switchRoute(bot.id, modelRef, patch.effort, { entry, stopReply })
+      await rt.switchRoute(bot.id, modelRef, patch.effort, {
+        entry,
+        stopReply,
+        ...(actorId !== undefined ? { checkActor: assertActor } : {}),
+      })
       return bot
     }
     // Deny-list validation can open the Session; only do it after crossing eligibility.
@@ -1345,6 +1350,12 @@ export function install(rt) {
     const modelChanged = patch.model !== undefined || patch.effort !== undefined || patch.speed !== undefined
     const modelBefore = modelChanged ? modelFields(bot) : undefined
     const blockedBefore = modelChanged ? bot.blocked : undefined
+    const switchState = { clearedBlocked: false, movedSessions: new Map() }
+    const restoreBlocked = (target) => {
+      if (switchState.clearedBlocked && blockedBefore !== undefined && target.blocked === undefined) {
+        target.blocked = blockedBefore
+      }
+    }
     if (modelEntry !== undefined) {
       if (!autoCleared) commit(modelRef)
       if (rt.botOf(id) !== bot || !ownsModelFields(bot, beforeClear)) {
@@ -1368,11 +1379,11 @@ export function install(rt) {
         assertActor()
         checkSolverChange()
       }
-      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkBeforeSwitch, actorId !== undefined)
+      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkBeforeSwitch, actorId !== undefined, switchState)
       try {
         assertActor()
       } catch (error) {
-        if (modelChanged) await restoreModel(bot, modelBefore, blockedBefore)
+        if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions)
         throw error
       }
       denyBefore = bot.denyTools
@@ -1382,7 +1393,7 @@ export function install(rt) {
         try {
           rt.assertOwnToolsDeny?.(bot, { next: denyTools, self: modelChanged })
         } catch (error) {
-          if (modelChanged) await restoreModel(bot, modelBefore, blockedBefore)
+          if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions)
           throw error
         }
         putDeny(denyTools)
@@ -1432,7 +1443,7 @@ export function install(rt) {
         const ours = stillOurs()
         const later = ours && addsAcpToolDeny(bot.denyTools, denyBefore)
         if (ours && !later) putDeny(denyBefore)
-        if (modelChanged) await restoreModel(bot, modelBefore, blockedBefore)
+        if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions)
         if (later && stillOurs()) {
           try {
             rt.assertOwnToolsDeny?.(bot, { next: denyBefore, self: modelChanged })
@@ -1588,33 +1599,46 @@ export function install(rt) {
     }
   }
 
+  async function restoreSessions(bot, before, movedSessions) {
+    if (before.model !== undefined) {
+      await rt.applyModel(bot, { force: true })
+      return
+    }
+    if (!movedSessions || movedSessions.size === 0) return
+    for (const [sessionId, prior] of movedSessions) {
+      if (prior?.provider && prior?.model) await rt.selectSessionModel?.(sessionId, prior)
+    }
+  }
+
   // An accepted switch undone because the rest of its update was refused: the old fields back,
   // and the old selection on the Bot's Sessions again (applyModel saves the record it restores).
-  async function restoreModel(bot, before, blockedBefore) {
+  async function restoreModel(bot, before, restoreBlocked, movedSessions) {
     return whilePicking(bot, async () => {
       putModelFields(bot, before)
-      if (blockedBefore !== undefined) bot.blocked = blockedBefore
-      else delete bot.blocked
+      restoreBlocked?.(bot)
       try {
-        await rt.applyModel(bot, { force: true })
+        await restoreSessions(bot, before, movedSessions)
       } catch (error) {
         rt.warn('ds-bot: the model of %s was not selected again: %s',
           bot.name, error?.message ?? error)
       }
       putModelFields(bot, before)
-      if (blockedBefore !== undefined) bot.blocked = blockedBefore
-      else delete bot.blocked
+      restoreBlocked?.(bot)
+      if (before.model === undefined) await rt.save().catch(() => {})
     })
   }
 
-  async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false) {
+  async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: false, movedSessions: new Map() }) {
     const before = modelFields(bot)
     const blockedBefore = bot.blocked
     const choose = (target = bot, note = true) => {
       if (patch.model !== undefined) {
         if (note) rt.noteModelChoice?.(target, modelRef ?? undefined)
         // A failure that blocked the Bot was its old model's (turns.js).
-        if ((modelRef ?? undefined) !== target.model) delete target.blocked
+        if ((modelRef ?? undefined) !== target.model) {
+          if (note && Object.hasOwn(target, 'blocked')) switchState.clearedBlocked = true
+          delete target.blocked
+        }
         if ((modelRef ?? undefined) !== target.model && patch.speed === undefined) delete target.speed
         if (modelRef === null) delete target.model
         else target.model = modelRef
@@ -1678,28 +1702,39 @@ export function install(rt) {
         await rt.applyModel(bot, {
           force: true,
           requireReadable: true,
-          ...(deferCommit ? { preview, commit } : {}),
+          ...(deferCommit ? { preview, applyDraft: draft => choose(draft, false), commit } : {}),
           checkChoice: checkSolverChange,
-          selected: () => { sessionChanged = true },
+          selected: (info) => {
+            sessionChanged = true
+            if (info?.sessionId && !switchState.movedSessions.has(info.sessionId)) {
+              switchState.movedSessions.set(info.sessionId, info.prior)
+            }
+          },
         })
         if (deferCommit && !committed) {
           checkSolverChange()
           commit()
         }
       } catch (error) {
-        putModelFields(bot, before)
-        if (blockedBefore !== undefined) bot.blocked = blockedBefore
-        else delete bot.blocked
+        if (committed) {
+          putModelFields(bot, before)
+          if (switchState.clearedBlocked && blockedBefore !== undefined && bot.blocked === undefined) {
+            bot.blocked = blockedBefore
+          }
+        }
         if (sessionChanged) {
           try {
-            await rt.applyModel(bot, { force: true })
+            await restoreSessions(bot, before, switchState.movedSessions)
           } catch (restoreError) {
             rt.warn('ds-bot: the model of %s was not selected again: %s',
               bot.name, restoreError?.message ?? restoreError)
           }
-          putModelFields(bot, before)
-          if (blockedBefore !== undefined) bot.blocked = blockedBefore
-          else delete bot.blocked
+          if (committed) {
+            putModelFields(bot, before)
+            if (switchState.clearedBlocked && blockedBefore !== undefined && bot.blocked === undefined) {
+              bot.blocked = blockedBefore
+            }
+          }
         }
         rt.warn('ds-bot: the model of %s was not changed: %s', bot.name, error?.message ?? error)
         if (typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error

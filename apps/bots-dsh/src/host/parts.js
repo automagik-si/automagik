@@ -4109,13 +4109,13 @@ export function install(rt) {
 
   // A held route is never asked to generate a handoff. Keep the hold published until
   // the replacement state is on disk, and retain the earlier parts for reading.
-  function leaveShellHold(bot, model, effort, entry) {
+  function leaveShellHold(bot, model, effort, entry, checkActor) {
     return withGrantHold(rt, { botId: bot.id },
       () => [...grantModelFields(bot), bot.shellHeld, rt.chatOf(bot.id)],
-      () => leaveShellHoldHeld(bot, model, effort, entry))
+      () => leaveShellHoldHeld(bot, model, effort, entry, checkActor))
   }
 
-  async function leaveShellHoldHeld(bot, model, effort, entry = 'switch-route') {
+  async function leaveShellHoldHeld(bot, model, effort, entry = 'switch-route', checkActor) {
     const leave = rt.enterOwnership?.() ?? (() => {})
     try {
       if (rt.pickingModel?.(bot.id)) throw refused('busy', `${bot.name} is already changing models.`)
@@ -4127,6 +4127,7 @@ export function install(rt) {
         const pinned = bot.sessionPinned === true
         const { shellHeld, model: previousModel, appliedModel: previousApplied, workDir } = bot
         const check = () => {
+          checkActor?.()
           if (rt.botOf(bot.id) !== bot || bot.shellHeld !== shellHeld || bot.shell !== false || rt.chatOf(bot.id) !== oldId
             || bot.model !== previousModel || bot.appliedModel !== previousApplied || bot.workDir !== workDir || (bot.sessionPinned === true) !== pinned
             || rt.chatOwners.get(oldId) !== bot.id || rt.groupOwners.has(oldId) || rt.taskOwners.has(oldId) || readOnly()) {
@@ -4299,13 +4300,14 @@ export function install(rt) {
 
   // `stopReply`: the person agreed to stop the reply running in the chat (the selector's
   // question); without it a running reply refuses the crossing with reason 'reply-running'.
-  async function switchRouteHeld(botId, model, effort, { entry = 'switch-route', stopReply = false } = {}) {
+  async function switchRouteHeld(botId, model, effort, { entry = 'switch-route', stopReply = false, checkActor } = {}) {
     const bot = rt.botOf(botId)
     if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
     if (readOnly()) throw Object.assign(new Error(rt.readOnly()), { code: 'bot/read-only' })
+    checkActor?.()
     if (bot.shellHeld !== undefined) {
       if (commandCapableAgent(model)) throw refused('shell', shellHoldText(bot))
-      return leaveShellHold(bot, model, effort, entry)
+      return leaveShellHold(bot, model, effort, entry, checkActor)
     }
     const current = bot.model ?? bot.appliedModel
     const note = routeAttempt(bot, current, model, entry)
@@ -4372,6 +4374,7 @@ export function install(rt) {
       throw refused('refused', `${bot.name}'s conversation is run by a host that cannot move it.`)
     }
     const checkCurrent = () => {
+      checkActor?.()
       if (bot.sessionPinned === true) refusePinned()
       checkShell(target)
       checkOwnTools(target)
@@ -4450,7 +4453,7 @@ export function install(rt) {
     }
     await rt.assertReadableRoute?.(bot, target)
     checkCurrent()
-    await rt.clearAuto?.(bot)
+    await rt.clearAuto?.(bot, checkActor ? checkCurrent : undefined)
     checkCurrent()
     const previous = { model: bot.model, effort: bot.effort, appliedModel: bot.appliedModel, appliedEffort: bot.appliedEffort, previousModel: bot.previousModel, shellHeld: bot.shellHeld }
     const restore = () => {
@@ -4461,27 +4464,72 @@ export function install(rt) {
       if (previous.shellHeld === undefined) delete bot.shellHeld
       else bot.shellHeld = previous.shellHeld
     }
-    const putRoute = () => {
-      bot.model = target
-      if (effortId === null) delete bot.effort
-      else if (effortId !== undefined) bot.effort = effortId
+    const putRoute = (targetBot = bot, noteChoice = true) => {
+      if (noteChoice) rt.noteModelChoice?.(targetBot, target)
+      targetBot.model = target
+      if (effortId === null) delete targetBot.effort
+      else if (effortId !== undefined) targetBot.effort = effortId
       // A route change to a model that uses DSH's tools lifts a load-time shell hold.
-      if (bot.shellHeld !== undefined && (bot.shell === true || !commandCapableAgent(target))) delete bot.shellHeld
+      if (targetBot.shellHeld !== undefined && (targetBot.shell === true || !commandCapableAgent(target))) delete targetBot.shellHeld
     }
-    rt.noteModelChoice?.(bot, target)
+    let committedByApply = false
     const takeRoute = async () => {
-      putRoute()
+      if (!checkActor) {
+        putRoute()
+        try {
+          await rt.applyModel(bot, { force: true, requireReadable: true })
+        } catch (error) {
+          restore()
+          note('rolled back', 'in-place selection failed')
+          throw error
+        }
+        return
+      }
+      checkCurrent()
+      const preview = { ...bot }
+      putRoute(preview, false)
+      const movedSessions = new Map()
+      const commit = () => {
+        if (committedByApply) return
+        committedByApply = true
+        putRoute(bot, true)
+      }
       try {
-        await rt.applyModel(bot, { force: true, requireReadable: true })
+        await rt.applyModel(bot, {
+          force: true,
+          requireReadable: true,
+          preview,
+          applyDraft: draft => putRoute(draft, false),
+          commit,
+          checkChoice: checkCurrent,
+          selected: (info) => {
+            if (info?.sessionId && !movedSessions.has(info.sessionId)) movedSessions.set(info.sessionId, info.prior)
+          },
+        })
+        if (!committedByApply) {
+          checkCurrent()
+          commit()
+          await rt.save({ required: true, beforeWrite: checkCurrent })
+        }
       } catch (error) {
-        restore()
+        if (committedByApply) restore()
+        if (movedSessions.size > 0) {
+          if (previous.model !== undefined) {
+            await rt.applyModel(bot, { force: true }).catch(() => {})
+          } else {
+            for (const [movedId, prior] of movedSessions) {
+              if (prior?.provider && prior?.model) await rt.selectSessionModel?.(movedId, prior).catch(() => {})
+            }
+          }
+          if (committedByApply) restore()
+        }
         note('rolled back', 'in-place selection failed')
         throw error
       }
     }
     if (rt.whilePicking) await rt.whilePicking(bot, takeRoute)
     else await takeRoute()
-    await rt.save()
+    if (!checkActor) await rt.save()
     note('completed', 'conversation had no exchange to hand off')
     // A group conversation with history that the change in place left on its route follows
     // with a switch of its own.
