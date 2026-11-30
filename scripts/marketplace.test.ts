@@ -114,6 +114,15 @@ describe('market index', () => {
     expect(checkIndex(pinned, repoDir)).toEqual([]);
   });
 
+  test('a release lists a plugin still under the old name (automagik-dev) under this one', () => {
+    // locale-pt-br-dsh and acp-dsh kept automagik-dev from release to release (automagik-si/dsh-marketplace#15).
+    const old = { type: 'git', url: LEGACY_REPO_URL, commit: head, path: 'apps/bots-dsh' };
+    const pinned = pinIndex(indexWith(old), repoDir, 'HEAD');
+    const [latest, ...rest] = pinned.plugins.find((plugin) => plugin.name === team.name).versions;
+    expect(latest.source).toEqual({ type: 'git', url: REPO_URL, commit: head, path: 'apps/bots-dsh' });
+    expect(rest).toEqual([]);
+  });
+
   test('a vetted fork passes at its commit, proven by dsh-marketplace', () => {
     expect(checkIndex(indexWith({ type: 'git', url: VETTED[0], commit: 'a'.repeat(40) }, '1.0.0'), repoDir)).toEqual([]);
   });
