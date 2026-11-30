@@ -636,11 +636,12 @@ test('memory-history lists a Bot\'s own and team changes, newest first', async (
 })
 
 test('memory-history reads a private Bot\'s own log beside the shared one', async (t) => {
-  const { tool, call, stop, home } = start()
-  t.after(() => stop())
-  const team = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-'))
+  const team = structuredClone(TEAM)
   team.bots.b2.private = true
   writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+  const { tool, call, stop } = start({ home })
+  t.after(() => stop())
   await tool('remember', { text: 'A private fact' }, 'b2')
   await tool('remember', { text: 'Team drinks tea', scope: 'team', always: true }, 'm1')
   const page = await call('memory-history', { botId: 'b2' })
