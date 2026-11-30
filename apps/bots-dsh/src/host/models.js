@@ -1136,15 +1136,19 @@ export function install(rt) {
       return staying.size > 0 ? undefined : ref
     }
     commit?.()
-    confirmOptimistic?.()
     if (staying.size > 0 && staying.has(chat)) {
+      confirmOptimistic?.({ clearApplied: true })
       if (bot.appliedModel === undefined || bot.appliedModel === ref) return undefined
       delete bot.appliedModel
       delete bot.appliedEffort
       await rt.save()
       return undefined
     }
-    if (!ownChanged) return ref
+    if (!ownChanged) {
+      confirmOptimistic?.()
+      return ref
+    }
+    confirmOptimistic?.({ appliedModel: ref, appliedEffort: effort })
     bot.appliedModel = ref
     if (effort === undefined) delete bot.appliedEffort
     else bot.appliedEffort = effort

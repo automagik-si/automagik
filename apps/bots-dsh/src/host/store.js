@@ -1355,6 +1355,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       }
       return writeSnapshot(() => {
         const copy = credentials.clone(state)
+        copy.bots = overlayOptimisticBots(copy.bots)
         change(copy)
         refreshShellHolds(copy.bots, { log: false })
         revision = state.revision + 1
@@ -1427,6 +1428,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       if (copy.revision <= lastWrittenRevision || copy.revision < state.revision) {
         copy.revision = copy.autoStamp = Math.max(state.revision, lastWrittenRevision) + 1
       }
+      copy.bots = overlayOptimisticBots(copy.bots)
       return copy
     }, { required: true, durable, admitted, copyActivationEpoch, epoch: lockEpoch, afterWrite: () => {
       if (copy.revision > state.revision) state.revision = state.autoStamp = copy.revision

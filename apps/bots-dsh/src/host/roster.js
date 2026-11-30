@@ -1741,6 +1741,10 @@ export function install(rt) {
     if (entry === undefined) return undefined
     const copy = { ...bot }
     putModelFields(copy, entry.before)
+    if (Object.hasOwn(entry.before, 'shellHeld')) {
+      if (entry.before.shellHeld === undefined) delete copy.shellHeld
+      else copy.shellHeld = entry.before.shellHeld
+    }
     if (entry.clearedBlocked !== undefined
       && entry.clearedBlockedToken !== undefined
       && blockedWrites.get(botId) === entry.clearedBlockedToken
@@ -1748,6 +1752,53 @@ export function install(rt) {
       copy.blocked = entry.clearedBlocked
     }
     return copy
+  }
+  const trackOptimisticModel = (botId, before, applyNext, clearedBlocked, clearedBlockedToken) => {
+    const existing = optimisticModels.get(botId)
+    if (existing !== undefined) {
+      existing.count += 1
+    } else {
+      optimisticModels.set(botId, {
+        before: { ...before },
+        clearedBlocked,
+        clearedBlockedToken,
+        count: 1,
+      })
+    }
+    let active = true
+    let confirmed = false
+    const end = (didConfirm, applied) => {
+      if (!active) return
+      active = false
+      if (didConfirm) confirmed = true
+      const entry = optimisticModels.get(botId)
+      if (entry === undefined) return
+      entry.count -= 1
+      if (entry.count <= 0) {
+        optimisticModels.delete(botId)
+      } else if (didConfirm) {
+        const nextBefore = { ...entry.before }
+        applyNext?.(nextBefore)
+        if (applied?.clearApplied) {
+          delete nextBefore.appliedModel
+          delete nextBefore.appliedEffort
+        } else if (applied?.appliedModel !== undefined) {
+          nextBefore.appliedModel = applied.appliedModel
+          if (applied.appliedEffort === undefined) delete nextBefore.appliedEffort
+          else nextBefore.appliedEffort = applied.appliedEffort
+        }
+        entry.before = nextBefore
+        if (entry.clearedBlocked !== undefined && nextBefore.blocked === undefined) {
+          entry.clearedBlocked = undefined
+        }
+      }
+    }
+    return {
+      confirm: applied => end(true, applied),
+      cancel: () => end(false),
+      baseline: () => optimisticModels.get(botId)?.before ?? before,
+      wasConfirmed: () => confirmed,
+    }
   }
   const renameChains = new Map()
   function withBotRename(botId, run) {
@@ -1828,7 +1879,7 @@ export function install(rt) {
   }
 
   async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, movedSessions: new Map() }) {
-    const before = modelFields(bot)
+    const before = optimisticModels.has(bot.id) ? { ...optimisticModels.get(bot.id).before } : modelFields(bot)
     const blockedBefore = bot.blocked
     const choose = (target = bot, note = true, meta) => {
       if (patch.model !== undefined) {
@@ -1911,53 +1962,20 @@ export function install(rt) {
           throw refusal('The Bot changed during model selection.')
         }
       }
-      let optimisticActive = false
-      let optimisticConfirmed = false
-      const startOptimistic = () => {
-        const existing = optimisticModels.get(bot.id)
-        if (existing !== undefined) {
-          existing.count += 1
-        } else {
-          optimisticModels.set(bot.id, {
-            before,
-            clearedBlocked: switchState.clearedBlocked,
-            clearedBlockedToken: switchState.clearedBlockedToken,
-            count: 1,
-          })
-        }
-        optimisticActive = true
-      }
-      const endOptimistic = (confirmed = false) => {
-        if (!optimisticActive) return
-        optimisticActive = false
-        if (confirmed) optimisticConfirmed = true
-        const entry = optimisticModels.get(bot.id)
-        if (entry === undefined) return
-        entry.count -= 1
-        if (entry.count <= 0) {
-          optimisticModels.delete(bot.id)
-        } else if (confirmed) {
-          const nextBefore = { ...entry.before }
-          choose(nextBefore, false)
-          entry.before = nextBefore
-          if (entry.clearedBlocked !== undefined && nextBefore.blocked === undefined) {
-            entry.clearedBlocked = undefined
-          }
-        }
-      }
+      let opt
       if (deferCommit) {
         preview = { ...bot }
         choose(preview, false)
       } else {
         commit()
-        startOptimistic()
+        opt = trackOptimisticModel(bot.id, before, target => choose(target, false), switchState.clearedBlocked, switchState.clearedBlockedToken)
       }
       let sessionChanged = false
       try {
         await rt.applyModel(bot, {
           force: true,
           requireReadable: true,
-          ...(deferCommit ? { preview, applyDraft: draft => choose(draft, false), commit } : { confirmOptimistic: () => endOptimistic(true) }),
+          ...(deferCommit ? { preview, applyDraft: draft => choose(draft, false), commit } : { confirmOptimistic: applied => opt?.confirm(applied) }),
           checkChoice: checkSelection,
           selected: (info) => {
             sessionChanged = true
@@ -1966,7 +1984,7 @@ export function install(rt) {
             }
           },
         })
-        endOptimistic(true)
+        opt?.confirm()
         if (deferCommit && !committed) {
           let draftedPrevious
           await rt.save({
@@ -1985,33 +2003,34 @@ export function install(rt) {
           })
         }
       } catch (error) {
+        const rollbackBefore = opt?.baseline() ?? before
         const expectedToken = committed ? switchState.modelWriteToken : modelWriteBefore
         const ownsWrite = expectedToken === undefined || modelWriteOf(bot.id) === expectedToken
         let restoreToken
         if (committed && ownsWrite) {
-          restoreModelFields(bot, before)
+          restoreModelFields(bot, rollbackBefore)
           restoreToken = bumpModelWrite(bot.id)
           switchState.restoreBlocked?.(bot)
         }
-        endOptimistic(false)
+        opt?.cancel()
         if (sessionChanged) {
           try {
-            await restoreSessions(bot, before, switchState.movedSessions, ownsWrite)
+            await restoreSessions(bot, rollbackBefore, switchState.movedSessions, ownsWrite)
           } catch (restoreError) {
             rt.warn('ds-bot: the model of %s was not selected again: %s',
               bot.name, restoreError?.message ?? restoreError)
           }
-          if (committed && ownsWrite && modelWriteOf(bot.id) === restoreToken) restoreModelFields(bot, before)
+          if (committed && ownsWrite && modelWriteOf(bot.id) === restoreToken) restoreModelFields(bot, rollbackBefore)
         }
-        if (committed && (deferCommit || sessionChanged || optimisticConfirmed) && ownsWrite && modelWriteOf(bot.id) === restoreToken) await rt.save().catch(() => {})
+        if (committed && (deferCommit || sessionChanged || opt?.wasConfirmed()) && ownsWrite && modelWriteOf(bot.id) === restoreToken) await rt.save().catch(() => {})
         rt.warn('ds-bot: the model of %s was not changed: %s', bot.name, error?.message ?? error)
         if (typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
         const wanted = patch.model !== undefined ? modelRef ?? 'no model'
           : patch.effort === undefined ? 'this speed' : 'this thinking level'
         throw refusal(`${bot.name} could not switch to ${wanted}. `
-          + `It stays on ${before.model ?? 'its current model'}.`, { cause: error })
+          + `It stays on ${rollbackBefore.model ?? 'its current model'}.`, { cause: error })
       } finally {
-        endOptimistic(false)
+        opt?.cancel()
       }
     })
   }
@@ -2900,7 +2919,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    pickingModel: id => picking.has(id), settlingModel: id => settling.get(id) ?? 0, whilePicking, withModelChange, withLookHold, bumpBlockedWrite, notifyUnblockBots, bumpModelWrite, modelWriteOf, optimisticModelOf,
+    pickingModel: id => picking.has(id), settlingModel: id => settling.get(id) ?? 0, whilePicking, withModelChange, withLookHold, bumpBlockedWrite, notifyUnblockBots, bumpModelWrite, modelWriteOf, optimisticModelOf, trackOptimisticModel,
     botNameRefusal: (id, name) => {
       const bot = rt.botOf(id)
       return bot === undefined ? 'Unknown Bot' : nameRefusal(bot, String(name).trim().slice(0, 40))

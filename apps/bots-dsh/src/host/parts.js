@@ -4459,14 +4459,17 @@ export function install(rt) {
     checkCurrent()
     await rt.clearAuto?.(bot, checkActor ? checkCurrent : undefined)
     checkCurrent()
-    const priorFields = { model: bot.model, effort: bot.effort, appliedModel: bot.appliedModel, appliedEffort: bot.appliedEffort, previousModel: bot.previousModel, shellHeld: bot.shellHeld }
-    const restore = () => {
+    const committedBot = rt.optimisticModelOf?.(bot.id, bot) ?? bot
+    const priorFields = { model: committedBot.model, effort: committedBot.effort, appliedModel: committedBot.appliedModel, appliedEffort: committedBot.appliedEffort, previousModel: committedBot.previousModel, shellHeld: committedBot.shellHeld }
+    const restore = (fields = priorFields) => {
       for (const key of ['model', 'effort', 'appliedModel', 'appliedEffort', 'previousModel']) {
-        if (priorFields[key] === undefined) delete bot[key]
-        else bot[key] = priorFields[key]
+        if (fields[key] === undefined) delete bot[key]
+        else bot[key] = fields[key]
       }
-      if (priorFields.shellHeld === undefined) delete bot.shellHeld
-      else bot.shellHeld = priorFields.shellHeld
+      if (Object.hasOwn(fields, 'shellHeld')) {
+        if (fields.shellHeld === undefined) delete bot.shellHeld
+        else bot.shellHeld = fields.shellHeld
+      }
       if (bot.model !== undefined && rt.answeredModelOf?.(bot.id) === bot.model) {
         bot.previousModel = bot.model
       }
@@ -4488,13 +4491,23 @@ export function install(rt) {
     let myModelWriteToken
     const takeRoute = async () => {
       if (!checkActor) {
-        putRoute()
+        const token = putRoute()
+        const opt = rt.trackOptimisticModel?.(bot.id, priorFields, targetBot => putRoute(targetBot, false))
         try {
-          await rt.applyModel(bot, { force: true, requireReadable: true })
+          await rt.applyModel(bot, { force: true, requireReadable: true, confirmOptimistic: applied => opt?.confirm(applied) })
+          opt?.confirm()
         } catch (error) {
-          restore()
+          const rollbackFields = opt?.baseline() ?? priorFields
+          const ownsWrite = token === undefined || rt.modelWriteOf?.(bot.id) === token
+          if (ownsWrite) {
+            restore(rollbackFields)
+            rt.bumpModelWrite?.(bot.id)
+          }
+          opt?.cancel()
           note('rolled back', 'in-place selection failed')
           throw error
+        } finally {
+          opt?.cancel()
         }
         return
       }

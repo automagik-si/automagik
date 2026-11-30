@@ -172,7 +172,8 @@ export function install(rt) {
                 }
                 beforePrevious = current.previousModel
                 drafted = true
-                return { ...current, previousModel: ref }
+                const base = rt.optimisticModelOf?.(botId, current) ?? current
+                return { ...base, previousModel: ref }
               },
               afterWrite: () => {
                 const current = rt.botOf(botId)

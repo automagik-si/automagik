@@ -1375,20 +1375,24 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
     }
 
     // Part 4c: While an optimistic owner model pick is awaiting selectModel, live memory shows the
-    // optimistic model for the UI, but a concurrent ordinary rt.save() encodes the last committed model
-    // so a rejected pick never survives on disk.
+    // optimistic model for the UI, but concurrent saves (rt.save AND saveCopy via setChief) encode
+    // the last committed model; two overlapping failing owner picks never resurrect the first pick;
+    // and empty-chat owner route switches apply the same overlay.
+    await rt.setChief('a')
     gamma.model = 'deepseek/v3'
     gamma.appliedModel = 'deepseek/v3'
     gamma.previousModel = 'deepseek/v3'
     await rt.save()
-    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }]
+    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
     rt.dropCatalog?.()
     ctx.sessionController.selectModel = async (opts) => {
       if (opts.model === 'v4') {
         assert.equal(gamma.model, 'deepseek/v4')
         await rt.save()
         assert.equal(f.saved().bots.c.model, 'deepseek/v3')
-        throw new Error('owner pick rejected after concurrent save')
+        await rt.setChief('b')
+        assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+        throw new Error('owner pick rejected after concurrent save and saveCopy')
       }
       return origSelect.call(ctx.sessionController, opts)
     }
@@ -1398,6 +1402,85 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       assert.equal(f.saved().bots.c.model, 'deepseek/v3')
     } finally {
       ctx.sessionController.selectModel = origSelect
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+
+    // Two overlapping failing owner picks (v3 -> v4, then v4 -> v5) both refuse and restore v3 (never v4).
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v3'
+    await rt.save()
+    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
+    rt.dropCatalog?.()
+    let v4Entered
+    const waitV4 = new Promise(resolve => { v4Entered = resolve })
+    let releaseV4
+    const gateV4 = new Promise(resolve => { releaseV4 = resolve })
+    const origApplyModel = rt.applyModel
+    let applyCalls = 0
+    rt.applyModel = async (targetBot, opts) => {
+      applyCalls += 1
+      if (applyCalls === 2) {
+        assert.equal(gamma.model, 'deepseek/v5')
+        releaseV4()
+      }
+      return origApplyModel(targetBot, opts)
+    }
+    ctx.sessionController.selectModel = async (opts) => {
+      if (opts.model === 'v4') {
+        v4Entered()
+        await gateV4
+        throw new Error('v4 refused')
+      }
+      if (opts.model === 'v5') {
+        throw new Error('v5 refused')
+      }
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    try {
+      const p4 = rt.updateBot('c', { model: 'deepseek/v4' })
+      p4.catch(() => {})
+      await waitV4
+      const p5 = rt.updateBot('c', { model: 'deepseek/v5' })
+      p5.catch(() => {})
+      await assert.rejects(p4, /could not switch/)
+      await assert.rejects(p5, /could not switch/)
+      await rt.save()
+      assert.equal(gamma.model, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+    } finally {
+      releaseV4?.()
+      rt.applyModel = origApplyModel
+      ctx.sessionController.selectModel = origSelect
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+
+    // Empty-chat owner route switch also masks uncommitted model on concurrent saves.
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v3'
+    await rt.save()
+    const origProviders = ctx.llm.listProviders
+    ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'acp-codex', name: 'Codex' }]
+    ctx.llm.listModels = async provider => (provider === 'acp-codex' ? [{ id: 'default' }] : [{ id: 'v3' }, { id: 'v4' }])
+    rt.dropCatalog?.()
+    ctx.sessionController.selectModel = async (opts) => {
+      if (opts.provider === 'acp-codex') {
+        await rt.save()
+        assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+        throw new Error('empty-chat route refused')
+      }
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    try {
+      await assert.rejects(rt.switchRoute('c', 'acp-codex/default'), /empty-chat route refused/)
+      assert.equal(gamma.model, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+    } finally {
+      ctx.sessionController.selectModel = origSelect
+      ctx.llm.listProviders = origProviders
       ctx.llm.listModels = origListModels
       rt.dropCatalog?.()
     }
