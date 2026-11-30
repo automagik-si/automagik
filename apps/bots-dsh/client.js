@@ -3335,13 +3335,13 @@ var ZH2 = {
   "{count} tokens": "{count} Token",
   "{tokens} tokens · {calls} calls": "{tokens} Token · {calls} 次调用",
   "{tokens} tokens · 1 call": "{tokens} Token · 1 次调用",
-  "{tokens} tokens · {calls} calls, {unreported} without token counts": "{tokens} Token · {calls} 次调用，其中 {unreported} 次未报告 Token",
-  "{tokens} tokens · 1 call, without token counts": "{tokens} Token · 1 次调用，未报告 Token",
+  "1 prompt without token counts": "1 次提示未报告 Token",
+  "{count} prompts without token counts": "{count} 次提示未报告 Token",
   "Tokens not reported · {calls} calls": "未报告 Token · {calls} 次调用",
   "Tokens not reported · 1 call": "未报告 Token · 1 次调用",
   "Not reported": "未报告",
-  "1 attempt has no token counts; its tokens are not in these totals.": "有 1 次尝试没有 Token 计数，其 Token 未计入这些总数。",
-  "{count} attempts have no token counts; their tokens are not in these totals.": "有 {count} 次尝试没有 Token 计数，其 Token 未计入这些总数。",
+  "1 prompt has no token counts; its tokens are not in these totals.": "有 1 次提示没有 Token 计数，其 Token 未计入这些总数。",
+  "{count} prompts have no token counts; their tokens are not in these totals.": "有 {count} 次提示没有 Token 计数，其 Token 未计入这些总数。",
   "Active on 1 day in the last year": "近一年有 1 天在用",
   "Active on {count} days in the last year": "近一年有 {count} 天在用",
   Light: "少",
@@ -38112,6 +38112,7 @@ var MODEL = 2;
 var KIND = 3;
 var CALLS = 8;
 var UNREPORTED = 9;
+var PARTS = 10;
 var HOUR_MS = 36e5;
 var DAY_MS = 864e5;
 var RANGES = [
@@ -38177,14 +38178,17 @@ function bucketsOf(range, now) {
 }
 var tokensOf = (row2) => row2[4] + row2[5] + row2[6] + row2[7];
 var unreportedOf = (row2) => row2[UNREPORTED] ?? 0;
-var tokensUnreported = (sum) => sum.unreported > 0 && sum.unreported >= sum.calls && sum.total === 0;
-var blank2 = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, unreported: 0, total: 0 });
+var partsOf = (row2) => row2[PARTS] ?? 0;
+var tokensUnreported = (sum) => sum.unreported > 0 && sum.unreported >= sum.calls + (sum.parts ?? 0) && sum.total === 0;
+var counted = (sum) => sum.calls > 0 || sum.total > 0 || (sum.parts ?? 0) > 0;
+var blank2 = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, unreported: 0, parts: 0, total: 0 });
 function addRow(sum, row2) {
   sum.input += row2[4] + row2[6];
   sum.cacheRead += row2[5];
   sum.output += row2[7];
   sum.calls += row2[CALLS];
   sum.unreported += unreportedOf(row2);
+  sum.parts += partsOf(row2);
   sum.total += tokensOf(row2);
   return sum;
 }
@@ -38251,7 +38255,7 @@ var RING = 2 * Math.PI * RING_R;
 var rangeLabel = (id) => ({ "24h": t("24 hours"), "7d": t("7 days"), "30d": t("30 days"), "12w": t("12 weeks"), "12m": t("12 months") })[id];
 var unitLabel = (unit) => ({ hour: t("Per hour"), day: t("Per day"), week: t("Per week"), month: t("Per month") })[unit];
 var MODEL_INKS = ["deepseek", "tangerine", "green", "violet", "sky", "rose", "yellow", "cyan", "magenta", "brown"];
-var PARTS = [["output", 1], ["input", 0.6], ["cacheRead", 0.32]];
+var PARTS2 = [["output", 1], ["input", 0.6], ["cacheRead", 0.32]];
 var partLabel = (part) => ({ output: t("Output"), input: t("Input"), cacheRead: t("Cache hit") })[part];
 var soften = (paint, strength = 1) => {
   const mix = (color) => `color-mix(in srgb, ${color} ${Math.round(88 * strength)}%, var(--bt-card))`;
@@ -38371,8 +38375,10 @@ ${names}`, { box: boxRef });
     options.map(([id, text2, icon3]) => (0, import_react87.createElement)("button", { key: id, type: "button", "aria-pressed": value === id, onClick: () => onChange(id) }, icon3 ? (0, import_react87.createElement)(icon3) : null, text2))
   );
 }
-var unreportedText = (count) => count === 1 ? t("1 attempt has no token counts; its tokens are not in these totals.") : t("{count} attempts have no token counts; their tokens are not in these totals.", { count: full(count) });
-var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : tokensUnreported(sum) ? sum.calls === 1 ? t("Tokens not reported · 1 call") : t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : sum.calls === 1 ? t("{tokens} tokens · 1 call, without token counts", { tokens: full(sum.total) }) : t("{tokens} tokens · {calls} calls, {unreported} without token counts", { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) });
+var unreportedText = (count) => count === 1 ? t("1 prompt has no token counts; its tokens are not in these totals.") : t("{count} prompts have no token counts; their tokens are not in these totals.", { count: full(count) });
+var callsText = (sum) => sum.calls === 1 ? t("{tokens} tokens · 1 call", { tokens: full(sum.total) }) : t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(sum.calls) });
+var missingText = (count) => count === 1 ? t("1 prompt without token counts") : t("{count} prompts without token counts", { count: full(count) });
+var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : tokensUnreported(sum) ? sum.calls === 1 ? t("Tokens not reported · 1 call") : t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : `${callsText(sum)} · ${missingText(sum.unreported)}`;
 var tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t("{count} tokens", { count: full(sum.total) });
 function Stats({ range, total, previous }) {
   const shown2 = useTween(total.total);
@@ -38494,7 +38500,7 @@ function Row2({ kind, glyph, name, sub, sum, whole, fill: fill3, index, onClick 
       className: "bt-us-row",
       "data-kind": kind,
       style: { "--i": index },
-      title: unreportedTokensText(sum) ?? (sum.calls === 1 ? t("{tokens} tokens · 1 call", { tokens: full(sum.total) }) : t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(sum.calls) })),
+      title: unreportedTokensText(sum) ?? callsText(sum),
       ...onClick ? { type: "button", onClick } : {}
     },
     glyph ? (0, import_react87.createElement)("span", { className: "bt-us-row-glyph" }, glyph) : null,
@@ -38659,10 +38665,11 @@ function Heat({ view, keep, paint, index }) {
   for (const row2 of view.rows) {
     const day2 = row2[HOUR].slice(0, 10);
     if (day2 < from || !keep(row2)) continue;
-    const sum = daily.get(day2) ?? { total: 0, calls: 0, unreported: 0 };
+    const sum = daily.get(day2) ?? { total: 0, calls: 0, unreported: 0, parts: 0 };
     sum.total += tokensOf(row2);
     sum.calls += row2[CALLS];
     sum.unreported += unreportedOf(row2);
+    sum.parts += partsOf(row2);
     daily.set(day2, sum);
   }
   const most = Math.max(0, ...[...daily.values()].map((sum) => sum.total));
@@ -38693,7 +38700,7 @@ function Heat({ view, keep, paint, index }) {
     ...hover.week >= HEAT_WEEKS / 2 ? { right: `calc(${(HEAT_WEEKS - hover.week) / HEAT_WEEKS * 100}% + 8px)` } : { left: `calc(${(hover.week + 1) / HEAT_WEEKS * 100}% + 8px)` },
     ...hover.day < 4 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
   } : null;
-  const active2 = [...daily.values()].filter((sum) => sum.calls > 0 || sum.total > 0).length;
+  const active2 = [...daily.values()].filter(counted).length;
   const summary = active2 === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active2 });
   return (0, import_react87.createElement)(
     "section",
@@ -38795,10 +38802,10 @@ function UsagePage({ roster, actions, focusId }) {
     let first = view.now;
     for (const row2 of view.rows) {
       if (row2[HOUR] < first) first = row2[HOUR];
-      if (keep2(row2) && (row2[CALLS] > 0 || tokensOf(row2) > 0)) activeDays2.add(row2[HOUR].slice(0, 10));
+      if (keep2(row2) && (row2[CALLS] > 0 || tokensOf(row2) > 0 || partsOf(row2) > 0)) activeDays2.add(row2[HOUR].slice(0, 10));
     }
     const oldest2 = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
-    const ranked2 = (map) => [...map].filter(([, sum]) => sum.calls > 0 || sum.total > 0).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls);
+    const ranked2 = (map) => [...map].filter(([, sum]) => counted(sum)).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls);
     const charted = (map) => ranked2(map).filter(([, sum]) => sum.total > 0);
     let series2;
     if (face2) {
@@ -38821,12 +38828,12 @@ function UsagePage({ roster, actions, focusId }) {
         entry.fill = soften(entry.paint, [1, 0.6, 0.36][seen % 3]);
       }
     }
-    const tipSeries2 = face2 ? PARTS.map(([key, strength]) => ({ key, name: partLabel(key), fill: soften(face2.paint, strength) })) : series2;
+    const tipSeries2 = face2 ? PARTS2.map(([key, strength]) => ({ key, name: partLabel(key), fill: soften(face2.paint, strength) })) : series2;
     const fillOf2 = new Map(series2.map((entry) => [entry.key, entry.fill]));
     const shownKeys = new Set(series2.map((entry) => entry.key));
     const columns3 = part2.buckets.map((bucket) => {
       const parts = face2 ? [["all", bucket.sum.total]] : series2.map((entry) => [entry.key, entry.key === "more" ? [...bucket.stacks].filter(([key]) => key !== "rest" && !shownKeys.has(key)).reduce((sum, [, value]) => sum + value, 0) : bucket.stacks.get(entry.key) ?? 0]);
-      const tip = face2 ? PARTS.map(([key]) => [key, bucket.sum[key]]) : parts;
+      const tip = face2 ? PARTS2.map(([key]) => [key, bucket.sum[key]]) : parts;
       return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, sum: bucket.sum, parts, tip };
     });
     return { faces: faces2, models: models2, ownerAt: ownerAt2, modelAt, face: face2, keep: keep2, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
@@ -48983,7 +48990,7 @@ function backfillSummaryText(summary, rows2) {
     if (summary === null || typeof summary !== "object" || Array.isArray(summary)) return void 0;
     return genuiNumber(summary[key]);
   };
-  const counted = (key) => fromSummary(key) ?? 0;
+  const counted2 = (key) => fromSummary(key) ?? 0;
   const ended = (outcome) => list.filter((row2) => row2?.outcome === outcome).length;
   const running2 = fromSummary("running") ?? list.filter((row2) => row2?.outcome === null).length;
   const done = fromSummary("done") ?? ended("done");
@@ -48996,7 +49003,7 @@ function backfillSummaryText(summary, rows2) {
   if (phone > 0) parts.push(t("{count} phone did not answer", { count: countText2(phone) }));
   if (stopped > 0) parts.push(t("{count} stopped", { count: countText2(stopped) }));
   if (failed > 0) parts.push(t("{count} failed", { count: countText2(failed) }));
-  if (parts.length === 0 && (counted("total") > 0 || list.length > 0)) parts.push(t("{count} chats", { count: countText2(counted("total") || list.length) }));
+  if (parts.length === 0 && (counted2("total") > 0 || list.length > 0)) parts.push(t("{count} chats", { count: countText2(counted2("total") || list.length) }));
   return parts.join(" · ");
 }
 function backfillWindowLine(row2, fromDay) {

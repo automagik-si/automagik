@@ -10,6 +10,8 @@ export const MODEL = 2
 export const KIND = 3
 export const CALLS = 8
 export const UNREPORTED = 9
+// ACP prompts counted without an attempt (a turn's earlier prompts); a view from an older host has none.
+export const PARTS = 10
 
 export const HOUR_MS = 3_600_000
 export const DAY_MS = 86_400_000
@@ -94,12 +96,14 @@ export function bucketsOf(range, now) {
 
 export const tokensOf = row => row[4] + row[5] + row[6] + row[7]
 export const unreportedOf = row => row[UNREPORTED] ?? 0
-// A sum whose every call has no token count: its tokens show as not reported, never as zero.
-// Every attempt of the sum lacks its token counts, and it has no counted tokens. A turn that
-// reported zero tokens is a count, so a sum holding one has tokens to show, even when they add
-// up to zero; so are the tokens of a model a turn changed from (a part row: tokens, no attempt).
-export const tokensUnreported = sum => sum.unreported > 0 && sum.unreported >= sum.calls && sum.total === 0
-const blank = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, unreported: 0, total: 0 })
+export const partsOf = row => row[PARTS] ?? 0
+// A sum whose every prompt has no token count: its tokens show as not reported, never as zero.
+// Each attempt and each part (an earlier prompt of a turn) is a prompt; a prompt that reported
+// zero tokens is a count, so a sum holding one has tokens to show, even when they add up to zero.
+export const tokensUnreported = sum => sum.unreported > 0 && sum.unreported >= sum.calls + (sum.parts ?? 0) && sum.total === 0
+// A sum with something to list: an attempt, a counted token, or a prompt of a turn.
+export const counted = sum => sum.calls > 0 || sum.total > 0 || (sum.parts ?? 0) > 0
+const blank = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, unreported: 0, parts: 0, total: 0 })
 // Cache writes are billed as input, so they show as input.
 function addRow(sum, row) {
   sum.input += row[4] + row[6]
@@ -107,6 +111,7 @@ function addRow(sum, row) {
   sum.output += row[7]
   sum.calls += row[CALLS]
   sum.unreported += unreportedOf(row)
+  sum.parts += partsOf(row)
   sum.total += tokensOf(row)
   return sum
 }

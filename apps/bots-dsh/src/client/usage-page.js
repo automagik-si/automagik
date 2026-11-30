@@ -5,7 +5,7 @@ import { BotAvatar, BotMark, catalogueLookOf, RoomAvatar } from './mark.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { reducedMotion, useGlide } from './motion.js'
 import { dateLocale, t } from './i18n.js'
-import { CALLS, DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, mondayOf, percent, spanRange, summarize, tokensOf, tokensUnreported, unreportedOf } from './usage-data.js'
+import { CALLS, DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, counted, dayKey, hourMs, mondayOf, partsOf, percent, spanRange, summarize, tokensOf, tokensUnreported, unreportedOf } from './usage-data.js'
 
 // Usage page: the host's ledger as hourly rows, summed here by hour, day, week, or
 // month, over a preset range or days picked on a calendar. The overview stacks the
@@ -145,17 +145,18 @@ function Tabs({ label, value, options, onChange, boxRef }) {
     options.map(([id, text, icon]) => h('button', { key: id, type: 'button', 'aria-pressed': value === id, onClick: () => onChange(id) }, icon ? h(icon) : null, text)))
 }
 
-// Attempts with no token counts (an ACP agent whose numbers are not per prompt, a prompt
-// that sent none or not all of them) count, but their tokens are in no total (#2229).
+// Prompts with no token counts (an ACP agent whose numbers are not per prompt, a prompt that
+// sent none or not all of them) count, but their tokens are in no total (#2229).
 const unreportedText = count => (count === 1
-  ? t('1 attempt has no token counts; its tokens are not in these totals.')
-  : t('{count} attempts have no token counts; their tokens are not in these totals.', { count: full(count) }))
-// A sum's tokens in words when some of its attempts have no token counts, so a hover never
-// reads "0 tokens" for them; null when every attempt has its counts.
+  ? t('1 prompt has no token counts; its tokens are not in these totals.')
+  : t('{count} prompts have no token counts; their tokens are not in these totals.', { count: full(count) }))
+const callsText = sum => (sum.calls === 1 ? t('{tokens} tokens · 1 call', { tokens: full(sum.total) }) : t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(sum.calls) }))
+const missingText = count => (count === 1 ? t('1 prompt without token counts') : t('{count} prompts without token counts', { count: full(count) }))
+// A sum's tokens in words when some of its prompts have no token counts, so a hover never
+// reads "0 tokens" for them; null when every prompt has its counts.
 const unreportedTokensText = sum => (!(sum.unreported > 0) ? null
   : tokensUnreported(sum) ? (sum.calls === 1 ? t('Tokens not reported · 1 call') : t('Tokens not reported · {calls} calls', { calls: full(sum.calls) }))
-    : sum.calls === 1 ? t('{tokens} tokens · 1 call, without token counts', { tokens: full(sum.total) })
-      : t('{tokens} tokens · {calls} calls, {unreported} without token counts', { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) }))
+    : `${callsText(sum)} · ${missingText(sum.unreported)}`)
 const tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t('{count} tokens', { count: full(sum.total) })
 
 function Stats({ range, total, previous }) {
@@ -233,7 +234,7 @@ function Row({ kind, glyph, name, sub, sum, whole, fill, index, onClick }) {
   const unreported = tokensUnreported(sum)
   return h(onClick ? 'button' : 'div', {
     className: 'bt-us-row', 'data-kind': kind, style: { '--i': index },
-    title: unreportedTokensText(sum) ?? (sum.calls === 1 ? t('{tokens} tokens · 1 call', { tokens: full(sum.total) }) : t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(sum.calls) })),
+    title: unreportedTokensText(sum) ?? callsText(sum),
     ...(onClick ? { type: 'button', onClick } : {}),
   },
   glyph ? h('span', { className: 'bt-us-row-glyph' }, glyph) : null,
@@ -358,10 +359,11 @@ function Heat({ view, keep, paint, index }) {
   for (const row of view.rows) {
     const day = row[HOUR].slice(0, 10)
     if (day < from || !keep(row)) continue
-    const sum = daily.get(day) ?? { total: 0, calls: 0, unreported: 0 }
+    const sum = daily.get(day) ?? { total: 0, calls: 0, unreported: 0, parts: 0 }
     sum.total += tokensOf(row)
     sum.calls += row[CALLS]
     sum.unreported += unreportedOf(row)
+    sum.parts += partsOf(row)
     daily.set(day, sum)
   }
   const most = Math.max(0, ...[...daily.values()].map(sum => sum.total))
@@ -393,7 +395,7 @@ function Heat({ view, keep, paint, index }) {
       ? { top: `calc(${(hover.day / 7) * 100}% - 2px)` }
       : { top: 'auto', bottom: `calc(${((6 - hover.day) / 7) * 100}% - 2px)` }),
   } : null
-  const active = [...daily.values()].filter(sum => sum.calls > 0 || sum.total > 0).length
+  const active = [...daily.values()].filter(counted).length
   const summary = active === 1 ? t('Active on 1 day in the last year') : t('Active on {count} days in the last year', { count: active })
   return h('section', { className: 'bt-us-card bt-us-heat', style: { '--i': index } },
     h('div', { className: 'bt-us-card-head' }, h('h3', null, t('Activity')), h('span', { className: 'bt-us-head-note' }, summary)),
@@ -484,14 +486,14 @@ export function UsagePage({ roster, actions, focusId }) {
     let first = view.now
     for (const row of view.rows) {
       if (row[HOUR] < first) first = row[HOUR]
-      if (keep(row) && (row[CALLS] > 0 || tokensOf(row) > 0)) activeDays.add(row[HOUR].slice(0, 10))
+      if (keep(row) && (row[CALLS] > 0 || tokensOf(row) > 0 || partsOf(row) > 0)) activeDays.add(row[HOUR].slice(0, 10))
     }
     const oldest = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12))
     // The lists rank by tokens and keep a Bot or model whose tokens are not reported, after
     // the others; the chart's series are only those with tokens to draw.
-    // Every Bot or model with an attempt in the range, a turn that reported zero tokens too,
-    // or with tokens: a model a turn changed to while it ran has tokens and no attempt of its own.
-    const ranked = map => [...map].filter(([, sum]) => sum.calls > 0 || sum.total > 0).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls)
+    // Every Bot or model with an attempt in the range (a turn that reported zero tokens too),
+    // tokens, or a prompt: a model a turn changed from while it ran has prompts and no attempt.
+    const ranked = map => [...map].filter(([, sum]) => counted(sum)).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls)
     const charted = map => ranked(map).filter(([, sum]) => sum.total > 0)
     // One Bot or model draws solid bars in its color; the token kinds show on hover.
     let series

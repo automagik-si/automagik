@@ -300,8 +300,12 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
   assert.deepEqual(switched.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 3, 0, 0, 4]])
   // A record from an acp-dsh that did not name its model counts under the model of the step that
   // sent its prompt, not under a mirror continuation's.
+  const toolStep = (turn, step) => {
+    const event = settled(turn, step)
+    return { ...event, data: { ...event.data, message: { role: 'assistant', content: [{ type: 'tool-call', id: `c${step}`, name: 'acp_tool', arguments: '{}' }] } } }
+  }
   const unnamed = foldCalls([
-    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1),
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), toolStep(1, 1),
     stepStart(1, 2), header('acp-claude', 'opus'), record('acp-claude', 'm', 1, 'per-prompt', acpTokens(10, 3, 0, 0)), settled(1, 2),
     // The next prompt is sent by the next step, on Opus.
     stepStart(1, 3), record('acp-claude', 'm', 2, 'per-prompt', acpTokens(20, 3, 0, 0)), settled(1, 3),
@@ -310,6 +314,13 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
     ['1:acp', 'acp-claude', 'opus', 20, 0, 0, 3],
     ['1:acp:m#1', 'acp-claude', 'sonnet', 10, 0, 0, 3],
   ])
+  // A prompt that ended (a step with no mirrored tool call) with no record of its own ends the
+  // prompt still: an older record after it is the next step's prompt, on that step's model.
+  const silent = foldCalls([
+    header('acp-claude', 'small'), turnStart(1), stepStart(1, 1), settled(1, 1),
+    stepStart(1, 2), header('acp-claude', 'large'), record('acp-claude', 'm', 2, 'per-prompt', acpTokens(10, 7, 0, 0)), settled(1, 2),
+  ])
+  assert.deepEqual(silent.rows.map(fields), [['1:acp', 'acp-claude', 'large', 10, 0, 0, 7]])
   // A later step settling on another model with no record of its own relabels nothing.
   const later = foldCalls([stepStart(1, 3), header('acp-claude', 'haiku'), settled(1, 3)], JSON.parse(JSON.stringify(cut.state)))
   assert.deepEqual(later.rows.map(fields), [
@@ -498,3 +509,36 @@ test('a v4 ledger\'s per-step ACP rows are replaced when its logs are read again
   assert.equal((await second.rt.usageStats('w')).scopes.bot.byKind.chat.attempts, CLAUDE.turns, 'no step row is left to count again')
   second.close()
 })
+
+test('both ledgers give the same view of a turn with an unreported prompt, a measured zero and a counted prompt', async (t) => {
+  const time = Date.now() - HOUR
+  const log = [
+    header('acp-codex', 'gpt-5'), turnStart(1), stepStart(1, 1),
+    record('acp-codex', 'z', 1, 'unknown', acpTokens(9000, 1, 0, 0), time), settled(1, 1, { time }),
+    stepStart(1, 2), header('acp-claude', 'sonnet'),
+    record('acp-claude', 'a', 1, 'per-prompt', acpTokens(0, 0, 0, 0), time), settled(1, 2, { time }),
+    stepStart(1, 3), record('acp-claude', 'a', 2, 'per-prompt', acpTokens(6, 7, 0, 0), time), settled(1, 3, { time }),
+  ]
+  const views = []
+  for (const memory of [false, true]) {
+    const home = homeFor(t)
+    if (memory) {
+      const { DatabaseSync } = await import('node:sqlite')
+      const db = new DatabaseSync(join(home, 'usage.sqlite'))
+      db.exec('PRAGMA user_version = 999')
+      db.close()
+    }
+    const host = usageHost(home, { 's-w': log })
+    views.push((await host.rt.usageView({ timeZone: 'UTC' })).rows)
+    host.close()
+  }
+  assert.deepEqual(views[1], views[0])
+  // [input, cacheRead, cacheWrite, output, calls, unreported, parts] of each model.
+  const byModel = Object.fromEntries(views[0].map(row => [row[2], row.slice(4, 11)]))
+  assert.equal(Object.keys(byModel).length, 2)
+  assert.deepEqual(Object.values(byModel).sort((a, b) => a[4] - b[4]), [
+    [0, 0, 0, 0, 0, 1, 1], // Codex's unreported prompt: no attempt, listed by its part
+    [6, 0, 0, 7, 1, 0, 1], // Claude Code: the attempt (13 tokens) and the measured zero
+  ])
+})
+

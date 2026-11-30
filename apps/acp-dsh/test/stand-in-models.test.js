@@ -8,6 +8,7 @@ import LlmRuntime, { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import { AcpAdapter, choose } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
+import { USAGE_RECORD } from '../src/host/continuity.js'
 import { Catalog } from '../src/host/catalog.js'
 
 const PROVIDER = 'acp-claude'
@@ -101,7 +102,8 @@ async function host(t, { env = {}, hostStopping } = {}) {
   catalog.kick()
   await catalog.probing
   catalog.spec.fallback = AGENT.fallback
-  assert.ok(catalog.current().some(model => model.id === 'fake-large'), probeLogs.join('\n'))
+  // An agent with no model menu offers no model to list.
+  if (env.FAKE_ACP_NO_OPTIONS !== '1') assert.ok(catalog.current().some(model => model.id === 'fake-large'), probeLogs.join('\n'))
   assert.equal(await catalog.model(ALIAS), undefined)
   return { ctx, adapter, logs, agent, tools, live: () => adapter.live.get(SESSION) }
 }
@@ -297,17 +299,26 @@ test('a missing stand-in merges one catalog snapshot, keeps first effort metadat
   assert.deepEqual(await adapter.resolveModel(PROVIDER, ALIAS), { provider: PROVIDER, id: ALIAS, name: 'Sonnet' })
 })
 
-test('the model a prompt\'s usage record names is the one it ran on: the agent\'s own for a missing stand-in, across a mirror continuation', async t => {
-  const h = await host(t)
+test('a prompt\'s usage record names the model it ran on: the agent\'s own for a missing stand-in, across a mirror continuation', async t => {
+  const h = await host(t, { env: { FAKE_ACP_PROMPT_USAGE: '1' } })
+  const models = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => event.data.model)
   assert.equal(finishOf(await step(h, [said('plain')], { model: 'fake-small' })), 'stop')
-  assert.equal(h.live().promptModel, 'fake-small')
+  assert.deepEqual(models(), ['fake-small'])
   const messages = [said('unasked')]
   const first = await step(h, messages)
   assert.equal(finishOf(first), 'tool-calls')
-  // The stand-in is not offered: the prompt went out on the agent's own model.
-  assert.equal(h.live().promptModel, 'fake-large')
   await answerMirror(h, messages, first)
-  // The continuation asks for another model, but goes on with the prompt already sent.
+  // The continuation asks for another model, but goes on with the prompt already sent, which the
+  // stand-in (not offered) sent on the agent's own model.
   assert.equal(finishOf(await step(h, messages, { model: 'fake-small' })), 'stop')
-  assert.equal(h.live().promptModel, 'fake-large')
+  assert.deepEqual(models(), ['fake-small', 'fake-large'])
 })
+
+test('a missing stand-in on an agent with no model menu is recorded under the agent\'s default, never the model it does not offer', async t => {
+  const h = await host(t, { env: { FAKE_ACP_NO_OPTIONS: '1', FAKE_ACP_PROMPT_USAGE: '1' } })
+  const chunks = await step(h, [said('plain')])
+  assert.equal(finishOf(chunks), 'stop')
+  assert.deepEqual(linesIn(chunks).slice(-1), [LINE])
+  assert.deepEqual(h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => event.data.model), ['default'])
+})
+

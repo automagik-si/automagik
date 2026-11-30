@@ -81,25 +81,22 @@ function acpTurn(previous, turn, step, time) {
   return { turn, step, time, provider: '', model: '', seq: null, outcome: null, prompts: [], seen: previous?.seen ?? [] }
 }
 
-// The rows of an ACP turn. An ACP prompt is one call to the agent, and the DSH steps inside it
-// (each mirrored tool) are not billed calls, so the turn is one attempt, on its own row
-// (`<turn>:acp`), named for its latest prompt's provider and model and dated at its record.
-// Each other prompt is a part row (ACP_PART_PROVENANCE): its tokens, under the provider and model
-// it ran on, at the time its record came, and no attempt. When every prompt is whole the turn's
-// row holds the latest prompt's tokens (a one-prompt turn is that row alone); when one is not,
-// the turn's row has no tokens (the attempt's are not all reported) and each whole prompt keeps
-// its own on its part row.
+// The rows of an ACP turn, one per prompt. An ACP prompt is one call to the agent, and the DSH
+// steps inside it (each mirrored tool) are not billed calls, so the turn is one attempt, on the
+// row of its latest prompt (`<turn>:acp`): that prompt's tokens, under the provider and model it
+// ran on, dated at its record. Each earlier prompt is a part row (ACP_PART_PROVENANCE): its
+// tokens, its provider and model, its record's time, and no attempt. A prompt whose counts are
+// not whole has null tokens on its row: not reported, never zero, and the other prompts keep
+// theirs. A turn with no prompt counted is its attempt alone, named for its settlement.
 function acpRows(acp) {
   const base = { usageReported: true, turn: acp.turn, step: acp.step, retryOrdinal: 0, sourceSeq: acp.seq, outcome: acp.outcome, cacheSemantics: null }
+  const nulls = Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
   const latest = acp.prompts.at(-1)
-  const whole = latest !== undefined && acp.prompts.every(prompt => prompt.tokens !== null)
-  const own = whole ? latest.tokens : Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
-  const parts = acp.prompts.filter(prompt => prompt.tokens !== null && !(whole && prompt === latest))
   return [
-    { ...base, key: `${acp.turn}:acp`, provider: latest?.provider ?? acp.provider, model: latest?.model ?? acp.model, time: latest?.time ?? acp.time, provenance: ACP_PROVENANCE, ...own },
-    ...parts.map(prompt => ({
+    { ...base, key: `${acp.turn}:acp`, provider: latest?.provider ?? acp.provider, model: latest?.model ?? acp.model, time: latest?.time ?? acp.time, provenance: ACP_PROVENANCE, ...(latest?.tokens ?? nulls) },
+    ...acp.prompts.slice(0, -1).map(prompt => ({
       ...base, key: `${acp.turn}:acp:${prompt.id}`, promptId: prompt.id, provider: prompt.provider, model: prompt.model, time: prompt.time,
-      provenance: ACP_PART_PROVENANCE, ...prompt.tokens,
+      provenance: ACP_PART_PROVENANCE, ...(prompt.tokens ?? nulls),
     })),
   ]
 }
@@ -221,6 +218,9 @@ export function foldCalls(events, from = {}) {
           Object.assign(acp, { provider, model: data.message?.source?.model ?? state.model, seq: event.seq ?? acp.seq })
           if (event.type === 'assistant/message') acp.outcome = data.interrupted ? 'interrupted' : 'message'
           else acp.outcome ??= 'attempt'
+          // A step that ends with no mirrored tool call ends its prompt, record or not: the next
+          // step sends a new one.
+          if (!(data.message?.content ?? []).some(block => block?.type === 'tool-call')) state.prompt = { open: true }
           for (const row of acpRows(acp)) rows.set(row.key, row)
           break
         }
@@ -248,16 +248,18 @@ export function foldCalls(events, from = {}) {
 function addTo(groups, row) {
   const slot = Math.floor(row.time / SLOT_MS)
   const id = `${row.session}\n${row.provider}\n${row.model}\n${row.kind}\n${slot}`
-  const group = groups.get(id) ?? { session: row.session, provider: row.provider, model: row.model, kind: row.kind, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0, unreported: 0 }
+  const group = groups.get(id) ?? { session: row.session, provider: row.provider, model: row.model, kind: row.kind, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0, unreported: 0, parts: 0 }
   const unreported = [row.input, row.output, row.cacheRead, row.cacheWrite].every(value => value === null)
-  if (unreported && row.provenance !== ACP_PROVENANCE) return
-  if (unreported) group.unreported += row.calls ?? 1
+  const part = row.provenance === ACP_PART_PROVENANCE
+  if (unreported && row.provenance !== ACP_PROVENANCE && !part) return
+  if (unreported) group.unreported += part ? 1 : row.calls ?? 1
+  if (part) group.parts += 1
   group.input += count(row.input)
   group.cacheRead += count(row.cacheRead)
   group.cacheWrite += count(row.cacheWrite)
   group.output += count(row.output)
-  // A part row holds tokens of a turn whose one attempt is on its own row.
-  group.calls += row.provenance === ACP_PART_PROVENANCE ? 0 : row.calls ?? 1
+  // A part row is a prompt of a turn whose one attempt is on another row.
+  group.calls += part ? 0 : row.calls ?? 1
   groups.set(id, group)
 }
 
@@ -412,11 +414,12 @@ function sqliteLedger(DatabaseSync, path) {
     const putKind = db.prepare('INSERT OR REPLACE INTO kinds (session, kind) VALUES (?, ?)')
     const putDetail = db.prepare('INSERT OR REPLACE INTO usage_details (key, session_id, request_id, turn_id, attempt_id, turn, step, retry_ordinal, source_seq, input, output, cache_read, cache_write, total_tokens, provenance, cache_semantics, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const dropDetails = db.prepare('DELETE FROM usage_details WHERE key IN (SELECT key FROM calls WHERE session = ? AND live = 0)')
-    // As addTo: a call with no token count is left out unless it is an ACP turn, counted as unreported.
-    const groupsOf = db.prepare(`SELECT c.session, c.provider, c.model, c.kind, c.time / ${SLOT_MS} AS slot, SUM(c.input) AS input, SUM(c.cache_read) AS cacheRead, SUM(c.cache_write) AS cacheWrite, SUM(c.output) AS output, COALESCE(SUM(d.provenance IS NOT ?), 0) AS calls,
-      SUM(d.key IS NOT NULL AND d.input IS NULL AND d.output IS NULL AND d.cache_read IS NULL AND d.cache_write IS NULL) AS unreported
+    // As addTo: a call with no token count is left out unless it is an ACP turn or prompt, counted as unreported.
+    const groupsOf = db.prepare(`SELECT c.session, c.provider, c.model, c.kind, c.time / ${SLOT_MS} AS slot, SUM(c.input) AS input, SUM(c.cache_read) AS cacheRead, SUM(c.cache_write) AS cacheWrite, SUM(c.output) AS output, COALESCE(SUM(d.provenance IS NOT ?1), 0) AS calls,
+      SUM(d.key IS NOT NULL AND d.input IS NULL AND d.output IS NULL AND d.cache_read IS NULL AND d.cache_write IS NULL) AS unreported,
+      COALESCE(SUM(d.provenance IS ?1), 0) AS parts
       FROM calls c LEFT JOIN usage_details d ON c.key = d.key
-      WHERE d.key IS NULL OR d.input IS NOT NULL OR d.output IS NOT NULL OR d.cache_read IS NOT NULL OR d.cache_write IS NOT NULL OR d.provenance = ?
+      WHERE d.key IS NULL OR d.input IS NOT NULL OR d.output IS NOT NULL OR d.cache_read IS NOT NULL OR d.cache_write IS NOT NULL OR d.provenance = ?2 OR d.provenance = ?1
       GROUP BY c.session, c.provider, c.model, c.kind, slot`)
     const previousSample = db.prepare('SELECT d.input, d.output, d.cache_read AS cacheRead, d.cache_write AS cacheWrite, d.total_tokens AS totalTokens, d.provenance, d.cache_semantics AS cacheSemantics, c.provider, c.model FROM usage_details d JOIN calls c ON c.key = d.key WHERE d.key = ?')
     const insert = (row, live) => {
@@ -874,22 +877,24 @@ export function install(rt) {
       const kind = group.kind === 'turn' ? (groupSessions.has(group.session) || storedKinds.get(group.session) === 'group' ? 'group' : 'chat') : group.kind
       const row = [hourOf(group.slot * SLOT_MS), ownerOf(group.session), modelOf(group.provider, group.model), kindOf(kind)]
       const id = row.join('\n')
-      const bucket = buckets.get(id) ?? [...row, 0, 0, 0, 0, 0, 0]
+      const bucket = buckets.get(id) ?? [...row, 0, 0, 0, 0, 0, 0, 0]
       bucket[4] += group.input
       bucket[5] += group.cacheRead
       bucket[6] += group.cacheWrite
       bucket[7] += group.output
       bucket[8] += group.calls
       bucket[9] += group.unreported ?? 0
+      bucket[10] += group.parts ?? 0
       buckets.set(id, bucket)
     }
     return {
       owners,
       models,
       kinds,
-      // [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls, unreported]:
-      // `unreported` is how many of the calls have no token count (an ACP agent's that
-      // is not per prompt); their tokens are in no other column.
+      // [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls, unreported, parts]:
+      // `unreported` is how many of the ACP prompts (or turns with none counted) have no token
+      // count (an agent's that is not per prompt); their tokens are in no other column. `parts` is
+      // how many ACP prompts are counted without an attempt (a turn's earlier prompts).
       rows: [...buckets.values()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
       now: hourOf(Date.now()),
       scanning: scanning !== undefined,

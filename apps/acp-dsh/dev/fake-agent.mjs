@@ -1014,6 +1014,10 @@ const implementation = {
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ` Withdrawn: ${answer}.` } })
       return { stopReason: 'end_turn' }
     }
+    // FAKE_ACP_PROMPT_USAGE=1: a plain or unasked prompt ends with the usage it took, so a test
+    // can read the record the client writes for it.
+    const tookUsage = process.env.FAKE_ACP_PROMPT_USAGE === '1'
+      ? { usage: { totalTokens: 17, inputTokens: 10, outputTokens: 7, cachedReadTokens: 0, cachedWriteTokens: 0 } } : {}
     // Its own tool under a mode that does not ask: no `session/request_permission` at all, so
     // nothing the client answers can stop the call. The trace says it ran, and in which mode.
     if (/unasked/.test(said)) {
@@ -1029,10 +1033,10 @@ const implementation = {
         // Between two calls the agent works for a moment, so a cancel can land.
         if (n < calls) await new Promise(resolve => setTimeout(resolve, Number(process.env.FAKE_ACP_UNASKED_GAP_MS ?? 0)))
       }
-      return { stopReason: session.cancelled ? 'cancelled' : 'end_turn' }
+      return { stopReason: session.cancelled ? 'cancelled' : 'end_turn', ...tookUsage }
     }
     // A plain answer with no tool call: the turn ends cleanly, for tests about the session.
-    if (/plain/.test(said)) return { stopReason: 'end_turn' }
+    if (/plain/.test(said)) return { stopReason: 'end_turn', ...tookUsage }
     if (/hang/.test(said)) {
       if (!session.cancelled) await new Promise((resolve) => { session.wake = resolve })
       return { stopReason: 'cancelled' }
