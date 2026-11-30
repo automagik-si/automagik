@@ -4494,21 +4494,52 @@ export function install(rt) {
         const token = putRoute()
         const opt = rt.trackOptimisticModel?.(bot.id, priorFields, targetBot => putRoute(targetBot, false))
         const superseded = () => token !== undefined && rt.modelWriteOf?.(bot.id) !== token
+        let pendingLeftover
         const confirmOpt = (applied) => {
-          if (superseded()) opt?.cancel()
+          if (superseded()) pendingLeftover = opt?.cancel() ?? pendingLeftover
           else opt?.confirm(applied)
         }
+        const restoreMoved = async (fields, movedMap) => {
+          const parsedFallback = fields.model ? splitRef(fields.model) : undefined
+          const fallback = parsedFallback?.provider && parsedFallback?.model
+            ? { ...parsedFallback, ...(fields.effort === undefined ? {} : { reasoningEffort: fields.effort }) }
+            : undefined
+          for (const [movedId, moved] of movedMap) {
+            if (moved?.gen !== undefined && rt.sessionSelectGenOf?.(movedId) !== moved.gen) continue
+            const prior = moved?.prior
+            const priorRoute = prior?.provider && prior?.model ? prior : fallback
+            if (priorRoute) {
+              await rt.selectSessionModel?.(movedId, priorRoute, undefined,
+                moved?.gen === undefined ? undefined : { expectedGen: moved.gen }).catch(() => {})
+            }
+          }
+        }
         try {
-          await rt.applyModel(bot, { force: true, requireReadable: true, confirmOptimistic: confirmOpt, superseded })
+          await rt.applyModel(bot, {
+            force: true,
+            requireReadable: true,
+            confirmOptimistic: confirmOpt,
+            superseded,
+            selected: info => opt?.noteMoved(info),
+          })
           confirmOpt()
+          if (pendingLeftover !== undefined) {
+            await restoreMoved(pendingLeftover.before, pendingLeftover.movedSessions)
+          }
         } catch (error) {
           const rollbackFields = opt?.baseline() ?? priorFields
           const ownsWrite = token === undefined || rt.modelWriteOf?.(bot.id) === token
+          const sharedMoved = ownsWrite && opt?.movedSessions() ? new Map(opt.movedSessions()) : undefined
           if (ownsWrite) {
             restore(rollbackFields)
             rt.bumpModelWrite?.(bot.id)
           }
-          opt?.cancel()
+          const leftover = opt?.cancel()
+          if (sharedMoved && sharedMoved.size > 0) {
+            await restoreMoved(rollbackFields, sharedMoved)
+          } else if (leftover !== undefined) {
+            await restoreMoved(leftover.before, leftover.movedSessions)
+          }
           note('rolled back', 'in-place selection failed')
           throw error
         } finally {

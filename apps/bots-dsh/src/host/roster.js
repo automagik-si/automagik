@@ -1791,17 +1791,18 @@ export function install(rt) {
         before: { ...before },
         clearedBlocked,
         clearedBlockedToken,
+        movedSessions: new Map(),
         count: 1,
       })
     }
     let active = true
     let confirmed = false
     const end = (didConfirm, applied) => {
-      if (!active) return
+      if (!active) return undefined
       active = false
       if (didConfirm) confirmed = true
       const entry = optimisticModels.get(botId)
-      if (entry === undefined) return
+      if (entry === undefined) return undefined
       entry.count -= 1
       if (entry.count <= 0) {
         if (entry.clearedBlocked !== undefined
@@ -1813,7 +1814,11 @@ export function install(rt) {
             bumpBlockedWrite(botId)
           }
         }
+        const leftover = !didConfirm && entry.movedSessions.size > 0
+          ? { before: { ...entry.before }, movedSessions: new Map(entry.movedSessions) }
+          : undefined
         optimisticModels.delete(botId)
+        return leftover
       } else if (didConfirm) {
         const nextBefore = { ...entry.before }
         applyNext?.(nextBefore)
@@ -1826,15 +1831,24 @@ export function install(rt) {
           else nextBefore.appliedEffort = applied.appliedEffort
         }
         entry.before = nextBefore
+        entry.movedSessions.clear()
         if (clearedBlockedToken !== undefined && entry.clearedBlockedToken === clearedBlockedToken) {
           entry.clearedBlocked = undefined
         }
       }
+      return undefined
     }
     return {
       confirm: applied => end(true, applied),
       cancel: () => end(false),
       baseline: () => optimisticModels.get(botId)?.before ?? before,
+      noteMoved: (info) => {
+        const entry = optimisticModels.get(botId)
+        if (!entry || !info?.sessionId) return
+        const existing = entry.movedSessions.get(info.sessionId)
+        entry.movedSessions.set(info.sessionId, { prior: existing?.prior ?? info.prior, gen: info.gen })
+      },
+      movedSessions: () => optimisticModels.get(botId)?.movedSessions,
       restoreBlock: (target) => {
         const entry = optimisticModels.get(botId)
         if (entry?.clearedBlocked !== undefined
@@ -2021,10 +2035,11 @@ export function install(rt) {
         opt = trackOptimisticModel(bot.id, before, target => choose(target, false), switchState.clearedBlocked, switchState.clearedBlockedToken)
       }
       const superseded = () => !deferCommit && switchState.modelWriteToken !== undefined && modelWriteOf(bot.id) !== switchState.modelWriteToken
+      let pendingLeftover
       const confirmOpt = (applied) => {
         if (opt === undefined) return
         if (superseded()) {
-          opt.cancel()
+          pendingLeftover = opt.cancel() ?? pendingLeftover
           return
         }
         if (!opt.wasConfirmed()) switchState.modelBefore = { ...opt.baseline() }
@@ -2039,12 +2054,17 @@ export function install(rt) {
           checkChoice: checkSelection,
           selected: (info) => {
             sessionChanged = true
+            opt?.noteMoved(info)
             if (info?.sessionId && !switchState.movedSessions.has(info.sessionId)) {
               switchState.movedSessions.set(info.sessionId, { prior: info.prior, gen: info.gen })
             }
           },
         })
         confirmOpt()
+        if (pendingLeftover !== undefined) {
+          await restoreSessions(bot, pendingLeftover.before, pendingLeftover.movedSessions, true).catch(error =>
+            rt.warn('ds-bot: the model of %s was not selected again: %s', bot.name, error?.message ?? error))
+        }
         if (deferCommit && !committed) {
           let draftedPrevious
           await rt.save({
@@ -2066,6 +2086,12 @@ export function install(rt) {
         const rollbackBefore = opt?.baseline() ?? before
         const expectedToken = committed ? switchState.modelWriteToken : modelWriteBefore
         const ownsWrite = expectedToken === undefined || modelWriteOf(bot.id) === expectedToken
+        if (ownsWrite && opt?.movedSessions()) {
+          for (const [sessionId, moved] of opt.movedSessions()) {
+            const existing = switchState.movedSessions.get(sessionId)
+            switchState.movedSessions.set(sessionId, { prior: existing?.prior ?? moved.prior, gen: moved.gen })
+          }
+        }
         let restoreToken
         if (committed && ownsWrite) {
           restoreModelFields(bot, rollbackBefore)
@@ -2073,10 +2099,16 @@ export function install(rt) {
           switchState.restoreBlocked?.(bot)
           opt?.restoreBlock(bot)
         }
-        opt?.cancel()
-        if (sessionChanged) {
+        const leftover = opt?.cancel()
+        if (leftover !== undefined) {
+          for (const [sessionId, moved] of leftover.movedSessions) {
+            const existing = switchState.movedSessions.get(sessionId)
+            switchState.movedSessions.set(sessionId, { prior: existing?.prior ?? moved.prior, gen: moved.gen })
+          }
+        }
+        if (sessionChanged || switchState.movedSessions.size > 0) {
           try {
-            await restoreSessions(bot, rollbackBefore, switchState.movedSessions, ownsWrite)
+            await restoreSessions(bot, leftover?.before ?? rollbackBefore, switchState.movedSessions, ownsWrite || leftover !== undefined)
           } catch (restoreError) {
             rt.warn('ds-bot: the model of %s was not selected again: %s',
               bot.name, restoreError?.message ?? restoreError)
