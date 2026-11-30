@@ -3338,8 +3338,8 @@ var ZH2 = {
   "Tokens not reported · {calls} calls": "未报告 Token · {calls} 次调用",
   "Tokens not reported · 1 call": "未报告 Token · 1 次调用",
   "Not reported": "未报告",
-  "1 attempt ran on an agent that does not report its tokens per prompt; its tokens are not in these totals.": "有 1 次尝试运行在不按提示报告 Token 的智能体上，其 Token 未计入这些总数。",
-  "{count} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.": "有 {count} 次尝试运行在不按提示报告 Token 的智能体上，其 Token 未计入这些总数。",
+  "1 attempt has no token counts; its tokens are not in these totals.": "有 1 次尝试没有 Token 计数，其 Token 未计入这些总数。",
+  "{count} attempts have no token counts; their tokens are not in these totals.": "有 {count} 次尝试没有 Token 计数，其 Token 未计入这些总数。",
   "Active on 1 day in the last year": "近一年有 1 天在用",
   "Active on {count} days in the last year": "近一年有 {count} 天在用",
   Light: "少",
@@ -38175,7 +38175,7 @@ function bucketsOf(range, now) {
 }
 var tokensOf = (row2) => row2[4] + row2[5] + row2[6] + row2[7];
 var unreportedOf = (row2) => row2[UNREPORTED] ?? 0;
-var tokensUnreported = (sum) => sum.total === 0 && sum.unreported > 0;
+var tokensUnreported = (sum) => sum.unreported > 0 && sum.unreported >= sum.calls;
 var blank2 = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, unreported: 0, total: 0 });
 function addRow(sum, row2) {
   sum.input += row2[4] + row2[6];
@@ -38369,8 +38369,8 @@ ${names}`, { box: boxRef });
     options.map(([id, text2, icon3]) => (0, import_react87.createElement)("button", { key: id, type: "button", "aria-pressed": value === id, onClick: () => onChange(id) }, icon3 ? (0, import_react87.createElement)(icon3) : null, text2))
   );
 }
-var unreportedText = (count) => count === 1 ? t("1 attempt ran on an agent that does not report its tokens per prompt; its tokens are not in these totals.") : t("{count} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.", { count: full(count) });
-var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : sum.total === 0 ? sum.calls === 1 ? t("Tokens not reported · 1 call") : t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : t("{tokens} tokens · {calls} calls, {unreported} without token counts", { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) });
+var unreportedText = (count) => count === 1 ? t("1 attempt has no token counts; its tokens are not in these totals.") : t("{count} attempts have no token counts; their tokens are not in these totals.", { count: full(count) });
+var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : tokensUnreported(sum) ? sum.calls === 1 ? t("Tokens not reported · 1 call") : t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : t("{tokens} tokens · {calls} calls, {unreported} without token counts", { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) });
 var tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t("{count} tokens", { count: full(sum.total) });
 function Stats({ range, total, previous }) {
   const shown2 = useTween(total.total);
@@ -38691,7 +38691,7 @@ function Heat({ view, keep, paint, index }) {
     ...hover.week >= HEAT_WEEKS / 2 ? { right: `calc(${(HEAT_WEEKS - hover.week) / HEAT_WEEKS * 100}% + 8px)` } : { left: `calc(${(hover.week + 1) / HEAT_WEEKS * 100}% + 8px)` },
     ...hover.day < 4 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
   } : null;
-  const active2 = [...daily.values()].filter((sum) => sum.total > 0 || sum.unreported > 0).length;
+  const active2 = [...daily.values()].filter((sum) => sum.calls > 0).length;
   const summary = active2 === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active2 });
   return (0, import_react87.createElement)(
     "section",
@@ -38793,10 +38793,10 @@ function UsagePage({ roster, actions, focusId }) {
     let first = view.now;
     for (const row2 of view.rows) {
       if (row2[HOUR] < first) first = row2[HOUR];
-      if (keep2(row2) && (tokensOf(row2) > 0 || unreportedOf(row2) > 0)) activeDays2.add(row2[HOUR].slice(0, 10));
+      if (keep2(row2) && row2[CALLS] > 0) activeDays2.add(row2[HOUR].slice(0, 10));
     }
     const oldest2 = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
-    const ranked2 = (map) => [...map].filter(([, sum]) => sum.total > 0 || sum.unreported > 0).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls);
+    const ranked2 = (map) => [...map].filter(([, sum]) => sum.calls > 0).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls);
     const charted = (map) => ranked2(map).filter(([, sum]) => sum.total > 0);
     let series2;
     if (face2) {

@@ -12,7 +12,7 @@ import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
 import { compact } from '../src/client/usage-data.js'
-import { CLAUDE, CODEX, HOUR, claudeLog, codexLog, usageHost } from './support/acp-usage.js'
+import { CLAUDE, CODEX, HOUR, acpTokens, claudeLog, codexLog, header, record, settled, stepStart, turnStart, usageHost } from './support/acp-usage.js'
 
 const CLAUDE_TOTAL = CLAUDE.input + CLAUDE.cacheRead + CLAUDE.cacheWrite + CLAUDE.output
 
@@ -114,7 +114,7 @@ test('the overview counts Claude Code\'s tokens and both agents\' attempts, and 
   const document = await renderUsage(t, view)
   assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, `${compact(CLAUDE_TOTAL)}tokens`)
   assert.equal(stat(document, 'Attempts'), String(CLAUDE.turns + CODEX.turns))
-  assert.deepEqual(hints(document)[0], `${CODEX.turns} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.`)
+  assert.deepEqual(hints(document)[0], `${CODEX.turns} attempts have no token counts; their tokens are not in these totals.`)
   assert.deepEqual(listRows(document, 'Models'), [['sonnet', `${compact(CLAUDE_TOTAL)}100%`], ['gpt-5', 'Not reported']])
   assert.deepEqual(listRows(document, 'Bots'), [['Writer', `${compact(CLAUDE_TOTAL)}100%`], ['Coder', 'Not reported']])
   // The chart draws Claude Code; Codex has no tokens to draw, so it is no series.
@@ -179,3 +179,34 @@ test('one attempt whose tokens are not reported reads as 1 call', async (t) => {
   assert.equal(share(document), 'Tokens not reported · 1 call')
   assert.deepEqual((await barTips(document)).filter(tip => tip !== '0 tokens'), ['Tokens not reported · 1 call'])
 })
+
+// One Claude Code turn that reported zero tokens (a prompt interrupted before its result: the
+// adapter sends four zeros and their sum), with Codex's first turn, unreported, beside it.
+const zeroLog = time => [
+  header('acp-claude', 'sonnet'),
+  turnStart(1), stepStart(1, 1), record('acp-claude', 'z', 1, 'per-prompt', acpTokens(0, 0, 0, 0), time), settled(1, 1, { time }),
+]
+
+test('a Claude Code turn that reported zero tokens still lists its Bot and model, and its day is active', async (t) => {
+  const view = await hostView(t, time => ({ 's-w': zeroLog(time) }))
+  const document = await renderUsage(t, view)
+  assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, '0tokens')
+  assert.equal(stat(document, 'Attempts'), '1')
+  assert.deepEqual(listRows(document, 'Models'), [['sonnet', '00%']])
+  assert.deepEqual(listRows(document, 'Bots'), [['Writer', '00%']])
+  assert.equal(activity(document), 'Active on 1 day in the last year')
+  assert.deepEqual(hints(document).filter(text => /token counts/.test(text)), [])
+})
+
+test('a reported zero beside an unreported attempt shows the zero and how many attempts have no counts', async (t) => {
+  const view = await hostView(t, time => ({ 's-w': zeroLog(time), 's-c': codexLog(time).slice(0, 5) }))
+  const document = await renderUsage(t, view)
+  assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, '0tokens')
+  assert.equal(stat(document, 'Attempts'), '2')
+  assert.deepEqual(hints(document)[0], '1 attempt has no token counts; its tokens are not in these totals.')
+  // Both have one attempt and no counted tokens, so their order is a tie: compare them as a set.
+  assert.deepEqual(listRows(document, 'Models').sort(), [['gpt-5', 'Not reported'], ['sonnet', '00%']])
+  const mixed = '0 tokens · 2 calls, 1 without token counts'
+  assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), [mixed])
+})
+

@@ -81,6 +81,18 @@ test('a per-prompt record without its input or output count leaves its turn not 
   assert.ok(rows.every(row => row.totalTokens === null))
 })
 
+test('a turn whose sums leave the safe integer range is not reported in any field', () => {
+  const big = 2 ** 52
+  const { rows } = foldCalls([
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1),
+    record('acp-claude', 'r', 1, 'per-prompt', acpTokens(big, 0, 0, 0)),
+    record('acp-claude', 'r', 2, 'per-prompt', acpTokens(0, big, 0, 0)),
+    settled(1, 1),
+  ])
+  assert.deepEqual(rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', null, null, null, null]])
+  assert.equal(rows[0].totalTokens, null)
+})
+
 test('a fold resumed inside an ACP turn never changes the state it resumed from', () => {
   const log = claudeLog(0)
   // Cut before turn 1's record: the second fold adds that record to the resumed turn.
@@ -206,6 +218,35 @@ test('the in-memory ledger counts ACP turns as the file does, and still leaves o
     expectView(view)
     assert.equal(host.warnings.length, memory ? 1 : 0, 'only the newer ledger warns')
   }
+})
+
+test('a mark an older host still open on the file moved is not trusted: the log is read again from its start', async (t) => {
+  const home = homeFor(t)
+  const time = Date.now() - HOUR
+  const full = claudeLog(time)
+  const log = full.slice(0, 7) // turn 1 alone
+  const logs = { 's-w': log }
+  const first = usageHost(home, logs)
+  await first.rt.usageView({ timeZone: 'UTC' })
+  first.close()
+
+  // The log grows, and a v4 host that opened the file before the upgrade reads turn 2 first:
+  // it keeps one row per ACP step and moves the mark to the log's end, with a fold of its own.
+  log.push(...full.slice(7))
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  const key = 's-w#2:3:0'
+  db.prepare('INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0)').run(key, 's-w', time, 'acp-claude', 'sonnet', 'turn')
+  db.prepare("INSERT INTO usage_details (key, session_id, request_id, turn_id, attempt_id, turn, step, retry_ordinal, provenance) VALUES (?, ?, ?, ?, ?, 2, 3, 0, 'unknown')").run(key, 's-w', `r${key}`, 't2', `a${key}`)
+  db.prepare("UPDATE marks SET through = ?, fold = ? WHERE session = 's-w'").run(full.length - 1, JSON.stringify({ provider: 'acp-claude', model: 'sonnet' }))
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5)
+  db.close()
+
+  const second = usageHost(home, logs)
+  const view = await second.rt.usageView({ timeZone: 'UTC' })
+  assert.deepEqual(byOwnerModel(view)['Writer/acp-claude/sonnet'], [CLAUDE.input, CLAUDE.cacheRead, CLAUDE.cacheWrite, CLAUDE.output, CLAUDE.turns, 0])
+  assert.equal((await second.rt.usageStats('w')).scopes.bot.byKind.chat.attempts, CLAUDE.turns, 'the old host\'s step row is gone')
+  second.close()
 })
 
 test('a v4 ledger\'s per-step ACP rows are replaced when its logs are read again; live rows stay', async (t) => {

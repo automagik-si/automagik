@@ -80,7 +80,9 @@ function acpTurn(previous, turn, step, time) {
 // One row per ACP turn, however many steps and prompts it took: an ACP prompt is one call to
 // the agent, and the DSH steps inside it (each mirrored tool) are not billed calls.
 function acpRow(acp) {
-  const reported = acp.prompts > 0 && !acp.unknown
+  // A sum that left the safe range is unknown, and so is the whole turn: the page adds the
+  // four counts, so one of them alone would show a total the ledger does not hold.
+  const reported = acp.prompts > 0 && !acp.unknown && ACP_TOKENS.every(([field]) => acp.sums[field] !== null)
   return {
     key: `${acp.turn}:acp`, usageReported: true, turn: acp.turn, step: acp.step, retryOrdinal: 0, sourceSeq: acp.seq,
     time: acp.time, provider: acp.provider, model: acp.model, provenance: ACP_PROVENANCE, outcome: acp.outcome, cacheSemantics: null,
@@ -603,7 +605,11 @@ export function install(rt) {
 
   async function scanSession(ledger, address, asOfSeq, seal, signal) {
     const sessionId = address.kind === 'session' ? address.sessionId : address.childSessionId
-    const mark = ledger.mark(sessionId)
+    // Each mark names the ledger version whose fold wrote it. A host of an older version still
+    // open on this file (a desktop beside a web host, through an upgrade) moves marks this fold
+    // cannot resume from: its Session is read again from its start, and its rows rebuilt.
+    const stored = ledger.mark(sessionId)
+    const mark = stored?.fold?.ledger === LEDGER_VERSION ? stored : undefined
     // A seal stands only while the listing shows the watermark it was sealed at, so a
     // cold Session whose log grew since is read again.
     if (mark?.sealed && seal !== undefined && mark.listed === seal.listed) return true
@@ -654,7 +660,7 @@ export function install(rt) {
         attemptId: identity('attempt', sessionId, row.turn, row.step, row.retryOrdinal),
       })),
       reset: fold.reset || from === -1,
-      mark: { through, fold: fold.state, ...sealFields(seal) },
+      mark: { through, fold: { ...fold.state, ledger: LEDGER_VERSION }, ...sealFields(seal) },
     })
     return true
   }
