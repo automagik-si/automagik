@@ -488,6 +488,17 @@ test("usage: exit 2 for an id am does not handle and an unknown option", (t) => 
   assert.equal(s.am("self", "dance").status, 2);
 });
 
+// am's own entry (am/bin/am.mjs): help with --agent-home is refused, never ignored (#1208).
+test("#1208 am help with --agent-home exits 2 and prints no help", () => {
+  const am = new URL("../bin/am.mjs", import.meta.url).pathname;
+  for (const args of [["help", "--agent-home", "/x"], ["--help", "--agent-home=/x"], ["-h", "--agent-home", "/x"]]) {
+    const r = spawnSync(process.execPath, [am, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 2, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /^am: --agent-home goes with am worker "<task>" only/);
+    assert.equal(r.stdout, "");
+  }
+});
+
 function signedScene(t) {
   const s = scratch(t);
   const lane = signedRelease(s.root);
