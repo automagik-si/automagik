@@ -1349,7 +1349,7 @@ export function install(rt) {
     if (patch.denyTools !== undefined && bot.permissionRev === revBefore) rt.movePermissionRev(bot)
     const modelChanged = patch.model !== undefined || patch.effort !== undefined || patch.speed !== undefined
     const modelBefore = modelChanged ? modelFields(bot) : undefined
-    const switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, movedSessions: new Map() }
+    const switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, movedSessions: new Map() }
     const restoreBlocked = (target) => {
       if (switchState.clearedBlocked !== undefined
         && switchState.clearedBlockedToken !== undefined
@@ -1379,6 +1379,8 @@ export function install(rt) {
     }
     // From the switch to the end of this step, a rollback could still put the old model back:
     // another save may not add acp_tool meanwhile (own-tools.js, `settlingModel`).
+    const pendingBlock = modelChanged ? { botId: id, switchState } : undefined
+    if (pendingBlock) pendingClearedBlocks.add(pendingBlock)
     if (modelChanged) settle(id, 1)
     try {
       const checkBeforeSwitch = () => {
@@ -1389,7 +1391,7 @@ export function install(rt) {
       try {
         assertActor()
       } catch (error) {
-        if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions)
+        if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions, switchState.modelWriteToken)
         throw error
       }
       denyBefore = bot.denyTools
@@ -1399,12 +1401,39 @@ export function install(rt) {
         try {
           rt.assertOwnToolsDeny?.(bot, { next: denyTools, self: modelChanged })
         } catch (error) {
-          if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions)
+          if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions, switchState.modelWriteToken)
           throw error
         }
         putDeny(denyTools)
         if (mirrorEdit) bot.filesMirror = mirrorEdit.filesMirror
         else delete bot.filesMirror
+      }
+      const applyActorTailFields = (target) => {
+        if (role !== undefined) target.role = role
+        if (instructions !== undefined) target.instructions = instructions
+        if (patch.color !== undefined) {
+          const color = storedColor(patch.color, target.color)
+          if (color === undefined) delete target.color
+          else target.color = color
+        }
+        if (patch.avatar !== undefined) {
+          const { avatar } = checkedAvatar
+          if (avatar) target.avatar = avatar
+          else delete target.avatar
+        }
+        if (patch.section !== undefined || patch.sectionId !== undefined) {
+          const nextSecId = id === state.mainBotIds[0] ? null : resolveSectionInput({ section: patch.section, sectionId: patch.sectionId })
+          if (nextSecId === null || nextSecId === undefined) delete target.sectionId
+          else target.sectionId = nextSecId
+        }
+        if (moving) {
+          if (workDir === undefined) delete target.workDir
+          else target.workDir = workDir
+        }
+        for (const [key, value] of Object.entries(policyPatch)) {
+          if (value === null) delete target[key]
+          else target[key] = value
+        }
       }
       const runTail = async () => {
         let nameBefore = bot.name
@@ -1437,18 +1466,6 @@ export function install(rt) {
           // A model apply or Session rename can yield before the Solver method is written.
           assertActor()
           if (role !== undefined || instructions !== undefined) checkSolverChange()
-          if (role !== undefined) bot.role = role
-          if (instructions !== undefined) bot.instructions = instructions
-          if (patch.color !== undefined) {
-            const color = storedColor(patch.color, bot.color)
-            if (color === undefined) delete bot.color
-            else bot.color = color
-          }
-          if (patch.avatar !== undefined) {
-            const { avatar } = checkedAvatar
-            if (avatar) bot.avatar = avatar
-            else delete bot.avatar
-          }
           if (patch.permission !== undefined) {
             // A level that was kept but did not reach every Session: the update goes on, and
             // the person is told last.
@@ -1458,46 +1475,87 @@ export function install(rt) {
             })
             assertActor()
           }
-          if (browserGrants !== undefined) {
-            if (browserGrants === null) delete bot.browserGrants
-            else bot.browserGrants = browserGrants
+          if (actorId !== undefined) {
+            const checkFinalCommit = () => {
+              checkHeldChoice()
+              assertActor()
+              if (rt.botOf(id) !== bot) throw refusal('Unknown Bot')
+              if (role !== undefined || instructions !== undefined) checkSolverChange()
+            }
+            await rt.save({
+              required: true,
+              durable: false,
+              beforeWrite: checkFinalCommit,
+              botDraft: () => {
+                const draft = { ...bot }
+                applyActorTailFields(draft)
+                if (modelEntry === undefined && !draft.permissionAuto && draft.permissionRev === revBefore
+                  && (markOf(draft.model) !== markBefore || (clearsAuto && deferEmptyRev))) {
+                  draft.permissionRev = (Number.isInteger(draft.permissionRev) ? draft.permissionRev : 0) + 1
+                }
+                return draft
+              },
+              afterWrite: () => {
+                moved = moving && workDir !== bot.workDir
+                applyActorTailFields(bot)
+                if (moving) rt.dropGrantsForBot?.(bot.id)
+                if (modelEntry === undefined) advanceModelRev()
+              },
+            })
+          } else {
+            if (role !== undefined) bot.role = role
+            if (instructions !== undefined) bot.instructions = instructions
+            if (patch.color !== undefined) {
+              const color = storedColor(patch.color, bot.color)
+              if (color === undefined) delete bot.color
+              else bot.color = color
+            }
+            if (patch.avatar !== undefined) {
+              const { avatar } = checkedAvatar
+              if (avatar) bot.avatar = avatar
+              else delete bot.avatar
+            }
+            if (browserGrants !== undefined) {
+              if (browserGrants === null) delete bot.browserGrants
+              else bot.browserGrants = browserGrants
+            }
+            checkHeldChoice()
+            assertActor()
+            if (flag === true && (rt.isChief(id) || (state.positions !== 1 && rt.isMain(id)))) {
+              throw refusal(`${bot.name} is the chief of staff, so it cannot be private`)
+            }
+            // A change states the capability on the record. An absent field still reads as a
+            // shell: that is how every Bot saved before this capability existed keeps its own.
+            shellBefore = bot.shell
+            holdBefore = bot.shellHeld
+            if (shell !== undefined) {
+              bot.shell = shell
+              shellWritten = true
+            }
+            if (flag === true) {
+              bot.private = true
+              if (state.positions === 1) state.legacyTaskStart = state.legacyTaskStart.filter(member => member !== id)
+            }
+            else if (flag === false) delete bot.private
+            if (patch.section !== undefined || patch.sectionId !== undefined) {
+              const nextSecId = id === state.mainBotIds[0] ? null : resolveSectionInput({ section: patch.section, sectionId: patch.sectionId })
+              if (nextSecId === null || nextSecId === undefined) delete bot.sectionId
+              else bot.sectionId = nextSecId
+            }
+            moved = moving && workDir !== bot.workDir
+            if (moving) {
+              if (workDir === undefined) delete bot.workDir
+              else bot.workDir = workDir
+            }
+            if (moving) rt.dropGrantsForBot?.(bot.id)
+            for (const [key, value] of Object.entries(policyPatch)) {
+              if (value === null) delete bot[key]
+              else bot[key] = value
+            }
+            if (modelEntry === undefined) advanceModelRev()
+            const toolSettingsChanged = shell !== undefined || denyTools !== undefined
+            await rt.save({ required: toolSettingsChanged || admit !== undefined, durable: toolSettingsChanged })
           }
-          checkHeldChoice()
-          assertActor()
-          if (flag === true && (rt.isChief(id) || (state.positions !== 1 && rt.isMain(id)))) {
-            throw refusal(`${bot.name} is the chief of staff, so it cannot be private`)
-          }
-          // A change states the capability on the record. An absent field still reads as a
-          // shell: that is how every Bot saved before this capability existed keeps its own.
-          shellBefore = bot.shell
-          holdBefore = bot.shellHeld
-          if (shell !== undefined) {
-            bot.shell = shell
-            shellWritten = true
-          }
-          if (flag === true) {
-            bot.private = true
-            if (state.positions === 1) state.legacyTaskStart = state.legacyTaskStart.filter(member => member !== id)
-          }
-          else if (flag === false) delete bot.private
-          if (patch.section !== undefined || patch.sectionId !== undefined) {
-            const nextSecId = id === state.mainBotIds[0] ? null : resolveSectionInput({ section: patch.section, sectionId: patch.sectionId })
-            if (nextSecId === null || nextSecId === undefined) delete bot.sectionId
-            else bot.sectionId = nextSecId
-          }
-          moved = moving && workDir !== bot.workDir
-          if (moving) {
-            if (workDir === undefined) delete bot.workDir
-            else bot.workDir = workDir
-          }
-          if (moving) rt.dropGrantsForBot?.(bot.id)
-          for (const [key, value] of Object.entries(policyPatch)) {
-            if (value === null) delete bot[key]
-            else bot[key] = value
-          }
-          if (modelEntry === undefined) advanceModelRev()
-          const toolSettingsChanged = shell !== undefined || denyTools !== undefined
-          await rt.save({ required: toolSettingsChanged || admit !== undefined, durable: toolSettingsChanged })
         } catch (error) {
           // A step after the switch still failed (the title, the level's apply, or the save): the model goes
           // back too, on the record and on its Sessions, so the refused update leaves it as it was.
@@ -1533,7 +1591,7 @@ export function install(rt) {
             if (mirrorBefore !== undefined) bot.filesMirror = mirrorBefore
             else delete bot.filesMirror
           }
-          if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions)
+          if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions, switchState.modelWriteToken)
           if (later && stillOurs()) {
             try {
               rt.assertOwnToolsDeny?.(bot, { next: denyBefore, self: modelChanged })
@@ -1553,6 +1611,7 @@ export function install(rt) {
       if (nextName !== undefined) await withBotRename(id, runTail)
       else await runTail()
     } finally {
+      if (pendingBlock) pendingClearedBlocks.delete(pendingBlock)
       if (modelChanged) settle(id, -1)
     }
     if (bot.nativeTools === true && (shell !== undefined || denyTools !== undefined || patch.permission !== undefined)) {
@@ -1635,6 +1694,20 @@ export function install(rt) {
     blockedWrites.set(botId, next)
     return next
   }
+  const pendingClearedBlocks = new Set()
+  const notifyUnblockBots = (fixes) => {
+    for (const entry of pendingClearedBlocks) {
+      if (entry.switchState.clearedBlocked !== undefined && fixes(entry.switchState.clearedBlocked)) {
+        bumpBlockedWrite(entry.botId)
+      }
+    }
+  }
+  const modelWrites = new Map()
+  const bumpModelWrite = (botId) => {
+    const next = (modelWrites.get(botId) ?? 0) + 1
+    modelWrites.set(botId, next)
+    return next
+  }
   const renameChains = new Map()
   function withBotRename(botId, run) {
     const prev = renameChains.get(botId) ?? Promise.resolve()
@@ -1687,9 +1760,11 @@ export function install(rt) {
 
   // An accepted switch undone because the rest of its update was refused: the old fields back,
   // and the old selection on the Bot's Sessions again.
-  async function restoreModel(bot, before, restoreBlocked, movedSessions) {
+  async function restoreModel(bot, before, restoreBlocked, movedSessions, modelWriteToken) {
     return whilePicking(bot, async () => {
+      if (modelWriteToken !== undefined && modelWrites.get(bot.id) !== modelWriteToken) return
       putModelFields(bot, before)
+      const restoreToken = bumpModelWrite(bot.id)
       restoreBlocked?.(bot)
       let savedByApply = false
       try {
@@ -1698,12 +1773,13 @@ export function install(rt) {
         rt.warn('ds-bot: the model of %s was not selected again: %s',
           bot.name, error?.message ?? error)
       }
+      if (modelWrites.get(bot.id) !== restoreToken) return
       putModelFields(bot, before)
       if (!savedByApply) await rt.save().catch(() => {})
     })
   }
 
-  async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, movedSessions: new Map() }) {
+  async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, movedSessions: new Map() }) {
     const before = modelFields(bot)
     const blockedBefore = bot.blocked
     const choose = (target = bot, note = true) => {
@@ -1727,6 +1803,7 @@ export function install(rt) {
       }
       if (patch.speed === null || patch.speed === '') delete target.speed
       else if (patch.speed !== undefined) target.speed = { model: target.model, value: patch.speed }
+      if (note) switchState.modelWriteToken = bumpModelWrite(bot.id)
     }
     return whilePicking(bot, async () => {
       if (modelEntry !== undefined) {
@@ -1794,21 +1871,24 @@ export function install(rt) {
           commit()
         }
       } catch (error) {
-        if (committed) {
+        const ownsWrite = !committed || switchState.modelWriteToken === undefined || modelWrites.get(bot.id) === switchState.modelWriteToken
+        let restoreToken
+        if (committed && ownsWrite) {
           putModelFields(bot, before)
+          restoreToken = bumpModelWrite(bot.id)
           switchState.restoreBlocked?.(bot)
         }
         let savedByApply = false
-        if (sessionChanged) {
+        if (sessionChanged && ownsWrite) {
           try {
             savedByApply = await restoreSessions(bot, before, switchState.movedSessions)
           } catch (restoreError) {
             rt.warn('ds-bot: the model of %s was not selected again: %s',
               bot.name, restoreError?.message ?? restoreError)
           }
-          if (committed) putModelFields(bot, before)
+          if (committed && modelWrites.get(bot.id) === restoreToken) putModelFields(bot, before)
         }
-        if (committed && !savedByApply) await rt.save().catch(() => {})
+        if (committed && ownsWrite && modelWrites.get(bot.id) === restoreToken && !savedByApply) await rt.save().catch(() => {})
         rt.warn('ds-bot: the model of %s was not changed: %s', bot.name, error?.message ?? error)
         if (typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
         const wanted = patch.model !== undefined ? modelRef ?? 'no model'
@@ -2703,7 +2783,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    pickingModel: id => picking.has(id), settlingModel: id => settling.get(id) ?? 0, whilePicking, withModelChange, withLookHold, bumpBlockedWrite,
+    pickingModel: id => picking.has(id), settlingModel: id => settling.get(id) ?? 0, whilePicking, withModelChange, withLookHold, bumpBlockedWrite, notifyUnblockBots, bumpModelWrite,
     botNameRefusal: (id, name) => {
       const bot = rt.botOf(id)
       return bot === undefined ? 'Unknown Bot' : nameRefusal(bot, String(name).trim().slice(0, 40))

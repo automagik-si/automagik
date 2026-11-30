@@ -86,6 +86,7 @@ export function install(rt) {
     if (!switchPending(bot)) return false
     const failed = bot.model
     bot.model = bot.previousModel
+    rt.bumpModelWrite?.(bot.id)
     const code = typeof failure?.code === 'string' && failure.code !== '' ? failure.code : 'UNKNOWN'
     stateOf(bot.id).lastFailure = { code, text: failureText(code, failed, bot.model, failure), ref: failed, kept: bot.model, at: Date.now() }
     rt.warn('ds-bot: %s could not move to %s (%s); it stays on %s', bot.name, failed, code, bot.model)

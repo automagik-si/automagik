@@ -2826,6 +2826,7 @@ export function install(rt) {
     }
     // The model it leaves is the way back only if it answered (model-state.js).
     rt.noteModelChoice?.(bot, job.target)
+    rt.bumpModelWrite?.(bot.id)
     bot.model = job.target
     if (job.crossing.effort === null) delete bot.effort
     else if (job.crossing.effortGiven && job.crossing.effort !== undefined) bot.effort = job.crossing.effort
@@ -4192,6 +4193,7 @@ export function install(rt) {
             beforeCommit: validate,
             afterWrite: () => {
               apply(state)
+              rt.bumpModelWrite?.(bot.id)
               rt.bumpBlockedWrite?.(bot.id)
               rt.dropGrantsForBot?.(bot.id)
               rt.indexSessions()
@@ -4472,6 +4474,7 @@ export function install(rt) {
       else if (effortId !== undefined) targetBot.effort = effortId
       // A route change to a model that uses DSH's tools lifts a load-time shell hold.
       if (targetBot.shellHeld !== undefined && (targetBot.shell === true || !commandCapableAgent(target))) delete targetBot.shellHeld
+      if (noteChoice) rt.bumpModelWrite?.(targetBot.id)
     }
     let committedByApply = false
     const takeRoute = async () => {
