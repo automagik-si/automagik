@@ -4497,6 +4497,9 @@ export function install(rt) {
         let pendingLeftover
         let confirmedBefore
         let confirmedMoved
+        let confirmedBlock
+        let confirmedWriteBefore
+        let confirmedWriteToken
         const confirmOpt = (applied) => {
           if (superseded()) {
             pendingLeftover = opt?.cancel() ?? pendingLeftover
@@ -4505,11 +4508,14 @@ export function install(rt) {
           if (!opt?.wasConfirmed()) {
             const base = opt?.baseline() ?? priorFields
             confirmedBefore = { ...base }
+            confirmedBlock = opt?.snapshotBlock?.()
             if (base.model !== undefined && bot.model !== base.model && rt.answeredModelOf?.(bot.id) === base.model) {
               bot.previousModel = base.model
             }
             const shared = opt?.movedSessions()
             if (shared && shared.size > 0) confirmedMoved = new Map(shared)
+            confirmedWriteBefore = rt.confirmedModelWriteOf?.(bot.id)
+            confirmedWriteToken = rt.bumpConfirmedModelWrite?.(bot.id)
           }
           opt?.confirm(applied)
         }
@@ -4524,7 +4530,7 @@ export function install(rt) {
             const priorRoute = prior?.provider && prior?.model ? prior : fallback
             if (priorRoute) {
               await rt.selectSessionModel?.(movedId, priorRoute, undefined,
-                moved?.gen === undefined ? undefined : { expectedGen: moved.gen }).catch(() => {})
+                moved?.gen === undefined ? undefined : { expectedGen: moved.gen, ...(moved.to ? { expectedCurrent: moved.to } : {}), ...(moved.before ? { expectedBefore: moved.before } : {}) }).catch(() => {})
             }
           }
         }
@@ -4532,6 +4538,7 @@ export function install(rt) {
           await rt.applyModel(bot, {
             force: true,
             requireReadable: true,
+            requireSave: true,
             confirmOptimistic: confirmOpt,
             superseded,
             selected: info => opt?.noteMoved(info),
@@ -4540,7 +4547,7 @@ export function install(rt) {
           if (pendingLeftover !== undefined) {
             await restoreMoved(pendingLeftover.before, pendingLeftover.movedSessions)
           } else if (!superseded()) {
-            await rt.save()
+            await rt.save({ required: true })
           }
         } catch (error) {
           const rollbackFields = opt?.wasConfirmed() ? (confirmedBefore ?? priorFields) : (opt?.baseline() ?? priorFields)
@@ -4549,7 +4556,10 @@ export function install(rt) {
           const sharedMoved = ownsWrite && sharedSource && sharedSource.size > 0 ? new Map(sharedSource) : undefined
           let restoreToken
           if (ownsWrite) {
-            if (opt?.wasConfirmed()) opt.revertBaseline(rollbackFields)
+            if (opt?.wasConfirmed()) {
+              opt.revertBaseline(rollbackFields, confirmedBlock)
+              if (confirmedWriteToken !== undefined) rt.restoreConfirmedModelWrite?.(bot.id, confirmedWriteToken, confirmedWriteBefore)
+            }
             restore(rollbackFields)
             restoreToken = rt.bumpModelWrite?.(bot.id)
           }
@@ -4589,6 +4599,7 @@ export function install(rt) {
         }
         committedByApply = true
         myModelWriteToken = putRoute(bot, true, meta)
+        rt.bumpConfirmedModelWrite?.(bot.id)
         return true
       }
       try {
@@ -4600,7 +4611,7 @@ export function install(rt) {
           commit,
           checkChoice: checkSelection,
           selected: (info) => {
-            if (info?.sessionId && !movedSessions.has(info.sessionId)) movedSessions.set(info.sessionId, { prior: info.prior, gen: info.gen })
+            if (info?.sessionId && !movedSessions.has(info.sessionId)) movedSessions.set(info.sessionId, { prior: info.prior, gen: info.gen, to: info.to, before: info.before })
           },
         })
         if (!committedByApply) {
@@ -4636,7 +4647,7 @@ export function install(rt) {
             const priorRoute = prior?.provider && prior?.model ? prior : fallback
             if (priorRoute) {
               await rt.selectSessionModel?.(movedId, priorRoute, undefined,
-                moved?.gen === undefined ? undefined : { expectedGen: moved.gen }).catch(() => {})
+                moved?.gen === undefined ? undefined : { expectedGen: moved.gen, ...(moved.to ? { expectedCurrent: moved.to } : {}), ...(moved.before ? { expectedBefore: moved.before } : {}) }).catch(() => {})
             }
           }
           if (committedByApply && ownsWrite && rt.modelWriteOf?.(bot.id) === restoreToken) {

@@ -830,6 +830,24 @@ export function install(rt) {
     })
     const run = selecting.then(async () => {
       if (guard?.expectedGen !== undefined && sessionSelectGenOf(sessionId) !== guard.expectedGen) return undefined
+      if (guard?.expectedCurrent !== undefined) {
+        let agents
+        try { agents = ctx.get?.('agents') } catch {}
+        if (agents === undefined) {
+          try { agents = ctx.agents } catch {}
+        }
+        let current = readableRoute(agents?.get?.(sessionId)?.model?.current?.())
+        if (!current) {
+          const stored = await storedRoute(sessionId)
+          const pending = readableRoute(stored?.pendingSelection)
+          current = pending ?? readableRoute(stored)
+        }
+        if (current
+          && !sameSelection(current, guard.expectedCurrent)
+          && (!guard.expectedBefore || !sameSelection(current, guard.expectedBefore))) {
+          return undefined
+        }
+      }
       if (guard?.superseded?.()) return undefined
       pocket?.check()
       guard?.check?.()
@@ -837,6 +855,7 @@ export function install(rt) {
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
       let prior
+      let observedBefore
       if (typeof guard?.selected === 'function') {
         let agents
         try { agents = ctx.get?.('agents') } catch {}
@@ -845,11 +864,13 @@ export function install(rt) {
         }
         const liveModel = agents?.get?.(sessionId)?.model?.current?.()
         prior = readableRoute(liveModel)
+        observedBefore = prior
         if (!prior) {
           const stored = await storedRoute(sessionId)
           const pending = readableRoute(stored?.pendingSelection)
           if (guard?.superseded?.()) return undefined
           guard.check?.()
+          observedBefore = pending ?? readableRoute(stored)
           prior = pending
             ?? sessionSelections.get(sessionId)
             ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
@@ -877,7 +898,8 @@ export function install(rt) {
       const gen = (sessionSelectGen.get(sessionId) ?? 0) + 1
       sessionSelectGen.set(sessionId, gen)
       pocket?.selected?.()
-      guard?.selected?.({ sessionId, prior, gen })
+      const to = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+      guard?.selected?.({ sessionId, prior, gen, to, before: observedBefore })
       const saved = result?.selected ?? { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
       if (before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch((error) => {
@@ -1002,7 +1024,7 @@ export function install(rt) {
 
   // Group Sessions already logged as keeping their route, so the warning comes once.
   const keptGroupRoutes = new Set()
-  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
+  async function applyModelHeld(bot, { force = false, requireReadable = false, requireSave = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
     const pinned = modelEntry !== undefined
     const guard = !pinned && (typeof checkChoice === 'function' || typeof superseded === 'function')
       ? { check: checkChoice, selected, superseded }
@@ -1146,7 +1168,7 @@ export function install(rt) {
       if (bot.appliedModel === undefined || bot.appliedModel === ref) return undefined
       delete bot.appliedModel
       delete bot.appliedEffort
-      await rt.save()
+      await rt.save(requireSave ? { required: true } : undefined)
       return undefined
     }
     if (!ownChanged) {
@@ -1157,7 +1179,7 @@ export function install(rt) {
     bot.appliedModel = ref
     if (effort === undefined) delete bot.appliedEffort
     else bot.appliedEffort = effort
-    await rt.save(pinned ? { required: true } : undefined)
+    await rt.save(pinned || requireSave ? { required: true } : undefined)
     return staying.size > 0 ? undefined : ref
   }
 
