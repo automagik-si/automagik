@@ -92,6 +92,21 @@ const listRows = (document, title) => {
   return [...card.querySelectorAll('.bt-us-row')].map(row => [row.querySelector('.bt-us-row-name').textContent, row.querySelector('.bt-us-row-num').textContent])
 }
 const hints = document => [...document.querySelectorAll('.bt-us-stats .bt-set-hint')].map(hint => hint.textContent)
+// Hovers each chart bar or each past day of the Activity map, as a pointer would (React's
+// enter rides on mouseover), and returns what each tooltip's total line says.
+async function hoverTips(document, targets, tipSelector) {
+  const tips = []
+  for (const target of document.querySelectorAll(targets)) {
+    target.dispatchEvent(new document.defaultView.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
+    // A hover is a continuous event: React renders it on its next task, not inside dispatch.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tips.push(document.querySelector(`${tipSelector} .bt-us-tip-total`)?.textContent)
+  }
+  return tips
+}
+const barTips = document => hoverTips(document, '.bt-us-chart .bt-us-col', '.bt-us-chart')
+const dayTips = document => hoverTips(document, '.bt-us-heat-grid .bt-us-cell:not([data-future])', '.bt-us-heat')
+const activity = document => document.querySelector('.bt-us-heat .bt-us-head-note').textContent
 
 test('the overview counts Claude Code\'s tokens and both agents\' attempts, and says Codex\'s tokens are not reported', async (t) => {
   const view = await hostView(t)
@@ -106,6 +121,11 @@ test('the overview counts Claude Code\'s tokens and both agents\' attempts, and 
   assert.ok(!legend.includes('Coder'), `the chart draws no Codex series: ${legend}`)
   assert.equal(document.querySelectorAll('.bt-us-stack').length, 1, 'one bar holds the range\'s tokens')
   assert.deepEqual(legend, ['Writer'])
+  // The bar and the day hold both agents: the hover counts Claude Code's tokens and says how
+  // many attempts have none.
+  const both = `${CLAUDE_TOTAL.toLocaleString()} tokens · ${CLAUDE.turns + CODEX.turns} calls, ${CODEX.turns} without token counts`
+  assert.deepEqual((await barTips(document)).filter(tip => tip !== '0 tokens'), [both])
+  assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), [both])
   // By model, the chart draws Claude Code's model.
   const byModel = [...document.querySelectorAll('.bt-us-chart .bt-us-tabs button')].find(button => button.textContent === 'By model')
   flushSync(() => byModel.click())
@@ -120,6 +140,12 @@ test('a Bot that ran only on Codex shows its attempts and its model, with its to
   assert.equal(stat(document, 'Output'), 'Not reported')
   assert.equal(stat(document, 'Attempts'), String(CODEX.turns))
   assert.deepEqual(listRows(document, 'Models'), [['gpt-5', 'Not reported']])
+  // Hovering the bar or the day its attempts ran says their tokens are not reported, never
+  // "0 tokens"; a bar or a day with no attempts still reads 0.
+  const notReported = `Tokens not reported · ${CODEX.turns} calls`
+  assert.deepEqual((await barTips(document)).filter(tip => tip !== '0 tokens'), [notReported])
+  assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), [notReported])
+  assert.equal(activity(document), 'Active on 1 day in the last year')
 })
 
 test('a Bot that ran on Claude Code shows its model and its tokens', async (t) => {

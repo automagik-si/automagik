@@ -38107,6 +38107,7 @@ var HOUR = 0;
 var OWNER = 1;
 var MODEL = 2;
 var KIND = 3;
+var CALLS = 8;
 var UNREPORTED = 9;
 var HOUR_MS = 36e5;
 var DAY_MS = 864e5;
@@ -38179,7 +38180,7 @@ function addRow(sum, row2) {
   sum.input += row2[4] + row2[6];
   sum.cacheRead += row2[5];
   sum.output += row2[7];
-  sum.calls += row2[8];
+  sum.calls += row2[CALLS];
   sum.unreported += unreportedOf(row2);
   sum.total += tokensOf(row2);
   return sum;
@@ -38368,6 +38369,8 @@ ${names}`, { box: boxRef });
   );
 }
 var unreportedText = (count) => count === 1 ? t("1 attempt ran on an agent that does not report its tokens per prompt; its tokens are not in these totals.") : t("{count} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.", { count: full(count) });
+var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : sum.total === 0 ? t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : t("{tokens} tokens · {calls} calls, {unreported} without token counts", { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) });
+var tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t("{count} tokens", { count: full(sum.total) });
 function Stats({ range, total, previous }) {
   const shown2 = useTween(total.total);
   const change = previous > 0 ? Math.round((total.total - previous) / previous * 100) : null;
@@ -38447,7 +38450,7 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
           "div",
           { className: "bt-us-tip", style: tipSide },
           (0, import_react87.createElement)("div", { className: "bt-us-tip-title" }, tip.title),
-          (0, import_react87.createElement)("div", { className: "bt-us-tip-total" }, t("{count} tokens", { count: full(tip.total) })),
+          (0, import_react87.createElement)("div", { className: "bt-us-tip-total" }, tokensTip(tip.sum)),
           tip.tip.filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]).map(([key, value]) => (0, import_react87.createElement)(
             "div",
             { key, className: "bt-us-tip-row" },
@@ -38488,7 +38491,7 @@ function Row2({ kind, glyph, name, sub, sum, whole, fill: fill3, index, onClick 
       className: "bt-us-row",
       "data-kind": kind,
       style: { "--i": index },
-      title: unreported ? t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : sum.unreported > 0 ? t("{tokens} tokens · {calls} calls, {unreported} without token counts", { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) }) : t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(sum.calls) }),
+      title: unreportedTokensText(sum) ?? t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(sum.calls) }),
       ...onClick ? { type: "button", onClick } : {}
     },
     glyph ? (0, import_react87.createElement)("span", { className: "bt-us-row-glyph" }, glyph) : null,
@@ -38652,9 +38655,14 @@ function Heat({ view, keep, paint, index }) {
   const daily = /* @__PURE__ */ new Map();
   for (const row2 of view.rows) {
     const day2 = row2[HOUR].slice(0, 10);
-    if (day2 >= from && keep(row2)) daily.set(day2, (daily.get(day2) ?? 0) + tokensOf(row2));
+    if (day2 < from || !keep(row2)) continue;
+    const sum = daily.get(day2) ?? { total: 0, calls: 0, unreported: 0 };
+    sum.total += tokensOf(row2);
+    sum.calls += row2[CALLS];
+    sum.unreported += unreportedOf(row2);
+    daily.set(day2, sum);
   }
-  const most = Math.max(0, ...daily.values());
+  const most = Math.max(0, ...[...daily.values()].map((sum) => sum.total));
   const levels = [0.3, 0.52, 0.76, 1];
   const months = [];
   const cells = [];
@@ -38665,7 +38673,7 @@ function Heat({ view, keep, paint, index }) {
     }
     for (let day2 = 0; day2 < 7; day2 += 1) {
       const ms = monday + day2 * DAY_MS;
-      const value = daily.get(dayKey(ms)) ?? 0;
+      const value = daily.get(dayKey(ms))?.total ?? 0;
       const level = value > 0 ? Math.max(1, Math.ceil(4 * Math.sqrt(value / most))) : 0;
       cells.push((0, import_react87.createElement)("span", {
         key: ms,
@@ -38682,7 +38690,7 @@ function Heat({ view, keep, paint, index }) {
     ...hover.week >= HEAT_WEEKS / 2 ? { right: `calc(${(HEAT_WEEKS - hover.week) / HEAT_WEEKS * 100}% + 8px)` } : { left: `calc(${(hover.week + 1) / HEAT_WEEKS * 100}% + 8px)` },
     ...hover.day < 4 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
   } : null;
-  const active2 = [...daily.values()].filter((value) => value > 0).length;
+  const active2 = [...daily.values()].filter((sum) => sum.total > 0 || sum.unreported > 0).length;
   const summary = active2 === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active2 });
   return (0, import_react87.createElement)(
     "section",
@@ -38697,7 +38705,7 @@ function Heat({ view, keep, paint, index }) {
         "div",
         { className: "bt-us-tip bt-us-heat-tip", style: tipSide },
         (0, import_react87.createElement)("div", { className: "bt-us-tip-title" }, dates({ month: "long", day: "numeric", weekday: "short" }).format(hover.ms)),
-        (0, import_react87.createElement)("div", { className: "bt-us-tip-total" }, t("{count} tokens", { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))
+        (0, import_react87.createElement)("div", { className: "bt-us-tip-total" }, tokensTip(daily.get(dayKey(hover.ms))))
       ) : null
     ),
     (0, import_react87.createElement)(
@@ -38816,7 +38824,7 @@ function UsagePage({ roster, actions, focusId }) {
     const columns3 = part2.buckets.map((bucket) => {
       const parts = face2 ? [["all", bucket.sum.total]] : series2.map((entry) => [entry.key, entry.key === "more" ? [...bucket.stacks].filter(([key]) => key !== "rest" && !shownKeys.has(key)).reduce((sum, [, value]) => sum + value, 0) : bucket.stacks.get(entry.key) ?? 0]);
       const tip = face2 ? PARTS.map(([key]) => [key, bucket.sum[key]]) : parts;
-      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
+      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, sum: bucket.sum, parts, tip };
     });
     return { faces: faces2, models: models2, ownerAt: ownerAt2, modelAt, face: face2, keep: keep2, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
   }, [view, rangeId, span, by, focusId, roster]);

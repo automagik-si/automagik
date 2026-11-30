@@ -88,13 +88,15 @@ function acpRow(acp) {
   }
 }
 
-// Adds one prompt's record to its turn. A field a prompt left out makes that field unknown for the turn.
+// Adds one prompt's record to its turn. A cache count a prompt left out makes that field unknown for the turn.
 function addAcpPrompt(acp, data) {
   const id = `${data.runId}#${data.ordinal}`
   if (acp.seen.includes(id)) return
   acp.seen = [...acp.seen, id].slice(-ACP_SEEN)
   acp.prompts += 1
-  if (data.semantics !== 'per-prompt') acp.unknown = true
+  // A count summed from part of a prompt would read as the whole: a prompt that is not per
+  // prompt, or that left out its input or output count, leaves the turn's tokens not reported.
+  if (data.semantics !== 'per-prompt' || !isCount(data.tokens?.inputTokens) || !isCount(data.tokens?.outputTokens)) acp.unknown = true
   for (const [field, name] of ACP_TOKENS) {
     const value = data.tokens?.[name]
     const sum = acp.sums[field] === null || !isCount(value) ? null : acp.sums[field] + value

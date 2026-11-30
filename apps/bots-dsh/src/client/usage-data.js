@@ -8,6 +8,7 @@ export const HOUR = 0
 export const OWNER = 1
 export const MODEL = 2
 export const KIND = 3
+export const CALLS = 8
 export const UNREPORTED = 9
 
 export const HOUR_MS = 3_600_000
@@ -101,7 +102,7 @@ function addRow(sum, row) {
   sum.input += row[4] + row[6]
   sum.cacheRead += row[5]
   sum.output += row[7]
-  sum.calls += row[8]
+  sum.calls += row[CALLS]
   sum.unreported += unreportedOf(row)
   sum.total += tokensOf(row)
   return sum

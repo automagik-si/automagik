@@ -44,6 +44,23 @@ test('per-prompt records of one turn add up; a field one of them left out is unk
   assert.equal(rows[0].totalTokens, 107)
 })
 
+test('a per-prompt record without its input or output count leaves its turn not reported, never a smaller total', () => {
+  const { rows } = foldCalls([
+    header('acp-claude', 'sonnet'),
+    turnStart(1), stepStart(1, 1), record('acp-claude', 'r', 1, 'per-prompt', { totalTokens: 30, inputTokens: 20 }), settled(1, 1),
+    turnStart(2), stepStart(2, 2), record('acp-claude', 'r', 2, 'per-prompt', { totalTokens: 30, outputTokens: 10 }), settled(2, 2),
+    // A complete prompt and a partial one in one turn: the turn's count would be part of it.
+    turnStart(3), stepStart(3, 3), record('acp-claude', 'r', 3, 'per-prompt', acpTokens(10, 20, 0, 0)),
+    record('acp-claude', 'r', 4, 'per-prompt', { totalTokens: 9 }), settled(3, 3),
+  ])
+  assert.deepEqual(rows.map(fields), [
+    ['1:acp', 'acp-claude', 'sonnet', null, null, null, null],
+    ['2:acp', 'acp-claude', 'sonnet', null, null, null, null],
+    ['3:acp', 'acp-claude', 'sonnet', null, null, null, null],
+  ])
+  assert.ok(rows.every(row => row.totalTokens === null))
+})
+
 test('a fold that stops between a record and its step goes on with the same turn, and a record read again is not added twice', () => {
   const log = claudeLog(0)
   const cut = log.findIndex(event => event.type === 'plugin:acp-dsh/usage') + 1
