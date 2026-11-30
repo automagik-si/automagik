@@ -898,9 +898,9 @@ export function install(rt) {
       const gen = (sessionSelectGen.get(sessionId) ?? 0) + 1
       sessionSelectGen.set(sessionId, gen)
       pocket?.selected?.()
-      const to = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
-      guard?.selected?.({ sessionId, prior, gen, to, before: observedBefore })
       const saved = result?.selected ?? { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+      const to = readableRoute(result?.selected) ?? { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+      guard?.selected?.({ sessionId, prior, gen, to, before: observedBefore })
       if (before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch((error) => {
           if (!sameSelection(defaults.currentSelection(), before)) rt.warn('ds-bot: the default model was not restored: %s', error)
@@ -1164,8 +1164,11 @@ export function install(rt) {
     }
     commit?.()
     if (staying.size > 0 && staying.has(chat)) {
-      confirmOptimistic?.({ clearApplied: true })
-      if (bot.appliedModel === undefined || bot.appliedModel === ref) return undefined
+      if (bot.appliedModel === undefined || bot.appliedModel === ref) {
+        confirmOptimistic?.({ clearApplied: true })
+        return undefined
+      }
+      confirmOptimistic?.({ clearApplied: true, willSave: true })
       delete bot.appliedModel
       delete bot.appliedEffort
       await rt.save(requireSave ? { required: true } : undefined)
@@ -1175,7 +1178,7 @@ export function install(rt) {
       confirmOptimistic?.()
       return ref
     }
-    confirmOptimistic?.({ appliedModel: ref, appliedEffort: effort })
+    confirmOptimistic?.({ appliedModel: ref, appliedEffort: effort, willSave: true })
     bot.appliedModel = ref
     if (effort === undefined) delete bot.appliedEffort
     else bot.appliedEffort = effort

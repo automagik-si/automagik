@@ -262,5 +262,9 @@ export function install(rt) {
     const entry = states.get(botId)
     return entry?.confirmed ?? entry?.lastAnswer?.ref
   }
-  Object.assign(rt, { noteModelChoice, revertModel, noteSwitchFailed, modelStateView, modelStateOf, answeredModelOf })
+  const noteModelRollback = (botId, keptModel) => {
+    const entry = states.get(botId)
+    if (entry?.confirmed !== undefined && entry.confirmed !== keptModel) delete entry.confirmed
+  }
+  Object.assign(rt, { noteModelChoice, revertModel, noteSwitchFailed, modelStateView, modelStateOf, answeredModelOf, noteModelRollback })
 }

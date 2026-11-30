@@ -1386,6 +1386,7 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
     await rt.save()
     ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
     rt.dropCatalog?.()
+    await rt.applyModel(gamma, { force: true })
     ctx.sessionController.selectModel = async (opts) => {
       if (opts.model === 'v4') {
         assert.equal(gamma.model, 'deepseek/v4')
@@ -1758,6 +1759,103 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       rt.save = origSaveNested
       ctx.sessionTitle.rename = origRenameNested
       ctx.sessionController.selectModel = origSelect
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+
+    // Reviewer HIGH #1: After a prior failed optimistic pick diverges modelWrites from
+    // confirmedModelWrites, a refusal right after switchModel (assertActor / assertOwnToolsDeny)
+    // still rolls back memory, disk, and Session using confirmedWriteToken.
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v3'
+    await rt.save()
+    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
+    rt.dropCatalog?.()
+    await rt.applyModel(gamma, { force: true })
+    ctx.sessionController.selectModel = async (opts) => {
+      if (opts.model === 'v5') throw new Error('diverge tokens')
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    try {
+      await assert.rejects(rt.updateBot('c', { model: 'deepseek/v5' }), /could not switch/)
+      assert.notEqual(rt.modelWriteOf('c'), rt.confirmedModelWriteOf('c'))
+      const origAssertOwnToolsDeny = rt.assertOwnToolsDeny
+      const tokenSelected = []
+      ctx.sessionController.selectModel = async (opts) => {
+        tokenSelected.push(`${opts.provider}/${opts.model}`)
+        return origSelect.call(ctx.sessionController, opts)
+      }
+      rt.assertOwnToolsDeny = (_bot, opts) => {
+        if (opts?.self) throw Object.assign(new Error('deny refused'), { code: 'bot/refused' })
+      }
+      try {
+        await assert.rejects(rt.updateBot('c', { model: 'deepseek/v4', denyTools: ['acp_tool'] }), /deny refused/)
+        assert.deepEqual(tokenSelected, ['deepseek/v4', 'deepseek/v3'])
+        assert.equal(gamma.model, 'deepseek/v3')
+        assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+      } finally {
+        rt.assertOwnToolsDeny = origAssertOwnToolsDeny
+      }
+    } finally {
+      ctx.sessionController.selectModel = origSelect
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+
+    // Stale v4 answer queued after optimistic confirmation cannot publish v4 as previousModel
+    // once v4 rolls back to v3, and empty-chat owner route switch performs only one required save.
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v3'
+    await rt.save()
+    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }]
+    rt.dropCatalog?.()
+    const origRenameStale = ctx.sessionTitle.rename
+    ctx.sessionTitle.rename = async (_session, title) => {
+      if (title === 'GammaStaleAnswer') {
+        await rt.whilePicking(gamma, async () => {
+          f.event('c', 'assistant/message', { message: { source: { provider: 'deepseek', model: 'v4' }, content: 'v4 answered before rename fail' } })
+        })
+        throw new Error('rename rejected after v4 answered')
+      }
+      return origRenameStale.call(ctx.sessionTitle, _session, title)
+    }
+    try {
+      await assert.rejects(rt.updateBot('c', { model: 'deepseek/v4', name: 'GammaStaleAnswer' }), /rename rejected/)
+      await rt.save()
+      assert.equal(gamma.model, 'deepseek/v3')
+      assert.equal(gamma.previousModel, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.previousModel, 'deepseek/v3')
+    } finally {
+      ctx.sessionTitle.rename = origRenameStale
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v3'
+    await rt.save()
+    const origProvidersSingle = ctx.llm.listProviders
+    const origSaveSingle = rt.save
+    ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'acp-codex', name: 'Codex' }]
+    ctx.llm.listModels = async provider => (provider === 'acp-codex' ? [{ id: 'default' }] : [{ id: 'v3' }, { id: 'v4' }])
+    rt.dropCatalog?.()
+    let requiredSaveCalls = 0
+    rt.save = async (opts) => {
+      if (opts?.required) requiredSaveCalls += 1
+      return origSaveSingle(opts)
+    }
+    try {
+      const switched = await rt.switchRoute('c', 'acp-codex/default')
+      assert.equal(switched.status, 'switched')
+      assert.equal(requiredSaveCalls, 1)
+      assert.equal(f.saved().bots.c.model, 'acp-codex/default')
+    } finally {
+      rt.save = origSaveSingle
+      ctx.llm.listProviders = origProvidersSingle
       ctx.llm.listModels = origListModels
       rt.dropCatalog?.()
     }

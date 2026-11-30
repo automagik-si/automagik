@@ -2827,6 +2827,7 @@ export function install(rt) {
     // The model it leaves is the way back only if it answered (model-state.js).
     rt.noteModelChoice?.(bot, job.target)
     rt.bumpModelWrite?.(bot.id)
+    rt.bumpConfirmedModelWrite?.(bot.id)
     bot.model = job.target
     if (job.crossing.effort === null) delete bot.effort
     else if (job.crossing.effortGiven && job.crossing.effort !== undefined) bot.effort = job.crossing.effort
@@ -4194,6 +4195,7 @@ export function install(rt) {
             afterWrite: () => {
               apply(state)
               rt.bumpModelWrite?.(bot.id)
+              rt.bumpConfirmedModelWrite?.(bot.id)
               rt.bumpBlockedWrite?.(bot.id)
               rt.dropGrantsForBot?.(bot.id)
               rt.indexSessions()
@@ -4470,6 +4472,7 @@ export function install(rt) {
         if (fields.shellHeld === undefined) delete bot.shellHeld
         else bot.shellHeld = fields.shellHeld
       }
+      rt.noteModelRollback?.(bot.id, bot.model)
       if (bot.model !== undefined && rt.answeredModelOf?.(bot.id) === bot.model) {
         bot.previousModel = bot.model
       }
@@ -4500,11 +4503,13 @@ export function install(rt) {
         let confirmedBlock
         let confirmedWriteBefore
         let confirmedWriteToken
+        let savedInApply = false
         const confirmOpt = (applied) => {
           if (superseded()) {
             pendingLeftover = opt?.cancel() ?? pendingLeftover
             return
           }
+          if (applied?.willSave) savedInApply = true
           if (!opt?.wasConfirmed()) {
             const base = opt?.baseline() ?? priorFields
             confirmedBefore = { ...base }
@@ -4546,7 +4551,7 @@ export function install(rt) {
           confirmOpt()
           if (pendingLeftover !== undefined) {
             await restoreMoved(pendingLeftover.before, pendingLeftover.movedSessions)
-          } else if (!superseded()) {
+          } else if (!superseded() && !savedInApply) {
             await rt.save({ required: true })
           }
         } catch (error) {
