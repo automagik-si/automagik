@@ -49,7 +49,7 @@ function clock() {
 }
 
 function fixture(t, { chunks = [codePrompt], configOutput = 'Saved setting `config`.',
-  statusResponse, timers, legTimeout } = {}) {
+  statusResponse, timers, legTimeout, holdStatus } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'bw-interactive-'))
   const bwFile = join(home, 'bw.js')
   writeFileSync(bwFile, 'fixture build')
@@ -79,6 +79,7 @@ function fixture(t, { chunks = [codePrompt], configOutput = 'Saved setting `conf
       assert.deepEqual(args, ['status'])
       if (credential !== undefined && statusResponse !== undefined) return statusResponse
       const serverUrl = calls.some(call => call.args[0] === 'config' && call.options.dataDir === dataDir) ? euServer : null
+      if (credential === undefined && holdStatus !== undefined) await holdStatus
       return success({ template: { status: credential ? 'unlocked' : 'unauthenticated', serverUrl, userId } })
     },
     start(args, options) {
@@ -304,6 +305,27 @@ test('a status poll completes without reaching or disturbing the waiting login c
   assert.notEqual(f.calls.at(-1).options.dataDir, child.folder)
   assert.equal(child.killed, false)
   assert.deepEqual(child.writes, [])
+  await service.dispose()
+})
+
+test('a status probe sent before a sign-in finishes does not lock the new session', async t => {
+  const hold = Promise.withResolvers()
+  const f = fixture(t, { holdStatus: hold.promise })
+  const service = createVault({}, { managed: true, run: f.run })
+  const first = await service.login(credentials)
+  assert.equal(first.step.kind, 'code')
+  const child = await f.launched
+  const poll = service.status()                       // sent with no session, held in the fake
+  const complete = service.login({ attempt: first.step.attempt, code: '718254' })
+  await Promise.resolve()
+  assert.deepEqual(child.writes, ['718254\n'])         // same pattern as :371-373
+  child.end(success({ raw: session }))
+  assert.deepEqual(await complete, { ok: true })
+  hold.resolve()
+  assert.notEqual((await poll).state, 'unlocked')
+  await new Promise(setImmediate)
+  assert.equal(service.connection, 'bw:https://vault.bitwarden.com#' + f.userId)
+  assert.equal(f.calls.some(({ args }) => args[0] === 'lock'), false)
   await service.dispose()
 })
 

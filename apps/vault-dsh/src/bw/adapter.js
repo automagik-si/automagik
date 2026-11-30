@@ -168,14 +168,16 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
         if (checked.code === 'version') void lockSession()
         return undefined
       }
+      const credential = lifetime.credential
       const result = await cliStatus(signal)
       if (signal.aborted) return undefined
       if (!result.ok) {
-        if (result.code === 'auth' || result.code === 'version') void lockSession()
+        if (result.code === 'version' || (result.code === 'auth' && credential !== undefined && credential === lifetime.credential)) void lockSession()
         return undefined
       }
       const { ok, ...answer } = result
-      if (answer.state !== 'unlocked' && lifetime.credential !== undefined) void lockSession()
+      // A probe sent before a sign-in or unlock finished says nothing about the new session.
+      if (answer.state !== 'unlocked' && credential !== undefined && credential === lifetime.credential) void lockSession()
       return answer
     }
     try {

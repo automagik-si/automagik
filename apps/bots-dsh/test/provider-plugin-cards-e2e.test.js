@@ -495,6 +495,7 @@ test('shipped Bitwarden Settings imports after email, new-device and EU login an
       await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
       await page.ready()
     }
+    await until(() => page.button('Import from Bitwarden') !== undefined, 'Settings did not offer the Bitwarden picker')
     page.button('Import from Bitwarden').props.onClick()
     await page.ready()
     const email = 'fixture@example.invalid'
@@ -529,6 +530,7 @@ test('shipped Bitwarden Settings imports after email, new-device and EU login an
       assert.deepEqual(h.serverConfigs, [['config', 'server', 'https://vault.bitwarden.eu']])
       assert.match(h.service().connectionOf('bitwarden').identity, /^bw:https:\/\/vault\.bitwarden\.eu#/)
     }
+    assert.ok(!h.cliCalls.includes('lock'), JSON.stringify(h.cliCalls))
     await until(() => page.input('Search the vault') !== undefined, 'the successful connection did not open the picker')
     await submit()
     page.fill('Vault item', h.items[0].id)
