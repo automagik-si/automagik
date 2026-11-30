@@ -1108,6 +1108,21 @@ export function install(rt) {
         throw refusal(`Only the user or the chief of staff can move ${bot.name} between sidebar sections`)
       }
     }
+    if (patch.browserGrants !== undefined && actorId !== undefined) {
+      throw refusal(`Only the user can set what ${bot.name} may do in the browser`)
+    }
+    // The deny list and the shell capability are the Bot's hard restrictions, so a Bot
+    // cannot lift or narrow either by editing itself (or through a Main Bot's call): only
+    // the user's settings change them. Same rule as the browser grants above (#584).
+    if (patch.denyTools !== undefined && actorId !== undefined) {
+      throw refusal(`Only the user can set what ${bot.name} may use`)
+    }
+    if (patch.shell !== undefined && actorId !== undefined) {
+      throw refusal(`Only the user can give ${bot.name} a shell or take it away`)
+    }
+    if (patch.private !== undefined && actorId !== undefined) {
+      throw refusal(`Only the user can make ${bot.name} private or open`)
+    }
     assertActor()
     const checkHeldChoice = () => {
       if (bot.shellHeld !== undefined && rt.pickingModel?.(id)
@@ -1131,22 +1146,7 @@ export function install(rt) {
     }
     const policyPatch = contextPatch(patch)
     const policyOnly = Object.keys(patch).every(key => key === 'id' || Object.hasOwn(policyPatch, key))
-    if (patch.browserGrants !== undefined && actorId !== undefined) {
-      throw refusal(`Only the user can set what ${bot.name} may do in the browser`)
-    }
-    // The deny list and the shell capability are the Bot's hard restrictions, so a Bot
-    // cannot lift or narrow either by editing itself (or through a Main Bot's call): only
-    // the user's settings change them. Same rule as the browser grants above (#584).
-    if (patch.denyTools !== undefined && actorId !== undefined) {
-      throw refusal(`Only the user can set what ${bot.name} may use`)
-    }
     if (patch.shell === true && rt.omniPolicyUnavailable?.(id)) throw refusal('The Bot team could not confirm Omni linkage.')
-    if (patch.shell !== undefined && actorId !== undefined) {
-      throw refusal(`Only the user can give ${bot.name} a shell or take it away`)
-    }
-    if (patch.private !== undefined && actorId !== undefined) {
-      throw refusal(`Only the user can make ${bot.name} private or open`)
-    }
     if ((patch.section !== undefined || patch.sectionId !== undefined) && actorId !== undefined
       && !(rt.isChief(actorId) || (state.positions !== 1 && rt.isMain(actorId)))) {
       throw refusal(`Only the user or the chief of staff can move ${bot.name} between sidebar sections`)
@@ -1344,6 +1344,7 @@ export function install(rt) {
     if (patch.denyTools !== undefined && bot.permissionRev === revBefore) rt.movePermissionRev(bot)
     const modelChanged = patch.model !== undefined || patch.effort !== undefined || patch.speed !== undefined
     const modelBefore = modelChanged ? modelFields(bot) : undefined
+    const blockedBefore = modelChanged ? bot.blocked : undefined
     if (modelEntry !== undefined) {
       if (!autoCleared) commit(modelRef)
       if (rt.botOf(id) !== bot || !ownsModelFields(bot, beforeClear)) {
@@ -1367,11 +1368,11 @@ export function install(rt) {
         assertActor()
         checkSolverChange()
       }
-      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkBeforeSwitch)
+      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkBeforeSwitch, actorId !== undefined)
       try {
         assertActor()
       } catch (error) {
-        if (modelChanged) await restoreModel(bot, modelBefore)
+        if (modelChanged) await restoreModel(bot, modelBefore, blockedBefore)
         throw error
       }
       denyBefore = bot.denyTools
@@ -1381,7 +1382,7 @@ export function install(rt) {
         try {
           rt.assertOwnToolsDeny?.(bot, { next: denyTools, self: modelChanged })
         } catch (error) {
-          if (modelChanged) await restoreModel(bot, modelBefore)
+          if (modelChanged) await restoreModel(bot, modelBefore, blockedBefore)
           throw error
         }
         putDeny(denyTools)
@@ -1431,7 +1432,7 @@ export function install(rt) {
         const ours = stillOurs()
         const later = ours && addsAcpToolDeny(bot.denyTools, denyBefore)
         if (ours && !later) putDeny(denyBefore)
-        if (modelChanged) await restoreModel(bot, modelBefore)
+        if (modelChanged) await restoreModel(bot, modelBefore, blockedBefore)
         if (later && stillOurs()) {
           try {
             rt.assertOwnToolsDeny?.(bot, { next: denyBefore, self: modelChanged })
@@ -1589,9 +1590,11 @@ export function install(rt) {
 
   // An accepted switch undone because the rest of its update was refused: the old fields back,
   // and the old selection on the Bot's Sessions again (applyModel saves the record it restores).
-  async function restoreModel(bot, before) {
+  async function restoreModel(bot, before, blockedBefore) {
     return whilePicking(bot, async () => {
       putModelFields(bot, before)
+      if (blockedBefore !== undefined) bot.blocked = blockedBefore
+      else delete bot.blocked
       try {
         await rt.applyModel(bot, { force: true })
       } catch (error) {
@@ -1599,27 +1602,29 @@ export function install(rt) {
           bot.name, error?.message ?? error)
       }
       putModelFields(bot, before)
+      if (blockedBefore !== undefined) bot.blocked = blockedBefore
+      else delete bot.blocked
     })
   }
 
-  async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange) {
+  async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false) {
     const before = modelFields(bot)
     const blockedBefore = bot.blocked
-    const choose = () => {
+    const choose = (target = bot, note = true) => {
       if (patch.model !== undefined) {
-        rt.noteModelChoice?.(bot, modelRef ?? undefined)
+        if (note) rt.noteModelChoice?.(target, modelRef ?? undefined)
         // A failure that blocked the Bot was its old model's (turns.js).
-        if ((modelRef ?? undefined) !== bot.model) delete bot.blocked
-        if ((modelRef ?? undefined) !== bot.model && patch.speed === undefined) delete bot.speed
-        if (modelRef === null) delete bot.model
-        else bot.model = modelRef
+        if ((modelRef ?? undefined) !== target.model) delete target.blocked
+        if ((modelRef ?? undefined) !== target.model && patch.speed === undefined) delete target.speed
+        if (modelRef === null) delete target.model
+        else target.model = modelRef
       }
       if (patch.effort !== undefined) {
-        if (effortId === null) delete bot.effort
-        else bot.effort = effortId
+        if (effortId === null) delete target.effort
+        else target.effort = effortId
       }
-      if (patch.speed === null || patch.speed === '') delete bot.speed
-      else if (patch.speed !== undefined) bot.speed = { model: bot.model, value: patch.speed }
+      if (patch.speed === null || patch.speed === '') delete target.speed
+      else if (patch.speed !== undefined) target.speed = { model: target.model, value: patch.speed }
     }
     return whilePicking(bot, async () => {
       if (modelEntry !== undefined) {
@@ -1655,12 +1660,47 @@ export function install(rt) {
         rt.assertOwnToolsModel?.(bot, { next: modelRef, denyTools: bot.denyTools })
       }
       checkSolverChange()
-      choose()
+      let preview
+      let committed = false
+      const commit = () => {
+        if (committed) return
+        committed = true
+        choose(bot, true)
+      }
+      if (deferCommit) {
+        preview = { ...bot }
+        choose(preview, false)
+      } else {
+        commit()
+      }
+      let sessionChanged = false
       try {
-        await rt.applyModel(bot, { force: true, requireReadable: true })
+        await rt.applyModel(bot, {
+          force: true,
+          requireReadable: true,
+          ...(deferCommit ? { preview, commit } : {}),
+          checkChoice: checkSolverChange,
+          selected: () => { sessionChanged = true },
+        })
+        if (deferCommit && !committed) {
+          checkSolverChange()
+          commit()
+        }
       } catch (error) {
         putModelFields(bot, before)
         if (blockedBefore !== undefined) bot.blocked = blockedBefore
+        else delete bot.blocked
+        if (sessionChanged) {
+          try {
+            await rt.applyModel(bot, { force: true })
+          } catch (restoreError) {
+            rt.warn('ds-bot: the model of %s was not selected again: %s',
+              bot.name, restoreError?.message ?? restoreError)
+          }
+          putModelFields(bot, before)
+          if (blockedBefore !== undefined) bot.blocked = blockedBefore
+          else delete bot.blocked
+        }
         rt.warn('ds-bot: the model of %s was not changed: %s', bot.name, error?.message ?? error)
         if (typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
         const wanted = patch.model !== undefined ? modelRef ?? 'no model'

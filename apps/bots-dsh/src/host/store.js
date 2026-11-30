@@ -1017,12 +1017,6 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   const stagePositions = () => stagingPositions ??= stagePositionsOnce().finally(() => { stagingPositions = undefined })
 
   const stageChiefAuthorityOnce = async () => {
-    if (!teamRead || !seen || !rt.holdsLock() || stopped || activationFence || legacyWritePending
-      || state.positions !== 1 || chiefNeedsRecovery(state)
-      || !committedActivations.includes(POSITIONS_ACTIVATION)
-      || Object.hasOwn(state, 'migrationNotices') || hasChiefAuthorityNotice(state) || !activationAllowed()) return
-    const notice = buildChiefAuthorityNotice(state)
-    if (!notice) return
     try {
       return await writeSnapshot(() => {
         const current = buildChiefAuthorityNotice(state)
@@ -1044,7 +1038,16 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     }
   }
   let stagingChiefAuthority
-  const stageChiefAuthority = () => stagingChiefAuthority ??= stageChiefAuthorityOnce().finally(() => { stagingChiefAuthority = undefined })
+  const stageChiefAuthority = () => {
+    if (stagingChiefAuthority) return stagingChiefAuthority
+    if (!teamRead || !seen || rt.holdsLock?.() !== true || stopped || activationFence || legacyWritePending
+      || state.positions !== 1 || chiefNeedsRecovery(state)
+      || !committedActivations.includes(POSITIONS_ACTIVATION)
+      || Object.hasOwn(state, 'migrationNotices') || hasChiefAuthorityNotice(state) || !activationAllowed()) return
+    const notice = buildChiefAuthorityNotice(state)
+    if (!notice) return
+    return stagingChiefAuthority = stageChiefAuthorityOnce().finally(() => { stagingChiefAuthority = undefined })
+  }
 
   // A linked provider may register after the first roster read. A definitive
   // transition can retry through the regular writer, never from the unknown
@@ -2081,7 +2084,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     state, load, save, refresh: async () => {
       await refresh()
       await retryLinkedPositions()
-      await stageChiefAuthority()
+      const chiefNotice = stageChiefAuthority()
+      if (chiefNotice) await chiefNotice
       await rt.retryStateActivations()
     }, readOnly,
     migrationNoticesView,

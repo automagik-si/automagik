@@ -820,7 +820,7 @@ export function install(rt) {
   // Recheck group Sessions after every restart: Bot-level applied fields cannot
   // prove that an older group Session received the member's thinking level.
   const sessionSelections = new Map()
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, pocket) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, pocket, guard) {
     const release = rt.holdGrants?.({ sessionIds: [sessionId] }, () => {
       const selected = sessionSelections.get(sessionId)
         ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
@@ -828,6 +828,7 @@ export function install(rt) {
     })
     const run = selecting.then(async () => {
       pocket?.check()
+      guard?.check?.()
       rt.assertShellChoice?.(sessionId)
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
@@ -845,6 +846,7 @@ export function install(rt) {
         throw error
       }
       pocket?.selected?.()
+      guard?.selected?.()
       const saved = result?.selected ?? { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
       if (before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch((error) => {
@@ -969,8 +971,10 @@ export function install(rt) {
 
   // Group Sessions already logged as keeping their route, so the warning comes once.
   const keptGroupRoutes = new Set()
-  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected } = {}) {
+  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected, preview, commit } = {}) {
     const pinned = modelEntry !== undefined
+    const guard = !pinned && typeof checkChoice === 'function' ? { check: checkChoice, selected } : undefined
+    const subject = preview ?? bot
     const expectedChat = pinned ? rt.chatOf(bot.id) : undefined
     const live = () => modelTargetLive(bot) && !rt.switchingChat?.(bot.id)
     const check = () => {
@@ -981,20 +985,30 @@ export function install(rt) {
     }
     const accept = () => { check(); selected?.() }
     if (pinned) check()
+    else guard?.check()
     if (!live()) return undefined
     // The Bot's own part is in a route switch: selecting the new model there would move the
     // old conversation, and restore() would then leave that Session on the target route. A
     // plain fresh part has no target and keeps taking the pick on the old part.
-    const ref = pinned ? modelEntry.ref : await desiredModel(bot, { aside: true })
-    if (ref === undefined) return ref
+    const ref = pinned ? modelEntry.ref : await desiredModel(subject, { aside: true })
+    if (ref === undefined) {
+      guard?.check()
+      if (!modelTargetLive(bot)) return undefined
+      commit?.()
+      return ref
+    }
     // A move off the Bot's coding CLI skips each Session that is at Full access; the others
     // take the model as before. When every one stays, nothing moved and the record stands.
     const chat = rt.chatOf(bot.id)
     if (!modelTargetLive(bot)) return undefined
-    const staying = offCli(bot, ref) ? wideAmong([chat, ...rt.groupSessionsOf(bot.id)]) : new Set()
+    const staying = offCli(subject, ref) ? wideAmong([chat, ...rt.groupSessionsOf(bot.id)]) : new Set()
     if (staying.size > 0) stays(bot, ref)
-    if (staying.has(chat) && rt.groupSessionsOf(bot.id).every(sessionId => staying.has(sessionId))) return undefined
-    const effort = await desiredEffort(bot, ref, modelEntry)
+    if (staying.has(chat) && rt.groupSessionsOf(bot.id).every(sessionId => staying.has(sessionId))) {
+      guard?.check()
+      commit?.()
+      return undefined
+    }
+    const effort = await desiredEffort(subject, ref, modelEntry)
     const ownChanged = force || staying.size > 0 || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
     const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
     const applyOwn = ownChanged && !staying.has(chat)
@@ -1006,7 +1020,7 @@ export function install(rt) {
       } else if (carried === true) {
         if (pinned) accept()
       } else {
-        await selectSessionModel(chat, route, pinned ? { check, selected: accept } : undefined)
+        await selectSessionModel(chat, route, pinned ? { check, selected: accept } : undefined, guard)
       }
     }
     for (const sessionId of rt.groupSessionsOf(bot.id)) {
@@ -1027,8 +1041,9 @@ export function install(rt) {
       await selectSessionModel(sessionId, route, pinned ? { check: () => {
         check()
         if (!rt.groupSessionsOf(bot.id).includes(sessionId)) throw new Error('The group Session changed.')
-      } } : undefined)
+      } } : undefined, guard)
         .catch(error => {
+          if (guard !== undefined && typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
           if (pinned) rt.warn('pocket settings: group selection unavailable')
           else rt.warn('omni-ui: model for %s in a group not applied: %s', bot.name, error)
         })
@@ -1039,7 +1054,9 @@ export function install(rt) {
     // model. A record left naming the CLI would skip the selection when the CLI is served
     // again, and the Sessions moved here would stay off it. Nothing is returned as applied.
     if (pinned) check()
+    else guard?.check()
     if (!modelTargetLive(bot) || carried === 'unreadable') return undefined
+    commit?.()
     if (staying.size > 0 && staying.has(chat)) {
       if (bot.appliedModel === undefined || bot.appliedModel === ref) return undefined
       delete bot.appliedModel

@@ -296,57 +296,107 @@ test('workspace admin cannot see or answer a pending delete_group approval', asy
 test('updateBot refuses model switches when chief authority is lost before or during model apply', async t => {
   const f = fixture(t, { seed: multiMainSeed() })
   await f.start()
-  const { rt } = f
+  const { rt, ctx } = f
+  ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }]
   const gamma = rt.botOf('c')
-  gamma.model = 'prov/old'
+  const blocked = { kind: 'key', message: 'missing key' }
+  gamma.model = 'deepseek/v3'
+  gamma.appliedModel = 'deepseek/v3'
   gamma.effort = 'medium'
+  gamma.appliedEffort = 'medium'
+  gamma.blocked = blocked
 
-  // Case 1: chief hands off while assertReadableRoute awaits -> switchModel never mutates or applies.
+  const savedModels = []
+  const origSave = rt.save
+  rt.save = async (...args) => {
+    savedModels.push(gamma.model)
+    return origSave(...args)
+  }
+  const selectedRoutes = []
+  const origSelect = ctx.sessionController.selectModel
+  t.after(() => {
+    rt.save = origSave
+    ctx.sessionController.selectModel = origSelect
+  })
+
+  // Case 1: chief hands off while assertReadableRoute awaits -> selectModel never runs, blocked stays.
   const origAssertRoute = rt.assertReadableRoute
-  const origApply = rt.applyModel
-  let applyCalls = 0
   rt.assertReadableRoute = async () => {
     await rt.setChief('b')
   }
-  rt.applyModel = async (...args) => {
-    applyCalls += 1
-    return origApply(...args)
+  ctx.sessionController.selectModel = async (opts) => {
+    selectedRoutes.push(`${opts.provider}/${opts.model}`)
+    return origSelect.call(ctx.sessionController, opts)
   }
   try {
     await assert.rejects(
       rt.updateBot('c', { model: 'deepseek/v4', effort: null }, 'a'),
       /chief of staff can change another Bot/,
     )
-    assert.equal(applyCalls, 0)
-    assert.equal(gamma.model, 'prov/old')
+    assert.deepEqual(selectedRoutes, [])
+    assert.equal(savedModels.includes('deepseek/v4'), false)
+    assert.equal(gamma.model, 'deepseek/v3')
     assert.equal(gamma.effort, 'medium')
+    assert.deepEqual(gamma.blocked, blocked)
   } finally {
     rt.assertReadableRoute = origAssertRoute
-    rt.applyModel = origApply
   }
 
-  // Case 2: chief hands off during applyModel -> restoreModel rolls Gamma back to prov/old + medium.
+  // Case 2: chief hands off inside real applyModel BEFORE selectModel runs -> selectModel never runs, blocked stays.
   await rt.setChief('a')
-  const applied = []
-  rt.assertReadableRoute = async () => {}
-  rt.applyModel = async (bot, opts) => {
-    applied.push({ model: bot.model, effort: bot.effort })
-    if (rt.chiefOf() === 'a') await rt.setChief('b')
-    return origApply(bot, opts)
+  selectedRoutes.length = 0
+  savedModels.length = 0
+  const alpha = rt.botOf('a')
+  alpha.model = 'deepseek/v4'
+  let releaseQueue
+  let alphaInSelect
+  const queueGate = new Promise((resolve) => { releaseQueue = resolve })
+  const alphaStarted = new Promise((resolve) => { alphaInSelect = resolve })
+  ctx.sessionController.selectModel = async (opts) => {
+    if (opts.sessionId === 'a') {
+      alphaInSelect()
+      await queueGate
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    selectedRoutes.push(`${opts.provider}/${opts.model}`)
+    return origSelect.call(ctx.sessionController, opts)
   }
-  try {
-    await assert.rejects(
-      rt.updateBot('c', { model: 'deepseek/v4', effort: null }, 'a'),
-      /chief of staff can change another Bot/,
-    )
-    assert.equal(gamma.model, 'prov/old')
-    assert.equal(gamma.effort, 'medium')
-    assert.deepEqual(applied, [
-      { model: 'deepseek/v4', effort: undefined },
-      { model: 'prov/old', effort: 'medium' },
-    ])
-  } finally {
-    rt.assertReadableRoute = origAssertRoute
-    rt.applyModel = origApply
+  const first = rt.applyModel(alpha, { force: true })
+  await alphaStarted
+  const second = assert.rejects(
+    rt.updateBot('c', { model: 'deepseek/v4', effort: null }, 'a'),
+    /chief of staff can change another Bot/,
+  )
+  // Wait for updateBot to enqueue its selectSessionModel behind alpha's in-flight selection.
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  await rt.setChief('b')
+  releaseQueue()
+  await first
+  await second
+  assert.deepEqual(selectedRoutes, [])
+  assert.equal(savedModels.includes('deepseek/v4'), false)
+  assert.equal(gamma.model, 'deepseek/v3')
+  assert.equal(gamma.effort, 'medium')
+  assert.deepEqual(gamma.blocked, blocked)
+
+  // Case 3: chief hands off DURING real selectModel -> never persists new model, rolls session & blocked back.
+  await rt.setChief('a')
+  selectedRoutes.length = 0
+  savedModels.length = 0
+  ctx.sessionController.selectModel = async (opts) => {
+    selectedRoutes.push(`${opts.provider}/${opts.model}`)
+    if (opts.sessionId === 'c' && rt.chiefOf() === 'a') await rt.setChief('b')
+    return origSelect.call(ctx.sessionController, opts)
   }
+  await assert.rejects(
+    rt.updateBot('c', { model: 'deepseek/v4', effort: null }, 'a'),
+    /chief of staff can change another Bot/,
+  )
+  assert.equal(savedModels.includes('deepseek/v4'), false)
+  assert.deepEqual(selectedRoutes, ['deepseek/v4', 'deepseek/v3'])
+  assert.equal(gamma.model, 'deepseek/v3')
+  assert.equal(gamma.appliedModel, 'deepseek/v3')
+  assert.equal(gamma.effort, 'medium')
+  assert.deepEqual(gamma.blocked, blocked)
 })
