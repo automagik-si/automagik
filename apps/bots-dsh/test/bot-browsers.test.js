@@ -450,8 +450,7 @@ test('blockedAddress blocks normalized metadata variants, subframes, and redirec
     'http://100.100.100.200/latest/meta-data/',
     'http://[::ffff:100.100.100.200]/',
     'http://[fd00:ec2::254]/latest/meta-data/',
-    'http://[fe80::1]/',
-    'http://[fc00::1]/',
+    'http://[fd00:0ec2:0:0:0:0:0:0254]/latest/meta-data/',
     'http://metadata.google.internal./computeMetadata/v1/',
     'http://metadata.goog/computeMetadata/v1/',
     'http://instance-data/',
@@ -466,6 +465,10 @@ test('blockedAddress blocks normalized metadata variants, subframes, and redirec
   assert.equal(blockedAddress('https://example.com/'), false)
   assert.equal(blockedAddress('http://127.0.0.1:8080/'), false)
   assert.equal(blockedAddress('http://192.168.1.8/'), false)
+  assert.equal(blockedAddress('http://[fd7a:115c:a1e0::1]/'), false)
+  assert.equal(blockedAddress('http://[fd12:3456:789a::1]:8080/'), false)
+  assert.equal(blockedAddress('http://[fe80::1]/'), false)
+  assert.equal(blockedAddress('http://[fc00::1]/'), false)
 
   const desktop = fakeDesktop()
   const browsers = createBotBrowsers({ bridge: desktop.bridge, createSource, storage: desktop.storage, document: desktop.doc })

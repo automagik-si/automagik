@@ -1903,3 +1903,102 @@ test('newly saved secret is masked during persist() and rt.save(), rolls back re
   const cards = (await bench.view()).secretRequests.c3 ?? []
   assert.equal(cards.some(req => req.name === 'CONCURRENT_CARD' && req.status === 'pending'), true, 'concurrent request_secret card must not be wiped by failed rollback')
 })
+
+test('commit() never exposes unpersisted secrets to shell env during persist(), rolls back cleanly on failed persist(), and keeps persisted secrets masked when rt.save() fails', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const initialVal = fresh()
+  const unpersistedNewVal = fresh()
+  const unpersistedRotatedVal = fresh()
+  const saveFailVal = fresh()
+
+  // Seed one already-persisted secret so shellEnv already has a live contributor.
+  const seed = await bench.call('secret-set', { name: 'EXISTING_TOKEN', value: initialVal, scope: 'all' })
+  assert.equal(seed.ok, true, JSON.stringify(seed.error))
+  assert.equal(bench.env('b2').DSH_SECRET_EXISTING_TOKEN, initialVal)
+
+  const originalWrite = fsp.writeFile
+  let mode = 'idle'
+  let envDuringPersist
+  let declaredDuringPersist
+  let redactedNewDuringPersist
+  let redactedOldDuringPersist
+  let secretValueDuringPersist
+  fsp.writeFile = async (target, ...args) => {
+    if (String(target).includes('secrets.json') && mode !== 'idle') {
+      const liveContributor = bench.contributors.filter(entry => entry.live).at(-1)
+      declaredDuringPersist = Object.keys(liveContributor?.variables ?? {})
+      envDuringPersist = bench.env('b2')
+      if (mode === 'fail-new') {
+        redactedNewDuringPersist = rt.redactSecrets(`new ${unpersistedNewVal}`)
+        secretValueDuringPersist = rt.secretValue('UNPERSISTED_TOKEN')
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      }
+      if (mode === 'fail-rotate') {
+        redactedNewDuringPersist = rt.redactSecrets(`rotated ${unpersistedRotatedVal}`)
+        redactedOldDuringPersist = rt.redactSecrets(`old ${initialVal}`)
+        secretValueDuringPersist = rt.secretValue('EXISTING_TOKEN')
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      }
+    }
+    return originalWrite(target, ...args)
+  }
+  syncBuiltinESMExports()
+  t.after(() => { fsp.writeFile = originalWrite; syncBuiltinESMExports() })
+
+  // 1) Failed persist() for a new secret: masked during persist(), NEVER declared or
+  // returned in shellEnv or secretValue(), and cleanly rolled back afterward.
+  mode = 'fail-new'
+  const failedNew = await bench.call('secret-set', { name: 'UNPERSISTED_TOKEN', value: unpersistedNewVal, scope: 'all' })
+  assert.equal(failedNew.ok, false)
+  assert.equal(redactedNewDuringPersist, 'new [secret:UNPERSISTED_TOKEN]', 'new secret must be masked during persist()')
+  assert.equal(declaredDuringPersist.includes('DSH_SECRET_UNPERSISTED_TOKEN'), false, 'unpersisted secret must NOT be declared to shellEnv before persist() succeeds')
+  assert.equal(envDuringPersist.DSH_SECRET_UNPERSISTED_TOKEN, undefined, 'resolveEnv() must NOT return unpersisted secret during persist()')
+  assert.equal(secretValueDuringPersist, undefined, 'secretValue() must NOT expose unpersisted secret during persist()')
+  assert.equal(envDuringPersist.DSH_SECRET_EXISTING_TOKEN, initialVal, 'existing committed secret stays available during persist()')
+  assert.equal(bench.env('b2').DSH_SECRET_UNPERSISTED_TOKEN, undefined)
+  assert.equal(rt.redactSecrets(unpersistedNewVal), unpersistedNewVal, 'rolled-back unpersisted secret is removed from redactor')
+  assert.equal(rt.redactSecrets(initialVal), '[secret:EXISTING_TOKEN]', 'existing secret remains masked after failed persist()')
+
+  // 2) Failed persist() while rotating an existing secret: both old & provisional new
+  // values are masked during persist(), while shellEnv still hands out only the old value.
+  mode = 'fail-rotate'
+  const failedRotate = await bench.call('secret-set', { name: 'EXISTING_TOKEN', value: unpersistedRotatedVal, scope: 'all' })
+  assert.equal(failedRotate.ok, false)
+  assert.equal(redactedNewDuringPersist, 'rotated [secret:EXISTING_TOKEN]', 'rotated value must be masked during persist()')
+  assert.equal(redactedOldDuringPersist, 'old [secret:EXISTING_TOKEN]', 'previous value must remain masked during persist()')
+  assert.equal(envDuringPersist.DSH_SECRET_EXISTING_TOKEN, initialVal, 'shellEnv must keep serving committed value during persist()')
+  assert.equal(secretValueDuringPersist, initialVal, 'secretValue() must keep serving committed value during persist()')
+  assert.equal(bench.env('b2').DSH_SECRET_EXISTING_TOKEN, initialVal)
+  assert.equal(rt.redactSecrets(initialVal), '[secret:EXISTING_TOKEN]')
+
+  // 3) persist() succeeds, then rt.save() throws: persisted secret is already published
+  // to shellEnv AND remains masked during and after rt.save() failure.
+  mode = 'idle'
+  const asked = await bench.tool('request_secret', { name: 'SAVE_FAIL_TOKEN', purpose: 'save fail test' }, 'b2')
+  assert.equal(asked.concluded, true)
+  const [req] = (await bench.view()).secretRequests.b2
+  const originalSave = rt.save
+  let envDuringSave
+  let redactedDuringSave
+  let failSave = true
+  rt.save = async (...args) => {
+    if (failSave) {
+      envDuringSave = bench.env('b2')
+      redactedDuringSave = rt.redactSecrets(`during save ${saveFailVal}`)
+      throw Object.assign(new Error('state write refused'), { code: 'EACCES' })
+    }
+    return originalSave(...args)
+  }
+  t.after(() => { rt.save = originalSave })
+
+  const failedSave = await bench.call('secret-set', { requestId: req.id, value: saveFailVal, scope: 'all' })
+  assert.equal(failedSave.ok, false)
+  assert.equal(envDuringSave.DSH_SECRET_SAVE_FAIL_TOKEN, saveFailVal, 'persisted secret is published to shellEnv once persist() succeeds')
+  assert.equal(redactedDuringSave, 'during save [secret:SAVE_FAIL_TOKEN]', 'persisted secret stays masked during rt.save()')
+  assert.equal(bench.env('b2').DSH_SECRET_SAVE_FAIL_TOKEN, saveFailVal, 'persisted secret stays in shellEnv after rt.save() failure')
+  assert.equal(rt.redactSecrets(`after save fail ${saveFailVal}`), 'after save fail [secret:SAVE_FAIL_TOKEN]', 'persisted secret MUST remain masked after rt.save() failure')
+  assert.equal(rt.redactSecretsAnywhere(`x${saveFailVal}y`), 'x[secret:SAVE_FAIL_TOKEN]y')
+  assert.equal((await bench.view()).secretRequests.b2[0].status, 'pending', 'request state rolls back for retry')
+  failSave = false
+})

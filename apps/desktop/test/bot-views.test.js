@@ -15,8 +15,7 @@ test('allowedNavigation and requestAllowed block normalized cloud-metadata SSRF 
     'http://100.100.100.200/latest/meta-data/',
     'http://[::ffff:100.100.100.200]/latest/',
     'http://[fd00:ec2::254]/latest/meta-data/',
-    'http://[fe80::1]/',
-    'http://[fc00::1]/',
+    'http://[fd00:0ec2:0:0:0:0:0:0254]/latest/meta-data/',
     'http://metadata.google.internal/computeMetadata/v1/',
     'http://metadata.google.internal./computeMetadata/v1/',
     'http://metadata.goog/computeMetadata/v1/',
@@ -29,6 +28,16 @@ test('allowedNavigation and requestAllowed block normalized cloud-metadata SSRF 
   for (const url of blocked) {
     assert.equal(allowedNavigation(url, ORIGIN), false, `allowedNavigation must block ${url}`)
     assert.equal(requestAllowed(url, ORIGIN), false, `requestAllowed must block ${url}`)
+  }
+  const allowedIpv6 = [
+    'http://[fd7a:115c:a1e0::1]/',
+    'http://[fd12:3456:789a::1]:8080/',
+    'http://[fe80::1]/',
+    'http://[fc00::1]/',
+  ]
+  for (const url of allowedIpv6) {
+    assert.equal(allowedNavigation(url, ORIGIN), true, `allowedNavigation must allow Tailscale/LAN IPv6 ${url}`)
+    assert.equal(requestAllowed(url, ORIGIN), true, `requestAllowed must allow Tailscale/LAN IPv6 ${url}`)
   }
   assert.equal(requestAllowed('ws://169.254.169.254/ws', ORIGIN), false)
   assert.equal(requestAllowed('ws://[::ffff:169.254.169.254]/ws', ORIGIN), false)
@@ -72,9 +81,11 @@ test('BotViews webRequest.onBeforeRequest, navigate, and will-frame-navigate enf
   const dnsMap = new Map([
     ['example.com', [{ address: '93.184.216.34', family: 4 }]],
     ['lan.home', [{ address: '192.168.1.50', family: 4 }]],
+    ['mybox.tailnet.ts.net', [{ address: 'fd7a:115c:a1e0::1', family: 6 }]],
+    ['nas.lan', [{ address: 'fd12:3456:789a::1', family: 6 }]],
+    ['printer.local', [{ address: 'fe80::1', family: 6 }]],
     ['metadata-alias.example', [{ address: '169.254.169.254', family: 4 }]],
     ['metadata-v6.example', [{ address: 'fd00:ec2::254', family: 6 }]],
-    ['metadata-ll.example', [{ address: 'fe80::1', family: 6 }]],
     ['metadata-ali.example', [{ address: '100.100.100.200', family: 4 }]],
     ['dsh-alias.example', [{ address: '127.0.0.1', family: 4 }]],
     ['169.254.169.254.nip.io', [{ address: '169.254.169.254', family: 4 }]],
@@ -99,17 +110,25 @@ test('BotViews webRequest.onBeforeRequest, navigate, and will-frame-navigate enf
   assert.deepEqual(await checkBefore('http://169.254.169.254.nip.io/latest/meta-data/'), { cancel: true })
   assert.deepEqual(await checkBefore('http://metadata-alias.example/latest/meta-data/'), { cancel: true })
   assert.deepEqual(await checkBefore('http://metadata-v6.example/latest/meta-data/'), { cancel: true })
-  assert.deepEqual(await checkBefore('http://metadata-ll.example/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://[fd00:ec2::254]/latest/meta-data/'), { cancel: true })
   assert.deepEqual(await checkBefore('http://metadata-ali.example/latest/'), { cancel: true })
   assert.deepEqual(await checkBefore('http://dsh-alias.example:5140/api'), { cancel: true })
   assert.deepEqual(await checkBefore('http://unresolvable.invalid/'), { cancel: true })
   assert.deepEqual(await checkBefore('https://example.com/sub.js'), { cancel: false })
   assert.deepEqual(await checkBefore('http://lan.home:3000/'), { cancel: false })
+  assert.deepEqual(await checkBefore('http://mybox.tailnet.ts.net:8080/'), { cancel: false })
+  assert.deepEqual(await checkBefore('http://[fd7a:115c:a1e0::1]:8080/'), { cancel: false })
+  assert.deepEqual(await checkBefore('http://nas.lan/'), { cancel: false })
+  assert.deepEqual(await checkBefore('http://[fd12:3456:789a::1]/'), { cancel: false })
+  assert.deepEqual(await checkBefore('http://printer.local/'), { cancel: false })
   assert.deepEqual(await checkBefore('http://dsh-alias.example:3000/'), { cancel: false })
 
-  // Direct async helpers & operate('navigate') block DNS-rebound metadata aliases too.
+  // Direct async helpers & operate('navigate') allow Tailscale/IPv6 LAN and block DNS-rebound metadata aliases.
   assert.equal(await requestAllowedAsync('http://metadata-alias.example/latest/', ORIGIN, { lookup: fakeLookup }), false)
   assert.equal(await allowedNavigationAsync('http://metadata-alias.example/latest/', ORIGIN, { lookup: fakeLookup }), false)
+  assert.equal(await allowedNavigationAsync('http://metadata-v6.example/latest/meta-data/', ORIGIN, { lookup: fakeLookup }), false)
+  assert.equal(await allowedNavigationAsync('http://mybox.tailnet.ts.net:8080/', ORIGIN, { lookup: fakeLookup }), true)
+  assert.equal(await allowedNavigationAsync('http://nas.lan/', ORIGIN, { lookup: fakeLookup }), true)
   assert.equal(await allowedNavigationAsync('http://lan.home:8080/', ORIGIN, { lookup: fakeLookup }), true)
   await assert.rejects(
     views.operate(BOT_ID, 'navigate', { tabId: entry.tabId, url: 'http://metadata-alias.example/latest/meta-data/' }),

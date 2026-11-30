@@ -816,6 +816,11 @@ export function install(rt) {
   let redactAnywhere = text => text
   let savedRedactionEntries = []
   let outputRedaction
+  // While persist() is in flight inside commit(), keep the last committed snapshot so
+  // concurrent shell/tool readers never observe an unpersisted secret value while
+  // redaction still masks both provisional and previously committed values.
+  let persistingSecrets = null
+  const publishedSecrets = () => persistingSecrets ?? secrets
   let refreshEnv = () => {}
   let stopped = false
 
@@ -840,12 +845,17 @@ export function install(rt) {
     return mask
   }
 
-  const refreshRedaction = () => {
+  const refreshMasking = () => {
     for (const name of sources.keys()) {
       const entry = secrets.get(name)
       if (entry !== undefined && !dualValues.has(entry.value)) dualValues.set(entry.value, name)
     }
     const entries = [...secrets.values()]
+    if (persistingSecrets !== null) {
+      for (const entry of persistingSecrets.values()) {
+        if (secrets.get(entry.name)?.value !== entry.value) entries.push(entry)
+      }
+    }
     for (const [value, name] of dualValues) {
       if (secrets.get(name)?.value !== value) entries.push({ name, value })
     }
@@ -853,6 +863,10 @@ export function install(rt) {
     redactAnywhere = redactor(entries, { wholeWords: false })
     savedRedactionEntries = entries
     outputRedaction = undefined
+  }
+
+  const refreshRedaction = () => {
+    refreshMasking()
     refreshEnv()
   }
 
@@ -1344,19 +1358,24 @@ export function install(rt) {
   const restoreSecretState = ({ secretsCopy, requestsCopy }) => {
     secrets = secretsCopy
     restoreRequestState(requestsCopy)
-    refreshRedaction()
+    refreshMasking()
   }
 
   async function commit(notes, snap) {
-    // Mask new/updated secret values immediately before any async persist/save wait
-    // so concurrent shell/log/diagnostic paths never observe an unmasked secret.
-    refreshRedaction()
+    // Mask new/updated secret values immediately before persist() without publishing
+    // unpersisted secrets to shells or other readers until persist() succeeds.
+    if (snap !== undefined) persistingSecrets = snap.secretsCopy
+    refreshMasking()
     try {
       await persist()
     } catch (error) {
+      persistingSecrets = null
       if (snap !== undefined) restoreSecretState(snap)
       throw error
     }
+    persistingSecrets = null
+    // Publish persisted secrets to shell env and keep them masked before rt.save().
+    refreshRedaction()
     let saveError
     try {
       await rt.save({ required: true })
@@ -1407,7 +1426,7 @@ export function install(rt) {
     ...(secret.lastUsedAt !== undefined ? { lastUsedAt: secret.lastUsedAt } : {}),
     ...(held(secret) ? { held: true } : {}),
   })
-  const secretsView = () => [...secrets.values()].sort((a, b) => a.name.localeCompare(b.name)).map(secretView)
+  const secretsView = () => [...publishedSecrets().values()].sort((a, b) => a.name.localeCompare(b.name)).map(secretView)
   const sourceView = (name, row) => ({
     name, purpose: row.purpose, scope: row.scope, requestedBy: row.requestedBy,
     createdAt: row.createdAt, updatedAt: row.updatedAt, definedTwice: secrets.has(name),
@@ -2700,11 +2719,13 @@ export function install(rt) {
     const command = typeof execution.arguments?.command === 'string' ? execution.arguments.command : ''
     const values = {}
     let used = false
-    for (const secret of secrets.values()) {
+    for (const secret of publishedSecrets().values()) {
       if (unavailable(secret.name) || held(secret) || !canUse(secret, botId)) continue
       values[envName(secret.name)] = secret.value
       if (command.includes(envName(secret.name))) {
         secret.lastUsedAt = Date.now()
+        const current = secrets.get(secret.name)
+        if (current !== undefined && current.value === secret.value) current.lastUsedAt = secret.lastUsedAt
         used = true
       }
     }
@@ -2719,7 +2740,7 @@ export function install(rt) {
     let declared = ''
     refreshEnv = () => {
       // A Session's secret reaches no shell, so it is not declared to any.
-      const list = [...secrets.values()].filter(secret => !unavailable(secret.name) && !held(secret) && secret.session === undefined).sort((a, b) => a.name.localeCompare(b.name))
+      const list = [...publishedSecrets().values()].filter(secret => !unavailable(secret.name) && !held(secret) && secret.session === undefined).sort((a, b) => a.name.localeCompare(b.name))
       const key = list.map(secret => `${secret.name}\u0000${secret.purpose}`).join('\n')
       if (key === declared) return
       unregister?.()
@@ -2768,10 +2789,10 @@ export function install(rt) {
     secretsView,
     secretSourcesView,
     secretSourcesPresent: () => sourcesPresent,
-    secretStored: name => secrets.has(name) && !held(secrets.get(name)),
-    secretValue: name => (unavailable(name) || held(secrets.get(name)) ? undefined : secrets.get(name)?.value),
-    canUseSecret: (name, botId) => !unavailable(name) && !held(secrets.get(name)) && canUse(secrets.get(name), botId),
-    canUseSecretInSession: (name, sessionId) => !unavailable(name) && !held(secrets.get(name)) && canUseInSession(secrets.get(name), sessionId),
+    secretStored: name => publishedSecrets().has(name) && !held(publishedSecrets().get(name)),
+    secretValue: name => (unavailable(name) || held(publishedSecrets().get(name)) ? undefined : publishedSecrets().get(name)?.value),
+    canUseSecret: (name, botId) => !unavailable(name) && !held(publishedSecrets().get(name)) && canUse(publishedSecrets().get(name), botId),
+    canUseSecretInSession: (name, sessionId) => !unavailable(name) && !held(publishedSecrets().get(name)) && canUseInSession(publishedSecrets().get(name), sessionId),
     bindSessionSecrets,
     releaseSessionSecrets,
     sessionSecretNames,

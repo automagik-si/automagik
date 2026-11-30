@@ -46670,6 +46670,7 @@ function parseIpv6Groups(raw) {
   return full2.map((g) => parseInt(g, 16));
 }
 var isMetadataIpv4 = (a, b, c, d) => a === 169 && b === 254 || a === 100 && b === 100 && c === 100 && d === 200;
+var isMetadataIpv6 = (groups) => groups[0] === 64768 && groups[1] === 3778 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0 && groups[6] === 0 && groups[7] === 596;
 var WILDCARD_DNS_SUFFIX = /\.(?:nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me)$/;
 function isWildcardMetadataDomain(host) {
   if (!WILDCARD_DNS_SUFFIX.test(host)) return false;
@@ -46694,7 +46695,7 @@ function isBlockedMetadataHost(rawHostname) {
   if (!host.includes(":")) return false;
   const groups = parseIpv6Groups(host);
   if (!groups) return false;
-  if ((groups[0] & 65024) === 64512 || (groups[0] & 65472) === 65152) return true;
+  if (isMetadataIpv6(groups)) return true;
   if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 65535) {
     return isMetadataIpv4(groups[6] >> 8, groups[6] & 255, groups[7] >> 8, groups[7] & 255);
   }
