@@ -3334,6 +3334,7 @@ var ZH2 = {
   "Tokens over time": "Token 走势",
   "{count} tokens": "{count} Token",
   "{tokens} tokens · {calls} calls": "{tokens} Token · {calls} 次调用",
+  "{tokens} tokens · 1 call": "{tokens} Token · 1 次调用",
   "{tokens} tokens · {calls} calls, {unreported} without token counts": "{tokens} Token · {calls} 次调用，其中 {unreported} 次未报告 Token",
   "Tokens not reported · {calls} calls": "未报告 Token · {calls} 次调用",
   "Tokens not reported · 1 call": "未报告 Token · 1 次调用",
@@ -38492,7 +38493,7 @@ function Row2({ kind, glyph, name, sub, sum, whole, fill: fill3, index, onClick 
       className: "bt-us-row",
       "data-kind": kind,
       style: { "--i": index },
-      title: unreportedTokensText(sum) ?? t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(sum.calls) }),
+      title: unreportedTokensText(sum) ?? (sum.calls === 1 ? t("{tokens} tokens · 1 call", { tokens: full(sum.total) }) : t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(sum.calls) })),
       ...onClick ? { type: "button", onClick } : {}
     },
     glyph ? (0, import_react87.createElement)("span", { className: "bt-us-row-glyph" }, glyph) : null,
@@ -38691,7 +38692,7 @@ function Heat({ view, keep, paint, index }) {
     ...hover.week >= HEAT_WEEKS / 2 ? { right: `calc(${(HEAT_WEEKS - hover.week) / HEAT_WEEKS * 100}% + 8px)` } : { left: `calc(${(hover.week + 1) / HEAT_WEEKS * 100}% + 8px)` },
     ...hover.day < 4 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
   } : null;
-  const active2 = [...daily.values()].filter((sum) => sum.calls > 0).length;
+  const active2 = [...daily.values()].filter((sum) => sum.calls > 0 || sum.total > 0).length;
   const summary = active2 === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active2 });
   return (0, import_react87.createElement)(
     "section",
@@ -38793,10 +38794,10 @@ function UsagePage({ roster, actions, focusId }) {
     let first = view.now;
     for (const row2 of view.rows) {
       if (row2[HOUR] < first) first = row2[HOUR];
-      if (keep2(row2) && row2[CALLS] > 0) activeDays2.add(row2[HOUR].slice(0, 10));
+      if (keep2(row2) && (row2[CALLS] > 0 || tokensOf(row2) > 0)) activeDays2.add(row2[HOUR].slice(0, 10));
     }
     const oldest2 = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
-    const ranked2 = (map) => [...map].filter(([, sum]) => sum.calls > 0).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls);
+    const ranked2 = (map) => [...map].filter(([, sum]) => sum.calls > 0 || sum.total > 0).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls);
     const charted = (map) => ranked2(map).filter(([, sum]) => sum.total > 0);
     let series2;
     if (face2) {

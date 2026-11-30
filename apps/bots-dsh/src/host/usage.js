@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { normalizeUsage, buildUsageStatsIterated, scopeFromAggregates, usageStatsResult } from '../shared/usage-stats.js'
+import { ACP_PART_PROVENANCE, normalizeUsage, buildUsageStatsIterated, scopeFromAggregates, usageStatsResult } from '../shared/usage-stats.js'
 
 // 5: an ACP turn is one row with its prompt records' tokens (#2229), so every log is read again.
 const LEDGER_VERSION = 5
@@ -65,6 +65,7 @@ const provenanceOf = response => response ? JSON.stringify({ kind: response.kind
 export const ACP_USAGE_RECORD = 'plugin:acp-dsh/usage'
 // The provenance of an ACP turn's row: the view lists it even when its tokens are not reported.
 export const ACP_PROVENANCE = JSON.stringify({ kind: 'acp' })
+export { ACP_PART_PROVENANCE }
 const isAcp = provider => typeof provider === 'string' && provider.startsWith('acp-')
 const isCount = value => Number.isSafeInteger(value) && value >= 0
 // The record's token names, by the ledger's (inputTokens excludes cache, as Anthropic's does).
@@ -72,22 +73,42 @@ const ACP_TOKENS = [['input', 'inputTokens'], ['output', 'outputTokens'], ['cach
 // Prompts already counted, kept across turns so a record read again is never added twice.
 const ACP_SEEN = 64
 
+const zeroSums = () => Object.fromEntries(ACP_TOKENS.map(([field]) => [field, 0]))
+
 // The running sums of one ACP turn: a new turn starts empty and keeps only the counted prompts.
+// `parts` holds each model's sums (the model a prompt ran on is the one its step's request
+// named); `last` is the model of the latest prompt; `partModels` every model ever written as a
+// part row of this turn, so a part that no longer applies is written again at zero.
 function acpTurn(previous, turn, step, time) {
-  return { turn, step, time, provider: '', model: '', seq: null, outcome: null, prompts: 0, unknown: false, sums: Object.fromEntries(ACP_TOKENS.map(([field]) => [field, 0])), seen: previous?.seen ?? [] }
+  return { turn, step, time, provider: '', model: '', seq: null, outcome: null, prompts: 0, unknown: false, sums: zeroSums(), parts: {}, last: null, partModels: [], seen: previous?.seen ?? [] }
 }
 
 // One row per ACP turn, however many steps and prompts it took: an ACP prompt is one call to
-// the agent, and the DSH steps inside it (each mirrored tool) are not billed calls.
-function acpRow(acp) {
+// the agent, and the DSH steps inside it (each mirrored tool) are not billed calls. A turn whose
+// prompts ran on more than one model (the model was changed while it ran) keeps its one attempt
+// on that row, with its latest model's tokens, and gives each earlier model a part row: its
+// tokens, and no attempt (ACP_PART_PROVENANCE).
+function acpRows(acp) {
   // A sum that left the safe range is unknown, and so is the whole turn: the page adds the
   // four counts, so one of them alone would show a total the ledger does not hold.
-  const reported = acp.prompts > 0 && !acp.unknown && ACP_TOKENS.every(([field]) => acp.sums[field] !== null)
-  return {
-    key: `${acp.turn}:acp`, usageReported: true, turn: acp.turn, step: acp.step, retryOrdinal: 0, sourceSeq: acp.seq,
-    time: acp.time, provider: acp.provider, model: acp.model, provenance: ACP_PROVENANCE, outcome: acp.outcome, cacheSemantics: null,
-    ...Object.fromEntries(ACP_TOKENS.map(([field]) => [field, reported ? acp.sums[field] : null])),
+  const whole = sums => ACP_TOKENS.every(([field]) => sums[field] !== null)
+  const reported = acp.prompts > 0 && !acp.unknown && whole(acp.sums) && Object.values(acp.parts).every(whole)
+  const base = {
+    usageReported: true, turn: acp.turn, step: acp.step, retryOrdinal: 0, sourceSeq: acp.seq,
+    time: acp.time, provider: acp.provider, outcome: acp.outcome, cacheSemantics: null,
   }
+  const models = Object.keys(acp.parts)
+  const earlier = reported && models.length > 1 ? models.filter(model => model !== acp.last) : []
+  const own = !reported ? Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
+    : earlier.length > 0 ? acp.parts[acp.last] : acp.sums
+  acp.partModels = [...new Set([...acp.partModels, ...earlier])]
+  return [
+    { ...base, key: `${acp.turn}:acp`, model: acp.model, provenance: ACP_PROVENANCE, ...own },
+    ...acp.partModels.map(model => ({
+      ...base, key: `${acp.turn}:acp:${model}`, model, provenance: ACP_PART_PROVENANCE,
+      ...(earlier.includes(model) ? acp.parts[model] : zeroSums()),
+    })),
+  ]
 }
 
 // A prompt's counts the page can show as they are: per prompt, all four counts there, and
@@ -104,18 +125,22 @@ function wholeTotal(data) {
   return isCount(sum) && (declared === undefined || declared === sum) ? sum : null
 }
 
-// Adds one prompt's record to its turn.
-function addAcpPrompt(acp, data) {
+// Adds one prompt's record to its turn, and to the part of the model it ran on.
+function addAcpPrompt(acp, data, model) {
   const id = `${data.runId}#${data.ordinal}`
   if (acp.seen.includes(id)) return
   acp.seen = [...acp.seen, id].slice(-ACP_SEEN)
   acp.prompts += 1
   const total = wholeTotal(data)
   if (total === null) acp.unknown = true
+  const part = acp.parts[model] ??= zeroSums()
+  acp.last = model
   for (const [field, name] of ACP_TOKENS) {
     const value = field === 'totalTokens' ? total : data.tokens?.[name]
-    const sum = acp.sums[field] === null || !isCount(value) ? null : acp.sums[field] + value
-    acp.sums[field] = isCount(sum) ? sum : null
+    for (const sums of [acp.sums, part]) {
+      const sum = sums[field] === null || !isCount(value) ? null : sums[field] + value
+      sums[field] = isCount(sum) ? sum : null
+    }
   }
 }
 
@@ -162,8 +187,8 @@ export function foldCalls(events, from = {}) {
         const acp = acpAt(turn, turn === state.turn ? state.step : undefined, time)
         if (acp.provider === '') Object.assign(acp, { provider: typeof data.provider === 'string' ? data.provider : state.provider, model: state.model })
         acp.seq = event.seq ?? acp.seq
-        addAcpPrompt(acp, data)
-        rows.set(`${turn}:acp`, acpRow(acp))
+        addAcpPrompt(acp, data, state.model)
+        for (const row of acpRows(acp)) rows.set(row.key, row)
         break
       }
       case 'request/header': {
@@ -196,7 +221,7 @@ export function foldCalls(events, from = {}) {
           Object.assign(acp, { provider, model: data.message?.source?.model ?? state.model, seq: event.seq ?? acp.seq })
           if (event.type === 'assistant/message') acp.outcome = data.interrupted ? 'interrupted' : 'message'
           else acp.outcome ??= 'attempt'
-          rows.set(`${data.turn}:acp`, acpRow(acp))
+          for (const row of acpRows(acp)) rows.set(row.key, row)
           break
         }
         const usage = (event.type === 'assistant/message' ? data.usage : undefined) ?? usageChunk(data.stream)
@@ -231,7 +256,8 @@ function addTo(groups, row) {
   group.cacheRead += count(row.cacheRead)
   group.cacheWrite += count(row.cacheWrite)
   group.output += count(row.output)
-  group.calls += row.calls ?? 1
+  // A part row holds tokens of a turn whose one attempt is on its own row.
+  group.calls += row.provenance === ACP_PART_PROVENANCE ? 0 : row.calls ?? 1
   groups.set(id, group)
 }
 
@@ -248,10 +274,12 @@ function memoryLedger() {
   return {
     durable: false,
     mark: session => marks.get(session),
+    // One process holds this ledger, so the mark it read is always the one it replaces.
     commit(session, { rows, reset, mark }) {
       if (reset) for (const [key, row] of calls) if (row.session === session && !row.live) calls.delete(key)
       for (const row of rows) calls.set(row.key, replaceSample(calls.get(row.key), row))
       marks.set(session, mark)
+      return true
     },
     add: row => calls.set(row.key, { ...replaceSample(calls.get(row.key), row), live: true }),
     owners: () => new Map(owners),
@@ -289,7 +317,7 @@ function sqliteStats(db, options) {
     ORDER BY d.source_seq DESC LIMIT 1`)
   const strictSum = field => `CASE WHEN COUNT(${field}) = COUNT(*) AND TOTAL(${field}) <= 9007199254740991 THEN CAST(TOTAL(${field}) AS INTEGER) ELSE NULL END`
   const aggregates = `${['input', 'output', 'cacheRead', 'cacheWrite'].map(field => `${strictSum(field)} AS ${field}`).join(', ')},
-    COUNT(*) AS attempts, CASE WHEN COUNT(NULLIF(requestId, '')) = COUNT(*) THEN COUNT(DISTINCT requestId) ELSE NULL END AS calls,
+    COALESCE(SUM(provenance IS NOT '${ACP_PART_PROVENANCE}'), 0) AS attempts, CASE WHEN COUNT(NULLIF(requestId, '')) = COUNT(*) THEN COUNT(DISTINCT requestId) ELSE NULL END AS calls,
     CASE WHEN COUNT(retryOrdinal) = COUNT(*) THEN COALESCE(SUM(retryOrdinal > 0), 0) ELSE NULL END AS retries,
     CASE WHEN COUNT(cacheSemantics) = COUNT(*) AND COUNT(DISTINCT cacheSemantics) = 1 THEN MIN(cacheSemantics) ELSE NULL END AS semantics,
     ${strictSum('prompt')} AS prompt`
@@ -300,7 +328,7 @@ function sqliteStats(db, options) {
     samples AS NOT MATERIALIZED (
       SELECT c.provider, CASE WHEN c.kind = 'turn' THEN COALESCE(k.kind, 'chat') ELSE c.kind END AS kind,
       d.request_id AS requestId, d.retry_ordinal AS retryOrdinal, d.cache_semantics AS cacheSemantics, d.total_tokens AS totalTokens,
-      ${known('input', 'input')} AS input, ${known('output', 'output')} AS output,
+      d.provenance AS provenance, ${known('input', 'input')} AS input, ${known('output', 'output')} AS output,
       ${known('cache_read', 'cache_read')} AS cacheRead, ${known('cache_write', 'cache_write')} AS cacheWrite
       FROM calls c LEFT JOIN usage_details d ON c.key = d.key LEFT JOIN kinds k ON k.session = c.session
       WHERE c.session IN (SELECT value FROM json_each(:sessions)) AND c.key NOT IN (SELECT key FROM pending) ${filter}
@@ -308,7 +336,7 @@ function sqliteStats(db, options) {
       SELECT CASE WHEN p.usageReported = 0 AND d.key IS NOT NULL THEN c.provider ELSE p.provider END,
       CASE WHEN p.kind = 'turn' THEN COALESCE(k.kind, 'chat') ELSE p.kind END,
       p.requestId, p.retryOrdinal, ${pendingValue('cacheSemantics', 'cache_semantics')}, ${pendingValue('totalTokens', 'total_tokens')},
-      ${pendingValue('input', 'input')}, ${pendingValue('output', 'output')}, ${pendingValue('cacheRead', 'cache_read')}, ${pendingValue('cacheWrite', 'cache_write')}
+      NULL, ${pendingValue('input', 'input')}, ${pendingValue('output', 'output')}, ${pendingValue('cacheRead', 'cache_read')}, ${pendingValue('cacheWrite', 'cache_write')}
       FROM pending p LEFT JOIN usage_details d ON d.key = p.key LEFT JOIN calls c ON c.key = p.key LEFT JOIN kinds k ON k.session = p.session
       WHERE p.session IN (SELECT value FROM json_each(:sessions)) ${filter.replaceAll('c.session', 'p.session').replaceAll('d.session_id', 'p.session').replaceAll('d.request_id', 'p.requestId').replaceAll('d.turn_id', 'p.turnId')}
     ), normalized AS NOT MATERIALIZED (
@@ -385,7 +413,7 @@ function sqliteLedger(DatabaseSync, path) {
     const putDetail = db.prepare('INSERT OR REPLACE INTO usage_details (key, session_id, request_id, turn_id, attempt_id, turn, step, retry_ordinal, source_seq, input, output, cache_read, cache_write, total_tokens, provenance, cache_semantics, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const dropDetails = db.prepare('DELETE FROM usage_details WHERE key IN (SELECT key FROM calls WHERE session = ? AND live = 0)')
     // As addTo: a call with no token count is left out unless it is an ACP turn, counted as unreported.
-    const groupsOf = db.prepare(`SELECT c.session, c.provider, c.model, c.kind, c.time / ${SLOT_MS} AS slot, SUM(c.input) AS input, SUM(c.cache_read) AS cacheRead, SUM(c.cache_write) AS cacheWrite, SUM(c.output) AS output, COUNT(*) AS calls,
+    const groupsOf = db.prepare(`SELECT c.session, c.provider, c.model, c.kind, c.time / ${SLOT_MS} AS slot, SUM(c.input) AS input, SUM(c.cache_read) AS cacheRead, SUM(c.cache_write) AS cacheWrite, SUM(c.output) AS output, COALESCE(SUM(d.provenance IS NOT ?), 0) AS calls,
       SUM(d.key IS NOT NULL AND d.input IS NULL AND d.output IS NULL AND d.cache_read IS NULL AND d.cache_write IS NULL) AS unreported
       FROM calls c LEFT JOIN usage_details d ON c.key = d.key
       WHERE d.key IS NULL OR d.input IS NOT NULL OR d.output IS NOT NULL OR d.cache_read IS NOT NULL OR d.cache_write IS NOT NULL OR d.provenance = ?
@@ -402,9 +430,20 @@ function sqliteLedger(DatabaseSync, path) {
         const row = getMark.get(session)
         return row === undefined ? undefined : { through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null }
       },
-      commit(session, { rows, reset, mark }) {
-        db.exec('BEGIN')
+      // Another host on this file (a desktop beside a web host, or an older version through an
+      // upgrade) may commit while a scan reads pages: the write lock is taken first, and the
+      // commit applies only when the mark is still the one the scan read (`expected`, from
+      // mark()); otherwise nothing is written and false says so, and the next scan starts over.
+      commit(session, { rows, reset, mark, expected }) {
+        db.exec('BEGIN IMMEDIATE')
         try {
+          const current = getMark.get(session)
+          const same = current === undefined ? expected === undefined
+            : expected !== undefined && current.through === expected.through && current.fold === JSON.stringify(expected.fold)
+          if (!same) {
+            db.exec('ROLLBACK')
+            return false
+          }
           if (reset) {
             dropDetails.run(session)
             dropLogged.run(session)
@@ -412,6 +451,7 @@ function sqliteLedger(DatabaseSync, path) {
           for (const row of rows) insert(row, false)
           setMark.run(session, mark.through, JSON.stringify(mark.fold), mark.sealed ? 1 : 0, mark.listed ?? null)
           db.exec('COMMIT')
+          return true
         } catch (error) {
           db.exec('ROLLBACK')
           throw error
@@ -443,7 +483,7 @@ function sqliteLedger(DatabaseSync, path) {
         }
       },
       stats: options => sqliteStats(db, options),
-      groups: () => groupsOf.all(ACP_PROVENANCE).map(row => ({ ...row, slot: Number(row.slot) })),
+      groups: () => groupsOf.all(ACP_PART_PROVENANCE, ACP_PROVENANCE).map(row => ({ ...row, slot: Number(row.slot) })),
       close: () => db.close(),
     }
   } catch (error) {
@@ -623,7 +663,7 @@ export function install(rt) {
     if (!Number.isSafeInteger(through) || through < from) return false
     if (through === from) {
       // Nothing new to read: a warm Session's seal is cleared, and a cold one is sealed again at its watermark.
-      if (mark !== undefined && (seal !== undefined || mark.sealed)) ledger.commit(sessionId, { rows: [], reset: false, mark: { ...mark, ...sealFields(seal) } })
+      if (mark !== undefined && (seal !== undefined || mark.sealed)) ledger.commit(sessionId, { rows: [], reset: false, mark: { ...mark, ...sealFields(seal) }, expected: stored })
       return true
     }
     const events = []
@@ -652,17 +692,19 @@ export function install(rt) {
     const fold = foldCalls(events, mark?.fold)
     // A log read from its start rebuilds every logged row, so the rows an earlier fold kept
     // (an ACP turn's steps, before #2229) go in the same commit. Live rows always stay.
-    ledger.commit(sessionId, {
+    // False when another host moved the mark meanwhile: the next scan reads from that mark.
+    return ledger.commit(sessionId, {
       rows: fold.rows.map(row => ({
         ...row, key: `${sessionId}#${row.key}`, session: sessionId, kind: 'turn',
         requestId: identity('request', sessionId, row.turn, row.step),
         turnId: identity('turn', sessionId, row.turn),
-        attemptId: identity('attempt', sessionId, row.turn, row.step, row.retryOrdinal),
+        // A part row is one more model's share of the turn's attempt, never an attempt of its own.
+        attemptId: identity('attempt', sessionId, row.turn, row.step, row.retryOrdinal, ...(row.provenance === ACP_PART_PROVENANCE ? [row.model] : [])),
       })),
       reset: fold.reset || from === -1,
       mark: { through, fold: { ...fold.state, ledger: LEDGER_VERSION }, ...sealFields(seal) },
+      expected: stored,
     })
-    return true
   }
 
   // Catches every known Session up to its log. A part that ended a while ago is

@@ -1778,6 +1778,7 @@ const pack = createPack({
     "Tokens over time": "Tokens ao longo do tempo",
     "{count} tokens": "{count} tokens",
     "{tokens} tokens · {calls} calls": "{tokens} tokens · {calls} chamadas",
+    "{tokens} tokens · 1 call": "{tokens} tokens · 1 chamada",
     "{tokens} tokens · {calls} calls, {unreported} without token counts": "{tokens} tokens · {calls} chamadas, {unreported} sem contagem de tokens",
     "Tokens not reported · {calls} calls": "Tokens não informados · {calls} chamadas",
     "Tokens not reported · 1 call": "Tokens não informados · 1 chamada",

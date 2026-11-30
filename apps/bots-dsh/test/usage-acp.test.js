@@ -220,6 +220,78 @@ test('the in-memory ledger counts ACP turns as the file does, and still leaves o
   }
 })
 
+// A turn whose model was changed while it ran: Sonnet's prompt, then Opus's, in one turn.
+const modelChange = time => [
+  header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1),
+  record('acp-claude', 'm', 1, 'per-prompt', acpTokens(3, 4, 0, 0), time), settled(1, 1, { time }),
+  stepStart(1, 2), header('acp-claude', 'opus'),
+  record('acp-claude', 'm', 2, 'per-prompt', acpTokens(5, 6, 0, 0), time), settled(1, 2, { time }),
+]
+
+test('a turn whose model changed while it ran gives each model its tokens, and counts one attempt', async (t) => {
+  const { rows, state } = foldCalls(modelChange(0))
+  assert.deepEqual(rows.map(row => [...fields(row), row.provenance === ACP_PROVENANCE]), [
+    ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6, true],
+    ['1:acp:sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4, false],
+  ])
+  // A later prompt of the turn that is not whole leaves the turn unreported, and the part row
+  // an earlier scan wrote is written again at zero, so no stale tokens stay in the ledger.
+  const later = foldCalls([record('acp-claude', 'm', 3, 'unknown', acpTokens(1, 1, 0, 0)), settled(1, 3)], JSON.parse(JSON.stringify(state)))
+  assert.deepEqual(later.rows.map(fields), [
+    ['1:acp', 'acp-claude', 'opus', null, null, null, null],
+    ['1:acp:sonnet', 'acp-claude', 'sonnet', 0, 0, 0, 0],
+  ])
+
+  const home = homeFor(t)
+  const host = usageHost(home, { 's-w': modelChange(Date.now() - HOUR) })
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  const sums = byOwnerModel(view)
+  assert.deepEqual(sums['Writer/acp-claude/opus'], [5, 0, 0, 6, 1, 0])
+  assert.deepEqual(sums['Writer/acp-claude/sonnet'], [3, 0, 0, 4, 0, 0])
+  const bot = (await host.rt.usageStats('w')).scopes.bot.allIn
+  assert.deepEqual([bot.attempts, bot.input, bot.output], [1, 8, 10])
+  host.close()
+})
+
+test('a scan whose mark another host moved while it read writes nothing, and the next scan starts over', async (t) => {
+  const home = homeFor(t)
+  const time = Date.now() - HOUR
+  const full = claudeLog(time)
+  const log = full.slice(0, 7) // turn 1 alone
+  const logs = { 's-w': log }
+  const first = usageHost(home, logs)
+  await first.rt.usageView({ timeZone: 'UTC' })
+  first.close()
+
+  // Turn 2 arrives. While the next host reads it, a v4 host on the same file reads it too and
+  // commits first: one row per ACP step, and its own mark at the log's end.
+  log.push(...full.slice(7))
+  const { DatabaseSync } = await import('node:sqlite')
+  const racing = usageHost(home, logs)
+  const page = racing.rt.ctx.sessionController.page
+  racing.rt.ctx.sessionController.page = async (...args) => {
+    const db = new DatabaseSync(join(home, 'usage.sqlite'))
+    const key = 's-w#2:3:0'
+    db.prepare('INSERT OR REPLACE INTO calls VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0)').run(key, 's-w', time, 'acp-claude', 'sonnet', 'turn')
+    db.prepare("INSERT OR REPLACE INTO usage_details (key, session_id, request_id, turn_id, attempt_id, turn, step, retry_ordinal, provenance) VALUES (?, ?, ?, ?, ?, 2, 3, 0, 'unknown')").run(key, 's-w', `r${key}`, 't2', `a${key}`)
+    db.prepare("UPDATE marks SET through = ?, fold = ? WHERE session = 's-w'").run(full.length - 1, JSON.stringify({ provider: 'acp-claude', model: 'sonnet' }))
+    db.close()
+    return page(...args)
+  }
+  await racing.rt.usageView({ timeZone: 'UTC' })
+  racing.close()
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM calls WHERE key = 's-w#2:acp'").get().n, 0, 'the scan whose mark moved wrote no row')
+  assert.equal(JSON.parse(db.prepare("SELECT fold FROM marks WHERE session = 's-w'").get().fold).ledger, undefined, 'nor its mark')
+  db.close()
+
+  const next = usageHost(home, logs)
+  const view = await next.rt.usageView({ timeZone: 'UTC' })
+  assert.deepEqual(byOwnerModel(view)['Writer/acp-claude/sonnet'], [CLAUDE.input, CLAUDE.cacheRead, CLAUDE.cacheWrite, CLAUDE.output, CLAUDE.turns, 0])
+  assert.equal((await next.rt.usageStats('w')).scopes.bot.byKind.chat.attempts, CLAUDE.turns, 'no step row is left')
+  next.close()
+})
+
 test('a mark an older host still open on the file moved is not trusted: the log is read again from its start', async (t) => {
   const home = homeFor(t)
   const time = Date.now() - HOUR

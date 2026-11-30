@@ -167,7 +167,8 @@ test('a Bot that ran on Claude Code shows its model and its tokens', async (t) =
   assert.match(share(document), /^100% of all usage /)
   assert.equal(stat(document, 'Output'), String(CLAUDE.output))
   assert.equal(stat(document, 'Attempts'), String(CLAUDE.turns))
-  assert.deepEqual(hints(document).filter(text => /not report/.test(text)), [])
+  // Every attempt has its counts: no hint about attempts without them.
+  assert.deepEqual(hints(document).filter(text => /token counts|not report/.test(text)), [])
   assert.deepEqual(listRows(document, 'Models'), [['sonnet', `${compact(CLAUDE_TOTAL)}100%`]])
 })
 
@@ -195,6 +196,7 @@ test('a Claude Code turn that reported zero tokens still lists its Bot and model
   assert.deepEqual(listRows(document, 'Models'), [['sonnet', '00%']])
   assert.deepEqual(listRows(document, 'Bots'), [['Writer', '00%']])
   assert.equal(activity(document), 'Active on 1 day in the last year')
+  assert.equal(document.querySelector('.bt-us-row').title, '0 tokens · 1 call')
   assert.deepEqual(hints(document).filter(text => /token counts/.test(text)), [])
 })
 
@@ -210,3 +212,18 @@ test('a reported zero beside an unreported attempt shows the zero and how many a
   assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), [mixed])
 })
 
+test('a turn whose model changed while it ran shows both models with their tokens, and one attempt', async (t) => {
+  const view = await hostView(t, time => ({ 's-w': [
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1),
+    record('acp-claude', 'm', 1, 'per-prompt', acpTokens(300, 400, 0, 0), time), settled(1, 1, { time }),
+    stepStart(1, 2), header('acp-claude', 'opus'),
+    record('acp-claude', 'm', 2, 'per-prompt', acpTokens(500, 600, 0, 0), time), settled(1, 2, { time }),
+  ] }))
+  const document = await renderUsage(t, view)
+  assert.equal(stat(document, 'Attempts'), '1')
+  assert.deepEqual(listRows(document, 'Models'), [['opus', '1.1K61%'], ['sonnet', '70039%']])
+  const byModel = [...document.querySelectorAll('.bt-us-chart .bt-us-tabs button')].find(button => button.textContent === 'By model')
+  flushSync(() => byModel.click())
+  await tick()
+  assert.deepEqual([...document.querySelectorAll('.bt-us-legend .bt-us-key')].map(key => key.textContent), ['opus', 'sonnet'])
+})

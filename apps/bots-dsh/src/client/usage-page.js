@@ -232,7 +232,7 @@ function Row({ kind, glyph, name, sub, sum, whole, fill, index, onClick }) {
   const unreported = tokensUnreported(sum)
   return h(onClick ? 'button' : 'div', {
     className: 'bt-us-row', 'data-kind': kind, style: { '--i': index },
-    title: unreportedTokensText(sum) ?? t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(sum.calls) }),
+    title: unreportedTokensText(sum) ?? (sum.calls === 1 ? t('{tokens} tokens · 1 call', { tokens: full(sum.total) }) : t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(sum.calls) })),
     ...(onClick ? { type: 'button', onClick } : {}),
   },
   glyph ? h('span', { className: 'bt-us-row-glyph' }, glyph) : null,
@@ -392,7 +392,7 @@ function Heat({ view, keep, paint, index }) {
       ? { top: `calc(${(hover.day / 7) * 100}% - 2px)` }
       : { top: 'auto', bottom: `calc(${((6 - hover.day) / 7) * 100}% - 2px)` }),
   } : null
-  const active = [...daily.values()].filter(sum => sum.calls > 0).length
+  const active = [...daily.values()].filter(sum => sum.calls > 0 || sum.total > 0).length
   const summary = active === 1 ? t('Active on 1 day in the last year') : t('Active on {count} days in the last year', { count: active })
   return h('section', { className: 'bt-us-card bt-us-heat', style: { '--i': index } },
     h('div', { className: 'bt-us-card-head' }, h('h3', null, t('Activity')), h('span', { className: 'bt-us-head-note' }, summary)),
@@ -483,13 +483,14 @@ export function UsagePage({ roster, actions, focusId }) {
     let first = view.now
     for (const row of view.rows) {
       if (row[HOUR] < first) first = row[HOUR]
-      if (keep(row) && row[CALLS] > 0) activeDays.add(row[HOUR].slice(0, 10))
+      if (keep(row) && (row[CALLS] > 0 || tokensOf(row) > 0)) activeDays.add(row[HOUR].slice(0, 10))
     }
     const oldest = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12))
     // The lists rank by tokens and keep a Bot or model whose tokens are not reported, after
     // the others; the chart's series are only those with tokens to draw.
-    // Every Bot or model with an attempt in the range, a turn that reported zero tokens too.
-    const ranked = map => [...map].filter(([, sum]) => sum.calls > 0).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls)
+    // Every Bot or model with an attempt in the range, a turn that reported zero tokens too,
+    // or with tokens: a model a turn changed to while it ran has tokens and no attempt of its own.
+    const ranked = map => [...map].filter(([, sum]) => sum.calls > 0 || sum.total > 0).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls)
     const charted = map => ranked(map).filter(([, sum]) => sum.total > 0)
     // One Bot or model draws solid bars in its color; the token kinds show on hover.
     let series

@@ -12014,6 +12014,7 @@ var ZH2 = {
   "Tokens over time": "Token 走势",
   "{count} tokens": "{count} Token",
   "{tokens} tokens · {calls} calls": "{tokens} Token · {calls} 次调用",
+  "{tokens} tokens · 1 call": "{tokens} Token · 1 次调用",
   "{tokens} tokens · {calls} calls, {unreported} without token counts": "{tokens} Token · {calls} 次调用，其中 {unreported} 次未报告 Token",
   "Tokens not reported · {calls} calls": "未报告 Token · {calls} 次调用",
   "Tokens not reported · 1 call": "未报告 Token · 1 次调用",
