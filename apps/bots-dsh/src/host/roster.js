@@ -1349,8 +1349,8 @@ export function install(rt) {
     }
     if (patch.denyTools !== undefined && bot.permissionRev === revBefore) rt.movePermissionRev(bot)
     const modelChanged = patch.model !== undefined || patch.effort !== undefined || patch.speed !== undefined
-    const modelBefore = modelChanged ? modelFields(bot) : undefined
-    const switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, movedSessions: new Map() }
+    const modelBefore = modelChanged ? (optimisticModels.has(bot.id) ? { ...optimisticModels.get(bot.id).before } : modelFields(bot)) : undefined
+    const switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, modelBefore, movedSessions: new Map() }
     const restoreBlocked = (target) => {
       if (switchState.clearedBlocked !== undefined
         && switchState.clearedBlockedToken !== undefined
@@ -1392,7 +1392,7 @@ export function install(rt) {
       try {
         assertActor()
       } catch (error) {
-        if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions, switchState.modelWriteToken)
+        if (modelChanged) await restoreModel(bot, switchState.modelBefore ?? modelBefore, restoreBlocked, switchState.movedSessions, switchState.modelWriteToken)
         throw error
       }
       denyBefore = bot.denyTools
@@ -1402,7 +1402,7 @@ export function install(rt) {
         try {
           rt.assertOwnToolsDeny?.(bot, { next: denyTools, self: modelChanged })
         } catch (error) {
-          if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions, switchState.modelWriteToken)
+          if (modelChanged) await restoreModel(bot, switchState.modelBefore ?? modelBefore, restoreBlocked, switchState.movedSessions, switchState.modelWriteToken)
           throw error
         }
         putDeny(denyTools)
@@ -1497,7 +1497,7 @@ export function install(rt) {
               durable: false,
               beforeWrite: checkFinalCommit,
               botDraft: () => {
-                const draft = { ...bot }
+                const draft = { ...(optimisticModelOf(bot.id, bot) ?? bot) }
                 if (nextName !== undefined) draft.name = nextName
                 applyActorTailFields(draft)
                 if (modelEntry === undefined && !draft.permissionAuto && draft.permissionRev === revBefore
@@ -1614,7 +1614,7 @@ export function install(rt) {
             if (mirrorBefore !== undefined) bot.filesMirror = mirrorBefore
             else delete bot.filesMirror
           }
-          if (modelChanged) await restoreModel(bot, modelBefore, restoreBlocked, switchState.movedSessions, switchState.modelWriteToken)
+          if (modelChanged) await restoreModel(bot, switchState.modelBefore ?? modelBefore, restoreBlocked, switchState.movedSessions, switchState.modelWriteToken)
           if (later && stillOurs()) {
             try {
               rt.assertOwnToolsDeny?.(bot, { next: denyBefore, self: modelChanged })
@@ -1719,11 +1719,26 @@ export function install(rt) {
   }
   const pendingClearedBlocks = new Set()
   const notifyUnblockBots = (fixes) => {
+    let cleared = false
     for (const entry of pendingClearedBlocks) {
       if (entry.switchState.clearedBlocked !== undefined && fixes(entry.switchState.clearedBlocked)) {
         entry.switchState.clearedBlocked = undefined
+        cleared = true
       }
     }
+    for (const entry of optimisticModels.values()) {
+      if (entry.clearedBlocked !== undefined && fixes(entry.clearedBlocked)) {
+        entry.clearedBlocked = undefined
+        cleared = true
+      }
+    }
+    return cleared
+  }
+  const clearOptimisticBlock = (botId) => {
+    const entry = optimisticModels.get(botId)
+    if (entry?.clearedBlocked === undefined) return false
+    entry.clearedBlocked = undefined
+    return true
   }
   const modelWrites = new Map()
   const modelWriteOf = botId => modelWrites.get(botId) ?? 0
@@ -1970,12 +1985,17 @@ export function install(rt) {
         commit()
         opt = trackOptimisticModel(bot.id, before, target => choose(target, false), switchState.clearedBlocked, switchState.clearedBlockedToken)
       }
+      const confirmOpt = (applied) => {
+        if (opt === undefined) return
+        if (!opt.wasConfirmed()) switchState.modelBefore = { ...opt.baseline() }
+        opt.confirm(applied)
+      }
       let sessionChanged = false
       try {
         await rt.applyModel(bot, {
           force: true,
           requireReadable: true,
-          ...(deferCommit ? { preview, applyDraft: draft => choose(draft, false), commit } : { confirmOptimistic: applied => opt?.confirm(applied) }),
+          ...(deferCommit ? { preview, applyDraft: draft => choose(draft, false), commit } : { confirmOptimistic: confirmOpt }),
           checkChoice: checkSelection,
           selected: (info) => {
             sessionChanged = true
@@ -1984,7 +2004,7 @@ export function install(rt) {
             }
           },
         })
-        opt?.confirm()
+        confirmOpt()
         if (deferCommit && !committed) {
           let draftedPrevious
           await rt.save({
@@ -2919,7 +2939,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    pickingModel: id => picking.has(id), settlingModel: id => settling.get(id) ?? 0, whilePicking, withModelChange, withLookHold, bumpBlockedWrite, notifyUnblockBots, bumpModelWrite, modelWriteOf, optimisticModelOf, trackOptimisticModel,
+    pickingModel: id => picking.has(id), settlingModel: id => settling.get(id) ?? 0, whilePicking, withModelChange, withLookHold, bumpBlockedWrite, notifyUnblockBots, clearOptimisticBlock, bumpModelWrite, modelWriteOf, optimisticModelOf, trackOptimisticModel,
     botNameRefusal: (id, name) => {
       const bot = rt.botOf(id)
       return bot === undefined ? 'Unknown Bot' : nameRefusal(bot, String(name).trim().slice(0, 40))

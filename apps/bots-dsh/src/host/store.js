@@ -1470,7 +1470,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       if (own(state.bots, bot.id) !== bot) throw refusal('The Bot team changed. Try again.')
       // The commit point: ON is written for the agent the Bot runs on, or not at all.
       if (nativeToolsAgent === undefined || effectiveMarkOf(bot) !== nativeToolsAgent) throw refusal('The Bot team changed. Try again.')
-      const enabled = { ...bot, nativeTools: true, nativeToolsAgent }
+      const base = rt.optimisticModelOf?.(bot.id, bot) ?? bot
+      const enabled = { ...base, nativeTools: true, nativeToolsAgent }
       delete enabled.nativeToolsKept
       return { ...state, bots: { ...overlayOptimisticBots(state.bots, bot.id), [bot.id]: enabled } }
     }, {
