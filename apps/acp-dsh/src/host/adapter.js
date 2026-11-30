@@ -3313,6 +3313,9 @@ export class AcpAdapter extends LlmAdapter {
       })
       const generation = live.reviewGeneration
       entry.reviewGeneration = generation
+      // The model this prompt runs on, for its usage record: a step after a mirrored tool goes on
+      // with this prompt even when the Session's model was changed meanwhile (#2229).
+      live.promptModel = options.model
       live.run.prompt(prompt, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })
         skills?.admit({ ...send, messages: rows }, session)
@@ -3429,7 +3432,8 @@ export class AcpAdapter extends LlmAdapter {
         const usage = live.run.promptUsage
         live.run.promptUsage = undefined
         if (usage !== undefined && (usage.completeness !== 'absent' || usage.context !== undefined)) {
-          try { appendPluginRecord(live.session, USAGE_RECORD, { provider: options.provider, runId: live.run.runId, ...usage }) } catch {}
+          const model = typeof live.promptModel === 'string' ? { model: live.promptModel } : {}
+          try { appendPluginRecord(live.session, USAGE_RECORD, { provider: options.provider, ...model, runId: live.run.runId, ...usage }) } catch {}
         }
         // What the person sees of this prompt beyond its words, written once as it settles: each
         // plan the todo panel does not draw (features.js planNoticeOf) and the prompt's usage.

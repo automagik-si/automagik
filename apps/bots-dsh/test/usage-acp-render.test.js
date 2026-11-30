@@ -227,3 +227,22 @@ test('a turn whose model changed while it ran shows both models with their token
   await tick()
   assert.deepEqual([...document.querySelectorAll('.bt-us-legend .bt-us-key')].map(key => key.textContent), ['opus', 'sonnet'])
 })
+
+test('a model whose counted tokens come from a turn that changed away from it shows them, beside its unreported attempt', async (t) => {
+  const view = await hostView(t, time => ({ 's-w': [
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1),
+    record('acp-claude', 'm', 1, 'per-prompt', acpTokens(3, 4, 0, 0), time), settled(1, 1, { time }),
+    stepStart(1, 2), header('acp-claude', 'opus'),
+    record('acp-claude', 'm', 2, 'per-prompt', acpTokens(5, 6, 0, 0), time), settled(1, 2, { time }),
+    // A later Sonnet turn with no record: one attempt without counts.
+    header('acp-claude', 'sonnet'), turnStart(2), stepStart(2, 3), settled(2, 3, { time }),
+  ] }))
+  const key = view.models.find(model => model.key.endsWith('/sonnet'))?.key
+  const document = await renderUsage(t, view, `model:${key}`)
+  assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, '7tokens')
+  assert.equal(stat(document, 'Attempts'), '1')
+  assert.deepEqual(hints(document)[0], '1 attempt has no token counts; its tokens are not in these totals.')
+  assert.doesNotMatch(share(document), /not reported/)
+  assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), ['7 tokens · 1 call, without token counts'])
+})
+

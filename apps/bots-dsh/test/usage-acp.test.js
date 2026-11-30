@@ -253,6 +253,90 @@ test('a turn whose model changed while it ran gives each model its tokens, and c
   host.close()
 })
 
+test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool and a scan that ends before its settlement', () => {
+  // A Sonnet prompt yields a mirrored tool; the Session's model is changed to Opus meanwhile, so
+  // the continuation's request names Opus, but the prompt (and its one record) is Sonnet's.
+  const mirrored = foldCalls([
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1),
+    stepStart(1, 2), header('acp-claude', 'opus'),
+    { ...record('acp-claude', 'm', 1, 'per-prompt', acpTokens(10, 7, 0, 0)), data: { ...record('acp-claude', 'm', 1, 'per-prompt', acpTokens(10, 7, 0, 0)).data, model: 'sonnet' } },
+    settled(1, 2),
+  ])
+  assert.deepEqual(mirrored.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 10, 0, 0, 7]])
+
+  // A scan ends between Opus's record and its settlement: the new prompt is Opus's already.
+  const named = (ordinal, model, tokens) => {
+    const event = record('acp-claude', 'm', ordinal, 'per-prompt', tokens)
+    return { ...event, data: { ...event.data, model } }
+  }
+  const first = foldCalls([header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), named(1, 'sonnet', acpTokens(3, 4, 0, 0)), settled(1, 1)])
+  const cut = foldCalls([stepStart(1, 2), header('acp-claude', 'opus'), named(2, 'opus', acpTokens(5, 6, 0, 0))], JSON.parse(JSON.stringify(first.state)))
+  assert.deepEqual(cut.rows.map(fields), [
+    ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6],
+    ['1:acp:sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4],
+  ])
+  // A later step settling on another model with no record of its own relabels nothing.
+  const later = foldCalls([stepStart(1, 3), header('acp-claude', 'haiku'), settled(1, 3)], JSON.parse(JSON.stringify(cut.state)))
+  assert.deepEqual(later.rows.map(fields), [
+    ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6],
+    ['1:acp:sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4],
+  ])
+})
+
+test('the memory ledger counts a part row\'s tokens and never its attempt, in the view and in Bot stats', async (t) => {
+  const home = homeFor(t)
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  db.exec('PRAGMA user_version = 999')
+  db.close()
+  const host = usageHost(home, { 's-w': modelChange(Date.now() - HOUR) })
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  const sums = byOwnerModel(view)
+  assert.deepEqual(sums['Writer/acp-claude/opus'], [5, 0, 0, 6, 1, 0])
+  assert.deepEqual(sums['Writer/acp-claude/sonnet'], [3, 0, 0, 4, 0, 0])
+  const stats = await host.rt.usageStats('w')
+  assert.deepEqual([stats.scopes.bot.allIn.attempts, stats.scopes.bot.allIn.input, stats.scopes.bot.allIn.output, stats.scopes.bot.allIn.retries], [1, 8, 10, 0])
+  assert.equal(stats.scopes.lastTurn.allIn.attempts, 1)
+  host.close()
+})
+
+test('a seal another host raced is refused: the Session stays unresolved, and the next host counts every turn', async (t) => {
+  const home = homeFor(t)
+  const time = Date.now() - HOUR
+  const full = claudeLog(time)
+  const log = full.slice(0, 7) // turn 1 alone
+  const logs = { 's-w': log }
+  const first = usageHost(home, logs)
+  await first.rt.usageView({ timeZone: 'UTC' })
+  first.close()
+
+  // The Session ended long ago, so the next scan seals it at the cursor it already holds. While
+  // that scan reads the cursor, another host on the file counts turn 2 and moves the mark.
+  log.push(...full.slice(7))
+  const { DatabaseSync } = await import('node:sqlite')
+  const sealing = usageHost(home, logs)
+  sealing.rt.state.bots.w.segments = [{ sessionId: 's-w', endedAt: 0 }]
+  const projections = sealing.rt.ctx.sessionController.projections
+  let raced = false
+  sealing.rt.ctx.sessionController.projections = async (address, signal) => {
+    if (address.sessionId !== 's-w' || raced) return projections(address, signal)
+    raced = true
+    const db = new DatabaseSync(join(home, 'usage.sqlite'))
+    db.prepare("UPDATE marks SET through = ?, fold = ? WHERE session = 's-w'").run(full.length - 1, JSON.stringify({ provider: 'acp-claude', model: 'sonnet' }))
+    db.close()
+    return { asOfSeq: 6, values: {} } // the cursor this host already holds
+  }
+  const stats = await sealing.rt.usageStats('w')
+  assert.equal(raced, true)
+  assert.ok(stats.coverage.unresolvedSessionIds.includes('s-w'), JSON.stringify(stats.coverage))
+  sealing.close()
+
+  const next = usageHost(home, logs)
+  const view = await next.rt.usageView({ timeZone: 'UTC' })
+  assert.deepEqual(byOwnerModel(view)['Writer/acp-claude/sonnet'], [CLAUDE.input, CLAUDE.cacheRead, CLAUDE.cacheWrite, CLAUDE.output, CLAUDE.turns, 0])
+  next.close()
+})
+
 test('a scan whose mark another host moved while it read writes nothing, and the next scan starts over', async (t) => {
   const home = homeFor(t)
   const time = Date.now() - HOUR

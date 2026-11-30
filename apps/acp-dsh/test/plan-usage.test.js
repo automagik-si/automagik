@@ -75,6 +75,8 @@ test('usage: context occupancy is the latest report, a prompt\'s usage is record
     assert.equal(b.completeness, 'partial')
     assert.equal(c.completeness, 'absent')
     assert.deepEqual([a.ordinal, b.ordinal, c.ordinal], [1, 2, 3])
+    // Each names the model its prompt was sent on, which the Usage page counts it under.
+    assert.ok(records.every(event => typeof event.data.model === 'string' && event.data.model !== ''), JSON.stringify(records.map(event => event.data.model)))
     // Read twice, or with a record duplicated, a prompt counts once.
     const events = reopened(h.session)
     assert.equal(usageFromLog([...events, ...events]).length, 3)

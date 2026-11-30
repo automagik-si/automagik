@@ -103,7 +103,9 @@ function acpRows(acp) {
     : earlier.length > 0 ? acp.parts[acp.last] : acp.sums
   acp.partModels = [...new Set([...acp.partModels, ...earlier])]
   return [
-    { ...base, key: `${acp.turn}:acp`, model: acp.model, provenance: ACP_PROVENANCE, ...own },
+    // The turn's row is named for its latest prompt's model; a turn with no prompt counted yet,
+    // for the model its settlement named.
+    { ...base, key: `${acp.turn}:acp`, model: acp.last ?? acp.model, provenance: ACP_PROVENANCE, ...own },
     ...acp.partModels.map(model => ({
       ...base, key: `${acp.turn}:acp:${model}`, model, provenance: ACP_PART_PROVENANCE,
       ...(earlier.includes(model) ? acp.parts[model] : zeroSums()),
@@ -187,7 +189,9 @@ export function foldCalls(events, from = {}) {
         const acp = acpAt(turn, turn === state.turn ? state.step : undefined, time)
         if (acp.provider === '') Object.assign(acp, { provider: typeof data.provider === 'string' ? data.provider : state.provider, model: state.model })
         acp.seq = event.seq ?? acp.seq
-        addAcpPrompt(acp, data, state.model)
+        // The model the prompt was sent on, as acp-dsh records it; a record from before it did,
+        // the one the latest request named.
+        addAcpPrompt(acp, data, typeof data.model === 'string' && data.model !== '' ? data.model : state.model)
         for (const row of acpRows(acp)) rows.set(row.key, row)
         break
       }
@@ -663,7 +667,8 @@ export function install(rt) {
     if (!Number.isSafeInteger(through) || through < from) return false
     if (through === from) {
       // Nothing new to read: a warm Session's seal is cleared, and a cold one is sealed again at its watermark.
-      if (mark !== undefined && (seal !== undefined || mark.sealed)) ledger.commit(sessionId, { rows: [], reset: false, mark: { ...mark, ...sealFields(seal) }, expected: stored })
+      // A refused write (another host moved the mark meanwhile) leaves the Session unresolved.
+      if (mark !== undefined && (seal !== undefined || mark.sealed)) return ledger.commit(sessionId, { rows: [], reset: false, mark: { ...mark, ...sealFields(seal) }, expected: stored })
       return true
     }
     const events = []

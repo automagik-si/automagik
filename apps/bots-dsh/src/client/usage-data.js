@@ -95,9 +95,10 @@ export function bucketsOf(range, now) {
 export const tokensOf = row => row[4] + row[5] + row[6] + row[7]
 export const unreportedOf = row => row[UNREPORTED] ?? 0
 // A sum whose every call has no token count: its tokens show as not reported, never as zero.
-// Every attempt of the sum lacks its token counts. A turn that reported zero tokens is a
-// count, so a sum holding one has tokens to show, even when they add up to zero.
-export const tokensUnreported = sum => sum.unreported > 0 && sum.unreported >= sum.calls
+// Every attempt of the sum lacks its token counts, and it has no counted tokens. A turn that
+// reported zero tokens is a count, so a sum holding one has tokens to show, even when they add
+// up to zero; so are the tokens of a model a turn changed from (a part row: tokens, no attempt).
+export const tokensUnreported = sum => sum.unreported > 0 && sum.unreported >= sum.calls && sum.total === 0
 const blank = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, unreported: 0, total: 0 })
 // Cache writes are billed as input, so they show as input.
 function addRow(sum, row) {

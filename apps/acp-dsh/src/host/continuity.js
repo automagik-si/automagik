@@ -11,7 +11,8 @@
 //                                  restart sends none of them again. 'sent' is on disk before
 //                                  the prompt goes out (writeSent), or the prompt does not go.
 //   plugin:acp-dsh/plan            one plan change (features.js Plans), for a reopened chat
-//   plugin:acp-dsh/usage           one prompt's usage as the agent reported it, once per prompt
+//   plugin:acp-dsh/usage           one prompt's usage as the agent reported it, once per prompt,
+//                                  with the DSH model the prompt was sent on (`model`)
 //
 // The digest binds the native session to everything it was opened under: the DSH session id
 // (a copied chat never takes the original's session), the route, the connector build, the CLI
