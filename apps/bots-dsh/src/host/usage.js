@@ -73,8 +73,8 @@ const ACP_TOKENS = [['input', 'inputTokens'], ['output', 'outputTokens'], ['cach
 // Prompts already counted, kept across turns so a record read again is never added twice.
 const ACP_SEEN = 64
 // The ACP turns before the current one a late record (one that settled after its turn ended)
-// can still reach.
-const ACP_EARLIER = 8
+// can still reach: as many as the ids a turn remembers, each kept without them.
+const ACP_EARLIER = 64
 
 
 // One ACP turn: its counted prompts, each as its record gave it ({ id, provider, model, time,
@@ -156,7 +156,7 @@ export function foldCalls(events, from = {}) {
   // The ACP turn this event belongs to, started anew when the turn changes.
   const acpAt = (turn, step, time) => {
     if (state.acp?.turn !== turn) {
-      if (Number.isSafeInteger(state.acp?.turn)) state.earlier = [...(state.earlier ?? []), state.acp].slice(-ACP_EARLIER)
+      if (Number.isSafeInteger(state.acp?.turn)) state.earlier = [...(state.earlier ?? []), { ...state.acp, seen: [] }].slice(-ACP_EARLIER)
       state.acp = acpTurn(state.acp, turn, Number.isSafeInteger(step) ? step : 0, time)
     }
     return state.acp
@@ -164,8 +164,8 @@ export function foldCalls(events, from = {}) {
   // A record acp-dsh wrote after the turn that sent its prompt ended (a Stop it settled after, a
   // mirror DSH never continued) belongs to that turn: its prompt joins it, and the turn's rows
   // are written again, never a row of the turn it landed in.
-  // A turn too far back to be kept is still that turn's: `null`, and the record is a part row of
-  // its own there (its tokens, no attempt), never the current turn's.
+  // A turn too far back to be kept (more than ACP_EARLIER ACP turns) is still that turn's: `null`,
+  // and the record is a part row of its own there (its tokens, no attempt), never the current turn's.
   const lateTurn = (data) => {
     if (!Number.isSafeInteger(data.turn) || data.turn === state.turn) return undefined
     if (state.acp?.turn === data.turn) return state.acp
@@ -213,7 +213,8 @@ export function foldCalls(events, from = {}) {
           const nulls = Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
           const key = `${data.turn}:acp:${id}`
           rows.set(key, {
-            usageReported: true, turn: data.turn, step: null, retryOrdinal: 0, sourceSeq: event.seq ?? null, outcome: null, cacheSemantics: null,
+            // No request position: it is no turn's latest request, only its counts.
+            usageReported: true, turn: data.turn, step: null, retryOrdinal: 0, sourceSeq: null, outcome: null, cacheSemantics: null,
             key, promptId: id, provider: typeof data.provider === 'string' && data.provider !== '' ? data.provider : state.provider,
             model: typeof data.model === 'string' && data.model !== '' ? data.model : state.model, time,
             provenance: ACP_PART_PROVENANCE, ...(recordTokens(data) ?? nulls),

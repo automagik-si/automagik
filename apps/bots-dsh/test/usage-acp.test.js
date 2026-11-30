@@ -635,12 +635,21 @@ test('a late record reaches its turn across a scan cut after a later ACP turn, a
   const cut = foldCalls([...first, ...second])
   const rest = foldCalls([late(1, acpTokens(10, 7, 0, 0))], JSON.parse(JSON.stringify(cut.state)))
   assert.deepEqual(byKey(rest.rows), { '1:acp': ['acp-claude', 'large', 10, 0, 0, 7, ACP_PROVENANCE] })
-  // Nine ACP turns later, turn 1 is no longer kept: its record is a part row of turn 1 (no
-  // attempt), never a row of the current turn.
-  const many = [...first]
-  for (let turn = 2; turn <= 10; turn += 1) many.push(turnStart(turn), stepStart(turn, 1), settled(turn, 1, { interrupted: true }))
-  const far = foldCalls([...many, late(1, acpTokens(10, 7, 0, 0))])
+  // Nine ACP turns later (and across a scan), turn 1 is still kept: its record fills turn 1's own
+  // attempt, with no extra call, and no later turn's row changes.
+  const turns = count => {
+    const events = [...first]
+    for (let turn = 2; turn <= count; turn += 1) events.push(turnStart(turn), stepStart(turn, 1), settled(turn, 1, { interrupted: true }))
+    return events
+  }
+  const nine = foldCalls(turns(10))
+  const nineLate = foldCalls([late(1, acpTokens(10, 7, 0, 0))], JSON.parse(JSON.stringify(nine.state)))
+  assert.deepEqual(byKey(nineLate.rows), { '1:acp': ['acp-claude', 'large', 10, 0, 0, 7, ACP_PROVENANCE] })
+  assert.equal(nineLate.rows[0].sourceSeq, nine.rows.find(row => row.key === '1:acp').sourceSeq, 'the turn keeps its request position')
+  // Beyond the kept turns, the record is a part row of turn 1 (its tokens, no attempt, no request
+  // position), never a row of the current turn.
+  const far = foldCalls([...turns(67), late(1, acpTokens(10, 7, 0, 0))])
   const lateRows = far.rows.filter(row => row.key.startsWith('1:acp:'))
-  assert.deepEqual(lateRows.map(row => [row.key, row.turn, row.model, row.provenance, row.input]), [['1:acp:l#1', 1, 'large', ACP_PART_PROVENANCE, 10]])
-  assert.equal(far.rows.find(row => row.key === '10:acp').input, null)
+  assert.deepEqual(lateRows.map(row => [row.key, row.turn, row.model, row.provenance, row.input, row.sourceSeq]), [['1:acp:l#1', 1, 'large', ACP_PART_PROVENANCE, 10, null]])
+  assert.equal(far.rows.find(row => row.key === '67:acp').input, null)
 })

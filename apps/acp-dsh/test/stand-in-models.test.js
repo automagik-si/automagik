@@ -388,3 +388,17 @@ test('a usage record says which DSH turn sent its prompt; a bare cancellation le
   await new Promise(resolve => setTimeout(resolve, 100))
   assert.equal(notices(), 1, 'a bare cancellation has no usage to show')
 })
+
+test('a plan that is the agent\'s only answer before a Stop is a prompt it got: one record, no counts', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness])
+  const plans = () => h.agent.session.snapshotEvents().filter(event => event.type === 'plugin:acp-dsh/plan').length
+  const stop = new AbortController()
+  const running = step(h, [said('plan-hang')], { model: 'fake-small', signal: stop.signal })
+  for (let i = 0; i < 300 && plans() === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(plans() > 0, 'the plan was written before the Stop')
+  stop.abort()
+  await running
+  for (let i = 0; i < 200 && records().length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(records(), [['fake-small', 'absent']])
+})
