@@ -847,8 +847,8 @@ export function install(rt) {
         prior = readableRoute(liveModel)
         if (!prior) {
           const stored = await storedRoute(sessionId)
-          if (guard?.superseded?.()) return undefined
           const pending = readableRoute(stored?.pendingSelection)
+          if (guard?.superseded?.()) return undefined
           guard.check?.()
           prior = pending
             ?? sessionSelections.get(sessionId)

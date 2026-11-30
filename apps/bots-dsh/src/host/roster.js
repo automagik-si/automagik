@@ -1846,7 +1846,7 @@ export function install(rt) {
         const entry = optimisticModels.get(botId)
         if (!entry || !info?.sessionId) return
         const existing = entry.movedSessions.get(info.sessionId)
-        entry.movedSessions.set(info.sessionId, { prior: existing?.prior ?? info.prior, gen: info.gen })
+        entry.movedSessions.set(info.sessionId, { prior: existing !== undefined ? existing.prior : info.prior, gen: info.gen })
       },
       movedSessions: () => optimisticModels.get(botId)?.movedSessions,
       restoreBlock: (target) => {
@@ -2036,13 +2036,18 @@ export function install(rt) {
       }
       const superseded = () => !deferCommit && switchState.modelWriteToken !== undefined && modelWriteOf(bot.id) !== switchState.modelWriteToken
       let pendingLeftover
+      let confirmedMoved
       const confirmOpt = (applied) => {
         if (opt === undefined) return
         if (superseded()) {
           pendingLeftover = opt.cancel() ?? pendingLeftover
           return
         }
-        if (!opt.wasConfirmed()) switchState.modelBefore = { ...opt.baseline() }
+        if (!opt.wasConfirmed()) {
+          switchState.modelBefore = { ...opt.baseline() }
+          const shared = opt.movedSessions()
+          if (shared && shared.size > 0) confirmedMoved = new Map(shared)
+        }
         opt.confirm(applied)
       }
       let sessionChanged = false
@@ -2083,13 +2088,13 @@ export function install(rt) {
           })
         }
       } catch (error) {
-        const rollbackBefore = opt?.baseline() ?? before
+        const rollbackBefore = opt?.wasConfirmed() ? (switchState.modelBefore ?? before) : (opt?.baseline() ?? before)
         const expectedToken = committed ? switchState.modelWriteToken : modelWriteBefore
         const ownsWrite = expectedToken === undefined || modelWriteOf(bot.id) === expectedToken
-        if (ownsWrite && opt?.movedSessions()) {
-          for (const [sessionId, moved] of opt.movedSessions()) {
-            const existing = switchState.movedSessions.get(sessionId)
-            switchState.movedSessions.set(sessionId, { prior: existing?.prior ?? moved.prior, gen: moved.gen })
+        const sharedSource = opt?.wasConfirmed() ? confirmedMoved : opt?.movedSessions()
+        if (ownsWrite && sharedSource) {
+          for (const [sessionId, moved] of sharedSource) {
+            switchState.movedSessions.set(sessionId, { prior: moved.prior, gen: moved.gen })
           }
         }
         let restoreToken
@@ -2102,8 +2107,7 @@ export function install(rt) {
         const leftover = opt?.cancel()
         if (leftover !== undefined) {
           for (const [sessionId, moved] of leftover.movedSessions) {
-            const existing = switchState.movedSessions.get(sessionId)
-            switchState.movedSessions.set(sessionId, { prior: existing?.prior ?? moved.prior, gen: moved.gen })
+            switchState.movedSessions.set(sessionId, { prior: moved.prior, gen: moved.gen })
           }
         }
         if (sessionChanged || switchState.movedSessions.size > 0) {

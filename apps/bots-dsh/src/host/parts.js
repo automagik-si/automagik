@@ -4495,9 +4495,19 @@ export function install(rt) {
         const opt = rt.trackOptimisticModel?.(bot.id, priorFields, targetBot => putRoute(targetBot, false))
         const superseded = () => token !== undefined && rt.modelWriteOf?.(bot.id) !== token
         let pendingLeftover
+        let confirmedBefore
+        let confirmedMoved
         const confirmOpt = (applied) => {
-          if (superseded()) pendingLeftover = opt?.cancel() ?? pendingLeftover
-          else opt?.confirm(applied)
+          if (superseded()) {
+            pendingLeftover = opt?.cancel() ?? pendingLeftover
+            return
+          }
+          if (!opt?.wasConfirmed()) {
+            confirmedBefore = { ...(opt?.baseline() ?? priorFields) }
+            const shared = opt?.movedSessions()
+            if (shared && shared.size > 0) confirmedMoved = new Map(shared)
+          }
+          opt?.confirm(applied)
         }
         const restoreMoved = async (fields, movedMap) => {
           const parsedFallback = fields.model ? splitRef(fields.model) : undefined
@@ -4527,18 +4537,23 @@ export function install(rt) {
             await restoreMoved(pendingLeftover.before, pendingLeftover.movedSessions)
           }
         } catch (error) {
-          const rollbackFields = opt?.baseline() ?? priorFields
+          const rollbackFields = opt?.wasConfirmed() ? (confirmedBefore ?? priorFields) : (opt?.baseline() ?? priorFields)
           const ownsWrite = token === undefined || rt.modelWriteOf?.(bot.id) === token
-          const sharedMoved = ownsWrite && opt?.movedSessions() ? new Map(opt.movedSessions()) : undefined
+          const sharedSource = opt?.wasConfirmed() ? confirmedMoved : opt?.movedSessions()
+          const sharedMoved = ownsWrite && sharedSource && sharedSource.size > 0 ? new Map(sharedSource) : undefined
+          let restoreToken
           if (ownsWrite) {
             restore(rollbackFields)
-            rt.bumpModelWrite?.(bot.id)
+            restoreToken = rt.bumpModelWrite?.(bot.id)
           }
           const leftover = opt?.cancel()
           if (sharedMoved && sharedMoved.size > 0) {
             await restoreMoved(rollbackFields, sharedMoved)
           } else if (leftover !== undefined) {
             await restoreMoved(leftover.before, leftover.movedSessions)
+          }
+          if (ownsWrite && opt?.wasConfirmed() && rt.modelWriteOf?.(bot.id) === restoreToken) {
+            await rt.save().catch(() => {})
           }
           note('rolled back', 'in-place selection failed')
           throw error
