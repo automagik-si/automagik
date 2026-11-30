@@ -1728,6 +1728,7 @@
   "{tokens} tokens · {calls} calls": "{tokens} tokens · {calls} chamadas",
   "{tokens} tokens · {calls} calls, {unreported} without token counts": "{tokens} tokens · {calls} chamadas, {unreported} sem contagem de tokens",
   "Tokens not reported · {calls} calls": "Tokens não informados · {calls} chamadas",
+  "Tokens not reported · 1 call": "Tokens não informados · 1 chamada",
   "Not reported": "Não informado",
   "1 attempt ran on an agent that does not report its tokens per prompt; its tokens are not in these totals.": "1 tentativa rodou em um agente que não informa os tokens por prompt; esses tokens não entram nestes totais.",
   "{count} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.": "{count} tentativas rodaram em agentes que não informam os tokens por prompt; esses tokens não entram nestes totais.",

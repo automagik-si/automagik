@@ -73,11 +73,11 @@ async function renderUsage(t, view, focusId) {
   return dom.window.document
 }
 
-async function hostView(t) {
+async function hostView(t, logsAt = time => ({ 's-w': claudeLog(time), 's-c': codexLog(time) })) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-acp-page-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
   const time = Date.now() - HOUR
-  const host = usageHost(home, { 's-w': claudeLog(time), 's-c': codexLog(time) })
+  const host = usageHost(home, logsAt(time))
   const view = await host.rt.usageView({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
   host.close()
   assert.deepEqual(host.warnings, [])
@@ -169,4 +169,13 @@ test('a Bot that ran on Claude Code shows its model and its tokens', async (t) =
   assert.equal(stat(document, 'Attempts'), String(CLAUDE.turns))
   assert.deepEqual(hints(document).filter(text => /not report/.test(text)), [])
   assert.deepEqual(listRows(document, 'Models'), [['sonnet', `${compact(CLAUDE_TOTAL)}100%`]])
+})
+
+test('one attempt whose tokens are not reported reads as 1 call', async (t) => {
+  // Codex's first turn alone: its header, the turn and its record (an unknown-semantics prompt).
+  const view = await hostView(t, time => ({ 's-c': codexLog(time).slice(0, 5) }))
+  const document = await renderUsage(t, view, 'owner:c')
+  assert.equal(stat(document, 'Attempts'), '1')
+  assert.equal(share(document), 'Tokens not reported · 1 call')
+  assert.deepEqual((await barTips(document)).filter(tip => tip !== '0 tokens'), ['Tokens not reported · 1 call'])
 })

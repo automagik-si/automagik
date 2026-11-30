@@ -3336,6 +3336,7 @@ var ZH2 = {
   "{tokens} tokens · {calls} calls": "{tokens} Token · {calls} 次调用",
   "{tokens} tokens · {calls} calls, {unreported} without token counts": "{tokens} Token · {calls} 次调用，其中 {unreported} 次未报告 Token",
   "Tokens not reported · {calls} calls": "未报告 Token · {calls} 次调用",
+  "Tokens not reported · 1 call": "未报告 Token · 1 次调用",
   "Not reported": "未报告",
   "1 attempt ran on an agent that does not report its tokens per prompt; its tokens are not in these totals.": "有 1 次尝试运行在不按提示报告 Token 的智能体上，其 Token 未计入这些总数。",
   "{count} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.": "有 {count} 次尝试运行在不按提示报告 Token 的智能体上，其 Token 未计入这些总数。",
@@ -38369,7 +38370,7 @@ ${names}`, { box: boxRef });
   );
 }
 var unreportedText = (count) => count === 1 ? t("1 attempt ran on an agent that does not report its tokens per prompt; its tokens are not in these totals.") : t("{count} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.", { count: full(count) });
-var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : sum.total === 0 ? t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : t("{tokens} tokens · {calls} calls, {unreported} without token counts", { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) });
+var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : sum.total === 0 ? sum.calls === 1 ? t("Tokens not reported · 1 call") : t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : t("{tokens} tokens · {calls} calls, {unreported} without token counts", { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) });
 var tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t("{count} tokens", { count: full(sum.total) });
 function Stats({ range, total, previous }) {
   const shown2 = useTween(total.total);

@@ -88,17 +88,30 @@ function acpRow(acp) {
   }
 }
 
-// Adds one prompt's record to its turn. A cache count a prompt left out makes that field unknown for the turn.
+// A prompt's counts the page can show as they are: per prompt, all four counts there, and
+// adding up to the total the agent declared, if it declared one (Claude Code sends all four
+// and their sum). Anything else would show a total the agent never gave: a prompt left out a
+// count, or counted cache inside its input. Such a prompt leaves its turn's tokens not reported.
+// Returns the prompt's total, or null when its counts are not whole.
+function wholeTotal(data) {
+  if (data.semantics !== 'per-prompt') return null
+  const parts = ACP_TOKENS.filter(([field]) => field !== 'totalTokens').map(([, name]) => data.tokens?.[name])
+  if (!parts.every(isCount)) return null
+  const sum = parts.reduce((total, value) => total + value, 0)
+  const declared = data.tokens.totalTokens
+  return isCount(sum) && (declared === undefined || declared === sum) ? sum : null
+}
+
+// Adds one prompt's record to its turn.
 function addAcpPrompt(acp, data) {
   const id = `${data.runId}#${data.ordinal}`
   if (acp.seen.includes(id)) return
   acp.seen = [...acp.seen, id].slice(-ACP_SEEN)
   acp.prompts += 1
-  // A count summed from part of a prompt would read as the whole: a prompt that is not per
-  // prompt, or that left out its input or output count, leaves the turn's tokens not reported.
-  if (data.semantics !== 'per-prompt' || !isCount(data.tokens?.inputTokens) || !isCount(data.tokens?.outputTokens)) acp.unknown = true
+  const total = wholeTotal(data)
+  if (total === null) acp.unknown = true
   for (const [field, name] of ACP_TOKENS) {
-    const value = data.tokens?.[name]
+    const value = field === 'totalTokens' ? total : data.tokens?.[name]
     const sum = acp.sums[field] === null || !isCount(value) ? null : acp.sums[field] + value
     acp.sums[field] = isCount(sum) ? sum : null
   }

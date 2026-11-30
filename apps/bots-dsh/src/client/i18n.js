@@ -2709,6 +2709,7 @@ const ZH = {
   '{tokens} tokens · {calls} calls': '{tokens} Token · {calls} 次调用',
   '{tokens} tokens · {calls} calls, {unreported} without token counts': '{tokens} Token · {calls} 次调用，其中 {unreported} 次未报告 Token',
   'Tokens not reported · {calls} calls': '未报告 Token · {calls} 次调用',
+  'Tokens not reported · 1 call': '未报告 Token · 1 次调用',
   'Not reported': '未报告',
   '1 attempt ran on an agent that does not report its tokens per prompt; its tokens are not in these totals.': '有 1 次尝试运行在不按提示报告 Token 的智能体上，其 Token 未计入这些总数。',
   '{count} attempts ran on agents that do not report their tokens per prompt; their tokens are not in these totals.': '有 {count} 次尝试运行在不按提示报告 Token 的智能体上，其 Token 未计入这些总数。',

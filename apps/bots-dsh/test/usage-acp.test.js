@@ -32,16 +32,36 @@ test('an agent whose numbers are not per prompt, or that sent none, counts its t
   assert.ok(rows.every(row => row.totalTokens === null && row.provenance === ACP_PROVENANCE))
 })
 
-test('per-prompt records of one turn add up; a field one of them left out is unknown for the turn', () => {
-  const partial = { inputTokens: 3, outputTokens: 4, totalTokens: 7 }
+test('whole per-prompt records of one turn add up, and the turn\'s total is the sum the page shows', () => {
   const { rows } = foldCalls([
     header('acp-claude', 'sonnet'), stepStart(1, 1),
     record('acp-claude', 'r', 1, 'per-prompt', acpTokens(10, 20, 30, 40)),
-    record('acp-claude', 'r', 2, 'per-prompt', partial),
+    record('acp-claude', 'r', 2, 'per-prompt', acpTokens(3, 4, 0, 0)),
     settled(1, 1),
   ])
-  assert.deepEqual(rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 13, null, null, 24]])
-  assert.equal(rows[0].totalTokens, 107)
+  assert.deepEqual(rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 13, 30, 40, 24]])
+  assert.equal(rows[0].totalTokens, 13 + 30 + 40 + 24)
+})
+
+test('a per-prompt record without a cache count, or whose total is not its counts\' sum, leaves its turn not reported', () => {
+  const { rows } = foldCalls([
+    header('acp-claude', 'sonnet'),
+    // A whole prompt beside one without its cache counts: their sum would read 37, not 107.
+    turnStart(1), stepStart(1, 1), record('acp-claude', 'r', 1, 'per-prompt', acpTokens(10, 20, 30, 40)),
+    record('acp-claude', 'r', 2, 'per-prompt', { inputTokens: 3, outputTokens: 4, totalTokens: 7 }), settled(1, 1),
+    // A total that leaves its cache reads out (1,200 + 330), where the counts add up to 2,430.
+    turnStart(2), stepStart(2, 2),
+    record('acp-claude', 'r', 3, 'per-prompt', { totalTokens: 1530, inputTokens: 1200, outputTokens: 330, cachedReadTokens: 900, cachedWriteTokens: 0 }), settled(2, 2),
+    // Four counts and no declared total: their sum is the total.
+    turnStart(3), stepStart(3, 3),
+    record('acp-claude', 'r', 4, 'per-prompt', { inputTokens: 5, outputTokens: 6, cachedReadTokens: 7, cachedWriteTokens: 8 }), settled(3, 3),
+  ])
+  assert.deepEqual(rows.map(fields), [
+    ['1:acp', 'acp-claude', 'sonnet', null, null, null, null],
+    ['2:acp', 'acp-claude', 'sonnet', null, null, null, null],
+    ['3:acp', 'acp-claude', 'sonnet', 5, 7, 8, 6],
+  ])
+  assert.deepEqual(rows.map(row => row.totalTokens), [null, null, 26])
 })
 
 test('a per-prompt record without its input or output count leaves its turn not reported, never a smaller total', () => {

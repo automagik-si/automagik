@@ -153,7 +153,7 @@ const unreportedText = count => (count === 1
 // A sum's tokens in words when some of its attempts have no token counts, so a hover never
 // reads "0 tokens" for them; null when every attempt has its counts.
 const unreportedTokensText = sum => (!(sum.unreported > 0) ? null
-  : sum.total === 0 ? t('Tokens not reported · {calls} calls', { calls: full(sum.calls) })
+  : sum.total === 0 ? (sum.calls === 1 ? t('Tokens not reported · 1 call') : t('Tokens not reported · {calls} calls', { calls: full(sum.calls) }))
     : t('{tokens} tokens · {calls} calls, {unreported} without token counts', { tokens: full(sum.total), calls: full(sum.calls), unreported: full(sum.unreported) }))
 const tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t('{count} tokens', { count: full(sum.total) })
 
