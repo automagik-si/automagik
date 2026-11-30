@@ -357,7 +357,7 @@ for (const { provider, unverifiedSignout = false } of [
         return { name, item: item.id, field }
       })
       const { identity, registration, generation } = list
-      return { selected, identity, registration, generation }
+      return { selected, project: body.project, identity, registration, generation }
     }
     const picked = await pick()
     assert.deepEqual(picked.selected.map(item => item.name), ['FIRST', 'SECOND'])
@@ -371,6 +371,15 @@ for (const { provider, unverifiedSignout = false } of [
     assert.equal((await choose(picked, [firstChoice, { ...secondChoice, name: firstChoice.name }])).ok, false)
     assert.equal(reads, readsBeforeImport, 'a duplicate name refuses the whole batch before provider reads')
     assert.equal((await choose(picked)).ok, true)
+    if (managed) {
+      const answer = await call('vault-items', { provider, project: picked.project })
+      assert.equal(answer.ok, true, answer.error?.message)
+      const copies = new Map(answer.value.items.map(item => [item.id, item.copy]))
+      for (const { name, item } of picked.selected) {
+        assert.equal(copies.get(item), name)
+        assert.equal(JSON.stringify(answer).includes(items.get(item)), false)
+      }
+    }
 
     const sealedAfterImport = digest(readFileSync(storeFile))
     const readsAfterImport = reads

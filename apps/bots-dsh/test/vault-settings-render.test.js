@@ -6,6 +6,7 @@ import { renderVaultSettings, text, visit } from './fixtures/vault-settings-rend
 function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 'http:', initial = 'locked' } = {}) {
   let state = initial
   let statusFails = false
+  let importGate
   let unlockFails = true
   let unlockCorrect = false
   const password = randomBytes(32).toString('hex')
@@ -30,7 +31,7 @@ function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 
     },
     async vaultLock() { calls.push('lock'); state = 'locked' },
     async vaultItems(search) { calls.push(search); return { items: [sample], ...proof } },
-    async secretImport({ items }) { mapping.push(...items); return { refused: 0 } },
+    async secretImport({ items }) { mapping.push(...items); return importGate ? importGate.promise : { refused: 0 } },
   }
   const view = renderVaultSettings({ roster, actions, hostname, protocol,
     run: async promise => { try { await promise; return true } catch { return false } } })
@@ -40,7 +41,9 @@ function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 
     unlockCorrect: () => unlockCorrect, allowUnlock: () => { unlockFails = false },
     failStatus: () => { statusFails = true },
     restoreStatus: () => { statusFails = false },
-    lockVault: () => { state = 'locked' } }
+    holdImport: () => (importGate = Promise.withResolvers()),
+    lockVault: () => { state = 'locked' },
+    signOut: () => { state = 'unauthenticated' } }
 }
 
 test('only a registered provider shows its section, and insecure or read-only pages cannot unlock', async () => {
@@ -167,6 +170,51 @@ test('Secrets Manager Connect keeps a typed token when Region changes to EU', as
   assert.deepEqual(requests, [{ endpoint: 'vault-token-set', provider, server: 'eu', tokenMatches: true }])
 })
 
+for (const [operation, endpoint, message] of [
+  ['connect', 'vault-token-set', 'Finish signing out in Settings before connecting again.'],
+  ['unlock', 'vault-unlock', 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.'],
+]) {
+  test(`a refused Secrets Manager ${operation} shows an alert beside the control until the next attempt`, async () => {
+    const provider = 'bitwarden-secrets'
+    const connected = operation === 'unlock'
+    const retry = Promise.withResolvers()
+    const dialogErrors = []
+    let attempts = 0
+    const h = renderVaultSettings({
+      roster: { byId: {}, bots: [], secretSourcesPresent: true, secretSources: { providers: [provider], rows: [] } },
+      async call(name, payload) {
+        if (name === 'vault-status') return { provider, state: connected ? 'locked' : 'unauthenticated', connected }
+        assert.equal(name, endpoint)
+        assert.equal(payload.provider, provider)
+        if (++attempts === 1) throw new Error(message)
+        return retry.promise
+      },
+      run: promise => promise.then(() => true, error => { dialogErrors.push(error.message); return false }),
+    })
+    await h.ready()
+    h.button('Import from Bitwarden Secrets Manager').props.onClick()
+    const submit = () => {
+      if (connected) return h.button('Unlock').props.onClick()
+      h.input('Bitwarden Secrets Manager access token').props.ref.current.value = 'fixture-token'
+      return h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+    }
+    await submit()
+    const section = h.find(node => node.type === 'section' && node.props.children[0] === 'Bitwarden Secrets Manager')
+    const [row] = visit(section, node => connected ? node.props.className === 'bt-set-row'
+      && visit(node, child => child.type === 'button' && text(child) === 'Unlock').length > 0 : node.type === 'form')
+    assert.ok(row)
+    const alert = node => node.props.role === 'alert'
+    assert.deepEqual(visit(row, alert).map(text), [message])
+    assert.deepEqual(dialogErrors, [])
+
+    const pending = submit()
+    assert.equal(visit(h.render(), alert).length, 0)
+    retry.resolve(true)
+    await pending
+    assert.equal(attempts, 2)
+  })
+}
+
 function loginRender({ methods } = {}) {
   const provider = 'bitwarden'
   const attempt = '00000000-0000-4000-8000-000000000001'
@@ -283,9 +331,8 @@ test('the picker imports only the selected exact field and gives new keys empty 
 })
 
 
-for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bitwarden'], ['managed', 'bitwarden-secrets']]) {
-  const machine = provider === 'bitwarden-secrets'
-  const fallback = machine ? 'BITWARDEN_SECRETS_ITEM_1' : 'BITWARDEN_ITEM_1'
+for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bitwarden']]) {
+  const fallback = 'BITWARDEN_ITEM_1'
   test(mode + ' ' + provider + ' import keeps each selection until its name is unique', async () => {
     const proof = { identity: 'fixture-identity', registration: 'fixture', generation: 1 }
     const virgin = mode === 'compatibility'
@@ -300,8 +347,7 @@ for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bit
     const call = async (endpoint, payload) => {
       switch (endpoint) {
         case 'vault-status': return { ...proof, provider, connection: proof.identity, state: 'unlocked', connected: true }
-        case 'vault-items': return machine && !payload.project
-          ? { ...proof, projects: [{ id: 'fixture-project', name: 'Project' }] } : { ...proof, items }
+        case 'vault-items': return { ...proof, items }
         case 'secret-import':
           sent.push(structuredClone(payload))
           if (sent.length === 1) throw new Error('The secrets changed; reload and try again.')
@@ -320,15 +366,11 @@ for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bit
     const h = renderVaultSettings({ roster, call, after,
       run: async promise => { try { await promise; return true } catch { return false } } })
     await h.ready()
-    h.button(machine ? 'Import from Bitwarden Secrets Manager' : 'Import from Bitwarden').props.onClick()
+    h.button('Import from Bitwarden').props.onClick()
     await h.ready()
     const pick = async (item, suggested, rename) => {
       if (h.button('Select another item')) h.button('Select another item').props.onClick()
-      if (machine) {
-        await h.button('List projects').props.onClick()
-        h.fill('Vault project', 'fixture-project')
-        await h.ready()
-      } else await h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+      await h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
       h.fill('Vault item', item.id)
       assert.equal(pickerName().props.value, suggested)
       if (rename) pickerName().props.onChange({ target: { value: rename } })
@@ -508,3 +550,425 @@ test('personal Bitwarden Connect preserves trailing whitespace in the master pas
   await h.submit()
   assert.equal(h.requests[0].password, 'fixture password ')
 })
+
+const manager = 'bitwarden-secrets'
+const managerEntry = 'Import from Bitwarden Secrets Manager'
+const alpha = { id: 'alpha', name: 'Alpha' }
+const beta = { id: 'beta', name: 'Beta' }
+const gamma = { id: 'gamma', name: 'Gamma' }
+const managerKey = (id, name, copy) => ({ id, name, fields: [{ selector: 'value', label: 'Value' }],
+  ...(copy === undefined ? {} : { copy }) })
+const copiedKey = managerKey('key-1', 'copied-key')
+const nextKey = managerKey('key-2', 'beta key')
+const copiedRow = (name, purpose = '') => ({ name, purpose, importedFrom: 'src1', scope: [] })
+
+function managerKeys({ projects = [alpha], keys = { alpha: [copiedKey] }, secrets = [], unavailable = [], failing = new Set(),
+  more = {}, deferred = new Map() } = {}) {
+  const proof = { identity: 'bws:fixture', registration: 'fixture', generation: 1 }
+  const store = { teamTag: 'fixture-team', storeId: 'fixture-store', storeRev: 'revision-0', unavailable,
+    sources: secrets.length + unavailable.length ? [{ id: 'src1', provider: manager, count: secrets.length + unavailable.length, updatedAt: 1 }] : [] }
+  const roster = { byId: {}, bots: [], secrets, secretSourcesPresent: true, secretSources: { providers: [manager], rows: [], store } }
+  const calls = []
+  let status = { ...proof, provider: manager, state: 'unlocked', connected: true, connection: proof.identity }
+  let change
+  let revision = 0
+  const stored = () => ({ teamTag: store.teamTag, storeId: store.storeId, storeRev: store.storeRev })
+  const listingCalls = () => calls.filter(([endpoint]) => endpoint === 'vault-items').map(([, body]) => body)
+  const writes = () => calls.filter(([endpoint]) => endpoint.startsWith('secret-'))
+  const syncSources = () => {
+    const count = [...roster.secrets, ...store.unavailable].filter(row => row.importedFrom === 'src1').length
+    store.sources = count ? [{ id: 'src1', provider: manager, count, updatedAt: 1 }] : []
+  }
+  syncSources()
+  const call = async (endpoint, body) => {
+    if (endpoint === 'vault-status') {
+      if (failing.has(endpoint)) throw new Error('fixture status failure')
+      return status
+    }
+    calls.push([endpoint, JSON.parse(JSON.stringify(body))])
+    const target = endpoint === 'vault-items' ? body.project ?? 'projects' : endpoint
+    const waiting = deferred.get(target)
+    const override = waiting ? await waiting.promise : undefined
+    if (failing.has(target)) throw new Error(target.startsWith('secret-') ? 'The provider changed. Open Import again.' : 'fixture list failure')
+    if (endpoint === 'vault-items') {
+      return override ?? (body.project === undefined ? { ...proof, projects, items: [] }
+        : { ...proof, items: keys[body.project], more: more[body.project] })
+    }
+    switch (endpoint) {
+      case 'secret-import': {
+        const answer = override ?? { copied: 1, removed: 0, refused: 0 }
+        if (answer.copied === 1) {
+          const [{ name, purpose }] = body.items
+          change = () => { roster.secrets = [...roster.secrets, copiedRow(name, purpose)] }
+        }
+        return answer
+      }
+      case 'secret-update':
+        change = () => { roster.secrets = roster.secrets.map(row => row.name === body.name ? { ...row, purpose: body.purpose } : row) }
+        return true
+      case 'secret-delete':
+        change = () => {
+          roster.secrets = roster.secrets.filter(row => row.name !== body.name)
+          store.unavailable = store.unavailable.filter(row => row.name !== body.name)
+        }
+        return true
+      case 'secret-import-remove':
+        change = () => {
+          roster.secrets = roster.secrets.filter(row => row.importedFrom !== body.sourceId)
+          store.unavailable = store.unavailable.filter(row => row.importedFrom !== body.sourceId)
+        }
+        return true
+      default: assert.fail('unexpected endpoint ' + endpoint)
+    }
+  }
+  const h = renderVaultSettings({ roster, call, after: async promise => {
+    const answer = await promise
+    if (change) {
+      change()
+      change = undefined
+      store.storeRev = 'revision-' + ++revision
+      syncSources()
+    }
+    return answer
+  }, run: () => assert.fail('managed key writes report errors in the row') })
+  const switches = () => visit(h.render(), node => node.props.role === 'switch')
+  const row = name => h.find(node => node.props.role === 'group' && node.props['aria-label'] === name)
+  const within = (name, matches) => visit(row(name), matches)[0]
+  return { ...h, roster, store, stored, proof, listingCalls, writes, switches,
+    status: value => { status = { ...status, ...value } },
+    headings: () => visit(h.render(), node => node.props.role === 'heading').map(text),
+    toggle: name => within(name, node => node.props.role === 'switch'),
+    description: name => within(name, node => node.props['aria-label'] === 'What it is for'),
+    alert: name => within(name, node => node.props.role === 'alert'),
+    async open() {
+      await h.ready()
+      h.button(managerEntry).props.onClick()
+      await h.ready()
+    },
+  }
+}
+
+const listing = project => ({ search: '', provider: manager, ...(project === undefined ? {} : { project }) })
+const enter = { key: 'Enter', nativeEvent: { isComposing: false }, preventDefault() {} }
+const renameManagerKey = (h, name, draft) => {
+  h.input('Rename ' + name).props.onClick()
+  const input = h.input('Key name')
+  assert.equal(input.props.autoFocus, true)
+  input.props.onChange({ target: { value: draft } })
+  assert.equal(h.input('Key name').props.value, draft.toUpperCase())
+  h.input('Key name').props.onKeyDown(enter)
+}
+
+test("the Secrets Manager import lists every project's keys at once, grouped, all off", async () => {
+  const waiting = Promise.withResolvers()
+  const h = managerKeys({ projects: [beta, alpha], keys: {
+    alpha: [copiedKey, managerKey('key-3', '!!!')], beta: [managerKey('key-4', '###'), nextKey],
+  }, deferred: new Map([[alpha.id, waiting]]) })
+  await h.ready()
+  assert.deepEqual(h.switches(), [])
+  await h.open()
+  assert.deepEqual(h.listingCalls(), [listing(), listing(alpha.id)])
+  waiting.resolve()
+  await h.ready()
+  assert.deepEqual(h.listingCalls(), [listing(), listing(alpha.id), listing(beta.id)])
+  assert.deepEqual(h.headings(), ['Alpha', 'Beta'])
+  assert.deepEqual(h.switches().map(node => node.props['aria-label']),
+    ['BITWARDEN_SECRETS_ITEM_1', 'COPIED_KEY', 'BITWARDEN_SECRETS_ITEM_2', 'BETA_KEY'])
+  for (const node of h.switches()) {
+    const name = node.props['aria-label']
+    assert.equal(node.props['aria-checked'], false)
+    assert.ok(h.input('Rename ' + name))
+    assert.ok(h.description(name))
+  }
+  assert.equal(h.button('List projects'), undefined)
+  assert.equal(h.button('Select item'), undefined)
+  assert.equal(h.input('Vault project'), undefined)
+})
+
+test('one Secrets Manager project has no group header', async () => {
+  const h = managerKeys()
+  await h.open()
+  assert.deepEqual(h.headings(), [])
+  assert.ok(h.toggle('COPIED_KEY'))
+})
+
+test('Secrets Manager projects show loading, empty, retry, and more than the cap', async () => {
+  const waiting = Promise.withResolvers()
+  const failing = new Set([beta.id])
+  const h = managerKeys({ projects: [alpha, beta, gamma], keys: { alpha: [], beta: [nextKey], gamma: [copiedKey] },
+    failing, more: { gamma: 3 }, deferred: new Map([['projects', waiting]]) })
+  await h.open()
+  assert.match(text(h.render()), /Loading…/)
+  waiting.resolve()
+  await h.ready()
+  assert.match(text(h.render()), /No items/)
+  assert.match(text(h.render()), /The vault items could not be listed\./)
+  assert.match(text(h.render()), /and 3 more/)
+  assert.ok(h.toggle('COPIED_KEY'))
+  failing.delete(beta.id)
+  h.button('Try again').props.onClick()
+  await h.ready()
+  assert.deepEqual(h.listingCalls(), [listing(), listing(alpha.id), listing(beta.id), listing(gamma.id), listing(beta.id)])
+  assert.ok(h.toggle('BETA_KEY'))
+  assert.equal(h.button('Try again'), undefined)
+})
+
+test('retrying a failed project listing starts at the top, and a changed proof stops subsequent reads', async () => {
+  const waiting = Promise.withResolvers()
+  const failing = new Set(['projects'])
+  const h = managerKeys({ projects: [alpha, beta, gamma], keys: { alpha: [copiedKey] }, failing,
+    deferred: new Map([[beta.id, waiting]]) })
+  await h.open()
+  assert.match(text(h.render()), /The vault items could not be listed\./)
+  assert.deepEqual(h.listingCalls(), [listing()])
+  failing.clear()
+  h.button('Try again').props.onClick()
+  await h.ready()
+  assert.ok(h.toggle('COPIED_KEY'), 'the first project renders while Beta is pending')
+  waiting.resolve({ ...h.proof, generation: 2, items: [nextKey] })
+  await h.ready()
+  assert.deepEqual(h.listingCalls(), [listing(), listing(), listing(alpha.id), listing(beta.id)])
+  assert.match(text(h.render()), /The provider changed\. Open Import again\./)
+  assert.deepEqual(h.switches(), [])
+})
+
+test('renaming an off key and switching it on imports it once with its name and description', async () => {
+  const waiting = Promise.withResolvers()
+  const h = managerKeys({ keys: { alpha: [copiedKey, nextKey] }, deferred: new Map([['secret-import', waiting]]) })
+  await h.open()
+  renameManagerKey(h, 'COPIED_KEY', 'my key-2')
+  h.description('MY_KEY_2').props.onChange({ target: { value: 'Fixture purpose' } })
+  const saving = h.toggle('MY_KEY_2').props.onClick()
+  assert.match(text(h.render()), /Saving…/)
+  assert.ok(h.switches().every(node => node.props.disabled))
+  assert.deepEqual(h.writes(), [['secret-import', { store: h.stored(), connection: h.proof.identity, provider: manager, ...h.proof,
+    items: [{ name: 'MY_KEY_2', item: copiedKey.id, field: 'value', purpose: 'Fixture purpose' }] }]])
+  waiting.resolve({ copied: 1, removed: 0, refused: 0 })
+  await saving
+  assert.equal(h.toggle('MY_KEY_2').props['aria-checked'], true)
+  assert.equal(h.input('Rename MY_KEY_2'), undefined)
+  h.input('Rename BETA_KEY').props.onClick()
+  h.fill('Key name', 'discard me')
+  let stopped = false
+  const discard = h.input('Key name').props
+  discard.onKeyDown({ key: 'Escape', stopPropagation() { stopped = true } })
+  discard.onBlur()
+  assert.ok(stopped)
+  assert.ok(h.toggle('BETA_KEY'))
+})
+
+test('refusals stay in the row and nothing is sent for a bad or taken name', async () => {
+  const h = managerKeys({ keys: { alpha: [copiedKey, nextKey, managerKey('key-3', 'third')] },
+    secrets: [{ name: 'COPIED_KEY', scope: [] }], failing: new Set(['secret-import']) })
+  await h.open()
+  await h.toggle('COPIED_KEY').props.onClick()
+  assert.equal(text(h.alert('COPIED_KEY')), 'Choose a name that is not already saved.')
+  renameManagerKey(h, 'BETA_KEY', '1abc')
+  assert.equal(text(h.alert('1ABC')), 'A name uses capitals, digits, and underscores, and starts with a letter')
+  assert.equal(h.toggle('1ABC').props.disabled, true)
+  assert.deepEqual(h.writes(), [])
+  await h.toggle('THIRD').props.onClick()
+  assert.equal(text(h.alert('THIRD')), 'The provider changed. Open Import again.')
+  assert.equal(h.toggle('THIRD').props['aria-checked'], false)
+  h.store.storeId = 'replacement-store'
+  assert.match(text(h.render()), /The secrets changed; reload and try again\./)
+  assert.ok(h.switches().every(node => node.props.disabled))
+})
+
+test('an imported key shows on with its saved name and description, and edits its description', async () => {
+  const h = managerKeys({ projects: [beta], keys: { beta: [{ ...nextKey, copy: 'RENAMED' }] },
+    secrets: [copiedRow('RENAMED', 'Saved purpose')] })
+  await h.open()
+  assert.equal(h.toggle('RENAMED').props['aria-checked'], true)
+  assert.equal(h.description('RENAMED').props.value, 'Saved purpose')
+  assert.equal(h.input('Rename RENAMED'), undefined)
+  const store = h.stored()
+  h.description('RENAMED').props.onChange({ target: { value: 'New purpose' } })
+  await h.description('RENAMED').props.onBlur()
+  assert.deepEqual(h.writes(), [['secret-update', { name: 'RENAMED', purpose: 'New purpose', store }]])
+  assert.equal(h.description('RENAMED').props.value, 'New purpose')
+  h.roster.secrets = []
+  assert.equal(h.toggle('BETA_KEY').props['aria-checked'], false)
+})
+
+test('switching off asks first, then removes only that copy', async () => {
+  const h = managerKeys({ keys: { alpha: [{ ...copiedKey, copy: 'RENAMED' }, { ...nextKey, copy: 'BETA_KEY' }] },
+    secrets: [copiedRow('RENAMED')], unavailable: [copiedRow('BETA_KEY')] })
+  await h.open()
+  h.toggle('RENAMED').props.onClick()
+  assert.match(text(h.render()), /Delete RENAMED\? Bots lose it at once\./)
+  h.button('Keep').props.onClick()
+  assert.deepEqual(h.writes(), [])
+  assert.equal(h.toggle('RENAMED').props['aria-checked'], true)
+  h.toggle('RENAMED').props.onClick()
+  const first = h.stored()
+  await h.button('Delete').props.onClick()
+  assert.deepEqual(h.writes(), [['secret-delete', { name: 'RENAMED', store: first }]])
+  assert.equal(h.toggle('RENAMED').props['aria-checked'], false)
+  assert.equal(h.toggle('BETA_KEY').props['aria-checked'], true)
+  h.toggle('BETA_KEY').props.onClick()
+  const last = h.stored()
+  await h.button('Delete').props.onClick()
+  assert.deepEqual(h.writes().slice(1), [['secret-import-remove', { sourceId: 'src1', store: last }]])
+  assert.equal(h.toggle('BETA_KEY').props['aria-checked'], false)
+  assert.deepEqual(h.store.sources, [])
+})
+
+test('Hide collapses the Secrets Manager list and a lock unmounts it', async () => {
+  const h = managerKeys()
+  await h.open()
+  assert.ok(h.button('Hide'))
+  assert.equal(h.button(managerEntry), undefined)
+  h.button('Hide').props.onClick()
+  assert.deepEqual(h.switches(), [])
+  assert.ok(h.button(managerEntry))
+  await h.open()
+  h.status({ state: 'locked' })
+  await h.poll()
+  assert.deepEqual(h.switches(), [])
+  assert.match(text(h.render()), /Locked/)
+})
+
+for (const scenario of ['refused import', 'missing key', 'successful import', 'refused removal']) {
+  test('a pressed Secrets Manager switch survives failed status polls for a ' + scenario, async () => {
+    const removing = scenario === 'refused removal'
+    const waiting = Promise.withResolvers()
+    const failing = new Set()
+    const h = managerKeys({ failing, ...(removing ? {
+      keys: { alpha: [{ ...copiedKey, copy: 'COPIED_KEY' }, { ...nextKey, copy: 'BETA_KEY' }] },
+      secrets: [copiedRow('COPIED_KEY'), copiedRow('BETA_KEY')],
+    } : {}), deferred: new Map([[removing ? 'secret-delete' : 'secret-import', waiting]]) })
+    await h.open()
+    let saving = h.toggle('COPIED_KEY').props.onClick()
+    if (removing) saving = h.button('Delete').props.onClick()
+    assert.match(text(h.render()), /Saving…/)
+    failing.add('vault-status')
+    for (let i = 0; i < 3; i++) await h.poll()
+    assert.ok(h.toggle('COPIED_KEY'))
+    assert.match(text(h.render()), /Saving…/)
+    if (scenario === 'successful import') {
+      waiting.resolve({ copied: 1, removed: 0, refused: 0 })
+      await saving
+      assert.equal(h.toggle('COPIED_KEY').props['aria-checked'], true)
+      await h.poll()
+      await h.poll()
+      assert.deepEqual(h.switches(), [])
+    } else {
+      const message = scenario === 'missing key' ? 'Some selected items could not be copied.' : 'The provider changed. Open Import again.'
+      if (scenario === 'missing key') waiting.resolve({ copied: 0, removed: 0, refused: 1 })
+      else waiting.reject(new Error(message))
+      await saving
+      assert.equal(text(h.alert('COPIED_KEY')), message)
+      assert.equal(h.toggle('COPIED_KEY').props['aria-checked'], removing)
+      await h.poll()
+      await h.poll()
+      assert.equal(text(h.alert('COPIED_KEY')), message)
+    }
+  })
+}
+
+test('a refused description save survives failed polls and clearing the refusal releases the list', async () => {
+  const waiting = Promise.withResolvers()
+  const failing = new Set()
+  const h = managerKeys({ keys: { alpha: [{ ...copiedKey, copy: 'COPIED_KEY' }] }, secrets: [copiedRow('COPIED_KEY', 'Saved purpose')],
+    failing, deferred: new Map([['secret-update', waiting]]) })
+  await h.open()
+  h.description('COPIED_KEY').props.onChange({ target: { value: 'A new purpose' } })
+  const saving = h.description('COPIED_KEY').props.onKeyDown(enter)
+  assert.match(text(h.render()), /Saving…/)
+  failing.add('vault-status')
+  await h.poll()
+  await h.poll()
+  assert.match(text(h.render()), /Saving…/)
+  waiting.reject(new Error('The secrets changed; reload and try again.'))
+  await saving
+  await h.ready()
+  await h.poll()
+  assert.equal(text(h.alert('COPIED_KEY')), 'The secrets changed; reload and try again.')
+  assert.equal(h.description('COPIED_KEY').props.value, 'Saved purpose')
+  h.description('COPIED_KEY').props.onChange({ target: { value: 'Try another purpose' } })
+  await h.poll()
+  assert.deepEqual(h.switches(), [])
+})
+
+for (const [state, label] of [['locked', 'Locked'], ['unauthenticated', 'Connect an account'], ['unlocked', 'Unlocked']]) {
+  test('a definitive ' + (state === 'unlocked' ? 'account change' : state) + ' hides Secrets Manager keys during a write', async () => {
+    const waiting = Promise.withResolvers()
+    const failing = new Set()
+    const h = managerKeys({ projects: [alpha, beta], keys: { alpha: [copiedKey], beta: [nextKey] },
+      failing, deferred: new Map([['secret-import', waiting]]) })
+    await h.open()
+    const saving = h.toggle('COPIED_KEY').props.onClick()
+    h.status({ state, connected: state !== 'unauthenticated', ...(state === 'unlocked' ? { identity: 'bws:other' } : {}) })
+    await h.poll()
+    const hidden = () => {
+      assert.deepEqual(h.switches(), [])
+      assert.deepEqual(h.headings(), [])
+      assert.doesNotMatch(text(h.render()), /COPIED_KEY|BETA_KEY|copied-key|beta key|Saving…/)
+      assert.ok(text(h.render()).includes(label))
+    }
+    hidden()
+    waiting.resolve({ copied: 0, removed: 0, refused: 1 })
+    await saving
+    await h.ready()
+    hidden()
+    if (state === 'locked') {
+      h.status({ state: 'unlocked' })
+      await h.poll()
+      assert.deepEqual(h.listingCalls(), [listing(), listing(alpha.id), listing(beta.id), listing(), listing(alpha.id), listing(beta.id)])
+      assert.ok(h.toggle('COPIED_KEY'))
+      failing.add('vault-status')
+      await h.poll()
+      assert.ok(h.toggle('COPIED_KEY'))
+      await h.poll()
+      assert.deepEqual(h.switches(), [])
+    }
+  })
+}
+
+async function submitPersonalImport(h) {
+  await h.ready()
+  h.button('Import from Bitwarden').props.onClick()
+  await h.ready()
+  h.fill('What it is for', 'Use the sample')
+  h.fill('Search the vault', 'sample')
+  await h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  h.fill('Vault item', h.sample.id)
+  h.fill('Key name', 'sample-key')
+  h.fill('Vault field', 'field:sample')
+  await h.button('Select item').props.onClick()
+  const gate = h.holdImport()
+  const copying = h.button('Import selected items').props.onClick()
+  await h.ready()
+  return { gate, copying }
+}
+
+test('a submitted personal import keeps its panel across failed polls and then shows its result', async () => {
+  const h = fixture({ initial: 'unlocked' })
+  const { gate, copying } = await submitPersonalImport(h)
+  h.failStatus()
+  await h.poll()
+  await h.poll()
+  assert.match(text(h.render()), /Fixture item/)
+  assert.ok(h.button('Import selected items'))
+  gate.resolve({ refused: 1 })
+  await copying
+  await h.ready()
+  assert.match(text(h.render()), /Some selected items could not be copied\./)
+  await h.poll()
+  assert.match(text(h.render()), /Some selected items could not be copied\./)
+})
+
+for (const [event, change] of [['lock', 'lockVault'], ['sign-out', 'signOut']]) {
+  test('a ' + event + ' during a submitted personal import hides the item details at once', async () => {
+    const h = fixture({ initial: 'unlocked' })
+    const { gate, copying } = await submitPersonalImport(h)
+    h[change]()
+    await h.poll()
+    assert.doesNotMatch(text(h.render()), /Fixture item/)
+    assert.equal(h.button('Import selected items'), undefined)
+    assert.ok(h.input('Bitwarden master password'))
+    gate.resolve({ refused: 0 })
+    await copying
+  })
+}

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -25,10 +26,30 @@ const direct = { origin: 'http://localhost', host: 'localhost' }
 const secondConnection = "The first cut supports one vault connection. Remove the other vault's mappings first."
 const changedConnection = 'The vault connection changed. Check it and try again.'
 const couldNotSet = 'The Bitwarden Secrets Manager access token could not be set.'
+const finishSignout = 'Finish signing out in Settings before connecting again.'
+const stuckSignout = { label: provider, expect: null, pending: true, inspect: true }
+const completedSignout = { label: provider, expect: null, pending: false }
+
+async function managedVault(ctx, keychain) {
+  const vaultURL = new URL('../../vault-dsh/index.js', import.meta.url).href
+  const hook = registerHooks({ resolve(specifier, context, nextResolve) {
+    const fromVault = context.parentURL === vaultURL && specifier.startsWith('@deepseek-ai/')
+    return nextResolve(specifier, fromVault ? { ...context, parentURL: import.meta.url } : context)
+  } })
+  try {
+    const { apply: applyVault } = await import(vaultURL)
+    applyVault(ctx, {}, { keychain })
+    return ctx.get('secretSources')
+  } finally { hook.deregister() }
+}
 
 async function team(t, { initial, keychain = memoryKeychain(), identity: sharedIdentity, validateSet = true,
-  timers, legacyService, hashicorpPicker } = {}) {
+  timers, legacyService, hashicorpPicker, managed = false, signoutIntent } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'vault-bws-host-'))
+  const journalPath = join(home, 'secret-store-pending.json')
+  if (signoutIntent !== undefined) {
+    writeFileSync(journalPath, JSON.stringify({ version: 1, rev: 1, entries: [], signout: { [provider]: signoutIntent } }), { mode: 0o600 })
+  }
   const write = (file, data) => writeFileSync(join(home, file), JSON.stringify(data))
   const rows = sources => write('vault-sources.json', { version: 1, sources })
   const map = row => rows({ [secretName]: { ...row, scope: 'all' } })
@@ -37,7 +58,7 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   if (initial) map(initial)
   const states = { bitwarden: 'locked', onepassword: 'locked', 'proton-pass': 'locked', 'hashicorp-vault': 'locked' }
   const identity = sharedIdentity ?? keychainIdentity({ get: () => ({ dir: home }) })
-  const project = { id: randomUUID(), name: 'Fixture project' }
+  const project = { id: randomUUID(), name: 'Fixture project', ...(managed ? { organizationId: randomUUID() } : {}) }
   const value = randomBytes(24).toString('hex')
   const note = randomBytes(24).toString('hex')
   const token = fakeToken()
@@ -47,7 +68,7 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   let readHook
   let runs = 0
   let projectResult
-  const adapter = createBitwardenSecrets({}, { identity, keychain, timers,
+  const adapter = createBitwardenSecrets({}, { identity, keychain, timers, managed,
     async run(args) {
       runs++
       if (args[0] === '--version') return completed(0, 'bws 2.1.0\n')
@@ -109,7 +130,8 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
     checkAvailability: { value: ({ provider: selected }) => selected === provider ? adapter.availability() : undefined },
   })
   if (validateSet) Object.defineProperty(service, 'checkSetToken', { value: checkSetToken })
-  const ctx = fakeContext({ services: { secretSources: legacyService ?? service } })
+  const ctx = fakeContext({ services: managed ? { profileContext: { dir: home } } : { secretSources: legacyService ?? service } })
+  if (managed) (await managedVault(ctx, keychain)).register(provider, adapter)
   const named = namedVaultUse(ctx, { id: 'fixture', cwd: home, name: secretName, value })
   let route
   const warnings = []
@@ -148,7 +170,9 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   const status = async () => (await call('vault-status', { provider })).value
   const settingsMutation = async (endpoint, payload) => {
     const { credentialRevision } = await status()
-    return call(endpoint, { credentialRevision, ...payload })
+    const { teamTag, storeId, storeRev } = managed ? rt.secretStoreView() : {}
+    const store = managed ? { store: { teamTag, storeId, storeRev } } : {}
+    return call(endpoint, { credentialRevision, ...store, ...payload })
   }
   const setPayload = overrides => ({ provider, token, connection: provider, server: 'us', ...overrides })
   const set = overrides => settingsMutation('vault-token-set', setPayload(overrides))
@@ -157,11 +181,43 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   const auditPath = join(home, 'vault-audit.jsonl')
   const audit = () => existsSync(auditPath) ? readFileSync(auditPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []
   return { call, set, setPayload, status, unlock, save, map, rows, ...named, audit, auditPath, project, keychain, identity, states, rt,
+    signout: () => settingsMutation('vault-signout', { provider }),
+    signoutEntry: () => JSON.parse(readFileSync(journalPath, 'utf8')).signout[provider],
     warnings, setProjectResult: result => { projectResult = result },
     reads: () => reads, runs: () => runs, stopVault: () => adapter.prepareQuit(), activationId: () => adapter.activationId,
     onRead: next => { readHook = next },
     refuseRetirement: () => { failRetirement = true }, overrideStatus: fn => { override = fn } }
 }
+
+test('Secrets Manager can sign out and connect again without a system keychain', async t => {
+  const keychain = createKeychain({ platform: 'linux', parent: { PATH: '' } })
+  const h = await team(t, { managed: true, keychain })
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.signout()).ok, true)
+  assert.deepEqual(h.signoutEntry(), completedSignout)
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.status()).state, 'unlocked')
+})
+
+test('startup clears an existing pending Secrets Manager sign-out without a system keychain', async t => {
+  const keychain = createKeychain({ platform: 'linux', parent: { PATH: '' } })
+  const h = await team(t, { managed: true, keychain, signoutIntent: stuckSignout })
+  // Unlock waits in the same queue as startup maintenance. There is no saved connection to unlock.
+  assert.equal((await h.unlock()).ok, false)
+  assert.deepEqual(h.signoutEntry(), completedSignout)
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.status()).state, 'unlocked')
+})
+
+test('a keychain lookup failure keeps Secrets Manager sign-out pending', async t => {
+  const keychain = createKeychain({ platform: 'linux', resolveHelper: () => ({ file: '/fixture/secret-tool', prefix: [] }),
+    spawnChild: fakeSpawn(() => completed(2, '', 'Fixture keychain unavailable')) })
+  const h = await team(t, { managed: true, keychain })
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.signout()).error?.message, 'Signed out. Legacy cleanup will retry.')
+  assert.deepEqual(h.signoutEntry(), stuckSignout)
+  assert.equal((await h.set()).error?.message, finishSignout)
+})
 
 test('Settings dispatches project picking and mappings, with canaries absent from responses, logs and read audit', async t => {
   const h = await team(t)

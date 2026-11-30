@@ -198,7 +198,7 @@ test('OnePassword has no panel and a saved key shows Delete', async () => {
   assert.deepEqual(h.calls, [])
 })
 
-test('Secrets Manager connects with the selected region, then requires a project for Import', async () => {
+test("Secrets Manager connects with the selected region, then lists every project's keys on Import", async () => {
   const h = fixture({ machineAccount: true, managed: true })
   await h.ready()
   h.button('Import from Bitwarden Secrets Manager').props.onClick()
@@ -211,12 +211,14 @@ test('Secrets Manager connects with the selected region, then requires a project
   assert.equal(input.value, '')
   assert.deepEqual(h.credentialPairs, [['bitwarden-secrets', undefined, 'eu']])
   await h.ready()
-  await h.button('List projects').props.onClick()
   await tick()
-  assert.deepEqual(h.calls.at(-1), ['project', undefined])
-  h.fill('Vault project', h.project)
+  await h.ready()
   await tick()
-  assert.deepEqual(h.calls.at(-1), ['project', h.project])
+  await h.ready()
+  assert.deepEqual(h.calls.filter(call => call[0] === 'project'), [['project', undefined], ['project', h.project]])
+  assert.ok(h.label('Rename FIXTURE_KEY'))
+  assert.ok(h.label('What it is for'))
+  assert.equal(h.button('List projects'), undefined)
   await h.button('Sign out').props.onClick()
   assert.deepEqual(h.observed, [['signout', 'bitwarden-secrets', undefined]])
 })

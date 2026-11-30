@@ -163,7 +163,8 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
     } },
     bitwardenStorage: { get: () => bitwardenStorage },
     legacyToken: { value: async ({ connection, signal }) => {
-      if (disposed || legacyIdentity === undefined || !keychain.available) return { ok: false, code: 'keychain' }
+      if (disposed) return { ok: false, code: 'keychain' }
+      if (legacyIdentity === undefined || !keychain.available) return { ok: false, code: 'no-keychain' }
       const saved = await keychain.lookup(legacyIdentity.item(connection), signal)
       if (!saved.ok || saved.blob === undefined) return saved
       const credential = decodeLegacyToken(saved.blob)
@@ -171,7 +172,8 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
       return { ok: true, credential, expect: createHash('sha256').update(saved.blob).digest('hex') }
     } },
     retireLegacyToken: { value: async ({ connection, expect, signal }) => {
-      if (disposed || legacyIdentity === undefined || !keychain.available) return { ok: false, code: 'keychain' }
+      if (disposed) return { ok: false, code: 'keychain' }
+      if (legacyIdentity === undefined || !keychain.available) return { ok: false, code: 'no-keychain' }
       const item = legacyIdentity.item(connection)
       const saved = await keychain.lookup(item, signal)
       if (!saved.ok || saved.blob === undefined) return saved

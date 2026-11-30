@@ -2650,13 +2650,13 @@ export function install(rt) {
     const next = await storage.writeConnection(base, secretsManager, undefined, check)
     if (intent.inspect === true) {
       const inspected = await service.legacyToken?.({ connection: intent.label })
-      if (!inspected?.ok) return next
-      // A value first seen after sign-out is unreviewed. Preserve it and keep
-      // migration suppressed, even across subsequent starts.
+      if (!inspected?.ok && inspected?.code !== 'no-keychain') return next
+      // Leave any token first seen after sign-out untouched. The completed
+      // intent also suppresses migration on subsequent starts.
     }
     const retired = intent.expect === null ? { ok: true }
       : await service.retireLegacyToken?.({ connection: intent.label, expect: intent.expect })
-    if (!retired?.ok) return next
+    if (!retired?.ok && retired?.code !== 'no-keychain') return next
     return storage.writeJournal(next, { ...next.journal, rev: next.journal.rev + 1,
       signout: { ...next.journal.signout, [secretsManager]: { label: intent.label, expect: intent.expect, pending: false } } }, check)
   }
@@ -2670,14 +2670,15 @@ export function install(rt) {
       await loadSecrets()
       requireVault(attachment)
       if (!storeState?.valid || !rt.holdsLock() || rt.readOnly() !== undefined) return
-      const signal = managerEntry.signal
-      const check = managerFence(service, signal)
       const base = storeState
       if (base.journal.signout?.[secretsManager]?.pending) {
-        await finishManagerSignout(service, base, check)
+        // A credential attempt queued behind cleanup must not cancel it.
+        await finishManagerSignout(service, base, managerFence(service))
         refreshSecrets(true)
         return
       }
+      const signal = managerEntry.signal
+      const check = managerFence(service, signal)
       const record = await storage.connection(base, secretsManager, check)
       if (record !== undefined) {
         if (service.connectionOf(secretsManager)?.identity !== record.account) {
@@ -2761,14 +2762,23 @@ export function install(rt) {
       const reason = provider === secretsManager && !result?.ok ? managerCredentialReason(result?.code) : undefined
       if (reason !== undefined) throw refusal(reason)
       if (!result?.ok || !sameProviderProof(proof, service.connectionOf(provider))) throw refusal(vaultLocked)
+      const copies = new Map()
+      if (provider === secretsManager) {
+        const sourceId = copySourceId({ provider, connection: proof.identity })
+        for (const [name, row] of Object.entries(storeState?.doc?.items ?? {})) {
+          if (row?.source === sourceId && typeof row.item === 'string') copies.set(row.item.toLowerCase(), name)
+        }
+      }
       const items = []
       for (const item of result.items ?? []) {
         if (!VAULT_ITEM_ID.test(item?.id) || typeof item.name !== 'string' || !Array.isArray(item.fields)) continue
         const fields = provider === secretsManager ? item.fields.filter(row => row?.id === 'value').slice(0, 1)
           .map(() => ({ selector: 'value', label: 'Value' })) : item.fields.map(pickerField).filter(Boolean)
-        if (fields.length) items.push({ id: item.id, name: item.name, fields })
+        const copy = copies.get(item.id.toLowerCase())
+        if (fields.length) items.push({ id: item.id, name: item.name, fields, ...(copy === undefined ? {} : { copy }) })
       }
-      return { ...proof, ...(Array.isArray(result.projects) ? { projects: result.projects } : {}), items }
+      return { ...proof, ...(Array.isArray(result.projects) ? { projects: result.projects } : {}), items,
+        ...(provider === secretsManager && Number.isInteger(result.more) && result.more > 0 ? { more: result.more } : {}) }
     }
     if (endpoint === 'vault-lock') {
       if (provider === secretsManager) cancelManagerEntry()
@@ -2840,7 +2850,7 @@ export function install(rt) {
             const record = storage.trusted(base) ? await storage.connection(base, secretsManager, check) : undefined
             const connection = record?.value.migrated?.connection ?? managerLabel()
             const legacy = record?.value.migrated ?? await service.legacyToken?.({ connection, signal })
-            const inspect = legacy?.ok !== true && legacy?.expect === undefined
+            const inspect = legacy?.code !== 'no-keychain' && legacy?.ok !== true && legacy?.expect === undefined
             const intent = { label: connection, expect: legacy?.expect ?? null, pending: true, ...(inspect ? { inspect: true } : {}) }
             base = await storage.writeJournal(base, { ...base.journal, rev: base.journal.rev + 1,
               signout: { ...base.journal.signout, [secretsManager]: intent } }, check)

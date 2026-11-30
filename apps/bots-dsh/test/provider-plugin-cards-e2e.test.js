@@ -12,7 +12,8 @@ import { initProfile } from '@deepseek-ai/dsh-app-boot'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import { apply } from '../index.js'
 import { STORE_FILE } from '../src/host/secret-store.js'
-import { completed, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
+import { bwsReports } from '../../vault-dsh/test/fixtures/bws-reports.mjs'
+import { completed, fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
 import { fakeContext } from './fake-ctx.js'
 import { renderVaultSettings, text, visit } from './fixtures/vault-settings-render.mjs'
 
@@ -135,6 +136,12 @@ ${live ? `    - id: hmr
   ]
   const bwItem = ({ id, name, value }) => ({ id, name, type: 1, login: { password: value } })
   const bwResponse = data => completed(0, JSON.stringify({ success: true, data }))
+  const organizationId = randomUUID()
+  const bwsProjects = ['Beta', 'Gamma', 'Alpha'].map(name => ({ id: randomUUID(), name, organizationId }))
+  const projectKeys = { Alpha: ['copied-key', '!!!'], Beta: ['beta key'], Gamma: Array.from({ length: 201 }, (_, n) => 'k-' + n) }
+  const bwsKeys = bwsProjects.flatMap(project => projectKeys[project.name].map(key => ({
+    id: randomUUID(), organizationId, projectId: project.id, key, value: randomBytes(24).toString('hex'),
+  })))
   const keychain = memoryKeychain()
   keychain.present = async id => ({ ok: true, present: keychain.entries.has(id) })
   const supplied = {
@@ -194,7 +201,20 @@ ${live ? `    - id: hmr
     },
     async run(args, options) {
       cliCalls.push(args[0])
-      if (options.dataDir === undefined) return completed(0, 'bws 2.1.0')
+      if (options.dataDir === undefined) {
+        if (args[0] === '--version') return completed(0, 'bws 2.1.0\n')
+        if (args[0] === 'project') return completed(0, JSON.stringify(bwsProjects))
+        if (args[0] === 'secret' && args[1] === 'list') {
+          return completed(0, JSON.stringify(bwsKeys.filter(key => key.projectId === args[2])))
+        }
+        if (args[0] === 'secret' && args[1] === 'get') {
+          const key = bwsKeys.find(key => key.id === args[2])
+          if (key === undefined) return completed(1, '', bwsReports.notFound)
+          const { id, organizationId, value } = key
+          return completed(0, JSON.stringify({ id, organizationId, value }))
+        }
+        return completed(0, 'bws 2.1.0')
+      }
       const file = join(options.dataDir, 'data.json')
       if (args[0] === '--version') return completed(0, '2026.10.1')
       // The base checkout opens its old password-and-code form on this refusal.
@@ -248,7 +268,7 @@ ${live ? `    - id: hmr
   }
   await boot()
   return {
-    root, profile, requests, downloads, providerLoads, cliCalls, serverConfigs, password, items,
+    root, profile, requests, downloads, providerLoads, cliCalls, serverConfigs, password, items, bwsKeys,
     packageCalls: () => existsSync(packageLog) ? readFileSync(packageLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
     selection: () => manifestOf(packageFile).dsh.profile.bundles,
     service: () => ctx.get('secretSources'),
@@ -318,11 +338,13 @@ async function storedCopy(t, h) {
     else process.send = send
   })
   const failures = []
+  const responses = []
   const call = async (endpoint, payload = {}) => {
     const response = await route.fetch(new Request('http://localhost/api/omni-ui', {
       method: 'POST', headers: { 'x-automagik-window': window }, body: JSON.stringify({ endpoint, payload }),
     }))
     const result = await response.json()
+    responses.push(JSON.stringify(result.value))
     if (result.ok !== true) {
       failures.push([endpoint, result.error?.code, result.error?.reason, result.error?.message])
       throw Object.assign(new Error(result.error?.message), result.error)
@@ -348,7 +370,7 @@ async function storedCopy(t, h) {
     return settings
   }
   let bytes
-  return { rt, name, value, page, failures, bitwardenStatus: () => call('vault-status', { provider: 'bitwarden' }),
+  return { rt, name, value, page, call, failures, responses, bitwardenStatus: () => call('vault-status', { provider: 'bitwarden' }),
     remember: () => { bytes = readFileSync(join(home, STORE_FILE)) },
     intact: () => bytes?.equals(readFileSync(join(home, STORE_FILE))) ?? false }
 
@@ -538,6 +560,90 @@ test('shipped Bitwarden Settings imports after email, new-device and EU login an
     await page.button('Import selected items').props.onClick()
     assert.equal(copied.rt.secretValue(copied.name) === copied.value, true)
   })
+})
+
+test("shipped Secrets Manager Settings lists every project's keys and switches one on and off", async t => {
+  const h = await setup(t)
+  await h.set(vault, true)
+  await h.set(bws, true)
+  await until(() => provides(h, 'bitwarden-secrets'), 'Secrets Manager did not apply')
+  const copied = await storedCopy(t, h)
+  let page = await copied.page()
+  const entry = 'Import from Bitwarden Secrets Manager'
+  const switches = () => visit(page.render(), node => node.props.role === 'switch')
+  const toggle = name => switches().find(node => node.props['aria-label'] === name)
+  const description = name => visit(page.find(node => node.props.role === 'group' && node.props['aria-label'] === name),
+    node => node.props['aria-label'] === 'What it is for')[0]
+  const rename = (from, to) => {
+    page.input('Rename ' + from).props.onClick()
+    page.fill('Key name', to)
+    assert.equal(page.input('Key name').props.value, to.toUpperCase())
+    page.input('Key name').props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false }, preventDefault() {} })
+  }
+  const writeDescription = (name, purpose) => {
+    description(name).props.onChange({ target: { value: purpose } })
+    return description(name).props.onBlur()
+  }
+  const saved = async name => (await copied.call('state')).secrets.find(secret => secret.name === name)
+  const sources = async () => (await copied.call('state')).secretSources.store.sources
+  const turnOff = async name => {
+    toggle(name).props.onClick()
+    assert.equal(toggle(name).props['aria-checked'], true)
+    const remove = page.find(node => node.props.role === 'group' && node.props['aria-label'] === name)
+    await visit(remove, node => node.type === 'button' && text(node) === 'Delete')[0].props.onClick()
+    assert.equal(toggle(name).props['aria-checked'], false)
+  }
+
+  page.button(entry).props.onClick()
+  page.input('Bitwarden Secrets Manager access token').props.ref.current.value = fakeToken()
+  await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  await until(() => switches().length === 203, 'Settings did not list the Secrets Manager keys')
+  assert.deepEqual(visit(page.render(), node => node.props.role === 'heading').map(text), ['Alpha', 'Beta', 'Gamma'])
+  const fallback = 'BITWARDEN_SECRETS_ITEM_1'
+  assert.ok(toggle('COPIED_KEY') && toggle(fallback) && toggle('BETA_KEY'))
+  assert.equal(switches().filter(node => /^K_\d+$/.test(node.props['aria-label'])).length, 200)
+  assert.ok(switches().every(node => node.props['aria-checked'] === false))
+  assert.match(text(page.render()), /and 1 more/)
+
+  rename('BETA_KEY', 'renamed')
+  await writeDescription('RENAMED', 'Fixture purpose')
+  await toggle('RENAMED').props.onClick()
+  await until(() => toggle('RENAMED')?.props['aria-checked'], 'the renamed key did not switch on')
+  assert.equal(copied.rt.secretValue('RENAMED'), h.bwsKeys.find(key => key.key === 'beta key').value)
+  const first = await saved('RENAMED')
+  assert.equal(first.purpose, 'Fixture purpose')
+  assert.ok(first.importedFrom)
+
+  page = await copied.page()
+  page.button(entry).props.onClick()
+  await until(() => toggle('RENAMED')?.props['aria-checked'], 'the listing did not match the copy to its Bitwarden item')
+  await writeDescription('RENAMED', 'Changed')
+  assert.equal((await saved('RENAMED')).purpose, 'Changed')
+  await turnOff('RENAMED')
+  assert.equal(copied.rt.secretValue('RENAMED'), undefined)
+  assert.deepEqual(await sources(), [])
+  await until(() => switches().length === 203, 'Settings did not finish listing the remaining projects')
+
+  await toggle('COPIED_KEY').props.onClick()
+  await toggle(fallback).props.onClick()
+  assert.equal(toggle('COPIED_KEY').props['aria-checked'], true)
+  assert.equal(toggle(fallback).props['aria-checked'], true)
+  await turnOff('COPIED_KEY')
+  assert.equal(copied.rt.secretValue('COPIED_KEY'), undefined)
+  assert.equal((await sources())[0].count, 1)
+
+  const state = await copied.call('state')
+  const { teamTag, storeId, storeRev } = state.secretSources.store
+  await copied.call('secret-set', { store: { teamTag, storeId, storeRev }, name: 'TAKEN', value: randomBytes(24).toString('hex') })
+  page = await copied.page()
+  page.button(entry).props.onClick()
+  await until(() => toggle('COPIED_KEY') !== undefined, 'Settings did not reload the key after saving a typed secret')
+  copied.remember()
+  rename('COPIED_KEY', 'taken')
+  await toggle('TAKEN').props.onClick()
+  assert.match(text(page.find(node => node.props.role === 'alert')), /Choose a name that is not already saved\./)
+  assert.ok(copied.intact())
+  assert.equal(copied.responses.some(response => h.bwsKeys.some(key => response?.includes(key.value))), false)
 })
 
 test('a held or failed managed CLI install does not publish the provider', async t => {

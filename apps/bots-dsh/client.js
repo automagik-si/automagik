@@ -10166,13 +10166,7 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
     state2 === "unlocked" && !status?.mismatch && !roster.secretSources?.broken ? adding ? (0, import_react11.createElement)(AddVaultKey, { key: managerStatusKey ?? provider + "/" + connection, actions, provider, connection, credentialRevision, run: run3, onDone: () => setAdding(false) }) : (0, import_react11.createElement)("div", { className: "bt-set-row" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setAdding(true) }, t("Add a vault key"))) : null
   );
 }
-function ImportBitwarden({ provider = "bitwarden", managed = false, roster, actions, run: run3, onDone }) {
-  const [status, setStatus] = (0, import_react11.useState)(null);
-  const [selected, setSelected] = (0, import_react11.useState)([]);
-  const [picker, setPicker] = (0, import_react11.useState)(true);
-  const [busy, setBusy] = (0, import_react11.useState)(false);
-  const [refused, setRefused] = (0, import_react11.useState)(0);
-  const [pickerProof, setPickerProof] = (0, import_react11.useState)(null);
+function useReviewedStore(roster) {
   const [reviewed, setReviewed] = (0, import_react11.useState)(() => storeProof(roster));
   const current = storeProof(roster);
   const sameTeam = typeof current?.teamTag === "string" && current.teamTag === reviewed?.teamTag;
@@ -10182,6 +10176,16 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
   (0, import_react11.useEffect)(() => {
     if (initialized && !storeChanged) setReviewed(current);
   }, [initialized, storeChanged, current?.teamTag, current?.storeId, current?.storeRev]);
+  return { current, storeChanged };
+}
+function ImportBitwarden({ provider = "bitwarden", managed = false, roster, actions, run: run3, onDone, onHold }) {
+  const [status, setStatus] = (0, import_react11.useState)(null);
+  const [selected, setSelected] = (0, import_react11.useState)([]);
+  const [picker, setPicker] = (0, import_react11.useState)(true);
+  const [busy, setBusy] = (0, import_react11.useState)(false);
+  const [refused, setRefused] = (0, import_react11.useState)(0);
+  const [pickerProof, setPickerProof] = (0, import_react11.useState)(null);
+  const { current, storeChanged } = useReviewedStore(roster);
   (0, import_react11.useEffect)(() => {
     const controller = new AbortController();
     void actions.vaultStatus(controller.signal, managed ? provider : void 0).then((answer) => {
@@ -10231,17 +10235,21 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
   const copy2 = async () => {
     if (busy || selected.length === 0 || invalid || storeChanged) return;
     setBusy(true);
+    onHold?.(true);
+    let kept = false;
     try {
       const proof = managed ? { provider, ...pickerProof } : {};
       const items = selected.map(({ title: _title, ...item }, i) => ({ ...item, name: names[i] }));
       const ok = await run3(actions.secretImport({ store: current, connection: status.connection, ...proof, items }).then((answer) => {
         setRefused(answer.refused);
         setSelected([]);
+        kept = answer.refused > 0;
         if (answer.refused === 0) onDone();
       }));
       if (!ok) setRefused(0);
     } finally {
       setBusy(false);
+      onHold?.(kept);
     }
   };
   return (0, import_react11.createElement)(
@@ -10341,9 +10349,384 @@ function CopiedSource({ source, roster, actions, run: run3 }) {
     )
   );
 }
-function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Section3 }) {
+var managerKeyName = /^[A-Z][A-Z0-9_]{0,63}$/;
+var badManagerKeyName = "A name uses capitals, digits, and underscores, and starts with a letter";
+var changedVaultProvider = "The provider changed. Open Import again.";
+var sameVaultProof = (answer, status) => answer?.identity !== void 0 && answer.identity === status.identity && answer.registration === status.registration && answer.generation === status.generation;
+var suggestedVaultName = (name) => name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^[^A-Z]+/, "").slice(0, 64);
+var sortVaultNames = (a, b) => a.name.localeCompare(b.name);
+function ManagerKeyRow({ item, suggested, copy: copy2, busy, active: active2, blocked, Switch: Switch2, onImport, onRemove, onUpdate, onDismiss }) {
+  const [name, setName] = (0, import_react11.useState)(suggested);
+  const nameRef = (0, import_react11.useRef)(name);
+  const [draft, setDraft] = (0, import_react11.useState)(null);
+  const draftRef = (0, import_react11.useRef)(null);
+  const [purpose, setPurpose] = (0, import_react11.useState)(null);
+  const purposeRef = (0, import_react11.useRef)(null);
+  const [confirm, setConfirm] = (0, import_react11.useState)(null);
+  const [error, setError] = (0, import_react11.useState)(null);
+  const on = copy2 !== void 0;
+  const shown2 = copy2?.name ?? name;
+  const savedPurpose = copy2?.purpose ?? "";
+  const invalid = !on && !managerKeyName.test(name);
+  const disabled = busy || blocked;
+  const canRename = !on && !busy;
+  const renameLabel = t("Rename {name}", { name: shown2 });
+  const clearError = () => {
+    setError(null);
+    onDismiss(item.id);
+  };
+  const editName = (value) => {
+    draftRef.current = value;
+    setDraft(value);
+  };
+  const rename = () => {
+    clearError();
+    editName(nameRef.current);
+  };
+  const saveName = () => {
+    const next = draftRef.current?.trim().toUpperCase().replace(/[\s-]+/g, "_");
+    if (next) {
+      nameRef.current = next;
+      setName(next);
+    }
+    editName(null);
+  };
+  const resetPurpose = () => {
+    purposeRef.current = null;
+    setPurpose(null);
+  };
+  const savePurpose = () => {
+    if (!on || disabled || purposeRef.current === null) return;
+    const next = purposeRef.current.trim();
+    purposeRef.current = null;
+    if (next === savedPurpose) {
+      setPurpose(null);
+      return;
+    }
+    return onUpdate(item.id, shown2, next, (message) => {
+      setError(message);
+      resetPurpose();
+    });
+  };
+  const editKeys = (event, save, revert) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      revert();
+    } else if (event.key === "Enter" && !event.nativeEvent?.isComposing) {
+      event.preventDefault();
+      return save();
+    }
+  };
+  const toggle = (next) => {
+    if (disabled) return;
+    clearError();
+    if (!next) {
+      setConfirm(copy2);
+      return;
+    }
+    const chosen = nameRef.current;
+    if (!managerKeyName.test(chosen)) {
+      setError(t(badManagerKeyName));
+      return;
+    }
+    return onImport(item, chosen, purposeRef.current ?? "", (message) => {
+      setError(message);
+      if (message === null) resetPurpose();
+    });
+  };
+  const remove = () => {
+    if (disabled || copy2?.name !== confirm?.name || copy2?.importedFrom !== confirm?.importedFrom) return;
+    setConfirm(null);
+    return onRemove(item.id, copy2, (message) => {
+      setError(message);
+      if (message === null) {
+        nameRef.current = shown2;
+        setName(shown2);
+        resetPurpose();
+      }
+    });
+  };
+  return (0, import_react11.createElement)(
+    "div",
+    { className: "bt-connector bt-secret-item", role: "group", "aria-label": shown2 },
+    (0, import_react11.createElement)(
+      "div",
+      { className: "bt-connector-head" },
+      (0, import_react11.createElement)("span", { className: "bt-connector-mark" }, (0, import_react11.createElement)(KeyIcon)),
+      (0, import_react11.createElement)(
+        "span",
+        { className: "bt-connector-text" },
+        !on && draft !== null ? (0, import_react11.createElement)("input", {
+          className: "bt-input",
+          "aria-label": t("Key name"),
+          value: draft,
+          maxLength: 64,
+          autoFocus: true,
+          spellCheck: false,
+          autoComplete: "off",
+          autoCapitalize: "characters",
+          disabled: busy,
+          onChange: (event) => editName(event.target.value.toUpperCase()),
+          onBlur: saveName,
+          onKeyDown: (event) => editKeys(event, saveName, () => editName(null))
+        }) : (0, import_react11.createElement)(
+          "span",
+          { className: "bt-connector-name" },
+          (0, import_react11.createElement)("span", { onClick: canRename ? rename : void 0 }, shown2),
+          canRename ? (0, import_react11.createElement)("button", {
+            type: "button",
+            className: "bt-q-x",
+            "aria-label": renameLabel,
+            title: renameLabel,
+            onClick: rename
+          }, (0, import_react11.createElement)(PencilIcon)) : null
+        ),
+        (0, import_react11.createElement)("input", {
+          className: "bt-input",
+          "aria-label": t("What it is for"),
+          placeholder: t("What it is for"),
+          maxLength: 300,
+          spellCheck: false,
+          autoComplete: "off",
+          value: purpose ?? savedPurpose,
+          disabled: busy || on && blocked,
+          onChange: (event) => {
+            purposeRef.current = event.target.value;
+            setPurpose(purposeRef.current);
+            clearError();
+          },
+          onBlur: savePurpose,
+          onKeyDown: (event) => editKeys(event, savePurpose, resetPurpose)
+        })
+      ),
+      (0, import_react11.createElement)("span", { className: "bt-connector-actions" }, Switch2 ? (0, import_react11.createElement)(Switch2, { on, label: shown2, disabled: disabled || invalid, onChange: toggle }) : null)
+    ),
+    active2 ? (0, import_react11.createElement)("div", { className: "bt-connector-form" }, (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t("Saving…"))) : null,
+    on && confirm?.name === shown2 && confirm.importedFrom === copy2.importedFrom ? (0, import_react11.createElement)(
+      "div",
+      { className: "bt-connector-form" },
+      (0, import_react11.createElement)(
+        "div",
+        { className: "bt-secret-row-actions" },
+        (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Delete {name}? Bots lose it at once.", { name: shown2 })),
+        (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setConfirm(null) }, t("Keep")),
+        (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", disabled, onClick: remove }, t("Delete"))
+      )
+    ) : null,
+    error || invalid ? (0, import_react11.createElement)("div", { className: "bt-connector-error", role: "alert" }, error ?? t(badManagerKeyName)) : null
+  );
+}
+function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHold }) {
+  const { current, storeChanged } = useReviewedStore(roster);
+  const [listing, setListing] = (0, import_react11.useState)(null);
+  const [results, setResults] = (0, import_react11.useState)(/* @__PURE__ */ new Map());
+  const [copies, setCopies] = (0, import_react11.useState)(/* @__PURE__ */ new Map());
+  const [reload, setReload] = (0, import_react11.useState)(0);
+  const [busy, setBusy] = (0, import_react11.useState)(null);
+  const writing = (0, import_react11.useRef)(false);
+  const refusedRow = (0, import_react11.useRef)(null);
+  const mounted = (0, import_react11.useRef)(false);
+  const retryProject = (0, import_react11.useRef)(null);
+  const fallbackNames = (0, import_react11.useRef)(/* @__PURE__ */ new Map());
+  (0, import_react11.useEffect)(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  (0, import_react11.useEffect)(() => {
+    let live = true;
+    let changed = false;
+    setListing(null);
+    setResults(/* @__PURE__ */ new Map());
+    setCopies(/* @__PURE__ */ new Map());
+    const check = (answer) => {
+      if (sameVaultProof(answer, status)) return true;
+      changed = true;
+      setListing({ changed: true });
+      return false;
+    };
+    const setProject = (id, result) => setResults((previous) => new Map(previous).set(id, result));
+    const loadProject = async (id) => {
+      if (!live || changed) return;
+      setProject(id, { state: "loading" });
+      try {
+        const answer = await actions.vaultItems("", provider, id);
+        if (!live || !check(answer)) return;
+        const items = [...answer.items].sort(sortVaultNames);
+        setCopies((previous) => {
+          const next = new Map(previous);
+          for (const item of items) if (item.copy !== void 0) next.set(item.id, item.copy);
+          return next;
+        });
+        setProject(id, { state: "ready", items, more: answer.more });
+      } catch {
+        if (live) setProject(id, { state: "failed" });
+      }
+    };
+    const load = async () => {
+      try {
+        const answer = await actions.vaultItems("", provider);
+        if (!live || !check(answer)) return;
+        const projects = [...answer.projects].sort(sortVaultNames);
+        const { identity, registration, generation } = answer;
+        setListing({ projects, proof: { identity, registration, generation } });
+        for (const project of projects) await loadProject(project.id);
+      } catch {
+        if (live) setListing({ failed: true });
+      }
+    };
+    let queue = load();
+    retryProject.current = (id) => {
+      setProject(id, { state: "loading" });
+      queue = queue.then(() => loadProject(id));
+    };
+    return () => {
+      live = false;
+      retryProject.current = null;
+    };
+  }, [status.identity, status.registration, status.generation, reload]);
+  const store = roster.secretSources?.store;
+  const saved = roster.secrets ?? [];
+  const unavailable2 = store?.unavailable ?? [];
+  const occupied = /* @__PURE__ */ new Set([
+    ...saved.map((row2) => row2.name),
+    ...unavailable2.map((row2) => row2.name),
+    ...(roster.secretSources?.rows ?? []).map((row2) => row2.name),
+    ...store?.conflicts ?? []
+  ]);
+  const imported = new Map([...unavailable2, ...saved].filter((row2) => row2.importedFrom !== void 0).map((row2) => [row2.name, row2]));
+  const names = /* @__PURE__ */ new Set([...occupied, ...fallbackNames.current.values()]);
+  for (const result of results.values()) {
+    for (const item of result.items ?? []) names.add(suggestedVaultName(item.name));
+  }
+  let fallback = 1;
+  const suggest = (item) => {
+    const name = suggestedVaultName(item.name);
+    if (name) return name;
+    if (fallbackNames.current.has(item.id)) return fallbackNames.current.get(item.id);
+    while (names.has("BITWARDEN_SECRETS_ITEM_" + fallback)) fallback++;
+    const next = "BITWARDEN_SECRETS_ITEM_" + fallback++;
+    names.add(next);
+    fallbackNames.current.set(item.id, next);
+    return next;
+  };
+  const write = async (id, action, finish) => {
+    if (writing.current || storeChanged) return;
+    writing.current = true;
+    refusedRow.current = null;
+    setBusy(id);
+    onHold(true);
+    let message = null;
+    try {
+      await action();
+    } catch (error) {
+      message = hostText(error?.message ?? String(error));
+    } finally {
+      writing.current = false;
+      if (mounted.current) {
+        finish(message);
+        setBusy(null);
+        refusedRow.current = message === null ? null : id;
+        onHold(message !== null);
+      }
+    }
+  };
+  const importKey = (item, name, purpose, finish) => {
+    if (occupied.has(name)) {
+      finish(t("Choose a name that is not already saved."));
+      return;
+    }
+    if (!sameVaultProof(listing?.proof, status)) {
+      finish(t(changedVaultProvider));
+      return;
+    }
+    return write(item.id, async () => {
+      const answer = await actions.secretImport({
+        store: current,
+        connection: status.connection,
+        provider,
+        ...listing.proof,
+        items: [{ name, item: item.id, field: "value", purpose }]
+      });
+      if (answer.refused > 0 || answer.copied !== 1) throw new Error("Some selected items could not be copied.");
+      if (mounted.current) setCopies((previous) => new Map(previous).set(item.id, name));
+    }, finish);
+  };
+  const removeKey = (id, copy2, finish) => write(id, async () => {
+    const source = store?.sources?.find((row2) => row2.id === copy2.importedFrom);
+    if (source?.count === 1) await actions.secretImportRemove({ store: current, sourceId: source.id });
+    else await actions.secretDelete(copy2.name, current);
+    if (mounted.current) setCopies((previous) => {
+      const next = new Map(previous);
+      next.delete(id);
+      return next;
+    });
+  }, finish);
+  const updateKey = (id, name, purpose, finish) => write(id, () => actions.secretUpdate(name, { purpose, store: current }), finish);
+  const dismissRefusal = (id) => {
+    if (refusedRow.current !== id) return;
+    refusedRow.current = null;
+    onHold(false);
+  };
+  const hint3 = (key, message, vars) => (0, import_react11.createElement)(
+    "div",
+    { key, className: "bt-set-row" },
+    (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t(message, vars))
+  );
+  const failed = (key, retry) => (0, import_react11.createElement)(
+    "div",
+    { key, className: "bt-set-row" },
+    (0, import_react11.createElement)(
+      "span",
+      { className: "bt-set-copy" },
+      (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t("The vault items could not be listed."))
+    ),
+    (0, import_react11.createElement)(
+      "div",
+      { className: "bt-secret-row-actions" },
+      (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: retry }, t("Try again"))
+    )
+  );
+  const rows2 = storeChanged ? [hint3("store", "The secrets changed; reload and try again.")] : [];
+  if (listing === null) return [...rows2, hint3("projects", "Loading…")];
+  if (listing.changed) return [...rows2, hint3("projects", changedVaultProvider)];
+  if (listing.failed) return [...rows2, failed("projects", () => setReload((value) => value + 1))];
+  if (listing.projects.length === 0) return [...rows2, hint3("projects", "No items")];
+  for (const { id, name } of listing.projects) {
+    const result = results.get(id);
+    if (listing.projects.length > 1) rows2.push((0, import_react11.createElement)(
+      "div",
+      { key: id, className: "bt-set-row" },
+      (0, import_react11.createElement)("span", { className: "bt-secret-edit-label", role: "heading", "aria-level": 4 }, name)
+    ));
+    if (!result || result.state === "loading") rows2.push(hint3("loading:" + id, "Loading…"));
+    else if (result.state === "failed") rows2.push(failed("failed:" + id, () => retryProject.current?.(id)));
+    else {
+      if (result.items.length === 0) rows2.push(hint3("empty:" + id, "No items"));
+      for (const item of result.items) rows2.push((0, import_react11.createElement)(ManagerKeyRow, {
+        key: item.id,
+        item,
+        suggested: suggest(item),
+        copy: imported.get(copies.get(item.id)),
+        busy: busy !== null,
+        active: busy === item.id,
+        blocked: storeChanged,
+        Switch: Switch2,
+        onImport: importKey,
+        onRemove: removeKey,
+        onUpdate: updateKey,
+        onDismiss: dismissRefusal
+      }));
+      if (result.more > 0) rows2.push(hint3("more:" + id, "and {count} more", { count: result.more }));
+    }
+  }
+  return rows2;
+}
+function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Section3, Switch: Switch2 }) {
   const [status, setStatus] = (0, import_react11.useState)(null);
   const [busy, setBusy] = (0, import_react11.useState)(false);
+  const [error, setError] = (0, import_react11.useState)("");
   const [importing, setImporting] = (0, import_react11.useState)(false);
   const [replacing, setReplacing] = (0, import_react11.useState)(false);
   const [statusVersion, setStatusVersion] = (0, import_react11.useState)(0);
@@ -10354,12 +10737,22 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const email = (0, import_react11.useRef)(null);
   const verification = (0, import_react11.useRef)(null);
   const importOpen = (0, import_react11.useRef)(false);
+  const importHeld = (0, import_react11.useRef)(false);
+  const importReview = (0, import_react11.useRef)(null);
   const machine = provider === "bitwarden-secrets";
   const readOnly = roster.readOnly != null;
   const local = !insecure() && !readOnly;
   const unlocked = status?.state === "unlocked" && status.identity !== void 0;
-  const importPanel = importing && unlocked && step2 === null;
+  const importPanel = local && importing && unlocked && step2 === null;
   importOpen.current = importPanel;
+  if (!importPanel || !sameVaultProof(importReview.current, status)) {
+    importHeld.current = false;
+    importReview.current = importPanel ? status : null;
+  }
+  const review = importReview.current;
+  const onHold = (value) => {
+    if (importReview.current === review) importHeld.current = value;
+  };
   const connected = status?.connected === true;
   const proof = storeProof(roster);
   const credentialVersion = JSON.stringify([status?.state, status?.identity, status?.credentialRevision]);
@@ -10379,8 +10772,9 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         answer = { state: "unavailable" };
       }
       if (control2.signal.aborted) return;
+      if (importOpen.current && answer.state === "unlocked" && answer.identity !== importReview.current?.identity) setImporting(false);
       failed = answer.state === "unavailable" ? failed + 1 : 0;
-      setStatus((previous) => importOpen.current && failed === 1 && previous?.state === "unlocked" ? previous : answer);
+      setStatus((previous) => importOpen.current && failed > 0 && (failed === 1 || importHeld.current) && previous?.state === "unlocked" ? previous : answer);
       timer = setTimeout(poll, 5e3);
     };
     void poll();
@@ -10391,9 +10785,16 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   }, [actions, busy, provider, readOnly, statusVersion]);
   const perform = async (action) => {
     if (!local || busy) return;
+    setError("");
     setBusy(true);
     try {
-      await run3(action());
+      if (!machine) return await run3(action());
+      await action();
+      return true;
+    } catch (failure) {
+      if (!machine) throw failure;
+      setError(failure?.message ?? String(failure));
+      return false;
     } finally {
       setBusy(false);
       setStatusVersion((version) => version + 1);
@@ -10402,6 +10803,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const cancelImport = () => {
     if (step2 !== null) void actions.vaultLogin({ provider, attempt: step2.attempt, cancel: true }).catch(() => {
     });
+    setError("");
     setStep(null);
     setImporting(false);
   };
@@ -10409,9 +10811,9 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     try {
       const answer = await actions.vaultLogin({ provider, ...payload });
       setStep(answer?.step ? answer : null);
-    } catch (error) {
-      if (error?.reason !== "code") setStep(null);
-      throw error;
+    } catch (error2) {
+      if (error2?.reason !== "code") setStep(null);
+      throw error2;
     }
   };
   const submit = (event) => {
@@ -10432,7 +10834,9 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     if (!entered || !machine && !connected && !enteredEmail) return;
     input.value = "";
     if (!machine && !connected) setAddress(enteredEmail);
-    return perform(() => machine ? actions.vaultTokenSet(provider, entered.trim(), void 0, server, status?.credentialRevision, proof) : connected ? actions.vaultUnlock(entered, void 0, provider) : login({ email: enteredEmail, password: entered, server, store: proof })).then(() => setReplacing(false));
+    return perform(() => machine ? actions.vaultTokenSet(provider, entered.trim(), void 0, server, status?.credentialRevision, proof) : connected ? actions.vaultUnlock(entered, void 0, provider) : login({ email: enteredEmail, password: entered, server, store: proof })).then((ok) => {
+      if (ok !== false) setReplacing(false);
+    });
   };
   const signout = () => {
     cancelImport();
@@ -10456,6 +10860,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     3: "Touch your YubiKey."
   };
   const credentialForm = !stepping && canImport && (replacing || connecting && (!machine || !connected));
+  const errorLine = error ? (0, import_react11.createElement)("div", { className: "bt-error", role: "alert" }, error) : null;
   const rowButtons = [
     local && machine && connected && !replacing && !unavailable2 ? (0, import_react11.createElement)("button", {
       key: "replace",
@@ -10463,6 +10868,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
       className: "bt-soft bt-soft-sm",
       disabled: busy,
       onClick: () => {
+        setError("");
         setImporting(false);
         setReplacing(true);
       }
@@ -10493,7 +10899,14 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
       className: "bt-soft bt-soft-sm",
       disabled: busy,
       onClick: () => setImporting(true)
-    }, t(entry)) : null
+    }, t(entry)) : null,
+    machine && importPanel ? (0, import_react11.createElement)("button", {
+      key: "hide",
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy,
+      onClick: cancelImport
+    }, t("Hide")) : null
   ].filter(Boolean);
   const cancel = (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: cancelImport }, t("Cancel"));
   return (0, import_react11.createElement)(
@@ -10503,10 +10916,11 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
       "div",
       { className: "bt-set-row" },
       (0, import_react11.createElement)(
-        "span",
+        "div",
         { className: "bt-set-copy" },
         (0, import_react11.createElement)("span", { role: "status" }, t(statusText4)),
-        !local && !readOnly ? (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Unlock the vault in Settings on this computer.")) : null
+        !local && !readOnly ? (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Unlock the vault in Settings on this computer.")) : null,
+        credentialForm ? null : errorLine
       ),
       rowButtons.length > 0 ? (0, import_react11.createElement)("div", { className: "bt-secret-row-actions" }, rowButtons) : null
     ),
@@ -10579,12 +10993,23 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         ) : null,
         connecting ? cancel : null,
         (0, import_react11.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: busy }, t(replacing ? "Set token" : connected ? "Unlock" : "Connect"))
-      )
+      ),
+      errorLine
     ) : null,
-    canImport && importPanel ? (0, import_react11.createElement)(ImportBitwarden, { provider, managed: true, roster, actions, run: run3, onDone: cancelImport }) : null
+    canImport && importPanel ? machine ? (0, import_react11.createElement)(ManagerKeys, { key: JSON.stringify([status.identity, status.registration, status.generation]), provider, status, roster, actions, Switch: Switch2, onHold }) : (0, import_react11.createElement)(ImportBitwarden, {
+      provider,
+      managed: true,
+      roster,
+      actions,
+      run: run3,
+      onHold,
+      onDone: () => {
+        if (importReview.current === review) cancelImport();
+      }
+    }) : null
   );
 }
-function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {
+function SecretsPage({ roster, actions, run: run3, Section: Section3, Switch: Switch2 }) {
   const [open, setOpen] = (0, import_react11.useState)(null);
   const [adding, setAdding] = (0, import_react11.useState)(false);
   const [importing, setImporting] = (0, import_react11.useState)(false);
@@ -10672,7 +11097,7 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {
         (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setImporting(true) }, t("Import from Bitwarden"))
       ) : null
     ) : null,
-    ...managed ? providers.map((provider) => (0, import_react11.createElement)(ManagedVaultSection, { key: provider, provider, roster, actions, run: run3, Section: Section3 })) : roster.secretSourcesPresent ? [(0, import_react11.createElement)(VaultSection, { key: "vault", roster, actions, run: run3, Section: Section3 })] : []
+    ...managed ? providers.map((provider) => (0, import_react11.createElement)(ManagedVaultSection, { key: provider, provider, roster, actions, run: run3, Section: Section3, Switch: Switch2 })) : roster.secretSourcesPresent ? [(0, import_react11.createElement)(VaultSection, { key: "vault", roster, actions, run: run3, Section: Section3 })] : []
   ];
 }
 var SECRET_CSS = `
@@ -10740,6 +11165,7 @@ var SECRET_CSS = `
 .bt-secret-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-secret-row-actions .bt-set-hint{flex:1}
 .bt-secret-row-actions .bt-input{width:auto}
+.bt-secret-item .bt-connector-name{overflow-wrap:anywhere}
 .bt-secret-danger{color:var(--st-bad-strong,var(--bt-danger));display:inline-flex;align-items:center;gap:4px}
 .bt-secret-danger svg{width:13px;height:13px}
 .bt-secret-add .bt-input{height:34px}
@@ -43344,7 +43770,7 @@ function SettingsPage({ shown: shown2, id, bot, room: room2, pluginPage, roster,
     // the chat card has no dialog around it, so the page goes through here too. Its route id
     // is `owner:<key>` or `model:<key>`, as the dialog's is.
     shown2 === "usage" ? (0, import_react97.createElement)(UsagePage, { roster, actions, focusId: id ?? void 0 }) : null,
-    shown2 === "secrets" ? (0, import_react97.createElement)(SecretsPage, { roster, actions, run: run3, Section: SetSection }) : null,
+    shown2 === "secrets" ? (0, import_react97.createElement)(SecretsPage, { roster, actions, run: run3, Section: SetSection, Switch }) : null,
     shown2 === "agent-access" ? (0, import_react97.createElement)(AgentAccessPage, { roster, actions, run: run3, Section: SetSection }) : null,
     shown2 === "privacy" ? (0, import_react97.createElement)(PrivacyPage, { actions, run: run3, Section: SetSection, Row: SetRow }) : null,
     shown2 === "feedback" ? (0, import_react97.createElement)(FeedbackPage, { actions, run: run3, roster, Section: SetSection, Row: SetRow }) : null,

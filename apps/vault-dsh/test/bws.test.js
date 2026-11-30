@@ -347,6 +347,27 @@ test('the picker lists projects then matching keys, drops both canaries, and rea
   assert.deepEqual(await adapter.read(ref), unavailable)
 })
 
+test('the picker returns 200 keys and reports how many matching keys were cut', async t => {
+  const f = fixture(t, { run: args => {
+    if (args[0] === 'project') return json([f.project])
+    if (args[0] === 'secret' && args[1] === 'list') return json(keys)
+    return undefined
+  } })
+  const { adapter, credentials, ref, project, item } = f
+  const keys = Array.from({ length: 205 }, (_, index) => ({ ...item, id: randomUUID(), key: 'k-' + index }))
+  assert.deepEqual(await adapter.setToken(credentials), ok)
+  assert.deepEqual(await adapter.listItems(ref), { ok: true, projects: [project], items: [] })
+  const answer = await adapter.listItems({ ...ref, project: project.id })
+  assert.equal(answer.ok, true)
+  assert.equal(answer.items.length, 200)
+  assert.equal(answer.more, 5)
+  assert.deepEqual(answer.items.map(row => row.id), keys.slice(0, 200).map(row => row.id))
+  assert.equal(JSON.stringify(answer).includes(item.value.trim()), false)
+  const filtered = await adapter.listItems({ ...ref, project: project.id, search: 'k-204' })
+  assert.deepEqual(filtered.items.map(row => row.id), [keys[204].id])
+  assert.equal(Object.hasOwn(filtered, 'more'), false)
+})
+
 test('an empty project list is distinct from an invalid or multi-organization list', async t => {
   let projects = []
   const { adapter, start, credentials, ref, project, other, keychain } = fixture(t, {
@@ -601,12 +622,33 @@ test('missing keychain helpers preserve an active provider on each platform at t
           assert.equal((await service.status(target)).state, 'unlocked')
           const identity = keychainIdentity({ get: () => ({ dir: bw.parent.HOME }) })
           assert.deepEqual(await keychain.lookup(identity.item('Work')), unavailableKeychain)
+          const noKeychain = { ok: false, code: 'no-keychain' }
+          assert.deepEqual(await service.legacyToken(target), noKeychain)
+          assert.deepEqual(await service.retireLegacyToken(target), noKeychain)
           assert.deepEqual([...probes], expectedPaths)
           assert.equal(spawns, 0)
         } finally { await service.prepareQuit() }
       })
     }
   } finally { restore() }
+})
+
+test('a legacy Secrets Manager token lookup failure stays a keychain error', async t => {
+  const { apply } = await import('../index.js')
+  const { home } = profile(t)
+  const calls = []
+  const keychain = createKeychain({ platform: 'linux', resolveHelper: () => ({ file: '/fixture/secret-tool', prefix: [] }),
+    spawnChild: fakeSpawn(({ args }) => { calls.push(args[0]); return completed(2, '', 'Fixture keychain unavailable') }) })
+  let service
+  apply({ get: () => ({ dir: home }), provide(_name, value) { service = value }, effect() {} }, {}, { keychain })
+  t.after(() => service.prepareQuit())
+  const target = { connection: 'Work' }
+  const failure = { ok: false, code: 'keychain' }
+  assert.equal(keychain.available, true)
+  assert.deepEqual(await service.legacyToken(target), failure)
+  assert.deepEqual(await service.retireLegacyToken(target), failure)
+  assert.deepEqual(calls, ['lookup', 'lookup'])
+  assert.equal(keychain.available, true)
 })
 
 test('the service exposes the real Secrets Manager activation across Set, Lock, Unlock and Clear', {

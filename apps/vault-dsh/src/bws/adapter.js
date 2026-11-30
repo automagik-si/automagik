@@ -249,9 +249,10 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
         if (!Array.isArray(listed.value) || !listed.value.every(row =>
           validId(row?.id) && typeof row.key === 'string' && row.projectId === selected.id)) return fail('unavailable')
         const query = search.toLowerCase()
-        const items = listed.value.filter(row => row.key.toLowerCase().includes(query)).slice(0, 50)
+        const matching = listed.value.filter(row => row.key.toLowerCase().includes(query))
+        const items = matching.slice(0, 200)
           .map(({ id, key }) => ({ id, name: key, vault: selected.name, fields: [{ id: 'value', label: 'Value' }] }))
-        return { ok: true, items }
+        return { ok: true, items, ...(matching.length > 200 ? { more: matching.length - 200 } : {}) }
       })
     } finally { timers.clearTimeout(timer) }
   }
