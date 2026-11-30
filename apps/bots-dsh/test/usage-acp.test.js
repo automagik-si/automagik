@@ -321,6 +321,13 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
     stepStart(1, 2), header('acp-claude', 'large'), record('acp-claude', 'm', 2, 'per-prompt', acpTokens(10, 7, 0, 0)), settled(1, 2),
   ])
   assert.deepEqual(silent.rows.map(fields), [['1:acp', 'acp-claude', 'large', 10, 0, 0, 7]])
+  // A fork's cut ends the parent's prompt, even in a child whose log has no turn/start after it.
+  const forked = foldCalls([
+    header('acp-claude', 'small'), turnStart(1), stepStart(1, 1), toolStep(1, 1),
+    { type: 'session/end-seed', data: { inherited: true } },
+    stepStart(2, 2), header('acp-claude', 'large'), record('acp-claude', 'f', 1, 'per-prompt', acpTokens(4, 5, 0, 0)), settled(2, 2),
+  ])
+  assert.deepEqual(forked.rows.map(fields), [['2:acp', 'acp-claude', 'large', 4, 0, 0, 5]])
   // A later step settling on another model with no record of its own relabels nothing.
   const later = foldCalls([stepStart(1, 3), header('acp-claude', 'haiku'), settled(1, 3)], JSON.parse(JSON.stringify(cut.state)))
   assert.deepEqual(later.rows.map(fields), [

@@ -205,8 +205,10 @@ export function foldCalls(events, from = {}) {
         if (data.inherited === true) {
           rows.clear()
           reset = true
-          // The parent's turn is not the fork's; its counted prompts stay counted.
+          // The parent's turn is not the fork's; its counted prompts stay counted. The fork's next
+          // step sends a prompt of its own, on that step's model.
           if (state.acp) state.acp = acpTurn(state.acp, null, 0, 0)
+          state.prompt = { open: true }
         }
         break
       case 'assistant/message':
