@@ -680,6 +680,10 @@ export class AgentRun {
     this.promptUsage = undefined
     const ordinal = ++this.prompts
     const nativeSessionId = this.sessionId
+    // What the adapter says of this prompt for its usage record (the model it runs on), kept with
+    // it whatever the next prompt says.
+    const meta = this.promptMeta ?? {}
+    this.promptMeta = undefined
     const run = this.conn.prompt({ sessionId: this.sessionId, prompt })
     this.prompting = Promise.race([run, this.gone]).then(
       result => {
@@ -691,13 +695,20 @@ export class AgentRun {
         // Read by the adapter at this end, once per prompt: its native session and ordinal are
         // the key a replay or a reconnect cannot repeat.
         try { this.spec.onPromptSettled?.(ordinal, result?.stopReason !== 'cancelled' || this.cancelled) } catch {}
-        this.promptUsage = { nativeSessionId, ordinal, ...promptUsageOf(result?.usage, this.spec.provider), ...(this.context === undefined ? {} : { context: this.context }) }
+        const reported = promptUsageOf(result?.usage, this.spec.provider)
+        this.promptUsage = { nativeSessionId, ordinal, ...meta, ...reported, ...(this.context === undefined ? {} : { context: this.context }) }
+        // Recorded as it settles, whether or not DSH reads this end (a Stop, a held or archived
+        // chat, a mirror DSH never continues): a prompt the agent got, or one it reported counts
+        // for. A bare cancellation the agent answered nothing else to is no sign it got one.
+        if (this.deliveredOrdinal === ordinal || reported.completeness !== 'absent') this.recordUsage(this.promptUsage)
         return this.endPrompt({ type: 'end', stopReason: result?.stopReason ?? 'end_turn' })
       },
       error => {
         if (carried) this.preambleOutcome = 'unsure'
         // An error the agent answered ends its prompt; an exit leaves it unknown (continuity.js).
         try { this.spec.onPromptSettled?.(ordinal, Number.isInteger(error?.code)) } catch {}
+        // A prompt the agent got before it failed (or exited) is recorded too, with no counts.
+        if (this.deliveredOrdinal === ordinal) this.recordUsage({ nativeSessionId, ordinal, ...meta, ...promptUsageOf(undefined, this.spec.provider) })
         return this.endPrompt({
           type: 'error', message: error?.message ?? String(error),
           ...(error?.code === undefined ? {} : { code: error.code }),
@@ -727,12 +738,15 @@ export class AgentRun {
     this.push(event)
   }
 
+  // One usage record per prompt the agent got (#2229), written by the adapter (`onPromptUsage`).
+  recordUsage(usage) {
+    try { this.spec.onPromptUsage?.(usage) } catch {}
+  }
+
   confirmPromptDelivery() {
-    // A prompt the agent got has a usage record even when the agent never answers it (it exits):
-    // one with no counts, until its answer brings what it reported.
-    if (this.prompting !== undefined && this.promptUsage === undefined) {
-      this.promptUsage = { nativeSessionId: this.sessionId, ordinal: this.prompts, ...promptUsageOf(undefined, this.spec.provider) }
-    }
+    // The agent answered the open prompt (text, a thought, a tool call, or a result that is not
+    // a cancellation): it got it, so it has a usage record, with counts or none.
+    if (this.prompting !== undefined) this.deliveredOrdinal = this.prompts
     const delivered = this.onPromptDelivered
     this.onPromptDelivered = undefined
     delivered?.()

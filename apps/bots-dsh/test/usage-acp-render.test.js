@@ -44,6 +44,8 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 10))
 
 async function renderUsage(t, view, focusId) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' })
+  // Reduced motion: the totals show their value at once, never mid-tween on a busy machine.
+  dom.window.matchMedia = query => ({ matches: query === '(prefers-reduced-motion: reduce)', media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })
   const globals = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'MutationObserver']
   const saved = globals.map(key => Object.getOwnPropertyDescriptor(globalThis, key))
   for (const key of globals) Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] })
@@ -243,7 +245,7 @@ test('a model whose counted tokens come from a turn that changed away from it sh
   assert.equal(stat(document, 'Attempts'), '1')
   assert.deepEqual(hints(document)[0], '1 call has no token counts; its tokens are not in these totals.')
   assert.doesNotMatch(share(document), /not reported/)
-  assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), ['7 tokens · 1 call · 1 call without token counts'])
+  assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), ['7 tokens · 2 calls · 1 call without token counts'])
 })
 
 test('a turn that ran an unreported prompt on one agent, then a counted one on another, lists both models', async (t) => {
@@ -285,4 +287,15 @@ test('a prompt that reported nothing stays listed, under its own agent and model
   assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, '13tokens')
   assert.equal(hints(document)[0], '1 call has no token counts; its tokens are not in these totals.')
   assert.deepEqual(listRows(document, 'Models'), [['sonnet', '13100%'], ['gpt-5', 'Not reported']])
+})
+
+test('a turn with two prompts and no token counts says two calls in its hint and its hover, and one attempt', async (t) => {
+  const view = await hostView(t, time => ({ 's-w': [
+    header('acp-codex', 'small'), turnStart(1), stepStart(1, 1), record('acp-codex', 'c', 1, 'unknown', undefined, time), settled(1, 1, { time, tool: true }),
+    stepStart(1, 2), header('acp-codex', 'large'), record('acp-codex', 'c', 2, 'unknown', undefined, time), settled(1, 2, { time }),
+  ] }))
+  const document = await renderUsage(t, view)
+  assert.equal(stat(document, 'Attempts'), '1')
+  assert.equal(hints(document)[0], '2 calls have no token counts; their tokens are not in these totals.')
+  assert.deepEqual((await barTips(document)).filter(tip => tip !== '0 tokens'), ['Tokens not reported · 2 calls'])
 })

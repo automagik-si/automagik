@@ -150,12 +150,15 @@ function Tabs({ label, value, options, onChange, boxRef }) {
 const unreportedText = count => (count === 1
   ? t('1 call has no token counts; its tokens are not in these totals.')
   : t('{count} calls have no token counts; their tokens are not in these totals.', { count: full(count) }))
-const callsText = sum => (sum.calls === 1 ? t('{tokens} tokens · 1 call', { tokens: full(sum.total) }) : t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(sum.calls) }))
+// A hover's calls are the rows its sum holds: each attempt, and each earlier prompt of an ACP
+// turn, so a count of calls without token counts is never more than the calls it is part of.
+const callsOf = sum => sum.calls + (sum.parts ?? 0)
+const callsText = sum => (callsOf(sum) === 1 ? t('{tokens} tokens · 1 call', { tokens: full(sum.total) }) : t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(callsOf(sum)) }))
 const missingText = count => (count === 1 ? t('1 call without token counts') : t('{count} calls without token counts', { count: full(count) }))
 // A sum's tokens in words when some of its calls have no token counts, so a hover never
 // reads "0 tokens" for them; null when every prompt has its counts.
 const unreportedTokensText = sum => (!(sum.unreported > 0) ? null
-  : tokensUnreported(sum) ? (sum.calls === 1 ? t('Tokens not reported · 1 call') : t('Tokens not reported · {calls} calls', { calls: full(sum.calls) }))
+  : tokensUnreported(sum) ? (callsOf(sum) === 1 ? t('Tokens not reported · 1 call') : t('Tokens not reported · {calls} calls', { calls: full(callsOf(sum)) }))
     : `${callsText(sum)} · ${missingText(sum.unreported)}`)
 const tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t('{count} tokens', { count: full(sum.total) })
 

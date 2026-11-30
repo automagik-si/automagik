@@ -38376,9 +38376,10 @@ ${names}`, { box: boxRef });
   );
 }
 var unreportedText = (count) => count === 1 ? t("1 call has no token counts; its tokens are not in these totals.") : t("{count} calls have no token counts; their tokens are not in these totals.", { count: full(count) });
-var callsText = (sum) => sum.calls === 1 ? t("{tokens} tokens · 1 call", { tokens: full(sum.total) }) : t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(sum.calls) });
+var callsOf = (sum) => sum.calls + (sum.parts ?? 0);
+var callsText = (sum) => callsOf(sum) === 1 ? t("{tokens} tokens · 1 call", { tokens: full(sum.total) }) : t("{tokens} tokens · {calls} calls", { tokens: full(sum.total), calls: full(callsOf(sum)) });
 var missingText = (count) => count === 1 ? t("1 call without token counts") : t("{count} calls without token counts", { count: full(count) });
-var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : tokensUnreported(sum) ? sum.calls === 1 ? t("Tokens not reported · 1 call") : t("Tokens not reported · {calls} calls", { calls: full(sum.calls) }) : `${callsText(sum)} · ${missingText(sum.unreported)}`;
+var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : tokensUnreported(sum) ? callsOf(sum) === 1 ? t("Tokens not reported · 1 call") : t("Tokens not reported · {calls} calls", { calls: full(callsOf(sum)) }) : `${callsText(sum)} · ${missingText(sum.unreported)}`;
 var tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t("{count} tokens", { count: full(sum.total) });
 function Stats({ range, total, previous }) {
   const shown2 = useTween(total.total);

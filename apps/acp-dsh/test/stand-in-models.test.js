@@ -357,3 +357,21 @@ test('a step whose prompt never reached the agent (its session was refused) writ
   assert.equal(finishOf(await step(h, [said('plain')], { model: 'fake-small' })), 'error')
   assert.deepEqual(records(), [])
 })
+
+test('a prompt the agent answered before a Stop is recorded once, with no counts', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness, event.data.ordinal])
+  const stop = new AbortController()
+  await step(h, [said('hang')], { model: 'fake-small', signal: stop.signal, onChunk: () => stop.abort() })
+  // The record is written as the prompt settles, which a Stop does not wait for.
+  for (let i = 0; i < 200 && records().length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(records(), [['fake-small', 'absent', 1]])
+})
+
+test('an answer that is only a cancellation is no prompt the agent got: it writes no usage record', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD)
+  await step(h, [said('reviewer denies 0')], { model: 'fake-small' })
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.deepEqual(records(), [])
+})

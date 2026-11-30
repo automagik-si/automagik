@@ -1935,17 +1935,6 @@ export class AcpAdapter extends LlmAdapter {
       const rest = links.flush()
       if (rest !== '') yield* blocks.add('text', rest)
     }
-    // The usage record of the prompt that just ended (#2229), once: what the agent reported, as it
-    // reported it, never a DSH usage chunk, since the meter reads these CLIs' own logs (RFC 0018)
-    // and would count it twice. A prompt that never reached the agent has none.
-    const recordUsage = () => {
-      const usage = live?.run?.promptUsage
-      if (live?.run) live.run.promptUsage = undefined
-      if (usage === undefined) return undefined
-      const model = typeof live.promptModel === 'string' ? { model: live.promptModel } : {}
-      try { appendPluginRecord(live.session, USAGE_RECORD, { provider: options.provider, ...model, runId: live.run.runId, ...usage }) } catch {}
-      return usage
-    }
     // A held Session's step: the sentence as the answer, and nothing else happens there.
     const stopped = function* (why) {
       if (why === NATIVE_TOOLS_CHANGED_TEXT && options.signal?.aborted) return yield STOPPED()
@@ -2556,6 +2545,12 @@ export class AcpAdapter extends LlmAdapter {
                 const owner = this.ctx.agents?.get?.(sessionId) ?? dshAgent
                 const answer = await service.ask({ agent: owner, signal: AbortSignal.any([signal, turn.promptStop.signal].filter(Boolean)), questions })
                 return elicitationAnswer(params, answer)
+              },
+              // Each prompt's usage record, as the prompt settles, once (#2229): what the agent
+              // reported, as it reported it, never a DSH usage chunk, since the meter reads these
+              // CLIs' own logs (RFC 0018) and would count it twice.
+              onPromptUsage: usage => {
+                try { appendPluginRecord(dshAgent?.session, USAGE_RECORD, { provider: options.provider, runId: run.runId, ...usage }) } catch {}
               },
               onUnreadPlan: update => this.warn(`${agent.name} sent a plan this app does not read (${String(update?.plan?.type ?? update?.sessionUpdate).slice(0, 40)}); it is not shown`),
               onPromptSettled: (ordinal, settled) => {
@@ -3331,6 +3326,8 @@ export class AcpAdapter extends LlmAdapter {
       const named = value => (typeof value === 'string' && value !== '' ? value : undefined)
       live.promptModel = substitution === undefined ? options.model
         : named(live.run.option('model')?.currentValue) ?? named(live.run.startModel) ?? DEFAULT_MODEL
+      // The model rides with the prompt to its usage record, written as it settles (acp.js).
+      live.run.promptMeta = typeof live.promptModel === 'string' ? { model: live.promptModel } : {}
       live.run.prompt(prompt, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })
         skills?.admit({ ...send, messages: rows }, session)
@@ -3442,9 +3439,10 @@ export class AcpAdapter extends LlmAdapter {
         yield* blocks.toolCall(id, TOOL_NAME, JSON.stringify(callArguments(tool)))
         return yield finish('tool-calls')
       } else if (event.type === 'end') {
-        // Every prompt the agent got is recorded, with no counts when it reported none, so the
-        // Usage page counts it, under the model it ran on.
-        const usage = recordUsage()
+        // The prompt's usage record is written as it settled (acp.js recordUsage); here, the chat's
+        // notice of it.
+        const usage = live.run.promptUsage
+        live.run.promptUsage = undefined
         // What the person sees of this prompt beyond its words, written once as it settles: each
         // plan the todo panel does not draw (features.js planNoticeOf) and the prompt's usage.
         for (const plan of live.planRows?.values() ?? []) {
@@ -3503,8 +3501,6 @@ export class AcpAdapter extends LlmAdapter {
         return yield finish(FINISH[event.stopReason] ?? 'stop')
       } else if (event.type === 'error') {
         live.own = false
-        // A prompt the agent got before it failed (or exited) is recorded too, with no counts.
-        recordUsage()
         yield* shown()
         yield* blocks.close()
         if (isAuthRequired(event)) {
