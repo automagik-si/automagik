@@ -74,10 +74,10 @@ export function install(rt) {
   // last one that answered, already recorded, or the model it leaves when that one answered in
   // this process. A model that only started a call (or failed) is never one to come back to. An
   // earlier failure is over: the person chose again.
-  function noteModelChoice(bot, next) {
+  function noteModelChoice(bot, next, { dryRun = false } = {}) {
     const entry = states.get(bot.id)
     if (bot.previousModel === undefined && typeof bot.model === 'string' && bot.model !== next && entry?.lastAnswer?.ref === bot.model) bot.previousModel = bot.model
-    if (entry !== undefined) delete entry.lastFailure
+    if (!dryRun && entry !== undefined) delete entry.lastFailure
   }
 
   // The Bot back on `previousModel` after its new model failed to take over. Changes the record

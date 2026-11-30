@@ -497,6 +497,7 @@ test('updateBot refuses model switches when chief authority is lost before or du
   gamma.model = 'deepseek/v3'
   gamma.appliedModel = 'deepseek/v3'
   await rt.save()
+  await rt.selectSessionModel('c', { provider: 'deepseek', model: 'v3' })
   const origListProviders = ctx.llm.listProviders
   const origListModels = ctx.llm.listModels
   ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'acp-codex', name: 'Codex' }]
@@ -523,8 +524,7 @@ test('updateBot refuses model switches when chief authority is lost before or du
   }
 
   // Case 7: model + rename patch where a newer bot.blocked lands during selectModel and chief is lost
-  // during rename -> rollback keeps the old name, restores the newer block, and does not resurrect a
-  // block cleared by a successful turn during Session rollback.
+  // during rename -> rollback keeps the old name and preserves the newer block captured at commit.
   await rt.setChief('a')
   gamma.model = 'deepseek/v3'
   gamma.appliedModel = 'deepseek/v3'
@@ -557,4 +557,299 @@ test('updateBot refuses model switches when chief authority is lost before or du
   } finally {
     ctx.sessionTitle.rename = origRename
   }
+})
+
+test('chief persistence and rollback edge cases (Fixer a–e regressions)', async t => {
+  const f = fixture(t, { seed: multiMainSeed() })
+  await f.start()
+  const { rt, ctx } = f
+  const gamma = rt.botOf('c')
+
+  await t.test('(a) serialized guarded save persists previousModel on disk identically to memory', async () => {
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    delete gamma.previousModel
+    await rt.save()
+    // Record an answer on deepseek/v3 via model-state.js, then clear previousModel so
+    // noteModelChoice is solely responsible for populating previousModel on the switch.
+    f.event('c', 'assistant/message', { message: { source: { provider: 'deepseek', model: 'v3' }, content: 'ok' } })
+    // Also record a failure so we can verify dryRun draft does NOT clear lastFailure on refusal.
+    f.event('c', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'UNKNOWN', message: 'prior failure' } } })
+    assert.ok(rt.modelStateView().c.lastFailure)
+    delete gamma.previousModel
+    await rt.save()
+    assert.equal(f.saved().bots.c.previousModel, undefined)
+
+    // Refused guarded switch before commit must keep lastFailure and leave previousModel unset.
+    const origSelect = ctx.sessionController.selectModel
+    ctx.sessionController.selectModel = async (opts) => {
+      if (opts.sessionId === 'c' && opts.model === 'v4' && rt.chiefOf() === 'a') await rt.setChief('b')
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'deepseek/v4' }, 'a'),
+        /chief of staff can change another Bot/,
+      )
+      assert.equal(gamma.previousModel, undefined)
+      assert.equal(f.saved().bots.c.previousModel, undefined)
+      assert.equal(rt.modelStateView().c.lastFailure?.code, 'UNKNOWN')
+    } finally {
+      ctx.sessionController.selectModel = origSelect
+    }
+
+    // Same-harness chief model switch: snapshot #1 (written by commitSave before updateBot's final save)
+    // must already carry previousModel === 'deepseek/v3' on disk matching in-memory bot.
+    await rt.setChief('a')
+    const origRename = ctx.sessionTitle.rename
+    let diskPreviousDuringSwitch
+    ctx.sessionTitle.rename = async () => {
+      diskPreviousDuringSwitch = f.saved().bots.c.previousModel
+    }
+    try {
+      await rt.updateBot('c', { model: 'deepseek/v4', name: 'Gamma' }, 'a')
+      assert.equal(diskPreviousDuringSwitch, 'deepseek/v3')
+      assert.equal(gamma.previousModel, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.previousModel, 'deepseek/v3')
+      assert.equal(rt.modelStateView().c.lastFailure, undefined)
+    } finally {
+      ctx.sessionTitle.rename = origRename
+    }
+
+    // Cross-harness chief model switch (switchRoute on empty chat): disk snapshot must carry previousModel.
+    const origListProviders = ctx.llm.listProviders
+    const origListModels = ctx.llm.listModels
+    ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'acp-codex', name: 'Codex' }]
+    ctx.llm.listModels = async (provider) => provider === 'acp-codex' ? [{ id: 'gpt-5.5' }] : [{ id: 'v3' }, { id: 'v4' }]
+    rt.dropCatalog?.()
+    f.event('c', 'assistant/message', { message: { source: { provider: 'deepseek', model: 'v4' }, content: 'ok' } })
+    delete gamma.previousModel
+    await rt.save()
+    try {
+      await rt.updateBot('c', { model: 'acp-codex/gpt-5.5' }, 'a')
+      assert.equal(gamma.previousModel, 'deepseek/v4')
+      assert.equal(f.saved().bots.c.previousModel, 'deepseek/v4')
+    } finally {
+      ctx.llm.listProviders = origListProviders
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+  })
+
+  await t.test('(b1) persisted pendingSelection wins over stale sessionSelections cache without live agent', async () => {
+    await rt.setChief('a')
+    delete gamma.model
+    delete gamma.appliedModel
+    delete gamma.previousModel
+    await rt.save()
+    // Prime sessionSelections cache with stale deepseek/v1.
+    await rt.selectSessionModel('c', { provider: 'deepseek', model: 'v1' })
+    const origGet = ctx.get
+    const origSelect = ctx.sessionController.selectModel
+    const selectedRoutes = []
+    ctx.get = (name) => {
+      if (name === 'agents') return new Map()
+      if (name === 'sessionPersistence') {
+        return {
+          async open(sid) {
+            if (sid !== 'c') return { async read() { return { events: [] } }, async close() {} }
+            return {
+              async read() {
+                return {
+                  events: [
+                    { type: 'model/selection', data: { provider: 'deepseek', model: 'v2' } },
+                  ],
+                }
+              },
+              async close() {},
+            }
+          },
+        }
+      }
+      return origGet?.(name)
+    }
+    ctx.sessionController.selectModel = async (opts) => {
+      selectedRoutes.push(`${opts.provider}/${opts.model}`)
+      if (opts.sessionId === 'c' && opts.model === 'v4' && rt.chiefOf() === 'a') await rt.setChief('b')
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'deepseek/v4' }, 'a'),
+        /chief of staff can change another Bot/,
+      )
+      assert.deepEqual(selectedRoutes, ['deepseek/v4', 'deepseek/v2'])
+    } finally {
+      ctx.get = origGet
+      ctx.sessionController.selectModel = origSelect
+    }
+  })
+
+  await t.test('(b2) one failed rollback reselection does not skip remaining moved Sessions', async () => {
+    await rt.setChief('a')
+    delete gamma.model
+    delete gamma.appliedModel
+    delete gamma.previousModel
+    rt.state.rooms.r1.sessions = { c: 'r1-c' }
+    rt.indexSessions()
+    await rt.save()
+    await rt.selectSessionModel('c', { provider: 'deepseek', model: 'v1' })
+    await rt.selectSessionModel('r1-c', { provider: 'deepseek', model: 'v2' })
+    const cAgent = f.agentOf('c')
+    const r1cAgent = f.agentOf('r1-c')
+    cAgent.session.requestHeader = () => ({ config: { provider: 'deepseek', model: 'v1' } })
+    r1cAgent.session.requestHeader = () => ({ config: { provider: 'deepseek', model: 'v2' } })
+    const origSessionsGet = ctx.sessions.get
+    ctx.sessions.get = (sid) => sid === 'r1-c' ? r1cAgent.session : sid === 'c' ? cAgent.session : origSessionsGet?.(sid)
+    const origSelect = ctx.sessionController.selectModel
+    const rollbackCalls = []
+    ctx.sessionController.selectModel = async (opts) => {
+      if (opts.sessionId === 'r1-c' && opts.model === 'v4' && rt.chiefOf() === 'a') await rt.setChief('b')
+      if (opts.sessionId === 'c' && opts.model === 'v1') {
+        rollbackCalls.push(`fail:${opts.sessionId}:${opts.model}`)
+        throw new Error('transient rollback failure on c')
+      }
+      if (opts.model !== 'v4') rollbackCalls.push(`ok:${opts.sessionId}:${opts.model}`)
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'deepseek/v4' }, 'a'),
+        /chief of staff can change another Bot/,
+      )
+      assert.deepEqual(rollbackCalls, ['fail:c:v1', 'ok:r1-c:v2'])
+    } finally {
+      ctx.sessions.get = origSessionsGet
+      ctx.sessionController.selectModel = origSelect
+      delete cAgent.session.requestHeader
+      delete r1cAgent.session.requestHeader
+      delete rt.state.rooms.r1.sessions
+      rt.indexSessions()
+    }
+  })
+
+  await t.test('(c) concurrent blockBot + unblockBot before rollback does not resurrect earlier block', async () => {
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    const oldBlock = { code: 'QUOTA', provider: 'deepseek', at: 1 }
+    gamma.blocked = oldBlock
+    await rt.save()
+    const origRename = ctx.sessionTitle.rename
+    ctx.sessionTitle.rename = async (_session, title) => {
+      if (title === 'Gamma Blocked Race' && rt.chiefOf() === 'a') {
+        // After switchModel committed and deleted oldBlock, a turn fails (setting a newer block)
+        // and then a subsequent turn completes successfully (clearing bot.blocked via unblockBot).
+        f.event('c', 'turn/start', { turn: 1 })
+        f.event('c', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'QUOTA', message: 'out of credit' } } })
+        assert.equal(gamma.blocked?.code, 'QUOTA')
+        f.event('c', 'turn/start', { turn: 2 })
+        f.event('c', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+        assert.equal(gamma.blocked, undefined)
+        await rt.setChief('b')
+      }
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'deepseek/v4', name: 'Gamma Blocked Race' }, 'a'),
+        /chief of staff can change another Bot/,
+      )
+      assert.equal(gamma.blocked, undefined)
+      assert.equal(f.saved().bots.c.blocked, undefined)
+    } finally {
+      ctx.sessionTitle.rename = origRename
+    }
+  })
+
+  await t.test('(d) cross-harness switchRoute refusal preserves live composer route instead of clobbering with bot.model', async () => {
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    await rt.save()
+    const origListProviders = ctx.llm.listProviders
+    const origListModels = ctx.llm.listModels
+    const origSelect = ctx.sessionController.selectModel
+    const origGet = ctx.get
+    ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'acp-codex', name: 'Codex' }]
+    ctx.llm.listModels = async (provider) => provider === 'acp-codex' ? [{ id: 'gpt-5.5' }] : [{ id: 'v2' }, { id: 'v3' }]
+    rt.dropCatalog?.()
+    let liveModel = { provider: 'deepseek', model: 'v2' }
+    const agentsMap = new Map([['c', { model: { current: () => liveModel } }]])
+    ctx.get = (name) => name === 'agents' ? agentsMap : origGet?.(name)
+    const selectedRoutes = []
+    ctx.sessionController.selectModel = async (opts) => {
+      selectedRoutes.push(`${opts.provider}/${opts.model}`)
+      liveModel = { provider: opts.provider, model: opts.model }
+      if (opts.sessionId === 'c' && opts.provider === 'acp-codex' && rt.chiefOf() === 'a') await rt.setChief('b')
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'acp-codex/gpt-5.5' }, 'a'),
+        /chief of staff can change another Bot/,
+      )
+      assert.equal(gamma.model, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+      assert.deepEqual(selectedRoutes, ['acp-codex/gpt-5.5', 'deepseek/v2'])
+      assert.deepEqual(liveModel, { provider: 'deepseek', model: 'v2' })
+    } finally {
+      ctx.get = origGet
+      ctx.sessionController.selectModel = origSelect
+      ctx.llm.listProviders = origListProviders
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+  })
+
+  await t.test('(e) overlapping chief renames reaching followMemberNames before handoff both refuse cleanly', async () => {
+    await rt.setChief('a')
+    gamma.name = 'Gamma'
+    const autoBefore = rt.autoRoomName(['a', 'c'])
+    rt.state.rooms.rAuto = { id: 'rAuto', sessionId: 'rAuto', name: autoBefore, named: false, members: ['a', 'c'], admin: 'a', mode: 'all', seq: 0, log: [] }
+    await rt.save()
+    const origRename = ctx.sessionTitle.rename
+    let firstRoomRenameStarted
+    let releaseFirstRoomRename
+    let secondRoomRenameStarted
+    let releaseSecondRoomRename
+    const firstRoomGate = new Promise(resolve => { firstRoomRenameStarted = resolve })
+    const releaseFirst = new Promise(resolve => { releaseFirstRoomRename = resolve })
+    const secondRoomGate = new Promise(resolve => { secondRoomRenameStarted = resolve })
+    const releaseSecond = new Promise(resolve => { releaseSecondRoomRename = resolve })
+    let roomRenameCount = 0
+    ctx.sessionTitle.rename = async (session, title) => {
+      if (session.id === 'rAuto' && rt.chiefOf() === 'a') {
+        roomRenameCount += 1
+        if (roomRenameCount === 1) {
+          firstRoomRenameStarted()
+          await releaseFirst
+        } else if (roomRenameCount === 2) {
+          secondRoomRenameStarted()
+          await releaseSecond
+        }
+      }
+      return origRename.call(ctx.sessionTitle, session, title)
+    }
+    try {
+      const p1 = rt.updateBot('c', { name: 'Rename1' }, 'a')
+      await firstRoomGate
+      // Start overlapping second rename while first rename is yielded inside followMemberNames.
+      const p2 = rt.updateBot('c', { name: 'Rename2' }, 'a')
+      // Wait briefly: on buggy code p2 enters followMemberNames; on fixed code p2 stays queued behind p1.
+      await Promise.race([secondRoomGate, new Promise(resolve => setTimeout(resolve, 25))])
+      await rt.setChief('b')
+      releaseFirstRoomRename()
+      releaseSecondRoomRename()
+      await assert.rejects(p1, /chief of staff can change another Bot/)
+      await assert.rejects(p2, /chief of staff can change another Bot/)
+      assert.equal(gamma.name, 'Gamma')
+      assert.equal(f.saved().bots.c.name, 'Gamma')
+      assert.equal(rt.roomOf('rAuto').name, autoBefore)
+      assert.equal(f.saved().rooms.rAuto.name, autoBefore)
+    } finally {
+      ctx.sessionTitle.rename = origRename
+      delete rt.state.rooms.rAuto
+    }
+  })
 })

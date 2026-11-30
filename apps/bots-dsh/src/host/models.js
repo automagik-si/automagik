@@ -840,12 +840,13 @@ export function install(rt) {
           try { agents = ctx.agents } catch {}
         }
         const liveModel = agents?.get?.(sessionId)?.model?.current?.()
-        prior = readableRoute(liveModel) ?? sessionSelections.get(sessionId)
+        prior = readableRoute(liveModel)
         if (!prior) {
           const stored = await storedRoute(sessionId)
           const pending = readableRoute(stored?.pendingSelection)
           guard.check?.()
           prior = pending
+            ?? sessionSelections.get(sessionId)
             ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
             ?? readableRoute(stored)
             ?? (before?.provider && before?.model ? {

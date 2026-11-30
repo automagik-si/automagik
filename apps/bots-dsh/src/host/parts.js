@@ -4192,6 +4192,7 @@ export function install(rt) {
             beforeCommit: validate,
             afterWrite: () => {
               apply(state)
+              rt.bumpBlockedWrite?.(bot.id)
               rt.dropGrantsForBot?.(bot.id)
               rt.indexSessions()
             },
@@ -4465,7 +4466,7 @@ export function install(rt) {
       else bot.shellHeld = priorFields.shellHeld
     }
     const putRoute = (targetBot = bot, noteChoice = true) => {
-      if (noteChoice) rt.noteModelChoice?.(targetBot, target)
+      rt.noteModelChoice?.(targetBot, target, { dryRun: !noteChoice })
       targetBot.model = target
       if (effortId === null) delete targetBot.effort
       else if (effortId !== undefined) targetBot.effort = effortId
@@ -4521,14 +4522,20 @@ export function install(rt) {
       } catch (error) {
         if (committedByApply) restore()
         if (movedSessions.size > 0) {
-          if (priorFields.model !== undefined) {
-            await rt.applyModel(bot, { force: true }).catch(() => {})
-          } else {
-            for (const [movedId, prior] of movedSessions) {
-              if (prior?.provider && prior?.model) await rt.selectSessionModel?.(movedId, prior).catch(() => {})
-            }
+          const parsedFallback = priorFields.model ? splitRef(priorFields.model) : undefined
+          const fallback = parsedFallback?.provider && parsedFallback?.model
+            ? { ...parsedFallback, ...(priorFields.effort === undefined ? {} : { reasoningEffort: priorFields.effort }) }
+            : undefined
+          for (const [movedId, prior] of movedSessions) {
+            const priorRoute = prior?.provider && prior?.model ? prior : fallback
+            if (priorRoute) await rt.selectSessionModel?.(movedId, priorRoute).catch(() => {})
           }
-          if (committedByApply) restore()
+          if (committedByApply) {
+            restore()
+            await rt.save().catch(() => {})
+          }
+        } else if (committedByApply) {
+          await rt.save().catch(() => {})
         }
         note('rolled back', 'in-place selection failed')
         throw error

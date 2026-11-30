@@ -906,10 +906,12 @@ export function install(rt) {
       ...(provider ? { provider } : {}),
       at: Date.now(),
     }
+    rt.bumpBlockedWrite?.(bot.id)
     void rt.save().catch(() => {})
     return true
   }
   const unblockBot = (botId) => {
+    if (botId !== undefined) rt.bumpBlockedWrite?.(botId)
     const bot = rt.botOf(botId)
     if (bot?.blocked === undefined) return
     delete bot.blocked
@@ -930,7 +932,10 @@ export function install(rt) {
       || (code === 'MISSING_CREDENTIAL' && provider !== undefined && keyed?.has(provider) === true)
     const lifted = Object.values(state.bots ?? {}).filter(bot => bot.blocked !== undefined && fixes(bot.blocked))
     if (lifted.length === 0) return
-    for (const bot of lifted) delete bot.blocked
+    for (const bot of lifted) {
+      delete bot.blocked
+      rt.bumpBlockedWrite?.(bot.id)
+    }
     void rt.save().catch(() => {})
     for (const bot of lifted) void rt.releaseKickoff(bot).catch(error => rt.warn('omni-ui: greeting of %s not sent again: %s', bot.name, error))
   }
