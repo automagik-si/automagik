@@ -202,15 +202,38 @@ test('Omni readiness requires a live provider and committed positions', async t 
     version: 2, revision: 1, mainBotIds: ['b'],
     bots: { b: { id: 'b', name: 'Test Bot', sessionId: 'b' } },
   }))
-  const ctx = fakeContext()
+  let identity
+  let servedAttempt
+  let provider
+  const services = { get omniChannels() { return provider } }
+  const ctx = fakeContext({ services })
+  let route
+  ctx.connection.fetch.register = options => { if (options.path === '/api/omni-ui') route = options; return () => {} }
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   const rt = createRuntime(ctx, { home })
   assert.equal(rt.omniRolePolicyReady('b'), false)
   await rt.load()
   const dispose = rt.hooks.role({ id: 'omni', name: 'Omni' })
-  rt.state.positions = 1
   assert.equal(rt.omniRolePolicyReady('b'), false)
-  rt.state.stateActivations = ['w1-positions-v1']
+  if (typeof rt.commitOmniOperator !== 'function') return
+  const prepare = async () => (await route.fetch(new Request('http://localhost/api/omni-ui', {
+    method: 'POST', body: JSON.stringify({ endpoint: 'prepare-omni-operator', payload: {
+      botId: 'b', linkAttempt: 'fixture', switches: { terminal: false, files: false, computerUse: 'off' },
+    } }),
+  }))).json()
+  provider = { omniNamed: () => false, operatorPolicyIdentity: () => identity,
+    prepareOperator: () => true, operatorPolicyReady: attempt => attempt === servedAttempt }
+  assert.equal((await prepare()).ok, false)
+  const current = { version: '1.0.0', source: 'fixture-source', archive: 'fixture-archive' }
+  identity = current
+  const prepared = await prepare()
+  assert.equal(prepared.ok, true)
+  await rt.commitOmniOperator(prepared.value.token, 'fixture')
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  servedAttempt = 'fixture'
+  identity = { ...current, archive: 'wrong-archive' }
+  assert.equal(rt.omniRolePolicyReady('b'), false)
+  identity = current
   assert.equal(rt.omniRolePolicyReady('b'), true)
   const proof = rt.stateWriteProof
   rt.stateWriteProof = () => 'held'

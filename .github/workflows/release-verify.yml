@@ -182,8 +182,21 @@ jobs:
         with:
           packages: 'platforms;android-36 build-tools;35.0.0'
 
+      - name: Restore Pocket Gradle dependencies and wrapper
+        if: matrix.gate == 'pocket'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-pocket-${{ runner.os }}-${{ hashFiles('apps/pocket/android/**/*.gradle.kts', 'apps/pocket/android/**/*.toml', 'apps/pocket/android/gradle/wrapper/gradle-wrapper.properties', 'apps/pocket/android/gradle.properties') }}
+          restore-keys: |
+            gradle-pocket-${{ runner.os }}-
+
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         if: matrix.gate == 'pocket'
+        with:
+          cache-disabled: true
 
       - name: Verified on ${{ steps.receipt.outputs.image }}
         if: steps.receipt.outputs.reuse != 'true'

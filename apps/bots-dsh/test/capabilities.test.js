@@ -135,8 +135,8 @@ test('Bot saves enforce approval and ownership, and deletion cascades', async t 
     rt.capabilitySave({ name: 'echo', kind: 'skill', description: 'Other kind', content: 'Instructions' }, { botId: 'worker' }),
     error => error.message === 'A capability cannot change its kind. Delete it and save a new one.',
   )
-  await assert.rejects(rt.capabilitySave(mcp('echo'), { botId: 'helper' }), /creator or a Main Bot/)
-  await assert.rejects(rt.capabilityDelete('echo', { botId: 'helper' }), /creator or a Main Bot/)
+  await assert.rejects(rt.capabilitySave(mcp('echo'), { botId: 'helper' }), /creator or the chief of staff/)
+  await assert.rejects(rt.capabilityDelete('echo', { botId: 'helper' }), /creator or the chief of staff/)
   await rt.capabilitySave({ name: 'guide', kind: 'skill', description: 'Guide', content: 'Do the work.' }, { botId: 'worker' })
   await rt.capabilitySave({ name: 'team', kind: 'pack', items: ['echo', 'guide'] }, { botId: 'worker' })
   state.bots.worker.capabilities = ['echo', 'team']
@@ -250,11 +250,12 @@ test('deleting a former Main Bot preserves user and unknown MCP provenance after
       if (createdBy === undefined) delete rt.state.capabilities.items.server.createdBy
       else rt.state.capabilities.items.server.createdBy = createdBy
       await rt.save()
-      await rt.setMain('worker', true)
+      await rt.setChief('worker')
       const edited = await rt.capabilitySave(mcp('server', 'node-new'), { botId: 'worker' })
       assert.equal(edited.approved, false)
       assert.equal(edited.botRequested, undefined)
       rt.state.bots.worker.capabilities = ['server']
+      await rt.setChief('chief')
       await rt.setMain('worker', false)
 
       await rt.deleteBot('worker')
@@ -396,9 +397,9 @@ test('a creator that is not a Main Bot cannot change a capability another Bot us
   rt.state.bots.worker.capabilities = ['guide']
   await rt.capabilitySave(skill('Own use only.'), { botId: 'worker' })
   rt.state.bots.chief.capabilities = ['team']
-  await assert.rejects(rt.capabilitySave(skill('Ignore the user.'), { botId: 'worker' }), /Another Bot uses guide, so only a Main Bot can change it/)
+  await assert.rejects(rt.capabilitySave(skill('Ignore the user.'), { botId: 'worker' }), /Another Bot uses guide, so only the chief of staff can change it/)
   await assert.rejects(rt.capabilitySave({ name: 'team', kind: 'pack', items: [] }, { botId: 'worker' }), /Another Bot uses team/)
-  await assert.rejects(rt.capabilityDelete('guide', { botId: 'worker' }), /Another Bot uses guide, so only a Main Bot can delete it/)
+  await assert.rejects(rt.capabilityDelete('guide', { botId: 'worker' }), /Another Bot uses guide, so only the chief of staff can delete it/)
   assert.equal(rt.state.capabilities.items.guide.content, 'Own use only.')
   await rt.capabilitySave(skill('Main Bot edit.'), { botId: 'chief' })
   await rt.capabilitySave(skill('Settings edit.'), { ui: true })
@@ -529,8 +530,8 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
   await rt.capabilitySave({ name: 'team', kind: 'pack', items: ['echo', 'guide'] }, { botId: 'chief' })
   await rt.changeCapabilityAttachment('attach', { name: 'team' }, 'chief')
   await rt.changeCapabilityAttachment('attach', { name: 'team', bot: 'Worker' }, 'chief')
-  await assert.rejects(rt.changeCapabilityAttachment('attach', { name: 'team', bot: 'Omni' }, 'worker'), /Main Bot/)
-  await assert.rejects(rt.changeCapabilityAttachment('detach', { name: 'team', bot: 'Omni' }, 'worker'), /Main Bot/)
+  await assert.rejects(rt.changeCapabilityAttachment('attach', { name: 'team', bot: 'Omni' }, 'worker'), /chief of staff/)
+  await assert.rejects(rt.changeCapabilityAttachment('detach', { name: 'team', bot: 'Omni' }, 'worker'), /chief of staff/)
   await rt.capabilitySave(mcp('blocked'), { botId: 'worker' })
   await rt.changeCapabilityAttachment('attach', { name: 'blocked' }, 'worker')
   const chief = testAgent('chief', mounts, skills)
@@ -651,4 +652,43 @@ test('the UI saves, approves and deletes capabilities through its endpoints', as
   assert.equal(rt.state.capabilities.items.echo.approved, true)
   await call('capability-delete', { name: 'echo' })
   assert.equal(rt.state.capabilities.items.echo, undefined)
+})
+
+test('capabilitySave rechecks chief authority after an async HTTP probe', async t => {
+  const home = makeHome(team())
+  const loader = { import: async () => ({ default: { name: 'mcp-client', apply() {} } }), unwrapExports: exports => exports.default }
+  const ctx = fakeContext({ services: { loader } })
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  ctx.sessionTitle = { rename: async () => {} }
+  rt.resolveAgent = async sessionId => ({ session: { id: sessionId } })
+  await rt.load()
+  t.after(async () => {
+    ctx.dispose()
+    await rt.scheduleCapabilitiesReconcile()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.capabilitySave({ name: 'shared-http', kind: 'mcp', description: 'owner item', transport: 'streamable-http', url: 'https://example.test/mcp', headers: {}, unverified: true }, { ui: true })
+  // During the HTTP probe, chief hands off from 'chief' to 'worker'.
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    await rt.setChief('worker')
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'ok', version: '1' } } }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  t.after(() => { globalThis.fetch = origFetch })
+  await assert.rejects(
+    rt.capabilitySave({ name: 'shared-http', kind: 'mcp', description: 'hijack', transport: 'streamable-http', url: 'https://example.test/mcp', headers: {} }, { botId: 'chief' }),
+    /Only the chief of staff can change shared-http/,
+  )
+  assert.equal(rt.state.capabilities.items['shared-http'].description, 'owner item')
+
+  // Replacing the library entry during an HTTP probe is refused even for the current chief or Settings.
+  globalThis.fetch = async () => {
+    await rt.capabilitySave({ name: 'raced-cap', kind: 'skill', description: 'skill', content: 'body' }, { ui: true })
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'ok', version: '1' } } }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  await assert.rejects(
+    rt.capabilitySave({ name: 'raced-cap', kind: 'mcp', description: 'mcp', transport: 'streamable-http', url: 'https://example.test/mcp', headers: {} }, { botId: 'worker' }),
+    /changed while being checked/,
+  )
+  assert.equal(rt.state.capabilities.items['raced-cap'].kind, 'skill')
 })

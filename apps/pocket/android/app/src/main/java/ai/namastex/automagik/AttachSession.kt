@@ -227,12 +227,14 @@ internal class AttachSession(
         val waiting = _state.value.waiting ?: return
         val pick = waitingPick?.takeIf { it.token == waiting.token } ?: return
         val peer = _state.value.peer
-        if (!matches(pick) || (peer !is Attach.Peer.Offered && peer != Attach.Peer.NotAsked)) {
+        // A same-chat reconnect can briefly clear ref() while it has no offer.
+        if (peer == Attach.Peer.NotAsked) return
+        if (!matches(pick) || peer !is Attach.Peer.Offered) {
             clearPick()
             notice(if (matchesRefAndEpoch(pick)) Attach.partWords(peer) else PICK_AGAIN)
             return
         }
-        if (peer !is Attach.Peer.Offered || !watchReady()) return
+        if (!watchReady()) return
         val offer = peer.offer
         val slots = (offer.files - _state.value.draft.size).coerceAtLeast(0)
         val uris = waiting.uris.take(slots)

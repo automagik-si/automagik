@@ -52,8 +52,9 @@ export function installTidy(rt, memory) {
       const keeper = keeperOf(room)
       return keeper === undefined ? [] : [{ scope: groupScope(room.id), keeper, who: `one group chat, "${room.name}"` }]
     })
-    const main = Object.values(state.bots).find(bot => rt.isMain(bot.id))
-    return [...bots, ...rooms, ...(main === undefined ? [] : [{ scope: TEAM, keeper: main, who: 'the notes a team of Bots shares' }])]
+    const chiefId = rt.chiefOf?.()
+    const chief = chiefId ? rt.botOf(chiefId) : undefined
+    return [...bots, ...rooms, ...(chief === undefined ? [] : [{ scope: TEAM, keeper: chief, who: 'the notes a team of Bots shares' }])]
   }
   const offeredOf = (job, files) => allEntries(job.scope.kind === 'team' ? files.slice(1) : files).filter(entry => !isPinned(entry))
 
@@ -76,6 +77,7 @@ export function installTidy(rt, memory) {
     await queued(async () => {
       await recoverPending()
       if (rt.botOf(job.keeper.id) === undefined) return
+      if (job.scope.kind === 'team' && !rt.isChief?.(job.keeper.id)) return
       writable(job.scope, USER)
       await applyTidy(job, key, day, changes, open, ended, prior)
     })
@@ -188,8 +190,10 @@ export function installTidy(rt, memory) {
     else if (main.content !== mainNow && main.lines.length > 0) touched.push({ file: MAIN, before: main.content, after: mainNow })
     const record = { time, day, ...(prior?.batch === undefined ? {} : { previous: prior.batch }) }
     const stamp = { ...record, ...counts, ...(touched.length === 0 ? {} : { batch, items: items.slice(0, ITEMS_SHOWN) }) }
+    const canPublish = () => rt.botOf(job.keeper.id) !== undefined
+      && (job.scope.kind !== 'team' || rt.isChief?.(job.keeper.id) === true)
     if (touched.length === 0) {
-      if (rt.readOnly() === undefined) await writeText(statePath(job.scope), JSON.stringify(stamp))
+      if (rt.readOnly() === undefined) await writeText(statePath(job.scope), JSON.stringify(stamp), canPublish)
       return
     }
     for (const item of touched) steps.push(item.after === null ? removeStep(join(dir, item.file)) : writeStep(join(dir, item.file), item.after))
@@ -199,7 +203,7 @@ export function installTidy(rt, memory) {
     if (retired.length > 0) steps.push(writeStep(retiredPath, `${log}${retired.map(row => JSON.stringify(row)).join('\n')}\n`))
     steps.push(writeStep(batchPath(job.scope, batch), JSON.stringify({ batch, scope: key, files: touched, retiredBefore: log })))
     steps.push(writeStep(statePath(job.scope), JSON.stringify(stamp)))
-    await publish({ op: 'tidy', scope: key, steps, row: { op: 'tidy', scope: key, batch, ...counts, actor: job.keeper.id, actorName: job.keeper.name, auto: true } })
+    await publish({ op: 'tidy', scope: key, steps, row: { op: 'tidy', scope: key, batch, ...counts, actor: job.keeper.id, actorName: job.keeper.name, auto: true }, admit: canPublish })
   }
 
   // A batch comes back whole, or not at all: a file changed since is left as it reads.

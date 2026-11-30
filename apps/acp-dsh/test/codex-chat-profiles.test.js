@@ -131,7 +131,8 @@ for (const [name, deleted] of [
 })
 
 test('#2134 AW-R4 scope, full grant table and checked marker cleanup', t => {
-  const dir = directory(t)
+  // The binding probes physical paths; macOS's tmpdir is a /var -> /private/var link (#2159).
+  const dir = realpathSync.native(directory(t))
   const runtime = join(dir, 'runtime')
   const workspace = join(dir, 'workspace')
   const protectedRoot = join(dir, 'protected')

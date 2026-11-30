@@ -24,7 +24,8 @@ const QUOTA_DELAYS = [5, 15, 60].map(minutes => minutes * 60_000)
 
 export function installReview(rt, memory) {
   const { ctx, config } = rt
-  const { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesTeam, labelOf, today, writeText, settled, loadScope, addEntry, replaceEntry, removeEntry, entryProblem, secretEntry, botShot, languageNow } = memory
+  const { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesInstance, writesTeam, labelOf, today, writeText, settled, loadScope, addEntry, replaceEntry, removeEntry, entryProblem, secretEntry, botShot, languageNow } = memory
+  const canWriteInstance = writesInstance ?? writesTeam
 
   const cursorsPath = join(root, 'reviewed.json')
   /** @type {Record<string, number> | undefined} */
@@ -161,7 +162,7 @@ export function installReview(rt, memory) {
     if (change.team === true && team) return { scope: TEAM }
     if (typeof change.for === 'string' && change.for.trim() !== '') {
       const bot = rt.findBot(change.for)
-      if (!rt.isMain(keeper.id)) return { scope: home, error: 'only a Main Bot keeps notes for another Bot' }
+      if (!rt.isChief(keeper.id)) return { scope: home, error: 'only the chief of staff keeps notes for another Bot' }
       if (bot === undefined) return { scope: home, error: 'there is no Bot of the name it gives' }
       if (rt.isPrivate(bot.id)) return { scope: home, error: 'a private Bot keeps its own memory' }
       return { scope: ownScope(bot.id) }
@@ -302,7 +303,7 @@ export function installReview(rt, memory) {
     const gen = forgetGen.get(seen.key) ?? 0
     await reviewBatch({
       key: seen.key, since, gen, batch: await chatBatch(seen.sessionId, bot, since),
-      keeper: bot, name: bot.name, home: ownScope(bot.id), teamWrites: () => writesTeam(bot.id),
+      keeper: bot, name: bot.name, home: ownScope(bot.id), teamWrites: () => canWriteInstance(bot.id),
       who: `The Bot: ${bot.name}${bot.role ? `, ${bot.role}` : ''}.`,
       tag: { sessionId: rt.chatOf(bot.id), kind: 'memory' },
       alive: () => chatReviewEnabled(bot.id),
@@ -384,7 +385,7 @@ export function installReview(rt, memory) {
       const earlier = batch.earlier.map(line => reviewLine(line.who, line.text, keeper))
       const language = writtenIn(read.filter(line => line.who === 'user').map(line => line.text.replace(/^User: /, '')), languageNow())
       const instructions = reviewSystem({ teamWrites: teamWrites(), group,
-        routes: !group && rt.isMain(keeper.id),
+        routes: !group && rt.isChief(keeper.id),
         rooms: group || !teamWrites() ? [] : roomsOf(keeper).map(room => room.name),
       })
       const prompt = reviewRequest({ who, tag: tagged, numbered, left, sizes,

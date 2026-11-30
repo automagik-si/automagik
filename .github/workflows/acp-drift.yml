@@ -278,6 +278,8 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run harness
+          # The history-bridge tests load the Bot team's host tools (deep-view), as ci.yml does (#2159).
+          bun install --frozen-lockfile --cwd ../bots-dsh
           npm ci --prefix ../desktop --omit=dev --ignore-scripts --no-fund --no-audit
 
       - name: The newest adapters and CLIs, in a throwaway home
@@ -534,6 +536,7 @@ jobs:
           "
           bun install
           bun run harness
+          bun install --frozen-lockfile --cwd ../bots-dsh
           npm ci --prefix ../desktop --omit=dev --ignore-scripts --no-fund --no-audit
 
       - name: The newest adapters and CLIs, in a throwaway home

@@ -467,7 +467,7 @@ export function install(rt) {
       if (clash) throw refusal(`${dir} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
       return
     }
-    if (rt.isMain(bot.id)) throw refusal(`${bot.name} is a Main Bot, so it cannot be private`)
+    if (rt.isChief(bot.id) || (state.positions !== 1 && rt.isMain(bot.id))) throw refusal(`${bot.name} is the chief of staff, so it cannot be private`)
     if (dir === undefined) throw refusal(`${bot.name} needs a folder of its own to be private`)
     if (Object.values(state.rooms).some(room => room.members.includes(bot.id))) throw refusal(`${bot.name} is in a group chat, where every member reads what is said. Remove it from its groups first`)
     const clash = await privateClash(dir, { except: bot.id })
@@ -485,6 +485,7 @@ export function install(rt) {
       const spelled = await spellings(path)
       if (keys.some(key => spelled.some(other => overlap(key, other)))) throw refusal(`${dir} is in or around ${what}, so ${bot.name} cannot be private there. Give it a folder of its own`)
     }
+    if (rt.isChief(bot.id) || (state.positions !== 1 && rt.isMain(bot.id))) throw refusal(`${bot.name} is the chief of staff, so it cannot be private`)
   }
 
   const checkNoPrivate = (ids) => {

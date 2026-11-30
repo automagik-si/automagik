@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -819,17 +821,42 @@ test('rfc0039 D3b [P] IM1 the immediate edit says withdrawn on every connection'
   const cards = cardsFor(s, ask)
   assert.deepEqual(cards.map(card => card.chat.key), ['g1', 'g2'])
   await imQuiet(s)
-  const dropping = removeWhileHoldingSave(s)
+  const write = fsp.writeFile
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const path = join(s.home, 'state.json')
+  const source = readFileSync(path)
+  fsp.writeFile = async (target, ...args) => {
+    if (String(target).startsWith(path + '.') && String(target).endsWith('.tmp')) {
+      entered.resolve(true)
+      await release.promise
+    }
+    return write(target, ...args)
+  }
+  syncBuiltinESMExports()
+  const dropping = imRemoveReader(s)
   let outcome
   void ask.outcome.then(answer => { outcome = { answer } }, error => { outcome = { error } })
   try {
-    assert.equal(await dropping.held, true)
+    assert.equal(await Promise.race([entered.promise, dropping.then(() => false)]), true)
+    assert.deepEqual(readFileSync(path), source)
+    assert.equal(s.rt.roomOf('r1').members.includes('c'), true)
+    assert.equal(outcome, undefined)
+    assert.deepEqual(cards.map(card => editedCard(s, card).length), [0, 0])
+    release.resolve()
+    await dropping
+    assert.equal(JSON.parse(readFileSync(path)).rooms.r1.members.includes('c'), false)
     await until(() => outcome !== undefined, { ms: 5000, label: 'D3B-IM1 approval settled' })
     assert.ifError(outcome.error)
     assert.equal(outcome.answer, 'cancelled', 'D3B-IM1')
     await until(() => cards.every(card => editedCard(s, card).length > 0), { ms: 5000 })
     assert.deepEqual(cards.map(card => editedCard(s, card).map(edit => edit.text)), cards.map(card => [card.text + '\n— withdrawn']), 'D3B-IM1')
-  } finally { await dropping.finish() }
+  } finally {
+    release.resolve()
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+    await dropping
+  }
   await s.flush()
   assert.deepEqual(cards.map(card => editedCard(s, card).length), [1, 1])
 })
