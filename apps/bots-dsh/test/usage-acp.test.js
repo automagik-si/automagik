@@ -232,14 +232,14 @@ test('a turn whose model changed while it ran gives each model its tokens, and c
   const { rows, state } = foldCalls(modelChange(0))
   assert.deepEqual(rows.map(row => [...fields(row), row.provenance === ACP_PROVENANCE]), [
     ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6, true],
-    ['1:acp:sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4, false],
+    ['1:acp:acp-claude/sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4, false],
   ])
   // A later prompt of the turn that is not whole leaves the turn unreported, and the part row
   // an earlier scan wrote is written again at zero, so no stale tokens stay in the ledger.
   const later = foldCalls([record('acp-claude', 'm', 3, 'unknown', acpTokens(1, 1, 0, 0)), settled(1, 3)], JSON.parse(JSON.stringify(state)))
   assert.deepEqual(later.rows.map(fields), [
     ['1:acp', 'acp-claude', 'opus', null, null, null, null],
-    ['1:acp:sonnet', 'acp-claude', 'sonnet', 0, 0, 0, 0],
+    ['1:acp:acp-claude/sonnet', 'acp-claude', 'sonnet', 0, 0, 0, 0],
   ])
 
   const home = homeFor(t)
@@ -273,13 +273,20 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
   const cut = foldCalls([stepStart(1, 2), header('acp-claude', 'opus'), named(2, 'opus', acpTokens(5, 6, 0, 0))], JSON.parse(JSON.stringify(first.state)))
   assert.deepEqual(cut.rows.map(fields), [
     ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6],
-    ['1:acp:sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4],
+    ['1:acp:acp-claude/sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4],
   ])
+  // A switch to another ACP provider whose step settles with no record keeps each prompt's tokens
+  // under the provider and model it ran on.
+  const switched = foldCalls([
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), named(1, 'sonnet', acpTokens(3, 4, 0, 0)), settled(1, 1),
+    stepStart(1, 2), header('acp-codex', 'gpt-5'), { ...settled(1, 2), type: 'assistant/attempt' },
+  ])
+  assert.deepEqual(switched.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 3, 0, 0, 4]])
   // A later step settling on another model with no record of its own relabels nothing.
   const later = foldCalls([stepStart(1, 3), header('acp-claude', 'haiku'), settled(1, 3)], JSON.parse(JSON.stringify(cut.state)))
   assert.deepEqual(later.rows.map(fields), [
     ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6],
-    ['1:acp:sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4],
+    ['1:acp:acp-claude/sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4],
   ])
 })
 
