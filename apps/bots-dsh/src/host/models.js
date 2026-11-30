@@ -832,13 +832,24 @@ export function install(rt) {
       rt.assertShellChoice?.(sessionId)
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
-      const prior = sessionSelections.get(sessionId)
-        ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
-        ?? (before?.provider && before?.model ? {
-          provider: before.provider,
-          model: before.model,
-          ...(before.reasoningEffort === undefined ? {} : { reasoningEffort: before.reasoningEffort }),
-        } : undefined)
+      let prior
+      if (guard !== undefined) {
+        const liveModel = ctx.agents?.get?.(sessionId)?.model?.current?.()
+          ?? ctx.get?.('agents')?.get?.(sessionId)?.model?.current?.()
+        prior = readableRoute(liveModel) ?? sessionSelections.get(sessionId)
+        if (!prior) {
+          const stored = await storedRoute(sessionId)
+          guard.check?.()
+          prior = readableRoute(stored?.pendingSelection)
+            ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
+            ?? readableRoute(stored)
+            ?? (before?.provider && before?.model ? {
+              provider: before.provider,
+              model: before.model,
+              ...(before.reasoningEffort === undefined ? {} : { reasoningEffort: before.reasoningEffort }),
+            } : undefined)
+        }
+      }
       const controller = ctx.sessionController
       const select = controller?.selectModel
       if (pocket !== undefined && typeof select !== 'function') throw new Error('Model selection is unavailable.')

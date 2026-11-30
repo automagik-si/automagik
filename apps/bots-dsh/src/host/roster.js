@@ -1349,11 +1349,10 @@ export function install(rt) {
     if (patch.denyTools !== undefined && bot.permissionRev === revBefore) rt.movePermissionRev(bot)
     const modelChanged = patch.model !== undefined || patch.effort !== undefined || patch.speed !== undefined
     const modelBefore = modelChanged ? modelFields(bot) : undefined
-    const blockedBefore = modelChanged ? bot.blocked : undefined
-    const switchState = { clearedBlocked: false, movedSessions: new Map() }
+    const switchState = { clearedBlocked: undefined, movedSessions: new Map() }
     const restoreBlocked = (target) => {
-      if (switchState.clearedBlocked && blockedBefore !== undefined && target.blocked === undefined) {
-        target.blocked = blockedBefore
+      if (switchState.clearedBlocked !== undefined && target.blocked === undefined) {
+        target.blocked = switchState.clearedBlocked
       }
     }
     if (modelEntry !== undefined) {
@@ -1628,7 +1627,7 @@ export function install(rt) {
     })
   }
 
-  async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: false, movedSessions: new Map() }) {
+  async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: undefined, movedSessions: new Map() }) {
     const before = modelFields(bot)
     const blockedBefore = bot.blocked
     const choose = (target = bot, note = true) => {
@@ -1636,7 +1635,7 @@ export function install(rt) {
         if (note) rt.noteModelChoice?.(target, modelRef ?? undefined)
         // A failure that blocked the Bot was its old model's (turns.js).
         if ((modelRef ?? undefined) !== target.model) {
-          if (note && Object.hasOwn(target, 'blocked')) switchState.clearedBlocked = true
+          if (note && Object.hasOwn(target, 'blocked')) switchState.clearedBlocked = target.blocked
           delete target.blocked
         }
         if ((modelRef ?? undefined) !== target.model && patch.speed === undefined) delete target.speed
@@ -1718,8 +1717,8 @@ export function install(rt) {
       } catch (error) {
         if (committed) {
           putModelFields(bot, before)
-          if (switchState.clearedBlocked && blockedBefore !== undefined && bot.blocked === undefined) {
-            bot.blocked = blockedBefore
+          if (switchState.clearedBlocked !== undefined && bot.blocked === undefined) {
+            bot.blocked = switchState.clearedBlocked
           }
         }
         if (sessionChanged) {
@@ -1731,8 +1730,8 @@ export function install(rt) {
           }
           if (committed) {
             putModelFields(bot, before)
-            if (switchState.clearedBlocked && blockedBefore !== undefined && bot.blocked === undefined) {
-              bot.blocked = blockedBefore
+            if (switchState.clearedBlocked !== undefined && bot.blocked === undefined) {
+              bot.blocked = switchState.clearedBlocked
             }
           }
         }

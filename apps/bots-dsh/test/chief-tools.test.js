@@ -451,7 +451,8 @@ test('updateBot refuses model switches when chief authority is lost before or du
     rt.saveCopy = origSaveCopy
   }
 
-  // Case 5: rejected first model pick (before.model === undefined) restores the Session's prior route.
+  // Case 5: rejected first model pick (before.model === undefined) restores the live pending Session route
+  // (preferring agent.model.current() over an older requestHeader route).
   await rt.setChief('a')
   delete gamma.model
   delete gamma.appliedModel
@@ -459,8 +460,12 @@ test('updateBot refuses model switches when chief authority is lost before or du
   delete gamma.appliedEffort
   await rt.save()
   selectedRoutes.length = 0
+  const gammaAgent = await rt.resolveAgent('c')
+  let liveSessionModel = { provider: 'deepseek', model: 'v2' }
+  gammaAgent.model = { current: () => liveSessionModel }
   ctx.sessionController.selectModel = async (opts) => {
     selectedRoutes.push(`${opts.provider}/${opts.model}`)
+    if (opts.sessionId === 'c') liveSessionModel = { provider: opts.provider, model: opts.model }
     if (opts.sessionId === 'c' && opts.model === 'v4' && rt.chiefOf() === 'a') await rt.setChief('b')
     return origSelect.call(ctx.sessionController, opts)
   }
@@ -470,7 +475,9 @@ test('updateBot refuses model switches when chief authority is lost before or du
   )
   assert.equal(gamma.model, undefined)
   assert.equal(f.saved().bots.c.model, undefined)
-  assert.deepEqual(selectedRoutes, ['deepseek/v4', 'deepseek/v3'])
+  assert.deepEqual(selectedRoutes, ['deepseek/v4', 'deepseek/v2'])
+  assert.deepEqual(liveSessionModel, { provider: 'deepseek', model: 'v2' })
+  delete gammaAgent.model
 
   // Case 6: cross-harness pick on an empty chat (switchRoute) refuses when chief is lost mid-switch.
   await rt.setChief('a')
@@ -500,5 +507,35 @@ test('updateBot refuses model switches when chief authority is lost before or du
     ctx.llm.listProviders = origListProviders
     ctx.llm.listModels = origListModels
     rt.dropCatalog?.()
+  }
+
+  // Case 7: model + rename patch where a newer bot.blocked lands during selectModel and chief is lost
+  // during rename -> restoreModel puts the newer block back, not the older pre-select block.
+  await rt.setChief('a')
+  gamma.model = 'deepseek/v3'
+  gamma.appliedModel = 'deepseek/v3'
+  gamma.blocked = blocked
+  await rt.save()
+  const postSwitchBlock = { kind: 'balance', message: 'newer failure during switch' }
+  const origRename = ctx.sessionTitle.rename
+  selectedRoutes.length = 0
+  ctx.sessionController.selectModel = async (opts) => {
+    selectedRoutes.push(`${opts.provider}/${opts.model}`)
+    if (opts.sessionId === 'c' && opts.model === 'v4') gamma.blocked = postSwitchBlock
+    return origSelect.call(ctx.sessionController, opts)
+  }
+  ctx.sessionTitle.rename = async () => {
+    if (rt.chiefOf() === 'a') await rt.setChief('b')
+  }
+  try {
+    await assert.rejects(
+      rt.updateBot('c', { model: 'deepseek/v4', name: 'Gamma Two' }, 'a'),
+      /chief of staff can change another Bot/,
+    )
+    assert.equal(gamma.model, 'deepseek/v3')
+    assert.deepEqual(gamma.blocked, postSwitchBlock)
+    assert.deepEqual(selectedRoutes, ['deepseek/v4', 'deepseek/v3'])
+  } finally {
+    ctx.sessionTitle.rename = origRename
   }
 })

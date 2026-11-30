@@ -4507,9 +4507,16 @@ export function install(rt) {
           },
         })
         if (!committedByApply) {
-          checkCurrent()
-          commit()
-          await rt.save({ required: true, beforeWrite: checkCurrent })
+          await rt.save({
+            required: true,
+            beforeWrite: checkCurrent,
+            botDraft: () => {
+              const draft = { ...bot }
+              putRoute(draft, false)
+              return draft
+            },
+            afterWrite: commit,
+          })
         }
       } catch (error) {
         if (committedByApply) restore()
