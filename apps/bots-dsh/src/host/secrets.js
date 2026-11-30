@@ -1306,9 +1306,37 @@ export function install(rt) {
 
   const restoreRequestState = (requestsCopy) => {
     if (state.secretRequests !== undefined) {
-      for (const [botId, list] of requestsCopy) state.secretRequests[botId] = list
+      const snapIds = new Set()
+      for (const list of requestsCopy.values()) {
+        for (const request of list) if (request?.id !== undefined) snapIds.add(request.id)
+      }
+      const concurrentByBot = new Map()
+      for (const [botId, currentList] of Object.entries(state.secretRequests)) {
+        if (!Array.isArray(currentList)) continue
+        const added = currentList.filter(request => request?.id !== undefined && !snapIds.has(request.id))
+        if (added.length > 0) concurrentByBot.set(botId, added)
+      }
+      for (const [botId, list] of requestsCopy) {
+        const added = concurrentByBot.get(botId)
+        if (added) {
+          const merged = [...list, ...added]
+          trimRequests(merged)
+          state.secretRequests[botId] = merged
+        } else {
+          state.secretRequests[botId] = list
+        }
+      }
       for (const botId of Object.keys(state.secretRequests)) {
-        if (!requestsCopy.has(botId)) delete state.secretRequests[botId]
+        if (!requestsCopy.has(botId)) {
+          const added = concurrentByBot.get(botId)
+          if (added) {
+            const merged = [...added]
+            trimRequests(merged)
+            state.secretRequests[botId] = merged
+          } else {
+            delete state.secretRequests[botId]
+          }
+        }
       }
     }
   }
@@ -2437,26 +2465,24 @@ export function install(rt) {
       status: pending ? 'pending' : 'locked',
       askedAt: now, ...(!pending ? { settledAt: now } : {}),
     }
-    await mutate(async () => {
-      const list = requestsOf(botId)
-      for (const previous of list) {
-        const active = previous.status === 'pending' || (previous.status === 'allowed' && approving.has(previous))
-        if (previous.name !== name || !active) continue
-        if (previous.source === 'vault') {
-          const entry = vaultAuditOf(botId, previous)
-          cancelVaultRequest(previous)
-          audits.push(auditVault(entry, 'canceled', 'revoked'))
-        } else settle(botId, previous, 'canceled')
-      }
-      list.push(request)
-      if (pending) vaultRequests.set(request.id, { botId, sessionId, name, fingerprint, commandDigest: entry.commandDigest,
-        ...(manager ? { managerActivation: { id: activationId, service } } : {}),
-        ...(providerGate === undefined ? {} : { providerGate }),
-      })
-      trimRequests(list)
-      audits.push(auditVault(entry, pending ? 'asked' : 'locked', pending ? 'ok' : 'locked'))
-      await rt.save()
+    const list = requestsOf(botId)
+    for (const previous of list) {
+      const active = previous.status === 'pending' || (previous.status === 'allowed' && approving.has(previous))
+      if (previous.name !== name || !active) continue
+      if (previous.source === 'vault') {
+        const entry = vaultAuditOf(botId, previous)
+        cancelVaultRequest(previous)
+        audits.push(auditVault(entry, 'canceled', 'revoked'))
+      } else settle(botId, previous, 'canceled')
+    }
+    list.push(request)
+    if (pending) vaultRequests.set(request.id, { botId, sessionId, name, fingerprint, commandDigest: entry.commandDigest,
+      ...(manager ? { managerActivation: { id: activationId, service } } : {}),
+      ...(providerGate === undefined ? {} : { providerGate }),
     })
+    trimRequests(list)
+    audits.push(auditVault(entry, pending ? 'asked' : 'locked', pending ? 'ok' : 'locked'))
+    await rt.save()
     const windowsGateClosed = mapping.provider === windowsCredential && !providerGateCurrent(providerGate)
     await Promise.all(audits)
     if (managerActivationChanged()) return refuse(vaultLocked, 'locked')
