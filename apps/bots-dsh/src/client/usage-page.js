@@ -252,8 +252,9 @@ function ListCard({ title, count, index, children }) {
     h('div', { className: 'bt-us-rows' }, children))
 }
 
-// One Bot, group chat, or model: its face inside a ring as long as its share of the range.
-function Profile({ face, share, range }) {
+// One Bot, group chat, or model: its face inside a ring as long as its share of the range. One
+// whose attempts all lack token counts has no share to give: it says so, never "0%".
+function Profile({ face, share, range, total }) {
   const arc = Math.max(0, Math.min(1, share)) * RING
   return h('section', { className: 'bt-us-profile' },
     h('span', { className: 'bt-us-ring' },
@@ -266,7 +267,7 @@ function Profile({ face, share, range }) {
     h('div', { className: 'bt-us-profile-copy' },
       h('h3', null, face.name),
       face.sub ? h('span', { className: 'bt-us-profile-sub' }, face.sub) : null,
-      h('span', { className: 'bt-us-profile-share' }, range.from
+      h('span', { className: 'bt-us-profile-share' }, tokensUnreported(total) ? unreportedTokensText(total) : range.from
         ? t('{share}% of all usage from {span}', { share: percent(share, 1), span: spanText(range.from, range.to) })
         : t('{share}% of all usage in the last {range}', { share: percent(share, 1), range: rangeLabel(range.id) }))))
 }
@@ -579,7 +580,7 @@ export function UsagePage({ roster, actions, focusId }) {
     const usedModels = ranked(part.models)
     const owners = ranked(part.owners)
     body = [
-      h(Profile, { key: 'profile', face, range, share: all.total.total > 0 ? whole / all.total.total : 0 }),
+      h(Profile, { key: 'profile', face, range, total: part.total, share: all.total.total > 0 ? whole / all.total.total : 0 }),
       h('div', { key: 'sheet', className: 'bt-us-sheet' },
         h(Stats, { key: 'stats', range, total: part.total, previous: part.previous }),
         h(Chart, { key: 'chart', range, columns, series, tipSeries, onPick: pick }),

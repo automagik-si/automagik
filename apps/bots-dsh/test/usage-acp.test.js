@@ -61,6 +61,17 @@ test('a per-prompt record without its input or output count leaves its turn not 
   assert.ok(rows.every(row => row.totalTokens === null))
 })
 
+test('a fold resumed inside an ACP turn never changes the state it resumed from', () => {
+  const log = claudeLog(0)
+  // Cut before turn 1's record: the second fold adds that record to the resumed turn.
+  const cut = log.findIndex(event => event.type === 'plugin:acp-dsh/usage')
+  const from = JSON.parse(JSON.stringify(foldCalls(log.slice(0, cut)).state))
+  const before = JSON.stringify(from)
+  const { rows } = foldCalls(log.slice(cut), from)
+  assert.deepEqual(rows.map(fields)[0], ['1:acp', 'acp-claude', 'sonnet', 1200, 900, 100, 330])
+  assert.equal(JSON.stringify(from), before)
+})
+
 test('a fold that stops between a record and its step goes on with the same turn, and a record read again is not added twice', () => {
   const log = claudeLog(0)
   const cut = log.findIndex(event => event.type === 'plugin:acp-dsh/usage') + 1

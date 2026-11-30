@@ -107,6 +107,7 @@ async function hoverTips(document, targets, tipSelector) {
 const barTips = document => hoverTips(document, '.bt-us-chart .bt-us-col', '.bt-us-chart')
 const dayTips = document => hoverTips(document, '.bt-us-heat-grid .bt-us-cell:not([data-future])', '.bt-us-heat')
 const activity = document => document.querySelector('.bt-us-heat .bt-us-head-note').textContent
+const share = document => document.querySelector('.bt-us-profile-share').textContent
 
 test('the overview counts Claude Code\'s tokens and both agents\' attempts, and says Codex\'s tokens are not reported', async (t) => {
   const view = await hostView(t)
@@ -146,11 +147,24 @@ test('a Bot that ran only on Codex shows its attempts and its model, with its to
   assert.deepEqual((await barTips(document)).filter(tip => tip !== '0 tokens'), [notReported])
   assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), [notReported])
   assert.equal(activity(document), 'Active on 1 day in the last year')
+  // Its share of the range's tokens is not a 0%: it has no counted tokens to share.
+  assert.equal(share(document), notReported)
+})
+
+test('a model that ran only on Codex shows its attempts with its tokens not reported, never a 0% share', async (t) => {
+  const view = await hostView(t)
+  const key = view.models.find(model => model.key.endsWith('/gpt-5'))?.key
+  assert.ok(key, `the view names Codex's model: ${view.models.map(model => model.key)}`)
+  const document = await renderUsage(t, view, `model:${key}`)
+  assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, 'Not reported')
+  assert.equal(stat(document, 'Attempts'), String(CODEX.turns))
+  assert.equal(share(document), `Tokens not reported · ${CODEX.turns} calls`)
 })
 
 test('a Bot that ran on Claude Code shows its model and its tokens', async (t) => {
   const view = await hostView(t)
   const document = await renderUsage(t, view, 'owner:w')
+  assert.match(share(document), /^100% of all usage /)
   assert.equal(stat(document, 'Output'), String(CLAUDE.output))
   assert.equal(stat(document, 'Attempts'), String(CLAUDE.turns))
   assert.deepEqual(hints(document).filter(text => /not report/.test(text)), [])

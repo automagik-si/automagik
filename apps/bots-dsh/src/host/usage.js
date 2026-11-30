@@ -122,7 +122,8 @@ export function foldCalls(events, from = {}) {
   const state = {
     provider: from.provider ?? '', model: from.model ?? '', retry: from.retry ?? null,
     ...(Number.isSafeInteger(from.turn) ? { turn: from.turn, step: Number.isSafeInteger(from.step) ? from.step : null } : {}),
-    ...(from.acp && typeof from.acp === 'object' ? { acp: from.acp } : {}),
+    // A copy: the fold changes its ACP turn in place, and the caller's state is never changed.
+    ...(from.acp && typeof from.acp === 'object' ? { acp: structuredClone(from.acp) } : {}),
   }
   const rows = new Map()
   let reset = false

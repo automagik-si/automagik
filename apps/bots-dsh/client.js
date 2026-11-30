@@ -38517,7 +38517,7 @@ function ListCard({ title, count, index, children }) {
     (0, import_react87.createElement)("div", { className: "bt-us-rows" }, children)
   );
 }
-function Profile({ face, share, range }) {
+function Profile({ face, share, range, total }) {
   const arc = Math.max(0, Math.min(1, share)) * RING;
   return (0, import_react87.createElement)(
     "section",
@@ -38543,7 +38543,7 @@ function Profile({ face, share, range }) {
       { className: "bt-us-profile-copy" },
       (0, import_react87.createElement)("h3", null, face.name),
       face.sub ? (0, import_react87.createElement)("span", { className: "bt-us-profile-sub" }, face.sub) : null,
-      (0, import_react87.createElement)("span", { className: "bt-us-profile-share" }, range.from ? t("{share}% of all usage from {span}", { share: percent2(share, 1), span: spanText(range.from, range.to) }) : t("{share}% of all usage in the last {range}", { share: percent2(share, 1), range: rangeLabel(range.id) }))
+      (0, import_react87.createElement)("span", { className: "bt-us-profile-share" }, tokensUnreported(total) ? unreportedTokensText(total) : range.from ? t("{share}% of all usage from {span}", { share: percent2(share, 1), span: spanText(range.from, range.to) }) : t("{share}% of all usage in the last {range}", { share: percent2(share, 1), range: rangeLabel(range.id) }))
     )
   );
 }
@@ -38900,7 +38900,7 @@ function UsagePage({ roster, actions, focusId }) {
     const usedModels = ranked(part.models);
     const owners = ranked(part.owners);
     body = [
-      (0, import_react87.createElement)(Profile, { key: "profile", face, range, share: all.total.total > 0 ? whole / all.total.total : 0 }),
+      (0, import_react87.createElement)(Profile, { key: "profile", face, range, total: part.total, share: all.total.total > 0 ? whole / all.total.total : 0 }),
       (0, import_react87.createElement)(
         "div",
         { key: "sheet", className: "bt-us-sheet" },
