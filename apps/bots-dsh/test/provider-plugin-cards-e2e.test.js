@@ -159,7 +159,7 @@ ${live ? `    - id: hmr
       if (args[0] === '--version') return completed(0, '2026.10.1')
       if (args[0] === 'login') {
         assert.equal(options.password === password, true)
-        if (!args.includes('--code')) return completed(1, '', 'Two-step login code is required.')
+        if (!args.includes('--code')) return completed(1, '', 'Code is required.')
         writeFileSync(file, JSON.stringify({ userId }), { mode: 0o600 })
         return completed(0, sessionToken)
       }

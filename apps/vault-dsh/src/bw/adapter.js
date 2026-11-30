@@ -10,7 +10,7 @@ const validConnection = value => typeof value === 'string' && value.length > 0
 const validField = field => ['login.username', 'login.password', 'notes'].includes(field)
   || (typeof field === 'string' && field.startsWith('field:') && field.length > 6 && field.length <= 512)
 const isoDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
-const timeouts = { version: 5000, status: 5000, sync: 10000, get: 10000, list: 10000, unlock: 30000, lock: 5000, logout: 10000 }
+const timeouts = { version: 5000, status: 10000, sync: 10000, get: 10000, list: 10000, unlock: 30000, lock: 5000, logout: 10000 }
 
 function raw(result) {
   if (result.failure === undefined && result.code === 0 && result.stderr === '') return result.stdout.replace(/\r?\n$/, '')
@@ -18,6 +18,7 @@ function raw(result) {
 
 export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers = globalThis, managed = false } = {}) {
   let needsLock = false
+  let pinnedVersion
   const lifetime = createLifecycle({ idleLockMinutes, timers, run, timeouts, cleanup })
   const { child, invalidate, finish, lock: lockSession, lifecycle, reads, renewIdle } = lifetime
 
@@ -30,10 +31,13 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
   }
 
   async function version(signal) {
+    if (pinnedVersion !== undefined) return { ok: true, value: pinnedVersion }
     const result = await child(['--version'], 'version', signal, { response: false })
     if (result.failure !== undefined) return fail(result.failure)
     const value = raw(result)
-    return supportedVersion(value) ? { ok: true, value } : fail('version')
+    if (!supportedVersion(value)) return fail('version')
+    if (managed) pinnedVersion = value
+    return { ok: true, value }
   }
 
   async function cliStatus(signal) {
@@ -88,7 +92,7 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
   async function status() {
     const deadline = new AbortController()
     const signal = AbortSignal.any([lifetime.signal, deadline.signal])
-    const timer = timers.setTimeout(() => deadline.abort(), 4500)
+    const timer = timers.setTimeout(() => deadline.abort(), 12000)
     const probe = async () => {
       if (lifetime.disposed) return undefined
       const checked = await version(signal)

@@ -164,8 +164,14 @@ async function checkVersion(id, target, stage, signal, run) {
   }
 }
 
+export function versionParent(launch, appDataDir, env = process.env) {
+  return { ...env, ...(launch.node ? {
+    ELECTRON_RUN_AS_NODE: '1', BITWARDENCLI_APPDATA_DIR: appDataDir, NODE_NO_WARNINGS: '1',
+  } : {}) }
+}
+
 function runVersion(launch, args, { signal, cwd, appDataDir }) {
-  const parent = { ...process.env, ...(launch.node ? { ELECTRON_RUN_AS_NODE: '1', BITWARDENCLI_APPDATA_DIR: appDataDir } : {}) }
+  const parent = versionParent(launch, appDataDir)
   return runSensitive(args, { timeout: 15000, sensitive: false, signal }, () => launch, { parent, cwd })
 }
 

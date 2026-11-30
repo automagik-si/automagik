@@ -814,6 +814,7 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
   const readOnly = roster.readOnly != null
   const local = !insecure() && !readOnly
   const unlocked = status?.state === 'unlocked' && status.identity !== undefined
+  const importPanel = importing && unlocked
   const connected = status?.connected === true
   const proof = storeProof(roster)
   const credentialVersion = JSON.stringify([status?.state, status?.identity, status?.credentialRevision])
@@ -823,7 +824,7 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
   }, [credentialVersion])
 
   useEffect(() => {
-    if (busy || readOnly) return
+    if (busy || readOnly || importPanel) return
     const control = new AbortController()
     let timer
     const poll = async () => {
@@ -837,7 +838,7 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
     }
     void poll()
     return () => { control.abort(); clearTimeout(timer) }
-  }, [actions, busy, provider, readOnly, statusVersion])
+  }, [actions, busy, provider, readOnly, statusVersion, importPanel])
 
   const perform = async action => {
     if (!local || busy) return

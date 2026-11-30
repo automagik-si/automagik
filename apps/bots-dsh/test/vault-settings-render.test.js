@@ -5,6 +5,7 @@ import { renderVaultSettings, text, visit } from './fixtures/vault-settings-rend
 
 function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 'http:', initial = 'locked' } = {}) {
   let state = initial
+  let statusFails = false
   let unlockFails = true
   let unlockCorrect = false
   const password = randomBytes(32).toString('hex')
@@ -17,8 +18,11 @@ function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 
     secretSources: { providers: present ? ['bitwarden'] : [], rows: [],
       store: { teamTag: 'fixture-team', storeId: 'fixture-store', storeRev: 'fixture-revision' } } }
   const actions = {
-    async vaultStatus() { return { present: true, state, connected: state !== 'unauthenticated',
-      provider: 'bitwarden', connection: proof.identity, ...proof } },
+    async vaultStatus() {
+      if (statusFails) throw new Error('fixture status failure')
+      return { present: true, state, connected: state !== 'unauthenticated',
+        provider: 'bitwarden', connection: proof.identity, ...proof }
+    },
     async vaultUnlock(value) {
       unlockCorrect = value === password
       if (unlockFails) throw new Error('fixture refused')
@@ -33,7 +37,8 @@ function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 
   return { ...view, calls, mapping, sample,
     enterPassword: () => { view.input('Bitwarden master password').props.ref.current.value = password },
     passwordIsGone: () => view.input('Bitwarden master password').props.ref.current.value === '',
-    unlockCorrect: () => unlockCorrect, allowUnlock: () => { unlockFails = false } }
+    unlockCorrect: () => unlockCorrect, allowUnlock: () => { unlockFails = false },
+    failStatus: () => { statusFails = true } }
 }
 
 test('only a registered provider shows its section, and insecure or read-only pages cannot unlock', async () => {
@@ -80,6 +85,24 @@ test('unlock clears the uncontrolled password on failure and success, then lock 
   assert.deepEqual(h.calls, ['lock'])
   assert.equal(h.input('Search the vault'), undefined)
   assert.ok(h.button('Import from Bitwarden'))
+})
+
+test('an open import panel survives a failed status poll', async () => {
+  const h = fixture({ initial: 'unlocked' })
+  await h.ready()
+  h.button('Import from Bitwarden').props.onClick()
+  await h.ready()
+  assert.ok(h.input('Search the vault'))
+
+  h.failStatus()
+  await h.poll()
+  assert.ok(h.input('Search the vault'))
+  assert.equal(text(h.render()).includes('The vault did not answer.'), false)
+
+  h.button('Cancel').props.onClick()
+  await h.ready()
+  await h.poll()
+  assert.equal(text(h.render()).includes('The vault did not answer.'), true)
 })
 
 test('Secrets Manager Connect keeps a typed token when Region changes to EU', async () => {

@@ -19,10 +19,19 @@ export function sessionKey(result) {
   if (Buffer.from(key, 'base64').toString('base64') === key) return key
 }
 
-function loginFailure(result) {
+export function withoutDataFileNotice(result, folder) {
+  // @bitwarden/cli 2026.10.1 build/bw.js:94632
+  const notice = 'Could not find data file, "' + join(folder, 'data.json') + '"; creating it instead.\n'
+  return typeof result?.stderr === 'string' && result.stderr.startsWith(notice)
+    ? { ...result, stderr: result.stderr.slice(notice.length) } : result
+}
+
+// @bitwarden/cli 2026.10.1 build/bw.js:39057, :39082, :39102
+const twoStepPrompt = /^(?:Code is required\.|Login failed\. No provider selected\.)\s*$/
+function loginFailure(result, withCode) {
   if (result.failure === 'refused') return 'refused'
   if (result.failure === 'cancelled') return 'locked'
-  if (/^(?:Two-step login code is required\.|Invalid two-step login code\.)\s*$/i.test(result.stderr ?? '')) return 'code'
+  if (!withCode && result.code === 1 && twoStepPrompt.test(result.stderr ?? '')) return 'code'
   return 'login'
 }
 
@@ -34,10 +43,11 @@ export async function loginBitwarden({ email, password, code, method, signal } =
   const args = ['login', email, '--passwordenv', 'BW_PASSWORD']
   if (code !== undefined) args.push('--method', String(method), '--code', code)
   args.push('--raw')
+  const withCode = code !== undefined
   try {
     const result = await run([...args], { password, signal, response: false, sensitive: true, timeout: 30000 })
     const session = sessionKey(result)
-    return session === undefined ? noSession(loginFailure(result)) : { ok: true, session }
+    return session === undefined ? noSession(loginFailure(result, withCode)) : { ok: true, session }
   } finally {
     password = undefined
     if (code !== undefined) args[args.indexOf('--code') + 1] = ''
@@ -194,11 +204,12 @@ export function createBitwardenRunner({ bridge, launch, run = runBw, ...scratch 
         const { result, data, account } = await stageState(input, kind, async folder => {
           const parent = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^BITWARDENCLI_(?:APPDATA_DIR|DEBUG)$/i.test(key)))
           const subprocess = { parent, cwd: folder, resolveHelper: () => launch }
-          const result = await run(args, { ...options, dataDir: folder, sensitive: true }, subprocess)
+          const answer = await run(args, { ...options, dataDir: folder, sensitive: true }, subprocess)
+          const result = input === undefined ? withoutDataFileNotice(answer, folder) : answer
           if (signal?.aborted || result.failure !== undefined) return { result }
           const loginSession = kind === 'login' ? sessionKey(result) : undefined
           const account = loginSession === undefined ? undefined
-            : bitwardenAccount(await run(['status'], { timeout: 5000, dataDir: folder, session: loginSession, signal }, subprocess))
+            : bitwardenAccount(await run(['status'], { timeout: 10000, dataDir: folder, session: loginSession, signal }, subprocess))
           return { result, account, data: result.code === 0 && kind !== '--version' ? await readState(folder) : undefined }
         }, scratch)
         if (signal?.aborted) return { failure: 'cancelled' }

@@ -4,9 +4,18 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { ensureCli } from '../src/clis/install.js'
+import { ensureCli, versionParent } from '../src/clis/install.js'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+
+test('the install version probe sets Node launch variables only for bw', () => {
+  const env = { PATH: '/usr/bin' }
+  const appDataDir = '/fixture/app-data'
+  assert.deepEqual(versionParent({ file: '/fixture/electron', prefix: ['/fixture/bw.js'], node: true }, appDataDir, env), {
+    ...env, ELECTRON_RUN_AS_NODE: '1', BITWARDENCLI_APPDATA_DIR: appDataDir, NODE_NO_WARNINGS: '1',
+  })
+  assert.deepEqual(versionParent({ file: '/fixture/bws', prefix: [] }, appDataDir, env), { PATH: '/usr/bin' })
+})
 
 test('a verified managed executable is published once and reused', async t => {
   const home = mkdtempSync(join(tmpdir(), 'managed-vault-cli-'))

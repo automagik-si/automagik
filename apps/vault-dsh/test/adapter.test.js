@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { equalPrivate, fakeClock, fakeVault, unavailable } from './fixtures/harness.mjs'
 
 const refusal = code => ({ ok: false, code })
@@ -100,10 +101,12 @@ test('public status shares one deadline between children and preserves unauthent
   timers.tick(4000)
   h.release('--version')
   await h.waitFor('status')
-  timers.tick(499)
-  await Promise.resolve()
+  timers.tick(7999)
+  await nextTurn()
   assert.equal(finished, false)
   timers.tick(1)
+  await nextTurn()
+  assert.equal(finished, true)
   await unavailable(pending)
   assert.deepEqual(h.commands(), ['--version', 'status'])
   h.configure({ hold: [], status: 'unauthenticated' })

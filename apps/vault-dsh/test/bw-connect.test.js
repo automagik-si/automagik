@@ -4,9 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createVault } from '../src/bw/adapter.js'
 import { createBitwardenRunner, loginBitwarden, sweepBitwardenScratch } from '../src/bw/connect.js'
 
 const digest = value => createHash('sha256').update(value).digest('hex')
+const unauthenticatedStatus = '{"success":true,"data":{"object":"template","template":{"serverUrl":null,"lastSync":null,"status":"unauthenticated"}}}'
+const dataFileNotice = folder => 'Could not find data file, "' + join(folder, 'data.json') + '"; creating it instead.\n'
+const pinnedBw = process.env.AUTOMAGIK_TEST_PINNED_BW
 
 test('password and one-time code reach only the approved child channels', async () => {
   const password = 'synthetic password used once'
@@ -26,6 +30,116 @@ test('password and one-time code reach only the approved child channels', async 
   assert.equal(args.includes(password), false)
   assert.equal(digest(options.password), digest(password))
   assert.equal(options.sensitive, true)
+})
+
+test('a fresh folder drops only the CLI\'s data-file notice', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'bw-notice-fixture-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const checkout = { storeId: 'fixture', record: undefined }
+  const bridge = () => ({
+    checkout: async () => ({ ...checkout }),
+    async commit() { assert.fail('status should not commit here') },
+  })
+  let stderrFor = dataFileNotice
+  let emitted
+  const run = createBitwardenRunner({
+    home, bridge, systemTemp: home, env: {},
+    launch: { file: join(home, 'fake-node'), prefix: [], node: true },
+    run: async (args, options) => {
+      const file = join(options.dataDir, 'data.json')
+      if (!existsSync(file)) writeFileSync(file, '{}', { mode: 0o600 })
+      emitted = stderrFor(options.dataDir)
+      return { code: 0, stdout: args[0] === '--version' ? '2026.10.1\n' : unauthenticatedStatus, stderr: emitted }
+    },
+  })
+  assert.deepEqual(await run(['--version']), { code: 0, stdout: '2026.10.1\n', stderr: '' })
+  assert.deepEqual(await run(['status']), { code: 0, stdout: unauthenticatedStatus, stderr: '' })
+
+  stderrFor = folder => dataFileNotice(folder + '-other')
+  assert.equal((await run(['status'])).stderr, emitted)
+  stderrFor = folder => dataFileNotice(folder) + 'unexpected\n'
+  assert.equal((await run(['status'])).stderr, 'unexpected\n')
+  stderrFor = folder => 'unexpected\n' + dataFileNotice(folder)
+  assert.equal((await run(['status'])).stderr, emitted)
+
+  stderrFor = dataFileNotice
+  checkout.record = { account: 'bw:fixture', value: { data: Buffer.from('{}').toString('base64') } }
+  assert.equal((await run(['status'])).stderr, emitted)
+})
+
+test('the real CLI\'s two-step answers open the code field only before a code is sent', async t => {
+  const credentials = { email: 'fixture@example.invalid', password: 'synthetic password' }
+  for (const stderr of ['Code is required.', 'Login failed. No provider selected.']) {
+    const run = async () => ({ code: 1, stdout: '', stderr })
+    assert.deepEqual(await loginBitwarden(credentials, run), { ok: false, code: 'code' })
+    assert.deepEqual(await loginBitwarden({ ...credentials, code: '718254', method: 0 }, run), { ok: false, code: 'login' })
+  }
+  for (const stderr of [
+    'Invalid master password. Confirm your email is correct and your account was created on vault.bitwarden.com.',
+    'No providers available for this client.',
+    '\u001b[91mCode is required.\u001b[39m',
+    'Two-step login code is required.',
+  ]) {
+    const run = async () => ({ code: 1, stdout: '', stderr })
+    assert.deepEqual(await loginBitwarden(credentials, run), { ok: false, code: 'login' })
+  }
+  assert.deepEqual(await loginBitwarden(credentials, async () => ({ code: 2, stdout: '', stderr: 'Code is required.' })),
+    { ok: false, code: 'login' })
+
+  const home = mkdtempSync(join(tmpdir(), 'bw-login-fixture-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const run = createBitwardenRunner({
+    home, bridge: () => ({ checkout: async () => ({ record: undefined }) }), systemTemp: home, env: {},
+    launch: { file: join(home, 'fake-node'), prefix: [], node: true },
+    run: async (args, { dataDir }) => {
+      assert.equal(args[0], 'login')
+      writeFileSync(join(dataDir, 'data.json'), '{}', { mode: 0o600 })
+      return { code: 1, stdout: '', stderr: dataFileNotice(dataDir) + 'Code is required.' }
+    },
+  })
+  assert.deepEqual(await loginBitwarden(credentials, run), { ok: false, code: 'code' })
+})
+
+test('a managed CLI checks its pinned version once', async () => {
+  const commands = []
+  let versionStderr = ''
+  const run = async args => {
+    commands.push(args[0])
+    return args[0] === '--version' ? { code: 0, stdout: '2026.10.1\n', stderr: versionStderr }
+      : { code: 0, stdout: unauthenticatedStatus, stderr: '' }
+  }
+  const service = createVault({}, { managed: true, run })
+  assert.equal((await service.status()).state, 'unauthenticated')
+  assert.equal((await service.status()).state, 'unauthenticated')
+  assert.deepEqual(commands, ['--version', 'status', 'status'])
+
+  commands.length = 0
+  const retry = createVault({}, { managed: true, run })
+  versionStderr = 'x'
+  await assert.rejects(retry.status(), { message: 'The vault did not answer.' })
+  versionStderr = ''
+  assert.equal((await retry.status()).state, 'unauthenticated')
+  assert.deepEqual(commands, ['--version', '--version', 'status'])
+})
+
+// Needs network: the CLI makes an unauthenticated settings request to api.bitwarden.com
+// in every fresh folder (data.json global_config_byServer).
+test('pinned bw 2026.10.1 reports unauthenticated from a fresh folder', {
+  skip: !pinnedBw, timeout: 60000,
+}, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'pinned-bw-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const runner = createBitwardenRunner({
+    home, bridge: () => ({ checkout: async () => ({ record: undefined }) }), systemTemp: home, env: {},
+    launch: { file: process.execPath, prefix: [pinnedBw], node: true },
+  })
+  const service = createVault({}, { managed: true, run: runner })
+  const version = await runner(['--version'], { timeout: 15000, response: false })
+  assert.equal(version.code, 0)
+  assert.equal(version.stdout.trim(), '2026.10.1')
+  assert.equal(version.stderr, '')
+  assert.equal((await service.status()).state, 'unauthenticated')
+  assert.equal((await service.status()).state, 'unauthenticated')
 })
 
 test('the managed CLI state is removed before publication and after sign-out', async t => {

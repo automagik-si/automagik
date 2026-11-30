@@ -67,6 +67,8 @@ export function runBw(args, { password, session, response = true, dataDir, ...li
     if (dataDir !== undefined) env.BITWARDENCLI_APPDATA_DIR = dataDir
     if (response) env.BW_RESPONSE = 'true'
     if (launch.node) env.ELECTRON_RUN_AS_NODE = '1'
+    env.NODE_NO_WARNINGS = '1'
+    for (const key of Object.keys(env)) if (key.toUpperCase() === 'FORCE_COLOR') delete env[key]
   })
 }
 

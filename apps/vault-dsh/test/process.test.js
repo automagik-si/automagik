@@ -21,6 +21,29 @@ test('Windows resolves standalone and npm JS executables without a shell', () =>
   assert.equal(resolveBw({ ...options, exists: path => path.endsWith('.cmd') }), undefined)
 })
 
+test('bw runs without Node warnings or forced colour', async () => {
+  for (const launch of [
+    { file: '/fixture/electron', prefix: ['/fixture/bw.js'], node: true },
+    { file: 'bw', prefix: [] },
+  ]) {
+    let env
+    const result = await runBw(['--version'], { timeout: 1000 }, {
+      parent: { PATH: '/usr/bin', FORCE_COLOR: '1', Force_Color: '2' },
+      resolveHelper: () => launch,
+      spawnChild(file, args, options) {
+        env = options.env
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+        queueMicrotask(() => child.emit('close', 0))
+        return child
+      },
+    })
+    assert.equal(result.code, 0)
+    assert.equal(env.NODE_NO_WARNINGS, '1')
+    assert.equal(Object.keys(env).some(key => key.toUpperCase() === 'FORCE_COLOR'), false)
+    if (launch.node) assert.equal(env.ELECTRON_RUN_AS_NODE, '1')
+  }
+})
+
 for (const cancel of ['abort', 'timeout']) test(`Windows ${cancel} invokes taskkill and waits for the CLI to close`, async () => {
   const ctrl = new AbortController()
   const cli = Object.assign(new EventEmitter(), { pid: 42, stdout: new PassThrough(), stderr: new PassThrough() })
