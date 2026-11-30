@@ -66,7 +66,7 @@ export function install(rt) {
   const collectRules = (matches, botId, sessionId) => rules.filter(matches).map(({ scope, fn }) => {
     try {
       if (scope === legacyMainOrOmni) return fn(botId)
-      return fn(botId, sessionId)
+      return fn(botId, sessionId, { teams: Object.values(rt.state?.teams ?? {}) })
     } catch (error) {
       rt.warn?.(scope === legacyMainOrOmni ? 'ds-bot: a Main Bot rule failed: %s' : 'ds-bot: a Bot rule failed: %s', error?.message ?? error)
       return ''
@@ -74,14 +74,22 @@ export function install(rt) {
   }).filter(text => typeof text === 'string' && text !== '')
   // Views and lives merge in the order they were added; a hook that fails leaves its
   // fields out rather than the whole answer.
-  const merged = list => Object.assign({}, ...list.map((fn) => {
-    try {
-      return fn() ?? {}
-    } catch (error) {
-      rt.warn?.('ds-bot: a team view hook failed: %s', error?.message ?? error)
-      return {}
+  const merged = list => {
+    const out = {}
+    for (const fn of list) {
+      try {
+        const part = fn()
+        if (!part || typeof part !== 'object' || Array.isArray(part)) continue
+        for (const [key, value] of Object.entries(part)) {
+          if (key === '__proto__' || key === 'toJSON' || typeof value === 'function') continue
+          Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true })
+        }
+      } catch (error) {
+        rt.warn?.('ds-bot: a team view hook failed: %s', error?.message ?? error)
+      }
     }
-  }))
+    return out
+  }
   const readSessionOwners = sessionId => {
     const revision = sessionOwnersRevision
     const owners = []
@@ -177,6 +185,7 @@ export function install(rt) {
     },
     live: fn => add(lives, fn),
     mainRules: (fn, { order = 0 } = {}) => addRule(legacyMainOrOmni, fn, order),
+    // Selectors accept { position: 'chief' } and { role }; an empty selector matches every live Bot.
     rules(scope, fn, { order = 0 } = {}) {
       if (!scope || typeof scope !== 'object' || Array.isArray(scope)
         || Object.keys(scope).some(key => key !== 'position' && key !== 'role')) throw new Error('ds-bot: unknown rule selector')
@@ -243,13 +252,18 @@ export function install(rt) {
     live: () => merged(lives),
     // The plugin that owns the model menu of a Bot kind, if one does.
     botModelsOf: kind => (typeof kind === 'string' ? botModels.get(kind) : undefined),
-    // The prompt still selects legacy Main and Omni Bots before calling this reader.
+    // Legacy mainRules stays on its Group 3A selector until the host certifies the Omni provider path.
     rules: self => collectRules(({ scope }) => scope === legacyMainOrOmni, self),
     rulesFor(botId, sessionId) {
       const bot = rt.botOf?.(botId)
       if (!bot) return []
+      const omniOp = rt.state?.omniOperator?.botId
+      const omniCertified = omniOp !== undefined && rt.omniRolePolicyReady?.(omniOp) === true
       return collectRules(({ scope }) => {
-        if (scope === legacyMainOrOmni) return rt.isMain?.(botId) === true || bot.kind === OMNI_KIND
+        if (scope === legacyMainOrOmni) {
+          if (omniCertified) return rt.hasRole?.(botId, 'omni') === true
+          return rt.isMain?.(botId) === true || bot.kind === OMNI_KIND
+        }
         // The position and role readers can arrive after the hook registration.
         return (scope.position === undefined || rt.isChief?.(botId) === true)
           && (scope.role === undefined || rt.hasRole?.(botId, scope.role) === true)

@@ -1428,6 +1428,9 @@ export function install(rt) {
       else bot.browserGrants = browserGrants
     }
     checkHeldChoice()
+    if (flag === true && (rt.isChief(id) || (state.positions !== 1 && rt.isMain(id)))) {
+      throw refusal(`${bot.name} is the chief of staff, so it cannot be private`)
+    }
     // A change states the capability on the record. An absent field still reads as a
     // shell: that is how every Bot saved before this capability existed keeps its own.
     const shellBefore = bot.shell

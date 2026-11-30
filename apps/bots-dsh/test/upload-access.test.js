@@ -93,7 +93,7 @@ async function fixture(t, { withTools = true, standalone = false } = {}) {
     roomOf: id => rooms[id], findBot: name => Object.values(bots).find(bot => bot.name === name),
     workDirOf: ({ botId }) => bots[botId]?.workDir, teamFolder: () => folder, defaultTeamFolder: () => folder,
     sessionFolder: session => bots[session?.id]?.workDir ?? folder, realBeyond,
-    groupSessionsOf: id => id === 'a' ? ['ga'] : id === 'b' ? ['gb'] : [], isMain: () => false,
+    groupSessionsOf: id => id === 'a' ? ['ga'] : id === 'b' ? ['gb'] : [], isMain: () => false, chiefOf: () => null,
     own: (value, key) => Object.hasOwn(value, key) ? value[key] : undefined,
     load: async () => {}, save: async () => {}, readOnly: () => undefined, warn() {},
     partsOf: id => typeof id === 'string' && bots[id] ? [{ sessionId: id }] : [],
@@ -472,10 +472,10 @@ test('2133 T5a and T5b a private result uses text approval and a mixed picture l
   assert.equal(f.rows('b').length, 0)
   assert.equal(f.books.size, 0)
   f.approval.request = async () => 'allowed-once'
-  assert.match(await reviewRefusal(() => f.send([path, f.other.name])), /no Main Bot/)
+  assert.match(await reviewRefusal(() => f.send([path, f.other.name])), /no chief of staff/)
   assert.equal(f.saves.length, 0)
   assert.equal(f.rows('b').length, 0)
-  f.rt.isMain = id => id === 'outside'
+  f.rt.chiefOf = () => 'outside'
   const attachments = f.rt.ctx.get('attachments')
   const saveImage = attachments.saveImage
   const resultId = `sha256:${createHash('sha256').update(local).digest('hex')}`
@@ -496,7 +496,7 @@ test('2133 T4b authority removed while writing the private ledger prevents pictu
   const path = join(f.root, 'result.png')
   await writeFile(path, f.data)
   f.markPassed()
-  f.rt.isMain = id => id === 'outside'
+  f.rt.chiefOf = () => 'outside'
   f.rt.ledger.written = async book => {
     if (f.books.get(book)?.some(row => row.event === 'picture-forward-authorised')) f.bot.reviewTrack.requested = false
   }
@@ -544,7 +544,7 @@ test('2133 source 2 a private-region grant change during the ledger wait blocks 
   const path = join(region, 'result.png')
   await writeFile(path, f.data)
   f.markPassed()
-  f.rt.isMain = id => id === 'outside'
+  f.rt.chiefOf = () => 'outside'
   f.rt.ledger.written = async book => {
     if (f.books.get(book)?.some(row => row.event === 'picture-forward-authorised')) {
       f.bots.outside.private = true
@@ -616,7 +616,7 @@ test('2133 source 4 the private ledger authorizes the normalized outgoing ID bef
   const path = join(f.root, 'result.png')
   await writeFile(path, f.data)
   f.markPassed()
-  f.rt.isMain = id => id === 'outside'
+  f.rt.chiefOf = () => 'outside'
   const sourceDigest = createHash('sha256').update(f.data).digest('hex')
   const store = f.rt.ctx.get('attachments')
   const saveImage = store.saveImage
@@ -643,7 +643,7 @@ test('2133 exception 4 mounted Cordis lookups bind publication to the authorized
       const path = join(f.root, 'result.png')
       await writeFile(path, f.data)
       f.markPassed()
-      f.rt.isMain = id => id === 'outside'
+      f.rt.chiefOf = () => 'outside'
       const first = f.rt.ctx.get('attachments')
       assert.notEqual(f.rt.ctx.get('attachments'), first, 'pinned lookups return fresh wrappers')
       let authorized
@@ -852,7 +852,7 @@ test('private pictures stay closed; only a deliberate image forward reaches a pr
   await assert.rejects(f.call('a', 'message_bot', { to: f.bots['test-private-bot'].name, message: 'ordinary message' }), /private Bot/)
   assert.match(await f.call('a', 'message_bot', { to: f.bots['test-private-bot'].name, message: 'Edit this picture', images: [f.other.name] }), /with 1 picture/)
   await f.show('test-private-bot')
-  await assert.rejects(f.call('test-private-bot', 'message_bot', { to: f.bots.a.name, message: 'picture', images: [f.ref.name] }), /there is no Main Bot/)
+  await assert.rejects(f.call('test-private-bot', 'message_bot', { to: f.bots.a.name, message: 'picture', images: [f.ref.name] }), /there is no chief of staff/)
   assert.equal(await f.rt.sharedUploads.holds('test-private-bot', f.other.attachmentId.slice(7)), true)
   assert.equal(await f.rt.sharedUploads.holds('a', f.ref.attachmentId.slice(7)), false)
   assert.equal((await createEditInput({ rt: f.rt, ctx: f.rt.ctx }).resolve({ agent: f.agentOf('test-private-bot') }, f.other.name)).ref.attachmentId, f.other.attachmentId)
@@ -901,7 +901,7 @@ test('a real Bot object resolves an earlier part by its saved picture path', asy
 
 test('a private forward records automatic Main Bot image authority without any Main Bot message', async t => {
   const f = await fixture(t)
-  f.rt.isMain = id => id === 'outside'
+  f.rt.chiefOf = () => 'outside'
   f.person('test-private-bot', f.ref); f.person('test-private-bot', f.other)
   const before = Date.now()
   assert.match(await f.call('test-private-bot', 'message_bot', { to: f.bots.a.name, message: 'Describe this one', images: [f.ref.name] }), /with 1 picture/)
@@ -927,7 +927,7 @@ test('a private forward records automatic Main Bot image authority without any M
 for (const outcome of ['rejected', 'cancelled', 'unavailable']) {
   test(`private forward text approval ${outcome} prevents delivery and image authorisation`, async t => {
     const f = await fixture(t)
-    f.rt.isMain = id => id === 'outside'
+    f.rt.chiefOf = () => 'outside'
     f.person('test-private-bot', f.ref)
     f.approval.request = async () => outcome
     await assert.rejects(f.call('test-private-bot', 'message_bot', { to: f.bots.a.name, message: 'Private words', images: [f.ref.name] }), /not done/)
@@ -1013,7 +1013,7 @@ test('no Main Bot means no outgoing private delivery, grant or disk copy', async
   const f = await fixture(t)
   f.person('test-private-bot', f.ref)
   await f.show('test-private-bot')
-  await assert.rejects(f.call('test-private-bot', 'message_bot', { to: f.bots.a.name, message: 'Forward this one', images: [f.ref.name] }), /there is no Main Bot/)
+  await assert.rejects(f.call('test-private-bot', 'message_bot', { to: f.bots.a.name, message: 'Forward this one', images: [f.ref.name] }), /there is no chief of staff/)
   assert.equal(f.rows('a').length, 0)
   assert.equal(f.rows('outside').length, 0)
   assert.equal(await f.rt.sharedUploads.holds('a', f.ref.attachmentId.slice(7)), false)
@@ -1104,7 +1104,7 @@ test('a child task’s upload and tool access belong to its owner Bot', async t 
 
 test('private senders retain unread request merging and each image forward has its own authority record', async t => {
   const f = await fixture(t)
-  f.rt.isMain = id => id === 'outside'
+  f.rt.chiefOf = () => 'outside'
   f.person('test-private-bot', f.ref); f.person('test-private-bot', f.other)
   let count = 0
   for (const ref of [f.ref, f.other]) {
