@@ -679,8 +679,31 @@ test('Bot Advanced Stats\' last request is the step that sent the latest prompt,
     header('deepseek', 'v4'), stepStart(1, 2), settled(1, 2, { time, usage: { inputTokens: 3, outputTokens: 2 } }),
     header('acp-claude', 'sonnet'), stepStart(1, 3), settled(1, 3, { time, interrupted: true }),
   ]
-  const logs = { 'model changed': modelChange(time), 'late, step named': lateSecond({ turn: 1, step: 2 }), 'late, no step': lateSecond({ turn: 1 }), 'native between': nativeBetween }
-  const expected = { 'model changed': [[5, 6], [8, 10]], 'late, step named': [[12, 9], [22, 16]], 'late, no step': [[12, 9], [22, 16]], 'native between': [[3, 2], [13, 9]] }
+  // A record that names its step is that step's request, at that step's place, whatever came
+  // between: a mirrored tool then a native step (the record comes in the same turn, or after it),
+  // or a retry; a step its turn never sent is not taken from the record.
+  const first = { ...record('acp-claude', 'm', 1, 'per-prompt', acpTokens(10, 7, 0, 0), time) }
+  const firstNamed = { ...first, data: { ...first.data, turn: 1, step: 1 } }
+  const native = tool => [header('deepseek', 'v4'), stepStart(1, 2), settled(1, 2, { time, usage: { inputTokens: 4, outputTokens: 1 }, tool })]
+  const stoppedAcp = [header('acp-claude', 'sonnet'), stepStart(1, 3), settled(1, 3, { time, interrupted: true })]
+  const mirrored = [header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1, { time, tool: true })]
+  const logs = {
+    'model changed': modelChange(time), 'late, step named': lateSecond({ turn: 1, step: 2 }), 'late, no step': lateSecond({ turn: 1 }),
+    'late, step never sent': lateSecond({ turn: 1, step: 99 }), 'native between': nativeBetween,
+    'mirror, native, then its record': [...mirrored, ...native(false), firstNamed],
+    'mirror, native, stopped ACP, then its record in the next turn': [...mirrored, ...native(true), ...stoppedAcp, turnStart(2), firstNamed],
+    'retry, native, stopped ACP': [
+      header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), { ...settled(1, 1, { time }), type: 'assistant/attempt' },
+      { type: 'llm/retry-started', data: { turn: 1, step: 1 } }, firstNamed, settled(1, 1, { time }), ...native(false), ...stoppedAcp,
+    ],
+  }
+  const expected = {
+    'model changed': [[5, 6], [8, 10]], 'late, step named': [[12, 9], [22, 16]], 'late, no step': [[12, 9], [22, 16]],
+    'late, step never sent': [[12, 9], [22, 16]], 'native between': [[3, 2], [13, 9]],
+    'mirror, native, then its record': [[4, 1], [14, 8]], 'mirror, native, stopped ACP, then its record in the next turn': [[4, 1], [14, 8]],
+    'retry, native, stopped ACP': [[4, 1], [14, 8]],
+  }
+  const wrong = []
   for (const memory of [false, true]) {
     for (const [name, log] of Object.entries(logs)) {
       const home = homeFor(t)
@@ -694,8 +717,10 @@ test('Bot Advanced Stats\' last request is the step that sent the latest prompt,
       await host.rt.usageView({ timeZone: 'UTC' })
       const stats = (await host.rt.usageStats('w')).scopes
       const pair = scope => [scope.allIn.input, scope.allIn.output]
-      assert.deepEqual([pair(stats.lastRequest), pair(stats.lastTurn)], expected[name], `${name}, ${memory ? 'memory' : 'SQLite'}`)
+      const got = [pair(stats.lastRequest), pair(stats.lastTurn)]
+      if (JSON.stringify(got) !== JSON.stringify(expected[name])) wrong.push(`${name}, ${memory ? 'memory' : 'SQLite'}: ${JSON.stringify(got)}`)
       host.close()
     }
   }
+  assert.deepEqual(wrong, [])
 })
