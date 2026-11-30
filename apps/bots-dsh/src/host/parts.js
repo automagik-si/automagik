@@ -4460,9 +4460,9 @@ export function install(rt) {
     await rt.clearAuto?.(bot, checkActor ? checkCurrent : undefined)
     checkCurrent()
     const committedBot = rt.optimisticModelOf?.(bot.id, bot) ?? bot
-    const priorFields = { model: committedBot.model, effort: committedBot.effort, appliedModel: committedBot.appliedModel, appliedEffort: committedBot.appliedEffort, previousModel: committedBot.previousModel, shellHeld: committedBot.shellHeld }
+    const priorFields = { model: committedBot.model, effort: committedBot.effort, speed: committedBot.speed, appliedModel: committedBot.appliedModel, appliedEffort: committedBot.appliedEffort, previousModel: committedBot.previousModel, shellHeld: committedBot.shellHeld }
     const restore = (fields = priorFields) => {
-      for (const key of ['model', 'effort', 'appliedModel', 'appliedEffort', 'previousModel']) {
+      for (const key of ['model', 'effort', 'speed', 'appliedModel', 'appliedEffort', 'previousModel']) {
         if (fields[key] === undefined) delete bot[key]
         else bot[key] = fields[key]
       }

@@ -1930,6 +1930,8 @@ export function install(rt) {
   async function restoreModel(bot, before, restoreBlocked, movedSessions, modelWriteToken) {
     return whilePicking(bot, async () => {
       if (modelWriteToken !== undefined && modelWrites.get(bot.id) !== modelWriteToken) return
+      const optEntry = optimisticModels.get(bot.id)
+      if (optEntry !== undefined) optEntry.before = { ...before }
       restoreModelFields(bot, before)
       const restoreToken = bumpModelWrite(bot.id)
       restoreBlocked?.(bot)
@@ -1941,8 +1943,6 @@ export function install(rt) {
       }
       if (modelWrites.get(bot.id) !== restoreToken) return
       restoreModelFields(bot, before)
-      const optEntry = optimisticModels.get(bot.id)
-      if (optEntry !== undefined) optEntry.before = { ...before }
       await rt.save().catch(() => {})
     })
   }
