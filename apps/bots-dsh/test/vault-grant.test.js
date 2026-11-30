@@ -311,6 +311,37 @@ test('reloaded mappings, collisions and broken backing bytes fence an in-flight 
   })
 })
 
+test('a changed mapping fences an in-flight read while this host is saving a key', async t => {
+  // On 4d1b8f021 the shell runs in both subtests, failing the assertion on ran.
+  for (const [change, mutate] of [
+    ['clear', h => h.writeSources({})],
+    ['typed collision', h => h.writeTyped([typed(NAME, VALUE)])],
+  ]) await t.test(change, async t => {
+    const h = await fixture(t, { sealed: true })
+    await h.send()
+    const disk = pauseVaultFile(t, 'open', path => typeof path === 'string' && path.startsWith(h.paths.store + '.') && path.endsWith('.tmp'))
+    const saving = h.rt.settingsSecretEndpoint('secret-set', {
+      name: 'HOLD_FIXTURE', value: 'hold-fixture-value-8812', scope: [], store: h.rt.secretStoreView(),
+    })
+    try {
+      assert.equal(await Promise.race([disk.entered.then(() => true), saving.then(() => false)]), true)
+      assert.equal(h.rt.secretStorePublishing(), true)
+      const reading = Promise.withResolvers(), release = Promise.withResolvers()
+      h.setRead(async () => { reading.resolve(true); await release.promise; return { ok: true, value: LIVE } })
+      const pending = h.execute()
+      try {
+        assert.equal(await Promise.race([reading.promise, pending.then(() => false)]), true)
+        mutate(h)
+      } finally { release.resolve() }
+      assert.equal((await pending).ran, false)
+      assert.equal(h.readCalls(), 1)
+    } finally {
+      disk.resume()
+      await Promise.allSettled([saving])
+    }
+  })
+})
+
 test('a Bot’s stored scope round-trips and supplies no authority without a human name', async t => {
   const h = await fixture(t)
   h.writeSources({ [NAME]: { ...MAPPING, scope: [] } })

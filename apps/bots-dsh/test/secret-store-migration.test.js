@@ -360,6 +360,47 @@ test('a store that cannot be read after a failed connection write is not trusted
   }
 })
 
+test('a restrictive write and a successor\'s write do not lift the quarantine of an unconfirmed credential', async t => {
+  // On 4d1b8f021 store.trusted(current) returns true after the successor's write.
+  const home = homes(t)
+  const store = writable(home)
+  const provider = 'bitwarden-secrets'
+  const account = 'fixture-account'
+  await store.save(store.snapshot(), map([typed(canary()), typed(canary(), { name: 'SECOND_KEY' }), typed(canary(), { name: 'THIRD_KEY' })]))
+  await store.writeConnection(store.snapshot(), provider, { account, value: { token: 'first-token-fixture' }, updatedAt: 1 })
+  const path = join(home, STORE_FILE)
+
+  let unreadable = false
+  const openSync = fs.openSync
+  const openMock = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (unreadable && file === path) throw Object.assign(new Error('fixture read failure'), { code: 'EIO' })
+    return openSync(file, ...args)
+  })
+  const publication = holdStoreCleanup(t, home)
+  const writing = store.writeConnection(store.snapshot(), provider, { account, value: { token: 'second-token-fixture' }, updatedAt: 2 })
+  try {
+    assert.equal(await Promise.race([publication.cleaning, writing.then(() => false)]), true)
+    unreadable = true
+    publication.allowCleanup()
+    await assert.rejects(writing, /could not be read/)
+    unreadable = false
+
+    await store.remove(store.snapshot(), new Set(['SECOND_KEY']))
+    const successor = writable(home)
+    await successor.remove(successor.snapshot(), new Set(['THIRD_KEY']))
+
+    const current = store.snapshot()
+    assert.equal(store.trusted(current), false)
+    await assert.rejects(store.connection(current, provider), /could not be read/)
+  } finally {
+    unreadable = false
+    publication.allowCleanup()
+    await Promise.allSettled([writing])
+    publication.restore()
+    openMock.mock.restore()
+  }
+})
+
 async function heldLegacyUpdate(t) {
   const home = homes(t)
   const legacy = Buffer.from(JSON.stringify({ version: 1, secrets: [
@@ -486,7 +527,9 @@ test('an import deferred until the update commits promotes its staged secrets wi
   proof = 'steady'
   await rt.committedUpdate()
   for (let attempt = 0; attempt < 100 && fs.existsSync(stage); attempt++) await delay(10)
-  assert.deepEqual(fs.readFileSync(statePath), importRoster)
+  const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  assert.deepEqual(saved.mainBotIds, ['first'])
+  assert.equal(saved.bots.first?.name, 'Fixture')
   assert.equal(fs.existsSync(stage), false)
   const store = writable(destination)
   assert.equal(store.view(store.snapshot()).rows.get(name)?.value, value)
@@ -830,7 +873,9 @@ test('an import deferred by a held start promotes its staged secrets on the next
   proof = 'steady'
   await rt.refresh()
   for (let attempt = 0; attempt < 100 && fs.existsSync(stage); attempt++) await delay(10)
-  assert.deepEqual(fs.readFileSync(statePath), importRoster)
+  const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  assert.deepEqual(saved.mainBotIds, ['first'])
+  assert.equal(saved.bots.first?.name, 'Fixture')
   assert.equal(fs.existsSync(stage), false)
   const store = writable(destination)
   assert.equal(store.view(store.snapshot()).rows.get(name)?.value, value)

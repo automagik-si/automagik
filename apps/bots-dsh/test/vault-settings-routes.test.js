@@ -113,9 +113,15 @@ test('the host chooses the saved connection and keeps thrown adapter text privat
 
 test('the routes refuse an absent service, read-only hosts and insecure remote unlocks', async t => {
   const absent = await team(t)
+  const absentMessage = {
+    'vault-status': 'The vault plugin is not on.',
+    'vault-items': 'The vault plugin is not on.',
+    'vault-unlock': 'Install Vault and turn it on to save this.',
+    'vault-lock': 'Install Vault and turn it on to save this.',
+  }
   for (const endpoint of routes) {
     const answer = await absent.call(endpoint, {})
-    assert.equal(answer.error?.message, 'The vault plugin is not on.')
+    assert.equal(answer.error?.message, absentMessage[endpoint])
   }
   const service = Object.fromEntries(['status', 'unlock', 'lock', 'listItems'].map(method =>
     [method, () => assert.fail('the service should never be called')]))

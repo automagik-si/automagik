@@ -520,10 +520,9 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
   let installed = false
   const markInstalled = () => { installed = true }
   const snapshot = () => readSnapshot(home)
-  // `unverified` is a stamp, or { except } when the failed generation could not be identified.
-  const trusted = base => typeof unverified === 'object'
-    ? base.storeStamp === unverified.except || base.storeStamp === 'missing'
-    : base.storeStamp !== unverified
+  // `unverified` is undefined, or { except } after a renamed publication this host could not confirm. Only the
+  // stamp before it and a missing store stay trusted, until this host restarts or the store is deleted.
+  const trusted = base => unverified === undefined || base.storeStamp === unverified.except || base.storeStamp === 'missing'
   async function publication(base, work) {
     if (frozen !== undefined) throw secretsChanged()
     const wasTrusted = trusted(base)
@@ -535,16 +534,15 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     try {
       onPublish()
       const next = await work()
-      unverified = wasTrusted ? undefined : next.storeStamp
+      if (wasTrusted) unverified = undefined
       switched = confirmedValues
       return next
     } catch (error) {
       // Only a publication that renamed a file can have installed an unconfirmed generation.
-      if (installed) {
+      if (installed && wasTrusted) {
         let current
         try { current = snapshot().storeStamp } catch { current = 'blocked' }
-        if (current === 'blocked') unverified = { except: wasTrusted ? base.storeStamp : undefined }
-        else if (current !== base.storeStamp) unverified = current
+        if (current !== base.storeStamp) unverified = { except: base.storeStamp }
       }
       throw error
     } finally {

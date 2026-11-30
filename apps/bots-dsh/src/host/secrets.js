@@ -294,6 +294,10 @@ const overlap = (form, table, text) => {
   return k
 }
 const reverse = text => text.split('').reverse().join('')
+const uniqueValues = entries => {
+  const seen = new Set()
+  return entries.filter(({ value }) => !seen.has(value) && seen.add(value))
+}
 
 // One function that replaces every known value in a string, longest first so a value
 // that contains another is replaced whole. JSON-escaped and URL-encoded forms are covered too.
@@ -838,7 +842,9 @@ export function install(rt) {
   let storeState
   let publicationAuthority
   let storeUnavailable = new Set()
-  let maskGone = () => true
+  // One remembered value per storage source and name.
+  const remembered = new Map()
+  const remember = (source, name, value) => remembered.set(source + '\0' + name, { source, name, value })
   let storeKeyUnread = false
   let legacyInventory
   let legacyConflict = new Set()
@@ -878,7 +884,7 @@ export function install(rt) {
       }
     }
     entries.push(...retiredEntries)
-    const mask = entries.length > 0 ? redactor([...savedRedactionEntries, ...entries]) : savedRedactionEntries.length > 0 ? redact : undefined
+    const mask = entries.length > 0 ? redactor(uniqueValues([...savedRedactionEntries, ...entries])) : savedRedactionEntries.length > 0 ? redact : undefined
     if (retiredEntries.length === 0) outputRedaction = { connectorKey, redact: mask }
     return mask
   }
@@ -904,17 +910,11 @@ export function install(rt) {
     for (const [value, name] of dualValues) {
       if (!isCurrent(name, value)) entries.push({ name, value })
     }
-    // Keep masking saved values while they cannot be read, until their key is deleted or replaced.
-    if (sourcesPresent) {
-      const masked = new Set(entries.map(entry => entry.value))
-      for (const { name, value } of savedRedactionEntries) {
-        if (masked.has(value) || secrets.has(name) || maskGone(name)) continue
-        masked.add(value)
-        entries.push({ name, value })
-      }
-    }
-    redact = redactor(entries)
-    redactAnywhere = redactor(entries, { wholeWords: false })
+    // Remembered values cover keys that cannot be read now; each name keeps its own entry.
+    if (sourcesPresent) for (const { name, value } of remembered.values()) entries.push({ name, value })
+    const unique = uniqueValues(entries)
+    redact = redactor(unique)
+    redactAnywhere = redactor(unique, { wholeWords: false })
     savedRedactionEntries = entries
     outputRedaction = undefined
     refreshEnv()
@@ -1077,6 +1077,14 @@ export function install(rt) {
     }
   }
 
+  // Whether secrets.json lists this exact name, read from disk without a backup or warning.
+  function typedHolds(name) {
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8'))
+      return Array.isArray(parsed?.secrets) && parsed.secrets.some(entry => entry?.name === name)
+    } catch { return false }
+  }
+
   const sameSourceFile = (a, b) => a !== undefined && a.error === b.error
     && (a.bytes === undefined ? b.bytes === undefined : b.bytes !== undefined && a.bytes.equals(b.bytes))
 
@@ -1132,11 +1140,14 @@ export function install(rt) {
   }
 
   function switchToConfirmed(confirmed) {
+    publicationAuthority = undefined
     // Values the store just verified are masked before any read of their key can fail.
     if (sourcesPresent && confirmed?.length > 0) {
+      for (const { name, value } of confirmed) remember('store', name, value)
       savedRedactionEntries = [...savedRedactionEntries, ...confirmed]
-      redact = redactor(savedRedactionEntries)
-      redactAnywhere = redactor(savedRedactionEntries, { wholeWords: false })
+      const unique = uniqueValues(savedRedactionEntries)
+      redact = redactor(unique)
+      redactAnywhere = redactor(unique, { wholeWords: false })
       outputRedaction = undefined
     }
     try { refreshSecrets(true) } catch (error) { rt.warn('ds-bot: secrets refresh after a store write failed (%s)', reason(error)) }
@@ -1238,12 +1249,16 @@ export function install(rt) {
     }
     for (const name of withheld) next.delete(name)
     const removed = applyLocalRestrictions(next, base)
-    // A key is gone when this host deleted it, a pending legacy deletion withholds it, or both stores
-    // could be read and neither holds it.
     const legacyKnown = typed.missing === true || inventory !== undefined
-    maskGone = name => removed.has(name) || withheld.has(name)
-      || base?.valid === true && !Object.hasOwn(base.doc?.items ?? {}, name) && legacyKnown
-        && !inventory?.entries.some(entry => entry?.name === name)
+    const goneFrom = (source, name) => source === 'store'
+      ? removed.has(name) || withheld.has(name) || base?.valid === true && !Object.hasOwn(base.doc?.items ?? {}, name)
+      : legacyKnown && !inventory?.entries.some(entry => entry?.name === name)
+    if (!sourcesPresent) remembered.clear()
+    else {
+      for (const [name, row] of opened.rows) if (!goneFrom('store', name)) remember('store', name, row.value)
+      for (const [name, row] of inventory?.rows ?? []) remember('legacy', name, row.value)
+      for (const [key, entry] of remembered) if (goneFrom(entry.source, entry.name)) remembered.delete(key)
+    }
     storeKeyUnread = opened.keyUnread === true
     secrets = next
     loaded ??= Promise.resolve()
@@ -3069,8 +3084,11 @@ export function install(rt) {
     const alive = () => {
       refreshSecrets()
       const row = mappingFor(name)
+      // Read from disk here: while this host publishes, refreshSecrets keeps the confirmed view.
+      const onDisk = parseSources(readSourceFile()).rows?.get(name)
       return current() && attachment === vaultAttachment && !attachment.signal.aborted && service === secretSources
         && row !== undefined && fingerprintOf(row) === fingerprint && !isFeatureSecret(state, { ...row, name })
+        && onDisk !== undefined && fingerprintOf(onDisk) === fingerprint && !typedHolds(name)
         && generation === credentialGeneration && (gate === undefined || providerGateCurrent(gate))
         && (account === undefined || sameProviderProof(account, service.connectionOf(provider)))
         && (provider !== secretsManager || (!managerReplacing && managerId !== undefined && managerId === managerActivationOf(service)))

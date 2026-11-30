@@ -631,8 +631,43 @@ test('a saved key stays masked after a store write this host could not confirm',
   }
 })
 
-async function saveWhileKeyUnreadable(t) {
+test('deleting either alias of a value that cannot be read keeps the value masked', async t => {
+  // On 4d1b8f021 the diagnostic redactor exposes the value in the ALIAS_A subtest.
+  for (const deleted of ['ALIAS_A', 'ALIAS_B']) await t.test(deleted, async t => {
+    const { home, rt } = await setupPublication(t)
+    const value = 'aliased-person-key-61c4-value'
+    for (const name of ['ALIAS_A', 'ALIAS_B']) {
+      await rt.settingsSecretEndpoint('secret-set', { name, value, scope: [], store: rt.secretStoreView() })
+    }
+
+    const path = join(home, STORE_FILE)
+    const previous = readFileSync(path)
+    const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
+    const saving = rt.settingsSecretEndpoint('secret-set', {
+      name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store: rt.secretStoreView(),
+    })
+    try {
+      assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+      writeFileSync(path, previous)
+      allowCleanup()
+      await assert.rejects(saving, /could not be read/)
+    } finally {
+      allowCleanup()
+      await Promise.allSettled([saving])
+      restore()
+    }
+
+    assert.equal(rt.secretValue('ALIAS_B'), undefined)
+    await rt.settingsSecretEndpoint('secret-delete', { name: deleted, store: rt.secretStoreView() })
+    assert.match(rt.connectorDiagnosticRedactor()?.(value), /^\[secret:ALIAS_[AB]\]$/)
+    const model = rt.redactModelFields({ messages: [{ role: 'user', content: [{ type: 'text', text: value }] }] })
+    assert.equal(JSON.stringify(model).includes(value), false)
+  })
+})
+
+async function saveWhileKeyUnreadable(t, { name = 'OTHER_KEY', value = OTHER_KEY, before } = {}) {
   const { home, rt } = await setupPublication(t)
+  await before?.(rt)
   const keyPath = join(home, STORE_KEY)
   assert.equal(fs.existsSync(keyPath), true)
   let unreadable = false
@@ -643,7 +678,7 @@ async function saveWhileKeyUnreadable(t) {
   })
   const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
   const saving = rt.settingsSecretEndpoint('secret-set', {
-    name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store: rt.secretStoreView(),
+    name, value, scope: [], store: rt.secretStoreView(),
   })
   try {
     assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
@@ -677,6 +712,40 @@ test('a key file that could not be read is read again without a reload', async t
   readable()
   assert.equal(rt.secretValue('OTHER_KEY'), OTHER_KEY)
   assert.equal(rt.capabilitySecretAvailable('OTHER_KEY'), true)
+})
+
+test('a confirmed replacement drops the old value even when the key file cannot be read', async t => {
+  // On 4d1b8f021 the diagnostic redactor still masks the first value.
+  const first = 'stored-first-value-3a71-key'
+  const second = 'stored-second-value-9c02-key'
+  const { rt, readable } = await saveWhileKeyUnreadable(t, {
+    name: 'STORED_KEY', value: second,
+    before: rt => rt.settingsSecretEndpoint('secret-set', {
+      name: 'STORED_KEY', value: first, scope: [], store: rt.secretStoreView(),
+    }),
+  })
+  try {
+    assert.equal(rt.connectorDiagnosticRedactor()?.(second), '[secret:STORED_KEY]')
+    assert.equal(rt.connectorDiagnosticRedactor()(first), first)
+  } finally {
+    readable()
+  }
+})
+
+test('rotating a legacy-only key leaves one remembered value', async t => {
+  // On 4d1b8f021 mask(values[1]) still masks the first legacy value.
+  const { home, rt } = await setupPublication(t)
+  const values = ['', 'legacy-rotation-one-4f1a', 'legacy-rotation-second-8b2c', 'legacy-rotation-third-value-d93e']
+  for (let i = 1; i < values.length; i++) {
+    writeFileSync(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [
+      { name: 'LEGACY_ONLY_KEY', value: values[i], scope: [], createdAt: 1, updatedAt: i },
+    ] }))
+    assert.equal(rt.secretValue('LEGACY_ONLY_KEY'), undefined)
+  }
+  const mask = rt.connectorDiagnosticRedactor()
+  assert.equal(mask(values[1]), values[1])
+  assert.equal(mask(values[2]), values[2])
+  assert.equal(mask(values[3]), '[secret:LEGACY_ONLY_KEY]')
 })
 
 test('the handoff mask stays the confirmed one during a Settings save and changes in the same tick after it', async (t) => {
