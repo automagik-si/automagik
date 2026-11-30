@@ -183,9 +183,14 @@ export function foldCalls(events, from = {}) {
   // after later steps, a mirror or the end of its turn (the turn's ACP state keeps them then). A
   // step the fold took for a mirror's continuation may have sent a prompt of its own (a message
   // the person added), so every step is kept, not only those the fold saw send.
+  // The list keeps the latest ACP_SEEN steps (a long run of mirrored tools has a step each); the
+  // turn's first step and the newest step pushed out (`evicted`) bound the rest, so a record that
+  // names a step pushed out still takes a place before every step kept.
   const note = (seq) => {
-    if (state.sends === undefined || state.sends.turn !== state.turn) state.sends = { turn: state.turn, list: [] }
-    state.sends.list = [...state.sends.list, { step: state.step, seq }].slice(-ACP_SEEN)
+    if (state.sends === undefined || state.sends.turn !== state.turn) state.sends = { turn: state.turn, first: state.step, list: [] }
+    const list = [...state.sends.list, { step: state.step, seq }]
+    if (list.length > ACP_SEEN) state.sends.evicted = list.at(-ACP_SEEN - 1)
+    state.sends.list = list.slice(-ACP_SEEN)
   }
   // The turn's ACP state also keeps its latest send, for a record that names no step.
   const send = (seq) => {
@@ -194,9 +199,19 @@ export function foldCalls(events, from = {}) {
     if (state.acp?.turn === state.turn) state.acp.sent = { step: state.step, seq }
   }
   const seqOf = event => (Number.isSafeInteger(event?.seq) ? event.seq : null)
-  const sendsOf = acp => (acp.turn === state.sends?.turn ? state.sends.list : acp.sends ?? [])
-  // The step a record names (one its turn started, never one it did not), else undefined.
-  const namedSend = (acp, data) => (Number.isSafeInteger(data.step) ? sendsOf(acp).findLast(sent => sent.step === data.step) : undefined)
+  const sendsOf = acp => (acp.turn === state.sends?.turn ? state.sends : acp.sends && Array.isArray(acp.sends.list) ? acp.sends : { list: [] })
+  // The step a record names (one its turn started, never one it did not), else undefined. A step
+  // pushed out of the list takes the newest pushed-out step's place: no later than its own row's
+  // neighbours that are kept, and before every step kept.
+  const namedSend = (acp, data) => {
+    if (!Number.isSafeInteger(data.step)) return undefined
+    const sends = sendsOf(acp)
+    const kept = sends.list.findLast(sent => sent.step === data.step)
+    if (kept !== undefined) return kept
+    const { evicted, first } = sends
+    if (evicted === undefined || !Number.isSafeInteger(first) || data.step < first || data.step > evicted.step) return undefined
+    return { step: data.step, seq: evicted.seq }
+  }
   // The turn's current prompt, put in the turn (a row of its own) by its record: the one that was
   // sent and not yet in the turn, else one with the latest request's provider and model.
   const promptIn = (acp, time) => {
@@ -223,7 +238,7 @@ export function foldCalls(events, from = {}) {
         const before = state.turn
         if (Number.isSafeInteger(data.turn)) Object.assign(state, { turn: data.turn, step: Number.isSafeInteger(data.step) ? data.step : null })
         // A turn that ended keeps the steps that sent its prompts, for a record that comes late.
-        if (state.turn !== before && Number.isSafeInteger(before) && state.sends?.turn === before && state.acp?.turn === before) state.acp.sends = state.sends.list
+        if (state.turn !== before && Number.isSafeInteger(before) && state.sends?.turn === before && state.acp?.turn === before) state.acp.sends = { ...state.sends }
         // A turn's first step sends its prompt, and so does the first step after a prompt ended;
         // a step after a mirrored tool goes on with the prompt already sent.
         if (event.type === 'turn/start' || state.turn !== before) state.prompt = { open: true }

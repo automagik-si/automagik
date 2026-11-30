@@ -699,7 +699,21 @@ test('Bot Advanced Stats\' last request is the step that sent the latest prompt,
     header('deepseek', 'v4'), stepStart(1, 3), settled(1, 3, { time, usage: { inputTokens: 4, outputTokens: 1 } }),
   ]
   const steeredLate = [...steered, header('acp-claude', 'sonnet'), stepStart(1, 4), settled(1, 4, { time, interrupted: true }), turnStart(2)]
+  // A prompt that mirrors a tool at every step for more steps than the fold keeps, then a native
+  // step, then its record (naming step 1): it still comes before the native step.
+  const longMirror = mirrors => {
+    const events = [header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1, { time, tool: true })]
+    for (let step = 2; step <= mirrors + 1; step += 1) events.push(stepStart(1, step), settled(1, step, { time, tool: true }))
+    const native = mirrors + 2
+    events.push(header('deepseek', 'v4'), stepStart(1, native), settled(1, native, { time, usage: { inputTokens: 4, outputTokens: 1 } }))
+    return events
+  }
+  const longLate = mirrors => [...longMirror(mirrors), header('acp-claude', 'sonnet'), stepStart(1, mirrors + 3), settled(1, mirrors + 3, { time, interrupted: true }), turnStart(2)]
   const logs = {
+    'long mirror (63), then its record': [...longMirror(63), firstNamed],
+    'long mirror (64), then its record': [...longMirror(64), firstNamed],
+    'long mirror (90), then its record': [...longMirror(90), firstNamed],
+    'long mirror (90), stopped ACP, then its record in the next turn': [...longLate(90), firstNamed],
     'steered, then its record': [...steered, named(2, acpTokens(10, 7, 0, 0), 2, 'large')],
     'steered, stopped ACP, then its record in the next turn': [...steeredLate, named(2, acpTokens(10, 7, 0, 0), 2, 'large')],
     'model changed': modelChange(time), 'late, step named': lateSecond({ turn: 1, step: 2 }), 'late, no step': lateSecond({ turn: 1 }),
@@ -712,6 +726,8 @@ test('Bot Advanced Stats\' last request is the step that sent the latest prompt,
     ],
   }
   const expected = {
+    'long mirror (63), then its record': [[4, 1], [14, 8]], 'long mirror (64), then its record': [[4, 1], [14, 8]],
+    'long mirror (90), then its record': [[4, 1], [14, 8]], 'long mirror (90), stopped ACP, then its record in the next turn': [[4, 1], [14, 8]],
     'steered, then its record': [[4, 1], [17, 10]], 'steered, stopped ACP, then its record in the next turn': [[4, 1], [17, 10]],
     'model changed': [[5, 6], [8, 10]], 'late, step named': [[12, 9], [22, 16]], 'late, no step': [[12, 9], [22, 16]],
     'late, step never sent': [[12, 9], [22, 16]], 'native between': [[3, 2], [13, 9]],
