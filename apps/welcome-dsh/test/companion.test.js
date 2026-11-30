@@ -596,3 +596,84 @@ test('omni-add honors saved teamOmniAbilities and defaults computer to false', a
     rmSync(folder, { recursive: true, force: true })
   }
 })
+
+test('assignModels picks a shell-off-compatible model for shell-off Omni and isolates per-Bot failures', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'omni-ai-assign-shell-off-'))
+  try {
+    // 1) Default is CLI (acp-codex/default), API fallback (openai/gpt-5.4-mini) is available via noCommands: true.
+    const team = fakeTeam({ mainName: 'Mochi', folder })
+    team.state.bots.omni = { id: 'omni', name: 'Omni', kind: 'omni', shell: false }
+    team.state.bots.genie = { id: 'genie', name: 'Genie', kind: 'genie', shell: true }
+    team.catalog = async () => []
+    team.defaultModel = async ({ noCommands = false } = {}) => (noCommands ? 'openai/gpt-5.4-mini' : 'acp-codex/default')
+    const baseUpdate = team.updateBot
+    team.updateBot = async (id, patch) => {
+      const bot = team.botOf(id)
+      if (bot?.shell === false && String(patch.model ?? '').startsWith('acp-')) {
+        throw new Error(`${bot.name} has no shell, so it cannot run on acp-codex`)
+      }
+      return baseUpdate(id, patch)
+    }
+    const fake = host({ team })
+    const { assignModels } = await import('../src/host/companion.js').then(({ createCompanionActions }) => createCompanionActions(fake.ctx))
+    const assigned = await assignModels(team, { waitMs: 0 })
+    assert.deepEqual(assigned, ['Mochi', 'Omni', 'Genie'])
+    assert.equal(team.botOf('main').model, 'acp-codex/default')
+    assert.equal(team.botOf('omni').model, 'openai/gpt-5.4-mini')
+    assert.equal(team.botOf('genie').model, 'acp-codex/default')
+
+    // 2) Only CLI exists (noCommands returns undefined) -> Mochi and Genie still get assigned without aborting.
+    const cliOnly = fakeTeam({ mainName: 'Mochi', folder })
+    cliOnly.state.bots.omni = { id: 'omni', name: 'Omni', kind: 'omni', shell: false }
+    cliOnly.state.bots.genie = { id: 'genie', name: 'Genie', kind: 'genie', shell: true }
+    cliOnly.catalog = async () => []
+    cliOnly.defaultModel = async ({ noCommands = false } = {}) => (noCommands ? undefined : 'acp-codex/default')
+    const fake2 = host({ team: cliOnly })
+    const { assignModels: assignCliOnly } = await import('../src/host/companion.js').then(({ createCompanionActions }) => createCompanionActions(fake2.ctx))
+    const assignedCli = await assignCliOnly(cliOnly, { waitMs: 0 })
+    assert.deepEqual(assignedCli, ['Mochi', 'Genie'])
+    assert.equal(cliOnly.botOf('main').model, 'acp-codex/default')
+    assert.equal(cliOnly.botOf('omni').model, undefined)
+    assert.equal(cliOnly.botOf('genie').model, 'acp-codex/default')
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test('createOmniAbilityGuard does not install restriction if disposed while botForSession awaits', async () => {
+  const { createOmniAbilityGuard } = await import('../src/host/omni-abilities.js')
+  let releaseLoad
+  let enteredLoad
+  const loadEntered = new Promise(resolve => { enteredLoad = resolve })
+  const team = {
+    state: { bots: { omni: { id: 'omni', kind: 'omni' } } },
+    load: async () => {
+      enteredLoad()
+      await new Promise(resolve => { releaseLoad = resolve })
+    },
+    botOf: id => (id === 'omni' ? { id: 'omni', kind: 'omni' } : undefined),
+  }
+  const listeners = new Map()
+  let cleanup
+  const ctx = {
+    settings: { describe: () => [{ ns: 'omni-ai', value: { teamOmniAbilities: { send: false } } }] },
+    on: (name, fn) => listeners.set(name, fn),
+    effect: (fn) => { cleanup = fn() },
+    logger: { warn() {} },
+  }
+  const guard = createOmniAbilityGuard(ctx, { team: () => team })
+  guard.install()
+
+  let restrictCalls = 0
+  const agent = {
+    id: 'omni',
+    session: { id: 'omni' },
+    ctx: { tools: { restrict: () => { restrictCalls += 1; return () => {} } } },
+  }
+  const pending = listeners.get('agent/created')({ agent })
+  await loadEntered
+  cleanup()
+  releaseLoad()
+  await pending
+  assert.equal(restrictCalls, 0, 'disposed guard must not install restriction after await resumes')
+})

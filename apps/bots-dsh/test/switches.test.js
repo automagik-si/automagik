@@ -435,9 +435,16 @@ test('createBot with files: false disables FILE_TOOLS and sets filesMirror clean
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   const rt = createRuntime(ctx, { home })
   await rt.load()
-  const bot = await rt.createBot({ name: 'Omni', kind: 'omni', shell: false, files: false, pickModel: true })
+  const bot = await rt.createBot({ name: 'Omni', kind: 'omni', main: true, shell: false, files: false, pickModel: true })
   assert.equal(bot.shell, false)
   assert.deepEqual(switchesOf(bot), { terminal: false, files: false, computerUse: 'off' })
   assert.ok(FILE_TOOLS.every(name => bot.denyTools?.includes(name)))
   assert.ok(bot.filesMirror !== undefined)
+
+  // T10: child created by a Files-off creator with files: false preserves generated provenance so enabling Files removes FILE_TOOLS.
+  const child = await rt.createBot({ name: 'Child', createdBy: bot.id, shell: false, files: false, pickModel: true })
+  assert.deepEqual(switchesOf(child), { terminal: false, files: false, computerUse: 'off' })
+  assert.ok(FILE_TOOLS.every(name => child.filesMirror?.added?.includes(name)), 'inherited generated FILE_TOOLS must remain in filesMirror.added')
+  const reenabled = filesDenyMirror(child, true, undefined, 64)
+  assert.deepEqual(reenabled.denyTools, [], 'enabling Files on child must remove inherited generated FILE_TOOLS')
 })

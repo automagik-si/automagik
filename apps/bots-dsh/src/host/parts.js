@@ -4722,7 +4722,13 @@ export function install(rt) {
       await ctx.workspaceRegistry.unarchiveSession(partId)
       const room = undefined
       try {
-        await rt.applyPermission(bot, partId, room)
+        // Re-apply if a concurrent setPermission changed bot.permission while awaiting resolveAgent,
+        // so the reopened part always holds the Bot's latest saved level before becoming current.
+        let applied
+        do {
+          applied = bot.permission
+          await rt.applyPermission(bot, partId, room)
+        } while (bot.permission !== applied)
       } catch (error) {
         rt.warn('ds-bot: permission for %s not applied on %s: %s', bot.name, partId, error)
         await ctx.workspaceRegistry.archiveSession(partId, { stopActivity: true })

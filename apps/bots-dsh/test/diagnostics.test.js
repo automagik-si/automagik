@@ -521,3 +521,46 @@ test('diagnostics.clear rejects in read-only mode and on write failure without d
   }
   assert.equal((await rt.diagnostics.entries()).length, 1)
 })
+
+test('cleanText redacts saved secrets containing query-param patterns before redactText runs and keeps [secret:...] intact', () => {
+  const secret = 'VALUE1234?token=XYZ123'
+  const redact = value => value.replaceAll(secret, '[secret:MY_TOK]')
+  const cleaned = cleanText('VALUE1234?token=XYZ123&x=1 and ?token=OTHER999 and [secret:EXISTING]', { redact, home: '/tmp/home' })
+  assert.equal(cleaned.includes('VALUE1234'), false, `secret prefix leaked: ${cleaned}`)
+  assert.equal(cleaned.includes('XYZ123'), false, `secret suffix leaked: ${cleaned}`)
+  assert.equal(cleaned.includes('[secret:MY_TOK]'), true, `placeholder corrupted: ${cleaned}`)
+  assert.equal(cleaned.includes('[secret:EXISTING]'), true, `existing placeholder corrupted: ${cleaned}`)
+  assert.equal(cleaned.includes('OTHER999'), false, `non-saved query token leaked: ${cleaned}`)
+  assert.equal(cleaned, '[secret:MY_TOK]&x=1 and ?token=[hidden] and [secret:EXISTING]')
+})
+
+test('diagnostics.clear preserves entries recorded after the clear request starts', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-race-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const rt = host(home)
+  rt.noteFailure({ text: 'before clear' })
+
+  const originalWrite = fsp.writeFile
+  let releaseTruncate
+  let enteredTruncate
+  const truncatedStarted = new Promise(resolve => { enteredTruncate = resolve })
+  fsp.writeFile = async (target, ...args) => {
+    if (String(target).endsWith('diagnostics.jsonl')) {
+      enteredTruncate?.()
+      await new Promise(resolve => { releaseTruncate = resolve })
+    }
+    return originalWrite(target, ...args)
+  }
+  syncBuiltinESMExports()
+  t.after(() => { fsp.writeFile = originalWrite; syncBuiltinESMExports() })
+
+  const clearing = rt.diagnostics.clear()
+  await truncatedStarted
+  rt.noteFailure({ text: 'after clear queued' })
+  releaseTruncate()
+  await clearing
+
+  const list = await rt.diagnostics.entries()
+  assert.deepEqual(list.map(entry => entry.text), ['after clear queued'])
+})

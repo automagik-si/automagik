@@ -15,6 +15,8 @@
 // see NOTICE): the relay moved to bot-relay.js, the view-state file left out, dialogs reach
 // the Bot, and a crashed page loads again.
 import { createHash, randomUUID } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 
 const BOT_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 export const isBotId = value => typeof value === 'string' && BOT_ID.test(value)
@@ -52,12 +54,22 @@ function parseIpv6Groups(raw) {
   return full.map(g => parseInt(g, 16))
 }
 const isMetadataIpv4 = (a, b, c, d) => (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200)
+const WILDCARD_DNS_SUFFIX = /\.(?:nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me)$/u
+function isWildcardMetadataDomain(host) {
+  if (!WILDCARD_DNS_SUFFIX.test(host)) return false
+  if (/(?:^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}(?:\.|$)/u.test(host)) return true
+  if (/(?:^|[.-])100[.-]100[.-]100[.-]200(?:\.|$)/u.test(host)) return true
+  if (/(?:^|[.-])a9fe[0-9a-f]{4}(?:\.|$)/u.test(host)) return true
+  if (/(?:^|[.-])646464c8(?:\.|$)/u.test(host)) return true
+  return false
+}
 function isBlockedMetadataHost(rawHostname) {
   let host = String(rawHostname ?? '').toLowerCase()
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
   host = host.replace(/\.+$/u, '')
   if (host === '') return false
   if (METADATA_HOSTS.has(host) || host.endsWith('.metadata.google.internal') || host.endsWith('.metadata.goog') || host.endsWith('.instance-data')) return true
+  if (isWildcardMetadataDomain(host)) return true
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
   if (v4) {
     const [a, b, c, d] = v4.slice(1).map(Number)
@@ -108,6 +120,42 @@ export function requestAllowed(value, origin) {
   return ['about:', 'data:', 'blob:'].includes(url.protocol)
 }
 
+async function resolvedDestinationAllowed(url, origin, lookup) {
+  const raw = url.hostname.toLowerCase()
+  const host = (raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw).replace(/\.+$/u, '')
+  if (host === '') return false
+  if (isIP(host) !== 0) return !isBlockedMetadataHost(host) && !isAppHost(url, origin)
+  let entries
+  try {
+    entries = await lookup(host, { all: true, verbatim: true })
+  } catch {
+    return false
+  }
+  const addresses = Array.isArray(entries) ? entries.map(entry => String(entry?.address ?? '')).filter(Boolean) : []
+  if (addresses.length === 0) return false
+  for (const address of addresses) {
+    if (isBlockedMetadataHost(address)) return false
+    const resolvedUrl = new URL(url.href)
+    resolvedUrl.hostname = address.includes(':') ? `[${address}]` : address
+    if (isAppHost(resolvedUrl, origin)) return false
+  }
+  return true
+}
+
+/** Async navigation check: validates static rules plus resolved DNS destination against metadata and dsh's port. */
+export async function allowedNavigationAsync(value, origin, { lookup = dnsLookup } = {}) {
+  if (!allowedNavigation(value, origin)) return false
+  return resolvedDestinationAllowed(new URL(value), origin, lookup)
+}
+
+/** Async request check: validates static rules plus resolved DNS destination (including redirects). */
+export async function requestAllowedAsync(value, origin, { lookup = dnsLookup } = {}) {
+  if (!requestAllowed(value, origin)) return false
+  const url = new URL(value)
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return true
+  return resolvedDestinationAllowed(url, origin, lookup)
+}
+
 // The panel's rectangle in its page's CSS pixels.
 const rectOf = rect => ({
   x: Math.max(0, Math.round(Number(rect?.left) || 0)),
@@ -126,6 +174,7 @@ export class BotViews {
   #page
   #devTools
   #onChange
+  #lookup
   #views = new Map()
   #held = new Set()
   // The Bot partitions' sessions opened here: a webContents in one of them is a Bot view.
@@ -141,7 +190,7 @@ export class BotViews {
    * `page` is where dsh's page sits in the window (null until it is laid in), since the panel
    * reports its rectangle in that page; a tab takes the page's corner radius.
    */
-  constructor({ window, WebContentsView, session, origin, page = () => null, devTools = false, onChange = () => {} }) {
+  constructor({ window, WebContentsView, session, origin, page = () => null, devTools = false, onChange = () => {}, lookup = dnsLookup }) {
     this.#window = window
     this.#WebContentsView = WebContentsView
     this.#session = session
@@ -149,6 +198,7 @@ export class BotViews {
     this.#page = page
     this.#devTools = devTools
     this.#onChange = onChange
+    this.#lookup = lookup
   }
 
   /** Whether a webContents is a Bot view's: its session is a Bot partition opened here. */
@@ -177,7 +227,14 @@ export class BotViews {
         if (entry && this.relay) this.relay.download(entry, event, item)
         else event.preventDefault()
       })
-      storage.webRequest.onBeforeRequest((details, callback) => { callback({ cancel: !requestAllowed(details.url, this.#origin()) }) })
+      storage.webRequest.onBeforeRequest((details, callback) => {
+        if (!requestAllowed(details.url, this.#origin())) {
+          callback({ cancel: true })
+          return
+        }
+        void requestAllowedAsync(details.url, this.#origin(), { lookup: this.#lookup })
+          .then(allowed => callback({ cancel: !allowed }), () => callback({ cancel: true }))
+      })
     }
     return { partition, storage }
   }
@@ -250,7 +307,21 @@ export class BotViews {
     })
     this.relay?.created(entry)
     this.#onChange({ type: 'created', ...this.#state(entry) })
-    void contents.loadURL(allowedNavigation(url, this.#origin()) ? url : 'about:blank').catch(() => {})
+    const loadInitial = target => contents.loadURL(target).catch((error) => {
+      if (!contents.isDestroyed()) {
+        entry.error = String(error?.message ?? error)
+        publish()
+      }
+    })
+    if (allowedNavigation(url, this.#origin())) {
+      void allowedNavigationAsync(url, this.#origin(), { lookup: this.#lookup })
+        .then(
+          allowed => (!contents.isDestroyed() ? loadInitial(allowed ? url : 'about:blank') : undefined),
+          () => (!contents.isDestroyed() ? loadInitial('about:blank') : undefined),
+        )
+    } else {
+      void loadInitial('about:blank')
+    }
     return entry
   }
 
@@ -304,7 +375,7 @@ export class BotViews {
     switch (action) {
       case 'navigate': {
         const url = String(payload.url)
-        if (!allowedNavigation(url, this.#origin())) throw new Error('This address is not allowed')
+        if (!(await allowedNavigationAsync(url, this.#origin(), { lookup: this.#lookup }))) throw new Error('This address is not allowed')
         return contents.loadURL(url)
       }
       case 'command':

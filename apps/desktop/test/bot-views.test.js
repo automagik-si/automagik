@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { allowedNavigation, BotViews, isAppHost, requestAllowed } from '../src/bot-views.js'
+import { allowedNavigation, allowedNavigationAsync, BotViews, isAppHost, requestAllowed, requestAllowedAsync } from '../src/bot-views.js'
 
 const ORIGIN = 'http://127.0.0.1:5140'
 const BOT_ID = 'session-11111111-1111-4111-8111-111111111111'
@@ -21,6 +21,10 @@ test('allowedNavigation and requestAllowed block normalized cloud-metadata SSRF 
     'http://metadata.google.internal./computeMetadata/v1/',
     'http://metadata.goog/computeMetadata/v1/',
     'http://instance-data/',
+    'http://169.254.169.254.nip.io/latest/meta-data/',
+    'http://169-254-169-254.sslip.io/latest/meta-data/',
+    'http://a9fea9fe.nip.io/latest/meta-data/',
+    'http://100.100.100.200.nip.io/latest/',
   ]
   for (const url of blocked) {
     assert.equal(allowedNavigation(url, ORIGIN), false, `allowedNavigation must block ${url}`)
@@ -35,9 +39,10 @@ test('allowedNavigation and requestAllowed block normalized cloud-metadata SSRF 
   assert.equal(isAppHost(new URL('http://[::ffff:127.0.0.1]:5140/api'), ORIGIN), true)
 })
 
-test('BotViews webRequest.onBeforeRequest and will-frame-navigate block cloud-metadata requests in subframes', () => {
+test('BotViews webRequest.onBeforeRequest, navigate, and will-frame-navigate enforce DNS-resolved metadata and dsh-port blocking', async () => {
   let beforeRequest
   const listeners = new Map()
+  const loaded = []
   const storage = {
     setPermissionRequestHandler() {},
     setPermissionCheckHandler() {},
@@ -58,29 +63,60 @@ test('BotViews webRequest.onBeforeRequest and will-frame-navigate block cloud-me
       getTitle: () => '',
       isLoading: () => false,
       isDestroyed: () => false,
-      loadURL: async () => {},
+      loadURL: async (u) => { loaded.push(u) },
     }
     setBounds() {}
     setBorderRadius() {}
     setVisible() {}
   }
+  const dnsMap = new Map([
+    ['example.com', [{ address: '93.184.216.34', family: 4 }]],
+    ['lan.home', [{ address: '192.168.1.50', family: 4 }]],
+    ['metadata-alias.example', [{ address: '169.254.169.254', family: 4 }]],
+    ['metadata-v6.example', [{ address: 'fd00:ec2::254', family: 6 }]],
+    ['metadata-ll.example', [{ address: 'fe80::1', family: 6 }]],
+    ['metadata-ali.example', [{ address: '100.100.100.200', family: 4 }]],
+    ['dsh-alias.example', [{ address: '127.0.0.1', family: 4 }]],
+    ['169.254.169.254.nip.io', [{ address: '169.254.169.254', family: 4 }]],
+  ])
+  const fakeLookup = async (host) => {
+    if (!dnsMap.has(host)) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+    return dnsMap.get(host)
+  }
+
   const views = new BotViews({
     window: () => ({ contentView: { addChildView() {}, removeChildView() {} } }),
     WebContentsView: FakeView,
     session: { fromPartition: () => storage },
     origin: () => ORIGIN,
+    lookup: fakeLookup,
   })
-  views.create(BOT_ID, { url: 'https://example.com/' })
+  const entry = views.create(BOT_ID, { url: 'https://example.com/' })
 
-  const verdicts = []
-  beforeRequest({ url: 'http://169.254.169.254/latest/meta-data/' }, result => verdicts.push(['v4', result]))
-  beforeRequest({ url: 'http://[::ffff:169.254.169.254]/latest/' }, result => verdicts.push(['v6', result]))
-  beforeRequest({ url: 'https://example.com/sub.js' }, result => verdicts.push(['ok', result]))
-  assert.deepEqual(verdicts, [
-    ['v4', { cancel: true }],
-    ['v6', { cancel: true }],
-    ['ok', { cancel: false }],
-  ])
+  const checkBefore = url => new Promise(resolve => beforeRequest({ url }, resolve))
+  assert.deepEqual(await checkBefore('http://169.254.169.254/latest/meta-data/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://[::ffff:169.254.169.254]/latest/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://169.254.169.254.nip.io/latest/meta-data/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://metadata-alias.example/latest/meta-data/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://metadata-v6.example/latest/meta-data/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://metadata-ll.example/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://metadata-ali.example/latest/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://dsh-alias.example:5140/api'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://unresolvable.invalid/'), { cancel: true })
+  assert.deepEqual(await checkBefore('https://example.com/sub.js'), { cancel: false })
+  assert.deepEqual(await checkBefore('http://lan.home:3000/'), { cancel: false })
+  assert.deepEqual(await checkBefore('http://dsh-alias.example:3000/'), { cancel: false })
+
+  // Direct async helpers & operate('navigate') block DNS-rebound metadata aliases too.
+  assert.equal(await requestAllowedAsync('http://metadata-alias.example/latest/', ORIGIN, { lookup: fakeLookup }), false)
+  assert.equal(await allowedNavigationAsync('http://metadata-alias.example/latest/', ORIGIN, { lookup: fakeLookup }), false)
+  assert.equal(await allowedNavigationAsync('http://lan.home:8080/', ORIGIN, { lookup: fakeLookup }), true)
+  await assert.rejects(
+    views.operate(BOT_ID, 'navigate', { tabId: entry.tabId, url: 'http://metadata-alias.example/latest/meta-data/' }),
+    /not allowed/i,
+  )
+  await views.operate(BOT_ID, 'navigate', { tabId: entry.tabId, url: 'http://lan.home:8080/' })
+  assert.ok(loaded.includes('http://lan.home:8080/'))
 
   const frameListeners = listeners.get('will-frame-navigate') ?? []
   assert.equal(frameListeners.length, 1)

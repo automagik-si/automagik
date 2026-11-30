@@ -1840,3 +1840,66 @@ test('failed persist or rt.save rolls back in-memory secrets and request state w
   assert.deepEqual(rt.secretsView()[0].scope, ['b2', 'c3'])
   assert.equal(rt.state.secretRequests.c3[0].status, 'allowed')
 })
+
+test('newly saved secret is masked during persist() and rt.save(), rolls back redaction on persist failure, and serializes concurrent request_secret', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const val1 = fresh()
+  const val2 = fresh()
+
+  // 1) During persist() and rt.save(), the new secret is already masked in redactSecrets().
+  let redactedDuringPersist
+  let redactedDuringSave
+  const originalWrite = fsp.writeFile
+  let interceptMode = 'capture'
+  let gateRelease
+  let gateEntered
+  fsp.writeFile = async (target, ...args) => {
+    if (String(target).includes('secrets.json')) {
+      if (interceptMode === 'capture') {
+        redactedDuringPersist = rt.redactSecrets(`leaked ${val1}`)
+      } else if (interceptMode === 'block-and-fail') {
+        redactedDuringPersist = rt.redactSecrets(`leaked ${val2}`)
+        gateEntered?.()
+        await new Promise(resolve => { gateRelease = resolve })
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      }
+    }
+    return originalWrite(target, ...args)
+  }
+  syncBuiltinESMExports()
+  t.after(() => { fsp.writeFile = originalWrite; syncBuiltinESMExports() })
+
+  const originalSave = rt.save
+  rt.save = async (...args) => {
+    if (interceptMode === 'capture') redactedDuringSave = rt.redactSecrets(`saved ${val1}`)
+    return originalSave(...args)
+  }
+  t.after(() => { rt.save = originalSave })
+
+  const ok = await bench.call('secret-set', { name: 'LIVE_MASK_TOKEN', value: val1, scope: 'all' })
+  assert.equal(ok.ok, true, JSON.stringify(ok.error))
+  assert.equal(redactedDuringPersist, 'leaked [secret:LIVE_MASK_TOKEN]', 'secret must be masked during persist()')
+  assert.equal(redactedDuringSave, 'saved [secret:LIVE_MASK_TOKEN]', 'secret must be masked during rt.save()')
+
+  // 2) If persist() fails, redaction rolls back AND a concurrent request_secret card is NOT lost.
+  interceptMode = 'block-and-fail'
+  const entered = new Promise(resolve => { gateEntered = resolve })
+  const pendingSet = bench.call('secret-set', { name: 'FAIL_MASK_TOKEN', value: val2, scope: 'all' })
+  await entered
+  assert.equal(redactedDuringPersist, 'leaked [secret:FAIL_MASK_TOKEN]', 'provisional masking must be active during blocked persist()')
+
+  const pendingAsk = bench.tool('request_secret', { name: 'CONCURRENT_CARD', purpose: 'needed concurrently' }, 'c3')
+  // Let request_secret reach mutate() queue before failing persist().
+  await Promise.resolve()
+  gateRelease()
+
+  const failed = await pendingSet
+  assert.equal(failed.ok, false)
+  assert.equal(rt.redactSecrets(`after rollback ${val2}`), `after rollback ${val2}`, 'redactor must roll back after failed persist()')
+
+  const asked = await pendingAsk
+  assert.equal(asked.concluded, true)
+  const cards = (await bench.view()).secretRequests.c3 ?? []
+  assert.equal(cards.some(req => req.name === 'CONCURRENT_CARD' && req.status === 'pending'), true, 'concurrent request_secret card must not be wiped by failed rollback')
+})

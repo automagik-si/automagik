@@ -164,6 +164,14 @@ test('secret <select> elements do not leak their selected value', () => {
   assert.equal(page.items[0].role, 'select')
   assert.equal(page.items[0].value, undefined)
   assert.ok(!JSON.stringify(page).includes('999'), 'secret select value leaked')
+
+  // T01: a secret <select> (hidden or visible) inside <pre> must not leak option text via textContent fallback.
+  const preWindow = makePage()
+  preWindow.document.body.innerHTML = '<pre><select name="secret_token" hidden><option selected>SECRET_SENTINEL</option></select></pre><pre><code>const visible = 42</code><select name="api_token"><option selected>SECOND_SECRET</option></select></pre>'
+  const prePage = read(preWindow)
+  assert.ok(!JSON.stringify(prePage).includes('SECRET_SENTINEL'), 'hidden secret select inside <pre> leaked')
+  assert.ok(!JSON.stringify(prePage).includes('SECOND_SECRET'), 'secret select inside <pre> leaked')
+  assert.ok(prePage.text.includes('const visible = 42'), 'visible code inside <pre> must still be extracted')
 })
 
 test('hitting items, tableCols, or depth limits sets explicit truncation flags', () => {

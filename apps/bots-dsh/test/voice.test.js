@@ -101,10 +101,11 @@ test('VoiceMode clears waiting state, resets phase, and shows note when actions.
     stop() {}
     abort() {}
   }
+  const spoken = []
+  g.globals.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
+  g.globals.window.speechSynthesis = { cancel() {}, speak(u) { spoken.push(u.text) } }
   const mod = load(code, g.globals)
   let sendImpl = async () => { throw new Error('send RPC error') }
-  const spoken = []
-  g.globals.window.speechSynthesis = { cancel() {}, speak(u) { spoken.push(u.text) } }
   const bot = { id: 'b', name: 'Fixture', role: 'Solver', avatar: { shape: 'frog' }, color: 'aurora' }
   const props = {
     sessionId: 'b',
@@ -147,4 +148,39 @@ test('VoiceMode clears waiting state, resets phase, and shows note when actions.
   dirty = true
   render()
   assert.deepEqual(spoken, [])
+
+  // T03: a stale send rejection from an earlier turn must NOT clear waiting.current of a newer turn.
+  let rejectFirst
+  sendImpl = () => new Promise((_resolve, reject) => { rejectFirst = reject })
+  recognition.onresult({
+    resultIndex: 0,
+    results: [Object.assign([{ transcript: 'first utterance' }], { isFinal: true })],
+  })
+  render()
+  // Pause (increments turn.current), resume, then submit a second utterance.
+  const pauseBtn = nodes(tree).find(n => n.type === 'button' && n.props?.['aria-label'] === 'Pause')
+  assert.ok(pauseBtn, 'expected pause button while thinking')
+  pauseBtn.props.onClick()
+  render()
+  const resumeBtn = nodes(tree).find(n => n.type === 'button' && n.props?.['aria-label'] === 'Resume listening')
+  assert.ok(resumeBtn, 'expected resume button while paused')
+  resumeBtn.props.onClick()
+  render()
+  sendImpl = async () => {}
+  recognition.onresult({
+    resultIndex: 0,
+    results: [Object.assign([{ transcript: 'second utterance' }], { isFinal: true })],
+  })
+  render()
+  // Now the stale first send rejects: it must NOT clear waiting.current or reset phase.
+  rejectFirst(new Error('stale failure'))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  render()
+  assert.equal(nodes(tree).find(n => n.props?.className === 'bt-voice-stage').props['data-phase'], 'thinking')
+  // When the second utterance's reply arrives, waiting.current is still intact so it speaks!
+  outline = [{ turn: 1 }, { turn: 2 }]
+  props.actions.closingReply = () => 'fresh reply'
+  dirty = true
+  render()
+  assert.deepEqual(spoken, ['fresh reply'])
 })

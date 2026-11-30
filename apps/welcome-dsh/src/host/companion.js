@@ -234,17 +234,29 @@ export function createCompanionActions(ctx, { fetch: fetchImpl = globalThis.fetc
     if (waiting().length === 0) return []
     const deadline = Date.now() + waitMs
     let ref
+    let noCommandsRef
+    const needsNoCommands = () => waiting().some(bot => bot.shell === false)
+    const needsGeneral = () => waiting().some(bot => bot.shell !== false)
     for (;;) {
       await rt.catalog?.({ fresh: true })
-      ref = await rt.defaultModel?.()
-      if (ref !== undefined || Date.now() >= deadline) break
+      if (needsGeneral()) ref = await rt.defaultModel?.()
+      if (needsNoCommands()) noCommandsRef = await rt.defaultModel?.({ noCommands: true })
+      if (ref !== undefined || noCommandsRef !== undefined || Date.now() >= deadline) break
       await new Promise(resolve => setTimeout(resolve, pauseMs))
     }
-    if (ref === undefined) return []
     const set = []
     for (const bot of waiting()) {
-      await rt.updateBot(bot.id, { model: ref })
-      set.push(bot.name)
+      const chosen = bot.shell === false ? noCommandsRef : ref
+      if (chosen === undefined) {
+        ctx.logger?.warn?.('omni-ai: no shell-off-compatible model available for %s; leaving it unassigned', bot.name)
+        continue
+      }
+      try {
+        await rt.updateBot(bot.id, { model: chosen })
+        set.push(bot.name)
+      } catch (error) {
+        ctx.logger?.warn?.('omni-ai: could not assign model %s to %s: %s', chosen, bot.name, error?.message ?? error)
+      }
     }
     return set
   }

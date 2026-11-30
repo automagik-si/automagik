@@ -1345,13 +1345,89 @@ export function install(rt) {
     return live
   }
 
-  // A task's first turn ends: its last words go to the Bot that asked, once.
+  // A task's turn ends: its last words go to the Bot that asked, once. When a failed turn
+  // has a model fallback armed, the task stays working until the fallback turn settles or
+  // is disarmed without waking.
   const lastWords = new Map()
+  const deferredFallback = new Map()
+
+  function finalizeTaskTurnEnd(session, event, gen = rt.teamGeneration?.()) {
+    const id = session?.id
+    const task = id === undefined ? undefined : state.tasks?.[id]
+    if (task === undefined || task.status !== 'working') return
+    // An error fails the task; the user or a Bot stopping it (an abort, or the error a
+    // cancelled ACP prompt ends with) only stops it.
+    const reason = event.data?.reason
+    const provider = session.requestHeader?.()?.config?.provider
+    const cancelled = reason?.kind === 'error' && reason.error?.code === 'ABORTED'
+      && routeOf(provider).connectedBy === 'acp'
+    const stopped = reason?.kind === 'aborted' || cancelled
+    const failed = reason?.kind === 'error' && !stopped
+    let status = failed ? 'failed' : stopped ? 'stopped' : 'done'
+    let endedAt = Date.now()
+    const words = lastWords.get(id) ?? ''
+    lastWords.delete(id)
+    const problem = event.data?.reason?.error?.message || 'unknown error'
+    let summary = (failed ? problem : words || (stopped ? 'Stopped before it finished.' : ''))
+      .slice(0, TASK_SUMMARY_MAX)
+    let delivery
+    let written = false
+    if (rt.botOf(task.from) !== undefined) {
+      const said = failed ? `It failed: ${problem}`
+        : stopped ? `It was stopped before it finished.${words ? ` Its last words: ${words}` : ''}`
+        : words || 'It ended without a reply.'
+      // A task reports to the group that asked for it, falling back to the Bot's own chat.
+      const roomId = task.reportRoomId ?? task.roomId
+      const room = roomId === undefined ? undefined : rt.roomOf(roomId)
+      const inRoom = room !== undefined && room.members?.includes(task.from) ? room.sessions?.[task.from] : undefined
+      if (task.reportRoomId !== undefined && inRoom === undefined) rt.warn('ds-bot: the report of task %s goes to its Bot\'s own chat: the group %s is gone or the Bot has no Session there', task.title, task.reportRoomId)
+      const key = `task:${id}`
+      const prior = rt.wakeLog?.byKey(key)
+      if (prior !== undefined) {
+        if (prior.outcome !== undefined) ({ status, endedAt, summary } = prior.outcome)
+      } else {
+        const exchangeId = rt.wakeLog && randomUUID()
+        const report = { role: 'task-done', note: task.title, text: said.slice(0, TASK_REPORT_MAX), taskSessionId: id }
+        written = rt.wakeLog?.intent({
+          id: exchangeId, kind: 'task-report', botId: task.from, key,
+          sessionId: inRoom ?? rt.chatOf(task.from),
+          ...(inRoom !== undefined ? { roomId: room.id, returnRoomId: room.id } : {}),
+          report, outcome: { status, endedAt, summary },
+        }) === 'written'
+        delivery = { toId: task.from, ...report, ...(inRoom !== undefined ? { sessionId: inRoom, roomId: room.id } : {}),
+          ...(exchangeId ? { exchangeId } : {}), ...(written ? { wake: true } : {}) }
+      }
+    }
+    Object.assign(task, { status, endedAt, summary })
+    rt.endGrants?.(id, 'task')
+    // RFC 0039 delivery 3: publish after this end's own write commits, while its team and task record still hold.
+    void rt.save().then((committed) => {
+      const valid = () => rt.sameTeam?.(gen) === true && state.tasks?.[id] === task && task.status === status
+      if (committed === true && valid()) return rt.endApprovals?.(id, 'task', { task }, valid)
+    }, error => rt.warn('ds-bot: saving a task failed: %s', error))
+      .catch(error => rt.warn('ds-bot: the asks of task %s were not withdrawn: %s', id, error))
+    if (delivery === undefined) return
+    const options = written ? rt.wakeLog.firstOptions(delivery.exchangeId) : undefined
+    void rt.deliver(delivery, options)
+      .catch(error => rt.warn('ds-bot: the report of task %s did not reach its Bot: %s', task.title, error?.message ?? error))
+      .finally(() => { if (written) rt.wakeLog.firstFinished(delivery.exchangeId) })
+  }
+
+  rt.fallbackDisarmed = (sessionId) => {
+    const pending = deferredFallback.get(sessionId)
+    if (pending === undefined) return
+    deferredFallback.delete(sessionId)
+    finalizeTaskTurnEnd(pending.session, pending.event, pending.gen)
+  }
+
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     const task = id === undefined ? undefined : state.tasks?.[id]
     if (task === undefined || task.status !== 'working') return
-    if (event?.type === 'assistant/message') {
+    if (event?.type === 'turn/start') {
+      deferredFallback.delete(id)
+    } else if (event?.type === 'assistant/message') {
+      deferredFallback.delete(id)
       const content = event.data?.message?.content
       const text = Array.isArray(content) ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n').trim() : ''
       // What the task is on, for its card in the chat: its latest words and how far it got.
@@ -1369,62 +1445,18 @@ export function install(rt) {
       // A restart cut the turn: the task is not done. resume.js sets it going again, or
       // ends it as stopped when it will not.
       if (rt.cutByRestart?.(event.data?.reason)) return
-      // An error fails the task; the user or a Bot stopping it (an abort, or the error a
-      // cancelled ACP prompt ends with) only stops it.
       const reason = event.data?.reason
       const provider = session.requestHeader?.()?.config?.provider
       const cancelled = reason?.kind === 'error' && reason.error?.code === 'ABORTED'
         && routeOf(provider).connectedBy === 'acp'
       const stopped = reason?.kind === 'aborted' || cancelled
       const failed = reason?.kind === 'error' && !stopped
-      let status = failed ? 'failed' : stopped ? 'stopped' : 'done'
-      let endedAt = Date.now()
-      const words = lastWords.get(id) ?? ''
-      lastWords.delete(id)
-      const problem = event.data?.reason?.error?.message || 'unknown error'
-      let summary = (failed ? problem : words || (stopped ? 'Stopped before it finished.' : ''))
-        .slice(0, TASK_SUMMARY_MAX)
-      let delivery
-      let written = false
-      if (rt.botOf(task.from) !== undefined) {
-        const said = failed ? `It failed: ${problem}`
-          : stopped ? `It was stopped before it finished.${words ? ` Its last words: ${words}` : ''}`
-          : words || 'It ended without a reply.'
-        // A task reports to the group that asked for it, falling back to the Bot's own chat.
-        const roomId = task.reportRoomId ?? task.roomId
-        const room = roomId === undefined ? undefined : rt.roomOf(roomId)
-        const inRoom = room !== undefined && room.members?.includes(task.from) ? room.sessions?.[task.from] : undefined
-        if (task.reportRoomId !== undefined && inRoom === undefined) rt.warn('ds-bot: the report of task %s goes to its Bot\'s own chat: the group %s is gone or the Bot has no Session there', task.title, task.reportRoomId)
-        const key = `task:${id}`
-        const prior = rt.wakeLog?.byKey(key)
-        if (prior !== undefined) {
-          if (prior.outcome !== undefined) ({ status, endedAt, summary } = prior.outcome)
-        } else {
-          const exchangeId = rt.wakeLog && randomUUID()
-          const report = { role: 'task-done', note: task.title, text: said.slice(0, TASK_REPORT_MAX), taskSessionId: id }
-          written = rt.wakeLog?.intent({
-            id: exchangeId, kind: 'task-report', botId: task.from, key,
-            sessionId: inRoom ?? rt.chatOf(task.from),
-            ...(inRoom !== undefined ? { roomId: room.id, returnRoomId: room.id } : {}),
-            report, outcome: { status, endedAt, summary },
-          }) === 'written'
-          delivery = { toId: task.from, ...report, ...(inRoom !== undefined ? { sessionId: inRoom, roomId: room.id } : {}),
-            ...(exchangeId ? { exchangeId } : {}), ...(written ? { wake: true } : {}) }
-        }
+      if (failed && rt.fallbackArmedForTurn?.(id, event.data?.turn) === true) {
+        deferredFallback.set(id, { session, event, gen })
+        return
       }
-      Object.assign(task, { status, endedAt, summary })
-      rt.endGrants?.(id, 'task')
-      // RFC 0039 delivery 3: publish after this end's own write commits, while its team and task record still hold.
-      void rt.save().then((committed) => {
-        const valid = () => rt.sameTeam?.(gen) === true && state.tasks?.[id] === task && task.status === status
-        if (committed === true && valid()) return rt.endApprovals?.(id, 'task', { task }, valid)
-      }, error => rt.warn('ds-bot: saving a task failed: %s', error))
-        .catch(error => rt.warn('ds-bot: the asks of task %s were not withdrawn: %s', id, error))
-      if (delivery === undefined) return
-      const options = written ? rt.wakeLog.firstOptions(delivery.exchangeId) : undefined
-      void rt.deliver(delivery, options)
-        .catch(error => rt.warn('ds-bot: the report of task %s did not reach its Bot: %s', task.title, error?.message ?? error))
-        .finally(() => { if (written) rt.wakeLog.firstFinished(delivery.exchangeId) })
+      deferredFallback.delete(id)
+      finalizeTaskTurnEnd(session, event, gen)
     }
   })
 

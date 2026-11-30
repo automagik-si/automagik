@@ -101,12 +101,22 @@ function parseIpv6Groups(raw) {
   return full.map(g => parseInt(g, 16))
 }
 const isMetadataIpv4 = (a, b, c, d) => (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200)
+const WILDCARD_DNS_SUFFIX = /\.(?:nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me)$/
+function isWildcardMetadataDomain(host) {
+  if (!WILDCARD_DNS_SUFFIX.test(host)) return false
+  if (/(?:^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}(?:\.|$)/.test(host)) return true
+  if (/(?:^|[.-])100[.-]100[.-]100[.-]200(?:\.|$)/.test(host)) return true
+  if (/(?:^|[.-])a9fe[0-9a-f]{4}(?:\.|$)/.test(host)) return true
+  if (/(?:^|[.-])646464c8(?:\.|$)/.test(host)) return true
+  return false
+}
 function isBlockedMetadataHost(rawHostname) {
   let host = String(rawHostname ?? '').toLowerCase()
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
   host = host.replace(/\.+$/, '')
   if (host === '') return false
   if (METADATA_HOSTS.has(host) || host.endsWith('.metadata.google.internal') || host.endsWith('.metadata.goog') || host.endsWith('.instance-data')) return true
+  if (isWildcardMetadataDomain(host)) return true
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
   if (v4) {
     const [a, b, c, d] = v4.slice(1).map(Number)

@@ -3088,18 +3088,22 @@ test('deleteBot and deleteRoom reject upfront in read-only mode without archivin
   let groupArchived = 0
   let groupDropped = 0
   let tasksReapplied = 0
+  let grantHolds = 0
   const archiveBotMemory = rt.archiveBotMemory
   const archiveGroupMemory = rt.archiveGroupMemory
   const dropGroupSession = rt.dropGroupSession
   const reapplyTasks = rt.reapplyTasks
+  const holdGrants = rt.holdGrants
   rt.archiveBotMemory = (...args) => { botArchived += 1; return archiveBotMemory(...args) }
   rt.archiveGroupMemory = (...args) => { groupArchived += 1; return archiveGroupMemory(...args) }
   rt.dropGroupSession = (...args) => { groupDropped += 1; return dropGroupSession(...args) }
   rt.reapplyTasks = (...args) => { tasksReapplied += 1; return reapplyTasks(...args) }
+  rt.holdGrants = (...args) => { grantHolds += 1; return holdGrants(...args) }
   rt.readOnly = () => 'The Bot team is open in another dsh.'
 
   await assert.rejects(rt.deleteBot('w2'), /another dsh/)
   await assert.rejects(rt.deleteRoom('r1'), /another dsh/)
+  assert.equal(grantHolds, 0, 'read-only deleteBot/deleteRoom must refuse before taking any grant hold')
   assert.equal(botArchived, 0)
   assert.equal(groupArchived, 0)
   assert.equal(groupDropped, 0)

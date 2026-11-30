@@ -455,6 +455,10 @@ test('blockedAddress blocks normalized metadata variants, subframes, and redirec
     'http://metadata.google.internal./computeMetadata/v1/',
     'http://metadata.goog/computeMetadata/v1/',
     'http://instance-data/',
+    'http://169.254.169.254.nip.io/latest/meta-data/',
+    'http://169-254-169-254.sslip.io/latest/meta-data/',
+    'http://a9fea9fe.nip.io/latest/meta-data/',
+    'http://100.100.100.200.nip.io/latest/',
   ]
   for (const url of blocked) {
     assert.equal(blockedAddress(url), true, `blockedAddress must block ${url}`)

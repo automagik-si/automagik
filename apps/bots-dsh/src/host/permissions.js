@@ -989,8 +989,13 @@ export function install(rt) {
     const fell = fellBack.has(`bot:${bot.id}`)
     bot.permission = wanted
     const left = []
+    const targetChat = rt.chatOf(bot.id)
     try {
-      await applyPermission(bot, rt.chatOf(bot.id))
+      await applyPermission(bot, targetChat)
+      // If switchPart flipped the current chat while we applied to the old one, ensure the new current part holds it too.
+      if (rt.chatOf(bot.id) !== targetChat) {
+        await applyPermission(bot, rt.chatOf(bot.id))
+      }
     } catch (error) {
       if (error?.autoClosed !== true) {
         // Whether `wanted` is proven to allow less than what the chat ran at: a saved Auto
@@ -1006,6 +1011,9 @@ export function install(rt) {
         if (!lowering) {
           if (before === undefined) delete bot.permission
           else bot.permission = before
+          if (rt.chatOf(bot.id) !== targetChat) {
+            await applyPermission(bot, rt.chatOf(bot.id)).catch(warnNotApplied(rt.chatOf(bot.id)))
+          }
           throw error
         }
         rt.warn('ds-bot: permission for %s not applied: %s', bot.name, error)

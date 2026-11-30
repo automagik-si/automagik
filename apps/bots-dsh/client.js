@@ -19325,7 +19325,17 @@ function SchedulesPage({ roster, actions, start: start2 }) {
     );
   }
   if (view === null) return (0, import_react36.createElement)("div", { className: "bt-set-hint" }, t("Loading…"));
-  if (!view.available) return (0, import_react36.createElement)(AutomationOff, { actions });
+  const errorCard = error ? (0, import_react36.createElement)(
+    "div",
+    { key: "error", className: "bt-set-card" },
+    (0, import_react36.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row", role: "alert" },
+      (0, import_react36.createElement)("span", { className: "bt-set-copy" }, (0, import_react36.createElement)("span", { className: "bt-danger bt-set-hint" }, error)),
+      (0, import_react36.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: retry }, t("Try again"))
+    )
+  ) : null;
+  if (!view.available) return errorCard ? [errorCard, (0, import_react36.createElement)(AutomationOff, { key: "off", actions })] : (0, import_react36.createElement)(AutomationOff, { actions });
   const shown2 = (next) => {
     publish2(next);
     setAdding(false);
@@ -19335,16 +19345,7 @@ function SchedulesPage({ roster, actions, start: start2 }) {
     ...roster.rooms.map((room2) => [room2.id, (0, import_react36.createElement)(RoomAvatar, { room: room2, roster, size: 18 }), room2.name, view.tasks.filter((task) => task.botId === void 0 && task.roomId === room2.id)])
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner));
   return [
-    error ? (0, import_react36.createElement)(
-      "div",
-      { key: "error", className: "bt-set-card" },
-      (0, import_react36.createElement)(
-        "div",
-        { className: "bt-set-row bt-bs-row", role: "alert" },
-        (0, import_react36.createElement)("span", { className: "bt-set-copy" }, (0, import_react36.createElement)("span", { className: "bt-danger bt-set-hint" }, error)),
-        (0, import_react36.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: retry }, t("Try again"))
-      )
-    ) : null,
+    errorCard,
     adding ? (0, import_react36.createElement)(TaskForm, { key: "form", roster, actions, start: owner ?? start2, onDone: shown2, onCancel: () => setAdding(false) }) : (0, import_react36.createElement)(
       "div",
       { key: "add", className: "bt-actions" },
@@ -37635,8 +37636,8 @@ function VoiceMode({ sessionId, roster, actions, useSessions, useSessionStatus }
     setPhase("thinking");
     waiting.current = reply.current.split("|")[0];
     void actions.send(sessionId, text2.trim(), roleSpeech.paneId()).catch((error) => {
-      waiting.current = null;
       if (turn.current !== own3) return;
+      waiting.current = null;
       setNote(hostText(error?.message ?? String(error)) || t("Couldn't send that"));
       setPhase("listening");
     });
@@ -46297,6 +46298,20 @@ ${fence}`;
     const names = `${el.className || ""} ${el.querySelector?.("code")?.className || ""}`;
     return /(?:^|\s)(?:lang|language)-([\w+#.-]+)/.exec(names)?.[1] || "";
   };
+  const preText = (el) => {
+    const walk2 = (node) => {
+      if (node.nodeType === 3) return node.data;
+      if (node.nodeType !== 1) return "";
+      const name = node.localName;
+      if (name === "br") return "\n";
+      if (SKIP.has(name) || name === "select" || name === "textarea" || name === "input") return "";
+      if (node.hidden || styleOf(node).display === "none") return "";
+      let out = "";
+      for (const child of childrenOf(node)) out += walk2(child);
+      return out;
+    };
+    return walk2(el);
+  };
   const list = (el, ctx) => {
     const ordered2 = el.localName === "ol";
     let number = ordered2 ? Number(el.getAttribute("start") || 1) || 1 : 1;
@@ -46471,7 +46486,7 @@ ${body2 || "(no text)"}
     }
     let body2;
     if (tag === "pre") {
-      const code = shown2 ? String(el.innerText || el.textContent || "") : "";
+      const code = shown2 ? preText(el) : "";
       chars += code.length;
       body2 = code.trim() ? keep(fenced(code, langOf(el))) : "";
     } else if (tag === "table") {
@@ -46655,12 +46670,22 @@ function parseIpv6Groups(raw) {
   return full2.map((g) => parseInt(g, 16));
 }
 var isMetadataIpv4 = (a, b, c, d) => a === 169 && b === 254 || a === 100 && b === 100 && c === 100 && d === 200;
+var WILDCARD_DNS_SUFFIX = /\.(?:nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me)$/;
+function isWildcardMetadataDomain(host) {
+  if (!WILDCARD_DNS_SUFFIX.test(host)) return false;
+  if (/(?:^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}(?:\.|$)/.test(host)) return true;
+  if (/(?:^|[.-])100[.-]100[.-]100[.-]200(?:\.|$)/.test(host)) return true;
+  if (/(?:^|[.-])a9fe[0-9a-f]{4}(?:\.|$)/.test(host)) return true;
+  if (/(?:^|[.-])646464c8(?:\.|$)/.test(host)) return true;
+  return false;
+}
 function isBlockedMetadataHost(rawHostname) {
   let host = String(rawHostname ?? "").toLowerCase();
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   host = host.replace(/\.+$/, "");
   if (host === "") return false;
   if (METADATA_HOSTS.has(host) || host.endsWith(".metadata.google.internal") || host.endsWith(".metadata.goog") || host.endsWith(".instance-data")) return true;
+  if (isWildcardMetadataDomain(host)) return true;
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (v4) {
     const [a, b, c, d] = v4.slice(1).map(Number);

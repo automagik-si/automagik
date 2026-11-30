@@ -219,17 +219,18 @@ export function SchedulesPage({ roster, actions, start }) {
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Try again'))))
   }
   if (view === null) return h('div', { className: 'bt-set-hint' }, t('Loading…'))
-  if (!view.available) return h(AutomationOff, { actions })
+  const errorCard = error ? h('div', { key: 'error', className: 'bt-set-card' },
+    h('div', { className: 'bt-set-row bt-bs-row', role: 'alert' },
+      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-danger bt-set-hint' }, error)),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Try again')))) : null
+  if (!view.available) return errorCard ? [errorCard, h(AutomationOff, { key: 'off', actions })] : h(AutomationOff, { actions })
   const shown = next => { publish(next); setAdding(false) }
   const byChat = [
     ...roster.bots.map(bot => [bot.id, h(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, view.tasks.filter(task => task.botId === bot.id)]),
     ...roster.rooms.map(room => [room.id, h(RoomAvatar, { room, roster, size: 18 }), room.name, view.tasks.filter(task => task.botId === undefined && task.roomId === room.id)]),
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner))
   return [
-    error ? h('div', { key: 'error', className: 'bt-set-card' },
-      h('div', { className: 'bt-set-row bt-bs-row', role: 'alert' },
-        h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-danger bt-set-hint' }, error)),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Try again')))) : null,
+    errorCard,
     adding
       ? h(TaskForm, { key: 'form', roster, actions, start: owner ?? start, onDone: shown, onCancel: () => setAdding(false) })
       : h('div', { key: 'add', className: 'bt-actions' },

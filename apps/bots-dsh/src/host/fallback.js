@@ -270,8 +270,9 @@ export function install(rt) {
   // A notice that was not sent opens no fallback turn: nothing is armed any more.
   function unarm(agent, error) {
     const sessionId = agent.session?.id
-    if (sessionId !== undefined) armed.delete(sessionId)
+    const wasArmed = sessionId !== undefined && armed.delete(sessionId)
     rt.warn('ds-bot: the fallback turn was not woken: %s', error)
+    if (wasArmed) rt.fallbackDisarmed?.(sessionId)
   }
   // A selection made while the failed turn ended that left the fallback's harness wakes no
   // fallback turn: it would carry the conversation across (RFC 0030, Q7).
@@ -288,8 +289,10 @@ export function install(rt) {
         if (expected.size > 200) expected.delete(expected.keys().next().value)
         agent.followup(notice)
       } else {
-        armed.delete(agent.session?.id)
+        const sessionId = agent.session?.id
+        const wasArmed = sessionId !== undefined && armed.delete(sessionId)
         restore.delete(agent.id)
+        if (wasArmed) rt.fallbackDisarmed?.(sessionId)
       }
     } catch (error) {
       unarm(agent, error)
@@ -315,6 +318,10 @@ export function install(rt) {
   }
 
   rt.fallbackArmed = sessionId => armed.has(sessionId)
+  rt.fallbackArmedForTurn = (sessionId, turn) => {
+    const failedTurn = armed.get(sessionId)
+    return failedTurn !== undefined && (typeof turn !== 'number' || failedTurn === turn)
+  }
 
   // Notice id -> the fallback it was sent for. DSH fixes a step's model when the step claims
   // its input, which can be after another waiter changed the selection: a fallback notice that

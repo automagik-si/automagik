@@ -524,6 +524,7 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
   const env = await setup({ secret: { name: 'TOKEN', value: 'fake-secret-value', purpose: '', scope: ['chief'], requestedBy: null, createdAt: 1, updatedAt: 1 } })
   t.after(() => env.dispose())
   const { ctx, rt, mounts, skills, mcpPlugin } = env
+  rt.dnsLookup = async () => [{ address: '93.184.216.34', family: 4 }]
   await rt.capabilitySave({ ...mcp('echo'), transport: 'streamable-http', url: 'https://example.test/mcp', headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' } }, { botId: 'chief' })
   await rt.capabilityEndpoint('capability-approve', { name: 'echo', unverified: true })
   await rt.capabilitySave({ name: 'guide', kind: 'skill', description: 'How to work', content: 'Capability marker.' }, { botId: 'chief' })
@@ -584,6 +585,7 @@ async function mountUrlCapability(t, { value, url, bots = ['chief'], awaitMount 
   const env = await setup({ secret: exaSecret(value) })
   t.after(() => env.dispose())
   const { ctx, rt, mounts, skills } = env
+  rt.dnsLookup = async () => [{ address: '93.184.216.34', family: 4 }]
   await rt.capabilitySave({ name: 'exa-cap', kind: 'mcp', description: '', transport: 'streamable-http', url, headers: {} }, { botId: 'chief' })
   await rt.capabilityEndpoint('capability-approve', { name: 'exa-cap', unverified: true })
   for (const bot of bots) await rt.changeCapabilityAttachment('attach', { name: 'exa-cap', bot: rt.state.bots[bot].name }, 'chief')
@@ -689,13 +691,24 @@ test('capabilitySave rechecks chief authority after an async HTTP probe', async 
     return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'ok', version: '1' } } }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
   await assert.rejects(
-    rt.capabilitySave({ name: 'raced-cap', kind: 'mcp', description: 'mcp', transport: 'streamable-http', url: 'https://example.test/mcp', headers: {} }, { botId: 'worker' }),
+    rt.capabilitySave({ name: 'raced-cap', kind: 'mcp', description: 'mcp', transport: 'streamable-http', url: 'https://example.test/mcp', headers: {} }, { ui: true }),
     /changed while being checked/,
   )
   assert.equal(rt.state.capabilities.items['raced-cap'].kind, 'skill')
+
+  // Replacing the library entry during a Bot's async DNS check is also refused.
+  rt.dnsLookup = async () => {
+    await rt.capabilitySave({ name: 'raced-bot-cap', kind: 'skill', description: 'skill', content: 'body' }, { ui: true })
+    return [{ address: '93.184.216.34', family: 4 }]
+  }
+  await assert.rejects(
+    rt.capabilitySave({ name: 'raced-bot-cap', kind: 'mcp', description: 'mcp', transport: 'streamable-http', url: 'https://example.test/mcp', headers: {} }, { botId: 'worker' }),
+    /changed while being checked/,
+  )
+  assert.equal(rt.state.capabilities.items['raced-bot-cap'].kind, 'skill')
 })
 
-test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe, and drops on orphan delete', async t => {
+test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe, pins DNS on approve, allows Settings edit to localhost, and drops on orphan delete', async t => {
   const env = await setup({
     secret: { name: 'TOKEN', value: 'fake-secret-value', purpose: '', scope: ['chief', 'worker'], requestedBy: null, createdAt: 1, updatedAt: 1 },
     beforeLoad: ({ ctx }) => { ctx.workspaceRegistry = { archiveSession: async () => {} } },
@@ -703,12 +716,38 @@ test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe,
   t.after(() => env.dispose())
   const { ctx, rt, mounts, skills } = env
   const fetched = []
+  const pinnedCalls = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = async (url, init) => {
     fetched.push({ url: String(url), init })
     return new Response('{"jsonrpc":"2.0","id":1,"result":{}}', { status: 200, headers: { 'Content-Type': 'application/json' } })
   }
   t.after(() => { globalThis.fetch = originalFetch })
+  rt.dnsLookup = async () => [{ address: '93.184.216.34', family: 4 }]
+  rt.probeRequest = (target, opts, onRes) => {
+    let resolvedViaPin
+    opts.lookup(target.hostname, {}, (err, addr) => { resolvedViaPin = { err, addr } })
+    pinnedCalls.push({ url: String(target), headers: opts.headers, resolvedViaPin })
+    const handlers = new Map()
+    const resHandlers = new Map()
+    return {
+      on(ev, fn) { handlers.set(ev, fn) },
+      destroy(err) { handlers.get('error')?.(err) },
+      end() {
+        const res = {
+          statusCode: 200,
+          headers: { 'content-type': 'application/json' },
+          on(ev, fn) { resHandlers.set(ev, fn) },
+          destroy() {},
+        }
+        onRes(res)
+        queueMicrotask(() => {
+          resHandlers.get('data')?.(Buffer.from('{"jsonrpc":"2.0","id":1,"result":{}}'))
+          resHandlers.get('end')?.()
+        })
+      },
+    }
+  }
 
   const saved = await rt.capabilitySave({
     name: 'remote-api',
@@ -719,6 +758,7 @@ test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe,
     headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' },
   }, { botId: 'chief' })
   assert.equal(fetched.length, 0, 'Bot save must not probe pre-approval')
+  assert.equal(pinnedCalls.length, 0, 'Bot save must not probe pre-approval')
   assert.equal(saved.approved, false)
   assert.equal(saved.verification?.status, 'unverified')
 
@@ -737,8 +777,9 @@ test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe,
   const approved = await rt.capabilityEndpoint('capability-approve', { name: 'remote-api' })
   assert.equal(approved.approved, true)
   assert.equal(approved.verification?.status, 'verified')
-  assert.equal(fetched.length, 1)
-  assert.equal(fetched[0].init.headers.Authorization, 'Bearer fake-secret-value')
+  assert.equal(pinnedCalls.length, 1, 'Bot-submitted approve probe must use pinned transport')
+  assert.equal(pinnedCalls[0].headers.Authorization, 'Bearer fake-secret-value')
+  assert.deepEqual(pinnedCalls[0].resolvedViaPin, { err: null, addr: '93.184.216.34' })
   await rt.scheduleCapabilitiesReconcile()
   assert.equal(rt.capabilityStatusesView().chief['remote-api'].state, 'ready')
   assert.equal(mounts.some(mount => mount.config?.serverName === 'remote-api'), true)
@@ -752,6 +793,20 @@ test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe,
     headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' },
   }, { botId: 'chief' })
   assert.equal(descOnly.approved, true)
+  assert.equal(pinnedCalls.length, 2)
+
+  // T05: Settings save on a Bot-requested MCP allows loopback URLs like any Settings save.
+  const uiEdited = await rt.capabilitySave({
+    name: 'remote-api',
+    kind: 'mcp',
+    description: 'Local override from Settings',
+    transport: 'streamable-http',
+    url: 'http://127.0.0.1:8080/mcp',
+    headers: {},
+  }, { ui: true })
+  assert.equal(uiEdited.approved, true)
+  assert.equal(uiEdited.verification?.status, 'verified')
+  assert.equal(fetched.length, 1)
 
   const urlChanged = await rt.capabilitySave({
     name: 'remote-api',
@@ -762,7 +817,7 @@ test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe,
     headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' },
   }, { botId: 'chief' })
   assert.equal(urlChanged.approved, false)
-  assert.equal(fetched.length, 2, 'changing url resets approved to false without probing')
+  assert.equal(pinnedCalls.length, 2, 'changing url resets approved to false without probing')
 
   await rt.capabilitySave({
     name: 'worker-http',
@@ -777,7 +832,7 @@ test('Bot-saved streamable-http MCP requires approval, skips pre-approval probe,
   assert.equal(rt.state.capabilities.items['worker-http'], undefined)
 })
 
-test('Bot-submitted streamable-http MCP blocks loopback, private, link-local, metadata, and DNS-resolved private URLs', async t => {
+test('Bot-submitted streamable-http MCP blocks loopback, private, link-local, metadata, unresolvable DNS, and DNS-rebound sockets', async t => {
   const env = await setup()
   t.after(() => env.dispose())
   const { rt } = env
@@ -812,10 +867,39 @@ test('Bot-submitted streamable-http MCP blocks loopback, private, link-local, me
     )
   }
 
+  // DNS resolving to metadata IP is refused.
   rt.dnsLookup = async () => [{ address: '169.254.169.254', family: 4 }]
   await assert.rejects(
     rt.capabilitySave({ name: 'dns-rebind', kind: 'mcp', description: '', transport: 'streamable-http', url: 'https://public.example.com/mcp', headers: {} }, { botId: 'chief' }),
     /not allowed|private|local|metadata|refus/i,
   )
+
+  // T04: DNS lookup failure refuses instead of silently proceeding unchecked.
+  rt.dnsLookup = async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) }
+  await assert.rejects(
+    rt.capabilitySave({ name: 'dns-fail', kind: 'mcp', description: '', transport: 'streamable-http', url: 'https://missing.example.test/mcp', headers: {} }, { botId: 'chief' }),
+    /could not be resolved|not allowed/i,
+  )
+
+  // T04: Socket-level peer check destroys and refuses if connected peer is a metadata/private IP.
+  rt.dnsLookup = async () => [{ address: '93.184.216.34', family: 4 }]
+  await rt.capabilitySave({ name: 'rebind-sock', kind: 'mcp', description: '', transport: 'streamable-http', url: 'https://rebind.example.test/mcp', headers: {} }, { botId: 'chief' })
+  let socketDestroyed = false
+  rt.probeRequest = () => {
+    const handlers = new Map()
+    return {
+      on(ev, fn) { handlers.set(ev, fn) },
+      destroy(err) { queueMicrotask(() => handlers.get('error')?.(err)) },
+      end() {
+        const fakeSocket = { remoteAddress: '169.254.169.254', destroy() { socketDestroyed = true } }
+        handlers.get('socket')?.(fakeSocket)
+      },
+    }
+  }
+  await assert.rejects(
+    rt.capabilityEndpoint('capability-approve', { name: 'rebind-sock' }),
+    /private or reserved address|not allowed/i,
+  )
+  assert.equal(socketDestroyed, true)
   assert.equal(fetched, 0)
 })

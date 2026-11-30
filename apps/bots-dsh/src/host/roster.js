@@ -542,7 +542,8 @@ export function install(rt) {
     let denied = baseDenied
     let filesMirror = carryFilesMirror(source, baseDenied, denyTools)
     if (files === false) {
-      const mirror = filesDenyMirror({}, false, baseDenied ?? [], DENY_MAX)
+      const baseBot = { denyTools: baseDenied ?? [], ...(filesMirror !== undefined ? { filesMirror } : {}) }
+      const mirror = filesDenyMirror(baseBot, false, undefined, DENY_MAX)
       denied = cleanDenyTools(mirror.denyTools)
       filesMirror = mirror.filesMirror
       if (modelRef && rt.nativeModelKeepsTools?.({ model: modelRef })) {
@@ -2084,7 +2085,9 @@ export function install(rt) {
     } finally { leave() }
   }
 
-  function deleteRoom(id) {
+  async function deleteRoom(id) {
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw refusal(readOnly)
     return withGrantHold(rt, { roomId: id }, undefined, () => deleteRoomHeld(id))
   }
 
@@ -2250,6 +2253,8 @@ export function install(rt) {
   }
 
   async function deleteNow(id) {
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw refusal(readOnly)
     const bot = rt.botOf(id)
     if (bot === undefined) throw refusal('Unknown Bot')
     if (rt.isMain(id)) throw refusal('A Main Bot cannot be deleted; remove its Main Bot role first')

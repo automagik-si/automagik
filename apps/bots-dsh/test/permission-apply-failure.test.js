@@ -514,3 +514,37 @@ test('applyPermission marks session unapplied on early grant-hold failure before
   }
   assert.equal(rt.levelHeld('early-fail'), true)
 })
+
+test('switchPart re-applies lowered permission when setPermission overlaps reopen', async (t) => {
+  const { ctx, rt, service, call } = team(t, {
+    bots: { m1: { permission: FULL, segments: [{ sessionId: 'old-part', endedAt: 1 }] } },
+    defaultPreset: WRITE,
+  })
+  ctx.workspaceRegistry.unarchiveSession = async () => {}
+  await call('state', {})
+
+  const baseResolve = ctx.sessionController.resolveAgent
+  let firstOldPartResolve = true
+  let releaseOldPart
+  let enteredOldPart
+  const oldPartEntered = new Promise(resolve => { enteredOldPart = resolve })
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    if (sessionId === 'old-part' && firstOldPartResolve) {
+      firstOldPartResolve = false
+      enteredOldPart()
+      await new Promise(resolve => { releaseOldPart = resolve })
+    }
+    return baseResolve(sessionId)
+  }
+
+  const switching = rt.switchPart('m1', 'old-part')
+  await oldPartEntered
+  // Concurrent permission lowering runs while switchPart is awaiting resolveAgent('old-part').
+  await rt.setPermission(rt.botOf('m1'), WRITE)
+  assert.equal(rt.botOf('m1').permission, WRITE)
+  releaseOldPart()
+  await switching
+
+  assert.equal(rt.chatOf('m1'), 'old-part')
+  assert.equal(service.current({ id: 'old-part' }), WRITE, 'reopened part must hold the lowered saved permission before becoming current')
+})

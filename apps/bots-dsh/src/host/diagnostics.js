@@ -26,7 +26,9 @@ export const ISSUES_URL = 'https://github.com/automagik-si/automagik/issues/new'
 const quote = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 export function cleanText(text, { redact = value => value, home = homedir() } = {}) {
-  let out = redact(String(text ?? '').split(/(\[secret:[A-Z][A-Z0-9_]*\])/g).map((part, index) => (index % 2 === 1 ? part : redactText(part))).join(''))
+  // Saved secrets first, so credential-shape rules never rewrite a saved value before it is matched.
+  let out = redact(String(text ?? ''))
+  out = out.split(/(\[secret:[A-Z][A-Z0-9_]*\])/g).map((part, index) => (index % 2 === 1 ? part : redactText(part))).join('')
   if (home && home.length > 1) {
     out = out.replace(new RegExp(quote(home), 'g'), '~')
     // JSON and Windows paths spell the same folder with doubled or forward slashes.
@@ -247,11 +249,13 @@ export function install(rt) {
       fresh = []
       return
     }
+    const covered = new Set(fresh)
+    const clearedAt = Date.now()
     const job = writing.then(async () => {
       await mkdir(dirname(logPath), { recursive: true })
       await writeFile(logPath, '', 'utf8')
-      cleared = Date.now()
-      fresh = []
+      cleared = Math.max(cleared, clearedAt)
+      fresh = fresh.filter(entry => !covered.has(entry))
     })
     writing = job.catch((error) => {
       if (fileFailed) return

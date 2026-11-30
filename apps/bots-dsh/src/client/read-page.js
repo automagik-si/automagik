@@ -119,6 +119,22 @@ export function readPage(limits) {
     const names = `${el.className || ''} ${el.querySelector?.('code')?.className || ''}`
     return /(?:^|\s)(?:lang|language)-([\w+#.-]+)/.exec(names)?.[1] || ''
   }
+  // Extract `<pre>` text without falling back to raw `textContent`, so hidden or
+  // embedded `<select>`/`<option>`/form/script descendants never leak secret values.
+  const preText = (el) => {
+    const walk = (node) => {
+      if (node.nodeType === 3) return node.data
+      if (node.nodeType !== 1) return ''
+      const name = node.localName
+      if (name === 'br') return '\n'
+      if (SKIP.has(name) || name === 'select' || name === 'textarea' || name === 'input') return ''
+      if (node.hidden || styleOf(node).display === 'none') return ''
+      let out = ''
+      for (const child of childrenOf(node)) out += walk(child)
+      return out
+    }
+    return walk(el)
+  }
 
   const list = (el, ctx) => {
     const ordered = el.localName === 'ol'
@@ -274,7 +290,7 @@ export function readPage(limits) {
 
     let body
     if (tag === 'pre') {
-      const code = shown ? String(el.innerText || el.textContent || '') : ''
+      const code = shown ? preText(el) : ''
       chars += code.length
       body = code.trim() ? keep(fenced(code, langOf(el))) : ''
     } else if (tag === 'table') {

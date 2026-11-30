@@ -407,6 +407,7 @@ test('a Session mount takes only a capability the person saved in Settings, and 
   assert.ok(env.tools(a).includes(WEB_TOOL))
   // A Main Bot may change a capability that uses no key;
   // the Session's mount stops instead of following it.
+  env.rt.dnsLookup = async () => [{ address: '93.184.216.34', family: 4 }]
   await env.rt.capabilitySave(web('https://example.test/mcp'), { botId: 'chief' })
   const afterSave = second.hits
   await env.rt.reconcileCapabilities()

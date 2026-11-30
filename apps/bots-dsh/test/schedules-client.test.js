@@ -101,7 +101,10 @@ function mountSchedule(Component, props) {
     return [...(match(node) ? [node] : []), ...find(node.children, match)]
   }
   render()
-  return { render, tree: () => tree, find }
+  const flushTimers = () => {
+    for (const [id, fn] of Array.from(timers)) { timers.delete(id); fn() }
+  }
+  return { render, tree: () => tree, find, flushTimers }
 }
 
 test('SchedulesPage surfaces load failure with Retry instead of infinite Loading, and surfaces delete failure', async () => {
@@ -151,4 +154,31 @@ test('SchedulesPage surfaces load failure with Retry instead of infinite Loading
   assert.equal(deleteAlerts.length, 1, 'expected error banner on scheduleDelete failure')
   assert.match(JSON.stringify(deleteAlerts[0]), /delete forbidden/)
   assert.equal(removeBtn().props.disabled, false, 'busy flag must clear after delete error')
+})
+
+test('SchedulesPage shows polling error and Try again alongside AutomationOff when cached view is unavailable', async () => {
+  let attempt = 0
+  const actions = {
+    schedules: async () => {
+      attempt += 1
+      if (attempt === 1) return { available: false, tasks: [] }
+      throw new Error('poll timed out')
+    },
+    openHarnessSettings: () => {},
+  }
+  const page = mountSchedule('SchedulesPage', { roster: { bots: [], rooms: [] }, actions })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  page.render()
+  assert.equal(page.find(page.tree(), n => n.props?.role === 'alert').length, 0)
+  assert.match(JSON.stringify(page.tree()), /Open Harness settings/)
+
+  // Next poll fails while cached view stays { available: false }.
+  page.flushTimers()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  page.render()
+  const alerts = page.find(page.tree(), n => n.props?.role === 'alert')
+  assert.equal(alerts.length, 1, 'polling error must still render when cached view has available: false')
+  assert.match(JSON.stringify(alerts[0]), /poll timed out/)
+  assert.match(JSON.stringify(alerts[0]), /Try again/)
+  assert.match(JSON.stringify(page.tree()), /Open Harness settings/, 'AutomationOff guidance must remain visible')
 })

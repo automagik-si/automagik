@@ -40,6 +40,7 @@ const same = (left, right) => left.length === right.length && left.every((name, 
 export function createOmniAbilityGuard(ctx, { team }) {
   /** @type {Map<string, { agent: object, deny: string[], lift?: () => void }>} */
   const held = new Map()
+  let disposed = false
 
   const ownAbilities = () => {
     try {
@@ -100,8 +101,9 @@ export function createOmniAbilityGuard(ctx, { team }) {
   }
 
   async function apply(sessionId, agent) {
-    if (typeof sessionId !== 'string' || sessionId === '' || typeof agent?.ctx?.tools?.restrict !== 'function') return
+    if (disposed || typeof sessionId !== 'string' || sessionId === '' || typeof agent?.ctx?.tools?.restrict !== 'function') return
     const bot = await botForSession(team(), sessionId, agent)
+    if (disposed) return
     const wanted = bot?.kind === 'omni' ? deniedOmniToolsOf(ownAbilities()) : []
     const deny = applicableDeny(agent, wanted)
     const current = held.get(sessionId)
@@ -156,6 +158,7 @@ export function createOmniAbilityGuard(ctx, { team }) {
     })
 
     ctx.effect?.(() => () => {
+      disposed = true
       for (const sessionId of held.keys()) release(sessionId)
     }, 'omni-ai: Omni abilities')
   }

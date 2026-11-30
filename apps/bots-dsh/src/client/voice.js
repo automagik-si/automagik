@@ -128,8 +128,8 @@ export function VoiceMode({ sessionId, roster, actions, useSessions, useSessionS
     setPhase('thinking')
     waiting.current = reply.current.split('|')[0]
     void actions.send(sessionId, text.trim(), roleSpeech.paneId()).catch((error) => {
-      waiting.current = null
       if (turn.current !== own) return
+      waiting.current = null
       setNote(hostText(error?.message ?? String(error)) || t("Couldn't send that"))
       setPhase('listening')
     })

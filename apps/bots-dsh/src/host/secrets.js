@@ -840,7 +840,7 @@ export function install(rt) {
     return mask
   }
 
-  const changed = () => {
+  const refreshRedaction = () => {
     for (const name of sources.keys()) {
       const entry = secrets.get(name)
       if (entry !== undefined && !dualValues.has(entry.value)) dualValues.set(entry.value, name)
@@ -854,6 +854,10 @@ export function install(rt) {
     savedRedactionEntries = entries
     outputRedaction = undefined
     refreshEnv()
+  }
+
+  const changed = () => {
+    refreshRedaction()
     return rt.secretsChanged?.()
   }
 
@@ -1312,9 +1316,13 @@ export function install(rt) {
   const restoreSecretState = ({ secretsCopy, requestsCopy }) => {
     secrets = secretsCopy
     restoreRequestState(requestsCopy)
+    refreshRedaction()
   }
 
   async function commit(notes, snap) {
+    // Mask new/updated secret values immediately before any async persist/save wait
+    // so concurrent shell/log/diagnostic paths never observe an unmasked secret.
+    refreshRedaction()
     try {
       await persist()
     } catch (error) {
@@ -2420,17 +2428,7 @@ export function install(rt) {
     const proton = mapping.provider === protonPass
     const protonSession = proton ? service.sessionOf?.({ provider: protonPass }) : undefined
     if (proton && pending && protonSession === undefined) return refuse(vaultLocked)
-    const list = requestsOf(botId)
     const audits = []
-    for (const previous of list) {
-      const active = previous.status === 'pending' || (previous.status === 'allowed' && approving.has(previous))
-      if (previous.name !== name || !active) continue
-      if (previous.source === 'vault') {
-        const entry = vaultAuditOf(botId, previous)
-        cancelVaultRequest(previous)
-        audits.push(auditVault(entry, 'canceled', 'revoked'))
-      } else settle(botId, previous, 'canceled')
-    }
     const request = {
       id: randomUUID(),
       ...(exec.callId ? { callId: exec.callId } : {}),
@@ -2439,14 +2437,26 @@ export function install(rt) {
       status: pending ? 'pending' : 'locked',
       askedAt: now, ...(!pending ? { settledAt: now } : {}),
     }
-    list.push(request)
-    if (pending) vaultRequests.set(request.id, { botId, sessionId, name, fingerprint, commandDigest: entry.commandDigest,
-      ...(manager ? { managerActivation: { id: activationId, service } } : {}),
-      ...(providerGate === undefined ? {} : { providerGate }),
+    await mutate(async () => {
+      const list = requestsOf(botId)
+      for (const previous of list) {
+        const active = previous.status === 'pending' || (previous.status === 'allowed' && approving.has(previous))
+        if (previous.name !== name || !active) continue
+        if (previous.source === 'vault') {
+          const entry = vaultAuditOf(botId, previous)
+          cancelVaultRequest(previous)
+          audits.push(auditVault(entry, 'canceled', 'revoked'))
+        } else settle(botId, previous, 'canceled')
+      }
+      list.push(request)
+      if (pending) vaultRequests.set(request.id, { botId, sessionId, name, fingerprint, commandDigest: entry.commandDigest,
+        ...(manager ? { managerActivation: { id: activationId, service } } : {}),
+        ...(providerGate === undefined ? {} : { providerGate }),
+      })
+      trimRequests(list)
+      audits.push(auditVault(entry, pending ? 'asked' : 'locked', pending ? 'ok' : 'locked'))
+      await rt.save()
     })
-    trimRequests(list)
-    audits.push(auditVault(entry, pending ? 'asked' : 'locked', pending ? 'ok' : 'locked'))
-    await rt.save()
     const windowsGateClosed = mapping.provider === windowsCredential && !providerGateCurrent(providerGate)
     await Promise.all(audits)
     if (managerActivationChanged()) return refuse(vaultLocked, 'locked')
@@ -2504,45 +2514,47 @@ export function install(rt) {
       if (sourcesBroken || sources.has(name)) return requestVault(name, bot.id, args, exec)
       const { work, unknown } = cleanGitHubWork(args.github)
       if (unknown.length > 0) return `Unknown GitHub work: ${unknown.join(', ')}. Pass github with ${Object.keys(GITHUB_WORK).join(', ')}.`
-      const stored = secrets.get(name)
-      // A Session's secret is never offered to a Bot, not even on a card.
-      if (stored?.session !== undefined) return `${sessionOnly(name)} Ask for your key under another name.`
-      // A held entry is invisible to a Bot: asking again shows the fill card, so the user
-      // can replace the unredactable value.
-      const secret = held(stored) ? undefined : stored
-      if (canUse(secret, bot.id)) return `${name} is already saved and you may use it: ${usage(name)}. You cannot see the value; never print it.`
-      // A new GitHub token is made for declared work only (#316), so the card never asks for a
-      // broader one; a saved key is only allowed or replaced.
-      if (secret === undefined && work.length === 0 && isGitHubTokenName(name)) return `Say what you will do with ${name}: pass github with ${Object.keys(GITHUB_WORK).join(', ')} (edit_code and open_prs to push commits and open pull requests). The card then asks for only the permissions that work needs.`
-      if (rt.groupOwners.has(id)) return groupCard
-      if (!rt.chatOwners.has(id)) return ownChatCard
-      const readOnly = rt.readOnly()
-      if (readOnly !== undefined) return `No card can be shown now. ${readOnly}`
-      const list = requestsOf(bot.id)
-      const now = Date.now()
-      for (const request of list) {
-        if (request.status === 'pending' && request.name === name) {
-          request.status = 'canceled'
-          request.settledAt = now
+      return mutate(async () => {
+        const stored = secrets.get(name)
+        // A Session's secret is never offered to a Bot, not even on a card.
+        if (stored?.session !== undefined) return `${sessionOnly(name)} Ask for your key under another name.`
+        // A held entry is invisible to a Bot: asking again shows the fill card, so the user
+        // can replace the unredactable value.
+        const secret = held(stored) ? undefined : stored
+        if (canUse(secret, bot.id)) return `${name} is already saved and you may use it: ${usage(name)}. You cannot see the value; never print it.`
+        // A new GitHub token is made for declared work only (#316), so the card never asks for a
+        // broader one; a saved key is only allowed or replaced.
+        if (secret === undefined && work.length === 0 && isGitHubTokenName(name)) return `Say what you will do with ${name}: pass github with ${Object.keys(GITHUB_WORK).join(', ')} (edit_code and open_prs to push commits and open pull requests). The card then asks for only the permissions that work needs.`
+        if (rt.groupOwners.has(id)) return groupCard
+        if (!rt.chatOwners.has(id)) return ownChatCard
+        const readOnly = rt.readOnly()
+        if (readOnly !== undefined) return `No card can be shown now. ${readOnly}`
+        const list = requestsOf(bot.id)
+        const now = Date.now()
+        for (const request of list) {
+          if (request.status === 'pending' && request.name === name) {
+            request.status = 'canceled'
+            request.settledAt = now
+          }
         }
-      }
-      list.push({
-        id: randomUUID(),
-        ...(exec.callId ? { callId: exec.callId } : {}),
-        sessionId: id,
-        name,
-        purpose: String(args.purpose ?? '').trim().slice(0, 300),
-        kind: secret ? 'allow' : 'fill',
-        ...(work.length > 0 ? { github: work } : {}),
-        status: 'pending',
-        askedAt: now,
+        list.push({
+          id: randomUUID(),
+          ...(exec.callId ? { callId: exec.callId } : {}),
+          sessionId: id,
+          name,
+          purpose: String(args.purpose ?? '').trim().slice(0, 300),
+          kind: secret ? 'allow' : 'fill',
+          ...(work.length > 0 ? { github: work } : {}),
+          status: 'pending',
+          askedAt: now,
+        })
+        trimRequests(list)
+        await rt.save()
+        exec.concludeTurn?.()
+        return secret
+          ? `The card asking the user to let you use ${name} is on screen. A note arrives when the user answers; you will not see the value.`
+          : `The card asking the user for ${name} is on screen.${githubAsk(work)} A note arrives when the user saves or cancels; you will not see the value.`
       })
-      trimRequests(list)
-      await rt.save()
-      exec.concludeTurn?.()
-      return secret
-        ? `The card asking the user to let you use ${name} is on screen. A note arrives when the user answers; you will not see the value.`
-        : `The card asking the user for ${name} is on screen.${githubAsk(work)} A note arrives when the user saves or cancels; you will not see the value.`
     },
   }))
 
