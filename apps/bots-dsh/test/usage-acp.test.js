@@ -599,3 +599,29 @@ test('both ledgers give the same view of a turn with an unreported prompt, a mea
     [6, 0, 0, 7, 1, 0, 1], // Claude Code: the attempt (13 tokens) and the measured zero
   ])
 })
+
+test('a record that settles after its turn ended counts in the turn that sent its prompt, never as another attempt', () => {
+  const late = (turn, model, tokens) => ({ ...record('acp-claude', 'l', 1, 'per-prompt', tokens), data: { ...record('acp-claude', 'l', 1, 'per-prompt', tokens).data, turn, model } })
+  // A Stop on turn 1 (asked for a stand-in), a native turn 2, and turn 1's result only then.
+  const first = [header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1, { interrupted: true })]
+  const second = [header('deepseek', 'v4'), turnStart(2), stepStart(2, 1), settled(2, 1, { usage: { inputTokens: 3, outputTokens: 2 } }), late(1, 'large', acpTokens(10, 7, 0, 0))]
+  const whole = foldCalls([...first, ...second])
+  const byKey = rows => Object.fromEntries(rows.map(row => [row.key, fields(row).slice(1)]))
+  assert.deepEqual(byKey(whole.rows), {
+    '1:acp': ['acp-claude', 'large', 10, 0, 0, 7],
+    '2:1:0': ['deepseek', 'v4', 3, null, null, 2],
+  })
+  // The same across two scans: the second writes turn 1's row again, with its tokens.
+  const cut = foldCalls(first)
+  const rest = foldCalls(second, JSON.parse(JSON.stringify(cut.state)))
+  assert.deepEqual(byKey(rest.rows), byKey(whole.rows))
+  // An ACP turn 2 whose own prompt was only cancelled keeps its own attempt and model.
+  const acpSecond = foldCalls([...first, header('acp-claude', 'small'), turnStart(2), stepStart(2, 1), settled(2, 1, { interrupted: true }), late(1, 'large', acpTokens(10, 7, 0, 0))])
+  assert.deepEqual(byKey(acpSecond.rows), {
+    '1:acp': ['acp-claude', 'large', 10, 0, 0, 7],
+    '2:acp': ['acp-claude', 'small', null, null, null, null],
+  })
+  // Read again (a replay), the late record is the same prompt.
+  const replayed = foldCalls([...first, ...second, late(1, 'large', acpTokens(10, 7, 0, 0))])
+  assert.deepEqual(byKey(replayed.rows), byKey(whole.rows))
+})

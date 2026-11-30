@@ -72,6 +72,9 @@ const isCount = value => Number.isSafeInteger(value) && value >= 0
 const ACP_TOKENS = [['input', 'inputTokens'], ['output', 'outputTokens'], ['cacheRead', 'cachedReadTokens'], ['cacheWrite', 'cachedWriteTokens'], ['totalTokens', 'totalTokens']]
 // Prompts already counted, kept across turns so a record read again is never added twice.
 const ACP_SEEN = 64
+// The ACP turns before the current one a late record (one that settled after its turn ended)
+// can still reach.
+const ACP_EARLIER = 8
 
 
 // One ACP turn: its counted prompts, each as its record gave it ({ id, provider, model, time,
@@ -150,8 +153,19 @@ export function foldCalls(events, from = {}) {
   let reset = false
   // The ACP turn this event belongs to, started anew when the turn changes.
   const acpAt = (turn, step, time) => {
-    if (state.acp?.turn !== turn) state.acp = acpTurn(state.acp, turn, Number.isSafeInteger(step) ? step : 0, time)
+    if (state.acp?.turn !== turn) {
+      if (Number.isSafeInteger(state.acp?.turn)) state.earlier = [...(state.earlier ?? []), state.acp].slice(-ACP_EARLIER)
+      state.acp = acpTurn(state.acp, turn, Number.isSafeInteger(step) ? step : 0, time)
+    }
     return state.acp
+  }
+  // A record acp-dsh wrote after the turn that sent its prompt ended (a Stop it settled after, a
+  // mirror DSH never continued) belongs to that turn: its prompt joins it, and the turn's rows
+  // are written again, never a row of the turn it landed in.
+  const lateTurn = (data) => {
+    if (!Number.isSafeInteger(data.turn) || data.turn === state.turn) return undefined
+    if (state.acp?.turn === data.turn) return state.acp
+    return (state.earlier ?? []).find(acp => acp.turn === data.turn)
   }
   // A prompt is sent by a turn's first step, the first step after a prompt ended, or a retry.
   const send = () => { state.prompt = { open: false, step: state.step, provider: state.provider, model: state.model } }
@@ -185,6 +199,17 @@ export function foldCalls(events, from = {}) {
       }
       case ACP_USAGE_RECORD: {
         if (event.ignorable !== true) break
+        const late = lateTurn(data)
+        if (late !== undefined) {
+          const id = `${data.runId}#${data.ordinal}`
+          if (late.prompts.some(prompt => prompt.id === id) || (state.acp?.seen ?? []).includes(id)) break
+          if (state.acp) state.acp.seen = [...state.acp.seen, id].slice(-ACP_SEEN)
+          const provider = typeof data.provider === 'string' && data.provider !== '' ? data.provider : late.provider
+          late.count += 1
+          late.prompts.push({ key: `p${late.count}`, id, provider, model: typeof data.model === 'string' && data.model !== '' ? data.model : late.model, time, tokens: recordTokens(data) })
+          for (const row of acpRows(late)) rows.set(row.key, row)
+          break
+        }
         const turn = state.turn ?? state.acp?.turn
         if (!Number.isSafeInteger(turn)) break
         const acp = acpAt(turn, turn === state.turn ? state.step : undefined, time)
@@ -233,6 +258,7 @@ export function foldCalls(events, from = {}) {
           // The parent's turn is not the fork's; its counted prompts stay counted. The fork's next
           // step sends a prompt of its own, on that step's model.
           if (state.acp) state.acp = acpTurn(state.acp, null, 0, 0)
+          state.earlier = []
           state.prompt = { open: true }
         }
         break

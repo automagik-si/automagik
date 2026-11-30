@@ -18,7 +18,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { AgentRun, isStopped, isUnanswered, valuesOf, waited } from './acp.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
-import { PLAN_RECORD, USAGE_RECORD, bindingOf, decide, latestNative, planEventsOf, plansFromLog, writeNative, writeSent } from './continuity.js'
+import { PLAN_RECORD, USAGE_RECORD, bindingOf, decide, latestNative, planEventsOf, plansFromLog, turnNow, writeNative, writeSent } from './continuity.js'
 import { bindingDigest, elicitationAnswer, elicitationQuestions, planNoticeOf, todosOf, usageNoticeOf } from './features.js'
 import { HOME_ENV, VERSION_ENV } from './cli-homes.js'
 import { GENERATION_ENV } from './cli-generations.js'
@@ -2549,8 +2549,14 @@ export class AcpAdapter extends LlmAdapter {
               // Each prompt's usage record, as the prompt settles, once (#2229): what the agent
               // reported, as it reported it, never a DSH usage chunk, since the meter reads these
               // CLIs' own logs (RFC 0018) and would count it twice.
-              onPromptUsage: usage => {
-                try { appendPluginRecord(dshAgent?.session, USAGE_RECORD, { provider: options.provider, runId: run.runId, ...usage }) } catch {}
+              // It goes to the chat the prompt was sent in; when that one is gone (a restored
+              // chat under the same id), to the chat this Session id has now.
+              onPromptUsage: (usage, sink) => {
+                const record = { provider: options.provider, runId: run.runId, ...usage }
+                try { appendPluginRecord(sink ?? dshAgent?.session, USAGE_RECORD, record) } catch {
+                  const now = this.live.get(sessionId)?.session
+                  if (now !== undefined && now !== sink) try { appendPluginRecord(now, USAGE_RECORD, record) } catch {}
+                }
               },
               onUnreadPlan: update => this.warn(`${agent.name} sent a plan this app does not read (${String(update?.plan?.type ?? update?.sessionUpdate).slice(0, 40)}); it is not shown`),
               onPromptSettled: (ordinal, settled) => {
@@ -3326,8 +3332,11 @@ export class AcpAdapter extends LlmAdapter {
       const named = value => (typeof value === 'string' && value !== '' ? value : undefined)
       live.promptModel = substitution === undefined ? options.model
         : named(live.run.option('model')?.currentValue) ?? named(live.run.startModel) ?? DEFAULT_MODEL
-      // The model rides with the prompt to its usage record, written as it settles (acp.js).
-      live.run.promptMeta = typeof live.promptModel === 'string' ? { model: live.promptModel } : {}
+      // The model and the DSH turn that sends the prompt ride with it to its usage record,
+      // written as it settles (acp.js), maybe in a later turn: the record says which.
+      const sentTurn = turnNow(live.session)
+      live.run.promptMeta = { ...(typeof live.promptModel === 'string' ? { model: live.promptModel } : {}), ...(sentTurn === undefined ? {} : { turn: sentTurn }) }
+      live.run.promptSink = live.session
       live.run.prompt(prompt, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })
         skills?.admit({ ...send, messages: rows }, session)

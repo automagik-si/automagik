@@ -683,7 +683,9 @@ export class AgentRun {
     // What the adapter says of this prompt for its usage record (the model it runs on), kept with
     // it whatever the next prompt says.
     const meta = this.promptMeta ?? {}
+    const sink = this.promptSink
     this.promptMeta = undefined
+    this.promptSink = undefined
     const run = this.conn.prompt({ sessionId: this.sessionId, prompt })
     this.prompting = Promise.race([run, this.gone]).then(
       result => {
@@ -696,11 +698,14 @@ export class AgentRun {
         // the key a replay or a reconnect cannot repeat.
         try { this.spec.onPromptSettled?.(ordinal, result?.stopReason !== 'cancelled' || this.cancelled) } catch {}
         const reported = promptUsageOf(result?.usage, this.spec.provider)
-        this.promptUsage = { nativeSessionId, ordinal, ...meta, ...reported, ...(this.context === undefined ? {} : { context: this.context }) }
         // Recorded as it settles, whether or not DSH reads this end (a Stop, a held or archived
         // chat, a mirror DSH never continues): a prompt the agent got, or one it reported counts
-        // for. A bare cancellation the agent answered nothing else to is no sign it got one.
-        if (this.deliveredOrdinal === ordinal || reported.completeness !== 'absent') this.recordUsage(this.promptUsage)
+        // for. A bare cancellation the agent answered nothing else to is no sign it got one, and
+        // has no usage, not even for the chat's notice.
+        if (this.deliveredOrdinal === ordinal || reported.completeness !== 'absent') {
+          this.promptUsage = { nativeSessionId, ordinal, ...meta, ...reported, ...(this.context === undefined ? {} : { context: this.context }) }
+          this.recordUsage(this.promptUsage, sink)
+        }
         return this.endPrompt({ type: 'end', stopReason: result?.stopReason ?? 'end_turn' })
       },
       error => {
@@ -708,7 +713,7 @@ export class AgentRun {
         // An error the agent answered ends its prompt; an exit leaves it unknown (continuity.js).
         try { this.spec.onPromptSettled?.(ordinal, Number.isInteger(error?.code)) } catch {}
         // A prompt the agent got before it failed (or exited) is recorded too, with no counts.
-        if (this.deliveredOrdinal === ordinal) this.recordUsage({ nativeSessionId, ordinal, ...meta, ...promptUsageOf(undefined, this.spec.provider) })
+        if (this.deliveredOrdinal === ordinal) this.recordUsage({ nativeSessionId, ordinal, ...meta, ...promptUsageOf(undefined, this.spec.provider) }, sink)
         return this.endPrompt({
           type: 'error', message: error?.message ?? String(error),
           ...(error?.code === undefined ? {} : { code: error.code }),
@@ -739,8 +744,9 @@ export class AgentRun {
   }
 
   // One usage record per prompt the agent got (#2229), written by the adapter (`onPromptUsage`).
-  recordUsage(usage) {
-    try { this.spec.onPromptUsage?.(usage) } catch {}
+  // `sink` is the chat the prompt was sent in, which may have been replaced since.
+  recordUsage(usage, sink) {
+    try { this.spec.onPromptUsage?.(usage, sink) } catch {}
   }
 
   confirmPromptDelivery() {
@@ -1079,7 +1085,10 @@ export class AgentRun {
         if (this.seeTool(update, observedAt, sessionId) === undefined) return
         break
       case 'tool_call_update': {
-        const tool = this.tools.get(update.toolCallId) ?? this.seeTool(update, observedAt, sessionId)
+        const known = this.tools.get(update.toolCallId)
+        const tool = known ?? this.seeTool(update, observedAt, sessionId)
+        // A call first seen in an update is the agent's answer, as a `tool_call` is.
+        if (known === undefined && tool !== undefined) this.confirmPromptDelivery()
         if (tool !== undefined && !this.changeTool(tool, update, sessionId)) return
         break
       }

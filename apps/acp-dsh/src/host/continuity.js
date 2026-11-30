@@ -56,6 +56,14 @@ function* backwards(session) {
   }
 }
 
+/** The DSH turn this chat is in (its latest turn or step start), or undefined. */
+export function turnNow(session) {
+  for (const event of backwards(session)) {
+    if ((event.type === 'turn/start' || event.type === 'step/start') && Number.isSafeInteger(event.data?.turn)) return event.data.turn
+  }
+  return undefined
+}
+
 /** The last native-session record of `provider` in this chat, or undefined. */
 export function latestNative(session, provider) {
   for (const event of backwards(session)) {

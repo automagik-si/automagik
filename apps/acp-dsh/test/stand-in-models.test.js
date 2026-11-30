@@ -375,3 +375,16 @@ test('an answer that is only a cancellation is no prompt the agent got: it write
   await new Promise(resolve => setTimeout(resolve, 100))
   assert.deepEqual(records(), [])
 })
+
+test('a usage record says which DSH turn sent its prompt; a bare cancellation leaves no usage notice', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.turn, event.data.completeness])
+  const notices = () => h.agent.session.snapshotEvents().filter(event => event.data?.message?.source?.notice === 'usage' || event.data?.source?.notice === 'usage').length
+  h.agent.session.append('turn/start', { turn: 4 })
+  await step(h, [said('usage-demo')], { model: 'fake-small' })
+  assert.deepEqual(records(), [[4, 'complete']])
+  assert.equal(notices(), 1)
+  await step(h, [said('reviewer denies 0')], { model: 'fake-small' })
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(notices(), 1, 'a bare cancellation has no usage to show')
+})
