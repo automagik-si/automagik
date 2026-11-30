@@ -321,4 +321,3 @@ test('a missing stand-in on an agent with no model menu is recorded under the ag
   assert.deepEqual(linesIn(chunks).slice(-1), [LINE])
   assert.deepEqual(h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => event.data.model), ['default'])
 })
-

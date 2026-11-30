@@ -273,4 +273,3 @@ test('a measured zero stays listed when a later prompt of its turn has no counts
   // The attempt (Codex's, unreported) ranks first; the zero Claude Code measured stays listed.
   assert.deepEqual(listRows(document, 'Models'), [['gpt-5', 'Not reported'], ['sonnet', '00%']])
 })
-

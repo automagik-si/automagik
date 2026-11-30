@@ -541,4 +541,3 @@ test('both ledgers give the same view of a turn with an unreported prompt, a mea
     [6, 0, 0, 7, 1, 0, 1], // Claude Code: the attempt (13 tokens) and the measured zero
   ])
 })
-
