@@ -151,8 +151,26 @@ export function install(rt) {
         entry.lastAnswer = { ref, at: event.time ?? Date.now() }
         if (ref === bot.model) delete entry.lastFailure
         if (ref === bot.model && (switchPending(bot) || bot.previousModel === undefined)) {
-          bot.previousModel = ref
-          void rt.save().catch(error => rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error))
+          if (rt.pickingModel?.(botId)) {
+            let shouldSet = false
+            void rt.save({
+              botDraft: () => {
+                const current = rt.botOf(botId)
+                if (!current) throw new Error('Unknown Bot')
+                shouldSet = current.model === ref
+                  ? (switchPending(current) || current.previousModel === undefined)
+                  : current.previousModel === undefined
+                return shouldSet ? { ...current, previousModel: ref } : { ...current }
+              },
+              afterWrite: () => {
+                const current = rt.botOf(botId)
+                if (shouldSet && current) current.previousModel = ref
+              },
+            }).catch(error => rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error))
+          } else {
+            bot.previousModel = ref
+            void rt.save().catch(error => rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error))
+          }
         }
         break
       }

@@ -1750,9 +1750,9 @@ export function install(rt) {
     }
   }
 
-  async function restoreSessions(bot, before, movedSessions) {
+  async function restoreSessions(bot, before, movedSessions, allowFallback = true) {
     if (movedSessions && movedSessions.size > 0) {
-      const parsedFallback = before.model ? splitRef(before.model) : undefined
+      const parsedFallback = allowFallback && before.model ? splitRef(before.model) : undefined
       const fallback = parsedFallback?.provider && parsedFallback?.model
         ? { ...parsedFallback, ...(before.effort === undefined ? {} : { reasoningEffort: before.effort }) }
         : undefined
@@ -1763,7 +1763,8 @@ export function install(rt) {
         const target = prior?.provider && prior?.model ? prior : fallback
         if (!target) continue
         try {
-          await rt.selectSessionModel?.(sessionId, target)
+          await rt.selectSessionModel?.(sessionId, target, undefined,
+            moved?.gen === undefined ? undefined : { expectedGen: moved.gen })
         } catch (error) {
           firstError ??= error
           rt.warn('ds-bot: the model of %s in Session %s was not selected again: %s',
@@ -1773,7 +1774,7 @@ export function install(rt) {
       if (firstError !== undefined) throw firstError
       return
     }
-    if (before.model !== undefined) {
+    if (allowFallback && before.model !== undefined) {
       await rt.applyModel(bot, { force: true })
     }
   }
@@ -1866,9 +1867,15 @@ export function install(rt) {
       let preview
       let committed = false
       const commit = (meta) => {
-        if (committed) return
+        if (committed) return false
+        if (meta !== undefined && modelWriteOf(bot.id) !== modelWriteBefore) {
+          committed = true
+          switchState.modelWriteToken = modelWriteBefore
+          return false
+        }
         committed = true
         choose(bot, true, meta)
+        return true
       }
       const checkSelection = () => {
         checkSolverChange()
@@ -1897,8 +1904,21 @@ export function install(rt) {
           },
         })
         if (deferCommit && !committed) {
-          checkSelection()
-          commit()
+          let draftedPrevious
+          await rt.save({
+            required: true,
+            beforeWrite: () => {
+              checkSelection()
+              if (rt.botOf(bot.id) !== bot || bot.shellHeld !== undefined) throw refusal('The Bot changed during model selection.')
+            },
+            botDraft: () => {
+              const draft = { ...bot }
+              choose(draft, false)
+              draftedPrevious = draft.previousModel
+              return draft
+            },
+            afterWrite: () => commit({ draftedPrevious }),
+          })
         }
       } catch (error) {
         const expectedToken = committed ? switchState.modelWriteToken : modelWriteBefore
@@ -1909,14 +1929,14 @@ export function install(rt) {
           restoreToken = bumpModelWrite(bot.id)
           switchState.restoreBlocked?.(bot)
         }
-        if (sessionChanged && ownsWrite) {
+        if (sessionChanged) {
           try {
-            await restoreSessions(bot, before, switchState.movedSessions)
+            await restoreSessions(bot, before, switchState.movedSessions, ownsWrite)
           } catch (restoreError) {
             rt.warn('ds-bot: the model of %s was not selected again: %s',
               bot.name, restoreError?.message ?? restoreError)
           }
-          if (committed && modelWriteOf(bot.id) === restoreToken) putModelFields(bot, before)
+          if (committed && ownsWrite && modelWriteOf(bot.id) === restoreToken) putModelFields(bot, before)
         }
         if (committed && ownsWrite && modelWriteOf(bot.id) === restoreToken) await rt.save().catch(() => {})
         rt.warn('ds-bot: the model of %s was not changed: %s', bot.name, error?.message ?? error)

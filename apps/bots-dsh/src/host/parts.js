@@ -4506,9 +4506,15 @@ export function install(rt) {
       putRoute(preview, false)
       const movedSessions = new Map()
       const commit = (meta) => {
-        if (committedByApply) return
+        if (committedByApply) return false
+        if (meta !== undefined && modelWriteBefore !== undefined && rt.modelWriteOf?.(bot.id) !== modelWriteBefore) {
+          committedByApply = true
+          myModelWriteToken = modelWriteBefore
+          return false
+        }
         committedByApply = true
         myModelWriteToken = putRoute(bot, true, meta)
+        return true
       }
       try {
         await rt.applyModel(bot, {
@@ -4544,8 +4550,8 @@ export function install(rt) {
           restore()
           restoreToken = rt.bumpModelWrite?.(bot.id)
         }
-        if (movedSessions.size > 0 && ownsWrite) {
-          const parsedFallback = priorFields.model ? splitRef(priorFields.model) : undefined
+        if (movedSessions.size > 0) {
+          const parsedFallback = ownsWrite && priorFields.model ? splitRef(priorFields.model) : undefined
           const fallback = parsedFallback?.provider && parsedFallback?.model
             ? { ...parsedFallback, ...(priorFields.effort === undefined ? {} : { reasoningEffort: priorFields.effort }) }
             : undefined
@@ -4553,9 +4559,12 @@ export function install(rt) {
             if (moved?.gen !== undefined && rt.sessionSelectGenOf?.(movedId) !== moved.gen) continue
             const prior = moved?.prior
             const priorRoute = prior?.provider && prior?.model ? prior : fallback
-            if (priorRoute) await rt.selectSessionModel?.(movedId, priorRoute).catch(() => {})
+            if (priorRoute) {
+              await rt.selectSessionModel?.(movedId, priorRoute, undefined,
+                moved?.gen === undefined ? undefined : { expectedGen: moved.gen }).catch(() => {})
+            }
           }
-          if (committedByApply && rt.modelWriteOf?.(bot.id) === restoreToken) {
+          if (committedByApply && ownsWrite && rt.modelWriteOf?.(bot.id) === restoreToken) {
             restore()
             await rt.save().catch(() => {})
           }

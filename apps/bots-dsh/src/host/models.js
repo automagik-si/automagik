@@ -829,13 +829,14 @@ export function install(rt) {
       return [selected?.provider, selected?.model]
     })
     const run = selecting.then(async () => {
+      if (guard?.expectedGen !== undefined && sessionSelectGenOf(sessionId) !== guard.expectedGen) return undefined
       pocket?.check()
       guard?.check?.()
       rt.assertShellChoice?.(sessionId)
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
       let prior
-      if (guard !== undefined) {
+      if (typeof guard?.selected === 'function') {
         let agents
         try { agents = ctx.get?.('agents') } catch {}
         if (agents === undefined) {
@@ -1021,8 +1022,7 @@ export function install(rt) {
           return draft
         },
         afterWrite: () => {
-          commit({ draftedPrevious })
-          applyApplied?.(bot)
+          if (commit({ draftedPrevious }) !== false) applyApplied?.(bot)
         },
       })
     }

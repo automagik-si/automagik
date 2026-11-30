@@ -1140,4 +1140,100 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       rt.dropCatalog?.()
     }
   })
+
+  await t.test('(e4) overlapping chief switches restore rejected Session via expectedGen and afterWrite never clobbers concurrent owner commit', async () => {
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    await rt.save()
+    const origListModels = ctx.llm.listModels
+    const origSelect = ctx.sessionController.selectModel
+    const origSave = rt.save
+    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
+    rt.dropCatalog?.()
+
+    // Part 1: Chief Call 1 (v4) pauses in commitSave; Chief Call 2 (v5) moves Session c to v5,
+    // then Call 1 finishes commitSave (bumping modelWrite) -> Call 2 fails at commitSave and MUST
+    // restore Session c back to Call 1's v4 instead of leaving it stranded on rejected v5.
+    let call1InSave
+    const call1AtSave = new Promise(resolve => { call1InSave = resolve })
+    let releaseCall1Save
+    const call1Gate = new Promise(resolve => { releaseCall1Save = resolve })
+    let call2InSave
+    const call2AtSave = new Promise(resolve => { call2InSave = resolve })
+    let releaseCall2Save
+    const call2Gate = new Promise(resolve => { releaseCall2Save = resolve })
+    let saveDraftCount = 0
+    const selectedModels = []
+    ctx.sessionController.selectModel = async (opts) => {
+      selectedModels.push(`${opts.provider}/${opts.model}`)
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    rt.save = async (opts) => {
+      if (opts?.beforeWrite && opts?.botDraft) {
+        saveDraftCount += 1
+        if (saveDraftCount === 1) {
+          call1InSave()
+          await call1Gate
+        } else if (saveDraftCount === 2) {
+          call2InSave()
+          await call2Gate
+        }
+      }
+      return origSave(opts)
+    }
+    try {
+      const p1 = rt.updateBot('c', { model: 'deepseek/v4' }, 'a')
+      await call1AtSave
+      const p2 = rt.updateBot('c', { model: 'deepseek/v5' }, 'a')
+      await call2AtSave
+      releaseCall1Save()
+      await p1
+      releaseCall2Save()
+      await assert.rejects(p2, /changed during model selection/)
+      assert.equal(gamma.model, 'deepseek/v4')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v4')
+      // Call 2 moved c -> v5, then rolled c back to Call 1's v4!
+      assert.deepEqual(selectedModels, ['deepseek/v4', 'deepseek/v5', 'deepseek/v4'])
+    } finally {
+      rt.save = origSave
+      ctx.sessionController.selectModel = origSelect
+    }
+
+    // Part 2: Owner commits deepseek/v5 between Chief's disk write and afterWrite -> Chief's
+    // afterWrite sees superseded modelWriteOf and does NOT clobber live bot.model = deepseek/v5.
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    await rt.save()
+    let intercepted = false
+    let ownerDone
+    rt.save = async (opts) => {
+      if (!intercepted && opts?.beforeWrite && opts?.botDraft && opts?.afterWrite) {
+        intercepted = true
+        const origAfter = opts.afterWrite
+        return origSave({
+          ...opts,
+          afterWrite: () => {
+            // Simulate owner committing deepseek/v5 during syncDirectory right before afterWrite.
+            gamma.model = 'deepseek/v5'
+            gamma.appliedModel = 'deepseek/v5'
+            rt.bumpModelWrite('c')
+            origAfter()
+          },
+        })
+      }
+      return origSave(opts)
+    }
+    try {
+      await rt.updateBot('c', { model: 'deepseek/v4' }, 'a')
+      assert.equal(gamma.model, 'deepseek/v5')
+      assert.equal(gamma.appliedModel, 'deepseek/v5')
+      void ownerDone
+    } finally {
+      rt.save = origSave
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+  })
 })
