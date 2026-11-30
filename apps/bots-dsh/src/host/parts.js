@@ -4474,9 +4474,11 @@ export function install(rt) {
       else if (effortId !== undefined) targetBot.effort = effortId
       // A route change to a model that uses DSH's tools lifts a load-time shell hold.
       if (targetBot.shellHeld !== undefined && (targetBot.shell === true || !commandCapableAgent(target))) delete targetBot.shellHeld
-      if (noteChoice) rt.bumpModelWrite?.(targetBot.id)
+      return noteChoice ? rt.bumpModelWrite?.(targetBot.id) : undefined
     }
     let committedByApply = false
+    let myModelWriteToken
+    const modelWriteBefore = rt.modelWriteOf?.(bot.id)
     const takeRoute = async () => {
       if (!checkActor) {
         putRoute()
@@ -4496,7 +4498,7 @@ export function install(rt) {
       const commit = () => {
         if (committedByApply) return
         committedByApply = true
-        putRoute(bot, true)
+        myModelWriteToken = putRoute(bot, true)
       }
       try {
         await rt.applyModel(bot, {
@@ -4523,8 +4525,14 @@ export function install(rt) {
           })
         }
       } catch (error) {
-        if (committedByApply) restore()
-        if (movedSessions.size > 0) {
+        const expectedToken = committedByApply ? myModelWriteToken : modelWriteBefore
+        const ownsWrite = expectedToken === undefined || rt.modelWriteOf?.(bot.id) === expectedToken
+        let restoreToken
+        if (committedByApply && ownsWrite) {
+          restore()
+          restoreToken = rt.bumpModelWrite?.(bot.id)
+        }
+        if (movedSessions.size > 0 && ownsWrite) {
           const parsedFallback = priorFields.model ? splitRef(priorFields.model) : undefined
           const fallback = parsedFallback?.provider && parsedFallback?.model
             ? { ...parsedFallback, ...(priorFields.effort === undefined ? {} : { reasoningEffort: priorFields.effort }) }
@@ -4533,11 +4541,11 @@ export function install(rt) {
             const priorRoute = prior?.provider && prior?.model ? prior : fallback
             if (priorRoute) await rt.selectSessionModel?.(movedId, priorRoute).catch(() => {})
           }
-          if (committedByApply) {
+          if (committedByApply && rt.modelWriteOf?.(bot.id) === restoreToken) {
             restore()
             await rt.save().catch(() => {})
           }
-        } else if (committedByApply) {
+        } else if (committedByApply && ownsWrite && rt.modelWriteOf?.(bot.id) === restoreToken) {
           await rt.save().catch(() => {})
         }
         note('rolled back', 'in-place selection failed')

@@ -802,58 +802,53 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
     }
   })
 
-  await t.test('(e) overlapping chief renames reaching followMemberNames before handoff both refuse cleanly', async () => {
+  await t.test('(e) overlapping chief renames before handoff both refuse cleanly without leaking bot or room names', async () => {
     await rt.setChief('a')
     gamma.name = 'Gamma'
     const autoBefore = rt.autoRoomName(['a', 'c'])
     rt.state.rooms.rAuto = { id: 'rAuto', sessionId: 'rAuto', name: autoBefore, named: false, members: ['a', 'c'], admin: 'a', mode: 'all', seq: 0, log: [] }
     await rt.save()
     const origRename = ctx.sessionTitle.rename
-    let firstRoomRenameStarted
-    let releaseFirstRoomRename
-    let secondRoomRenameStarted
-    let releaseSecondRoomRename
-    const firstRoomGate = new Promise(resolve => { firstRoomRenameStarted = resolve })
-    const releaseFirst = new Promise(resolve => { releaseFirstRoomRename = resolve })
-    const secondRoomGate = new Promise(resolve => { secondRoomRenameStarted = resolve })
-    const releaseSecond = new Promise(resolve => { releaseSecondRoomRename = resolve })
-    let roomRenameCount = 0
+    let firstRenameStarted
+    let releaseFirstRename
+    const firstGate = new Promise(resolve => { firstRenameStarted = resolve })
+    const releaseFirst = new Promise(resolve => { releaseFirstRename = resolve })
+    let sawFirstRename = false
+    const seenTitles = []
     ctx.sessionTitle.rename = async (session, title) => {
-      if (session.id === 'rAuto' && rt.chiefOf() === 'a') {
-        roomRenameCount += 1
-        if (roomRenameCount === 1) {
-          firstRoomRenameStarted()
-          await releaseFirst
-        } else if (roomRenameCount === 2) {
-          secondRoomRenameStarted()
-          await releaseSecond
-        }
+      seenTitles.push(`${session.id}:${title}`)
+      if (session.id === 'c' && !sawFirstRename) {
+        sawFirstRename = true
+        firstRenameStarted()
+        await releaseFirst
       }
       return origRename.call(ctx.sessionTitle, session, title)
     }
     try {
       const p1 = rt.updateBot('c', { name: 'Rename1' }, 'a')
-      await firstRoomGate
-      // Start overlapping second rename while first rename is yielded inside followMemberNames.
+      await firstGate
+      // Live bot.name and room name must remain untouched before final commit.
+      assert.equal(gamma.name, 'Gamma')
+      assert.equal(rt.roomOf('rAuto').name, autoBefore)
+      // Start overlapping second rename while first rename is yielded inside sessionTitle.rename.
       const p2 = rt.updateBot('c', { name: 'Rename2' }, 'a')
-      // Wait briefly: on buggy code p2 enters followMemberNames; on fixed code p2 stays queued behind p1.
-      await Promise.race([secondRoomGate, new Promise(resolve => setTimeout(resolve, 25))])
+      await new Promise(resolve => setTimeout(resolve, 25))
       await rt.setChief('b')
-      releaseFirstRoomRename()
-      releaseSecondRoomRename()
+      releaseFirstRename()
       await assert.rejects(p1, /chief of staff can change another Bot/)
       await assert.rejects(p2, /chief of staff can change another Bot/)
       assert.equal(gamma.name, 'Gamma')
       assert.equal(f.saved().bots.c.name, 'Gamma')
       assert.equal(rt.roomOf('rAuto').name, autoBefore)
       assert.equal(f.saved().rooms.rAuto.name, autoBefore)
+      assert.deepEqual(seenTitles, ['c:Rename1', 'c:Gamma'])
     } finally {
       ctx.sessionTitle.rename = origRename
       delete rt.state.rooms.rAuto
     }
   })
 
-  await t.test('(c2) credential repair via unblockBots while block is temporarily cleared does not resurrect stale block', async () => {
+  await t.test('(c2) credential repair via unblockBots clears only matching pending block without invalidating unrelated switch', async () => {
     await rt.setChief('a')
     gamma.model = 'deepseek/v3'
     gamma.appliedModel = 'deepseek/v3'
@@ -881,26 +876,56 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       ctx.sessionTitle.rename = origRename
       rt.keyRefs = origKeyRefs
     }
+
+    // Verify a matching unblockBots call on a superseded switch does NOT invalidate an unrelated QUOTA block.
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    const quotaBlock = { code: 'QUOTA', provider: 'deepseek', at: 2 }
+    gamma.blocked = quotaBlock
+    await rt.save()
+    rt.keyRefs = () => new Map([['deepseek', 'deepseek-key']])
+    ctx.sessionTitle.rename = async (_session, title) => {
+      if (title === 'Gamma Quota Preserved' && rt.chiefOf() === 'a') {
+        rt.unblockBots({ ref: 'deepseek-key' })
+        await rt.setChief('b')
+      }
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'deepseek/v4', name: 'Gamma Quota Preserved' }, 'a'),
+        /chief of staff can change another Bot/,
+      )
+      assert.deepEqual(gamma.blocked, quotaBlock)
+      assert.deepEqual(f.saved().bots.c.blocked, quotaBlock)
+    } finally {
+      ctx.sessionTitle.rename = origRename
+      rt.keyRefs = origKeyRefs
+    }
   })
 
-  await t.test('(e1) chief update queued behind an in-flight setChief refuses at final writer-side save', async () => {
+  await t.test('(e1) chief update queued behind an in-flight setChief never leaks name to handoff snapshot and refuses at final save', async () => {
     await rt.setChief('a')
     gamma.name = 'Gamma'
     gamma.role = 'Dev'
     await rt.save()
     const origSave = rt.save
     let sawFirstSave = false
-    // Queue a real chief handoff ahead of updateBot's final save on the store writer queue.
     let releaseHandoff
     const handoffGate = new Promise(resolve => { releaseHandoff = resolve })
     const origSaveCopy = rt.saveCopy
     let handoffStarted
     const handoffReady = new Promise(resolve => { handoffStarted = resolve })
+    let handoffSnapshotName
     rt.saveCopy = async (change, opts) => {
       if (!sawFirstSave) {
         sawFirstSave = true
         handoffStarted()
         await handoffGate
+        return origSaveCopy((copy) => {
+          change(copy)
+          handoffSnapshotName = copy.bots.c.name
+        }, opts)
       }
       return origSaveCopy(change, opts)
     }
@@ -910,7 +935,6 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       if (opts?.beforeWrite && opts?.botDraft) {
         updateEnteredSave()
         await handoffReady
-        // Wait for the in-flight setChief to complete on the writer queue before running beforeWrite.
         await handoffDone
       }
       return origSave(opts)
@@ -921,8 +945,13 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       await handoffReady
       const pUpdate = rt.updateBot('c', { name: 'StaleQueued', role: 'StaleRole' }, 'a')
       await updateAtSave
+      // Even while updateBot is waiting at final save, live bot.name is still 'Gamma',
+      // so setChief's snapshot must NEVER observe or persist 'StaleQueued'.
+      assert.equal(gamma.name, 'Gamma')
       releaseHandoff()
       await handoffDone
+      assert.equal(handoffSnapshotName, 'Gamma')
+      assert.equal(f.saved().bots.c.name, 'Gamma')
       await assert.rejects(pUpdate, /chief of staff can change another Bot/)
       assert.equal(rt.chiefOf(), 'b')
       assert.equal(gamma.name, 'Gamma')
@@ -935,7 +964,7 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
     }
   })
 
-  await t.test('(e2) refused model-plus-rename does not overwrite a newer owner model pick', async () => {
+  await t.test('(e2) refused model-plus-rename and uncommitted guarded model save do not overwrite a newer owner model pick', async () => {
     await rt.setChief('a')
     gamma.name = 'Gamma'
     gamma.model = 'deepseek/v3'
@@ -970,8 +999,44 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       // Rollback must NOT re-select deepseek/v3 over the owner's deepseek/v5.
       assert.deepEqual(selectedModels, ['deepseek/v4', 'deepseek/v5'])
     } finally {
-      ctx.llm.listModels = origListModels
       ctx.sessionTitle.rename = origRename
+      ctx.sessionController.selectModel = origSelect
+    }
+
+    // Uncommitted (!committed) guarded chief switch waiting on commitSave while owner picks deepseek/v5
+    // and chief changes -> refusal must NOT re-select deepseek/v3 over the owner's deepseek/v5.
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    await rt.save()
+    selectedModels.length = 0
+    const origSave = rt.save
+    let interceptedDraft = false
+    ctx.sessionController.selectModel = async (opts) => {
+      selectedModels.push(`${opts.provider}/${opts.model}`)
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    rt.save = async (opts) => {
+      if (!interceptedDraft && opts?.beforeWrite && opts?.botDraft) {
+        interceptedDraft = true
+        // Owner commits deepseek/v5 and transfers chief before chief's guarded commitSave executes.
+        rt.save = origSave
+        await rt.updateBot('c', { model: 'deepseek/v5' })
+        await rt.setChief('b')
+      }
+      return origSave(opts)
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'deepseek/v4' }, 'a'),
+        /chief of staff can change another Bot/,
+      )
+      assert.equal(gamma.model, 'deepseek/v5')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v5')
+      assert.deepEqual(selectedModels, ['deepseek/v4', 'deepseek/v5'])
+    } finally {
+      rt.save = origSave
+      ctx.llm.listModels = origListModels
       ctx.sessionController.selectModel = origSelect
       rt.dropCatalog?.()
     }

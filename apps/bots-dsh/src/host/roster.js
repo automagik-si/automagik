@@ -1459,9 +1459,11 @@ export function install(rt) {
               renamedSession = session
             }
             assertActor()
-            bot.name = nextName
-            wroteName = true
-            await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))
+            if (actorId === undefined) {
+              bot.name = nextName
+              wroteName = true
+              await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))
+            }
           }
           // A model apply or Session rename can yield before the Solver method is written.
           assertActor()
@@ -1480,6 +1482,10 @@ export function install(rt) {
               checkHeldChoice()
               assertActor()
               if (rt.botOf(id) !== bot) throw refusal('Unknown Bot')
+              if (nextName !== undefined && nextName !== bot.name) {
+                const conflict = nameRefusal(bot, nextName)
+                if (conflict) throw refusal(conflict)
+              }
               if (role !== undefined || instructions !== undefined) checkSolverChange()
             }
             await rt.save({
@@ -1488,6 +1494,7 @@ export function install(rt) {
               beforeWrite: checkFinalCommit,
               botDraft: () => {
                 const draft = { ...bot }
+                if (nextName !== undefined) draft.name = nextName
                 applyActorTailFields(draft)
                 if (modelEntry === undefined && !draft.permissionAuto && draft.permissionRev === revBefore
                   && (markOf(draft.model) !== markBefore || (clearsAuto && deferEmptyRev))) {
@@ -1496,12 +1503,24 @@ export function install(rt) {
                 return draft
               },
               afterWrite: () => {
+                if (nextName !== undefined) {
+                  bot.name = nextName
+                  wroteName = true
+                }
                 moved = moving && workDir !== bot.workDir
                 applyActorTailFields(bot)
                 if (moving) rt.dropGrantsForBot?.(bot.id)
                 if (modelEntry === undefined) advanceModelRev()
               },
             })
+            if (nextName !== undefined) {
+              const memberRooms = Object.values(state.rooms).filter(room => room.members.includes(id))
+              const beforeRoomNames = memberRooms.map(room => room.name)
+              await followMemberNames(memberRooms)
+              if (memberRooms.some((room, index) => room.name !== beforeRoomNames[index])) {
+                await rt.save().catch(failure => rt.warn('ds-bot: unnamed group titles after renaming %s were not saved: %s', bot.name, failure?.message ?? failure))
+              }
+            }
           } else {
             if (role !== undefined) bot.role = role
             if (instructions !== undefined) bot.instructions = instructions
@@ -1698,11 +1717,12 @@ export function install(rt) {
   const notifyUnblockBots = (fixes) => {
     for (const entry of pendingClearedBlocks) {
       if (entry.switchState.clearedBlocked !== undefined && fixes(entry.switchState.clearedBlocked)) {
-        bumpBlockedWrite(entry.botId)
+        entry.switchState.clearedBlocked = undefined
       }
     }
   }
   const modelWrites = new Map()
+  const modelWriteOf = botId => modelWrites.get(botId) ?? 0
   const bumpModelWrite = (botId) => {
     const next = (modelWrites.get(botId) ?? 0) + 1
     modelWrites.set(botId, next)
@@ -1766,22 +1786,22 @@ export function install(rt) {
       putModelFields(bot, before)
       const restoreToken = bumpModelWrite(bot.id)
       restoreBlocked?.(bot)
-      let savedByApply = false
       try {
-        savedByApply = await restoreSessions(bot, before, movedSessions)
+        await restoreSessions(bot, before, movedSessions)
       } catch (error) {
         rt.warn('ds-bot: the model of %s was not selected again: %s',
           bot.name, error?.message ?? error)
       }
       if (modelWrites.get(bot.id) !== restoreToken) return
       putModelFields(bot, before)
-      if (!savedByApply) await rt.save().catch(() => {})
+      await rt.save().catch(() => {})
     })
   }
 
   async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, movedSessions: new Map() }) {
     const before = modelFields(bot)
     const blockedBefore = bot.blocked
+    const modelWriteBefore = modelWriteOf(bot.id)
     const choose = (target = bot, note = true) => {
       if (patch.model !== undefined) {
         rt.noteModelChoice?.(target, modelRef ?? undefined, { dryRun: !note })
@@ -1871,24 +1891,24 @@ export function install(rt) {
           commit()
         }
       } catch (error) {
-        const ownsWrite = !committed || switchState.modelWriteToken === undefined || modelWrites.get(bot.id) === switchState.modelWriteToken
+        const expectedToken = committed ? switchState.modelWriteToken : modelWriteBefore
+        const ownsWrite = expectedToken === undefined || modelWriteOf(bot.id) === expectedToken
         let restoreToken
         if (committed && ownsWrite) {
           putModelFields(bot, before)
           restoreToken = bumpModelWrite(bot.id)
           switchState.restoreBlocked?.(bot)
         }
-        let savedByApply = false
         if (sessionChanged && ownsWrite) {
           try {
-            savedByApply = await restoreSessions(bot, before, switchState.movedSessions)
+            await restoreSessions(bot, before, switchState.movedSessions)
           } catch (restoreError) {
             rt.warn('ds-bot: the model of %s was not selected again: %s',
               bot.name, restoreError?.message ?? restoreError)
           }
-          if (committed && modelWrites.get(bot.id) === restoreToken) putModelFields(bot, before)
+          if (committed && modelWriteOf(bot.id) === restoreToken) putModelFields(bot, before)
         }
-        if (committed && ownsWrite && modelWrites.get(bot.id) === restoreToken && !savedByApply) await rt.save().catch(() => {})
+        if (committed && ownsWrite && modelWriteOf(bot.id) === restoreToken) await rt.save().catch(() => {})
         rt.warn('ds-bot: the model of %s was not changed: %s', bot.name, error?.message ?? error)
         if (typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
         const wanted = patch.model !== undefined ? modelRef ?? 'no model'
@@ -2783,7 +2803,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    pickingModel: id => picking.has(id), settlingModel: id => settling.get(id) ?? 0, whilePicking, withModelChange, withLookHold, bumpBlockedWrite, notifyUnblockBots, bumpModelWrite,
+    pickingModel: id => picking.has(id), settlingModel: id => settling.get(id) ?? 0, whilePicking, withModelChange, withLookHold, bumpBlockedWrite, notifyUnblockBots, bumpModelWrite, modelWriteOf,
     botNameRefusal: (id, name) => {
       const bot = rt.botOf(id)
       return bot === undefined ? 'Unknown Bot' : nameRefusal(bot, String(name).trim().slice(0, 40))
