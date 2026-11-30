@@ -151,8 +151,9 @@ export function install(rt) {
         if (ref === undefined) break
         const entry = stateOf(botId)
         entry.lastAnswer = { ref, at: event.time ?? Date.now() }
-        if (ref === bot.model) delete entry.lastFailure
-        if (ref === bot.model && (switchPending(bot) || bot.previousModel === undefined)) {
+        const committed = rt.optimisticModelOf?.(botId, bot) ?? bot
+        if (ref === committed.model) delete entry.lastFailure
+        if (ref === committed.model && (switchPending(committed) || committed.previousModel === undefined)) {
           if (rt.pickingModel?.(botId)) {
             let beforePrevious
             let drafted = false

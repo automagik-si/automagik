@@ -4503,7 +4503,11 @@ export function install(rt) {
             return
           }
           if (!opt?.wasConfirmed()) {
-            confirmedBefore = { ...(opt?.baseline() ?? priorFields) }
+            const base = opt?.baseline() ?? priorFields
+            confirmedBefore = { ...base }
+            if (base.model !== undefined && bot.model !== base.model && rt.answeredModelOf?.(bot.id) === base.model) {
+              bot.previousModel = base.model
+            }
             const shared = opt?.movedSessions()
             if (shared && shared.size > 0) confirmedMoved = new Map(shared)
           }
@@ -4555,7 +4559,8 @@ export function install(rt) {
           } else if (leftover !== undefined) {
             await restoreMoved(leftover.before, leftover.movedSessions)
           }
-          if (ownsWrite && opt?.wasConfirmed() && rt.modelWriteOf?.(bot.id) === restoreToken) {
+          const answeredChanged = bot.previousModel !== rollbackFields.previousModel
+          if (ownsWrite && (opt?.wasConfirmed() || answeredChanged) && rt.modelWriteOf?.(bot.id) === restoreToken) {
             await rt.save().catch(() => {})
           }
           note('rolled back', 'in-place selection failed')

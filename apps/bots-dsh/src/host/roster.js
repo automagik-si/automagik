@@ -971,6 +971,7 @@ export function install(rt) {
     if (Object.hasOwn(patch, 'people')) throw refusal('Only the user can choose who may talk to ' + (rt.botOf(id)?.name ?? 'this Bot'))
     const speed = patch.speed !== undefined
     const effortOnly = patch.effort !== undefined && patch.model === undefined
+    const hasCompanion = Object.keys(patch).some(key => key !== 'id' && key !== 'model' && key !== 'effort' && patch[key] !== undefined)
     const model = patch.model !== undefined || patch.effort !== undefined || speed
     const speedModel = speed && patch.model === undefined ? rt.botOf(id)?.model : undefined
     // Either half can complete a written Solver setup. Removing a setup does not
@@ -987,7 +988,7 @@ export function install(rt) {
       return updateBotRecord(id, patch, actorId, fromSessionId, { ...options, checkedAvatar })
     }
     const run = identity ? () => withLookHold(id, () => record(checkUpdateLook(id, patch, actorId))) : () => record()
-    return model || setup ? withModelChange(id, run, speed || effortOnly || setup || options?.admit !== undefined || actorId !== undefined) : run()
+    return model || setup ? withModelChange(id, run, speed || effortOnly || hasCompanion || setup || options?.admit !== undefined || actorId !== undefined) : run()
   }
 
   function submittedDenials(bot, value) {
@@ -1766,6 +1767,7 @@ export function install(rt) {
     if (entry === undefined) return undefined
     const copy = { ...bot }
     putModelFields(copy, entry.before)
+    if (bot.previousModel === copy.model) copy.previousModel = bot.previousModel
     if (Object.hasOwn(entry.before, 'shellHeld')) {
       if (entry.before.shellHeld === undefined) delete copy.shellHeld
       else copy.shellHeld = entry.before.shellHeld
@@ -2050,7 +2052,11 @@ export function install(rt) {
           return
         }
         if (!opt.wasConfirmed()) {
-          switchState.modelBefore = { ...opt.baseline() }
+          const base = opt.baseline()
+          switchState.modelBefore = { ...base }
+          if (base.model !== undefined && bot.model !== base.model && rt.answeredModelOf?.(bot.id) === base.model) {
+            bot.previousModel = base.model
+          }
           const shared = opt.movedSessions()
           if (shared && shared.size > 0) {
             confirmedMoved = new Map(shared)
@@ -2131,7 +2137,8 @@ export function install(rt) {
           }
           if (committed && ownsWrite && modelWriteOf(bot.id) === restoreToken) restoreModelFields(bot, rollbackBefore)
         }
-        if (committed && (deferCommit || sessionChanged || opt?.wasConfirmed()) && ownsWrite && modelWriteOf(bot.id) === restoreToken) await rt.save().catch(() => {})
+        const answeredChanged = bot.previousModel !== rollbackBefore.previousModel
+        if (committed && (deferCommit || sessionChanged || opt?.wasConfirmed() || answeredChanged) && ownsWrite && modelWriteOf(bot.id) === restoreToken) await rt.save().catch(() => {})
         rt.warn('ds-bot: the model of %s was not changed: %s', bot.name, error?.message ?? error)
         if (typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
         const wanted = patch.model !== undefined ? modelRef ?? 'no model'
