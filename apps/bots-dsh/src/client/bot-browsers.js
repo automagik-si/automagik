@@ -101,11 +101,14 @@ function parseIpv6Groups(raw) {
   return full.map(g => parseInt(g, 16))
 }
 const isMetadataIpv4 = (a, b, c, d) => (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200)
-// AWS IMDSv6 sits at fd00:ec2::254. Do not block all fc00::/7 or fe80::/10,
-// which breaks Tailscale (fd7a:115c:a1e0::/48) and IPv6 private/mDNS LANs.
-const isMetadataIpv6 = groups =>
-  groups[0] === 0xfd00 && groups[1] === 0x0ec2 && groups[2] === 0 && groups[3] === 0
-  && groups[4] === 0 && groups[5] === 0 && groups[6] === 0 && groups[7] === 0x0254
+// Cloud IPv6 metadata endpoints: AWS IMDSv6 (fd00:ec2::254) and GCP (fd20:ce::254).
+// Do not block all fc00::/7 or fe80::/10, which breaks Tailscale (fd7a:115c:a1e0::/48)
+// and IPv6 private/mDNS LANs.
+const METADATA_IPV6 = [
+  [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254],
+  [0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254],
+]
+const isMetadataIpv6 = groups => METADATA_IPV6.some(target => target.every((value, index) => groups[index] === value))
 const WILDCARD_DNS_SUFFIX = /\.(?:nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me)$/
 function isWildcardMetadataDomain(host) {
   if (!WILDCARD_DNS_SUFFIX.test(host)) return false

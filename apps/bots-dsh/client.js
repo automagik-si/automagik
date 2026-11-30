@@ -46670,7 +46670,11 @@ function parseIpv6Groups(raw) {
   return full2.map((g) => parseInt(g, 16));
 }
 var isMetadataIpv4 = (a, b, c, d) => a === 169 && b === 254 || a === 100 && b === 100 && c === 100 && d === 200;
-var isMetadataIpv6 = (groups) => groups[0] === 64768 && groups[1] === 3778 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0 && groups[6] === 0 && groups[7] === 596;
+var METADATA_IPV6 = [
+  [64768, 3778, 0, 0, 0, 0, 0, 596],
+  [64800, 206, 0, 0, 0, 0, 0, 596]
+];
+var isMetadataIpv6 = (groups) => METADATA_IPV6.some((target) => target.every((value, index) => groups[index] === value));
 var WILDCARD_DNS_SUFFIX = /\.(?:nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me)$/;
 function isWildcardMetadataDomain(host) {
   if (!WILDCARD_DNS_SUFFIX.test(host)) return false;

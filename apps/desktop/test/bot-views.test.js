@@ -16,6 +16,9 @@ test('allowedNavigation and requestAllowed block normalized cloud-metadata SSRF 
     'http://[::ffff:100.100.100.200]/latest/',
     'http://[fd00:ec2::254]/latest/meta-data/',
     'http://[fd00:0ec2:0:0:0:0:0:0254]/latest/meta-data/',
+    'http://[fd20:ce::254]/',
+    'http://[fd20:ce::254]/computeMetadata/v1/',
+    'http://[fd20:00ce:0:0:0:0:0:0254]/computeMetadata/v1/',
     'http://metadata.google.internal/computeMetadata/v1/',
     'http://metadata.google.internal./computeMetadata/v1/',
     'http://metadata.goog/computeMetadata/v1/',
@@ -86,6 +89,7 @@ test('BotViews webRequest.onBeforeRequest, navigate, and will-frame-navigate enf
     ['printer.local', [{ address: 'fe80::1', family: 6 }]],
     ['metadata-alias.example', [{ address: '169.254.169.254', family: 4 }]],
     ['metadata-v6.example', [{ address: 'fd00:ec2::254', family: 6 }]],
+    ['metadata-gcp-v6.example', [{ address: 'fd20:ce::254', family: 6 }]],
     ['metadata-ali.example', [{ address: '100.100.100.200', family: 4 }]],
     ['dsh-alias.example', [{ address: '127.0.0.1', family: 4 }]],
     ['169.254.169.254.nip.io', [{ address: '169.254.169.254', family: 4 }]],
@@ -111,6 +115,8 @@ test('BotViews webRequest.onBeforeRequest, navigate, and will-frame-navigate enf
   assert.deepEqual(await checkBefore('http://metadata-alias.example/latest/meta-data/'), { cancel: true })
   assert.deepEqual(await checkBefore('http://metadata-v6.example/latest/meta-data/'), { cancel: true })
   assert.deepEqual(await checkBefore('http://[fd00:ec2::254]/latest/meta-data/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://metadata-gcp-v6.example/computeMetadata/v1/'), { cancel: true })
+  assert.deepEqual(await checkBefore('http://[fd20:ce::254]/computeMetadata/v1/'), { cancel: true })
   assert.deepEqual(await checkBefore('http://metadata-ali.example/latest/'), { cancel: true })
   assert.deepEqual(await checkBefore('http://dsh-alias.example:5140/api'), { cancel: true })
   assert.deepEqual(await checkBefore('http://unresolvable.invalid/'), { cancel: true })
@@ -127,6 +133,8 @@ test('BotViews webRequest.onBeforeRequest, navigate, and will-frame-navigate enf
   assert.equal(await requestAllowedAsync('http://metadata-alias.example/latest/', ORIGIN, { lookup: fakeLookup }), false)
   assert.equal(await allowedNavigationAsync('http://metadata-alias.example/latest/', ORIGIN, { lookup: fakeLookup }), false)
   assert.equal(await allowedNavigationAsync('http://metadata-v6.example/latest/meta-data/', ORIGIN, { lookup: fakeLookup }), false)
+  assert.equal(await requestAllowedAsync('http://metadata-gcp-v6.example/computeMetadata/v1/', ORIGIN, { lookup: fakeLookup }), false)
+  assert.equal(await allowedNavigationAsync('http://metadata-gcp-v6.example/computeMetadata/v1/', ORIGIN, { lookup: fakeLookup }), false)
   assert.equal(await allowedNavigationAsync('http://mybox.tailnet.ts.net:8080/', ORIGIN, { lookup: fakeLookup }), true)
   assert.equal(await allowedNavigationAsync('http://nas.lan/', ORIGIN, { lookup: fakeLookup }), true)
   assert.equal(await allowedNavigationAsync('http://lan.home:8080/', ORIGIN, { lookup: fakeLookup }), true)
