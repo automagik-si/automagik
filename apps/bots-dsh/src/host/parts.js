@@ -4535,6 +4535,8 @@ export function install(rt) {
           confirmOpt()
           if (pendingLeftover !== undefined) {
             await restoreMoved(pendingLeftover.before, pendingLeftover.movedSessions)
+          } else if (!superseded()) {
+            await rt.save()
           }
         } catch (error) {
           const rollbackFields = opt?.wasConfirmed() ? (confirmedBefore ?? priorFields) : (opt?.baseline() ?? priorFields)
@@ -4543,6 +4545,7 @@ export function install(rt) {
           const sharedMoved = ownsWrite && sharedSource && sharedSource.size > 0 ? new Map(sharedSource) : undefined
           let restoreToken
           if (ownsWrite) {
+            if (opt?.wasConfirmed()) opt.revertBaseline(rollbackFields)
             restore(rollbackFields)
             restoreToken = rt.bumpModelWrite?.(bot.id)
           }
@@ -4644,7 +4647,6 @@ export function install(rt) {
     }
     if (rt.whilePicking) await rt.whilePicking(bot, takeRoute)
     else await takeRoute()
-    if (!checkActor) await rt.save()
     note('completed', 'conversation had no exchange to hand off')
     // A group conversation with history that the change in place left on its route follows
     // with a switch of its own.

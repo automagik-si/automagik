@@ -1842,6 +1842,10 @@ export function install(rt) {
       confirm: applied => end(true, applied),
       cancel: () => end(false),
       baseline: () => optimisticModels.get(botId)?.before ?? before,
+      revertBaseline: (prev) => {
+        const entry = optimisticModels.get(botId)
+        if (entry !== undefined && prev !== undefined) entry.before = { ...prev }
+      },
       noteMoved: (info) => {
         const entry = optimisticModels.get(botId)
         if (!entry || !info?.sessionId) return
@@ -1937,6 +1941,8 @@ export function install(rt) {
       }
       if (modelWrites.get(bot.id) !== restoreToken) return
       restoreModelFields(bot, before)
+      const optEntry = optimisticModels.get(bot.id)
+      if (optEntry !== undefined) optEntry.before = { ...before }
       await rt.save().catch(() => {})
     })
   }
@@ -2046,7 +2052,12 @@ export function install(rt) {
         if (!opt.wasConfirmed()) {
           switchState.modelBefore = { ...opt.baseline() }
           const shared = opt.movedSessions()
-          if (shared && shared.size > 0) confirmedMoved = new Map(shared)
+          if (shared && shared.size > 0) {
+            confirmedMoved = new Map(shared)
+            for (const [sessionId, moved] of shared) {
+              switchState.movedSessions.set(sessionId, { prior: moved.prior, gen: moved.gen })
+            }
+          }
         }
         opt.confirm(applied)
       }
@@ -2099,6 +2110,7 @@ export function install(rt) {
         }
         let restoreToken
         if (committed && ownsWrite) {
+          if (opt?.wasConfirmed()) opt.revertBaseline(rollbackBefore)
           restoreModelFields(bot, rollbackBefore)
           restoreToken = bumpModelWrite(bot.id)
           switchState.restoreBlocked?.(bot)
