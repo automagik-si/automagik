@@ -4455,14 +4455,14 @@ export function install(rt) {
     checkCurrent()
     await rt.clearAuto?.(bot, checkActor ? checkCurrent : undefined)
     checkCurrent()
-    const previous = { model: bot.model, effort: bot.effort, appliedModel: bot.appliedModel, appliedEffort: bot.appliedEffort, previousModel: bot.previousModel, shellHeld: bot.shellHeld }
+    const priorFields = { model: bot.model, effort: bot.effort, appliedModel: bot.appliedModel, appliedEffort: bot.appliedEffort, previousModel: bot.previousModel, shellHeld: bot.shellHeld }
     const restore = () => {
       for (const key of ['model', 'effort', 'appliedModel', 'appliedEffort', 'previousModel']) {
-        if (previous[key] === undefined) delete bot[key]
-        else bot[key] = previous[key]
+        if (priorFields[key] === undefined) delete bot[key]
+        else bot[key] = priorFields[key]
       }
-      if (previous.shellHeld === undefined) delete bot.shellHeld
-      else bot.shellHeld = previous.shellHeld
+      if (priorFields.shellHeld === undefined) delete bot.shellHeld
+      else bot.shellHeld = priorFields.shellHeld
     }
     const putRoute = (targetBot = bot, noteChoice = true) => {
       if (noteChoice) rt.noteModelChoice?.(targetBot, target)
@@ -4521,7 +4521,7 @@ export function install(rt) {
       } catch (error) {
         if (committedByApply) restore()
         if (movedSessions.size > 0) {
-          if (previous.model !== undefined) {
+          if (priorFields.model !== undefined) {
             await rt.applyModel(bot, { force: true }).catch(() => {})
           } else {
             for (const [movedId, prior] of movedSessions) {
