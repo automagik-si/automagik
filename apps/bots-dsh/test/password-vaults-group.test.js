@@ -178,22 +178,30 @@ test('Password vaults uses the shipped manager patch', async t => {
   const enables = []
   const installs = []
   let failedRefresh = false
-  const controller = new ui.Controller({
-    remote: {
-      pluginManager: {
-        listBundles: async () => failedRefresh ? { ok: false, error: { message: 'fixture refresh failure' } } : okay(await manager.listBundles()),
-        listPlugins: async () => okay(await manager.listPlugins()),
-        registries: async () => okay(await manager.registries()),
-        setBundleEnabled: async (name, enabled) => {
-          const result = await manager.setBundleEnabled(name, enabled)
-          enables.push([name, enabled, result.application])
-          return okay(result)
-        },
-        installBundle: (...args) => { installs.push(args); throw new Error('Grouped switch tried to install') },
+  const remote = {
+    pluginManager: {
+      listBundles: async () => failedRefresh ? { ok: false, error: { message: 'fixture refresh failure' } } : okay(await manager.listBundles()),
+      listPlugins: async () => okay(await manager.listPlugins()),
+      registries: async () => okay(await manager.registries()),
+      setBundleEnabled: async (name, enabled) => {
+        const result = await manager.setBundleEnabled(name, enabled)
+        enables.push([name, enabled, result.application])
+        return okay(result)
       },
-      pluginInventory: { list: async () => okay({ managementAvailable: true }) },
-      pluginRegistryProbe: { fastest: async () => okay(null) },
+      installBundle: (...args) => { installs.push(args); throw new Error('Grouped switch tried to install') },
     },
+    pluginInventory: { list: async () => okay({ managementAvailable: true }) },
+    pluginRegistryProbe: { fastest: async () => okay(null) },
+  }
+  // Like Cordis' createTraceable, every read of ctx.remote or a remote namespace returns a fresh Proxy.
+  const traced = target => new Proxy(target, {
+    get: (object, key) => {
+      const value = Reflect.get(object, key)
+      return value !== null && typeof value === 'object' ? traced(value) : value
+    },
+  })
+  const controller = new ui.Controller({
+    get remote() { return traced(remote) },
     configForms: { describe: () => snap({}) }, locale: snap({}), get: () => undefined,
   })
   const actions = controller.inject(snap({}), snap([]), value => value)
@@ -322,6 +330,20 @@ test('Password vaults uses the shipped manager patch', async t => {
     assert.deepEqual(installs, [])
     await waitFor(() => ctx.get('secretSources')?.providers.has('bitwarden'))
     assert.ok(read(manifest).dsh.profile.bundles.includes(providers[0]))
+  })
+  await t.test('every grouped switch reaches the host, on and off', async () => {
+    await invoke(vault, await load())
+    await waitFor(available)
+    for (const name of providers) {
+      await invoke(name, await load())
+      await invoke(name, await load())
+    }
+    await invoke(vault, await load())
+    assert.deepEqual(enables.map(([name, enabled]) => [name, enabled]), [
+      [vault, true], [providers[0], true], [providers[0], false],
+      [providers[1], true], [providers[1], false], [vault, false],
+    ])
+    assert.deepEqual(installs, [])
   })
   await t.test('group package pages and dialogs have no Uninstall', async () => {
     await turnVaultOn()

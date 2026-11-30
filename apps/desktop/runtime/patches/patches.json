@@ -121,7 +121,7 @@
         "version": "0.2.2-rc.2",
         "file": "lib/client.js",
         "before": "9d994c53926f088f6a9612eabee69fbc10431a29bd64dc86157211dc40abd85b",
-        "after": "10c9ef8fa6b9634e606caf9e728d8f0d920fa7e149965dbd4bfce0bb710289c8"
+        "after": "c385077360d626eb41b1d95a443901c67aecfbc663f2fdf5fb6c749bd1d46835"
       }
     ]
   }
