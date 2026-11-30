@@ -1141,29 +1141,28 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
     }
   })
 
-  await t.test('(e4) overlapping chief switches restore rejected Session via expectedGen and afterWrite never clobbers concurrent owner commit', async () => {
+  await t.test('(e4) three overlapping chief switches serialize cleanly, afterWrite skips superseded writes, and mid-pick answer updates previousModel', async () => {
     await rt.setChief('a')
     gamma.model = 'deepseek/v3'
     gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v2'
     await rt.save()
     const origListModels = ctx.llm.listModels
     const origSelect = ctx.sessionController.selectModel
     const origSave = rt.save
-    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
+    ctx.llm.listModels = async () => [{ id: 'v2' }, { id: 'v3' }, { id: 'v4' }, { id: 'v5' }, { id: 'v6' }]
     rt.dropCatalog?.()
 
-    // Part 1: Chief Call 1 (v4) pauses in commitSave; Chief Call 2 (v5) moves Session c to v5,
-    // then Call 1 finishes commitSave (bumping modelWrite) -> Call 2 fails at commitSave and MUST
-    // restore Session c back to Call 1's v4 instead of leaving it stranded on rejected v5.
-    let call1InSave
-    const call1AtSave = new Promise(resolve => { call1InSave = resolve })
+    // Part 1: Three overlapping chief picks (v4, v5, v6) strictly serialize on withModelChange(exclusive).
+    // While v4 is paused in commitSave: (i) an answer on v3 arrives (previousModel was v2) and queues its
+    // deferred previousModel save, (ii) v5 and v6 wait behind v4 without touching Session c, and (iii) a
+    // chief handoff causes v5 and v6 to reject after v4 commits, leaving both roster and Session c on v4
+    // with previousModel updated to v3 on disk and in memory.
+    let call1FinalAfter
+    const call1AtFinalSave = new Promise(resolve => { call1FinalAfter = resolve })
     let releaseCall1Save
     const call1Gate = new Promise(resolve => { releaseCall1Save = resolve })
-    let call2InSave
-    const call2AtSave = new Promise(resolve => { call2InSave = resolve })
-    let releaseCall2Save
-    const call2Gate = new Promise(resolve => { releaseCall2Save = resolve })
-    let saveDraftCount = 0
+    let draftSaveCount = 0
     const selectedModels = []
     ctx.sessionController.selectModel = async (opts) => {
       selectedModels.push(`${opts.provider}/${opts.model}`)
@@ -1171,31 +1170,53 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
     }
     rt.save = async (opts) => {
       if (opts?.beforeWrite && opts?.botDraft) {
-        saveDraftCount += 1
-        if (saveDraftCount === 1) {
-          call1InSave()
+        draftSaveCount += 1
+        if (draftSaveCount === 1) {
+          return origSave({
+            ...opts,
+            botDraft: () => {
+              const draft = opts.botDraft()
+              // Simulate v3 answering right after v4's snapshot was encoded (while pickingModel is true).
+              f.event('c', 'assistant/message', { message: { source: { provider: 'deepseek', model: 'v3' }, content: 'answered' } })
+              // Live previousModel is deferred during pickingModel, so it matches draft ('deepseek/v2').
+              assert.equal(gamma.previousModel, 'deepseek/v2')
+              assert.equal(draft.previousModel, 'deepseek/v2')
+              return draft
+            },
+          })
+        }
+        if (draftSaveCount === 2) {
+          const saved = await origSave(opts)
+          call1FinalAfter()
           await call1Gate
-        } else if (saveDraftCount === 2) {
-          call2InSave()
-          await call2Gate
+          return saved
         }
       }
       return origSave(opts)
     }
     try {
       const p1 = rt.updateBot('c', { model: 'deepseek/v4' }, 'a')
-      await call1AtSave
       const p2 = rt.updateBot('c', { model: 'deepseek/v5' }, 'a')
-      await call2AtSave
+      const p3 = rt.updateBot('c', { model: 'deepseek/v6' }, 'a')
+      p2.catch(() => {})
+      p3.catch(() => {})
+      // Wait until p1's final save completes while p1 still holds withModelChange(exclusive).
+      await call1AtFinalSave
+      assert.deepEqual(selectedModels, ['deepseek/v4'])
+      await rt.setChief('b')
       releaseCall1Save()
       await p1
-      releaseCall2Save()
-      await assert.rejects(p2, /changed during model selection/)
+      await assert.rejects(p2, /chief of staff can change another Bot/)
+      await assert.rejects(p3, /chief of staff can change another Bot/)
+      // Wait for model-state's queued deferred previousModel save to flush.
+      await rt.save()
       assert.equal(gamma.model, 'deepseek/v4')
       assert.equal(f.saved().bots.c.model, 'deepseek/v4')
-      // Call 2 moved c -> v5, then rolled c back to Call 1's v4!
-      assert.deepEqual(selectedModels, ['deepseek/v4', 'deepseek/v5', 'deepseek/v4'])
+      assert.equal(gamma.previousModel, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.previousModel, 'deepseek/v3')
+      assert.deepEqual(selectedModels, ['deepseek/v4'])
     } finally {
+      releaseCall1Save()
       rt.save = origSave
       ctx.sessionController.selectModel = origSelect
     }
@@ -1207,7 +1228,6 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
     gamma.appliedModel = 'deepseek/v3'
     await rt.save()
     let intercepted = false
-    let ownerDone
     rt.save = async (opts) => {
       if (!intercepted && opts?.beforeWrite && opts?.botDraft && opts?.afterWrite) {
         intercepted = true
@@ -1229,7 +1249,6 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       await rt.updateBot('c', { model: 'deepseek/v4' }, 'a')
       assert.equal(gamma.model, 'deepseek/v5')
       assert.equal(gamma.appliedModel, 'deepseek/v5')
-      void ownerDone
     } finally {
       rt.save = origSave
       ctx.llm.listModels = origListModels

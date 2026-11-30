@@ -986,7 +986,7 @@ export function install(rt) {
       return updateBotRecord(id, patch, actorId, fromSessionId, { ...options, checkedAvatar })
     }
     const run = identity ? () => withLookHold(id, () => record(checkUpdateLook(id, patch, actorId))) : () => record()
-    return model || setup ? withModelChange(id, run, speed || setup || options?.admit !== undefined) : run()
+    return model || setup ? withModelChange(id, run, speed || setup || options?.admit !== undefined || actorId !== undefined) : run()
   }
 
   function submittedDenials(bot, value) {
@@ -1759,7 +1759,7 @@ export function install(rt) {
       let firstError
       for (const [sessionId, moved] of movedSessions) {
         if (moved?.gen !== undefined && rt.sessionSelectGenOf?.(sessionId) !== moved.gen) continue
-        const prior = moved?.prior ?? moved
+        const prior = moved?.prior
         const target = prior?.provider && prior?.model ? prior : fallback
         if (!target) continue
         try {

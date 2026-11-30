@@ -157,9 +157,7 @@ export function install(rt) {
               botDraft: () => {
                 const current = rt.botOf(botId)
                 if (!current) throw new Error('Unknown Bot')
-                shouldSet = current.model === ref
-                  ? (switchPending(current) || current.previousModel === undefined)
-                  : current.previousModel === undefined
+                shouldSet = entry.lastAnswer?.ref === ref && current.previousModel !== ref
                 return shouldSet ? { ...current, previousModel: ref } : { ...current }
               },
               afterWrite: () => {
