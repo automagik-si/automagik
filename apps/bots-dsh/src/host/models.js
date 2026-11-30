@@ -843,8 +843,9 @@ export function install(rt) {
         prior = readableRoute(liveModel) ?? sessionSelections.get(sessionId)
         if (!prior) {
           const stored = await storedRoute(sessionId)
+          const pending = readableRoute(stored?.pendingSelection)
           guard.check?.()
-          prior = readableRoute(stored?.pendingSelection)
+          prior = pending
             ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
             ?? readableRoute(stored)
             ?? (before?.provider && before?.model ? {
