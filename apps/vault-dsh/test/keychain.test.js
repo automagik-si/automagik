@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -271,8 +271,9 @@ test('Linux pins the resolved absolute helper through store, Clear and their con
       }),
     })
     assert.equal(keychain.available, true)
+    const projects = JSON.stringify([{ id: randomUUID(), name: 'Fixture project', organizationId: randomUUID() }])
     const adapter = createBitwardenSecrets({}, { keychain, identity: { item: () => id },
-      run: async args => completed(0, args[0] === '--version' ? 'bws 2.1.0\n' : '[]'),
+      run: async args => completed(0, args[0] === '--version' ? 'bws 2.1.0\n' : projects),
     })
     t.after(() => adapter.prepareQuit())
     assert.deepEqual(await adapter.setToken({ token: fakeToken(), server: 'us', connection: 'Work' }), { ok: true })

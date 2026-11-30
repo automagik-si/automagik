@@ -90,9 +90,10 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
     if (!Array.isArray(result.value)
       || !result.value.every(row => validId(row?.id) && typeof row.name === 'string')) return fail('unavailable')
     const organizations = new Set(result.value.map(row => row.organizationId))
+    if (organizations.size > 1) return fail('unavailable')
     const [organization] = organizations
     return { ok: true, projects: result.value.map(({ id, name }) => ({ id, name })),
-      ...(organizations.size === 1 && validId(organization) ? { organization: organization.toLowerCase() } : {}) }
+      ...(validId(organization) ? { organization: organization.toLowerCase() } : {}) }
   }
 
   function activateMemory({ token, server, signal: caller, verifyOnly = false } = {}) {
@@ -108,6 +109,7 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
       if (!checked.ok || signal.aborted) return signal.aborted ? fail('locked') : checked
       const result = await projects(signal, record.credential, checked)
       if (!result.ok || signal.aborted) return signal.aborted ? fail('locked') : result
+      if (result.projects.length === 0) return fail('no-project')
       if (result.organization === undefined) return fail('unavailable')
       const { server } = record.credential
       const origin = server === 'us' ? 'https://api.bitwarden.com' : server === 'eu' ? 'https://api.bitwarden.eu' : new URL(server).origin
@@ -151,6 +153,7 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
       const verified = await projects(signal, credential, checked)
       if (signal.aborted) return fail('locked')
       if (!verified.ok) return verified
+      if (verified.projects.length === 0) return fail('no-project')
       if (store) {
         // A committed write finishes in this queue even if lock/clear has
         // invalidated the activation. Clear then sees and deletes that write.

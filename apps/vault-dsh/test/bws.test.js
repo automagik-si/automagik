@@ -45,7 +45,7 @@ function fixture(t, { run, keychain = memoryKeychain(), timers } = {}) {
       server: options.server, timeout: options.timeout })
     return Promise.resolve(run?.(args, options) ?? defaults(args))
   }
-  const start = () => createBitwardenSecrets({}, { keychain, identity, run: execute, timers })
+  const start = ({ managed = false } = {}) => createBitwardenSecrets({}, { keychain, identity, run: execute, timers, managed })
   const adapter = start()
   t.after(() => adapter.prepareQuit())
   const ref = { provider, connection: 'Fixture', item: item.id, field: 'value' }
@@ -108,10 +108,11 @@ test('authenticated bws pins the absolute version-probed executable past a relat
         writeFileSync(join(preferred, 'bws'), '', { mode: 0o700 })
         return completed(0, 'bws 2.1.0\n')
       }
-      return json([])
+      return json([{ ...project, organizationId }])
     }),
   }
-  const { adapter, credentials } = fixture(t, { run: (args, limits) => runBws(args, limits, options) })
+  const organizationId = randomUUID()
+  const { adapter, credentials, project } = fixture(t, { run: (args, limits) => runBws(args, limits, options) })
   assert.deepEqual(await adapter.setToken(credentials), ok)
   assert.deepEqual(calls, [
     { file: join(trusted, 'bws'), version: true, hasToken: false },
@@ -344,6 +345,47 @@ test('the picker lists projects then matching keys, drops both canaries, and rea
   assert.equal(result.ok && digest(result.value) === digest(item.value), true)
   mismatch = true
   assert.deepEqual(await adapter.read(ref), unavailable)
+})
+
+test('an empty project list is distinct from an invalid or multi-organization list', async t => {
+  let projects = []
+  const { adapter, start, credentials, ref, project, other, keychain } = fixture(t, {
+    run: args => args[0] === 'project' ? json(projects) : undefined,
+  })
+  const managed = start({ managed: true })
+  t.after(() => managed.prepareQuit())
+  const noProject = { ok: false, code: 'no-project' }
+  assert.deepEqual(await managed.setToken(credentials), noProject)
+  assert.deepEqual(await adapter.setToken(credentials), noProject)
+  assert.equal(keychain.entries.size, 0)
+
+  const first = { ...project, organizationId: randomUUID() }
+  projects = [first]
+  const connected = await managed.setToken(credentials)
+  assert.equal(connected.ok, true)
+  assert.deepEqual(await adapter.setToken(credentials), ok)
+
+  projects = []
+  const emptyListing = { ok: true, projects: [], items: [] }
+  assert.deepEqual(await managed.listItems({ connection: connected.identity }), emptyListing)
+  assert.deepEqual(await managed.read({ ...ref, connection: connected.identity }, { fresh: true }), unavailable)
+  assert.deepEqual(await adapter.listItems(ref), emptyListing)
+  const replacement = { ...credentials, token: fakeToken() }
+  assert.deepEqual(await managed.setToken({ ...replacement, verifyOnly: true }), noProject)
+  assert.deepEqual(await managed.unlock(credentials), noProject)
+  assert.deepEqual(await adapter.setToken(replacement), noProject)
+  assert.deepEqual(await adapter.unlock(ref), noProject)
+  assert.equal(keychain.entries.size, 1)
+
+  for (const invalid of [[first, { ...other, organizationId: randomUUID() }], [null]]) {
+    projects = [first]
+    assert.equal((await managed.setToken(credentials)).ok, true)
+    projects = invalid
+    assert.deepEqual(await managed.listItems({ connection: connected.identity }), unavailable)
+    assert.deepEqual(await managed.setToken({ ...credentials, verifyOnly: true }), unavailable)
+    assert.deepEqual(await adapter.setToken(credentials), unavailable)
+    assert.deepEqual(await adapter.unlock(ref), unavailable)
+  }
 })
 
 test('captured bws 2.1.0 diagnostics classify auth, which locks the adapter', async t => {

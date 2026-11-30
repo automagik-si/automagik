@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { checkSetToken, createBitwardenSecrets } from '../../vault-dsh/src/bws/adapter.js'
 import { endpointOf } from '../../vault-dsh/src/hashicorp-vault/parse.js'
 import { createKeychain, keychainIdentity } from '../../vault-dsh/src/keychain/index.js'
+import { bwsReports } from '../../vault-dsh/test/fixtures/bws-reports.mjs'
 import { completed, digest, fakeSpawn, fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
@@ -45,10 +46,12 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   let reads = 0
   let readHook
   let runs = 0
+  let projectResult
   const adapter = createBitwardenSecrets({}, { identity, keychain, timers,
     async run(args) {
       runs++
       if (args[0] === '--version') return completed(0, 'bws 2.1.0\n')
+      if (args[0] === 'project' && projectResult !== undefined) return projectResult
       if (args[1] === 'get') reads++
       return completed(0, JSON.stringify(args[0] === 'project' ? [project] : args[1] === 'list' ? [item] : item))
     },
@@ -154,6 +157,7 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   const auditPath = join(home, 'vault-audit.jsonl')
   const audit = () => existsSync(auditPath) ? readFileSync(auditPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []
   return { call, set, setPayload, status, unlock, save, map, rows, ...named, audit, auditPath, project, keychain, identity, states, rt,
+    warnings, setProjectResult: result => { projectResult = result },
     reads: () => reads, runs: () => runs, stopVault: () => adapter.prepareQuit(), activationId: () => adapter.activationId,
     onRead: next => { readHook = next },
     refuseRetirement: () => { failRetirement = true }, overrideStatus: fn => { override = fn } }
@@ -219,6 +223,54 @@ test('operational reasons stay outside the strict v1 status object, and failed r
     { present: true, state: 'unavailable', provider, connection: provider, connectionKnown: false, providers })
   h.overrideStatus(() => { throw Object.assign(new Error('untrusted'), { code: 'keychain' }) })
   assert.equal((await h.call('vault-status', { provider })).value.reason, 'No system keychain.')
+})
+
+test('Secrets Manager token refusals explain the failure and log the code only', async t => {
+  for (const [code, result, message] of [
+    ['auth', completed(1, '', bwsReports.unauthorized), 'Wrong token or region.'],
+    ['no-project', completed(0, '[]'), 'This token sees no project.'],
+    ['unavailable', completed(0, '{}'), couldNotSet],
+  ]) {
+    await t.test(code, async t => {
+      const h = await team(t)
+      const { token } = h.setPayload()
+      const server = 'https://fixture.example.invalid'
+      const before = h.warnings.length
+      h.setProjectResult(result)
+      assert.equal((await h.set({ server })).error?.message, message)
+      const logged = h.warnings.slice(before)
+      assert.deepEqual(logged, [['%s', `vault: ${provider} connection refused (${code})`]])
+      const log = JSON.stringify(logged)
+      assert.equal(token.split(/[.:]/).slice(1).some(part => log.includes(part)), false)
+      assert.equal(log.includes(server), false)
+      assert.equal(h.keychain.entries.size, 0)
+    })
+  }
+})
+
+test('Secrets Manager picker accepts an empty list and connection refusals show the specific reason', async t => {
+  for (const [code, result, message] of [
+    ['auth', completed(1, '', bwsReports.unauthorized), 'Wrong token or region.'],
+    ['no-project', completed(0, '[]'), 'This token sees no project.'],
+  ]) {
+    await t.test(code, async t => {
+      const h = await team(t)
+      assert.equal((await h.set()).ok, true)
+      h.setProjectResult(result)
+      const picker = await h.call('vault-items', { provider })
+      if (code === 'no-project') assert.deepEqual(picker.value, { projects: [] })
+      else assert.equal(picker.error?.message, message)
+      assert.equal((await h.call('vault-lock', { provider })).ok, true)
+      assert.equal((await h.unlock()).error?.message, message)
+      h.overrideStatus(() => { throw Object.assign(new Error('untrusted'), { code }) })
+      assert.equal((await h.status()).reason, message)
+      h.overrideStatus(undefined)
+      h.setProjectResult(undefined)
+      assert.equal((await h.unlock()).ok, true)
+      h.setProjectResult(result)
+      assert.equal((await h.set({ server: 'eu' })).error?.message, message)
+    })
+  }
 })
 
 test('remote, Pocket and Cloud credential verbs refuse before reaching the keychain', async t => {

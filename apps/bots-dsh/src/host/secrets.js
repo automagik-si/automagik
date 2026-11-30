@@ -88,11 +88,15 @@ const cloudSecretsManager = 'Bitwarden Secrets Manager is unavailable in Automag
 const managerChanged = 'The vault connection changed. Check it and try again.'
 const managerSetFailed = 'The Bitwarden Secrets Manager access token could not be set.'
 const secretsManagerReasons = new Map([
+  ['auth', 'Wrong token or region.'],
   ['cloud', cloudSecretsManager],
   ['keychain', 'No system keychain.'],
+  ['no-project', 'This token sees no project.'],
   ['not-saved', 'No saved token for this connection.'],
   ['version', 'Install Bitwarden Secrets Manager CLI 2.x.'],
 ])
+const managerCredentialReason = code => code === 'auth' || code === 'no-project' ? secretsManagerReasons.get(code) : undefined
+const secretsManagerFailureCodes = new Set([...secretsManagerReasons.keys(), 'keychain-uncertain', 'locked', 'refused', 'set', 'unavailable'])
 const validReference = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const vaultProviders = ['bitwarden', 'onepassword', hashicorp, GNOME_PROVIDER_ID, protonPass, secretsManager, macosKeychain, windowsCredential]
 const typedGateProvider = provider => provider === macosKeychain || provider === windowsCredential
@@ -2084,6 +2088,8 @@ export function install(rt) {
       checkPrepared?.()
       const answer = await (async () => vault.read(ref, { fresh: true, signal }))().catch(() => undefined)
       if (signal?.aborted || vault !== secretSources) throw secretsChanged()
+      const reason = provider === secretsManager && !answer?.ok ? managerCredentialReason(answer?.code) : undefined
+      if (reason !== undefined) throw refusal(reason)
       checkPrepared?.()
       if (answer?.fresh === true && answer.stale !== true) {
         if (answer.ok === true && typeof answer.value === 'string' && answer.value.length > 0) {
@@ -2263,6 +2269,13 @@ export function install(rt) {
   const providerArgs = (service, provider, options) => Array.isArray(service.providers)
     ? { ...options, provider } : options
   const managerRefusal = (answer, message) => refusal(secretsManagerReasons.get(answer?.code) ?? message)
+  const logManagerRefusal = code => {
+    rt.warn('vault: %s connection refused (%s)', secretsManager, secretsManagerFailureCodes.has(code) ? code : 'unavailable')
+  }
+  const managerConnectionRefusal = (answer, message) => {
+    logManagerRefusal(answer?.code)
+    return managerRefusal(answer, message)
+  }
   const checkManagerRevision = body => {
     if (body.credentialRevision !== managerRevision) throw refusal(managerChanged)
   }
@@ -2371,7 +2384,7 @@ export function install(rt) {
         const connection = entryConnection(service, secretsManager, body.connection)
         let answer
         try { answer = await enter(secretsManager, { connection }) } catch {}
-        if (answer?.ok !== true) throw managerRefusal(answer, 'The vault could not be unlocked.')
+        if (answer?.ok !== true) throw managerConnectionRefusal(answer, 'The vault could not be unlocked.')
         return true
       }
       if (typedGateProvider(body.provider)) {
@@ -2457,7 +2470,7 @@ export function install(rt) {
       const connection = entryConnection(service, body.provider, body.connection)
       const options = { token: body.token, connection, ...(machineAccount ? { server: body.server } : {}) }
       if (machineAccount && typeof service.checkSetToken === 'function' && !service.checkSetToken(options)) {
-        throw refusal(managerSetFailed)
+        throw managerConnectionRefusal({ code: 'refused' }, managerSetFailed)
       }
       const replacing = machineAccount && (sources.size > 0 || service.activeConnection?.()?.provider === secretsManager)
       let answer
@@ -2465,7 +2478,7 @@ export function install(rt) {
         answer = await enter(body.provider, options, { method: machineAccount ? 'setToken' : 'unlock', replacing })
       } catch {}
       if (machineAccount) {
-        if (answer?.ok !== true) throw managerRefusal(answer, managerSetFailed)
+        if (answer?.ok !== true) throw managerConnectionRefusal(answer, managerSetFailed)
         return true
       }
       if (answer?.code === 'cloud') throw refusal(cloudVault)
@@ -2603,7 +2616,7 @@ export function install(rt) {
   async function setManagerConnection(service, base, credential, signal, legacy) {
     const check = managerFence(service, signal)
     const preview = await service.activate({ provider: secretsManager, ...credential, verifyOnly: true, signal })
-    if (!preview?.ok) throw managerRefusal(preview, 'The Bitwarden Secrets Manager access token could not be set.')
+    if (!preview?.ok) throw managerConnectionRefusal(preview, managerSetFailed)
     const account = preview.identity ?? service.connectionOf(secretsManager)?.identity
     if (typeof account !== 'string') throw secretsChanged()
     const value = { ...credential, ...(legacy === undefined ? {} : { migrated: legacy }) }
@@ -2615,7 +2628,7 @@ export function install(rt) {
       const active = await service.activate({ provider: secretsManager, ...credential, signal })
       if (!active?.ok || active.identity !== account) {
         await service.lock({ provider: secretsManager })
-        throw managerRefusal(active, 'The vault could not be unlocked.')
+        throw managerConnectionRefusal(active, 'The vault could not be unlocked.')
       }
     }
     storage.check(next, check)
@@ -2666,6 +2679,7 @@ export function install(rt) {
       if (record !== undefined) {
         if (service.connectionOf(secretsManager)?.identity !== record.account) {
           const activated = await service.activate({ provider: secretsManager, token: record.value.token, server: record.value.server, signal })
+          if (!activated?.ok) logManagerRefusal(activated?.code)
           if (activated?.identity !== record.account) await service.lock({ provider: secretsManager })
         }
         if (record.value.migrated !== undefined && service.connectionOf(secretsManager)?.identity === record.account) {
@@ -2723,9 +2737,13 @@ export function install(rt) {
       if (service.checkAvailability?.({ provider }) === 'cloud') {
         return { present: true, provider, providers, state: 'unavailable', reason: cloudSecretsManager }
       }
-      const answer = await (async () => service.status({ provider }))().catch(() => undefined)
+      let answer, reason
+      try { answer = await service.status({ provider }) } catch (error) {
+        if (provider === secretsManager) reason = managerCredentialReason(error?.code)
+      }
       const proof = service.connectionOf(provider)
       return { present: true, provider, providers, state: answer?.state ?? 'unavailable',
+        ...(reason === undefined ? {} : { reason }),
         connected: proof !== undefined || storeState?.doc?.connections?.[provider] !== undefined,
         ...(proof === undefined ? {} : { ...proof, connection: proof.identity }),
         ...(provider === secretsManager ? { credentialRevision: managerRevision } : {}) }
@@ -2735,7 +2753,11 @@ export function install(rt) {
       const proof = service.connectionOf(provider)
       if (proof === undefined) throw refusal(vaultLocked)
       const result = await service.listItems({ provider, connection: proof.identity, search: body.search, project: body.project })
-      if (!result?.ok || secretSources !== service || !sameProviderProof(proof, service.connectionOf(provider))) throw refusal(vaultLocked)
+      if (secretSources !== service) throw refusal(vaultLocked)
+      // An auth failure locks the adapter, invalidating the proof before the picker receives the failure.
+      const reason = provider === secretsManager && !result?.ok ? managerCredentialReason(result?.code) : undefined
+      if (reason !== undefined) throw refusal(reason)
+      if (!result?.ok || !sameProviderProof(proof, service.connectionOf(provider))) throw refusal(vaultLocked)
       const items = []
       for (const item of result.items ?? []) {
         if (!VAULT_ITEM_ID.test(item?.id) || typeof item.name !== 'string' || !Array.isArray(item.fields)) continue
@@ -2795,6 +2817,7 @@ export function install(rt) {
           const base = reviewManagerAction(service, body)
           if (base.journal.signout?.[secretsManager]?.pending) throw refusal('Finish signing out in Settings before connecting again.')
           if (!service.checkSetToken?.({ token: body.token, server: body.server, connection: secretsManager })) {
+            logManagerRefusal('refused')
             throw refusal('Enter a valid Bitwarden Secrets Manager access token.')
           }
           return setManagerConnection(service, base, { token: body.token, server: body.server }, signal)
@@ -2832,8 +2855,11 @@ export function install(rt) {
           const signal = managerEntry.signal
           if (storeState.journal.signout?.[secretsManager]?.pending) throw refusal(vaultLocked)
           const record = await storage.connection(storeState, provider, managerFence(service, signal))
-          if (!record || !(await service.activate({ provider, token: record.value.token, server: record.value.server, signal }))?.ok) {
-            throw refusal(vaultLocked)
+          if (!record) throw refusal(vaultLocked)
+          const answer = await service.activate({ provider, token: record.value.token, server: record.value.server, signal })
+          if (!answer?.ok) {
+            logManagerRefusal(answer?.code)
+            throw refusal(managerCredentialReason(answer?.code) ?? vaultLocked)
           }
           return true
         })
