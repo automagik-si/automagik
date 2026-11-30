@@ -61,6 +61,23 @@ const foldedStatusOf = (own, chats) => {
 }
 
 /**
+ * The folds `channelRows` reads, as one `has(key)`. `folded` holds the `botId/channelId` keys a
+ * person folded. A source reads all of a Bot's chats at once, so unfolding one channel (its Bot
+ * in `pressed`) brings every channel's chats: there only the channels in `opened`, the ones the
+ * person unfolded, open (#2235). A Bot whose Session is shown (`current` is `bot:<id>`) opens
+ * every channel whose chats are known, as before.
+ */
+export function channelFolds({ folded = NO_FOLDS, opened = NO_FOLDS, pressed = NO_FOLDS, current } = {}) {
+  return {
+    has(key) {
+      if (folded.has(key)) return true
+      const botId = key.slice(0, key.lastIndexOf('/'))
+      return current !== `bot:${botId}` && pressed.has(botId) && !opened.has(key)
+    },
+  }
+}
+
+/**
  * A Bot's channel and chat rows, under its own row. `folded` holds the `botId/channelId` keys a
  * person folded. A channel stays folded while its source has not read its chats (its Bot is not
  * open and the person has not unfolded it): its own status speaks, and a press asks for them.

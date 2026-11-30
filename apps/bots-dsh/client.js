@@ -28349,7 +28349,7 @@ function Status({ status, worded = WORDED, quiet: quiet2 = QUIET, detail = "" })
   if (quiet2.includes(kind)) return null;
   const says = detail === "" ? word(kind) : `${word(kind)} · ${detail}`;
   if (!worded.includes(kind)) return (0, import_react52.createElement)(StatusMark, { status: kind, detail });
-  return (0, import_react52.createElement)("span", { className: `lb-st lb-st-${kind}`, "data-status": kind, title: says }, (0, import_react52.createElement)(StatusMark, { status: kind, named: false }), word(kind));
+  return (0, import_react52.createElement)("span", { className: `lb-st lb-st-${kind}`, "data-status": kind, title: says }, (0, import_react52.createElement)(StatusMark, { status: kind, named: false }), (0, import_react52.createElement)("span", { className: "lb-st-word" }, word(kind)));
 }
 
 // src/client/left-bar-faces.js
@@ -29322,6 +29322,15 @@ var foldedStatusOf = (own3, chats) => {
   const worst = worstStatus(statuses);
   return worst === "idle" && statuses.includes("off") ? "off" : worst;
 };
+function channelFolds({ folded = NO_FOLDS, opened = NO_FOLDS, pressed: pressed2 = NO_FOLDS, current } = {}) {
+  return {
+    has(key) {
+      if (folded.has(key)) return true;
+      const botId = key.slice(0, key.lastIndexOf("/"));
+      return current !== `bot:${botId}` && pressed2.has(botId) && !opened.has(key);
+    }
+  };
+}
 function channelRows(bot, channels = [], folded = NO_FOLDS) {
   const rows2 = [];
   for (const channel of channels) {
@@ -29728,6 +29737,11 @@ var MARKS2 = `
 .lb-st-needs{color:var(--lb-needs-ink)}
 .lb-st-error{color:var(--st-bad-strong,var(--bt-danger))}
 .lb-st-not-installed{color:var(--lb-muted)}
+/* A channel's name comes first (#2235): its word gives way, ending in an ellipsis, before the
+   name does, so a long word (pt-BR's "não está em execução") never hides which channel it is. */
+.lb-st-word{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.lb-row-channel .lb-name{flex:1 1 auto}
+.lb-row-channel .lb-st{flex:0 1000 auto;min-width:0;overflow:hidden}
 .lb-mark{flex:none;display:block;width:var(--lb-mark);height:var(--lb-mark)}
 .lb-mark svg{display:block;width:100%;height:100%;overflow:visible}
 .lb-mark-working{color:var(--st-work,var(--bt-accent))}
@@ -30046,6 +30060,7 @@ function LeftBar({ roster, order, marked, seats = [], front, useSessions, useSes
   const [note, setNote] = (0, import_react60.useState)(null);
   useEntries(botChannels);
   const [folded, setFolded] = (0, import_react60.useState)(() => /* @__PURE__ */ new Set());
+  const [opened, setOpened] = (0, import_react60.useState)(() => /* @__PURE__ */ new Set());
   const [wanted, setWanted] = (0, import_react60.useState)(() => /* @__PURE__ */ new Set());
   const loads = (id) => current === `bot:${id}` || wanted.has(id);
   const fold = (row2, next) => {
@@ -30056,8 +30071,11 @@ function LeftBar({ roster, order, marked, seats = [], front, useSessions, useSes
       else after.delete(key);
       return after;
     });
-    if (!next) setWanted((before) => before.has(row2.botId) ? before : new Set(before).add(row2.botId));
+    if (next) return;
+    setOpened((before) => before.has(key) ? before : new Set(before).add(key));
+    setWanted((before) => before.has(row2.botId) ? before : new Set(before).add(row2.botId));
   };
+  const folds = (0, import_react60.useMemo)(() => channelFolds({ folded, opened, pressed: wanted, current }), [folded, opened, wanted, current]);
   const press = (row2) => row2.kind === "channel" ? fold(row2, !row2.folded) : open(row2);
   const spaces = [{ id: LOCAL_SPACE, name: t("This computer"), icon: (0, import_react60.createElement)(OmniMark, { size: 26 }) }];
   return (0, import_react60.createElement)(
@@ -30091,7 +30109,7 @@ function LeftBar({ roster, order, marked, seats = [], front, useSessions, useSes
         ),
         sideSwitch ?? null,
         notice,
-        codeList ?? (team.bots.length === 0 && empty ? empty : (0, import_react60.createElement)(TeamRows, { team, current, skin: LEFT_BAR_SKIN, renderArt, renderGlyph: channelGlyph, onOpen: press, onMenu: menu, renderAfter, renderEnd, folded, loads, worded: narrow ? NO_WORDS : void 0, label: t("Bot list") })),
+        codeList ?? (team.bots.length === 0 && empty ? empty : (0, import_react60.createElement)(TeamRows, { team, current, skin: LEFT_BAR_SKIN, renderArt, renderGlyph: channelGlyph, onOpen: press, onMenu: menu, renderAfter, renderEnd, folded: folds, loads, worded: narrow ? NO_WORDS : void 0, label: t("Bot list") })),
         (0, import_react60.createElement)("div", { className: "lb-foot" }, tools)
       )
     ),

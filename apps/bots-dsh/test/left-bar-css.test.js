@@ -52,6 +52,14 @@ test('the wordmark fits the brand box at any width, so the phone drawer never cu
   assert.match(LEFT_BAR_CSS, /\.lb-brand \.omni-wordmark\{[^}]*max-width:100%[^}]*height:auto\}/)
 })
 
+test('a channel\'s name comes before its status word, which gives way with an ellipsis (#2235)', () => {
+  assert.match(LEFT_BAR_CSS, /\.lb-st-word\{min-width:0;overflow:hidden;text-overflow:ellipsis\}/)
+  assert.match(LEFT_BAR_CSS, /\.lb-row-channel \.lb-name\{flex:1 1 auto\}/, 'the name keeps its own width')
+  assert.match(LEFT_BAR_CSS, /\.lb-row-channel \.lb-st\{flex:0 1000 auto;min-width:0;overflow:hidden\}/, 'the word shrinks first')
+  // A Bot's own row keeps its word whole (left-bar-browser.test.js): only channel rows change.
+  assert.match(LEFT_BAR_CSS, /(^|\n)\.lb-st\{flex:none;/)
+})
+
 test('the working ring rests when motion is turned down', () => {
   assert.match(LEFT_BAR_CSS, /body\[data-bt-motion=quiet\] \.lb-mark-arc\{animation:none\}/)
   assert.match(LEFT_BAR_CSS, /@media \(prefers-reduced-motion:reduce\)\{\.lb-mark-arc\{animation:none\}\}/)

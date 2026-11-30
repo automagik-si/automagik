@@ -3,7 +3,7 @@
 // a quiet Bot. Round 1.1's marks are the reference (r1.1 NOTES, "The status marks").
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { findAll, parts, render, textOf } from './left-bar-load.js'
+import { findAll, hasClass, parts, render, textOf } from './left-bar-load.js'
 
 const { STATUSES, WORDS, Status, StatusMark, installLocale, stateOfStatus, statusOfState, statusOr, word, worstStatus } = parts
 
@@ -62,6 +62,7 @@ test('a row shows nothing when idle; not running says its word, the mark alone e
   // One set for Bots and seats: the hollow ring alone would read as another kind of idle.
   const off = render(Status({ status: 'off' }))
   assert.equal(textOf(off), 'Not running', 'not running says its word')
+  assert.equal(findAll(off, hasClass('lb-st-word')).length, 1, 'the word is its own span, so a channel row can cut it short')
   assert.equal(off.props['data-status'], 'off')
   const needs = render(Status({ status: 'needs' }))
   assert.equal(needs.props.className, 'lb-st lb-st-needs')
