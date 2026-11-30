@@ -1859,5 +1859,56 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       ctx.llm.listModels = origListModels
       rt.dropCatalog?.()
     }
+
+    // Superseded owner pick whose tail fails (confirmedWriteToken === undefined) must NOT roll
+    // back the winning pick's confirmed model.
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v3'
+    await rt.save()
+    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
+    rt.dropCatalog?.()
+    let supEntered
+    const waitSup = new Promise(resolve => { supEntered = resolve })
+    let releaseSup
+    const gateSup = new Promise(resolve => { releaseSup = resolve })
+    const origApplySup = rt.applyModel
+    const origSaveSup = rt.save
+    let pausedSup = false
+    let failNextTailSave = false
+    rt.applyModel = async (targetBot, opts) => {
+      if (!pausedSup) {
+        pausedSup = true
+        supEntered()
+        await gateSup
+      }
+      return origApplySup(targetBot, opts)
+    }
+    rt.save = async (opts) => {
+      if (failNextTailSave) {
+        failNextTailSave = false
+        throw new Error('superseded tail save failed')
+      }
+      return origSaveSup(opts)
+    }
+    try {
+      const p4 = rt.updateBot('c', { model: 'deepseek/v4' })
+      p4.catch(() => {})
+      await waitSup
+      await rt.updateBot('c', { model: 'deepseek/v5' })
+      assert.equal(gamma.model, 'deepseek/v5')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v5')
+      failNextTailSave = true
+      releaseSup()
+      await assert.rejects(p4, /superseded tail save failed/)
+      assert.equal(gamma.model, 'deepseek/v5')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v5')
+    } finally {
+      releaseSup?.()
+      rt.applyModel = origApplySup
+      rt.save = origSaveSup
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
   })
 })

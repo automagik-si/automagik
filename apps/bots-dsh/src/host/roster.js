@@ -1730,8 +1730,11 @@ export function install(rt) {
       }
     }
     for (const [botId, entry] of optimisticModels) {
-      if (entry.clearedBlocked !== undefined && fixes(entry.clearedBlocked)) {
-        entry.clearedBlocked = undefined
+      const hitActive = entry.clearedBlocked !== undefined && fixes(entry.clearedBlocked)
+      const hitArchived = entry.lastClearedBlocked !== undefined && fixes(entry.lastClearedBlocked)
+      if (hitActive || hitArchived) {
+        if (hitActive) entry.clearedBlocked = undefined
+        if (hitArchived) entry.lastClearedBlocked = undefined
         bumpBlockedWrite(botId)
         cleared = true
       }
@@ -1748,8 +1751,9 @@ export function install(rt) {
       }
     }
     const entry = optimisticModels.get(botId)
-    if (entry?.clearedBlocked !== undefined) {
+    if (entry?.clearedBlocked !== undefined || entry?.lastClearedBlocked !== undefined) {
       entry.clearedBlocked = undefined
+      entry.lastClearedBlocked = undefined
       bumpBlockedWrite(botId)
       cleared = true
     }
@@ -1854,6 +1858,7 @@ export function install(rt) {
         entry.movedSessions.clear()
         if ((clearedBlockedToken !== undefined && entry.clearedBlockedToken === clearedBlockedToken)
           || nextBefore.model !== entry.clearedBlockedModel) {
+          if (entry.clearedBlocked !== undefined) entry.lastClearedBlocked = entry.clearedBlocked
           entry.clearedBlocked = undefined
         }
       }
@@ -1872,7 +1877,7 @@ export function install(rt) {
       revertBaseline: (prev, block) => {
         const entry = optimisticModels.get(botId)
         if (entry !== undefined && prev !== undefined) entry.before = { ...prev }
-        if (entry !== undefined && block !== undefined) {
+        if (entry !== undefined && block !== undefined && blockedWrites.get(botId) === block.clearedBlockedToken) {
           entry.clearedBlocked = block.clearedBlocked
           entry.clearedBlockedToken = block.clearedBlockedToken
           entry.clearedBlockedModel = block.clearedBlockedModel
@@ -1963,7 +1968,7 @@ export function install(rt) {
   // and the old selection on the Bot's Sessions again.
   async function restoreModel(bot, before, restoreBlocked, movedSessions, confirmedWriteToken) {
     return whilePicking(bot, async () => {
-      if (confirmedWriteToken !== undefined && confirmedModelWriteOf(bot.id) !== confirmedWriteToken) return
+      if (confirmedWriteToken === undefined || confirmedModelWriteOf(bot.id) !== confirmedWriteToken) return
       const optEntry = optimisticModels.get(bot.id)
       if (optEntry !== undefined) optEntry.before = { ...before }
       restoreModelFields(bot, before)
