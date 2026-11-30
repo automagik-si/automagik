@@ -11,7 +11,7 @@ import { isMainOf } from './sources.js'
 import { botChannels, botChannelSource, useEntries } from './extend.js'
 import { agentRowSessions } from './task-card.js'
 import { ProjectRail } from './left-bar-rail.js'
-import { TeamRows, channelFolds, drawBot } from './left-bar-team.js'
+import { TeamRows, channelFolds, drawBot, withChannel } from './left-bar-team.js'
 import { LEFT_BAR_SKIN } from './left-bar-css.js'
 import { roleTagOf } from '../shared/roles.js'
 
@@ -278,20 +278,15 @@ export function LeftBar({ roster, order, marked, seats = [], front, useSessions,
   useEntries(botChannels)
   // A channel is unfolded by default once its chats are known; a person's fold is kept here. A
   // person unfolding one asks its Bot's chats to load, as opening the Bot's Session does.
-  const [folded, setFolded] = useState(() => new Set())
-  const [opened, setOpened] = useState(() => new Set())
+  // `folded` and `opened` map a Bot id to its channel ids, kept apart (channelFolds).
+  const [folded, setFolded] = useState(() => new Map())
+  const [opened, setOpened] = useState(() => new Map())
   const [wanted, setWanted] = useState(() => new Set())
   const loads = id => current === `bot:${id}` || wanted.has(id)
   const fold = (row, next) => {
-    const key = `${row.botId}/${row.id}`
-    setFolded((before) => {
-      const after = new Set(before)
-      if (next) after.add(key)
-      else after.delete(key)
-      return after
-    })
+    setFolded(before => withChannel(before, row.botId, row.id, next))
     if (next) return
-    setOpened(before => (before.has(key) ? before : new Set(before).add(key)))
+    setOpened(before => withChannel(before, row.botId, row.id, true))
     setWanted(before => (before.has(row.botId) ? before : new Set(before).add(row.botId)))
   }
   // Unfolding one channel loads all of its Bot's chats; only the channels unfolded open (#2235).

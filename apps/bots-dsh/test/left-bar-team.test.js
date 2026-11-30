@@ -17,7 +17,9 @@ test('the bar resolves owner looks and keeps linked seats on their catalogue def
   assert.equal(mark(seat), defaultShape('b'))
 })
 
-const { TeamRows, bakedFit, botChannels, botRowStatus, channelFolds, channelRows, channelStatusOf, chatStatusOf, teamOf, teamRows } = parts
+const { TeamRows, bakedFit, botChannels, botRowStatus, channelFolds, channelRows, channelStatusOf, chatStatusOf, teamOf, teamRows, withChannel } = parts
+// A Bot id to some of its channel ids, as the bar keeps a person's folds.
+const byBot = (botId, ...ids) => new Map([[botId, new Set(ids)]])
 
 const person = (name, more = {}) => ({ name, photo: null, self: false, ...more })
 const chat = (id, status = 'idle', more = {}) => ({ id, name: `Chat ${id}`, status, who: person(`Person ${id}`), ...more })
@@ -139,21 +141,46 @@ test('a channel stays folded until a source read its chats; its own state speaks
 test('unfolding one channel opens that channel only, though its Bot\'s source read them all (#2235)', () => {
   // The source answers a press with every channel's chats; only the one pressed opens.
   const both = [HELP, STORE]
-  const pressed = channelFolds({ opened: new Set(['pip/help']), pressed: new Set(['pip']), current: 'bot:front' })
+  const pressed = channelFolds({ opened: byBot('pip', 'help'), pressed: new Set(['pip']), current: 'bot:front' })
   const rows = new Map(channelRows({ id: 'pip' }, both, pressed).map(row => [row.key, row]))
   assert.equal(rows.get('channel:pip/help').folded, false, 'the channel pressed opens')
   assert.equal(rows.get('channel:pip/store').folded, true, 'its sibling stays folded')
   assert.equal(rows.has('chat:pip/help/a'), true)
   assert.equal(rows.has('chat:pip/store/c'), false, 'the sibling\'s chats stay hidden')
   // Unfolding the second opens it too; folding the first again closes only the first.
-  const second = channelFolds({ folded: new Set(['pip/help']), opened: new Set(['pip/help', 'pip/store']), pressed: new Set(['pip']) })
+  const second = channelFolds({ folded: byBot('pip', 'help'), opened: byBot('pip', 'help', 'store'), pressed: new Set(['pip']) })
   assert.deepEqual(channelRows({ id: 'pip' }, both, second).filter(row => row.kind === 'channel').map(row => row.folded), [true, false])
   // A Bot whose Session is shown opens every channel whose chats are known, as before.
   const shown = channelFolds({ pressed: new Set(['pip']), current: 'bot:pip' })
   assert.deepEqual(channelRows({ id: 'pip' }, both, shown).filter(row => row.kind === 'channel').map(row => row.folded), [false, false])
   // Another Bot's press changes nothing here, and a Bot id may itself hold a slash.
-  assert.equal(channelFolds({ pressed: new Set(['other']) }).has('pip/help'), false)
-  assert.equal(channelFolds({ pressed: new Set(['a/b']) }).has('a/b/help'), true)
+  assert.equal(channelFolds({ pressed: new Set(['other']) }).channel('pip', 'help'), false)
+  assert.equal(channelFolds({ pressed: new Set(['a/b']) }).channel('a/b', 'help'), true)
+})
+
+test('a channel id holding a slash stays folded when its sibling is unfolded (#2235)', () => {
+  // The source answers the press on `help` with the chats of `store/main` too.
+  const nested = { id: 'store/main', name: 'Store', chats: [chat('s', 'idle')] }
+  const both = [HELP, nested]
+  const pressed = channelFolds({ opened: byBot('a', 'help'), pressed: new Set(['a']), current: 'bot:front' })
+  const rows = new Map(channelRows({ id: 'a' }, both, pressed).map(row => [row.key, row]))
+  assert.equal(rows.get('channel:a/help').folded, false, 'the channel pressed opens')
+  assert.equal(rows.get('channel:a/store/main').folded, true, 'the sibling with a slash stays folded')
+  assert.equal(rows.has('chat:a/store/main/s'), false, 'and its chats stay hidden')
+  // Bot `a/b` with channel `c` and Bot `a` with channel `b/c` are two channels, not one key.
+  const folds = channelFolds({ folded: byBot('a/b', 'c'), pressed: new Set(['a']), opened: byBot('a', 'b/c') })
+  assert.equal(folds.channel('a/b', 'c'), true)
+  assert.equal(folds.channel('a', 'b/c'), false)
+})
+
+test('withChannel puts a channel in and takes it out without touching the Bot\'s others', () => {
+  const one = withChannel(new Map(), 'a', 'store/main', true)
+  assert.deepEqual([...one.get('a')], ['store/main'])
+  assert.equal(withChannel(one, 'a', 'store/main', true), one, 'already there: the same map')
+  const two = withChannel(one, 'a', 'help', true)
+  assert.deepEqual([...withChannel(two, 'a', 'help', false).get('a')], ['store/main'])
+  assert.equal(withChannel(one, 'a', 'store/main', false).has('a'), false, 'a Bot left with none drops out')
+  assert.deepEqual([...one.get('a')], ['store/main'], 'the map it was given is unchanged')
 })
 
 const draw = (props = {}) => render(TeamRows({

@@ -29316,26 +29316,37 @@ function botRowStatus(bot) {
   return closed && channels.some((channel) => channelStatusOf(channel) === "needs") ? worstStatus([status, "needs"]) : status;
 }
 var NO_FOLDS = /* @__PURE__ */ new Set();
+var NO_CHANNELS = /* @__PURE__ */ new Map();
 var chatsOf = (channel) => [...channel.chats ?? []].sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0));
 var foldedStatusOf = (own3, chats) => {
   const statuses = [own3, ...chats.map(chatStatusOf)];
   const worst = worstStatus(statuses);
   return worst === "idle" && statuses.includes("off") ? "off" : worst;
 };
-function channelFolds({ folded = NO_FOLDS, opened = NO_FOLDS, pressed: pressed2 = NO_FOLDS, current } = {}) {
+function channelFolds({ folded = NO_CHANNELS, opened = NO_CHANNELS, pressed: pressed2 = NO_FOLDS, current } = {}) {
   return {
-    has(key) {
-      if (folded.has(key)) return true;
-      const botId = key.slice(0, key.lastIndexOf("/"));
-      return current !== `bot:${botId}` && pressed2.has(botId) && !opened.has(key);
+    channel(botId, channelId) {
+      if (folded.get(botId)?.has(channelId)) return true;
+      return current !== `bot:${botId}` && pressed2.has(botId) && !opened.get(botId)?.has(channelId);
     }
   };
 }
+function withChannel(channels, botId, channelId, on) {
+  if (Boolean(channels.get(botId)?.has(channelId)) === Boolean(on)) return channels;
+  const ids = new Set(channels.get(botId));
+  if (on) ids.add(channelId);
+  else ids.delete(channelId);
+  const after = new Map(channels);
+  if (ids.size) after.set(botId, ids);
+  else after.delete(botId);
+  return after;
+}
+var isFoldedIn = (folded, botId, channelId) => typeof folded.channel === "function" ? folded.channel(botId, channelId) : folded.has(`${botId}/${channelId}`);
 function channelRows(bot, channels = [], folded = NO_FOLDS) {
   const rows2 = [];
   for (const channel of channels) {
     const chats = chatsOf(channel);
-    const isFolded = channel.chats === void 0 || folded.has(`${bot.id}/${channel.id}`);
+    const isFolded = channel.chats === void 0 || isFoldedIn(folded, bot.id, channel.id);
     const own3 = channelStatusOf(channel);
     rows2.push({
       kind: "channel",
@@ -30059,20 +30070,14 @@ function LeftBar({ roster, order, marked, seats = [], front, useSessions, useSes
   const narrow = useNarrow();
   const [note, setNote] = (0, import_react60.useState)(null);
   useEntries(botChannels);
-  const [folded, setFolded] = (0, import_react60.useState)(() => /* @__PURE__ */ new Set());
-  const [opened, setOpened] = (0, import_react60.useState)(() => /* @__PURE__ */ new Set());
+  const [folded, setFolded] = (0, import_react60.useState)(() => /* @__PURE__ */ new Map());
+  const [opened, setOpened] = (0, import_react60.useState)(() => /* @__PURE__ */ new Map());
   const [wanted, setWanted] = (0, import_react60.useState)(() => /* @__PURE__ */ new Set());
   const loads = (id) => current === `bot:${id}` || wanted.has(id);
   const fold = (row2, next) => {
-    const key = `${row2.botId}/${row2.id}`;
-    setFolded((before) => {
-      const after = new Set(before);
-      if (next) after.add(key);
-      else after.delete(key);
-      return after;
-    });
+    setFolded((before) => withChannel(before, row2.botId, row2.id, next));
     if (next) return;
-    setOpened((before) => before.has(key) ? before : new Set(before).add(key));
+    setOpened((before) => withChannel(before, row2.botId, row2.id, true));
     setWanted((before) => before.has(row2.botId) ? before : new Set(before).add(row2.botId));
   };
   const folds = (0, import_react60.useMemo)(() => channelFolds({ folded, opened, pressed: wanted, current }), [folded, opened, wanted, current]);
