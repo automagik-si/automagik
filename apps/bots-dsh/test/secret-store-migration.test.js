@@ -316,6 +316,50 @@ test('a connection write that fails confirmation leaves an untrusted store', asy
   }
 })
 
+test('a store that cannot be read after a failed connection write is not trusted when it can be read again', async t => {
+  // On b212a5c70 store.trusted(current) returns true once the file is readable again.
+  const home = homes(t)
+  const store = writable(home)
+  const provider = 'bitwarden-secrets'
+  const account = 'fixture-account'
+  await store.save(store.snapshot(), map([typed(canary())]))
+  await store.writeConnection(store.snapshot(), provider, { account, value: { token: 'first-token-fixture' }, updatedAt: 1 })
+  const path = join(home, STORE_FILE)
+
+  let unreadable = false
+  const openSync = fs.openSync
+  const openMock = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (unreadable && file === path) throw Object.assign(new Error('fixture read failure'), { code: 'EIO' })
+    return openSync(file, ...args)
+  })
+  const publication = holdStoreCleanup(t, home)
+  const writing = store.writeConnection(store.snapshot(), provider, { account, value: { token: 'second-token-fixture' }, updatedAt: 2 })
+  try {
+    assert.equal(await Promise.race([publication.cleaning, writing.then(() => false)]), true)
+    unreadable = true
+    publication.allowCleanup()
+    await assert.rejects(writing, /could not be read/)
+    unreadable = false
+
+    const current = store.snapshot()
+    assert.equal(current.valid, true)
+    assert.equal(store.trusted(current), false)
+    await assert.rejects(store.connection(current, provider), /could not be read/)
+    assert.equal(store.view(current).rows.size, 0)
+    await assert.rejects(store.save(current, map([typed(canary())])), /could not be read/)
+    await store.writeConnection(store.snapshot(), provider, undefined)
+    const signedOut = store.snapshot()
+    assert.equal(signedOut.doc.connections?.[provider], undefined)
+    assert.equal(store.trusted(signedOut), false)
+  } finally {
+    unreadable = false
+    publication.allowCleanup()
+    await Promise.allSettled([writing])
+    publication.restore()
+    openMock.mock.restore()
+  }
+})
+
 async function heldLegacyUpdate(t) {
   const home = homes(t)
   const legacy = Buffer.from(JSON.stringify({ version: 1, secrets: [

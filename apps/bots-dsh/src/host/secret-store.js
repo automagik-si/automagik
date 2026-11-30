@@ -268,7 +268,7 @@ async function stagePrivate(path, bytes) {
   }
 }
 
-async function writePrivateBatch(files, check, createKey) {
+async function writePrivateBatch(files, check, createKey, onRenamed) {
   const staged = []
   try {
     for (const [path, bytes] of files) staged.push([path, await stagePrivate(path, bytes)])
@@ -282,6 +282,7 @@ async function writePrivateBatch(files, check, createKey) {
         if (createKey === undefined) throw cause
         throw new Error('Secret store publication requires recovery.', { cause })
       }
+      onRenamed?.()
       try {
         syncDirectorySync(dirname(to))
         // The journal is already published. Keep its recovery record if a
@@ -504,7 +505,7 @@ export function mergeLegacy(inventory, sealed, unavailable, withheld = new Set()
 }
 
 export function createSecretStore(home, { canWrite, service, valuesAvailable = () => true,
-  writeAttachment = () => undefined, vaultSignal = () => undefined, onSwitch = () => {} }) {
+  writeAttachment = () => undefined, vaultSignal = () => undefined, onPublish = () => {}, onSwitch = () => {} }) {
   const path = join(home, STORE_FILE)
   const keyPath = join(home, STORE_KEY)
   const pendingPath = join(home, STORE_PENDING)
@@ -515,25 +516,42 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
   let publishing
   let frozen
   let unverified
+  let confirmedValues
+  let installed = false
+  const markInstalled = () => { installed = true }
   const snapshot = () => readSnapshot(home)
-  const trusted = base => base.storeStamp !== unverified
+  // `unverified` is a stamp, or { except } when the failed generation could not be identified.
+  const trusted = base => typeof unverified === 'object'
+    ? base.storeStamp === unverified.except || base.storeStamp === 'missing'
+    : base.storeStamp !== unverified
   async function publication(base, work) {
     if (frozen !== undefined) throw secretsChanged()
     const wasTrusted = trusted(base)
     frozen = base
     publishing = base.storeStamp
+    installed = false
+    confirmedValues = undefined
+    let switched
     try {
+      onPublish()
       const next = await work()
       unverified = wasTrusted ? undefined : next.storeStamp
+      switched = confirmedValues
       return next
     } catch (error) {
-      const current = snapshot()
-      if (current.storeStamp !== base.storeStamp) unverified = current.storeStamp
+      // Only a publication that renamed a file can have installed an unconfirmed generation.
+      if (installed) {
+        let current
+        try { current = snapshot().storeStamp } catch { current = 'blocked' }
+        if (current === 'blocked') unverified = { except: wasTrusted ? base.storeStamp : undefined }
+        else if (current !== base.storeStamp) unverified = current
+      }
       throw error
     } finally {
       publishing = undefined
       frozen = undefined
-      onSwitch()
+      confirmedValues = undefined
+      onSwitch(switched)
     }
   }
   const clear = () => { generation++; cached = undefined; acquisition = undefined; failure = undefined }
@@ -572,8 +590,16 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     acquisition = { stamp, service: vault, job }
     try { await job } finally { if (acquisition?.job === job) acquisition = undefined }
   }
-  const view = base => base.valid && base.storeStamp !== unverified && (publishing === undefined || base.storeStamp === publishing)
-    ? openRows(base, currentKey(base)) : { rows: new Map(), unavailable: new Set(Object.keys(base.doc?.items ?? {})) }
+  const view = base => {
+    if (!base.valid || !trusted(base) || publishing !== undefined && base.storeStamp !== publishing) {
+      return { rows: new Map(), unavailable: new Set(Object.keys(base.doc?.items ?? {})) }
+    }
+    const key = currentKey(base)
+    const opened = openRows(base, key)
+    // A file key that could not be read leaves every row unavailable without changing any stamp.
+    return key === undefined && base.doc?.keyStore === 'file' && !base.doc.keyDelete && valuesAvailable()
+      && opened.unavailable.size > 0 ? { ...opened, keyUnread: true } : opened
+  }
 
   const validKey = answer => answer?.ok && Buffer.isBuffer(answer.bytes) && answer.bytes.length === 32
   async function createKeychainKey(base, keyId, vault, extra, recover = false, beforeCreate) {
@@ -636,7 +662,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     return { base, keyInfo: createFileKey(keyId) }
   }
   async function publish(base, doc, extra, createKey) {
-    await writePrivateBatch([[path, json(doc)]], () => check(base, extra), createKey)
+    await writePrivateBatch([[path, json(doc)]], () => check(base, extra), createKey, markInstalled)
     const next = snapshot()
     if (!next.valid || json(next.doc) !== json(doc)) throw damaged()
     return next
@@ -705,12 +731,13 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
           entries: base.journal.entries.filter(entry => entry.kind !== 'legacy-delete' || entry.name !== name) }
         const bytes = json(journal)
         if (!validPending(journal) || Buffer.byteLength(bytes) > MAX_PENDING_BYTES) throw damaged()
-        await writePrivateBatch([[legacyPath, legacyBytes], [path, json(doc)], [pendingPath, bytes]], () => check(nextBase, extra), createKey)
+        await writePrivateBatch([[legacyPath, legacyBytes], [path, json(doc)], [pendingPath, bytes]], () => check(nextBase, extra), createKey, markInstalled)
         next = snapshot()
         if (!next.valid || json(next.doc) !== json(doc) || json(next.journal) !== bytes) throw damaged()
       }
       const opened = openRows({ ...next, journal: absentJournal }, key, true)
       if (!isDeepStrictEqual(opened.rows, sealedRows) || !isDeepStrictEqual(openConnections(next.doc, key), connections)) throw damaged()
+      confirmedValues = [...opened.rows].map(([name, row]) => ({ name, value: row.value }))
       if (keyStore === 'keychain' && !attachment?.signal.aborted) cached = { stamp: next.storeStamp, service: keyInfo?.vault ?? service(), bytes: key }
       return next
     })
@@ -787,7 +814,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     const bytes = json(journal)
     if (!validPending(journal) || Buffer.byteLength(bytes) > MAX_PENDING_BYTES) throw damaged()
     const next = await publication(base, async () => {
-      await writePrivateBatch([[pendingPath, bytes], [path, json(replacement)]], () => check(base, extra))
+      await writePrivateBatch([[pendingPath, bytes], [path, json(replacement)]], () => check(base, extra), undefined, markInstalled)
       const next = snapshot()
       if (!next.valid || json(next.doc) !== json(replacement) || json(next.journal) !== bytes) throw damaged()
       if (keep && cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }

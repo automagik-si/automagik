@@ -22,7 +22,7 @@ import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deeps
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { createRuntime } from '../index.js'
 import { credentialShapes } from '../src/host/redact.js'
-import { copySourceId, createSecretStore, STORE_FILE } from '../src/host/secret-store.js'
+import { copySourceId, createSecretStore, STORE_FILE, STORE_KEY } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
 import { verifiedSecretInput } from './fixtures/verified-secret-input.mjs'
 
@@ -332,6 +332,81 @@ test('a host that loses the lock during its store write stops serving the keys i
   }
 })
 
+test('a host that takes the lock back during its store write does not serve a key the successor deleted', async t => {
+  // On b212a5c70 secretValue('PERSON_KEY') returns KEY after the reclaim while staging is held.
+  const home = makeHome()
+  const { rt } = await setup(t, { home })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await rt.deleteSecretIfUnchanged('ABSENT_KEY', '')
+  assert.equal(rt.holdsLock(), true)
+  const before = rt.teamGeneration()
+
+  const publication = holdFirstStoreOpen(t, home)
+  const saving = rt.settingsSecretEndpoint('secret-set', {
+    name: 'THIRD_KEY', value: 'third-person-key-88a3-value', scope: [], store: rt.secretStoreView(),
+  })
+  let reclaiming
+  try {
+    assert.equal(await Promise.race([publication.staging, saving.then(() => false)]), true)
+    assert.equal(rt.secretValue('PERSON_KEY'), KEY)
+    const lockPath = join(home, 'state.lock')
+    writeFileSync(lockPath, JSON.stringify({ pid: 1, host: 'successor-fixture-host', token: 'successor-fixture-token', since: Date.now() }))
+    assert.equal(rt.holdsLock(), false)
+    const successor = createSecretStore(home, { canWrite() {}, service: () => undefined })
+    await successor.remove(successor.snapshot(), new Set(['PERSON_KEY']))
+    rmSync(lockPath)
+
+    reclaiming = rt.save()
+    assert.equal(rt.holdsLock(), true)
+    assert.notDeepEqual(rt.teamGeneration(), before)
+    assert.equal(rt.secretStorePublishing(), true)
+    assert.equal(rt.secretValue('PERSON_KEY'), undefined)
+    assert.equal(rt.capabilitySecretAvailable('PERSON_KEY'), false)
+    assert.equal(rt.connectorDiagnosticRedactor()?.(OTHER_KEY), '[secret:OTHER_KEY]')
+
+    publication.allowStaging()
+    await assert.rejects(saving)
+    assert.equal(rt.secretValue('PERSON_KEY'), undefined)
+    assert.equal(rt.secretValue('OTHER_KEY'), OTHER_KEY)
+  } finally {
+    publication.allowStaging()
+    await Promise.allSettled([saving, reclaiming])
+    publication.restore()
+  }
+})
+
+test('a host whose store write the successor fenced serves the successor\'s keys once that write ends', async t => {
+  // On b212a5c70 secretValue('OTHER_KEY') remains undefined after the write ends.
+  const home = makeHome()
+  const { rt } = await setup(t, { home })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await rt.deleteSecretIfUnchanged('ABSENT_KEY', '')
+
+  const publication = holdFirstStoreOpen(t, home)
+  const saving = rt.settingsSecretEndpoint('secret-set', {
+    name: 'THIRD_KEY', value: 'third-person-key-88a3-value', scope: [], store: rt.secretStoreView(),
+  })
+  let lock
+  try {
+    assert.equal(await Promise.race([publication.staging, saving.then(() => false)]), true)
+    assert.equal(rt.secretValue('PERSON_KEY'), KEY)
+    lock = t.mock.method(rt, 'holdsLock', () => false)
+    const successor = createSecretStore(home, { canWrite() {}, service: () => undefined })
+    await successor.remove(successor.snapshot(), new Set(['PERSON_KEY']))
+    assert.equal(rt.secretValue('OTHER_KEY'), undefined)
+    publication.allowStaging()
+    await assert.rejects(saving)
+    assert.equal(rt.secretValue('PERSON_KEY'), undefined)
+    assert.equal(rt.secretValue('OTHER_KEY'), OTHER_KEY)
+    assert.equal(rt.capabilitySecretAvailable('OTHER_KEY'), true)
+  } finally {
+    publication.allowStaging()
+    await Promise.allSettled([saving])
+    lock?.mock.restore()
+    publication.restore()
+  }
+})
+
 test('a save that fails verification is still refused', async (t) => {
   // On 4064a3566 the old value assertion fails while cleanup is held. The verification refusal still passes.
   const { home, rt } = await setupPublication(t)
@@ -526,6 +601,83 @@ function holdStoreCleanup(t, home) {
     },
   }
 }
+
+test('a saved key stays masked after a store write this host could not confirm', async t => {
+  // On b212a5c70 the diagnostic redactor loses the mask for STORED after the failed write.
+  const { home, rt } = await setupPublication(t)
+  const STORED = 'stored-only-person-key-5b2e-value'
+  await rt.settingsSecretEndpoint('secret-set', { name: 'STORED_KEY', value: STORED, scope: [], store: rt.secretStoreView() })
+  assert.equal(rt.connectorDiagnosticRedactor()?.(STORED), '[secret:STORED_KEY]')
+
+  const path = join(home, STORE_FILE)
+  const previous = readFileSync(path)
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
+  const saving = rt.settingsSecretEndpoint('secret-set', {
+    name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store: rt.secretStoreView(),
+  })
+  try {
+    assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+    writeFileSync(path, previous)
+    allowCleanup()
+    await assert.rejects(saving, /could not be read/)
+    assert.equal(rt.secretValue('STORED_KEY'), undefined)
+    assert.equal(rt.connectorDiagnosticRedactor()?.(STORED), '[secret:STORED_KEY]')
+    const model = rt.redactModelFields({ messages: [{ role: 'user', content: [{ type: 'text', text: STORED }] }] })
+    assert.equal(JSON.stringify(model).includes(STORED), false)
+  } finally {
+    allowCleanup()
+    await Promise.allSettled([saving])
+    restore()
+  }
+})
+
+async function saveWhileKeyUnreadable(t) {
+  const { home, rt } = await setupPublication(t)
+  const keyPath = join(home, STORE_KEY)
+  assert.equal(fs.existsSync(keyPath), true)
+  let unreadable = false
+  const openSync = fs.openSync
+  const keyMock = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (unreadable && file === keyPath) throw Object.assign(new Error('fixture key read failure'), { code: 'EIO' })
+    return openSync(file, ...args)
+  })
+  const { cleaning, allowCleanup, restore } = holdStoreCleanup(t, home)
+  const saving = rt.settingsSecretEndpoint('secret-set', {
+    name: 'OTHER_KEY', value: OTHER_KEY, scope: [], store: rt.secretStoreView(),
+  })
+  try {
+    assert.equal(await Promise.race([cleaning, saving.then(() => false)]), true)
+    unreadable = true
+    allowCleanup()
+    await Promise.allSettled([saving])
+  } finally {
+    allowCleanup()
+    await Promise.allSettled([saving])
+    restore()
+  }
+  return { rt, readable() { unreadable = false; keyMock.mock.restore() } }
+}
+
+test('a confirmed key is masked even when its key file cannot be read at the switch', async t => {
+  // On b212a5c70 the diagnostic redactor has no mask for OTHER_KEY while the key file is unreadable.
+  const { rt, readable } = await saveWhileKeyUnreadable(t)
+  try {
+    assert.equal(rt.secretValue('OTHER_KEY'), undefined)
+    assert.equal(rt.connectorDiagnosticRedactor()?.(OTHER_KEY), '[secret:OTHER_KEY]')
+    const model = rt.redactModelFields({ messages: [{ role: 'user', content: [{ type: 'text', text: OTHER_KEY }] }] })
+    assert.equal(JSON.stringify(model).includes(OTHER_KEY), false)
+  } finally {
+    readable()
+  }
+})
+
+test('a key file that could not be read is read again without a reload', async t => {
+  // On b212a5c70 secretValue('OTHER_KEY') stays undefined after key reads recover.
+  const { rt, readable } = await saveWhileKeyUnreadable(t)
+  readable()
+  assert.equal(rt.secretValue('OTHER_KEY'), OTHER_KEY)
+  assert.equal(rt.capabilitySecretAvailable('OTHER_KEY'), true)
+})
 
 test('the handoff mask stays the confirmed one during a Settings save and changes in the same tick after it', async (t) => {
   const home = makeHome([secret('PERSON_KEY', KEY, [])])

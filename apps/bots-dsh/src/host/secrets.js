@@ -836,7 +836,10 @@ export function install(rt) {
   let notifiedState
   let stopped = false
   let storeState
+  let publicationAuthority
   let storeUnavailable = new Set()
+  let maskGone = () => true
+  let storeKeyUnread = false
   let legacyInventory
   let legacyConflict = new Set()
   let storeBlocked = false
@@ -849,6 +852,7 @@ export function install(rt) {
     valuesAvailable: () => sourcesPresent,
     writeAttachment: requireVault,
     vaultSignal: () => vaultAttachment?.signal,
+    onPublish() { publicationAuthority = { generation: rt.teamGeneration?.(), attachment: vaultAttachment } },
     onSwitch: switchToConfirmed,
     canWrite() {
       const reader = rt.readOnly()
@@ -899,6 +903,15 @@ export function install(rt) {
     }
     for (const [value, name] of dualValues) {
       if (!isCurrent(name, value)) entries.push({ name, value })
+    }
+    // Keep masking saved values while they cannot be read, until their key is deleted or replaced.
+    if (sourcesPresent) {
+      const masked = new Set(entries.map(entry => entry.value))
+      for (const { name, value } of savedRedactionEntries) {
+        if (masked.has(value) || secrets.has(name) || maskGone(name)) continue
+        masked.add(value)
+        entries.push({ name, value })
+      }
     }
     redact = redactor(entries)
     redactAnywhere = redactor(entries, { wholeWords: false })
@@ -1118,22 +1131,31 @@ export function install(rt) {
     return loaded
   }
 
-  function switchToConfirmed() {
+  function switchToConfirmed(confirmed) {
+    // Values the store just verified are masked before any read of their key can fail.
+    if (sourcesPresent && confirmed?.length > 0) {
+      savedRedactionEntries = [...savedRedactionEntries, ...confirmed]
+      redact = redactor(savedRedactionEntries)
+      redactAnywhere = redactor(savedRedactionEntries, { wholeWords: false })
+      outputRedaction = undefined
+    }
     try { refreshSecrets(true) } catch (error) { rt.warn('ds-bot: secrets refresh after a store write failed (%s)', reason(error)) }
   }
 
   // While this host publishes a store write it still has authority for, readers keep the
   // state of the last confirmed write; the store switches it when the write ends.
   function holdingConfirmed() {
+    const authority = publicationAuthority
     return loaded !== null && sourcesPresent && !stopped && storage.publishing()
-      && rt.readOnly() === undefined && rt.holdsLock()
+      && authority?.attachment === vaultAttachment && rt.readOnly() === undefined
+      && (typeof rt.sameTeam === 'function' ? rt.sameTeam(authority.generation) : rt.holdsLock())
   }
   function refreshSecrets(force = false) {
     if (holdingConfirmed()) return
     let base
     try { base = storage.snapshot() } catch {}
     const first = readSourceFile()
-    if (force || loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
+    if (force || storeKeyUnread || loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
       || sourcesBroken || !sameSourceFile(sourcesSnapshot, first) || base?.stamp !== storeState?.stamp
       || base?.valid !== storeState?.valid || typedStamp !== typedFileStamp()) {
       readSecrets(first, base)
@@ -1215,7 +1237,14 @@ export function install(rt) {
       for (const [name, row] of merge?.rows ?? []) if (row !== opened.rows.get(name)) storeUnavailable.add(name)
     }
     for (const name of withheld) next.delete(name)
-    applyLocalRestrictions(next, base)
+    const removed = applyLocalRestrictions(next, base)
+    // A key is gone when this host deleted it, a pending legacy deletion withholds it, or both stores
+    // could be read and neither holds it.
+    const legacyKnown = typed.missing === true || inventory !== undefined
+    maskGone = name => removed.has(name) || withheld.has(name)
+      || base?.valid === true && !Object.hasOwn(base.doc?.items ?? {}, name) && legacyKnown
+        && !inventory?.entries.some(entry => entry?.name === name)
+    storeKeyUnread = opened.keyUnread === true
     secrets = next
     loaded ??= Promise.resolve()
     reportHeld([...next.values()].filter(held).map(row => row.name))
@@ -1858,12 +1887,14 @@ export function install(rt) {
   const restrictionKey = (base, name, rowId) => JSON.stringify([base.teamTag, name, rowId, rowId === undefined ? typedStamp : undefined])
 
   function applyLocalRestrictions(rows, base) {
-    if (!base?.valid) return
+    const removed = new Set()
+    if (!base?.valid) return removed
     for (const [name, row] of rows) {
       const restriction = restrictedLocally.get(restrictionKey(base, name, row.rowId))
       if (restriction === undefined) continue
       if (restriction.remove) {
         rows.delete(name)
+        removed.add(name)
         continue
       }
       const next = { ...row, scope: intersectScope(row.scope, restriction.scope) }
@@ -1873,6 +1904,7 @@ export function install(rt) {
       }
       rows.set(name, next)
     }
+    return removed
   }
 
   function addRestriction(base, { name, rowId, kind, scope, session }) {
