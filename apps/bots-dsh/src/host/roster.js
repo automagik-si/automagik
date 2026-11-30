@@ -970,6 +970,7 @@ export function install(rt) {
     }
     if (Object.hasOwn(patch, 'people')) throw refusal('Only the user can choose who may talk to ' + (rt.botOf(id)?.name ?? 'this Bot'))
     const speed = patch.speed !== undefined
+    const effortOnly = patch.effort !== undefined && patch.model === undefined
     const model = patch.model !== undefined || patch.effort !== undefined || speed
     const speedModel = speed && patch.model === undefined ? rt.botOf(id)?.model : undefined
     // Either half can complete a written Solver setup. Removing a setup does not
@@ -986,7 +987,7 @@ export function install(rt) {
       return updateBotRecord(id, patch, actorId, fromSessionId, { ...options, checkedAvatar })
     }
     const run = identity ? () => withLookHold(id, () => record(checkUpdateLook(id, patch, actorId))) : () => record()
-    return model || setup ? withModelChange(id, run, speed || setup || options?.admit !== undefined || actorId !== undefined) : run()
+    return model || setup ? withModelChange(id, run, speed || effortOnly || setup || options?.admit !== undefined || actorId !== undefined) : run()
   }
 
   function submittedDenials(bot, value) {
@@ -1803,6 +1804,15 @@ export function install(rt) {
       if (entry === undefined) return
       entry.count -= 1
       if (entry.count <= 0) {
+        if (didConfirm && entry.clearedBlocked !== undefined
+          && entry.clearedBlockedToken !== undefined
+          && blockedWrites.get(botId) === entry.clearedBlockedToken) {
+          const liveBot = rt.botOf(botId)
+          if (liveBot !== undefined && liveBot.model === entry.before.model && liveBot.blocked === undefined) {
+            liveBot.blocked = entry.clearedBlocked
+            bumpBlockedWrite(botId)
+          }
+        }
         optimisticModels.delete(botId)
       } else if (didConfirm) {
         const nextBefore = { ...entry.before }
