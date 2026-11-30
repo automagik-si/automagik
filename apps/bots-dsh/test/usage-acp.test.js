@@ -297,12 +297,9 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
     header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), named(1, 'sonnet', acpTokens(3, 4, 0, 0)), settled(1, 1),
     stepStart(1, 2), header('acp-codex', 'gpt-5'), { ...settled(1, 2), type: 'assistant/attempt' },
   ])
-  // Step 2 sent a Codex prompt that reported nothing: that prompt (and the turn's attempt, the
-  // latest prompt's) has no counts, and Claude Code's keeps its tokens.
-  assert.deepEqual(switched.rows.map(fields), [
-    ['1:acp', 'acp-codex', 'gpt-5', null, null, null, null],
-    ['1:acp:p1', 'acp-claude', 'sonnet', 3, 0, 0, 4],
-  ])
+  // Step 2's failed attempt on Codex is no sign a prompt reached it: Claude Code's prompt keeps
+  // the turn, its tokens and its model.
+  assert.deepEqual(switched.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 3, 0, 0, 4]])
   // A record from an acp-dsh that did not name its model counts under the model of the step that
   // sent its prompt, not under a mirror continuation's.
   const toolStep = (turn, step) => {
@@ -352,10 +349,23 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
     { type: 'llm/retry-started', data: { turn: 1, step: 1 } }, settled(1, 1, { tool: true }),
     stepStart(1, 2), header('acp-claude', 'large'), record('acp-claude', 'q', 1, 'per-prompt', acpTokens(10, 7, 0, 0)), settled(1, 2),
   ])
-  assert.deepEqual(retried.rows.map(fields), [
-    ['1:acp', 'acp-claude', 'small', 10, 0, 0, 7],
-    ['1:acp:p1', 'acp-claude', 'small', null, null, null, null],
+  // The failed attempt is no sign a prompt reached the agent: it adds no prompt of its own.
+  assert.deepEqual(retried.rows.map(fields), [['1:acp', 'acp-claude', 'small', 10, 0, 0, 7]])
+  // A step DSH ran itself, then an ACP step whose agent reported nothing: the ACP prompt is the
+  // ACP agent's, never the DSH model's.
+  const native = foldCalls([
+    header('deepseek', 'v4'), turnStart(1), stepStart(1, 1), settled(1, 1, { usage: { inputTokens: 10, outputTokens: 4 } }),
+    stepStart(1, 2), header('acp-codex', 'gpt-5'), settled(1, 2),
   ])
+  assert.deepEqual(native.rows.map(row => fields(row).slice(0, 3)), [['1:1:0', 'deepseek', 'v4'], ['1:acp', 'acp-codex', 'gpt-5']])
+  assert.equal(native.rows[1].input, null)
+  // A later step on another agent that failed before any prompt reached it (a refused sign-in)
+  // takes nothing from the prompts the turn sent.
+  const refused = foldCalls([
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), named(1, 'sonnet', acpTokens(10, 7, 0, 0)), settled(1, 1),
+    stepStart(1, 2), header('acp-codex', 'default'), { ...settled(1, 2), type: 'assistant/attempt' },
+  ])
+  assert.deepEqual(refused.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 10, 0, 0, 7]])
 })
 
 test('each prompt counts at the time its record came, so a range keeps the tokens reported in it', async (t) => {

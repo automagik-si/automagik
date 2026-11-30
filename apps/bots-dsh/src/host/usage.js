@@ -245,13 +245,17 @@ export function foldCalls(events, from = {}) {
           else acp.outcome ??= 'attempt'
           // The prompt this step sent is in the turn, with its provider and model, whether or not
           // a record ever comes for it (an agent that reports nothing): a prompt without counts.
-          if ((state.prompt?.open === false && state.prompt.key === undefined) || acp.prompts.length === 0) promptIn(acp, time)
+          // A failed attempt (`assistant/attempt`) is no sign a prompt reached the agent (it may
+          // have failed before one was sent), so it adds none; the turn's attempt still counts.
+          if (event.type === 'assistant/message' && ((state.prompt?.open === false && state.prompt.key === undefined) || acp.prompts.length === 0)) promptIn(acp, time)
           // A step that ends with no mirrored tool call ends its prompt, record or not: the next
-          // step sends a new one.
+          // step (or a retry) sends a new one.
           if (!(data.message?.content ?? []).some(block => block?.type === 'tool-call')) state.prompt = { open: true }
           for (const row of acpRows(acp)) rows.set(row.key, row)
           break
         }
+        // A step DSH ran itself (not an ACP agent) sent no ACP prompt: the next ACP step sends one.
+        if (state.prompt !== undefined) state.prompt = { open: true }
         const usage = (event.type === 'assistant/message' ? data.usage : undefined) ?? usageChunk(data.stream)
         const attempt = state.retry?.turn === data.turn && state.retry.step === data.step ? state.retry.count : 0
         const key = `${data.turn}:${data.step}:${attempt}`

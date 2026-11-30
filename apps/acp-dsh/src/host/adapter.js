@@ -3320,6 +3320,8 @@ export class AcpAdapter extends LlmAdapter {
       const named = value => (typeof value === 'string' && value !== '' ? value : undefined)
       live.promptModel = substitution === undefined ? options.model
         : named(live.run.option('model')?.currentValue) ?? named(live.run.startModel) ?? DEFAULT_MODEL
+      // Kept with the prompt through a mirror continuation, whatever model the continuation asks.
+      live.promptSubstituted = substitution !== undefined
       live.run.prompt(prompt, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })
         skills?.admit({ ...send, messages: rows }, session)
@@ -3435,9 +3437,9 @@ export class AcpAdapter extends LlmAdapter {
         // chunk, since the meter reads these CLIs' own logs (RFC 0018) and would count it twice.
         const usage = live.run.promptUsage
         live.run.promptUsage = undefined
-        // A prompt that ran on another model than this step asks for (a stand-in the agent does not
+        // A prompt that ran on another model than it asked for (a stand-in the agent does not
         // offer) is recorded even with no counts, so the Usage page names the model it ran on.
-        const ranOn = typeof live.promptModel === 'string' && live.promptModel !== options.model
+        const ranOn = live.promptSubstituted === true && typeof live.promptModel === 'string'
         if (usage !== undefined && (usage.completeness !== 'absent' || usage.context !== undefined || ranOn)) {
           const model = typeof live.promptModel === 'string' ? { model: live.promptModel } : {}
           try { appendPluginRecord(live.session, USAGE_RECORD, { provider: options.provider, ...model, runId: live.run.runId, ...usage }) } catch {}

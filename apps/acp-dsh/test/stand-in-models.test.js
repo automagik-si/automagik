@@ -330,3 +330,15 @@ test('a missing stand-in\'s prompt that reported nothing is still recorded, unde
   assert.deepEqual(linesIn(await step(h, [said('plain again')])).slice(-1), [LINE])
   assert.deepEqual(records(), [['fake-large', 'absent']])
 })
+
+test('a missing stand-in\'s mirrored prompt that reported nothing is recorded under the model it ran on, whatever the continuation asks', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness])
+  const messages = [said('unasked')]
+  const first = await step(h, messages)
+  assert.equal(finishOf(first), 'tool-calls')
+  await answerMirror(h, messages, first)
+  // The continuation asks for the very model the agent ran on.
+  assert.equal(finishOf(await step(h, messages, { model: 'fake-large' })), 'stop')
+  assert.deepEqual(records(), [['fake-large', 'absent']])
+})
