@@ -366,6 +366,12 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
     stepStart(1, 2), header('acp-codex', 'default'), { ...settled(1, 2), type: 'assistant/attempt' },
   ])
   assert.deepEqual(refused.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 10, 0, 0, 7]])
+  // A step with no request header, whose settlement names its agent and model: its prompt is
+  // named by them, never by an empty name.
+  const unheaded = settled(1, 1)
+  unheaded.data.message.source = { provider: 'acp-claude', model: 'sonnet' }
+  const bare = foldCalls([turnStart(1), stepStart(1, 1), unheaded])
+  assert.deepEqual(bare.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', null, null, null, null]])
 })
 
 test('each prompt counts at the time its record came, so a range keeps the tokens reported in it', async (t) => {

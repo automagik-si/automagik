@@ -162,7 +162,9 @@ export function foldCalls(events, from = {}) {
     if (current?.key !== undefined && current.turn === acp.turn) return acp.prompts.find(prompt => prompt.key === current.key)
     const sent = current?.open === false && current.key === undefined ? current : { open: false, step: state.step, provider: state.provider, model: state.model }
     acp.count += 1
-    const prompt = { key: `p${acp.count}`, id: null, provider: sent.provider, model: sent.model, time, tokens: null }
+    // A step with no request header of its own names its prompt by the turn's ACP agent.
+    const named = sent.provider !== '' ? sent : acp
+    const prompt = { key: `p${acp.count}`, id: null, provider: named.provider, model: named.model, time, tokens: null }
     acp.prompts.push(prompt)
     state.prompt = { ...sent, key: prompt.key, turn: acp.turn }
     return prompt
