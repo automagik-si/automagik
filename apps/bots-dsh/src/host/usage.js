@@ -96,9 +96,10 @@ function acpRows(acp) {
   const nulls = Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
   const latest = acp.prompts.at(-1)
   return [
-    { ...base, key: `${acp.turn}:acp`, provider: latest?.provider ?? acp.provider, model: latest?.model ?? acp.model, time: latest?.time ?? acp.time, provenance: ACP_PROVENANCE, ...(latest?.tokens ?? nulls) },
+    // Each row is the request of the step that sent its prompt (Bot Advanced Stats' last request).
+    { ...base, key: `${acp.turn}:acp`, step: latest?.step ?? acp.step, provider: latest?.provider ?? acp.provider, model: latest?.model ?? acp.model, time: latest?.time ?? acp.time, provenance: ACP_PROVENANCE, ...(latest?.tokens ?? nulls) },
     ...acp.prompts.slice(0, -1).map(prompt => ({
-      ...base, key: `${acp.turn}:acp:${prompt.key}`, promptId: prompt.key, provider: prompt.provider, model: prompt.model, time: prompt.time,
+      ...base, key: `${acp.turn}:acp:${prompt.key}`, step: prompt.step ?? acp.step, promptId: prompt.key, provider: prompt.provider, model: prompt.model, time: prompt.time,
       provenance: ACP_PART_PROVENANCE, ...(prompt.tokens ?? nulls),
     })),
   ]
@@ -184,7 +185,8 @@ export function foldCalls(events, from = {}) {
     acp.count += 1
     // A step with no request header of its own names its prompt by the turn's ACP agent.
     const named = sent.provider !== '' ? sent : acp
-    const prompt = { key: `p${acp.count}`, id: null, provider: named.provider, model: named.model, time, tokens: null }
+    const step = Number.isSafeInteger(sent.step) ? sent.step : Number.isSafeInteger(state.step) ? state.step : acp.step
+    const prompt = { key: `p${acp.count}`, id: null, step, provider: named.provider, model: named.model, time, tokens: null }
     acp.prompts.push(prompt)
     state.prompt = { ...sent, key: prompt.key, turn: acp.turn }
     return prompt

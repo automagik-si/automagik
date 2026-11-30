@@ -7,6 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import { AcpAdapter, choose } from '../src/host/adapter.js'
+import { AgentRun } from '../src/host/acp.js'
 import { AGENTS } from '../src/host/agents.js'
 import { USAGE_RECORD } from '../src/host/continuity.js'
 import { Catalog } from '../src/host/catalog.js'
@@ -401,4 +402,23 @@ test('a plan that is the agent\'s only answer before a Stop is a prompt it got: 
   await running
   for (let i = 0; i < 200 && records().length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
   assert.deepEqual(records(), [['fake-small', 'absent']])
+})
+
+test('a question the agent asks while its prompt is open is its answer: the prompt was delivered', async () => {
+  const asked = (run, params) => AgentRun.prototype.onElicitation.call(run, params, new AbortController().signal)
+  const runOf = () => {
+    const run = { sessionId: 'native-1', quarantine: undefined, spec: { onElicitation: async () => ({ action: 'cancel' }) }, delivered: 0 }
+    run.confirmPromptDelivery = () => { run.delivered += 1 }
+    return run
+  }
+  const run = runOf()
+  await asked(run, { sessionId: 'native-1' })
+  assert.equal(run.delivered, 1)
+  // Another session's question, or one while history loads, is no answer to this prompt.
+  const other = runOf()
+  await asked(other, { sessionId: 'native-2' })
+  const loading = { ...runOf(), quarantine: {} }
+  loading.confirmPromptDelivery = () => { loading.delivered += 1 }
+  await asked(loading, { sessionId: 'native-1' })
+  assert.deepEqual([other.delivered, loading.delivered], [0, 0])
 })

@@ -1166,6 +1166,8 @@ export class AgentRun {
     if (this.quarantine !== undefined) return { action: 'cancel' }
     if (typeof params?.sessionId === 'string' && params.sessionId !== this.sessionId) return { action: 'cancel' }
     if (typeof this.spec.onElicitation !== 'function') return { action: 'cancel' }
+    // A question the agent asks while its prompt is open is its answer, as text or a plan is.
+    this.confirmPromptDelivery()
     try {
       const answer = await this.spec.onElicitation(params, signal)
       return answer?.action === 'accept' || answer?.action === 'decline' ? answer : { action: 'cancel' }

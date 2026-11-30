@@ -265,8 +265,12 @@ test('a turn whose model changed while it ran gives each model its tokens, and c
   const sums = byOwnerModel(view)
   assert.deepEqual(sums['Writer/acp-claude/opus'], [5, 0, 0, 6, 1, 0])
   assert.deepEqual(sums['Writer/acp-claude/sonnet'], [3, 0, 0, 4, 0, 0])
-  const bot = (await host.rt.usageStats('w')).scopes.bot.allIn
-  assert.deepEqual([bot.attempts, bot.input, bot.output], [1, 8, 10])
+  const stats = (await host.rt.usageStats('w')).scopes
+  assert.deepEqual([stats.bot.allIn.attempts, stats.bot.allIn.input, stats.bot.allIn.output], [1, 8, 10])
+  // The last request is the step that sent the latest prompt, with that prompt's tokens alone;
+  // the last turn holds both prompts.
+  assert.deepEqual([stats.lastRequest.allIn.input, stats.lastRequest.allIn.output], [5, 6])
+  assert.deepEqual([stats.lastTurn.allIn.input, stats.lastTurn.allIn.output], [8, 10])
   host.close()
 })
 
