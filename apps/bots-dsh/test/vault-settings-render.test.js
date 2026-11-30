@@ -380,3 +380,131 @@ for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bit
     assert.equal(sent[1].items.some(item => 'title' in item), false)
   })
 }
+
+function stackedFormChildren(h) {
+  const form = h.find(node => node.type === 'form')
+  for (const name of ['bt-set-row', 'bt-set-paste', 'bt-secret-add']) {
+    assert.ok(form.props.className.split(' ').includes(name))
+  }
+  return form.props.children.filter(Boolean)
+}
+
+function assertFormActions(row, submitLabel, { region = false } = {}) {
+  assert.equal(row.type, 'div')
+  assert.equal(row.props.className, 'bt-secret-row-actions')
+  const children = row.props.children.filter(Boolean)
+  if (region) {
+    const label = children.shift()
+    assert.equal(label.type, 'label')
+    assert.equal(label.props.className, 'bt-set-hint')
+    assert.equal(label.props.children[0], 'Region')
+    const [select] = visit(label, node => node.type === 'select')
+    assert.equal(select.props['aria-label'], 'Region')
+  }
+  assert.deepEqual(children.map(node => [node.type, node.props.type, text(node)]), [
+    ['button', 'button', 'Cancel'],
+    ['button', 'submit', submitLabel],
+  ])
+}
+
+test('the Secrets Manager connect form puts the token on its own row and Region, Cancel and Connect on the next', async () => {
+  const provider = 'bitwarden-secrets'
+  const h = renderVaultSettings({
+    roster: { byId: {}, bots: [], secretSourcesPresent: true, secretSources: { providers: [provider], rows: [] } },
+    async call(endpoint) {
+      assert.equal(endpoint, 'vault-status')
+      return { provider, state: 'unauthenticated', connected: false }
+    },
+    run: promise => promise,
+  })
+  await h.ready()
+  h.button('Import from Bitwarden Secrets Manager').props.onClick()
+
+  const children = stackedFormChildren(h)
+  assert.equal(children.length, 2)
+  const [token, actions] = children
+  assert.equal(token.type, 'input')
+  assert.equal(token.props['aria-label'], 'Bitwarden Secrets Manager access token')
+  assert.equal(token.props.type, 'password')
+  assertFormActions(actions, 'Connect', { region: true })
+
+  const section = h.find(node => node.type === 'section' && node.props.children[0] === 'Bitwarden Secrets Manager')
+  const rows = section.props.children.slice(1).filter(Boolean)
+  for (const row of rows) {
+    assert.notEqual(row.type, 'button')
+    assert.ok(row.props.className.split(' ').includes('bt-set-row'))
+  }
+  const [status] = visit(rows[0], node => node.props.role === 'status')
+  assert.equal(text(status), 'Connect an account')
+})
+
+test('the personal Bitwarden forms use the same rows', async () => {
+  const h = loginRender()
+  await h.ready()
+  h.button('Import from Bitwarden').props.onClick()
+  const credentials = stackedFormChildren(h)
+  assert.equal(credentials.length, 3)
+  assert.deepEqual(credentials.slice(0, 2).map(node => [node.type, node.props['aria-label']]), [
+    ['input', 'Email'], ['input', 'Bitwarden master password'],
+  ])
+  assertFormActions(credentials[2], 'Connect', { region: true })
+
+  h.input('Email').props.ref.current.value = 'fixture@example.invalid'
+  h.input('Bitwarden master password').props.ref.current.value = 'fixture password'
+  await h.submit()
+  const method = loginRender({ methods: [0, 3, 1] })
+  await method.start()
+  for (const [view, type, label, submitLabel] of [
+    [h, 'input', 'Bitwarden verification code', 'Connect'],
+    [method, 'select', 'Verification method', 'Continue'],
+  ]) {
+    const children = stackedFormChildren(view)
+    assert.equal(children.length, 3)
+    const [hint, field, actions] = children
+    assert.equal(hint.type, 'span')
+    assert.equal(hint.props.className, 'bt-set-hint')
+    assert.equal(field.type, type)
+    assert.equal(field.props['aria-label'], label)
+    assertFormActions(actions, submitLabel)
+    assert.equal(visit(view.render(), node => node.type === 'button' && text(node) === 'Cancel').length, 1)
+  }
+})
+
+for (const [name, state, managed, open] of [
+  ['connect', 'unauthenticated', true, 'Import from Bitwarden Secrets Manager'],
+  ['replace', 'locked', true, 'Replace token'],
+  ['compatibility set token', 'locked', false, null],
+]) {
+  test(`Secrets Manager ${name} trims whitespace around the access token`, async () => {
+    const provider = 'bitwarden-secrets'
+    const token = randomBytes(32).toString('hex')
+    const requests = []
+    const h = renderVaultSettings({
+      roster: { byId: {}, bots: [], secretSourcesPresent: true,
+        secretSources: { rows: [], providers: managed ? [provider] : undefined } },
+      async call(endpoint, payload) {
+        if (endpoint === 'vault-status') return { provider, state, connected: state === 'locked',
+          connection: 'fixture-connection', connectionKnown: true }
+        requests.push({ endpoint, provider: payload.provider, tokenMatches: payload.token === token })
+        return true
+      },
+      run: promise => promise,
+    })
+    await h.ready()
+    if (open) h.button(open).props.onClick()
+    h.input('Bitwarden Secrets Manager access token').props.ref.current.value = ' ' + token + '\n'
+    if (managed) await h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+    else await h.button('Set token').props.onClick()
+    assert.deepEqual(requests, [{ endpoint: 'vault-token-set', provider, tokenMatches: true }])
+  })
+}
+
+test('personal Bitwarden Connect preserves trailing whitespace in the master password', async () => {
+  const h = loginRender()
+  await h.ready()
+  h.button('Import from Bitwarden').props.onClick()
+  h.input('Email').props.ref.current.value = 'fixture@example.invalid'
+  h.input('Bitwarden master password').props.ref.current.value = 'fixture password '
+  await h.submit()
+  assert.equal(h.requests[0].password, 'fixture password ')
+})

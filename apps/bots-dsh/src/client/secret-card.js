@@ -603,7 +603,7 @@ function VaultSection({ roster, actions, run, Section }) {
         namespace.current.value = ''
         await run(actions.vaultTokenSet(provider, credential, endpoint))
       } else {
-        await run(machineAccount ? actions.vaultTokenSet(provider, credential, target, server, credentialRevision)
+        await run(machineAccount ? actions.vaultTokenSet(provider, credential.trim(), target, server, credentialRevision)
           : (onePassword || proton) ? actions.vaultTokenSet(provider, credential, connection) : actions.vaultUnlock(credential, connection))
       }
     } finally { changed() }
@@ -706,7 +706,8 @@ function ImportBitwarden({ provider = 'bitwarden', managed = false, roster, acti
     }, () => { if (!controller.signal.aborted) setStatus({ state: 'unavailable' }) })
     return () => controller.abort()
   }, [actions, managed, provider])
-  if (status === null) return h('p', { className: 'bt-set-hint', role: 'status' }, t('Checking vault status…'))
+  if (status === null) return h('div', { className: 'bt-set-row' },
+    h('span', { className: 'bt-set-hint', role: 'status' }, t('Checking vault status…')))
   if (status.state !== 'unlocked' || (status.provider ?? 'bitwarden') !== provider || !status.connection) {
     return h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Unlock Bitwarden in Settings and try again.')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel')))
@@ -881,7 +882,7 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
     if (!entered || !machine && !connected && !enteredEmail) return
     input.value = ''
     if (!machine && !connected) setAddress(enteredEmail)
-    return perform(() => machine ? actions.vaultTokenSet(provider, entered, undefined, server, status?.credentialRevision, proof)
+    return perform(() => machine ? actions.vaultTokenSet(provider, entered.trim(), undefined, server, status?.credentialRevision, proof)
       : connected ? actions.vaultUnlock(entered, undefined, provider)
         : login({ email: enteredEmail, password: entered, server, store: proof })).then(() => setReplacing(false))
   }
@@ -906,11 +907,30 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
     3: 'Touch your YubiKey.',
   }
 
+  const credentialForm = !stepping && canImport && (replacing || connecting && (!machine || !connected))
+  const rowButtons = [
+    local && machine && connected && !replacing && !unavailable ? h('button', { key: 'replace', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      onClick: () => { setImporting(false); setReplacing(true) } }, t('Replace token')) : null,
+    connecting && machine && connected && !replacing ? h('button', { key: 'unlock', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      onClick: () => perform(() => actions.vaultUnlockSaved(provider, undefined, status.credentialRevision)) }, t('Unlock')) : null,
+    local && connected ? h('button', { key: 'signout', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: signout }, t('Sign out')) : null,
+    local && unlocked ? h('button', { key: 'lock', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      onClick: () => { cancelImport(); return perform(() => actions.vaultLock(provider)) } }, t('Lock')) : null,
+    // An open import without a form keeps Cancel in the status row.
+    !stepping && connecting && !credentialForm ? h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancelImport }, t('Cancel')) : null,
+    canImport && !replacing && !importing ? h('button', { key: 'import', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      onClick: () => setImporting(true) }, t(entry)) : null,
+  ].filter(Boolean)
+  const cancel = h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancelImport }, t('Cancel'))
+
   return h(Section, { title: t(vaultProviders[provider]) },
-    h('p', { className: 'bt-set-hint', role: 'status' }, t(statusText)),
-    !local && !readOnly ? h('p', { className: 'bt-set-hint' }, t('Unlock the vault in Settings on this computer.')) : null,
-    stepping ? h('form', { key: step.step, className: 'bt-secret-inline', onSubmit: submit },
-      h('p', { className: 'bt-set-hint' }, t(step.step === 'method' ? 'Choose how to get the Bitwarden code.'
+    h('div', { className: 'bt-set-row' },
+      h('span', { className: 'bt-set-copy' },
+        h('span', { role: 'status' }, t(statusText)),
+        !local && !readOnly ? h('span', { className: 'bt-set-hint' }, t('Unlock the vault in Settings on this computer.')) : null),
+      rowButtons.length > 0 ? h('div', { className: 'bt-secret-row-actions' }, rowButtons) : null),
+    stepping ? h('form', { key: step.step, className: 'bt-set-row bt-set-paste bt-secret-add', onSubmit: submit },
+      h('span', { className: 'bt-set-hint' }, t(step.step === 'method' ? 'Choose how to get the Bitwarden code.'
         : step.step === 'device' ? 'Bitwarden sent a code to your email to confirm this new device. Enter it here.'
           : codeHints[step.method] ?? 'Enter the Bitwarden verification code.')),
       step.step === 'method' ? h('select', { ref: verification, className: 'bt-input',
@@ -919,26 +939,21 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
         : h('input', { ref: verification, className: 'bt-input', autoFocus: true, autoComplete: 'off', required: true,
           inputMode: step.method === 0 || step.method === 1 ? 'numeric' : undefined,
           'aria-label': t('Bitwarden verification code'), placeholder: t('Bitwarden verification code') }),
-      h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(step.step === 'method' ? 'Continue' : 'Connect'))) : null,
-    !stepping && canImport && (replacing || connecting && (!machine || !connected)) ? h('form', { className: 'bt-secret-inline', onSubmit: submit },
+      h('div', { className: 'bt-secret-row-actions' },
+        cancel,
+        h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(step.step === 'method' ? 'Continue' : 'Connect')))) : null,
+    credentialForm ? h('form', { className: 'bt-set-row bt-set-paste bt-secret-add', onSubmit: submit },
       !machine && !connected ? h('input', { ref: email, type: 'email', className: 'bt-input', required: true,
         defaultValue: address, autoComplete: 'off', 'aria-label': t('Email'), placeholder: t('Email') }) : null,
       h('input', { ref: credential, type: 'password', className: 'bt-input', required: true, autoComplete: 'new-password',
         'aria-label': t(machine ? 'Bitwarden Secrets Manager access token' : 'Bitwarden master password'),
         placeholder: t(machine ? 'Bitwarden Secrets Manager access token' : 'Bitwarden master password') }),
-      machine || !connected ? h('select', { className: 'bt-input', 'aria-label': t('Region'), value: server, onChange: event => setServer(event.target.value) },
-        h('option', { value: 'us' }, 'US'), h('option', { value: 'eu' }, 'EU')) : null,
-      h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(replacing ? 'Set token' : connected ? 'Unlock' : 'Connect'))) : null,
-    local && machine && connected && !replacing && !unavailable ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-      onClick: () => { setImporting(false); setReplacing(true) } }, t('Replace token')) : null,
-    connecting && machine && connected && !replacing ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-      onClick: () => perform(() => actions.vaultUnlockSaved(provider, undefined, status.credentialRevision)) }, t('Unlock')) : null,
-    local && connected ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: signout }, t('Sign out')) : null,
-    local && unlocked ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-      onClick: () => { cancelImport(); return perform(() => actions.vaultLock(provider)) } }, t('Lock')) : null,
-    stepping || connecting ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancelImport }, t('Cancel')) : null,
-    canImport && !replacing && !importing ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-      onClick: () => setImporting(true) }, t(entry)) : null,
+      h('div', { className: 'bt-secret-row-actions' },
+        machine || !connected ? h('label', { className: 'bt-set-hint' }, t('Region'), ' ',
+          h('select', { className: 'bt-input', 'aria-label': t('Region'), value: server, onChange: event => setServer(event.target.value) },
+            h('option', { value: 'us' }, 'US'), h('option', { value: 'eu' }, 'EU'))) : null,
+        connecting ? cancel : null,
+        h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(replacing ? 'Set token' : connected ? 'Unlock' : 'Connect')))) : null,
     canImport && importPanel ? h(ImportBitwarden, { provider, managed: true, roster, actions, run, onDone: cancelImport }) : null)
 }
 
@@ -964,15 +979,19 @@ export function SecretsPage({ roster, actions, run, Section }) {
       t('Keys your Bots asked for. Bots never see the values: they use them as '), h('code', null, '$DSH_SECRET_NAME'),
       t(' in their shell, and every value is replaced by '), h('code', null, '[secret:NAME]'), t(' before anything goes to a model.')),
     h(Section, { key: 'list', title: t('Secrets · {count}', { count }) },
-      vaultOff ? h('p', { className: 'bt-set-hint', role: 'status' }, t(roster.vaultInstalled
-        ? 'Vault is off. Your keys are kept but cannot be used until you turn Vault on.'
-        : 'Vault is not installed. Install Vault in Settings > Plugins to save and use keys.')) : null,
-      !vaultOff && store?.keyStore === 'file' ? h('p', { className: 'bt-set-hint', role: 'status' },
-        t('No system keychain found. Your secrets are encrypted with a key file in the Bot team folder, which is weaker.')) : null,
-      !vaultOff && store?.keyUnavailable ? h('p', { className: 'bt-set-hint', role: 'status' },
-        t('The system keychain that holds the key for your secrets is not answering. Unlock it and reload.')) : null,
-      !vaultOff && store?.conflicts?.length > 0 ? h('p', { className: 'bt-set-hint', role: 'status' },
-        t('Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.', { names: store.conflicts.join(', ') })) : null,
+      vaultOff ? h('div', { className: 'bt-set-row' },
+        h('span', { className: 'bt-set-hint', role: 'status' }, t(roster.vaultInstalled
+          ? 'Vault is off. Your keys are kept but cannot be used until you turn Vault on.'
+          : 'Vault is not installed. Install Vault in Settings > Plugins to save and use keys.'))) : null,
+      !vaultOff && store?.keyStore === 'file' ? h('div', { className: 'bt-set-row' },
+        h('span', { className: 'bt-set-hint', role: 'status' },
+          t('No system keychain found. Your secrets are encrypted with a key file in the Bot team folder, which is weaker.'))) : null,
+      !vaultOff && store?.keyUnavailable ? h('div', { className: 'bt-set-row' },
+        h('span', { className: 'bt-set-hint', role: 'status' },
+          t('The system keychain that holds the key for your secrets is not answering. Unlock it and reload.'))) : null,
+      !vaultOff && store?.conflicts?.length > 0 ? h('div', { className: 'bt-set-row' },
+        h('span', { className: 'bt-set-hint', role: 'status' },
+          t('Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.', { names: store.conflicts.join(', ') }))) : null,
       !vaultOff && roster.secretSources?.broken ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon),
         t('The vault mapping file could not be read; no secret can be used until it is fixed.')) : null,
       !vaultOff && count === 0 && !adding ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No keys yet. When a Bot needs one, it shows a card in its chat.'))) : null,
@@ -981,11 +1000,12 @@ export function SecretsPage({ roster, actions, run, Section }) {
       !vaultOff && adding ? h(AddSecret, { key: reviewedKey(roster), roster, actions, run, onDone: () => setAdding(false) }) : null),
     vaultOff || adding ? null : h('div', { key: 'add', className: 'bt-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setAdding(true) }, t('Add a key'))),
     !vaultOff && store && ((!managed && roster.secretSourcesPresent) || store.sources?.length > 0) ? h(Section, { key: 'copies', title: t(managed ? 'Imported secrets' : 'Bitwarden copies') },
-      store.sources?.length > 0 ? h('p', { className: 'bt-set-hint' }, t('Copies keep their saved values until you press Update.')) : null,
+      store.sources?.length > 0 ? h('div', { className: 'bt-set-row' },
+        h('span', { className: 'bt-set-hint' }, t('Copies keep their saved values until you press Update.'))) : null,
       store.sources?.map(source => h(CopiedSource, { key: reviewedKey(roster, source.id), source, roster, actions, run })),
       !vaultOff && !managed && importing ? h(ImportBitwarden, { roster, actions, run, onDone: () => setImporting(false) })
-        : !managed && roster.secretSourcesPresent && roster.readOnly == null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
-          onClick: () => setImporting(true) }, t('Import from Bitwarden')) : null) : null,
+        : !managed && roster.secretSourcesPresent && roster.readOnly == null ? h('div', { className: 'bt-set-row' },
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setImporting(true) }, t('Import from Bitwarden'))) : null) : null,
     ...(managed ? providers.map(provider => h(ManagedVaultSection, { key: provider, provider, roster, actions, run, Section }))
       : roster.secretSourcesPresent ? [h(VaultSection, { key: 'vault', roster, actions, run, Section })] : []),
   ]
@@ -1055,6 +1075,7 @@ export const SECRET_CSS = `
 .bt-secret-inline .bt-input{flex:1;height:34px}
 .bt-secret-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-secret-row-actions .bt-set-hint{flex:1}
+.bt-secret-row-actions .bt-input{width:auto}
 .bt-secret-danger{color:var(--st-bad-strong,var(--bt-danger));display:inline-flex;align-items:center;gap:4px}
 .bt-secret-danger svg{width:13px;height:13px}
 .bt-secret-add .bt-input{height:34px}

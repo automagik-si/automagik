@@ -10030,7 +10030,7 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
         namespace.current.value = "";
         await run3(actions.vaultTokenSet(provider, credential, endpoint));
       } else {
-        await run3(machineAccount ? actions.vaultTokenSet(provider, credential, target, server, credentialRevision) : onePassword || proton ? actions.vaultTokenSet(provider, credential, connection) : actions.vaultUnlock(credential, connection));
+        await run3(machineAccount ? actions.vaultTokenSet(provider, credential.trim(), target, server, credentialRevision) : onePassword || proton ? actions.vaultTokenSet(provider, credential, connection) : actions.vaultUnlock(credential, connection));
       }
     } finally {
       changed();
@@ -10189,7 +10189,11 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
     });
     return () => controller.abort();
   }, [actions, managed, provider]);
-  if (status === null) return (0, import_react11.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Checking vault status…"));
+  if (status === null) return (0, import_react11.createElement)(
+    "div",
+    { className: "bt-set-row" },
+    (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t("Checking vault status…"))
+  );
   if (status.state !== "unlocked" || (status.provider ?? "bitwarden") !== provider || !status.connection) {
     return (0, import_react11.createElement)(
       "div",
@@ -10426,7 +10430,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     if (!entered || !machine && !connected && !enteredEmail) return;
     input.value = "";
     if (!machine && !connected) setAddress(enteredEmail);
-    return perform(() => machine ? actions.vaultTokenSet(provider, entered, void 0, server, status?.credentialRevision, proof) : connected ? actions.vaultUnlock(entered, void 0, provider) : login({ email: enteredEmail, password: entered, server, store: proof })).then(() => setReplacing(false));
+    return perform(() => machine ? actions.vaultTokenSet(provider, entered.trim(), void 0, server, status?.credentialRevision, proof) : connected ? actions.vaultUnlock(entered, void 0, provider) : login({ email: enteredEmail, password: entered, server, store: proof })).then(() => setReplacing(false));
   };
   const signout = () => {
     cancelImport();
@@ -10449,15 +10453,65 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     1: "Bitwarden sent a code to your email. Enter it here.",
     3: "Touch your YubiKey."
   };
+  const credentialForm = !stepping && canImport && (replacing || connecting && (!machine || !connected));
+  const rowButtons = [
+    local && machine && connected && !replacing && !unavailable2 ? (0, import_react11.createElement)("button", {
+      key: "replace",
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy,
+      onClick: () => {
+        setImporting(false);
+        setReplacing(true);
+      }
+    }, t("Replace token")) : null,
+    connecting && machine && connected && !replacing ? (0, import_react11.createElement)("button", {
+      key: "unlock",
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy,
+      onClick: () => perform(() => actions.vaultUnlockSaved(provider, void 0, status.credentialRevision))
+    }, t("Unlock")) : null,
+    local && connected ? (0, import_react11.createElement)("button", { key: "signout", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: signout }, t("Sign out")) : null,
+    local && unlocked ? (0, import_react11.createElement)("button", {
+      key: "lock",
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy,
+      onClick: () => {
+        cancelImport();
+        return perform(() => actions.vaultLock(provider));
+      }
+    }, t("Lock")) : null,
+    // An open import without a form keeps Cancel in the status row.
+    !stepping && connecting && !credentialForm ? (0, import_react11.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: cancelImport }, t("Cancel")) : null,
+    canImport && !replacing && !importing ? (0, import_react11.createElement)("button", {
+      key: "import",
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy,
+      onClick: () => setImporting(true)
+    }, t(entry)) : null
+  ].filter(Boolean);
+  const cancel = (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: cancelImport }, t("Cancel"));
   return (0, import_react11.createElement)(
     Section3,
     { title: t(vaultProviders[provider]) },
-    (0, import_react11.createElement)("p", { className: "bt-set-hint", role: "status" }, t(statusText4)),
-    !local && !readOnly ? (0, import_react11.createElement)("p", { className: "bt-set-hint" }, t("Unlock the vault in Settings on this computer.")) : null,
+    (0, import_react11.createElement)(
+      "div",
+      { className: "bt-set-row" },
+      (0, import_react11.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react11.createElement)("span", { role: "status" }, t(statusText4)),
+        !local && !readOnly ? (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Unlock the vault in Settings on this computer.")) : null
+      ),
+      rowButtons.length > 0 ? (0, import_react11.createElement)("div", { className: "bt-secret-row-actions" }, rowButtons) : null
+    ),
     stepping ? (0, import_react11.createElement)(
       "form",
-      { key: step2.step, className: "bt-secret-inline", onSubmit: submit },
-      (0, import_react11.createElement)("p", { className: "bt-set-hint" }, t(step2.step === "method" ? "Choose how to get the Bitwarden code." : step2.step === "device" ? "Bitwarden sent a code to your email to confirm this new device. Enter it here." : codeHints[step2.method] ?? "Enter the Bitwarden verification code.")),
+      { key: step2.step, className: "bt-set-row bt-set-paste bt-secret-add", onSubmit: submit },
+      (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t(step2.step === "method" ? "Choose how to get the Bitwarden code." : step2.step === "device" ? "Bitwarden sent a code to your email to confirm this new device. Enter it here." : codeHints[step2.method] ?? "Enter the Bitwarden verification code.")),
       step2.step === "method" ? (0, import_react11.createElement)(
         "select",
         {
@@ -10477,11 +10531,16 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         "aria-label": t("Bitwarden verification code"),
         placeholder: t("Bitwarden verification code")
       }),
-      (0, import_react11.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: busy }, t(step2.step === "method" ? "Continue" : "Connect"))
+      (0, import_react11.createElement)(
+        "div",
+        { className: "bt-secret-row-actions" },
+        cancel,
+        (0, import_react11.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: busy }, t(step2.step === "method" ? "Continue" : "Connect"))
+      )
     ) : null,
-    !stepping && canImport && (replacing || connecting && (!machine || !connected)) ? (0, import_react11.createElement)(
+    credentialForm ? (0, import_react11.createElement)(
       "form",
-      { className: "bt-secret-inline", onSubmit: submit },
+      { className: "bt-set-row bt-set-paste bt-secret-add", onSubmit: submit },
       !machine && !connected ? (0, import_react11.createElement)("input", {
         ref: email,
         type: "email",
@@ -10501,46 +10560,25 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         "aria-label": t(machine ? "Bitwarden Secrets Manager access token" : "Bitwarden master password"),
         placeholder: t(machine ? "Bitwarden Secrets Manager access token" : "Bitwarden master password")
       }),
-      machine || !connected ? (0, import_react11.createElement)(
-        "select",
-        { className: "bt-input", "aria-label": t("Region"), value: server, onChange: (event) => setServer(event.target.value) },
-        (0, import_react11.createElement)("option", { value: "us" }, "US"),
-        (0, import_react11.createElement)("option", { value: "eu" }, "EU")
-      ) : null,
-      (0, import_react11.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: busy }, t(replacing ? "Set token" : connected ? "Unlock" : "Connect"))
+      (0, import_react11.createElement)(
+        "div",
+        { className: "bt-secret-row-actions" },
+        machine || !connected ? (0, import_react11.createElement)(
+          "label",
+          { className: "bt-set-hint" },
+          t("Region"),
+          " ",
+          (0, import_react11.createElement)(
+            "select",
+            { className: "bt-input", "aria-label": t("Region"), value: server, onChange: (event) => setServer(event.target.value) },
+            (0, import_react11.createElement)("option", { value: "us" }, "US"),
+            (0, import_react11.createElement)("option", { value: "eu" }, "EU")
+          )
+        ) : null,
+        connecting ? cancel : null,
+        (0, import_react11.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: busy }, t(replacing ? "Set token" : connected ? "Unlock" : "Connect"))
+      )
     ) : null,
-    local && machine && connected && !replacing && !unavailable2 ? (0, import_react11.createElement)("button", {
-      type: "button",
-      className: "bt-soft bt-soft-sm",
-      disabled: busy,
-      onClick: () => {
-        setImporting(false);
-        setReplacing(true);
-      }
-    }, t("Replace token")) : null,
-    connecting && machine && connected && !replacing ? (0, import_react11.createElement)("button", {
-      type: "button",
-      className: "bt-soft bt-soft-sm",
-      disabled: busy,
-      onClick: () => perform(() => actions.vaultUnlockSaved(provider, void 0, status.credentialRevision))
-    }, t("Unlock")) : null,
-    local && connected ? (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: signout }, t("Sign out")) : null,
-    local && unlocked ? (0, import_react11.createElement)("button", {
-      type: "button",
-      className: "bt-soft bt-soft-sm",
-      disabled: busy,
-      onClick: () => {
-        cancelImport();
-        return perform(() => actions.vaultLock(provider));
-      }
-    }, t("Lock")) : null,
-    stepping || connecting ? (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: cancelImport }, t("Cancel")) : null,
-    canImport && !replacing && !importing ? (0, import_react11.createElement)("button", {
-      type: "button",
-      className: "bt-soft bt-soft-sm",
-      disabled: busy,
-      onClick: () => setImporting(true)
-    }, t(entry)) : null,
     canImport && importPanel ? (0, import_react11.createElement)(ImportBitwarden, { provider, managed: true, roster, actions, run: run3, onDone: cancelImport }) : null
   );
 }
@@ -10573,21 +10611,37 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {
     (0, import_react11.createElement)(
       Section3,
       { key: "list", title: t("Secrets · {count}", { count }) },
-      vaultOff ? (0, import_react11.createElement)("p", { className: "bt-set-hint", role: "status" }, t(roster.vaultInstalled ? "Vault is off. Your keys are kept but cannot be used until you turn Vault on." : "Vault is not installed. Install Vault in Settings > Plugins to save and use keys.")) : null,
+      vaultOff ? (0, import_react11.createElement)(
+        "div",
+        { className: "bt-set-row" },
+        (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t(roster.vaultInstalled ? "Vault is off. Your keys are kept but cannot be used until you turn Vault on." : "Vault is not installed. Install Vault in Settings > Plugins to save and use keys."))
+      ) : null,
       !vaultOff && store?.keyStore === "file" ? (0, import_react11.createElement)(
-        "p",
-        { className: "bt-set-hint", role: "status" },
-        t("No system keychain found. Your secrets are encrypted with a key file in the Bot team folder, which is weaker.")
+        "div",
+        { className: "bt-set-row" },
+        (0, import_react11.createElement)(
+          "span",
+          { className: "bt-set-hint", role: "status" },
+          t("No system keychain found. Your secrets are encrypted with a key file in the Bot team folder, which is weaker.")
+        )
       ) : null,
       !vaultOff && store?.keyUnavailable ? (0, import_react11.createElement)(
-        "p",
-        { className: "bt-set-hint", role: "status" },
-        t("The system keychain that holds the key for your secrets is not answering. Unlock it and reload.")
+        "div",
+        { className: "bt-set-row" },
+        (0, import_react11.createElement)(
+          "span",
+          { className: "bt-set-hint", role: "status" },
+          t("The system keychain that holds the key for your secrets is not answering. Unlock it and reload.")
+        )
       ) : null,
       !vaultOff && store?.conflicts?.length > 0 ? (0, import_react11.createElement)(
-        "p",
-        { className: "bt-set-hint", role: "status" },
-        t("Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.", { names: store.conflicts.join(", ") })
+        "div",
+        { className: "bt-set-row" },
+        (0, import_react11.createElement)(
+          "span",
+          { className: "bt-set-hint", role: "status" },
+          t("Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.", { names: store.conflicts.join(", ") })
+        )
       ) : null,
       !vaultOff && roster.secretSources?.broken ? (0, import_react11.createElement)(
         "div",
@@ -10604,13 +10658,17 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3 }) {
     !vaultOff && store && (!managed && roster.secretSourcesPresent || store.sources?.length > 0) ? (0, import_react11.createElement)(
       Section3,
       { key: "copies", title: t(managed ? "Imported secrets" : "Bitwarden copies") },
-      store.sources?.length > 0 ? (0, import_react11.createElement)("p", { className: "bt-set-hint" }, t("Copies keep their saved values until you press Update.")) : null,
+      store.sources?.length > 0 ? (0, import_react11.createElement)(
+        "div",
+        { className: "bt-set-row" },
+        (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Copies keep their saved values until you press Update."))
+      ) : null,
       store.sources?.map((source) => (0, import_react11.createElement)(CopiedSource, { key: reviewedKey(roster, source.id), source, roster, actions, run: run3 })),
-      !vaultOff && !managed && importing ? (0, import_react11.createElement)(ImportBitwarden, { roster, actions, run: run3, onDone: () => setImporting(false) }) : !managed && roster.secretSourcesPresent && roster.readOnly == null ? (0, import_react11.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        onClick: () => setImporting(true)
-      }, t("Import from Bitwarden")) : null
+      !vaultOff && !managed && importing ? (0, import_react11.createElement)(ImportBitwarden, { roster, actions, run: run3, onDone: () => setImporting(false) }) : !managed && roster.secretSourcesPresent && roster.readOnly == null ? (0, import_react11.createElement)(
+        "div",
+        { className: "bt-set-row" },
+        (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setImporting(true) }, t("Import from Bitwarden"))
+      ) : null
     ) : null,
     ...managed ? providers.map((provider) => (0, import_react11.createElement)(ManagedVaultSection, { key: provider, provider, roster, actions, run: run3, Section: Section3 })) : roster.secretSourcesPresent ? [(0, import_react11.createElement)(VaultSection, { key: "vault", roster, actions, run: run3, Section: Section3 })] : []
   ];
@@ -10679,6 +10737,7 @@ var SECRET_CSS = `
 .bt-secret-inline .bt-input{flex:1;height:34px}
 .bt-secret-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-secret-row-actions .bt-set-hint{flex:1}
+.bt-secret-row-actions .bt-input{width:auto}
 .bt-secret-danger{color:var(--st-bad-strong,var(--bt-danger));display:inline-flex;align-items:center;gap:4px}
 .bt-secret-danger svg{width:13px;height:13px}
 .bt-secret-add .bt-input{height:34px}
