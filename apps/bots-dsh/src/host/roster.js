@@ -885,8 +885,8 @@ export function install(rt) {
     return copy
   }
 
-  // Pocket and Solver identity commits take the model-change slot exclusively.
-  // Desktop picks can still validate concurrently. A nested switchRoute uses its update's slot.
+  // Pocket, Solver identity, and chief/Bot commits take the model-change slot exclusively.
+  // Desktop owner picks can still validate concurrently. A nested switchRoute uses its update's slot.
   const modelChanges = new Map()
   const modelChange = new AsyncLocalStorage()
   async function withModelChange(id, run, exclusive = false) {
@@ -1100,6 +1100,7 @@ export function install(rt) {
     if (modelEntry !== undefined && typeof ctx.sessionController?.selectModel !== 'function') {
       throw new Error('Model selection is unavailable.')
     }
+    const needsChief = actorId !== undefined && (id !== actorId || patch.section !== undefined || patch.sectionId !== undefined)
     const assertActor = () => {
       if (actorId === undefined) return
       const chief = rt.isChief(actorId) || (state.positions !== 1 && rt.isMain(actorId))
@@ -1387,7 +1388,7 @@ export function install(rt) {
         assertActor()
         checkSolverChange()
       }
-      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkBeforeSwitch, actorId !== undefined, switchState)
+      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkBeforeSwitch, needsChief, switchState)
       try {
         assertActor()
       } catch (error) {
@@ -1450,7 +1451,10 @@ export function install(rt) {
               if (conflict) throw refusal(conflict)
             }
             nameBefore = bot.name
-            if (actorId === undefined) bot.name = nextName
+            if (!needsChief) {
+              bot.name = nextName
+              wroteName = true
+            }
             const sessionId = rt.chatOf(id)
             const session = bot.shellHeld !== undefined ? ctx.sessions?.get?.(sessionId) : (await rt.resolveAgent(sessionId)).session
             assertActor()
@@ -1459,7 +1463,7 @@ export function install(rt) {
               renamedSession = session
             }
             assertActor()
-            if (actorId === undefined) {
+            if (!needsChief) {
               bot.name = nextName
               wroteName = true
               await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))
@@ -1477,7 +1481,7 @@ export function install(rt) {
             })
             assertActor()
           }
-          if (actorId !== undefined) {
+          if (needsChief) {
             const checkFinalCommit = () => {
               checkHeldChoice()
               assertActor()
@@ -1779,12 +1783,19 @@ export function install(rt) {
     }
   }
 
+  const restoreModelFields = (target, saved) => {
+    putModelFields(target, saved)
+    if (target.model !== undefined && rt.answeredModelOf?.(target.id) === target.model) {
+      target.previousModel = target.model
+    }
+  }
+
   // An accepted switch undone because the rest of its update was refused: the old fields back,
   // and the old selection on the Bot's Sessions again.
   async function restoreModel(bot, before, restoreBlocked, movedSessions, modelWriteToken) {
     return whilePicking(bot, async () => {
       if (modelWriteToken !== undefined && modelWrites.get(bot.id) !== modelWriteToken) return
-      putModelFields(bot, before)
+      restoreModelFields(bot, before)
       const restoreToken = bumpModelWrite(bot.id)
       restoreBlocked?.(bot)
       try {
@@ -1794,7 +1805,7 @@ export function install(rt) {
           bot.name, error?.message ?? error)
       }
       if (modelWrites.get(bot.id) !== restoreToken) return
-      putModelFields(bot, before)
+      restoreModelFields(bot, before)
       await rt.save().catch(() => {})
     })
   }
@@ -1925,7 +1936,7 @@ export function install(rt) {
         const ownsWrite = expectedToken === undefined || modelWriteOf(bot.id) === expectedToken
         let restoreToken
         if (committed && ownsWrite) {
-          putModelFields(bot, before)
+          restoreModelFields(bot, before)
           restoreToken = bumpModelWrite(bot.id)
           switchState.restoreBlocked?.(bot)
         }
@@ -1936,9 +1947,9 @@ export function install(rt) {
             rt.warn('ds-bot: the model of %s was not selected again: %s',
               bot.name, restoreError?.message ?? restoreError)
           }
-          if (committed && ownsWrite && modelWriteOf(bot.id) === restoreToken) putModelFields(bot, before)
+          if (committed && ownsWrite && modelWriteOf(bot.id) === restoreToken) restoreModelFields(bot, before)
         }
-        if (committed && ownsWrite && modelWriteOf(bot.id) === restoreToken) await rt.save().catch(() => {})
+        if (committed && (deferCommit || sessionChanged) && ownsWrite && modelWriteOf(bot.id) === restoreToken) await rt.save().catch(() => {})
         rt.warn('ds-bot: the model of %s was not changed: %s', bot.name, error?.message ?? error)
         if (typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
         const wanted = patch.model !== undefined ? modelRef ?? 'no model'

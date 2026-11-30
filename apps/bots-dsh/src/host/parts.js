@@ -4467,6 +4467,9 @@ export function install(rt) {
       }
       if (priorFields.shellHeld === undefined) delete bot.shellHeld
       else bot.shellHeld = priorFields.shellHeld
+      if (bot.model !== undefined && rt.answeredModelOf?.(bot.id) === bot.model) {
+        bot.previousModel = bot.model
+      }
     }
     const putRoute = (targetBot = bot, noteChoice = true, meta) => {
       const useDrafted = noteChoice && meta !== undefined

@@ -1254,5 +1254,52 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       ctx.llm.listModels = origListModels
       rt.dropCatalog?.()
     }
+
+    // Part 3: If v3 answers during a chief's mixed { model: v4, name } update (when previousModel was v2)
+    // and the update later refuses during rename, rollback restores v3 as confirmed (previousModel === v3),
+    // NOT regressing to pre-pick v2.
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v2'
+    await rt.save()
+    ctx.llm.listModels = async () => [{ id: 'v2' }, { id: 'v3' }, { id: 'v4' }]
+    rt.dropCatalog?.()
+    const origRename = ctx.sessionTitle.rename
+    ctx.sessionTitle.rename = async (_session, title) => {
+      if (title === 'ConfirmRollback' && rt.chiefOf() === 'a') {
+        await rt.setChief('b')
+      }
+    }
+    let firedV3Answer = false
+    rt.save = async (opts) => {
+      if (!firedV3Answer && opts?.beforeWrite && opts?.botDraft) {
+        firedV3Answer = true
+        return origSave({
+          ...opts,
+          botDraft: () => {
+            const draft = opts.botDraft()
+            f.event('c', 'assistant/message', { message: { source: { provider: 'deepseek', model: 'v3' }, content: 'v3 confirmed' } })
+            return draft
+          },
+        })
+      }
+      return origSave(opts)
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'deepseek/v4', name: 'ConfirmRollback' }, 'a'),
+        /chief of staff can change another Bot/,
+      )
+      await rt.save()
+      assert.equal(gamma.model, 'deepseek/v3')
+      assert.equal(gamma.previousModel, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.previousModel, 'deepseek/v3')
+    } finally {
+      rt.save = origSave
+      ctx.sessionTitle.rename = origRename
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
   })
 })

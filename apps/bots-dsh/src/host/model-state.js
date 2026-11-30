@@ -76,7 +76,7 @@ export function install(rt) {
   // earlier failure is over: the person chose again.
   function noteModelChoice(bot, next, { dryRun = false, keepPrevious = false } = {}) {
     const entry = states.get(bot.id)
-    if (!keepPrevious && bot.previousModel === undefined && typeof bot.model === 'string' && bot.model !== next && entry?.lastAnswer?.ref === bot.model) bot.previousModel = bot.model
+    if (!keepPrevious && typeof bot.model === 'string' && bot.model !== next && entry?.lastAnswer?.ref === bot.model) bot.previousModel = bot.model
     if (!dryRun && entry !== undefined) delete entry.lastFailure
   }
 
@@ -153,16 +153,20 @@ export function install(rt) {
         if (ref === bot.model && (switchPending(bot) || bot.previousModel === undefined)) {
           if (rt.pickingModel?.(botId)) {
             let shouldSet = false
+            let beforePrevious
             void rt.save({
               botDraft: () => {
                 const current = rt.botOf(botId)
                 if (!current) throw new Error('Unknown Bot')
+                beforePrevious = current.previousModel
                 shouldSet = entry.lastAnswer?.ref === ref && current.previousModel !== ref
                 return shouldSet ? { ...current, previousModel: ref } : { ...current }
               },
               afterWrite: () => {
                 const current = rt.botOf(botId)
-                if (shouldSet && current) current.previousModel = ref
+                if (shouldSet && current && entry.lastAnswer?.ref === ref && current.previousModel === beforePrevious) {
+                  current.previousModel = ref
+                }
               },
             }).catch(error => rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error))
           } else {
@@ -222,5 +226,6 @@ export function install(rt) {
     return { ...viewOf(bot), ...(access === undefined ? {} : { access }) }
   }
 
-  Object.assign(rt, { noteModelChoice, revertModel, noteSwitchFailed, modelStateView, modelStateOf })
+  const answeredModelOf = botId => states.get(botId)?.lastAnswer?.ref
+  Object.assign(rt, { noteModelChoice, revertModel, noteSwitchFailed, modelStateView, modelStateOf, answeredModelOf })
 }
