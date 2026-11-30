@@ -1400,10 +1400,10 @@ export function install(rt) {
         else delete bot.filesMirror
       }
       const nameBefore = bot.name
-      const nameTokenBefore = nameWrites.get(id) ?? 0
       let renamedSession
       let wroteName = false
       let myNameToken
+      let myTitleToken
       try {
         if (nextName !== undefined) {
           if (actorId === undefined) {
@@ -1414,6 +1414,7 @@ export function install(rt) {
           const session = bot.shellHeld !== undefined ? ctx.sessions?.get?.(sessionId) : (await rt.resolveAgent(sessionId)).session
           assertActor()
           if (session !== undefined) {
+            myTitleToken = bumpTitleWrite(id)
             await ctx.sessionTitle.rename(session, nextName)
             renamedSession = session
           }
@@ -1456,13 +1457,12 @@ export function install(rt) {
         let rolledBackName = false
         if (nextName !== undefined && actorId !== undefined) {
           const stillNamedOurs = wroteName && nameWrites.get(id) === myNameToken && bot.name === nextName
-          const titleStillOurs = wroteName ? stillNamedOurs : (nameWrites.get(id) ?? 0) === nameTokenBefore
           if (stillNamedOurs) {
             bot.name = nameBefore
             rolledBackName = true
           }
-          if (renamedSession !== undefined && titleStillOurs) {
-            await ctx.sessionTitle.rename(renamedSession, nameBefore).catch(() => {})
+          if (renamedSession !== undefined && titleWrites.get(id) === myTitleToken) {
+            await ctx.sessionTitle.rename(renamedSession, bot.name).catch(() => {})
           }
           if (stillNamedOurs) {
             await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id))).catch(() => {})
@@ -1618,9 +1618,15 @@ export function install(rt) {
   }
 
   const nameWrites = new Map()
+  const titleWrites = new Map()
   const bumpNameWrite = (botId) => {
     const next = (nameWrites.get(botId) ?? 0) + 1
     nameWrites.set(botId, next)
+    return next
+  }
+  const bumpTitleWrite = (botId) => {
+    const next = (titleWrites.get(botId) ?? 0) + 1
+    titleWrites.set(botId, next)
     return next
   }
 
