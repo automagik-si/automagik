@@ -319,14 +319,21 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
   // A prompt that ended (a step with no mirrored tool call) with no record of its own ends the
   // prompt still: an older record after it is the next step's prompt, on that step's model.
   const silent = foldCalls([
-    header('acp-claude', 'small'), turnStart(1), stepStart(1, 1), settled(1, 1),
+    header('acp-claude', 'small'), turnStart(1), stepStart(1, 1), record('acp-claude', 'm', 1, 'per-prompt'), settled(1, 1),
     stepStart(1, 2), header('acp-claude', 'large'), record('acp-claude', 'm', 2, 'per-prompt', acpTokens(10, 7, 0, 0)), settled(1, 2),
   ])
   assert.deepEqual(silent.rows.map(fields), [
     ['1:acp', 'acp-claude', 'large', 10, 0, 0, 7],
-    // The silent prompt stays: a prompt on its own model, without token counts.
+    // The silent prompt (acp-dsh's record with no counts) stays: on its own model, without counts.
     ['1:acp:p1', 'acp-claude', 'small', null, null, null, null],
   ])
+  // A step whose prompt never reached its agent (it stopped, or failed, first) leaves no record:
+  // it adds no prompt, and the turn's prompts keep the attempt, their models and their tokens.
+  const unsent = foldCalls([
+    header('acp-claude', 'large'), turnStart(1), stepStart(1, 1), record('acp-claude', 'u', 1, 'per-prompt', acpTokens(10, 7, 0, 0)), settled(1, 1),
+    stepStart(1, 2), header('acp-codex', 'small'), settled(1, 2),
+  ])
+  assert.deepEqual(unsent.rows.map(fields), [['1:acp', 'acp-claude', 'large', 10, 0, 0, 7]])
   // A fork's cut ends the parent's prompt, even in a child whose log has no turn/start after it.
   const forked = foldCalls([
     header('acp-claude', 'small'), turnStart(1), stepStart(1, 1), toolStep(1, 1),
@@ -334,10 +341,16 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
     stepStart(2, 2), header('acp-claude', 'large'), record('acp-claude', 'f', 1, 'per-prompt', acpTokens(4, 5, 0, 0)), settled(2, 2),
   ])
   assert.deepEqual(forked.rows.map(fields), [['2:acp', 'acp-claude', 'large', 4, 0, 0, 5]])
-  // A later step settling on another model with no record of its own relabels nothing: it is a
-  // prompt of its own, without token counts, and the earlier prompts keep their models and tokens.
+  // A later step settling on another model with no record of its own (its prompt never reached
+  // the agent) relabels nothing and adds no prompt.
   const later = foldCalls([stepStart(1, 3), header('acp-claude', 'haiku'), settled(1, 3)], JSON.parse(JSON.stringify(cut.state)))
   assert.deepEqual(later.rows.map(fields), [
+    ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6],
+    ['1:acp:p1', 'acp-claude', 'sonnet', 3, 0, 0, 4],
+  ])
+  // With acp-dsh's record with no counts, the same step is a prompt of its own, on its model.
+  const silentLater = foldCalls([stepStart(1, 3), header('acp-claude', 'haiku'), record('acp-claude', 'r', 3, 'per-prompt'), settled(1, 3)], JSON.parse(JSON.stringify(cut.state)))
+  assert.deepEqual(silentLater.rows.map(fields), [
     ['1:acp', 'acp-claude', 'haiku', null, null, null, null],
     ['1:acp:p1', 'acp-claude', 'sonnet', 3, 0, 0, 4],
     ['1:acp:p2', 'acp-claude', 'opus', 5, 0, 0, 6],

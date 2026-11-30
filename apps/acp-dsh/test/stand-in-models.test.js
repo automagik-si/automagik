@@ -102,9 +102,10 @@ async function host(t, { env = {}, hostStopping } = {}) {
   catalog.kick()
   await catalog.probing
   catalog.spec.fallback = AGENT.fallback
-  // An agent with no model menu offers no model to list.
-  if (env.FAKE_ACP_NO_OPTIONS !== '1') assert.ok(catalog.current().some(model => model.id === 'fake-large'), probeLogs.join('\n'))
-  assert.equal(await catalog.model(ALIAS), undefined)
+  // An agent with no model menu (or one that refuses every session) offers no model to list.
+  if (env.FAKE_ACP_NO_OPTIONS !== '1' && env.FAKE_ACP_AUTH === undefined) assert.ok(catalog.current().some(model => model.id === 'fake-large'), probeLogs.join('\n'))
+  // One whose catalog could not be read offers its usual models instead.
+  if (env.FAKE_ACP_AUTH === undefined) assert.equal(await catalog.model(ALIAS), undefined)
   return { ctx, adapter, logs, agent, tools, live: () => adapter.live.get(SESSION) }
 }
 
@@ -322,13 +323,20 @@ test('a missing stand-in on an agent with no model menu is recorded under the ag
   assert.deepEqual(h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => event.data.model), ['default'])
 })
 
-test('a missing stand-in\'s prompt that reported nothing is still recorded, under the model it ran on', async t => {
+test('every prompt the agent got is recorded, with no counts when it reported none, under the model it ran on', async t => {
   const h = await host(t)
   const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness])
   assert.equal(finishOf(await step(h, [said('plain')], { model: 'fake-small' })), 'stop')
-  assert.deepEqual(records(), [], 'an exact model with nothing to report writes no record')
+  assert.deepEqual(records(), [['fake-small', 'absent']], 'a prompt with nothing to report is still a prompt')
   assert.deepEqual(linesIn(await step(h, [said('plain again')])).slice(-1), [LINE])
-  assert.deepEqual(records(), [['fake-large', 'absent']])
+  assert.deepEqual(records(), [['fake-small', 'absent'], ['fake-large', 'absent']])
+})
+
+test('a prompt the agent got before it exited is recorded, with no counts', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness, event.data.ordinal])
+  assert.equal(finishOf(await step(h, [said('exit-mid-prompt')], { model: 'fake-small' })), 'error')
+  assert.deepEqual(records(), [['fake-small', 'absent', 1]])
 })
 
 test('a missing stand-in\'s mirrored prompt that reported nothing is recorded under the model it ran on, whatever the continuation asks', async t => {
@@ -341,4 +349,11 @@ test('a missing stand-in\'s mirrored prompt that reported nothing is recorded un
   // The continuation asks for the very model the agent ran on.
   assert.equal(finishOf(await step(h, messages, { model: 'fake-large' })), 'stop')
   assert.deepEqual(records(), [['fake-large', 'absent']])
+})
+
+test('a step whose prompt never reached the agent (its session was refused) writes no usage record', async t => {
+  const h = await host(t, { env: { FAKE_ACP_AUTH: 'session' } })
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD)
+  assert.equal(finishOf(await step(h, [said('plain')], { model: 'fake-small' })), 'error')
+  assert.deepEqual(records(), [])
 })

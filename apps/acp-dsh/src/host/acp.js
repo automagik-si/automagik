@@ -728,6 +728,11 @@ export class AgentRun {
   }
 
   confirmPromptDelivery() {
+    // A prompt the agent got has a usage record even when the agent never answers it (it exits):
+    // one with no counts, until its answer brings what it reported.
+    if (this.prompting !== undefined && this.promptUsage === undefined) {
+      this.promptUsage = { nativeSessionId: this.sessionId, ordinal: this.prompts, ...promptUsageOf(undefined, this.spec.provider) }
+    }
     const delivered = this.onPromptDelivered
     this.onPromptDelivered = undefined
     delivered?.()

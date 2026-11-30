@@ -155,7 +155,7 @@ export function foldCalls(events, from = {}) {
   }
   // A prompt is sent by a turn's first step, the first step after a prompt ended, or a retry.
   const send = () => { state.prompt = { open: false, step: state.step, provider: state.provider, model: state.model } }
-  // The turn's current prompt, put in the turn (a row of its own) if it is not yet: one that was
+  // The turn's current prompt, put in the turn (a row of its own) by its record: the one that was
   // sent and not yet in the turn, else one with the latest request's provider and model.
   const promptIn = (acp, time) => {
     const current = state.prompt
@@ -245,11 +245,9 @@ export function foldCalls(events, from = {}) {
           Object.assign(acp, { provider, model: data.message?.source?.model ?? state.model, seq: event.seq ?? acp.seq })
           if (event.type === 'assistant/message') acp.outcome = data.interrupted ? 'interrupted' : 'message'
           else acp.outcome ??= 'attempt'
-          // The prompt this step sent is in the turn, with its provider and model, whether or not
-          // a record ever comes for it (an agent that reports nothing): a prompt without counts.
-          // A failed attempt (`assistant/attempt`) is no sign a prompt reached the agent (it may
-          // have failed before one was sent), so it adds none; the turn's attempt still counts.
-          if (event.type === 'assistant/message' && ((state.prompt?.open === false && state.prompt.key === undefined) || acp.prompts.length === 0)) promptIn(acp, time)
+          // A settlement is no sign a prompt reached the agent (a step can stop, or fail, before
+          // one is sent): only the prompt's own record puts it in the turn. acp-dsh writes one for
+          // each prompt the agent got, with no counts when it reported none.
           // A step that ends with no mirrored tool call ends its prompt, record or not: the next
           // step (or a retry) sends a new one.
           if (!(data.message?.content ?? []).some(block => block?.type === 'tool-call')) state.prompt = { open: true }

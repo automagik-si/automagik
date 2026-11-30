@@ -148,11 +148,11 @@ function Tabs({ label, value, options, onChange, boxRef }) {
 // Prompts with no token counts (an ACP agent whose numbers are not per prompt, a prompt that
 // sent none or not all of them) count, but their tokens are in no total (#2229).
 const unreportedText = count => (count === 1
-  ? t('1 prompt has no token counts; its tokens are not in these totals.')
-  : t('{count} prompts have no token counts; their tokens are not in these totals.', { count: full(count) }))
+  ? t('1 call has no token counts; its tokens are not in these totals.')
+  : t('{count} calls have no token counts; their tokens are not in these totals.', { count: full(count) }))
 const callsText = sum => (sum.calls === 1 ? t('{tokens} tokens · 1 call', { tokens: full(sum.total) }) : t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(sum.calls) }))
-const missingText = count => (count === 1 ? t('1 prompt without token counts') : t('{count} prompts without token counts', { count: full(count) }))
-// A sum's tokens in words when some of its prompts have no token counts, so a hover never
+const missingText = count => (count === 1 ? t('1 call without token counts') : t('{count} calls without token counts', { count: full(count) }))
+// A sum's tokens in words when some of its calls have no token counts, so a hover never
 // reads "0 tokens" for them; null when every prompt has its counts.
 const unreportedTokensText = sum => (!(sum.unreported > 0) ? null
   : tokensUnreported(sum) ? (sum.calls === 1 ? t('Tokens not reported · 1 call') : t('Tokens not reported · {calls} calls', { calls: full(sum.calls) }))
