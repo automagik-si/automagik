@@ -437,8 +437,9 @@ export function install(rt) {
   }
 
   function assertCaller(createdBy) {
-    if (createdBy !== undefined && (rt.botOf(createdBy) === undefined || !rt.isMain(createdBy))) {
-      throw refusal('Only the Main Bot can create Bots. Ask the Main Bot instead.')
+    if (createdBy !== undefined && (rt.botOf(createdBy) === undefined
+      || !(rt.isChief(createdBy) || (state.positions !== 1 && rt.isMain(createdBy))))) {
+      throw refusal('Only the chief of staff can create Bots. Ask the chief of staff instead.')
     }
   }
 
@@ -1099,6 +1100,15 @@ export function install(rt) {
     if (modelEntry !== undefined && typeof ctx.sessionController?.selectModel !== 'function') {
       throw new Error('Model selection is unavailable.')
     }
+    const assertActor = () => {
+      if (actorId === undefined) return
+      const chief = rt.isChief(actorId) || (state.positions !== 1 && rt.isMain(actorId))
+      if (id !== actorId && !chief) throw refusal('Only the chief of staff can change another Bot.')
+      if ((patch.section !== undefined || patch.sectionId !== undefined) && !chief) {
+        throw refusal(`Only the user or the chief of staff can move ${bot.name} between sidebar sections`)
+      }
+    }
+    assertActor()
     const checkHeldChoice = () => {
       if (bot.shellHeld !== undefined && rt.pickingModel?.(id)
         && ['shell', 'model', 'effort', 'speed', 'workDir'].some(key => patch[key] !== undefined)) {
@@ -1137,8 +1147,9 @@ export function install(rt) {
     if (patch.private !== undefined && actorId !== undefined) {
       throw refusal(`Only the user can make ${bot.name} private or open`)
     }
-    if ((patch.section !== undefined || patch.sectionId !== undefined) && actorId !== undefined && !rt.isMain(actorId)) {
-      throw refusal(`Only the user or a Main Bot can move ${bot.name} between sidebar sections`)
+    if ((patch.section !== undefined || patch.sectionId !== undefined) && actorId !== undefined
+      && !(rt.isChief(actorId) || (state.positions !== 1 && rt.isMain(actorId)))) {
+      throw refusal(`Only the user or the chief of staff can move ${bot.name} between sidebar sections`)
     }
     if (patch.section !== undefined || patch.sectionId !== undefined) {
       resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
@@ -1305,6 +1316,7 @@ export function install(rt) {
       if (problem !== undefined) throw refusal(problem)
     }
     if (patch.permission !== undefined) rt.checkPreset(patch.permission)
+    assertActor()
     checkSolverChange()
     if (modelEntry === undefined) commit(modelRef)
     // The model goes first: checked above, applied to the Session now, and only then part of
@@ -1317,10 +1329,14 @@ export function install(rt) {
     const clearsAuto = patch.permission !== undefined || (patch.model !== undefined && (bot.permissionAuto
       ? markOf(String(patch.model)) !== bot.permissionAuto
       : String(patch.model).split('/')[0] !== 'acp-codex'))
-    const autoCleared = clearsAuto && await rt.clearAuto?.(bot, admit === undefined ? undefined : () => {
-      commit(modelRef)
-      if (modelEntry !== undefined) beforeClear = modelFields(bot)
+    const autoCleared = clearsAuto && await rt.clearAuto?.(bot, () => {
+      assertActor()
+      if (admit !== undefined) {
+        commit(modelRef)
+        if (modelEntry !== undefined) beforeClear = modelFields(bot)
+      }
     }, !deferEmptyRev)
+    assertActor()
     const advanceModelRev = () => {
       if (!bot.permissionAuto && bot.permissionRev === revBefore
         && (markOf(bot.model) !== markBefore || (clearsAuto && deferEmptyRev))) rt.movePermissionRev(bot)
@@ -1347,7 +1363,17 @@ export function install(rt) {
     // another save may not add acp_tool meanwhile (own-tools.js, `settlingModel`).
     if (modelChanged) settle(id, 1)
     try {
-      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange)
+      const checkBeforeSwitch = () => {
+        assertActor()
+        checkSolverChange()
+      }
+      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkBeforeSwitch)
+      try {
+        assertActor()
+      } catch (error) {
+        if (modelChanged) await restoreModel(bot, modelBefore)
+        throw error
+      }
       denyBefore = bot.denyTools
       mirrorBefore = bot.filesMirror
       if (denyTools !== undefined) {
@@ -1371,6 +1397,7 @@ export function install(rt) {
           await followMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))
         }
         // A model apply or Session rename can yield before the Solver method is written.
+        assertActor()
         if (role !== undefined || instructions !== undefined) checkSolverChange()
         if (role !== undefined) bot.role = role
         if (instructions !== undefined) bot.instructions = instructions
@@ -1428,6 +1455,7 @@ export function install(rt) {
       else bot.browserGrants = browserGrants
     }
     checkHeldChoice()
+    assertActor()
     if (flag === true && (rt.isChief(id) || (state.positions !== 1 && rt.isMain(id)))) {
       throw refusal(`${bot.name} is the chief of staff, so it cannot be private`)
     }
@@ -1811,6 +1839,10 @@ export function install(rt) {
       rt.checkGuardGroupJoin(live)
       const lead = adminId === null || live.includes(adminId) ? adminId : defaultAdmin(live, createdBy)
       const name = custom || autoRoomName(live)
+      if ((section !== undefined || sectionId !== undefined) && createdBy !== undefined
+        && !(rt.isChief(createdBy) || (state.positions !== 1 && rt.isMain(createdBy)))) {
+        throw refusal('Only the chief of staff can place group chats in sidebar sections.')
+      }
       const resolvedSecId = resolveSectionInput({ section, sectionId })
       room = {
         id,
@@ -1846,11 +1878,11 @@ export function install(rt) {
   }
 
   function roomEditorIsMain(room, actorId) {
-    const byMain = actorId === undefined || rt.isMain(actorId)
-    if (!byMain && !rt.isAdminOf(room, actorId)) {
-      throw refusal(`Only the user, a Main Bot, or the admin of "${room.name}" can change it`)
+    const byChief = actorId === undefined || rt.isChief(actorId) || (state.positions !== 1 && rt.isMain(actorId))
+    if (!byChief && !rt.isAdminOf(room, actorId)) {
+      throw refusal(`Only the user, the chief of staff, or the responsible member of "${room.name}" can change it`)
     }
-    return byMain
+    return byChief
   }
 
   function roomMembersAfter(room, patch) {
@@ -1881,18 +1913,18 @@ export function install(rt) {
     let admin = room.admin ?? null
     if (patch.admin !== undefined) {
       admin = patch.admin || null
-      if (admin === null && byAdmin) throw refusal('Hand the admin role to another member instead of leaving the group without one')
-      if (admin !== null && !members.includes(admin)) throw refusal(`${rt.botOf(admin)?.name ?? 'That Bot'} must be a member to be the admin`)
+      if (admin === null && byAdmin) throw refusal('Hand the responsible member role to another member instead of leaving the group without one')
+      if (admin !== null && !members.includes(admin)) throw refusal(`${rt.botOf(admin)?.name ?? 'That Bot'} must be a member to be the responsible member`)
     }
     if (admin !== null && !members.includes(admin)) {
-      if (byAdmin && admin === actorId) throw refusal('Hand the admin role to another member before leaving the group')
+      if (byAdmin && admin === actorId) throw refusal('Hand the responsible member role to another member before leaving the group')
       admin = null
     }
     if (patch.mode !== undefined && !ROOM_MODES.includes(patch.mode)) throw refusal(`Reply mode must be one of ${ROOM_MODES.join(', ')}`)
     const notice = patch.notice === undefined ? undefined : cleanNotice(patch.notice)
-    if (patch.workDir !== undefined && byAdmin) throw refusal(`Only the user or a Main Bot can set the folder of "${room.name}"`)
+    if (patch.workDir !== undefined && byAdmin) throw refusal(`Only the user or the chief of staff can set the folder of "${room.name}"`)
     if ((patch.section !== undefined || patch.sectionId !== undefined) && byAdmin) {
-      throw refusal(`Only the user or a Main Bot can move "${room.name}" between sidebar sections`)
+      throw refusal(`Only the user or the chief of staff can move "${room.name}" between sidebar sections`)
     }
     if (patch.section !== undefined || patch.sectionId !== undefined) {
       resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
@@ -2050,6 +2082,9 @@ export function install(rt) {
           await retitleRoom(room)
         }
         if (patch.section !== undefined || patch.sectionId !== undefined) {
+          if (actorId !== undefined && !(rt.isChief(actorId) || (state.positions !== 1 && rt.isMain(actorId)))) {
+            throw refusal(`Only the user or the chief of staff can move "${room.name}" between sidebar sections`)
+          }
           const nextSecId = resolveSectionInput({ section: patch.section, sectionId: patch.sectionId })
           if ((nextSecId ?? undefined) !== room.sectionId) {
             if (nextSecId === null || nextSecId === undefined) {
@@ -2074,13 +2109,28 @@ export function install(rt) {
     } finally { leave() }
   }
 
-  function deleteRoom(id) {
-    return withGrantHold(rt, { roomId: id }, undefined, () => deleteRoomHeld(id))
+  function deleteRoom(id, options) {
+    return withGrantHold(rt, { roomId: id }, undefined, () => deleteRoomHeld(id, options))
   }
 
-  async function deleteRoomHeld(id) {
+  async function deleteRoomHeld(id, { check } = {}) {
     const room = rt.roomOf(id)
     if (room === undefined) throw refusal('Unknown group chat')
+    check?.()
+    // A fresh-Session task armed from one of these Sessions has no other lineage (#584, L5).
+    for (const botId of Object.keys(room.sessions ?? {})) {
+      if (rt.roomOf(id) !== room) throw refusal('The group chat changed before deletion.')
+      check?.()
+      const parts = (room.segments?.[botId] ?? []).map(part => part.sessionId)
+      const lost = [room.sessions[botId], ...parts]
+      try {
+        await rt.revokeNewSchedules?.(botId, lost)
+      } catch (error) {
+        rt.warn('ds-bot: the fresh-Session tasks of %s were not paused: %s', botId, error)
+      }
+    }
+    if (rt.roomOf(id) !== room) throw refusal('The group chat changed before deletion.')
+    check?.()
     // Every Session whose composer the group's chat may have used, read before its members'
     // Sessions leave the room: its own earlier parts, each member's group Session and its
     // parts, and its own current Session last.
@@ -2091,16 +2141,6 @@ export function install(rt) {
     ]
     // Before the group's Sessions leave the state, which the archive reads.
     const archived = rt.archiveGroupMemory(room)
-    // A fresh-Session task armed from one of these Sessions has no other lineage (#584, L5).
-    for (const botId of Object.keys(room.sessions ?? {})) {
-      const parts = (room.segments?.[botId] ?? []).map(part => part.sessionId)
-      const lost = [room.sessions[botId], ...parts]
-      try {
-        await rt.revokeNewSchedules?.(botId, lost)
-      } catch (error) {
-        rt.warn('ds-bot: the fresh-Session tasks of %s were not paused: %s', botId, error)
-      }
-    }
     for (const botId of Object.keys(room.sessions ?? {})) rt.dropGroupSession(room, botId)
     // Its tasks keep the level they run at as a cap, then take their Bot's own or lower.
     rt.capTasks(task => rt.taskOfRoom(task, id))
@@ -2169,6 +2209,7 @@ export function install(rt) {
         if (demoted?.kickoff?.main) delete demoted.kickoff
       }
       if (team.positions === 1) {
+        if (!Object.hasOwn(team, 'migrationNotices') && !rt.chiefAuthorityNoticePending?.(team)) team.migrationNotices = []
         team.chiefId = next[0]
         team.legacyTaskStart = team.legacyTaskStart.filter(member => !team.mainBotIds.includes(member) || next.includes(member))
       }
@@ -2458,7 +2499,11 @@ export function install(rt) {
     await rt.load()
     await rt.refresh()
     if (deletions.has(id)) throw refusal('This Bot is being deleted')
-    if (rt.chiefRecovery?.()) return rt.recoverChief(id, () => checkOmniMembership([id]))
+    if (rt.chiefRecovery?.()) {
+      await rt.recoverChief(id, () => checkOmniMembership([id]))
+      await rt.stageChiefAuthority?.()
+      return
+    }
     await setMain(id, true, { primary: true })
     await rt.stagePositions?.()
   }

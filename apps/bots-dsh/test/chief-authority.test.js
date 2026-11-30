@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { fixture, identity, member } from './caller-fixture.js'
+import { stateFormatProblem } from '../src/host/store.js'
+
+const principalHeader = roles => ({
+  'x-automagik-principal': Buffer.from(JSON.stringify({ ...identity, roles })).toString('base64url'),
+})
+
+function multiMainSeed() {
+  return team => Object.assign(team, {
+    version: 4,
+    stateActivations: ['w1-registry-pin-v1'],
+    mainBotIds: ['a', 'b'],
+    bots: {
+      a: { id: 'a', name: 'Alpha', role: 'Lead', sessionId: 'a', createdAt: 1 },
+      b: {
+        id: 'b', name: 'Beta', role: 'Ops', sessionId: 'b', createdAt: 2,
+        roles: [{ id: 'orchestrator', version: '1.0.0', source: 'registry', attachedAt: '2026-11-29T00:00:00Z', grants: [] }],
+      },
+      c: { id: 'c', name: 'Gamma', role: 'Dev', sessionId: 'c', createdAt: 3 },
+    },
+    rooms: {},
+  })
+}
+
+test('chief authority upgrade persists one versioned owner-only notice, strips admin/forged views, and deduplicates across reloads', async t => {
+  const f = fixture(t, { seed: multiMainSeed() })
+  await f.start()
+  const { rt } = f
+
+  const saved = f.saved()
+  assert.deepEqual(saved.stateActivations, ['w1-positions-v1', 'w1-registry-pin-v1'])
+  assert.equal(saved.migrationNotices.length, 1)
+  const [notice] = saved.migrationNotices
+  assert.equal(notice.id, 'w1-chief-authority-v1')
+  assert.match(notice.reason, /Alpha is now the chief of staff/)
+  assert.match(notice.reason, /Former Main Bot \(Beta\) no longer has chief-only powers/)
+  assert.match(notice.reason, /Proven unnamed task starts and explicit role grants remain/)
+  assert.deepEqual(notice.affected.map(item => item.id), ['a', 'b'])
+  assert.deepEqual(notice.action, { kind: 'role-settings', botId: 'b' })
+
+  // Owner view exposes migrationNotices; extensions cannot forge or overwrite it.
+  rt.hooks.view(() => ({ migrationNotices: [{ id: 'forged', reason: 'fake', affected: [] }] }))
+  rt.hooks.live(() => ({ migrationNotices: [{ id: 'forged-live', reason: 'fake', affected: [] }] }))
+  const ownerHeaders = principalHeader(['owner'])
+  const ownerWho = await f.call('whoami', {}, { headers: ownerHeaders })
+  assert.equal(ownerWho.ok, true)
+  const ownerView = await f.call('state', {}, { headers: ownerHeaders, viewer: ownerWho.value.viewer.id })
+  assert.equal(ownerView.ok, true)
+  assert.equal(ownerView.value.migrationNotices.length, 1)
+  assert.equal(ownerView.value.migrationNotices[0].id, 'w1-chief-authority-v1')
+
+  // Workspace admin does NOT see migrationNotices across full state, incremental live polls, or mutation responses.
+  const adminHeaders = principalHeader(['admin'])
+  const adminWho = await f.call('whoami', {}, { headers: adminHeaders })
+  assert.equal(adminWho.ok, true)
+  const adminViewer = adminWho.value.viewer.id
+  const adminFull = await f.call('state', {}, { headers: adminHeaders, viewer: adminViewer })
+  assert.equal(adminFull.ok, true)
+  assert.equal(Object.hasOwn(adminFull.value, 'migrationNotices'), false)
+  const adminPoll = await f.call('state', { since: adminFull.value.revision, live: 'stale-key' }, { headers: adminHeaders, viewer: adminViewer })
+  assert.equal(adminPoll.ok, true)
+  assert.equal(Object.hasOwn(adminPoll.value, 'migrationNotices'), false)
+  const adminMutation = await f.call('section-order', { ids: [] }, { headers: adminHeaders, viewer: adminViewer })
+  assert.equal(adminMutation.ok, true)
+  assert.equal(Object.hasOwn(adminMutation.value, 'migrationNotices'), false)
+
+  // Workspace admin cannot transfer chief via set-main either.
+  const adminSetMain = await f.call('set-main', { id: 'b', primary: true }, { headers: adminHeaders, viewer: adminViewer })
+  assert.equal(adminSetMain.ok, false)
+  assert.match(adminSetMain.error.message, /Only the owner can select the chief/)
+
+  // Non-owner members are refused on /api/omni-ui and caller-view omits migrationNotices.
+  const memberView = await f.call('state', {}, { headers: principalHeader(['member']) })
+  assert.equal(memberView.ok, false)
+  assert.equal(memberView.error.code, 'bot/viewer-changed')
+  await f.open('c')
+  const callerList = f.rt.callerBots(member)
+  assert.ok(Array.isArray(callerList) && callerList.length > 0)
+  assert.equal(callerList.every(bot => !Object.hasOwn(bot, 'migrationNotices')), true)
+
+  // Unactivated, malformed, or duplicate migrationNotices are rejected by stateFormatProblem.
+  assert.match(stateFormatProblem({
+    ...saved,
+    stateActivations: saved.stateActivations.filter(id => id !== 'w1-positions-v1'),
+  }), /inconsistent saved Bot positions/)
+  assert.match(stateFormatProblem({
+    ...saved,
+    migrationNotices: [{ id: '', reason: 'bad', affected: [] }],
+  }), /inconsistent saved migration notices/)
+  assert.match(stateFormatProblem({
+    ...saved,
+    migrationNotices: [notice, notice],
+  }), /inconsistent saved migration notices/)
+  assert.match(stateFormatProblem({
+    ...saved,
+    migrationNotices: [{ ...notice, affected: [notice.affected[0], notice.affected[0]] }],
+  }), /inconsistent saved migration notices/)
+  assert.match(stateFormatProblem({
+    version: 2,
+    migrationNotices: saved.migrationNotices,
+  }), /inconsistent saved migration notices/)
+
+  // Repeat refresh on the same home does not duplicate the notice or rewrite state.
+  const beforeBytes = readFileSync(f.statePath)
+  await rt.refresh()
+  assert.equal(f.saved().migrationNotices.length, 1)
+  assert.equal(readFileSync(f.statePath).equals(beforeBytes), true)
+})
+
+test('upgrading from a Group 2 state includes live secondary Mains, falls back on blank names, defers during held trials, and survives concurrent saveCopy', async t => {
+  const seed = team => Object.assign(team, {
+    version: 4,
+    stateActivations: ['w1-positions-v1'],
+    positions: 1,
+    chiefId: 'a',
+    // Live secondary Main 'c' added on Group 2 outside original positionsFrom.mainBotIds.
+    mainBotIds: ['a', 'b', 'c'],
+    legacyTaskStart: ['b'],
+    positionsFrom: { mainBotIds: ['a', 'b'], kinds: { a: null, b: null }, omni: { linked: false, operators: [] } },
+    teams: {},
+    bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: '   ', sessionId: 'b', createdAt: 2 },
+      c: { id: 'c', name: 'Gamma', sessionId: 'c', createdAt: 3 },
+    },
+  })
+  const f = fixture(t, { seed })
+  let proof = 'held'
+  f.rt.stateWriteProof = () => proof
+  await f.start()
+  assert.equal(Object.hasOwn(f.saved(), 'migrationNotices'), false)
+
+  proof = 'steady'
+  // Race a concurrent permission-style saveCopy queued while committedUpdate's notice write is in flight.
+  const update = f.rt.committedUpdate()
+  await new Promise(resolve => setImmediate(resolve))
+  const copySave = f.rt.saveCopy(copy => { copy.prefs = { ...copy.prefs, theme: 'dark' } })
+  await Promise.all([update, copySave])
+  const saved = f.saved()
+  assert.deepEqual(saved.stateActivations, ['w1-positions-v1'])
+  assert.equal(saved.migrationNotices.length, 1)
+  assert.equal(saved.prefs.theme, 'dark')
+  const [notice] = saved.migrationNotices
+  assert.deepEqual(notice.affected.map(item => [item.id, item.name]), [['a', 'Alpha'], ['b', 'b'], ['c', 'Gamma']])
+  assert.match(notice.reason, /Former Main Bots \(b, Gamma\) no longer have chief-only powers/)
+  assert.ok(notice.affected[1].capabilities.includes('Proven unnamed task start remains'))
+})
+
+test('chief recovery defers the notice during a held trial and persists it once committed', async t => {
+  const seed = team => Object.assign(team, {
+    version: 4,
+    stateActivations: ['w1-positions-v1'],
+    positions: 1,
+    // Mismatched chiefId vs mirror head forces chief recovery.
+    chiefId: 'a',
+    mainBotIds: ['b', 'a'],
+    legacyTaskStart: ['b'],
+    positionsFrom: { mainBotIds: ['a', 'b'], kinds: { a: null, b: null }, omni: { linked: false, operators: [] } },
+    teams: {},
+    bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2 },
+    },
+  })
+  const f = fixture(t, { seed })
+  let proof = 'held'
+  f.rt.stateWriteProof = () => proof
+  await f.start()
+  assert.equal(f.rt.chiefRecovery(), true)
+
+  // Recovery while trial is held reconciles chief without publishing the notice yet.
+  await f.rt.setChief('a')
+  assert.equal(f.rt.chiefOf(), 'a')
+  assert.equal(Object.hasOwn(f.saved(), 'migrationNotices'), false)
+
+  // Once the trial commits, committedUpdate persists the notice once.
+  proof = 'steady'
+  await f.rt.committedUpdate()
+  const saved = f.saved()
+  assert.equal(saved.migrationNotices.length, 1)
+  assert.equal(saved.migrationNotices[0].id, 'w1-chief-authority-v1')
+  assert.deepEqual(saved.migrationNotices[0].affected.map(item => item.id), ['a', 'b'])
+})
+
+test('set-chief during a held trial on a Group 2 multi-Main team preserves the pending upgrade notice until commit', async t => {
+  const seed = team => Object.assign(team, {
+    version: 4,
+    stateActivations: ['w1-positions-v1'],
+    positions: 1,
+    chiefId: 'a',
+    mainBotIds: ['a', 'b'],
+    legacyTaskStart: ['b'],
+    positionsFrom: { mainBotIds: ['a', 'b'], kinds: { a: null, b: null }, omni: { linked: false, operators: [] } },
+    teams: {},
+    bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2 },
+    },
+  })
+  const f = fixture(t, { seed })
+  let proof = 'held'
+  f.rt.stateWriteProof = () => proof
+  await f.start()
+  assert.equal(Object.hasOwn(f.saved(), 'migrationNotices'), false)
+
+  // Owner hands chief to b while trial is held: must NOT suppress the pending upgrade notice.
+  await f.rt.setChief('b')
+  assert.equal(Object.hasOwn(f.saved(), 'migrationNotices'), false)
+
+  proof = 'steady'
+  await f.rt.committedUpdate()
+  const saved = f.saved()
+  assert.equal(saved.migrationNotices.length, 1)
+  assert.equal(saved.migrationNotices[0].id, 'w1-chief-authority-v1')
+  assert.deepEqual(saved.migrationNotices[0].affected.map(item => item.id), ['b', 'a'])
+})
+
+test('single-Main teams stay notice-free across later set-chief handoffs and concurrent saveCopy preserves new chief', async t => {
+  const f = fixture(t)
+  await f.start()
+  const saved = f.saved()
+  assert.deepEqual(saved.migrationNotices, [])
+  const ownerView = await f.call('state', {})
+  assert.deepEqual(ownerView.value.migrationNotices, [])
+
+  // Ordinary chief handoff + refresh must never fabricate an upgrade notice,
+  // and a queued permission saveCopy must never restore the former chief on disk.
+  const handoff = f.rt.setMain('b', true, { primary: true })
+  await Promise.resolve()
+  await Promise.resolve()
+  const queuedCopy = f.rt.saveCopy(copy => { copy.prefs = { ...copy.prefs, theme: 'light' } })
+  await Promise.all([handoff, queuedCopy])
+  await f.rt.refresh()
+  const after = f.saved()
+  assert.equal(after.chiefId, 'b')
+  assert.equal(after.mainBotIds[0], 'b')
+  assert.deepEqual(after.migrationNotices, [])
+  assert.equal(after.prefs.theme, 'light')
+})

@@ -120,9 +120,9 @@ test('delete_bot is a host tool that requires the target and says what it destro
   assert.ok(tool, 'delete_bot is registered for Bots')
   assert.deepEqual(tool.parameters.required, ['bot'])
   assert.equal(tool.parameters.properties.bot.type, 'string')
-  assert.match(tool.description, /Main Bot only/)
+  assert.match(tool.description, /Chief of staff only/)
   assert.match(tool.description, /memory and conversations are archived/)
-  assert.match(tool.description, /A Main Bot cannot be deleted/)
+  assert.match(tool.description, /The chief of staff cannot be deleted/)
 })
 
 test('delete_bot removes the Bot, its group membership and its Sessions, as the sidebar Delete does', async (t) => {
@@ -151,8 +151,8 @@ test('delete_bot refuses a non-Main caller, itself, a Main Bot, an adopted origi
   const { tool, call, archived, stop } = await start()
   t.after(stop)
 
-  await assert.rejects(tool('delete_bot', { bot: 'Writer' }, 'b'), { message: 'Only a Main Bot can delete Bots.' })
-  await assert.rejects(tool('delete_bot', { bot: 'Reader' }, 'c'), { message: 'Only a Main Bot can delete Bots.' })
+  await assert.rejects(tool('delete_bot', { bot: 'Writer' }, 'b'), { message: 'Only the chief of staff can delete Bots.' })
+  await assert.rejects(tool('delete_bot', { bot: 'Reader' }, 'c'), { message: 'Only the chief of staff can delete Bots.' })
   await assert.rejects(tool('delete_bot', { bot: 'Omni' }, 'a'), { message: 'You cannot delete yourself.' })
   // A second Main Bot is refused by the host's own check, the same one the sidebar meets.
   await assert.rejects(tool('delete_bot', { bot: 'Chief' }, 'a'), { message: 'A Main Bot cannot be deleted; remove its Main Bot role first' })

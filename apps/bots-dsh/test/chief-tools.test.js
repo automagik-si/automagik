@@ -1,0 +1,352 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fixture, identity } from './caller-fixture.js'
+
+const tool = (rt, name) => rt.teamTools.find(entry => entry.name === name)
+const execFor = (id, extra = {}) => ({ agent: { id, session: { id }, ...extra.agent }, ...extra })
+
+function multiMainSeed() {
+  return team => Object.assign(team, {
+    version: 4,
+    stateActivations: ['w1-registry-pin-v1'],
+    mainBotIds: ['a', 'b'],
+    bots: {
+      a: { id: 'a', name: 'Alpha', role: 'Lead', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: 'Beta', role: 'Ops', sessionId: 'b', createdAt: 2, roles: [{ id: 'orchestrator', version: '1.0.0', source: 'registry', attachedAt: '2026-11-29T00:00:00Z', grants: [] }] },
+      c: { id: 'c', name: 'Gamma', role: 'Dev', sessionId: 'c', createdAt: 3 },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Hidden', named: true, members: ['a', 'c'], admin: 'a', mode: 'all', seq: 0, log: [] },
+      r2: { id: 'r2', name: 'Shared', named: true, members: ['a', 'b', 'c'], admin: 'b', mode: 'all', seq: 0, log: [] },
+    },
+  })
+}
+
+test('chief-only tools refuse non-chief and former Main Bots while chief succeeds', async t => {
+  const f = fixture(t, { seed: multiMainSeed() })
+  await f.start()
+  const { rt } = f
+  assert.equal(rt.chiefOf(), 'a')
+  assert.equal(rt.isChief('a'), true)
+  assert.equal(rt.isChief('b'), false)
+
+  // Former Main Bot (b) and ordinary Bot (c) cannot create, update-other, propose-other, delete, or stop.
+  for (const actor of ['b', 'c']) {
+    assert.match(await tool(rt, 'create_bot').execute({ name: 'New', role: 'Dev', instructions: 'Work' }, execFor(actor)), /chief of staff/)
+    assert.match(await tool(rt, 'update_bot').execute({ bot: 'Alpha', name: 'Renamed' }, execFor(actor)), /chief of staff/)
+    assert.match(await tool(rt, 'update_bot').execute({ section: '' }, execFor(actor)), /chief of staff/)
+    assert.match(await tool(rt, 'propose_bot_change').execute({ bot: 'Alpha', name: 'Renamed' }, execFor(actor)), /chief of staff/)
+    await assert.rejects(tool(rt, 'delete_bot').execute({ bot: 'Gamma' }, execFor(actor)), /chief of staff/)
+    await assert.rejects(tool(rt, 'stop_bot').execute({ bot: 'Alpha', reason: 'halt' }, execFor(actor)), /chief of staff/)
+  }
+
+  // list_bots tags the chief of staff and enforces visibleRooms.
+  const chiefList = await tool(rt, 'list_bots').execute({}, execFor('a'))
+  assert.match(chiefList, /Alpha \(.*chief of staff/)
+  assert.doesNotMatch(chiefList, /Beta \(.*chief of staff/)
+  assert.match(chiefList, /"Hidden"/)
+  assert.match(chiefList, /"Shared"/)
+
+  const formerList = await tool(rt, 'list_bots').execute({}, execFor('b'))
+  assert.doesNotMatch(formerList, /"Hidden"/)
+  assert.match(formerList, /"Shared"/)
+
+  // Non-member group refusal includes chief hint.
+  const unseen = await tool(rt, 'post_to_group').execute({ group: 'Hidden', message: 'ping' }, execFor('b'))
+  assert.match(unseen, /Only the chief of staff can reach groups it is not in/)
+
+  // Chief succeeds on create_bot, update_bot-of-another, and delete_bot, and cannot delete self.
+  const created = await tool(rt, 'create_bot').execute({ name: 'Scout', role: 'Scan', instructions: 'Check repos' }, execFor('a'))
+  assert.match(created, /^Created Scout/)
+  assert.equal(await tool(rt, 'update_bot').execute({ bot: 'Scout', role: 'Find' }, execFor('a')), 'Updated Scout.')
+  await assert.rejects(tool(rt, 'delete_bot').execute({ bot: 'Alpha' }, execFor('a')), /cannot delete yourself/)
+  assert.match(await tool(rt, 'delete_bot').execute({ bot: 'Scout' }, execFor('a')), /^Deleted Scout/)
+})
+
+test('create_group is open to any Bot and update_group enforces chief vs responsible member boundaries', async t => {
+  const f = fixture(t, { seed: multiMainSeed() })
+  await f.start()
+  const { rt } = f
+
+  // Ordinary Bot c creates a group and becomes its responsible member, but cannot pass section.
+  assert.match(await tool(rt, 'create_group').execute({ name: 'BadSec', members: ['Beta'], section: 'Ops' }, execFor('c')), /chief of staff can place group chats in sidebar sections/)
+  const created = await tool(rt, 'create_group').execute({ name: 'Build', members: ['Beta'] }, execFor('c'))
+  assert.match(created, /Created group "Build"/)
+  assert.match(created, /You are the responsible member/)
+  const room = Object.values(rt.state.rooms).find(r => r.name === 'Build')
+  assert.equal(room.admin, 'c')
+
+  // Former Main Bot b (ordinary member of Build) cannot update Build.
+  assert.match(await tool(rt, 'update_group').execute({ group: 'Build', notice: 'nope' }, execFor('b')), /chief of staff or the responsible member/)
+
+  // Responsible member c can rename/notice, but cannot set folder, move section, clear admin, or leave without handoff.
+  assert.match(await tool(rt, 'update_group').execute({ group: 'Build', notice: 'Keep it green' }, execFor('c')), /Updated "Build"/)
+  assert.match(await tool(rt, 'update_group').execute({ group: 'Build', work_dir: '/tmp' }, execFor('c')), /Only the chief of staff can set the folder/)
+  assert.match(await tool(rt, 'update_group').execute({ group: 'Build', section: '' }, execFor('c')), /Only the chief of staff can move/)
+  assert.match(await tool(rt, 'update_group').execute({ group: 'Build', admin: 'none' }, execFor('c')), /Hand the responsible member role/)
+  assert.match(await tool(rt, 'update_group').execute({ group: 'Build', remove_members: ['Gamma'] }, execFor('c')), /Hand the responsible member role/)
+
+  // Chief a can clear admin and update any group.
+  assert.match(await tool(rt, 'update_group').execute({ group: 'Build', admin: 'none' }, execFor('a')), /Updated "Build"/)
+  assert.equal(rt.roomOf(room.id).admin, null)
+})
+
+test('responsible-member delete_group requires live confirmed owner decision and guards stale/busy/ordinary cases', async t => {
+  let decision = async () => 'rejected'
+  let policy = 'ask'
+  const requests = []
+  const approval = {
+    config: { get policy() { return policy } },
+    async request(req) {
+      requests.push(req)
+      return await decision(req)
+    },
+  }
+  const f = fixture(t, {
+    seed: multiMainSeed(),
+    beforeLoad(rt) {
+      const get = rt.ctx.get
+      rt.ctx.get = name => name === 'approval' ? approval : get(name)
+    },
+  })
+  await f.start()
+  const { rt } = f
+  const execB = execFor('b', { name: 'delete_group', callId: 'call-1' })
+
+  // 1. Ordinary member c cannot delete Shared (b is responsible member).
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Shared' }, execFor('c')), /Only the chief of staff or the responsible member/)
+  assert.ok(rt.roomOf('r2'))
+  assert.equal(requests.length, 0)
+
+  // 2. Policy 'never' or undefined refuses without deleting.
+  for (const blockedPolicy of ['never', undefined]) {
+    policy = blockedPolicy
+    assert.match(await tool(rt, 'delete_group').execute({ group: 'Shared' }, execB), /requires owner confirmation/)
+    assert.ok(rt.roomOf('r2'))
+    assert.equal(requests.length, 0)
+  }
+  policy = 'ask'
+
+  // 2b. Pre-positions uncommitted state refuses responsible-member deletion.
+  rt.state.positions = 0
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Shared' }, execB), /Only the chief of staff or the responsible member/)
+  assert.equal(requests.length, 0)
+  rt.state.positions = 1
+
+  // 3. Owner decline leaves group intact.
+  decision = async () => 'rejected'
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Shared' }, execB), /declined/)
+  assert.ok(rt.roomOf('r2'))
+  assert.equal(requests.length, 1)
+  assert.match(requests[0].reason, /Shared/)
+  assert.match(requests[0].reason, /r2/)
+
+  // 4. Stale confirmation: admin transferred to c, or group renamed while waiting -> leaves group intact.
+  decision = async () => {
+    rt.state.rooms.r2.admin = 'c'
+    return 'allowed-once'
+  }
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Shared' }, execB), /authority or "Shared" changed/)
+  assert.ok(rt.roomOf('r2'))
+  rt.state.rooms.r2.admin = 'b'
+
+  decision = async () => {
+    rt.state.rooms.r2.name = 'Renamed'
+    return 'allowed-once'
+  }
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Shared' }, execB), /authority or "Shared" changed/)
+  assert.ok(rt.roomOf('r2'))
+  rt.state.rooms.r2.name = 'Shared'
+
+  // 4b. Authority lost during async schedule revocation inside deleteRoomHeld aborts deletion.
+  rt.state.rooms.r2.sessions = { b: 'sb' }
+  const origRevoke = rt.revokeNewSchedules
+  let revokeOnce = true
+  rt.revokeNewSchedules = async () => {
+    if (revokeOnce) {
+      revokeOnce = false
+      rt.state.rooms.r2.admin = 'c'
+    }
+  }
+  decision = async () => 'allowed-once'
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Shared' }, execB), /authority or "Shared" changed/)
+  assert.ok(rt.roomOf('r2'))
+  rt.revokeNewSchedules = origRevoke
+  rt.state.rooms.r2.admin = 'b'
+  rt.state.rooms.r2.sessions = {}
+
+  // 5. Active round started while waiting -> leaves group intact.
+  const origBusy = rt.roomBusy
+  let busy = false
+  rt.roomBusy = id => id === 'r2' ? busy : origBusy(id)
+  decision = async () => {
+    busy = true
+    return 'allowed-once'
+  }
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Shared' }, execB), /middle of a round/)
+  assert.ok(rt.roomOf('r2'))
+  busy = false
+
+  // 6. Live confirmed decision deletes the group.
+  decision = async () => 'allowed-once'
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Shared' }, execB), /^Deleted "Shared"/)
+  assert.equal(rt.roomOf('r2'), undefined)
+
+  // 7. Chief starting delete_group cannot fall back to unconfirmed responsible-member deletion if demoted mid-delete.
+  rt.state.rooms.r1.sessions = { a: 'sa', c: 'sc' }
+  const origChiefRevoke = rt.revokeNewSchedules
+  let revokedSessions = 0
+  rt.revokeNewSchedules = async () => {
+    revokedSessions += 1
+    if (revokedSessions === 1) await rt.setChief('b')
+  }
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Hidden' }, execFor('a')), /authority or "Hidden" changed/)
+  assert.equal(revokedSessions, 1, 'must stop before pausing later members schedules')
+  assert.ok(rt.roomOf('r1'))
+  rt.revokeNewSchedules = origChiefRevoke
+  rt.state.rooms.r1.sessions = {}
+  await rt.setChief('a')
+
+  // 8. Chief deletes Hidden directly without confirmation.
+  const beforeCalls = requests.length
+  assert.match(await tool(rt, 'delete_group').execute({ group: 'Hidden' }, execFor('a')), /^Deleted "Hidden"/)
+  assert.equal(rt.roomOf('r1'), undefined)
+  assert.equal(requests.length, beforeCalls)
+})
+
+test('roster boundaries refuse former Main Bots directly and after chief handoff during async folder approval', async t => {
+  const f = fixture(t, { seed: multiMainSeed() })
+  await f.start()
+  const { rt } = f
+  assert.equal(rt.isMain('b'), true)
+  assert.equal(rt.isChief('b'), false)
+
+  // Direct roster calls refuse former Main Bot b.
+  await assert.rejects(rt.createBot({ name: 'Direct', role: 'Dev', instructions: 'Hi', createdBy: 'b' }), /chief of staff can create Bots/)
+  await assert.rejects(rt.updateBot('c', { role: 'New' }, 'b'), /chief of staff can change another Bot/)
+  await assert.rejects(rt.updateBot('b', { section: '' }, 'b'), /chief of staff can move/)
+  await assert.rejects(rt.updateRoom('r1', { notice: 'nope' }, 'b'), /chief of staff, or the responsible member/)
+
+  // Chief a hands off to b while approveFolder is awaiting -> create_bot, update_bot, and update_group all refuse.
+  const workDir = mkdtempSync(join(tmpdir(), 'chief-work-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const origApprove = rt.approveFolder
+  rt.approveFolder = async () => {
+    if (rt.chiefOf() === 'a') await rt.setChief('b')
+  }
+  try {
+    assert.match(
+      await tool(rt, 'create_bot').execute({ name: 'Raced', role: 'Dev', instructions: 'Work', work_dir: workDir }, execFor('a')),
+      /chief of staff can create Bots/,
+    )
+    assert.equal(Object.values(rt.state.bots).some(bot => bot.name === 'Raced'), false)
+
+    await rt.setChief('a')
+    assert.match(
+      await tool(rt, 'update_bot').execute({ bot: 'Gamma', role: 'Hijacked', work_dir: workDir }, execFor('a')),
+      /chief of staff can change another Bot/,
+    )
+    assert.equal(rt.botOf('c').role, 'Dev')
+
+    await rt.setChief('a')
+    assert.match(
+      await tool(rt, 'update_group').execute({ group: 'Hidden', work_dir: workDir }, execFor('a')),
+      /chief of staff can set the folder/,
+    )
+    assert.equal(rt.roomOf('r1').workDir, undefined)
+  } finally { rt.approveFolder = origApprove }
+})
+
+test('workspace admin cannot see or answer a pending delete_group approval', async t => {
+  const f = fixture(t, { seed: multiMainSeed() })
+  await f.start()
+  const { rt, ctx } = f
+  const req = {
+    agent: { id: 'b', session: { id: 'b' } },
+    toolName: 'delete_group',
+    reason: 'Beta wants to delete Shared',
+  }
+  const chain = ctx.listeners.get('approval/request') ?? []
+  const runChain = index => index < chain.length ? chain[index](req, () => runChain(index + 1)) : new Promise(() => {})
+  const pendingPromise = runChain(0)
+  const ownerRows = rt.approvalsView({ ownerOnly: true })
+  assert.equal(ownerRows.length, 1)
+  const approvalId = ownerRows[0].id
+  assert.equal(rt.approvalsView({ ownerOnly: false }).some(row => row.id === approvalId), false)
+
+  // Gated workspace admin and paired IM clients cannot answer delete_group approvals.
+  const adminHeaders = { 'x-automagik-principal': Buffer.from(JSON.stringify({ ...identity, roles: ['admin'] })).toString('base64url') }
+  const adminWho = await f.call('whoami', {}, { headers: adminHeaders })
+  const adminAnswer = await f.call('approval-answer', { id: approvalId, choice: 'allow' }, { headers: adminHeaders, viewer: adminWho.value.viewer.id })
+  assert.equal(adminAnswer.ok, false)
+  assert.match(adminAnswer.error.message, /Only the owner can confirm deleting a group chat/)
+  assert.throws(() => rt.answerApproval(approvalId, 'allow', 'im'), { code: 'bot/local-approval' })
+
+  // Owner settles the approval cleanly.
+  const ownerHeaders = { 'x-automagik-principal': Buffer.from(JSON.stringify({ ...identity, roles: ['owner'] })).toString('base64url') }
+  const ownerWho = await f.call('whoami', {}, { headers: ownerHeaders })
+  const ownerAnswer = await f.call('approval-answer', { id: approvalId, choice: 'allow' }, { headers: ownerHeaders, viewer: ownerWho.value.viewer.id })
+  assert.equal(ownerAnswer.ok, true)
+  assert.equal(await pendingPromise, 'allowed-once')
+})
+
+test('updateBot refuses model switches when chief authority is lost before or during model apply', async t => {
+  const f = fixture(t, { seed: multiMainSeed() })
+  await f.start()
+  const { rt } = f
+  const gamma = rt.botOf('c')
+  gamma.model = 'prov/old'
+  gamma.effort = 'medium'
+
+  // Case 1: chief hands off while assertReadableRoute awaits -> switchModel never mutates or applies.
+  const origAssertRoute = rt.assertReadableRoute
+  const origApply = rt.applyModel
+  let applyCalls = 0
+  rt.assertReadableRoute = async () => {
+    await rt.setChief('b')
+  }
+  rt.applyModel = async (...args) => {
+    applyCalls += 1
+    return origApply(...args)
+  }
+  try {
+    await assert.rejects(
+      rt.updateBot('c', { model: 'deepseek/v4', effort: null }, 'a'),
+      /chief of staff can change another Bot/,
+    )
+    assert.equal(applyCalls, 0)
+    assert.equal(gamma.model, 'prov/old')
+    assert.equal(gamma.effort, 'medium')
+  } finally {
+    rt.assertReadableRoute = origAssertRoute
+    rt.applyModel = origApply
+  }
+
+  // Case 2: chief hands off during applyModel -> restoreModel rolls Gamma back to prov/old + medium.
+  await rt.setChief('a')
+  const applied = []
+  rt.assertReadableRoute = async () => {}
+  rt.applyModel = async (bot, opts) => {
+    applied.push({ model: bot.model, effort: bot.effort })
+    if (rt.chiefOf() === 'a') await rt.setChief('b')
+    return origApply(bot, opts)
+  }
+  try {
+    await assert.rejects(
+      rt.updateBot('c', { model: 'deepseek/v4', effort: null }, 'a'),
+      /chief of staff can change another Bot/,
+    )
+    assert.equal(gamma.model, 'prov/old')
+    assert.equal(gamma.effort, 'medium')
+    assert.deepEqual(applied, [
+      { model: 'deepseek/v4', effort: undefined },
+      { model: 'prov/old', effort: 'medium' },
+    ])
+  } finally {
+    rt.assertReadableRoute = origAssertRoute
+    rt.applyModel = origApply
+  }
+})
