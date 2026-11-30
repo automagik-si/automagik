@@ -4454,6 +4454,7 @@ export function install(rt) {
       note('accepted')
       return { id: botId, model: target, ...(effortId == null ? {} : { effort: effortId }), status: 'switching' }
     }
+    const modelWriteBefore = rt.modelWriteOf?.(bot.id)
     await rt.assertReadableRoute?.(bot, target)
     checkCurrent()
     await rt.clearAuto?.(bot, checkActor ? checkCurrent : undefined)
@@ -4467,8 +4468,12 @@ export function install(rt) {
       if (priorFields.shellHeld === undefined) delete bot.shellHeld
       else bot.shellHeld = priorFields.shellHeld
     }
-    const putRoute = (targetBot = bot, noteChoice = true) => {
-      rt.noteModelChoice?.(targetBot, target, { dryRun: !noteChoice })
+    const putRoute = (targetBot = bot, noteChoice = true, meta) => {
+      const useDrafted = noteChoice && meta !== undefined
+      if (useDrafted && meta.draftedPrevious !== undefined && targetBot.previousModel === undefined) {
+        targetBot.previousModel = meta.draftedPrevious
+      }
+      rt.noteModelChoice?.(targetBot, target, { dryRun: !noteChoice, keepPrevious: useDrafted })
       targetBot.model = target
       if (effortId === null) delete targetBot.effort
       else if (effortId !== undefined) targetBot.effort = effortId
@@ -4478,7 +4483,6 @@ export function install(rt) {
     }
     let committedByApply = false
     let myModelWriteToken
-    const modelWriteBefore = rt.modelWriteOf?.(bot.id)
     const takeRoute = async () => {
       if (!checkActor) {
         putRoute()
@@ -4492,13 +4496,19 @@ export function install(rt) {
         return
       }
       checkCurrent()
+      const checkSelection = () => {
+        checkCurrent()
+        if (!committedByApply && modelWriteBefore !== undefined && rt.modelWriteOf?.(bot.id) !== modelWriteBefore) {
+          throw refused('busy', `${bot.name} changed models while switching routes.`)
+        }
+      }
       const preview = { ...bot }
       putRoute(preview, false)
       const movedSessions = new Map()
-      const commit = () => {
+      const commit = (meta) => {
         if (committedByApply) return
         committedByApply = true
-        myModelWriteToken = putRoute(bot, true)
+        myModelWriteToken = putRoute(bot, true, meta)
       }
       try {
         await rt.applyModel(bot, {
@@ -4507,21 +4517,23 @@ export function install(rt) {
           preview,
           applyDraft: draft => putRoute(draft, false),
           commit,
-          checkChoice: checkCurrent,
+          checkChoice: checkSelection,
           selected: (info) => {
-            if (info?.sessionId && !movedSessions.has(info.sessionId)) movedSessions.set(info.sessionId, info.prior)
+            if (info?.sessionId && !movedSessions.has(info.sessionId)) movedSessions.set(info.sessionId, { prior: info.prior, gen: info.gen })
           },
         })
         if (!committedByApply) {
+          let draftedPrevious
           await rt.save({
             required: true,
-            beforeWrite: checkCurrent,
+            beforeWrite: checkSelection,
             botDraft: () => {
               const draft = { ...bot }
               putRoute(draft, false)
+              draftedPrevious = draft.previousModel
               return draft
             },
-            afterWrite: commit,
+            afterWrite: () => commit({ draftedPrevious }),
           })
         }
       } catch (error) {
@@ -4537,7 +4549,9 @@ export function install(rt) {
           const fallback = parsedFallback?.provider && parsedFallback?.model
             ? { ...parsedFallback, ...(priorFields.effort === undefined ? {} : { reasoningEffort: priorFields.effort }) }
             : undefined
-          for (const [movedId, prior] of movedSessions) {
+          for (const [movedId, moved] of movedSessions) {
+            if (moved?.gen !== undefined && rt.sessionSelectGenOf?.(movedId) !== moved.gen) continue
+            const prior = moved?.prior
             const priorRoute = prior?.provider && prior?.model ? prior : fallback
             if (priorRoute) await rt.selectSessionModel?.(movedId, priorRoute).catch(() => {})
           }

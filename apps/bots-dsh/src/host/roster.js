@@ -1757,7 +1757,9 @@ export function install(rt) {
         ? { ...parsedFallback, ...(before.effort === undefined ? {} : { reasoningEffort: before.effort }) }
         : undefined
       let firstError
-      for (const [sessionId, prior] of movedSessions) {
+      for (const [sessionId, moved] of movedSessions) {
+        if (moved?.gen !== undefined && rt.sessionSelectGenOf?.(sessionId) !== moved.gen) continue
+        const prior = moved?.prior ?? moved
         const target = prior?.provider && prior?.model ? prior : fallback
         if (!target) continue
         try {
@@ -1769,13 +1771,11 @@ export function install(rt) {
         }
       }
       if (firstError !== undefined) throw firstError
-      return false
+      return
     }
     if (before.model !== undefined) {
       await rt.applyModel(bot, { force: true })
-      return true
     }
-    return false
   }
 
   // An accepted switch undone because the rest of its update was refused: the old fields back,
@@ -1801,10 +1801,13 @@ export function install(rt) {
   async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, movedSessions: new Map() }) {
     const before = modelFields(bot)
     const blockedBefore = bot.blocked
-    const modelWriteBefore = modelWriteOf(bot.id)
-    const choose = (target = bot, note = true) => {
+    const choose = (target = bot, note = true, meta) => {
       if (patch.model !== undefined) {
-        rt.noteModelChoice?.(target, modelRef ?? undefined, { dryRun: !note })
+        const useDrafted = note && meta !== undefined
+        if (useDrafted && meta.draftedPrevious !== undefined && target.previousModel === undefined) {
+          target.previousModel = meta.draftedPrevious
+        }
+        rt.noteModelChoice?.(target, modelRef ?? undefined, { dryRun: !note, keepPrevious: useDrafted })
         // A failure that blocked the Bot was its old model's (turns.js).
         if ((modelRef ?? undefined) !== target.model) {
           if (note) {
@@ -1853,6 +1856,7 @@ export function install(rt) {
         }
         return
       }
+      const modelWriteBefore = modelWriteOf(bot.id)
       await rt.assertReadableRoute?.(bot, modelRef === undefined ? bot.model : modelRef)
       // The live list, right before the pick is written (#2026).
       if (patch.model !== undefined && modelRef != null) {
@@ -1861,10 +1865,16 @@ export function install(rt) {
       checkSolverChange()
       let preview
       let committed = false
-      const commit = () => {
+      const commit = (meta) => {
         if (committed) return
         committed = true
-        choose(bot, true)
+        choose(bot, true, meta)
+      }
+      const checkSelection = () => {
+        checkSolverChange()
+        if (deferCommit && !committed && modelWriteOf(bot.id) !== modelWriteBefore) {
+          throw refusal('The Bot changed during model selection.')
+        }
       }
       if (deferCommit) {
         preview = { ...bot }
@@ -1878,16 +1888,16 @@ export function install(rt) {
           force: true,
           requireReadable: true,
           ...(deferCommit ? { preview, applyDraft: draft => choose(draft, false), commit } : {}),
-          checkChoice: checkSolverChange,
+          checkChoice: checkSelection,
           selected: (info) => {
             sessionChanged = true
             if (info?.sessionId && !switchState.movedSessions.has(info.sessionId)) {
-              switchState.movedSessions.set(info.sessionId, info.prior)
+              switchState.movedSessions.set(info.sessionId, { prior: info.prior, gen: info.gen })
             }
           },
         })
         if (deferCommit && !committed) {
-          checkSolverChange()
+          checkSelection()
           commit()
         }
       } catch (error) {

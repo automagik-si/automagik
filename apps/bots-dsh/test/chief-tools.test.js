@@ -1041,4 +1041,103 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       rt.dropCatalog?.()
     }
   })
+
+  await t.test('(e3) concurrent owner model commit before Session selection aborts stale chief switch in roster and switchRoute', async () => {
+    // Part 1: same-harness chief switch paused at group Session history lookup while owner picks deepseek/v5.
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    rt.state.rooms.r1.sessions = { c: 'r1-c' }
+    rt.indexSessions()
+    await rt.save()
+    const cAgent = f.agentOf('c')
+    const r1cAgent = f.agentOf('r1-c')
+    cAgent.session.requestHeader = () => ({ config: { provider: 'deepseek', model: 'v3' } })
+    r1cAgent.session.requestHeader = () => ({ config: { provider: 'deepseek', model: 'v3' } })
+    const origSessionsGet = ctx.sessions.get
+    ctx.sessions.get = (sid) => sid === 'r1-c' ? r1cAgent.session : sid === 'c' ? cAgent.session : origSessionsGet?.(sid)
+    const origListModels = ctx.llm.listModels
+    const origListProviders = ctx.llm.listProviders
+    const origSelect = ctx.sessionController.selectModel
+    const origCrossing = rt.crossingHistory
+    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
+    rt.dropCatalog?.()
+    const sessionFinal = new Map()
+    const groupSelections = []
+    ctx.sessionController.selectModel = async (opts) => {
+      sessionFinal.set(opts.sessionId, `${opts.provider}/${opts.model}`)
+      if (opts.sessionId === 'r1-c') groupSelections.push(`${opts.provider}/${opts.model}`)
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    let ownerSwitched = false
+    rt.crossingHistory = async (sessionId, ref) => {
+      if (!ownerSwitched && sessionId === 'r1-c' && ref === 'deepseek/v4') {
+        ownerSwitched = true
+        // Owner finishes picking deepseek/v5 while chief's v4 switch is paused before r1-c selectModel.
+        await rt.updateBot('c', { model: 'deepseek/v5' })
+      }
+      return origCrossing(sessionId, ref)
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'deepseek/v4' }, 'a'),
+        /changed during model selection/,
+      )
+      assert.equal(gamma.model, 'deepseek/v5')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v5')
+      // Group session r1-c must NEVER have received stale deepseek/v4; both Sessions end on deepseek/v5.
+      assert.deepEqual(groupSelections, ['deepseek/v5'])
+      assert.equal(sessionFinal.get('c'), 'deepseek/v5')
+      assert.equal(sessionFinal.get('r1-c'), 'deepseek/v5')
+    } finally {
+      rt.crossingHistory = origCrossing
+      ctx.sessions.get = origSessionsGet
+      delete cAgent.session.requestHeader
+      delete r1cAgent.session.requestHeader
+      delete rt.state.rooms.r1.sessions
+      rt.indexSessions()
+    }
+
+    // Part 2: cross-harness chief switch (switchRouteHeld) paused before selectSessionModel
+    // while owner picks deepseek/v5 -> checkSelection aborts BEFORE selectModel touches Session c.
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    await rt.save()
+    ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'acp-codex', name: 'Codex' }]
+    ctx.llm.listModels = async (provider) => provider === 'acp-codex' ? [{ id: 'gpt-5.5' }] : [{ id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
+    rt.dropCatalog?.()
+    sessionFinal.clear()
+    const origClearAuto = rt.clearAuto
+    let ownerCrossSwitched = false
+    rt.clearAuto = async (targetBot, check) => {
+      if (!ownerCrossSwitched && targetBot.id === 'c') {
+        ownerCrossSwitched = true
+        await rt.updateBot('c', { model: 'deepseek/v5' })
+      }
+      return origClearAuto(targetBot, check)
+    }
+    const crossCalls = []
+    ctx.sessionController.selectModel = async (opts) => {
+      crossCalls.push(`${opts.provider}/${opts.model}`)
+      sessionFinal.set(opts.sessionId, `${opts.provider}/${opts.model}`)
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'acp-codex/gpt-5.5' }, 'a'),
+        /changed (or is busy|models while switching routes)/,
+      )
+      assert.equal(gamma.model, 'deepseek/v5')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v5')
+      assert.deepEqual(crossCalls, ['deepseek/v5'])
+      assert.equal(sessionFinal.get('c'), 'deepseek/v5')
+    } finally {
+      rt.clearAuto = origClearAuto
+      ctx.llm.listProviders = origListProviders
+      ctx.llm.listModels = origListModels
+      ctx.sessionController.selectModel = origSelect
+      rt.dropCatalog?.()
+    }
+  })
 })

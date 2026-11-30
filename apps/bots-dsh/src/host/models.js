@@ -820,6 +820,8 @@ export function install(rt) {
   // Recheck group Sessions after every restart: Bot-level applied fields cannot
   // prove that an older group Session received the member's thinking level.
   const sessionSelections = new Map()
+  const sessionSelectGen = new Map()
+  const sessionSelectGenOf = sessionId => sessionSelectGen.get(sessionId) ?? 0
   function selectSessionModel(sessionId, { provider, model, reasoningEffort }, pocket, guard) {
     const release = rt.holdGrants?.({ sessionIds: [sessionId] }, () => {
       const selected = sessionSelections.get(sessionId)
@@ -869,8 +871,10 @@ export function install(rt) {
         if (pocket !== undefined) throw new SettingsSelectionRejected()
         throw error
       }
+      const gen = (sessionSelectGen.get(sessionId) ?? 0) + 1
+      sessionSelectGen.set(sessionId, gen)
       pocket?.selected?.()
-      guard?.selected?.({ sessionId, prior })
+      guard?.selected?.({ sessionId, prior, gen })
       const saved = result?.selected ?? { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
       if (before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch((error) => {
@@ -1005,6 +1009,7 @@ export function install(rt) {
         guard.check()
         if (!modelTargetLive(bot)) throw refusal('The Bot changed during model selection.')
       }
+      let draftedPrevious
       await rt.save({
         required: true,
         beforeWrite: checkLive,
@@ -1012,10 +1017,11 @@ export function install(rt) {
           const draft = { ...bot }
           applyDraft(draft)
           applyApplied?.(draft)
+          draftedPrevious = draft.previousModel
           return draft
         },
         afterWrite: () => {
-          commit()
+          commit({ draftedPrevious })
           applyApplied?.(bot)
         },
       })
@@ -1217,7 +1223,7 @@ export function install(rt) {
     noteAsideQuota: provider => asideQuota.set(provider, Date.now() + QUOTA_HOLD_MS),
     clearAsideQuota: provider => asideQuota.delete(provider),
     skillReviewModel,
-    selectSessionModel, reselectOwnRoute, keepsCarriedRoute, assertReadableRoute, storedRouteOf: storedRoute,
+    selectSessionModel, sessionSelectGenOf, reselectOwnRoute, keepsCarriedRoute, assertReadableRoute, storedRouteOf: storedRoute,
     applyModel, waitForModel, syncModels, routeRefused,
     dropCatalog: () => {
       invalidate()
