@@ -1169,7 +1169,7 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       return origSelect.call(ctx.sessionController, opts)
     }
     rt.save = async (opts) => {
-      if (opts?.beforeWrite && opts?.botDraft) {
+      if (opts?.required && opts?.beforeWrite && opts?.botDraft) {
         draftSaveCount += 1
         if (draftSaveCount === 1) {
           return origSave({
@@ -1251,6 +1251,153 @@ test('chief persistence and rollback edge cases (Fixer a–e regressions)', asyn
       assert.equal(gamma.appliedModel, 'deepseek/v5')
     } finally {
       rt.save = origSave
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+
+    // Part 3: If v3 answers during a chief's mixed { model: v4, name } update (when previousModel was v2)
+    // and the update later refuses during rename, rollback restores v3 as confirmed (previousModel === v3),
+    // NOT regressing to pre-pick v2.
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v2'
+    await rt.save()
+    ctx.llm.listModels = async () => [{ id: 'v2' }, { id: 'v3' }, { id: 'v4' }]
+    rt.dropCatalog?.()
+    const origRename = ctx.sessionTitle.rename
+    ctx.sessionTitle.rename = async (_session, title) => {
+      if (title === 'ConfirmRollback' && rt.chiefOf() === 'a') {
+        await rt.setChief('b')
+      }
+    }
+    let firedV3Answer = false
+    rt.save = async (opts) => {
+      if (!firedV3Answer && opts?.beforeWrite && opts?.botDraft) {
+        firedV3Answer = true
+        return origSave({
+          ...opts,
+          botDraft: () => {
+            const draft = opts.botDraft()
+            f.event('c', 'assistant/message', { message: { source: { provider: 'deepseek', model: 'v3' }, content: 'v3 confirmed' } })
+            return draft
+          },
+        })
+      }
+      return origSave(opts)
+    }
+    try {
+      await assert.rejects(
+        rt.updateBot('c', { model: 'deepseek/v4', name: 'ConfirmRollback' }, 'a'),
+        /chief of staff can change another Bot/,
+      )
+      await rt.save()
+      assert.equal(gamma.model, 'deepseek/v3')
+      assert.equal(gamma.previousModel, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.previousModel, 'deepseek/v3')
+    } finally {
+      rt.save = origSave
+      ctx.sessionTitle.rename = origRename
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+
+    // Part 4a: With model=v3 and previousModel=v2, a v3 answer before v4 draft construction updates BOTH
+    // disk and live previousModel to v3 immediately on commit (even when the deferred save is skipped).
+    await rt.setChief('a')
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v2'
+    await rt.save()
+    ctx.llm.listModels = async () => [{ id: 'v2' }, { id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
+    rt.dropCatalog?.()
+    let injectedAnswerBeforeDraft = false
+    let deferredOpts
+    rt.save = async (opts) => {
+      if (!injectedAnswerBeforeDraft && opts?.required && opts?.beforeWrite && opts?.botDraft) {
+        injectedAnswerBeforeDraft = true
+        return origSave({
+          ...opts,
+          botDraft: () => {
+            f.event('c', 'assistant/message', { message: { source: { provider: 'deepseek', model: 'v3' }, content: 'v3 answered before draft' } })
+            return opts.botDraft()
+          },
+        })
+      }
+      if (injectedAnswerBeforeDraft && !opts?.required && opts?.beforeWrite && opts?.botDraft) {
+        deferredOpts = opts
+        return
+      }
+      return origSave(opts)
+    }
+    try {
+      await rt.updateBot('c', { model: 'deepseek/v4' }, 'a')
+      assert.equal(gamma.model, 'deepseek/v4')
+      assert.equal(gamma.previousModel, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.previousModel, 'deepseek/v3')
+      assert.ok(deferredOpts, 'deferred answer save was queued during pickingModel')
+    } finally {
+      rt.save = origSave
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+
+    // Part 4b: A newer answer arriving between botDraft and beforeCommit aborts the stale deferred
+    // answer save before disk publication.
+    gamma.model = 'deepseek/v4'
+    gamma.appliedModel = 'deepseek/v4'
+    gamma.previousModel = 'deepseek/v3'
+    await rt.save()
+    ctx.llm.listModels = async () => [{ id: 'v2' }, { id: 'v3' }, { id: 'v4' }, { id: 'v5' }]
+    rt.dropCatalog?.()
+    let staleBeforeCommitRejected = false
+    rt.save = async (opts) => {
+      if (!opts?.required && opts?.beforeWrite && opts?.botDraft) {
+        const draft = opts.botDraft()
+        assert.equal(draft.previousModel, 'deepseek/v4')
+        f.event('c', 'assistant/message', { message: { source: { provider: 'deepseek', model: 'v5' }, content: 'v5 arrived before commit' } })
+        assert.throws(() => opts.beforeWrite(), /answer state changed before saving/)
+        staleBeforeCommitRejected = true
+        return
+      }
+      return origSave(opts)
+    }
+    try {
+      await rt.whilePicking(gamma, async () => {
+        f.event('c', 'assistant/message', { message: { source: { provider: 'deepseek', model: 'v4' }, content: 'v4 answered while picking' } })
+      })
+      assert.equal(staleBeforeCommitRejected, true)
+      assert.equal(f.saved().bots.c.previousModel, 'deepseek/v3')
+    } finally {
+      rt.save = origSave
+      ctx.llm.listModels = origListModels
+      rt.dropCatalog?.()
+    }
+
+    // Part 4c: While an optimistic owner model pick is awaiting selectModel, live memory shows the
+    // optimistic model for the UI, but a concurrent ordinary rt.save() encodes the last committed model
+    // so a rejected pick never survives on disk.
+    gamma.model = 'deepseek/v3'
+    gamma.appliedModel = 'deepseek/v3'
+    gamma.previousModel = 'deepseek/v3'
+    await rt.save()
+    ctx.llm.listModels = async () => [{ id: 'v3' }, { id: 'v4' }]
+    rt.dropCatalog?.()
+    ctx.sessionController.selectModel = async (opts) => {
+      if (opts.model === 'v4') {
+        assert.equal(gamma.model, 'deepseek/v4')
+        await rt.save()
+        assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+        throw new Error('owner pick rejected after concurrent save')
+      }
+      return origSelect.call(ctx.sessionController, opts)
+    }
+    try {
+      await assert.rejects(rt.updateBot('c', { model: 'deepseek/v4' }), /could not switch/)
+      assert.equal(gamma.model, 'deepseek/v3')
+      assert.equal(f.saved().bots.c.model, 'deepseek/v3')
+    } finally {
+      ctx.sessionController.selectModel = origSelect
       ctx.llm.listModels = origListModels
       rt.dropCatalog?.()
     }

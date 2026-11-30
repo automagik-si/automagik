@@ -1455,13 +1455,13 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
           revision: nextRevision,
           autoStamp: nextRevision,
           exchanges: state.exchanges.slice(-MAX_EXCHANGES),
-          bots: { ...state.bots, [draft.id]: draft },
+          bots: { ...overlayOptimisticBots(state.bots, draft.id), [draft.id]: draft },
         }
       }
       state.revision += 1
       state.autoStamp = state.revision
       state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
-      if (enableNativeTools === undefined) return state
+      if (enableNativeTools === undefined) return overlayOptimisticState(state)
       // ON belongs to this write's encoding until the owner route receives its
       // acknowledgement. Other saves continue to encode the live Bot record.
       const bot = enableNativeTools
@@ -1470,7 +1470,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       if (nativeToolsAgent === undefined || effectiveMarkOf(bot) !== nativeToolsAgent) throw refusal('The Bot team changed. Try again.')
       const enabled = { ...bot, nativeTools: true, nativeToolsAgent }
       delete enabled.nativeToolsKept
-      return { ...state, bots: { ...state.bots, [bot.id]: enabled } }
+      return { ...state, bots: { ...overlayOptimisticBots(state.bots, bot.id), [bot.id]: enabled } }
     }, {
       required, durable, admitted, fenceUnconfirmed,
       ...(beforeWrite === undefined ? {} : { beforeCommit: beforeWrite }),
@@ -2110,6 +2110,23 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     if (activationFence || adopting !== undefined) return false
     const current = stamp()
     return current === seen || current === publishing
+  }
+
+  const overlayOptimisticBots = (bots, skipId) => {
+    if (typeof rt.optimisticModelOf !== 'function') return bots
+    let copy
+    for (const [botId, bot] of Object.entries(bots)) {
+      if (botId === skipId) continue
+      const committed = rt.optimisticModelOf(botId, bot)
+      if (committed === undefined) continue
+      if (copy === undefined) copy = { ...bots }
+      copy[botId] = committed
+    }
+    return copy ?? bots
+  }
+  const overlayOptimisticState = (data) => {
+    const bots = overlayOptimisticBots(data.bots)
+    return bots === data.bots ? data : { ...data, bots }
   }
 
   const savedListeners = new Set()

@@ -70,13 +70,15 @@ export function install(rt) {
   }
   const ownChat = sessionId => rt.chatOwners?.get?.(sessionId)
 
+  const STALE_ANSWER_SAVE = Symbol('stale-answer-save')
+
   // An explicit change (updateBot), before `bot.model` moves: the model to come back to is the
   // last one that answered, already recorded, or the model it leaves when that one answered in
   // this process. A model that only started a call (or failed) is never one to come back to. An
   // earlier failure is over: the person chose again.
   function noteModelChoice(bot, next, { dryRun = false, keepPrevious = false } = {}) {
     const entry = states.get(bot.id)
-    if (!keepPrevious && bot.previousModel === undefined && typeof bot.model === 'string' && bot.model !== next && entry?.lastAnswer?.ref === bot.model) bot.previousModel = bot.model
+    if (!keepPrevious && typeof bot.model === 'string' && bot.model !== next && entry?.lastAnswer?.ref === bot.model) bot.previousModel = bot.model
     if (!dryRun && entry !== undefined) delete entry.lastFailure
   }
 
@@ -152,19 +154,36 @@ export function install(rt) {
         if (ref === bot.model) delete entry.lastFailure
         if (ref === bot.model && (switchPending(bot) || bot.previousModel === undefined)) {
           if (rt.pickingModel?.(botId)) {
-            let shouldSet = false
+            let beforePrevious
+            let drafted = false
             void rt.save({
+              beforeWrite: () => {
+                const current = rt.botOf(botId)
+                if (!current) throw new Error('Unknown Bot')
+                if (drafted && (entry.lastAnswer?.ref !== ref || current.previousModel !== beforePrevious)) {
+                  throw Object.assign(new Error('The answer state changed before saving.'), { [STALE_ANSWER_SAVE]: true })
+                }
+              },
               botDraft: () => {
                 const current = rt.botOf(botId)
                 if (!current) throw new Error('Unknown Bot')
-                shouldSet = entry.lastAnswer?.ref === ref && current.previousModel !== ref
-                return shouldSet ? { ...current, previousModel: ref } : { ...current }
+                if (entry.lastAnswer?.ref !== ref || current.previousModel === ref) {
+                  throw Object.assign(new Error('The answer state changed before saving.'), { [STALE_ANSWER_SAVE]: true })
+                }
+                beforePrevious = current.previousModel
+                drafted = true
+                return { ...current, previousModel: ref }
               },
               afterWrite: () => {
                 const current = rt.botOf(botId)
-                if (shouldSet && current) current.previousModel = ref
+                if (current && entry.lastAnswer?.ref === ref && current.previousModel === beforePrevious) {
+                  current.previousModel = ref
+                }
               },
-            }).catch(error => rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error))
+            }).catch(error => {
+              if (error?.[STALE_ANSWER_SAVE]) return
+              rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error)
+            })
           } else {
             bot.previousModel = ref
             void rt.save().catch(error => rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error))
@@ -222,5 +241,6 @@ export function install(rt) {
     return { ...viewOf(bot), ...(access === undefined ? {} : { access }) }
   }
 
-  Object.assign(rt, { noteModelChoice, revertModel, noteSwitchFailed, modelStateView, modelStateOf })
+  const answeredModelOf = botId => states.get(botId)?.lastAnswer?.ref
+  Object.assign(rt, { noteModelChoice, revertModel, noteSwitchFailed, modelStateView, modelStateOf, answeredModelOf })
 }

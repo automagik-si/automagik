@@ -1000,7 +1000,7 @@ export function install(rt) {
 
   // Group Sessions already logged as keeping their route, so the warning comes once.
   const keptGroupRoutes = new Set()
-  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected, preview, applyDraft, commit } = {}) {
+  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic } = {}) {
     const pinned = modelEntry !== undefined
     const guard = !pinned && typeof checkChoice === 'function' ? { check: checkChoice, selected } : undefined
     const subject = preview ?? bot
@@ -1046,7 +1046,10 @@ export function install(rt) {
       guard?.check()
       if (!modelTargetLive(bot)) return undefined
       if (deferSave) await commitSave()
-      else commit?.()
+      else {
+        commit?.()
+        confirmOptimistic?.()
+      }
       return ref
     }
     // A move off the Bot's coding CLI skips each Session that is at Full access; the others
@@ -1058,7 +1061,10 @@ export function install(rt) {
     if (staying.has(chat) && rt.groupSessionsOf(bot.id).every(sessionId => staying.has(sessionId))) {
       guard?.check()
       if (deferSave) await commitSave()
-      else commit?.()
+      else {
+        commit?.()
+        confirmOptimistic?.()
+      }
       return undefined
     }
     const effort = await desiredEffort(subject, ref, modelEntry)
@@ -1130,6 +1136,7 @@ export function install(rt) {
       return staying.size > 0 ? undefined : ref
     }
     commit?.()
+    confirmOptimistic?.()
     if (staying.size > 0 && staying.has(chat)) {
       if (bot.appliedModel === undefined || bot.appliedModel === ref) return undefined
       delete bot.appliedModel
