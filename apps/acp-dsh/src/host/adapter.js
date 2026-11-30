@@ -3314,8 +3314,11 @@ export class AcpAdapter extends LlmAdapter {
       const generation = live.reviewGeneration
       entry.reviewGeneration = generation
       // The model this prompt runs on, for its usage record: a step after a mirrored tool goes on
-      // with this prompt even when the Session's model was changed meanwhile (#2229).
-      live.promptModel = options.model
+      // with this prompt even when the Session's model was changed meanwhile (#2229). A stand-in
+      // that is not offered runs on the agent's own model (`substitution`): that one, as the agent
+      // reports it.
+      const served = live.run.option('model')?.currentValue
+      live.promptModel = substitution !== undefined && typeof served === 'string' && served !== '' ? served : options.model
       live.run.prompt(prompt, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })
         skills?.admit({ ...send, messages: rows }, session)

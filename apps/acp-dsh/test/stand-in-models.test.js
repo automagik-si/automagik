@@ -296,3 +296,18 @@ test('a missing stand-in merges one catalog snapshot, keeps first effort metadat
   models.splice(0, models.length, { id: 'plain', name: 'Plain' })
   assert.deepEqual(await adapter.resolveModel(PROVIDER, ALIAS), { provider: PROVIDER, id: ALIAS, name: 'Sonnet' })
 })
+
+test('the model a prompt\'s usage record names is the one it ran on: the agent\'s own for a missing stand-in, across a mirror continuation', async t => {
+  const h = await host(t)
+  assert.equal(finishOf(await step(h, [said('plain')], { model: 'fake-small' })), 'stop')
+  assert.equal(h.live().promptModel, 'fake-small')
+  const messages = [said('unasked')]
+  const first = await step(h, messages)
+  assert.equal(finishOf(first), 'tool-calls')
+  // The stand-in is not offered: the prompt went out on the agent's own model.
+  assert.equal(h.live().promptModel, 'fake-large')
+  await answerMirror(h, messages, first)
+  // The continuation asks for another model, but goes on with the prompt already sent.
+  assert.equal(finishOf(await step(h, messages, { model: 'fake-small' })), 'stop')
+  assert.equal(h.live().promptModel, 'fake-large')
+})

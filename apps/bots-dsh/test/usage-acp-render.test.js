@@ -245,4 +245,3 @@ test('a model whose counted tokens come from a turn that changed away from it sh
   assert.doesNotMatch(share(document), /not reported/)
   assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), ['7 tokens · 1 call, without token counts'])
 })
-

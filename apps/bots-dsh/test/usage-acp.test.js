@@ -1,6 +1,7 @@
-// Settings › Usage counts the turns an ACP agent runs (#2229): an ACP turn is one row, its
-// tokens come only from acp-dsh's per-prompt record, and an agent whose numbers are not per
-// prompt counts its turns with its tokens not reported, never zero and never summed.
+// Settings › Usage counts the turns an ACP agent runs (#2229): an ACP turn is one attempt, its
+// tokens come only from acp-dsh's per-prompt records (one row per prompt), and an agent whose
+// numbers are not per prompt counts its turns with its tokens not reported, never zero and never
+// summed.
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -32,15 +33,18 @@ test('an agent whose numbers are not per prompt, or that sent none, counts its t
   assert.ok(rows.every(row => row.totalTokens === null && row.provenance === ACP_PROVENANCE))
 })
 
-test('whole per-prompt records of one turn add up, and the turn\'s total is the sum the page shows', () => {
+test('whole per-prompt records of one turn each keep their tokens, on one attempt', () => {
   const { rows } = foldCalls([
     header('acp-claude', 'sonnet'), stepStart(1, 1),
     record('acp-claude', 'r', 1, 'per-prompt', acpTokens(10, 20, 30, 40)),
     record('acp-claude', 'r', 2, 'per-prompt', acpTokens(3, 4, 0, 0)),
     settled(1, 1),
   ])
-  assert.deepEqual(rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 13, 30, 40, 24]])
-  assert.equal(rows[0].totalTokens, 13 + 30 + 40 + 24)
+  // The turn's row holds its latest prompt; the other is a part row: tokens, no attempt.
+  assert.deepEqual(rows.map(row => [...fields(row), row.provenance === ACP_PROVENANCE, row.totalTokens]), [
+    ['1:acp', 'acp-claude', 'sonnet', 3, 0, 0, 4, true, 7],
+    ['1:acp:r#1', 'acp-claude', 'sonnet', 10, 30, 40, 20, false, 100],
+  ])
 })
 
 test('a per-prompt record without a cache count, or whose total is not its counts\' sum, leaves its turn not reported', () => {
@@ -56,12 +60,14 @@ test('a per-prompt record without a cache count, or whose total is not its count
     turnStart(3), stepStart(3, 3),
     record('acp-claude', 'r', 4, 'per-prompt', { inputTokens: 5, outputTokens: 6, cachedReadTokens: 7, cachedWriteTokens: 8 }), settled(3, 3),
   ])
+  // The whole prompt of turn 1 keeps its tokens; the turn's attempt has no tokens of its own.
   assert.deepEqual(rows.map(fields), [
     ['1:acp', 'acp-claude', 'sonnet', null, null, null, null],
+    ['1:acp:r#1', 'acp-claude', 'sonnet', 10, 30, 40, 20],
     ['2:acp', 'acp-claude', 'sonnet', null, null, null, null],
     ['3:acp', 'acp-claude', 'sonnet', 5, 7, 8, 6],
   ])
-  assert.deepEqual(rows.map(row => row.totalTokens), [null, null, 26])
+  assert.deepEqual(rows.map(row => row.totalTokens), [null, 100, null, 26])
 })
 
 test('a per-prompt record without its input or output count leaves its turn not reported, never a smaller total', () => {
@@ -77,20 +83,29 @@ test('a per-prompt record without its input or output count leaves its turn not 
     ['1:acp', 'acp-claude', 'sonnet', null, null, null, null],
     ['2:acp', 'acp-claude', 'sonnet', null, null, null, null],
     ['3:acp', 'acp-claude', 'sonnet', null, null, null, null],
+    // The complete prompt keeps its own tokens; the partial one's are never a smaller total.
+    ['3:acp:r#3', 'acp-claude', 'sonnet', 10, 0, 0, 20],
   ])
-  assert.ok(rows.every(row => row.totalTokens === null))
+  assert.deepEqual(rows.map(row => row.totalTokens), [null, null, null, 30])
 })
 
-test('a turn whose sums leave the safe integer range is not reported in any field', () => {
+test('a prompt whose counts leave the safe integer range is not whole; prompts are never summed in the fold', () => {
   const big = 2 ** 52
   const { rows } = foldCalls([
     header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1),
     record('acp-claude', 'r', 1, 'per-prompt', acpTokens(big, 0, 0, 0)),
     record('acp-claude', 'r', 2, 'per-prompt', acpTokens(0, big, 0, 0)),
     settled(1, 1),
+    turnStart(2), stepStart(2, 2),
+    record('acp-claude', 'r', 3, 'per-prompt', acpTokens(big, big, 0, 0)),
+    settled(2, 2),
   ])
-  assert.deepEqual(rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', null, null, null, null]])
-  assert.equal(rows[0].totalTokens, null)
+  assert.deepEqual(rows.map(row => [...fields(row), row.totalTokens]), [
+    ['1:acp', 'acp-claude', 'sonnet', 0, 0, 0, big, big],
+    ['1:acp:r#1', 'acp-claude', 'sonnet', big, 0, 0, 0, big],
+    // Its total (2^53) is not a safe count: no field of it is kept.
+    ['2:acp', 'acp-claude', 'sonnet', null, null, null, null, null],
+  ])
 })
 
 test('a fold resumed inside an ACP turn never changes the state it resumed from', () => {
@@ -232,14 +247,15 @@ test('a turn whose model changed while it ran gives each model its tokens, and c
   const { rows, state } = foldCalls(modelChange(0))
   assert.deepEqual(rows.map(row => [...fields(row), row.provenance === ACP_PROVENANCE]), [
     ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6, true],
-    ['1:acp:acp-claude/sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4, false],
+    ['1:acp:m#1', 'acp-claude', 'sonnet', 3, 0, 0, 4, false],
   ])
-  // A later prompt of the turn that is not whole leaves the turn unreported, and the part row
-  // an earlier scan wrote is written again at zero, so no stale tokens stay in the ledger.
-  const later = foldCalls([record('acp-claude', 'm', 3, 'unknown', acpTokens(1, 1, 0, 0)), settled(1, 3)], JSON.parse(JSON.stringify(state)))
+  // A later prompt of the turn that is not whole leaves the attempt's own tokens unreported, and
+  // the whole prompts keep theirs (each on its part row): known tokens are never lost.
+  const later = foldCalls([stepStart(1, 3), record('acp-codex', 'm', 3, 'unknown', acpTokens(1, 1, 0, 0)), settled(1, 3)], JSON.parse(JSON.stringify(state)))
   assert.deepEqual(later.rows.map(fields), [
-    ['1:acp', 'acp-claude', 'opus', null, null, null, null],
-    ['1:acp:acp-claude/sonnet', 'acp-claude', 'sonnet', 0, 0, 0, 0],
+    ['1:acp', 'acp-codex', 'opus', null, null, null, null],
+    ['1:acp:m#1', 'acp-claude', 'sonnet', 3, 0, 0, 4],
+    ['1:acp:m#2', 'acp-claude', 'opus', 5, 0, 0, 6],
   ])
 
   const home = homeFor(t)
@@ -273,7 +289,7 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
   const cut = foldCalls([stepStart(1, 2), header('acp-claude', 'opus'), named(2, 'opus', acpTokens(5, 6, 0, 0))], JSON.parse(JSON.stringify(first.state)))
   assert.deepEqual(cut.rows.map(fields), [
     ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6],
-    ['1:acp:acp-claude/sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4],
+    ['1:acp:m#1', 'acp-claude', 'sonnet', 3, 0, 0, 4],
   ])
   // A switch to another ACP provider whose step settles with no record keeps each prompt's tokens
   // under the provider and model it ran on.
@@ -282,12 +298,47 @@ test('a prompt counts under the model acp-dsh sent it on, across a mirrored tool
     stepStart(1, 2), header('acp-codex', 'gpt-5'), { ...settled(1, 2), type: 'assistant/attempt' },
   ])
   assert.deepEqual(switched.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 3, 0, 0, 4]])
+  // A record from an acp-dsh that did not name its model counts under the model of the step that
+  // sent its prompt, not under a mirror continuation's.
+  const unnamed = foldCalls([
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1),
+    stepStart(1, 2), header('acp-claude', 'opus'), record('acp-claude', 'm', 1, 'per-prompt', acpTokens(10, 3, 0, 0)), settled(1, 2),
+    // The next prompt is sent by the next step, on Opus.
+    stepStart(1, 3), record('acp-claude', 'm', 2, 'per-prompt', acpTokens(20, 3, 0, 0)), settled(1, 3),
+  ])
+  assert.deepEqual(unnamed.rows.map(fields), [
+    ['1:acp', 'acp-claude', 'opus', 20, 0, 0, 3],
+    ['1:acp:m#1', 'acp-claude', 'sonnet', 10, 0, 0, 3],
+  ])
   // A later step settling on another model with no record of its own relabels nothing.
   const later = foldCalls([stepStart(1, 3), header('acp-claude', 'haiku'), settled(1, 3)], JSON.parse(JSON.stringify(cut.state)))
   assert.deepEqual(later.rows.map(fields), [
     ['1:acp', 'acp-claude', 'opus', 5, 0, 0, 6],
-    ['1:acp:acp-claude/sonnet', 'acp-claude', 'sonnet', 3, 0, 0, 4],
+    ['1:acp:m#1', 'acp-claude', 'sonnet', 3, 0, 0, 4],
   ])
+})
+
+test('each prompt counts at the time its record came, so a range keeps the tokens reported in it', async (t) => {
+  const now = Date.now()
+  const start = now - 26 * HOUR
+  // A prompt sent before the last 24 hours whose record came within them.
+  const home = homeFor(t)
+  const host = usageHost(home, { 's-w': [
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), settled(1, 1, { time: start }),
+    stepStart(1, 2), record('acp-claude', 'm', 1, 'per-prompt', acpTokens(10, 9, 0, 0), now - HOUR), settled(1, 2, { time: now - HOUR }),
+  ] })
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  const day = summarize(view, RANGES.find(range => range.id === '24h'))
+  assert.equal(day.total.total, 19, JSON.stringify(day.total))
+  assert.equal(day.total.calls, 1)
+  host.close()
+})
+
+test('a prompt read again in its turn counts once, however many prompts came between', () => {
+  const prompts = Array.from({ length: 70 }, (_, index) => record('acp-claude', 'r', index + 1, 'per-prompt', acpTokens(1, 0, 0, 0)))
+  const { rows } = foldCalls([header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), ...prompts, prompts[0], settled(1, 1)])
+  assert.equal(rows.length, 70)
+  assert.equal(rows.reduce((total, row) => total + row.input, 0), 70)
 })
 
 test('the memory ledger counts a part row\'s tokens and never its attempt, in the view and in Bot stats', async (t) => {

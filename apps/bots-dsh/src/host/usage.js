@@ -73,43 +73,33 @@ const ACP_TOKENS = [['input', 'inputTokens'], ['output', 'outputTokens'], ['cach
 // Prompts already counted, kept across turns so a record read again is never added twice.
 const ACP_SEEN = 64
 
-const zeroSums = () => Object.fromEntries(ACP_TOKENS.map(([field]) => [field, 0]))
 
-// The running sums of one ACP turn: a new turn starts empty and keeps only the counted prompts.
-// `parts` holds the sums of each provider and model a prompt ran on (`<provider>/<model>`), and
-// `names` their provider and model; `last` is the latest prompt's; `partKeys` every one ever
-// written as a part row of this turn, so a part that no longer applies is written again at zero.
+// One ACP turn: its counted prompts, each as its record gave it ({ id, provider, model, time,
+// tokens }, tokens null when its counts are not whole), and the provider and model its
+// settlement named. A new turn starts with no prompt.
 function acpTurn(previous, turn, step, time) {
-  return { turn, step, time, provider: '', model: '', seq: null, outcome: null, prompts: 0, unknown: false, sums: zeroSums(), parts: {}, names: {}, last: null, partKeys: [], seen: previous?.seen ?? [] }
+  return { turn, step, time, provider: '', model: '', seq: null, outcome: null, prompts: [], seen: previous?.seen ?? [] }
 }
 
-// One row per ACP turn, however many steps and prompts it took: an ACP prompt is one call to
-// the agent, and the DSH steps inside it (each mirrored tool) are not billed calls. A turn whose
-// prompts ran on more than one model or provider (changed while it ran) keeps its one attempt
-// on that row, named for and with the tokens of its latest prompt's, and gives each earlier one a
-// part row: its tokens, and no attempt (ACP_PART_PROVENANCE).
+// The rows of an ACP turn. An ACP prompt is one call to the agent, and the DSH steps inside it
+// (each mirrored tool) are not billed calls, so the turn is one attempt, on its own row
+// (`<turn>:acp`), named for its latest prompt's provider and model and dated at its record.
+// Each other prompt is a part row (ACP_PART_PROVENANCE): its tokens, under the provider and model
+// it ran on, at the time its record came, and no attempt. When every prompt is whole the turn's
+// row holds the latest prompt's tokens (a one-prompt turn is that row alone); when one is not,
+// the turn's row has no tokens (the attempt's are not all reported) and each whole prompt keeps
+// its own on its part row.
 function acpRows(acp) {
-  // A sum that left the safe range is unknown, and so is the whole turn: the page adds the
-  // four counts, so one of them alone would show a total the ledger does not hold.
-  const whole = sums => ACP_TOKENS.every(([field]) => sums[field] !== null)
-  const reported = acp.prompts > 0 && !acp.unknown && whole(acp.sums) && Object.values(acp.parts).every(whole)
-  const base = {
-    usageReported: true, turn: acp.turn, step: acp.step, retryOrdinal: 0, sourceSeq: acp.seq,
-    time: acp.time, provider: acp.provider, outcome: acp.outcome, cacheSemantics: null,
-  }
-  const keys = Object.keys(acp.parts)
-  const earlier = reported && keys.length > 1 ? keys.filter(key => key !== acp.last) : []
-  const own = !reported ? Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
-    : earlier.length > 0 ? acp.parts[acp.last] : acp.sums
-  acp.partKeys = [...new Set([...acp.partKeys, ...earlier])]
-  // The turn's row is named for its latest prompt's provider and model; a turn with no prompt
-  // counted yet, for the ones its settlement named.
-  const named = acp.names[acp.last] ?? { provider: acp.provider, model: acp.model }
+  const base = { usageReported: true, turn: acp.turn, step: acp.step, retryOrdinal: 0, sourceSeq: acp.seq, outcome: acp.outcome, cacheSemantics: null }
+  const latest = acp.prompts.at(-1)
+  const whole = latest !== undefined && acp.prompts.every(prompt => prompt.tokens !== null)
+  const own = whole ? latest.tokens : Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
+  const parts = acp.prompts.filter(prompt => prompt.tokens !== null && !(whole && prompt === latest))
   return [
-    { ...base, key: `${acp.turn}:acp`, ...named, provenance: ACP_PROVENANCE, ...own },
-    ...acp.partKeys.map(key => ({
-      ...base, key: `${acp.turn}:acp:${key}`, ...acp.names[key], provenance: ACP_PART_PROVENANCE,
-      ...(earlier.includes(key) ? acp.parts[key] : zeroSums()),
+    { ...base, key: `${acp.turn}:acp`, provider: latest?.provider ?? acp.provider, model: latest?.model ?? acp.model, time: latest?.time ?? acp.time, provenance: ACP_PROVENANCE, ...own },
+    ...parts.map(prompt => ({
+      ...base, key: `${acp.turn}:acp:${prompt.id}`, promptId: prompt.id, provider: prompt.provider, model: prompt.model, time: prompt.time,
+      provenance: ACP_PART_PROVENANCE, ...prompt.tokens,
     })),
   ]
 }
@@ -128,25 +118,15 @@ function wholeTotal(data) {
   return isCount(sum) && (declared === undefined || declared === sum) ? sum : null
 }
 
-// Adds one prompt's record to its turn, and to the part of the provider and model it ran on.
-function addAcpPrompt(acp, data, provider, model) {
+// Adds one prompt's record to its turn, under the provider and model it ran on, once: a record
+// read again (a replay, a reconnect, a page read twice) is the same prompt.
+function addAcpPrompt(acp, data, provider, model, time) {
   const id = `${data.runId}#${data.ordinal}`
-  if (acp.seen.includes(id)) return
+  if (acp.seen.includes(id) || acp.prompts.some(prompt => prompt.id === id)) return
   acp.seen = [...acp.seen, id].slice(-ACP_SEEN)
-  acp.prompts += 1
   const total = wholeTotal(data)
-  if (total === null) acp.unknown = true
-  const key = `${provider}/${model}`
-  const part = acp.parts[key] ??= zeroSums()
-  acp.names[key] = { provider, model }
-  acp.last = key
-  for (const [field, name] of ACP_TOKENS) {
-    const value = field === 'totalTokens' ? total : data.tokens?.[name]
-    for (const sums of [acp.sums, part]) {
-      const sum = sums[field] === null || !isCount(value) ? null : sums[field] + value
-      sums[field] = isCount(sum) ? sum : null
-    }
-  }
+  const tokens = total === null ? null : Object.fromEntries(ACP_TOKENS.map(([field, name]) => [field, field === 'totalTokens' ? total : data.tokens[name]]))
+  acp.prompts.push({ id, provider, model, time, tokens })
 }
 
 // No sample is not a replacement sample. This matches DSH's projection: a
@@ -169,6 +149,9 @@ export function foldCalls(events, from = {}) {
     ...(Number.isSafeInteger(from.turn) ? { turn: from.turn, step: Number.isSafeInteger(from.step) ? from.step : null } : {}),
     // A copy: the fold changes its ACP turn in place, and the caller's state is never changed.
     ...(from.acp && typeof from.acp === 'object' ? { acp: structuredClone(from.acp) } : {}),
+    // The step that sent the turn's current ACP prompt, with the provider and model its request
+    // named, for a record that does not name its model (one from before acp-dsh did).
+    ...(from.prompt && typeof from.prompt === 'object' ? { prompt: { ...from.prompt } } : {}),
   }
   const rows = new Map()
   let reset = false
@@ -184,6 +167,10 @@ export function foldCalls(events, from = {}) {
       case 'turn/start':
       case 'step/start':
         if (Number.isSafeInteger(data.turn)) Object.assign(state, { turn: data.turn, step: Number.isSafeInteger(data.step) ? data.step : null })
+        // A turn's first step sends its prompt, and so does the first step after a prompt ended
+        // (its record); a step after a mirrored tool goes on with the prompt already sent.
+        if (event.type === 'turn/start') state.prompt = { open: true }
+        else if (state.prompt?.open) state.prompt = { step: state.step, provider: state.provider, model: state.model }
         break
       case ACP_USAGE_RECORD: {
         if (event.ignorable !== true) break
@@ -193,19 +180,24 @@ export function foldCalls(events, from = {}) {
         const provider = typeof data.provider === 'string' && data.provider !== '' ? data.provider : state.provider
         if (acp.provider === '') Object.assign(acp, { provider, model: state.model })
         acp.seq = event.seq ?? acp.seq
-        // The model the prompt was sent on, as acp-dsh records it; a record from before it did,
-        // the one the latest request named.
-        addAcpPrompt(acp, data, provider, typeof data.model === 'string' && data.model !== '' ? data.model : state.model)
+        // The model the prompt ran on, as acp-dsh records it; for a record from before it did,
+        // the one the request of the step that sent the prompt named.
+        const model = typeof data.model === 'string' && data.model !== '' ? data.model
+          : state.prompt?.step !== undefined && state.prompt.provider === provider ? state.prompt.model : state.model
+        addAcpPrompt(acp, data, provider, model, time)
+        state.prompt = { open: true }
         for (const row of acpRows(acp)) rows.set(row.key, row)
         break
       }
       case 'request/header': {
         const config = data.header?.config
         if (config?.provider && config?.model) Object.assign(state, { provider: config.provider, model: config.model })
+        if (state.prompt?.step !== undefined && state.prompt.step === state.step) Object.assign(state.prompt, { provider: state.provider, model: state.model })
         break
       }
       case 'request/context':
         if (data.provider && data.model) Object.assign(state, { provider: data.provider, model: data.model })
+        if (state.prompt?.step !== undefined && state.prompt.step === state.step) Object.assign(state.prompt, { provider: state.provider, model: state.model })
         break
       case 'llm/retry-started':
         state.retry = state.retry?.turn === data.turn && state.retry.step === data.step
@@ -708,7 +700,7 @@ export function install(rt) {
         requestId: identity('request', sessionId, row.turn, row.step),
         turnId: identity('turn', sessionId, row.turn),
         // A part row is one more model's share of the turn's attempt, never an attempt of its own.
-        attemptId: identity('attempt', sessionId, row.turn, row.step, row.retryOrdinal, ...(row.provenance === ACP_PART_PROVENANCE ? [row.provider, row.model] : [])),
+        attemptId: identity('attempt', sessionId, row.turn, row.step, row.retryOrdinal, ...(row.provenance === ACP_PART_PROVENANCE ? [row.promptId] : [])),
       })),
       reset: fold.reset || from === -1,
       mark: { through, fold: { ...fold.state, ledger: LEDGER_VERSION }, ...sealFields(seal) },
