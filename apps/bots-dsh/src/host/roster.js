@@ -1414,7 +1414,7 @@ export function install(rt) {
           const session = bot.shellHeld !== undefined ? ctx.sessions?.get?.(sessionId) : (await rt.resolveAgent(sessionId)).session
           assertActor()
           if (session !== undefined) {
-            myTitleToken = await renameBotTitle(id, session, nextName)
+            myTitleToken = await renameBotTitle(id, session, nextName, () => { assertActor(); return true })
             renamedSession = session
           }
           assertActor()
