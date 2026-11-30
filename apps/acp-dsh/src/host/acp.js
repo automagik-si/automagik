@@ -1443,6 +1443,8 @@ export class AgentRun {
     }
     const tool = known ?? this.seeTool({ status: 'pending', ...params.toolCall }, undefined, params.sessionId)
     if (tool === undefined) return Promise.resolve(CANCELLED)
+    // A call first seen in its permission request is the agent's answer, as a `tool_call` is.
+    if (known === undefined) this.confirmPromptDelivery()
     // The question's own title ("Run command?") names the question, not the call the card shows.
     const { title, ...details } = params.toolCall ?? {}
     if (tool.retired !== true && identity !== 'conflict') {

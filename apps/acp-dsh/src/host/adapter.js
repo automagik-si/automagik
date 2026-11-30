@@ -3336,8 +3336,9 @@ export class AcpAdapter extends LlmAdapter {
       // written as it settles (acp.js), maybe in a later turn: the record says which.
       // This step's chat: a run reused for a restored chat still holds the first chat object.
       const sentIn = entry.session ?? live.session
-      const sentTurn = turnNow(sentIn)
-      live.run.promptMeta = { ...(typeof live.promptModel === 'string' ? { model: live.promptModel } : {}), ...(sentTurn === undefined ? {} : { turn: sentTurn }) }
+      // The DSH turn and step that send it ({ turn, step }).
+      const sentAt = turnNow(sentIn)
+      live.run.promptMeta = { ...(typeof live.promptModel === 'string' ? { model: live.promptModel } : {}), ...(sentAt ?? {}) }
       live.run.promptSink = sentIn
       live.run.prompt(prompt, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })

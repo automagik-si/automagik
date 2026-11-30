@@ -92,14 +92,15 @@ function acpTurn(previous, turn, step, time) {
 // not whole has null tokens on its row: not reported, never zero, and the other prompts keep
 // theirs. A turn with no prompt counted is its attempt alone, named for its settlement.
 function acpRows(acp) {
+  // Each row is the request of the step that sent its prompt (Bot Advanced Stats' last request),
+  // at that step's position in the Session, never at the time its record came.
   const base = { usageReported: true, turn: acp.turn, step: acp.step, retryOrdinal: 0, sourceSeq: acp.seq, outcome: acp.outcome, cacheSemantics: null }
   const nulls = Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
   const latest = acp.prompts.at(-1)
   return [
-    // Each row is the request of the step that sent its prompt (Bot Advanced Stats' last request).
-    { ...base, key: `${acp.turn}:acp`, step: latest?.step ?? acp.step, provider: latest?.provider ?? acp.provider, model: latest?.model ?? acp.model, time: latest?.time ?? acp.time, provenance: ACP_PROVENANCE, ...(latest?.tokens ?? nulls) },
+    { ...base, key: `${acp.turn}:acp`, step: latest?.step ?? acp.step, sourceSeq: latest?.seq ?? acp.seq, provider: latest?.provider ?? acp.provider, model: latest?.model ?? acp.model, time: latest?.time ?? acp.time, provenance: ACP_PROVENANCE, ...(latest?.tokens ?? nulls) },
     ...acp.prompts.slice(0, -1).map(prompt => ({
-      ...base, key: `${acp.turn}:acp:${prompt.key}`, step: prompt.step ?? acp.step, promptId: prompt.key, provider: prompt.provider, model: prompt.model, time: prompt.time,
+      ...base, key: `${acp.turn}:acp:${prompt.key}`, step: prompt.step ?? acp.step, sourceSeq: prompt.seq ?? acp.seq, promptId: prompt.key, provider: prompt.provider, model: prompt.model, time: prompt.time,
       provenance: ACP_PART_PROVENANCE, ...(prompt.tokens ?? nulls),
     })),
   ]
@@ -175,7 +176,11 @@ export function foldCalls(events, from = {}) {
     return Number.isSafeInteger(state.turn) && data.turn < state.turn ? null : undefined
   }
   // A prompt is sent by a turn's first step, the first step after a prompt ended, or a retry.
-  const send = () => { state.prompt = { open: false, step: state.step, provider: state.provider, model: state.model } }
+  // The turn's ACP state keeps its latest sending step and position, for a record that comes late.
+  const send = (seq) => {
+    state.prompt = { open: false, step: state.step, seq, provider: state.provider, model: state.model }
+    if (state.acp?.turn === state.turn) state.acp.sent = { step: state.step, seq }
+  }
   // The turn's current prompt, put in the turn (a row of its own) by its record: the one that was
   // sent and not yet in the turn, else one with the latest request's provider and model.
   const promptIn = (acp, time) => {
@@ -186,7 +191,9 @@ export function foldCalls(events, from = {}) {
     // A step with no request header of its own names its prompt by the turn's ACP agent.
     const named = sent.provider !== '' ? sent : acp
     const step = Number.isSafeInteger(sent.step) ? sent.step : Number.isSafeInteger(state.step) ? state.step : acp.step
-    const prompt = { key: `p${acp.count}`, id: null, step, provider: named.provider, model: named.model, time, tokens: null }
+    const seq = Number.isSafeInteger(sent.seq) ? sent.seq : null
+    const prompt = { key: `p${acp.count}`, id: null, step, seq, provider: named.provider, model: named.model, time, tokens: null }
+    acp.sent = { step, seq }
     acp.prompts.push(prompt)
     state.prompt = { ...sent, key: prompt.key, turn: acp.turn }
     return prompt
@@ -202,7 +209,7 @@ export function foldCalls(events, from = {}) {
         // A turn's first step sends its prompt, and so does the first step after a prompt ended;
         // a step after a mirrored tool goes on with the prompt already sent.
         if (event.type === 'turn/start' || state.turn !== before) state.prompt = { open: true }
-        if (event.type === 'step/start' && (state.prompt === undefined || state.prompt.open)) send()
+        if (event.type === 'step/start' && (state.prompt === undefined || state.prompt.open)) send(Number.isSafeInteger(event.seq) ? event.seq : null)
         break
       }
       case ACP_USAGE_RECORD: {
@@ -229,7 +236,10 @@ export function foldCalls(events, from = {}) {
           if (state.acp) state.acp.seen = [...state.acp.seen, id].slice(-ACP_SEEN)
           const provider = typeof data.provider === 'string' && data.provider !== '' ? data.provider : late.provider
           late.count += 1
-          late.prompts.push({ key: `p${late.count}`, id, provider, model: typeof data.model === 'string' && data.model !== '' ? data.model : late.model, time, tokens: recordTokens(data) })
+          // Sent by the step its record names (acp-dsh writes it), else the turn's latest sending step.
+          const step = Number.isSafeInteger(data.step) ? data.step : late.sent?.step
+          const seq = late.sent !== undefined && late.sent.step === step ? late.sent.seq : null
+          late.prompts.push({ key: `p${late.count}`, id, step, seq, provider, model: typeof data.model === 'string' && data.model !== '' ? data.model : late.model, time, tokens: recordTokens(data) })
           for (const row of acpRows(late)) rows.set(row.key, row)
           break
         }

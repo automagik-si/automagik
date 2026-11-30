@@ -59,7 +59,10 @@ function* backwards(session) {
 /** The DSH turn this chat is in (its latest turn or step start), or undefined. */
 export function turnNow(session) {
   for (const event of backwards(session)) {
-    if ((event.type === 'turn/start' || event.type === 'step/start') && Number.isSafeInteger(event.data?.turn)) return event.data.turn
+    if ((event.type === 'turn/start' || event.type === 'step/start') && Number.isSafeInteger(event.data?.turn)) {
+      const step = event.type === 'step/start' && Number.isSafeInteger(event.data.step) ? event.data.step : undefined
+      return { turn: event.data.turn, ...(step === undefined ? {} : { step }) }
+    }
   }
   return undefined
 }

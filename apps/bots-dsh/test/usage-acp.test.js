@@ -657,3 +657,45 @@ test('a late record reaches its turn across a scan cut after a later ACP turn, a
   assert.deepEqual(lateRows.map(row => [row.key, row.turn, row.model, row.provenance, row.input, row.sourceSeq]), [['1:acp:l#1', 1, 'large', ACP_PART_PROVENANCE, 10, null]])
   assert.equal(far.rows.find(row => row.key === '67:acp').input, null)
 })
+
+test('Bot Advanced Stats\' last request is the step that sent the latest prompt, in both ledgers, also for a late record', async (t) => {
+  const time = Date.now() - HOUR
+  const second = (data) => {
+    const event = record('acp-claude', 'm', 2, 'per-prompt', acpTokens(12, 9, 0, 0), time)
+    return { ...event, data: { ...event.data, ...data } }
+  }
+  // Step 2's prompt is stopped after its answer and settles once turn 2 started: its record names
+  // turn 1, and (from acp-dsh) step 2; an older record names no step.
+  const lateSecond = data => [
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1),
+    record('acp-claude', 'm', 1, 'per-prompt', acpTokens(10, 7, 0, 0), time), settled(1, 1, { time }),
+    stepStart(1, 2), settled(1, 2, { time, interrupted: true }), turnStart(2), second(data),
+  ]
+  // A native step between an ACP prompt and an ACP step stopped before it was answered is the last
+  // request: the ACP row stays at the step that sent its prompt.
+  const nativeBetween = [
+    header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1),
+    record('acp-claude', 'm', 1, 'per-prompt', acpTokens(10, 7, 0, 0), time), settled(1, 1, { time }),
+    header('deepseek', 'v4'), stepStart(1, 2), settled(1, 2, { time, usage: { inputTokens: 3, outputTokens: 2 } }),
+    header('acp-claude', 'sonnet'), stepStart(1, 3), settled(1, 3, { time, interrupted: true }),
+  ]
+  const logs = { 'model changed': modelChange(time), 'late, step named': lateSecond({ turn: 1, step: 2 }), 'late, no step': lateSecond({ turn: 1 }), 'native between': nativeBetween }
+  const expected = { 'model changed': [[5, 6], [8, 10]], 'late, step named': [[12, 9], [22, 16]], 'late, no step': [[12, 9], [22, 16]], 'native between': [[3, 2], [13, 9]] }
+  for (const memory of [false, true]) {
+    for (const [name, log] of Object.entries(logs)) {
+      const home = homeFor(t)
+      if (memory) {
+        const { DatabaseSync } = await import('node:sqlite')
+        const db = new DatabaseSync(join(home, 'usage.sqlite'))
+        db.exec('PRAGMA user_version = 999')
+        db.close()
+      }
+      const host = usageHost(home, { 's-w': log.map(event => ({ ...event })) })
+      await host.rt.usageView({ timeZone: 'UTC' })
+      const stats = (await host.rt.usageStats('w')).scopes
+      const pair = scope => [scope.allIn.input, scope.allIn.output]
+      assert.deepEqual([pair(stats.lastRequest), pair(stats.lastTurn)], expected[name], `${name}, ${memory ? 'memory' : 'SQLite'}`)
+      host.close()
+    }
+  }
+})
