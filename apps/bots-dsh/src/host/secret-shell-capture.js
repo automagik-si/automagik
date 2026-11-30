@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import { StringDecoder } from 'node:string_decoder'
+import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const original = Symbol.for('cordis.original')
@@ -90,7 +91,7 @@ export function installSecretShellCapture(ctx, { currentFrame, redact, failed })
   let mounted
   ctx.inject?.(['shell', 'subprocess'], sub => {
     let output
-    try { output = require('@deepseek-ai/dsh-subprocess-local/output') } catch { return }
+    try { output = require(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-subprocess-local/output'))) } catch { return }
     const shell = concrete(sub.shell)
     const subprocess = concrete(sub.subprocess)
     const current = () => concrete(sub.get('shell')) === shell && concrete(sub.get('subprocess')) === subprocess
