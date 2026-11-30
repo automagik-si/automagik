@@ -148,7 +148,7 @@ test('only the user makes a Bot private, and the Bot needs a folder of its own',
   await assert.rejects(rt.updateBot(P, { private: true }, 'a'), /Only the user can make Diary private/)
   await assert.rejects(rt.updateBot('b', { private: true }), /needs a folder of its own/)
   await assert.rejects(rt.updateBot('b', { private: true, workDir: team }), /needs a folder of its own/)
-  await assert.rejects(rt.updateBot('a', { private: true, workDir: project }), /Main Bot/)
+  await assert.rejects(rt.updateBot('a', { private: true, workDir: project }), /chief of staff/)
   // Writer is in the group Ops, where every member reads what is said.
   await assert.rejects(rt.updateBot('b', { private: true, workDir: project }), /group chat/)
   assert.equal(state().bots.b.private, undefined)
@@ -758,4 +758,45 @@ test('host-only path resolution expands a home, checks the fallback cwd and reso
   for (const path of ['wake.jsonl', join(alias, 'wake.jsonl')]) {
     assert.match((await run('read', { file_path: path }, 'a', found)).error, /belongs to the Bot team's host/)
   }
+})
+
+test('pre-positions Main cannot be made private and picture forward requires a live chief', async (t) => {
+  const { rt, root, call, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const dir = join(root, 'chief-private')
+  mkdirSync(dir, { recursive: true })
+  // Simulate deferred positions migration: Main Bot must still be refused privacy.
+  rt.state.positions = 0
+  const preRefused = await call('update-bot', { id: 'a', workDir: dir, private: true })
+  assert.equal(preRefused.ok, false)
+  assert.match(preRefused.error.message, /chief of staff, so it cannot be private/)
+  rt.state.positions = 1
+
+  // approvePictureForward records by: chief.id and refuses when no chief exists.
+  const entries = []
+  rt.ledger = { append: (book, entry) => entries.push([book, entry]), written: async () => {} }
+  await rt.approvePictureForward({}, { sender: { id: 'b' }, target: { id: P }, images: [{ attachmentId: 'img-1' }] })
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0][1].by, 'a')
+  const origChiefOf = rt.chiefOf
+  rt.chiefOf = () => null
+  try {
+    await assert.rejects(
+      rt.approvePictureForward({}, { sender: { id: 'b' }, target: { id: P }, images: [{ attachmentId: 'img-2' }] }),
+      /no chief of staff/,
+    )
+  } finally { rt.chiefOf = origChiefOf }
+
+  // A chief appointment landing during updateBot's async Session rename still blocks privacy.
+  const bDir = join(root, 'b-private')
+  mkdirSync(bDir, { recursive: true })
+  delete rt.state.rooms.r1
+  const origRename = rt.ctx.sessionTitle.rename
+  rt.ctx.sessionTitle.rename = async () => { await rt.setChief('b') }
+  try {
+    const raced = await call('update-bot', { id: 'b', name: 'Writer Renamed', workDir: bDir, private: true })
+    assert.equal(raced.ok, false)
+    assert.match(raced.error.message, /chief of staff, so it cannot be private/)
+    assert.equal(rt.botOf('b').private, undefined)
+  } finally { rt.ctx.sessionTitle.rename = origRename }
 })
