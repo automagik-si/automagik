@@ -10336,11 +10336,13 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const credential = (0, import_react11.useRef)(null);
   const email = (0, import_react11.useRef)(null);
   const code = (0, import_react11.useRef)(null);
+  const importOpen = (0, import_react11.useRef)(false);
   const machine = provider === "bitwarden-secrets";
   const readOnly = roster.readOnly != null;
   const local = !insecure() && !readOnly;
   const unlocked = status?.state === "unlocked" && status.identity !== void 0;
   const importPanel = importing && unlocked;
+  importOpen.current = importPanel;
   const connected = status?.connected === true;
   const proof = storeProof(roster);
   const credentialVersion = JSON.stringify([status?.state, status?.identity, status?.credentialRevision]);
@@ -10348,24 +10350,28 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     if (credential.current) credential.current.value = "";
   }, [credentialVersion]);
   (0, import_react11.useEffect)(() => {
-    if (busy || readOnly || importPanel) return;
+    if (busy || readOnly) return;
     const control2 = new AbortController();
     let timer;
+    let failed = 0;
     const poll = async () => {
+      let answer;
       try {
-        const answer = await actions.vaultStatus(control2.signal, provider);
-        if (!control2.signal.aborted) setStatus(answer);
+        answer = await actions.vaultStatus(control2.signal, provider);
       } catch {
-        if (!control2.signal.aborted) setStatus({ state: "unavailable" });
+        answer = { state: "unavailable" };
       }
-      if (!control2.signal.aborted) timer = setTimeout(poll, 5e3);
+      if (control2.signal.aborted) return;
+      failed = answer.state === "unavailable" ? failed + 1 : 0;
+      setStatus((previous) => importOpen.current && failed === 1 && previous?.state === "unlocked" ? previous : answer);
+      timer = setTimeout(poll, 5e3);
     };
     void poll();
     return () => {
       control2.abort();
       clearTimeout(timer);
     };
-  }, [actions, busy, provider, readOnly, statusVersion, importPanel]);
+  }, [actions, busy, provider, readOnly, statusVersion]);
   const perform = async (action) => {
     if (!local || busy) return;
     setBusy(true);

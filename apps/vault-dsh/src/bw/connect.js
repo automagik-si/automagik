@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, statSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, statfs, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
@@ -188,13 +188,25 @@ export function bitwardenAccount(result) {
 
 export function createBitwardenRunner({ bridge, launch, run = runBw, ...scratch }) {
   let previous = Promise.resolve()
-  return function invoke(args, options = {}) {
+  // Credentials go only to the CLI file that answered the last version check.
+  const entryIdentity = () => {
+    if (launch === undefined) return 'missing'
+    try {
+      const entry = launch.node ? launch.prefix[0] ?? launch.file : launch.file
+      const info = statSync(entry, { bigint: true })
+      return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+    } catch { return 'missing' }
+  }
+  let verified
+  const changed = () => verified !== undefined && entryIdentity() !== verified
+  function invoke(args, options = {}) {
     const job = previous.then(async () => {
       const kind = args[0]
       const { signal } = options
       if (signal?.aborted) return { failure: 'cancelled' }
       try {
         if (await stat(join(dirname(launch.file), 'bw-data')) !== undefined) return { failure: 'refused' }
+        if (kind !== '--version' && changed()) return { failure: 'version' }
         const storage = bridge()
         if (storage === undefined && kind !== '--version') return { failure: 'unavailable' }
         const checkout = kind === '--version' ? undefined : await storage.checkout(options.review)
@@ -204,7 +216,10 @@ export function createBitwardenRunner({ bridge, launch, run = runBw, ...scratch 
         const { result, data, account } = await stageState(input, kind, async folder => {
           const parent = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^BITWARDENCLI_(?:APPDATA_DIR|DEBUG)$/i.test(key)))
           const subprocess = { parent, cwd: folder, resolveHelper: () => launch }
+          const before = entryIdentity()
+          if (kind !== '--version' && verified !== undefined && before !== verified) return { result: { failure: 'version' } }
           const answer = await run(args, { ...options, dataDir: folder, sensitive: true }, subprocess)
+          if (kind === '--version' && answer.code === 0 && entryIdentity() === before) verified = before
           const result = input === undefined ? withoutDataFileNotice(answer, folder) : answer
           if (signal?.aborted || result.failure !== undefined) return { result }
           const loginSession = kind === 'login' ? sessionKey(result) : undefined
@@ -233,4 +248,6 @@ export function createBitwardenRunner({ bridge, launch, run = runBw, ...scratch 
     previous = job.then(() => {}, () => {})
     return job
   }
+  invoke.identity = entryIdentity
+  return invoke
 }

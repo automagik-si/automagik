@@ -810,11 +810,13 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
   const credential = useRef(null)
   const email = useRef(null)
   const code = useRef(null)
+  const importOpen = useRef(false)
   const machine = provider === 'bitwarden-secrets'
   const readOnly = roster.readOnly != null
   const local = !insecure() && !readOnly
   const unlocked = status?.state === 'unlocked' && status.identity !== undefined
   const importPanel = importing && unlocked
+  importOpen.current = importPanel
   const connected = status?.connected === true
   const proof = storeProof(roster)
   const credentialVersion = JSON.stringify([status?.state, status?.identity, status?.credentialRevision])
@@ -824,21 +826,22 @@ function ManagedVaultSection({ provider, roster, actions, run, Section }) {
   }, [credentialVersion])
 
   useEffect(() => {
-    if (busy || readOnly || importPanel) return
+    if (busy || readOnly) return
     const control = new AbortController()
     let timer
+    let failed = 0
     const poll = async () => {
-      try {
-        const answer = await actions.vaultStatus(control.signal, provider)
-        if (!control.signal.aborted) setStatus(answer)
-      } catch {
-        if (!control.signal.aborted) setStatus({ state: 'unavailable' })
-      }
-      if (!control.signal.aborted) timer = setTimeout(poll, 5000)
+      let answer
+      try { answer = await actions.vaultStatus(control.signal, provider) } catch { answer = { state: 'unavailable' } }
+      if (control.signal.aborted) return
+      // Keep an open import draft across one failed poll. A lock, sign-out or second failed poll replaces it.
+      failed = answer.state === 'unavailable' ? failed + 1 : 0
+      setStatus(previous => importOpen.current && failed === 1 && previous?.state === 'unlocked' ? previous : answer)
+      timer = setTimeout(poll, 5000)
     }
     void poll()
     return () => { control.abort(); clearTimeout(timer) }
-  }, [actions, busy, provider, readOnly, statusVersion, importPanel])
+  }, [actions, busy, provider, readOnly, statusVersion])
 
   const perform = async action => {
     if (!local || busy) return

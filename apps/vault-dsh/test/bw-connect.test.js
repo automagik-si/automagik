@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -188,6 +188,65 @@ test('the managed CLI state is removed before publication and after sign-out', a
   assert.equal(commandFolders.every(folder => !existsSync(folder)), true)
 })
 
+test('a replaced managed CLI file gets no session before it is verified again', async t => {
+  // On 4d1b8f021 the first no-session assertion finds a list launch with the session.
+  const home = mkdtempSync(join(tmpdir(), 'bw-replaced-fixture-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const bwFile = join(home, 'bw.js')
+  writeFileSync(bwFile, 'first build')
+  const password = randomBytes(20).toString('hex')
+  const data = randomBytes(64)
+  const session = randomBytes(32).toString('base64')
+  const userId = randomUUID()
+  const checkout = { storeId: 'fixture', record: undefined }
+  const launches = []
+  const bridge = () => ({
+    checkout: async () => ({ ...checkout }),
+    async commit(previous, next) {
+      assert.equal(previous.record === checkout.record, true)
+      checkout.record = next
+      return true
+    },
+  })
+  const result = { code: 0, stderr: '' }
+  const runner = createBitwardenRunner({
+    home, bridge, systemTemp: home, env: {},
+    launch: { file: join(home, 'fake-node'), prefix: [bwFile], node: true },
+    async run(args, options) {
+      const kind = args[0]
+      launches.push({ kind, session: options.session })
+      if (kind === '--version') return { ...result, stdout: '2026.10.1' }
+      if (kind === 'login') {
+        assert.equal(options.password === password, true)
+        writeFileSync(join(options.dataDir, 'data.json'), data, { mode: 0o600 })
+        return { ...result, stdout: session }
+      }
+      if (kind === 'status') return { ...result,
+        stdout: JSON.stringify({ success: true, data: { template: { status: 'unlocked', serverUrl: null, userId } } }) }
+      if (kind === 'list') return { ...result, stdout: '{"success":true,"data":{"object":"list","data":[]}}' }
+      assert.fail('unexpected CLI command: ' + kind)
+    },
+  })
+  const service = createVault({}, { managed: true, run: runner })
+  assert.equal((await service.status()).state, 'locked')
+  assert.equal((await service.login({ email: 'fixture@example.invalid', password })).ok, true)
+  const connection = service.connection
+  assert.equal((await service.listItems({ connection })).ok, true)
+  assert.ok(launches.some(launch => launch.kind === 'list' && launch.session === session))
+
+  const next = join(home, 'bw.js.next')
+  writeFileSync(next, 'second build')
+  renameSync(next, bwFile)
+  launches.length = 0
+
+  const answer = await service.listItems({ connection })
+  assert.deepEqual(launches.filter(launch => launch.session !== undefined), [])
+  assert.equal(answer.ok, false)
+  assert.equal((await service.status()).state, 'locked')
+  assert.deepEqual(launches.map(launch => launch.kind), ['--version', 'status'])
+  assert.deepEqual(launches.filter(launch => launch.session !== undefined), [])
+})
+
 test('startup removes a tracked abandoned command and preserves unrelated folders', async t => {
   const home = mkdtempSync(join(tmpdir(), 'bw-cleanup-fixture-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -202,4 +261,9 @@ test('startup removes a tracked abandoned command and preserves unrelated folder
   await sweepBitwardenScratch({ home })
   assert.equal(existsSync(scratch), false)
   assert.equal(existsSync(other), true)
+})
+
+test('a runner created without a launch reports a missing CLI identity', () => {
+  const run = createBitwardenRunner({ bridge: () => undefined })
+  assert.equal(run.identity(), 'missing')
 })

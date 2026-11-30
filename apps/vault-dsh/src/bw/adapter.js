@@ -31,12 +31,18 @@ export function createVault({ idleLockMinutes = 5 } = {}, { run = runBw, timers 
   }
 
   async function version(signal) {
-    if (pinnedVersion !== undefined) return { ok: true, value: pinnedVersion }
+    if (pinnedVersion !== undefined) {
+      // The cached answer holds only for the CLI file it came from.
+      if (run.identity?.() === pinnedVersion.identity) return { ok: true, value: pinnedVersion.value }
+      pinnedVersion = undefined
+      return fail('version')
+    }
+    const identity = run.identity?.()
     const result = await child(['--version'], 'version', signal, { response: false })
     if (result.failure !== undefined) return fail(result.failure)
     const value = raw(result)
     if (!supportedVersion(value)) return fail('version')
-    if (managed) pinnedVersion = value
+    if (managed && run.identity?.() === identity) pinnedVersion = { value, identity }
     return { ok: true, value }
   }
 

@@ -38,7 +38,9 @@ function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 
     enterPassword: () => { view.input('Bitwarden master password').props.ref.current.value = password },
     passwordIsGone: () => view.input('Bitwarden master password').props.ref.current.value === '',
     unlockCorrect: () => unlockCorrect, allowUnlock: () => { unlockFails = false },
-    failStatus: () => { statusFails = true } }
+    failStatus: () => { statusFails = true },
+    restoreStatus: () => { statusFails = false },
+    lockVault: () => { state = 'locked' } }
 }
 
 test('only a registered provider shows its section, and insecure or read-only pages cannot unlock', async () => {
@@ -103,6 +105,36 @@ test('an open import panel survives a failed status poll', async () => {
   await h.ready()
   await h.poll()
   assert.equal(text(h.render()).includes('The vault did not answer.'), true)
+})
+
+test('an open import panel closes when the vault locks and keeps its draft across one failed poll', async () => {
+  // On 4d1b8f021 the Import selected items button is still present after the lock poll.
+  const h = fixture({ initial: 'unlocked' })
+  await h.ready()
+  h.button('Import from Bitwarden').props.onClick()
+  await h.ready()
+  h.fill('What it is for', 'Use the sample')
+  h.fill('Search the vault', 'sample')
+  const form = h.find(node => node.type === 'form')
+  await form.props.onSubmit({ preventDefault() {} })
+  h.fill('Vault item', h.sample.id)
+  h.fill('Key name', 'sample-key')
+  h.fill('Vault field', 'field:sample')
+  await h.button('Select item').props.onClick()
+  assert.equal(text(h.render()).includes('Fixture item'), true)
+  assert.ok(h.button('Import selected items'))
+
+  h.failStatus()
+  await h.poll()
+  assert.equal(text(h.render()).includes('Fixture item'), true)
+  assert.ok(h.button('Import selected items'))
+
+  h.restoreStatus()
+  h.lockVault()
+  await h.poll()
+  assert.equal(h.button('Import selected items'), undefined)
+  assert.equal(h.input('Search the vault'), undefined)
+  assert.ok(h.input('Bitwarden master password'))
 })
 
 test('Secrets Manager Connect keeps a typed token when Region changes to EU', async () => {
