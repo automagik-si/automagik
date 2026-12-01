@@ -19,6 +19,7 @@ const files = [STORE_FILE, STORE_KEY, STORE_PENDING, STORE_IMPORT, IMPORT_INTENT
 const MAX_PENDING_ENTRIES = 4096
 const MAX_PENDING_BYTES = 1024 * 1024
 const namePattern = /^[A-Z][A-Z0-9_]{0,63}$/
+const providerId = /^[a-z][a-z0-9-]{0,63}$/
 const connectionProviders = new Set(['bitwarden', 'bitwarden-secrets'])
 const keyPattern = /^[a-f0-9]{32}$/
 const guid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
@@ -26,6 +27,8 @@ const id = () => randomBytes(16).toString('hex')
 const hash = value => createHash('sha256').update(value).digest('hex')
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const validId = value => typeof value === 'string' && keyPattern.test(value)
+const validProviderId = value => typeof value === 'string' && providerId.test(value)
+const boundedString = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const validScope = scope => scope === 'all' || Array.isArray(scope) && scope.every(value => typeof value === 'string')
 const validRevision = value => Number.isSafeInteger(value) && value >= 0
 const absentJournal = { version: 1, rev: 0, entries: [] }
@@ -58,6 +61,7 @@ export function copyRef(ref) {
 }
 
 export const copySourceId = ({ provider, connection }) => hash(json({ provider, connection }))
+export const unsupportedProvider = provider => validProviderId(provider) && !connectionProviders.has(provider)
 const stampOf = info => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
 
 export function storeStamp(path) {
@@ -94,18 +98,20 @@ function readJSON(file) {
   try { return JSON.parse(file.bytes.toString('utf8')) } catch { return undefined }
 }
 
-const hasValues = doc => Object.keys(doc.items).length > 0 || Object.keys(doc.connections ?? {}).length > 0
+// An unsupported source is still worth preserving when it has no saved copies.
+const needsStore = doc => Object.keys(doc.items).length > 0 || Object.keys(doc.connections ?? {}).length > 0
+  || Object.values(doc.sources).some(source => unsupportedProvider(source?.provider))
 
 function validStore(doc) {
   if (!object(doc) || doc.version !== 1 || !validRevision(doc.rev) || !validId(doc.keyId)
     || !['file', 'keychain'].includes(doc.keyStore) || !object(doc.items) || !object(doc.sources)
     || doc.connections !== undefined && !object(doc.connections)
-    || doc.keyDelete !== undefined && (doc.keyDelete !== 'pending' || hasValues(doc))) return false
-  if (!Object.entries(doc.connections ?? {}).every(([provider, entry]) => connectionProviders.has(provider)
+    || doc.keyDelete !== undefined && (doc.keyDelete !== 'pending' || needsStore(doc))) return false
+  if (!Object.entries(doc.connections ?? {}).every(([provider, entry]) => validProviderId(provider)
     && object(entry) && entry.provider === provider && typeof entry.account === 'string' && entry.account.length > 0
     && entry.account.length <= 512 && Number.isFinite(entry.updatedAt) && object(entry.value))) return false
   for (const [sourceId, source] of Object.entries(doc.sources)) {
-    if (!object(source) || !connectionProviders.has(source.provider) || typeof source.connection !== 'string'
+    if (!object(source) || !validProviderId(source.provider) || typeof source.connection !== 'string'
       || copySourceId(source) !== sourceId || !Number.isFinite(source.updatedAt)) return false
   }
   return Object.keys(doc.items).every(name => namePattern.test(name))
@@ -120,8 +126,9 @@ function validPending(doc) {
     && (doc.initial === undefined || object(doc.initial) && validId(doc.initial.teamTag)
       && doc.initial.epoch === emptyStoreId(doc) && validId(doc.initial.keyId))
     && (doc.signout === undefined || object(doc.signout) && Object.entries(doc.signout).every(([provider, intent]) =>
-      connectionProviders.has(provider) && object(intent) && typeof intent.label === 'string' && intent.label.length <= 512
-      && (intent.expect === null || /^[0-9a-f]{64}$/.test(intent.expect)) && typeof intent.pending === 'boolean'
+      validProviderId(provider) && object(intent) && typeof intent.label === 'string' && intent.label.length <= 512
+      && (intent.expect === null || typeof intent.expect === 'string' && /^[0-9a-f]{64}$/.test(intent.expect))
+      && typeof intent.pending === 'boolean'
       && (intent.inspect === undefined || intent.inspect === true && intent.pending && intent.expect === null)))
     && Array.isArray(doc.entries) && doc.entries.length <= MAX_PENDING_ENTRIES
     && doc.entries.every(entry => object(entry) && typeof entry.name === 'string' && namePattern.test(entry.name)
@@ -185,7 +192,7 @@ function applyJournal(row, entries) {
 }
 
 function aad(doc, row) {
-  const source = Object.hasOwn(doc.sources, row.source) ? doc.sources[row.source] : undefined
+  const source = typeof row.source === 'string' && Object.hasOwn(doc.sources, row.source) ? doc.sources[row.source] : undefined
   const fields = [1, doc.keyId, doc.importAttempt, row.rowId, row.name, row.source, source?.provider, source?.connection,
     row.item, row.field, row.scope, row.session, row.purpose, row.requestedBy, row.createdAt, row.updatedAt, row.importedAt]
   if (row.owner !== undefined) fields.push(row.owner)
@@ -216,9 +223,11 @@ function decrypt({ iv, tag, text }, authenticated, key) {
 
 const connectionAad = (doc, { provider, account, updatedAt }) => Buffer.from(json([2, 'connection', doc.keyId, provider, account, updatedAt]))
 
-function openConnections(doc, key) {
+function openConnections(doc, key, providers) {
   try {
-    return new Map(Object.entries(doc?.connections ?? {}).map(([provider, entry]) => {
+    const entries = Object.entries(doc?.connections ?? {})
+    const allowed = providers === undefined ? entries : entries.filter(([provider]) => providers.has(provider))
+    return new Map(allowed.map(([provider, entry]) => {
       const value = JSON.parse(decrypt(entry.value, connectionAad(doc, entry), key))
       if (!object(value)) throw damaged()
       return [provider, { provider, account: entry.account, updatedAt: entry.updatedAt, value }]
@@ -232,8 +241,15 @@ function openRow(doc, name, entry, key) {
       || (entry.session !== undefined && typeof entry.session !== 'string')
       || (entry.owner !== undefined && entry.owner !== 'feature' && entry.owner !== 'person') || !Number.isFinite(entry.createdAt)
       || !Number.isFinite(entry.updatedAt) || (entry.requestedBy !== null && typeof entry.requestedBy !== 'string')) return undefined
-    if (entry.source !== 'typed' && (!Object.hasOwn(doc.sources, entry.source)
-      || !copyRef({ ...doc.sources[entry.source], item: entry.item, field: entry.field }))) return undefined
+    if (typeof entry.source !== 'string') return undefined
+    if (entry.source !== 'typed') {
+      if (!Object.hasOwn(doc.sources, entry.source)) return undefined
+      const source = doc.sources[entry.source]
+      const valid = unsupportedProvider(source.provider)
+        ? boundedString(entry.item) && boundedString(entry.field)
+        : copyRef({ ...source, item: entry.item, field: entry.field })
+      if (!valid) return undefined
+    }
     const value = decrypt(entry.value, aad(doc, { ...entry, name }), key)
     return { ...entry, name, value }
   } catch { return undefined }
@@ -792,8 +808,16 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       openRows(base, key, true)
     }
     const items = Object.fromEntries(Object.entries(base.doc.items).filter(([name]) => !names.has(name)))
-    const doc = { ...base.doc, rev: base.doc.rev + 1, items, sources: sources ?? base.doc.sources }
-    const keep = hasValues(doc)
+    const copiedSources = { ...(sources ?? base.doc.sources) }
+    const remainingSources = new Set(Object.values(items).map(row => row?.source))
+    for (const name of names) {
+      const sourceId = base.doc.items[name]?.source
+      if (typeof sourceId === 'string' && !remainingSources.has(sourceId) && unsupportedProvider(copiedSources[sourceId]?.provider)) {
+        delete copiedSources[sourceId]
+      }
+    }
+    const doc = { ...base.doc, rev: base.doc.rev + 1, items, sources: copiedSources }
+    const keep = needsStore(doc)
     if (keep && entries === undefined) {
       return publication(base, async () => {
         const next = await publish(base, doc, extra)
@@ -848,12 +872,12 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
   async function connection(base, provider, extra) {
     check(base, extra)
     if (!trusted(base)) throw damaged()
-    if (base.doc?.connections?.[provider] === undefined) return undefined
+    if (!connectionProviders.has(provider) || base.doc?.connections?.[provider] === undefined) return undefined
     await acquire(base)
     check(base, extra)
     const key = currentKey(base)
     if (key === undefined) throw unlock()
-    return openConnections(base.doc, key).get(provider)
+    return openConnections(base.doc, key, connectionProviders).get(provider)
   }
 
   async function writeConnection(base, provider, value, extra) {
@@ -884,7 +908,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       if (cached?.stamp === base.storeStamp) cached = { ...cached, stamp: next.storeStamp }
       return next
     })
-    return hasValues(doc) ? next : remove(next, new Set(), { extra })
+    return needsStore(doc) ? next : remove(next, new Set(), { extra })
   }
 
   async function recoverStage(base, extra) {
@@ -933,7 +957,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     check(base, extra)
     if (base.stageStamp !== 'missing') return recoverStage(base, extra)
     if (base.doc?.keyDelete) return finishDeletion(base, extra)
-    if (base.doc && !hasValues(base.doc)) return remove(base, new Set(), { extra })
+    if (base.doc && !needsStore(base.doc)) return remove(base, new Set(), { extra })
     await acquire(base)
     check(base, extra)
     if (base.doc && base.journal.initial !== undefined && currentKey(base) !== undefined) {
