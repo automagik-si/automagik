@@ -168,15 +168,20 @@ function restriction(env, platform, arch) {
 export async function installationRoute({ V, npm, lane = null, pinLane = null, env, platform, arch, run, pin = PIN, available = () => true }) {
   const login = await atLoginUsable({ env, platform, run })
   const comparison = compareVersions(pin.version, V)
-  const target = lane || (!login && npm === 'published' && comparison <= 0) ? V : pin.version
-  const allowed = legalPin(pin) && !restriction(env, platform, arch) && available(login, target)
+  const target = !login && npm === 'published' && comparison <= 0 ? V : pin.version
+  const usable = version => legalPin(pin) && !restriction(env, platform, arch) && available(login, version)
+  const allowed = usable(target)
   // A local npm install can take a newer version even when the GitHub pin cannot.
   const eligible = allowed && comparison >= 0
   const base = routeOf({ npm, V, P: pin.version, atLoginUsable: login, eligible, npmJobUsable: allowed })
   const pinFallback = eligible ? { version: pin.version, tag: 'v' + pin.version, commit: pin.commit } : null
-  const laneRelease = lane && allowed ? lane : base === 'github' && pinLane ? pinLane : null
+  // Where the welcome would build the pinned release, it takes that release's package: never an
+  // older V the lane also lists. Elsewhere, V's own package, when the job may install V here.
+  const laneRelease = base === 'github' && pinLane ? pinLane
+    : lane && (target === V ? allowed : usable(V)) ? lane : null
   if (!laneRelease) return { route: base, fallback: pinFallback, login, laneRelease: null, laneFallback: null, eligible }
-  if (laneRelease === pinLane && pinLane.commit && pinLane.commit !== pin.commit) {
+  // Whether V is the pin or the route was to build it, the lane must name the pinned commit.
+  if (laneRelease.version === pin.version && laneRelease.commit !== pin.commit) {
     throw laneRefusal("Omni's release lane names another commit for " + pin.version + ' than this Automagik release pins.')
   }
   const fallback = { version: laneRelease.version, tag: 'v' + laneRelease.version, commit: laneRelease.commit, source: 'lane' }
@@ -416,7 +421,9 @@ async function probeNpm(version, fetch, env) {
 // `release`, V's package), 'unlisted' or 'unreachable', and `pinRelease` the pinned release's
 // package when the lane lists it. A lane that does not verify throws.
 async function probeRelease(version, fetch, env, lane, pin) {
-  const [npm, found, pinned] = await Promise.all([probeNpm(version, fetch, env), lane.find(version), lane.find(pin.version)])
+  const [npm, found, pinned] = await Promise.all([probeNpm(version, fetch, env), lane.find(version), lane.find(pin.version)].map(
+    // Only a lane that does not verify stops here; a read that could not finish did not answer.
+    promise => promise.catch((error) => { if (error?.lane === 'invalid') throw error; return { lane: 'unreachable' } })))
   return { ...npm, ...found, pinRelease: pinned.release ?? null }
 }
 
@@ -1061,7 +1068,9 @@ export function createOmniInstaller({
         } catch (error) {
           // Only a download that did not answer goes back to npm or the build. Bytes that do
           // not match the signed lane stop here.
-          if (!laneUnreachable(error) || signal.aborted || !prep.laneFallback) throw error
+          // So does one that reached the download deadline without a cancellation.
+          const stalled = download.aborted && !signal.aborted && error?.lane !== 'invalid'
+          if (!(laneUnreachable(error) || stalled) || signal.aborted || !prep.laneFallback) throw error
           appendLog(job, "Omni's release package could not be downloaded (" + diagnostic(error) + '), so Omni installs as before.')
           job.notice = laneNotice('unreachable')
           job.source = prep.laneFallback
@@ -1162,7 +1171,7 @@ export function createOmniInstaller({
     job = {
       id: randomUUID(), acknowledged: false, cancelRequested: false, source, reason: firstReason,
       npm: { version, latest: latest ?? null, exitCode: terminalFallback ? exitCode : null }, release, fellBack: false,
-      notice: source === 'lane' ? null : laneNotice(laneState === 'unlisted' && pinRelease ? 'listed' : laneState), phase: 'running',
+      notice: source === 'lane' ? null : laneNotice(laneState), phase: 'running',
       step: 'check', completed: new Set(), failedAt: null, log: Buffer.alloc(0), error: null, next: null, report: null,
       controller: new AbortController(),
     }

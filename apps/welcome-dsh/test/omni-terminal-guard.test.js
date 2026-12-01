@@ -953,6 +953,18 @@ test('the lane job says it installs from the signed release, with a notice when 
   assert.equal(output.error, refusal)
   assert.match(stripVTControlCharacters(output.data), /did not pass its check, so nothing was installed\.\r\n.*does not match its signature/)
   assert.deepEqual(h.events('next-write'), [])
+  // It starts no job, even one whose own read of the lane would find it unreachable.
+  assert.deepEqual(h.events('start'), [])
+  const i = fixture(t, {
+    check: () => ({ ok: false, reason: 'lane-invalid', version: V, message: refusal }),
+    job: { ...running, source: 'npm', notice: 'lane-unreachable' },
+  })
+  await i.open()
+  await i.write()
+  const stopped = await i.read()
+  assert.equal(stopped.state, 'failed')
+  assert.equal(stopped.error, refusal)
+  assert.deepEqual(i.events('start'), [])
 })
 
 test("an Omni plugin's command that runs the lane's package stays with Omni, unchecked", async t => {

@@ -230,3 +230,23 @@ test('end to end on a loopback mirror: real HTTP, a test key, the lane, then the
   files.clear()
   assert.equal((await createOmniLane({ env, keys: key.keys }).read()).state, 'unreachable')
 })
+
+test('one caller giving up never ends another caller\'s read of the lane', async (t) => {
+  const env = { AUTOMAGIK_HOME: scratch(t) }
+  const key = signer()
+  const files = laneFiles(key, manifest())
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const fetch = async (url) => {
+    await gate
+    return new Response(files[url])
+  }
+  const lane = createOmniLane({ fetch, env, keys: key.keys, retryMs: 0 })
+  const impatient = new AbortController()
+  const first = lane.find(version, impatient.signal)
+  const second = lane.find(version, AbortSignal.timeout(5000))
+  impatient.abort(new Error('gave up'))
+  await assert.rejects(first, /gave up/)
+  release()
+  assert.equal((await second).lane, 'listed')
+})

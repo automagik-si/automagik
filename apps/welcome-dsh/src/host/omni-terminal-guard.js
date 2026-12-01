@@ -390,6 +390,11 @@ export function createOmniTerminalGuard({
   async function driveJob(entry, payload, answer) {
     if (!canContinue(entry)) return
     try {
+      // A lane that did not verify starts no job: the job's own read of the lane, a moment
+      // later, could find it unreachable and install from npm.
+      if (payload.reason === 'lane-invalid') {
+        throw Object.assign(new Error(answer?.message || words(entry, 'lane-invalid')), { code: 'omni-ai/refused' })
+      }
       const previousId = installer.status()?.job?.id
       entry.starting = Promise.resolve(installer.start(payload))
       const started = await until(entry.signal, entry.starting)
