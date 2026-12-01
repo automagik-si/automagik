@@ -29,6 +29,7 @@ test('names are normalized, then checked', () => {
   assert.equal(normalizeName(' github-token '), 'GITHUB_TOKEN')
   assert.equal(normalizeName('$DSH_SECRET_demo_token'), 'DEMO_TOKEN')
   assert.equal(normalizeName('$env:DSH_SECRET_X1'), 'X1')
+  assert.equal(normalizeName('$env:DSH-SECRET-X'), 'X')
   assert.ok(SECRET_NAME.test('GITHUB_TOKEN'))
   for (const bad of ['', '1ABC', '_X', 'A'.repeat(65), 'A B', 'Ä']) assert.ok(!SECRET_NAME.test(bad), bad)
 })
@@ -566,23 +567,67 @@ test('a key\'s purpose can be changed or cleared on its own', async (t) => {
   assert.equal(saved.scope, 'all')
 })
 
-test('replacing a saved key named DSH_SECRET_... writes that key, never the key without the prefix', async t => {
+test('Add saves each spelling of the GitHub key to the same row', async t => {
   const bench = start()
   t.after(bench.stop)
-  const original = fresh(), prefixed = fresh(), replacement = fresh(), added = fresh()
-  assert.equal((await bench.call('secret-set', { name: 'X_KEY', value: original })).ok, true)
-  assert.equal((await bench.call('secret-set', { name: 'DSH-SECRET-X-KEY', value: prefixed })).ok, true)
-  assert.deepEqual((await bench.view()).secrets.map(row => row.name).sort(), ['DSH_SECRET_X_KEY', 'X_KEY'])
 
-  assert.equal((await bench.call('secret-set', { name: 'DSH_SECRET_X_KEY', value: replacement })).ok, true)
-  const replaced = storeRows(bench.home)
-  assert.equal(replaced.find(row => row.name === 'DSH_SECRET_X_KEY')?.value === replacement, true)
-  assert.equal(replaced.find(row => row.name === 'X_KEY')?.value === original, true)
+  for (const name of [
+    'DSH_SECRET_GITHUB', 'DSH-SECRET-GITHUB', 'DSH SECRET GITHUB',
+    '$DSH_SECRET_GITHUB', '$DSH-SECRET-GITHUB', '$env:DSH-SECRET-GITHUB',
+  ]) {
+    const value = fresh()
+    const saved = await bench.call('secret-set', { name, value })
+    assert.equal(saved.ok, true, name)
+    assert.equal(saved.value.name, 'GITHUB', name)
+    const rows = storeRows(bench.home)
+    assert.deepEqual(rows.map(row => row.name), ['GITHUB'], name)
+    assert.equal(rows[0].value === value, true, name)
+  }
+})
 
-  assert.equal((await bench.call('secret-set', { name: '$DSH_SECRET_NEW_KEY', value: added })).ok, true)
+test('Add saves a plain name with hyphens and spaces using underscores', async t => {
+  const bench = start()
+  t.after(bench.stop)
+
+  const saved = await bench.call('secret-set', { name: 'my-key name', value: fresh() })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.value.name, 'MY_KEY_NAME')
+  assert.deepEqual(storeRows(bench.home).map(row => row.name), ['MY_KEY_NAME'])
+})
+
+test('a saved prefixed key can be used, replaced, edited and deleted by its exact name', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const name = 'DSH_SECRET_GITHUB'
+  const original = fresh(), added = fresh(), replacement = fresh()
+  assert.equal((await bench.tool('request_secret', { name, purpose: 'Original purpose' }, 'b2')).concluded, true)
+  const [request] = (await bench.view()).secretRequests.b2
+  const filled = await bench.call('secret-set', { requestId: request.id, value: original })
+  assert.equal(filled.ok, true)
+  assert.equal(filled.value.name, name)
+
+  const separate = await bench.call('secret-set', { name: 'DSH-SECRET-GITHUB', value: added })
+  assert.equal(separate.ok, true)
+  assert.equal(separate.value.name, 'GITHUB')
+  assert.equal(await bench.receives('b2', name, original), true)
+
+  const replaced = await bench.call('secret-set', { name, value: replacement })
+  assert.equal(replaced.ok, true)
+  assert.equal(replaced.value.name, name)
+  assert.equal(await bench.receives('b2', name, replacement), true)
+
+  const edited = await bench.call('secret-update', { name, purpose: 'Edited purpose' })
+  assert.equal(edited.ok, true)
+  assert.equal(edited.value.name, name)
   const rows = storeRows(bench.home)
-  assert.equal(rows.find(row => row.name === 'NEW_KEY')?.value === added, true)
-  assert.equal(rows.some(row => row.name === 'DSH_SECRET_NEW_KEY'), false)
+  assert.equal(rows.find(row => row.name === name)?.purpose, 'Edited purpose')
+  assert.equal(rows.find(row => row.name === 'GITHUB')?.purpose, '')
+
+  assert.equal((await bench.call('secret-delete', { name })).ok, true)
+  assert.equal(await bench.receives('b2', name, undefined), true)
+  const remaining = storeRows(bench.home)
+  assert.deepEqual(remaining.map(row => row.name), ['GITHUB'])
+  assert.equal(remaining[0].value === added, true)
 })
 
 test('cards stay in a Bot\'s own chat; canceling tells the Bot', async (t) => {

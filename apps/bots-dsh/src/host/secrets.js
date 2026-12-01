@@ -251,7 +251,7 @@ function pickerField(selector) {
 }
 
 export function normalizeName(raw) {
-  return String(raw ?? '').trim().replace(/^\$(env:)?/i, '').replace(/^DSH_SECRET_/i, '').replace(/[\s-]+/g, '_').toUpperCase()
+  return String(raw ?? '').trim().replace(/[\s-]+/g, '_').replace(/^\$(env:)?/i, '').replace(/^DSH_SECRET_/i, '').toUpperCase()
 }
 
 // encodeURIComponent leaves ' as is, but new URL() turns it into %27 in a query, so the
