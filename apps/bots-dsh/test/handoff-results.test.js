@@ -11,7 +11,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
+import { until } from './until.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { RESUME_DELAY_MS } from '../src/host/resume.js'
 import { readSelfUpdate, stateWriteProof } from '../src/host/self-update.js'
 import { fixture as supervisorFixture, write as writeFixture } from './fixtures/supervisor.mjs'
 import { install as installHandoffs } from '../src/host/handoffs.js'
@@ -127,16 +129,28 @@ function bench(t) {
     for (const host of hosts.reverse()) await host.stop()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
-  return { home, start: async (team, history) => { const host = await startHost(home, team, history); hosts.push(host); return host } }
+  const start = async (team, history) => {
+    const host = await startHost(home, team, history)
+    hosts.push(host)
+    return host
+  }
+  const startRecovering = async (team, history) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const host = await start(team, history)
+    host.releaseRecovery = () => {
+      t.mock.timers.tick(RESUME_DELAY_MS)
+      t.mock.timers.reset()
+    }
+    return host
+  }
+  return { home, start, startRecovering }
 }
 
 const textBlock = content => [{ type: 'text', text: content }]
 const assistantText = text => ({ message: { content: textBlock(text) } })
 const textOf = content => content.map(block => block.text ?? '').join('\n')
 const callsOf = (agents, id) => agents.get(id)?.calls ?? []
-const settled = async (check) => {
-  for (let count = 0; count < 200 && !check(); count += 1) await delay(5)
-}
+const settled = check => until(check, { poll: () => delay(5) })
 
 // Each Session takes up the newest message it was sent as its next turn.
 function turnTaker(agents, emit) {
@@ -297,15 +311,18 @@ const strictSeed = () => ({ ...seed(), version: 4, stateActivations: ['w1-regist
 
 const readWorks = home => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).works
 const awaitRecovery = async host => {
-  const timer = AbortSignal.timeout(8_000)
-  // Keep the process alive across the plugin's unref'd startup timer.
-  const keepalive = setInterval(() => {}, 1000)
+  host.releaseRecovery()
+  const timeout = new AbortController()
   try {
-    await Promise.race([host.rt.resumesDone, new Promise((_, reject) => {
-      timer.addEventListener('abort', () => reject(timer.reason), { once: true })
-    })])
+    const result = await Promise.race([
+      host.rt.resumesDone,
+      delay(15_000, undefined, { signal: timeout.signal }).then(() => {
+        throw new Error('The startup recovery pass did not finish')
+      }),
+    ])
+    assert.equal(result.failed, undefined)
   } finally {
-    clearInterval(keepalive)
+    timeout.abort()
   }
 }
 const recoveredReply = async (host, from = 'c') => {
@@ -377,7 +394,7 @@ for (const version of [1, 4]) {
   test(`format ${version} restart recovers a handoff after its directory sync failed`, {
     skip: process.platform === 'win32',
   }, async (t) => {
-    const { home, start } = bench(t)
+    const { home, start, startRecovering } = bench(t)
     const { first, turns } = await prepareHandoff(start, version === 1 ? seed() : strictSeed())
     await worksIn(first)
     const open = fsp.open
@@ -409,14 +426,14 @@ for (const version of [1, 4]) {
     const [parent] = Object.values(readWorks(home))
     const [result] = parent.results
     assert.ok(parent.open.includes(result.id))
-    const reopened = await start()
+    const reopened = await startRecovering()
     const reply = await recoveredReply(reopened)
     assert.equal(reply.source.exchangeId, result.reply.exchangeId)
     assert.ok(textOf(reply.content).includes(LONG))
 
     // The recipient's durable log can be ahead of the team's acknowledgement.
     await reopened.stop()
-    const acknowledged = await start(undefined, { b: [{ seq: 1, type: 'user/message', data: reply }] })
+    const acknowledged = await startRecovering(undefined, { b: [{ seq: 1, type: 'user/message', data: reply }] })
     await awaitRecovery(acknowledged)
     assert.equal(callsOf(acknowledged.agents, 'b').length, 0)
     const [after] = Object.values(await worksIn(acknowledged))
@@ -442,7 +459,7 @@ function stateTempWrites(t, home, hook) {
 for (const version of [1, 4]) {
   const team = version === 1 ? seed : strictSeed
   test(`format ${version} recovers a handed-on result that a later prefs save publishes`, async t => {
-    const { home, start } = bench(t)
+    const { home, start, startRecovering } = bench(t)
     const { first, turns } = await prepareHandoff(start, team())
     await worksIn(first)
     let failures = 0
@@ -465,7 +482,7 @@ for (const version of [1, 4]) {
     // Exercise the fallback for a home whose inflight note and result file are unavailable.
     rmSync(join(home, 'inflight.json'), { force: true })
     rmSync(join(home, 'handoff-results', result.file))
-    const reopened = await start()
+    const reopened = await startRecovering()
     const reply = await recoveredReply(reopened)
     assert.equal(reply.source.exchangeId, result.reply.exchangeId)
     assert.match(textOf(reply.content), /the rest was not kept/)
@@ -501,7 +518,7 @@ for (const version of [1, 4]) {
   })
 
   test(`format ${version} recovers a handoff stopped at the state temp write`, async t => {
-    const { home, start } = bench(t)
+    const { home, start, startRecovering } = bench(t)
     const { first, turns } = await prepareHandoff(start, team())
     const works = await worksIn(first)
     const child = Object.entries(works).find(([, work]) => work.to === 'c')[0]
@@ -520,7 +537,7 @@ for (const version of [1, 4]) {
     await stopped
     restore()
     assert.equal(callsOf(first.agents, 'b').length, 1)
-    const reopened = await start()
+    const reopened = await startRecovering()
     const reply = await recoveredReply(reopened)
     assert.ok(textOf(reply.content).includes(LONG))
     assert.equal(readWorks(home)[child], undefined)
@@ -581,16 +598,8 @@ for (const version of [1, 4]) {
   })
 }
 
-test('an accepted unread handoff is returned in status and cannot be given up', async t => {
-  const { start } = bench(t)
-  const { first, result } = await handedOn({ start }, LONG, strictSeed())
-  assert.match(first.rt.statusOf('b'), /whose results came back/)
-  assert.equal((await first.call('abandon-work', { id: result.source.replyTo })).ok, false)
-  assert.equal(callsOf(first.agents, 'b').length, 2)
-})
-
 test('startup settles a stopped handoff note into its recipient group session', async t => {
-  const { home, start } = bench(t)
+  const { home, startRecovering } = bench(t)
   const team = strictSeed()
   team.rooms.r = { id: 'r', name: 'Ops', members: ['a', 'b'], mode: 'admin', admin: 'b', named: true,
     sessions: { b: 'gb' }, log: [], seq: 0, seen: {} }
@@ -601,7 +610,7 @@ test('startup settles a stopped handoff note into its recipient group session', 
   const args = { fromId: 'c', toId: 'b', sessionId: 'gb', text: 'group result', role: 'reply', exchangeId: 'reply',
     work: 'parent', replyTo: 'child', handoffReply: true, handoffAt: 2, handoffText: 'group result', handoffRoomId: 'r' }
   writeFileSync(join(home, 'inflight.json'), JSON.stringify({ turns: {}, queued: { gb: [{ args, at: 3 }] } }))
-  const host = await start(team)
+  const host = await startRecovering(team)
   await awaitRecovery(host)
   assert.equal(callsOf(host.agents, 'b').length, 0)
   const [[, reply]] = callsOf(host.agents, 'gb')
@@ -612,7 +621,7 @@ test('startup settles a stopped handoff note into its recipient group session', 
 })
 
 test('startup keeps the saved review receipt and recorded binding on a handoff reply', async t => {
-  const { home, start } = bench(t)
+  const { home, startRecovering } = bench(t)
   const team = strictSeed()
   team.works = {
     parent: { from: 'a', to: 'b', open: ['child'], results: [], at: 1 },
@@ -623,7 +632,7 @@ test('startup keeps the saved review receipt and recorded binding on a handoff r
     work: 'parent', replyTo: 'child', handoffReply: true, handoffAt: 2, handoffText: 'review result',
     reviewReceipt: 'receipt', reviewReply }
   writeFileSync(join(home, 'inflight.json'), JSON.stringify({ turns: {}, queued: { b: [{ args, at: 3 }] } }))
-  const host = await start(team)
+  const host = await startRecovering(team)
   const reply = await recoveredReply(host)
   assert.equal(reply.source.reviewReceipt, 'receipt')
   assert.deepEqual(host.rt.unreadReviewReplies('b')[0]?.reviewReply, reviewReply)
@@ -658,10 +667,13 @@ for (const version of [1, 4]) {
   })
 
   test(`format ${version} retains an accepted inbox reply on plugin reload without another send`, async t => {
-    const { start } = bench(t)
+    const { start, startRecovering } = bench(t)
     const { first, result } = await handedOn({ start }, LONG, team())
+    assert.match(first.rt.statusOf('b'), /whose results came back/)
+    assert.equal((await first.call('abandon-work', { id: result.source.replyTo })).ok, false)
+    assert.equal(callsOf(first.agents, 'b').length, 2)
     await first.stop()
-    const reopened = await start()
+    const reopened = await startRecovering()
     reopened.agentOf('b').inbox.nextTurn.push(result)
     await awaitRecovery(reopened)
     assert.match(reopened.rt.statusOf('b'), /whose results came back/)
@@ -673,7 +685,7 @@ for (const version of [1, 4]) {
 }
 
 test('a persistently refused reply-note write recovers from the confirmed team snapshot', async t => {
-  const { home, start } = bench(t)
+  const { home, start, startRecovering } = bench(t)
   const { first, turns } = await prepareHandoff(start, strictSeed())
   const write = fsp.writeFile
   let faults = 0
@@ -700,7 +712,7 @@ test('a persistently refused reply-note write recovers from the confirmed team s
     spy.mock.restore()
     syncBuiltinESMExports()
   }
-  const reopened = await start()
+  const reopened = await startRecovering()
   const replay = await recoveredReply(reopened)
   assert.ok(textOf(replay.content).includes(LONG))
   assert.equal(replay.source.exchangeId, Object.values(readWorks(home))[0].results[0].reply.exchangeId)
@@ -708,7 +720,7 @@ test('a persistently refused reply-note write recovers from the confirmed team s
 
 for (const allowsState of [true, false]) {
   test(`during a sidecar hold, ${allowsState ? 'the authorized team snapshot recovers the handoff' : 'a refused team write cannot confirm delivery'}`, async t => {
-    const { home, start } = bench(t)
+    const { home, start, startRecovering } = bench(t)
     const { first, turns } = await prepareHandoff(start, strictSeed())
     const { profileDir, store, env } = supervisorFixture(t)
     first.ctx.provided.set('profileContext', { dir: profileDir })
@@ -780,7 +792,7 @@ for (const allowsState of [true, false]) {
     assert.equal(verdict.current?.live?.sequence, 12)
     assert.equal(first.rt.statePath, join(home, 'state.json'))
     assert.equal(first.rt.stateWriteProof(), 'steady')
-    const reopened = await start()
+    const reopened = await startRecovering()
     reopened.ctx.provided.set('profileContext', { dir: profileDir })
     reopened.rt.stateWriteProof = stateWriteProof(reopened.rt, proofEnv)
     assert.equal(reopened.rt.stateWriteProof(), 'steady')
@@ -793,7 +805,7 @@ for (const allowsState of [true, false]) {
     assert.equal(reply.source.exchangeId, result.reply.exchangeId)
     assert.ok(textOf(reply.content).includes(LONG))
     await reopened.stop()
-    const acknowledged = await start(undefined, { b: [{ seq: 1, type: 'user/message', data: reply }] })
+    const acknowledged = await startRecovering(undefined, { b: [{ seq: 1, type: 'user/message', data: reply }] })
     await awaitRecovery(acknowledged)
     assert.equal(callsOf(acknowledged.agents, 'b').length, 0)
   })
@@ -826,7 +838,7 @@ test('a confirmed held handoff binds the reviewer verdict without updating the l
 })
 
 test('a failed-delivery notice keeps the original review exchange, receipt and recorded binding', async t => {
-  const { home, start } = bench(t)
+  const { home, start, startRecovering } = bench(t)
   const { first, turns } = await prepareHandoff(start, strictSeed())
   first.rt.designatedReplyRequest = () => ({})
   let original
@@ -866,7 +878,7 @@ test('a failed-delivery notice keeps the original review exchange, receipt and r
   await first.stop()
   // The state fallback must retain the same identity even without the note.
   rmSync(join(home, 'inflight.json'))
-  const reopened = await start()
+  const reopened = await startRecovering()
   const replay = await recoveredReply(reopened)
   assert.match(textOf(replay.content), /could not send its reply/)
   assert.equal(replay.source.exchangeId, original.exchangeId)
@@ -875,7 +887,7 @@ test('a failed-delivery notice keeps the original review exchange, receipt and r
 })
 
 test('handoff restart retains encrypted format 5 and its usable credential', async t => {
-  const { home, start } = bench(t)
+  const { home, start, startRecovering } = bench(t)
   const key = randomBytes(32)
   t.after(() => key.fill(0))
   const iv = randomBytes(12)
@@ -893,7 +905,7 @@ test('handoff restart retains encrypted format 5 and its usable credential', asy
     connectors: { service: { custom: { command: 'fixture-never-exec', env: { TOKEN: envelope } } } } }
   const { first } = await handedOn({ start }, LONG, team)
   await first.stop()
-  const reopened = await start()
+  const reopened = await startRecovering()
   assert.ok(textOf((await recoveredReply(reopened)).content).includes(LONG))
   await worksIn(reopened)
   const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
@@ -1023,9 +1035,8 @@ test('a subagent a Bot delegated to hands its result into the work the turn answ
   emit('b', 'tool/result', { callId: 'call1', message: { callId: 'call1', content: textBlock('started subagent sub1'), isError: false } })
   turns.end('b', 'subagent is on it')
   // The answer waits while the sub-work is out, like a handed-on request.
-  await delay(50)
-  assert.equal(callsOf(agents, 'a').length, 0)
   const works = await worksIn(first)
+  assert.equal(callsOf(agents, 'a').length, 0)
   const [work] = Object.values(works).filter(entry => entry.to === 'b')
   assert.deepEqual(work.open, ['r1'])
   // The child settles; its closing message is the sub-work's result. DSH opens
@@ -1160,7 +1171,8 @@ test('parallel delegations get each call\'s own description for its child', asyn
   emit('b', 'user/message', { content: textBlock('Background subagent sub2 finished.\nIts closing message:\na summary'), source: { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent sub2 finished.', senderSessionId: 'sub2' } })
   emit('b', 'assistant/message', assistantText('summary back, review still out'))
   emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  await delay(50)
+  const waiting = Object.values(await worksIn(first)).find(work => work.to === 'b')
+  assert.ok(waiting.held, 'the completed turn is held until the outstanding subagent finishes')
   assert.equal(callsOf(agents, 'a').length, 0)
   emitScoped('b', 'subagent/end', { runId: 'r1', provider: 'spawn', id: 'sub1', local: true, stopReason: 'completed', lastAssistantMessage: textBlock('three findings') })
   emit('b', 'turn/start', { turn: 3 })
@@ -1199,7 +1211,8 @@ test('a continued subagent hands up each run\'s own result', async (t) => {
   emit('b', 'assistant/message', assistantText('sent it the schedule too'))
   emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   // The answer still waits while the second run is out.
-  await delay(50)
+  const waiting = Object.values(await worksIn(first)).find(work => work.to === 'b')
+  assert.ok(waiting.held, 'the completed turn is held until the outstanding subagent finishes')
   assert.equal(callsOf(agents, 'a').length, 0)
   emitScoped('b', 'subagent/end', { runId: 'r2', provider: 'spawn', id: 'sub1', local: true, stopReason: 'completed', lastAssistantMessage: textBlock('SCHEDULE: Monday') })
   emit('b', 'turn/start', { turn: 3 })

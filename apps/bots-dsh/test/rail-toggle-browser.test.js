@@ -12,7 +12,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { build } from 'esbuild'
-import { browserGuard } from './browser-guard.js'
+import { sharedBrowserPage } from './browser-guard.js'
+
+const browserPage = sharedBrowserPage()
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai')
@@ -39,11 +41,8 @@ const SIZES = [{ width: 1440, height: 900 }, { width: 1360, height: 820 }, { wid
 const SHORT = { width: 1280, height: 560 }
 
 async function fixture(t, { width = 1440, height = 900, html = {}, theme = 'deepseek', dark = false } = {}) {
-  const guard = await browserGuard()
-  if (guard.skip) { t.skip(guard.skip); return null }
-  const browser = await guard.chromium.launch({ executablePath: guard.executablePath, headless: true })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width, height }, reducedMotion: html.reducedMotion ? 'reduce' : 'no-preference' })
+  const page = await browserPage(t, { viewport: { width, height }, reducedMotion: html.reducedMotion ? 'reduce' : 'no-preference' })
+  if (!page) return null
   page.setDefaultTimeout(6000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -115,10 +114,6 @@ const near = (a, b, label) => {
 const middle = box => box.left + box.width / 2
 const close = (a, b, label) => assert.ok(Math.abs(a - b) <= 0.5, `${label}: ${a} vs ${b}`)
 const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) }) }
-// A loop of many cases closes each case's browser as it ends: left open until the test ends, they
-// add up past a capped run's memory limit (scripts/capped-run).
-const done = page => page.context().browser().close()
-
 test('the toggle is centred under the tiles when open and in the card on the rail, at one height, under every footer entry', async (t) => {
   for (const size of SIZES) {
     for (const [theme, dark] of [['deepseek', false], ['deepseek', true], ['clay', false]]) {
@@ -175,7 +170,7 @@ test('the toggle is centred under the tiles when open and in the card on the rai
         // On the rail, the account and every other entry sit above it.
         for (const other of rail.above) assert.ok(other.bottom <= rail.box.top, `${label} rail: footer entry above the toggle`)
         assert.equal(rail.badge, true, `${label} rail: the toggle keeps its badge`)
-        await done(page)
+        await page.close()
       }
     }
   }
@@ -255,7 +250,7 @@ test('the rail centres the Account in the card, in the settings seat and in the 
       if (trigger) assert.ok(account.bottom <= trigger.top || trigger.bottom <= account.top, `${label}: the Account and the trigger do not overlap`)
       if (seat === 'footer seat, empty settings seat') assert.equal(at.settingsShown, false, `${label}: the empty settings seat takes no row`)
       bottoms[seat] = account.bottom
-      await done(page)
+      await page.close()
     }
     // An empty settings seat adds no row gap: the footer Account stands where the seated one does.
     close(bottoms['footer seat, empty settings seat'], bottoms['settings seat'], `extra ${extra}: the footer Account's bottom`)

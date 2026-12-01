@@ -354,6 +354,11 @@ test('the darwin top bar and header keep their drag regions and empty space', ()
   const emptyHeader = append(header, 'div', { class: 'empty-space' })
   assert.equal(appRegion(emptyTop), 'drag', 'empty space in the top row still drags')
   assert.equal(appRegion(emptyHeader), 'drag', 'empty space in the header still drags')
+  for (const wrapper of [emptyTop, emptyHeader]) {
+    const control = append(wrapper, 'button', { type: 'button' })
+    assert.equal(appRegion(control), 'no-drag', 'a nested control takes clicks')
+    assert.equal(appRegion(wrapper), 'drag', 'the bare wrapper around the control still drags')
+  }
 })
 
 test('every interactive sidebar top-bar item is no-drag on darwin', () => {

@@ -1246,7 +1246,7 @@ const fragment = (row, value) => {
   const shown = row.replaceAll('[redacted]', '')
   for (let at = 0; at + 3 <= value.length; at++) if (shown.includes(value.slice(at, at + 3))) return value.slice(at, at + 3)
 }
-const textRows = async f => { const rows = []; for (;;) { const row = await f.run.next(); if (row.kind === 'text') rows.push(row.text); else return rows } }
+const textRows = async run => { const rows = []; for (;;) { const row = await run.next(); if (row.kind === 'text') rows.push(row.text); else return rows } }
 const cutCases = () => SECRET_KINDS.flatMap(([whose, make]) => SECRET_LINES.map(([what, line]) => {
   const { value, credential } = make(), [sent, shown] = line(value)
   assert.equal(fragment(shown, value), undefined, 'the line around the secret holds none of it')
@@ -1262,7 +1262,7 @@ test('a secret cut between two frames reaches no row, wherever the cut is: query
       f.socket().event('message.delta', { text: sent.slice(0, cut), turn_id: `turn-cut-${cut}` })
       f.socket().event('message.delta', { text: sent.slice(cut), turn_id: `turn-cut-${cut}` })
       f.socket().event('message.complete', { response_reused: true, status: 'complete' })
-      const rows = await textRows(f)
+      const rows = await textRows(f.run)
       for (const row of rows) assert.equal(fragment(row, value), undefined, `${name}, cut at ${cut}: a row shows part of the secret`)
       assert.equal(rows.join(''), shown, `${name}, cut at ${cut}`)
     }
@@ -1270,40 +1270,49 @@ test('a secret cut between two frames reaches no row, wherever the cut is: query
     f.socket().event('message.start', { turn_id: 'turn-characters' })
     for (const character of sent) f.socket().event('message.delta', { text: character, turn_id: 'turn-characters' })
     f.socket().event('message.complete', { response_reused: true, status: 'complete' })
-    const rows = await textRows(f)
+    const rows = await textRows(f.run)
     for (const row of rows) assert.equal(fragment(row, value), undefined, `${name}, one character a frame`)
     assert.equal(rows.join(''), shown, `${name}, one character a frame`)
   }
 })
 
-test('the rest of a cut secret that arrives in the final text reaches no row either', async t => {
-  for (const { name, value, credential, sent, shown } of cutCases()) {
-    for (let cut = 0; cut <= sent.length; cut++) {
-      const f = fixture(t, { credential })
-      await f.wire.connect(); await f.run.submit('Sample')
-      f.socket().event('message.delta', { text: sent.slice(0, cut) })
-      f.socket().event('message.complete', { text: sent, status: 'complete' })
-      const rows = await textRows(f)
-      for (const row of rows) assert.equal(fragment(row, value), undefined, `${name}, cut at ${cut}: a row shows part of the secret`)
-      assert.equal(rows.join(''), shown, `${name}, cut at ${cut}`)
-      f.run.dispose()
+// Each cut gets a fresh chat consumer on the same connected wire. A new consumer
+// keeps the redactor's starting state identical at every cut.
+async function checkFinalTextCuts(t, check) {
+  for (const sample of cutCases()) {
+    const { wire, socket, run: fixtureRun } = fixture(t, { credential: sample.credential })
+    fixtureRun.quiet()
+    await wire.connect()
+    for (let cut = 0; cut <= sample.sent.length; cut++) {
+      const run = new RemoteChat(wire)
+      try {
+        await run.submit('Sample')
+        const connection = socket()
+        connection.event('message.delta', { text: sample.sent.slice(0, cut) })
+        await check({ ...sample, cut, socket: connection, run })
+      } finally {
+        run.quiet()
+      }
     }
   }
+}
+
+test('the rest of a cut secret that arrives in the final text reaches no row either', async t => {
+  await checkFinalTextCuts(t, async ({ name, value, sent, shown, cut, socket, run }) => {
+    socket.event('message.complete', { text: sent, status: 'complete' })
+    const rows = await textRows(run)
+    for (const row of rows) assert.equal(fragment(row, value), undefined, `${name}, cut at ${cut}: a row shows part of the secret`)
+    assert.equal(rows.join(''), shown, `${name}, cut at ${cut}`)
+  })
 })
 
 test('a final text that is not what was streamed starts again: nothing held of the stream is shown', async t => {
-  for (const { name, value, credential, sent } of cutCases()) {
-    for (let cut = 0; cut <= sent.length; cut++) {
-      const f = fixture(t, { credential })
-      await f.wire.connect(); await f.run.submit('Sample')
-      f.socket().event('message.delta', { text: sent.slice(0, cut) })
-      f.socket().event('message.complete', { text: 'Another answer.', status: 'complete' })
-      const rows = await textRows(f)
-      for (const row of rows) assert.equal(fragment(row, value), undefined, `${name}, cut at ${cut}: a row shows part of the secret`)
-      assert.equal(rows.at(-1), 'Another answer.', `${name}, cut at ${cut}`)
-      f.run.dispose()
-    }
-  }
+  await checkFinalTextCuts(t, async ({ name, value, cut, socket, run }) => {
+    socket.event('message.complete', { text: 'Another answer.', status: 'complete' })
+    const rows = await textRows(run)
+    for (const row of rows) assert.equal(fragment(row, value), undefined, `${name}, cut at ${cut}: a row shows part of the secret`)
+    assert.equal(rows.at(-1), 'Another answer.', `${name}, cut at ${cut}`)
+  })
 })
 
 test('a cut value ends with its turn: the text after it is whole', async t => {

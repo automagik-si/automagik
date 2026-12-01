@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { syncBuiltinESMExports } from 'node:module'
+import { registerHooks, syncBuiltinESMExports } from 'node:module'
 import { createConnection, createServer } from 'node:net'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
@@ -4277,14 +4277,33 @@ test('Snapshot E AE-4: link retarget after start refuses the observed pass', asy
   assert.equal(progress.runs[run].unverified, true)
 })
 
-test('Snapshot E AE-4: entry cap counts the root and links but excludes the root .git', t => {
+test('Snapshot E AE-4: entry cap counts the root and links but excludes the root .git', async t => {
+  // Load the production walker with only its private entry cap reduced for this test.
+  const url = new URL('../src/host/solver-progress.js', import.meta.url)
+  const source = readFileSync(url, 'utf8')
+  const entryLimit = /^const MAX_RESULT_ENTRIES = ([0-9_]+)$/m
+  assert.equal(source.match(entryLimit)?.[1].replaceAll('_', ''), '20000', 'the default cap counts 20,000 entries')
+  const cap = 50
+  url.search = '?snapshot-entry-cap-test'
+  const hooks = registerHooks({
+    load(specifier, context, nextLoad) {
+      if (specifier !== url.href) return nextLoad(specifier, context)
+      return { format: 'module', shortCircuit: true, source: source.replace(entryLimit, `const MAX_RESULT_ENTRIES = ${cap}`) }
+    },
+  })
+  let limitedSnapshot
+  try {
+    ({ resultSnapshot: limitedSnapshot } = await import(url.href))
+  } finally {
+    hooks.deregister()
+  }
   const folder = snapshotFixture(t)
   mkdirSync(join(folder, '.git'))
-  for (let i = 0; i < 19_998; i++) writeFileSync(join(folder, String(i)), '')
+  for (let i = 0; i < cap - 2; i++) writeFileSync(join(folder, String(i)), '')
   symlinkSync('missing', join(folder, 'last-link'))
-  assert.match(resultSnapshot(folder) ?? '', snapshotDigest)
+  assert.match(limitedSnapshot(folder) ?? '', snapshotDigest)
   writeFileSync(join(folder, 'over-cap'), '')
-  assert.equal(resultSnapshot(folder), undefined)
+  assert.equal(limitedSnapshot(folder), undefined)
 })
 
 test('Snapshot E P1: a plain Solver folder still records a verified pass', async t => {

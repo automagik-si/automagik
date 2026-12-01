@@ -76,7 +76,7 @@ async function start(home, logs, inspect) {
   const askApproval = sessionId => ctx.listeners.get('approval/request')[0]({ agent: { session: { id: sessionId } }, toolName: 'pwsh', reason: 'escalate sandbox' }, () => 'from-dsh')
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/omni-ui', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
   await tool('list_bots', {}, 'a')
-  const host = { ctx, agentOf, emit, tool, call, askApproval, stop: () => ctx.dispose() }
+  const host = { ctx, rt, agentOf, emit, tool, call, askApproval, stop: () => ctx.dispose() }
   started.set(home, [...(started.get(home) ?? []), host])
   return host
 }
@@ -219,7 +219,7 @@ test('when only Omni restarts, a turn still running or finished meanwhile is not
     const noted = inflight(home)
     return noted.b?.trigger?.exchangeId === 'x1' && noted.a === undefined
   })
-  await new Promise(resolve => setImmediate(resolve))
+  await second.rt.resumesDone
   assert.deepEqual([second.agentOf('a').calls.length, second.agentOf('b').calls.length], [0, 0])
 
   // Writer's turn stays noted, so a real restart still picks it up.
@@ -304,7 +304,7 @@ test('an answer a turn produced while Omni was not watching goes to the Bot that
   await second.stop()
   const third = await start(home, logs)
   t.mock.timers.tick(3000)
-  await new Promise(resolve => setImmediate(resolve))
+  await third.rt.resumesDone
   assert.deepEqual([third.agentOf('a').calls.length, third.agentOf('b').calls.length], [0, 0])
 })
 
@@ -338,7 +338,7 @@ test('a turn whose record cannot be read says the result is unknown, and is not 
   await second.stop()
   const third = await start(home, logs)
   t.mock.timers.tick(3000)
-  await new Promise(resolve => setImmediate(resolve))
+  await third.rt.resumesDone
   assert.deepEqual([third.agentOf('a').calls.length, third.agentOf('b').calls.length], [0, 0])
 })
 
@@ -513,7 +513,7 @@ test('a work that still waits for what it handed on holds its text, and is not s
   const second = await start(home, logs)
   second.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   t.mock.timers.tick(3000)
-  await new Promise(resolve => setImmediate(resolve))
+  await second.rt.resumesDone
   // The work waits for what Writer handed on: nothing is sent, and it stays open.
   assert.deepEqual([second.agentOf('a').calls.length, second.agentOf('b').calls.length], [0, 0])
   // What the turn said is held for it, until what it handed on comes back.
@@ -532,7 +532,7 @@ test('a finished turn leaves nothing to pick up', async (t) => {
   await first.stop()
   const second = await start(home)
   t.mock.timers.tick(3000)
-  await new Promise(resolve => setImmediate(resolve))
+  await second.rt.resumesDone
   assert.equal(second.agentOf('a').calls.length, 0)
 })
 
@@ -581,8 +581,7 @@ test('a restart heals the Tasks it cut off: each goes on once, finished and old 
     const again = await start(home)
     withLog(again, 'cut', [{ type: 'turn/end', time: Date.now(), data: { reason: { kind: 'aborted', reason: { kind: 'disposed' } } } }])
     t.mock.timers.tick(3000)
-    if (round === 2) await settle(() => again.agentOf('cut').calls.length === 1)
-    else for (let wait = 0; wait < 20; wait += 1) await new Promise(resolve => setImmediate(resolve))
+    await again.rt.resumesDone
     assert.equal(again.agentOf('cut').calls.length, round === 2 ? 1 : 0)
     assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).restartResumes.cut.count, 2)
     await again.stop()
@@ -981,16 +980,19 @@ test('new deliveries before recovery do not overwrite the saved queue', async (t
   const home = freshHome(t)
   const first = await start(home)
   await first.tool('message_bot', { to: 'Writer', message: 'Task before shutdown', when: 'queue' }, 'a')
+  await settle(() => notes(home).queued.b?.length === 1)
   await first.stop()
 
   const second = await start(home)
   await second.tool('message_bot', { to: 'Writer', message: 'Task before recovery', when: 'queue' }, 'a')
+  await settle(() => notes(home).queued.b?.length === 2)
   await second.stop()
   assert.equal(notes(home).queued.b.length, 2)
 
   const third = await start(home)
   t.mock.timers.tick(3000)
-  await settle(() => third.agentOf('b').calls.length === 2)
+  await third.rt.resumesDone
+  assert.equal(third.agentOf('b').calls.length, 2)
   assert.match(text(third.agentOf('b').calls[0]), /Task before shutdown$/)
   assert.match(text(third.agentOf('b').calls[1]), /Task before recovery$/)
 })
@@ -1080,12 +1082,11 @@ test('a resend whose first send never landed records the exchange once it arrive
 
   const second = await start(home)
   t.mock.timers.tick(3000)
-  await settle(() => second.agentOf('b').calls.length === 1)
+  await second.rt.resumesDone
   // The first send never reached the Session: the exchange shows once the resend lands.
+  assert.equal(second.agentOf('b').calls.length, 1)
   const [again] = second.agentOf('b').calls
-  const listed = async () => (await second.call('exchange', { a: 'a', b: 'b' })).value
-  for (let at = 0; at < 50 && (await listed()).length === 0; at += 1) await new Promise(resolve => setImmediate(resolve))
-  const [entry] = await listed()
+  const [entry] = (await second.call('exchange', { a: 'a', b: 'b' })).value
   assert.deepEqual([entry.id, entry.role, entry.from, entry.to], [again.source.exchangeId, 'request', 'a', 'b'])
 })
 
@@ -1254,14 +1255,17 @@ test('a no-reply turn cut by a restart goes on owing no reply', async (t) => {
 
   const second = await start(home)
   t.mock.timers.tick(3000)
-  await settle(() => second.agentOf('b').calls.length === 1)
+  await second.rt.resumesDone
+  assert.equal(second.agentOf('b').calls.length, 1)
   const resumed = second.agentOf('b').calls[0]
   assert.deepEqual([resumed.source.role, resumed.source.exchangeId, resumed.source.noReply, resumed.source.resumed], ['request', 'x3', true, true])
   assert.match(text(resumed), /^\[Message from Omni · no reply needed · DeepSeek Harness restarted while you were working on it\]/)
   run(second, 'b', 1, resumed)
+  await settle(() => inflight(home).b?.trigger?.exchangeId === 'x3')
+  const deliver = t.mock.method(second.rt, 'deliver')
   second.emit('b', 'assistant/message', { message: { content: [{ type: 'text', text: 'holding' }] } })
   second.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
-  await immediate()
-  await realDelay(30)
+  await settle(() => inflight(home).b === undefined)
+  assert.equal(deliver.mock.calls.some(({ arguments: [args] }) => args.toId === 'a'), false)
   assert.equal(second.agentOf('a').calls.length, 0)
 })
