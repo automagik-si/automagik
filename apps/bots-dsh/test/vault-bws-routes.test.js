@@ -26,7 +26,6 @@ const direct = { origin: 'http://localhost', host: 'localhost' }
 const secondConnection = "The first cut supports one vault connection. Remove the other vault's mappings first."
 const changedConnection = 'The vault connection changed. Check it and try again.'
 const couldNotSet = 'The Bitwarden Secrets Manager access token could not be set.'
-const finishSignout = 'Finish signing out in Settings before connecting again.'
 const stuckSignout = { label: provider, expect: null, pending: true, inspect: true }
 const completedSignout = { label: provider, expect: null, pending: false }
 
@@ -44,8 +43,9 @@ async function managedVault(ctx, keychain) {
 }
 
 async function team(t, { initial, keychain = memoryKeychain(), identity: sharedIdentity, validateSet = true,
-  timers, legacyService, hashicorpPicker, managed = false, signoutIntent } = {}) {
+  timers, legacyService, hashicorpPicker, managed = false, signoutIntent, onHome } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'vault-bws-host-'))
+  onHome?.(home)
   const journalPath = join(home, 'secret-store-pending.json')
   if (signoutIntent !== undefined) {
     writeFileSync(journalPath, JSON.stringify({ version: 1, rev: 1, entries: [], signout: { [provider]: signoutIntent } }), { mode: 0o600 })
@@ -209,14 +209,104 @@ test('startup clears an existing pending Secrets Manager sign-out without a syst
   assert.equal((await h.status()).state, 'unlocked')
 })
 
-test('a keychain lookup failure keeps Secrets Manager sign-out pending', async t => {
+test('a keychain that cannot be read leaves the Secrets Manager cleanup owed without blocking Connect', async t => {
   const keychain = createKeychain({ platform: 'linux', resolveHelper: () => ({ file: '/fixture/secret-tool', prefix: [] }),
     spawnChild: fakeSpawn(() => completed(2, '', 'Fixture keychain unavailable')) })
   const h = await team(t, { managed: true, keychain })
   assert.equal((await h.set()).ok, true)
   assert.equal((await h.signout()).error?.message, 'Signed out. Legacy cleanup will retry.')
-  assert.deepEqual(h.signoutEntry(), stuckSignout)
-  assert.equal((await h.set()).error?.message, finishSignout)
+  assert.deepEqual(h.signoutEntry(), { label: provider, expect: null, pending: false, owed: true })
+  assert.equal((await h.set()).ok, true)
+})
+
+function linuxLegacyKeychain(state) {
+  const keychain = createKeychain({ platform: 'linux',
+    resolveHelper: () => state.helper ? { file: '/fixture/secret-tool', prefix: [] } : undefined,
+    spawnChild: fakeSpawn(({ args }) => {
+      if (args.at(-1) !== state.item) return completed(2, '', 'Fixture keychain unavailable')
+      switch (args[0]) {
+        case 'lookup': return state.blob === undefined ? completed(1) : completed(0, state.blob)
+        case 'search': return completed(0, state.blob === undefined ? '' : '[/fixture/item]\n')
+        case 'clear':
+          if (state.refuseClear) return completed(1, '', 'Fixture keychain refused deletion')
+          state.blob = undefined
+          return completed()
+        default: return completed(2, '', 'Fixture keychain unavailable')
+      }
+    }),
+  })
+  return { keychain, onHome: home => { state.item = keychainIdentity({ get: () => ({ dir: home }) }).item(provider) } }
+}
+
+test('Secrets Manager signs out and connects again on Linux with a keychain that holds no legacy token', async t => {
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain({ helper: true }) })
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.signout()).ok, true)
+  assert.deepEqual(h.signoutEntry(), completedSignout)
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.status()).state, 'unlocked')
+})
+
+test('startup clears a stuck Secrets Manager sign-out when the keychain confirms no legacy token', async t => {
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain({ helper: true }), signoutIntent: stuckSignout })
+  assert.equal((await h.unlock()).ok, false)
+  assert.deepEqual(h.signoutEntry(), completedSignout)
+  assert.equal((await h.set()).ok, true)
+})
+
+test('a known legacy token stays owed until the keychain removes it', async t => {
+  const blob = Buffer.from(JSON.stringify({ v: 1, token: fakeToken(), server: 'us' })).toString('base64')
+  const expect = digest(blob)
+  const state = { helper: true, blob, refuseClear: true }
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain(state) })
+  assert.equal((await h.unlock()).ok, true)
+  assert.equal((await h.status()).state, 'unlocked')
+  assert.equal(state.blob === blob, true)
+
+  state.helper = false
+  assert.equal((await h.signout()).error?.message, 'Signed out. Legacy cleanup will retry.')
+  assert.deepEqual(h.signoutEntry(), { label: provider, expect, pending: false, owed: true })
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.status()).state, 'unlocked')
+
+  state.helper = true
+  state.refuseClear = false
+  assert.equal((await h.signout()).ok, true)
+  assert.deepEqual(h.signoutEntry(), { label: provider, expect, pending: false })
+  assert.equal(state.blob, undefined)
+})
+
+test('startup retries an owed legacy cleanup', async t => {
+  const blob = Buffer.from(JSON.stringify({ v: 1, token: fakeToken(), server: 'us' })).toString('base64')
+  const expect = digest(blob)
+  const settled = { label: provider, expect, pending: false }
+  const owed = { ...settled, owed: true }
+  await t.test('settles the owed entry when the helper can remove the token', async t => {
+    const state = { helper: true, blob }
+    const h = await team(t, { managed: true, ...linuxLegacyKeychain(state), signoutIntent: owed })
+    assert.equal((await h.unlock()).ok, false)
+    assert.deepEqual(h.signoutEntry(), settled)
+    assert.equal(state.blob, undefined)
+  })
+  await t.test('leaves cleanup owed and allows Connect when the helper is missing', async t => {
+    const pending = { label: provider, expect, pending: true }
+    const h = await team(t, { managed: true, ...linuxLegacyKeychain({ helper: false, blob }), signoutIntent: pending })
+    assert.equal((await h.unlock()).ok, false)
+    assert.deepEqual(h.signoutEntry(), owed)
+    assert.equal((await h.set()).ok, true)
+  })
+})
+
+test('a migrated legacy token removed at migration lets Secrets Manager sign out at once on Linux', async t => {
+  const blob = Buffer.from(JSON.stringify({ v: 1, token: fakeToken(), server: 'us' })).toString('base64')
+  const state = { helper: true, blob }
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain(state) })
+  assert.equal((await h.unlock()).ok, true)
+  assert.equal(state.blob, undefined)
+  assert.equal((await h.signout()).ok, true)
+  assert.deepEqual(h.signoutEntry(), { label: provider, expect: digest(blob), pending: false })
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.status()).state, 'unlocked')
 })
 
 test('Settings dispatches project picking and mappings, with canaries absent from responses, logs and read audit', async t => {

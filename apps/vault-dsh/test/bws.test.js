@@ -647,9 +647,32 @@ test('a legacy Secrets Manager token lookup failure stays a keychain error', asy
   assert.equal(keychain.available, true)
   assert.deepEqual(await service.legacyToken(target), failure)
   assert.deepEqual(await service.retireLegacyToken(target), failure)
-  assert.deepEqual(calls, ['lookup', 'lookup'])
+  assert.deepEqual(calls, ['lookup', 'lookup', 'lookup', 'lookup'])
   assert.equal(keychain.available, true)
 })
+
+for (const [name, searchOutput, expected] of [
+  ['a missing legacy Secrets Manager token on Linux is confirmed absent by the presence search', '', ok],
+  ['a listed but unreadable legacy item stays a keychain error', '[/fixture/item]\n', { ok: false, code: 'keychain' }],
+]) {
+  test(name, async t => {
+    const { apply } = await import('../index.js')
+    const { home } = profile(t)
+    const calls = []
+    const keychain = createKeychain({ platform: 'linux', resolveHelper: () => ({ file: '/fixture/secret-tool', prefix: [] }),
+      spawnChild: fakeSpawn(({ args }) => {
+        calls.push(args[0])
+        return args[0] === 'search' ? completed(0, searchOutput) : completed(1)
+      }) })
+    let service
+    apply({ get: () => ({ dir: home }), provide(_name, value) { service = value }, effect() {} }, {}, { keychain })
+    t.after(() => service.prepareQuit())
+    const target = { connection: 'Work' }
+    assert.deepEqual(await service.legacyToken(target), expected)
+    assert.deepEqual(await service.retireLegacyToken({ ...target, expect: 'ab'.repeat(32) }), expected)
+    assert.deepEqual(calls, ['lookup', 'lookup', 'search', 'lookup', 'lookup', 'search'])
+  })
+}
 
 test('the service exposes the real Secrets Manager activation across Set, Lock, Unlock and Clear', {
   skip: process.platform === 'win32',

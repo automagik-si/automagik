@@ -155,6 +155,14 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
       return adapter.prepareQuit?.() ?? adapter.retire()
     }
   } })
+  // Linux secret-tool exits 1 with no output both for a missing item and for one it could not read.
+  // Only the keychain's presence check can confirm that the item is absent.
+  const legacyLookup = async (item, signal) => {
+    const saved = await keychain.lookup(item, signal)
+    if (saved.ok) return saved
+    const existing = await keychain.present?.(item, signal)
+    return !signal?.aborted && existing?.ok === true && !existing.present ? { ok: true } : saved
+  }
   Object.defineProperties(service, {
     config: { value: config },
     bindBitwardenStorage: { value: storage => {
@@ -165,7 +173,7 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
     legacyToken: { value: async ({ connection, signal }) => {
       if (disposed) return { ok: false, code: 'keychain' }
       if (legacyIdentity === undefined || !keychain.available) return { ok: false, code: 'no-keychain' }
-      const saved = await keychain.lookup(legacyIdentity.item(connection), signal)
+      const saved = await legacyLookup(legacyIdentity.item(connection), signal)
       if (!saved.ok || saved.blob === undefined) return saved
       const credential = decodeLegacyToken(saved.blob)
       if (credential === undefined) return { ok: false, code: 'keychain' }
@@ -175,7 +183,7 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
       if (disposed) return { ok: false, code: 'keychain' }
       if (legacyIdentity === undefined || !keychain.available) return { ok: false, code: 'no-keychain' }
       const item = legacyIdentity.item(connection)
-      const saved = await keychain.lookup(item, signal)
+      const saved = await legacyLookup(item, signal)
       if (!saved.ok || saved.blob === undefined) return saved
       const current = createHash('sha256').update(saved.blob).digest('hex')
       if (expect !== current) return { ok: true, changed: true }

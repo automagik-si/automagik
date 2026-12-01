@@ -2673,19 +2673,24 @@ export function install(rt) {
 
   async function finishManagerSignout(service, base, check) {
     const intent = base.journal.signout?.[secretsManager]
-    if (!intent?.pending) return base
-    const next = await storage.writeConnection(base, secretsManager, undefined, check)
-    if (intent.inspect === true) {
+    const owed = intent?.pending === false && intent.owed === true
+    if (!intent?.pending && !owed) return base
+    // An owed entry already removed its connection; a token connected since then must survive the retry.
+    const next = intent.pending ? await storage.writeConnection(base, secretsManager, undefined, check) : base
+    const write = entry => storage.writeJournal(next, { ...next.journal, rev: next.journal.rev + 1,
+      signout: { ...next.journal.signout, [secretsManager]: entry } }, check)
+    const unsettled = () => owed ? next : write({ label: intent.label, expect: intent.expect, pending: false, owed: true })
+    if (intent.inspect === true || (owed && intent.expect === null)) {
       const inspected = await service.legacyToken?.({ connection: intent.label })
-      if (!inspected?.ok && inspected?.code !== 'no-keychain') return next
+      if (!inspected?.ok && inspected?.code !== 'no-keychain') return unsettled()
       // Leave any token first seen after sign-out untouched. The completed
       // intent also suppresses migration on subsequent starts.
     }
+    // A known token is settled when the keychain deletes it, confirms its absence, or reports a replacement.
     const retired = intent.expect === null ? { ok: true }
       : await service.retireLegacyToken?.({ connection: intent.label, expect: intent.expect })
-    if (!retired?.ok && retired?.code !== 'no-keychain') return next
-    return storage.writeJournal(next, { ...next.journal, rev: next.journal.rev + 1,
-      signout: { ...next.journal.signout, [secretsManager]: { label: intent.label, expect: intent.expect, pending: false } } }, check)
+    if (!retired?.ok) return unsettled()
+    return write({ label: intent.label, expect: intent.expect, pending: false })
   }
 
   function queueProviderMaintenance(service) {
@@ -2697,12 +2702,17 @@ export function install(rt) {
       await loadSecrets()
       requireVault(attachment)
       if (!storeState?.valid || !rt.holdsLock() || rt.readOnly() !== undefined) return
-      const base = storeState
+      let base = storeState
       if (base.journal.signout?.[secretsManager]?.pending) {
         // A credential attempt queued behind cleanup must not cancel it.
         await finishManagerSignout(service, base, managerFence(service))
         refreshSecrets(true)
         return
+      }
+      if (base.journal.signout?.[secretsManager]?.owed === true) {
+        const next = await finishManagerSignout(service, base, managerFence(service))
+        if (next !== base) refreshSecrets(true)
+        base = next
       }
       const signal = managerEntry.signal
       const check = managerFence(service, signal)
@@ -2867,19 +2877,26 @@ export function install(rt) {
           const check = managerFence(service, signal)
           await service.lock({ provider })
           storage.check(base, check)
-          if (!base.journal.signout?.[secretsManager]?.pending) {
+          const prior = base.journal.signout?.[secretsManager]
+          let intent
+          if (prior?.owed === true) {
+            intent = { label: prior.label, expect: prior.expect, pending: true, ...(prior.expect === null ? { inspect: true } : {}) }
+          } else if (!prior?.pending) {
             const record = storage.trusted(base) ? await storage.connection(base, secretsManager, check) : undefined
             const connection = record?.value.migrated?.connection ?? managerLabel()
             const legacy = record?.value.migrated ?? await service.legacyToken?.({ connection, signal })
             const inspect = legacy?.code !== 'no-keychain' && legacy?.ok !== true && legacy?.expect === undefined
-            const intent = { label: connection, expect: legacy?.expect ?? null, pending: true, ...(inspect ? { inspect: true } : {}) }
+            intent = { label: connection, expect: legacy?.expect ?? null, pending: true, ...(inspect ? { inspect: true } : {}) }
+          }
+          if (intent !== undefined) {
             base = await storage.writeJournal(base, { ...base.journal, rev: base.journal.rev + 1,
               signout: { ...base.journal.signout, [secretsManager]: intent } }, check)
           }
           const next = await finishManagerSignout(service, base, check)
           managerRevision = randomUUID()
           refreshSecrets(true)
-          if (next.journal.signout[secretsManager].pending) throw refusal('Signed out. Legacy cleanup will retry.')
+          const signedOut = next.journal.signout[secretsManager]
+          if (signedOut.pending || signedOut.owed === true) throw refusal('Signed out. Legacy cleanup will retry.')
           return true
         })
       }

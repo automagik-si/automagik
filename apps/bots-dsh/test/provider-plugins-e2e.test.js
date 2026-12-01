@@ -527,7 +527,7 @@ for (const { provider, unverifiedSignout = false } of [
         assert.equal(cancelledLogin, true)
         assert.equal((await call(endpoint, { ...answer, code: '123456' })).ok, false)
       })
-    } else await t.test('failed legacy lookup keeps sign-out pending and suppresses an unreviewed replacement', async () => {
+    } else await t.test('failed legacy lookup leaves cleanup owed and preserves an unreviewed replacement', async () => {
       inspectionFailed = true
       const legacy = { v: 1, token: fakeToken(), server: 'us' }
       const blob = Buffer.from(JSON.stringify(legacy)).toString('base64')
@@ -538,7 +538,9 @@ for (const { provider, unverifiedSignout = false } of [
       }
       assert.equal((await signout()).ok, false)
       assert.equal((await call('vault-unlock', { provider })).ok, false)
-      assert.equal(JSON.parse(readFileSync(join(home, 'secret-store-pending.json'), 'utf8')).signout[provider].pending, true)
+      const owed = JSON.parse(readFileSync(join(home, 'secret-store-pending.json'), 'utf8')).signout[provider]
+      assert.equal(owed.pending, false)
+      assert.equal(owed.owed, true)
       inspectionFailed = false
       assert.equal((await signout()).ok, true)
       const state = JSON.parse(readFileSync(join(home, 'secret-store-pending.json'), 'utf8'))
