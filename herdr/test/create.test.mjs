@@ -1766,7 +1766,7 @@ for (const machine of [null, "vm"]) for (const choice of ["menu-restart-helpers"
     assert.equal(args().length, 2, "one initial refusal and only one retry");
     const last = args().at(-1);
     assert.match(last, /--agent codex/);
-    assert.equal(last.includes("--force"), choice === "menu-end-helpers-restart", last);
+    assert.equal(last.includes("--force"), Boolean(machine) || choice === "menu-end-helpers-restart", last);
     assert.match(last, /--fresh/);
     assert.equal(last.includes("--tree"), choice === "menu-restart-helpers");
     assert.equal(last.includes("--machine vm"), Boolean(machine));
@@ -1775,6 +1775,22 @@ for (const machine of [null, "vm"]) for (const choice of ["menu-restart-helpers"
     assert.deepEqual(state.closed, ["o9"]);
   });
 }
+
+test("menu Restart with its helpers for a linked bot sends both --tree and --force to the CLI", async (t) => {
+  seed([MAIN, OMP]);
+  const args = fakeCli({ refused: "helpers", terminal: "vm/t8" }, 1);
+  state.timeoutProbe = "honours";
+  t.after(() => { delete state.timeoutProbe; });
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t8", terminal: "vm/t8" });
+  draw();
+  await click("menu-restart");
+  draw();
+  fakeCli({ terminal: "vm/t100", replaced: "vm/t8" });
+  await click("menu-restart-helpers");
+  const target = `restart ${OMP.id} --project ${project} --machine vm`;
+  assert.deepEqual(args(), [`${target} --json`, `${target} --force --tree --json`]);
+  assert.deepEqual(state.closed, ["o9"]);
+});
 
 test("a repeated Restart anyway click does not read a cleared retry choice", async () => {
   seed([MAIN, OMP]);

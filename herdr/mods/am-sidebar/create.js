@@ -589,7 +589,7 @@ export class BotForm {
         if (r.forceable && !force) choices.push(retry("menu-restart-force", "Restart anyway (ends what it is doing)", { force: true }));
         if (r.freshable && !fresh) choices.push(retry("menu-restart-fresh", "Restart with a new conversation", { fresh: true }));
         if (r.helpers) choices.push(
-          retry("menu-restart-helpers", "Restart with its helpers", { tree: true, force: false }),
+          retry("menu-restart-helpers", "Restart with its helpers", { tree: true, force: Boolean(project.machine) }),
           retry("menu-end-helpers-restart", "End helpers and restart", { tree: false, force: true }));
         if (r.configure) choices.push({ id: "bot-configure-recovery", label: "Configure…", act: () => this.edit(project, bot) });
         if (r.running) choices.push({ id: "bot-open-recovery", label: "Open pane", act: () => {
