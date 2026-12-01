@@ -2033,6 +2033,11 @@ jobs:
           bun install --frozen-lockfile
           [ -d dev/harness/node_modules ] || bun run harness
 
+      - name: pnpm for the Bot team's provider cards test
+        # provider-plugin-cards-e2e.test.js installs packed plugins offline through dsh plugin.
+        if: matrix.app == 'bots-dsh'
+        run: npm install --global --no-fund --no-audit pnpm@10.34.6
+
       - name: ACP plugin dependencies for the role identity test
         # role-runtime.test.js drives acp-dsh's adapter with the Bot team's identity reader.
         if: matrix.app == 'bots-dsh'
