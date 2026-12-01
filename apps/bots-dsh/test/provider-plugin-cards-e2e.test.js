@@ -562,7 +562,7 @@ test('shipped Bitwarden Settings imports after email, new-device and EU login an
   })
 })
 
-test("shipped Secrets Manager Settings lists every project's keys and switches one on and off", async t => {
+test("shipped Secrets Manager Settings lists every project's keys, and an imported key leaves the list until its copy is removed", async t => {
   const h = await setup(t)
   await h.set(vault, true)
   await h.set(bws, true)
@@ -582,17 +582,11 @@ test("shipped Secrets Manager Settings lists every project's keys and switches o
   }
   const writeDescription = (name, purpose) => {
     description(name).props.onChange({ target: { value: purpose } })
-    return description(name).props.onBlur()
   }
   const saved = async name => (await copied.call('state')).secrets.find(secret => secret.name === name)
   const sources = async () => (await copied.call('state')).secretSources.store.sources
-  const turnOff = async name => {
-    toggle(name).props.onClick()
-    assert.equal(toggle(name).props['aria-checked'], true)
-    const remove = page.find(node => node.props.role === 'group' && node.props['aria-label'] === name)
-    await visit(remove, node => node.type === 'button' && text(node) === 'Delete')[0].props.onClick()
-    assert.equal(toggle(name).props['aria-checked'], false)
-  }
+  const order = () => visit(page.render(), node => node.props.role === 'heading'
+    || node.props.role === 'status' && text(node) === 'No items').map(text)
 
   page.button(entry).props.onClick()
   page.input('Bitwarden Secrets Manager access token').props.ref.current.value = fakeToken()
@@ -608,41 +602,62 @@ test("shipped Secrets Manager Settings lists every project's keys and switches o
   rename('BETA_KEY', 'renamed')
   await writeDescription('RENAMED', 'Fixture purpose')
   await toggle('RENAMED').props.onClick()
-  await until(() => toggle('RENAMED')?.props['aria-checked'], 'the renamed key did not switch on')
+  await until(() => toggle('RENAMED') === undefined && switches().length === 202, 'the imported key did not leave the import list')
   assert.equal(copied.rt.secretValue('RENAMED'), h.bwsKeys.find(key => key.key === 'beta key').value)
   const first = await saved('RENAMED')
   assert.equal(first.purpose, 'Fixture purpose')
   assert.ok(first.importedFrom)
+  assert.ok(page.find(node => node.type === 'code' && text(node) === 'RENAMED'), 'the copy is in the Secrets list')
 
   page = await copied.page()
   page.button(entry).props.onClick()
-  await until(() => toggle('RENAMED')?.props['aria-checked'], 'the listing did not match the copy to its Bitwarden item')
-  await writeDescription('RENAMED', 'Changed')
-  assert.equal((await saved('RENAMED')).purpose, 'Changed')
-  await turnOff('RENAMED')
+  await until(() => switches().length === 202, 'the listing did not hide the copied key')
+  assert.deepEqual(order(), ['Alpha', 'Beta', 'No items', 'Gamma'])
+  assert.equal(toggle('RENAMED'), undefined)
+  assert.equal(toggle('BETA_KEY'), undefined)
+  page.find(node => node.type === 'button' && node.props['aria-expanded'] !== undefined && text(node).includes('RENAMED')).props.onClick()
+  page.button('Delete').props.onClick()
+  await page.button('Delete').props.onClick()
+  await until(() => toggle('BETA_KEY')?.props['aria-checked'] === false, 'the key did not come back after its copy was removed')
   assert.equal(copied.rt.secretValue('RENAMED'), undefined)
-  assert.deepEqual(await sources(), [])
-  await until(() => switches().length === 203, 'Settings did not finish listing the remaining projects')
+  assert.equal(switches().length, 203)
+  assert.deepEqual(order(), ['Alpha', 'Beta', 'Gamma'])
 
   await toggle('COPIED_KEY').props.onClick()
   await toggle(fallback).props.onClick()
-  assert.equal(toggle('COPIED_KEY').props['aria-checked'], true)
-  assert.equal(toggle(fallback).props['aria-checked'], true)
-  await turnOff('COPIED_KEY')
-  assert.equal(copied.rt.secretValue('COPIED_KEY'), undefined)
-  assert.equal((await sources())[0].count, 1)
+  await until(() => toggle('COPIED_KEY') === undefined && toggle(fallback) === undefined, 'the imported keys did not leave the list')
+  assert.equal(copied.rt.secretValue('COPIED_KEY'), h.bwsKeys.find(key => key.key === 'copied-key').value)
+  assert.equal((await sources()).find(source => source.provider === 'bitwarden-secrets').count, 2)
 
   const state = await copied.call('state')
   const { teamTag, storeId, storeRev } = state.secretSources.store
   await copied.call('secret-set', { store: { teamTag, storeId, storeRev }, name: 'TAKEN', value: randomBytes(24).toString('hex') })
   page = await copied.page()
   page.button(entry).props.onClick()
-  await until(() => toggle('COPIED_KEY') !== undefined, 'Settings did not reload the key after saving a typed secret')
+  await until(() => toggle('BETA_KEY') !== undefined, 'Settings did not reload the key after saving a typed secret')
   copied.remember()
-  rename('COPIED_KEY', 'taken')
+  rename('BETA_KEY', 'taken')
   await toggle('TAKEN').props.onClick()
   assert.match(text(page.find(node => node.props.role === 'alert')), /Choose a name that is not already saved\./)
   assert.ok(copied.intact())
+
+  // A copy whose name begins with DSH_SECRET_ is edited and deleted under its own name, never as the typed TAKEN.
+  const typed = copied.rt.secretValue('TAKEN')
+  rename('TAKEN', 'dsh_secret_taken')
+  await toggle('DSH_SECRET_TAKEN').props.onClick()
+  await until(() => toggle('DSH_SECRET_TAKEN') === undefined, 'the prefixed copy did not leave the list')
+  page.button('Hide').props.onClick()
+  page.find(node => node.type === 'button' && node.props['aria-expanded'] !== undefined && text(node).includes('DSH_SECRET_TAKEN')).props.onClick()
+  const open = () => page.find(node => node.props['data-open'] === '')
+  const buttonInOpen = label => visit(open(), node => node.type === 'button' && text(node) === label)[0]
+  visit(open(), node => node.props['aria-label'] === 'What it is for')[0].props.onChange({ target: { value: 'Prefixed purpose' } })
+  await buttonInOpen('Save').props.onClick()
+  assert.equal((await saved('DSH_SECRET_TAKEN')).purpose, 'Prefixed purpose')
+  assert.equal((await saved('TAKEN')).purpose, '')
+  buttonInOpen('Delete').props.onClick()
+  await buttonInOpen('Delete').props.onClick()
+  assert.equal(copied.rt.secretValue('DSH_SECRET_TAKEN'), undefined)
+  assert.equal(copied.rt.secretValue('TAKEN'), typed)
   assert.equal(copied.responses.some(response => h.bwsKeys.some(key => response?.includes(key.value))), false)
 })
 

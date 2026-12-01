@@ -96,6 +96,12 @@ const secretsManagerReasons = new Map([
   ['version', 'Install Bitwarden Secrets Manager CLI 2.x.'],
 ])
 const managerCredentialReason = code => code === 'auth' || code === 'no-project' ? secretsManagerReasons.get(code) : undefined
+// A Secrets Manager connection is 'bws:<server origin>#<organisation>#<token id>' (vault-dsh src/bws/adapter.js
+// activateMemory). Copies belong to the server and organisation, so a replaced token keeps the copies made before it.
+const managerAccount = connection => typeof connection === 'string'
+  ? /^(bws:[^#]+#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})#[0-9a-f]{16}$/.exec(connection)?.[1] : undefined
+const sameManagerAccount = (a, b) => typeof a === 'string'
+  && (a === b || managerAccount(a) !== undefined && managerAccount(a) === managerAccount(b))
 const secretsManagerFailureCodes = new Set([...secretsManagerReasons.keys(), 'keychain-uncertain', 'locked', 'refused', 'set', 'unavailable'])
 const validReference = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const vaultProviders = ['bitwarden', 'onepassword', hashicorp, GNOME_PROVIDER_ID, protonPass, secretsManager, macosKeychain, windowsCredential]
@@ -978,6 +984,19 @@ export function install(rt) {
     }
   }
   const hasStored = name => secrets.has(name) || Object.hasOwn(storeState?.doc?.items ?? {}, name) || legacyInventory?.rows.has(name) === true
+  // A saved name is taken as it is: an imported copy can keep a name normalizeName would change (DSH_SECRET_TOKEN).
+  const savedName = raw => typeof raw === 'string' && (hasStored(raw) || legacyConflict.has(raw)) ? raw : normalizeName(raw)
+  // Item id (lower case) -> sorted saved names of its Secrets Manager copies for this server and organisation.
+  const managerCopies = (doc, connection) => {
+    const copies = new Map()
+    for (const [name, row] of Object.entries(doc?.items ?? {})) {
+      const source = Object.hasOwn(doc.sources ?? {}, row?.source) ? doc.sources[row.source] : undefined
+      if (source?.provider !== secretsManager || typeof row.item !== 'string' || !sameManagerAccount(source.connection, connection)) continue
+      const id = row.item.toLowerCase()
+      copies.set(id, [...(copies.get(id) ?? []), name].sort())
+    }
+    return copies
+  }
   function advanceCredentialGeneration() {
     const previous = credentialGeneration
     credentialGeneration = new AbortController()
@@ -1721,7 +1740,7 @@ export function install(rt) {
       return true
     },
     async 'secret-update'(body, base, person) {
-      const name = normalizeName(body.name)
+      const name = savedName(body.name)
       const unavailableReason = sourceReason(name)
       if (unavailableReason !== undefined) throw refusal(unavailableReason)
       const entry = base.doc?.items[name]
@@ -1748,7 +1767,7 @@ export function install(rt) {
       return secretView(secret)
     },
     async 'secret-delete'(body, base) {
-      const name = normalizeName(body.name)
+      const name = savedName(body.name)
       if (!hasStored(name) && !legacyConflict.has(name)) throw refusal('No such key')
       await removeRows(base, new Set([name]))
       return true
@@ -2160,6 +2179,9 @@ export function install(rt) {
       if (!managedProviders.has(source.provider)) throw refusal('Choose a provider to import from.')
       checkAccount(source)
       const sourceId = copySourceId(source)
+      // One copy per Secrets Manager item: a copy made under an earlier token of the same server and organisation
+      // counts, whatever name is asked. The list hides copied keys, so this refuses only a list that is out of date.
+      const copiedItems = source.provider === secretsManager ? new Set(managerCopies(base.doc, source.connection).keys()) : undefined
       const names = new Set()
       const refs = body.items.map(item => {
         const name = exactName(item?.name)
@@ -2167,6 +2189,11 @@ export function install(rt) {
           throw refusal('Choose a name that is not already saved.')
         }
         names.add(name)
+        if (copiedItems !== undefined) {
+          const id = typeof item?.item === 'string' ? item.item.toLowerCase() : ''
+          if (copiedItems.has(id)) throw secretsChanged()
+          copiedItems.add(id)
+        }
         return { name, ref: { ...source, item: item.item, field: item.field }, scope: managed ? [] : cleanScope(item.scope ?? []), purpose: purposeOf(item.purpose) }
       })
       return { base, vault, refs, check: () => { check(); checkAccount(source) }, sourceId, source }
@@ -2762,20 +2789,14 @@ export function install(rt) {
       const reason = provider === secretsManager && !result?.ok ? managerCredentialReason(result?.code) : undefined
       if (reason !== undefined) throw refusal(reason)
       if (!result?.ok || !sameProviderProof(proof, service.connectionOf(provider))) throw refusal(vaultLocked)
-      const copies = new Map()
-      if (provider === secretsManager) {
-        const sourceId = copySourceId({ provider, connection: proof.identity })
-        for (const [name, row] of Object.entries(storeState?.doc?.items ?? {})) {
-          if (row?.source === sourceId && typeof row.item === 'string') copies.set(row.item.toLowerCase(), name)
-        }
-      }
+      const copies = provider === secretsManager ? managerCopies(storeState?.doc, proof.identity) : new Map()
       const items = []
       for (const item of result.items ?? []) {
         if (!VAULT_ITEM_ID.test(item?.id) || typeof item.name !== 'string' || !Array.isArray(item.fields)) continue
         const fields = provider === secretsManager ? item.fields.filter(row => row?.id === 'value').slice(0, 1)
           .map(() => ({ selector: 'value', label: 'Value' })) : item.fields.map(pickerField).filter(Boolean)
-        const copy = copies.get(item.id.toLowerCase())
-        if (fields.length) items.push({ id: item.id, name: item.name, fields, ...(copy === undefined ? {} : { copy }) })
+        const copied = copies.get(item.id.toLowerCase())
+        if (fields.length) items.push({ id: item.id, name: item.name, fields, ...(copied === undefined ? {} : { copies: copied }) })
       }
       return { ...proof, ...(Array.isArray(result.projects) ? { projects: result.projects } : {}), items,
         ...(provider === secretsManager && Number.isInteger(result.more) && result.more > 0 ? { more: result.more } : {}) }

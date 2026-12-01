@@ -10355,22 +10355,29 @@ var changedVaultProvider = "The provider changed. Open Import again.";
 var sameVaultProof = (answer, status) => answer?.identity !== void 0 && answer.identity === status.identity && answer.registration === status.registration && answer.generation === status.generation;
 var suggestedVaultName = (name) => name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^[^A-Z]+/, "").slice(0, 64);
 var sortVaultNames = (a, b) => a.name.localeCompare(b.name);
-function ManagerKeyRow({ item, suggested, copy: copy2, busy, active: active2, blocked, Switch: Switch2, onImport, onRemove, onUpdate, onDismiss }) {
+var managerCredentialTexts = ["Wrong token or region.", "This token sees no project."];
+var managerCredentialText = (error) => managerCredentialTexts.map(hostText).find((text2) => text2 === error?.message);
+function ownCopies(previous, id, names) {
+  const next = /* @__PURE__ */ new Map();
+  for (const [other, owned] of previous) {
+    const kept = other === id ? [] : owned.filter((name) => !names.includes(name));
+    if (kept.length > 0) next.set(other, kept);
+  }
+  if (names.length > 0) next.set(id, names);
+  return next;
+}
+function ManagerKeyRow({ item, suggested, busy, active: active2, blocked, Switch: Switch2, onImport, onDismiss }) {
   const [name, setName] = (0, import_react11.useState)(suggested);
   const nameRef = (0, import_react11.useRef)(name);
   const [draft, setDraft] = (0, import_react11.useState)(null);
   const draftRef = (0, import_react11.useRef)(null);
   const [purpose, setPurpose] = (0, import_react11.useState)(null);
   const purposeRef = (0, import_react11.useRef)(null);
-  const [confirm, setConfirm] = (0, import_react11.useState)(null);
   const [error, setError] = (0, import_react11.useState)(null);
-  const on = copy2 !== void 0;
-  const shown2 = copy2?.name ?? name;
-  const savedPurpose = copy2?.purpose ?? "";
-  const invalid = !on && !managerKeyName.test(name);
+  const invalid = !managerKeyName.test(name);
   const disabled = busy || blocked;
-  const canRename = !on && !busy;
-  const renameLabel = t("Rename {name}", { name: shown2 });
+  const canRename = !busy;
+  const renameLabel = t("Rename {name}", { name });
   const clearError = () => {
     setError(null);
     onDismiss(item.id);
@@ -10395,19 +10402,6 @@ function ManagerKeyRow({ item, suggested, copy: copy2, busy, active: active2, bl
     purposeRef.current = null;
     setPurpose(null);
   };
-  const savePurpose = () => {
-    if (!on || disabled || purposeRef.current === null) return;
-    const next = purposeRef.current.trim();
-    purposeRef.current = null;
-    if (next === savedPurpose) {
-      setPurpose(null);
-      return;
-    }
-    return onUpdate(item.id, shown2, next, (message) => {
-      setError(message);
-      resetPurpose();
-    });
-  };
   const editKeys = (event, save, revert) => {
     if (event.key === "Escape") {
       event.stopPropagation();
@@ -10417,13 +10411,9 @@ function ManagerKeyRow({ item, suggested, copy: copy2, busy, active: active2, bl
       return save();
     }
   };
-  const toggle = (next) => {
+  const toggle = () => {
     if (disabled) return;
     clearError();
-    if (!next) {
-      setConfirm(copy2);
-      return;
-    }
     const chosen = nameRef.current;
     if (!managerKeyName.test(chosen)) {
       setError(t(badManagerKeyName));
@@ -10434,21 +10424,9 @@ function ManagerKeyRow({ item, suggested, copy: copy2, busy, active: active2, bl
       if (message === null) resetPurpose();
     });
   };
-  const remove = () => {
-    if (disabled || copy2?.name !== confirm?.name || copy2?.importedFrom !== confirm?.importedFrom) return;
-    setConfirm(null);
-    return onRemove(item.id, copy2, (message) => {
-      setError(message);
-      if (message === null) {
-        nameRef.current = shown2;
-        setName(shown2);
-        resetPurpose();
-      }
-    });
-  };
   return (0, import_react11.createElement)(
     "div",
-    { className: "bt-connector bt-secret-item", role: "group", "aria-label": shown2 },
+    { className: "bt-connector bt-secret-item", role: "group", "aria-label": name },
     (0, import_react11.createElement)(
       "div",
       { className: "bt-connector-head" },
@@ -10456,7 +10434,7 @@ function ManagerKeyRow({ item, suggested, copy: copy2, busy, active: active2, bl
       (0, import_react11.createElement)(
         "span",
         { className: "bt-connector-text" },
-        !on && draft !== null ? (0, import_react11.createElement)("input", {
+        draft !== null ? (0, import_react11.createElement)("input", {
           className: "bt-input",
           "aria-label": t("Key name"),
           value: draft,
@@ -10472,7 +10450,7 @@ function ManagerKeyRow({ item, suggested, copy: copy2, busy, active: active2, bl
         }) : (0, import_react11.createElement)(
           "span",
           { className: "bt-connector-name" },
-          (0, import_react11.createElement)("span", { onClick: canRename ? rename : void 0 }, shown2),
+          (0, import_react11.createElement)("span", { onClick: canRename ? rename : void 0 }, name),
           canRename ? (0, import_react11.createElement)("button", {
             type: "button",
             className: "bt-q-x",
@@ -10488,45 +10466,36 @@ function ManagerKeyRow({ item, suggested, copy: copy2, busy, active: active2, bl
           maxLength: 300,
           spellCheck: false,
           autoComplete: "off",
-          value: purpose ?? savedPurpose,
-          disabled: busy || on && blocked,
+          value: purpose ?? "",
+          disabled: busy,
           onChange: (event) => {
             purposeRef.current = event.target.value;
             setPurpose(purposeRef.current);
             clearError();
           },
-          onBlur: savePurpose,
-          onKeyDown: (event) => editKeys(event, savePurpose, resetPurpose)
+          onKeyDown: (event) => editKeys(event, () => {
+          }, resetPurpose)
         })
       ),
-      (0, import_react11.createElement)("span", { className: "bt-connector-actions" }, Switch2 ? (0, import_react11.createElement)(Switch2, { on, label: shown2, disabled: disabled || invalid, onChange: toggle }) : null)
+      (0, import_react11.createElement)("span", { className: "bt-connector-actions" }, Switch2 ? (0, import_react11.createElement)(Switch2, { on: false, label: name, disabled: disabled || invalid, onChange: toggle }) : null)
     ),
     active2 ? (0, import_react11.createElement)("div", { className: "bt-connector-form" }, (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t("Saving…"))) : null,
-    on && confirm?.name === shown2 && confirm.importedFrom === copy2.importedFrom ? (0, import_react11.createElement)(
-      "div",
-      { className: "bt-connector-form" },
-      (0, import_react11.createElement)(
-        "div",
-        { className: "bt-secret-row-actions" },
-        (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Delete {name}? Bots lose it at once.", { name: shown2 })),
-        (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setConfirm(null) }, t("Keep")),
-        (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-secret-danger", disabled, onClick: remove }, t("Delete"))
-      )
-    ) : null,
     error || invalid ? (0, import_react11.createElement)("div", { className: "bt-connector-error", role: "alert" }, error ?? t(badManagerKeyName)) : null
   );
 }
-function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHold }) {
+function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHold, onRefused }) {
   const { current, storeChanged } = useReviewedStore(roster);
   const [listing, setListing] = (0, import_react11.useState)(null);
   const [results, setResults] = (0, import_react11.useState)(/* @__PURE__ */ new Map());
   const [copies, setCopies] = (0, import_react11.useState)(/* @__PURE__ */ new Map());
   const [reload, setReload] = (0, import_react11.useState)(0);
   const [busy, setBusy] = (0, import_react11.useState)(null);
+  const [refused, setRefused] = (0, import_react11.useState)(null);
   const writing = (0, import_react11.useRef)(false);
   const refusedRow = (0, import_react11.useRef)(null);
   const mounted = (0, import_react11.useRef)(false);
   const retryProject = (0, import_react11.useRef)(null);
+  const rereadProject = (0, import_react11.useRef)(null);
   const fallbackNames = (0, import_react11.useRef)(/* @__PURE__ */ new Map());
   (0, import_react11.useEffect)(() => {
     mounted.current = true;
@@ -10547,21 +10516,23 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       return false;
     };
     const setProject = (id, result) => setResults((previous) => new Map(previous).set(id, result));
-    const loadProject = async (id) => {
+    const refusedListing = (error) => {
+      const reason = managerCredentialText(error);
+      if (reason !== void 0) onRefused(reason);
+      return reason;
+    };
+    const loadProject = async (id, quiet2 = false) => {
       if (!live || changed) return;
-      setProject(id, { state: "loading" });
+      if (!quiet2) setProject(id, { state: "loading" });
       try {
         const answer = await actions.vaultItems("", provider, id);
         if (!live || !check(answer)) return;
         const items = [...answer.items].sort(sortVaultNames);
-        setCopies((previous) => {
-          const next = new Map(previous);
-          for (const item of items) if (item.copy !== void 0) next.set(item.id, item.copy);
-          return next;
-        });
+        setCopies((previous) => items.reduce((next, item) => ownCopies(next, item.id, Array.isArray(item.copies) ? item.copies : []), previous));
         setProject(id, { state: "ready", items, more: answer.more });
-      } catch {
-        if (live) setProject(id, { state: "failed" });
+        return items;
+      } catch (error) {
+        if (live && !quiet2) setProject(id, { state: "failed", reason: refusedListing(error) });
       }
     };
     const load = async () => {
@@ -10572,8 +10543,8 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
         const { identity, registration, generation } = answer;
         setListing({ projects, proof: { identity, registration, generation } });
         for (const project of projects) await loadProject(project.id);
-      } catch {
-        if (live) setListing({ failed: true });
+      } catch (error) {
+        if (live) setListing({ failed: true, reason: refusedListing(error) });
       }
     };
     let queue = load();
@@ -10581,9 +10552,11 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       setProject(id, { state: "loading" });
       queue = queue.then(() => loadProject(id));
     };
+    rereadProject.current = (id) => queue = queue.then(() => loadProject(id, true));
     return () => {
       live = false;
       retryProject.current = null;
+      rereadProject.current = null;
     };
   }, [status.identity, status.registration, status.generation, reload]);
   const store = roster.secretSources?.store;
@@ -10596,6 +10569,10 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
     ...store?.conflicts ?? []
   ]);
   const imported = new Map([...unavailable2, ...saved].filter((row2) => row2.importedFrom !== void 0).map((row2) => [row2.name, row2]));
+  const copiedHere = (item) => (copies.get(item.id) ?? []).some((name) => {
+    const copy2 = imported.get(name);
+    return copy2 !== void 0 && store?.sources?.some((row2) => row2.id === copy2.importedFrom && row2.provider === provider) === true;
+  });
   const names = /* @__PURE__ */ new Set([...occupied, ...fallbackNames.current.values()]);
   for (const result of results.values()) {
     for (const item of result.items ?? []) names.add(suggestedVaultName(item.name));
@@ -10615,6 +10592,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
     if (writing.current || storeChanged) return;
     writing.current = true;
     refusedRow.current = null;
+    setRefused(null);
     setBusy(id);
     onHold(true);
     let message = null;
@@ -10628,6 +10606,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
         finish(message);
         setBusy(null);
         refusedRow.current = message === null ? null : id;
+        setRefused(refusedRow.current);
         onHold(message !== null);
       }
     }
@@ -10641,32 +10620,29 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       finish(t(changedVaultProvider));
       return;
     }
+    const project = [...results].find(([, result]) => result.items?.some((row2) => row2.id === item.id))?.[0];
     return write(item.id, async () => {
-      const answer = await actions.secretImport({
-        store: current,
-        connection: status.connection,
-        provider,
-        ...listing.proof,
-        items: [{ name, item: item.id, field: "value", purpose }]
-      });
-      if (answer.refused > 0 || answer.copied !== 1) throw new Error("Some selected items could not be copied.");
-      if (mounted.current) setCopies((previous) => new Map(previous).set(item.id, name));
+      try {
+        const answer = await actions.secretImport({
+          store: current,
+          connection: status.connection,
+          provider,
+          ...listing.proof,
+          items: [{ name, item: item.id, field: "value", purpose }]
+        });
+        if (answer.refused > 0 || answer.copied !== 1) throw new Error("Some selected items could not be copied.");
+      } catch (error) {
+        const items = project === void 0 ? void 0 : await rereadProject.current?.(project);
+        if (items?.some((row2) => row2.id === item.id && Array.isArray(row2.copies) && row2.copies.length > 0)) return;
+        throw error;
+      }
+      if (mounted.current) setCopies((previous) => ownCopies(previous, item.id, [name]));
     }, finish);
   };
-  const removeKey = (id, copy2, finish) => write(id, async () => {
-    const source = store?.sources?.find((row2) => row2.id === copy2.importedFrom);
-    if (source?.count === 1) await actions.secretImportRemove({ store: current, sourceId: source.id });
-    else await actions.secretDelete(copy2.name, current);
-    if (mounted.current) setCopies((previous) => {
-      const next = new Map(previous);
-      next.delete(id);
-      return next;
-    });
-  }, finish);
-  const updateKey = (id, name, purpose, finish) => write(id, () => actions.secretUpdate(name, { purpose, store: current }), finish);
   const dismissRefusal = (id) => {
     if (refusedRow.current !== id) return;
     refusedRow.current = null;
+    setRefused(null);
     onHold(false);
   };
   const hint3 = (key, message, vars) => (0, import_react11.createElement)(
@@ -10674,13 +10650,13 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
     { key, className: "bt-set-row" },
     (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t(message, vars))
   );
-  const failed = (key, retry) => (0, import_react11.createElement)(
+  const failed = (key, retry, reason) => (0, import_react11.createElement)(
     "div",
     { key, className: "bt-set-row" },
     (0, import_react11.createElement)(
       "span",
       { className: "bt-set-copy" },
-      (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, t("The vault items could not be listed."))
+      (0, import_react11.createElement)("span", { className: "bt-set-hint", role: "status" }, reason ?? t("The vault items could not be listed."))
     ),
     (0, import_react11.createElement)(
       "div",
@@ -10691,7 +10667,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
   const rows2 = storeChanged ? [hint3("store", "The secrets changed; reload and try again.")] : [];
   if (listing === null) return [...rows2, hint3("projects", "Loading…")];
   if (listing.changed) return [...rows2, hint3("projects", changedVaultProvider)];
-  if (listing.failed) return [...rows2, failed("projects", () => setReload((value) => value + 1))];
+  if (listing.failed) return [...rows2, failed("projects", () => setReload((value) => value + 1), listing.reason)];
   if (listing.projects.length === 0) return [...rows2, hint3("projects", "No items")];
   for (const { id, name } of listing.projects) {
     const result = results.get(id);
@@ -10701,21 +10677,19 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       (0, import_react11.createElement)("span", { className: "bt-secret-edit-label", role: "heading", "aria-level": 4 }, name)
     ));
     if (!result || result.state === "loading") rows2.push(hint3("loading:" + id, "Loading…"));
-    else if (result.state === "failed") rows2.push(failed("failed:" + id, () => retryProject.current?.(id)));
+    else if (result.state === "failed") rows2.push(failed("failed:" + id, () => retryProject.current?.(id), result.reason));
     else {
-      if (result.items.length === 0) rows2.push(hint3("empty:" + id, "No items"));
-      for (const item of result.items) rows2.push((0, import_react11.createElement)(ManagerKeyRow, {
+      const listed = result.items.filter((item) => item.id === busy || item.id === refused || !copiedHere(item));
+      if (listed.length === 0) rows2.push(hint3("empty:" + id, "No items"));
+      for (const item of listed) rows2.push((0, import_react11.createElement)(ManagerKeyRow, {
         key: item.id,
         item,
         suggested: suggest(item),
-        copy: imported.get(copies.get(item.id)),
         busy: busy !== null,
         active: busy === item.id,
         blocked: storeChanged,
         Switch: Switch2,
         onImport: importKey,
-        onRemove: removeKey,
-        onUpdate: updateKey,
         onDismiss: dismissRefusal
       }));
       if (result.more > 0) rows2.push(hint3("more:" + id, "and {count} more", { count: result.more }));
@@ -10726,7 +10700,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
 function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Section3, Switch: Switch2 }) {
   const [status, setStatus] = (0, import_react11.useState)(null);
   const [busy, setBusy] = (0, import_react11.useState)(false);
-  const [error, setError] = (0, import_react11.useState)("");
+  const [error, setError] = (0, import_react11.useState)(null);
   const [importing, setImporting] = (0, import_react11.useState)(false);
   const [replacing, setReplacing] = (0, import_react11.useState)(false);
   const [statusVersion, setStatusVersion] = (0, import_react11.useState)(0);
@@ -10785,7 +10759,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   }, [actions, busy, provider, readOnly, statusVersion]);
   const perform = async (action) => {
     if (!local || busy) return;
-    setError("");
+    setError(null);
     setBusy(true);
     try {
       if (!machine) return await run3(action());
@@ -10793,7 +10767,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
       return true;
     } catch (failure) {
       if (!machine) throw failure;
-      setError(failure?.message ?? String(failure));
+      setError({ message: failure?.message ?? String(failure) });
       return false;
     } finally {
       setBusy(false);
@@ -10803,7 +10777,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const cancelImport = () => {
     if (step2 !== null) void actions.vaultLogin({ provider, attempt: step2.attempt, cancel: true }).catch(() => {
     });
-    setError("");
+    setError(null);
     setStep(null);
     setImporting(false);
   };
@@ -10860,7 +10834,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     3: "Touch your YubiKey."
   };
   const credentialForm = !stepping && canImport && (replacing || connecting && (!machine || !connected));
-  const errorLine = error ? (0, import_react11.createElement)("div", { className: "bt-error", role: "alert" }, error) : null;
+  const errorLine = error?.message && !(importPanel && error.listing) ? (0, import_react11.createElement)("div", { className: "bt-error", role: "alert" }, error.message) : null;
   const rowButtons = [
     local && machine && connected && !replacing && !unavailable2 ? (0, import_react11.createElement)("button", {
       key: "replace",
@@ -10868,7 +10842,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
       className: "bt-soft bt-soft-sm",
       disabled: busy,
       onClick: () => {
-        setError("");
+        setError(null);
         setImporting(false);
         setReplacing(true);
       }
@@ -10996,7 +10970,20 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
       ),
       errorLine
     ) : null,
-    canImport && importPanel ? machine ? (0, import_react11.createElement)(ManagerKeys, { key: JSON.stringify([status.identity, status.registration, status.generation]), provider, status, roster, actions, Switch: Switch2, onHold }) : (0, import_react11.createElement)(ImportBitwarden, {
+    canImport && importPanel ? machine ? (0, import_react11.createElement)(ManagerKeys, {
+      key: JSON.stringify([status.identity, status.registration, status.generation]),
+      provider,
+      status,
+      roster,
+      actions,
+      Switch: Switch2,
+      onHold,
+      // The adapter locks on a refused token, which closes this list: keep the reason in the provider's row.
+      onRefused: (reason) => {
+        setError({ message: reason, listing: true });
+        setStatusVersion((version) => version + 1);
+      }
+    }) : (0, import_react11.createElement)(ImportBitwarden, {
       provider,
       managed: true,
       roster,
@@ -11166,6 +11153,7 @@ var SECRET_CSS = `
 .bt-secret-row-actions .bt-set-hint{flex:1}
 .bt-secret-row-actions .bt-input{width:auto}
 .bt-secret-item .bt-connector-name{overflow-wrap:anywhere}
+.bt-secret-item .bt-connector-mark{box-sizing:border-box}
 .bt-secret-danger{color:var(--st-bad-strong,var(--bt-danger));display:inline-flex;align-items:center;gap:4px}
 .bt-secret-danger svg{width:13px;height:13px}
 .bt-secret-add .bt-input{height:34px}

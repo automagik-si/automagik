@@ -374,9 +374,9 @@ for (const { provider, unverifiedSignout = false } of [
     if (managed) {
       const answer = await call('vault-items', { provider, project: picked.project })
       assert.equal(answer.ok, true, answer.error?.message)
-      const copies = new Map(answer.value.items.map(item => [item.id, item.copy]))
+      const copies = new Map(answer.value.items.map(item => [item.id, item.copies]))
       for (const { name, item } of picked.selected) {
-        assert.equal(copies.get(item), name)
+        assert.deepEqual(copies.get(item), [name])
         assert.equal(JSON.stringify(answer).includes(items.get(item)), false)
       }
     }
@@ -469,6 +469,29 @@ for (const { provider, unverifiedSignout = false } of [
       }, 'the old conversation grant cannot authorize the re-imported key')
       await nameInChat(bot, 'SECOND')
       assert.equal((await shellValue('SECOND')).valueDigest, digest(items.get(second)))
+    })
+    if (managed) await t.test('one copy per Secrets Manager item, also under a replaced token of the same organisation', async () => {
+      const before = await pick()
+      const [kept] = before.selected
+      let sealed = digest(readFileSync(storeFile))
+      let readsBefore = reads
+      const same = await choose(before, [{ ...kept, name: 'SECOND_AGAIN' }])
+      assert.equal(same.error?.message, 'The secrets changed; reload and try again.')
+      assert.equal(reads, readsBefore)
+      assert.equal(digest(readFileSync(storeFile)), sealed, 'a lost reply cannot lead to a second copy')
+      const { credentialRevision } = (await call('vault-status', { provider })).value
+      const replaced = await call('vault-token-set', { provider, server: 'us', token: fakeToken(), credentialRevision, store: await reviewed() })
+      assert.equal(replaced.ok, true, replaced.error?.message)
+      const after = await pick()
+      assert.notEqual(after.identity, before.identity)
+      const listed = (await call('vault-items', { provider, project: after.project })).value
+      assert.deepEqual(listed.items.map(item => [item.name, item.copies]), [['Picker label SECOND', ['SECOND']]])
+      sealed = digest(readFileSync(storeFile))
+      readsBefore = reads
+      const again = await choose(after, [{ ...after.selected[0], name: 'SECOND_AGAIN' }])
+      assert.equal(again.error?.message, 'The secrets changed; reload and try again.')
+      assert.equal(reads, readsBefore)
+      assert.equal(digest(readFileSync(storeFile)), sealed, 'the earlier token\'s copy still counts')
     })
     if (!managed) {
       const before = JSON.parse(readFileSync(legacyFile, 'utf8')).sources.LEGACY

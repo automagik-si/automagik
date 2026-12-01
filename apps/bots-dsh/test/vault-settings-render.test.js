@@ -556,8 +556,8 @@ const managerEntry = 'Import from Bitwarden Secrets Manager'
 const alpha = { id: 'alpha', name: 'Alpha' }
 const beta = { id: 'beta', name: 'Beta' }
 const gamma = { id: 'gamma', name: 'Gamma' }
-const managerKey = (id, name, copy) => ({ id, name, fields: [{ selector: 'value', label: 'Value' }],
-  ...(copy === undefined ? {} : { copy }) })
+const managerKey = (id, name, copies) => ({ id, name, fields: [{ selector: 'value', label: 'Value' }],
+  ...(copies === undefined ? {} : { copies }) })
 const copiedKey = managerKey('key-1', 'copied-key')
 const nextKey = managerKey('key-2', 'beta key')
 const copiedRow = (name, purpose = '') => ({ name, purpose, importedFrom: 'src1', scope: [] })
@@ -732,7 +732,7 @@ test('retrying a failed project listing starts at the top, and a changed proof s
   assert.deepEqual(h.switches(), [])
 })
 
-test('renaming an off key and switching it on imports it once with its name and description', async () => {
+test('renaming an off key and switching it on imports it once with its name and description, and the row leaves the list', async () => {
   const waiting = Promise.withResolvers()
   const h = managerKeys({ keys: { alpha: [copiedKey, nextKey] }, deferred: new Map([['secret-import', waiting]]) })
   await h.open()
@@ -745,8 +745,9 @@ test('renaming an off key and switching it on imports it once with its name and 
     items: [{ name: 'MY_KEY_2', item: copiedKey.id, field: 'value', purpose: 'Fixture purpose' }] }]])
   waiting.resolve({ copied: 1, removed: 0, refused: 0 })
   await saving
-  assert.equal(h.toggle('MY_KEY_2').props['aria-checked'], true)
-  assert.equal(h.input('Rename MY_KEY_2'), undefined)
+  assert.equal(h.toggle('MY_KEY_2'), undefined)
+  assert.equal(h.find(node => node.props.role === 'group' && node.props['aria-label'] === 'MY_KEY_2'), undefined)
+  assert.ok(h.find(node => node.type === 'code' && text(node) === 'MY_KEY_2'), 'the copy is in the Secrets list')
   h.input('Rename BETA_KEY').props.onClick()
   h.fill('Key name', 'discard me')
   let stopped = false
@@ -775,43 +776,54 @@ test('refusals stay in the row and nothing is sent for a bad or taken name', asy
   assert.ok(h.switches().every(node => node.props.disabled))
 })
 
-test('an imported key shows on with its saved name and description, and edits its description', async () => {
-  const h = managerKeys({ projects: [beta], keys: { beta: [{ ...nextKey, copy: 'RENAMED' }] },
+test('an imported key is not in the import list and comes back off when its copy is removed elsewhere', async () => {
+  const h = managerKeys({ projects: [beta], keys: { beta: [{ ...nextKey, copies: ['RENAMED'] }] },
     secrets: [copiedRow('RENAMED', 'Saved purpose')] })
   await h.open()
-  assert.equal(h.toggle('RENAMED').props['aria-checked'], true)
-  assert.equal(h.description('RENAMED').props.value, 'Saved purpose')
-  assert.equal(h.input('Rename RENAMED'), undefined)
-  const store = h.stored()
-  h.description('RENAMED').props.onChange({ target: { value: 'New purpose' } })
-  await h.description('RENAMED').props.onBlur()
-  assert.deepEqual(h.writes(), [['secret-update', { name: 'RENAMED', purpose: 'New purpose', store }]])
-  assert.equal(h.description('RENAMED').props.value, 'New purpose')
+  assert.deepEqual(h.switches(), [])
+  assert.match(text(h.render()), /No items/)
+  assert.ok(h.find(node => node.type === 'code' && text(node) === 'RENAMED'), 'the copy is in the Secrets list')
   h.roster.secrets = []
   assert.equal(h.toggle('BETA_KEY').props['aria-checked'], false)
+  assert.ok(h.input('Rename BETA_KEY'))
+  assert.doesNotMatch(text(h.render()), /No items/)
 })
 
-test('switching off asks first, then removes only that copy', async () => {
-  const h = managerKeys({ keys: { alpha: [{ ...copiedKey, copy: 'RENAMED' }, { ...nextKey, copy: 'BETA_KEY' }] },
-    secrets: [copiedRow('RENAMED')], unavailable: [copiedRow('BETA_KEY')] })
+test('a name freed elsewhere and used for another key keeps the first key in the list', async () => {
+  const h = managerKeys({ keys: { alpha: [{ ...copiedKey, copies: ['RENAMED'] }, nextKey] }, secrets: [copiedRow('RENAMED')] })
   await h.open()
-  h.toggle('RENAMED').props.onClick()
-  assert.match(text(h.render()), /Delete RENAMED\? Bots lose it at once\./)
-  h.button('Keep').props.onClick()
-  assert.deepEqual(h.writes(), [])
-  assert.equal(h.toggle('RENAMED').props['aria-checked'], true)
-  h.toggle('RENAMED').props.onClick()
-  const first = h.stored()
-  await h.button('Delete').props.onClick()
-  assert.deepEqual(h.writes(), [['secret-delete', { name: 'RENAMED', store: first }]])
-  assert.equal(h.toggle('RENAMED').props['aria-checked'], false)
-  assert.equal(h.toggle('BETA_KEY').props['aria-checked'], true)
-  h.toggle('BETA_KEY').props.onClick()
-  const last = h.stored()
-  await h.button('Delete').props.onClick()
-  assert.deepEqual(h.writes().slice(1), [['secret-import-remove', { sourceId: 'src1', store: last }]])
-  assert.equal(h.toggle('BETA_KEY').props['aria-checked'], false)
-  assert.deepEqual(h.store.sources, [])
+  assert.deepEqual(h.switches().map(node => node.props['aria-label']), ['BETA_KEY'])
+  h.roster.secrets = []
+  assert.deepEqual(h.switches().map(node => node.props['aria-label']), ['BETA_KEY', 'COPIED_KEY'])
+  renameManagerKey(h, 'BETA_KEY', 'renamed')
+  await h.toggle('RENAMED').props.onClick()
+  assert.deepEqual(h.writes().map(([endpoint, body]) => [endpoint, body.items]),
+    [['secret-import', [{ name: 'RENAMED', item: nextKey.id, field: 'value', purpose: '' }]]])
+  assert.deepEqual(h.switches().map(node => node.props['aria-label']), ['COPIED_KEY'])
+  assert.equal(h.toggle('COPIED_KEY').props['aria-checked'], false)
+})
+
+test("a name freed elsewhere and reused by another provider's copy keeps the Secrets Manager key in the list", async () => {
+  const h = managerKeys({ keys: { alpha: [{ ...copiedKey, copies: ['RENAMED'] }] }, secrets: [copiedRow('RENAMED')] })
+  await h.open()
+  assert.deepEqual(h.switches(), [])
+  h.roster.secrets = [{ name: 'RENAMED', purpose: '', importedFrom: 'personal', scope: [] }]
+  h.store.sources = [{ id: 'personal', provider: 'bitwarden', count: 1, updatedAt: 1 }]
+  assert.deepEqual(h.switches().map(node => node.props['aria-label']), ['COPIED_KEY'])
+  assert.equal(h.toggle('COPIED_KEY').props['aria-checked'], false)
+})
+
+test('a key saved under two names stays out of the list until both copies are removed', async () => {
+  const h = managerKeys({ keys: { alpha: [{ ...copiedKey, copies: ['BUILD_KEY', 'DEPLOY_KEY'] }, nextKey] },
+    secrets: [copiedRow('BUILD_KEY'), copiedRow('DEPLOY_KEY')] })
+  await h.open()
+  assert.deepEqual(h.switches().map(node => node.props['aria-label']), ['BETA_KEY'])
+  for (const name of ['BUILD_KEY', 'DEPLOY_KEY']) assert.ok(h.find(node => node.type === 'code' && text(node) === name))
+  h.roster.secrets = [copiedRow('BUILD_KEY')]
+  assert.deepEqual(h.switches().map(node => node.props['aria-label']), ['BETA_KEY'])
+  h.roster.secrets = []
+  assert.deepEqual(h.switches().map(node => node.props['aria-label']), ['BETA_KEY', 'COPIED_KEY'])
+  assert.equal(h.toggle('COPIED_KEY').props['aria-checked'], false)
 })
 
 test('Hide collapses the Secrets Manager list and a lock unmounts it', async () => {
@@ -829,18 +841,13 @@ test('Hide collapses the Secrets Manager list and a lock unmounts it', async () 
   assert.match(text(h.render()), /Locked/)
 })
 
-for (const scenario of ['refused import', 'missing key', 'successful import', 'refused removal']) {
+for (const scenario of ['refused import', 'missing key', 'successful import']) {
   test('a pressed Secrets Manager switch survives failed status polls for a ' + scenario, async () => {
-    const removing = scenario === 'refused removal'
     const waiting = Promise.withResolvers()
     const failing = new Set()
-    const h = managerKeys({ failing, ...(removing ? {
-      keys: { alpha: [{ ...copiedKey, copy: 'COPIED_KEY' }, { ...nextKey, copy: 'BETA_KEY' }] },
-      secrets: [copiedRow('COPIED_KEY'), copiedRow('BETA_KEY')],
-    } : {}), deferred: new Map([[removing ? 'secret-delete' : 'secret-import', waiting]]) })
+    const h = managerKeys({ failing, keys: { alpha: [copiedKey, nextKey] }, deferred: new Map([['secret-import', waiting]]) })
     await h.open()
-    let saving = h.toggle('COPIED_KEY').props.onClick()
-    if (removing) saving = h.button('Delete').props.onClick()
+    const saving = h.toggle('COPIED_KEY').props.onClick()
     assert.match(text(h.render()), /Saving…/)
     failing.add('vault-status')
     for (let i = 0; i < 3; i++) await h.poll()
@@ -849,7 +856,8 @@ for (const scenario of ['refused import', 'missing key', 'successful import', 'r
     if (scenario === 'successful import') {
       waiting.resolve({ copied: 1, removed: 0, refused: 0 })
       await saving
-      assert.equal(h.toggle('COPIED_KEY').props['aria-checked'], true)
+      assert.equal(h.toggle('COPIED_KEY'), undefined)
+      assert.ok(h.toggle('BETA_KEY'))
       await h.poll()
       await h.poll()
       assert.deepEqual(h.switches(), [])
@@ -859,7 +867,7 @@ for (const scenario of ['refused import', 'missing key', 'successful import', 'r
       else waiting.reject(new Error(message))
       await saving
       assert.equal(text(h.alert('COPIED_KEY')), message)
-      assert.equal(h.toggle('COPIED_KEY').props['aria-checked'], removing)
+      assert.equal(h.toggle('COPIED_KEY').props['aria-checked'], false)
       await h.poll()
       await h.poll()
       assert.equal(text(h.alert('COPIED_KEY')), message)
@@ -867,14 +875,12 @@ for (const scenario of ['refused import', 'missing key', 'successful import', 'r
   })
 }
 
-test('a refused description save survives failed polls and clearing the refusal releases the list', async () => {
+test('a refused import survives failed polls and clearing the refusal releases the list', async () => {
   const waiting = Promise.withResolvers()
   const failing = new Set()
-  const h = managerKeys({ keys: { alpha: [{ ...copiedKey, copy: 'COPIED_KEY' }] }, secrets: [copiedRow('COPIED_KEY', 'Saved purpose')],
-    failing, deferred: new Map([['secret-update', waiting]]) })
+  const h = managerKeys({ failing, deferred: new Map([['secret-import', waiting]]) })
   await h.open()
-  h.description('COPIED_KEY').props.onChange({ target: { value: 'A new purpose' } })
-  const saving = h.description('COPIED_KEY').props.onKeyDown(enter)
+  const saving = h.toggle('COPIED_KEY').props.onClick()
   assert.match(text(h.render()), /Saving…/)
   failing.add('vault-status')
   await h.poll()
@@ -885,11 +891,81 @@ test('a refused description save survives failed polls and clearing the refusal 
   await h.ready()
   await h.poll()
   assert.equal(text(h.alert('COPIED_KEY')), 'The secrets changed; reload and try again.')
-  assert.equal(h.description('COPIED_KEY').props.value, 'Saved purpose')
+  assert.equal(h.toggle('COPIED_KEY').props['aria-checked'], false)
   h.description('COPIED_KEY').props.onChange({ target: { value: 'Try another purpose' } })
   await h.poll()
   assert.deepEqual(h.switches(), [])
 })
+
+for (const confirmed of [true, false]) {
+  test('a re-import whose reply is lost ' + (confirmed ? 'hides the saved row and releases the list'
+    : 'keeps its refusal until it is cleared, then releases the list'), async () => {
+    const waiting = Promise.withResolvers()
+    const failing = new Set()
+    const keys = { alpha: [{ ...copiedKey, copies: ['N_KEY'] }] }
+    const h = managerKeys({ keys, secrets: [copiedRow('N_KEY')], failing, deferred: new Map([['secret-import', waiting]]) })
+    await h.open()
+    assert.deepEqual(h.switches(), [])
+    h.roster.secrets = []
+    renameManagerKey(h, 'COPIED_KEY', 'n_key')
+    const saving = h.toggle('N_KEY').props.onClick()
+    assert.match(text(h.render()), /Saving…/)
+    // The store saves the copy, then the reply is lost.
+    h.roster.secrets = [copiedRow('N_KEY')]
+    assert.ok(h.toggle('N_KEY'), 'the row being saved stays mounted')
+    keys.alpha = [{ ...copiedKey, copies: ['N_KEY'] }]
+    if (!confirmed) failing.add(alpha.id)
+    const lost = 'Could not reach DSH. Check that it is still running.'
+    waiting.reject(new Error(lost))
+    await saving
+    await h.ready()
+    assert.deepEqual(h.listingCalls(), [listing(), listing(alpha.id), listing(alpha.id)], 'the project was read again')
+    assert.equal(h.writes().length, 1)
+    failing.add('vault-status')
+    if (confirmed) {
+      assert.deepEqual(h.switches(), [])
+      assert.equal(h.find(node => node.props.role === 'alert'), undefined)
+    } else {
+      assert.equal(text(h.alert('N_KEY')), lost)
+      await h.poll()
+      await h.poll()
+      assert.equal(text(h.alert('N_KEY')), lost, 'the refusal stays visible')
+      h.description('N_KEY').props.onChange({ target: { value: 'clear' } })
+      assert.deepEqual(h.switches(), [])
+    }
+    assert.ok(h.button('Hide'))
+    await h.poll()
+    await h.poll()
+    assert.equal(h.button('Hide'), undefined, 'the released list closes after failed polls')
+  })
+}
+
+for (const target of ['projects', alpha.id]) {
+  test('a refused Secrets Manager token shows its reason in the list and keeps it after the lock · ' + target, async () => {
+    const waiting = Promise.withResolvers()
+    const h = managerKeys({ deferred: new Map([[target, waiting]]) })
+    await h.open()
+    waiting.reject(new Error('Wrong token or region.'))
+    await h.ready()
+    const openText = text(h.render())
+    assert.ok(h.button('Try again'))
+    assert.ok(h.find(node => node.props.role === 'status' && text(node) === 'Wrong token or region.'))
+    assert.equal(openText.match(/Wrong token or region\./g)?.length, 1)
+    assert.doesNotMatch(openText, /The vault items could not be listed\./)
+    // Let the refusal's immediate status check schedule the next poll.
+    await h.ready()
+    h.status({ state: 'locked' })
+    await h.poll()
+    const lockedText = text(h.render())
+    assert.deepEqual(h.switches(), [])
+    assert.equal(h.button('Hide'), undefined)
+    assert.equal(h.button('Try again'), undefined)
+    assert.ok(h.find(node => node.props.role === 'status' && text(node) === 'Locked'))
+    assert.ok(h.find(node => node.props.role === 'alert' && text(node) === 'Wrong token or region.'))
+    assert.equal(lockedText.match(/Wrong token or region\./g)?.length, 1)
+    assert.doesNotMatch(lockedText, /The vault items could not be listed\./)
+  })
+}
 
 for (const [state, label] of [['locked', 'Locked'], ['unauthenticated', 'Connect an account'], ['unlocked', 'Unlocked']]) {
   test('a definitive ' + (state === 'unlocked' ? 'account change' : state) + ' hides Secrets Manager keys during a write', async () => {

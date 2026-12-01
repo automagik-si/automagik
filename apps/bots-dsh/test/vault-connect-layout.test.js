@@ -164,7 +164,7 @@ async function openManagerKeys(longName) {
   const proof = { identity: 'bws:fixture', registration: 'fixture', generation: 1 }
   const projects = [{ id: 'alpha', name: 'Alpha' }, { id: 'beta', name: 'Beta' }]
   const items = {
-    alpha: [{ id: 'copied', name: 'copied', copy: 'COPIED' }, { id: 'long', name: longName },
+    alpha: [{ id: 'copied', name: 'copied', copies: ['COPIED'] }, { id: 'long', name: longName },
       { id: 'edit', name: 'editing' }, { id: 'taken', name: 'taken' }],
     beta: [{ id: 'other', name: 'other' }],
   }
@@ -172,7 +172,8 @@ async function openManagerKeys(longName) {
     roster: { byId: {}, bots: [], secretSourcesPresent: true,
       secrets: [{ name: 'COPIED', purpose: 'Saved purpose', importedFrom: 'source' }, { name: 'TAKEN' }],
       secretSources: { providers: [provider], rows: [],
-        store: { teamTag: 'team', storeId: 'store', storeRev: 'revision' } } },
+        store: { teamTag: 'team', storeId: 'store', storeRev: 'revision',
+          sources: [{ id: 'source', provider: 'bitwarden-secrets', count: 1, updatedAt: 1 }] } } },
     async call(endpoint, payload) {
       if (endpoint === 'vault-status') return { ...proof, provider, state: 'unlocked', connected: true, connection: proof.identity }
       assert.equal(endpoint, 'vault-items')
@@ -186,6 +187,7 @@ async function openManagerKeys(longName) {
   const taken = h.find(node => node.type === 'button' && node.props.role === 'switch' && node.props['aria-label'] === 'TAKEN')
   await taken.props.onClick()
   h.input('Rename EDITING').props.onClick()
+  assert.equal(h.find(node => node.props.role === 'group' && node.props['aria-label'] === 'COPIED'), undefined, 'the imported key is not listed')
   return toHtml(h.render())
 }
 
@@ -242,10 +244,10 @@ test('Secrets Manager key rows keep their switch and fields inside wide, narrow 
       await page.setViewportSize({ width, height })
       await page.setContent('<!doctype html><style>' + css + 'html,body{margin:0}</style><div style="width:' + cardWidth + 'px">' + html + '</div>')
       const seen = await measureManagerKeys(page, longName)
-      assert.equal(seen.rows.length, 5)
+      assert.equal(seen.rows.length, 4)
       assert.ok(seen.fits, 'the card has no horizontal overflow')
       assert.deepEqual(seen.overflow, [], 'every descendant fits inside the card')
-      assert.equal(seen.rows.filter(row => row.on).length, 1)
+      assert.equal(seen.rows.filter(row => row.on).length, 0)
       assert.equal(seen.rows.filter(row => row.editing).length, 1)
       assert.equal(seen.rows.filter(row => row.long).length, 1)
       assert.equal(seen.rows.filter(row => row.alert).length, 1)
