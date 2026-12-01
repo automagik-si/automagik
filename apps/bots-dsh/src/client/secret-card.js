@@ -794,7 +794,10 @@ function CopiedSource({ source, roster, actions, run }) {
   const update = async () => {
     if (!managed) return actions.secretImportUpdate(reviewed)
     const status = await actions.vaultStatus(undefined, source.provider)
-    if (status.state !== 'unlocked' || !status.identity) throw new Error(t('The provider changed. Open Import again.'))
+    if (status.state !== 'unlocked' || !status.identity) {
+      throw new Error(source.provider === 'bitwarden-secrets' && status.state === 'locked'
+        ? t('Unlock Bitwarden in Settings and try again.') : t('The provider changed. Open Import again.'))
+    }
     const { identity, registration, generation } = status
     return actions.secretImportUpdate({ ...reviewed, identity, registration, generation })
   }
@@ -818,7 +821,8 @@ const sameVaultProof = (answer, status) => answer?.identity !== undefined && ans
 const suggestedVaultName = name => name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^[^A-Z]+/, '').slice(0, 64)
 const sortVaultNames = (a, b) => a.name.localeCompare(b.name)
 // The host's Secrets Manager credential refusals (host secrets.js secretsManagerReasons: auth, no-project).
-const managerCredentialTexts = ['Wrong token or region.', 'This token sees no project.']
+// The host's Secrets Manager credential refusals (host secrets.js: secretsManagerReasons auth and no-project, managerExpired).
+const managerCredentialTexts = ['Wrong token or region.', 'This token sees no project.', 'Token expired or revoked.']
 const managerCredentialText = error => managerCredentialTexts.map(hostText).find(text => text === error?.message)
 // Each saved name belongs to one item: the one the host or this list reported last.
 function ownCopies(previous, id, names) {
@@ -1209,7 +1213,10 @@ function ManagedVaultSection({ provider, roster, actions, run, Section, Switch }
     ? vaultStates[status.state] : unavailable ? vaultStates.unavailable : 'Connect an account')
   const entry = machine ? 'Import from Bitwarden Secrets Manager' : 'Import from Bitwarden'
   const canImport = local && status !== null && !unavailable
-  const connecting = canImport && importing && !unlocked
+  const locked = status?.state === 'locked'
+  const refused = machine && status?.refused === true
+  // A connected Secrets Manager comes back with Unlock in the status row; Import no longer leads to it.
+  const connecting = canImport && importing && !unlocked && !(machine && connected)
   const stepping = local && importing && step !== null && !machine
   const methodLabels = { 0: 'Authenticator app', 1: 'Email', 3: 'YubiKey' }
   const codeHints = {
@@ -1219,19 +1226,25 @@ function ManagedVaultSection({ provider, roster, actions, run, Section, Switch }
   }
 
   const credentialForm = !stepping && canImport && (replacing || connecting && (!machine || !connected))
-  const errorLine = error?.message && !(importPanel && error.listing)
+  // A refused token's reason is already the status line; say it once.
+  const statusSays = refused && typeof status.reason === 'string'
+    && [status.reason, t(status.reason), hostText(status.reason)].includes(error?.message)
+  const errorLine = error?.message && !(importPanel && error.listing) && !statusSays
     ? h('div', { className: 'bt-error', role: 'alert' }, error.message) : null
+  const unlockSaved = local && machine && connected && locked && !replacing
+    ? h('button', { key: 'unlock', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      onClick: () => perform(() => actions.vaultUnlockSaved(provider, undefined, status.credentialRevision)) }, t('Unlock')) : null
   const rowButtons = [
+    refused ? null : unlockSaved,
     local && machine && connected && !replacing && !unavailable ? h('button', { key: 'replace', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
       onClick: () => { setError(null); setImporting(false); setReplacing(true) } }, t('Replace token')) : null,
-    connecting && machine && connected && !replacing ? h('button', { key: 'unlock', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-      onClick: () => perform(() => actions.vaultUnlockSaved(provider, undefined, status.credentialRevision)) }, t('Unlock')) : null,
+    refused ? unlockSaved : null,
     local && connected ? h('button', { key: 'signout', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: signout }, t('Sign out')) : null,
     local && unlocked ? h('button', { key: 'lock', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
       onClick: () => { cancelImport(); return perform(() => actions.vaultLock(provider)) } }, t('Lock')) : null,
     // An open import without a form keeps Cancel in the status row.
     !stepping && connecting && !credentialForm ? h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancelImport }, t('Cancel')) : null,
-    canImport && !replacing && !importing ? h('button', { key: 'import', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+    canImport && !replacing && !importing && !(machine && connected && locked) ? h('button', { key: 'import', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
       onClick: () => setImporting(true) }, t(entry)) : null,
     machine && importPanel ? h('button', { key: 'hide', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
       onClick: cancelImport }, t('Hide')) : null,
@@ -1268,7 +1281,8 @@ function ManagedVaultSection({ provider, roster, actions, run, Section, Switch }
         machine || !connected ? h('label', { className: 'bt-set-hint' }, t('Region'), ' ',
           h('select', { className: 'bt-input', 'aria-label': t('Region'), value: server, onChange: event => setServer(event.target.value) },
             h('option', { value: 'us' }, 'US'), h('option', { value: 'eu' }, 'EU'))) : null,
-        connecting ? cancel : null,
+        connecting ? cancel : machine && replacing ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+          onClick: () => { setError(null); setReplacing(false) } }, t('Cancel')) : null,
         h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(replacing ? 'Set token' : connected ? 'Unlock' : 'Connect'))),
       errorLine) : null,
     canImport && importPanel ? machine

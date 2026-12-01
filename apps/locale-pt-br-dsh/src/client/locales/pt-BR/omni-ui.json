@@ -1478,6 +1478,7 @@
   "Enter your Bitwarden Secrets Manager access token.": "Digite o token de acesso do Bitwarden Secrets Manager.",
   "Install Bitwarden Secrets Manager CLI 2.x.": "Instale a CLI 2.x do Bitwarden Secrets Manager.",
   "Wrong token or region.": "Token ou região incorretos.",
+  "Token expired or revoked.": "Token vencido ou revogado.",
   "This token sees no project.": "Este token não vê nenhum projeto.",
   "The Bitwarden Secrets Manager access token could not be set.": "Não foi possível definir o token de acesso do Bitwarden Secrets Manager.",
   "The Bitwarden Secrets Manager access token could not be cleared.": "Não foi possível limpar o token de acesso do Bitwarden Secrets Manager.",

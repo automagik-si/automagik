@@ -49,11 +49,12 @@ function parse(text) {
 export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
   identity, keychain = createKeychain(), run = runBws, timers = globalThis, managed = false,
 } = {}) {
-  const state = createLifecycle({ idleLockMinutes, timers, run, timeouts })
+  const state = createLifecycle({ idleLockMinutes, idleLock: !managed, timers, run, timeouts })
   const { child, invalidate, lifecycle, lock, reads } = state
   const configured = () => identity !== undefined && keychain.available
   const availability = () => cloudProfile() ? 'cloud' : !managed && !configured() ? 'keychain' : undefined
   let activationId
+  let refused
   let keychainUnavailable = false
   let picker
 
@@ -108,15 +109,24 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
       const checked = await version(signal)
       if (!checked.ok || signal.aborted) return signal.aborted ? fail('locked') : checked
       const result = await projects(signal, record.credential, checked)
-      if (!result.ok || signal.aborted) return signal.aborted ? fail('locked') : result
-      if (result.projects.length === 0) return fail('no-project')
+      if (signal.aborted) return fail('locked')
+      if (!result.ok) {
+        if (!verifyOnly && result.code === 'auth') refused = result.code
+        return result
+      }
+      if (result.projects.length === 0) {
+        if (!verifyOnly) refused = 'no-project'
+        return fail('no-project')
+      }
       if (result.organization === undefined) return fail('unavailable')
       const { server } = record.credential
       const origin = server === 'us' ? 'https://api.bitwarden.com' : server === 'eu' ? 'https://api.bitwarden.eu' : new URL(server).origin
       const tokenId = createHash('sha256').update(record.credential.token.split('.')[1].toLowerCase()).digest('hex').slice(0, 16)
       const identity = 'bws:' + origin + '#' + result.organization + '#' + tokenId
-      if (verifyOnly) return { ok: true, identity }
+      // The server accepted the token about to be saved: an older token's refusal no longer applies.
+      if (verifyOnly) { refused = undefined; return { ok: true, identity } }
       activationId = Symbol()
+      refused = undefined
       state.set({ ...record.credential, organization: result.organization }, identity)
       return { ok: true, identity }
     })
@@ -170,6 +180,7 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
         if (confirmed?.ok !== true || confirmed.blob !== record.blob) return { ...fail('set'), committed: true }
       }
       activationId = Symbol()
+      refused = undefined
       state.set(credential, connection)
       return passed
     }).finally(() => { token = undefined })
@@ -204,7 +215,10 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
       if (!checked.ok) return checked
       const result = await operation(signal, state.credential, checked)
       if (signal.aborted) return cancelled()
-      if (result.code === 'auth') await lock()
+      if (result.code === 'auth') {
+        refused = 'auth'
+        await lock()
+      }
       if (result.ok && renew) state.renewIdle()
       return result
     })
@@ -218,6 +232,8 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
     return authenticated(ref.connection, signal, async (childSignal, credential, checked) => {
       if (fresh) {
         const listed = await projects(childSignal, credential, checked)
+        // A refused token locks and is remembered like any other refused read; every other failure stays unavailable.
+        if (!listed.ok && listed.code === 'auth') return listed
         if (!listed.ok || listed.organization === undefined || listed.organization !== credential.organization) return fail('unavailable')
       }
       const result = await request(['secret', 'get', ref.item], childSignal, credential, checked, 'read')
@@ -265,5 +281,6 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
     get connection() { return state.connection },
     get identity() { return managed ? state.connection : undefined },
     get activationId() { return state.credential === undefined ? undefined : activationId },
+    get refused() { return refused },
   }
 }

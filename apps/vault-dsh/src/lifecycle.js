@@ -23,7 +23,7 @@ export async function untilAbort(job, signal, fallback) {
   }
 }
 
-export function createLifecycle({ idleLockMinutes = 5, timers = globalThis, run, timeouts, cleanup, onIdle }) {
+export function createLifecycle({ idleLockMinutes = 5, idleLock = true, timers = globalThis, run, timeouts, cleanup, onIdle }) {
   const idleMs = (Number.isFinite(idleLockMinutes) ? Math.min(480, Math.max(1, idleLockMinutes)) : 5) * 60000
   const lifecycle = serial()
   const children = new Set()
@@ -68,6 +68,7 @@ export function createLifecycle({ idleLockMinutes = 5, timers = globalThis, run,
 
   function renewIdle(maxMs = idleMs) {
     timers.clearTimeout(idle)
+    if (!idleLock) return
     idle = timers.setTimeout(() => { void (onIdle ?? lock)() }, Math.min(idleMs, maxMs))
     idle.unref?.()
   }

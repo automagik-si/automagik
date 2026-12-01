@@ -146,11 +146,13 @@ for (const { provider, unverifiedSignout = false } of [
       return completed()
     }
     let expectedLaunch
+    let refuseBwsProjects = false
     const runBws = async (args, limits) => {
       assert.deepEqual(limits.launch, expectedLaunch)
       if (args[0] === '--version') return completed(0, 'bws 2.1.0\n')
       if (args[0] === 'project') {
         if (limits.token !== undefined) calls++
+        if (refuseBwsProjects) return completed(1, '', bwsReports.unauthorized)
         return completed(0, JSON.stringify([project]))
       }
       const id = args[2]
@@ -451,6 +453,12 @@ for (const { provider, unverifiedSignout = false } of [
     assert.equal((await shellValue('SECOND')).valueDigest, undefined)
     providerEntry = await mount()
     assert.equal(downloads, 1, 're-enable reuses the existing verified CLI')
+    if (managed) {
+      for (let i = 0; i < 100 && service.connectionOf(provider) === undefined; i++) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      assert.ok(service.connectionOf(provider), 'the saved token is restored on re-enable')
+    }
     assert.equal((await call('vault-unlock', { provider, password })).ok, true)
     items.set(second, synthetic())
     const replacement = await pick()
@@ -492,6 +500,33 @@ for (const { provider, unverifiedSignout = false } of [
       assert.equal(again.error?.message, 'The secrets changed; reload and try again.')
       assert.equal(reads, readsBefore)
       assert.equal(digest(readFileSync(storeFile)), sealed, 'the earlier token\'s copy still counts')
+
+      items.set(second, synthetic())
+      const updated = await mutation('secret-import-update')
+      assert.equal(updated.ok, true, updated.error?.message)
+      const updatedValue = digest(items.get(second))
+      assert.equal((await shellValue('SECOND')).valueDigest, updatedValue)
+
+      const expired = 'Token expired or revoked.'
+      refuseBwsProjects = true
+      const expiredUpdate = await mutation('secret-import-update')
+      assert.equal(expiredUpdate.ok, false)
+      assert.equal(expiredUpdate.error?.message, expired)
+      const refused = (await call('vault-status', { provider })).value
+      assert.deepEqual([refused.state, refused.reason, refused.refused], ['locked', expired, true])
+      assert.equal((await shellValue('SECOND')).valueDigest, updatedValue)
+      const expiredUnlock = await call('vault-unlock', { provider })
+      assert.equal(expiredUnlock.ok, false)
+      assert.equal(expiredUnlock.error?.message, expired)
+      refuseBwsProjects = false
+      assert.equal((await call('vault-unlock', { provider })).ok, true)
+      assert.equal((await mutation('secret-import-update')).ok, true)
+
+      items.delete(second)
+      const hidden = await mutation('secret-import-update')
+      assert.equal(hidden.ok, true, hidden.error?.message)
+      assert.deepEqual(hidden.value, { copied: 0, removed: 0, refused: 1 })
+      assert.equal((await shellValue('SECOND')).valueDigest, updatedValue)
     })
     if (!managed) {
       const before = JSON.parse(readFileSync(legacyFile, 'utf8')).sources.LEGACY

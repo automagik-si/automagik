@@ -10,7 +10,7 @@ import { normalizeServer, runBws } from '../src/bws/run.js'
 import { createKeychain, keychainIdentity } from '../src/keychain/index.js'
 import { bwsReports } from './fixtures/bws-reports.mjs'
 import { completed, digest, fakeSpawn, fakeToken, memoryKeychain } from './fixtures/bws.mjs'
-import { fakeVault } from './fixtures/harness.mjs'
+import { fakeClock, fakeVault } from './fixtures/harness.mjs'
 import { fakeOnePassword, useFakeVaultExecutables } from './fixtures/onepassword.mjs'
 
 const provider = 'bitwarden-secrets'
@@ -25,7 +25,7 @@ function profile(t) {
   return { home, identity: keychainIdentity({ get: name => name === 'profileContext' ? { dir: home } : undefined }) }
 }
 
-function fixture(t, { run, keychain = memoryKeychain(), timers } = {}) {
+function fixture(t, { run, keychain = memoryKeychain(), timers, idleLockMinutes } = {}) {
   const { identity } = profile(t)
   const calls = []
   const token = fakeToken()
@@ -45,7 +45,7 @@ function fixture(t, { run, keychain = memoryKeychain(), timers } = {}) {
       server: options.server, timeout: options.timeout })
     return Promise.resolve(run?.(args, options) ?? defaults(args))
   }
-  const start = ({ managed = false } = {}) => createBitwardenSecrets({}, { keychain, identity, run: execute, timers, managed })
+  const start = ({ managed = false } = {}) => createBitwardenSecrets({ idleLockMinutes }, { keychain, identity, run: execute, timers, managed })
   const adapter = start()
   t.after(() => adapter.prepareQuit())
   const ref = { provider, connection: 'Fixture', item: item.id, field: 'value' }
@@ -694,7 +694,12 @@ test('the service exposes the real Secrets Manager activation across Set, Lock, 
     apply({ get: () => ({ dir: bw.parent.HOME }), provide(_name, value) { service = value }, effect() {} },
       {}, { keychain: memoryKeychain() })
     service.register('onepassword', createOnePassword())
-    service.register(provider, createBitwardenSecrets({}, { managed: true, run: memoryCommands }))
+    let refuseProject = false
+    service.register(provider, createBitwardenSecrets({}, { managed: true,
+      async run(args) {
+        return refuseProject && args[0] === 'project' ? completed(1, '', bwsReports.unauthorized) : memoryCommands(args)
+      },
+    }))
     const target = { provider, connection: 'Work' }
     const credential = { ...target, token: fakeToken(), server: 'us' }
     assert.equal(service.activationId(target), undefined)
@@ -718,7 +723,84 @@ test('the service exposes the real Secrets Manager activation across Set, Lock, 
       assert.deepEqual(await clearing, ok)
       assert.equal((await service.status({ provider: 'onepassword' })).state, 'unlocked')
     })
+
+    refuseProject = true
+    assert.deepEqual(await service.activate(credential), { ok: false, code: 'auth' })
+    assert.equal(service.credentialRefusal(target), 'auth')
+    assert.equal(service.credentialRefusal({ provider: 'bitwarden' }), undefined)
+    assert.equal(Object.keys(service).includes('credentialRefusal'), false)
   } finally {
     try { await service?.prepareQuit() } finally { restore() }
   }
+})
+
+test('a managed Secrets Manager activation and read schedule no idle lock', async t => {
+  const organizationId = randomUUID()
+  const delays = []
+  const clock = fakeClock()
+  const timers = { ...clock, setTimeout(run, delay) {
+    delays.push(delay)
+    return clock.setTimeout(run, delay)
+  } }
+  const h = fixture(t, { timers, idleLockMinutes: 1, run: args =>
+    args[0] === 'project' ? json([{ ...h.project, organizationId }]) : undefined })
+  const adapter = h.start({ managed: true })
+  t.after(() => adapter.prepareQuit())
+  const activated = await adapter.setToken(h.credentials)
+  assert.equal(activated.ok, true)
+  const ref = { ...h.ref, connection: activated.identity }
+  assert.equal((await adapter.read(ref)).ok, true)
+  assert.equal(delays.includes(60000) || delays.includes(300000), false)
+  clock.tick(8 * 60 * 60 * 1000 + 1)
+  assert.deepEqual(await adapter.status(), { state: 'unlocked' })
+  assert.equal((await adapter.read(ref)).ok, true)
+})
+
+test('managed Secrets Manager remembers refused reads and saved activations until a token is accepted', async t => {
+  const organizationId = randomUUID()
+  const unauthorized = completed(1, '', bwsReports.unauthorized)
+  const auth = { ok: false, code: 'auth' }
+  let projectResult
+  let rejectRead = false
+  const h = fixture(t, { run: args => {
+    if (args[0] === 'project') return projectResult ?? json([{ ...h.project, organizationId }])
+    if (args[1] === 'get' && rejectRead) return unauthorized
+  } })
+  const adapter = h.start({ managed: true })
+  t.after(() => adapter.prepareQuit())
+  const activated = await adapter.setToken(h.credentials)
+  assert.equal(activated.ok, true)
+  const ref = { ...h.ref, connection: activated.identity }
+  rejectRead = true
+  assert.deepEqual(await adapter.read(ref), auth)
+  assert.equal(adapter.refused, 'auth')
+  assert.deepEqual(await adapter.status(), { state: 'locked' })
+  const stoppedAt = h.calls.length
+  for (let i = 0; i < 3; i++) assert.deepEqual(await adapter.read(ref), locked)
+  assert.equal(h.calls.length, stoppedAt)
+
+  projectResult = json([])
+  assert.deepEqual(await adapter.unlock(h.credentials), { ok: false, code: 'no-project' })
+  await adapter.lock()
+  assert.equal(adapter.refused, 'no-project')
+  projectResult = unauthorized
+  const preview = { ...h.credentials, verifyOnly: true }
+  assert.deepEqual(await adapter.activate(preview), auth)
+  assert.equal(adapter.refused, 'no-project')
+  projectResult = undefined
+  assert.equal((await adapter.activate(preview)).ok, true)
+  assert.equal(adapter.refused, undefined)
+  assert.deepEqual(await adapter.status(), { state: 'locked' })
+
+  projectResult = unauthorized
+  assert.deepEqual(await adapter.unlock(h.credentials), auth)
+  assert.equal(adapter.refused, 'auth')
+  projectResult = undefined
+  assert.equal((await adapter.unlock(h.credentials)).ok, true)
+  assert.equal(adapter.refused, undefined)
+  projectResult = unauthorized
+  rejectRead = false
+  assert.deepEqual(await adapter.read(ref, { fresh: true }), auth)
+  assert.equal(adapter.refused, 'auth')
+  assert.deepEqual(await adapter.status(), { state: 'locked' })
 })

@@ -96,6 +96,10 @@ const secretsManagerReasons = new Map([
   ['version', 'Install Bitwarden Secrets Manager CLI 2.x.'],
 ])
 const managerCredentialReason = code => code === 'auth' || code === 'no-project' ? secretsManagerReasons.get(code) : undefined
+// A saved connection was accepted by the server before it was saved (setManagerConnection), so a later `auth` refusal
+// of it means the token stopped working. A set-token attempt keeps secretsManagerReasons' text.
+const managerExpired = 'Token expired or revoked.'
+const managerSavedReason = code => code === 'auth' ? managerExpired : managerCredentialReason(code)
 // A Secrets Manager connection is 'bws:<server origin>#<organisation>#<token id>' (vault-dsh src/bws/adapter.js
 // activateMemory). Copies belong to the server and organisation, so a replaced token keeps the copies made before it.
 const managerAccount = connection => typeof connection === 'string'
@@ -1024,6 +1028,13 @@ export function install(rt) {
     refreshSecrets(true)
   }
 
+  let managerEntry = new AbortController()
+  let managerRestoreEntry = new AbortController()
+  let managerRestoreWaiting = false
+  let managerRestoreAt = 0
+  let managerMaintenance
+  let managerHeldLocked = false
+
   function attachVault(service) {
     if (service === undefined) return
     retireVault(vaultAttachment)
@@ -1064,6 +1075,10 @@ export function install(rt) {
       providersChanged: () => {
         if (vaultAttachment !== attachment) return
         queueMicrotask(notifyIfSecretsChanged)
+        if (Array.isArray(service.providers) && !service.providers.includes(secretsManager)) {
+          managerHeldLocked = false
+          cancelManagerRestore()
+        }
         queueProviderMaintenance(service)
       },
     })
@@ -1072,6 +1087,8 @@ export function install(rt) {
     sourcesPresent = true
     rt.resumeImVault?.()
     queueMicrotask(queueStoreMaintenance)
+    managerHeldLocked = false
+    cancelManagerRestore()
     queueProviderMaintenance(service)
     return attachment
   }
@@ -2110,7 +2127,7 @@ export function install(rt) {
       checkPrepared?.()
       const answer = await (async () => vault.read(ref, { fresh: true, signal }))().catch(() => undefined)
       if (signal?.aborted || vault !== secretSources) throw secretsChanged()
-      const reason = provider === secretsManager && !answer?.ok ? managerCredentialReason(answer?.code) : undefined
+      const reason = provider === secretsManager && !answer?.ok ? managerSavedReason(answer?.code) : undefined
       if (reason !== undefined) throw refusal(reason)
       checkPrepared?.()
       if (answer?.fresh === true && answer.stale !== true) {
@@ -2160,17 +2177,20 @@ export function install(rt) {
           for (const name of names) await auditStore('import', name, body.sourceId, 'removed')
           return { done: { removed: names.length } }
         }
-        checkAccount(source)
+        const live = managed && source.provider === secretsManager && source.connection !== body.identity
+          && sameManagerAccount(source.connection, body.identity)
+          ? { ...source, connection: body.identity } : source
+        checkAccount(live)
         const generation = credentialGeneration
         const checkCurrent = () => {
           check()
           if (generation !== credentialGeneration || signal?.aborted || vault !== secretSources) throw secretsChanged()
-          checkAccount(source)
+          checkAccount(live)
         }
         const rows = await storage.authenticate(base, checkCurrent)
         const refs = [...rows.values()].filter(row => row.source === body.sourceId)
-          .map(({ name, item, field }) => ({ name, ref: { provider: source.provider, connection: source.connection, item, field } }))
-        return { base, vault, refs, check: checkCurrent, sourceId: body.sourceId, source }
+          .map(({ name, item, field }) => ({ name, ref: { provider: live.provider, connection: live.connection, item, field } }))
+        return { base, vault, refs, check: checkCurrent, sourceId: body.sourceId, source, replaced: live !== source }
       }
       if (sourcesBroken || storeBlocked) throw refusal('Check the saved secrets and try again.')
       if (!Array.isArray(body.items) || body.items.length === 0) throw refusal('Choose the Bitwarden items to copy.')
@@ -2199,7 +2219,7 @@ export function install(rt) {
       return { base, vault, refs, check: () => { check(); checkAccount(source) }, sourceId, source }
     })
     if (prepared.done) return prepared.done
-    const { base: reviewed, vault, refs, sourceId, source, check } = prepared
+    const { base: reviewed, vault, refs, sourceId, source, check, replaced } = prepared
     const currentBase = () => {
       if (!supportsManagedProviders(vault)) return reviewed
       const current = storage.snapshot()
@@ -2234,7 +2254,8 @@ export function install(rt) {
       for (const [index, read] of reads.entries()) {
         const { name, ref, value } = read
         if (read.missing) {
-          if (endpoint === 'secret-import-update') { draft.rows.delete(name); removed.add(name) }
+          // A token that replaced the one these copies were made with may see fewer secrets: keep the copy.
+          if (endpoint === 'secret-import-update' && !replaced) { draft.rows.delete(name); removed.add(name) }
           continue
         }
         const current = draft.rows.get(name)
@@ -2610,8 +2631,13 @@ export function install(rt) {
   // Credential entry and Secrets Manager Clear share the mapping write queue.
   let tokenRevision = 0
   let secretServiceEntry = new AbortController()
-  let managerEntry = new AbortController()
+  function cancelManagerRestore() {
+    managerRestoreWaiting = false
+    managerRestoreEntry.abort()
+    managerRestoreEntry = new AbortController()
+  }
   function cancelManagerEntry() {
+    cancelManagerRestore()
     managerEntry.abort()
     managerEntry = new AbortController()
   }
@@ -2701,15 +2727,21 @@ export function install(rt) {
 
   function queueProviderMaintenance(service) {
     if (!supportsManagedProviders(service)) return
+    managerRestoreAt = Date.now()
     const attachment = vaultAttachment
-    void Promise.resolve().then(() => mutate(async () => {
-      if (stopped || service !== secretSources || !supportedProvider(service, secretsManager)) return
+    // Unlock cancels a saved-token restore. Startup migration still supplies the credential for the queued Unlock.
+    const entrySignal = AbortSignal.any([attachment.signal, managerEntry.signal])
+    const signal = AbortSignal.any([attachment.signal, managerRestoreEntry.signal])
+    const job = Promise.resolve().then(() => mutate(async () => {
+      if (stopped || attachment !== vaultAttachment || service !== secretSources || !supportedProvider(service, secretsManager)) return
+      managerRestoreWaiting = !signal.aborted && !managerHeldLocked
       await rt.load()
       await loadSecrets()
       requireVault(attachment)
       if (!storeState?.valid || !rt.holdsLock() || rt.readOnly() !== undefined) return
       let base = storeState
       if (base.journal.signout?.[secretsManager]?.pending) {
+        managerRestoreWaiting = false
         // A credential attempt queued behind cleanup must not cancel it.
         await finishManagerSignout(service, base, managerFence(service))
         refreshSecrets(true)
@@ -2720,28 +2752,44 @@ export function install(rt) {
         if (next !== base) refreshSecrets(true)
         base = next
       }
-      const signal = managerEntry.signal
-      const check = managerFence(service, signal)
+      if (entrySignal.aborted) return
+      const check = managerFence(service, entrySignal)
       const record = await storage.connection(base, secretsManager, check)
+      managerRestoreWaiting = false
       if (record !== undefined) {
         if (service.connectionOf(secretsManager)?.identity !== record.account) {
+          if (signal.aborted || managerHeldLocked || service.credentialRefusal?.({ provider: secretsManager }) !== undefined) return
           const activated = await service.activate({ provider: secretsManager, token: record.value.token, server: record.value.server, signal })
-          if (!activated?.ok) logManagerRefusal(activated?.code)
+          if (signal.aborted || attachment !== vaultAttachment) return
+          if (!activated?.ok) {
+            logManagerRefusal(activated?.code)
+            managerRestoreWaiting = activated?.code === 'unavailable'
+          }
           if (activated?.identity !== record.account) await service.lock({ provider: secretsManager })
         }
         if (record.value.migrated !== undefined && service.connectionOf(secretsManager)?.identity === record.account) {
           await bindManagerLegacy(base, record.value.migrated, record.account, check)
-          await service.retireLegacyToken?.({ ...record.value.migrated, signal })
+          await service.retireLegacyToken?.({ ...record.value.migrated, signal: entrySignal })
           refreshSecrets(true)
         }
         return
       }
       if (base.journal.signout?.[secretsManager] !== undefined) return
       const connection = managerLabel()
-      const legacy = await service.legacyToken?.({ connection, signal })
-      if (!legacy?.ok || legacy.credential === undefined || signal.aborted) return
-      await setManagerConnection(service, base, legacy.credential, signal, { connection, expect: legacy.expect })
-    })).catch(() => {})
+      const legacy = await service.legacyToken?.({ connection, signal: entrySignal })
+      if (!legacy?.ok || legacy.credential === undefined || entrySignal.aborted) return
+      await setManagerConnection(service, base, legacy.credential, entrySignal, { connection, expect: legacy.expect })
+    })).catch(() => {}).finally(() => {
+      if (managerMaintenance === job) managerMaintenance = undefined
+    })
+    managerMaintenance = job
+  }
+
+  function retryManagerRestore(service) {
+    // Status and mapped reads share one retry, even if a keychain request is still pending at the next interval.
+    if (managerRestoreWaiting && managerMaintenance === undefined && Date.now() - managerRestoreAt >= 30_000) {
+      queueProviderMaintenance(service)
+    }
   }
 
   async function reviewBitwardenAction(service, body) {
@@ -2789,9 +2837,22 @@ export function install(rt) {
         if (provider === secretsManager) reason = managerCredentialReason(error?.code)
       }
       const proof = service.connectionOf(provider)
+      const connected = proof !== undefined || storeState?.doc?.connections?.[provider] !== undefined
+      let refused
+      if (provider === secretsManager && answer?.state === 'locked') {
+        retryManagerRestore(service)
+        if (connected) {
+          const savedReason = managerSavedReason(service.credentialRefusal?.({ provider }))
+          if (savedReason !== undefined) {
+            reason ??= savedReason
+            refused = true
+          }
+        }
+      }
       return { present: true, provider, providers, state: answer?.state ?? 'unavailable',
         ...(reason === undefined ? {} : { reason }),
-        connected: proof !== undefined || storeState?.doc?.connections?.[provider] !== undefined,
+        ...(refused ? { refused } : {}),
+        connected,
         ...(proof === undefined ? {} : { ...proof, connection: proof.identity }),
         ...(provider === secretsManager ? { credentialRevision: managerRevision } : {}) }
     }
@@ -2802,7 +2863,7 @@ export function install(rt) {
       const result = await service.listItems({ provider, connection: proof.identity, search: body.search, project: body.project })
       if (secretSources !== service) throw refusal(vaultLocked)
       // An auth failure locks the adapter, invalidating the proof before the picker receives the failure.
-      const reason = provider === secretsManager && !result?.ok ? managerCredentialReason(result?.code) : undefined
+      const reason = provider === secretsManager && !result?.ok ? managerSavedReason(result?.code) : undefined
       if (reason !== undefined) throw refusal(reason)
       if (!result?.ok || !sameProviderProof(proof, service.connectionOf(provider))) throw refusal(vaultLocked)
       const copies = provider === secretsManager ? managerCopies(storeState?.doc, proof.identity) : new Map()
@@ -2818,7 +2879,10 @@ export function install(rt) {
         ...(provider === secretsManager && Number.isInteger(result.more) && result.more > 0 ? { more: result.more } : {}) }
     }
     if (endpoint === 'vault-lock') {
-      if (provider === secretsManager) cancelManagerEntry()
+      if (provider === secretsManager) {
+        cancelManagerEntry()
+        managerHeldLocked = true
+      }
       return service.lock({ provider })
     }
     if (provider === 'bitwarden') {
@@ -2861,6 +2925,7 @@ export function install(rt) {
       if (endpoint === 'vault-token-set') {
         reviewManagerAction(service, body)
         cancelManagerEntry()
+        managerHeldLocked = false
         const signal = managerEntry.signal
         return mutate(async () => {
           await loadSecrets()
@@ -2876,6 +2941,7 @@ export function install(rt) {
       if (endpoint === 'vault-token-clear' || endpoint === 'vault-signout') {
         reviewManagerAction(service, body)
         cancelManagerEntry()
+        managerHeldLocked = false
         const signal = managerEntry.signal
         return mutate(async () => {
           await loadSecrets()
@@ -2909,16 +2975,18 @@ export function install(rt) {
         })
       }
       if (endpoint === 'vault-unlock') {
+        cancelManagerRestore()
+        managerHeldLocked = false
+        const signal = managerEntry.signal
         return mutate(async () => {
           await loadSecrets()
-          const signal = managerEntry.signal
           if (storeState.journal.signout?.[secretsManager]?.pending) throw refusal(vaultLocked)
           const record = await storage.connection(storeState, provider, managerFence(service, signal))
           if (!record) throw refusal(vaultLocked)
           const answer = await service.activate({ provider, token: record.value.token, server: record.value.server, signal })
           if (!answer?.ok) {
             logManagerRefusal(answer?.code)
-            throw refusal(managerCredentialReason(answer?.code) ?? vaultLocked)
+            throw refusal(managerSavedReason(answer?.code) ?? vaultLocked)
           }
           return true
         })
@@ -3187,7 +3255,10 @@ export function install(rt) {
     const managerId = provider === secretsManager ? managerActivationOf(service) : undefined
     const protonId = provider === protonPass ? service.sessionOf?.({ provider }) : undefined
     const ref = boundVaultReference(service, mapping)
-    if (ref === undefined) return undefined
+    if (ref === undefined) {
+      if (provider === secretsManager) retryManagerRestore(service)
+      return undefined
+    }
     const fingerprint = fingerprintOf(mapping)
     const alive = () => {
       refreshSecrets()

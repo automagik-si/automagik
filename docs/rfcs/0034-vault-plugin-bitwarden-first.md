@@ -391,9 +391,11 @@ this rule. `vault-sources.json` is an object keyed by name. The rule:
 ### Lock, cache and quit
 
 The value cache is zero by default. The vault locks after an idle time the person sets, default
-5 minutes (Q4) and at most 8 hours, and when the app quits or the plugin is turned off. On lock the
+5 minutes (Q4) and at most 8 hours, and when the app quits or the plugin is turned off. A connected
+Bitwarden Secrets Manager account has no idle lock (Secrets Manager stay-connected amendment). On lock the
 plugin drops the session key and runs `bw lock`. The next use says the vault is locked; only the
-person unlocks. Unlock credentials are typed into the host's Settings, never into a Bot's chat,
+person unlocks, apart from the Secrets Manager restore that amendment describes.
+Unlock credentials are typed into the host's Settings, never into a Bot's chat,
 and never travel over a plain-HTTP page off loopback.
 
 **The session key's exposure.** `bw` takes the session key through `BW_SESSION` or `--session`.
@@ -412,6 +414,8 @@ not that no same-user process can read it while a child runs.
 **Delivery 5a amendment (owner, 2026-11-26, Refs #1271).** In desktop Settings the person can copy selected Bitwarden fields. Each source has Update and Remove. A successful sync and explicit fresh result are required before replacing or withdrawing any copy during Update. Copies use the existing Bot grants and consent cards. Re-import starts without the old grants. Antigravity has no secret bridge. Live vault mappings and the Bitwarden session key retain their existing boundaries.
 
 **Provider plugins amendment (owner, 2026-11-27, Refs #1271).** Settings › Plugins exposes separate Bitwarden and Bitwarden Secrets Manager switches. The app installs and verifies each pinned CLI and keeps the executable when the switch is off. Settings › Secrets connects an account, picks fields and lets the person rename the copied keys. The encrypted store keeps the provider connection state as well as typed and copied keys. Bitwarden uses email, master password and a one-time verification code. The app never stores the password. CLI data is decrypted only for a command, with private RAM-backed scratch where available and cleanup on app start and provider enable. On disk-backed scratch, a forced stop can leave the temporary copy until the next sweep. The one-time code uses the pinned CLI's login-only argv option. The six other managers' saved mappings remain visible for deletion until their providers return as plugins. Existing unbound Bitwarden mappings require one confirmation with the connected account. The confirmed mapping can resolve at the adapter boundary. Per-command live shell delivery remains deferred.
+
+**Secrets Manager stay-connected amendment (owner, 2026-11-30, Refs #1271).** A connected Bitwarden Secrets Manager account stays connected. Its access token has no idle lock; `idleLockMinutes` keeps governing Bitwarden and the other providers. The token stays in the host's memory while the app runs and leaves it on **Lock**, **Sign out**, **Replace token**, quit, turning the plugin off, a provider switch, or a token the server refuses. After a restart, an update or turning the plugin off and on, the host activates it again from the encrypted store without the person. When the saved connection cannot be read yet (a locked system keychain) or the server cannot be reached, the next Settings status check or a Bot's use of a live mapping tries again, at most every 30 seconds, until the person acts. After **Lock**, Settings offers **Unlock**, which uses the saved token; nothing else unlocks it while the app runs. A token the server refuses stays refused until the person replaces it, unlocks it again or signs out; Settings shows the reason and offers **Replace token** first and **Unlock** second, and the host never retries it by itself. Copies keep their saved value, and Update works after a token of the same server and organisation replaces the one they were copied with; it never removes a copy that the replacing token cannot read. Nothing changes at rest: the token was already in the encrypted store, which any process of the same OS user can open with the store key. Bitwarden is unchanged: the master password is never stored and is asked again after its idle lock, **Lock**, a restart or turning the plugin off.
 
 Typed secrets and copies share one AES-256-GCM store. Store and row identity, provenance and grants are authenticated with each row. The system keychain holds the team key when available, with a private key file and Settings warning otherwise. Legacy typed values move after a verified durable readback, and unresolved names remain unavailable pending a Settings decision. Journaled Bot and Session revocations restrict access while the keychain is unavailable. Authorized team import stages encrypted files before state publication and re-encrypts under a new destination key.
 
@@ -646,8 +650,8 @@ Each delivery is on one release lane, per [RFC 0011](0011-monorepo-parts-and-rel
    still refuses a typed fallback. *Rollback:* turn off or remove the plugin; mappings remain and
    no value is converted.
 4. **1Password, then Secrets Manager** (plugin, 3.N.P). Service accounts first; `bws` machine
-   accounts second. A `bws` access token is kept in the OS keychain where the platform has one,
-   and the adapter is unshipped where it does not. The 1Password desktop app integration is
+   accounts second. A `bws` access token is kept in the encrypted store (Provider plugins
+   amendment), on every platform, with or without a system keychain. The 1Password desktop app integration is
    deferred out of this delivery (Decided questions, 2026-11-21) and cannot be reached until it
    is qualified. *Check:* fake `op` and `bws`, least-privilege reads, refusal when the account
    cannot see the item, and the token absent from every file and log. *Rollback:* remove that
@@ -756,6 +760,9 @@ on the real application with its defaults on.
 4. **Idle lock time.** **Decided: 5 minutes by default**, the conservative end of the recommended
    5–15-minute range, person-set, with an 8-hour maximum, because a longer lock weakens revocation
    and a much shorter one makes a Bot fail often.
+   A connected Bitwarden Secrets Manager account has no idle lock (Secrets Manager stay-connected
+   amendment, 2026-11-30): its token is readable at rest by the same OS user through the store key,
+   and every `bws` command authenticates again, so a revoked or expired token stops at the next use.
 5. **Where the mapping lives.** **Decided: the separate 0600 `vault-sources.json`**, not a
    `source` field in `secrets.json`, because #1271 requires the reference to stay out of
    `secrets.json` and an older `bots-dsh` cannot turn it into a stored value.

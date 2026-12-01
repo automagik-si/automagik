@@ -11823,6 +11823,7 @@ var ZH2 = {
   "Enter a valid Bitwarden Secrets Manager access token.": "请输入有效的 Bitwarden 机密管理器访问令牌。",
   "Install Bitwarden Secrets Manager CLI 2.x.": "请安装 Bitwarden 机密管理器 CLI 2.x。",
   "Wrong token or region.": "令牌或区域不正确。",
+  "Token expired or revoked.": "令牌已过期或已被撤销。",
   "This token sees no project.": "此令牌无法访问任何项目。",
   "The Bitwarden Secrets Manager access token could not be set.": "无法设置 Bitwarden 机密管理器访问令牌。",
   "The Bitwarden Secrets Manager access token could not be cleared.": "无法清除 Bitwarden 机密管理器访问令牌。",

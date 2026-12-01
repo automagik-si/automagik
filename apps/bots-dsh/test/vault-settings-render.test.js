@@ -70,6 +70,8 @@ test('unlock clears the uncontrolled password on failure and success, then lock 
   const h = fixture()
   await h.ready()
   assert.equal(h.input('Bitwarden master password'), undefined)
+  const section = h.find(node => node.type === 'section' && node.props.children[0] === 'Bitwarden')
+  assert.deepEqual(visit(section, node => node.type === 'button').map(text), ['Sign out', 'Import from Bitwarden'])
   h.button('Import from Bitwarden').props.onClick()
   await h.ready()
   assert.equal(h.input('Bitwarden master password').props.value, undefined)
@@ -192,7 +194,7 @@ for (const [operation, endpoint, message] of [
       run: promise => promise.then(() => true, error => { dialogErrors.push(error.message); return false }),
     })
     await h.ready()
-    h.button('Import from Bitwarden Secrets Manager').props.onClick()
+    if (!connected) h.button('Import from Bitwarden Secrets Manager').props.onClick()
     const submit = () => {
       if (connected) return h.button('Unlock').props.onClick()
       h.input('Bitwarden Secrets Manager access token').props.ref.current.value = 'fixture-token'
@@ -1106,5 +1108,109 @@ for (const [event, change] of [['lock', 'lockVault'], ['sign-out', 'signOut']]) 
     assert.ok(h.input('Bitwarden master password'))
     gate.resolve({ refused: 0 })
     await copying
+  })
+}
+
+const managerSection = h => h.find(node => node.type === 'section' && node.props.children[0] === 'Bitwarden Secrets Manager')
+const buttonsIn = node => visit(node, entry => entry.type === 'button').map(text)
+const managerStatusButtons = h => buttonsIn(visit(managerSection(h), node => node.props.className === 'bt-set-row')[0])
+
+function savedManagerControls({ reason } = {}) {
+  const unlocks = []
+  const h = renderVaultSettings({
+    roster: { byId: {}, bots: [], secretSourcesPresent: true, secretSources: { providers: [manager], rows: [] } },
+    async call(endpoint, payload) {
+      if (endpoint === 'vault-status') return { provider: manager, state: 'locked', connected: true, credentialRevision: 'r',
+        ...(reason === undefined ? {} : { reason, refused: true }) }
+      assert.equal(endpoint, 'vault-unlock')
+      unlocks.push(JSON.parse(JSON.stringify(payload)))
+      if (reason !== undefined) throw new Error(reason)
+      return true
+    },
+    run: () => assert.fail('Secrets Manager handles the action in the section'),
+  })
+  return { ...h, unlocks }
+}
+
+test('a connected locked Secrets Manager offers direct Unlock and a cancellable token replacement', async () => {
+  const h = savedManagerControls()
+  await h.ready()
+  const lockedButtons = ['Unlock', 'Replace token', 'Sign out']
+  assert.deepEqual(managerStatusButtons(h), lockedButtons)
+  assert.equal(h.button(managerEntry), undefined)
+  await h.button('Unlock').props.onClick()
+  assert.deepEqual(h.unlocks, [{ provider: manager, credentialRevision: 'r' }])
+  await h.ready()
+
+  h.button('Replace token').props.onClick()
+  assert.ok(h.input('Bitwarden Secrets Manager access token'))
+  assert.deepEqual(buttonsIn(h.find(node => node.type === 'form')), ['Cancel', 'Set token'])
+  h.button('Cancel').props.onClick()
+  assert.equal(h.input('Bitwarden Secrets Manager access token'), undefined)
+  assert.deepEqual(managerStatusButtons(h), lockedButtons)
+
+  const open = managerKeys()
+  await open.open()
+  open.status({ state: 'locked' })
+  await open.poll()
+  assert.deepEqual(managerStatusButtons(open), lockedButtons)
+})
+
+test('a refused saved Secrets Manager token offers Replace first and shows one reason after a failed Unlock', async () => {
+  const reason = 'Token expired or revoked.'
+  const h = savedManagerControls({ reason })
+  await h.ready()
+  assert.deepEqual(managerStatusButtons(h), ['Replace token', 'Unlock', 'Sign out'])
+  assert.equal(text(managerSection(h)).split(reason).length - 1, 1)
+  await h.button('Unlock').props.onClick()
+  await h.ready()
+  assert.deepEqual(h.unlocks, [{ provider: manager, credentialRevision: 'r' }])
+  assert.equal(text(managerSection(h)).split(reason).length - 1, 1)
+  assert.equal(visit(managerSection(h), node => node.props.role === 'alert').length, 0)
+  h.button('Replace token').props.onClick()
+  assert.ok(h.input('Bitwarden Secrets Manager access token'))
+  assert.ok(h.button('Set token'))
+})
+
+test('an expired Secrets Manager token is named in the picker and kept once in the provider row after lock', async () => {
+  const waiting = Promise.withResolvers()
+  const reason = 'Token expired or revoked.'
+  const h = managerKeys({ deferred: new Map([['projects', waiting]]) })
+  await h.open()
+  waiting.reject(new Error(reason))
+  await h.ready()
+  assert.ok(h.find(node => node.props.role === 'status' && text(node) === reason))
+  assert.equal(text(managerSection(h)).split(reason).length - 1, 1)
+  assert.doesNotMatch(text(managerSection(h)), /The vault items could not be listed\./)
+  await h.ready()
+  h.status({ state: 'locked' })
+  await h.poll()
+  assert.ok(h.find(node => node.props.role === 'alert' && text(node) === reason))
+  assert.equal(text(managerSection(h)).split(reason).length - 1, 1)
+  assert.doesNotMatch(text(managerSection(h)), /The vault items could not be listed\./)
+})
+
+for (const [provider, message] of [
+  [manager, 'Unlock Bitwarden in Settings and try again.'],
+  ['bitwarden', 'The provider changed. Open Import again.'],
+]) {
+  test('updating copies while ' + provider + ' is locked gives the appropriate error', async () => {
+    const errors = []
+    const requests = []
+    const h = renderVaultSettings({
+      roster: { byId: {}, bots: [], secretSourcesPresent: true, secretSources: { providers: [provider], rows: [],
+        store: { teamTag: 'team', storeId: 'store', storeRev: 'rev', sources: [{ id: 'src1', provider, count: 1, updatedAt: 1 }] } } },
+      async call(endpoint, payload) {
+        requests.push([endpoint, payload.provider])
+        assert.equal(endpoint, 'vault-status')
+        return { provider, state: 'locked', connected: true }
+      },
+      run: promise => promise.then(() => true, error => { errors.push(error.message); return false }),
+    })
+    await h.ready()
+    const seen = requests.length
+    await h.button('Update').props.onClick()
+    assert.deepEqual(requests.slice(seen), [['vault-status', provider]])
+    assert.deepEqual(errors, [message])
   })
 }

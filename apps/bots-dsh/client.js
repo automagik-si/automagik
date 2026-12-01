@@ -3143,6 +3143,7 @@ var ZH2 = {
   "Enter a valid Bitwarden Secrets Manager access token.": "请输入有效的 Bitwarden 机密管理器访问令牌。",
   "Install Bitwarden Secrets Manager CLI 2.x.": "请安装 Bitwarden 机密管理器 CLI 2.x。",
   "Wrong token or region.": "令牌或区域不正确。",
+  "Token expired or revoked.": "令牌已过期或已被撤销。",
   "This token sees no project.": "此令牌无法访问任何项目。",
   "The Bitwarden Secrets Manager access token could not be set.": "无法设置 Bitwarden 机密管理器访问令牌。",
   "The Bitwarden Secrets Manager access token could not be cleared.": "无法清除 Bitwarden 机密管理器访问令牌。",
@@ -10317,7 +10318,9 @@ function CopiedSource({ source, roster, actions, run: run3 }) {
   const update = async () => {
     if (!managed) return actions.secretImportUpdate(reviewed);
     const status = await actions.vaultStatus(void 0, source.provider);
-    if (status.state !== "unlocked" || !status.identity) throw new Error(t("The provider changed. Open Import again."));
+    if (status.state !== "unlocked" || !status.identity) {
+      throw new Error(source.provider === "bitwarden-secrets" && status.state === "locked" ? t("Unlock Bitwarden in Settings and try again.") : t("The provider changed. Open Import again."));
+    }
     const { identity, registration, generation } = status;
     return actions.secretImportUpdate({ ...reviewed, identity, registration, generation });
   };
@@ -10355,7 +10358,7 @@ var changedVaultProvider = "The provider changed. Open Import again.";
 var sameVaultProof = (answer, status) => answer?.identity !== void 0 && answer.identity === status.identity && answer.registration === status.registration && answer.generation === status.generation;
 var suggestedVaultName = (name) => name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^[^A-Z]+/, "").slice(0, 64);
 var sortVaultNames = (a, b) => a.name.localeCompare(b.name);
-var managerCredentialTexts = ["Wrong token or region.", "This token sees no project."];
+var managerCredentialTexts = ["Wrong token or region.", "This token sees no project.", "Token expired or revoked."];
 var managerCredentialText = (error) => managerCredentialTexts.map(hostText).find((text2) => text2 === error?.message);
 function ownCopies(previous, id, names) {
   const next = /* @__PURE__ */ new Map();
@@ -10834,7 +10837,9 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const statusText4 = status === null ? "Checking vault status…" : status.reason ?? (connected ? vaultStates[status.state] : unavailable2 ? vaultStates.unavailable : "Connect an account");
   const entry = machine ? "Import from Bitwarden Secrets Manager" : "Import from Bitwarden";
   const canImport = local && status !== null && !unavailable2;
-  const connecting = canImport && importing && !unlocked;
+  const locked = status?.state === "locked";
+  const refused = machine && status?.refused === true;
+  const connecting = canImport && importing && !unlocked && !(machine && connected);
   const stepping = local && importing && step2 !== null && !machine;
   const methodLabels = { 0: "Authenticator app", 1: "Email", 3: "YubiKey" };
   const codeHints = {
@@ -10843,8 +10848,17 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     3: "Touch your YubiKey."
   };
   const credentialForm = !stepping && canImport && (replacing || connecting && (!machine || !connected));
-  const errorLine = error?.message && !(importPanel && error.listing) ? (0, import_react11.createElement)("div", { className: "bt-error", role: "alert" }, error.message) : null;
+  const statusSays = refused && typeof status.reason === "string" && [status.reason, t(status.reason), hostText(status.reason)].includes(error?.message);
+  const errorLine = error?.message && !(importPanel && error.listing) && !statusSays ? (0, import_react11.createElement)("div", { className: "bt-error", role: "alert" }, error.message) : null;
+  const unlockSaved = local && machine && connected && locked && !replacing ? (0, import_react11.createElement)("button", {
+    key: "unlock",
+    type: "button",
+    className: "bt-soft bt-soft-sm",
+    disabled: busy,
+    onClick: () => perform(() => actions.vaultUnlockSaved(provider, void 0, status.credentialRevision))
+  }, t("Unlock")) : null;
   const rowButtons = [
+    refused ? null : unlockSaved,
     local && machine && connected && !replacing && !unavailable2 ? (0, import_react11.createElement)("button", {
       key: "replace",
       type: "button",
@@ -10856,13 +10870,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         setReplacing(true);
       }
     }, t("Replace token")) : null,
-    connecting && machine && connected && !replacing ? (0, import_react11.createElement)("button", {
-      key: "unlock",
-      type: "button",
-      className: "bt-soft bt-soft-sm",
-      disabled: busy,
-      onClick: () => perform(() => actions.vaultUnlockSaved(provider, void 0, status.credentialRevision))
-    }, t("Unlock")) : null,
+    refused ? unlockSaved : null,
     local && connected ? (0, import_react11.createElement)("button", { key: "signout", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: signout }, t("Sign out")) : null,
     local && unlocked ? (0, import_react11.createElement)("button", {
       key: "lock",
@@ -10876,7 +10884,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     }, t("Lock")) : null,
     // An open import without a form keeps Cancel in the status row.
     !stepping && connecting && !credentialForm ? (0, import_react11.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: cancelImport }, t("Cancel")) : null,
-    canImport && !replacing && !importing ? (0, import_react11.createElement)("button", {
+    canImport && !replacing && !importing && !(machine && connected && locked) ? (0, import_react11.createElement)("button", {
       key: "import",
       type: "button",
       className: "bt-soft bt-soft-sm",
@@ -10974,7 +10982,15 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
             (0, import_react11.createElement)("option", { value: "eu" }, "EU")
           )
         ) : null,
-        connecting ? cancel : null,
+        connecting ? cancel : machine && replacing ? (0, import_react11.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: busy,
+          onClick: () => {
+            setError(null);
+            setReplacing(false);
+          }
+        }, t("Cancel")) : null,
         (0, import_react11.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: busy }, t(replacing ? "Set token" : connected ? "Unlock" : "Connect"))
       ),
       errorLine

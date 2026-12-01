@@ -207,6 +207,8 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
     dropStoreKey: { value: options => disposed ? refused() : storeKeys.dropStoreKey(options) },
     activationId: { value: ({ provider } = {}) =>
       provider === secretsManager ? adapters.get(provider)?.activationId : undefined },
+    credentialRefusal: { value: ({ provider } = {}) =>
+      provider === secretsManager ? adapters.get(provider)?.refused : undefined },
     checkAvailability: { value: ({ provider } = {}) =>
       provider === secretsManager ? adapters.get(provider)?.availability() : undefined },
   })
