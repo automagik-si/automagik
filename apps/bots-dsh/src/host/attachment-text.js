@@ -1,0 +1,103 @@
+import { extname } from 'node:path'
+
+const CACHE_MAX = 32
+const caches = new WeakMap()
+const PDF = Buffer.from('%PDF-')
+const ZIP = Buffer.from([0x50, 0x4b, 0x03, 0x04])
+const GZIP = Buffer.from([0x1f, 0x8b])
+const OFFICE_TYPES = new Map([
+  ['.docx', 'Word document'],
+  ['.xlsx', 'Excel workbook'],
+  ['.pptx', 'PowerPoint presentation'],
+])
+
+async function readPrefix(ref, read, signal, limit) {
+  const iterator = read(ref, signal)[Symbol.asyncIterator]()
+  const chunks = []
+  let size = 0
+  let capped = false
+  let done = false
+  try {
+    while (!done) {
+      const next = await iterator.next()
+      done = next.done
+      if (done) break
+      const chunk = next.value
+      const kept = Math.min(chunk.byteLength, limit - size)
+      chunks.push(chunk.subarray(0, kept))
+      size += kept
+      // At the advertised EOF let the reader finish its integrity check.
+      if (kept < chunk.byteLength || (size === limit && ref.bytes > size)) {
+        capped = true
+        break
+      }
+    }
+  } finally {
+    if (!done) await iterator.return?.()
+  }
+  return { bytes: Buffer.concat(chunks, size), capped }
+}
+
+function decodeText(bytes, capped) {
+  let encoding = 'UTF-8'
+  let bom = false
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+    encoding = 'UTF-16LE'
+    bom = true
+  } else if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    encoding = 'UTF-16BE'
+    bom = true
+  } else {
+    bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+  }
+  let text
+  try {
+    text = new TextDecoder(encoding, { fatal: true }).decode(bytes, { stream: capped })
+  } catch {
+    if (bom || bytes.some(byte => byte <= 0x08 || byte === 0x0b ||
+        (byte >= 0x0e && byte <= 0x1f) || byte === 0x7f)) return undefined
+    encoding = 'Windows-1252'
+    text = new TextDecoder(encoding).decode(bytes)
+  }
+  if (text.includes('\u0000')) return undefined
+  return { text, encoding }
+}
+
+async function extract(ref, read, signal, maxChars) {
+  const { bytes, capped } = await readPrefix(ref, read, signal, maxChars * 4)
+  if (bytes.subarray(0, PDF.length).equals(PDF)) return { format: 'pdf' }
+  if (bytes.subarray(0, ZIP.length).equals(ZIP)) return { format: 'zip' }
+  if (bytes.subarray(0, GZIP.length).equals(GZIP)) return { format: 'gzip' }
+  const decoded = decodeText(bytes, capped)
+  if (decoded === undefined) return {}
+  const { text, encoding } = decoded
+  let shown = Math.min(text.length, maxChars)
+  const last = text.charCodeAt(shown - 1)
+  if (shown < text.length && last >= 0xd800 && last <= 0xdbff) shown--
+  return { text: text.slice(0, shown), shown, cut: capped || shown < text.length, encoding }
+}
+
+// Map one attachment to its text or a named type. Future extractors can use the
+// detected format here. The display name can differ for the same stored bytes.
+export async function attachmentText(ref, { read, signal, maxChars }) {
+  signal?.throwIfAborted()
+  let cache = caches.get(read)
+  if (cache === undefined) caches.set(read, cache = new Map())
+  let entry = cache.get(ref.attachmentId)
+  if (entry?.maxChars !== maxChars) {
+    const result = await extract(ref, read, signal, maxChars)
+    signal?.throwIfAborted()
+    entry = { maxChars, result }
+    cache.set(ref.attachmentId, entry)
+    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value)
+  }
+  const { format, ...decoded } = entry.result
+  if (decoded.text !== undefined) return { kind: 'text', ...decoded, type: 'text' }
+  const ext = extname(ref.name ?? '').toLowerCase()
+  let type
+  if (format === 'pdf') type = 'PDF document'
+  else if (format === 'zip') type = OFFICE_TYPES.get(ext) ?? 'ZIP archive'
+  else if (format === 'gzip') type = 'gzip archive'
+  else type = ext.length > 1 ? `${ext.slice(1).toUpperCase()} file` : 'file of unknown type'
+  return { kind: 'not-text', type }
+}

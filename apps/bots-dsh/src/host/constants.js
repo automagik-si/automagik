@@ -54,6 +54,11 @@ export const MESSAGE_INLINE_MAX = GROUP_LINE_READ
 export const LONG_HEAD = 1000
 // DSH's read tool shows this much of one line (dsh-tool-fs `readMaxLineLength`, default).
 export const READ_LINE_MAX = 2000
+// A Bot that cannot open files with a tool gets attachment text in its model request,
+// bounded per file and across the request, newest first.
+export const ATTACHED_TEXT_FILE_MAX = 50_000
+export const ATTACHED_TEXT_REQUEST_MAX = 100_000
+export const ATTACHED_TEXT_READ_MS = 10_000
 export const ROOM_REPLY_TIMEOUT_MS = 240_000
 // Lines a member writes less than this apart while it works reach its group together.
 export const ROOM_STEP_GAP_MS = 30_000

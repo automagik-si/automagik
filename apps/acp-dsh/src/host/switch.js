@@ -10,6 +10,7 @@ import { SYNTHETIC_KIND } from './names.js'
 export const BOUNDARY_KIND = 'acp-boundary'
 const REPLAY_LIMIT = 120_000
 const PART_LIMIT = 8_000
+const ATTACHED_TEXT_LIMIT = 50_000
 // A handoff package is sized by the Bot team for the part's model; it still fits the replay cap.
 const HANDOFF_LIMIT = 60_000
 const CROSSING_REDACTED = Symbol('ACP crossing redacted')
@@ -324,8 +325,19 @@ export function renderMessage(message) {
       return body === '' ? undefined : `Tool result: ${clip(body)}`
     }
     if (kind !== 'user' && kind !== undefined) return undefined
-    const text = textOf(message.content)
-    return text === '' ? undefined : `User: ${clip(text)}`
+    const words = []
+    const attachments = []
+    if (typeof message.content === 'string') words.push(message.content)
+    else for (const block of message.content ?? []) {
+      if (block?.type !== 'text') continue
+      if (block.text?.startsWith('[Attached file sha256:')) {
+        attachments.push(block.text.length <= ATTACHED_TEXT_LIMIT ? block.text
+          : `${block.text.slice(0, ATTACHED_TEXT_LIMIT)}\n[Cut in this replay: only the first 50000 characters are shown.]`)
+      } else words.push(block.text)
+    }
+    const text = words.join('\n')
+    if (text !== '') attachments.unshift(`User: ${clip(text)}`)
+    return attachments.length === 0 ? undefined : attachments.join('\n')
   }
   if (message?.role === 'assistant') {
     const parts = []

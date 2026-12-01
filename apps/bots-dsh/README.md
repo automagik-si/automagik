@@ -498,6 +498,12 @@ that looks like a path is resolved from the command's working folder, and a word
 another Bot's own folder is refused. A path a command builds, a variable or glob it expands, a
 folder it changes into, or a file a script opens is still not seen.
 
+A Bot that cannot open an attached file with a tool (its `read` is denied or
+hidden, or its agent runs with no file tools) gets the text of the files in that Session's own messages
+in its model request: at most 50,000 characters of one file and 100,000 of all, newest first, with a note
+when a file is cut. A file that is not text is named, with its type, and the Bot says it cannot read it
+yet. Nothing is saved or granted: no file tool is added, and the text is redacted like any message.
+
 A Bot with shell access can read what the operating-system user can read; the folder fence covers file tools, and shell commands get only a best-effort check. The per-Bot shell
 capability that can take the shell away from a Bot that must stay fenced is
 [#1471](https://github.com/automagik-si/automagik/issues/1471).

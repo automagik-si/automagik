@@ -73,6 +73,26 @@ test('a long transcript keeps the most recent messages, with a marker that older
   assert.ok(first > 0, `kept from message ${first}`)
 })
 
+test('replay keeps a marker 15,000 characters into an attached text block', () => {
+  const row = user('Read the file.')
+  const header = '[Attached file sha256:0123456789ab, "notes.md"]\n'
+  const marker = 'GREY-FOX-9'
+  const attached = header.padEnd(15_000, 'x') + marker + 'y'.repeat(5_000 - marker.length)
+  row.content.push({ type: 'text', text: attached })
+  const blocks = replayBlocks([row], { redact: text => text, from: 'DSH', to: 'Claude Code' })
+  assert.equal(blocks.at(-1).text, `User: Read the file.\n${attached}`)
+})
+
+test('replay clips the person and each long attachment at their own limits', () => {
+  const row = user('u'.repeat(8_001))
+  const attached = '[Attached file sha256:0123456789ab, "notes.md"]\n'.padEnd(50_001, 'x')
+  const following = '[Attached file sha256:fedcba987654, "next.md"]\nNext file.'
+  row.content.push({ type: 'text', text: attached }, { type: 'text', text: following })
+  const blocks = replayBlocks([row], { redact: text => text, to: 'Claude Code', renewed: true })
+  assert.equal(blocks.at(-1).text, `User: ${'u'.repeat(8_000)}…\n${attached.slice(0, 50_000)}\n` +
+    `[Cut in this replay: only the first 50000 characters are shown.]\n${following}`)
+})
+
 test('the boundary row is a notice outside the reply, naming where the turn came from', () => {
   const row = boundaryNotice('Switching to Claude Code (acp-claude)')
   assert.equal(row.role, 'user')
