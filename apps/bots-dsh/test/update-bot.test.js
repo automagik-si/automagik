@@ -83,7 +83,7 @@ test('a Bot changes itself by leaving out bot, or by naming itself', async (t) =
 test('a Bot cannot change another Bot; a Main Bot can', async (t) => {
   const { tool, state, stop } = start()
   t.after(stop)
-  assert.match(await tool('update_bot', { bot: 'Omni', role: 'boss' }, 'b2'), /^Only a Main Bot can change another Bot/)
+  assert.match(await tool('update_bot', { bot: 'Omni', role: 'boss' }, 'b2'), /^Only the chief of staff can change another Bot/)
   assert.equal(state().bots.m1.role, 'Channel orchestrator')
   assert.equal(await tool('update_bot', { bot: 'Writer', role: '主笔' }, 'm1'), 'Updated Writer.')
   assert.equal(state().bots.b2.role, '主笔')

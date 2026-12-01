@@ -316,10 +316,11 @@ export function install(rt) {
       : chat !== undefined ? ownerRecord('chat', chat)
         : task !== undefined ? ownerRecord('task', task.from, { task }) : ownerRecord('run', runOwner?.botId))
     const privateNote = rt.privateApprovalNote?.(request)
-    if (privateNote !== undefined) localOnly.add(entry)
+    const ownerOnlyAsk = ownerOnlyApproval(entry)
+    if (privateNote !== undefined || ownerOnlyAsk) localOnly.add(entry)
     let offer
     // A credential step is reviewed on the computer only: it is never offered as a grant.
-    if (privateNote === undefined && runOwner === undefined && bindTicketDesk(rt)?.available() === true) {
+    if (privateNote === undefined && !ownerOnlyAsk && runOwner === undefined && bindTicketDesk(rt)?.available() === true) {
       const kind = owner !== undefined ? 'group' : chat !== undefined ? 'chat' : 'task'
       const grantEntry = { ...entry, kind }
       grantContext.set(entry, { grantEntry, request })
@@ -327,7 +328,7 @@ export function install(rt) {
     }
     rt.noteApproval?.(sessionId, privateNote ?? { tool: entry.tool, reason: entry.reason.slice(0, 200) })
     rt.approvalWaiting?.(entry)
-    emit('open', { ...entry, ...(privateNote && { ...privateNote, detail: {}, localReview: true }), answerable: true, ...offer })
+    emit('open', { ...entry, ...(privateNote && { ...privateNote, detail: {}, localReview: true }), ...(ownerOnlyAsk ? { localReview: true } : {}), answerable: true, ...offer })
     const settle = (outcome, decidedBy = 'dsh', why) => {
       if (!take(id)) return false
       folderIds.delete(id)
@@ -428,12 +429,15 @@ export function install(rt) {
     })
   }
 
-  const approvalsView = () => [...pending.values()].map(pendingEntry => {
-    const context = grantContext.get(pendingEntry)
-    const { answer, ...entry } = pendingEntry
-    const offer = context && grantInternals(rt)?.offerView(context.grantEntry, context.request)
-    return { ...entry, answerable: answer !== undefined, ...offer }
-  })
+  const ownerOnlyApproval = entry => entry.tool === 'delete_group' || entry.tool.endsWith('__delete_group')
+  const approvalsView = ({ ownerOnly = true } = {}) => [...pending.values()]
+    .filter(entry => ownerOnly || !ownerOnlyApproval(entry))
+    .map(pendingEntry => {
+      const context = grantContext.get(pendingEntry)
+      const { answer, ...entry } = pendingEntry
+      const offer = context && grantInternals(rt)?.offerView(context.grantEntry, context.request)
+      return { ...entry, answerable: answer !== undefined, ...offer }
+    })
   function groupAskCurrent(id, room) {
     const entry = pending.get(id)
     if (entry === undefined) return false
@@ -442,9 +446,12 @@ export function install(rt) {
   }
   const waitsForApproval = sessionId => [...pending.values()].some(entry => entry.sessionId === sessionId || entry.ownerSessionId === sessionId)
 
-  function answerApproval(id, choice, client = 'web') {
+  function answerApproval(id, choice, client = 'web', { ownerOnly = true } = {}) {
     const entry = pending.get(String(id ?? ''))
     if (entry?.answer === undefined) throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+    if (!ownerOnly && ownerOnlyApproval(entry)) {
+      throw Object.assign(new Error('Only the owner can confirm deleting a group chat.'), { code: 'bot/refused' })
+    }
     if (client === 'im' && localOnly.has(entry)) {
       throw Object.assign(new Error('Review this approval on your computer.'), { code: 'bot/local-approval' })
     }

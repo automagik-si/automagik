@@ -199,9 +199,9 @@ test('Main Bot tools create_bot, update_bot, create_group, update_group, and lis
   assert.ok(sec)
   assert.equal(state.bots.find(b => b.name === 'Designer').sectionId, sec.id)
 
-  // Non-Main Bot cannot move itself between sidebar sections
+  // Non-chief Bot cannot move itself between sidebar sections
   const denied = await tool('update_bot').execute({ section: '短视频线' }, workerExec)
-  assert.match(denied, /Only the user or a Main Bot can move/)
+  assert.match(denied, /Only the chief of staff can move/)
 
   // Main Bot moves Writer and Video Room into the section
   await tool('update_bot').execute({ bot: 'Writer', section: '短视频线' }, mainExec)

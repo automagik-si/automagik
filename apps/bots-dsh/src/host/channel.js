@@ -252,17 +252,22 @@ export function install(rt) {
     const installation = rt.installationOf?.(bot)
     return `${bot.id}:${installation?.installed === false ? `0:${installation.reason}` : '1'}`
   }).join('|')
-  const positionView = () => ({
+  const positionView = (ownerOnly = true) => ({
     chiefId: rt.chiefOf?.() ?? null,
     positionReadiness: rt.positionReadiness?.() ?? null,
     positionReadinessDetail: rt.positionReadiness?.() == null ? null : rt.positionCredentialReason?.() ?? null,
     teams: state.teams ?? {},
+    ...(ownerOnly ? { migrationNotices: rt.migrationNoticesView?.() ?? [] } : {}),
     chiefRecovery: rt.chiefRecovery?.() ? {
       reason: rt.positionCredentialReason?.() ?? 'Pick the chief again.',
       choices: Object.values(state.bots).filter(bot => !bot.private).map(({ id, name }) => ({ id, name })),
     } : null,
   })
-  const view = (roles, newBlocks = nativeToolsNewMap()) => ({
+  const stripNonOwner = (obj, ownerOnly) => {
+    if (!ownerOnly) delete obj.migrationNotices
+    return obj
+  }
+  const view = (roles, newBlocks = nativeToolsNewMap(), ownerOnly = true) => stripNonOwner({
     revision: state.revision,
     workspaceId: state.workspaceId ?? null,
     // `mainBotId` is the first Main Bot, which the sidebar shows as its tile.
@@ -270,7 +275,7 @@ export function install(rt) {
     mainBotIds: state.mainBotIds,
     // What other Omni plugins add to the view (extend.js): the automations, for one.
     ...rt.extended.view(),
-    ...positionView(),
+    ...positionView(ownerOnly),
     // Tasks a Bot started (agents.js), for their live cards in the chat.
     tasks: Object.fromEntries(Object.entries(state.tasks ?? {}).map(([id, task]) => {
       const { title, from, at, status, said, tool, steps, endedAt, summary } = task
@@ -369,8 +374,8 @@ export function install(rt) {
     im: rt.imView?.() ?? { connections: [], platforms: [] },
     // The computer-use switch, the provider it mounts, and each Bot's level and app grants.
     computer: rt.computerView?.() ?? { enabled: false },
-  })
-  const currentView = async () => view(await rt.roleRecordsView())
+  }, ownerOnly)
+  const currentView = async (ownerOnly = true) => view(await rt.roleRecordsView(), undefined, ownerOnly)
   // What changes without a new revision, sent with every state answer. `learning`:
   // each Bot's pending skill proposals; `learningSettled`: the answered ones of its
   // current chat part. `memoryNews`:
@@ -385,12 +390,12 @@ export function install(rt) {
     try { acp = ctx.get?.('acpAgents') } catch { acp = undefined }
     return nativeWorkersView(rt, acp)
   }
-  const live = (roles, roleRuntime) => ({
+  const live = (roles, roleRuntime, ownerOnly = true) => ({
     activity: rt.activityView(),
     roomActivity: rt.roomActivityView?.() ?? {},
     // The web self-update holds new work (update-hold.js): the composer says so.
     updateHold: rt.updateHoldView?.() === true,
-    work: { bots: rt.workView(), rooms: rt.roomWorkView(), approvals: rt.approvalsView(), grants: rt.grantsView?.() ?? [], withdrawn: rt.withdrawnView?.() ?? [], unanswered: rt.unansweredView?.() ?? [], stops: rt.stopsView?.() ?? [], waiting: rt.waitingView?.() ?? {}, turns: rt.turnsView?.() ?? {}, failed: rt.failedView?.() ?? {}, steered: rt.steeredView?.() ?? {}, noting: rt.notingView?.() ?? {}, models: rt.modelStateView?.() ?? {}, native: nativeWorkers() },
+    work: { bots: rt.workView(), rooms: rt.roomWorkView(), approvals: rt.approvalsView({ ownerOnly }), grants: rt.grantsView?.() ?? [], withdrawn: rt.withdrawnView?.() ?? [], unanswered: rt.unansweredView?.() ?? [], stops: rt.stopsView?.() ?? [], waiting: rt.waitingView?.() ?? {}, turns: rt.turnsView?.() ?? {}, failed: rt.failedView?.() ?? {}, steered: rt.steeredView?.() ?? {}, noting: rt.notingView?.() ?? {}, models: rt.modelStateView?.() ?? {}, native: nativeWorkers() },
     memoryNews: rt.memoryNews(),
     memoryReviews: rt.memoryReviews(),
     learning: rt.learningView(),
@@ -738,12 +743,13 @@ export function install(rt) {
   // at 1 would let its stale key name a different answer.
   const liveRun = randomUUID()
   let liveSeq = 0
-  let liveCache = null
-  const liveAnswer = (roles, roleRuntime) => {
-    const value = { ...live(roles, roleRuntime), ...positionView() }
+  let liveCache = { owner: null, nonOwner: null }
+  const liveAnswer = (roles, roleRuntime, ownerOnly = true) => {
+    const slot = ownerOnly ? 'owner' : 'nonOwner'
+    const value = stripNonOwner({ ...live(roles, roleRuntime, ownerOnly), ...positionView(ownerOnly) }, ownerOnly)
     const json = JSON.stringify(value)
-    if (liveCache?.json === json) return liveCache
-    return liveCache = { key: `${liveRun}:${++liveSeq}`, value, json }
+    if (liveCache[slot]?.json === json) return liveCache[slot]
+    return liveCache[slot] = { key: `${liveRun}:${slot}:${++liveSeq}`, value, json }
   }
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
@@ -943,6 +949,8 @@ export function install(rt) {
   const handle = async (endpoint, payload, signal, windowSeen = false, ticket, caller) => {
     try {
       const body = payload ?? {}
+      const ownerOnly = caller?.role === undefined || caller.role === 'owner'
+      const callerView = () => currentView(ownerOnly)
       if (endpoint === 'update-bot' && Object.hasOwn(body, 'skills')) {
         await rt.skillLibrary?.refuse(endpoint, body, caller?.role ?? 'agent')
         return fail(SKILL_PERSON_ONLY, 'bot/refused')
@@ -1057,13 +1065,13 @@ export function install(rt) {
           await rt.refreshInstallation?.()
           const roles = await rt.roleRecordsView()
           await rt.prepareLearning()
-          const answer = liveAnswer(roles, await rt.roleRuntime.publicView())
+          const answer = liveAnswer(roles, await rt.roleRuntime.publicView(), ownerOnly)
           const newBlocks = nativeToolsNewMap()
           if (body.since === state.revision && (body.models === undefined || body.models === modelsKey(newBlocks))) {
             if (body.live === answer.key) return ok({ revision: state.revision, unchanged: true, liveKey: answer.key })
             return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, ...answer.value })
           }
-          return ok({ ...view(roles, newBlocks), liveKey: answer.key, ...answer.value })
+          return ok({ ...view(roles, newBlocks, ownerOnly), liveKey: answer.key, ...answer.value })
         }
         case 'models':
           await rt.refreshHostModels?.()
@@ -1285,7 +1293,7 @@ export function install(rt) {
           await rt.load()
           // The deleted Bot's parts, whose composer state the page removes.
           const deletedParts = await rt.deleteBot(body.id)
-          return ok({ ...(await currentView()), deletedParts })
+          return ok({ ...(await callerView()), deletedParts })
         }
         case 'drafts-swept':
           await rt.load()
@@ -1293,7 +1301,7 @@ export function install(rt) {
         case 'private-release':
           await rt.load()
           await rt.releaseArchive(String(body.id ?? ''))
-          return ok(await currentView())
+          return ok(await callerView())
         case 'prepare-omni-operator':
           if (caller?.role !== undefined && caller.role !== 'owner') throw refusal('Only the owner can select an Omni operator.')
           return ok(await prepareOmniOperator(body))
@@ -1301,15 +1309,20 @@ export function install(rt) {
         case 'set_chief':
           if (caller?.role !== undefined && caller.role !== 'owner') throw refusal('Only the owner can select the chief.')
           await rt.setChief(body.id)
-          return ok(await currentView())
+          return ok(await callerView())
         case 'set_main':
         case 'set-main':
+          if (!ownerOnly && (caller?.role === 'admin' || body.primary === true || typeof body.replace === 'string'
+            || (body.main === false && rt.isChief?.(body.id))
+            || (body.main !== false && state.positions === 1 && !rt.chiefOf?.()))) {
+            throw refusal('Only the owner can select the chief.')
+          }
           await rt.load()
           await rt.setMain(body.id, body.main !== false, {
             primary: body.primary === true,
             replace: typeof body.replace === 'string' ? body.replace : undefined,
           })
-          return ok(await currentView())
+          return ok(await callerView())
         case 'create-room': {
           await rt.load()
           const room = await rt.createRoom({ members: Array.isArray(body.members) ? body.members : [], name: body.name, section: body.section, sectionId: body.sectionId, ...(typeof body.admin === 'string' ? { admin: body.admin } : {}) })
@@ -1331,7 +1344,7 @@ export function install(rt) {
             section: body.section,
             sectionId: body.sectionId,
           })
-          return ok({ room: (await currentView()).rooms.find(entry => entry.id === room.id), changes })
+          return ok({ room: (await callerView()).rooms.find(entry => entry.id === room.id), changes })
         }
         case 'folders':
         case 'folder-probe':
@@ -1377,7 +1390,7 @@ export function install(rt) {
         case 'remove-agent':
           await rt.load()
           await rt.removeAgent(body.agentId)
-          return ok(await currentView())
+          return ok(await callerView())
         case 'set-flags':
           await rt.load()
           return ok(await rt.setFlags(body.id, body))
@@ -1387,17 +1400,17 @@ export function install(rt) {
         case 'section-order':
           await rt.load()
           await rt.reorderSections(body.ids)
-          return ok(await currentView())
+          return ok(await callerView())
         case 'section-delete':
           await rt.load()
           await rt.deleteSection(body.id)
-          return ok(await currentView())
+          return ok(await callerView())
         case 'delete-room':
           await rt.load()
           await rt.deleteRoom(body.id)
-          return ok(await currentView())
+          return ok(await callerView())
         case 'approval-answer':
-          rt.answerApproval(body.id, body.choice, body.client)
+          rt.answerApproval(body.id, body.choice, body.client, { ownerOnly })
           return ok(true)
         case 'grant-approval': {
           if (typeof body.id !== 'string' || typeof body.offer !== 'string'
@@ -1438,12 +1451,12 @@ export function install(rt) {
         case 'goal-draft': {
           await rt.load()
           const result = await rt.goalDraft(String(body.roomId ?? ''), body.text)
-          return result.error !== undefined ? fail(result.error, result.code ?? 'bot/refused') : ok(await currentView())
+          return result.error !== undefined ? fail(result.error, result.code ?? 'bot/refused') : ok(await callerView())
         }
         case 'goal-control': {
           await rt.load()
           const result = await rt.goalControl(String(body.roomId ?? ''), body)
-          return result.error !== undefined ? fail(result.error, result.code ?? 'bot/refused') : ok(await currentView())
+          return result.error !== undefined ? fail(result.error, result.code ?? 'bot/refused') : ok(await callerView())
         }
         case 'stop-chat':
           return ok(await rt.stopChat(String(body.botId ?? '')))
