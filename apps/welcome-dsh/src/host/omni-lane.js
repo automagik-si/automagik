@@ -198,6 +198,7 @@ export function createOmniLane({
 
   // The shared read runs on its own deadline, so one caller giving up never ends another's.
   async function read(signal) {
+    signal?.throwIfAborted()
     if (known && now() < known.until) {
       if (known.error) throw known.error
       return known.value
@@ -210,7 +211,6 @@ export function createOmniLane({
       throw error
     }).finally(() => { inFlight = null })
     if (!signal) return inFlight
-    signal.throwIfAborted()
     let listener
     try {
       return await Promise.race([inFlight, new Promise((_, reject) => {

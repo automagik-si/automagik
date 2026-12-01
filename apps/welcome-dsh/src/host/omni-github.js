@@ -175,9 +175,10 @@ export async function installationRoute({ V, npm, lane = null, pinLane = null, e
   const eligible = allowed && comparison >= 0
   const base = routeOf({ npm, V, P: pin.version, atLoginUsable: login, eligible, npmJobUsable: allowed })
   const pinFallback = eligible ? { version: pin.version, tag: 'v' + pin.version, commit: pin.commit } : null
-  // Where the welcome would build the pinned release, it takes that release's package: never an
-  // older V the lane also lists. Elsewhere, V's own package, when the job may install V here.
-  const laneRelease = base === 'github' && pinLane ? pinLane
+  // Where the welcome would build the pinned release, it takes that release's package, or builds
+  // it when the lane does not list it: never an older V the lane lists. Elsewhere, V's own
+  // package, when the job may install V here.
+  const laneRelease = base === 'github' ? pinLane
     : lane && (target === V ? allowed : usable(V)) ? lane : null
   if (!laneRelease) return { route: base, fallback: pinFallback, login, laneRelease: null, laneFallback: null, eligible }
   // Whether V is the pin or the route was to build it, the lane must name the pinned commit.
