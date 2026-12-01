@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { LEGACY_PLUGINS } from '../../profile-state.mjs'
+import { ADAPTER, PLUGINS } from '../../profile-state.mjs'
 import { updateStoreOf } from '../../profile-update.mjs'
 
 export function installSignedProfile(profile, version, { commit = true } = {}) {
   const file = join(profile, 'package.json')
   const manifest = JSON.parse(readFileSync(file, 'utf8'))
-  const names = [...LEGACY_PLUGINS, '@automagik/locale-pt-br-dsh', '@automagik/vault-dsh']
-    .filter(name => Object.hasOwn(manifest.dependencies, name))
+  const names = [...PLUGINS, '@automagik/locale-pt-br-dsh']
+    .filter(name => name !== ADAPTER && Object.hasOwn(manifest.dependencies, name))
   const base = Object.fromEntries(names.map(name => [name, manifest.dependencies[name]]))
   const entries = {}
   mkdirSync(join(profile, 'vendor/automagik-update'), { recursive: true })

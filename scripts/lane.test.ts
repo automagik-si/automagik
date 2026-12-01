@@ -49,7 +49,7 @@ describe('the plugin lane', () => {
     try {
       for (const path of ['scripts/lane.ts', 'scripts/version.ts', 'scripts/release-plugins.ts', 'package.json', 'am/part.json', 'meter/usagemeter/part.json',
         'meter/usagemeter/Cargo.toml', 'meter/usagemeter/Cargo.lock', 'apps/acp-dsh/package.json', 'apps/bots-dsh/package.json',
-        'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/welcome-dsh/package.json']) {
+        'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/welcome-dsh/package.json']) {
         mkdir(dirname(join(repo, path)), { recursive: true });
         cpSync(join(root, path), join(repo, path));
       }
@@ -82,7 +82,7 @@ describe('the plugin lane', () => {
     try {
       for (const file of ['scripts/lane.ts', 'scripts/version.ts', 'scripts/release-plugins.ts', 'package.json', 'am/part.json',
         'meter/usagemeter/part.json', 'apps/acp-dsh/package.json', 'apps/bots-dsh/package.json',
-        'apps/locale-pt-br-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/welcome-dsh/package.json']) copy(file);
+        'apps/locale-pt-br-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/welcome-dsh/package.json']) copy(file);
       git('init', '-q'); git('add', '.'); git('commit', '-qm', 'base');
       const base = git('rev-parse', 'HEAD');
       for (const file of ['package.json', 'dev/harness/package.json', 'index.js', 'src/carrier.js', 'NOTICE']) copy('apps/multiuser-dsh/' + file);
@@ -134,7 +134,7 @@ describe('the plugin lane', () => {
       try {
         for (const file of ['scripts/lane.ts', 'scripts/version.ts', 'package.json', 'am/part.json',
           'meter/usagemeter/part.json', METER_CONTRACT, 'apps/acp-dsh/package.json', 'apps/bots-dsh/package.json',
-          'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json',
+          'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json',
           'apps/welcome-dsh/package.json']) copy(file);
         writeFileSync(join(repo, METER_KEYS), '{"keys":[]}\n');
         git('init', '-q');
@@ -439,7 +439,7 @@ describe('the plugin lane', () => {
     try {
       for (const path of ['scripts/lane.ts', 'scripts/version.ts', 'scripts/release-plugins.ts', 'am/part.json', 'meter/usagemeter/part.json',
         'meter/usagemeter/Cargo.toml', 'meter/usagemeter/Cargo.lock', 'apps/acp-dsh/package.json', 'apps/bots-dsh/package.json',
-        'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/welcome-dsh/package.json']) copy(path);
+        'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/welcome-dsh/package.json']) copy(path);
       put('meter/usagemeter/src/main.rs', 'fn main() {}\n');
       put(METER_KEYS, NO_KEY);
       put(METER_CONTRACT, DEV);

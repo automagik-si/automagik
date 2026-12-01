@@ -1729,7 +1729,7 @@ export function install(rt) {
       const self = rt.selfOf(exec.agent?.id)
       if (!rt.botOf(self)) return 'Only Bots on the team can use save_capability.'
       try {
-        const item = await rt.capabilitySave(args, { botId: self })
+        const item = await rt.capabilitySave(args, { botId: self, sessionId: exec.agent?.session?.id })
         const verdict = item.verification?.status === 'verified' ? ' (verified)'
           : item.verification?.status === 'unverified' ? ` (unverified${item.verification.reason ? `: ${item.verification.reason}` : ''})`
             : ''

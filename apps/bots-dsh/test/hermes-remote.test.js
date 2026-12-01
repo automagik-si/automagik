@@ -11,6 +11,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { UserQuestionService } from '@deepseek-ai/dsh-user-questions'
 import { Session } from '@deepseek-ai/dsh-session'
 import { install } from '../src/host/hermes-remote.js'
+import { createSecretStore, STORE_FILE } from '../src/host/secret-store.js'
 import { fallbackFor } from '../src/host/fallback.js'
 import { routeOf, selectorRouteOf, crossesHarness } from '../src/shared/routes.js'
 import { markOf, judgeOf } from '../src/shared/permission-levels.js'
@@ -966,8 +967,10 @@ test('connection is off by default, record stores a reference and credential sta
   await rt.hermesRemote.configure({ enabled: true, address: `https://${randomUUID()}.invalid`, profile: 'sample', credential })
   const stored = await readFile(join(home, 'state.json'), 'utf8')
   assert.ok(!stored.includes(credential))
-  assert.equal((await stat(join(home, 'secrets.json'))).mode & 0o777, 0o600)
-  assert.ok((await readFile(join(home, 'secrets.json'), 'utf8')).includes(credential))
+  assert.equal((await stat(join(home, STORE_FILE))).mode & 0o777, 0o600)
+  const storage = createSecretStore(home, { service: () => undefined })
+  const { rows } = storage.view(storage.snapshot())
+  assert.ok(rows.get('HERMES_REMOTE_CREDENTIAL')?.value === credential)
   assert.equal(rt.canUseSecret('HERMES_REMOTE_CREDENTIAL', 'sample-chat'), false)
 })
 

@@ -65,7 +65,9 @@ export const call = async (endpoint, payload, signal) => {
     const message = hostText(result.error?.message ?? 'Request failed')
     const error = Object.assign(new Error(code === 'bot/internal' ? `${message} ${t('Settings → Feedback has the details.')}` : message), { code })
     // Keep the selector and Solver dialog's machine-readable refusal reasons through translation.
-    if (code === 'bot/refused' && ['needs-new-conversation', 'reply-running', ROLES_OFF_REASON].includes(result.error?.reason)) {
+    const reason = result.error?.reason
+    if (code === 'bot/refused' && (['needs-new-conversation', 'reply-running', ROLES_OFF_REASON].includes(reason) ||
+        endpoint === 'vault-login' && reason === 'code')) {
       error.reason = result.error.reason
     }
     const staleShare = code === 'bot/stale' && endpoint === 'update-bot' && Object.hasOwn(payload ?? {}, 'people')

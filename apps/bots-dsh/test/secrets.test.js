@@ -1,16 +1,26 @@
+import { installFakeShellExecutable } from './fixtures/named-vault-use.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { inspect } from 'node:util'
 import { isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { EDGE_MIN } from '../src/host/secrets.js'
 import { apply } from '../index.js'
-import { canUse, encodeUrlComponent, normalizeName, redactDeep, redactor, SECRET_NAME } from '../src/host/secrets.js'
+import { encodeUrlComponent, normalizeName, redactDeep, redactor, SECRET_NAME } from '../src/host/secrets.js'
+import { createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
+import { Session } from '@deepseek-ai/dsh-session'
+import { verifiedSecretInput } from './fixtures/verified-secret-input.mjs'
 import { captureWaterfall } from './support/capture-waterfall.js'
+
+function storeRows(home) {
+  const storage = createSecretStore(home, { service: () => undefined })
+  return [...storage.view(storage.snapshot()).rows.values()]
+}
 
 // Test values are random on every run, so a leak can only come from this run.
 const fresh = () => `t-${randomBytes(12).toString('hex')}`
@@ -19,17 +29,9 @@ test('names are normalized, then checked', () => {
   assert.equal(normalizeName(' github-token '), 'GITHUB_TOKEN')
   assert.equal(normalizeName('$DSH_SECRET_demo_token'), 'DEMO_TOKEN')
   assert.equal(normalizeName('$env:DSH_SECRET_X1'), 'X1')
+  assert.equal(normalizeName('$env:DSH-SECRET-X'), 'X')
   assert.ok(SECRET_NAME.test('GITHUB_TOKEN'))
   for (const bad of ['', '1ABC', '_X', 'A'.repeat(65), 'A B', 'Ä']) assert.ok(!SECRET_NAME.test(bad), bad)
-})
-
-test('scope is every Bot or a list', () => {
-  assert.ok(canUse({ scope: 'all' }, 'b'))
-  assert.ok(canUse({ scope: ['a', 'b'] }, 'b'))
-  assert.ok(!canUse({ scope: ['a'] }, 'b'))
-  assert.ok(!canUse({ scope: [] }, 'b'))
-  assert.ok(!canUse(undefined, 'b'))
-  assert.ok(!canUse({ scope: 'all' }, undefined))
 })
 
 test('redaction replaces the longest value first, JSON-escaped forms too, and skips short values', () => {
@@ -362,7 +364,13 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
       return () => { entry.live = false }
     },
   }
-  const ctx = fakeContext({ services: { shellEnv } })
+  const services = { shellEnv, secretSources: {}, shell: { execute() {} }, subprocess: { spawn() {} } }
+  const ctx = fakeContext({ services })
+  installFakeShellExecutable(ctx)
+  ctx.inject = (names, mount) => {
+    if (Array.isArray(names) && names.every(name => Object.hasOwn(services, name))) mount({ ...services, get: ctx.get, effect: ctx.effect })
+  }
+  const tools = captureWaterfall(ctx, 'tools/execute')
   const streamContext = captureWaterfall(ctx, 'llm/stream')
   if (warnings !== undefined) ctx.logger = { info() {}, warn: (...args) => warnings.push(args.slice(1).join(' ')) }
   const listeners = {}
@@ -392,13 +400,25 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
   ctx.connection.fetch.register = (options) => { route = options; return () => {} }
   apply(ctx, { home })
   rt = ctx.provided.get('omniTeam')
-  const call = async (endpoint, payload) => {
+  const agents = new Map()
+  const admit = verifiedSecretInput(rt, agents)
+  const agentFor = id => {
+    if (!agents.has(id)) agents.set(id, { id, session: Session.create(id) })
+    return agents.get(id)
+  }
+  const request = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/omni-ui', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
   }
+  const call = async (endpoint, payload) => {
+    if (!['secret-set', 'secret-allow', 'secret-update', 'secret-delete'].includes(endpoint)) return request(endpoint, payload)
+    const current = await request('state', {})
+    const { teamTag, storeId, storeRev } = current.value?.secretSources.store ?? {}
+    return request(endpoint, { store: { teamTag, storeId, storeRev }, ...payload })
+  }
   const tool = (name, args, agentId, extra = {}) => {
     let concluded = false
-    const exec = { agent: { id: agentId }, callId: `call-${agentId}-${name}`, concludeTurn: () => { concluded = true }, ...extra }
+    const exec = { agent: agentFor(agentId), callId: `call-${agentId}-${name}`, concludeTurn: () => { concluded = true }, ...extra }
     return rt.teamTools.find(d => d.name === name).execute(args, exec).then(text => ({ text, concluded }))
   }
   const view = async () => {
@@ -406,18 +426,44 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
     assert.equal(result.ok, true, JSON.stringify(result.error))
     return result.value
   }
-  const env = (agentId, command = '') => contributors.filter(entry => entry.live).at(-1)?.resolve({ agent: { id: agentId, session: { header: { id: agentId } } }, arguments: { command } }) ?? {}
+  const env = (agentId, command = '') => contributors.filter(entry => entry.live).at(-1)?.resolve({ agent: agentFor(agentId), arguments: { command } }) ?? {}
+  const receives = async (id, name, value) => {
+    const exec = { agent: agentFor(id), name: 'bash', arguments: { command: 'fixture "$DSH_SECRET_' + name + '"' } }
+    let actual
+    await tools.waterfall(ctx, 'tools/execute', exec, () => {
+      actual = contributors.filter(entry => entry.live).at(-1)?.resolve(exec)?.['DSH_SECRET_' + name]
+      return { content: [] }
+    })
+    return actual === value
+  }
   const stop = async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) }
-  return { ctx, home, call, tool, view, env, listeners, listenerOptions, delivered, streamed, contributors, stop, stream }
+  return { ctx, home, call, tool, view, env, listeners, listenerOptions, delivered, streamed, contributors, stop, stream, admit, receives }
 }
 
 // Bootstrap would create a Main Bot when none exists; this team has one, so it only loads.
+test('reviewed-secret-store-proof-is-required', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const { teamTag, storeId, storeRev } = (await bench.view()).secretSources.store
+  const value = fresh()
+  const missing = await bench.call('secret-set', { name: 'PROOF_KEY', value, store: undefined })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error.message, /secrets changed/)
+  assert.equal(storeRows(bench.home).length, 0)
+  await bench.ctx.get('omniTeam').secretEndpoint('secret-set', { name: 'INTERNAL_KEY', value, scope: [] })
+  assert.equal(storeRows(bench.home).some(row => row.name === 'INTERNAL_KEY' && row.value === value), true)
+  const stale = await bench.call('secret-set', { name: 'PROOF_KEY', value, store: { teamTag, storeId, storeRev } })
+  assert.equal(stale.ok, false)
+  assert.match(stale.error.message, /secrets changed/)
+  assert.equal(storeRows(bench.home).some(row => row.name === 'PROOF_KEY'), false)
+})
+
 test('a card saves a key the Bot never sees, and the shell gets it', async (t) => {
   const bench = start()
   t.after(bench.stop)
   const value = fresh()
 
-  const asked = await bench.tool('request_secret', { name: 'demo_token', purpose: '测试' }, 'b2')
+  const asked = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: '测试' }, 'b2')
   assert.equal(asked.concluded, true)
   assert.match(asked.text, /card asking the user for DEMO_TOKEN is on screen/)
   let team = await bench.view()
@@ -435,10 +481,10 @@ test('a card saves a key the Bot never sees, and the shell gets it', async (t) =
   assert.equal(saved.value.requestedBy, 'b2')
   assert.match((await bench.call('secret-set', { requestId: request.id, value })).error.message, /already answered/)
 
-  const file = join(bench.home, 'secrets.json')
+  const file = join(bench.home, 'secret-store.json')
   // Windows has no POSIX mode bits: a writable file always stats as 0o666 there.
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
-  assert.equal(JSON.parse(readFileSync(file, 'utf8')).secrets[0].value, value)
+  assert.equal(storeRows(bench.home)[0].value === value, true)
   assert.deepEqual(readdirSync(bench.home).filter(name => name.endsWith('.tmp')), [])
   team = await bench.view()
   assert.equal(team.secretRequests.b2[0].status, 'saved')
@@ -450,76 +496,54 @@ test('a card saves a key the Bot never sees, and the shell gets it', async (t) =
   const note = bench.delivered.at(-1)
   assert.equal(note.sessionId, 'b2')
   assert.equal(note.source.role, 'secret')
-  assert.match(note.text, /^\[Secret card\]\nThe user saved DEMO_TOKEN for every Bot\. Use it as \$DSH_SECRET_DEMO_TOKEN in bash, or \$env:DSH_SECRET_DEMO_TOKEN in PowerShell\./)
+  assert.match(note.text, /^\[Secret card\]\nThe user saved DEMO_TOKEN, and you may use it now\./)
   assert.ok(!note.text.includes(value))
 
-  // Every Bot (own chat or group Session) gets the variable; other Sessions do not.
-  assert.deepEqual(bench.env('b2', 'echo $DSH_SECRET_DEMO_TOKEN'), { DSH_SECRET_DEMO_TOKEN: value })
-  assert.deepEqual(bench.env('g-b2'), { DSH_SECRET_DEMO_TOKEN: value })
-  assert.deepEqual(bench.env('not-a-bot'), {})
+  assert.equal(await bench.receives('b2', 'DEMO_TOKEN', value), true)
+  assert.equal(await bench.receives('g-b2', 'DEMO_TOKEN', undefined), true)
+  assert.equal(await bench.receives('not-a-bot', 'DEMO_TOKEN', undefined), true)
   const live = bench.contributors.filter(entry => entry.live)
   assert.equal(live.length, 1)
   assert.deepEqual(Object.keys(live[0].variables), ['DSH_SECRET_DEMO_TOKEN'])
-  assert.equal(live[0].variables.DSH_SECRET_DEMO_TOKEN.description, 'Omni secret DEMO_TOKEN: 测试')
+  assert.equal(live[0].variables.DSH_SECRET_DEMO_TOKEN.description, 'Secret')
 
-  // Asking again only names the variable.
   const again = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'x' }, 'b2')
   assert.equal(again.concluded, false)
-  assert.match(again.text, /already saved and you may use it: \$DSH_SECRET_DEMO_TOKEN/)
-  const listed = await bench.tool('list_secrets', {}, 'c3')
-  assert.match(listed.text, /- DEMO_TOKEN — 测试 — for every Bot — you may use it as \$DSH_SECRET_DEMO_TOKEN/)
-  assert.ok(!listed.text.includes(value))
+  assert.match(again.text, /send the key's name/)
+  assert.equal(bench.ctx.registeredTools.has('list_secrets'), false)
+  const use = await bench.tool('use_secret', { name: 'DEMO_TOKEN' }, 'b2')
+  assert.match(use.text, /DSH_SECRET_DEMO_TOKEN/)
+  assert.equal(use.text.includes(value), false)
 })
 
-test('a Bot outside the scope gets an allow card, and allowing resolves it', async (t) => {
+test('named chat admission ignores stored scope and deletion withdraws the key', async t => {
   const bench = start()
   t.after(bench.stop)
   const value = fresh()
   await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: '测试' }, 'b2')
-  let [request] = (await bench.view()).secretRequests.b2
-  assert.equal((await bench.call('secret-set', { requestId: request.id, value, scope: 'bot' })).value.scope.join(), 'b2')
-  assert.deepEqual(bench.env('c3'), {})
-
-  // Coder asks too, while a second Writer card would be superseded by the first answer.
-  const asked = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'build' }, 'c3')
-  assert.match(asked.text, /let you use DEMO_TOKEN/)
-  ;[request] = (await bench.view()).secretRequests.c3
-  assert.equal(request.kind, 'allow')
-  const listed = await bench.tool('list_secrets', {}, 'c3')
-  assert.match(listed.text, /for Writer — you may not use it/)
-
-  const allowed = await bench.call('secret-allow', { requestId: request.id })
-  assert.deepEqual(allowed.value.scope, ['b2', 'c3'])
-  assert.equal((await bench.view()).secretRequests.c3[0].status, 'allowed')
-  assert.deepEqual(bench.env('c3'), { DSH_SECRET_DEMO_TOKEN: value })
-  assert.match(bench.delivered.at(-1).text, /^\[Secret card\]\nThe user let you use DEMO_TOKEN\./)
-
-  // Settings: narrow the scope, which turns a new card back into an allow card.
-  await bench.call('secret-update', { name: 'DEMO_TOKEN', scope: ['b2', 'nope'] })
+  const [request] = (await bench.view()).secretRequests.b2
+  assert.equal((await bench.call('secret-set', { requestId: request.id, value })).ok, true)
+  assert.equal((await bench.call('secret-update', { name: 'DEMO_TOKEN', scope: ['b2', 'nope'] })).ok, true)
   assert.deepEqual((await bench.view()).secrets[0].scope, ['b2'])
-  await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'build' }, 'c3')
-  const pending = (await bench.view()).secretRequests.c3.at(-1)
-  assert.equal(pending.kind, 'allow')
-  // Widening it resolves the waiting card and tells Coder.
-  await bench.call('secret-update', { name: 'DEMO_TOKEN', scope: 'all' })
-  assert.equal((await bench.view()).secretRequests.c3.at(-1).status, 'saved')
-  assert.match(bench.delivered.at(-1).text, /The user saved DEMO_TOKEN, and you may use it now\./)
+  assert.equal(await bench.receives('c3', 'DEMO_TOKEN', undefined), true)
 
-  // Replacing the value keeps the scope; the old value is no longer injected.
+  const asked = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'build' }, 'c3')
+  assert.match(asked.text, /send the key's name/)
+  assert.equal((await bench.view()).secretRequests.c3, undefined)
+  assert.match((await bench.tool('use_secret', { name: 'DEMO_TOKEN' }, 'c3')).text, /send the key's name/)
+  await bench.admit('c3', 'DEMO_TOKEN')
+  assert.equal(await bench.receives('c3', 'DEMO_TOKEN', value), true)
+
   const next = fresh()
-  await bench.call('secret-set', { name: 'demo_token', value: next })
-  assert.deepEqual(bench.env('c3'), { DSH_SECRET_DEMO_TOKEN: next })
-  assert.equal((await bench.view()).secrets[0].scope, 'all')
-
-  // Deleting turns a waiting allow card into a fill card and drops the variable.
-  await bench.call('secret-update', { name: 'DEMO_TOKEN', scope: ['b2'] })
-  await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'build' }, 'c3')
-  await bench.call('secret-delete', { name: 'DEMO_TOKEN' })
-  const team = await bench.view()
-  assert.deepEqual(team.secrets, [])
-  assert.equal(team.secretRequests.c3.at(-1).kind, 'fill')
+  assert.equal((await bench.call('secret-set', { name: 'demo_token', value: next })).ok, true)
+  assert.equal(await bench.receives('c3', 'DEMO_TOKEN', next), true)
+  assert.deepEqual(storeRows(bench.home)[0].scope, ['b2'])
+  assert.equal((await bench.call('secret-delete', { name: 'DEMO_TOKEN' })).ok, true)
+  assert.deepEqual((await bench.view()).secrets, [])
+  assert.equal(await bench.receives('b2', 'DEMO_TOKEN', undefined), true)
+  assert.equal(await bench.receives('c3', 'DEMO_TOKEN', undefined), true)
   assert.equal(bench.contributors.filter(entry => entry.live).length, 0)
-  assert.deepEqual(JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets, [])
+  assert.deepEqual(storeRows(bench.home), [])
 })
 
 test('a key\'s purpose can be changed or cleared on its own', async (t) => {
@@ -538,9 +562,92 @@ test('a key\'s purpose can be changed or cleared on its own', async (t) => {
   const both = await bench.call('secret-update', { name: 'DEMO_TOKEN', scope: 'all', purpose: 'kept' })
   assert.equal(both.value.scope, 'all')
   assert.equal(both.value.purpose, 'kept')
-  const saved = JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets[0]
+  const saved = storeRows(bench.home)[0]
   assert.equal(saved.purpose, 'kept')
   assert.equal(saved.scope, 'all')
+})
+
+test('Add saves each spelling of the GitHub key to the same row', async t => {
+  const bench = start()
+  t.after(bench.stop)
+
+  for (const name of [
+    'DSH_SECRET_GITHUB', 'DSH-SECRET-GITHUB', 'DSH SECRET GITHUB',
+    '$DSH_SECRET_GITHUB', '$DSH-SECRET-GITHUB', '$env:DSH-SECRET-GITHUB',
+  ]) {
+    const value = fresh()
+    const saved = await bench.call('secret-set', { name, value })
+    assert.equal(saved.ok, true, name)
+    assert.equal(saved.value.name, 'GITHUB', name)
+    const rows = storeRows(bench.home)
+    assert.deepEqual(rows.map(row => row.name), ['GITHUB'], name)
+    assert.equal(rows[0].value === value, true, name)
+  }
+})
+
+test('Add saves a plain name with hyphens and spaces using underscores', async t => {
+  const bench = start()
+  t.after(bench.stop)
+
+  const saved = await bench.call('secret-set', { name: 'my-key name', value: fresh() })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.value.name, 'MY_KEY_NAME')
+  assert.deepEqual(storeRows(bench.home).map(row => row.name), ['MY_KEY_NAME'])
+})
+
+test('a saved prefixed key can be used, replaced, edited and deleted by its exact name', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const name = 'DSH_SECRET_GITHUB'
+  const original = fresh(), added = fresh(), replacement = fresh()
+  assert.equal((await bench.tool('request_secret', { name, purpose: 'Original purpose' }, 'b2')).concluded, true)
+  const [request] = (await bench.view()).secretRequests.b2
+  const filled = await bench.call('secret-set', { requestId: request.id, value: original })
+  assert.equal(filled.ok, true)
+  assert.equal(filled.value.name, name)
+
+  const separate = await bench.call('secret-set', { name: 'DSH-SECRET-GITHUB', value: added })
+  assert.equal(separate.ok, true)
+  assert.equal(separate.value.name, 'GITHUB')
+  assert.equal(await bench.receives('b2', name, original), true)
+
+  const replaced = await bench.call('secret-set', { name, value: replacement })
+  assert.equal(replaced.ok, true)
+  assert.equal(replaced.value.name, name)
+  assert.equal(await bench.receives('b2', name, replacement), true)
+
+  const edited = await bench.call('secret-update', { name, purpose: 'Edited purpose' })
+  assert.equal(edited.ok, true)
+  assert.equal(edited.value.name, name)
+  const rows = storeRows(bench.home)
+  assert.equal(rows.find(row => row.name === name)?.purpose, 'Edited purpose')
+  assert.equal(rows.find(row => row.name === 'GITHUB')?.purpose, '')
+
+  assert.equal((await bench.call('secret-delete', { name })).ok, true)
+  assert.equal(await bench.receives('b2', name, undefined), true)
+  const remaining = storeRows(bench.home)
+  assert.deepEqual(remaining.map(row => row.name), ['GITHUB'])
+  assert.equal(remaining[0].value === added, true)
+})
+
+test('a pasted name with spaces around it replaces the saved key it names, never the key without the prefix', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const name = 'DSH_SECRET_GITHUB'
+  const original = fresh(), added = fresh(), replacement = fresh()
+  assert.equal((await bench.tool('request_secret', { name, purpose: 'Original purpose' }, 'b2')).concluded, true)
+  const [request] = (await bench.view()).secretRequests.b2
+  const filled = await bench.call('secret-set', { requestId: request.id, value: original })
+  assert.equal(filled.ok, true)
+  assert.equal(filled.value.name, name)
+  assert.equal((await bench.call('secret-set', { name: 'GITHUB', value: added })).ok, true)
+
+  const replaced = await bench.call('secret-set', { name: ' DSH_SECRET_GITHUB ', value: replacement })
+  assert.equal(replaced.ok, true)
+  assert.equal(replaced.value.name, name)
+  const rows = storeRows(bench.home)
+  assert.equal(rows.find(row => row.name === name)?.value === replacement, true)
+  assert.equal(rows.find(row => row.name === 'GITHUB')?.value === added, true)
 })
 
 test('cards stay in a Bot\'s own chat; canceling tells the Bot', async (t) => {
@@ -560,7 +667,7 @@ test('cards stay in a Bot\'s own chat; canceling tells the Bot', async (t) => {
   assert.equal((await bench.call('secret-cancel', { requestId: second.id })).ok, true)
   assert.equal((await bench.view()).secretRequests.b2[1].status, 'canceled')
   assert.match(bench.delivered.at(-1).text, /^\[Secret card\]\nThe user canceled your request for DEMO_TOKEN\./)
-  assert.match((await bench.call('secret-allow', { requestId: 'gone' })).error.message, /request is gone/)
+  assert.equal((await bench.call('secret-allow', { requestId: 'gone' })).ok, false)
 })
 
 test('a deleted Bot leaves every scope list and takes its cards along', async (t) => {
@@ -572,7 +679,7 @@ test('a deleted Bot leaves every scope list and takes its cards along', async (t
   const team = await bench.view()
   assert.deepEqual(team.secrets[0].scope, ['b2'])
   assert.equal(team.secretRequests.c3, undefined)
-  assert.deepEqual(JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets[0].scope, ['b2'])
+  assert.deepEqual(storeRows(bench.home)[0].scope, ['b2'])
 })
 
 test('tool results and model requests lose the values', async (t) => {
@@ -580,8 +687,6 @@ test('tool results and model requests lose the values', async (t) => {
   t.after(bench.stop)
   const value = fresh()
   await bench.call('secret-set', { name: 'DEMO_TOKEN', value })
-  // The team tools' listener (working_directory) registers first; the schedule list's
-  // registers after this one.
   const execute = bench.listeners['tools/execute'].find(listener => listener.name === 'redactToolResult')
   const ok = await execute({}, async () => ({ isError: false, value: { kind: 'foreground', stdout: { text: `${value}\n`, truncated: false } }, content: [{ type: 'text', text: value }], meta: { stdout: value } }))
   assert.equal(ok.isError, false)
@@ -763,7 +868,7 @@ test('whole tool results preserve fields and redact auxiliary values on success 
   })
 })
 
-test('a restarted host resolves team Sessions and scoped keys before the first shell call', (t) => {
+test('a restarted host cannot project stored scopes before verified chat input', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-'))
   const shared = fresh(), scoped = fresh(), denied = fresh()
   writeFileSync(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [
@@ -777,23 +882,37 @@ test('a restarted host resolves team Sessions and scoped keys before the first s
   const bench = start({ home, team })
   t.after(bench.stop)
   // No await, endpoint or tool call can give asynchronous loaders time to finish.
-  assert.deepEqual(bench.env('b2'), { DSH_SECRET_SHARED: shared, DSH_SECRET_SCOPED: scoped })
-  assert.deepEqual(bench.env('g-b2'), { DSH_SECRET_SHARED: shared, DSH_SECRET_SCOPED: scoped })
-  assert.deepEqual(bench.env('c3'), { DSH_SECRET_SHARED: shared })
+  assert.deepEqual(bench.env('b2'), {})
+  assert.deepEqual(bench.env('g-b2'), {})
+  assert.deepEqual(bench.env('c3'), {})
   assert.deepEqual(bench.env('elsewhere'), {})
+  assert.deepEqual(bench.env('b2', 'echo $DSH_SECRET_HELD'), {})
   assert.ok(bench.contributors.filter(entry => entry.live).every(entry => !('DSH_SECRET_HELD' in entry.variables)))
 })
 
-test('a restarted host resolves its team Sessions and their keys before the first shell call', (t) => {
+test('a held key is never declared to the shell', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-'))
+  writeFileSync(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [
+    { name: 'LONG_KEY', value: fresh(), scope: 'all' },
+    { name: 'HELD', value: 'abc', scope: 'all' },
+  ] }))
+  const bench = start({ home })
+  t.after(bench.stop)
+  await bench.view()
+  const live = bench.contributors.filter(entry => entry.live)
+  assert.equal(live.length, 1)
+  assert.deepEqual(Object.keys(live[0].variables), ['DSH_SECRET_LONG_KEY'])
+})
+
+test('a stored shared scope cannot admit an unverified restored Session', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-'))
   const value = fresh()
   writeFileSync(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [{ name: 'DEMO_TOKEN', value, purpose: 'p', scope: 'all', requestedBy: 'b2', createdAt: 1, updatedAt: 1 }] }))
   const bench = start({ home })
   t.after(bench.stop)
-  // apply() has just returned: no endpoint or tool has run yet, but a restored
-  // Session's first shell call already resolves its Bot and its variables.
-  assert.deepEqual(bench.env('b2'), { DSH_SECRET_DEMO_TOKEN: value })
-  assert.deepEqual(bench.env('g-b2'), { DSH_SECRET_DEMO_TOKEN: value })
+  // apply() has just returned, before any verified user input.
+  assert.deepEqual(bench.env('b2'), {})
+  assert.deepEqual(bench.env('g-b2'), {})
   assert.deepEqual(bench.env('elsewhere'), {})
 })
 
@@ -865,38 +984,42 @@ test('a hand-edited secret below the floor is held with a warning, and never sil
   const bench = start({ home, warnings })
   t.after(bench.stop)
 
-  // Loading goes through the tool, which awaits the file read.
-  const listed = await bench.tool('list_secrets', {}, 'b2')
+  await rt.loadSecrets()
+  await bench.admit('b2', 'LONG_KEY SHORT_KEY')
   assert.ok(
     warnings.some(line => /secret SHORT_KEY in .*secrets\.json is held: its saved value is shorter than the 4-character minimum; nothing uses it until a longer value is saved/.test(line)),
     warnings.join('\n'),
   )
   assert.equal(warnings.some(line => line.includes(short)), false)
 
-  // The valid key works; the held one reaches no shell, is listed as held, and its value is
-  // never in anything a Bot or the browser reads.
-  assert.deepEqual(bench.env('b2'), { DSH_SECRET_LONG_KEY: long })
-  assert.ok(listed.text.includes('- SHORT_KEY — hand-edited — for every Bot — held: its saved value is shorter than 4 characters, so nothing uses it; save a new value'))
-  assert.equal(listed.text.includes(short), false)
+  assert.equal(await bench.receives('b2', 'LONG_KEY', long), true)
+  assert.equal(await bench.receives('b2', 'SHORT_KEY', undefined), true)
+  const held = await bench.tool('use_secret', { name: 'SHORT_KEY' }, 'b2')
+  assert.equal(held.text.includes(short), false)
   const team = await bench.view()
   assert.deepEqual(team.secrets.map(secret => [secret.name, secret.held]), [['LONG_KEY', undefined], ['SHORT_KEY', true]])
   assert.equal(JSON.stringify(team).includes(short), false)
 
-  // Asking again shows the fill card, so the value can be replaced with a usable one.
   const asked = await bench.tool('request_secret', { name: 'SHORT_KEY', purpose: 'retry' }, 'b2')
-  assert.match(asked.text, /card asking the user for SHORT_KEY is on screen/)
-  assert.equal((await bench.view()).secretRequests.b2.at(-1).kind, 'fill')
+  assert.match(asked.text, /send the key's name/)
+  assert.equal((await bench.view()).secretRequests.b2, undefined)
 
-  // Saving another key rewrites the file with the held entry intact: no silent drop.
+  const legacyPath = join(home, 'secrets.json')
+  for (let attempt = 0; existsSync(legacyPath) && attempt < 100; attempt++) await delay(10)
+  assert.equal(existsSync(legacyPath), false, 'the legacy data is sealed before the reviewed write')
+  // Saving another key rewrites the file with the held entry intact.
   const other = fresh()
   assert.equal((await bench.call('secret-set', { name: 'OTHER_KEY', value: other })).ok, true)
-  const file = JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets
-  assert.equal(file.find(secret => secret.name === 'SHORT_KEY').value, short)
+  const file = storeRows(bench.home)
+  assert.equal(file.find(secret => secret.name === 'SHORT_KEY').value === short, true)
 
   // A longer value for the held name lifts the hold and reaches the shell.
   const next = fresh()
   assert.equal((await bench.call('secret-set', { name: 'SHORT_KEY', value: next })).ok, true)
-  assert.deepEqual(bench.env('c3'), { DSH_SECRET_LONG_KEY: long, DSH_SECRET_OTHER_KEY: other, DSH_SECRET_SHORT_KEY: next })
+  await bench.admit('c3', 'LONG_KEY OTHER_KEY SHORT_KEY')
+  assert.equal(await bench.receives('c3', 'LONG_KEY', long), true)
+  assert.equal(await bench.receives('c3', 'OTHER_KEY', other), true)
+  assert.equal(await bench.receives('c3', 'SHORT_KEY', next), true)
   assert.equal((await bench.view()).secrets.find(secret => secret.name === 'SHORT_KEY').held, undefined)
 })
 
@@ -974,7 +1097,7 @@ test('internal conditional secret deletion keeps a replacement made during its a
   assert.ok(rt.secretValue('SAMPLE_TOKEN') === previous, 'the direct replacement is still awaiting load when conditional deletion starts')
   const results = await Promise.allSettled([rt.deleteSecretIfUnchanged('SAMPLE_TOKEN', previous), replacing])
   assert.ok(rt.secretValue('SAMPLE_TOKEN') === replacement, 'the replacement remains in the actual secret map')
-  const stored = JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets
+  const stored = storeRows(bench.home)
   assert.ok(stored.find(entry => entry.name === 'SAMPLE_TOKEN')?.value === replacement, 'the replacement remains on disk')
   assert.equal(results[0].status, 'fulfilled')
   assert.equal(results[0].value, false)
@@ -994,7 +1117,7 @@ test('internal conditional secret deletion commits only a matching known value a
   assert.ok(rt.secretValue('SAMPLE_TOKEN') === value)
   assert.equal(await rt.deleteSecretIfUnchanged('SAMPLE_TOKEN', value), true)
   assert.equal(rt.secretValue('SAMPLE_TOKEN'), undefined)
-  assert.deepEqual(JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets, [])
+  assert.deepEqual(storeRows(bench.home), [])
   assert.equal((await bench.call('secret-delete-if-unchanged', { name: 'SAMPLE_TOKEN', expectedValue: value })).ok, false)
 })
 
@@ -1009,7 +1132,7 @@ test('internal conditional secret deletion retains keys when the store is read-o
   rt.readOnly = writable
   await bench.ctx.dispose()
   assert.equal(await rt.deleteSecretIfUnchanged('SAMPLE_TOKEN', value), false)
-  assert.ok(JSON.parse(readFileSync(join(bench.home, 'secrets.json'), 'utf8')).secrets[0].value === value)
+  assert.ok(storeRows(bench.home)[0].value === value)
 })
 
 test('internal conditional secret deletion keeps an unreadable store untouched', async t => {

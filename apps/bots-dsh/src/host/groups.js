@@ -520,11 +520,12 @@ export function install(rt) {
   const activityRevisions = new WeakMap()
   // The one way anything is said in a group: into its book, then into the room's log for
   // the members' turns. `session` marks a message the group's own Session shows already.
-  const say = (room, line) => {
+  const say = (room, line, humanSecretInput) => {
     ensureRoomLog(room)
     room.seq += 1
     const record = { ...line, seq: room.seq, time: line.time ?? Date.now() }
     rt.ledger.append(bookOf(room.id), record)
+    if (humanSecretInput !== undefined) rt.humanSecretAdmission?.commitRoom(humanSecretInput, room, record)
     noteLine(room, record)
     // Pocket hears every line the group chat will draw.
     rt.roomLineAdded?.(room, record)
@@ -1336,7 +1337,9 @@ export function install(rt) {
       const content = Array.isArray(message.content) ? message.content : []
       const text = textOf(content)
       if (text === '' || content.some(block => block?.type !== 'text') || text.includes('dsh-session:')) break
-      lines.push({ id: message.id, text, exchangeId: message.source?.exchangeId, ...(viaOf(message.source) ? { via: viaOf(message.source) } : {}), ...(isPhoneRequest(message.source?.rpcId) ? { requestId: message.source.rpcId } : {}) })
+      lines.push({ id: message.id, text, exchangeId: message.source?.exchangeId,
+        humanSecretInput: rt.humanSecretAdmission?.witnessRoom(agent.session, message, true),
+        ...(viaOf(message.source) ? { via: viaOf(message.source) } : {}), ...(isPhoneRequest(message.source?.rpcId) ? { requestId: message.source.rpcId } : {}) })
     }
     return lines
   })
@@ -1367,7 +1370,7 @@ export function install(rt) {
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const line of lines) {
       const skillRequests = requestedSkills([{ type: 'text', text: line.text }])
-      say(room, { who: 'User', text: line.text, ...(skillRequests.length ? { skillRequests } : {}), ...(line.via ? { via: line.via } : {}), ...(line.requestId ? { requestId: line.requestId } : {}) })
+      say(room, { who: 'User', text: line.text, ...(skillRequests.length ? { skillRequests } : {}), ...(line.via ? { via: line.via } : {}), ...(line.requestId ? { requestId: line.requestId } : {}) }, line.humanSecretInput)
       const { all, found } = mentionsIn(line.text, members)
       const note = all || found.length > 0 ? 'the user mentioned you' : 'new message from the user'
       const { speakers, ordered } = openingCall(room, { text: line.text })
@@ -1705,7 +1708,7 @@ export function install(rt) {
       if (post.botId !== undefined) continue
       // The user's message, as one the round takes in from the Session's inbox.
       const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      say(room, { who: 'User', text, ...(post.skillRequests?.length ? { skillRequests: post.skillRequests } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.files?.length ? { caption: post.text ?? '' } : {}), ...(post.uploads === undefined ? {} : { uploads: post.uploads }), ...(post.via === undefined ? {} : { via: post.via }), ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}), session: true })
+      say(room, { who: 'User', text, ...(post.skillRequests?.length ? { skillRequests: post.skillRequests } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.files?.length ? { caption: post.text ?? '' } : {}), ...(post.uploads === undefined ? {} : { uploads: post.uploads }), ...(post.via === undefined ? {} : { via: post.via }), ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}), session: true }, post.humanSecretInput)
       unpauseRoomIdle(room)
       round.userMessage = true
       rt.goalUserMessage?.(room.id)
@@ -1787,7 +1790,7 @@ export function install(rt) {
         ...(post.via === undefined ? {} : { via: post.via }),
         // The group's own Session shows the message; a goal draft's trigger it hides.
         ...(post.goal === 'draft' ? {} : { session: true }),
-      })
+      }, post.humanSecretInput)
       if (post.batch !== undefined && text !== '') recordResult(post.batch, who, room.seq)
     }
     await rt.save()

@@ -79,6 +79,8 @@ const result = (seq, turn, toolCallId, output) => event(seq, 'tool/result',
   { turn, step: 0, message: { toolCallId, content: [text(output)] } })
 const marker = 'SYNTHETIC-HEADER-2111'
 const shellArgs = { command: 'ls -la # Authorization: Bearer ' + marker }
+const keyedTools = ['use_secret', 'mcp__dsh__use_secret']
+const blankCommand = { command: ' \t\n' }
 const readArgs = { file_path: '/tmp/fixture/notes.md' }
 const safePocket = rows => rows.filter(row => row.kind === 'tool-call').map(({ tool, summary }) => tool + ': ' + summary)
 const pocket = (events, hidden) => {
@@ -118,6 +120,32 @@ test('AT-2 validates complete operation and target fields before display', () =>
     { label: 'tool', name: 'read' },
     undefined, undefined, undefined,
   ])
+})
+
+test('R10-01 formats named key calls as bash only when they have a command', () => {
+  for (const makeEvent of [call, dispatch]) {
+    for (const encode of [args => args, JSON.stringify]) {
+      const format = (name, args) => {
+        const item = makeEvent(2, 'key-call', name)
+        item.data.arguments = encode(args)
+        return activity.toolEventOf(item)
+      }
+      const bash = format('bash', shellArgs)
+      assert.equal(bash.name, 'bash')
+      for (const name of keyedTools) {
+        assert.deepEqual(format(name, shellArgs), bash)
+        assert.equal(format(name, {}), undefined)
+        assert.equal(format(name, blankCommand), undefined)
+      }
+    }
+  }
+  for (const name of keyedTools) {
+    const bridge = receipt(2, 'key-call')
+    bridge.data.name = name
+    assert.deepEqual(activity.toolEventOf(bridge), {
+      kind: 'tool-activity', label: 'tool', name: 'tool', id: 'key-call', seq: 2, time: 2,
+    })
+  }
 })
 
 test('desktop activity reuses the chat row in flat and bubble layouts and localizes it', () => {
@@ -489,6 +517,49 @@ function startRoomTurn(h, turn, source) {
   h.emit('gb', 'user/message', { source, role: 'user', content: [text('Synthetic request.')] })
 }
 const onlyActivity = rows => rows.filter(row => row.kind === 'tool-activity')
+
+test('R10-01 named key calls match bash in earlier pages, room records and Pocket', async t => {
+  let seq = 3
+  const pair = (name, suffix, args) => [
+    call(seq++, `${name}-${suffix}-call`, name, args),
+    dispatch(seq++, `${name}-${suffix}-dispatch`, name, args),
+  ]
+  const withCommand = ['bash', ...keyedTools].flatMap(name => pair(name, 'command', shellArgs))
+  const withoutCommand = keyedTools.flatMap(name => [
+    ...pair(name, 'missing', {}), ...pair(name, 'blank', blankCommand),
+  ])
+  const program = call(2, 'program', 'run_code')
+  const calls = [program, ...withCommand, ...withoutCommand]
+  const events = [turnStart(0), personOpener(1), ...calls]
+  const expected = withCommand.map(({ data }) => [data.callId ?? data.subCallId, 'tool', 'bash', undefined])
+  const recorded = rows => onlyActivity(rows).map(({ id, label, name, target }) => [id, label, name, target])
+
+  const previous = 'previous-b'
+  const f = fixture(t, { seed: ({ bots }) => {
+    bots.b.segments = [{ sessionId: previous, endedAt: 100, switchedTo: 'acp-claude/default' }]
+  } })
+  await f.start()
+  for (const { type, data } of events) f.event(previous, type, data, { notify: false })
+  f.agentOf(previous).session.seq = f.logs.get(previous).at(-1).seq + 1
+  const earlier = await f.rt.earlierPage('b')
+
+  const h = await pocketGroupHost(t)
+  h.rt.ledger.append('group-r1', { event: 'anchor', id: 'relay', from: 1, time: 0 })
+  scopeRoom(h, 'origin', 'relay')
+  startRoomTurn(h, 1, roomSource('origin'))
+  for (const { type, data } of calls) h.emit('gb', type, data)
+
+  const phone = pocket(events).filter(row => row.kind === 'tool-call' && row.id !== rowIdOf('b', program.seq))
+  assert.deepEqual({
+    earlier: recorded(earlier.items),
+    room: recorded(h.rt.ledger.records('group-r1')),
+    pocket: phone.map(({ id, tool, summary }) => [id, tool, summary]),
+  }, {
+    earlier: expected,
+    room: expected,
+    pocket: withCommand.map(({ seq }) => [rowIdOf('b', seq), 'Tool', 'bash']),
+  })
+})
 
 test('AT-7 exact room, member, exchange and relay anchor survive concurrent relays and replay', async t => {
   const h = await pocketGroupHost(t)

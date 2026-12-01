@@ -196,15 +196,19 @@ test('it only narrows: a wide parent or group never raises the child', async (t)
   const own = await mixed.from(mixedParent, 'b2')
   await setTo(mixed.presets, own, [WRITE])
   const mismatched = mixed.rt.state.tasks[own]
-  assert.deepEqual(mismatched, { title: 'Wish', from: 'b2', at: mismatched.at, status: 'working', levelTaskId: mixedParent })
+  assert.deepEqual(mismatched, { title: 'Wish', from: 'b2', at: mismatched.at, status: 'working', levelTaskId: mixedParent, secretOpeningSession: mixedParent })
 
   // No group and the same Bot: the level is the Bot's, as before.
   const free = team(t, { bots: { m1: { permission: FULL } } })
   await free.call('state', {})
-  const parent = await free.from(free.rt.chatOf('m1'))
+  const openingSession = free.rt.chatOf('m1')
+  const parent = await free.from(openingSession)
   const child = await free.from(parent)
   await setTo(free.presets, child, [FULL])
-  for (const [id, lineage] of [[parent, {}], [child, { levelTaskId: parent }]]) {
+  for (const [id, lineage] of [
+    [parent, { secretOpeningSession: openingSession }],
+    [child, { levelTaskId: parent, secretOpeningSession: parent }],
+  ]) {
     const task = free.rt.state.tasks[id]
     assert.match(task.skillsInstructionsId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
     assert.equal(task.skillsInstructionsId, free.instructions.get(id))
@@ -438,7 +442,7 @@ test('a task no Bot asked for keeps what its Session has, and its parent can onl
   await setTo(presets, child, [WRITE])
   assert.deepEqual(presets(control), [])
   assert.equal(service.current({ id: control }), FULL)
-  assert.deepEqual(Object.keys(rt.state.tasks[control]).sort(), ['at', 'from', 'status', 'title'])
+  assert.deepEqual(Object.keys(rt.state.tasks[control]).sort(), ['at', 'from', 'secretOpeningSession', 'status', 'title'])
   // Raising the parent raises nothing there: no one chose a level for this task.
   assert.equal((await call('update-bot', { id: 'm1', permission: FULL })).ok, true)
   await setTo(presets, child, [WRITE])

@@ -11,6 +11,8 @@ export const CHECKOUT_PACKAGES = Object.freeze({
   '@automagik/bots-dsh': 'apps/bots-dsh',
   '@automagik/locale-pt-br-dsh': 'apps/locale-pt-br-dsh',
   '@automagik/multiuser-dsh': 'apps/multiuser-dsh',
+  '@automagik/vault-bitwarden-dsh': 'apps/vault-bitwarden-dsh',
+  '@automagik/vault-bitwarden-secrets-dsh': 'apps/vault-bitwarden-secrets-dsh',
   '@automagik/vault-dsh': 'apps/vault-dsh',
   '@automagik/welcome-dsh': 'apps/welcome-dsh',
 })

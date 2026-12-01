@@ -426,7 +426,7 @@ export function SettingsPage({ shown, id, bot, room, pluginPage, roster, actions
     // the chat card has no dialog around it, so the page goes through here too. Its route id
     // is `owner:<key>` or `model:<key>`, as the dialog's is.
     shown === 'usage' ? h(UsagePage, { roster, actions, focusId: id ?? undefined }) : null,
-    shown === 'secrets' ? h(SecretsPage, { roster, actions, run, Section: SetSection }) : null,
+    shown === 'secrets' ? h(SecretsPage, { roster, actions, run, Section: SetSection, Switch }) : null,
     shown === 'agent-access' ? h(AgentAccessPage, { roster, actions, run, Section: SetSection }) : null,
     shown === 'privacy' ? h(PrivacyPage, { actions, run, Section: SetSection, Row: SetRow }) : null,
     shown === 'feedback' ? h(FeedbackPage, { actions, run, roster, Section: SetSection, Row: SetRow }) : null,

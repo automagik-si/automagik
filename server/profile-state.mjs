@@ -9,7 +9,16 @@ export const ADAPTER_SINCE = '3.160.6'
 export const BOTS_GUARD_SINCE = '3.161.3'
 export const LEGACY_PLUGINS = ['@automagik/acp-dsh', '@automagik/bots-dsh', '@automagik/welcome-dsh']
 
-export const PLUGINS = [...LEGACY_PLUGINS, ADAPTER].sort()
+const VAULT_PACKAGES = ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh']
+const PRE_VAULT_PLUGINS = [...LEGACY_PLUGINS, ADAPTER].sort()
+export const PLUGINS = [...PRE_VAULT_PLUGINS, ...VAULT_PACKAGES].sort()
+
+// Release v3.178.5 (bf4337a2426da90f29be9ce6361477213641a284) shipped this exact
+// four-package manifest after the image replaced the template's tarball versions.
+const PRE_VAULT_RELEASE = '3.178.5'
+const PRE_VAULT_HASH = '4152246d33f2ffb52d67daddb83a0e65ba5109564648f4f7bb5c6b16b2453bca'
+const manifestBytes = value => `${JSON.stringify(value, null, 2)}\n`
+const hash = value => createHash('sha256').update(value).digest('hex')
 
 export const SEED_MARKER = 'automagik-server-profile'
 export const FOLLOW_STATUS = 'automagik-server-status.json'
@@ -71,10 +80,26 @@ export function extendsImage(pkg, baseline) {
 }
 
 export function legacyManifest(manifest) {
-  if (!manifest) return undefined
-  const legacy = structuredClone(manifest)
+  const legacy = withoutVault(manifest)
+  if (!legacy) return undefined
   if (legacy.dependencies) delete legacy.dependencies[ADAPTER]
   return legacy
+}
+
+function withoutVault(manifest) {
+  if (!manifest) return undefined
+  const baseline = structuredClone(manifest)
+  for (const name of VAULT_PACKAGES) delete baseline.dependencies?.[name]
+  return baseline
+}
+
+function preVaultManifest(expected) {
+  const baseline = manifestAt(withoutVault(expected), PRE_VAULT_PLUGINS, PRE_VAULT_RELEASE)
+  return baseline && hash(manifestBytes(baseline)) === PRE_VAULT_HASH ? baseline : undefined
+}
+
+export function isPreVaultImage(own) {
+  return own.release === PRE_VAULT_RELEASE && hash(manifestBytes(own.imagePackage)) === PRE_VAULT_HASH
 }
 
 export function basePlugins(marker) {
@@ -123,7 +148,10 @@ export function ownership(profile, source, { updateStore = updateStoreOf(profile
     const observedHash = packageHash(profile)
     const candidates = marker.imagePackage == null ? [
       manifestAt(expected, PLUGINS, marker.release),
-      manifestAt(legacyManifest(expected), LEGACY_PLUGINS, marker.release),
+      ...(compareRelease(marker.release, ADAPTER_SINCE) <= 0 ?
+        [manifestAt(legacyManifest(expected), LEGACY_PLUGINS, marker.release)] : []),
+      ...(marker.release === PRE_VAULT_RELEASE && marker.packageSha256 === PRE_VAULT_HASH ?
+        [preVaultManifest(expected)] : []),
     ] : [marker.imagePackage]
     const compatible = candidate => candidate && (basePlugins({ imagePackage: candidate }).includes(ADAPTER) ||
       !Object.hasOwn(pkg.dependencies ?? {}, ADAPTER))
@@ -144,11 +172,17 @@ export function ownership(profile, source, { updateStore = updateStoreOf(profile
   for (const [manifest, names] of [[expected, PLUGINS], [legacyManifest(expected), LEGACY_PLUGINS]]) {
     const versions = names.map(name => vendorRelease(name, pkg.dependencies?.[name]))
     if (!versions[0] || !versions.every(version => version === versions[0])) continue
+    if (names === LEGACY_PLUGINS && compareRelease(versions[0], ADAPTER_SINCE) > 0) continue
     const baseline = manifestAt(manifest, names, versions[0])
-    if (baseline && `${JSON.stringify(baseline, null, 2)}\n` === raw) {
+    if (baseline && manifestBytes(baseline) === raw) {
       return { managed: true, ownerManaged: false, reason: 'legacy-image-seed', release: versions[0],
-        packageSha256: createHash('sha256').update(raw).digest('hex'), imagePackage: baseline }
+        packageSha256: hash(raw), imagePackage: baseline }
     }
+  }
+  const predecessor = preVaultManifest(expected)
+  if (predecessor && manifestBytes(predecessor) === raw) {
+    return { managed: true, ownerManaged: false, reason: 'legacy-image-seed', release: PRE_VAULT_RELEASE,
+      packageSha256: PRE_VAULT_HASH, imagePackage: predecessor }
   }
   return ownerManaged()
 }

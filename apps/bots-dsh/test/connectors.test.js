@@ -50,7 +50,7 @@ function setup({ fail = false, github = { api: 'https://gh.test' } } = {}) {
     import: async name => { assert.equal(name, '@deepseek-ai/dsh-mcp-client'); return { default: plugin } },
     unwrapExports: exports => exports.default,
   }
-  const ctx = fakeContext({ services: { loader } })
+  const ctx = fakeContext({ services: { loader, secretSources: {} } })
   ctx.plugin = (given, config) => {
     assert.equal(given, plugin)
     const mount = { config, disposed: false }
@@ -148,7 +148,9 @@ test('deleting GITHUB_TOKEN on the Secrets page unmounts GitHub', async (t) => {
   const { ctx, home, mounts } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   await call(ctx, 'connector-connect', { id: 'github', token: fresh() })
-  await call(ctx, 'secret-delete', { name: 'GITHUB_TOKEN' })
+  const reviewed = await call(ctx, 'state', {})
+  const { teamTag, storeId, storeRev } = reviewed.value.secretSources.store
+  await call(ctx, 'secret-delete', { name: 'GITHUB_TOKEN', store: { teamTag, storeId, storeRev } })
   const state = await call(ctx, 'state', {})
   assert.equal(mounts[0].disposed, true)
   assert.equal(state.value.connectors.connectors.find(r => r.id === 'github').state, 'needs-client')

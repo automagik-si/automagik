@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { createVault } from '../../src/bw/adapter.js'
-import { runBw } from '../../src/bw/run.js'
-import { UNLOCK_ENV } from '../../src/bw/unlock-env.js'
+import { createVault } from '../../../vault-bitwarden-dsh/src/adapter.js'
+import { runBw } from '../../src/run.js'
+import { UNLOCK_ENV } from '../../src/unlock-env.js'
 
 export const digest = value => createHash('sha256').update(value).digest('hex')
 export const equalPrivate = (actual, expected) => {
@@ -103,5 +103,22 @@ export function fakeVault(t, { timers, idleLockMinutes, shorten = {}, ...initial
     password, key, connection, id, field, value: hash,
     ref: { provider: 'bitwarden', connection, item: id, field: 'login.password' },
     unlock: () => service.unlock({ password, connection }),
+  }
+}
+
+// Puts the fake bw on PATH for code that resolves the CLI from process.env.
+export function useBitwardenExecutables(bw) {
+  const env = {
+    ...Object.fromEntries(Object.entries(bw.parent).filter(([name]) =>
+      ['BITWARDENCLI_APPDATA_DIR', 'BW_FIXTURE_DIR', 'BW_FIXTURE_SEED'].includes(name))),
+    PATH: bw.parent.PATH, HOME: bw.parent.HOME, TMPDIR: bw.parent.TMPDIR,
+  }
+  const before = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]))
+  Object.assign(process.env, env)
+  return () => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
   }
 }

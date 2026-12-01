@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_PACKAGES = [
   '@automagik/bots-dsh', '@automagik/welcome-dsh', '@automagik/acp-dsh', '@automagik/multiuser-dsh',
+  '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh',
 ]
 
 const DEFAULT_REPOSITORY = 'https://github.com/automagik-si/automagik'

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createLifecycle } from '../src/lifecycle.js'
 import { equalPrivate, fakeClock, fakeVault } from './fixtures/harness.mjs'
 
 const locked = { ok: false, code: 'locked' }
@@ -96,4 +97,23 @@ test('a pending CLI lock blocks the next unlock and quit waits for close', async
   equalPrivate(await next, locked)
   equalPrivate(await quit, { ok: true })
   assert.deepEqual(h.commands(), ['--version', 'unlock', 'lock'])
+})
+
+test('a lifecycle can skip idle scheduling while the default still locks on idle', () => {
+  const delays = []
+  const clock = fakeClock()
+  const timers = { ...clock, setTimeout(run, delay) {
+    delays.push(delay)
+    return clock.setTimeout(run, delay)
+  } }
+  const persistent = createLifecycle({ idleLock: false, timers })
+  const ordinary = createLifecycle({ timers })
+  persistent.set('persistent fixture', 'persistent')
+  persistent.renewIdle()
+  assert.deepEqual(delays, [])
+  ordinary.set('ordinary fixture', 'ordinary')
+  assert.deepEqual(delays, [300000])
+  clock.tick(8 * 60 * 60 * 1000)
+  assert.equal(persistent.credential, 'persistent fixture')
+  assert.equal(ordinary.credential, undefined)
 })

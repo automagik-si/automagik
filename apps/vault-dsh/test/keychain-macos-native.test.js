@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { runSensitive } from '../src/bw/run.js'
-import { createBitwardenSecrets } from '../src/bws/adapter.js'
+import { runSensitive } from '../src/run.js'
+import { createBitwardenSecrets } from '../../vault-bitwarden-secrets-dsh/src/adapter.js'
 import { createKeychain, keychainIdentity } from '../src/keychain/index.js'
 import { completed, digest, fakeToken } from './fixtures/bws.mjs'
 
@@ -19,6 +19,7 @@ test('macOS disposable keychain supports first Set, restart Unlock, replacement 
   const identity = keychainIdentity({ get: () => ({ dir: home }) })
   const connection = 'Équipe'
   const id = identity.item(connection)
+  const projects = JSON.stringify([{ id: randomUUID(), name: 'Fixture project', organizationId: randomUUID() }])
   let expectedToken = fakeToken()
   let expectedServer = 'us'
   const adapters = []
@@ -27,7 +28,7 @@ test('macOS disposable keychain supports first Set, restart Unlock, replacement 
     const adapter = createBitwardenSecrets({}, { keychain, identity, async run(args, { token, server }) {
       if (args[0] === '--version') return completed(0, 'bws 2.1.0\n')
       return typeof token === 'string' && digest(token) === digest(expectedToken) && server === expectedServer
-        ? completed(0, '[]') : completed(1)
+        ? completed(0, projects) : completed(1)
     } })
     adapters.push(adapter)
     return { adapter, keychain }

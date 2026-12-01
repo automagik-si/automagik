@@ -164,7 +164,8 @@ test('outside a group tool call only the verified Bot opener adds private skill 
   // No tool call at all.
   const direct = await wish()
   // A tool call from the Bot's own chat, and one from a Session that is no group's.
-  const ownChat = await toolCall(rt.chatOf('m1'), () => wish())
+  const openingSession = rt.chatOf('m1')
+  const ownChat = await toolCall(openingSession, () => wish())
   const stranger = await toolCall('elsewhere', () => wish())
   await settle()
   for (const task of [direct, ownChat, stranger]) {
@@ -178,7 +179,7 @@ test('outside a group tool call only the verified Bot opener adds private skill 
   assert.equal(own.skillsInstructionsId, instructions.get(ownChat))
   assert.ok(Number.isFinite(own.at))
   const card = { at: own.at, from: 'm1', status: 'working', title: 'Wish' }
-  assert.deepEqual(own, { ...card, skills: [], skillsInstructionsId: instructions.get(ownChat), skillsOwner: 'm1' })
+  assert.deepEqual(own, { ...card, secretOpeningSession: openingSession, skills: [], skillsInstructionsId: instructions.get(ownChat), skillsOwner: 'm1' })
   assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).tasks[ownChat], own)
   const roster = await call('state', {})
   assert.equal(roster.ok, true)

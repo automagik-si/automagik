@@ -17,12 +17,21 @@ test('the pinned harness mounts, disables and re-enables the host service', asyn
     assert.deepEqual(Object.keys(service).sort(), ['listItems', 'lock', 'prepareQuit', 'read', 'status', 'unlock', 'version'])
     assert.equal(service.version, 1)
     assert.equal(vault.Config({}).idleLockMinutes, 5)
+    const { apply: applyBitwarden, inject } = await import('../../vault-bitwarden-dsh/src/provider.js')
+    const { createVault } = await import('../../vault-bitwarden-dsh/src/adapter.js')
+    const mount = () => ctx.plugin({ inject, apply: sub => applyBitwarden(sub, undefined, {
+      ensure: async () => ({ ok: true }), create: config => createVault(config),
+    }) })
+    const feature = await mount()
     equalPrivate(await service.unlock({ password: h.password, connection: h.connection }), { ok: true })
+    await feature.dispose()
     await plugin.dispose()
     assert.equal(h.commands().at(-1), 'lock')
     assert.equal(ctx.get('secretSources', false), undefined)
     const again = await ctx.plugin(vault)
+    const featureAgain = await mount()
     equalPrivate(await ctx.get('secretSources').status(), { state: 'locked' })
+    await featureAgain.dispose()
     await again.dispose()
     assert.equal(h.commands().filter(command => command === 'lock').length, 1)
   } finally {

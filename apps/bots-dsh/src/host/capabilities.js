@@ -118,6 +118,11 @@ export function install(rt) {
     if (!allowedToEdit(item, botId)) throw refusal(`Only ${item.createdBy ? 'its creator or the chief of staff' : 'the chief of staff'} can ${verb} ${item.name}.`)
     if (!rt.isChief(botId) && usedByOthers(item.name, botId)) throw refusal(`Another Bot uses ${item.name}, so only the chief of staff can ${verb} it.`)
   }
+  const checkBotSecrets = (item, { ui, chatGrants }) => {
+    if (ui || item.kind !== 'mcp') return
+    const others = [...referencedSecrets(item)].filter(name => !chatGrants?.has(name) || !rt.capabilitySecretAvailable(name))
+    if (others.length > 0) throw refusal(`Not saved: ${item.name} uses ${others.join(', ')}, which ${others.length === 1 ? 'is' : 'are'} not saved for you. Ask the person in the chat, saying what the key is for, to send its exact name.`)
+  }
   const itemInput = (body, { botId, ui }) => {
     const name = validateCapabilityName(body.name)
     const kind = body.kind
@@ -158,11 +163,6 @@ export function install(rt) {
         } catch { throw refusal('Enter a valid HTTP or HTTPS URL.') }
         Object.assign(item, { transport, url, headers: stringMap(body.headers, 'Headers'), approved: true })
       }
-      // A Bot may name only keys saved for it: a key it may not use never goes where it says.
-      if (!ui) {
-        const others = [...referencedSecrets(item)].filter(secret => !rt.canUseSecret(secret, botId))
-        if (others.length > 0) throw refusal(`Not saved: ${item.name} uses ${others.join(', ')}, which ${others.length === 1 ? 'is' : 'are'} not saved for you. A capability you save may use only keys saved for you; ask for one with request_secret.`)
-      }
       // Only the person's own save in Settings marks it as theirs; a Session mount takes no other.
       if (ui) item.fromSettings = true
     } else if (kind === 'skill') {
@@ -179,13 +179,16 @@ export function install(rt) {
   }
   const capabilitySave = async (body, options = {}) => {
     await loadInputs()
+    const chatGrants = options.ui ? undefined : await rt.humanSecretAdmission.grantsFor(options.sessionId)
     writeCheck()
-    const item = itemInput(body ?? {}, options)
+    const owner = { ...options, chatGrants }
+    const item = itemInput(body ?? {}, owner)
     const previousBeforeProbe = own(ensureLibrary(), item.name)
+    checkBotSecrets(item, owner)
     if (item.kind === 'mcp' && item.transport === 'streamable-http') {
       item.verification = options.ui && body?.unverified === true
         ? { checkedAt: new Date().toISOString(), status: 'unverified' }
-        : await probeHttpCapability(item, options.botId)
+        : await probeHttpCapability(item, owner)
     }
     writeCheck()
     const livePrevious = own(ensureLibrary(), item.name)
@@ -193,10 +196,7 @@ export function install(rt) {
     if (!options.ui) {
       if (options.botId && !rt.botOf(options.botId)) throw refusal('This Bot no longer exists.')
       if (livePrevious) editCheck(livePrevious, options.botId, 'change')
-      if (item.kind === 'mcp') {
-        const others = [...referencedSecrets(item)].filter(secret => !rt.canUseSecret(secret, options.botId))
-        if (others.length > 0) throw refusal(`Not saved: ${item.name} uses ${others.join(', ')}, which ${others.length === 1 ? 'is' : 'are'} not saved for you. A capability you save may use only keys saved for you; ask for one with request_secret.`)
-      }
+      checkBotSecrets(item, owner)
     }
     options.admit?.(item)
     ensureLibrary()[item.name] = item
@@ -345,12 +345,12 @@ export function install(rt) {
     const owner = rt.teamOwnerOf?.(sessionId)
     return owner !== undefined && owner.kind !== 'hook'
   }
-  // A Bot mount resolves the secrets the Bot's scope gives it. A Session mount resolves only a
-  // secret its live grant names and that is scoped to that one Session, never one a Bot may use.
+  // The person's saved capability is explicit authority for references in that mount alone.
   const mayResolve = (name, owner) => {
-    if (owner.botId !== undefined) return rt.canUseSecret(name, owner.botId)
+    if (owner.botId !== undefined) return (owner.fromSettings || owner.chatGrants?.has(name)) && rt.capabilitySecretAvailable(name)
     return owner.grant !== undefined && grants.get(owner.sessionId)?.get(owner.name) === owner.grant
-      && owner.grant.secrets.has(name) && rt.canUseSecretInSession(name, owner.sessionId) && !botOwned(owner.sessionId)
+      && owner.grant.secrets.has(name) && owner.grant.matchesCopy(name)
+      && rt.capabilitySecretAvailable(name) && !botOwned(owner.sessionId)
   }
   function secretFor(name, owner) {
     const value = mayResolve(name, owner) ? rt.secretValue(name) : undefined
@@ -378,27 +378,23 @@ export function install(rt) {
       : [item.url, ...Object.values(item.headers ?? {})]
     return new Set(texts.flatMap(text => [...String(text ?? '').matchAll(SECRET_REFERENCE)].map(match => match[1])))
   }
-  // A Bot resolves only the secrets it may use; the operator saving from Settings resolves a
-  // stored secret only when some Bot could use it, and the value only ever goes to the URL.
-  const probeSecret = (name, botId) => {
-    const usable = botId === undefined
-      ? Object.values(state.bots).some(bot => rt.canUseSecret(name, bot.id))
-      : rt.canUseSecret(name, botId)
+  const probeSecret = (name, { ui, botId, chatGrants }) => {
+    const usable = (ui || chatGrants?.has(name)) && rt.capabilitySecretAvailable(name)
     const value = usable ? rt.secretValue(name) : undefined
     if (value === undefined) throw refusal(rt.secretHeldReason?.(name) ?? `Secret ${name} is missing or unavailable${botId === undefined ? '' : ' for this Bot'}.`)
     return value
   }
   // One initialize POST, with the headers the mount would send. Redact before truncating, so a
   // secret cut at the excerpt edge cannot survive as a fragment.
-  const probeHttpCapability = async (item, botId) => {
+  const probeHttpCapability = async (item, owner) => {
     const checkedAt = new Date().toISOString()
     let url
     let headers
     let sent
     try {
-      const resolved = resolveProbeHeaders(item.headers, botId)
+      const resolved = resolveProbeHeaders(item.headers, owner)
       sent = Object.values(resolved).filter(value => value !== '').sort((a, b) => b.length - a.length)
-      url = String(item.url).replace(SECRET_REFERENCE, (_match, name) => encodeUrlComponent(probeSecret(name, botId)))
+      url = String(item.url).replace(SECRET_REFERENCE, (_match, name) => encodeUrlComponent(probeSecret(name, owner)))
       headers = { ...resolved, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
     } catch (error) {
       return { checkedAt, status: 'unverified', reason: rt.redactSecrets(String(error?.message ?? error)).slice(0, PROBE_REASON_CHARS) }
@@ -452,25 +448,28 @@ export function install(rt) {
     } catch { /* the status is the verdict */ }
     return { checkedAt, status: 'unverified', reason: reason.slice(0, PROBE_REASON_CHARS) }
   }
-  const resolveProbeHeaders = (values, botId) => {
+  const resolveProbeHeaders = (values, owner) => {
     const resolved = {}
     for (const [key, raw] of Object.entries(values ?? {})) {
-      resolved[key] = String(raw).replace(SECRET_REFERENCE, (_match, name) => probeSecret(name, botId))
+      resolved[key] = String(raw).replace(SECRET_REFERENCE, (_match, name) => probeSecret(name, owner))
     }
     return resolved
   }
   const disposeMount = async mount => {
-    if (mount?.fiber) await Promise.resolve().then(() => mount.fiber.dispose()).catch(() => {})
+    mount?.attachment?.signal.removeEventListener('abort', mount.retire)
+    try { await mount?.fiber?.dispose() } catch {}
   }
   // One capability into one Agent, for its Bot ({ botId }) or for its Session alone
   // ({ sessionId }: a Session mount, which resolves secrets through its grant).
   const mountOne = async (agent, mountFor, agentMounts, name) => {
     const sessionId = agent.session.id
-    const owner = mountFor.botId !== undefined ? mountFor : { sessionId, name, grant: grants.get(sessionId)?.get(name) }
     const item = own(library(), name)
+    const owner = mountFor.botId !== undefined ? { ...mountFor, sessionId, fromSettings: item?.fromSettings === true }
+      : { sessionId, name, grant: grants.get(sessionId)?.get(name) }
     const drop = async () => {
-      await disposeMount(agentMounts.get(name))
+      const mount = agentMounts.get(name)
       agentMounts.delete(name)
+      await disposeMount(mount)
     }
     const suspended = async () => {
       await drop()
@@ -490,8 +489,14 @@ export function install(rt) {
       return
     }
     let config
+    let attachment
     try {
+      if (owner.grant !== undefined) checkSecretGrant(item, owner.grant.secrets)
+      if (owner.botId !== undefined && !owner.fromSettings && item.kind === 'mcp' && referencedSecrets(item).size > 0) {
+        owner.chatGrants = await rt.humanSecretAdmission.grantsFor(sessionId)
+      }
       config = configFor(item, owner)
+      if (item.kind === 'mcp' && referencedSecrets(item).size > 0) attachment = rt.requireVault()
     } catch (error) {
       await drop()
       setStatus(owner, name, sessionId, { state: 'error', error: rt.redactSecrets(error.message).slice(0, 300) })
@@ -513,19 +518,35 @@ export function install(rt) {
         : await loadMcpPlugin()
       if (stopped) return
       if (needsRunner(item, sessionId, agent)) return suspended()
+      if (attachment?.signal.aborted || own(library(), name) !== item
+        || (owner.botId === undefined && grants.get(sessionId)?.get(name) !== owner.grant)) return
+      const checkMountGrants = () => {
+        if (item.kind !== 'mcp' || owner.fromSettings) return
+        // Recheck after each await without keeping a second copy of the value.
+        for (const name of referencedSecrets(item)) if (!mayResolve(name, owner)) {
+          throw refusal(`Secret ${name} is missing or unavailable for this ${owner.botId !== undefined ? 'Bot' : 'Session'}.`)
+        }
+      }
+      checkMountGrants()
       const fiber = item.kind === 'skill' ? agent.ctx.plugin(plugin) : agent.ctx.plugin(plugin, config)
-      agentMounts.set(name, { key, fiber })
+      const mount = { key, fiber, attachment, retire() {
+        if (agentMounts.get(name) === mount) agentMounts.delete(name)
+        void disposeMount(mount)
+      } }
+      agentMounts.set(name, mount)
+      attachment?.signal.addEventListener('abort', mount.retire, { once: true })
       await fiber.await()
-      if (stopped || agents.get(sessionId)?.deref() !== agent) return
+      if (stopped || attachment?.signal.aborted || agentMounts.get(name) !== mount || agents.get(sessionId)?.deref() !== agent) return
+      checkMountGrants()
       setStatus(owner, name, sessionId, { state: 'ready' })
     } catch (error) {
+      if (attachment?.signal.aborted) return
       await drop()
       const message = rt.redactSecrets([error, error?.cause].filter(Boolean).map(part => String(part?.message ?? part)).join(': ') || 'Connection failed').slice(0, 300)
       setStatus(owner, name, sessionId, { state: 'error', error: message })
     }
   }
-  // The Session mounts still granted for a Session. A grant whose capability was deleted, or
-  // is no longer an MCP server, ends with it, and so does the scope of its secrets.
+  // A grant ends if its capability was deleted or is no longer an MCP server.
   const grantedNames = (sessionId) => {
     const names = new Set()
     for (const [name, grant] of grants.get(sessionId) ?? []) {
@@ -652,21 +673,13 @@ export function install(rt) {
       mounts.delete(agent)
     }, `ds-bot: capabilities ${sessionId}`)
   }
-  // Ends one grant. Nothing resolves its secrets from here on (mayResolve wants the live
-  // grant); its mount goes at the Session's next reconcile, and each of its secrets that no
-  // other grant of the Session names goes back to no Session.
-  const endGrant = async (sessionId, name, grant) => {
+  // Ends one grant. Nothing resolves its secrets from here on, and its mount goes on reconcile.
+  const endGrant = (sessionId, name, grant) => {
     const byName = grants.get(sessionId)
     if (byName?.get(name) !== grant) return false
     byName.delete(name)
     if (byName.size === 0) grants.delete(sessionId)
     grantStatuses.get(sessionId)?.delete(name)
-    const kept = new Set([...byName.values()].flatMap(other => [...other.secrets]))
-    const free = [...grant.secrets].filter(secret => !kept.has(secret))
-    if (free.length > 0) {
-      await rt.releaseSessionSecrets(free, sessionId)
-        .catch(error => rt.warn('ds-bot: secrets of %s stay scoped to Session %s: %s', name, sessionId, error?.message ?? error))
-    }
     return true
   }
   const grantSecretsOf = (grant) => {
@@ -674,13 +687,19 @@ export function install(rt) {
     if (!Array.isArray(list) || list.some(name => typeof name !== 'string')) throw refusal('grant.secrets must be a list of secret names.')
     return new Set(list)
   }
+  function checkSecretGrant(item, secrets) {
+    const used = referencedSecrets(item)
+    const missing = [...used].filter(secret => !secrets.has(secret))
+    if (missing.length > 0) throw refusal(`${item.name} uses ${missing.join(', ')}; the grant must name ${missing.length === 1 ? 'it' : 'them'}.`)
+    const unused = [...secrets].filter(secret => !used.has(secret))
+    if (unused.length > 0) throw refusal(`${item.name} does not use ${unused.join(', ')}.`)
+  }
   const mountView = (sessionId, name) => {
     const status = grantStatuses.get(sessionId)?.get(name) ?? { state: 'connecting' }
     return { sessionId, name, state: status.state, ...(status.error ? { error: status.error } : {}), toolPrefix: `mcp__${name}__` }
   }
   // Another plugin mounts one MCP capability into one plain Session it owns (an answer
-  // thread, for one person), and only there: its tools go into that Session's Agent scope,
-  // and the secrets it uses are scoped to that Session (secrets.js bindSessionSecrets).
+  // thread, for one person), with tools and a live grant for that mount alone.
   async function mountCapability(sessionId, name, grant = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') throw refusal('Name the Session to mount the capability into.')
     if (stopped) throw refusal('The Bot team has stopped.')
@@ -691,11 +710,7 @@ export function install(rt) {
     if (item.kind !== 'mcp') throw refusal(`${item.name} is not an MCP server. Only an MCP server mounts into one Session.`)
     if (item.fromSettings !== true) throw refusal(SAVED_BY_BOT(item.name))
     const secrets = grantSecretsOf(grant)
-    const used = referencedSecrets(item)
-    const missing = [...used].filter(secret => !secrets.has(secret))
-    if (missing.length > 0) throw refusal(`${item.name} uses ${missing.join(', ')}; the grant must name ${missing.length === 1 ? 'it' : 'them'}.`)
-    const unused = [...secrets].filter(secret => !used.has(secret))
-    if (unused.length > 0) throw refusal(`${item.name} does not use ${unused.join(', ')}.`)
+    checkSecretGrant(item, secrets)
     let agent
     try {
       agent = await rt.resolveAgent(sessionId)
@@ -704,55 +719,32 @@ export function install(rt) {
     }
     if (stopped) throw refusal('The Bot team has stopped.')
     if (needsRunner(item, sessionId, agent)) throw runnerWarning(item.name)
-    await rt.bindSessionSecrets([...secrets], sessionId)
+    const matchesCopy = await rt.bindSessionSecrets([...secrets], sessionId)
+    if (botOwned(sessionId)) throw refusal('This Session belongs to a Bot. A Bot takes capabilities through its own list, never through a Session mount.')
+    const current = own(library(), item.name)
+    if (current === undefined) throw refusal(`No capability named ${name}.`)
+    if (current.kind !== 'mcp') throw refusal(`${current.name} is not an MCP server. Only an MCP server mounts into one Session.`)
+    if (current.fromSettings !== true) throw refusal(SAVED_BY_BOT(current.name))
+    checkSecretGrant(current, secrets)
     let byName = grants.get(sessionId)
     if (!byName) grants.set(sessionId, byName = new Map())
     const previous = byName.get(item.name)
-    const same = previous !== undefined && previous.secrets.size === secrets.size && [...secrets].every(secret => previous.secrets.has(secret))
-    if (!same) {
-      byName.set(item.name, { secrets })
-      // A grant that now names fewer secrets frees those no grant of the Session still names.
-      const kept = new Set([...byName.values()].flatMap(other => [...other.secrets]))
-      const dropped = [...(previous?.secrets ?? [])].filter(secret => !kept.has(secret))
-      if (dropped.length > 0) {
-        await rt.releaseSessionSecrets(dropped, sessionId)
-          .catch(error => rt.warn('ds-bot: secrets of %s stay scoped to Session %s: %s', item.name, sessionId, error?.message ?? error))
-      }
-    }
+    const same = previous !== undefined && previous.secrets.size === secrets.size
+      && [...secrets].every(secret => previous.secrets.has(secret) && previous.matchesCopy(secret))
+    if (!same) byName.set(item.name, { secrets, matchesCopy })
     trackAgent(agent)
     await prepare(agent, sessionId)
     return mountView(sessionId, item.name)
   }
-  // Withdraws a Session mount: nothing resolves its secrets from then on, its mount goes, and
-  // the Session scope of its secrets ends. The saved scope ends also with no live mount (after
-  // a restart there is none): the secrets the capability uses, or, when it is gone, each
-  // secret scoped to the Session that no saved capability and no live mount there still use.
-  // True when a mount or a scope ended.
+  // Withdraws a live Session mount and its grant without editing the saved secrets.
   async function unmountCapability(sessionId, name) {
     if (typeof sessionId !== 'string' || sessionId === '') throw refusal('Name the Session to unmount the capability from.')
     const key = String(name ?? '')
     const grant = grants.get(sessionId)?.get(key)
-    let ended = false
-    if (grant !== undefined) {
-      const agent = agents.get(sessionId)?.deref()
-      const ending = endGrant(sessionId, key, grant)
-      if (agent !== undefined) await reconcileOne(agent)
-      ended = await ending
-    }
-    await rt.load()
-    const item = own(library(), key)
-    const live = new Set([...(grants.get(sessionId)?.values() ?? [])].flatMap(other => [...other.secrets]))
-    let scoped
-    if (item?.kind === 'mcp') {
-      scoped = [...referencedSecrets(item)]
-    } else {
-      // The capability is gone: only the Session's keys that no saved MCP capability still uses.
-      const used = new Set(Object.values(library()).filter(other => other.kind === 'mcp').flatMap(other => [...referencedSecrets(other)]))
-      scoped = (await rt.sessionSecretNames(sessionId, { stored: true })).filter(secret => !used.has(secret))
-    }
-    const free = scoped.filter(secret => !live.has(secret))
-    const released = free.length > 0 && await rt.releaseSessionSecrets(free, sessionId)
-    return ended || released
+    if (grant === undefined || !endGrant(sessionId, key, grant)) return false
+    const agent = agents.get(sessionId)?.deref()
+    if (agent !== undefined) await reconcileOne(agent)
+    return true
   }
   const trackBotAgents = async bot => {
     const sessionIds = new Set()

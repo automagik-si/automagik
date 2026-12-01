@@ -565,7 +565,7 @@ export function install(rt) {
   function entryProblem(text) {
     if (text === '') return EMPTY_ENTRY
     if (text.length > MEMORY_LIMITS.entry) return `An entry holds at most ${MEMORY_LIMITS.entry} characters; this one has ${text.length}. Keep one fact per entry, or save the details as several entries in a topic.`
-    if (secretEntry(text)) return 'This looks like a key, token, password, or ID number, which memory never keeps. Keys go to request_secret.'
+    if (secretEntry(text)) return "This looks like a key, token, password, or ID number, which memory never keeps. When you need a saved key, ask the person in the chat, saying what it is for, to send the key's exact name; then call use_secret. Never guess names. Repeat its refusal line as is."
     return undefined
   }
 

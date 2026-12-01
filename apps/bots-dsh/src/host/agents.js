@@ -1193,7 +1193,7 @@ export function install(rt) {
     if (Object.hasOwn(result, 'flushError')) throw result.flushError
     return result.sessionId
   }
-  async function startTaskWithAdmission(args, admission, checkAuthority) {
+  async function startTaskWithAdmission(args, admission, checkAuthority, secretOpeningSession = rt.callerSessionId?.()) {
     const launch = taskLaunch(args.from, admission, checkAuthority)
     // DSH's turn loop reads every input's source: the instructions arrive as the user's.
     const instructions = createUserMessage({ content: [{ type: 'text', text: args.text }], source: { kind: 'user' } })
@@ -1201,7 +1201,7 @@ export function install(rt) {
     try {
       const live = await settleTaskAllocation(launch, async () => {
         const child = await prepareTask(args, instructions.id,
-          (sessionId) => { started = rt.startingSession?.(sessionId) }, launch, admission)
+          (sessionId) => { started = rt.startingSession?.(sessionId) }, launch, admission, secretOpeningSession)
         launch.check()
         if (admission !== undefined && !admission.applied(launch.sessionId, child.session)) throw refusal(LEVEL_UNPROVEN)
         rt.syncWorkerSkillTool?.(child)
@@ -1221,7 +1221,7 @@ export function install(rt) {
     }
   }
   async function prepareTask({ title, from, cwd, agentPreset, roomId, reportRoomId, readScopeSource = rt.callerSessionId?.() },
-    instructionsId, starting, launch, admission) {
+    instructionsId, starting, launch, admission, secretOpeningSession) {
     launch.check()
     // Read before the first await: the tool call this runs in may return before the rest.
     const opener = from === undefined ? undefined : rt.callerLevel?.()
@@ -1229,6 +1229,7 @@ export function install(rt) {
     const levelTaskId = rt.callerTask?.()
     const skills = rt.skillCalls?.snapshot(rt.callerSessionId?.(), from, instructionsId)
     const parent = levelTaskId === undefined ? undefined : state.tasks?.[levelTaskId]
+    const secretOpeningRoot = await rt.humanSecretAdmission?.rootOf(secretOpeningSession)
     if (levelTaskId !== undefined) rt.assertTaskDepth(levelTaskId)
     const levelRoomId = roomId || from === undefined ? undefined : rt.callerGroup?.() ?? parent?.levelRoomId ?? parent?.roomId
     const caller = state.bots?.[from]
@@ -1252,6 +1253,7 @@ export function install(rt) {
     starting(sessionId)
     if (tasks()[sessionId] !== undefined) throw refusal('This Session already has a task.')
     const task = tasks()[sessionId] = { title: String(title).slice(0, AGENT_SESSION_TITLE_MAX), from, at: Date.now(), status: 'working', ...(roomId ? { roomId } : {}), ...(reportRoom !== undefined && !roomId ? { reportRoomId: reportRoom.id } : {}), ...(levelRoomId ? { levelRoomId } : {}), ...(levelTaskId ? { levelTaskId } : {}), ...skills }
+    if (secretOpeningRoot !== undefined) task.secretOpeningSession = secretOpeningSession
     launch.task = task
     if (admission === undefined) rt.capTaskByOpener?.(task, opener)
     else Object.assign(task, { botBound: true, permissionCap: admission.snapshot.opener, openerRank: admission.snapshot.openerRank })
@@ -1509,7 +1511,8 @@ export function install(rt) {
           admission = await taskModels(admission, args.model)
         }
         const readScopeSource = exec.agent?.session?.id ?? rt.callerSessionId?.() ?? callerSession
-        const { sessionId, persistenceUncertain } = await startTaskWithAdmission({ title, text, from: self, roomId, readScopeSource }, admission, checkAuthority)
+        const { sessionId, persistenceUncertain } = await startTaskWithAdmission({ title, text, from: self, roomId, readScopeSource }, admission, checkAuthority,
+          exec.agent?.session?.id ?? rt.callerSessionId?.())
         if (persistenceUncertain) return `The first turn was queued for task "${title.slice(0, AGENT_SESSION_TITLE_MAX)}" in Session ${sessionId}. DeepSeek Harness could not confirm that it saved the turn.`
         const cap = state.tasks?.[sessionId]?.permissionCap
         const level = admission === undefined ? cap : admission.snapshot.level

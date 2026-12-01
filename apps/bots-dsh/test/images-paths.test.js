@@ -31,6 +31,7 @@ async function fixture(t, { noFolder = false, secret = false } = {}) {
     return dispatch(0)
   }
   const rt = { ctx, home, state: { bots: { a: bot }, rooms: {}, prefs: {} }, config: {}, teamTools: [],
+    hooks: { endpoint: () => () => {} },
     botOfSession: () => bot, botOf: id => id === 'sender' || id === 'a' ? bot : undefined,
     workDirOf: () => undefined, teamFolder: () => noFolder ? undefined : folder,
     chatOf: id => id, ownRequest: () => false, load: async () => {}, roomOf: () => undefined,

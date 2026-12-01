@@ -152,7 +152,10 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     || (predecessor && proof === 'returned' && teamRead
       && (teamPresentAtLoad === true || (sameGeneration(bootstrapGeneration) && unconfirmedState === undefined))
       && committedActivations.length === 0 && teamCurrent() && rt.holdsLock())
-  const credentials = connectorState(home, protectedState => sidecarAllowed(!protectedState) && rt.ownsLockForPendingWrite())
+  const credentials = connectorState(home, protectedState => sidecarAllowed(!protectedState) && rt.ownsLockForPendingWrite(), {
+    attachment: () => rt.vaultAttachment?.(),
+    require: attachment => rt.requireVault(attachment),
+  })
   let committedActivations = []
   let activationEpoch = 0
   let activationFence = false
@@ -969,7 +972,11 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
 
   const importIfSafe = () => {
     if (!rt.holdsLock() || stopped) return false
-    try { return rt.importTeam?.(rt.holdsLock) === true } catch (error) {
+    try {
+      const imported = rt.importTeam?.(rt.holdsLock) === true
+      if (imported) rt.queueSecretStoreMaintenance?.()
+      return imported
+    } catch (error) {
       warn('ds-bot: importing the saved Bot team failed: %s', error)
       return false
     }
@@ -1024,13 +1031,13 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         const aside = `${statePath}.replaced-${Date.now()}`
         const snapshot = credentials.encode({ ...state, ...(committedActivations.length ? { [STATE_ACTIVATIONS]: committedActivations } : {}) },
           { initializeKey: !refused && replacement !== undefined && !encryptedStateFormat(replacement?.version),
-            protectedState: committedActivations.length > 0 })
+            protectedState: committedActivations.length > 0, recovery: true })
         try {
           if (snapshot.pending || snapshot.refused || !snapshot.keyIsCurrent()) throw refusal(KEY_ERROR)
           await writeFile(aside, snapshot.bytes, { mode: 0o600, flag: 'wx' })
           warn('ds-bot: %s changed while no host held the team; it is adopted and this host\'s state is kept as %s', statePath, aside)
         } catch (error) {
-          if (!refused && (snapshot.encrypted || snapshot.pending || snapshot.refused)) {
+          if ((!refused || snapshot.vaultDeferred) && (snapshot.encrypted || snapshot.pending || snapshot.refused)) {
             recoveryPending = true
             warn('ds-bot: keeping the current Bot team open until its recovery copy can be saved: %s', error)
             throw error
@@ -1376,6 +1383,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     if (staging) await staging
     await stagePositions()
     await rt.retryStateActivations()
+    rt.queueSecretStoreMaintenance?.()
   }
 
   const checkBackupCredentials = raw => {
@@ -1532,6 +1540,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         if (flush) pendingDurability = generation
         const snapshot = credentials.encode(data, { protectedState: strict })
         const savedPins = pinsIn(data)
+        if (snapshot.vaultRefused) rt.requireVault(undefined)
         if (activating && snapshot.keyDeferred && !sidecarAllowed()) throw activationError()
         if (snapshot.refused || (strict && snapshot.pending)) throw refusal(KEY_ERROR)
         if (!contract.stateFormats.includes(snapshot.format)) throw refusal('Unsupported Bot team state format.')
@@ -1548,6 +1557,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
           const checkPublication = () => {
             if (positionsPreimage && legacyWritePending) throw refusal(changedTeam)
             ensureLock()
+            snapshot.checkVault?.()
             ensureKey()
             if (activating && !activationAllowed()) throw activationError()
             if ((stagingSolver || positionsPreimage) && !regularBytes(statePath).equals(preimage)) throw refusal(changedTeam)
@@ -1591,7 +1601,11 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         }
         publishing = nextStamp
         try {
-          await replaceFile(temp, statePath, ensureCommit, strict ? { rename: renameSync } : undefined)
+          const checkVault = snapshot.checkVault
+          await replaceFile(temp, statePath, ensureCommit, strict || checkVault ? { rename(from, to) {
+            checkVault?.()
+            renameSync(from, to)
+          } } : undefined)
           renamed = true
           // Keep our published stamp even if directory sync later fails or
           // another file has already replaced the one we published.

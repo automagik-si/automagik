@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
-import { runBw, runOp, runSensitive } from '../src/bw/run.js'
-import { createBitwardenSecrets } from '../src/bws/adapter.js'
+import { runBw, runSensitive } from '../src/run.js'
+import { createBitwardenSecrets } from '../../vault-bitwarden-secrets-dsh/src/adapter.js'
 import { createKeychain } from '../src/keychain/index.js'
 import { completed, digest, fakeSpawn, fakeToken } from './fixtures/bws.mjs'
 
@@ -271,8 +271,9 @@ test('Linux pins the resolved absolute helper through store, Clear and their con
       }),
     })
     assert.equal(keychain.available, true)
+    const projects = JSON.stringify([{ id: randomUUID(), name: 'Fixture project', organizationId: randomUUID() }])
     const adapter = createBitwardenSecrets({}, { keychain, identity: { item: () => id },
-      run: async args => completed(0, args[0] === '--version' ? 'bws 2.1.0\n' : '[]'),
+      run: async args => completed(0, args[0] === '--version' ? 'bws 2.1.0\n' : projects),
     })
     t.after(() => adapter.prepareQuit())
     assert.deepEqual(await adapter.setToken({ token: fakeToken(), server: 'us', connection: 'Work' }), { ok: true })
@@ -302,7 +303,7 @@ test('store distinguishes missing or unspawnable helpers from failures after dis
   }
 })
 
-test('bw, op, and Windows taskkill keep credentials in only the intended child environment', async () => {
+test('bw, a sensitive helper, and Windows taskkill keep credentials in only the intended child environment', async () => {
   const token = fakeToken()
   const history = []
   let active
@@ -314,22 +315,23 @@ test('bw, op, and Windows taskkill keep credentials in only the intended child e
         secrets: Object.entries(options.env).filter(([, value]) => value === token).map(([key]) => key),
         stdio: options.stdio })
       if (file.endsWith('bw.exe')) return completed()
-      if (file.endsWith('op.exe')) { active = child; return undefined }
+      if (file.endsWith('bws.exe')) { active = child; return undefined }
       active.kill('SIGKILL')
       return completed()
     }),
   }
   assert.equal((await runBw(['status'], { session: token, timeout: 100 }, options)).code, 0)
-  assert.deepEqual(await runOp(['vault', 'list'], { token, timeout: 20 }, options), { failure: 'timeout' })
-  assert.deepEqual(history.map(row => row.secrets), [['BW_SESSION'], ['OP_SERVICE_ACCOUNT_TOKEN'], []])
+  assert.deepEqual(await runSensitive(['list'], { credentials: { BWS_ACCESS_TOKEN: token }, timeout: 20 },
+    () => ({ file: 'C:\\fixture\\bws.exe', prefix: [] }), options), { failure: 'timeout' })
+  assert.deepEqual(history.map(row => row.secrets), [['BW_SESSION'], ['BWS_ACCESS_TOKEN'], []])
   assert.equal(history.every(row => !row.pipe), true)
-  assert.deepEqual(history.map(row => row.args), [['status'], ['vault', 'list', '--cache=false'], ['/PID', '321', '/T', '/F']])
+  assert.deepEqual(history.map(row => row.args), [['status'], ['list'], ['/PID', '321', '/T', '/F']])
   assert.equal(history[2].file, 'C:\\Windows\\System32\\taskkill.exe')
   assert.equal(history[2].stdio, 'ignore')
 })
 
 test('sensitive runner refuses tracing before spawn and handles EPIPE while waiting for child close', async () => {
-  const runner = new URL('../src/bw/run.js', import.meta.url).href
+  const runner = new URL('../src/run.js', import.meta.url).href
   const traced = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { randomBytes } from 'node:crypto'
     import { runSensitive } from ${JSON.stringify(runner)}

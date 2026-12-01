@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
+import { verifiedSecretInput } from './fixtures/verified-secret-input.mjs'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const SECRET_VALUE = `probe-${randomBytes(12).toString('hex')}`
@@ -45,11 +46,13 @@ async function setup(entries = [secret]) {
   const home = makeHome(team())
   writeFileSync(join(home, 'secrets.json'), JSON.stringify({ secrets: entries }))
   const loader = { import: async () => ({ default: { name: 'mcp-client', apply() {} } }), unwrapExports: exports => exports.default }
-  const ctx = fakeContext({ services: { loader } })
+  const ctx = fakeContext({ services: { loader, secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
   ctx.sessionTitle = { rename: async () => {} }
   await rt.load()
+  const nameInChat = verifiedSecretInput(rt)
   return {
+    nameInChat,
     home,
     ctx,
     rt,
@@ -106,11 +109,12 @@ test('a 401 probe refuses the save with the challenge, and no header value survi
   const env = await setup()
   t.after(() => env.dispose())
 
+  await env.nameInChat('chief', 'TOKEN')
   await assert.rejects(
     env.rt.capabilitySave(capability('blocked', server.url, {
       Authorization: 'Bearer $DSH_SECRET_TOKEN',
       'X-Probe-Header': HEADER_VALUE,
-    }), { botId: 'chief' }),
+    }), { botId: 'chief', sessionId: 'chief' }),
     error => {
       assert.match(error.message, /Not saved: blocked answered HTTP 401/)
       assert.match(error.message, /WWW-Authenticate: Bearer realm="probe"/)
@@ -144,8 +148,9 @@ test('a 403 probe refuses the save the same way', async t => {
   const env = await setup()
   t.after(() => env.dispose())
 
+  await env.nameInChat('chief', 'TOKEN')
   await assert.rejects(
-    env.rt.capabilitySave(capability('blocked', server.url, { Authorization: 'Bearer $DSH_SECRET_TOKEN' }), { botId: 'chief' }),
+    env.rt.capabilitySave(capability('blocked', server.url, { Authorization: 'Bearer $DSH_SECRET_TOKEN' }), { botId: 'chief', sessionId: 'chief' }),
     error => {
       assert.match(error.message, /HTTP 403/)
       assert.match(error.message, /WWW-Authenticate: Bearer error="insufficient_scope"/)
@@ -167,7 +172,8 @@ test('a 2xx initialize probe saves the capability as verified', async t => {
   const env = await setup()
   t.after(() => env.dispose())
 
-  const saved = await env.rt.capabilitySave(capability('probe', server.url, { Authorization: 'Bearer $DSH_SECRET_TOKEN' }), { botId: 'chief' })
+  await env.nameInChat('chief', 'TOKEN')
+  const saved = await env.rt.capabilitySave(capability('probe', server.url, { Authorization: 'Bearer $DSH_SECRET_TOKEN' }), { botId: 'chief', sessionId: 'chief' })
   assert.equal(saved.verification.status, 'verified')
   assert.ok(Number.isFinite(Date.parse(saved.verification.checkedAt)))
   assert.equal(live(env).probe.verification.status, 'verified')
@@ -333,10 +339,11 @@ test('a 307 probe makes exactly one POST and never reaches the redirect target',
   const env = await setup()
   t.after(() => env.dispose())
 
+  await env.nameInChat('chief', 'TOKEN')
   const saved = await env.rt.capabilitySave(capability('moved', source.url, {
     Authorization: 'Bearer $DSH_SECRET_TOKEN',
     'X-Api-Key': '$DSH_SECRET_TOKEN',
-  }), { botId: 'chief' })
+  }), { botId: 'chief', sessionId: 'chief' })
   assert.equal(saved.verification.status, 'unverified')
   assert.match(saved.verification.reason, /HTTP 307/)
   assert.doesNotMatch(saved.verification.reason, new RegExp(SECRET_VALUE))
@@ -360,11 +367,12 @@ test('a 302 probe makes exactly one POST and its answer carries no header value'
   const env = await setup()
   t.after(() => env.dispose())
 
+  const agent = await env.nameInChat('chief', 'TOKEN')
   const answer = await env.rt.teamTools.find(tool => tool.name === 'save_capability').execute(
     capability('moved', source.url, {
       'X-Api-Key': '$DSH_SECRET_TOKEN', 'X-Probe-Header': HEADER_VALUE,
     }),
-    { agent: { id: 'chief' } },
+    { agent },
   )
   assert.match(answer, /^Saved moved \(unverified: HTTP 302/)
   assert.doesNotMatch(answer, new RegExp(SECRET_VALUE))
@@ -396,9 +404,10 @@ test('a 3xx to the same origin is still one request', async t => {
   const env = await setup()
   t.after(() => env.dispose())
 
+  await env.nameInChat('chief', 'TOKEN')
   const saved = await env.rt.capabilitySave(
     capability('moved', server.url, { 'X-Api-Key': '$DSH_SECRET_TOKEN' }),
-    { botId: 'chief' },
+    { botId: 'chief', sessionId: 'chief' },
   )
   assert.equal(saved.verification.status, 'unverified')
   assert.equal(saved.verification.reason, 'HTTP 301 (a redirect is not followed)')
@@ -418,10 +427,11 @@ test('a challenge value is redacted before it is capped', async t => {
   const env = await setup()
   t.after(() => env.dispose())
 
+  await env.nameInChat('chief', 'TOKEN')
   await assert.rejects(
     env.rt.capabilitySave(
       capability('blocked', server.url, { 'X-Api-Key': '$DSH_SECRET_TOKEN' }),
-      { botId: 'chief' },
+      { botId: 'chief', sessionId: 'chief' },
     ),
     error => {
       // The redactor runs first, so the challenge reads as the secret label; the header scrub
@@ -460,11 +470,12 @@ test('a header value inside the secret echoes the label, never the secret edges'
   const env = await setup()
   t.after(() => env.dispose())
 
+  await env.nameInChat('chief', 'TOKEN')
   await assert.rejects(
     env.rt.capabilitySave(capability('leaky', server.url, {
       Authorization: 'Bearer $DSH_SECRET_TOKEN',
       'X-Probe-Header': inner,
-    }), { botId: 'chief' }),
+    }), { botId: 'chief', sessionId: 'chief' }),
     error => {
       assert.match(error.message, /body: reflected \[secret:TOKEN\]\)/)
       assert.deepEqual(runsOf(error.message, SECRET_VALUE), [])
@@ -486,10 +497,11 @@ test('a header that embeds a whole secret reads as the label, not as [header]', 
   const env = await setup()
   t.after(() => env.dispose())
 
+  await env.nameInChat('chief', 'TOKEN')
   await assert.rejects(
     env.rt.capabilitySave(
       capability('wrapped', server.url, { 'X-Api-Key': 'k-$DSH_SECRET_TOKEN-z' }),
-      { botId: 'chief' },
+      { botId: 'chief', sessionId: 'chief' },
     ),
     error => {
       assert.match(error.message, /body: got k-\[secret:TOKEN\]-z\)/)
@@ -537,10 +549,11 @@ test('a cap after redaction cannot split a secret into surviving halves', async 
   const env = await setup()
   t.after(() => env.dispose())
 
+  await env.nameInChat('chief', 'TOKEN')
   const saved = await env.rt.capabilitySave(capability('capped', server.url, {
     Authorization: 'Bearer $DSH_SECRET_TOKEN',
     'X-Probe-Header': inner,
-  }), { botId: 'chief' })
+  }), { botId: 'chief', sessionId: 'chief' })
   assert.match(saved.verification.reason, /^HTTP 500: y{186}\[secret:TOKEN\]$/)
   assert.equal(saved.verification.reason.slice('HTTP 500: '.length).length, 200)
   assert.deepEqual(runsOf(saved.verification.reason, SECRET_VALUE), [])
@@ -567,10 +580,11 @@ const shortEcho = async (t, value) => {
   const env = await setup([shortSecret(value)])
   t.after(() => env.dispose())
 
+  await env.nameInChat('chief', 'TOKEN')
   const saved = await env.rt.capabilitySave(capability(`short-${value.length}`, server.url, {
     Authorization: 'Bearer $DSH_SECRET_TOKEN',
     'X-Probe-Header': inner,
-  }), { botId: 'chief' })
+  }), { botId: 'chief', sessionId: 'chief' })
   assert.equal(requests.length, 1)
   assert.equal(requests[0]['x-probe-header'], inner)
   assert.equal(saved.verification.status, 'unverified')

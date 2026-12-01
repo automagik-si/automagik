@@ -1181,6 +1181,14 @@ test(`${noCardCase} N3: only the Antigravity ON history request carries the mark
 
 test(`${noCardCase} ANC-1: identical simultaneous reads have independently answerable cards`, agyTest, async t => {
   const { h, team, chat } = await ownedAgyHistory(t)
+  // Time two independent approvals on a ready peer, as in a live conversation.
+  const warmed = await chat.turn('plain warm fixture peer')
+  assert.equal(warmed.at(-1)?.reason.kind, 'stop')
+  assert.deepEqual(callRows(chat.session), [])
+  assert.deepEqual(h.requests, [])
+  assert.deepEqual(h.approvals, [])
+  assert.deepEqual(h.executed, [])
+  assert.deepEqual(team.terminal, [])
   const ready = Promise.withResolvers()
   const hold = Promise.withResolvers()
   h.controls.ask = () => {
@@ -1399,7 +1407,7 @@ test(`${noCardCase} restack: restricted Antigravity ON replacement does not list
   await chat.turn('plain warm restricted Antigravity')
   const live = h.adapter.live.get(chat.session.id)
   const previous = live.bridge
-  assert.deepEqual([...previous.only], [HISTORY])
+  assert.deepEqual([...previous.only], [HISTORY, 'use_secret'])
   assert.equal(typeof previous.restrictedRequest, 'function')
   const announce = t.mock.method(h.adapter.backchannel, 'announce')
   let withdrew = false
@@ -1410,7 +1418,7 @@ test(`${noCardCase} restack: restricted Antigravity ON replacement does not list
   })
   const next = await h.adapter.refork(h.adapter.agents.get(AGY), live, live.dshAgent, undefined,
     { renew: true, checkAccount: () => !withdrew })
-  assert.deepEqual([...next.only], [HISTORY])
+  assert.deepEqual([...next.only], [HISTORY, 'use_secret'])
   assert.deepEqual(h.events('mcp-list').map(row => row.tools), [[HISTORY], []])
   assert.equal(announce.mock.callCount(), 0)
   assert.equal(previous.closed, true)

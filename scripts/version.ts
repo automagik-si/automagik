@@ -47,6 +47,8 @@ export const FIELDS: { file: string; path: string[] }[] = [
   { file: 'apps/acp-dsh/package.json', path: ['version'] },
   { file: 'apps/multiuser-dsh/package.json', path: ['version'] },
   { file: 'apps/vault-dsh/package.json', path: ['version'] },
+  { file: 'apps/vault-bitwarden-dsh/package.json', path: ['version'] },
+  { file: 'apps/vault-bitwarden-secrets-dsh/package.json', path: ['version'] },
   { file: 'apps/automagik-pets/package.json', path: ['version'] },
   { file: 'apps/desktop/package.json', path: ['version'] },
   { file: 'apps/desktop/package-lock.json', path: ['version'] },
