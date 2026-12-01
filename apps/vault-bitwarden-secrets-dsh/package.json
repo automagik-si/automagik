@@ -1,6 +1,6 @@
 {
   "name": "@automagik/vault-bitwarden-secrets-dsh",
-  "version": "3.178.37",
+  "version": "3.179.0",
   "description": "Connect a machine account and import selected secrets.",
   "license": "Apache-2.0",
   "type": "module",
@@ -29,7 +29,7 @@
     "node": ">=24.9"
   },
   "peerDependencies": {
-    "@automagik/vault-dsh": ">=3.179.0 <4.0.0-0"
+    "@automagik/vault-dsh": ">=3.180.0 <4.0.0-0"
   },
   "peerDependenciesMeta": {
     "@automagik/vault-dsh": {
