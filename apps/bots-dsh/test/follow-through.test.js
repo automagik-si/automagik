@@ -93,15 +93,28 @@ const freshHome = (t, state = seed()) => {
 }
 const stateOf = home => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
 // The team file is written in the background, and Windows may hold it busy for a
-// moment: the retry waits on the clock, which the tests mock.
-const settleState = async (t, home, check) => {
+// moment: the retry waits on the clock, which the tests mock. Given `landed`
+// (written below), the wait lasts until that write lands, however slow the disk.
+const settleState = async (t, home, check, landed) => {
+  let done = false
+  landed?.then(() => { done = true })
   const deadline = performance.now() + 3000
-  while (!check() && performance.now() < deadline) {
+  while (!check() && (landed === undefined ? performance.now() < deadline : !done)) {
     t.mock.timers.tick(100)
     await realDelay(10)
   }
   assert.ok(check(), 'condition not reached')
 }
+// The first team write of `host` after which `check` holds on disk. Each write syncs
+// the file and waits behind the ones queued before it, which can take seconds on a
+// busy disk.
+const written = (host, check) => new Promise((resolve) => {
+  const off = host.rt.onSaved(() => {
+    if (!check()) return
+    off()
+    resolve()
+  })
+})
 const settle = check => until(check, { poll: immediate })
 const text = message => message.content.map(block => block.text ?? '').join('\n')
 const notes = (home) => {
@@ -846,6 +859,8 @@ test('a queued request kept over a restart is sent again however old, and the as
 
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const second = await start(home)
+  const marked = () => stateOf(home).works?.[plan.source.exchangeId]?.late === true
+  const markLanded = written(second, marked)
   t.mock.timers.tick(3000)
   await settle(() => second.agentOf('b').calls.length === 1)
   const [again] = second.agentOf('b').calls
@@ -853,7 +868,7 @@ test('a queued request kept over a restart is sent again however old, and the as
   assert.match(text(again), /^\[Message from Omni · DeepSeek Harness restarted before it could reach you\]/)
 
   // The work is marked, so the answer that goes up says the request arrived late.
-  await settleState(t, home, () => stateOf(home).works?.[plan.source.exchangeId]?.late === true)
+  await settleState(t, home, marked, markLanded)
   run(second, 'b', 1, again)
   second.emit('b', 'assistant/message', { message: { content: [{ type: 'text', text: 'The plan is ready.' }] } })
   second.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
