@@ -1097,7 +1097,11 @@ export function staleLimit(raw) {
 }
 const LOCK_STALE = staleLimit(process.env.AUTOMAGIK_HERDR_LOCK_STALE_MS);
 // A wait longer than this says so on stderr, once, naming the lock and its holder.
-const LOCK_NOTE_AFTER = 3000;
+export function lockNoticeDelay(raw) {
+  const ms = Number(raw);
+  return Number.isInteger(ms) && ms > 0 && ms <= 3000 ? ms : 3000;
+}
+const LOCK_NOTE_AFTER = lockNoticeDelay(process.env.AUTOMAGIK_HERDR_LOCK_NOTICE_MS);
 class LockHeld extends Error {}
 // An async holder (withLockAsync) touches its lock this often, so a hold across slow hc calls
 // (15 s each) never reads as stale; a holder that dies stops touching it (#225, #223).
@@ -17523,6 +17527,10 @@ async function cmdAccountsFleet() {
   const app = appHome();
   const file = join(app, FLEET_FILE);
   const kept = isDir(app);
+  // The fleet tests can shorten this budget while keeping the wire fields in seconds.
+  const testSeconds = Number(process.env.AUTOMAGIK_HERDR_TEST_READ_SECONDS);
+  const readSeconds = Number.isInteger(testSeconds) && testSeconds >= 2 && testSeconds <= READ_SECONDS
+    ? testSeconds : READ_SECONDS;
   const cycle = async () => {
     const deadline = Date.now() + FLEET_BUDGET_MS;
     const table = accountsTable();
@@ -17552,9 +17560,9 @@ async function cmdAccountsFleet() {
         const status = (state, reason = null) => reads.set(id, { name, state, reason });
         if (!connected) return status("away");
         let machineDeadline = null;
-        const remote = async (argv, seconds = READ_SECONDS, botsUntil) => {
+        const remote = async (argv, seconds = readSeconds, botsUntil) => {
           const result = await programs.run(hcBin, (now) => {
-            const until = botsUntil ?? (machineDeadline ??= Math.min(workUntil, now + READ_SECONDS * 1000));
+            const until = botsUntil ?? (machineDeadline ??= Math.min(workUntil, now + readSeconds * 1000));
             const left = Math.min(seconds, Math.floor((until - now) / 1000));
             const words = typeof argv === "function" ? argv(left) : argv;
             return left >= 2 && words ? { args: hcExecArgs(name, words, left), timeout: left * 1000 } : null;
@@ -17586,7 +17594,7 @@ async function cmdAccountsFleet() {
             answer.claude.routesDiffer = false;
           }
           const at = when();
-          const botsUntil = Math.min(workUntil, Date.now() + READ_SECONDS * 1000);
+          const botsUntil = Math.min(workUntil, Date.now() + readSeconds * 1000);
           const bots = ledgerFailed || table === null ? { reason: "failed" } :
             await accountsBots(machine, answer, bound, new Set(projects), table, (args, opts) => ask(args, { ...opts, until: botsUntil, stderr: true }),
               (argv, seconds) => remote(argv, seconds, botsUntil)).catch(() => ({ reason: "failed" }));

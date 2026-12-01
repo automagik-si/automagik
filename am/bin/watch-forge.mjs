@@ -4,6 +4,10 @@ import { forgeHost } from "../workers.js";
 
 const WATCH_RUNS = 20;
 const WATCH_FORGE_TIMEOUT = 30_000;
+// Shorten the deadline for the stalled subprocess fixture.
+const testTimeout = Number(process.env.AUTOMAGIK_HERDR_TEST_WATCH_FORGE_TIMEOUT_MS);
+const forgeTimeout = Number.isInteger(testTimeout) && testTimeout > 0 && testTimeout <= WATCH_FORGE_TIMEOUT
+  ? testTimeout : WATCH_FORGE_TIMEOUT;
 const WATCH_PR_PAGE = 50;
 export const WATCH_PR_LIMIT = 2 * WATCH_PR_PAGE;
 export const WATCH_RATE_HOLD = 24 * 60 * 60_000;
@@ -53,7 +57,7 @@ export function watchApi(repo, exec, state, now, out) {
     out.forgeCalls++;
     const result = await exec(["api", endpoint, "--hostname", repo.host, "--include",
       ...(query ? ["--method", "POST", "-f", `query=${query}`] : ["--method", "GET"])],
-    WATCH_FORGE_TIMEOUT);
+    forgeTimeout);
     if (result.killed) {
       out.forgeTimedOut = true;
       return null;

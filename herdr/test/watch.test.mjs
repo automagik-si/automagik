@@ -42,7 +42,7 @@ async function fakeForge(fs) {
   if (fixture.maxGraphql && url === "graphql") {
     const queries = fs.readFileSync(process.env.WATCH_FORGE_LOG, "utf8").match(/"graphql"/g);
     if (queries.length > fixture.maxGraphql) {
-      await new Promise((resolve) => setTimeout(resolve, 31_000));
+      throw new Error("Exceeded fixture GraphQL query budget");
     }
   }
   if (fixture.delay && (!fixture.delayEndpoint || fixture.delayEndpoint === url)) {
@@ -225,7 +225,7 @@ Promise.resolve((${handler.toString()})(args, fs, ...params)).then((result) => {
 `;
     writeFileSync(join(bin, "hc"), source, { mode: 0o755 });
   };
-  return { root, project, git, bind, binding, raw, cli, worker, watchFile, app, hookHc,
+  return { root, project, git, bind, binding, raw, cli, worker, watchFile, app, hookHc, env,
     pass: (...args) => cli("--pass", ...args), fixture: (data) => write(forgeFile, data),
     state: () => read(watchFile), setState: (data) => write(watchFile, data),
     hc: () => read(stateFile),
@@ -906,6 +906,27 @@ test("watch keeps unconfirmed notices queued for the next sweep", async (t) => {
   assert.deepEqual(s.state().pending, []);
 });
 
+// Arm the real watchdog when the main thread reaches the blocking operation.
+const watchdogAtBarrier = `
+const { Worker } = threads;
+const gate = new Int32Array(new SharedArrayBuffer(4));
+threads.Worker = class extends Worker {
+  constructor(code, options) {
+    super(code.replace('const { workerData } = require("node:worker_threads");', \`
+      const gate = require("node:worker_threads").workerData;
+      const shared = new Int32Array(gate);
+      Atomics.wait(shared, 0, 0);
+      const workerData = process.hrtime.bigint() + 25_000_000n;
+    \`), { ...options, workerData: gate.buffer });
+  }
+};
+const armWatchdog = () => {
+  Atomics.store(gate, 0, 1);
+  Atomics.notify(gate, 0);
+  Atomics.wait(gate, 0, 1);
+};
+`;
+
 for (const watchdog of [false, true]) {
   const failure = watchdog ? "the watchdog fires after rename" : "the deadline expires before spawn";
   test(`R6a watch retries a merge when ${failure}`, async (t) => {
@@ -920,18 +941,11 @@ import { syncBuiltinESMExports } from "node:module";
 if (threads.isMainThread) {
   const { renameSync } = fs;
   const watchdog = ${watchdog};
-  if (watchdog) {
-    const { Worker } = threads;
-    threads.Worker = class extends Worker {
-      constructor(code, options) {
-        super(code, { ...options, workerData: process.hrtime.bigint() + 5_000_000_000n });
-      }
-    };
-  }
+  ${watchdog ? watchdogAtBarrier : ""}
   fs.renameSync = (from, to) => {
     renameSync(from, to);
     if (to !== ${JSON.stringify(s.watchFile)}) return;
-    if (watchdog) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000);
+    if (watchdog) armWatchdog();
     else performance.now = () => ${PASS_MS * 2};
   };
   syncBuiltinESMExports();
@@ -1202,8 +1216,32 @@ test("N21 watch reports forge error replies even when they include data", async 
 
 test("N22 watch accepts a forge reply past the old five-second limit", async (t) => {
   const s = scene(t);
-  s.fixture({ delay: 5500, delayEndpoint: "graphql", prs: [pr(1)], runs: [] });
+  const deadline = join(s.root, "forge-deadline");
+  // Record the real transport deadline while the fixture replies without spending 5.5 s.
+  s.preload(`import cp from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { basename } from "node:path";
+const spawn = cp.spawn, later = globalThis.setTimeout;
+cp.spawn = function (command, args, options) {
+  const child = spawn.call(this, command, args, options);
+  if (basename(command) === "gh" && args[0] === "api" && args[1] === "graphql") {
+    let timer = 0;
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      if (++timer === 2) {
+        globalThis.setTimeout = later;
+        writeFileSync(${JSON.stringify(deadline)}, String(ms));
+      }
+      return later(fn, ms, ...rest);
+    };
+  }
+  return child;
+};
+syncBuiltinESMExports();
+`);
+  s.fixture({ prs: [pr(1)], runs: [] });
   const out = await s.pass();
+  assert.equal(readFileSync(deadline, "utf8"), "30000");
   assert.equal(out.forgeCalls, 2);
   assert.deepEqual(out.warnings, []);
   assert.equal(s.state().prs[1].sha, SHA);
@@ -1211,7 +1249,8 @@ test("N22 watch accepts a forge reply past the old five-second limit", async (t)
 
 test("watch times out a stalled forge and reports it separately", async (t) => {
   const s = scene(t);
-  s.fixture({ delay: 31_000, delayEndpoint: "graphql", prs: [], runs: [] });
+  s.env.AUTOMAGIK_HERDR_TEST_WATCH_FORGE_TIMEOUT_MS = "600";
+  s.fixture({ delay: 1000, delayEndpoint: "graphql", prs: [], runs: [] });
   const out = await s.pass();
   assert.equal(out.forgeCalls, 1);
   assert.equal(out.forgeTimedOut, true);
@@ -1227,17 +1266,43 @@ test("N4 a SIGTERM-resistant hc is killed and the timed-out pass does not commit
   const marker = join(s.root, "hc-timeout");
   s.hookHc(function ([verb], fs, flag) {
     if (verb !== "read") return;
-    fs.writeFileSync(flag, String(process.pid));
     process.on("SIGTERM", () => fs.appendFileSync(flag, " term"));
-    return new Promise((resolve) => setTimeout(() => resolve(1), 4000));
+    fs.writeFileSync(flag, `${process.pid} ${Date.now()}`);
+    setInterval(() => {}, 1000);
+    return new Promise(() => {});
   }, marker);
-  // Give the actual child only the last part of the pass when delivery starts.
-  s.jumpClock(s.forgeLog, (log) => log.includes("actions/runs?branch"), PASS_MS - 1800);
+  // Start the two real signal callbacks only after the fake is ready and has caught SIGTERM.
+  s.preload(`import cp from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { basename } from "node:path";
+const spawn = cp.spawn, later = globalThis.setTimeout;
+const clock = performance.now.bind(performance);
+const ready = ${JSON.stringify(marker)};
+cp.spawn = function (command, args, options) {
+  const child = spawn.call(this, command, args, options);
+  if (basename(command) === "hc" && args[0] === "read") {
+    let scheduled = 0;
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      const hard = ++scheduled === 2;
+      if (hard) globalThis.setTimeout = later;
+      const timer = setInterval(() => {
+        if (!existsSync(ready) || (hard && !readFileSync(ready, "utf8").endsWith(" term"))) return;
+        clearInterval(timer);
+        if (hard) performance.now = () => clock() + ${PASS_MS};
+        fn(...rest);
+      }, 10);
+      return timer;
+    };
+  }
+  return child;
+};
+syncBuiltinESMExports();
+`);
   s.fixture({ prs: [pr(1)], runs: [] });
-  const started = performance.now();
   const out = await s.pass();
-  assert.ok(performance.now() - started < 4000, "the resistant child was stopped promptly");
-  const [pid, signal] = readFileSync(marker, "utf8").split(" ");
+  const [pid, started, signal] = readFileSync(marker, "utf8").split(" ");
+  assert.ok(Date.now() - Number(started) < 4000, "the resistant child was stopped promptly");
   assert.equal(signal, "term", "the child received and ignored SIGTERM");
   assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
   assert.equal(out.passTimedOut, true);
@@ -1285,12 +1350,7 @@ test("R5 the hard deadline kills a watch blocked in an attach-ledger read", asyn
 import threads from "node:worker_threads";
 import { syncBuiltinESMExports } from "node:module";
 if (threads.isMainThread) {
-  const { Worker } = threads;
-  threads.Worker = class extends Worker {
-    constructor(code, options) {
-      super(code, { ...options, workerData: process.hrtime.bigint() + 4_000_000_000n });
-    }
-  };
+  ${watchdogAtBarrier}
   const { openSync, readFileSync } = fs;
   let ledger;
   fs.openSync = (path, ...args) => {
@@ -1302,7 +1362,7 @@ if (threads.isMainThread) {
     if (typeof path === "number" && path === ledger) {
       ledger = undefined;
       fs.writeFileSync(${JSON.stringify(marker)}, "");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8000);
+      armWatchdog();
     }
     return readFileSync(path, ...args);
   };

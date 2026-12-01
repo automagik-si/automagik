@@ -1,3 +1,4 @@
+import { runClock } from "./hc-run-clock.mjs";
 // CI only: starts socket servers.
 import { startFakeCore } from "./fake-core.mjs";
 // automagik-herdr's pane commands on a linked machine (automagik#206 part b): start, attach,
@@ -1359,8 +1360,10 @@ test("start --machine: a stalled login shell over a slow link gets the warning a
   mkdirSync(join(s.root, "vm/.bun/bin"), { recursive: true });
   exe(join(s.root, "vm/.bun/bin/hermes"), SAYS);
   // hc's own 10 s plus 6 s of link: past the 15 s a plain hc call gets, inside the 20 s this one does.
-  s.setState((st) => { st.execTimedOut = ["-lc"]; st.execTimedOutAfterMs = 16000; });
-  const r = s.cli(["start", "Atlas", ...s.on, "--json"]);
+  s.setState((st) => { st.execTimedOut = ["-lc"]; });
+  const marker = join(s.root, "login-replied");
+  const r = s.cli(["start", "Atlas", ...s.on, "--json"], runClock(marker, 16_000, { args: ["exec"], word: '"$s" -lc' }));
+  assert.equal(readFileSync(marker, "utf8"), "20000");
   assert.equal(r.code, 0, r.err);
   assert.match(r.json().warnings.join(), /vm's login shell didn't answer within 10 s/);
   assert.equal(pane(launched(s)).stdout, "agent ran\n");
@@ -3023,12 +3026,14 @@ test("#1635 an ordinary timed-out run leaves a concurrent parented winner and it
   const pause = join(s.root, "ordinary-run");
   const action = cliInBackground(s, ["start", "Hedge", ...s.on], {
     HERDR_APP_HOME: competitor, HC_TERMINAL_ID: "", HC_FAKE_PAUSE_RUN: pause,
+    ...runClock(join(s.root, "loser-timeout"), 5100, { timeout: true, beforeRun: true }),
     AUTOMAGIK_HERDR_DEADLINE: String(Date.now() + 30_000),
   });
   try {
     await waitForMarker(`${pause}.ready`);
     const winner = s.cli(["start", "Hedge", ...s.on]);
     assert.equal(winner.code, 0, winner.err);
+    writeFileSync(pause, "");
     const loser = await action;
     assert.equal(loser.code, 1, loser.err);
     assert.match(loser.err, /didn't answer within 5 s; vm\/t100: cleanup is unconfirmed/);
@@ -3450,7 +3455,7 @@ test("#1208 linked start recovery uses argv when ls supplies it and keeps dev's 
 test("#1208 an ordinary linked run timeout has enough time for dev's lookup and kill", (t) => {
   const s = scene(t);
   const marker = join(s.root, "run-started"), clock = join(s.root, "clock.mjs");
-  s.setState((st) => { st.runDelayMs = 10_000; st.onRunWrite = { path: marker, text: "started" }; });
+  s.setState((st) => { st.onRunWrite = { path: marker, text: "started" }; });
   // Once hc run has spawned the pane, the CLI consistently sees ten seconds left.
   writeFileSync(clock, `import { existsSync } from "node:fs";
 const now = Date.now.bind(Date);
@@ -3458,8 +3463,9 @@ if (process.argv[1] === ${JSON.stringify(CLI)}) {
   Date.now = () => existsSync(${JSON.stringify(marker)}) ? Number(process.env.AUTOMAGIK_HERDR_DEADLINE) - 10_000 : now();
 }
 `);
-  const r = s.cli(["start", "Atlas", ...s.on], { AUTOMAGIK_HERDR_DEADLINE: String(Date.now() + 30_000),
-    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${clock}`].filter(Boolean).join(" ") });
+  const timeout = runClock(join(s.root, "run-timeout"), 5100, { timeout: true });
+  const r = s.cli(["start", "Atlas", ...s.on], { ...timeout, AUTOMAGIK_HERDR_DEADLINE: String(Date.now() + 30_000),
+    NODE_OPTIONS: `${timeout.NODE_OPTIONS} --import=${clock}` });
   assert.equal(r.code, 1, r.err);
   assert.match(r.err, /hc run on vm didn't answer within 5 s; the pane it started \(vm\/t100, named atlas\) was ended\./);
   const calls = s.calls();

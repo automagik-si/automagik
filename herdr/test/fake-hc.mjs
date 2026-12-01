@@ -21,6 +21,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { appendLine, readJsonLines } from "./log-lines.mjs";
 
+// The controller and its fake core agree on timestamps after a virtual elapsed wait.
+const offset = Number(process.env.HC_TEST_CLOCK_OFFSET);
+if (offset) {
+  const now = Date.now.bind(Date);
+  Date.now = () => now() + offset;
+}
 const args = process.argv.slice(2);
 appendLine(process.env.HC_FAKE_LOG, JSON.stringify(args));
 const { HC_SOCKET, HC_SESSION, HC_TERMINAL_ID, HC_TERMINAL_SOCKET, AUTOMAGIK_HERDR_CORE_SOCKET, HC_FAKE_ORIGIN } = process.env;
@@ -300,12 +306,11 @@ switch (words[0]) {
   case "wait": {
     const t = find(words[1]);
     if (!t) fail(`no terminal ${words[1]}`, 3);
-    if (state.delayWaitOnce?.terminal === t.address) {
-      const { ready, ms } = state.delayWaitOnce;
-      delete state.delayWaitOnce;
+    if (state.pauseWaitReply?.terminal === t.address) {
+      const { release } = state.pauseWaitReply;
+      delete state.pauseWaitReply;
       save();
-      writeFileSync(ready, "");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      if (!pauseAt(release)) fail("timed out waiting to release the wait reply");
     }
     if (state.idleOnWait === t.address) { t.status = { state: "idle" }; t.screen = "❯ "; save(); }
     // A working fake agent reaches its next idle during the wait unless the test overrides it.
@@ -335,12 +340,11 @@ switch (words[0]) {
       }
       save();
     }
-    if (state.delayReadOnce?.terminal === t.address) {
-      const { ready, ms } = state.delayReadOnce;
-      delete state.delayReadOnce;
+    if (state.pauseReadReply?.terminal === t.address) {
+      const { release } = state.pauseReadReply;
+      delete state.pauseReadReply;
       save();
-      writeFileSync(ready, "");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      if (!pauseAt(release)) fail("timed out waiting to release the read reply");
     }
     break;
   }
@@ -371,6 +375,7 @@ switch (words[0]) {
       pauseAt(process.env.HC_FAKE_PAUSE_RUN);
       state = readState(statePath);
     }
+    if (process.env.HC_TEST_CLOCK_SKIP_RUN === "1") { out({}); break; }
     if (state.runDelayBeforeMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.runDelayBeforeMs);
     const labels = {};
     let name = null, cwd = null, parent = null, outlive = false, on = null, noParent = false, keep = false;
@@ -685,7 +690,6 @@ switch (words[0]) {
     if (argv[0] === "uname") { out({ code: 0, stdout: b64(`${m.uname}\n`), stderr: "", timed_out: false }); break; }
     // state.execTimedOut: words of the program whose call hc ends at its --timeout (a login shell that
     // never answers): its sh -c script, else its command, never its data words (a scratch path can hold "-lc");
-    // state.execTimedOutAfterMs: how long that answer takes to come back over the link, really waited.
     const program = argv[0] === "sh" && argv[1] === "-c" ? argv[2] : argv[0];
     if (state.markExec?.contains && program?.includes(state.markExec.contains)) writeFileSync(state.markExec.path, "");
     const pause = process.env.HC_FAKE_PAUSE_BRIEFING;
@@ -701,7 +705,7 @@ switch (words[0]) {
         break;
       }
     }
-    if ((state.execTimedOut ?? []).some((w) => (program ?? "").includes(w))) { if (state.execTimedOutAfterMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.execTimedOutAfterMs); out({ code: null, stdout: "", stderr: "", timed_out: true }); break; }
+    if ((state.execTimedOut ?? []).some((w) => (program ?? "").includes(w))) { out({ code: null, stdout: "", stderr: "", timed_out: true }); break; }
     // Its login shell is fake-login-shell, never the host's, and never reads a real profile:
     // m.login { path, noise, exit }, the PATH it has (default: the one hc runs programs with).
     // m.paths { [remotePath]: diskPath } maps a linked machine's path to its scratch disk folder.

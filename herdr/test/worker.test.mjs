@@ -1,3 +1,4 @@
+import { runClock } from "./hc-run-clock.mjs";
 import { startFakeCore as startStatusCore } from "./fake-core.mjs";
 // `automagik-herdr worker` (bot workers): a bot starts one worker per task, an hc child of its
 // pane, in the task's worktree. Run as a program against scratch git projects under $TMPDIR,
@@ -1519,9 +1520,12 @@ fi
 
 test("worker report deadline covers a sixteen-second watcher startup", (t) => {
   const s = doneScene(t);
-  hcStateExtra(s, { runDelayBeforeMs: 16_000 });
+  const answered = join(s.root, "watcher-answered");
+  const clock = runClock(answered, 16_000);
+  s.helperEnv({ ...clock, NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} ${clock.NODE_OPTIONS}` });
   const r = s.done();
   assert.equal(r.code, 0, r.err);
+  assert.ok(existsSync(answered));
   assert.equal(s.pane(), undefined);
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
   assert.equal(s.ledger().filter(({ event }) => event === "end").length, 1);
@@ -1626,11 +1630,12 @@ test("worker report cleanup preserves receipts after a live holder misses heartb
   const receipt = `${lock}.receipt`;
   s.helperEnv({ AUTOMAGIK_HERDR_LOCK_STALE_MS: "100" });
   const token = `${process.pid} ${randomUUID()}`;
+  const missedHeartbeat = new Date(Date.now() - 150);
   for (const name of [lock, receipt]) {
-    writeFileSync(join(dir, name), token, { mode: 0o600 });
-
+    const path = join(dir, name);
+    writeFileSync(path, token, { mode: 0o600 });
+    utimesSync(path, missedHeartbeat, missedHeartbeat);
   }
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 125);
   const { ticket } = startReportHelper(s);
   assert.ok(ticket);
   assert.deepEqual(confirmReportHelper(s, ticket, false), { warnings: [] });
@@ -1700,6 +1705,13 @@ syncBuiltinESMExports();
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "kill", "rm"]);
 });
 
+function reportBarrierScript(ready, release) {
+  return `touch "${ready}"
+for i in $(seq 1 1500); do [ ! -f "${release}" ] || break; sleep 0.01; done
+[ -f "${release}" ]
+`;
+}
+
 test("worker report reclaimers cannot move a newly acquired live lock", async (t) => {
   const s = doneScene(t);
   const dir = join(s.app, "automagik-herdr/locks");
@@ -1715,13 +1727,14 @@ test("worker report reclaimers cannot move a newly acquired live lock", async (t
   const paused = join(s.root, "reclaim-paused");
   const competing = join(s.root, "reclaim-competing");
   const release = join(s.root, "reclaim-release");
+  const continued = join(s.root, "reclaim-continued");
   const replaced = join(s.root, "reclaim-moved-live");
   const hook = join(s.root, "race-lock.mjs");
   writeFileSync(hook, `
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-const [lock, stale, paused, competing, release, replaced] =
-  ${JSON.stringify([lock, staleToken, paused, competing, release, replaced])};
+const [lock, stale, paused, competing, release, replaced, continued] =
+  ${JSON.stringify([lock, staleToken, paused, competing, release, replaced, continued])};
 const { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } = fs;
 const delay = new Int32Array(new SharedArrayBuffer(4));
 let first = false;
@@ -1732,6 +1745,8 @@ fs.readFileSync = (path, ...args) => {
     writeFileSync(paused, "");
     const end = Date.now() + 30_000;
     while (!existsSync(release) && Date.now() < end) Atomics.wait(delay, 0, 0, 10);
+    if (!existsSync(release)) throw new Error("reclaim barrier never released");
+    writeFileSync(continued, "");
   }
   return value;
 };
@@ -1752,7 +1767,8 @@ fs.unlinkSync = (path) => { checkRemoval(path); return unlinkSync(path); };
 syncBuiltinESMExports();
 `);
   const acquired = join(s.root, "reclaim-acquired");
-  writeFileSync(join(s.root, "gh-hook.sh"), `touch "${acquired}"; sleep 1\n`);
+  const finish = join(s.root, "reclaim-finish");
+  writeFileSync(join(s.root, "gh-hook.sh"), reportBarrierScript(acquired, finish));
   s.helperEnv({ NODE_OPTIONS: `${s.loginEnv.NODE_OPTIONS} --import=${hook}` });
   const done = () => s.cliAsync(["worker", "done", "--report", s.input], { from: s.terminal });
   const waitFor = async (...paths) => {
@@ -1768,8 +1784,11 @@ syncBuiltinESMExports();
     await waitFor(paused);
     second = done();
     await waitFor(competing, acquired);
+    writeFileSync(release, "");
+    await waitFor(continued);
   } finally {
     writeFileSync(release, "");
+    writeFileSync(finish, "");
     await Promise.all([first, second]);
   }
   assert.equal(existsSync(replaced), false, "a reclaimer moved another helper's live lock");
@@ -2601,13 +2620,25 @@ test("concurrent worker done calls keep one report and send one wake", async (t)
   const s = doneScene(t);
   const second = join(s.root, "other-report.md");
   writeFileSync(second, "# Other outcome\n");
-  writeFileSync(join(s.root, "gh-hook.sh"), "sleep 0.5\n");
+  const ready = join(s.root, "report-in-forge"), release = join(s.root, "release-forge");
+  writeFileSync(join(s.root, "gh-hook.sh"), reportBarrierScript(ready, release));
   const done = (file) => s.cliAsync(["worker", "done", "--report", file, "--json"],
     { from: s.terminal, env: { AM_HOME: s.amHome } });
-  const results = await Promise.all([done(s.input), done(second)]);
+  const first = done(s.input);
+  let other, results;
+  try {
+    await awaitWorkerState(() => existsSync(ready), "the first report holds its lock during the forge read");
+    other = done(second);
+    await awaitWorkerState(() => s.calls().filter((args) => args[0] === "exec"
+      && args.some((word) => word.includes("await startWorkerRetirement"))).length === 2,
+    "both callers requested report preparation");
+  } finally {
+    writeFileSync(release, "");
+    results = await Promise.all([first, other]);
+  }
   const [winner, loser] = results.sort((a, b) => a.code - b.code);
   assert.equal(winner.code, 0, winner.err);
-  // With a slow confirmer, the second hand-in can exhaust its lock wait before the pane ends.
+  // A competing hand-in can exhaust its lock wait before the pane ends.
   if (loser.code === 1) assert.match(loser.err, /this worker's report .* is held by another am/);
   else assert.equal(loser.code, 2, loser.err);
   const result = JSON.parse(winner.out);
@@ -3453,14 +3484,6 @@ test("start and attach append a seat row to the ledger", (t) => {
   assert.equal(seat.template, null, "a seat runs no template");
 });
 
-function runClock(file, elapsed) {
-  return {
-    NODE_OPTIONS: `--import=${new URL("./hc-run-clock.mjs", import.meta.url).href}`,
-    HC_TEST_ANSWER_MS: String(elapsed),
-    HC_TEST_CLOCK_FILE: file,
-  };
-}
-
 test("#1262: a seat start gets the longer hc run timeout too, and a timed-out run is recorded by name", (t) => {
   const s = scene(t);
   const done = join(s.root, "seat-run-answered");
@@ -3477,10 +3500,10 @@ test("#1532 a seat found after hc run times out records the login it launched wi
   const s = scene(t);
   const login = loginFixture(t, join(s.root, "acp", "cli-homes"), "claude");
   const record = JSON.parse(login.text);
-  hcStateExtra(s, { runDelayMs: 10_000,
-    onRunWrite: { path: login.recordPath, text: JSON.stringify({ ...record, sequence: record.sequence + 1 }) } });
+  hcStateExtra(s, { onRunWrite: { path: login.recordPath, text: JSON.stringify({ ...record, sequence: record.sequence + 1 }) } });
   const r = s.cli(["start", "Genie", "--json"], { from: null,
-    env: { ...login.env, AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800" } });
+    env: { ...login.env, AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800",
+      ...runClock(join(s.root, "run-timeout"), 1000, { timeout: true }) } });
   assert.equal(r.code, 0, r.err);
   assert.match(r.err, /hc run didn't answer .* its start is recorded/);
   assert.ok(s.runs()[0].includes(`CLAUDE_CONFIG_DIR=${login.dir}`));
@@ -3546,11 +3569,10 @@ test("#1262: a template worker that reports no status is waited for past hc's 60
 
 test("#1262: an hc run that outlasts its timeout is still recorded: the terminal it started is found by name", (t) => {
   const s = scene(t);
-  // The fake hc creates and saves the terminal, then waits far past the call's own timeout, as a
-  // program that never reports a status makes hc wait after the terminal already exists.
-  hcStateExtra(s, { runDelayMs: 10_000 });
+  // The fake saves the terminal before the clock delivers the timeout.
   const r = s.cli(["worker", "say hi", "--branch", "e2e/x", "--template", "mystery"],
-    { env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800" } });
+    { env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800",
+      ...runClock(join(s.root, "run-timeout"), 1000, { timeout: true }) } });
   assert.equal(r.code, 0, r.err);
   assert.match(r.err, /e2e-x started, but its task wasn't delivered/);
   assert.match(r.err, /hc send t100/);
@@ -3568,10 +3590,10 @@ test("#1262: the late lookup records the worker's own terminal, never a newer on
   st.terminals.push({ address: "t99", name: "e2e-x-helper", cwd: s.project, state: "live", parent: null,
     created_ms: Date.now() + 1_000_000, labels: {}, foreground: { argv: ["zsh"], cwd: s.project, pid: 4999 },
     status: { app: "zsh", state: "idle" } });
-  st.runDelayMs = 10_000;
   writeFileSync(join(s.root, "hc.json"), JSON.stringify(st));
   const r = s.cli(["worker", "say hi", "--branch", "e2e/x", "--template", "mystery"],
-    { env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800" } });
+    { env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800",
+      ...runClock(join(s.root, "run-timeout"), 1000, { timeout: true }) } });
   assert.equal(r.code, 0, r.err);
   const row = s.ledger().find((x) => x.kind === "worker");
   assert.equal(row.terminal, "t100", "the worker's own terminal, never the newer t99");
@@ -3580,10 +3602,10 @@ test("#1262: the late lookup records the worker's own terminal, never a newer on
 
 test("#1262: a timeout with no terminal under the name is a failed start, never a recorded worker", (t) => {
   const s = scene(t);
-  // The fake waits before it creates the terminal, so the call's timeout leaves nothing behind.
-  hcStateExtra(s, { runDelayBeforeMs: 10_000 });
+  // The timeout is delivered before the fake creates a terminal.
   const r = s.cli(["worker", "say hi", "--branch", "e2e/x", "--template", "mystery"],
-    { env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800" } });
+    { env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800",
+      ...runClock(join(s.root, "run-timeout"), 1000, { timeout: true, beforeRun: true }) } });
   assert.equal(r.code, 1, r.err);
   assert.match(r.err, /didn't answer within 0.8s and no live terminal is named e2e-x/);
   assert.equal(s.ledger().some((x) => x.kind === "worker"), false, "no worker row for a terminal that never ran");
@@ -4551,6 +4573,26 @@ test("worker: a pre-ledger pane's first run with --project imports its label the
 
 // ---- #225: the bots file's warnings, the lock kept fresh, the check before the worktree ----
 
+async function awaitWorkerState(predicate, what) {
+  const until = Date.now() + 15000;
+  while (!predicate() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(predicate(), what);
+}
+
+function observeWorker(s, args, { env, from } = {}) {
+  const child = s.spawnCli(args, { env, from });
+  let out = "", err = "";
+  child.stdout.on("data", (data) => { out += data; });
+  child.stderr.on("data", (data) => { err += data; });
+  const result = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolve({ code, out, err }));
+  });
+  return { result, notice: (text) => awaitWorkerState(() => err.includes(text), text) };
+}
+
+const fastNotice = { AUTOMAGIK_HERDR_LOCK_NOTICE_MS: "40" };
+
 test("worker #225: the calling bot's bots.json warnings go to stderr at once, refused or not; other bots' stay out", (t) => {
   const file = team();
   file.bots[2].worker = { agent: "codex", model: "-x" }; // Dev, the bot t1 plays: its worker field is dropped
@@ -4614,15 +4656,26 @@ test("worker #225: a refused task name leaves no new worktree or hook behind", (
 });
 
 test("worker #225: the worktree lock stays fresh while held across slow hc calls: one writer starts, never two", async (t) => {
+  const { worktreeLock } = await import("../mods/am-sidebar/bin/automagik-herdr.mjs");
   const s = scene(t);
   assert.equal(s.cli(["worker", "warm", "--branch", "feat/warm"]).code, 0, "the attach ledger written first");
   const wt = join(s.project, ".claude/worktrees/feat-slow");
   git(s.project, "worktree", "add", "-q", "-b", "feat/slow", wt);
-  // hc run answers (and its worker shows in hc ls) after 1 s, past a 400 ms stale limit: a lock
-  // not kept fresh is taken over by the waiting call, whose check finds no writer yet.
-  exe(join(s.root, "bin/hc"), `#!/bin/sh\nif [ "$1" = run ]; then sleep 1; fi\nexec "${process.execPath}" "${FAKE_HC}" "$@"\n`);
-  const env = { AUTOMAGIK_HERDR_LOCK_STALE_MS: "400" };
-  const both = await Promise.all([s.cliAsync(["worker", "a", "--worktree", wt], { env }), s.cliAsync(["worker", "b", "--worktree", wt], { from: "t4", env })]);
+  const lock = worktreeLock(join(s.app, "automagik-herdr"), wt);
+  const barrier = workerBarrier(s, "hc", [process.execPath, FAKE_HC], 'args[0] === "run"');
+  const env = { ...fastNotice, AUTOMAGIK_HERDR_LOCK_STALE_MS: "600" };
+  const first = observeWorker(s, ["worker", "a", "--worktree", wt], { env });
+  let second, both;
+  try {
+    await reachBarrier(barrier);
+    const initialMtime = statSync(lock).mtimeMs;
+    second = observeWorker(s, ["worker", "b", "--worktree", wt], { from: "t4", env });
+    await second.notice("waiting for the worker lock");
+    await awaitWorkerState(() => statSync(lock).mtimeMs > initialMtime, "the holder refreshed its lock during hc run");
+  } finally {
+    barrier.release();
+    both = await Promise.all([first.result, second?.result]);
+  }
   assert.equal(s.runs().filter((r) => r[r.indexOf("--cwd") + 1] === wt).length, 1, both.map((r) => r.err).join("\n"));
   assert.deepEqual(both.map((r) => r.code).sort(), [0, 1]);
   // The second call waited for the lock, then was refused by the check, not by the lock.
@@ -4632,7 +4685,8 @@ test("worker #225: the worktree lock stays fresh while held across slow hc calls
 const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 test("worker #536: a wait for the worktree lock past 3 s is said once on stderr, with the lock and its holder", async (t) => {
-  const { worktreeLock } = await import("../mods/am-sidebar/bin/automagik-herdr.mjs");
+  const { lockNoticeDelay, worktreeLock } = await import("../mods/am-sidebar/bin/automagik-herdr.mjs");
+  assert.equal(lockNoticeDelay(undefined), 3000);
   const s = scene(t);
   const wt = join(s.project, ".claude/worktrees/feat-wait");
   git(s.project, "worktree", "add", "-q", "-b", "feat/wait", wt);
@@ -4655,7 +4709,7 @@ test("worker #536: a wait for the worktree lock past 3 s is said once on stderr,
   let out = "", err = "";
   let close;
   try {
-    child = s.spawnCli(["worker", "go", "--worktree", wt]);
+    child = s.spawnCli(["worker", "go", "--worktree", wt], { env: fastNotice });
     let finish;
     const result = new Promise((resolve) => { finish = resolve; });
     close = new Promise((resolve) => child.once("close", (code, signal) => {
@@ -4730,11 +4784,17 @@ test("worker #536: a wait for the worktree lock past 3 s is said once on stderr,
 test("worker #536: two calls on one new branch at once, a writer and a reviewer: one makes the worktree, the other finds it", async (t) => {
   const s = scene(t);
   assert.equal(s.cli(["worker", "warm", "--branch", "feat/warm"]).code, 0, "the attach ledger written first");
-  // The worker check's hc ls answers after 1.5 s: both calls look for the branch's worktree
-  // (none yet) before the first, holding the lock, makes it.
-  exe(join(s.root, "bin/hc"), `#!/bin/sh\nif [ "$1" = ls ] && [ "$2" = --json ]; then sleep 1.5; fi\nexec "${process.execPath}" "${FAKE_HC}" "$@"\n`);
-  const both = await Promise.all([s.cliAsync(["worker", "w", "--branch", "feat/new", "--json"]),
-    s.cliAsync(["worker", "r", "--branch", "feat/new", "--role", "review", "--json"], { from: "t4" })]);
+  const barrier = workerBarrier(s, "git", [gitBin], 'args[0] === "worktree" && args[1] === "add"');
+  const first = observeWorker(s, ["worker", "w", "--branch", "feat/new", "--json"], { env: fastNotice });
+  let second, both;
+  try {
+    await reachBarrier(barrier);
+    second = observeWorker(s, ["worker", "r", "--branch", "feat/new", "--role", "review", "--json"], { from: "t4", env: fastNotice });
+    await second.notice("waiting for the worker lock");
+  } finally {
+    barrier.release();
+    both = await Promise.all([first.result, second?.result]);
+  }
   for (const r of both) assert.equal(r.code, 0, r.err);
   const out = both.map((r) => JSON.parse(r.out));
   const wt = join(s.project, ".claude/worktrees/feat-new");
@@ -4763,12 +4823,19 @@ test("worker #538: one --task on two branches at once: one starts; the other wai
   const s = scene(t);
   assert.equal(s.cli(["worker", "warm", "--branch", "feat/warm"]).code, 0, "the attach ledger written first");
   const before = s.runs().length;
-  // hc run answers (and its worker shows in hc ls) after 1 s: both calls' hc ls would answer
-  // before either run, so only the task's name lock keeps the second from passing the check.
-  exe(join(s.root, "bin/hc"), `#!/bin/sh\nif [ "$1" = run ]; then sleep 1; fi\nexec "${process.execPath}" "${FAKE_HC}" "$@"\n`);
   const branches = ["fix/gl-231-a", "fix/gl-231-b"];
-  const both = await Promise.all([s.cliAsync(["worker", "go", "--task", "gl-231", "--branch", branches[0]]),
-    s.cliAsync(["worker", "go", "--task", "gl-231", "--branch", branches[1]], { from: "t4" })]);
+  const barrier = workerBarrier(s, "hc", [process.execPath, FAKE_HC], 'args[0] === "run"');
+  const args = (branch) => ["worker", "go", "--task", "gl-231", "--branch", branch];
+  const first = observeWorker(s, args(branches[0]), { env: fastNotice });
+  let second, both;
+  try {
+    await reachBarrier(barrier);
+    second = observeWorker(s, args(branches[1]), { from: "t4", env: fastNotice });
+    await second.notice("waiting for the task name");
+  } finally {
+    barrier.release();
+    both = await Promise.all([first.result, second?.result]);
+  }
   const why = both.map((r) => r.err).join("\n");
   assert.deepEqual(both.map((r) => r.code).sort(), [0, 1], why);
   const runs = s.runs().slice(before);
@@ -4791,27 +4858,31 @@ test("worker #538: one --task on two branches at once: one starts; the other wai
 });
 
 test("worker #552: a task's name lock stays fresh while its call waits for the worktree lock; a second call can't take it", async (t) => {
-  const { worktreeLock } = await import("../mods/am-sidebar/bin/automagik-herdr.mjs");
+  const { taskLock, worktreeLock } = await import("../mods/am-sidebar/bin/automagik-herdr.mjs");
   const s = scene(t);
   assert.equal(s.cli(["worker", "warm", "--branch", "feat/warm"]).code, 0, "the attach ledger written first");
   const before = s.runs().length;
-  // A 1 s stale limit; hc run answers after 3 s. A's worktree lock is held (kept fresh) by the
-  // test for 4 s, so A waits for it holding its task's name lock. A wait that held the event
-  // loop would leave that lock untouched: C, started at +2 s, would take it over as stale and
-  // start a second gl-231-dev.
-  exe(join(s.root, "bin/hc"), `#!/bin/sh\nif [ "$1" = run ]; then sleep 3; fi\nexec "${process.execPath}" "${FAKE_HC}" "$@"\n`);
-  const env = { AUTOMAGIK_HERDR_LOCK_STALE_MS: "1000" };
+  const env = { ...fastNotice, AUTOMAGIK_HERDR_LOCK_STALE_MS: "1200" };
   const lockDir = join(s.app, "automagik-herdr");
   mkdirSync(lockDir, { recursive: true });
   const held = worktreeLock(lockDir, join(s.project, ".claude/worktrees/fix-gl-231-a"));
+  const name = taskLock(lockDir, "gl-231-dev");
   writeFileSync(held, `${process.pid} held-by-the-test`);
-  const fresh = setInterval(() => { try { const now = new Date(); utimesSync(held, now, now); } catch { /* let go */ } }, 200);
-  const free = setTimeout(() => { clearInterval(fresh); rmSync(held, { force: true }); }, 4000);
-  t.after(() => { clearInterval(fresh); clearTimeout(free); });
-  const a = s.cliAsync(["worker", "go", "--task", "gl-231", "--branch", "fix/gl-231-a"], { env });
-  const c = new Promise((resolve) => setTimeout(resolve, 2000))
-    .then(() => s.cliAsync(["worker", "go", "--task", "gl-231", "--branch", "fix/gl-231-b"], { from: "t4", env }));
-  const [ra, rc] = await Promise.all([a, c]);
+  const fresh = setInterval(() => { const now = new Date(); utimesSync(held, now, now); }, 100);
+  const args = (suffix) => ["worker", "go", "--task", "gl-231", "--branch", `fix/gl-231-${suffix}`];
+  const a = observeWorker(s, args("a"), { env });
+  let c, ra, rc;
+  try {
+    await a.notice("waiting for the worker lock");
+    const initialMtime = statSync(name).mtimeMs;
+    c = observeWorker(s, args("b"), { from: "t4", env });
+    await c.notice("waiting for the task name");
+    await awaitWorkerState(() => statSync(name).mtimeMs > initialMtime, "the task lock was refreshed while waiting for the worktree lock");
+  } finally {
+    clearInterval(fresh);
+    rmSync(held, { force: true });
+    [ra, rc] = await Promise.all([a.result, c?.result]);
+  }
   const why = `A: ${ra.err}\nC: ${rc.err}`;
   const runs = s.runs().slice(before);
   assert.equal(runs.length, 1, why);
@@ -4829,23 +4900,34 @@ test("worker #552: the name lock's wait and the worktree lock's share one deadli
   assert.equal(s.cli(["worker", "warm", "--branch", "feat/warm"]).code, 0, "the attach ledger written first");
   const lockDir = join(s.app, "automagik-herdr");
   mkdirSync(lockDir, { recursive: true });
-  // Both locks held by the test (fresh under the 10 s stale limit); the wait is 5.5 s in all.
   const name = taskLock(lockDir, "gl-231-dev");
   const wt = worktreeLock(lockDir, join(s.project, ".claude/worktrees/fix-gl-231-a"));
   writeFileSync(name, `${process.pid} held-by-the-test`);
   writeFileSync(wt, `${process.pid} held-by-the-test`);
   t.after(() => { rmSync(name, { force: true }); rmSync(wt, { force: true }); });
-  const child = s.spawnCli(["worker", "go", "--task", "gl-231", "--branch", "fix/gl-231-a"], { env: { AUTOMAGIK_HERDR_WORKER_WAIT_MS: "5500" } });
+  const clock = join(s.root, "lock-clock.mjs"), advance = join(s.root, "lock-clock-advance");
+  writeFileSync(clock, `
+import { existsSync } from "node:fs";
+const now = Date.now.bind(Date);
+Date.now = () => now() + (existsSync(${JSON.stringify(advance)}) ? 3500 : 0);
+`);
+  const child = s.spawnCli(["worker", "go", "--task", "gl-231", "--branch", "fix/gl-231-a"], {
+    env: { AUTOMAGIK_HERDR_WORKER_WAIT_MS: "4000", AUTOMAGIK_HERDR_LOCK_NOTICE_MS: "350", NODE_OPTIONS: `--import=${clock}` },
+  });
   let err = "";
   let out = "";
   child.stdout.on("data", (d) => { out += d; });
-  // The name lock is let go once the call says it waits for it (3 s in): about 2.5 s are left
-  // for the worktree lock, under the 3 s after which a wait is said. A wait of its own 5.5 s
-  // would say so and end "after 6 s".
-  child.stderr.on("data", (d) => { err += d; if (/waiting for the task name/.test(err)) rmSync(name, { force: true }); });
+  // Once the name wait is reported, leave less than one notice interval for the worktree.
+  child.stderr.on("data", (d) => {
+    err += d;
+    if (/waiting for the task name/.test(err) && !existsSync(advance)) {
+      writeFileSync(advance, "");
+      rmSync(name);
+    }
+  });
   const code = await new Promise((resolve) => child.on("close", resolve));
   assert.equal(code, 1, err + out);
-  assert.match(err, new RegExp(`am: waiting for the task name gl-231-dev \\(${reEsc(name)}\\), held by pid ${process.pid}; up to 6 s in all\\.`));
+  assert.match(err, new RegExp(`am: waiting for the task name gl-231-dev \\(${reEsc(name)}\\), held by pid ${process.pid}; up to 4 s in all\\.`));
   assert.doesNotMatch(err, /waiting for the worker lock/, "the worktree lock's wait is what the deadline leaves");
   assert.match(err, new RegExp(`the worker lock on \\S*fix-gl-231-a \\(${reEsc(wt)}\\) is held by another am \\(pid ${process.pid}\\)\\n`));
   assert.equal(existsSync(join(s.project, ".claude/worktrees/fix-gl-231-a")), false, "nothing made");
@@ -5934,7 +6016,7 @@ test("worker #567 F1: a worktree removed while a call waits for its lock: --work
   /** One call while the test holds W's lock: once it says it waits, W is removed (as a sweep would) and the lock let go. */
   const whileRemoved = async (args) => {
     writeFileSync(lock, `${process.pid} held-by-the-test`);
-    const child = s.spawnCli(args);
+    const child = s.spawnCli(args, { env: fastNotice });
     let err = "";
     let out = "";
     child.stdout.on("data", (d) => { out += d; });
@@ -7171,14 +7253,15 @@ test("#1208 a timed-out seat start whose name a chosen-home worker took (or one 
   const chosen = ["/usr/bin/env", ...envWords(["PATH=/bin"], chosenHomeWords("codex", "/homes/b", "0f0e0d0c-0b0a-4908-8706-050403020100")), "codex"];
   for (const [what, reply, intent] of [["chosen", { argv: chosen }, false], ["still starting", {}, true]]) {
     const s = scene(t);
-    hcStateExtra(s, { runDelayMs: 10_000, getReply: { genie: { address: "t55", name: "genie", state: "live", created_ms: 3, labels: {}, ...reply } } });
+    hcStateExtra(s, { getReply: { genie: { address: "t55", name: "genie", state: "live", created_ms: 3, labels: {}, ...reply } } });
     if (intent) {
       mkdirSync(join(s.app, "automagik-herdr"), { recursive: true });
       appendFileSync(join(s.app, "automagik-herdr/workers.jsonl"), `${JSON.stringify({ event: "intent", kind: "worker",
         launch: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", name: "genie", project: s.project, worktree: s.project, agent: "codex",
         agentHome: "/homes/b", at: Date.now() })}\n`);
     }
-    const r = s.cli(["start", "Genie"], { from: null, env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800" } });
+    const r = s.cli(["start", "Genie"], { from: null, env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "800",
+      ...runClock(join(s.root, "run-timeout"), 1000, { timeout: true }) } });
     assert.equal(r.code, 1, `${what}: ${r.err}`);
     assert.match(r.err, /genie was taken by a worker (on|that may be starting on) a chosen agent home \(t55\) before hc run answered; nothing was attached/);
     assert.equal(s.calls().some((c) => c[0] === "kill"), false, `${what}: nothing ended`);

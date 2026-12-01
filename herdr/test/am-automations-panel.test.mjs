@@ -503,7 +503,7 @@ test("a timed-out version probe retries while the successful hash stays cached",
   const f = offerFixture({ versionProbe: ({ timeout }) => new Promise((done) => {
     assert.equal(timeout, 1500);
     if (++attempts > 1) { done(found(SCHEDULER.version)); return; }
-    execFile(process.execPath, [hang], { timeout: Math.min(timeout || 2500, 2500) }, (err) => {
+    execFile(process.execPath, [hang], { timeout: 50 }, (err) => {
       timedOut = err?.killed === true;
       done(absent);
     });
