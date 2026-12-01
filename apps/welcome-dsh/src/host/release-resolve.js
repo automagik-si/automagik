@@ -361,7 +361,9 @@ function omniServerCheck({ get, npmLatest, registry, lane }, {
     // install job). Its answer is `{ lane, release? }`, or the refusal of one that does not verify.
     const found = capability === true
       ? Promise.all([lane.find(version, signal), lane.find((pin ?? OMNI_INSTALL_PIN).version, signal)])
-        .then(([own, pinned]) => ({ ...own, pinRelease: pinned.release ?? null }), error => ({ refused: error }))
+        // Only a lane that does not verify is refused; a read that could not finish did not answer.
+        .then(([own, pinned]) => ({ ...own, pinRelease: pinned.release ?? null }),
+          error => (error?.lane === 'invalid' ? { refused: error } : { lane: 'unreachable', pinRelease: null }))
       : null
     const status = await get(`${registry}${OMNI_NPM}/${version}`, signal, (response) => {
       // The status alone answers this lookup. There is no manifest to keep.
@@ -395,7 +397,7 @@ function omniServerCheck({ get, npmLatest, registry, lane }, {
       throw error
     }
     const { route, login, fallback } = routing
-    const notice = listed || laneAnswer.pinRelease ? {} : { notice: 'lane-' + laneAnswer.lane }
+    const notice = route === 'lane' || listed ? {} : { notice: 'lane-' + laneAnswer.lane }
     if (route === 'lane') return { ok: false, reason: 'lane', version, fallback }
     if (route === 'terminal') return { ok: true, fallback, ...notice, ...(state === 'unknown' ? { unchecked: true } : {}) }
     if (!login) return { ok: false, reason: 'no-systemd', version, npmHas: route === 'npm', fallback, ...notice }

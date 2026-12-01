@@ -106,7 +106,7 @@ function lastSequence(env) {
     const { sequence } = JSON.parse(text)
     if (Number.isSafeInteger(sequence)) return sequence
   } catch {}
-  throw laneRefusal("The record of Omni's release lane is damaged: " + recordOf(env))
+  throw laneRefusal("The record of Omni's release lane is damaged: " + recordOf(env) + '. Remove it to read the lane again.')
 }
 
 function recordSequence(env, sequence) {
@@ -196,19 +196,30 @@ export function createOmniLane({
     return { state: 'ok', lane, url }
   }
 
-  async function read(signal = AbortSignal.timeout(requestMs * 3 + retryMs)) {
+  // The shared read runs on its own deadline, so one caller giving up never ends another's.
+  async function read(signal) {
     if (known && now() < known.until) {
       if (known.error) throw known.error
       return known.value
     }
-    inFlight ??= fresh(signal).then((value) => {
+    inFlight ??= fresh(AbortSignal.timeout(requestMs * 2 + retryMs + 1000)).then((value) => {
       known = { value, until: now() + CACHE_MS }
       return value
     }, (error) => {
       if (error?.lane === 'invalid') known = { error, until: now() + CACHE_MS }
       throw error
     }).finally(() => { inFlight = null })
-    return inFlight
+    if (!signal) return inFlight
+    signal.throwIfAborted()
+    let listener
+    try {
+      return await Promise.race([inFlight, new Promise((_, reject) => {
+        listener = () => reject(signal.reason)
+        signal.addEventListener('abort', listener, { once: true })
+      })])
+    } finally {
+      signal.removeEventListener('abort', listener)
+    }
   }
 
   /**

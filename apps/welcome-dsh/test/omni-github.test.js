@@ -1430,4 +1430,47 @@ test('a lane that names another commit for the pinned release is refused, not bu
   const { value } = await endpointFixture(check)('omni-server-check', { version: older, fallback: true })
   assert.equal(value.reason, 'lane-invalid')
   assert.match(value.message, /another commit/)
+  // So is one asked for the pinned version itself, and one that names no commit for it.
+  for (const [commit, settings] of [['f'.repeat(40), { npmStatus: 404 }], ['f'.repeat(40), { npmStatus: 404, login: true }], ['f'.repeat(40), {}], ['not a commit', { npmStatus: 404 }]]) {
+    const own = fixture(t, laneSettings(pin.version, { commits: { [pin.version]: commit }, ...settings }))
+    await assert.rejects(own.installer.start({ version: pin.version, reason: 'unpublished' }), /another commit/)
+    assert.deepEqual(own.calls, [])
+  }
+  const ownCheck = fixture(t, laneSettings(pin.version, { login: true, npmStatus: 404, commits: { [pin.version]: 'f'.repeat(40) } }))
+  const { value: own } = await endpointFixture(ownCheck)('omni-server-check', { version: pin.version, fallback: true })
+  assert.equal(own.reason, 'lane-invalid')
+})
+
+test('a package download that never answers goes back to npm at the download deadline', async (t) => {
+  const settings = laneSettings(newer, { options: { downloadMs: 100 } })
+  const laneFetch = settings.fetch
+  settings.fetch = (url, options) => url === packURL(newer)
+    ? new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }))
+    : laneFetch(url, options)
+  const f = fixture(t, settings)
+  await f.installer.start({ version: newer, reason: 'unpublished' })
+  const job = await f.done()
+  assert.equal(job.phase, 'done', job.error)
+  assert.equal(job.source, 'npm')
+  assert.equal(job.notice, 'lane-unreachable')
+  assert.deepEqual(f.calls[0].args.slice(0, 3), ['x', '--bun', '@automagik/omni@' + newer])
+})
+
+test('where the welcome would build the pin, the lane installs the pin, never an older version it also lists', async (t) => {
+  for (const settings of [{}, { env: image }, { login: true }]) {
+    const f = fixture(t, laneSettings([pin.version, older], { commits: { [pin.version]: pin.commit }, ...settings }))
+    await f.installer.start(defaultPayload)
+    const job = await f.done()
+    assert.equal(job.phase, 'done', job.error)
+    assert.equal(job.source, 'lane')
+    assert.deepEqual(job.release, { version: pin.version, tag })
+  }
+  // A newer V on npm's route without the lane listing it says why it installs as before.
+  const f = fixture(t, laneSettings(pin.version, { commits: { [pin.version]: pin.commit } }))
+  await f.installer.start({ version: newer, reason: 'no-systemd' })
+  const job = await f.done()
+  assert.equal(job.source, 'npm')
+  assert.equal(job.notice, 'lane-unlisted')
+  const check = fixture(t, laneSettings(pin.version, { login: true, commits: { [pin.version]: pin.commit } }))
+  assert.equal((await endpointFixture(check)('omni-server-check', { version: newer, fallback: true })).value.notice, 'lane-unlisted')
 })

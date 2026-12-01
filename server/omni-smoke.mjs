@@ -122,7 +122,7 @@ async function installOmni(path, deadline, formatFailure) {
   // building it (reason 'lane'); until then, it builds it from GitHub.
   if (server.ok !== false || !['behind', 'no-systemd', 'lane'].includes(server.reason) ||
       server.fallback?.version !== pin.version || server.fallback.commit !== pin.commit) {
-    throw new Error('Welcome did not offer GitHub for the published Omni version behind its pin')
+    throw new Error('Welcome did not offer GitHub or the signed release for the published Omni version behind its pin')
   }
   const source = server.reason === 'lane' ? 'lane' : 'github'
   let { job } = await call('omni-github-install', { version, reason: server.reason })
