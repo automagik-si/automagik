@@ -26,7 +26,7 @@ export const actualSolver = bot => !!bot && (isSolverBot(bot) || isWrittenSolver
 // its verdict: they read the team, a chat or a memory, or ask the person. `update_bot` and
 // `message_bot` are open only in part (heldCall).
 export const OPEN_TEAM_TOOLS = Object.freeze([
-  'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'list_secrets', 'read_own_chat',
+  'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'read_own_chat',
   'read_group_chat', 'read_browser', 'recall', 'remember', 'forget', 'load_skill',
   'ask_user', 'request_secret', 'request_connector', 'show_view', 'show_settings', 'propose_bot_change',
   'update_bot', 'message_bot', 'solver_progress',
@@ -39,7 +39,7 @@ export const HELD_TEAM_TOOLS = Object.freeze([
   'group_relay', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability', 'group_goal',
   'find_chats', 'list_automations', 'save_automation', 'pause_automation', 'delete_automation', 'generate_image',
   'omni_endpoints', 'omni_call', 'omni_channels', 'omni_chats', 'omni_messages', 'omni_send', 'omni_react',
-  'omni_media', 'omni_delete', 'omni_connect', 'show_canvas', 'start_task',
+  'omni_media', 'omni_delete', 'omni_connect', 'show_canvas', 'start_task', 'use_secret',
 ])
 // This plugin's other tools that only read: mail and browser lookups.
 const OPEN_HOST_TOOLS = ['mail_read', 'mail_search', 'browser_open', 'browser_snapshot', 'browser_screenshot', 'browser_tabs', 'browser_back']
@@ -47,7 +47,8 @@ const OPEN_HOST_TOOLS = ['mail_read', 'mail_search', 'browser_open', 'browser_sn
 // file reads and searches, the web, the subagent spawn (each child's own calls pass this guard by
 // its lineage), the goal read and the session's todo list.
 const OPEN_DSH_TOOLS = ['read', 'read_image', 'grep', 'glob', 'web_search', 'web_fetch', 'subagent', 'list_subagent_models', 'get_goal', 'todo_write']
-const OPEN = new Set([...OPEN_TEAM_TOOLS, ...OPEN_HOST_TOOLS, ...OPEN_DSH_TOOLS])
+// The retired list_secrets name stays open because it can still reach the guard through an MCP server.
+const OPEN = new Set([...OPEN_TEAM_TOOLS, ...OPEN_HOST_TOOLS, ...OPEN_DSH_TOOLS, 'list_secrets'])
 // An ACP agent's own call (`acp_tool`) that only reads, searches, fetches or thinks (Claude Code's
 // Agent/Task spawn arrives as `think`).
 const ACP_OPEN_KINDS = new Set(['read', 'search', 'fetch', 'think'])
