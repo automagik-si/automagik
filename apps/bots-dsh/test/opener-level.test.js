@@ -201,7 +201,7 @@ function assertOwnedTask({ rt, instructions }, id, cap = {}) {
   assert.equal(task.skillsInstructionsId, instructions.get(id))
   assert.ok(Number.isFinite(task.at))
   assert.deepEqual(task, {
-    at: task.at, from: 'm1', status: 'working', title: 'Wish', ...cap,
+    at: task.at, from: 'm1', secretOpeningSession: 'm1', status: 'working', title: 'Wish', ...cap,
     skills: [], skillsInstructionsId: instructions.get(id), skillsOwner: 'm1',
   })
 }

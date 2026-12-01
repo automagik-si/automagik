@@ -14,7 +14,7 @@ function start(t, connect) {
   const root = mkdtempSync(join(tmpdir(), 'bots-coded-refusals-'))
   const home = join(root, 'team')
   const savedHome = process.env.HOME
-  const ctx = fakeContext({ services: { settings: { describe: () => [] }, credentials: { describe: async () => ({}) } } })
+  const ctx = fakeContext({ services: { settings: { describe: () => [] }, credentials: { describe: async () => ({}) }, secretSources: {} } })
   t.after(async () => {
     await ctx.dispose()
     if (savedHome === undefined) delete process.env.HOME
