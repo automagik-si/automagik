@@ -9173,7 +9173,7 @@ var import_react11 = require("react");
 var MIN_VALUE = 4;
 var NONE = {};
 var typedKeyName = /^[A-Za-z][\w-]{0,63}$/;
-var normalizedKeyName = (name) => name.trim().toUpperCase().replace(/-/g, "_");
+var normalizedKeyName = (raw) => String(raw ?? "").trim().replace(/[\s-]+/g, "_").replace(/^\$(env:)?/i, "").replace(/^DSH_SECRET_/i, "").toUpperCase();
 var storeProof = (roster) => {
   const store = roster?.secretSources?.store;
   if (store === void 0) return void 0;
@@ -9424,6 +9424,17 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
   const [confirm, setConfirm] = (0, import_react11.useState)(null);
   const store = storeProof(roster);
   const readOnly = roster.secretSourcesPresent === false;
+  const imported = secret.importedFrom && !secret.conflict;
+  const source = copiedSourceFor(roster, secret);
+  let copyHint;
+  if (imported) {
+    const manager = vaultProviderLabel(source?.provider);
+    if (!secret.unavailable || source?.provider === "bitwarden") {
+      copyHint = t("This secret is a copy from Bitwarden. Change it there and press Update.");
+    } else if (manager !== void 0) {
+      copyHint = source.provider === "bitwarden-secrets" ? t(manager) : unavailableCopyHint(manager);
+    }
+  }
   (0, import_react11.useEffect)(() => {
     if (!open) setConfirm(null);
   }, [open]);
@@ -9469,7 +9480,7 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
           { count: MIN_VALUE }
         )
       ) : null,
-      secret.importedFrom && !secret.conflict ? (0, import_react11.createElement)("div", { className: "bt-set-hint" }, t("This secret is a copy from Bitwarden. Change it there and press Update.")) : !secret.unavailable || secret.conflict ? (0, import_react11.createElement)(ValueEditor, { secret, onSave: (value) => run3(actions.secretSet({ name: secret.name, value, store })) }) : null,
+      imported ? copyHint && (0, import_react11.createElement)("div", { className: "bt-set-hint" }, copyHint) : (!secret.unavailable || secret.conflict) && !unsupportedCopyProvider(source?.provider) ? (0, import_react11.createElement)(ValueEditor, { secret, onSave: (value) => run3(actions.secretSet({ name: secret.name, value, store })) }) : null,
       (0, import_react11.createElement)(
         "div",
         { className: "bt-secret-row-actions" },
@@ -9592,7 +9603,19 @@ function AddSecret({ roster, actions, run: run3, onDone }) {
   const ready = typedKeyName.test(name.trim()) && value.trim().length >= MIN_VALUE;
   const save = () => {
     if (!ready) return;
-    void run3(actions.secretSet({ name: name.trim(), purpose, value, store: storeProof(roster) })).then((ok) => {
+    const submittedName = name.trim();
+    const saving = Promise.resolve(actions.secretSet({ name: submittedName, purpose, value, store: storeProof(roster) })).catch((failure) => {
+      const key = [submittedName, normalizedKeyName(submittedName)].find((candidate) => failure?.message === hostText(`${candidate} is unavailable. Check Settings › Secrets.`));
+      if (key !== void 0) {
+        const store = roster.secretSources?.store;
+        const copy2 = roster.secrets?.find((row2) => row2.name === key) ?? store?.unavailable?.find((row2) => row2.name === key);
+        const source = copiedSourceFor(roster, copy2);
+        const manager = vaultProviderLabel(source?.provider);
+        if (unsupportedCopyProvider(source?.provider) && manager !== void 0) throw new Error(unavailableCopyHint(manager));
+      }
+      throw failure;
+    });
+    void run3(saving).then((ok) => {
       if (ok) {
         setValue("");
         onDone();
@@ -9747,6 +9770,7 @@ var vaultStates = {
 var vaultProviders = Object.fromEntries([
   ["bitwarden", "Bitwarden"],
   ["onepassword", "1Password"],
+  ["onepassword-service", "1Password"],
   ["hashicorp-vault", "HashiCorp Vault"],
   [GNOME_PROVIDER_ID, GNOME_PROVIDER_LABEL],
   ["proton-pass", "Proton Pass"],
@@ -9754,6 +9778,13 @@ var vaultProviders = Object.fromEntries([
   [macosKeychain, "macOS Keychain"],
   [windowsCredential, windowsLabel]
 ]);
+var vaultProviderLabel = (provider) => Object.hasOwn(vaultProviders, provider) ? vaultProviders[provider] : void 0;
+var copiedSourceFor = (roster, copy2) => copy2?.importedFrom === void 0 ? void 0 : roster.secretSources?.store?.sources?.find(({ id }) => id === copy2.importedFrom);
+var unsupportedCopyProvider = (provider) => typeof provider === "string" && provider !== "bitwarden" && provider !== "bitwarden-secrets";
+var unavailableCopyHint = (manager) => t(
+  "{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.",
+  { manager: t(manager) }
+);
 function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
   const [status, setStatus] = (0, import_react11.useState)(null);
   const [choice, setChoice] = (0, import_react11.useState)(void 0);
@@ -9993,7 +10024,7 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
     ...roster.secretSources?.store?.conflicts ?? []
   ]);
   const fallbackName = provider === "bitwarden-secrets" ? "BITWARDEN_SECRETS_ITEM_1" : "BITWARDEN_ITEM_1";
-  const names = selected.map((row2) => normalizedKeyName(row2.name));
+  const names = selected.map((row2) => row2.name.trim().toUpperCase().replace(/-/g, "_"));
   const errors = names.map((name, index) => {
     if (!typedKeyName.test(name)) return "A name uses capitals, digits, and underscores, and starts with a letter";
     if (occupied.has(name)) return "Choose a name that is not already saved.";
@@ -10098,19 +10129,19 @@ function CopiedSource({ source, roster, actions, run: run3 }) {
     (0, import_react11.createElement)(
       "span",
       { className: "bt-set-copy" },
-      (0, import_react11.createElement)("span", { className: "bt-secret-title" }, t(vaultProviders[source.provider] ?? "Bitwarden")),
+      (0, import_react11.createElement)("span", { className: "bt-secret-title" }, t(vaultProviderLabel(source.provider) ?? "From a vault")),
       (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("{count} copies · Updated {time}", { count: source.count, time: when(source.updatedAt) }))
     ),
     roster.secretSourcesPresent === false ? null : (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-row-actions" },
       confirm ? (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Remove every copy from this source?")) : null,
-      (0, import_react11.createElement)("button", {
+      confirm || !unsupportedCopyProvider(source.provider) ? (0, import_react11.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled: busy || roster.readOnly != null,
         onClick: confirm ? () => setConfirm(null) : () => change(update)
-      }, t(confirm ? "Cancel" : "Update")),
+      }, t(confirm ? "Cancel" : "Update")) : null,
       (0, import_react11.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm bt-secret-danger",
@@ -10796,10 +10827,12 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3, Switch: Sw
   const store = roster.secretSources?.store;
   const providers = roster.secretSources?.providers;
   const managed = Array.isArray(providers);
+  const hasUnsupportedSource = store?.sources?.some((source) => unsupportedCopyProvider(source.provider));
   const mapped = new Set(sources.map((source) => source.name));
   const rows2 = new Map((roster.secrets ?? []).map((secret) => [secret.name, secret]));
   for (const entry of store?.unavailable ?? []) rows2.set(entry.name, { ...entry, unavailable: true });
   for (const name of store?.conflicts ?? []) rows2.set(name, { ...rows2.get(name), name, scope: [], conflict: true });
+  const replaceableConflicts = (store?.conflicts ?? []).filter((name) => !unsupportedCopyProvider(copiedSourceFor(roster, rows2.get(name))?.provider));
   const vaultOff = roster.secretSourcesPresent === false;
   const secrets = [...rows2.values()].filter((secret) => !mapped.has(secret.name)).map((secret) => vaultOff ? { ...secret, unavailable: true } : secret);
   const count = secrets.length + sources.length;
@@ -10840,13 +10873,13 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3, Switch: Sw
           t("The system keychain that holds the key for your secrets is not answering. Unlock it and reload.")
         )
       ) : null,
-      !vaultOff && store?.conflicts?.length > 0 ? (0, import_react11.createElement)(
+      !vaultOff && replaceableConflicts.length > 0 ? (0, import_react11.createElement)(
         "div",
         { className: "bt-set-row" },
         (0, import_react11.createElement)(
           "span",
           { className: "bt-set-hint", role: "status" },
-          t("Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.", { names: store.conflicts.join(", ") })
+          t("Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.", { names: replaceableConflicts.join(", ") })
         )
       ) : null,
       !vaultOff && roster.secretSources?.broken ? (0, import_react11.createElement)(
@@ -10863,7 +10896,7 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3, Switch: Sw
     vaultOff || adding ? null : (0, import_react11.createElement)("div", { key: "add", className: "bt-actions" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setAdding(true) }, t("Add a key"))),
     !vaultOff && store && (!managed && roster.secretSourcesPresent || store.sources?.length > 0) ? (0, import_react11.createElement)(
       Section3,
-      { key: "copies", title: t(managed ? "Imported secrets" : "Bitwarden copies") },
+      { key: "copies", title: t(managed || hasUnsupportedSource ? "Imported secrets" : "Bitwarden copies") },
       store.sources?.length > 0 ? (0, import_react11.createElement)(
         "div",
         { className: "bt-set-row" },

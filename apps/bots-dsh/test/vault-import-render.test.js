@@ -96,6 +96,146 @@ function settingsTree(props) {
   }
 }
 
+for (const { provider, heading, hint } of [
+  { provider: 'onepassword-service', heading: '1Password', hint: '1Password is not available in this version.' },
+  { provider: 'acme-vault', heading: 'From a vault' },
+]) {
+  test(`T1/Q-08 Settings attributes an unavailable ${provider} copy and source`, () => {
+    const sourceId = 'fixture-source-id'
+    const roster = {
+      byId: {}, bots: [], secretSourcesPresent: true,
+      secrets: [{ name: 'COPIED_KEY', importedFrom: sourceId, scope: [], createdAt: 0, unavailable: true }],
+      secretSources: {
+        rows: [], providers: [], store: { sources: [{ id: sourceId, provider, count: 1, updatedAt: 1000 }] },
+      },
+    }
+    const render = settingsTree(() => ({ roster, actions: {}, run: () => assert.fail('no actions during render'),
+      Section: ({ title, children }) => [title, children] }))
+    const summary = render().find(node => node.type === 'button' && text(node).includes('COPIED_KEY'))
+    assert.ok(summary)
+    assert.match(text(summary), /Unavailable/)
+    summary.props.onClick()
+    const expanded = render()
+    const source = expanded.find(node => node.props.className === 'bt-set-copy' && text(node).includes('1 copies · Updated'))
+    assert.ok(source)
+    const title = source.props.children.find(node => node.props.className === 'bt-secret-title')
+    assert.equal(text(title), heading)
+    const editor = expanded.find(node => node.props.className === 'bt-secret-edit')
+    assert.ok(editor)
+    const hints = editor.props.children.filter(node => node?.props?.className === 'bt-set-hint')
+    if (hint === undefined) assert.deepEqual(hints, [])
+    else {
+      assert.equal(hints.length, 1)
+      assert.equal(text(hints[0]).startsWith(hint), true)
+    }
+    assert.doesNotMatch(text(editor), /Bitwarden/)
+  })
+}
+
+function copyRoster(provider, name = 'C') {
+  const id = 'fixture-source-id'
+  return {
+    byId: {}, bots: [], secretSourcesPresent: true,
+    secrets: [{ name, importedFrom: id, scope: [], createdAt: 0, unavailable: true }],
+    secretSources: { rows: [], providers: [], store: {
+      teamTag: 'team', storeId: 'store', storeRev: 'rev', sources: [{ id, provider, count: 1, updatedAt: 1000 }],
+    } },
+  }
+}
+
+test('S2-04 Settings offers Delete for an unsupported copy with a legacy conflict', () => {
+  const roster = copyRoster('onepassword-service', 'COPIED_KEY')
+  roster.secrets.push({ name: 'TYPED_KEY', scope: [], createdAt: 0 })
+  roster.secretSources.store.conflicts = ['COPIED_KEY', 'TYPED_KEY']
+  const render = settingsTree(() => ({ roster, actions: {}, run: () => assert.fail('no writes expected'),
+    Section: ({ title, children }) => [title, children] }))
+  const expand = name => render().find(node => node.props.className === 'bt-set-row bt-secret-summary' && text(node).includes(name)).props.onClick()
+  const button = (nodes, label) => nodes.find(node => node.type === 'button' && text(node).trim() === label)
+  const valueField = (nodes, name) => nodes.find(node => node.type === 'input' && node.props['aria-label'] === `New value of ${name}`)
+  const instruction = nodes => nodes.find(node => node.props.role === 'status' && text(node).includes('Some saved secrets could not be moved'))
+
+  expand('COPIED_KEY')
+  const copy = render()
+  assert.ok(button(copy, 'Delete'))
+  assert.equal(button(copy, 'Replace'), undefined)
+  assert.equal(valueField(copy, 'COPIED_KEY'), undefined)
+  assert.match(text(instruction(copy)), /TYPED_KEY\. Save or delete each one again\./)
+  assert.doesNotMatch(text(instruction(copy)), /COPIED_KEY/)
+
+  expand('TYPED_KEY')
+  const typed = render()
+  assert.ok(button(typed, 'Replace'))
+  assert.ok(valueField(typed, 'TYPED_KEY'))
+  assert.match(text(instruction(typed)), /TYPED_KEY\. Save or delete each one again\./)
+
+  roster.secretSources.store.conflicts = ['COPIED_KEY']
+  assert.equal(instruction(render()), undefined)
+})
+
+test('S1-08 Imported secrets offers Remove and no Update for an unsupported source', async () => {
+  const roster = copyRoster('onepassword-service')
+  const removed = []
+  const actions = { async secretImportRemove({ sourceId }) { removed.push(sourceId) } }
+  const render = settingsTree(() => ({ roster, actions, run: promise => promise.then(() => true),
+    Section: ({ title, children }) => [title, children] }))
+  const button = label => render().find(node => node.type === 'button' && text(node) === label)
+  assert.equal(button('Update'), undefined)
+  button('Remove').props.onClick()
+  assert.deepEqual(removed, [])
+  assert.ok(button('Cancel'))
+  await button('Remove').props.onClick()
+  assert.deepEqual(removed, ['fixture-source-id'])
+})
+
+const onePasswordRefusal = '1Password is not available in this version. Keep this key until it returns as a plugin, or delete it.'
+for (const [title, provider, message, savedName = 'C', submittedName = savedName] of [
+  ['S1-08 Add a key shows the unavailable refusal for onepassword-service', 'onepassword-service', onePasswordRefusal, 'MY_KEY'],
+  ['S1-08 Add a key shows the unavailable refusal for acme-vault', 'acme-vault', 'C is unavailable. Check Settings › Secrets.'],
+  ['S2-05 Add a key attributes MY--KEY to the saved 1Password copy MY_KEY', 'onepassword-service', onePasswordRefusal, 'MY_KEY', 'MY--KEY'],
+]) {
+  test(title, async () => {
+    const roster = copyRoster(provider, savedName)
+    const actions = teamActions({
+      async call(endpoint, payload) {
+        assert.equal(endpoint, 'secret-set')
+        assert.equal(payload.name, submittedName)
+        assert.deepEqual({ ...payload.store }, { teamTag: 'team', storeId: 'store', storeRev: 'rev' })
+        throw Object.assign(new Error(`${savedName} is unavailable. Check Settings › Secrets.`), { code: 'bot/refused' })
+      },
+      after: promise => promise,
+    })
+    let shownError, pending
+    const render = settingsTree(() => ({ roster, actions, Section: ({ title, children }) => [title, children],
+      run: promise => (pending = promise.then(() => true, failure => { shownError = failure.message; return false })),
+    }))
+    const button = label => render().find(node => node.type === 'button' && text(node) === label)
+    const input = label => render().find(node => node.type === 'input' && node.props['aria-label'] === label)
+    button('Add a key').props.onClick()
+    input('Key name').props.onChange({ target: { value: submittedName } })
+    input('Value').props.onChange({ target: { value: 'fixture-value' } })
+    const save = button('Save key')
+    assert.equal(save.props.disabled, false)
+    save.props.onClick()
+    assert.equal(await pending, false)
+    assert.equal(shownError, message)
+    assert.ok(button('Save key'), 'the refused form stays open')
+  })
+}
+
+test('S1-08 the legacy Vault screen uses Imported secrets when an unsupported source is listed', () => {
+  const roster = copyRoster('acme-vault')
+  delete roster.secretSources.providers
+  const render = settingsTree(() => ({ roster, actions: {}, run: () => assert.fail('no actions during render'),
+    Section: ({ title, children }) => react.createElement('section', { 'aria-label': title }, children),
+  }))
+  const headings = () => render().filter(node => node.type === 'section').map(node => node.props['aria-label'])
+  const unsupported = headings()
+  assert.ok(unsupported.includes('Imported secrets'))
+  assert.equal(unsupported.includes('Bitwarden copies'), false)
+  roster.secretSources.store.sources[0].provider = 'bitwarden'
+  assert.ok(headings().includes('Bitwarden copies'))
+})
+
 test('settings-interactions-follow-reviewed-generation', async () => {
   const identity = storeRev => ({ teamTag: 'team', storeId: 'store', storeRev })
   const snapshots = ['old', 'successor', 'after-delete', 'after-remove', 'after-save'].map(rev => ({

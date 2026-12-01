@@ -14,7 +14,7 @@ import { GITHUB_TOKEN_DAYS, GITHUB_WORK, cleanGitHubWork, githubPermissions, isG
 import { replaceFile, syncDirectorySync } from './files.js'
 import { windowEndpoint } from './extend.js'
 import { fromWindow } from './desktop-window.js'
-import { copyRef, copySourceId, createSecretStore, intersectScope, inventoryLegacy, legacyDeletes, mergeLegacy, secretsChanged, storeStamp, writePrivate } from './secret-store.js'
+import { copyRef, copySourceId, createSecretStore, intersectScope, inventoryLegacy, legacyDeletes, mergeLegacy, secretsChanged, storeStamp, unsupportedProvider, writePrivate } from './secret-store.js'
 import { output } from './tools.js'
 import { envSecretOf } from './connectors/catalog.js'
 import { credentialParts } from './connectors/credential-fields.js'
@@ -904,11 +904,13 @@ export function install(rt) {
 
   // Error messages from JSON.parse quote the file, so only the code or name is logged.
   const reason = error => error?.code ?? error?.name ?? 'error'
+  const copiedSource = (doc, id) => typeof id === 'string' && Object.hasOwn(doc?.sources ?? {}, id) ? doc.sources[id] : undefined
   const copyUnavailable = name => {
     const doc = storeState?.doc
-    const id = doc?.items[name]?.source
-    const source = Object.hasOwn(doc?.sources ?? {}, id) ? doc.sources[id] : undefined
-    return source !== undefined && !supportedProvider(secretSources, source.provider)
+    const row = doc?.items[name]
+    const source = copiedSource(doc, row?.source)
+    return source !== undefined && (!copyRef({ ...source, item: row?.item, field: row?.field })
+      || !supportedProvider(secretSources, source.provider))
   }
   const unavailable = name => !sourcesPresent || copyUnavailable(name) || sourcesBroken || sources.has(name)
     || storeBlocked || storeUnavailable.has(name) || legacyConflict.has(name)
@@ -925,7 +927,10 @@ export function install(rt) {
   const secretHeldReason = name => sourceReason(name) ?? storedReason(name) ?? (held(secrets.get(name)) ? heldReason(name) : undefined)
   const refuseTypedWrite = (name) => {
     if (sourcesBroken || sources.has(name)) throw refusal(sourcesBroken ? brokenSources : mappedWrite(name))
-    if (storeState?.doc?.items[name]?.source && storeState.doc.items[name].source !== 'typed' && !legacyConflict.has(name)) {
+    const doc = storeState?.doc
+    const sourceId = doc?.items[name]?.source
+    if (unsupportedProvider(copiedSource(doc, sourceId)?.provider)) throw refusal(storedReason(name))
+    if (sourceId && sourceId !== 'typed' && !legacyConflict.has(name)) {
       throw refusal('This secret is a copy from Bitwarden. Change it there and press Update.')
     }
   }
@@ -940,7 +945,7 @@ export function install(rt) {
   const managerCopies = (doc, connection) => {
     const copies = new Map()
     for (const [name, row] of Object.entries(doc?.items ?? {})) {
-      const source = Object.hasOwn(doc.sources ?? {}, row?.source) ? doc.sources[row.source] : undefined
+      const source = copiedSource(doc, row?.source)
       if (source?.provider !== secretsManager || typeof row.item !== 'string' || !sameManagerAccount(source.connection, connection)) continue
       const id = row.item.toLowerCase()
       copies.set(id, [...(copies.get(id) ?? []), name].sort())
@@ -1592,7 +1597,7 @@ export function install(rt) {
         const entry = doc?.items[name]
         const source = entry?.source
         const scope = entry?.scope === 'all' ? 'all' : Array.isArray(entry?.scope) ? entry.scope.filter(id => rt.botOf(id) !== undefined) : []
-        return { name, scope, ...(Object.hasOwn(doc?.sources ?? {}, source) ? { importedFrom: source } : {}) }
+        return { name, scope, ...(copiedSource(doc, source) ? { importedFrom: source } : {}) }
       }),
       sources: Object.entries(doc?.sources ?? {}).map(([id, { provider, updatedAt }]) => ({ id, provider, updatedAt,
         count: Object.values(doc.items).filter(row => row?.source === id).length })),

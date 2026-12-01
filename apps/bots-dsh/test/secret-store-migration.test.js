@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -7,10 +7,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { inspect } from 'node:util'
 import { createRuntime } from '../index.js'
-import { copySourceId, createSecretStore, inventoryLegacy, mergeLegacy, STORE_FILE, STORE_IMPORT, STORE_KEY, STORE_PENDING } from '../src/host/secret-store.js'
+import { revokeWindowProof, windowProof } from '../src/host/desktop-window.js'
+import { publishHostFile } from '../src/host/files.js'
+import { copySourceId, createSecretStore, inventoryLegacy, mergeLegacy, prepareSecretStoreImport, STORE_FILE, STORE_IMPORT, STORE_KEY, STORE_PENDING } from '../src/host/secret-store.js'
 import { storeStamp } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
+import { createSecretStore as createV3180Store } from './fixtures/secret-store-v3.180.js'
+import { verifiedSecretInput } from './fixtures/verified-secret-input.mjs'
 
 const name = 'SESSION_KEY'
 const canary = () => randomBytes(20).toString('hex')
@@ -907,4 +912,614 @@ test('an import deferred by a held start promotes its staged secrets on the next
   assert.equal(fs.existsSync(stage), false)
   const store = writable(destination)
   assert.equal(store.view(store.snapshot()).rows.get(name)?.value, value)
+})
+
+const unsupportedId = 'onepassword-service'
+const fixtureAccount = 'op1:' + 'a'.repeat(32)
+const smAccount = 'bws:https://api.bitwarden.com#00000000-0000-0000-0000-000000000001#1234567890abcdef'
+const fixtureItem = 'a'.repeat(26) + '/' + 'b'.repeat(26)
+const fixtureConnectionAad = (doc, entry) => Buffer.from(JSON.stringify([
+  2, 'connection', doc.keyId, entry.provider, entry.account, entry.updatedAt,
+]))
+
+function sealFixtureValue(value, aad, key) {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', key, iv)
+  cipher.setAAD(aad)
+  const text = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()])
+  return { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), text: text.toString('base64') }
+}
+
+function fixtureRowAad(doc, { name, rowId, source, item, field, scope, session, purpose, requestedBy, createdAt, updatedAt, importedAt, owner }) {
+  const origin = doc.sources[source]
+  const parts = [1, doc.keyId, doc.importAttempt, rowId, name, source, origin?.provider, origin?.connection,
+    item, field, scope, session, purpose, requestedBy, createdAt, updatedAt, importedAt]
+  if (owner !== undefined) parts.push(owner)
+  return Buffer.from(JSON.stringify(parts))
+}
+
+function writeFixtureJSON(home, file, value) {
+  fs.writeFileSync(join(home, file), JSON.stringify(value), { mode: 0o600 })
+}
+
+// Write independently of the reader so the fixture also reaches the baseline validators.
+function unsupportedFixture(home, { credentials = true, twoCopies = false, sourceProvider = unsupportedId,
+  connection = fixtureAccount, item = fixtureItem, field = 'password' } = {}) {
+  const key = randomBytes(32)
+  const source = { provider: sourceProvider, connection, updatedAt: 20 }
+  const sourceId = createHash('sha256').update(JSON.stringify({ provider: sourceProvider, connection }), 'utf8').digest('hex')
+  const doc = { version: 1, rev: 1, keyId: randomBytes(16).toString('hex'), keyStore: 'file', sources: { [sourceId]: source }, items: {} }
+  const typedRow = typed('alpha-' + canary(), { name: 'K', owner: 'person', rowId: randomBytes(16).toString('hex') })
+  const copy = typed('copy-' + canary(), { name: 'C', source: sourceId, item, field, owner: 'person',
+    createdAt: 10, updatedAt: 20, importedAt: 10, rowId: randomBytes(16).toString('hex') })
+  const rows = [typedRow, copy]
+  if (twoCopies) rows.push({ ...copy, name: 'SECOND_COPY', value: 'copy-' + canary(), rowId: randomBytes(16).toString('hex') })
+  for (const row of rows) {
+    const { name, value, ...metadata } = row
+    doc.items[name] = { ...metadata, value: sealFixtureValue(value, fixtureRowAad(doc, row), key) }
+  }
+  let record, signout
+  if (credentials) {
+    record = { provider: unsupportedId, account: connection, updatedAt: 1, value: { token: ['ops', 'synthetic', canary()].join('_') } }
+    doc.connections = { [unsupportedId]: { ...record, value: sealFixtureValue(JSON.stringify(record.value), fixtureConnectionAad(doc, record), key) } }
+    signout = { label: connection, expect: null, pending: false }
+    writeFixtureJSON(home, STORE_PENDING, { version: 1, rev: 1, entries: [], signout: { [unsupportedId]: signout } })
+  }
+  fs.writeFileSync(join(home, STORE_KEY), key, { mode: 0o600 })
+  writeFixtureJSON(home, STORE_FILE, doc)
+  return { home, doc, sourceId, typedRow, copy, secondCopy: rows[2], record, signout }
+}
+
+async function runtimeForUnsupportedFixture(t, home, vault = { providers: [unsupportedId] }) {
+  fs.writeFileSync(join(home, 'state.json'), importRoster)
+  const ctx = fakeContext({ services: { secretSources: vault } })
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  const close = () => { rt.dispose(); return ctx.dispose() }
+  t.after(close)
+  await rt.load()
+  await rt.loadSecrets()
+  return { ctx, rt, close }
+}
+
+async function callCopyEndpoint(rt, endpoint, body) {
+  const secret = randomBytes(32).toString('hex')
+  const previous = process.env.AUTOMAGIK_WINDOW_DIGEST
+  let proof
+  try {
+    process.env.AUTOMAGIK_WINDOW_DIGEST = createHash('sha256').update(secret, 'ascii').digest('hex')
+    proof = windowProof(new Request('http://localhost/api/omni-ui', { headers: { 'x-automagik-window': secret } }))
+  } finally {
+    if (previous === undefined) delete process.env.AUTOMAGIK_WINDOW_DIGEST
+    else process.env.AUTOMAGIK_WINDOW_DIGEST = previous
+  }
+  assert.ok(proof, 'the request supplies a verified desktop window')
+  try {
+    return await rt.extended.endpointOf(endpoint).fn({ ...body, store: rt.secretStoreView() }, undefined, proof)
+  } finally { revokeWindowProof(proof) }
+}
+
+function assertFixtureCopy(actual, expected) {
+  assert.ok(actual)
+  const { value, ...metadata } = actual
+  const { value: expectedValue, ...expectedMetadata } = expected
+  assert.deepEqual(metadata, expectedMetadata)
+  assert.equal(value === expectedValue, true, 'the copy retains its saved value')
+}
+
+// The public connection reader deliberately refuses this provider. Authenticate the
+// ciphertext independently to verify what the rewrite actually preserved.
+function assertFixtureConnection(doc, key, expected) {
+  const { value, ...metadata } = doc.connections[unsupportedId]
+  const { value: expectedValue, ...expectedMetadata } = expected
+  assert.deepEqual(metadata, expectedMetadata)
+  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(value.iv, 'base64'))
+  decipher.setAAD(fixtureConnectionAad(doc, metadata))
+  decipher.setAuthTag(Buffer.from(value.tag, 'base64'))
+  const opened = Buffer.concat([decipher.update(Buffer.from(value.text, 'base64')), decipher.final()]).toString('utf8')
+  assert.equal(opened === JSON.stringify(expectedValue), true, 'the sealed credential survives intact')
+}
+
+function assertUnsupportedFixturePreserved(store, base, fixture, key = fs.readFileSync(join(fixture.home, STORE_KEY))) {
+  assert.equal(base.valid, true)
+  assertFixtureCopy(store.view(base).rows.get('C'), fixture.copy)
+  assertFixtureConnection(base.doc, key, fixture.record)
+  const signout = JSON.stringify({ [unsupportedId]: fixture.signout })
+  assert.equal(fs.readFileSync(join(fixture.home, STORE_PENDING), 'utf8').includes('"signout":' + signout), true)
+}
+
+test('T1 reads the typed key, masks the unsupported copy and refuses it even with a grant', async t => {
+  const home = homes(t)
+  const fixture = unsupportedFixture(home)
+  const { ctx, rt } = await runtimeForUnsupportedFixture(t, home)
+  assert.equal(writable(home).snapshot().valid, true)
+  assert.equal(rt.secretValue('K') === fixture.typedRow.value, true)
+  assert.equal(rt.secretValue('C'), undefined)
+  assert.equal(rt.capabilitySecretAvailable('C'), false)
+  assert.deepEqual(rt.secretsView().filter(row => row.name === 'C').map(({ name, unavailable, importedFrom }) => (
+    { name, unavailable, importedFrom }
+  )), [{ name: 'C', unavailable: true, importedFrom: fixture.sourceId }])
+  assert.deepEqual(rt.secretStoreView().sources, [{ id: fixture.sourceId, provider: unsupportedId, updatedAt: 20, count: 1 }])
+  assert.equal(copySourceId(fixture.doc.sources[fixture.sourceId]), fixture.sourceId)
+
+  const agent = await verifiedSecretInput(rt)('first', 'Please use K and C.')
+  const grants = await rt.humanSecretAdmission.grantsFor('first')
+  assert.equal(grants.has('K'), true)
+  assert.equal(grants.has('C'), true)
+  let deliveries = 0
+  ctx.tools.execute = async () => {
+    deliveries++
+    return { results: [{ result: { content: [{ type: 'text', text: 'fixture shell' }] } }] }
+  }
+  const use = rt.teamTools.find(tool => tool.name === 'use_secret')
+  assert.equal(await use.execute({ name: 'K' }, { agent }), 'Use it as $DSH_SECRET_K.')
+  assert.equal(await use.execute({ name: 'K', command: 'echo "$DSH_SECRET_K"' }, { agent }), 'fixture shell')
+  assert.equal(deliveries, 1, 'the typed control reaches shell dispatch')
+  deliveries = 0
+  assert.equal(await use.execute({ name: 'C', command: 'echo "$DSH_SECRET_C"' }, { agent }), 'There is no key named C.')
+  assert.equal(deliveries, 0, 'the unsupported copy never reaches shell dispatch')
+  assert.equal(rt.secretHeldReason('C'), 'C is unavailable. Check Settings › Secrets.')
+  assert.equal(rt.redactSecrets(fixture.copy.value) === '[secret:C]', true)
+})
+
+test('Q-05b an unsupported credential reads as absent without exposing the token', async t => {
+  const home = homes(t)
+  const { record } = unsupportedFixture(home)
+  const store = writable(home)
+  const base = store.snapshot()
+  const [answer] = await Promise.allSettled([store.connection(base, unsupportedId)])
+  assert.equal(inspect(answer, { showHidden: true, depth: null }).includes(record.value.token), false)
+  assert.equal(answer.status, 'fulfilled')
+  assert.equal(answer.value === undefined, true)
+  assert.equal(await store.connection(base, 'bitwarden'), undefined)
+})
+
+test('Q-05b a known credential read skips a damaged unsupported credential', async t => {
+  const home = homes(t)
+  const { doc } = unsupportedFixture(home)
+  const key = fs.readFileSync(join(home, STORE_KEY))
+  const known = { provider: 'bitwarden-secrets', account: smAccount, updatedAt: 1, value: { token: canary(), server: 'us' } }
+  doc.connections[known.provider] = { ...known, value: sealFixtureValue(JSON.stringify(known.value), fixtureConnectionAad(doc, known), key) }
+  doc.connections[unsupportedId].value.tag = ''
+  writeFixtureJSON(home, STORE_FILE, doc)
+  const store = writable(home)
+  const base = store.snapshot()
+  assert.equal(base.valid, true)
+  assert.equal(await store.connection(base, unsupportedId), undefined)
+  const result = await store.connection(base, known.provider)
+  assert.deepEqual(result, known)
+
+  doc.connections.bitwarden = { provider: 'bitwarden', account: 'fixture-account', updatedAt: 1, value: { tag: '' } }
+  writeFixtureJSON(home, STORE_FILE, doc)
+  await assert.rejects(store.connection(store.snapshot(), known.provider), /The encrypted secrets could not be read/)
+})
+
+async function exerciseUnsupportedStoreWrites(t) {
+  const home = homes(t)
+  const fixture = unsupportedFixture(home)
+  const store = writable(home)
+  const { rt, close } = await runtimeForUnsupportedFixture(t, home)
+  const mutate = (endpoint, body) => rt.settingsSecretEndpoint(endpoint, { ...body, store: rt.secretStoreView() })
+  const newValue = canary()
+  try {
+    await mutate('secret-set', { name: 'NEW_KEY', value: newValue })
+    assert.equal(rt.secretValue('NEW_KEY') === newValue, true)
+    assertUnsupportedFixturePreserved(store, store.snapshot(), fixture)
+
+    await mutate('secret-update', { name: 'K', purpose: 'Edited typed key' })
+    assert.equal(store.view(store.snapshot()).rows.get('K').purpose, 'Edited typed key')
+    assertUnsupportedFixturePreserved(store, store.snapshot(), fixture)
+
+    await mutate('secret-delete', { name: 'K' })
+    assert.equal(store.view(store.snapshot()).rows.has('K'), false)
+    assertUnsupportedFixturePreserved(store, store.snapshot(), fixture)
+  } finally { await close() }
+
+  const base = store.snapshot()
+  const restricted = await store.restrict(base, [
+    { kind: 'scope', name: 'NEW_KEY', rowId: base.doc.items.NEW_KEY.rowId, keyId: base.doc.keyId, scope: ['first'] },
+  ])
+  assert.deepEqual(store.view(restricted).rows.get('NEW_KEY').scope, ['first'])
+  assert.equal(restricted.journal.entries.length, 1)
+  assertUnsupportedFixturePreserved(store, restricted, fixture)
+  const reconciled = await store.reconcile(restricted)
+  assert.equal(reconciled.journal.entries.length, 0)
+  assert.deepEqual(store.view(reconciled).rows.get('NEW_KEY').scope, ['first'])
+  assertUnsupportedFixturePreserved(store, reconciled, fixture)
+  return { fixture, newValue }
+}
+
+test('T2 typed Settings writes and restriction reconciliation preserve unsupported entries', async t => {
+  await exerciseUnsupportedStoreWrites(t)
+})
+
+test('T3 a new reader opens unsupported entries preserved by the T2 writes', async t => {
+  const { fixture, newValue } = await exerciseUnsupportedStoreWrites(t)
+  const reader = readOnly(fixture.home)
+  const base = reader.snapshot()
+  assertUnsupportedFixturePreserved(reader, base, fixture)
+  assert.equal(reader.view(base).rows.get('NEW_KEY').value === newValue, true)
+})
+
+test('T4 file-to-keychain promotion reseals unsupported entries and retires the file key', async t => {
+  const home = homes(t)
+  const fixture = unsupportedFixture(home)
+  const { keys, service } = fakeKeys()
+  const writer = createSecretStore(home, { canWrite() {}, service: () => service })
+  const base = writer.snapshot()
+  const promoted = await writer.save(base, writer.view(base).rows, { promote: true })
+  assert.equal(promoted.doc.keyStore, 'keychain')
+  assert.notEqual(promoted.doc.keyId, base.doc.keyId)
+  assert.equal(fs.existsSync(join(home, STORE_KEY)), false)
+  assertUnsupportedFixturePreserved(writer, promoted, fixture, keys.get(promoted.doc.keyId))
+  assert.equal(writer.view(promoted).rows.get('K').value === fixture.typedRow.value, true)
+})
+
+test('T5 published team import recovers its copies without importing provider credentials', async t => {
+  const source = homes(t)
+  const destination = homes(t)
+  const fixture = unsupportedFixture(source)
+  fs.writeFileSync(join(source, 'state.json'), importRoster)
+  const stage = prepareSecretStoreImport(destination, source, importRoster)
+  assert.equal(stage.staged, true)
+  stage.check()
+  const stageDir = join(destination, STORE_IMPORT)
+  const { attempt } = JSON.parse(fs.readFileSync(join(stageDir, 'owner.json'), 'utf8'))
+  publishHostFile(join(destination, 'state.json'), importRoster)
+  stage.published()
+  const importer = writable(destination)
+  const recovered = await importer.maintain(importer.snapshot())
+  assert.equal(recovered.valid, true)
+  assert.equal(recovered.doc.importAttempt, attempt)
+  assert.notEqual(recovered.doc.keyId, fixture.doc.keyId)
+  assert.notDeepEqual(recovered.doc.items.C.value, fixture.doc.items.C.value)
+  assertFixtureCopy(importer.view(recovered).rows.get('C'), fixture.copy)
+  assert.equal(importer.view(recovered).rows.get('K').value === fixture.typedRow.value, true)
+  assert.equal(recovered.doc.connections, undefined)
+  assert.equal(recovered.journal.signout, undefined)
+  assert.equal(fs.existsSync(stageDir), false)
+})
+
+test('T6 removing the unsupported source in Settings preserves the typed key', async t => {
+  const home = homes(t)
+  const fixture = unsupportedFixture(home)
+  const { rt } = await runtimeForUnsupportedFixture(t, home)
+  assert.deepEqual(await callCopyEndpoint(rt, 'secret-import-remove', { sourceId: fixture.sourceId }), { removed: 1 })
+  assert.deepEqual(rt.secretStoreView().sources, [])
+  assert.equal(rt.secretsView().some(row => row.name === 'C'), false)
+  assert.equal(rt.secretValue('K') === fixture.typedRow.value, true)
+  const writer = writable(home)
+  assert.equal(writer.snapshot().valid, true)
+  assertFixtureConnection(writer.snapshot().doc, fs.readFileSync(join(home, STORE_KEY)), fixture.record)
+  assert.deepEqual(writer.snapshot().journal.signout[unsupportedId], fixture.signout)
+})
+
+function assertDamagedCopy(home) {
+  const store = writable(home)
+  const base = store.snapshot()
+  assert.equal(base.valid, true, 'only the copy is damaged')
+  const { rows, unavailable } = store.view(base)
+  assert.deepEqual([...rows.keys()], ['K'])
+  assert.deepEqual([...unavailable], ['C'])
+  return assert.rejects(store.save(base, rows), /The encrypted secrets could not be read/)
+}
+
+test('T7(i) tampered unsupported ciphertext remains damaged', async t => {
+  const home = homes(t)
+  const { doc } = unsupportedFixture(home)
+  doc.items.C.value.tag = ''
+  writeFixtureJSON(home, STORE_FILE, doc)
+  await assertDamagedCopy(home)
+})
+
+test('S1-09 an authenticated array source reference leaves the copy damaged', async t => {
+  const home = homes(t)
+  const { doc, copy, sourceId } = unsupportedFixture(home)
+  const row = { ...copy, source: [sourceId] }
+  const key = fs.readFileSync(join(home, STORE_KEY))
+  doc.items.C.source = row.source
+  doc.items.C.value = sealFixtureValue(row.value, fixtureRowAad(doc, row), key)
+  writeFixtureJSON(home, STORE_FILE, doc)
+  await assertDamagedCopy(home)
+})
+
+test('S1-09 an array digest invalidates the sign-out journal', t => {
+  const home = homes(t)
+  const { signout } = unsupportedFixture(home)
+  const store = readOnly(home)
+  const digest = 'a'.repeat(64)
+  const writeExpect = expect => writeFixtureJSON(home, STORE_PENDING, {
+    version: 1, rev: 1, entries: [], signout: { [unsupportedId]: { ...signout, expect } },
+  })
+  writeExpect(digest)
+  assert.equal(store.snapshot().valid, true)
+  writeExpect([digest])
+  assert.equal(store.snapshot().valid, false)
+})
+
+test('S1-10 a stored source hash must match the provider and connection', t => {
+  const home = homes(t)
+  const { doc, sourceId } = unsupportedFixture(home)
+  const store = readOnly(home)
+  assert.equal(store.snapshot().valid, true)
+  doc.sources[sourceId].connection += '-different'
+  writeFixtureJSON(home, STORE_FILE, doc)
+  assert.equal(store.snapshot().valid, false)
+})
+
+test('T7(i) authentic unsupported rows still require bounded item and field strings', async t => {
+  for (const fields of [{ item: '' }, { item: 1 }, { item: 'a'.repeat(513) }, { field: '' }, { field: null }, { field: 'a'.repeat(513) }]) {
+    const home = homes(t)
+    unsupportedFixture(home, fields)
+    await assertDamagedCopy(home)
+  }
+  const home = homes(t)
+  const { copy } = unsupportedFixture(home, { item: 'a'.repeat(512), field: 'b'.repeat(512) })
+  const store = writable(home)
+  assertFixtureCopy(store.view(store.snapshot()).rows.get('C'), copy)
+})
+
+test('T7(ii) a Secrets Manager copy with a non-GUID item remains damaged', async t => {
+  const home = homes(t)
+  unsupportedFixture(home, { credentials: false, sourceProvider: 'bitwarden-secrets', connection: smAccount, field: 'value' })
+  await assertDamagedCopy(home)
+})
+
+test('T7(iii) invalid provider IDs, including a source with a matching null-provider hash, invalidate the store', t => {
+  for (const provider of ['Bad_Id', '', null]) {
+    const home = homes(t)
+    unsupportedFixture(home, { credentials: false, sourceProvider: provider })
+    assert.equal(writable(home).snapshot().valid, false)
+  }
+  for (const file of [STORE_FILE, STORE_PENDING]) {
+    const home = homes(t)
+    unsupportedFixture(home, { sourceProvider: 'bitwarden-secrets', connection: smAccount, item: randomUUID(), field: 'value' })
+    const doc = JSON.parse(fs.readFileSync(join(home, STORE_FILE), 'utf8'))
+    const journal = JSON.parse(fs.readFileSync(join(home, STORE_PENDING), 'utf8'))
+    if (file === STORE_FILE) {
+      doc.connections = { Bad_Id: { ...doc.connections[unsupportedId], provider: 'Bad_Id' } }
+      delete journal.signout
+    } else {
+      delete doc.connections
+      journal.signout = { Bad_Id: journal.signout[unsupportedId] }
+    }
+    writeFixtureJSON(home, STORE_FILE, doc)
+    writeFixtureJSON(home, STORE_PENDING, journal)
+    assert.equal(writable(home).snapshot().valid, false)
+  }
+})
+
+test('T7(iv) writeConnection still refuses an unsupported provider', async t => {
+  const home = homes(t)
+  const { record } = unsupportedFixture(home)
+  const empty = writable(homes(t))
+  const { provider, ...entry } = record
+  await assert.rejects(empty.writeConnection(empty.snapshot(), provider, entry), /The encrypted secrets could not be read/)
+})
+
+test('T8 frozen reader matches the released Git blob after restoring its three imports', () => {
+  const imports = new Set(['connectors/credential-key.js', 'files.js', 'refusal.js'])
+  const fixture = fs.readFileSync(new URL('./fixtures/secret-store-v3.180.js', import.meta.url), 'utf8')
+  const restored = Buffer.from(fixture.replaceAll(/^import .* from '\.\.\/\.\.\/src\/host\/([^']+)'$/gm, (line, path) => {
+    assert.equal(imports.delete(path), true)
+    return line.replace('../../src/host/', './')
+  }))
+  assert.equal(imports.size, 0)
+  assert.equal(createHash('sha1').update('blob ' + restored.length + '\0').update(restored).digest('hex'),
+    'bb9e25a2c4d3f7468c20c811e01002a94310d2ae')
+})
+
+test('T8(a) the released reader rejects a store holding unsupported entries', t => {
+  const home = homes(t)
+  unsupportedFixture(home)
+  assert.equal(createV3180Store(home, { service: () => undefined }).snapshot().valid, false)
+})
+
+function assertV3180TypedKey({ home, typedRow }) {
+  const old = createV3180Store(home, { service: () => undefined })
+  const base = old.snapshot()
+  assert.equal(base.valid, true)
+  assert.deepEqual(Object.keys(base.doc.sources), [])
+  const { rows, unavailable } = old.view(base)
+  assert.deepEqual([...rows.keys()], ['K'])
+  assert.equal(unavailable.size, 0)
+  assert.equal(rows.get('K').value === typedRow.value, true)
+}
+
+test('T8(b1) source-level removal leaves the remaining typed key readable on v3.180', async t => {
+  const home = homes(t)
+  const fixture = unsupportedFixture(home, { credentials: false })
+  const { rt } = await runtimeForUnsupportedFixture(t, home)
+  assert.deepEqual(await callCopyEndpoint(rt, 'secret-import-remove', { sourceId: fixture.sourceId }), { removed: 1 })
+  assertV3180TypedKey(fixture)
+})
+
+test('T8(b2) deleting the last unsupported copy by its row leaves the typed key readable on v3.180', async t => {
+  const home = homes(t)
+  const fixture = unsupportedFixture(home, { credentials: false })
+  const { rt } = await runtimeForUnsupportedFixture(t, home)
+  assert.equal(await rt.settingsSecretEndpoint('secret-delete', { name: 'C', store: rt.secretStoreView() }), true)
+  assertV3180TypedKey(fixture)
+})
+
+test('S1-05 replay of an interrupted last-copy deletion leaves K readable on v3.180', async t => {
+  const home = homes(t)
+  const fixture = unsupportedFixture(home, { credentials: false })
+  const legacyPath = join(home, 'secrets.json')
+  writeFixtureJSON(home, 'secrets.json', { version: 1, secrets: [{ name: 'C', value: canary(), scope: [] }] })
+  const { rt, close } = await runtimeForUnsupportedFixture(t, home)
+  assert.deepEqual(rt.secretStoreView().conflicts, ['C'])
+
+  const store = readOnly(home)
+  const before = store.snapshot()
+  const rename = fs.renameSync
+  const target = join(home, STORE_FILE)
+  const interrupted = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === target) throw Object.assign(new Error('fixture store replacement interrupted'), { code: 'EIO' })
+    return rename(from, to)
+  })
+  try {
+    await assert.rejects(rt.settingsSecretEndpoint('secret-delete', { name: 'C', store: rt.secretStoreView() }), /Not saved/)
+    const pending = store.snapshot()
+    assert.equal(pending.storeStamp, before.storeStamp)
+    assert.deepEqual(pending.journal.entries.map(({ kind, name, rowId, keyId }) => ({ kind, name, rowId, keyId })), [
+      { kind: 'legacy-delete', name: 'C', rowId: fixture.copy.rowId, keyId: fixture.doc.keyId },
+    ])
+    assert.equal(fs.existsSync(legacyPath), true)
+  } finally {
+    try { await close() } finally { interrupted.mock.restore() }
+  }
+
+  await runtimeForUnsupportedFixture(t, home)
+  for (let attempt = 0; attempt < 100 && store.snapshot().journal.entries.length > 0; attempt++) await delay(10)
+  assert.deepEqual(store.snapshot().journal.entries, [])
+  assert.equal(fs.existsSync(legacyPath), false)
+  assertV3180TypedKey(fixture)
+})
+
+test('S1-06 deleting the last key keeps an unsupported zero-copy source', async t => {
+  const home = homes(t)
+  const { doc } = unsupportedFixture(home, { credentials: false })
+  delete doc.items.C
+  writeFixtureJSON(home, STORE_FILE, doc)
+  const { rt } = await runtimeForUnsupportedFixture(t, home)
+  assert.equal(await rt.settingsSecretEndpoint('secret-delete', { name: 'K', store: rt.secretStoreView() }), true)
+  const after = readOnly(home).snapshot()
+  assert.equal(after.valid, true)
+  assert.equal(after.doc?.keyId, doc.keyId)
+  assert.deepEqual(after.doc.items, {})
+  assert.deepEqual(after.doc.sources, doc.sources)
+  assert.equal(fs.existsSync(join(home, STORE_KEY)), true)
+})
+
+test('S1-06 deleting the last key keeps an unsupported connection', async t => {
+  const home = homes(t)
+  const { doc, signout } = unsupportedFixture(home)
+  delete doc.items.C
+  doc.sources = {}
+  writeFixtureJSON(home, STORE_FILE, doc)
+  const store = writable(home)
+  const before = store.snapshot()
+  const after = await store.remove(before, new Set(['K']))
+  assert.equal(after.valid, true)
+  assert.equal(after.doc?.keyId, doc.keyId)
+  assert.deepEqual(after.doc.items, {})
+  assert.deepEqual(after.doc.connections, doc.connections)
+  assert.deepEqual(after.journal.signout, { [unsupportedId]: signout })
+  assert.equal(after.keyStamp, before.keyStamp)
+})
+
+test('S1-06 startup maintenance keeps an unsupported source until explicit removal', async t => {
+  const home = homes(t)
+  const { doc, sourceId } = unsupportedFixture(home, { credentials: false })
+  doc.items = {}
+  writeFixtureJSON(home, STORE_FILE, doc)
+  const store = writable(home)
+  const before = store.snapshot()
+  const after = await store.maintain(before)
+  assert.equal(after.valid, true)
+  assert.deepEqual(after.doc?.sources, doc.sources)
+  assert.equal(after.storeRev, before.storeRev)
+
+  const { rt } = await runtimeForUnsupportedFixture(t, home)
+  assert.deepEqual(await callCopyEndpoint(rt, 'secret-import-remove', { sourceId }), { removed: 0 })
+  assert.equal(store.snapshot().doc, undefined)
+  assert.equal(fs.existsSync(join(home, STORE_KEY)), false)
+})
+
+test('S1-06 last-key deletion and startup still clear a known-only empty store', async t => {
+  for (const removeLastKey of [true, false]) {
+    const home = homes(t)
+    const { doc } = unsupportedFixture(home, { credentials: false, sourceProvider: 'bitwarden' })
+    delete doc.items.C
+    if (!removeLastKey) delete doc.items.K
+    writeFixtureJSON(home, STORE_FILE, doc)
+    const store = writable(home)
+    const before = store.snapshot()
+    assert.equal(before.valid, true)
+    const after = await (removeLastKey ? store.remove(before, new Set(['K'])) : store.maintain(before))
+    assert.equal(after.valid, true)
+    assert.equal(after.doc, undefined)
+    assert.equal(after.keyStamp, 'missing')
+    assert.match(after.storeId, /^empty:/)
+  }
+})
+
+test('Q-01 deleting one of two unsupported copies keeps the source and the other copy', async t => {
+  const home = homes(t)
+  const fixture = unsupportedFixture(home, { credentials: false, twoCopies: true })
+  const { rt } = await runtimeForUnsupportedFixture(t, home)
+  assert.equal(await rt.settingsSecretEndpoint('secret-delete', { name: 'C', store: rt.secretStoreView() }), true)
+  assert.deepEqual(rt.secretStoreView().sources, [{ id: fixture.sourceId, provider: unsupportedId, updatedAt: 20, count: 1 }])
+  const store = readOnly(home)
+  const { rows } = store.view(store.snapshot())
+  assert.equal(rows.has('C'), false)
+  assertFixtureCopy(rows.get('SECOND_COPY'), fixture.secondCopy)
+})
+
+test('Q-01 deleting the last copy of either known provider keeps its zero-copy source', async t => {
+  for (const [provider, connection, field] of [
+    ['bitwarden', 'fixture-account', 'login.password'], ['bitwarden-secrets', smAccount, 'value'],
+  ]) {
+    const home = homes(t)
+    const { sourceId } = unsupportedFixture(home, { credentials: false, sourceProvider: provider, connection, item: randomUUID(), field })
+    const { rt, close } = await runtimeForUnsupportedFixture(t, home, { providers: [provider] })
+    try {
+      assert.equal(await rt.settingsSecretEndpoint('secret-delete', { name: 'C', store: rt.secretStoreView() }), true)
+      assert.deepEqual(rt.secretStoreView().sources, [{ id: sourceId, provider, updatedAt: 20, count: 0 }])
+    } finally { await close() }
+  }
+})
+
+test('T8(c) the frozen reader opens typed and Secrets Manager data written by the current store', async t => {
+  const home = homes(t)
+  const store = writable(home)
+  const provider = 'bitwarden-secrets'
+  const record = { account: smAccount, value: { token: canary(), server: 'us' }, updatedAt: 1 }
+  const related = await store.writeConnection(store.snapshot(), provider, record)
+  const source = { provider, connection: record.account, updatedAt: 20 }
+  const sourceId = copySourceId(source)
+  const copy = typed(canary(), { name: 'C', source: sourceId, item: randomUUID(), field: 'value',
+    rowId: randomBytes(16).toString('hex'), owner: 'person', importedAt: 20 })
+  const typedRow = typed('alpha-' + canary(), { name: 'K', rowId: randomBytes(16).toString('hex') })
+  await store.save(related, map([typedRow, copy]), { sources: { [sourceId]: source } })
+  const old = createV3180Store(home, { canWrite() {}, service: () => undefined })
+  const base = old.snapshot()
+  assert.equal(base.valid, true)
+  assert.deepEqual([...old.view(base).rows], [['K', typedRow], ['C', copy]])
+  assert.deepEqual(await old.connection(base, provider), { provider, ...record })
+})
+
+test('T9 Settings refuses to update the unsupported source before any provider read', async t => {
+  const home = homes(t)
+  const fixture = unsupportedFixture(home)
+  const account = { identity: fixtureAccount, registration: 1, generation: 1 }
+  let reads = 0
+  const { rt } = await runtimeForUnsupportedFixture(t, home, {
+    providers: [unsupportedId],
+    connectionOf: provider => provider === unsupportedId ? account : undefined,
+    freshProviderRead: () => 1,
+    read() { reads++ },
+  })
+  const path = join(home, STORE_FILE)
+  const before = fs.readFileSync(path)
+  await assert.rejects(callCopyEndpoint(rt, 'secret-import-update', { sourceId: fixture.sourceId, ...account }),
+    /Choose a valid vault item and field/)
+  assert.equal(reads, 0)
+  assert.equal(fs.readFileSync(path).equals(before), true)
+  const store = readOnly(home)
+  assertFixtureCopy(store.view(store.snapshot()).rows.get('C'), fixture.copy)
+})
+
+test('S1-08 Settings typed writes to unsupported copies return the unavailable refusal', async t => {
+  for (const provider of [unsupportedId, 'acme-vault']) {
+    const home = homes(t)
+    const fixture = unsupportedFixture(home, { credentials: false, sourceProvider: provider })
+    const { rt, close } = await runtimeForUnsupportedFixture(t, home)
+    try {
+      await assert.rejects(rt.settingsSecretEndpoint('secret-set', { name: 'C', value: canary(), store: rt.secretStoreView() }),
+        { code: 'bot/refused', message: 'C is unavailable. Check Settings › Secrets.' })
+      const store = readOnly(home)
+      assertFixtureCopy(store.view(store.snapshot()).rows.get('C'), fixture.copy)
+    } finally { await close() }
+  }
 })
