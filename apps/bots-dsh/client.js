@@ -26446,7 +26446,7 @@ function toolActivity(name, arg, findBot3, self) {
       return null;
     case "use_secret":
     case "mcp__dsh__use_secret":
-      return arg("command")?.trim() ? { label: t("Running shell commands"), state: "running" } : null;
+      return arg("command")?.trim() ? toolActivity("bash", arg, findBot3, self) : null;
     case "ask_user_question":
       return { label: t("Waiting for your answer"), state: "alert" };
     case "group_relay":
@@ -26725,7 +26725,7 @@ function useShownCards(actions, sessionId, callIds) {
     return () => actions.noteCards(sessionId, ids, -1);
   }, [sessionId, key]);
 }
-function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot: findBot3, heldCards, hooks, renderSlot, useDisclosure }, fallback) {
+function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot: findBot3, heldCards, hooks }, fallback) {
   const tool = toolName(call2);
   const done = call2.kind === "tool-result";
   const { text: arg, value: argValue } = toolArgs(call2);
@@ -26829,20 +26829,6 @@ function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSess
       return agentImage(call2) ? (0, import_react50.createElement)(ImageCell, { bot: self, callId: call2.callId, prompt: agentPromptOf(argValue("input")), done, content: done ? contentText(call2.content) : "", isError: call2.isError, onAsk: askHere }) : (0, import_react50.createElement)(CellEmpty);
     case "request_secret":
       return (0, import_react50.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
-    case "use_secret":
-    case "mcp__dsh__use_secret": {
-      const command = arg("command");
-      if (!command?.trim() || !renderSlot) return (0, import_react50.createElement)(CellEmpty);
-      const argsRaw = JSON.stringify({ command, description: command });
-      const block = done ? { ...call2, name: "bash", call: { ...call2.call, name: "bash", argsRaw } } : { ...call2, name: "bash", argsRaw };
-      return renderSlot("tool.call.toolview", {
-        callId: call2.callId,
-        toolName: "bash",
-        block,
-        useDisclosure,
-        phase: done ? "result" : call2.phase === "preparing" ? "preparing" : "start"
-      }, { entryKey: "bash", fallback: (0, import_react50.createElement)(CellEmpty) });
-    }
     case "request_connector":
       return (0, import_react50.createElement)(ConnectorToolCell, { sessionId, callId: call2.callId, done, content: call2.content, roster, actions, heldCards });
     case "mail_send":
@@ -26885,7 +26871,7 @@ function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSess
   }
 }
 var GUARD_WHYS = /* @__PURE__ */ new Set(["guard", "guard-request", "guard-launch", "limit"]);
-function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions, renderSlot, useDisclosure, orderedDispatch = false, activityDispatch = false }) {
+function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions, orderedDispatch = false, activityDispatch = false }) {
   const roster = useRoster((value) => value);
   const heldCards = useHeldCards?.((state2) => state2[sessionId]);
   const root = node.data.root;
@@ -26910,19 +26896,7 @@ function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus
   useLiveNote(actions, sessionId, `tool:${root.callId ?? node.key}`, note);
   useShownCards(actions, sessionId, atThisNode.filter((call2) => !guardOnly(call2) && (CARDS.has(toolName(call2)) || isComputerCall(toolName(call2)) || toolCards.asks(toolName(call2))) && call2.callId).map((call2) => call2.callId));
   if (atThisNode.length === 0) return (0, import_react50.createElement)(CellEmpty);
-  const env = {
-    sessionId,
-    roster,
-    actions,
-    useUi,
-    useWork,
-    useSessionStatus,
-    findBot: findBot3,
-    heldCards,
-    renderSlot,
-    useDisclosure,
-    hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer }
-  };
+  const env = { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot: findBot3, heldCards, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
   return (0, import_react50.createElement)(import_react50.Fragment, null, atThisNode.map((call2, index) => {
     const stop3 = stops.get(call2.callId);
     if (guardOnly(call2)) return (0, import_react50.createElement)("div", { key: call2.callId ?? index, className: "bt-event bt-event-error", role: "status", title: stop3.why }, stop3.line);
@@ -26934,8 +26908,9 @@ function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessionStatus
       );
     }
     const name = toolName(call2);
-    const allowFallback = !hidden && !roster.roomsById[sessionId] && call2.phase !== "preparing" && !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop3 && name !== "use_secret" && name !== "mcp__dsh__use_secret";
-    const activity = allowFallback ? toolActivityOf({ name, arguments: call2.argsRaw ?? call2.call?.argsRaw }) : void 0;
+    const keyed = name === "use_secret" || name === "mcp__dsh__use_secret";
+    const allowFallback = !hidden && !roster.roomsById[sessionId] && call2.phase !== "preparing" && !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop3 && !(keyed && !toolArgs(call2).text("command")?.trim());
+    const activity = allowFallback ? toolActivityOf({ name: keyed ? "bash" : name, arguments: call2.argsRaw ?? call2.call?.argsRaw }) : void 0;
     const fallback = activity && (0, import_react50.createElement)(ToolActivityRow, activity);
     const card = renderCall(call2, env, fallback);
     const content = fallback && (!card || card.type === CellEmpty) ? fallback : card ?? (0, import_react50.createElement)(CellEmpty);
@@ -53090,20 +53065,8 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => shadow("conversation.chat.node", { key: SKILL_ACTIVITY, priority: BOT_PRIORITY, locale: "chat", inject: face }, SkillActivityCell),
     () => shadow("conversation.chat.node", { key: "turn-trigger", priority: BOT_PRIORITY, locale: "chat", inject: openingFace }, TriggerCell),
     () => registerToolActivity(ctx),
-    () => shadow("conversation.chat.node", {
-      key: TOOL_ACTIVITY,
-      priority: BOT_PRIORITY,
-      locale: "chat",
-      inject: face,
-      children: { "tool.call.toolview": { kind: "keyed", scope: "session" } }
-    }, ToolActivityCell),
-    () => shadow("conversation.chat.node", {
-      key: "tool-call",
-      priority: BOT_PRIORITY,
-      locale: "chat",
-      inject: face,
-      children: { "tool.call.toolview": { kind: "keyed", scope: "session" } }
-    }, OrderedToolCell),
+    () => shadow("conversation.chat.node", { key: TOOL_ACTIVITY, priority: BOT_PRIORITY, locale: "chat", inject: face }, ToolActivityCell),
+    () => shadow("conversation.chat.node", { key: "tool-call", priority: BOT_PRIORITY, locale: "chat", inject: face }, OrderedToolCell),
     () => simpleOnly(() => shadow("conversation.chat.node", { key: "turn-process", priority: BOT_PRIORITY, locale: "chat", inject: openingFace }, RoomTurnProcess)),
     // A failed turn shows what the user can do about it instead of the provider's raw text.
     () => shadow("conversation.chat.node", { key: "turn-error", priority: BOT_PRIORITY, locale: "chat", inject: openingFace }, FailureCell),

@@ -242,41 +242,56 @@ const show = (root, options) => {
 }
 const shown = (root, options) => text(show(root, options))
 
-test('use_secret draws only the existing shell view with the original command and masked result', () => {
+test('both use_secret names match bash rows and live notes when they have a command', () => {
   const command = 'printf "%s" "$DSH_SECRET_DEMO_TOKEN"'
   const masked = '[secret:DEMO_TOKEN]'
+  const value = 'fixture-key-value'
   const originalArgs = { name: 'DEMO_TOKEN', command }
-  function renderSlot(slot, owner, { entryKey }) {
-    assert.equal(slot, 'tool.call.toolview')
-    assert.equal(entryKey, 'bash')
-    assert.equal(owner.toolName, 'bash')
-    const block = owner.phase === 'result' ? owner.block.call : owner.block
-    assert.equal(block.name, 'bash')
-    assert.equal(JSON.parse(block.argsRaw).command, command)
-    return h('div', {}, JSON.parse(block.argsRaw).command, ...(owner.block.content?.map(part => part.text) ?? []))
-  }
-  for (const tool of ['use_secret', 'mcp__dsh__use_secret']) {
-    const running = call(tool, 'key-call', { args: originalArgs, running: true })
-    const done = call(tool, 'key-call', { args: originalArgs, content: masked })
-    const draw = root => text(expand(ToolCell({ ...props(root), renderSlot })))
-    assert.equal(draw(running), command)
-    assert.equal(draw(done), command + masked)
-    assert.equal(draw(program([done])), command + masked)
-    for (const args of [{ name: 'DEMO_TOKEN' }, { name: 'DEMO_TOKEN', command: ' ' }]) {
-      assert.equal(draw(call(tool, 'commandless', { args, content: 'Use it as $DSH_SECRET_DEMO_TOKEN.' })), '')
-    }
+  const content = `${masked}\n${value}`
 
-    // Committed calls pass through the activity event projection, including on reload.
-    let definition
-    registerToolActivity({ uiConversation: { events: { register: spec => { definition = spec } } } })
-    const location = { turn: { turn: 1 } }
-    const start = { location, event: { type: 'tool/call', seq: 2, data: { callId: running.callId, name: tool, arguments: originalArgs, turn: 1 } } }
-    const state = definition.start({}, start)
-    const result = { location, event: { type: 'tool/result', data: { message: { content: done.content } } } }
-    const projected = definition.buildViewNode({ key: 'committed', id: running.callId, start, state: definition.update({ state }, result) })
-    assert.equal(text(expand(ToolActivityCell({ ...props(done), node: projected, renderSlot }))), command + masked)
+  let definition
+  registerToolActivity({ uiConversation: { events: { register: spec => { definition = spec } } } })
+  const location = { turn: { turn: 1 } }
+  // Replay the same committed call and result events that build the transcript on reload.
+  const drawProjected = root => {
+    const { callId, name } = root
+    const args = JSON.parse(root.argsRaw ?? root.call.argsRaw)
+    const start = { location, event: { type: 'tool/call', seq: 2, data: { callId, name, arguments: args, turn: 1 } } }
+    let state = definition.start({}, start)
+    if (root.kind === 'tool-result') {
+      state = definition.update({ state }, { location, event: { type: 'tool/result', data: { message: { content: root.content } } } })
+    }
+    const node = definition.buildViewNode({ key: 'committed', id: callId, start, state })
+    const out = expand(ToolActivityCell({ ...props(root), node }))
+    effects = []
+    return out
   }
-  effects = []
+
+  const bashNotes = notes(call('bash', 'key-call', { args: originalArgs, running: true }))
+  assert.deepEqual(bashNotes[0].entry, { label: 'Running shell commands', state: 'working' })
+  for (const tool of ['use_secret', 'mcp__dsh__use_secret']) {
+    assert.deepEqual(notes(call(tool, 'key-call', { args: originalArgs, running: true })), bashNotes)
+    for (const running of [true, false]) {
+      const options = { args: originalArgs, content, running }
+      const keyed = call(tool, 'key-call', options)
+      const bash = call('bash', 'key-call', options)
+      for (const [out, expected] of [
+        [show(keyed), show(bash)],
+        [show(program([keyed], { running })), show(program([bash], { running }))],
+        [drawProjected(keyed), drawProjected(bash)],
+      ]) {
+        assert.equal(text(expected), 'Tool: bash')
+        assert.deepEqual(out, expected)
+        const rendered = JSON.stringify(out)
+        for (const hidden of ['$DSH_SECRET_DEMO_TOKEN', masked, value]) assert.ok(!rendered.includes(hidden))
+      }
+      for (const args of [{ name: 'DEMO_TOKEN' }, { name: 'DEMO_TOKEN', command: ' ' }]) {
+        const commandless = call(tool, 'commandless', { args, content, running })
+        assert.equal(shown(commandless), '')
+        assert.equal(text(drawProjected(commandless)), '')
+      }
+    }
+  }
 })
 
 // One finished call of every kind ToolCell draws, and what it shows.

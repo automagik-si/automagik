@@ -1520,10 +1520,8 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => shadow('conversation.chat.node', { key: SKILL_ACTIVITY, priority: BOT_PRIORITY, locale: 'chat', inject: face }, SkillActivityCell),
     () => shadow('conversation.chat.node', { key: 'turn-trigger', priority: BOT_PRIORITY, locale: 'chat', inject: openingFace }, TriggerCell),
     () => registerToolActivity(ctx),
-    () => shadow('conversation.chat.node', { key: TOOL_ACTIVITY, priority: BOT_PRIORITY, locale: 'chat', inject: face,
-      children: { 'tool.call.toolview': { kind: 'keyed', scope: 'session' } } }, ToolActivityCell),
-    () => shadow('conversation.chat.node', { key: 'tool-call', priority: BOT_PRIORITY, locale: 'chat', inject: face,
-      children: { 'tool.call.toolview': { kind: 'keyed', scope: 'session' } } }, OrderedToolCell),
+    () => shadow('conversation.chat.node', { key: TOOL_ACTIVITY, priority: BOT_PRIORITY, locale: 'chat', inject: face }, ToolActivityCell),
+    () => shadow('conversation.chat.node', { key: 'tool-call', priority: BOT_PRIORITY, locale: 'chat', inject: face }, OrderedToolCell),
     () => simpleOnly(() => shadow('conversation.chat.node', { key: 'turn-process', priority: BOT_PRIORITY, locale: 'chat', inject: openingFace }, RoomTurnProcess)),
     // A failed turn shows what the user can do about it instead of the provider's raw text.
     () => shadow('conversation.chat.node', { key: 'turn-error', priority: BOT_PRIORITY, locale: 'chat', inject: openingFace }, FailureCell),
