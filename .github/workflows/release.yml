@@ -1155,10 +1155,20 @@ jobs:
           if ! git diff --quiet -- marketplace/automagik.json; then
             git commit -qm "chore(release): list v${VERSION} in the market index" -- marketplace/automagik.json
             # A cut that landed meanwhile moved dev: list on top of it.
+            pushed=false
             for attempt in 1 2 3; do
-              git push -q origin HEAD:refs/heads/dev && break
-              git pull -q --rebase origin dev
+              if git push -q origin HEAD:refs/heads/dev; then
+                pushed=true
+                break
+              fi
+              if (( attempt < 3 )); then
+                git pull -q --rebase origin dev
+              fi
             done
+            if [[ "${pushed}" != true ]]; then
+              echo "::error::could not push marketplace/automagik.json to dev after 3 attempts"
+              exit 1
+            fi
           fi
 
       - name: main moves to the release

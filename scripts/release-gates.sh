@@ -14,6 +14,8 @@
 #   scripts/release-gates.sh meter-key       METER_LANE_KEY is a key meter-keys.json lists
 #   scripts/release-gates.sh pocket          Pocket's unit tests and lint
 #   scripts/release-gates.sh pocket-key      Pocket's two signing secrets are present
+#   scripts/release-gates.sh plugin <app>    one shipped plugin's client check, lint and test suite
+#   scripts/release-gates.sh desktop         the desktop app's tests and sharp wasm smoke check
 #   scripts/release-gates.sh addons <dir>    the add-ons the lane carries, into <dir>
 #   scripts/release-gates.sh lane [<file>]   the "Which lane" decision: key=value into <file>
 #                                            (default: $GITHUB_OUTPUT), the human line to stdout
@@ -273,6 +275,29 @@ gate_addons() {
   bun scripts/lane.ts pack-addons "${1:-release}"
 }
 
+# One shipped plugin's client check, lint and test suite.
+gate_plugin() {
+  local app="${1:?the plugin name}"
+  (
+    cd "apps/${app}"
+    bun install --frozen-lockfile
+    [ -n "${DSH_HARNESS:-}" ] || [ -d dev/harness/node_modules ] || bun run harness
+    [ ! -f scripts/build-client.mjs ] || node scripts/build-client.mjs --check
+    bun run lint
+    bun run test
+  )
+}
+
+# The desktop app's main-process tests and minimal Electron sharp wasm smoke check.
+gate_desktop() {
+  (
+    cd apps/desktop
+    npm ci --no-fund --no-audit
+    npm test
+    node scripts/smoke-sharp.mjs --fixture
+  )
+}
+
 # Every gate the lane needs, in the order release.yml ran its steps. A gate's failure ends the run
 # with its own message, exactly as its step did; a retry's `all` is the same set of commands, not a
 # shortened one.
@@ -317,11 +342,13 @@ case "${1:-}" in
   meter-key) gate_meter_key ;;
   pocket) gate_pocket ;;
   pocket-key) gate_pocket_key ;;
+  plugin) gate_plugin "${2:-}" ;;
+  desktop) gate_desktop ;;
   addons) gate_addons "${2:-release}" ;;
   lane) lane "${2:-}" ;;
   all) all "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
   *)
-    echo "usage: scripts/release-gates.sh base|herdr|herdr-static|herdr-imports|herdr-app|herdr-key|am|am-key|meter|meter-key|pocket|pocket-key|addons|lane|all ..." >&2
+    echo "usage: scripts/release-gates.sh base|herdr|herdr-static|herdr-imports|herdr-app|herdr-key|am|am-key|meter|meter-key|pocket|pocket-key|plugin|desktop|addons|lane|all ..." >&2
     exit 2
     ;;
 esac

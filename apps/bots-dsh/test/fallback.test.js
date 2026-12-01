@@ -211,3 +211,153 @@ test('native gateway failure codes retain fallback wake and route restoration', 
     assert.equal(h.selected.length, 2)
   }
 })
+
+test('start_task sessions (state.tasks) receive fallback selection, notice, and route restoration', async () => {
+  const hooks = new Map()
+  const warnings = []
+  const selected = []
+  const followed = []
+  let current = { ...OPENAI }
+  install({
+    ctx: { on: (name, listener, options) => hooks.set(name, { listener, options }) },
+    config: {},
+    state: { tasks: { 'task-1': { from: 'b1', status: 'working' } } },
+    isBotSession: () => false,
+    selfOf: () => undefined,
+    botOf: id => (id === 'b1' ? { id: 'b1', name: 'Worker', model: 'openai/gpt-5.4-mini' } : undefined),
+    defaultModel: async () => 'deepseek-official/deepseek-flash',
+    warn: (...args) => warnings.push(args),
+  })
+  const agent = {
+    id: 'task-1',
+    model: {
+      current: () => current,
+      select: (selection) => { selected.push(selection); current = selection },
+    },
+    followup: (message) => followed.push(message),
+    session: { id: 'task-1', requestHeader: () => ({ config: OPENAI }), append: () => {} },
+  }
+  await hooks.get('agent/request-error').listener(
+    { agent, turn: 3, step: 1, failure: { code: 'RATE_LIMIT', message: 'rate limited' }, signal: { aborted: false } },
+    async () => undefined,
+  )
+  assert.deepEqual(selected, [DEEPSEEK])
+  assert.equal(followed.length, 1)
+  assert.match(followed[0].content[0].text, /model fallback: openai\/gpt-5\.4-mini failed/)
+  hooks.get('session/event').listener(agent.session, { type: 'turn/end', data: { turn: 3, reason: { kind: 'error' } } })
+  assert.deepEqual(selected, [DEEPSEEK])
+  hooks.get('session/event').listener(agent.session, { type: 'turn/end', data: { turn: 4, reason: { kind: 'stop' } } })
+  assert.deepEqual(selected, [DEEPSEEK, OPENAI])
+})
+
+test('failed task stays working while fallback is pending, completes done on fallback success, and fails if fallback cannot wake or exhausts', async () => {
+  const { install: installAgents } = await import('../src/host/agents.js')
+  const listeners = new Map()
+  const delivered = []
+  const on = (name, fn) => {
+    const list = listeners.get(name) ?? []
+    list.push(fn)
+    listeners.set(name, list)
+  }
+  const emitEvent = (session, event) => {
+    for (const fn of listeners.get('session/event') ?? []) fn(session, event)
+  }
+  const emitRequestError = async (payload) => {
+    let result
+    for (const fn of listeners.get('agent/request-error') ?? []) {
+      result = await fn(payload, async () => result)
+    }
+    return result
+  }
+  const rt = {
+    ctx: { on, effect: () => {}, get: () => undefined, tools: { register: () => () => {} } },
+    config: {},
+    state: {
+      tasks: {
+        'task-ok': { from: 'b1', title: 'Task OK', status: 'working' },
+        'task-exhaust': { from: 'b1', title: 'Task Exhaust', status: 'working' },
+        'task-unwake': { from: 'b1', title: 'Task Unwake', status: 'working' },
+      },
+    },
+    teamTools: [],
+    isBotSession: () => false,
+    selfOf: () => undefined,
+    botOf: id => (id === 'b1' ? { id: 'b1', name: 'Worker', model: 'openai/gpt-5.4-mini' } : undefined),
+    chatOf: id => id,
+    roomOf: () => undefined,
+    defaultModel: async () => 'deepseek-official/deepseek-flash',
+    save: async () => true,
+    deliver: async (msg) => { delivered.push(msg) },
+    warn: () => {},
+  }
+  // Register agents.js before fallback.js to verify listener-order independence too.
+  installAgents(rt)
+  install(rt)
+
+  // Case 1: turn 1 fails, fallback wakes after turn/end, turn 2 succeeds -> task ends 'done' with fallback reply.
+  let idleResolve
+  const followed = []
+  let current = { ...OPENAI }
+  const agentOk = {
+    id: 'task-ok',
+    model: { current: () => current, select: sel => { current = sel } },
+    whenIdle: () => new Promise(resolve => { idleResolve = resolve }),
+    followup: msg => followed.push(msg),
+    session: { id: 'task-ok', requestHeader: () => ({ config: current }), append: () => {} },
+  }
+  await emitRequestError({ agent: agentOk, turn: 1, step: 1, failure: { code: 'RATE_LIMIT', message: 'rate limited' }, signal: { aborted: false } })
+  emitEvent(agentOk.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'RATE_LIMIT', message: 'rate limited' } } } })
+  assert.equal(rt.state.tasks['task-ok'].status, 'working', 'task must remain working while fallback is pending')
+  assert.equal(delivered.length, 0, 'must not report failure before fallback runs')
+
+  idleResolve()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(followed.length, 1, 'fallback notice sent once idle')
+
+  emitEvent(agentOk.session, { type: 'turn/start', data: { turn: 2 } })
+  emitEvent(agentOk.session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Recovered via fallback' }] } } })
+  emitEvent(agentOk.session, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+  assert.equal(rt.state.tasks['task-ok'].status, 'done')
+  assert.equal(rt.state.tasks['task-ok'].summary, 'Recovered via fallback')
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].text, 'Recovered via fallback')
+
+  // Case 2: fallback runs turn 2 and ALSO fails (exhausts) -> task ends 'failed'.
+  let current2 = { ...OPENAI }
+  let idleResolve2
+  const agentExhaust = {
+    id: 'task-exhaust',
+    model: { current: () => current2, select: sel => { current2 = sel } },
+    whenIdle: () => new Promise(resolve => { idleResolve2 = resolve }),
+    followup: () => {},
+    session: { id: 'task-exhaust', requestHeader: () => ({ config: current2 }), append: () => {} },
+  }
+  await emitRequestError({ agent: agentExhaust, turn: 1, step: 1, failure: { code: 'SERVER', message: 'primary down' }, signal: { aborted: false } })
+  emitEvent(agentExhaust.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'SERVER', message: 'primary down' } } } })
+  assert.equal(rt.state.tasks['task-exhaust'].status, 'working')
+  idleResolve2()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  emitEvent(agentExhaust.session, { type: 'turn/start', data: { turn: 2 } })
+  await emitRequestError({ agent: agentExhaust, turn: 2, step: 1, failure: { code: 'SERVER', message: 'fallback down' }, signal: { aborted: false } })
+  emitEvent(agentExhaust.session, { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', error: { code: 'SERVER', message: 'fallback down' } } } })
+  assert.equal(rt.state.tasks['task-exhaust'].status, 'failed')
+  assert.equal(delivered.at(-1).text, 'It failed: fallback down')
+
+  // Case 3: fallback cannot wake (whenIdle rejects) -> deferred turn 1 failure is finalized.
+  let current3 = { ...OPENAI }
+  let idleReject3
+  const agentUnwake = {
+    id: 'task-unwake',
+    model: { current: () => current3, select: sel => { current3 = sel } },
+    whenIdle: () => new Promise((_resolve, reject) => { idleReject3 = reject }),
+    followup: () => {},
+    session: { id: 'task-unwake', requestHeader: () => ({ config: current3 }), append: () => {} },
+  }
+  await emitRequestError({ agent: agentUnwake, turn: 1, step: 1, failure: { code: 'SERVER', message: 'first fail' }, signal: { aborted: false } })
+  emitEvent(agentUnwake.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'SERVER', message: 'first fail' } } } })
+  assert.equal(rt.state.tasks['task-unwake'].status, 'working')
+  idleReject3(new Error('agent gone'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(rt.state.tasks['task-unwake'].status, 'failed')
+  assert.equal(delivered.at(-1).text, 'It failed: first fail')
+})

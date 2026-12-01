@@ -2736,14 +2736,13 @@ export function install(rt) {
     const selected = await selectRoute(bot, freshId, picked, name, { record: false })
     // The fresh part never takes a time-boxed Auto level the pick ended.
     await job.autoCleared
-    await rt.applyPermission(bot, freshId, room)
-      .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
     try {
+      await rt.applyPermission(bot, freshId, room)
       if (!selected) throw new Error(`${job.target} was not selected on the fresh part`)
       await rt.assertNotOffCli?.(bot, freshId, undefined, { owner: room === undefined ? { bot } : { bot, room }, unselected: false })
     } catch (error) {
       rt.warn('ds-bot: no fresh part for the agent switch of %s: %s', name, error?.message ?? error)
-      await abandon('selection failed')
+      await abandon(error?.code === 'bot/refused' || error?.levelNotSet ? 'permission failed' : 'selection failed')
       return
     }
     // The Bot, its chat or its group conversation may have changed during the awaits above.
@@ -3079,17 +3078,17 @@ export function install(rt) {
       keptRoutes.set(freshId, job.keepRoute.ref)
       if (keptRoutes.size > 500) keptRoutes.delete(keptRoutes.keys().next().value)
     }
-    if (bot !== undefined) await rt.applyPermission(bot, freshId, room)
-      .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
     // At Full access with the Bot's coding CLI model not served, or not selected just above,
     // the fresh part would answer on another provider's model: it is not kept, as one whose
     // Bot is gone is not (below). The fresh Session is not the Bot's yet, so its level is read
     // from the Bot or the group it is for, the one just applied to it. The threshold move
     // has an already selected destination (`target`).
     try {
+      if (bot !== undefined) await rt.applyPermission(bot, freshId, room)
       if (noCommands && !selected) throw noBotRunner()
       if (bot !== undefined) await rt.assertNotOffCli?.(bot, freshId, undefined, { owner: { bot, room }, unselected: !selected && job.target === undefined })
     } catch (error) {
+      keptRoutes.delete(freshId)
       rt.warn('ds-bot: no fresh part for %s: %s', name, error?.message ?? error)
       await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
         .catch(failure => rt.warn('ds-bot: unused fresh part of %s not archived: %s', name, failure))
@@ -4721,6 +4720,21 @@ export function install(rt) {
       // the part leaves the archive before it becomes current.
       rt.assertShellChoice?.(partId, botId)
       await ctx.workspaceRegistry.unarchiveSession(partId)
+      const room = undefined
+      try {
+        // Re-apply if a concurrent setPermission changed bot.permission while awaiting resolveAgent,
+        // so the reopened part always holds the Bot's latest saved level before becoming current.
+        let applied
+        do {
+          applied = bot.permission
+          await rt.applyPermission(bot, partId, room)
+        } while (bot.permission !== applied)
+      } catch (error) {
+        rt.warn('ds-bot: permission for %s not applied on %s: %s', bot.name, partId, error)
+        await ctx.workspaceRegistry.archiveSession(partId, { stopActivity: true })
+          .catch(failure => rt.warn('omni-ui: reopened part %s not archived: %s', partId, failure))
+        throw error
+      }
       segments.splice(at, 1)
       segments.splice(at, 0, { sessionId: current, endedAt: Date.now() })
       bot.sessionId = partId
@@ -4733,8 +4747,6 @@ export function install(rt) {
       // the restart pass (handOnHeld) finishes a move that fails here.
       state.switching[current] = { botId }
       await rt.applyModel(bot, { force: true }).catch(error => rt.warn('omni-ui: model for %s not applied: %s', bot.name, error))
-      const room = undefined
-      await rt.applyPermission(bot, partId, room).catch(() => {})
       await rt.save()
       // The stop that archiving runs removes the tasks still on the part, so they move first.
       try {

@@ -99,3 +99,63 @@ test('a lane that could not be read is a failed check when nothing else was foun
   // A publisher none of whose plugins is installed has nothing to miss (Genie's lane, without Genie).
   assert.match(sets[0], /if \(Object\.keys\(installedVersions\(laneProfile, publisher\.plugins\)\)\.length > 0\) laneFailed = true/)
 })
+
+test('checkForUpdates surfaces "Could not check for updates" instead of "is up to date" when checkLane throws (F15)', async () => {
+  const source = (from, until) => {
+    const start = main.indexOf(from)
+    const end = main.indexOf(until, start)
+    assert.ok(start >= 0 && end > start, `missing slice ${from}..${until}`)
+    return main.slice(start, end)
+  }
+  const dialogs = []
+  const publisher = { publisher: 'automagik', plugins: ['@automagik/bots-dsh'] }
+  const context = vm.createContext({
+    PRODUCT: 'Automagik',
+    app: { isPackaged: true, getVersion: () => '3.22.0' },
+    window: {},
+    updates: { check: async () => ({ result: 'latest', retrying: false }) },
+    checking: false,
+    checkFailed: false,
+    laneProfile: '/fake/profile',
+    laneDsh: '0.2.3',
+    laneTrial: null,
+    laneApplying: null,
+    laneReady: null,
+    laneWaiting: null,
+    laneFailed: false,
+    laneFetching: null,
+    PUBLISHERS: [publisher],
+    laneDecisions: new Map([[publisher.publisher, { reason: 'not-checked', plugins: [] }]]),
+    home: '/fake/home',
+    installedVersions: () => ({ '@automagik/bots-dsh': '3.22.0' }),
+    laneMemory: () => ({}),
+    checkLane: async () => { throw new Error('fetch or signature verification failed') },
+    stagedVersion: () => null,
+    stageLane: async () => {},
+    changesOf: () => [],
+    readStaged() {},
+    laneLog() {},
+    publishUpdate() {},
+    readAutoApply: () => false,
+    settingsFileOf: () => '/fake/settings',
+    runningVersion: () => '3.22.0',
+    changeText: () => '',
+    applyLaneNow: async () => {},
+    laneMissedOf,
+    dialog: {
+      showMessageBox: async (_win, options) => {
+        dialogs.push(options)
+        return { response: 1 }
+      },
+    },
+  })
+  vm.runInContext(`${source('let looking = null', '// Start again into the staged plugins:')}
+    ${source('async function checkForUpdates(', '// The title bar\'s menu')}`, context)
+  await context.checkForUpdates()
+  assert.equal(context.laneFailed, true)
+  assert.equal(context.checkFailed, true)
+  assert.equal(dialogs.length, 1)
+  assert.equal(dialogs[0].type, 'warning')
+  assert.equal(dialogs[0].message, 'Could not check for updates')
+  assert.doesNotMatch(dialogs[0].message, /is up to date/)
+})

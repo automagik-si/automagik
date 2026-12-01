@@ -830,6 +830,7 @@ export function install(rt) {
   // A deleted group chat's memory moves to the archive, whole. Called before the
   // group's Sessions leave the state, whose snapshots go with them.
   function archiveGroupMemory(room) {
+    if (rt.readOnly() !== undefined) return Promise.resolve()
     for (const sessionId of [rt.sessionOfRoom(room), ...(room.parts ?? []).map(segment => segment.sessionId), ...Object.values(room.sessions ?? {}), ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId)].filter(Boolean)) renewMemory(sessionId)
     summaries.delete(room.id)
     summaryFailures.delete(room.id)
@@ -1750,19 +1751,31 @@ export function install(rt) {
         record(mine, own.provider, error, true)
       }
     }
-    const background = await rt.memoryBackground(sessionId)
-    const fallback = splitRef(background.ref)
-    if (fallback !== undefined && !failures.some(failure => failure.ref === background.ref)) {
-      try { return await native(fallback, 'background') } catch (error) {
-        record(background.ref, fallback.provider, error)
+    let background = { ref: undefined, retryAt: undefined }
+    const allowFallback = config.fallback !== false || !eligible
+    const configuredRef = allowFallback && typeof config.fallbackModel === 'string' && config.fallbackModel !== '' ? config.fallbackModel : undefined
+    const configured = configuredRef !== undefined && rt.answersAside?.(configuredRef) !== false ? splitRef(configuredRef) : undefined
+    if (allowFallback) {
+      if (configured !== undefined && !rt.quotaHeld(configured.provider) && !failures.some(failure => failure.ref === configuredRef)) {
+        try { return await native(configured, 'fallback') } catch (error) {
+          record(configuredRef, configured.provider, error)
+        }
+      }
+      background = await rt.memoryBackground(sessionId)
+      const fallback = splitRef(background.ref)
+      if (fallback !== undefined && !failures.some(failure => failure.ref === background.ref)) {
+        try { return await native(fallback, 'background') } catch (error) {
+          record(background.ref, fallback.provider, error)
+        }
       }
     }
-    const next = failures.length ? await rt.memoryBackground(sessionId) : background
+    const next = allowFallback && failures.length ? await rt.memoryBackground(sessionId) : background
     const ownHold = eligible ? rt.quotaUntil(own.provider) : undefined
+    const configuredHold = configured !== undefined ? rt.quotaUntil(configured.provider) : undefined
     // A supported ACP route can still refuse admission for this account or executable.
     const ownMayRun = ownAdmitted && !ownHold
     // The review can retry when either eligible route comes back, after its holder delay.
-    const holds = [ownHold, next.retryAt].filter(Boolean)
+    const holds = [ownHold, configuredHold, next.retryAt].filter(Boolean)
     const retryAt = next.ref === undefined && !ownMayRun && holds.length
       ? Math.min(...holds) : undefined
     const error = failures.length > 1

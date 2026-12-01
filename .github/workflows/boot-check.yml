@@ -35,7 +35,7 @@ jobs:
   boot:
     name: Boot with Omni's plugins${{ inputs.omni_version != '' && format(' {0}', inputs.omni_version) || '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       DO_NOT_TRACK: '1'
       OMNI_VERSION: ${{ inputs.omni_version }}
@@ -123,6 +123,65 @@ jobs:
             test/install-resolved.test.js \
             test/omni-github-contract.test.js \
             test/release-resolve.test.js
+
+      - name: Candidate Omni plugin and desktop CI dependencies
+        if: inputs.omni_version != ''
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml)
+          echo "CHROME_BIN=/usr/bin/google-chrome" >> "$GITHUB_ENV"
+          img="${RUNNER_TEMP}/casefold.img"
+          dir="${RUNNER_TEMP}/casefold"
+          truncate -s 64M "${img}"
+          mkfs.ext4 -q -O casefold "${img}"
+          mkdir -p "${dir}"
+          sudo mount -o loop "${img}" "${dir}"
+          sudo mkdir "${dir}/w"
+          sudo chattr +F "${dir}/w"
+          sudo chown "$(id -u):$(id -g)" "${dir}/w"
+          echo "MEMBER_WALL_CASEFOLD_DIR=${dir}/w" >> "$GITHUB_ENV"
+          (
+            cd apps/desktop
+            npm ci --no-fund --no-audit
+            node node_modules/electron/install.js
+            bin="$(node -p "require('electron')")"
+            test -x "${bin}"
+            echo "ELECTRON_BIN=${bin}" >> "$GITHUB_ENV"
+          )
+          (
+            cd apps/bots-dsh
+            bun install --frozen-lockfile
+            shellcheck -s sh scripts/reservations-setup.sh
+            root=/srv/automagik-ci
+            sudo groupadd -f automagik-ci
+            id amres-a >/dev/null 2>&1 || sudo useradd -M -N -g automagik-ci -s /usr/sbin/nologin amres-a
+            id amres-b >/dev/null 2>&1 || sudo useradd -M -N -g automagik-ci -s /usr/sbin/nologin amres-b
+            sudo sh scripts/reservations-setup.sh --group automagik-ci "${root}/reservations"
+            sudo install -d -m 0755 "${root}/bin" "${root}/plugin" \
+              "${root}/acp/src/host" "${root}/run"
+            sudo install -m 0755 "$(command -v node)" "${root}/bin/node"
+            sudo cp -R src "${root}/plugin/src"
+            sudo install -m 0644 test/fixtures/reservation-driver.mjs "${root}/plugin/"
+            sudo install -m 0644 ../acp-dsh/src/host/reservation-evidence.js "${root}/acp/src/host/"
+            sudo chmod -R a+rX "${root}/plugin" "${root}/acp"
+            for u in amres-a amres-b; do
+              (cd "${root}/run" && sudo -n -u "$u" -- "${root}/bin/node" \
+                "${root}/plugin/reservation-driver.mjs" probe "{\"dir\":\"${root}/reservations\"}")
+            done
+            printf 'RESERVATION_TWO_USERS={"root":"%s","dir":"%s","a":"%s","b":"%s"}\n' \
+              "$root" "${root}/reservations" amres-a amres-b >> "$GITHUB_ENV"
+          )
+
+      - name: Full plugin and desktop suites on the candidate Omni
+        if: inputs.omni_version != ''
+        env:
+          DSH_HARNESS: ${{ github.workspace }}/apps/bots-dsh/dev/harness
+        run: |
+          set -euo pipefail
+          bash scripts/release-gates.sh desktop
+          for app in acp-dsh bots-dsh locale-pt-br-dsh multiuser-dsh vault-dsh welcome-dsh; do
+            bash scripts/release-gates.sh plugin "${app}"
+          done
 
       - name: Boot
         run: node scripts/boot-check.mjs --shot boot.png

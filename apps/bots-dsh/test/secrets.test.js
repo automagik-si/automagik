@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -1687,4 +1689,316 @@ test('actual tool executor composes redaction and the position guard without exp
   assert.equal(serialized.includes(value), false)
   assert.equal(serialized.includes('[secret:DEMO_TOKEN]'), true)
   assert.equal(serialized.includes('kept'), true)
+})
+
+test('secrets written on disk redact synchronously on install before ctx.effect fires', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const earlyVal = fresh()
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  writeFileSync(join(home, 'secrets.json'), JSON.stringify({
+    version: 1,
+    secrets: [{ name: 'EARLY_TOKEN', value: earlyVal, purpose: 'early', scope: 'all', requestedBy: null, createdAt: 1, updatedAt: 1 }],
+  }))
+
+  const ctx = fakeContext()
+  // Defer/disable ctx.effect so the background loadSecrets() effect never runs.
+  ctx.effect = () => {}
+  const listeners = {}
+  const on = ctx.on
+  ctx.on = (name, listener, options) => {
+    ;(listeners[name] ??= []).push(listener)
+    return on(name, listener, options)
+  }
+  ctx.sessionController = { resolveAgent: async () => ({ agent: { session: {}, followup() {} } }) }
+  ctx.sessions = { flush: async () => {} }
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
+
+  apply(ctx, { home })
+  const earlyRt = ctx.provided.get('omniTeam')
+
+  assert.equal(earlyRt.redactSecrets(`prefix ${earlyVal} suffix`), 'prefix [secret:EARLY_TOKEN] suffix')
+  assert.equal(earlyRt.redactSecretsAnywhere(`x${earlyVal}y`), 'x[secret:EARLY_TOKEN]y')
+  const fields = earlyRt.redactModelFields({
+    messages: [{ role: 'user', content: [{ type: 'text', text: earlyVal }] }],
+    system: `sys ${earlyVal}`,
+  })
+  assert.equal(fields.messages[0].content[0].text, '[secret:EARLY_TOKEN]')
+  assert.equal(fields.system, 'sys [secret:EARLY_TOKEN]')
+
+  const execute = listeners['tools/execute'].find(listener => listener.name === 'redactToolResult')
+  const errObj = new Error(`boom ${earlyVal}`)
+  const nullProto = Object.assign(Object.create(null), { key: earlyVal })
+  const toolOut = await execute({}, async () => ({
+    isError: false,
+    content: [{ type: 'text', text: earlyVal }],
+    meta: { error: errObj, bag: nullProto },
+    additionalContexts: [{ role: 'user', content: [{ type: 'text', text: earlyVal }] }],
+  }))
+  assert.equal(toolOut.content[0].text, '[secret:EARLY_TOKEN]')
+  assert.equal(toolOut.additionalContexts[0].content[0].text, '[secret:EARLY_TOKEN]')
+  assert.equal(toolOut.meta.error.message, 'boom [secret:EARLY_TOKEN]')
+  assert.equal(Object.getPrototypeOf(toolOut.meta.bag), null)
+  assert.equal(toolOut.meta.bag.key, '[secret:EARLY_TOKEN]')
+
+  t.mock.method(console, 'error', () => {})
+  earlyRt.warn('early diagnostic %s', earlyVal)
+  const diagEntries = await earlyRt.diagnostics.entries()
+  assert.equal(diagEntries.length, 1)
+  assert.equal(diagEntries[0].text.includes(earlyVal), false)
+  assert.match(diagEntries[0].text, /\[secret:EARLY_TOKEN\]/)
+})
+
+test('failed persist or rt.save rolls back in-memory secrets and request state without notifying Bots or activating redaction', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const value = fresh()
+  const asked = await bench.tool('request_secret', { name: 'ROLLBACK_TOKEN', purpose: 'rollback test' }, 'b2')
+  assert.equal(asked.concluded, true)
+  const [request] = (await bench.view()).secretRequests.b2
+  assert.equal(request.status, 'pending')
+
+  const originalWrite = fsp.writeFile
+  let failSecretsWrite = true
+  fsp.writeFile = async (target, ...args) => {
+    if (failSecretsWrite && String(target).includes('secrets.json')) {
+      throw Object.assign(new Error('disk write refused'), { code: 'EACCES' })
+    }
+    return originalWrite(target, ...args)
+  }
+  syncBuiltinESMExports()
+  t.after(() => { fsp.writeFile = originalWrite; syncBuiltinESMExports() })
+
+  const deliveredBefore = bench.delivered.length
+  const failedSet = await bench.call('secret-set', { requestId: request.id, value })
+  assert.equal(failedSet.ok, false)
+  assert.equal(bench.delivered.length, deliveredBefore, 'Bot must not be notified on failed persist')
+  assert.equal(rt.redactSecrets(value), value, 'redactor must not activate on failed persist')
+  assert.equal(rt.secretStored('ROLLBACK_TOKEN'), false)
+  assert.deepEqual((await bench.view()).secrets, [])
+  assert.equal((await bench.view()).secretRequests.b2[0].status, 'pending')
+
+  // Retry succeeds once disk is writable again.
+  failSecretsWrite = false
+  const okSet = await bench.call('secret-set', { requestId: request.id, value, scope: 'bot' })
+  assert.equal(okSet.ok, true, JSON.stringify(okSet.error))
+  assert.equal(rt.secretStored('ROLLBACK_TOKEN'), true)
+  assert.equal((await bench.view()).secretRequests.b2[0].status, 'saved')
+
+  // secret-allow / secret-update / secret-delete failure on persist() rolls back secrets and request state.
+  const askedAllow = await bench.tool('request_secret', { name: 'ROLLBACK_TOKEN', purpose: 'allow test' }, 'c3')
+  assert.equal(askedAllow.concluded, true)
+  const allowReq = (await bench.view()).secretRequests.c3[0]
+  assert.equal(allowReq.status, 'pending')
+
+  failSecretsWrite = true
+  const deliveredBeforeAllow = bench.delivered.length
+  const failedAllowWrite = await bench.call('secret-allow', { requestId: allowReq.id })
+  assert.equal(failedAllowWrite.ok, false)
+  assert.equal(bench.delivered.length, deliveredBeforeAllow)
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2'])
+  assert.equal(rt.state.secretRequests.c3[0].status, 'pending')
+  assert.equal(rt.redactSecrets(value), '[secret:ROLLBACK_TOKEN]')
+
+  const failedUpdate = await bench.call('secret-update', { name: 'ROLLBACK_TOKEN', scope: 'all', purpose: 'changed' })
+  assert.equal(failedUpdate.ok, false)
+  assert.equal(bench.delivered.length, deliveredBeforeAllow)
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2'])
+  assert.equal(rt.secretsView()[0].purpose, 'rollback test')
+  assert.equal(rt.state.secretRequests.c3[0].status, 'pending')
+
+  const failedDelete = await bench.call('secret-delete', { name: 'ROLLBACK_TOKEN' })
+  assert.equal(failedDelete.ok, false)
+  assert.equal(bench.delivered.length, deliveredBeforeAllow)
+  assert.equal(rt.secretStored('ROLLBACK_TOKEN'), true)
+  assert.equal(rt.secretsView().length, 1)
+  assert.equal(rt.redactSecrets(value), '[secret:ROLLBACK_TOKEN]')
+  assert.equal(rt.state.secretRequests.c3[0].status, 'pending')
+
+  // When persist() succeeds and rt.save() fails, secrets stay synced with disk while request state rolls back for retry.
+  failSecretsWrite = false
+  const originalSave = rt.save
+  let failStateSave = true
+  rt.save = async (...args) => {
+    if (failStateSave) throw Object.assign(new Error('state write refused'), { code: 'EACCES' })
+    return originalSave(...args)
+  }
+  t.after(() => { rt.save = originalSave })
+
+  const failedAllowSave = await bench.call('secret-allow', { requestId: allowReq.id })
+  assert.equal(failedAllowSave.ok, false)
+  assert.equal(bench.delivered.length, deliveredBeforeAllow)
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2', 'c3'])
+  assert.equal(rt.canUseSecret('ROLLBACK_TOKEN', 'c3'), true)
+  assert.equal(rt.state.secretRequests.c3[0].status, 'pending')
+
+  // Retry succeeds cleanly once state.json is writable again.
+  failStateSave = false
+  const retriedAllow = await bench.call('secret-allow', { requestId: allowReq.id })
+  assert.equal(retriedAllow.ok, true, JSON.stringify(retriedAllow.error))
+  assert.equal(bench.delivered.length, deliveredBeforeAllow + 1)
+  assert.deepEqual(rt.secretsView()[0].scope, ['b2', 'c3'])
+  assert.equal(rt.state.secretRequests.c3[0].status, 'allowed')
+})
+
+test('newly saved secret is masked during persist() and rt.save(), rolls back redaction on persist failure, and serializes concurrent request_secret', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const val1 = fresh()
+  const val2 = fresh()
+
+  // 1) During persist() and rt.save(), the new secret is already masked in redactSecrets().
+  let redactedDuringPersist
+  let redactedDuringSave
+  const originalWrite = fsp.writeFile
+  let interceptMode = 'capture'
+  let gateRelease
+  let gateEntered
+  fsp.writeFile = async (target, ...args) => {
+    if (String(target).includes('secrets.json')) {
+      if (interceptMode === 'capture') {
+        redactedDuringPersist = rt.redactSecrets(`leaked ${val1}`)
+      } else if (interceptMode === 'block-and-fail') {
+        redactedDuringPersist = rt.redactSecrets(`leaked ${val2}`)
+        gateEntered?.()
+        await new Promise(resolve => { gateRelease = resolve })
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      }
+    }
+    return originalWrite(target, ...args)
+  }
+  syncBuiltinESMExports()
+  t.after(() => { fsp.writeFile = originalWrite; syncBuiltinESMExports() })
+
+  const originalSave = rt.save
+  rt.save = async (...args) => {
+    if (interceptMode === 'capture') redactedDuringSave = rt.redactSecrets(`saved ${val1}`)
+    return originalSave(...args)
+  }
+  t.after(() => { rt.save = originalSave })
+
+  const ok = await bench.call('secret-set', { name: 'LIVE_MASK_TOKEN', value: val1, scope: 'all' })
+  assert.equal(ok.ok, true, JSON.stringify(ok.error))
+  assert.equal(redactedDuringPersist, 'leaked [secret:LIVE_MASK_TOKEN]', 'secret must be masked during persist()')
+  assert.equal(redactedDuringSave, 'saved [secret:LIVE_MASK_TOKEN]', 'secret must be masked during rt.save()')
+
+  // 2) If persist() fails, redaction rolls back AND a concurrent request_secret card is NOT lost.
+  interceptMode = 'block-and-fail'
+  const entered = new Promise(resolve => { gateEntered = resolve })
+  const pendingSet = bench.call('secret-set', { name: 'FAIL_MASK_TOKEN', value: val2, scope: 'all' })
+  await entered
+  assert.equal(redactedDuringPersist, 'leaked [secret:FAIL_MASK_TOKEN]', 'provisional masking must be active during blocked persist()')
+
+  const pendingAsk = bench.tool('request_secret', { name: 'CONCURRENT_CARD', purpose: 'needed concurrently' }, 'c3')
+  // Let request_secret reach mutate() queue before failing persist().
+  await Promise.resolve()
+  gateRelease()
+
+  const failed = await pendingSet
+  assert.equal(failed.ok, false)
+  assert.equal(rt.redactSecrets(`after rollback ${val2}`), `after rollback ${val2}`, 'redactor must roll back after failed persist()')
+
+  const asked = await pendingAsk
+  assert.equal(asked.concluded, true)
+  const cards = (await bench.view()).secretRequests.c3 ?? []
+  assert.equal(cards.some(req => req.name === 'CONCURRENT_CARD' && req.status === 'pending'), true, 'concurrent request_secret card must not be wiped by failed rollback')
+})
+
+test('commit() never exposes unpersisted secrets to shell env during persist(), rolls back cleanly on failed persist(), and keeps persisted secrets masked when rt.save() fails', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const initialVal = fresh()
+  const unpersistedNewVal = fresh()
+  const unpersistedRotatedVal = fresh()
+  const saveFailVal = fresh()
+
+  // Seed one already-persisted secret so shellEnv already has a live contributor.
+  const seed = await bench.call('secret-set', { name: 'EXISTING_TOKEN', value: initialVal, scope: 'all' })
+  assert.equal(seed.ok, true, JSON.stringify(seed.error))
+  assert.equal(bench.env('b2').DSH_SECRET_EXISTING_TOKEN, initialVal)
+
+  const originalWrite = fsp.writeFile
+  let mode = 'idle'
+  let envDuringPersist
+  let declaredDuringPersist
+  let redactedNewDuringPersist
+  let redactedOldDuringPersist
+  let secretValueDuringPersist
+  fsp.writeFile = async (target, ...args) => {
+    if (String(target).includes('secrets.json') && mode !== 'idle') {
+      const liveContributor = bench.contributors.filter(entry => entry.live).at(-1)
+      declaredDuringPersist = Object.keys(liveContributor?.variables ?? {})
+      envDuringPersist = bench.env('b2')
+      if (mode === 'fail-new') {
+        redactedNewDuringPersist = rt.redactSecrets(`new ${unpersistedNewVal}`)
+        secretValueDuringPersist = rt.secretValue('UNPERSISTED_TOKEN')
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      }
+      if (mode === 'fail-rotate') {
+        redactedNewDuringPersist = rt.redactSecrets(`rotated ${unpersistedRotatedVal}`)
+        redactedOldDuringPersist = rt.redactSecrets(`old ${initialVal}`)
+        secretValueDuringPersist = rt.secretValue('EXISTING_TOKEN')
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      }
+    }
+    return originalWrite(target, ...args)
+  }
+  syncBuiltinESMExports()
+  t.after(() => { fsp.writeFile = originalWrite; syncBuiltinESMExports() })
+
+  // 1) Failed persist() for a new secret: masked during persist(), NEVER declared or
+  // returned in shellEnv or secretValue(), and cleanly rolled back afterward.
+  mode = 'fail-new'
+  const failedNew = await bench.call('secret-set', { name: 'UNPERSISTED_TOKEN', value: unpersistedNewVal, scope: 'all' })
+  assert.equal(failedNew.ok, false)
+  assert.equal(redactedNewDuringPersist, 'new [secret:UNPERSISTED_TOKEN]', 'new secret must be masked during persist()')
+  assert.equal(declaredDuringPersist.includes('DSH_SECRET_UNPERSISTED_TOKEN'), false, 'unpersisted secret must NOT be declared to shellEnv before persist() succeeds')
+  assert.equal(envDuringPersist.DSH_SECRET_UNPERSISTED_TOKEN, undefined, 'resolveEnv() must NOT return unpersisted secret during persist()')
+  assert.equal(secretValueDuringPersist, undefined, 'secretValue() must NOT expose unpersisted secret during persist()')
+  assert.equal(envDuringPersist.DSH_SECRET_EXISTING_TOKEN, initialVal, 'existing committed secret stays available during persist()')
+  assert.equal(bench.env('b2').DSH_SECRET_UNPERSISTED_TOKEN, undefined)
+  assert.equal(rt.redactSecrets(unpersistedNewVal), unpersistedNewVal, 'rolled-back unpersisted secret is removed from redactor')
+  assert.equal(rt.redactSecrets(initialVal), '[secret:EXISTING_TOKEN]', 'existing secret remains masked after failed persist()')
+
+  // 2) Failed persist() while rotating an existing secret: both old & provisional new
+  // values are masked during persist(), while shellEnv still hands out only the old value.
+  mode = 'fail-rotate'
+  const failedRotate = await bench.call('secret-set', { name: 'EXISTING_TOKEN', value: unpersistedRotatedVal, scope: 'all' })
+  assert.equal(failedRotate.ok, false)
+  assert.equal(redactedNewDuringPersist, 'rotated [secret:EXISTING_TOKEN]', 'rotated value must be masked during persist()')
+  assert.equal(redactedOldDuringPersist, 'old [secret:EXISTING_TOKEN]', 'previous value must remain masked during persist()')
+  assert.equal(envDuringPersist.DSH_SECRET_EXISTING_TOKEN, initialVal, 'shellEnv must keep serving committed value during persist()')
+  assert.equal(secretValueDuringPersist, initialVal, 'secretValue() must keep serving committed value during persist()')
+  assert.equal(bench.env('b2').DSH_SECRET_EXISTING_TOKEN, initialVal)
+  assert.equal(rt.redactSecrets(initialVal), '[secret:EXISTING_TOKEN]')
+
+  // 3) persist() succeeds, then rt.save() throws: persisted secret is already published
+  // to shellEnv AND remains masked during and after rt.save() failure.
+  mode = 'idle'
+  const asked = await bench.tool('request_secret', { name: 'SAVE_FAIL_TOKEN', purpose: 'save fail test' }, 'b2')
+  assert.equal(asked.concluded, true)
+  const [req] = (await bench.view()).secretRequests.b2
+  const originalSave = rt.save
+  let envDuringSave
+  let redactedDuringSave
+  let failSave = true
+  rt.save = async (...args) => {
+    if (failSave) {
+      envDuringSave = bench.env('b2')
+      redactedDuringSave = rt.redactSecrets(`during save ${saveFailVal}`)
+      throw Object.assign(new Error('state write refused'), { code: 'EACCES' })
+    }
+    return originalSave(...args)
+  }
+  t.after(() => { rt.save = originalSave })
+
+  const failedSave = await bench.call('secret-set', { requestId: req.id, value: saveFailVal, scope: 'all' })
+  assert.equal(failedSave.ok, false)
+  assert.equal(envDuringSave.DSH_SECRET_SAVE_FAIL_TOKEN, saveFailVal, 'persisted secret is published to shellEnv once persist() succeeds')
+  assert.equal(redactedDuringSave, 'during save [secret:SAVE_FAIL_TOKEN]', 'persisted secret stays masked during rt.save()')
+  assert.equal(bench.env('b2').DSH_SECRET_SAVE_FAIL_TOKEN, saveFailVal, 'persisted secret stays in shellEnv after rt.save() failure')
+  assert.equal(rt.redactSecrets(`after save fail ${saveFailVal}`), 'after save fail [secret:SAVE_FAIL_TOKEN]', 'persisted secret MUST remain masked after rt.save() failure')
+  assert.equal(rt.redactSecretsAnywhere(`x${saveFailVal}y`), 'x[secret:SAVE_FAIL_TOKEN]y')
+  assert.equal((await bench.view()).secretRequests.b2[0].status, 'pending', 'request state rolls back for retry')
+  failSave = false
 })

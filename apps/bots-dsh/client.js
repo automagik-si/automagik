@@ -3268,6 +3268,7 @@ var ZH2 = {
   "Microphone access is blocked": "麦克风权限被阻止了",
   "Couldn't hear that": "没听清",
   "Couldn't start dictation": "无法开始听写",
+  "Couldn't send that": "没能发送",
   "Stop dictation": "停止听写",
   Dictate: "听写",
   "Start voice chat": "开始语音对话",
@@ -8709,8 +8710,8 @@ function teamActions({
     schedules: () => call2("schedules"),
     scheduleCreate: (task) => call2("schedule-create", task),
     scheduleDelete: (sessionId, id) => call2("schedule-delete", { sessionId, id }),
-    exchange: (a, b) => call2("exchange", { a, b }).catch(() => []),
-    exchangeText: (id, a, b) => call2("exchange-text", { id, ...a !== void 0 && b !== void 0 ? { a, b } : {} }).catch(() => void 0),
+    exchange: (a, b) => call2("exchange", { a, b }),
+    exchangeText: (id, a, b) => call2("exchange-text", { id, ...a !== void 0 && b !== void 0 ? { a, b } : {} }),
     fileText: (file) => call2("file-text", { file }).catch(() => void 0),
     roomProgress: (roomId) => call2("room-progress", { roomId }).catch(() => []),
     groupRows: (roomId, from, to, anchor) => call2("group-rows", { roomId, from, ...to === void 0 ? {} : { to }, ...anchor === void 0 ? {} : { anchor } }).catch(() => null),
@@ -19053,31 +19054,42 @@ var FOLDER_CSS = `
 var import_react36 = require("react");
 var POLL_MS2 = 3e4;
 var shared = null;
+var sharedError = null;
 var listeners = /* @__PURE__ */ new Set();
 function publish2(view) {
   shared = view;
-  for (const listener of listeners) listener(view);
+  sharedError = null;
+  for (const listener of listeners) listener({ view: shared, error: sharedError });
 }
-function useSchedules(actions) {
-  const [view, setView] = (0, import_react36.useState)(shared);
+function publishError(error) {
+  sharedError = error;
+  for (const listener of listeners) listener({ view: shared, error: sharedError });
+}
+function useSchedulesState(actions) {
+  const [state2, setState] = (0, import_react36.useState)(() => ({ view: shared, error: sharedError }));
+  const [tick, setTick] = (0, import_react36.useState)(0);
   (0, import_react36.useEffect)(() => {
-    listeners.add(setView);
+    listeners.add(setState);
     let stopped = false;
     let timer;
-    const load = () => actions.schedules?.().then((next) => {
+    const load = () => Promise.resolve(actions.schedules?.()).then((next) => {
       if (!stopped) publish2(next);
-    }).catch(() => {
+    }).catch((failure) => {
+      if (!stopped) publishError(hostText(failure?.message ?? String(failure)));
     }).finally(() => {
       if (!stopped) timer = setTimeout(load, POLL_MS2);
     });
-    load();
+    void load();
     return () => {
       stopped = true;
       clearTimeout(timer);
-      listeners.delete(setView);
+      listeners.delete(setState);
     };
-  }, []);
-  return view;
+  }, [tick]);
+  return { ...state2, retry: () => setTick((count) => count + 1) };
+}
+function useSchedules(actions) {
+  return useSchedulesState(actions).view;
 }
 var localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 var clock2 = (time) => String(time ?? "").slice(0, 5);
@@ -19129,6 +19141,7 @@ function TaskRow2({ task, actions, onView, showBot, roster }) {
   const [confirming, setConfirming] = (0, import_react36.useState)(false);
   const [expanded, setExpanded] = (0, import_react36.useState)(false);
   const [busy, setBusy] = (0, import_react36.useState)(false);
+  const [error, setError] = (0, import_react36.useState)("");
   (0, import_react36.useEffect)(() => {
     if (!confirming) return void 0;
     const timer = setTimeout(() => setConfirming(false), 3e3);
@@ -19140,30 +19153,40 @@ function TaskRow2({ task, actions, onView, showBot, roster }) {
       return;
     }
     setBusy(true);
-    void actions.scheduleDelete(task.sessionId, task.id).then(onView, () => setBusy(false));
+    setError("");
+    void actions.scheduleDelete(task.sessionId, task.id).then(onView, (failure) => {
+      setError(hostText(failure?.message ?? String(failure)));
+      setConfirming(false);
+      setBusy(false);
+    });
   };
   const room2 = task.roomId ? roster.roomsById[task.roomId] : void 0;
   return (0, import_react36.createElement)(
-    "div",
-    { className: "bt-set-row bt-task", "data-done": task.status === "active" ? void 0 : "", "data-busy": busy || void 0 },
-    showBot ? (0, import_react36.createElement)(BotAvatar, { bot: roster.byId[task.botId], size: 28, badge: false, live: false }) : null,
+    import_react36.Fragment,
+    null,
     (0, import_react36.createElement)(
-      "button",
-      { type: "button", className: "bt-set-copy bt-task-copy", "aria-expanded": expanded || void 0, onClick: () => setExpanded((open) => !open) },
-      (0, import_react36.createElement)("span", { className: "bt-task-title" }, task.title),
-      (0, import_react36.createElement)("span", { className: "bt-set-hint" }, [timingText(task), room2 ? t("in {name}", { name: room2.name }) : ""].filter(Boolean).join(" · ")),
-      task.prompt && task.prompt !== task.title ? (0, import_react36.createElement)("span", { className: "bt-task-prompt", "data-open": expanded || void 0 }, task.prompt) : null
+      "div",
+      { className: "bt-set-row bt-task", "data-done": task.status === "active" ? void 0 : "", "data-busy": busy || void 0 },
+      showBot ? (0, import_react36.createElement)(BotAvatar, { bot: roster.byId[task.botId], size: 28, badge: false, live: false }) : null,
+      (0, import_react36.createElement)(
+        "button",
+        { type: "button", className: "bt-set-copy bt-task-copy", "aria-expanded": expanded || void 0, onClick: () => setExpanded((open) => !open) },
+        (0, import_react36.createElement)("span", { className: "bt-task-title" }, task.title),
+        (0, import_react36.createElement)("span", { className: "bt-set-hint" }, [timingText(task), room2 ? t("in {name}", { name: room2.name }) : ""].filter(Boolean).join(" · ")),
+        task.prompt && task.prompt !== task.title ? (0, import_react36.createElement)("span", { className: "bt-task-prompt", "data-open": expanded || void 0 }, task.prompt) : null
+      ),
+      (0, import_react36.createElement)("span", { className: "bt-task-next", "data-state": task.state === "overdue" ? "overdue" : void 0 }, nextText(task)),
+      (0, import_react36.createElement)("button", {
+        type: "button",
+        className: "bt-mini bt-task-remove",
+        "data-confirm": confirming || void 0,
+        disabled: busy,
+        "aria-label": confirming ? t("Click again to delete") : t("Delete task"),
+        title: confirming ? void 0 : t("Delete task"),
+        onClick: remove
+      }, confirming ? t("Delete") : (0, import_react36.createElement)(TrashIcon))
     ),
-    (0, import_react36.createElement)("span", { className: "bt-task-next", "data-state": task.state === "overdue" ? "overdue" : void 0 }, nextText(task)),
-    (0, import_react36.createElement)("button", {
-      type: "button",
-      className: "bt-mini bt-task-remove",
-      "data-confirm": confirming || void 0,
-      disabled: busy,
-      "aria-label": confirming ? t("Click again to delete") : t("Delete task"),
-      title: confirming ? void 0 : t("Delete task"),
-      onClick: remove
-    }, confirming ? t("Delete") : (0, import_react36.createElement)(TrashIcon))
+    error ? (0, import_react36.createElement)("div", { className: "bt-set-row", role: "alert" }, (0, import_react36.createElement)("span", { className: "bt-danger bt-set-hint" }, error)) : null
   );
 }
 var pad = (number) => String(number).padStart(2, "0");
@@ -19286,11 +19309,33 @@ function AutomationOff({ actions }) {
   );
 }
 function SchedulesPage({ roster, actions, start: start2 }) {
-  const view = useSchedules(actions);
+  const { view, error, retry } = useSchedulesState(actions);
   const owner = start2?.startsWith("bot:") ? start2.slice(4) : start2?.startsWith("room:") ? start2.slice(5) : null;
   const [adding, setAdding] = (0, import_react36.useState)(Boolean(start2) && owner === null);
+  if (view === null && error) {
+    return (0, import_react36.createElement)(
+      "div",
+      { className: "bt-set-card" },
+      (0, import_react36.createElement)(
+        "div",
+        { className: "bt-set-row bt-bs-row", role: "alert" },
+        (0, import_react36.createElement)("span", { className: "bt-set-copy" }, (0, import_react36.createElement)("span", { className: "bt-danger bt-set-hint" }, error)),
+        (0, import_react36.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: retry }, t("Try again"))
+      )
+    );
+  }
   if (view === null) return (0, import_react36.createElement)("div", { className: "bt-set-hint" }, t("Loading…"));
-  if (!view.available) return (0, import_react36.createElement)(AutomationOff, { actions });
+  const errorCard = error ? (0, import_react36.createElement)(
+    "div",
+    { key: "error", className: "bt-set-card" },
+    (0, import_react36.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row", role: "alert" },
+      (0, import_react36.createElement)("span", { className: "bt-set-copy" }, (0, import_react36.createElement)("span", { className: "bt-danger bt-set-hint" }, error)),
+      (0, import_react36.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: retry }, t("Try again"))
+    )
+  ) : null;
+  if (!view.available) return errorCard ? [errorCard, (0, import_react36.createElement)(AutomationOff, { key: "off", actions })] : (0, import_react36.createElement)(AutomationOff, { actions });
   const shown2 = (next) => {
     publish2(next);
     setAdding(false);
@@ -19300,6 +19345,7 @@ function SchedulesPage({ roster, actions, start: start2 }) {
     ...roster.rooms.map((room2) => [room2.id, (0, import_react36.createElement)(RoomAvatar, { room: room2, roster, size: 18 }), room2.name, view.tasks.filter((task) => task.botId === void 0 && task.roomId === room2.id)])
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner));
   return [
+    errorCard,
     adding ? (0, import_react36.createElement)(TaskForm, { key: "form", roster, actions, start: owner ?? start2, onDone: shown2, onCancel: () => setAdding(false) }) : (0, import_react36.createElement)(
       "div",
       { key: "add", className: "bt-actions" },
@@ -19315,7 +19361,24 @@ function SchedulesPage({ roster, actions, start: start2 }) {
   ];
 }
 function BotSchedules({ bot, roster, actions }) {
-  const view = useSchedules(actions);
+  const { view, error, retry } = useSchedulesState(actions);
+  if (view === null && error) {
+    return (0, import_react36.createElement)(
+      "section",
+      { className: "bt-set-section" },
+      (0, import_react36.createElement)("h3", null, t("Scheduled tasks")),
+      (0, import_react36.createElement)(
+        "div",
+        { className: "bt-set-card" },
+        (0, import_react36.createElement)(
+          "div",
+          { className: "bt-set-row bt-bs-row", role: "alert" },
+          (0, import_react36.createElement)("span", { className: "bt-set-copy" }, (0, import_react36.createElement)("span", { className: "bt-danger bt-set-hint" }, error)),
+          (0, import_react36.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: retry }, t("Try again"))
+        )
+      )
+    );
+  }
   if (view === null) return null;
   const tasks = view.available ? view.tasks.filter((task) => task.botId === bot.id) : [];
   return (0, import_react36.createElement)(
@@ -19325,6 +19388,12 @@ function BotSchedules({ bot, roster, actions }) {
     (0, import_react36.createElement)(
       "div",
       { className: "bt-set-card" },
+      error ? (0, import_react36.createElement)(
+        "div",
+        { className: "bt-set-row bt-bs-row", role: "alert" },
+        (0, import_react36.createElement)("span", { className: "bt-set-copy" }, (0, import_react36.createElement)("span", { className: "bt-danger bt-set-hint" }, error)),
+        (0, import_react36.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: retry }, t("Try again"))
+      ) : null,
       !view.available ? (0, import_react36.createElement)(
         "div",
         { className: "bt-set-row bt-bs-row" },
@@ -19338,12 +19407,21 @@ function BotSchedules({ bot, roster, actions }) {
   );
 }
 function ScheduleSummary({ bot, actions }) {
-  const view = useSchedules(actions);
+  const { view, error } = useSchedulesState(actions);
+  if (view === null && error) {
+    return (0, import_react36.createElement)(
+      "div",
+      null,
+      (0, import_react36.createElement)("div", { className: "bt-section-title" }, t("Scheduled tasks")),
+      (0, import_react36.createElement)("div", { className: "bt-danger bt-set-hint", role: "alert" }, error)
+    );
+  }
   const tasks = view?.available ? view.tasks.filter((task) => task.botId === bot.id && task.status === "active") : [];
   return (0, import_react36.createElement)(
     "div",
     null,
     (0, import_react36.createElement)("div", { className: "bt-section-title" }, tasks.length === 0 ? t("Scheduled tasks") : t("Scheduled tasks · {count}", { count: tasks.length })),
+    error ? (0, import_react36.createElement)("div", { className: "bt-danger bt-set-hint", role: "alert" }, error) : null,
     tasks.length === 0 ? (0, import_react36.createElement)("button", { type: "button", className: "bt-more", onClick: () => actions.openSettings("schedules", bot.id) }, view?.available === false ? t("Switch on Automation tasks on the Plugins page in Harness settings.") : t("No scheduled tasks yet. Add one")) : (0, import_react36.createElement)("div", { className: "bt-task-list" }, tasks.slice(0, 3).map((task) => (0, import_react36.createElement)(
       "button",
       { key: task.id, type: "button", className: "bt-task-line", onClick: () => actions.openSettings("schedules", `bot:${bot.id}`) },
@@ -19602,7 +19680,7 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming }) {
       (0, import_react37.createElement)(
         "span",
         { className: "bt-connector-actions" },
-        item.kind === "mcp" && item.transport === "stdio" && !item.approved ? (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onApprove }, t("Allow")) : null,
+        item.kind === "mcp" && !item.approved ? (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onApprove }, t("Allow")) : null,
         (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onEdit }, t("Edit")),
         (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDelete }, confirming ? t("Click again to delete.") : t("Delete"))
       )
@@ -37223,6 +37301,7 @@ var import_react82 = require("react");
 var SHEET_EXIT_MS = 220;
 function ExchangeDialog({ pair, roster, actions }) {
   const [entries2, setEntries] = (0, import_react82.useState)(null);
+  const [error, setError] = (0, import_react82.useState)(null);
   const [leavingPair, setLeavingPair] = (0, import_react82.useState)(null);
   const exitTimer = (0, import_react82.useRef)(void 0);
   const log = (0, import_react82.useRef)(null);
@@ -37247,15 +37326,22 @@ function ExchangeDialog({ pair, roster, actions }) {
     let seen = null;
     atEnd.current = true;
     setEntries(null);
+    setError(null);
     const load = async () => {
-      const result = await actions.exchange(pair[0], pair[1]);
-      if (stop3) return;
-      const key = JSON.stringify(result ?? []);
-      if (key !== seen) {
-        seen = key;
-        setEntries(result ?? []);
+      try {
+        const result = await actions.exchange(pair[0], pair[1]);
+        if (stop3) return;
+        setError(null);
+        const key = JSON.stringify(result ?? []);
+        if (key !== seen) {
+          seen = key;
+          setEntries(result ?? []);
+        }
+      } catch (failure) {
+        if (stop3) return;
+        setError(hostText(failure?.message ?? String(failure)));
       }
-      timer = setTimeout(load, document.hidden ? 8e3 : 2e3);
+      if (!stop3) timer = setTimeout(load, document.hidden ? 8e3 : 2e3);
     };
     void load();
     return () => {
@@ -37289,7 +37375,8 @@ function ExchangeDialog({ pair, roster, actions }) {
           const node = event.currentTarget;
           atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight < 2;
         } },
-        entries2 === null ? (0, import_react82.createElement)("div", { className: "bt-hint" }, t("Loading…")) : entries2.length === 0 ? (0, import_react82.createElement)("div", { className: "bt-hint" }, t("No messages yet")) : entries2.map((entry) => {
+        error ? (0, import_react82.createElement)("div", { className: "bt-hint bt-danger", role: "alert" }, error) : null,
+        entries2 === null ? error ? null : (0, import_react82.createElement)("div", { className: "bt-hint" }, t("Loading…")) : entries2.length === 0 ? error ? null : (0, import_react82.createElement)("div", { className: "bt-hint" }, t("No messages yet")) : entries2.map((entry) => {
           const live = roster.byId[entry.from];
           const bot = live ?? { id: entry.from, name: t("You"), color: "gray" };
           const showDay = entry.time - lastDay > 30 * 60 * 1e3;
@@ -37567,10 +37654,16 @@ function VoiceMode({ sessionId, roster, actions, useSessions, useSessionStatus }
   };
   useEscape(close);
   const submit = (text2) => {
+    const own3 = turn.current;
     setHeard(text2);
     setPhase("thinking");
     waiting.current = reply.current.split("|")[0];
-    void actions.send(sessionId, text2.trim(), roleSpeech.paneId()).catch(() => setPhase("listening"));
+    void actions.send(sessionId, text2.trim(), roleSpeech.paneId()).catch((error) => {
+      if (turn.current !== own3) return;
+      waiting.current = null;
+      setNote(hostText(error?.message ?? String(error)) || t("Couldn't send that"));
+      setPhase("listening");
+    });
   };
   const dictation = useDictation((text2, final) => {
     setHeard(text2);
@@ -46145,18 +46238,22 @@ function readPage(limits) {
   const ROLES2 = { a: "link", button: "button", select: "select", textarea: "textbox", summary: "button" };
   const INPUT_ROLES = { checkbox: "checkbox", radio: "radio", submit: "button", button: "button", reset: "button", image: "button", search: "searchbox", range: "slider", file: "button", color: "button" };
   const NO_VALUE_TYPES = /* @__PURE__ */ new Set(["checkbox", "radio", "submit", "button", "reset", "image", "file", "color"]);
-  const SECRET_HINT = /(^|[-_\s])(cvv|cvc|csc|cc-?(num|number|csc|exp)|card-?(num|number)|otp|one-?time-?code|pin)([-_\s]|$)/i;
+  const SECRET_HINT = /(^|[-_\s])(cvv|cvc|csc|cc-?(num|number|csc|exp)|card-?(num|number)|otp|one-?time-?code|pin|password|passcode|secret|token|ssn)([-_\s]|$)/i;
   const BLOCK_DISPLAY = /^(block|flex|grid|list-item|table|flow-root|table-caption|table-row-group|table-header-group|table-footer-group|table-row|-webkit-box)$/;
   const INLINE_BLOCK = /^(inline-block|inline-flex|inline-grid|inline-table|table-cell|-webkit-inline-box)$/;
   const SEMANTIC = /^(ul|ol|table|pre|blockquote|h[1-6]|code|details)$/;
   const items = [];
   const stash = [];
   const stats = { nodes: 0, frames: 0 };
+  const cuts = [];
+  const cut = (reason) => {
+    if (!cuts.includes(reason)) cuts.push(reason);
+  };
   let chars = 0;
   let stop3 = "";
   const collapse = (value) => String(value || "").replace(/\s+/g, " ").trim();
   const isSecret = (el) => {
-    if (el.localName !== "input" && el.localName !== "textarea") return false;
+    if (el.localName !== "input" && el.localName !== "textarea" && el.localName !== "select") return false;
     const auto = String(el.getAttribute("autocomplete") || "").toLowerCase();
     return el.type === "password" || /(^|\s)(cc-|one-time-code)/.test(auto) || SECRET_HINT.test(`${el.getAttribute("name") || ""} ${el.id || ""}`);
   };
@@ -46195,12 +46292,16 @@ function readPage(limits) {
     return box.width > 0 && box.height > 0;
   };
   const itemFor = (el, style) => {
-    if (items.length >= limits.items || style.visibility !== "visible" || !el.matches(ITEM) || !sized(el)) return null;
+    if (style.visibility !== "visible" || !el.matches(ITEM) || !sized(el)) return null;
+    if (items.length >= limits.items) {
+      cut(`more than ${limits.items} controls`);
+      return null;
+    }
     const item = { role: roleOf(el) };
     const secret = isSecret(el);
     if (el.href) item.href = String(el.href);
     if ((el.localName === "input" || el.localName === "textarea") && !secret && !NO_VALUE_TYPES.has(el.type) && el.value) item.value = String(el.value).slice(0, 120);
-    if (el.localName === "select" && el.selectedOptions?.length) item.value = collapse([...el.selectedOptions].map((option) => option.label || option.text).join(", ")).slice(0, 120);
+    if (el.localName === "select" && !secret && el.selectedOptions?.length) item.value = collapse([...el.selectedOptions].map((option) => option.label || option.text).join(", ")).slice(0, 120);
     if (el.checked) item.checked = true;
     if (el.disabled) item.disabled = true;
     items.push(item);
@@ -46219,6 +46320,20 @@ ${fence}`;
   const langOf = (el) => {
     const names = `${el.className || ""} ${el.querySelector?.("code")?.className || ""}`;
     return /(?:^|\s)(?:lang|language)-([\w+#.-]+)/.exec(names)?.[1] || "";
+  };
+  const preText = (el) => {
+    const walk2 = (node) => {
+      if (node.nodeType === 3) return node.data;
+      if (node.nodeType !== 1) return "";
+      const name = node.localName;
+      if (name === "br") return "\n";
+      if (SKIP.has(name) || name === "select" || name === "textarea" || name === "input") return "";
+      if (node.hidden || styleOf(node).display === "none") return "";
+      let out = "";
+      for (const child of childrenOf(node)) out += walk2(child);
+      return out;
+    };
+    return walk2(el);
   };
   const list = (el, ctx) => {
     const ordered2 = el.localName === "ol";
@@ -46289,6 +46404,8 @@ ${children(cell, ctx)}
       width = Math.max(width, line.length);
       grid.push(line);
     }
+    const droppedCols = width - limits.tableCols;
+    if (droppedCols > 0) cut(`tables with more than ${limits.tableCols} columns`);
     width = Math.min(width, limits.tableCols);
     if (grid.length === 0 || width === 0) return caption ? `
 
@@ -46298,6 +46415,7 @@ ${caption}
     const format = (cells) => `| ${Array.from({ length: width }, (_, index) => cells[index] ?? "").join(" | ")} |`;
     const out = [format(grid[0]), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(format)];
     if (rows2.length > limits.tableRows + 1) out.push(`… (table cut: ${rows2.length - limits.tableRows - 1} more rows)`);
+    if (droppedCols > 0) out.push(`… (table cut: ${droppedCols} more columns)`);
     return `${caption ? `
 
 Table: ${caption}` : ""}${keep(out.join("\n"))}`;
@@ -46353,7 +46471,11 @@ ${body2 || "(no text)"}
     if (node.nodeType !== 1) return "";
     const el = node;
     const tag = el.localName;
-    if (SKIP.has(tag) || ctx.depth > limits.depth || over()) return "";
+    if (SKIP.has(tag) || over()) return "";
+    if (ctx.depth > limits.depth) {
+      cut(`deeper than ${limits.depth} levels`);
+      return "";
+    }
     const style = styleOf(el);
     const display = style.display;
     if (display === "none" || style.contentVisibility === "hidden") return "";
@@ -46387,7 +46509,7 @@ ${body2 || "(no text)"}
     }
     let body2;
     if (tag === "pre") {
-      const code = shown2 ? String(el.innerText || el.textContent || "") : "";
+      const code = shown2 ? preText(el) : "";
       chars += code.length;
       body2 = code.trim() ? keep(fenced(code, langOf(el))) : "";
     } else if (tag === "table") {
@@ -46455,7 +46577,8 @@ ${marked}
     items,
     stats: { ...stats, ms: Math.round(performance.now() - started) }
   };
-  if (stop3) page.truncated = stop3;
+  const truncated = [stop3, ...cuts].filter(Boolean).join("; ");
+  if (truncated) page.truncated = truncated;
   return page;
 }
 var readPageScript = (limits = READ_LIMITS) => `(${readPage})(${JSON.stringify(limits)})`;
@@ -46542,9 +46665,71 @@ function createAppViewProxy(bridge, botId, tabId) {
     }
   };
 }
-var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i;
+var METADATA_HOSTS = /* @__PURE__ */ new Set(["metadata.google.internal", "metadata.goog", "instance-data"]);
+function parseIpv6Groups(raw) {
+  let host = raw.toLowerCase();
+  const zone = host.indexOf("%");
+  if (zone !== -1) host = host.slice(0, zone);
+  if (host.includes(".")) {
+    const lastColon = host.lastIndexOf(":");
+    if (lastColon === -1) return null;
+    const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host.slice(lastColon + 1));
+    if (!v4) return null;
+    const octets = v4.slice(1).map(Number);
+    if (octets.some((n) => n > 255)) return null;
+    const hi = (octets[0] << 8 | octets[1]).toString(16);
+    const lo = (octets[2] << 8 | octets[3]).toString(16);
+    host = `${host.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = host.split("::");
+  if (halves.length > 2) return null;
+  const parsePart = (part) => part === "" ? [] : part.split(":");
+  const left = parsePart(halves[0]);
+  const right = halves.length === 2 ? parsePart(halves[1]) : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || halves.length === 1 && left.length !== 8) return null;
+  const full2 = [...left, ...Array(missing).fill("0"), ...right];
+  if (full2.length !== 8 || full2.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  return full2.map((g) => parseInt(g, 16));
+}
+var isMetadataIpv4 = (a, b, c, d) => a === 169 && b === 254 || a === 100 && b === 100 && c === 100 && d === 200;
+var METADATA_IPV6 = [
+  [64768, 3778, 0, 0, 0, 0, 0, 596],
+  [64800, 206, 0, 0, 0, 0, 0, 596]
+];
+var isMetadataIpv6 = (groups) => METADATA_IPV6.some((target) => target.every((value, index) => groups[index] === value));
+var WILDCARD_DNS_SUFFIX = /\.(?:nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me)$/;
+function isWildcardMetadataDomain(host) {
+  if (!WILDCARD_DNS_SUFFIX.test(host)) return false;
+  if (/(?:^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}(?:\.|$)/.test(host)) return true;
+  if (/(?:^|[.-])100[.-]100[.-]100[.-]200(?:\.|$)/.test(host)) return true;
+  if (/(?:^|[.-])a9fe[0-9a-f]{4}(?:\.|$)/.test(host)) return true;
+  if (/(?:^|[.-])646464c8(?:\.|$)/.test(host)) return true;
+  return false;
+}
+function isBlockedMetadataHost(rawHostname) {
+  let host = String(rawHostname ?? "").toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  host = host.replace(/\.+$/, "");
+  if (host === "") return false;
+  if (METADATA_HOSTS.has(host) || host.endsWith(".metadata.google.internal") || host.endsWith(".metadata.goog") || host.endsWith(".instance-data")) return true;
+  if (isWildcardMetadataDomain(host)) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number);
+    return isMetadataIpv4(a, b, c, d);
+  }
+  if (!host.includes(":")) return false;
+  const groups = parseIpv6Groups(host);
+  if (!groups) return false;
+  if (isMetadataIpv6(groups)) return true;
+  if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 65535) {
+    return isMetadataIpv4(groups[6] >> 8, groups[6] & 255, groups[7] >> 8, groups[7] & 255);
+  }
+  return false;
+}
 var BLOCKED = "Cloud metadata addresses do not open here.";
-var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname);
+var blockedAddress = (url) => URL.canParse(url) && isBlockedMetadataHost(new URL(url).hostname);
 function browserAddress(input) {
   const text2 = String(input ?? "").trim();
   if (text2 === "") return null;
@@ -46794,13 +46979,19 @@ function createBotBrowsers({ bridge, createSource: createSource2, storage = glob
       if (typeof favicon === "string" && favicon.startsWith("data:")) publish3(tabId, { favicon });
     }, { signal });
     element.addEventListener("did-start-navigation", (event) => {
-      if (!event.isMainFrame) return;
       if (blockedAddress(event.url)) {
         element.stop();
         publish3(tabId, { loading: false, error: BLOCKED });
         return;
       }
+      if (!event.isMainFrame) return;
       publish3(tabId, { loading: true, error: null });
+    }, { signal });
+    element.addEventListener("did-redirect-navigation", (event) => {
+      if (blockedAddress(event.url)) {
+        element.stop();
+        publish3(tabId, { loading: false, error: BLOCKED });
+      }
     }, { signal });
     element.addEventListener("did-fail-load", (event) => {
       if (event.isMainFrame && event.errorCode !== -3) publish3(tabId, { loading: false, error: event.errorDescription || `Error ${event.errorCode}` });

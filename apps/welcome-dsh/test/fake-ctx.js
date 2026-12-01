@@ -98,7 +98,7 @@ export function fakeContext({ entries = {}, credentials = {}, records = [], reco
     },
   }
   const valueOf = ns => structuredClone(forms.get(ns)?.value)
-  return { ctx, secrets, updates, routes, effects, logs, presentations, valueOf }
+  return { ctx, secrets, updates, routes, effects, logs, presentations, listeners, valueOf }
 }
 
 // A gateway's GET /models, recording what it was asked.

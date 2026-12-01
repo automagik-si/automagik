@@ -816,6 +816,11 @@ export function install(rt) {
   let redactAnywhere = text => text
   let savedRedactionEntries = []
   let outputRedaction
+  // While persist() is in flight inside commit(), keep the last committed snapshot so
+  // concurrent shell/tool readers never observe an unpersisted secret value while
+  // redaction still masks both provisional and previously committed values.
+  let persistingSecrets = null
+  const publishedSecrets = () => persistingSecrets ?? secrets
   let refreshEnv = () => {}
   let stopped = false
 
@@ -840,12 +845,17 @@ export function install(rt) {
     return mask
   }
 
-  const changed = () => {
+  const refreshMasking = () => {
     for (const name of sources.keys()) {
       const entry = secrets.get(name)
       if (entry !== undefined && !dualValues.has(entry.value)) dualValues.set(entry.value, name)
     }
     const entries = [...secrets.values()]
+    if (persistingSecrets !== null) {
+      for (const entry of persistingSecrets.values()) {
+        if (secrets.get(entry.name)?.value !== entry.value) entries.push(entry)
+      }
+    }
     for (const [value, name] of dualValues) {
       if (secrets.get(name)?.value !== value) entries.push({ name, value })
     }
@@ -853,7 +863,15 @@ export function install(rt) {
     redactAnywhere = redactor(entries, { wholeWords: false })
     savedRedactionEntries = entries
     outputRedaction = undefined
+  }
+
+  const refreshRedaction = () => {
+    refreshMasking()
     refreshEnv()
+  }
+
+  const changed = () => {
+    refreshRedaction()
     return rt.secretsChanged?.()
   }
 
@@ -981,12 +999,22 @@ export function install(rt) {
     } catch (error) { return reason(error) }
   }
 
+  let loading = false
+  const ensureLoaded = () => {
+    if (loaded === null) void loadSecrets()
+  }
   const loadSecrets = () => {
-    const first = readSourceFile()
-    if (loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
-      || sourcesBroken || !sameSourceFile(sourcesSnapshot, first)
-      || (sources.size > 0 && typedStamp !== typedFileStamp())) loaded = readSecrets(first)
-    return loaded
+    if (loading) return loaded
+    loading = true
+    try {
+      const first = readSourceFile()
+      if (loaded === null || loadedReadOnly || rt.readOnly() !== undefined || blocked !== undefined
+        || sourcesBroken || !sameSourceFile(sourcesSnapshot, first)
+        || (sources.size > 0 && typedStamp !== typedFileStamp())) loaded = readSecrets(first)
+      return loaded
+    } finally {
+      loading = false
+    }
   }
 
   function readTypedFile() {
@@ -1278,10 +1306,92 @@ export function install(rt) {
     }
   }
 
-  async function commit(notes) {
+  const snapshotSecretState = () => {
+    const secretsCopy = new Map()
+    for (const [key, entry] of secrets) {
+      secretsCopy.set(key, { ...entry, ...(Array.isArray(entry.scope) ? { scope: [...entry.scope] } : {}) })
+    }
+    const requestsCopy = new Map()
+    for (const [botId, list] of Object.entries(state.secretRequests ?? {})) {
+      requestsCopy.set(botId, list.map(request => ({ ...request, ...(Array.isArray(request.scope) ? { scope: [...request.scope] } : {}) })))
+    }
+    return { secretsCopy, requestsCopy }
+  }
+
+  const restoreRequestState = (requestsCopy) => {
+    if (state.secretRequests !== undefined) {
+      const snapIds = new Set()
+      for (const list of requestsCopy.values()) {
+        for (const request of list) if (request?.id !== undefined) snapIds.add(request.id)
+      }
+      const concurrentByBot = new Map()
+      for (const [botId, currentList] of Object.entries(state.secretRequests)) {
+        if (!Array.isArray(currentList)) continue
+        const added = currentList.filter(request => request?.id !== undefined && !snapIds.has(request.id))
+        if (added.length > 0) concurrentByBot.set(botId, added)
+      }
+      for (const [botId, list] of requestsCopy) {
+        const added = concurrentByBot.get(botId)
+        if (added) {
+          const merged = [...list, ...added]
+          trimRequests(merged)
+          state.secretRequests[botId] = merged
+        } else {
+          state.secretRequests[botId] = list
+        }
+      }
+      for (const botId of Object.keys(state.secretRequests)) {
+        if (!requestsCopy.has(botId)) {
+          const added = concurrentByBot.get(botId)
+          if (added) {
+            const merged = [...added]
+            trimRequests(merged)
+            state.secretRequests[botId] = merged
+          } else {
+            delete state.secretRequests[botId]
+          }
+        }
+      }
+    }
+  }
+
+  const restoreSecretState = ({ secretsCopy, requestsCopy }) => {
+    secrets = secretsCopy
+    restoreRequestState(requestsCopy)
+    refreshMasking()
+  }
+
+  async function commit(notes, snap) {
+    // Mask new/updated secret values immediately before persist() without publishing
+    // unpersisted secrets to shells or other readers until persist() succeeds.
+    if (snap !== undefined) persistingSecrets = snap.secretsCopy
+    refreshMasking()
+    try {
+      await persist()
+    } catch (error) {
+      persistingSecrets = null
+      if (snap !== undefined) restoreSecretState(snap)
+      throw error
+    }
+    persistingSecrets = null
+    // Publish persisted secrets to shell env and keep them masked before rt.save().
+    refreshRedaction()
+    let saveError
+    try {
+      await rt.save({ required: true })
+    } catch (error) {
+      saveError = error
+      if (snap !== undefined) restoreRequestState(snap.requestsCopy)
+    }
     const learningScrub = changed()
-    await persist()
-    await rt.save()
+    if (saveError !== undefined) {
+      try {
+        await learningScrub
+      } catch (error) {
+        rt.warn('ds-bot: secret change notification failed (%s)', reason(error))
+      }
+      throw saveError
+    }
     await learningScrub
     for (const [botId, text] of notes) await tell(botId, text)
   }
@@ -1316,7 +1426,7 @@ export function install(rt) {
     ...(secret.lastUsedAt !== undefined ? { lastUsedAt: secret.lastUsedAt } : {}),
     ...(held(secret) ? { held: true } : {}),
   })
-  const secretsView = () => [...secrets.values()].sort((a, b) => a.name.localeCompare(b.name)).map(secretView)
+  const secretsView = () => [...publishedSecrets().values()].sort((a, b) => a.name.localeCompare(b.name)).map(secretView)
   const sourceView = (name, row) => ({
     name, purpose: row.purpose, scope: row.scope, requestedBy: row.requestedBy,
     createdAt: row.createdAt, updatedAt: row.updatedAt, definedTwice: secrets.has(name),
@@ -1468,6 +1578,7 @@ export function install(rt) {
         let scope
         if (existing === undefined || request.kind === 'fill') scope = body.scope === 'bot' ? [botId] : 'all'
         else scope = existing.scope === 'all' ? 'all' : [...new Set([...existing.scope, botId])]
+        const snap = snapshotSecretState()
         secrets.set(request.name, {
           name: request.name,
           value,
@@ -1481,7 +1592,7 @@ export function install(rt) {
         settle(botId, request, 'saved')
         notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`)])
         reconcile(request.name, notes, request)
-        await commit(notes)
+        await commit(notes, snap)
         return secretView(secrets.get(request.name))
       }
       const name = normalizeName(body.name)
@@ -1492,6 +1603,7 @@ export function install(rt) {
       const scope = body.scope !== undefined ? cleanScope(body.scope) : existing?.scope ?? 'all'
       // A new value keeps a Session's scope; handing the key to Bots goes through secret-update.
       if (existing?.session !== undefined && !forNoBot({ scope })) throw refusal(`${sessionOnly(name)} Change who may use it under Who may use it.`)
+      const snap = snapshotSecretState()
       secrets.set(name, {
         name,
         value,
@@ -1504,7 +1616,7 @@ export function install(rt) {
         ...(existing?.lastUsedAt !== undefined ? { lastUsedAt: existing.lastUsedAt } : {}),
       })
       reconcile(name, notes)
-      await commit(notes)
+      await commit(notes, snap)
       return secretView(secrets.get(name))
     },
     async 'secret-allow'(body) {
@@ -1525,20 +1637,27 @@ export function install(rt) {
       if (secret === undefined) throw refusal(`${request.name} is not saved yet`)
       if (held(secret)) throw refusal(heldReason(request.name))
       if (secret.session !== undefined) throw refusal(sessionOnly(request.name))
+      const snap = snapshotSecretState()
       if (!canUse(secret, botId)) secret.scope = [...new Set([...secret.scope, botId])]
       secret.updatedAt = Date.now()
       settle(botId, request, 'allowed')
       const notes = [[botId, savedNote(request.name, `The user let you use ${request.name}.`)]]
       reconcile(request.name, notes, request)
-      await commit(notes)
+      await commit(notes, snap)
       return secretView(secret)
     },
     async 'secret-cancel'(body) {
       const { botId, request } = pendingRequest(body.requestId)
       const entry = request.source === 'vault' ? vaultAuditOf(botId, request) : undefined
+      const snap = entry === undefined ? snapshotSecretState() : undefined
       if (entry !== undefined) cancelVaultRequest(request)
       else settle(botId, request, 'canceled')
-      await rt.save()
+      try {
+        await rt.save({ required: true })
+      } catch (error) {
+        if (snap !== undefined) restoreSecretState(snap)
+        throw error
+      }
       if (entry !== undefined) await auditVault(entry, 'denied', 'refused')
       await tell(botId, `The user canceled your request for ${request.name}. Do not ask for it again unless the user brings it up; carry on without it, or tell the user what you cannot do without it.`)
       return true
@@ -1549,6 +1668,7 @@ export function install(rt) {
       if (unavailableReason !== undefined) throw refusal(unavailableReason)
       const secret = secrets.get(name)
       if (secret === undefined) throw refusal('No such key')
+      const snap = snapshotSecretState()
       if (body.scope !== undefined) secret.scope = cleanScope(body.scope)
       // The person who gives the key to Bots ends its Session scope.
       if (!forNoBot(secret)) delete secret.session
@@ -1556,15 +1676,17 @@ export function install(rt) {
       secret.updatedAt = Date.now()
       const notes = []
       reconcile(secret.name, notes)
-      await commit(notes)
+      await commit(notes, snap)
       return secretView(secret)
     },
     async 'secret-delete'(body) {
       const name = normalizeName(body.name)
-      if (!secrets.delete(name)) throw refusal('No such key')
+      if (!secrets.has(name)) throw refusal('No such key')
+      const snap = snapshotSecretState()
+      secrets.delete(name)
       const notes = []
       reconcile(name, notes)
-      await commit(notes)
+      await commit(notes, snap)
       return true
     },
     async 'secret-source-set'(body) {
@@ -2353,8 +2475,16 @@ export function install(rt) {
     const proton = mapping.provider === protonPass
     const protonSession = proton ? service.sessionOf?.({ provider: protonPass }) : undefined
     if (proton && pending && protonSession === undefined) return refuse(vaultLocked)
-    const list = requestsOf(botId)
     const audits = []
+    const request = {
+      id: randomUUID(),
+      ...(exec.callId ? { callId: exec.callId } : {}),
+      sessionId, name, purpose: purposeOf(purpose), kind: 'allow', source: 'vault',
+      command, shell, workdir, commandDigest: entry.commandDigest,
+      status: pending ? 'pending' : 'locked',
+      askedAt: now, ...(!pending ? { settledAt: now } : {}),
+    }
+    const list = requestsOf(botId)
     for (const previous of list) {
       const active = previous.status === 'pending' || (previous.status === 'allowed' && approving.has(previous))
       if (previous.name !== name || !active) continue
@@ -2363,14 +2493,6 @@ export function install(rt) {
         cancelVaultRequest(previous)
         audits.push(auditVault(entry, 'canceled', 'revoked'))
       } else settle(botId, previous, 'canceled')
-    }
-    const request = {
-      id: randomUUID(),
-      ...(exec.callId ? { callId: exec.callId } : {}),
-      sessionId, name, purpose: purposeOf(purpose), kind: 'allow', source: 'vault',
-      command, shell, workdir, commandDigest: entry.commandDigest,
-      status: pending ? 'pending' : 'locked',
-      askedAt: now, ...(!pending ? { settledAt: now } : {}),
     }
     list.push(request)
     if (pending) vaultRequests.set(request.id, { botId, sessionId, name, fingerprint, commandDigest: entry.commandDigest,
@@ -2437,45 +2559,47 @@ export function install(rt) {
       if (sourcesBroken || sources.has(name)) return requestVault(name, bot.id, args, exec)
       const { work, unknown } = cleanGitHubWork(args.github)
       if (unknown.length > 0) return `Unknown GitHub work: ${unknown.join(', ')}. Pass github with ${Object.keys(GITHUB_WORK).join(', ')}.`
-      const stored = secrets.get(name)
-      // A Session's secret is never offered to a Bot, not even on a card.
-      if (stored?.session !== undefined) return `${sessionOnly(name)} Ask for your key under another name.`
-      // A held entry is invisible to a Bot: asking again shows the fill card, so the user
-      // can replace the unredactable value.
-      const secret = held(stored) ? undefined : stored
-      if (canUse(secret, bot.id)) return `${name} is already saved and you may use it: ${usage(name)}. You cannot see the value; never print it.`
-      // A new GitHub token is made for declared work only (#316), so the card never asks for a
-      // broader one; a saved key is only allowed or replaced.
-      if (secret === undefined && work.length === 0 && isGitHubTokenName(name)) return `Say what you will do with ${name}: pass github with ${Object.keys(GITHUB_WORK).join(', ')} (edit_code and open_prs to push commits and open pull requests). The card then asks for only the permissions that work needs.`
-      if (rt.groupOwners.has(id)) return groupCard
-      if (!rt.chatOwners.has(id)) return ownChatCard
-      const readOnly = rt.readOnly()
-      if (readOnly !== undefined) return `No card can be shown now. ${readOnly}`
-      const list = requestsOf(bot.id)
-      const now = Date.now()
-      for (const request of list) {
-        if (request.status === 'pending' && request.name === name) {
-          request.status = 'canceled'
-          request.settledAt = now
+      return mutate(async () => {
+        const stored = secrets.get(name)
+        // A Session's secret is never offered to a Bot, not even on a card.
+        if (stored?.session !== undefined) return `${sessionOnly(name)} Ask for your key under another name.`
+        // A held entry is invisible to a Bot: asking again shows the fill card, so the user
+        // can replace the unredactable value.
+        const secret = held(stored) ? undefined : stored
+        if (canUse(secret, bot.id)) return `${name} is already saved and you may use it: ${usage(name)}. You cannot see the value; never print it.`
+        // A new GitHub token is made for declared work only (#316), so the card never asks for a
+        // broader one; a saved key is only allowed or replaced.
+        if (secret === undefined && work.length === 0 && isGitHubTokenName(name)) return `Say what you will do with ${name}: pass github with ${Object.keys(GITHUB_WORK).join(', ')} (edit_code and open_prs to push commits and open pull requests). The card then asks for only the permissions that work needs.`
+        if (rt.groupOwners.has(id)) return groupCard
+        if (!rt.chatOwners.has(id)) return ownChatCard
+        const readOnly = rt.readOnly()
+        if (readOnly !== undefined) return `No card can be shown now. ${readOnly}`
+        const list = requestsOf(bot.id)
+        const now = Date.now()
+        for (const request of list) {
+          if (request.status === 'pending' && request.name === name) {
+            request.status = 'canceled'
+            request.settledAt = now
+          }
         }
-      }
-      list.push({
-        id: randomUUID(),
-        ...(exec.callId ? { callId: exec.callId } : {}),
-        sessionId: id,
-        name,
-        purpose: String(args.purpose ?? '').trim().slice(0, 300),
-        kind: secret ? 'allow' : 'fill',
-        ...(work.length > 0 ? { github: work } : {}),
-        status: 'pending',
-        askedAt: now,
+        list.push({
+          id: randomUUID(),
+          ...(exec.callId ? { callId: exec.callId } : {}),
+          sessionId: id,
+          name,
+          purpose: String(args.purpose ?? '').trim().slice(0, 300),
+          kind: secret ? 'allow' : 'fill',
+          ...(work.length > 0 ? { github: work } : {}),
+          status: 'pending',
+          askedAt: now,
+        })
+        trimRequests(list)
+        await rt.save()
+        exec.concludeTurn?.()
+        return secret
+          ? `The card asking the user to let you use ${name} is on screen. A note arrives when the user answers; you will not see the value.`
+          : `The card asking the user for ${name} is on screen.${githubAsk(work)} A note arrives when the user saves or cancels; you will not see the value.`
       })
-      trimRequests(list)
-      await rt.save()
-      exec.concludeTurn?.()
-      return secret
-        ? `The card asking the user to let you use ${name} is on screen. A note arrives when the user answers; you will not see the value.`
-        : `The card asking the user for ${name} is on screen.${githubAsk(work)} A note arrives when the user saves or cancels; you will not see the value.`
     },
   }))
 
@@ -2552,6 +2676,7 @@ export function install(rt) {
   // result (its `content`, `meta`, and `additionalContexts` too), and the registry
   // re-renders a changed success result from its redacted value.
   ctx.on('tools/execute', async function redactToolResult(exec, next) {
+    ensureLoaded()
     const result = await next()
     if (result === null || typeof result !== 'object') return result
     const mask = redactorForOutput()
@@ -2566,12 +2691,14 @@ export function install(rt) {
   // The agent loop mark belongs to the request object, so carry it to the copy
   // to keep agent routes accepting the redacted request.
   const redactModelFields = ({ messages, system }) => {
+    ensureLoaded()
     const mask = redactorForOutput()
     return mask === undefined ? { messages, system }
       : { messages: redactDeep(messages, mask), system: redactDeep(system, mask) }
   }
   const rewritten = new WeakSet()
   ctx.on('llm/stream', function redactModelRequest(options, next) {
+    ensureLoaded()
     if (rewritten.has(options.messages)) return next()
     const { messages, system } = redactModelFields(options)
     if (messages === options.messages && system === options.system) return next()
@@ -2592,11 +2719,13 @@ export function install(rt) {
     const command = typeof execution.arguments?.command === 'string' ? execution.arguments.command : ''
     const values = {}
     let used = false
-    for (const secret of secrets.values()) {
+    for (const secret of publishedSecrets().values()) {
       if (unavailable(secret.name) || held(secret) || !canUse(secret, botId)) continue
       values[envName(secret.name)] = secret.value
       if (command.includes(envName(secret.name))) {
         secret.lastUsedAt = Date.now()
+        const current = secrets.get(secret.name)
+        if (current !== undefined && current.value === secret.value) current.lastUsedAt = secret.lastUsedAt
         used = true
       }
     }
@@ -2611,7 +2740,7 @@ export function install(rt) {
     let declared = ''
     refreshEnv = () => {
       // A Session's secret reaches no shell, so it is not declared to any.
-      const list = [...secrets.values()].filter(secret => !unavailable(secret.name) && !held(secret) && secret.session === undefined).sort((a, b) => a.name.localeCompare(b.name))
+      const list = [...publishedSecrets().values()].filter(secret => !unavailable(secret.name) && !held(secret) && secret.session === undefined).sort((a, b) => a.name.localeCompare(b.name))
       const key = list.map(secret => `${secret.name}\u0000${secret.purpose}`).join('\n')
       if (key === declared) return
       unregister?.()
@@ -2654,14 +2783,16 @@ export function install(rt) {
     }
   }, 'ds-bot: load secrets')
 
+  ensureLoaded()
+
   Object.assign(rt, {
     secretsView,
     secretSourcesView,
     secretSourcesPresent: () => sourcesPresent,
-    secretStored: name => secrets.has(name) && !held(secrets.get(name)),
-    secretValue: name => (unavailable(name) || held(secrets.get(name)) ? undefined : secrets.get(name)?.value),
-    canUseSecret: (name, botId) => !unavailable(name) && !held(secrets.get(name)) && canUse(secrets.get(name), botId),
-    canUseSecretInSession: (name, sessionId) => !unavailable(name) && !held(secrets.get(name)) && canUseInSession(secrets.get(name), sessionId),
+    secretStored: name => publishedSecrets().has(name) && !held(publishedSecrets().get(name)),
+    secretValue: name => (unavailable(name) || held(publishedSecrets().get(name)) ? undefined : publishedSecrets().get(name)?.value),
+    canUseSecret: (name, botId) => !unavailable(name) && !held(publishedSecrets().get(name)) && canUse(publishedSecrets().get(name), botId),
+    canUseSecretInSession: (name, sessionId) => !unavailable(name) && !held(publishedSecrets().get(name)) && canUseInSession(publishedSecrets().get(name), sessionId),
     bindSessionSecrets,
     releaseSessionSecrets,
     sessionSecretNames,
@@ -2673,9 +2804,9 @@ export function install(rt) {
     deleteSecretIfUnchanged,
     forgetBotSecrets,
     loadSecrets,
-    redactSecrets: text => redact(text),
+    redactSecrets: text => { ensureLoaded(); return redact(text) },
     connectorDiagnosticRedactor: redactorForOutput,
     redactModelFields,
-    redactSecretsAnywhere: text => redactAnywhere(text),
+    redactSecretsAnywhere: text => { ensureLoaded(); return redactAnywhere(text) },
   })
 }

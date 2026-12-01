@@ -469,7 +469,7 @@ export function install(rt) {
   }
 
   async function buildBot(cleanName, options, readScopeSource, preparedModel) {
-    const { color, brief = '', createdBy, main = false, avatar, model, effort, workDir, copyOf, existingSessionId, inheritAuto, private: privateInput, shell: shellInput, denyTools: denyToolsInput, section, sectionId, reviewerId, reviewGuard, reviewerMade, waitingRole, solverCopy, solverAuto } = options
+    const { color, brief = '', createdBy, main = false, avatar, model, effort, workDir, copyOf, existingSessionId, inheritAuto, private: privateInput, shell: shellInput, files: filesInput, denyTools: denyToolsInput, section, sectionId, reviewerId, reviewGuard, reviewerMade, waitingRole, solverCopy, solverAuto } = options
     if (existingSessionId !== undefined && (createdBy !== undefined || reviewerId !== undefined || reviewGuard !== undefined)) {
       throw refusal('An adopted Session takes no creator or reviewer.')
     }
@@ -483,6 +483,7 @@ export function install(rt) {
     // leaves no orphan.
     const denyTools = cleanDenyTools(denyToolsInput)
     const shell = cleanShell(shellInput)
+    const files = filesInput === undefined ? undefined : typeof filesInput === 'boolean' ? filesInput : (() => { throw refusal('files is true or false') })()
     const isPrivate = privateInput === true
     // The model is fixed at creation, so a later change of the DSH default leaves it alone.
     const { modelRef, strictChoice } = preparedModel ?? await resolveCreateModel(next, options)
@@ -537,8 +538,18 @@ export function install(rt) {
     const copied = rt.botOf(copyOf)
     const source = creator ?? (filesMirrorState(copied) === 'on' ? undefined : copied)
     const carried = Array.isArray(source?.denyTools) ? source.denyTools : []
-    const denied = carried.length === 0 ? denyTools : cleanDenyTools([...new Set([...carried, ...(denyTools ?? [])])])
-    const filesMirror = carryFilesMirror(source, denied, denyTools)
+    const baseDenied = carried.length === 0 ? denyTools : cleanDenyTools([...new Set([...carried, ...(denyTools ?? [])])])
+    let denied = baseDenied
+    let filesMirror = carryFilesMirror(source, baseDenied, denyTools)
+    if (files === false) {
+      const baseBot = { denyTools: baseDenied ?? [], ...(filesMirror !== undefined ? { filesMirror } : {}) }
+      const mirror = filesDenyMirror(baseBot, false, undefined, DENY_MAX)
+      denied = cleanDenyTools(mirror.denyTools)
+      filesMirror = mirror.filesMirror
+      if (modelRef && rt.nativeModelKeepsTools?.({ model: modelRef })) {
+        throw refusal('This route keeps its own file tools. Pick a model that uses DeepSeek Harness tools first.')
+      }
+    }
     // A Bot that denies acp_tool cannot start on a model that runs its own tools (#2026), the
     // team default included. A list carried from the creator says so in the refusal.
     if (modelRef) {
@@ -2074,11 +2085,15 @@ export function install(rt) {
     } finally { leave() }
   }
 
-  function deleteRoom(id) {
+  async function deleteRoom(id) {
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw refusal(readOnly)
     return withGrantHold(rt, { roomId: id }, undefined, () => deleteRoomHeld(id))
   }
 
   async function deleteRoomHeld(id) {
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw refusal(readOnly)
     const room = rt.roomOf(id)
     if (room === undefined) throw refusal('Unknown group chat')
     // Every Session whose composer the group's chat may have used, read before its members'
@@ -2238,6 +2253,8 @@ export function install(rt) {
   }
 
   async function deleteNow(id) {
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw refusal(readOnly)
     const bot = rt.botOf(id)
     if (bot === undefined) throw refusal('Unknown Bot')
     if (rt.isMain(id)) throw refusal('A Main Bot cannot be deleted; remove its Main Bot role first')
@@ -2257,6 +2274,8 @@ export function install(rt) {
   }
 
   async function deleteHeld(id, bot, parts, sessions) {
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw refusal(readOnly)
     const generation = rt.teamGeneration()
     deleting.add(id)
     const left = []
@@ -2446,7 +2465,7 @@ export function install(rt) {
   // to another dsh keeps them, since the other host's copy still has them.
   async function saveForDelete() {
     try {
-      await rt.save()
+      await rt.save({ required: true })
       return undefined
     } catch (error) {
       if (error?.code === 'ELOCKLOST' || rt.readOnly() !== undefined) throw error

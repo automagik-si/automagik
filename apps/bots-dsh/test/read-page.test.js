@@ -155,3 +155,41 @@ test('the bundled reader reads the same as the source', async () => {
   const bundled = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`)
   assert.deepEqual(read(makePage(), bundled.READ_PAGE_SCRIPT), read(makePage()))
 })
+
+test('secret <select> elements do not leak their selected value', () => {
+  const window = makePage()
+  window.document.body.innerHTML = '<select name="secret_token" autocomplete="cc-csc" aria-label="Security Code"><option selected value="999">999</option></select>'
+  const page = read(window)
+  assert.equal(page.items.length, 1)
+  assert.equal(page.items[0].role, 'select')
+  assert.equal(page.items[0].value, undefined)
+  assert.ok(!JSON.stringify(page).includes('999'), 'secret select value leaked')
+
+  // T01: a secret <select> (hidden or visible) inside <pre> must not leak option text via textContent fallback.
+  const preWindow = makePage()
+  preWindow.document.body.innerHTML = '<pre><select name="secret_token" hidden><option selected>SECRET_SENTINEL</option></select></pre><pre><code>const visible = 42</code><select name="api_token"><option selected>SECOND_SECRET</option></select></pre>'
+  const prePage = read(preWindow)
+  assert.ok(!JSON.stringify(prePage).includes('SECRET_SENTINEL'), 'hidden secret select inside <pre> leaked')
+  assert.ok(!JSON.stringify(prePage).includes('SECOND_SECRET'), 'secret select inside <pre> leaked')
+  assert.ok(prePage.text.includes('const visible = 42'), 'visible code inside <pre> must still be extracted')
+})
+
+test('hitting items, tableCols, or depth limits sets explicit truncation flags', () => {
+  const itemsWindow = makePage()
+  itemsWindow.document.body.innerHTML = '<button>One</button><button>Two</button><button>Three</button>'
+  const itemsPage = read(itemsWindow, readPageScript({ ...READ_LIMITS, items: 2 }))
+  assert.equal(itemsPage.items.length, 2)
+  assert.ok(itemsPage.truncated, 'expected truncation notice when items limit drops controls')
+
+  const colsWindow = makePage()
+  colsWindow.document.body.innerHTML = '<table><tr><th>A</th><th>B</th><th>C</th><th>D</th></tr><tr><td>1</td><td>2</td><td>3</td><td>4</td></tr></table>'
+  const colsPage = read(colsWindow, readPageScript({ ...READ_LIMITS, tableCols: 2 }))
+  assert.ok(colsPage.truncated, 'expected truncation notice when tableCols limit drops columns')
+  assert.match(colsPage.text, /table cut: 2 more columns/)
+
+  const depthWindow = makePage()
+  depthWindow.document.body.innerHTML = '<div><div><div><div><p>Too deep</p></div></div></div></div>'
+  const depthPage = read(depthWindow, readPageScript({ ...READ_LIMITS, depth: 2 }))
+  assert.ok(depthPage.truncated, 'expected truncation notice when depth limit drops subtrees')
+  assert.ok(!depthPage.text.includes('Too deep'))
+})

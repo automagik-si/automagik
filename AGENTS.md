@@ -24,3 +24,20 @@ Automagik holds the DeepSeek Harness (DSH) plugins every Automagik product build
 - Brand (`docs/brand/`): any work on a logo, a colour, type, a UI surface or brand art starts from `docs/brand/README.md` and uses its files and tokens. Never redraw a mark or invent a colour.
 - Commits are conventional (`type(scope): description`); pull requests target `dev`.
 - Do not start services, access production systems or send external messages without explicit approval.
+
+## Integrity rules (hidden-downgrade prevention)
+
+- Never report success for an action whose result you did not check. Check SDK, CLI, and DSH IPC return values (`{ ok: false }`, non-zero exit codes); many return errors instead of throwing.
+- Never swallow an error into an empty success (`catch(() => [])`, `catch(() => {})`, `|| true` on downloads/pushes). Propagate failures to the caller and the UI.
+- Never fall back across a cost, privacy, or capability boundary silently (for example `config.fallback: false`, chosen model/provider to background model, `teamOmniAbilities` or Bot switches). Fail visibly or ask.
+- Record the model, device, and capability tier that actually ran, from the response, not the request.
+- Write limits, capacities, and timeouts with explicit units and a boundary test.
+- Safety, SSRF, permission, secret-redaction, and auth guards default to ON and fail closed. Do not add flags or unapproved paths that bypass them.
+- Never weaken, delete, skip, xfail, deselect, or mock a check to make a run pass (`node --test`, `bun test`, `scripts/test-guard.mjs`, `actionlint`, `shellcheck`). If a test is wrong, fix it in a separate, explained change.
+- A function existing and a unit test passing is not proof a mechanism is reachable. Show the `file:line` call chain from the real production entry point (DSH hooks, Electron main/preload, CI/release workflow).
+- Report suite results only from a clean checkout (`scripts/capped-run`), with counts for passed, failed, skipped, and deselected, against `origin/dev`.
+- Every number in a report needs a second, independent source. Label synthetic evidence as synthetic.
+- Do not add background loops, startup scans, or extra polling without a stated budget and an idle measurement.
+- After a release or deploy, verify the serving revision and asset manifests; report partial outcomes truthfully.
+- If you create a rule for yourself during a task, say so and justify it. Do not let it shrink the requested scope.
+- Do not say "done", "fixed", or "tests pass" until the verification evidence is in this session.

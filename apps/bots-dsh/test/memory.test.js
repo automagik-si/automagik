@@ -3349,18 +3349,18 @@ test('a group review that starts while its group is being deleted writes no plac
   assert.deepEqual(JSON.parse(read('reviewed.json')), { 'chat:b3': 4 })
 })
 
-test('a delete on a reading host lists no composer sweep', async (t) => {
+test('a delete on a reading host refuses without deleting or listing a composer sweep', async (t) => {
   const { call, tool, stop } = start()
   t.after(() => stop())
   await call('state', {})
   const readOnly = rt.readOnly
   rt.readOnly = () => 'read-only'
   try {
-    await tool('delete_bot', { bot: 'Coder' }, 'm1').catch(() => {})
+    await assert.rejects(tool('delete_bot', { bot: 'Coder' }, 'm1'), /read-only/)
   } finally {
     rt.readOnly = readOnly
   }
-  assert.equal(rt.botOf('b3'), undefined)
+  assert.equal(rt.botOf('b3')?.id, 'b3')
   assert.equal(rt.state.draftSweep, undefined)
 })
 
@@ -3987,3 +3987,34 @@ for (const strict of [false, true]) {
     assert.match(sent, /Keep everything you send me under one page/)
   })
 }
+
+test('botShot respects config.fallback === false and rejects without falling back to memoryBackground', async (t) => {
+  const h = start({
+    state: memoryState('other/m1'),
+    keyed: { other: ['m1'] },
+    models: ['v4'],
+    defaultModel: 'v4',
+    config: { memoryReview: false, fallback: false },
+    replyWith: req => (req.provider === 'other' ? new Error('own model down') : 'background reply'),
+  })
+  t.after(h.stop)
+  await h.call('state')
+  await assert.rejects(rt.botShot(rt.botOf('b2'), 'sys', 'user'), { code: 'memory/model-failed' })
+  assert.deepEqual(routes(h.requests), ['other/m1@16384'])
+})
+
+test('botShot tries config.fallbackModel before memoryBackground when own model fails', async (t) => {
+  const h = start({
+    state: memoryState('other/m1'),
+    keyed: { other: ['m1'], anthropic: ['claude-haiku'] },
+    models: ['v4'],
+    defaultModel: 'v4',
+    config: { memoryReview: false, fallbackModel: 'anthropic/claude-haiku' },
+    replyWith: req => (req.provider === 'other' ? new Error('own model down') : `${req.provider}/${req.model} ok`),
+  })
+  t.after(h.stop)
+  await h.call('state')
+  const out = await rt.botShot(rt.botOf('b2'), 'sys', 'user')
+  assert.equal(out, 'anthropic/claude-haiku ok')
+  assert.deepEqual(routes(h.requests), ['other/m1@16384', 'anthropic/claude-haiku@16384'])
+})

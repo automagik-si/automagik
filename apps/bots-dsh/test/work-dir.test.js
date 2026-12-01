@@ -1783,3 +1783,56 @@ test('a group Session that cannot be opened still saves the folder', async (t) =
   assert.equal(env.state().rooms.r1.id, 'r1')
   assert.equal((await env.call('state', {})).ok, true)
 })
+
+test('update_group requests folder approval for unspoken and joining workspace-write members even when default mode is read-only', async (t) => {
+  const { requests, services } = approvalServices('rejected', { mode: 'read-only' })
+  const env = await start({
+    services,
+    team: {
+      ...TEAM,
+      bots: {
+        ...TEAM.bots,
+        b: { ...TEAM.bots.b, permission: 'workspace-write' },
+        c: { id: 'c', name: 'Coder', role: 'Code', sessionId: 'c', permission: 'workspace-write', createdAt: 3 },
+      },
+      rooms: {
+        r1: { id: 'r1', name: 'Ops', members: ['a', 'b'], mode: 'admin', admin: 'b', named: true, sessions: {} },
+      },
+    },
+  })
+  t.after(env.stop)
+
+  const moveAnswer = await env.tool('update_group', { group: 'Ops', work_dir: env.project }, 'a')
+  assert.equal(moveAnswer, `Could not update "Ops": ${notAllowed(env.project)}`)
+  assert.equal(env.state().rooms.r1.workDir, undefined)
+  assert.equal(requests.length, 1)
+
+  assert.equal((await env.call('update-room', { id: 'r1', workDir: env.project })).ok, true)
+  const joinAnswer = await env.tool('update_group', { group: 'Ops', add_members: ['Coder'] }, 'a')
+  assert.equal(joinAnswer, `Could not update "Ops": ${notAllowed(env.project)}`)
+  assert.deepEqual(env.state().rooms.r1.members, ['a', 'b'])
+  assert.equal(requests.length, 2)
+})
+
+test('guarded, inData, and holdsData resolve ancestor symlinks for non-existent data roots', async (t) => {
+  const env = await start()
+  t.after(env.stop)
+  const realParent = join(env.root, 'real-parent')
+  const linkParent = join(env.root, 'link-parent')
+  mkdirSync(realParent, { recursive: true })
+  symlinkSync(realParent, linkParent, 'dir')
+
+  const rt = env.ctx.provided.get('omniTeam')
+  const previous = process.env.DS_BOT_USER_DSH_HOME
+  process.env.DS_BOT_USER_DSH_HOME = join(linkParent, 'future-dsh', 'nested')
+  t.after(() => {
+    if (previous === undefined) delete process.env.DS_BOT_USER_DSH_HOME
+    else process.env.DS_BOT_USER_DSH_HOME = previous
+  })
+
+  const resolvedBase = join(realParent, 'future-dsh')
+  const resolvedNested = join(resolvedBase, 'nested')
+  assert.equal(await rt.inData(join(resolvedNested, 'pic.png')), true)
+  await assert.rejects(rt.workFolder(resolvedBase), /holds DeepSeek Harness data/)
+  await assert.rejects(rt.setTeamWorkspace(resolvedBase), /holds DeepSeek Harness data/)
+})

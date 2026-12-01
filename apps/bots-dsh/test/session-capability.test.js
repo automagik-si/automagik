@@ -405,14 +405,15 @@ test('a Session mount takes only a capability the person saved in Settings, and 
   await env.rt.capabilitySave(web(first.url), { ui: true })
   assert.equal((await env.rt.mountCapability('person-a', 'public-web')).state, 'ready')
   assert.ok(env.tools(a).includes(WEB_TOOL))
-  // A Main Bot may change a capability that uses no key, and an HTTP one needs no approval;
+  // A Main Bot may change a capability that uses no key;
   // the Session's mount stops instead of following it.
-  await env.rt.capabilitySave(web(second.url), { botId: 'chief' })
+  env.rt.dnsLookup = async () => [{ address: '93.184.216.34', family: 4 }]
+  await env.rt.capabilitySave(web('https://example.test/mcp'), { botId: 'chief' })
   const afterSave = second.hits
   await env.rt.reconcileCapabilities()
   assert.equal(env.tools(a).includes(WEB_TOOL), false)
   assert.equal(second.hits, afterSave, 'the Session\'s mount never reached what the Bot saved')
-  assert.equal(env.started.some(config => config.url === second.url), false)
+  assert.equal(env.started.some(config => config.url === 'https://example.test/mcp'), false)
   await assert.rejects(env.rt.mountCapability('person-a', 'public-web'), /last saved by a Bot/)
   // Saved again by the person, it runs again.
   await env.rt.capabilitySave(web(first.url), { ui: true })

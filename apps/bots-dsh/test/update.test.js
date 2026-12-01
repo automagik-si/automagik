@@ -451,3 +451,28 @@ test('in the desktop app the source is the app before any check, and with the ch
   delete process.env.DS_BOT_APP
   assert.equal(start({ source: `${PKG.name}@^${PKG.version}` }).rt.updateView().source, 'unknown')
 })
+
+test('concurrent updateCheck callers share the in-flight check and both resolve to the status view', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const { rt } = start({
+    source: `${PKG.name}@^${PKG.version}`,
+    config: { updateRegistry: 'https://registry.example' },
+    answers: { [`https://registry.example/${encodeName(PKG.name)}/latest`]: { version: '9.0.0' } },
+  })
+  const baseFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    await gate
+    return baseFetch(url, init)
+  }
+  const first = rt.updateCheck({ fresh: true })
+  await Promise.resolve()
+  const second = rt.updateCheck()
+  release()
+  const [view1, view2] = await Promise.all([first, second])
+  assert.equal(view1.available, true)
+  assert.equal(view1.latest, '9.0.0')
+  assert.notEqual(view2, undefined)
+  assert.equal(view2.available, true)
+  assert.equal(view2.latest, '9.0.0')
+})

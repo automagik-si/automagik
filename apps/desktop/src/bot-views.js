@@ -15,6 +15,8 @@
 // see NOTICE): the relay moved to bot-relay.js, the view-state file left out, dialogs reach
 // the Bot, and a crashed page loads again.
 import { createHash, randomUUID } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 
 const BOT_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 export const isBotId = value => typeof value === 'string' && BOT_ID.test(value)
@@ -24,31 +26,142 @@ export const isTabId = value => typeof value === 'string' && value.length > 0 &&
 export const partitionOf = botId => `persist:ds-bot-browser-${createHash('sha256').update(`bot:${botId}`).digest('hex').slice(0, 32)}`
 
 const LOOPBACK = new Set(['localhost', '0.0.0.0', '[::1]', '[::]', '[::ffff:7f00:1]'])
+const METADATA_HOSTS = new Set(['metadata.google.internal', 'metadata.goog', 'instance-data'])
+function parseIpv6Groups(raw) {
+  let host = raw.toLowerCase()
+  const zone = host.indexOf('%')
+  if (zone !== -1) host = host.slice(0, zone)
+  if (host.includes('.')) {
+    const lastColon = host.lastIndexOf(':')
+    if (lastColon === -1) return null
+    const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host.slice(lastColon + 1))
+    if (!v4) return null
+    const octets = v4.slice(1).map(Number)
+    if (octets.some(n => n > 255)) return null
+    const hi = ((octets[0] << 8) | octets[1]).toString(16)
+    const lo = ((octets[2] << 8) | octets[3]).toString(16)
+    host = `${host.slice(0, lastColon)}:${hi}:${lo}`
+  }
+  const halves = host.split('::')
+  if (halves.length > 2) return null
+  const parsePart = part => (part === '' ? [] : part.split(':'))
+  const left = parsePart(halves[0])
+  const right = halves.length === 2 ? parsePart(halves[1]) : []
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null
+  const full = [...left, ...Array(missing).fill('0'), ...right]
+  if (full.length !== 8 || full.some(g => !/^[0-9a-f]{1,4}$/.test(g))) return null
+  return full.map(g => parseInt(g, 16))
+}
+const isMetadataIpv4 = (a, b, c, d) => (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200)
+// Cloud IPv6 metadata endpoints: AWS IMDSv6 (fd00:ec2::254) and GCP (fd20:ce::254).
+// Do not block all fc00::/7 or fe80::/10, which breaks Tailscale (fd7a:115c:a1e0::/48)
+// and IPv6 private/mDNS LANs.
+const METADATA_IPV6 = [
+  [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254],
+  [0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254],
+]
+const isMetadataIpv6 = groups => METADATA_IPV6.some(target => target.every((value, index) => groups[index] === value))
+const WILDCARD_DNS_SUFFIX = /\.(?:nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me)$/u
+function isWildcardMetadataDomain(host) {
+  if (!WILDCARD_DNS_SUFFIX.test(host)) return false
+  if (/(?:^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}(?:\.|$)/u.test(host)) return true
+  if (/(?:^|[.-])100[.-]100[.-]100[.-]200(?:\.|$)/u.test(host)) return true
+  if (/(?:^|[.-])a9fe[0-9a-f]{4}(?:\.|$)/u.test(host)) return true
+  if (/(?:^|[.-])646464c8(?:\.|$)/u.test(host)) return true
+  return false
+}
+function isBlockedMetadataHost(rawHostname) {
+  let host = String(rawHostname ?? '').toLowerCase()
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
+  host = host.replace(/\.+$/u, '')
+  if (host === '') return false
+  if (METADATA_HOSTS.has(host) || host.endsWith('.metadata.google.internal') || host.endsWith('.metadata.goog') || host.endsWith('.instance-data')) return true
+  if (isWildcardMetadataDomain(host)) return true
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number)
+    return isMetadataIpv4(a, b, c, d)
+  }
+  if (!host.includes(':')) return false
+  const groups = parseIpv6Groups(host)
+  if (!groups) return false
+  if (isMetadataIpv6(groups)) return true
+  if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff) {
+    return isMetadataIpv4(groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff)
+  }
+  return false
+}
 
 /** Whether a URL reaches dsh itself: its port answers under every loopback name. */
 export function isAppHost(url, origin) {
   if (!origin) return false
   const host = new URL(origin)
   if (url.port !== host.port) return false
-  const name = url.hostname.replace(/\.$/u, '')
-  return name === host.hostname || LOOPBACK.has(name) || name.endsWith('.localhost') || /^127\./u.test(name)
+  const raw = url.hostname.toLowerCase()
+  const name = (raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw).replace(/\.+$/u, '')
+  const originName = host.hostname.toLowerCase().replace(/\.+$/u, '')
+  if (name === originName || LOOPBACK.has(raw.replace(/\.+$/u, '')) || LOOPBACK.has(name) || name.endsWith('.localhost') || /^127\./u.test(name)) return true
+  if (name.includes(':')) {
+    const groups = parseIpv6Groups(name)
+    if (groups && groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff) {
+      return (groups[6] >> 8) === 127
+    }
+  }
+  return false
 }
 
 const credentialFree = url => url.username === '' && url.password === ''
 
-/** Where a Bot page may go, or open a new tab to: http(s) without credentials, never dsh. */
+/** Where a Bot page may go, or open a new tab to: http(s) without credentials, never dsh or metadata. */
 export function allowedNavigation(value, origin) {
   if (!URL.canParse(value)) return false
   const url = new URL(value)
-  return (url.protocol === 'http:' || url.protocol === 'https:') && credentialFree(url) && !isAppHost(url, origin)
+  return (url.protocol === 'http:' || url.protocol === 'https:') && credentialFree(url) && !isAppHost(url, origin) && !isBlockedMetadataHost(url.hostname)
 }
 
 /** Every request of a Bot page: network ones as navigations allow, else only inert local schemes. */
 export function requestAllowed(value, origin) {
   if (!URL.canParse(value)) return false
   const url = new URL(value)
-  if (['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return credentialFree(url) && !isAppHost(url, origin)
+  if (['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return credentialFree(url) && !isAppHost(url, origin) && !isBlockedMetadataHost(url.hostname)
   return ['about:', 'data:', 'blob:'].includes(url.protocol)
+}
+
+async function resolvedDestinationAllowed(url, origin, lookup) {
+  const raw = url.hostname.toLowerCase()
+  const host = (raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw).replace(/\.+$/u, '')
+  if (host === '') return false
+  if (isIP(host) !== 0) return !isBlockedMetadataHost(host) && !isAppHost(url, origin)
+  let entries
+  try {
+    entries = await lookup(host, { all: true, verbatim: true })
+  } catch {
+    return false
+  }
+  const addresses = Array.isArray(entries) ? entries.map(entry => String(entry?.address ?? '')).filter(Boolean) : []
+  if (addresses.length === 0) return false
+  for (const address of addresses) {
+    if (isBlockedMetadataHost(address)) return false
+    const resolvedUrl = new URL(url.href)
+    resolvedUrl.hostname = address.includes(':') ? `[${address}]` : address
+    if (isAppHost(resolvedUrl, origin)) return false
+  }
+  return true
+}
+
+/** Async navigation check: validates static rules plus resolved DNS destination against metadata and dsh's port. */
+export async function allowedNavigationAsync(value, origin, { lookup = dnsLookup } = {}) {
+  if (!allowedNavigation(value, origin)) return false
+  return resolvedDestinationAllowed(new URL(value), origin, lookup)
+}
+
+/** Async request check: validates static rules plus resolved DNS destination (including redirects). */
+export async function requestAllowedAsync(value, origin, { lookup = dnsLookup } = {}) {
+  if (!requestAllowed(value, origin)) return false
+  const url = new URL(value)
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return true
+  return resolvedDestinationAllowed(url, origin, lookup)
 }
 
 // The panel's rectangle in its page's CSS pixels.
@@ -69,6 +182,7 @@ export class BotViews {
   #page
   #devTools
   #onChange
+  #lookup
   #views = new Map()
   #held = new Set()
   // The Bot partitions' sessions opened here: a webContents in one of them is a Bot view.
@@ -84,7 +198,7 @@ export class BotViews {
    * `page` is where dsh's page sits in the window (null until it is laid in), since the panel
    * reports its rectangle in that page; a tab takes the page's corner radius.
    */
-  constructor({ window, WebContentsView, session, origin, page = () => null, devTools = false, onChange = () => {} }) {
+  constructor({ window, WebContentsView, session, origin, page = () => null, devTools = false, onChange = () => {}, lookup = dnsLookup }) {
     this.#window = window
     this.#WebContentsView = WebContentsView
     this.#session = session
@@ -92,6 +206,7 @@ export class BotViews {
     this.#page = page
     this.#devTools = devTools
     this.#onChange = onChange
+    this.#lookup = lookup
   }
 
   /** Whether a webContents is a Bot view's: its session is a Bot partition opened here. */
@@ -120,7 +235,14 @@ export class BotViews {
         if (entry && this.relay) this.relay.download(entry, event, item)
         else event.preventDefault()
       })
-      storage.webRequest.onBeforeRequest((details, callback) => { callback({ cancel: !requestAllowed(details.url, this.#origin()) }) })
+      storage.webRequest.onBeforeRequest((details, callback) => {
+        if (!requestAllowed(details.url, this.#origin())) {
+          callback({ cancel: true })
+          return
+        }
+        void requestAllowedAsync(details.url, this.#origin(), { lookup: this.#lookup })
+          .then(allowed => callback({ cancel: !allowed }), () => callback({ cancel: true }))
+      })
     }
     return { partition, storage }
   }
@@ -165,7 +287,12 @@ export class BotViews {
     const away = (event, target) => { if (!allowedNavigation(target, this.#origin())) event.preventDefault() }
     contents.on('will-navigate', away)
     contents.on('will-redirect', away)
-    contents.on('will-frame-navigate', (event) => { if (event.isMainFrame) away(event, event.url) })
+    contents.on('will-frame-navigate', (event) => {
+      const allow = event.isMainFrame
+        ? allowedNavigation(event.url, this.#origin())
+        : requestAllowed(event.url, this.#origin())
+      if (!allow) event.preventDefault()
+    })
     // A page's new window is a new tab of the same Bot; a form posted to a new window is not.
     contents.setWindowOpenHandler(({ url: target, postBody }) => {
       if (postBody === undefined && allowedNavigation(target, this.#origin())) {
@@ -188,7 +315,21 @@ export class BotViews {
     })
     this.relay?.created(entry)
     this.#onChange({ type: 'created', ...this.#state(entry) })
-    void contents.loadURL(allowedNavigation(url, this.#origin()) ? url : 'about:blank').catch(() => {})
+    const loadInitial = target => contents.loadURL(target).catch((error) => {
+      if (!contents.isDestroyed()) {
+        entry.error = String(error?.message ?? error)
+        publish()
+      }
+    })
+    if (allowedNavigation(url, this.#origin())) {
+      void allowedNavigationAsync(url, this.#origin(), { lookup: this.#lookup })
+        .then(
+          allowed => (!contents.isDestroyed() ? loadInitial(allowed ? url : 'about:blank') : undefined),
+          () => (!contents.isDestroyed() ? loadInitial('about:blank') : undefined),
+        )
+    } else {
+      void loadInitial('about:blank')
+    }
     return entry
   }
 
@@ -242,7 +383,7 @@ export class BotViews {
     switch (action) {
       case 'navigate': {
         const url = String(payload.url)
-        if (!allowedNavigation(url, this.#origin())) throw new Error('This address is not allowed')
+        if (!(await allowedNavigationAsync(url, this.#origin(), { lookup: this.#lookup }))) throw new Error('This address is not allowed')
         return contents.loadURL(url)
       }
       case 'command':
