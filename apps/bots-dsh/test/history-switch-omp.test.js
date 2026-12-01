@@ -52,7 +52,7 @@ test('a fake omp reads only its new chat’s masked history after a real Bot rou
   }))
 
   const harness = new Context()
-  const services = { sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) } }
+  const services = { sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) }, secretSources: {} }
   const ctx = fakeContext({ services })
   ctx.registry = new Map()
   let rt
