@@ -39,10 +39,10 @@ const secret = (name, value, scope = 'all') => ({ name, value, purpose: '', scop
 test('locks only unmarked legacy connector fields with their own generated alias', () => {
   const id = 'legacy-connector'
   const header = envSecretOf(id, 'HEAD_AUTHORIZATION')
-  const env = envSecretOf(id, 'PASSWORD')
+  const env = envSecretOf(id, 'LEGACY_FIELD')
   const state = { connectors: { [id]: { custom: {
     headers: { AUTHORIZATION: `$DSH_SECRET_${header}` },
-    env: { PASSWORD: `$DSH_SECRET_${env}`, OTHER: `$DSH_SECRET_${env}` },
+    env: { LEGACY_FIELD: `$DSH_SECRET_${env}`, OTHER: `$DSH_SECRET_${env}` },
   } } } }
   for (const name of [header, env]) {
     assert.equal(isFeatureSecret(state, { name }), true)

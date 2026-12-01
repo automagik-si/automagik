@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
+import { until } from './until.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS
@@ -27,7 +28,7 @@ const { createRoot } = nativeRequire('react-dom/client')
 const { flushSync } = nativeRequire('react-dom')
 const act = async fn => { let result; flushSync(() => { result = fn() }); await result; await tick() }
 const { outputFiles } = await build({
-  stdin: { contents: "export { apply, omni } from './src/client/index.js'; export { TeamSidebar } from './src/client/sidebar.js'", resolveDir: plugin },
+  stdin: { contents: "export { apply, omni } from './src/client/index.js'; export { TeamSidebar } from './src/client/sidebar.js'; export { clientErrors } from './src/client/diagnostics.js'", resolveDir: plugin },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   plugins: process.env.ISSUE155_BASELINE ? [{ name: 'baseline', setup(build) {
@@ -187,7 +188,7 @@ async function start(t, { advanced = false, model, delay = false, reject = false
       await tick()
     })
   }
-  return { pick, fork, calls, opened, brain, list, nativeCreates, surfaceTransitions, registrations, retain, stateRegistrations, pauseState: () => { pauseNextState = true }, actions: face.actions, hooks: face.hooks, current: () => Object.values(list.getSnapshot().byId).find(row => row.retainedBy?.mainView)?.id }
+  return { pick, fork, clientErrors: module.exports.clientErrors, calls, opened, brain, list, nativeCreates, surfaceTransitions, registrations, retain, stateRegistrations, pauseState: () => { pauseNextState = true }, actions: face.actions, hooks: face.hooks, current: () => Object.values(list.getSnapshot().byId).find(row => row.retainedBy?.mainView)?.id }
 }
 
 test('standalone Agent navigation keeps the separate agent-adopt path and native rendering', async t => {
@@ -278,6 +279,24 @@ test('a refused native adoption names the reason and both sides in the toast', a
   assert.match(toast.text, /Bot "Brain"/)
   assert.match(toast.text, /Session rejected/)
   assert.equal(bench.calls.filter(call => call.endpoint === 'bot-session-adopt').length, 1)
+})
+
+test('a delayed adoption refusal reaches the toast after the native view moves on', async t => {
+  const code = 'bot/adopt-not-blank'
+  const message = 'Session picked is neither blank nor a fork of the current part of Bot "Brain" (Session brain), so it cannot join it.'
+  const bench = await start(t, { delay: true, refuse: { code, message } })
+  await bench.pick('picked')
+  assert.equal(bench.current(), 'picked')
+  assert.deepEqual(bench.calls.find(call => call.endpoint === 'bot-session-adopt').payload,
+    { botId: 'brain', sessionId: 'picked', sourceSessionId: 'brain' })
+  await bench.pick('moved-on', { blank: false, workspaceId: 'moved-on-project' })
+  assert.equal(bench.current(), 'moved-on')
+  await act(() => bench.registrations[0].resolve())
+  await until(() => bench.hooks.ui.getSnapshot().toast?.text === message, { label: 'the delayed refusal appears in the toast' })
+  assert.equal(bench.current(), 'moved-on')
+  assert.equal(bench.brain.sessionId, 'brain')
+  const diagnostic = bench.clientErrors().find(entry => entry.code === code)
+  assert.equal(diagnostic?.text, `bot-session-adopt: ${message}`)
 })
 
 test('rapid native picks serialize their source ownership and stale completion never navigates', async t => {

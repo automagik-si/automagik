@@ -891,10 +891,13 @@ test('voice acknowledgements report closed, unavailable and cancelled, and silen
     assert.equal(await h.ok('voice-spoken', { ...pane, callId: offer.callId, outcome }), true)
     refused(await pending, reason)
   }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const pending = h.execute('Speech that no pane claims')
   const offer = await h.ok('voice-wait', pane)
   assert.ok(offer.callId)
+  t.mock.timers.tick(10_000)
   refused(await pending, /10 seconds/)
+  t.mock.timers.reset()
   assert.equal(await h.ok('voice-wait', { ...pane, callId: offer.callId }), null)
 })
 
