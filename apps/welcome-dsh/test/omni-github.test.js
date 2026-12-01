@@ -1422,6 +1422,23 @@ test('the pinned release the welcome would build installs from the lane instead'
   assert.equal(down.requests.includes('https://codeload.github.com/automagik-si/omni/tar.gz/' + pin.commit), true)
 })
 
+// The lane lists the older version asked for, not the pin: the pin is built, as before.
+test('where the welcome would build the pin, an older version the lane lists is not installed instead', async (t) => {
+  for (const settings of [{}, { login: true }, { env: image }]) {
+    const f = fixture(t, laneSettings(older, settings))
+    await f.installer.start(defaultPayload)
+    const job = await f.done()
+    assert.equal(job.phase, 'done', job.error)
+    assert.equal(job.source, 'github')
+    assert.deepEqual(job.release, { version: pin.version, tag })
+    assert.equal(f.requests.some(url => url === packURL(older)), false)
+    const check = fixture(t, laneSettings(older, settings))
+    const { value } = await endpointFixture(check)('omni-server-check', { version: older, fallback: true })
+    assert.notEqual(value.reason, 'lane')
+    assert.deepEqual(value.fallback, fallback)
+  }
+})
+
 test('a lane that names another commit for the pinned release is refused, not built over', async (t) => {
   const f = fixture(t, laneSettings(pin.version, { commits: { [pin.version]: 'f'.repeat(40) } }))
   await assert.rejects(f.installer.start(defaultPayload), /another commit/)

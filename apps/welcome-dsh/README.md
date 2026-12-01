@@ -336,7 +336,9 @@ api.github.com. `src/host/omni-lane.js` checks the detached ed25519 signature ag
 this plugin pins (`omni` in `src/host/publisher-keys.json`, keyId `omni-2026-10`, a copy of
 Omni's `plugin-lane/keys.json`, which a test compares) before it parses a byte, and refuses a
 lane whose `sequence` is lower than the last one it took (`<AUTOMAGIK_HOME>/welcome/omni-lane.json`).
-For a version the lane lists, the install job (`source: 'lane'`) downloads
+For a version the lane lists, and for the pinned release where the welcome would otherwise
+build it from GitHub (the lane must then name the pinned commit; a lane that lists only an older
+version leaves the build as it was), the install job (`source: 'lane'`) downloads
 `automagik-omni-<v>.tgz`, checks its size and sha256 against the lane, keeps it 0600 as
 `<OMNI_HOME>/packages/automagik-omni-<v>.tgz` with its `.sha256` line, and runs
 `bun x --bun --package <tgz> omni install --sandbox --home <sandbox> --package file:<tgz>`, so
