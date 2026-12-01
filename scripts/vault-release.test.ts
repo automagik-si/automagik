@@ -22,6 +22,7 @@ test('Vault ships an archive, appears in the desktop lane and is installed OFF a
     execFileSync(process.execPath, ['pm', 'pack', '--destination', dir], { cwd: join(root, folder), stdio: 'pipe' });
     const archive = readFileSync(join(dir, file));
     const packed = execFileSync('tar', ['-tzf', join(dir, file)], { encoding: 'utf8' });
+    expect(packed).toContain('package/icon.svg');
     expect(packed).toContain('package/src/scratch.js');
     expect(packed).toContain('package/src/run.js');
     expect(packed).not.toContain('package/providers/');
@@ -63,7 +64,7 @@ test('the Bitwarden provider ships its own entry and sources, and no tests or sc
     const { version } = JSON.parse(readFileSync(join(root, folder, 'package.json'), 'utf8'));
     execFileSync(process.execPath, ['pm', 'pack', '--destination', dir], { cwd: join(root, folder), stdio: 'pipe' });
     const packed = execFileSync('tar', ['-tzf', join(dir, tarballOf(name, version))], { encoding: 'utf8' });
-    for (const file of ['package/index.js', 'package/src/adapter.js', 'package/src/provider.js']) expect(packed).toContain(file);
+    for (const file of ['package/index.js', 'package/icon.svg', 'package/src/adapter.js', 'package/src/provider.js']) expect(packed).toContain(file);
     expect(packed).not.toContain('package/carrier.js');
     expect(packed).not.toContain('package/test/');
     expect(packed).not.toContain('package/scripts/');
@@ -78,7 +79,7 @@ test('the Secrets Manager provider ships its own entry and sources, and no tests
     const { version } = JSON.parse(readFileSync(join(root, folder, 'package.json'), 'utf8'));
     execFileSync(process.execPath, ['pm', 'pack', '--destination', dir], { cwd: join(root, folder), stdio: 'pipe' });
     const packed = execFileSync('tar', ['-tzf', join(dir, tarballOf(name, version))], { encoding: 'utf8' });
-    for (const file of ['package/index.js', 'package/src/adapter.js', 'package/src/provider.js', 'package/src/run.js']) expect(packed).toContain(file);
+    for (const file of ['package/index.js', 'package/icon.svg', 'package/src/adapter.js', 'package/src/provider.js', 'package/src/run.js']) expect(packed).toContain(file);
     expect(packed).not.toContain('package/carrier.js');
     expect(packed).not.toContain('package/test/');
     expect(packed).not.toContain('package/scripts/');

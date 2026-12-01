@@ -2,6 +2,7 @@
   "name": "@automagik/vault-bitwarden-secrets-dsh",
   "version": "3.180.2",
   "description": "Connect a machine account and import selected secrets.",
+  "icon": "./icon.svg",
   "license": "Apache-2.0",
   "type": "module",
   "main": "index.js",
@@ -15,6 +16,7 @@
     "src/",
     "cordis.patch.yml",
     "locale/",
+    "icon.svg",
     "README.md",
     "LICENSE",
     "NOTICE"

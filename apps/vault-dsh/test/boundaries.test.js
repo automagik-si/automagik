@@ -49,6 +49,20 @@ test('Vault and both providers declare the same engines', () => {
   assert.deepEqual(manifest('vault-bitwarden-secrets-dsh').engines, engines)
 })
 
+test('Vault and every provider ship the same plugin icon', () => {
+  // Discover provider packages so every future provider must ship the same icon.
+  const providers = readdirSync(apps, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && /^vault-.+-dsh$/.test(entry.name))
+    .map(entry => entry.name)
+  const icon = readFileSync(join(root, 'icon.svg'))
+  for (const folder of ['vault-dsh', ...providers]) {
+    const pkg = manifest(folder)
+    assert.equal(pkg.icon, './icon.svg', folder)
+    assert.ok(Array.isArray(pkg.files) && pkg.files.includes('icon.svg'), `${folder} must pack icon.svg`)
+    assert.ok(readFileSync(join(apps, folder, 'icon.svg')).equals(icon), `${folder} must ship the Vault icon`)
+  }
+})
+
 test('the Secrets Manager token module exports only the Vault\'s own checks and the server normaliser', async () => {
   assert.deepEqual(Object.keys(await import('../src/secrets-manager-token.js')).sort(), ['checkSetToken',
     'decodeLegacyToken', 'normalizeServer'])
