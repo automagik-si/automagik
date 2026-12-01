@@ -23728,7 +23728,13 @@ function toolEventOf(event) {
   else if (type === "tool/ptc-dispatch-start") id = data?.subCallId;
   else if (type === BRIDGE_ACTIVITY_RECORD && event.ignorable === true && data?.outcome === "ran") id = data.callId;
   if (typeof id !== "string" || id === "") return;
-  const activity = toolActivityOf(data);
+  let name = data.name;
+  if (type !== BRIDGE_ACTIVITY_RECORD && (name === "use_secret" || name === "mcp__dsh__use_secret")) {
+    const command = own(argsOf(data.arguments), "command");
+    if (typeof command !== "string" || command.trim() === "") return;
+    name = "bash";
+  }
+  const activity = toolActivityOf({ name, arguments: data.arguments });
   if (activity !== void 0) return { kind: TOOL_ACTIVITY, ...activity, id, seq, time };
 }
 
