@@ -920,3 +920,47 @@ test('welcome registers the five wrappers on its injected team and disposes with
     assert.equal(hooks.size, 0)
   }
 })
+
+// Omni's signed release lane (omni-lane.js): its job prints no npm reason, only where Omni
+// comes from; a lane that does not verify stops at the job's refusal; and the command of an
+// Omni plugin that already installs from the lane's package stays with Omni.
+test('the lane job says it installs from the signed release, with a notice when the lane could not say', async t => {
+  const laneJob = { ...running, reason: 'lane', source: 'lane', release: { version: V, tag: 'v' + V }, notice: null,
+    steps: [{ id: 'check', state: 'done' }, { id: 'download', state: 'now' }, { id: 'build', state: 'skipped' }] }
+  const f = fixture(t, { job: laneJob, check: () => ({ ok: false, reason: 'lane', version: V, fallback: { version: V, tag: 'v' + V, commit: null, source: 'lane' } }) })
+  await f.open()
+  await f.write()
+  let lines = stripVTControlCharacters((await f.read()).data).trimEnd().split('\r\n')
+  assert.deepEqual(lines, ['prompt$', `Installing Omni ${V} from its signed release on GitHub.`, '✓ Check', '→ Download'])
+  assert.deepEqual(f.events('start'), [{ version: V, reason: 'lane' }])
+  assert.deepEqual(f.events('next-write'), [])
+
+  const g = fixture(t, { job: { ...running, notice: 'lane-unreachable' }, language: 'pt-BR' })
+  await g.open()
+  await g.write()
+  lines = stripVTControlCharacters((await g.read()).data).trimEnd().split('\r\n')
+  assert.ok(lines.includes('A lista assinada de releases do Omni não respondeu, então o Omni é instalado como antes.'), lines.join('\n'))
+
+  const refusal = "Omni's release lane does not match its signature."
+  const h = fixture(t, {
+    check: () => ({ ok: false, reason: 'lane-invalid', version: V, message: refusal }),
+    start: () => { throw error(refusal, 'omni-ai/refused') },
+  })
+  await h.open()
+  await h.write()
+  const output = await h.read()
+  assert.equal(output.state, 'failed')
+  assert.equal(output.error, refusal)
+  assert.match(stripVTControlCharacters(output.data), /did not pass its check, so nothing was installed\.\r\n.*does not match its signature/)
+  assert.deepEqual(h.events('next-write'), [])
+})
+
+test("an Omni plugin's command that runs the lane's package stays with Omni, unchecked", async t => {
+  const pkg = '/home/someone/.omni/sandbox/releases/automagik-omni-' + V + '.tgz'
+  const f = fixture(t, { pty: { command: `bun x --bun --package ${pkg} omni install --sandbox --package ${pkg} --at-login` } })
+  await f.open()
+  await f.write()
+  assert.deepEqual(f.events('check'), [])
+  assert.deepEqual(f.events('start'), [])
+  assert.deepEqual(f.events('next-write').map(payload => payload.data), ['\r'])
+})
