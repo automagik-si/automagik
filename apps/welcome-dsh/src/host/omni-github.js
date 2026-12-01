@@ -7,9 +7,11 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { stripVTControlCharacters } from 'node:util'
 import { Worker } from 'node:worker_threads'
 import { inflateRawSync, inflateSync } from 'node:zlib'
+import { createOmniLane, ensureOmniPackage, laneRefusal, laneUnreachable } from './omni-lane.js'
 import { redactText } from './redact.js'
 
 const PIN = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).automagik.omni
+export const OMNI_INSTALL_PIN = PIN
 const SHA = /^[a-f0-9]{40}$/
 const VERSION = /^\d+\.\d{6}\.\d+(?:-[0-9A-Za-z.]+)?$/
 const REPO = 'automagik-si/omni'
@@ -105,7 +107,10 @@ function compareVersions(a, b) {
   return order(pre.length, other.length)
 }
 
-export function routeOf({ npm, V, P, atLoginUsable, eligible, npmJobUsable = eligible }) {
+// `lane`: Omni's signed release lane lists V's package (omni-lane.js). That is the install
+// whenever the job may run here; npm and the GitHub build stay for a version it does not list.
+export function routeOf({ npm, V, P, atLoginUsable, eligible, npmJobUsable = eligible, lane = false }) {
+  if (lane && npmJobUsable) return 'lane'
   const current = npm === 'published' && compareVersions(V, P) >= 0
   if (atLoginUsable) {
     if (current || npm === 'unknown') return 'terminal'
@@ -155,16 +160,28 @@ function restriction(env, platform, arch) {
   return null
 }
 
-export async function installationRoute({ V, npm, env, platform, arch, run, pin = PIN, available = () => true }) {
+// `lane`: V's package in Omni's signed release lane (omni-lane.js laneRelease), or null;
+// `pinLane`: the pinned release's. The lane installs V when it lists V, and the pinned release
+// when the route was to build it from GitHub: the same release, without the build.
+// `laneRelease` is the package the lane route installs; `laneFallback` the route a lane job
+// takes when that package cannot be downloaded: the one it would have had without the lane.
+export async function installationRoute({ V, npm, lane = null, pinLane = null, env, platform, arch, run, pin = PIN, available = () => true }) {
   const login = await atLoginUsable({ env, platform, run })
   const comparison = compareVersions(pin.version, V)
-  const target = !login && npm === 'published' && comparison <= 0 ? V : pin.version
+  const target = lane || (!login && npm === 'published' && comparison <= 0) ? V : pin.version
   const allowed = legalPin(pin) && !restriction(env, platform, arch) && available(login, target)
   // A local npm install can take a newer version even when the GitHub pin cannot.
   const eligible = allowed && comparison >= 0
-  const route = routeOf({ npm, V, P: pin.version, atLoginUsable: login, eligible, npmJobUsable: allowed })
-  const fallback = eligible ? { version: pin.version, tag: 'v' + pin.version, commit: pin.commit } : null
-  return { route, fallback, login }
+  const base = routeOf({ npm, V, P: pin.version, atLoginUsable: login, eligible, npmJobUsable: allowed })
+  const pinFallback = eligible ? { version: pin.version, tag: 'v' + pin.version, commit: pin.commit } : null
+  const laneRelease = lane && allowed ? lane : base === 'github' && pinLane ? pinLane : null
+  if (!laneRelease) return { route: base, fallback: pinFallback, login, laneRelease: null, laneFallback: null, eligible }
+  if (laneRelease === pinLane && pinLane.commit && pinLane.commit !== pin.commit) {
+    throw laneRefusal("Omni's release lane names another commit for " + pin.version + ' than this Automagik release pins.')
+  }
+  const fallback = { version: laneRelease.version, tag: 'v' + laneRelease.version, commit: laneRelease.commit, source: 'lane' }
+  const laneFallback = base === 'npm' || base === 'github' ? base : base === 'terminal' && npm !== 'unpublished' ? 'npm' : null
+  return { route: 'lane', fallback, login, laneRelease, laneFallback, eligible }
 }
 
 const ENV_KEYS = [
@@ -393,6 +410,22 @@ async function probeNpm(version, fetch, env) {
     })(),
   ])
   return { npm: npmStatusOf(status), latest }
+}
+
+// npm's answer, and Omni's signed release lane's (omni-lane.js): `lane` is 'listed' (with
+// `release`, V's package), 'unlisted' or 'unreachable', and `pinRelease` the pinned release's
+// package when the lane lists it. A lane that does not verify throws.
+async function probeRelease(version, fetch, env, lane, pin) {
+  const [npm, found, pinned] = await Promise.all([probeNpm(version, fetch, env), lane.find(version), lane.find(pin.version)])
+  return { ...npm, ...found, pinRelease: pinned.release ?? null }
+}
+
+// The job's `notice` when it installs without the lane: 'lane-unreachable' or 'lane-unlisted'
+// (the page and the terminal say it in their own words), and the line its log gets.
+export const laneNotice = lane => lane === 'unreachable' || lane === 'unlisted' ? 'lane-' + lane : null
+const NOTICE_LOG = {
+  'lane-unreachable': "Omni's signed release lane did not answer, so Omni installs as before.",
+  'lane-unlisted': "Omni's signed release lane does not list this version, so Omni installs as before.",
 }
 
 const sha1 = bytes => createHash('sha1').update(bytes).digest()
@@ -919,20 +952,21 @@ function cliError(result) {
 
 function jobView(job) {
   if (!job) return null
-  const { id, acknowledged, cancelRequested, source, reason, npm, release, fellBack, phase, step, log, error, next, report } = job
+  const { id, acknowledged, cancelRequested, source, reason, npm, release, fellBack, notice, phase, step, log, error, next, report } = job
   const steps = STEPS.map(id => {
     let state = 'next'
     if (job.failedAt === id) state = 'failed'
     else if (id === step) state = 'now'
     else if (job.completed.has(id)) state = 'done'
     else if (source === 'npm' && (id === 'download' || id === 'build')) state = 'skipped'
+    else if (source === 'lane' && id === 'build') state = 'skipped'
     return { id, state }
   })
   let tail = log.toString('utf8').replace(/^\ufffd+/, '')
   while (Buffer.byteLength(tail) > MAX_LOG) tail = tail.slice(1)
   return {
     id, acknowledged, cancelRequested, source, reason, npm: { ...npm }, release: { ...release },
-    fellBack, phase, step, steps, log: tail, error, next, report: report && { ...report },
+    fellBack, notice: notice ?? null, phase, step, steps, log: tail, error, next, report: report && { ...report },
   }
 }
 
@@ -957,7 +991,8 @@ export function omniInstallAvailable({ env, login, version, kill = process.kill 
 
 export function createOmniInstaller({
   env = process.env, platform = process.platform, arch = process.arch, fetch = globalThis.fetch, spawn = spawnChild,
-  run, probe = version => probeNpm(version, fetch, env), pin = PIN, now = Date.now, kill = process.kill, wait = sleep, boot = bootIdentity(), ticks = startTicks,
+  run, laneKeys, lane = createOmniLane({ fetch, env, ...(laneKeys ? { keys: laneKeys } : {}) }),
+  probe = version => probeRelease(version, fetch, env, lane, pin), pin = PIN, now = Date.now, kill = process.kill, wait = sleep, boot = bootIdentity(), ticks = startTicks,
   descriptor = { version: BUN_VERSION, ...BUN[platform + '-' + arch] }, verifyArchive = verifyOmniArchive,
   readOnly = () => undefined, downloadMs = DOWNLOAD_MS, buildMs = BUILD_MS, installMs = INSTALL_MS,
   termMs = 10_000, killMs = 5000,
@@ -981,8 +1016,12 @@ export function createOmniInstaller({
     const intent = checkSandbox(layout, image, login, kill)
     if (intent && intent.version !== job.release.version) throw omniRefusal('Retry the interrupted Omni install at version ' + intent.version + '.')
     const flags = image ? ['--no-start'] : login ? ['--at-login'] : []
+    // A GitHub build runs its own CLI. The lane's verified package runs as `bun x --package`, and
+    // both are the runtime's package too, so @automagik/omni never comes from npm for them.
     const spec = packed ? ['--package', 'file:' + packed.target] : []
-    const cli = packed ? [packed.bin] : ['x', '--bun', '@automagik/omni@' + job.release.version]
+    const cli = packed?.bin ? [packed.bin]
+      : packed ? ['x', '--bun', '--package', packed.target, 'omni']
+        : ['x', '--bun', '@automagik/omni@' + job.release.version]
     if (image) {
       mkdirSync(layout.home, { recursive: true, mode: 0o700 })
       if (!intent) writeFileSync(layout.intent, JSON.stringify({ version: job.release.version, startedAt: new Date(now()).toISOString() }) + '\n', { flag: 'wx', mode: 0o600 })
@@ -1012,6 +1051,30 @@ export function createOmniInstaller({
     const signal = job.controller.signal
     let dir, report, failure
     try {
+      if (job.source === 'lane') {
+        jobStep(job, 'download')
+        const download = boundedSignal(signal, downloadMs)
+        let packed = null
+        try {
+          const target = await ensureOmniPackage(prep.lane, { dir: layout.packages, fetch, signal: download })
+          packed = { target }
+        } catch (error) {
+          // Only a download that did not answer goes back to npm or the build. Bytes that do
+          // not match the signed lane stop here.
+          if (!laneUnreachable(error) || signal.aborted || !prep.laneFallback) throw error
+          appendLog(job, "Omni's release package could not be downloaded (" + diagnostic(error) + '), so Omni installs as before.')
+          job.notice = laneNotice('unreachable')
+          job.source = prep.laneFallback
+          job.release = job.source === 'npm' ? { version: job.npm.version, tag: null } : { version: pin.version, tag: 'v' + pin.version }
+          job.completed.delete('download')
+          job.step = 'check'
+        }
+        if (packed) {
+          runtime.bun = await ensureBun(layout, descriptor, fetch, download)
+          download.throwIfAborted()
+          report = await install(job, runtime, prep, packed)
+        }
+      }
       if (job.source === 'npm') {
         runtime.bun = await ensureBun(layout, descriptor, fetch, boundedSignal(signal, downloadMs))
         try {
@@ -1068,20 +1131,21 @@ export function createOmniInstaller({
   async function prepare({ version, reason, exitCode }) {
     if (typeof version !== 'string' || !VERSION.test(version)) throw omniRefusal('Name an Omni server version.')
     if (!legalPin(pin)) throw omniRefusal('This Automagik release has an invalid Omni pin. Update Automagik and try again.')
-    const { npm, latest } = await probe(version)
+    const { npm, latest, lane: laneState, release: listed, pinRelease } = await probe(version)
     mutationAllowed()
-    const routing = await installationRoute({ V: version, npm, env, platform, arch, run, pin })
+    const routing = await installationRoute({ V: version, npm, lane: listed ?? null, pinLane: pinRelease ?? null, env, platform, arch, run, pin })
     mutationAllowed()
-    const { route, login, fallback } = routing
+    const { route, login, fallback, laneRelease, laneFallback } = routing
     const failedTerminal = reason === 'npm-failed' && Number.isInteger(exitCode) && exitCode !== 0 && exitCode !== 130
     const terminalFallback = failedTerminal && fallback
-    const source = terminalFallback ? 'github' : route
-    if (source !== 'github' && source !== 'npm') {
+    const source = route === 'lane' ? 'lane' : terminalFallback ? 'github' : route
+    if (source !== 'github' && source !== 'npm' && source !== 'lane') {
       if (compareVersions(pin.version, version) < 0) throw omniRefusal('This Automagik release pins an older Omni. Update Automagik or use an Omni on another computer.')
       throw omniRefusal(source === 'terminal' ? 'Install this version through Omni’s terminal.' : 'Omni cannot be installed here. Use an Omni on another computer.')
     }
-    const firstReason = terminalFallback ? 'npm-failed' : !login ? 'no-systemd' : npm === 'published' ? 'behind' : 'unpublished'
-    const release = source === 'npm' ? { version, tag: null } : { version: pin.version, tag: 'v' + pin.version }
+    const firstReason = source === 'lane' ? 'lane' : terminalFallback ? 'npm-failed' : !login ? 'no-systemd' : npm === 'published' ? 'behind' : 'unpublished'
+    const release = source === 'lane' ? { version: laneRelease.version, tag: 'v' + laneRelease.version }
+      : source === 'npm' ? { version, tag: null } : { version: pin.version, tag: 'v' + pin.version }
     const image = env.AUTOMAGIK_GATE_IMAGE === '1'
     const layout = layoutOf(env)
     checkDirs(layout)
@@ -1097,12 +1161,16 @@ export function createOmniInstaller({
     try { validateSandbox() } catch (error) { unlock(); throw error }
     job = {
       id: randomUUID(), acknowledged: false, cancelRequested: false, source, reason: firstReason,
-      npm: { version, latest: latest ?? null, exitCode: terminalFallback ? exitCode : null }, release, fellBack: false, phase: 'running',
+      npm: { version, latest: latest ?? null, exitCode: terminalFallback ? exitCode : null }, release, fellBack: false,
+      notice: source === 'lane' ? null : laneNotice(laneState === 'unlisted' && pinRelease ? 'listed' : laneState), phase: 'running',
       step: 'check', completed: new Set(), failedAt: null, log: Buffer.alloc(0), error: null, next: null, report: null,
       controller: new AbortController(),
     }
     const result = { job: jobView(job) }
-    void execute(job, { layout, image, fallback, unlock })
+    if (job.notice) appendLog(job, NOTICE_LOG[job.notice])
+    // A lane job that fell back to npm may still take the GitHub build when npm fails.
+    const pinned = routing.eligible ? { version: pin.version, tag: 'v' + pin.version, commit: pin.commit } : null
+    void execute(job, { layout, image, fallback: source === 'lane' ? pinned : fallback, lane: laneRelease, laneFallback, unlock })
     return result
   }
 

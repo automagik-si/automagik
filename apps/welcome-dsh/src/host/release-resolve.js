@@ -2,14 +2,16 @@
 // and that commit's manifests say which versions and peers DSH will actually install.
 // follow-omni.yml keeps the shared Omni pin at the newest Omni release on GitHub. A fresh install
 // considers that pin and the signed lane, preferring plugins whose Omni server can be installed:
-// npm's newest, or the pinned release the welcome builds from GitHub (omni-github.js).
+// the newest release Omni's signed release lane carries a package for (omni-lane.js), npm's
+// newest, or the pinned release the welcome builds from GitHub (omni-github.js).
 import { randomUUID } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { GENIE_PIN_CHOICE, GENIE_PLUGIN, GENIE_RELEASE, OMNI_PIN_CHOICE, OMNI_PLUGINS, OMNI_RELEASE, onPath } from './bot-types.js'
 import { tarballDir, verifyLane } from './release-lane.js'
-import { installationRoute, npmStatusOf, registryOf } from './omni-github.js'
+import { OMNI_INSTALL_PIN, installationRoute, npmStatusOf, registryOf } from './omni-github.js'
+import { createOmniLane, laneRelease } from './omni-lane.js'
 
 export { registryOf }
 
@@ -191,7 +193,7 @@ const jsonOf = async (response, signal, max) => JSON.parse((await bytesOf(respon
 
 // Readers validate each URL's result before caching it. Failed fetches, reads and validation
 // get the shorter TTL, and concurrent callers share the same request.
-function releaseRequests({ fetch, env, now, requestMs }) {
+function releaseRequests({ fetch, env, now, requestMs, laneKeys }) {
   const cached = new Map()
   const inFlight = new Map()
   const registry = registryOf(env)
@@ -220,7 +222,17 @@ function releaseRequests({ fetch, env, now, requestMs }) {
     const tags = await jsonOf(response, requestSignal)
     return typeof tags?.latest === 'string' && OMNI_VERSION.test(tags.latest) ? tags.latest : null
   })
-  return { get, npmLatest, registry }
+  const lane = createOmniLane({ fetch, env, now, requestMs, ...(laneKeys ? { keys: laneKeys } : {}) })
+  // The lane's `latest` when it carries that release's package. A lane that does not answer or
+  // verify names nothing here; the install itself refuses one that does not verify.
+  const laneLatest = async (signal) => {
+    try {
+      const answer = await lane.read(signal)
+      const latest = answer.state === 'ok' ? answer.lane.channels?.latest : null
+      return typeof latest === 'string' && OMNI_VERSION.test(latest) && laneRelease(answer.lane, latest) ? latest : null
+    } catch { return null }
+  }
+  return { get, npmLatest, laneLatest, registry, lane }
 }
 
 const laneFile = env => join(dirname(tarballDir(env)), 'lanes.json')
@@ -275,8 +287,8 @@ const loadManifest = (get, signal, repo, commit, path, name) => get(`${RAW}/${re
 })
 
 export function createReleases({ fetch = globalThis.fetch, env = process.env, now = Date.now, ctx, keys = PUBLISHER_KEYS, requestMs = 5000, resolutionMs = 20_000 } = {}) {
-  const requests = releaseRequests({ fetch, env, now, requestMs })
-  const { get, npmLatest } = requests
+  const requests = releaseRequests({ fetch, env, now, requestMs, laneKeys: keys.omni })
+  const { get, npmLatest, laneLatest } = requests
   let cachedOmni = null
   let cachedGenie = null
 
@@ -295,10 +307,11 @@ export function createReleases({ fetch = globalThis.fetch, env = process.env, no
       const lane = await publisherLane('omni', OMNI_LANE, options)
       return typeof lane?.version === 'string' && OMNI_VERSION.test(lane.version) ? readOmni('lane', lane) : null
     }
-    const [server, lane, pin, dsh] = await Promise.all([
-      npmLatest(signal), readLane(), readOmni('pin', OMNI_RELEASE),
+    const [npmServer, laneServer, lane, pin, dsh] = await Promise.all([
+      npmLatest(signal), laneLatest(signal), readLane(), readOmni('pin', OMNI_RELEASE),
       untilAbort(dshCheck(ctx), signal).catch(() => () => false),
     ])
+    const server = npmServer && laneServer ? (compareOmni(npmServer, laneServer) >= 0 ? npmServer : laneServer) : npmServer ?? laneServer
     const rechoose = (current, currentTeam) => {
       const present = omniPresent(current)
       const candidates = [lane && sequenceAllowed(env, 'omni', lane.sequence) ? lane : null, pin].filter(Boolean)
@@ -333,16 +346,23 @@ export function createReleases({ fetch = globalThis.fetch, env = process.env, no
   }
 }
 
-export function createOmniServerCheck({ fetch = globalThis.fetch, env = process.env, now = Date.now, requestMs = 5000, ...options } = {}) {
-  return omniServerCheck(releaseRequests({ fetch, env, now, requestMs }), { env, ...options })
+// `laneKeys`: the keys Omni's release lane is checked with (tests); else the pinned one.
+export function createOmniServerCheck({ fetch = globalThis.fetch, env = process.env, now = Date.now, requestMs = 5000, laneKeys, ...options } = {}) {
+  return omniServerCheck(releaseRequests({ fetch, env, now, requestMs, laneKeys }), { env, ...options })
 }
 
-function omniServerCheck({ get, npmLatest, registry }, {
+function omniServerCheck({ get, npmLatest, registry, lane }, {
   env, platform = process.platform, arch = process.arch, run, pin, resolutionMs = 20_000,
 }) {
   return async (version, capability, available) => {
     if (capability !== true && platform === 'linux' && !onPath('systemctl', env)) return { ok: false, reason: 'no-systemd' }
     const signal = AbortSignal.timeout(resolutionMs)
+    // Omni's signed release lane is read only where the welcome can install from it (the
+    // install job). Its answer is `{ lane, release? }`, or the refusal of one that does not verify.
+    const found = capability === true
+      ? Promise.all([lane.find(version, signal), lane.find((pin ?? OMNI_INSTALL_PIN).version, signal)])
+        .then(([own, pinned]) => ({ ...own, pinRelease: pinned.release ?? null }), error => ({ refused: error }))
+      : null
     const status = await get(`${registry}${OMNI_NPM}/${version}`, signal, (response) => {
       // The status alone answers this lookup. There is no manifest to keep.
       void response.body?.cancel().catch(() => {})
@@ -362,10 +382,24 @@ function omniServerCheck({ get, npmLatest, registry }, {
       return { ok: false, reason: 'unpublished', version, npm, github }
     }
     const state = npmStatusOf(status)
-    const { route, login, fallback } = await installationRoute({ V: version, npm: state, env, platform, arch, run, pin, available })
-    if (route === 'terminal') return { ok: true, fallback, ...(state === 'unknown' ? { unchecked: true } : {}) }
-    if (!login) return { ok: false, reason: 'no-systemd', version, npmHas: route === 'npm', fallback }
+    const laneAnswer = await found
+    // Something answered and did not verify: no install, from npm or anywhere else.
+    const invalid = error => ({ ok: false, reason: 'lane-invalid', version, message: error.message })
+    if (laneAnswer.refused) return invalid(laneAnswer.refused)
+    const listed = laneAnswer.lane === 'listed' ? laneAnswer.release : null
+    let routing
+    try {
+      routing = await installationRoute({ V: version, npm: state, lane: listed, pinLane: laneAnswer.pinRelease, env, platform, arch, run, pin, available })
+    } catch (error) {
+      if (error?.lane === 'invalid') return invalid(error)
+      throw error
+    }
+    const { route, login, fallback } = routing
+    const notice = listed || laneAnswer.pinRelease ? {} : { notice: 'lane-' + laneAnswer.lane }
+    if (route === 'lane') return { ok: false, reason: 'lane', version, fallback }
+    if (route === 'terminal') return { ok: true, fallback, ...notice, ...(state === 'unknown' ? { unchecked: true } : {}) }
+    if (!login) return { ok: false, reason: 'no-systemd', version, npmHas: route === 'npm', fallback, ...notice }
     const [npm, github] = await releaseDetails()
-    return { ok: false, reason: state === 'published' ? 'behind' : 'unpublished', version, npm, github, fallback }
+    return { ok: false, reason: state === 'published' ? 'behind' : 'unpublished', version, npm, github, fallback, ...notice }
   }
 }
