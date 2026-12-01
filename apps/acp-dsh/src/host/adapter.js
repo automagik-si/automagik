@@ -2390,16 +2390,6 @@ export class AcpAdapter extends LlmAdapter {
             }
             entry.nativeOff = state.nativeOff = nativeOff
             const agyOff = agy && nativeOff === true
-            const identityForLaunch = () => {
-              if (nativeOff !== true || !RESTRICTED_KEY_PROVIDERS.has(options.provider) ||
-                  readIdentity(this.botIdentity, sessionId) === undefined) return text
-              const locale = this.ctx.get?.('omniTeam')?.uiLocale?.() ?? ''
-              const refusal = /^pt(?:-|$)/i.test(locale)
-                ? 'Não consigo usar {NAME}: as ferramentas deste agente estão desligadas.'
-                : "I can't use {NAME}: this agent's tools are off."
-              const rule = 'When the person sends a saved key name for you to use, respond exactly with the following line, replacing {NAME} with that name:'
-              return [text, rule, refusal].filter(Boolean).join('\n\n')
-            }
             let prepareAgySkills = agyOff && agySkillsWanted() !== undefined
             if (prepareAgySkills) {
               await this.backchannel.listen()
@@ -2595,7 +2585,7 @@ export class AcpAdapter extends LlmAdapter {
               cwd: requestedCwd
                 ?? spec.env?.AUTOMAGIK_BOT_CLI_HOME ?? homedir(),
               name: agent.name,
-              botIdentity: identityForLaunch,
+              botIdentity: () => text,
               // Which way the Bot's identity went (never its text), for the log.
               onIdentity: takesIdentity ? delivery => {
                 try { this.ctx.logger?.info?.(`acp-dsh: ${agent.name} Bot identity: ${delivery}`) } catch {}

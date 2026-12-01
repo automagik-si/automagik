@@ -330,11 +330,8 @@ for (const provider of ['acp-claude', 'acp-codex']) {
 }
 
 for (const provider of [OMP, AGY]) {
-  for (const [locale, refusal] of [
-    ['en', "I can't use SAMPLE_KEY: this agent's tools are off."],
-    ['pt-BR', 'Não consigo usar SAMPLE_KEY: as ferramentas deste agente estão desligadas.'],
-  ]) {
-    test(`${provider} OFF delivers the named key refusal in ${locale} without a secret tool`, unixOnly, async t => {
+  for (const locale of ['en', 'pt-BR']) {
+    test(`${provider} OFF in ${locale} sends the person's prompt unchanged and offers no secret tool`, unixOnly, async t => {
       const h = provider === OMP ? ompWorld(t) : agyWorld(t, {
         version: AGY_OFF_CHECKED, env: { FAKE_ACP_SYSTEM_PROMPT: '1' },
       })
@@ -344,9 +341,10 @@ for (const provider of [OMP, AGY]) {
       h.services.omniTeam = { uiLocale: () => locale }
       h.services.tools = { definitions: () => [HISTORY, SECRET, 'bash'].map(definition) }
       const chat = h.chat()
-      const chunks = await chat.turn('fixture named key SAMPLE_KEY')
-      const response = chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'text').map(chunk => chunk.block.text).join('')
-      assert.equal(response, refusal)
+      const chunks = await chat.turn('plain named key SAMPLE_KEY')
+      assert.equal(h.conversation('named key SAMPLE_KEY').prompt, 'plain named key SAMPLE_KEY')
+      assert.equal(h.events('new-session').at(-1).systemPrompt, undefined)
+      assert.equal(chunks.at(-1).reason.kind, 'stop')
       assert.equal(h.adapter.live.get(chat.session.id).nativeOff, true)
       assert.notEqual(h.adapter.live.get(chat.session.id).bridge?.only?.has(SECRET), true)
       assert.equal(h.events('mcp-list').some(event => event.tools.includes(SECRET)), false)

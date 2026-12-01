@@ -517,7 +517,6 @@ const implementation = {
       servers: (params.mcpServers ?? []).map(server => server.name),
     })
     const session = newSession(sessionId, params.cwd)
-    session.systemPrompt = params.systemPrompt?.content.map(block => block.text).join('\n')
     const registryMode = process.env.FAKE_ACP_AGY_REGISTRY
     if (registryMode) {
       session.listed = new Map()
@@ -623,16 +622,6 @@ const implementation = {
     if (FAST_ID !== undefined) trace({ event: 'prompt-speed', sessionId, model: session.model, fast: session.fast === true && fastOffered(session) })
     const update = u => conn.sessionUpdate({ sessionId, update: u })
     keep(sessionId, session)
-    const namedKey = /^fixture named key ([A-Z][A-Z0-9_]+)$/.exec(current)
-    if (namedKey) {
-      // Act on the fixed refusal supplied by the host, with no fixture-side translation.
-      const instruction = [session.systemPrompt, ...prompt.map(block => block.text)].filter(Boolean).join('\n')
-      const line = instruction.split('\n').find(line => line.includes('{NAME}:'))
-      await update({ sessionUpdate: 'agent_message_chunk', content: {
-        type: 'text', text: line?.replace('{NAME}', namedKey[1]) ?? 'Fixture did not receive a named-key refusal.',
-      } })
-      return { stopReason: 'end_turn' }
-    }
     // The agent turns its own speed on or off (a `/fast` typed in its own terminal) and says so.
     const selfFast = /\bself-fast (on|off)\b/.exec(current)
     if (FAST_ID !== undefined && selfFast !== null) {
