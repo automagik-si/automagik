@@ -227,6 +227,23 @@ export const omni = Object.freeze({
 const DSH_SETTINGS = new Set(['general', 'account', 'models', 'agent-presets', 'plugins'])
 
 export function apply(ctx) {
+  // ACP replaces its synthetic tool-call announcement with an empty developer
+  // message. Claim it before Chat projects it as context, even on plain surfaces.
+  ctx.uiConversation?.events?.register?.({
+    kind: 'omni-acp-tool-marker',
+    target: 'chat',
+    match: {
+      'developer/message': ({ data, seq }) => {
+        const message = data?.message
+        return message?.source?.kind === 'acp-bridge' && Array.isArray(message.content) && message.content.length === 0
+          ? { id: String(seq), role: 'start', exclusive: true }
+          : null
+      },
+    },
+    start: () => null,
+    update: ({ state }) => state,
+    buildViewNode: () => null,
+  })
   const boot = bootView()
   if (boot === undefined) return applyOwner(ctx)
   const lifetime = new AbortController()
