@@ -93,5 +93,5 @@ export function Status({ status, worded = WORDED, quiet = QUIET, detail = '' }) 
   if (quiet.includes(kind)) return null
   const says = detail === '' ? word(kind) : `${word(kind)} · ${detail}`
   if (!worded.includes(kind)) return h(StatusMark, { status: kind, detail })
-  return h('span', { className: `lb-st lb-st-${kind}`, 'data-status': kind, title: says }, h(StatusMark, { status: kind, named: false }), word(kind))
+  return h('span', { className: `lb-st lb-st-${kind}`, 'data-status': kind, title: says }, h(StatusMark, { status: kind, named: false }), h('span', { className: 'lb-st-word' }, word(kind)))
 }
