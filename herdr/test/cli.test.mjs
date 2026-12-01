@@ -9822,11 +9822,19 @@ test("#1557 a held restart keeps its operation through helper contention after r
   recovered.terminals[0].screen = "❯ ";
   recovered.terminals.push({ ...term("t8", { parent: "t5", cwd: s.project }), die_with_parent: true });
   saveRateState(s, recovered);
+  const helperWaitMs = 50;
+  let earlyExit;
   const run = s.cliAsync(["restart", ID.main, "--run-queued", held.id, "--json"], {
-    env: { AUTOMAGIK_HERDR_QUEUE_POLL_MS: "20", AUTOMAGIK_HERDR_QUEUE_HELPER_WAIT_MS: "50" },
+    env: { AUTOMAGIK_HERDR_QUEUE_POLL_MS: String(2 * helperWaitMs),
+      AUTOMAGIK_HERDR_QUEUE_HELPER_WAIT_MS: String(helperWaitMs) },
   });
+  run.then((result) => { earlyExit = result; });
   await waitUntil("the watcher closes its hold", () => !openItems(s).length);
-  await waitUntil("the watcher checks the still-live helper", () => at(s.calls(), "get", "t8") >= 0);
+  // The second check follows a poll longer than the helper limit. The third proves the
+  // watcher completed that check and kept waiting while the helper was still live.
+  await waitUntil("the watcher keeps polling the live helper past its wait limit", () =>
+    earlyExit || s.calls().filter(([verb, target]) => verb === "get" && target === "t8").length >= 3);
+  assert.equal(earlyExit, undefined, earlyExit?.err);
   assert.equal(savedRateQueue(s)[0].id, held.id);
   assert.equal(s.calls().some(args => args[0] === "run" && !args.includes("--run-queued")), false);
   const unblocked = s.hcState();

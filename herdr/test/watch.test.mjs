@@ -1247,6 +1247,22 @@ syncBuiltinESMExports();
   assert.equal(s.state().prs[1].sha, SHA);
 });
 
+test("watch ignores the test forge timeout without test roots", () => {
+  const forge = new URL("../mods/am-sidebar/bin/watch-forge.mjs", import.meta.url);
+  const script = `
+    import { watchApi } from ${JSON.stringify(forge.href)};
+    const exec = async (_args, timeout) => {
+      console.log(timeout);
+      return { code: 0, stdout: "{}" };
+    };
+    await watchApi({ host: "github.com" }, exec, {}, 0, { forgeCalls: 0 })("graphql");
+  `;
+  const timeout = execFileSync(process.execPath, ["--input-type=module", "--eval", script], {
+    env: { AUTOMAGIK_HERDR_TEST_WATCH_FORGE_TIMEOUT_MS: "600" }, encoding: "utf8",
+  });
+  assert.equal(timeout.trim(), "30000");
+});
+
 test("watch times out a stalled forge and reports it separately", async (t) => {
   const s = scene(t);
   s.env.AUTOMAGIK_HERDR_TEST_WATCH_FORGE_TIMEOUT_MS = "600";

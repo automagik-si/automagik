@@ -17528,7 +17528,8 @@ async function cmdAccountsFleet() {
   const file = join(app, FLEET_FILE);
   const kept = isDir(app);
   // The fleet tests can shorten this budget while keeping the wire fields in seconds.
-  const testSeconds = Number(process.env.AUTOMAGIK_HERDR_TEST_READ_SECONDS);
+  const testSeconds = process.env.AUTOMAGIK_HERDR_TEST_ROOTS
+    ? Number(process.env.AUTOMAGIK_HERDR_TEST_READ_SECONDS) : NaN;
   const readSeconds = Number.isInteger(testSeconds) && testSeconds >= 2 && testSeconds <= READ_SECONDS
     ? testSeconds : READ_SECONDS;
   const cycle = async () => {

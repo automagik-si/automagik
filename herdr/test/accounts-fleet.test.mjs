@@ -543,6 +543,20 @@ syncBuiltinESMExports();
   return { NODE_OPTIONS: `--import=${file}`, AUTOMAGIK_HERDR_TEST_READ_SECONDS: String(seconds) };
 }
 
+test("the fleet read ignores the test budget without test roots", (t) => {
+  const s = scene(t);
+  s.machine("vm-other").ship("pack");
+  const env = { ...s.env, AUTOMAGIK_HERDR_TEST_READ_SECONDS: "12" };
+  delete env.AUTOMAGIK_HERDR_TEST_ROOTS;
+  const result = spawnSync(process.execPath, [READER, "fleet"], {
+    cwd: s.root, env, encoding: "utf8", timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  const discovery = s.log().find((args) => args.includes(DISCOVER));
+  assert.ok(discovery, "the fleet reader queried the linked machine");
+  assert.equal(discovery[discovery.indexOf("--timeout") + 1], "20");
+});
+
 function fleetBarrier(s, name) {
   const path = join(s.root, name);
   assert.equal(spawnSync("mkfifo", [path]).status, 0);

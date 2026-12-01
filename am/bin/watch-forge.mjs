@@ -5,7 +5,8 @@ import { forgeHost } from "../workers.js";
 const WATCH_RUNS = 20;
 const WATCH_FORGE_TIMEOUT = 30_000;
 // Shorten the deadline for the stalled subprocess fixture.
-const testTimeout = Number(process.env.AUTOMAGIK_HERDR_TEST_WATCH_FORGE_TIMEOUT_MS);
+const testTimeout = process.env.AUTOMAGIK_HERDR_TEST_ROOTS
+  ? Number(process.env.AUTOMAGIK_HERDR_TEST_WATCH_FORGE_TIMEOUT_MS) : NaN;
 const forgeTimeout = Number.isInteger(testTimeout) && testTimeout > 0 && testTimeout <= WATCH_FORGE_TIMEOUT
   ? testTimeout : WATCH_FORGE_TIMEOUT;
 const WATCH_PR_PAGE = 50;
