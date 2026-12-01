@@ -299,10 +299,10 @@ bare `ENOTFOUND` or `timeout` substring, and never treats a non-`FetchError` mes
 it cannot parse as network.
 
 **Where the classifier will live and how it will be tested.** It will be a pure function in
-`apps/vault-dsh/src/bw/classify.js`, called by the adapter between the sync child and the read.
+`apps/vault-bitwarden-dsh/src/classify.js`, called by the adapter between the sync child and the read.
 It will take only the observed version, the child's exit code and the decoded `BW_RESPONSE`
 stdout/stderr, return `ok`, `stale-network`, `auth` or `unknown`, and perform no I/O and no
-logging. `apps/vault-dsh/test/classify.test.js` will forge both classes without a real vault:
+logging. `apps/vault-bitwarden-dsh/test/classify.test.js` will forge both classes without a real vault:
 table-driven fixtures of the exact strings above (recorded from `bw` 2026.10.1) plus auth, 5xx,
 TLS, truncated JSON and unknown text, all passed as text. The delivery 3 adapter test will also
 put a fake `bw` on `PATH` that prints a fixture and exits 1, so the refusal, the `bw lock` call
@@ -484,7 +484,7 @@ Copies remain at their saved value until Update. Shells and other processes of t
   `>= 2026.10.1` and `< 2026.11.0`; any other version refuses and locks. Only the 2026.10.1
   messages listed under "Freshness, offline and revocation" may yield `stale`; every other
   failure, including an auth failure, an unknown message, a 5xx and a TLS or certificate error,
-  refuses and locks. The classifier will be `apps/vault-dsh/src/bw/classify.js`, a pure function
+  refuses and locks. The classifier will be `apps/vault-bitwarden-dsh/src/classify.js`, a pure function
   over the version, the exit code and the decoded `BW_RESPONSE` output. A new `bw` line is refused
   until an RFC amendment names it and its messages; it never widens the allowlist by itself. This
   is the #1668 contract.

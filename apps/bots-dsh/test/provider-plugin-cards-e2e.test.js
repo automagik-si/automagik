@@ -28,7 +28,7 @@ const members = [
   { pkg: bws, row: 'vault-bitwarden-secrets-dsh', title: 'Bitwarden Secrets Manager' },
 ]
 // The installed entries this build loads, each by its exact path under the profile's node_modules.
-const providerEntries = { bitwarden: [vault, 'src', 'bw', 'provider.js'], 'bitwarden-secrets': [vault, 'src', 'bws', 'provider.js'] }
+const providerEntries = { bitwarden: [bitwarden, 'src', 'provider.js'], 'bitwarden-secrets': [vault, 'src', 'bws', 'provider.js'] }
 const scratchEntry = [vault, 'src', 'scratch.js']
 const installedUrl = (profile, parts) => pathToFileURL(join(profile, 'node_modules', ...parts)).href
 const apps = resolve(import.meta.dirname, '../..')

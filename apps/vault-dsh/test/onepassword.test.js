@@ -258,7 +258,7 @@ test('the mounted v1 service dispatches explicitly, locks the previous provider 
   try {
     const enabled = await ctx.plugin(plugin)
     const service = ctx.get('secretSources')
-    const { createVault } = await import('../src/bw/adapter.js')
+    const { createVault } = await import('../../vault-bitwarden-dsh/src/adapter.js')
     service.register('bitwarden', createVault())
     service.register('onepassword', createOnePassword())
     const onepassword = { provider: 'onepassword', connection: op.ref.connection, token: op.credential }
@@ -295,7 +295,7 @@ test('failed bw retirement refuses the provider switch before any authenticated 
   try {
     await ctx.plugin(plugin)
     const service = ctx.get('secretSources')
-    const { createVault } = await import('../src/bw/adapter.js')
+    const { createVault } = await import('../../vault-bitwarden-dsh/src/adapter.js')
     service.register('bitwarden', createVault())
     service.register('onepassword', createOnePassword())
     equalPrivate(await service.unlock({ connection: bw.connection, password: bw.password }), ok)

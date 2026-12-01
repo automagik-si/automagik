@@ -495,7 +495,7 @@ const memoryCommands = async args => args[0] === '--version' ? completed(0, 'bws
 
 test('failed Bitwarden retirement blocks the Secrets Manager switch at the service seam', async t => {
   const { apply } = await import('../index.js')
-  const { createVault } = await import('../src/bw/adapter.js')
+  const { createVault } = await import('../../vault-bitwarden-dsh/src/adapter.js')
   const bw = fakeVault(t)
   writeFileSync(join(bw.parent.PATH, 'secret-tool'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
   const restore = useFakeVaultExecutables(fakeOnePassword(t), bw)
@@ -525,7 +525,7 @@ test('failed Bitwarden retirement blocks the Secrets Manager switch at the servi
 
 test('invalid Secrets Manager Set preserves an unlocked Bitwarden session and starts no helpers', async t => {
   const { apply } = await import('../index.js')
-  const { createVault } = await import('../src/bw/adapter.js')
+  const { createVault } = await import('../../vault-bitwarden-dsh/src/adapter.js')
   const bw = fakeVault(t)
   const restore = useFakeVaultExecutables(fakeOnePassword(t), bw)
   const parent = bw.parent.PATH

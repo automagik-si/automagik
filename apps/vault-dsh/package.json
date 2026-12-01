@@ -23,7 +23,6 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
-    "./bitwarden": "./src/bw/provider.js",
     "./bitwarden-secrets": "./src/bws/provider.js",
     "./run": "./src/run.js",
     "./lifecycle": "./src/lifecycle.js",

@@ -1,4 +1,4 @@
-import { createVault } from '../src/bw/adapter.js'
+import { createVault } from '../../vault-bitwarden-dsh/src/adapter.js'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 
 const root = resolve(import.meta.dirname, '..')
 const apps = dirname(root)
-const providerFolders = ['src/bw', 'src/bws']
+const providerFolders = ['src/bws']
 const sources = folder => readdirSync(join(root, folder), { recursive: true })
   .filter(file => file.endsWith('.js'))
   .map(file => folder + '/' + file.split(sep).join('/'))
@@ -37,10 +37,6 @@ function checkProvider(folder, subpaths) {
   }
 }
 
-test('Bitwarden provider sources import only node built-ins, siblings and five Vault subpaths', () => {
-  checkProvider('src/bw', ['run', 'lifecycle', 'scratch', 'clis/ensure', 'clis/versions'])
-})
-
 test('Secrets Manager provider sources import only node built-ins, siblings and six Vault subpaths', () => {
   checkProvider('src/bws', ['run', 'lifecycle', 'keychain', 'secrets-manager-token', 'clis/ensure', 'clis/versions'])
 })
@@ -48,7 +44,6 @@ test('Secrets Manager provider sources import only node built-ins, siblings and 
 test('Vault exports exactly the provider surface of this release', () => {
   assert.deepEqual(manifest('vault-dsh').exports, {
     '.': './index.js',
-    './bitwarden': './src/bw/provider.js',
     './bitwarden-secrets': './src/bws/provider.js',
     './run': './src/run.js',
     './lifecycle': './src/lifecycle.js',

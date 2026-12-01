@@ -128,7 +128,7 @@ async function withVault(t, run) {
   await import('../../vault-dsh/test/harness-resolve.mjs')
   const [{ apply: applyVault }, { createVault }, { createOnePassword }] = await Promise.all([
     import('../../vault-dsh/index.js'),
-    import('../../vault-dsh/src/bw/adapter.js'),
+    import('../../vault-bitwarden-dsh/src/adapter.js'),
     import('../../vault-dsh/src/onepassword/adapter.js'),
   ])
   const op = fakeOnePassword(t)

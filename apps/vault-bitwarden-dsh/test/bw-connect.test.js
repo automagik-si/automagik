@@ -4,8 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createVault } from '../src/bw/adapter.js'
-import { createBitwardenRunner } from '../src/bw/connect.js'
+import { createVault } from '../src/adapter.js'
+import { createBitwardenRunner } from '../src/connect.js'
 
 const digest = value => createHash('sha256').update(value).digest('hex')
 const unauthenticatedStatus = '{"success":true,"data":{"object":"template","template":{"serverUrl":null,"lastSync":null,"status":"unauthenticated"}}}'

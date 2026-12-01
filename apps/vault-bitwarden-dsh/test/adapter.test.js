@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { equalPrivate, fakeClock, fakeVault, unavailable } from './fixtures/harness.mjs'
+import { equalPrivate, fakeClock, fakeVault, unavailable } from '../../vault-dsh/test/fixtures/harness.mjs'
 
 const refusal = code => ({ ok: false, code })
 const locked = refusal('locked')

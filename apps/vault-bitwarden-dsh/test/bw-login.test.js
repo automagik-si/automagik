@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { createVault } from '../src/bw/adapter.js'
-import { createBitwardenRunner, loginOutcome, plainText, readDemand } from '../src/bw/connect.js'
-import { startBw } from '../src/run.js'
+import { createVault } from '../src/adapter.js'
+import { createBitwardenRunner, loginOutcome, plainText, readDemand } from '../src/connect.js'
+import { startBw } from '../../vault-dsh/src/run.js'
 
 const credentials = { email: 'fixture@example.invalid', password: 'synthetic fixture password' }
 const session = Buffer.alloc(32, 73).toString('base64')

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { createVault } from '../../src/bw/adapter.js'
+import { createVault } from '../../../vault-bitwarden-dsh/src/adapter.js'
 import { runBw } from '../../src/run.js'
 import { UNLOCK_ENV } from '../../src/unlock-env.js'
 
