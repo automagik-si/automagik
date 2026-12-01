@@ -37,8 +37,28 @@ const LEGACY_VERSION = 0
 const activationDeferred = 'The Bot team change can be retried after the update commits.'
 const changedTeam = 'The Bot team changed. Try again.'
 const SOLVER_STAGE = 'w1-solver-stage-v1'
+const CHIEF_AUTHORITY_NOTICE = 'w1-chief-authority-v1'
 const solverSources = bots => JSON.stringify(bots.map(({ id, source, status }) =>
   JSON.stringify([id, source, status])).sort())
+
+function validMigrationNotice(notice) {
+  if (!notice || typeof notice !== 'object' || Array.isArray(notice)) return false
+  if (typeof notice.id !== 'string' || !notice.id.trim() || typeof notice.reason !== 'string' || !notice.reason.trim()) return false
+  if (!Array.isArray(notice.affected)) return false
+  const ids = new Set()
+  for (const item of notice.affected) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    if (typeof item.id !== 'string' || !item.id.trim() || typeof item.name !== 'string' || !item.name.trim()) return false
+    if (ids.has(item.id)) return false
+    if (item.capabilities !== undefined && (!Array.isArray(item.capabilities) || item.capabilities.some(c => typeof c !== 'string' || !c.trim()))) return false
+    ids.add(item.id)
+  }
+  if (notice.action !== undefined) {
+    if (!notice.action || typeof notice.action !== 'object' || Array.isArray(notice.action)) return false
+    if (notice.action.kind !== 'role-settings' || typeof notice.action.botId !== 'string' || !ids.has(notice.action.botId)) return false
+  }
+  return true
+}
 
 function attachmentProblem(team, active) {
   for (const bot of Object.values(team.bots ?? {})) {
@@ -78,6 +98,12 @@ export function stateFormatProblem(team, contract = updateContract) {
     ? team.positions !== 1 || !team.positionsFrom || !Array.isArray(team.legacyTaskStart)
     : Object.hasOwn(team, 'positions')) {
     return 'inconsistent saved Bot positions; restore a valid team backup'
+  }
+  if (Object.hasOwn(team, 'migrationNotices')
+    && (!active.includes(POSITIONS_ACTIVATION) || team.positions !== 1
+      || !Array.isArray(team.migrationNotices) || !team.migrationNotices.every(validMigrationNotice)
+      || new Set(team.migrationNotices.map(n => n.id)).size !== team.migrationNotices.length)) {
+    return 'inconsistent saved migration notices; restore a valid team backup'
   }
   if (attachmentProblem(team, active)) return 'unrecognized saved Bot role attachments; restore a valid team backup'
 }
@@ -192,6 +218,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       ? rt.updateHold?.awaitingBootVerdict !== false
       : rt.stateWriteProof?.({ legacyBootstrap: true }) === 'held'))
   let writing = Promise.resolve()
+  let lastWrittenRevision = 0
   let savedRecovery = recoveryFields(state)
   // Failed attempts stay with their owner. A published replacement can survive a takeover.
   let pendingDurability
@@ -512,6 +539,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     // The serializer stamps the format of the saved fields.
     state.version = protectedStateFormat(parsed?.version) ? parsed.version : STATE_VERSION
     state.prefs ??= {}
+    lastWrittenRevision = Number.isSafeInteger(state.revision) ? state.revision : 0
     // Teams saved before the DSH Agent existed carry no `agents`; corrupt values reset.
     if (state.agents === null || typeof state.agents !== 'object' || Array.isArray(state.agents)) state.agents = {}
     // `computer` is the computer-use switch; absent or corrupt means off.
@@ -862,6 +890,48 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
 
   let positionReadiness = null
   let unsealedSourceStamp
+  const buildChiefAuthorityNotice = team => {
+    if (team?.positions !== 1 || chiefNeedsRecovery(team)) return undefined
+    const chief = own(team.bots, chiefOf(team))
+    if (!chief) return undefined
+    const nameOf = bot => (typeof bot.name === 'string' && bot.name.trim() !== '' ? bot.name.trim() : bot.id)
+    const sourceMains = [
+      ...(Array.isArray(team.positionsFrom?.mainBotIds) ? team.positionsFrom.mainBotIds : []),
+      ...(Array.isArray(team.mainBotIds) ? team.mainBotIds : []),
+    ]
+    const formerMains = [...new Set(sourceMains)].filter(id => id !== chief.id).map(id => own(team.bots, id)).filter(Boolean)
+    if (formerMains.length === 0) return undefined
+    const legacyTasks = Array.isArray(team.legacyTaskStart) ? team.legacyTaskStart : []
+    const chiefName = nameOf(chief)
+    const names = formerMains.map(nameOf).join(', ')
+    const reason = `${chiefName} is now the chief of staff. Former Main Bot${formerMains.length === 1 ? '' : 's'} (${names}) no longer ${formerMains.length === 1 ? 'has' : 'have'} chief-only powers (creating, deleting, updating, or stopping other Bots, reading every group, or writing instance memory). Proven unnamed task starts and explicit role grants remain.`
+    const affected = [
+      { id: chief.id, name: chiefName, capabilities: ['Chief of staff'] },
+      ...formerMains.map(bot => ({
+        id: bot.id,
+        name: nameOf(bot),
+        capabilities: [
+          'Former Main Bot (chief-only powers removed)',
+          ...(legacyTasks.includes(bot.id) ? ['Proven unnamed task start remains'] : []),
+          ...(Array.isArray(bot.roles) && bot.roles.length > 0 ? ['Explicit role grants remain'] : []),
+        ],
+      })),
+    ]
+    return { id: CHIEF_AUTHORITY_NOTICE, reason, affected, action: { kind: 'role-settings', botId: formerMains[0].id } }
+  }
+  const hasChiefAuthorityNotice = team => Array.isArray(team?.migrationNotices)
+    && team.migrationNotices.some(item => item?.id === CHIEF_AUTHORITY_NOTICE)
+  const appendNoticeOnce = (team, notice) => {
+    const list = Array.isArray(team.migrationNotices) ? team.migrationNotices : []
+    return !notice || list.some(item => item?.id === notice.id) ? list : [...list, notice]
+  }
+  const migrationNoticesView = () => Array.isArray(state.migrationNotices)
+    ? state.migrationNotices.map(n => ({
+      ...n,
+      affected: n.affected.map(a => ({ ...a, ...(a.capabilities ? { capabilities: [...a.capabilities] } : {}) })),
+      ...(n.action ? { action: { ...n.action } } : {}),
+    })) : []
+
   rt.positionReadiness = () => state.positions === 1 ? null : positionReadiness
   const stagePositionsOnce = async () => {
     if (!teamRead || !seen || !rt.holdsLock() || stopped || activationFence || legacyWritePending || state.positions === 1
@@ -901,6 +971,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         Object.assign(copy, patch)
         const { file, sha256 } = preimage
         copy.positionsFrom = { ...copy.positionsFrom, source: { file, sha256 } }
+        const notice = buildChiefAuthorityNotice(copy)
+        copy.migrationNotices = notice ? appendNoticeOnce(copy, notice) : (Array.isArray(copy.migrationNotices) ? copy.migrationNotices : [])
         copy.revision = copy.autoStamp = Math.max(state.revision, preimage.revision) + 1
         return copy
       }, {
@@ -916,6 +988,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
           for (const key of ['positions', 'chiefId', 'mainBotIds', 'teams', 'positionsFrom', 'legacyTaskStart']) {
             state[key] = data[key]
           }
+          if (Object.hasOwn(data, 'migrationNotices')) state.migrationNotices = data.migrationNotices
           rt.roleRuntime?.reconcile?.()
           refreshingTools = rt.refreshPositionTools?.()
         },
@@ -942,6 +1015,39 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
 
   let stagingPositions
   const stagePositions = () => stagingPositions ??= stagePositionsOnce().finally(() => { stagingPositions = undefined })
+
+  const stageChiefAuthorityOnce = async () => {
+    try {
+      return await writeSnapshot(() => {
+        const current = buildChiefAuthorityNotice(state)
+        if (!current || Object.hasOwn(state, 'migrationNotices') || hasChiefAuthorityNotice(state)) throw refusal(changedTeam)
+        const copy = credentials.clone(state)
+        copy.migrationNotices = appendNoticeOnce(copy, current)
+        copy.revision = copy.autoStamp = Math.max(state.revision, lastWrittenRevision) + 1
+        return copy
+      }, {
+        required: true, durable: true, admitted: rt.teamGeneration(),
+        beforeCommit: () => { if (!activationAllowed()) throw activationError() },
+        afterWrite: data => {
+          state.revision = state.autoStamp = Math.max(state.revision, data.revision)
+          state.migrationNotices = data.migrationNotices
+        },
+      })
+    } catch (error) {
+      warn('ds-bot: chief authority notice was not committed: %s', error)
+    }
+  }
+  let stagingChiefAuthority
+  const stageChiefAuthority = () => {
+    if (stagingChiefAuthority) return stagingChiefAuthority
+    if (!teamRead || !seen || rt.holdsLock?.() !== true || stopped || activationFence || legacyWritePending
+      || state.positions !== 1 || chiefNeedsRecovery(state)
+      || !committedActivations.includes(POSITIONS_ACTIVATION)
+      || Object.hasOwn(state, 'migrationNotices') || hasChiefAuthorityNotice(state) || !activationAllowed()) return
+    const notice = buildChiefAuthorityNotice(state)
+    if (!notice) return
+    return stagingChiefAuthority = stageChiefAuthorityOnce().finally(() => { stagingChiefAuthority = undefined })
+  }
 
   // A linked provider may register after the first roster read. A definitive
   // transition can retry through the regular writer, never from the unknown
@@ -994,7 +1100,10 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       // memory and the next save() writes it.
       legacySaved = await saveMigration(repaired || retiredSeed)
     }
-    if (legacySaved) await stagePositions()
+    if (legacySaved) {
+      await stagePositions()
+      await stageChiefAuthority()
+    }
     else positionReadiness = 'legacy-write-pending'
     // Not awaited: renaming a session must not hold up the first roster read.
     for (const room of stale) void rt.retitleRoom(room)
@@ -1064,6 +1173,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         if (adopted) {
           legacyWritePending = false
           await stagePositions()
+          await stageChiefAuthority()
         }
         // A write after this adopt's read saw a newer roster. Finish that
         // write before starting the next read on the same writer queue.
@@ -1107,6 +1217,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         if (staged || !legacyWritePending || await saveMigration(true)) {
           legacyWritePending = false
           await stagePositions()
+          await stageChiefAuthority()
         }
         lockGained()
         return
@@ -1122,6 +1233,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         const pending = reclaimHeld() ?? stageSolver()
         if (pending) await pending
         await stagePositions()
+        await stageChiefAuthority()
         lockGained()
         return
       }
@@ -1243,6 +1355,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       }
       return writeSnapshot(() => {
         const copy = credentials.clone(state)
+        copy.bots = overlayOptimisticBots(copy.bots)
         change(copy)
         refreshShellHolds(copy.bots, { log: false })
         revision = state.revision + 1
@@ -1272,19 +1385,57 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     refreshShellHolds(copy.bots, { log: false })
     // Permission copies belong to the state the caller inspected. Never apply one
     // to a replacement team adopted while this write waited.
+    const posKeys = ['positions', 'chiefId', 'mainBotIds', 'teams', 'positionsFrom', 'legacyTaskStart']
+    const modelKeys = ['model', 'effort', 'speed', 'previousModel', 'appliedModel', 'appliedEffort', 'shellHeld', 'blocked']
     const useLiveConnectors = JSON.stringify(copy.connectors) === JSON.stringify(state.connectors)
+    const useLiveNotices = JSON.stringify(copy.migrationNotices) === JSON.stringify(state.migrationNotices)
+    const useLivePositions = posKeys.every(key => JSON.stringify(copy[key]) === JSON.stringify(state[key]))
+    const unchangedBots = new Set()
+    const unchangedBotModels = new Set()
+    for (const id of Object.keys(copy.bots ?? {})) {
+      const liveBot = own(state.bots, id)
+      if (liveBot === undefined) continue
+      if (JSON.stringify(copy.bots[id]) === JSON.stringify(liveBot)) unchangedBots.add(id)
+      else if (modelKeys.every(key => Object.hasOwn(copy.bots[id], key) === Object.hasOwn(liveBot, key)
+        && JSON.stringify(copy.bots[id][key]) === JSON.stringify(liveBot[key]))) {
+        unchangedBotModels.add(id)
+      }
+    }
     return writeSnapshot(() => {
-      // Permission copies take the current connector rows when their changes only touch other settings.
+      // Permission copies take the current connector rows, committed positions, untouched Bots/models, and notices when their changes only touch other settings.
       if (useLiveConnectors && state.connectors !== undefined) copy.connectors = state.connectors
       else if (useLiveConnectors) delete copy.connectors
-      if (copy.revision < state.revision) copy.revision = copy.autoStamp = state.revision + 1
+      if (useLivePositions) {
+        for (const key of posKeys) {
+          if (Object.hasOwn(state, key)) copy[key] = structuredClone(state[key])
+          else delete copy[key]
+        }
+      }
+      for (const id of unchangedBots) {
+        const liveBot = own(state.bots, id)
+        if (liveBot !== undefined) copy.bots[id] = credentials.clone(liveBot)
+        else delete copy.bots[id]
+      }
+      for (const id of unchangedBotModels) {
+        const liveBot = own(state.bots, id)
+        if (liveBot === undefined || copy.bots[id] === undefined) continue
+        for (const key of modelKeys) {
+          if (Object.hasOwn(liveBot, key)) copy.bots[id][key] = structuredClone(liveBot[key])
+          else delete copy.bots[id][key]
+        }
+      }
+      if (useLiveNotices && state.migrationNotices !== undefined) copy.migrationNotices = state.migrationNotices
+      if (copy.revision <= lastWrittenRevision || copy.revision < state.revision) {
+        copy.revision = copy.autoStamp = Math.max(state.revision, lastWrittenRevision) + 1
+      }
+      copy.bots = overlayOptimisticBots(copy.bots)
       return copy
     }, { required: true, durable, admitted, copyActivationEpoch, epoch: lockEpoch, afterWrite: () => {
       if (copy.revision > state.revision) state.revision = state.autoStamp = copy.revision
     } })
   }
 
-  const save = ({ required = false, durable = false, fenceUnconfirmed = false, copy, enableNativeTools, nativeToolsAgent } = {}) => {
+  const save = ({ required = false, durable = false, fenceUnconfirmed = false, copy, enableNativeTools, nativeToolsAgent, beforeWrite, botDraft, afterWrite } = {}) => {
     if (copy !== undefined) return rt.saveCopy(copy.change, { durable, ...copy })
     const admitted = durable ? rt.teamGeneration() : undefined
     if (stopped) return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
@@ -1292,23 +1443,47 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
     if (missingTeamHeld() || !writable()) return required ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    let nextRevision
     return writeSnapshot(() => {
+      beforeWrite?.()
       refreshShellHolds(state.bots)
       rt.sweepAuto?.()
+      if (botDraft !== undefined) {
+        const draft = botDraft(state)
+        if (!draft?.id || own(state.bots, draft.id) === undefined) throw refusal('The Bot team changed. Try again.')
+        nextRevision = Math.max(state.revision, lastWrittenRevision) + 1
+        return {
+          ...state,
+          revision: nextRevision,
+          autoStamp: nextRevision,
+          exchanges: state.exchanges.slice(-MAX_EXCHANGES),
+          bots: { ...overlayOptimisticBots(state.bots, draft.id), [draft.id]: draft },
+        }
+      }
       state.revision += 1
       state.autoStamp = state.revision
       state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
-      if (enableNativeTools === undefined) return state
+      if (enableNativeTools === undefined) return overlayOptimisticState(state)
       // ON belongs to this write's encoding until the owner route receives its
       // acknowledgement. Other saves continue to encode the live Bot record.
       const bot = enableNativeTools
       if (own(state.bots, bot.id) !== bot) throw refusal('The Bot team changed. Try again.')
       // The commit point: ON is written for the agent the Bot runs on, or not at all.
       if (nativeToolsAgent === undefined || effectiveMarkOf(bot) !== nativeToolsAgent) throw refusal('The Bot team changed. Try again.')
-      const enabled = { ...bot, nativeTools: true, nativeToolsAgent }
+      const base = rt.optimisticModelOf?.(bot.id, bot) ?? bot
+      const enabled = { ...base, nativeTools: true, nativeToolsAgent }
       delete enabled.nativeToolsKept
-      return { ...state, bots: { ...state.bots, [bot.id]: enabled } }
-    }, { required, durable, admitted, fenceUnconfirmed })
+      return { ...state, bots: { ...overlayOptimisticBots(state.bots, bot.id), [bot.id]: enabled } }
+    }, {
+      required, durable, admitted, fenceUnconfirmed,
+      ...(beforeWrite === undefined ? {} : { beforeCommit: beforeWrite }),
+      ...(botDraft === undefined && afterWrite === undefined ? {} : {
+        afterWrite: () => {
+          if (nextRevision !== undefined && nextRevision > state.revision) state.revision = state.autoStamp = nextRevision
+          afterWrite?.()
+        },
+      }),
+    })
   }
 
   let warnedCredentialSave = false
@@ -1375,6 +1550,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     const staging = stageSolver()
     if (staging) await staging
     await stagePositions()
+    await stageChiefAuthority()
     await rt.retryStateActivations()
   }
 
@@ -1623,6 +1799,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
           afterPublish?.(true)
         }
         if (stagingSolver) savedRecovery = recovery
+        if (Number.isSafeInteger(data.revision)) lastWrittenRevision = Math.max(lastWrittenRevision, data.revision)
         snapshot.commit()
         committedPins = savedPins
         afterWrite?.(data)
@@ -1685,13 +1862,15 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   rt.commitFirstChief = (id, afterPublish) => rt.commitStateActivation([POSITIONS_ACTIVATION], team => {
     if (!rt.canCommitFirstChief() || Object.keys(team.bots).length !== 1 || !eligibleChief(team, id)) throw refusal(changedTeam)
     Object.assign(team, {
-      positions: 1, chiefId: id, mainBotIds: [id], teams: {}, legacyTaskStart: [],
+      positions: 1, chiefId: id, mainBotIds: [id], teams: {}, legacyTaskStart: [], migrationNotices: [],
       positionsFrom: { mainBotIds: [], kinds: {}, omni: { linked: false, operators: [] } },
     })
   }, { afterPublish, afterWrite: data => {
-    for (const key of ['positions', 'chiefId', 'mainBotIds', 'teams', 'positionsFrom', 'legacyTaskStart']) state[key] = data[key]
+    for (const key of ['positions', 'chiefId', 'mainBotIds', 'teams', 'positionsFrom', 'legacyTaskStart', 'migrationNotices']) state[key] = data[key]
   } })
   rt.stagePositions = stagePositions
+  rt.stageChiefAuthority = stageChiefAuthority
+  rt.chiefAuthorityNoticePending = team => buildChiefAuthorityNotice(team) !== undefined
   rt.recoverChief = (id, beforeCommit) => writeSnapshot(preimage => {
     beforeCommit?.()
     if (!chiefNeedsRecovery(state) || !eligibleChief(state, id)) throw refusal(changedTeam)
@@ -1702,7 +1881,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     return copy
   }, {
     required: true, durable: true, admitted: rt.teamGeneration(),
-    requested: [POSITIONS_ACTIVATION], backup: `positions-${pluginVersion}`, positionsPreimage: true, beforeCommit,
+    requested: [POSITIONS_ACTIVATION],
+    backup: `positions-${pluginVersion}`, positionsPreimage: true, beforeCommit,
     beforePositionsBackup: () => { beforeCommit?.(); if (!chiefNeedsRecovery(state) || !eligibleChief(state, id)) throw refusal(changedTeam); return true },
     afterWrite: data => {
       state.chiefId = data.chiefId
@@ -1935,6 +2115,23 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     return current === seen || current === publishing
   }
 
+  const overlayOptimisticBots = (bots, skipId) => {
+    if (typeof rt.optimisticModelOf !== 'function') return bots
+    let copy
+    for (const [botId, bot] of Object.entries(bots)) {
+      if (botId === skipId) continue
+      const committed = rt.optimisticModelOf(botId, bot)
+      if (committed === undefined) continue
+      if (copy === undefined) copy = { ...bots }
+      copy[botId] = committed
+    }
+    return copy ?? bots
+  }
+  const overlayOptimisticState = (data) => {
+    const bots = overlayOptimisticBots(data.bots)
+    return bots === data.bots ? data : { ...data, bots }
+  }
+
   const savedListeners = new Set()
   const onSaved = (listener) => {
     savedListeners.add(listener)
@@ -1955,8 +2152,11 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     state, load, save, refresh: async () => {
       await refresh()
       await retryLinkedPositions()
+      const chiefNotice = stageChiefAuthority()
+      if (chiefNotice) await chiefNotice
       await rt.retryStateActivations()
     }, readOnly,
+    migrationNoticesView,
     teamLoaded: () => teamLoaded() && !chiefNeedsRecovery(state),
     connectorCredentialsUnavailable: credentials.hasUnavailable,
     retryConnectorCredentials: () => credentials.retry(state.connectors),

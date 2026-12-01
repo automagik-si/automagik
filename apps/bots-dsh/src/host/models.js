@@ -820,17 +820,68 @@ export function install(rt) {
   // Recheck group Sessions after every restart: Bot-level applied fields cannot
   // prove that an older group Session received the member's thinking level.
   const sessionSelections = new Map()
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, pocket) {
+  const sessionSelectGen = new Map()
+  const sessionSelectGenOf = sessionId => sessionSelectGen.get(sessionId) ?? 0
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, pocket, guard) {
     const release = rt.holdGrants?.({ sessionIds: [sessionId] }, () => {
       const selected = sessionSelections.get(sessionId)
         ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
       return [selected?.provider, selected?.model]
     })
     const run = selecting.then(async () => {
+      if (guard?.expectedGen !== undefined && sessionSelectGenOf(sessionId) !== guard.expectedGen) return undefined
+      if (guard?.expectedCurrent !== undefined) {
+        let agents
+        try { agents = ctx.get?.('agents') } catch {}
+        if (agents === undefined) {
+          try { agents = ctx.agents } catch {}
+        }
+        let current = readableRoute(agents?.get?.(sessionId)?.model?.current?.())
+        if (!current) {
+          const stored = await storedRoute(sessionId)
+          const pending = readableRoute(stored?.pendingSelection)
+          current = pending ?? readableRoute(stored)
+        }
+        if (current
+          && !sameSelection(current, guard.expectedCurrent)
+          && (!guard.expectedBefore || !sameSelection(current, guard.expectedBefore))) {
+          return undefined
+        }
+      }
+      if (guard?.superseded?.()) return undefined
       pocket?.check()
+      guard?.check?.()
       rt.assertShellChoice?.(sessionId)
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
+      let prior
+      let observedBefore
+      if (typeof guard?.selected === 'function') {
+        let agents
+        try { agents = ctx.get?.('agents') } catch {}
+        if (agents === undefined) {
+          try { agents = ctx.agents } catch {}
+        }
+        const liveModel = agents?.get?.(sessionId)?.model?.current?.()
+        prior = readableRoute(liveModel)
+        observedBefore = prior
+        if (!prior) {
+          const stored = await storedRoute(sessionId)
+          const pending = readableRoute(stored?.pendingSelection)
+          if (guard?.superseded?.()) return undefined
+          guard.check?.()
+          observedBefore = pending ?? readableRoute(stored)
+          prior = pending
+            ?? sessionSelections.get(sessionId)
+            ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
+            ?? readableRoute(stored)
+            ?? (before?.provider && before?.model ? {
+              provider: before.provider,
+              model: before.model,
+              ...(before.reasoningEffort === undefined ? {} : { reasoningEffort: before.reasoningEffort }),
+            } : undefined)
+        }
+      }
       const controller = ctx.sessionController
       const select = controller?.selectModel
       if (pocket !== undefined && typeof select !== 'function') throw new Error('Model selection is unavailable.')
@@ -844,8 +895,12 @@ export function install(rt) {
         if (pocket !== undefined) throw new SettingsSelectionRejected()
         throw error
       }
+      const gen = (sessionSelectGen.get(sessionId) ?? 0) + 1
+      sessionSelectGen.set(sessionId, gen)
       pocket?.selected?.()
       const saved = result?.selected ?? { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+      const to = readableRoute(result?.selected) ?? { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+      guard?.selected?.({ sessionId, prior, gen, to, before: observedBefore })
       if (before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch((error) => {
           if (!sameSelection(defaults.currentSelection(), before)) rt.warn('ds-bot: the default model was not restored: %s', error)
@@ -969,8 +1024,34 @@ export function install(rt) {
 
   // Group Sessions already logged as keeping their route, so the warning comes once.
   const keptGroupRoutes = new Set()
-  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected } = {}) {
+  async function applyModelHeld(bot, { force = false, requireReadable = false, requireSave = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
     const pinned = modelEntry !== undefined
+    const guard = !pinned && (typeof checkChoice === 'function' || typeof superseded === 'function')
+      ? { check: checkChoice, selected, superseded }
+      : undefined
+    const subject = preview ?? bot
+    const deferSave = guard !== undefined && typeof commit === 'function' && typeof applyDraft === 'function'
+    const commitSave = async (applyApplied) => {
+      const checkLive = () => {
+        guard.check()
+        if (!modelTargetLive(bot)) throw refusal('The Bot changed during model selection.')
+      }
+      let draftedPrevious
+      await rt.save({
+        required: true,
+        beforeWrite: checkLive,
+        botDraft: () => {
+          const draft = { ...bot }
+          applyDraft(draft)
+          applyApplied?.(draft)
+          draftedPrevious = draft.previousModel
+          return draft
+        },
+        afterWrite: () => {
+          if (commit({ draftedPrevious }) !== false) applyApplied?.(bot)
+        },
+      })
+    }
     const expectedChat = pinned ? rt.chatOf(bot.id) : undefined
     const live = () => modelTargetLive(bot) && !rt.switchingChat?.(bot.id)
     const check = () => {
@@ -981,20 +1062,39 @@ export function install(rt) {
     }
     const accept = () => { check(); selected?.() }
     if (pinned) check()
-    if (!live()) return undefined
+    else guard?.check?.()
+    if (!live() || superseded?.()) return undefined
     // The Bot's own part is in a route switch: selecting the new model there would move the
     // old conversation, and restore() would then leave that Session on the target route. A
     // plain fresh part has no target and keeps taking the pick on the old part.
-    const ref = pinned ? modelEntry.ref : await desiredModel(bot, { aside: true })
-    if (ref === undefined) return ref
+    const ref = pinned ? modelEntry.ref : await desiredModel(subject, { aside: true })
+    if (ref === undefined) {
+      guard?.check?.()
+      if (!modelTargetLive(bot) || superseded?.()) return undefined
+      if (deferSave) await commitSave()
+      else {
+        commit?.()
+        confirmOptimistic?.()
+      }
+      return ref
+    }
     // A move off the Bot's coding CLI skips each Session that is at Full access; the others
     // take the model as before. When every one stays, nothing moved and the record stands.
     const chat = rt.chatOf(bot.id)
-    if (!modelTargetLive(bot)) return undefined
-    const staying = offCli(bot, ref) ? wideAmong([chat, ...rt.groupSessionsOf(bot.id)]) : new Set()
-    if (staying.size > 0) stays(bot, ref)
-    if (staying.has(chat) && rt.groupSessionsOf(bot.id).every(sessionId => staying.has(sessionId))) return undefined
-    const effort = await desiredEffort(bot, ref, modelEntry)
+    if (!modelTargetLive(bot) || superseded?.()) return undefined
+    const staying = offCli(subject, ref) ? wideAmong([chat, ...rt.groupSessionsOf(bot.id)]) : new Set()
+    if (staying.size > 0) stays(subject, ref)
+    if (staying.has(chat) && rt.groupSessionsOf(bot.id).every(sessionId => staying.has(sessionId))) {
+      guard?.check?.()
+      if (superseded?.()) return undefined
+      if (deferSave) await commitSave()
+      else {
+        commit?.()
+        confirmOptimistic?.()
+      }
+      return undefined
+    }
+    const effort = await desiredEffort(subject, ref, modelEntry)
     const ownChanged = force || staying.size > 0 || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
     const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
     const applyOwn = ownChanged && !staying.has(chat)
@@ -1006,7 +1106,7 @@ export function install(rt) {
       } else if (carried === true) {
         if (pinned) accept()
       } else {
-        await selectSessionModel(chat, route, pinned ? { check, selected: accept } : undefined)
+        await selectSessionModel(chat, route, pinned ? { check, selected: accept } : undefined, guard)
       }
     }
     for (const sessionId of rt.groupSessionsOf(bot.id)) {
@@ -1027,8 +1127,9 @@ export function install(rt) {
       await selectSessionModel(sessionId, route, pinned ? { check: () => {
         check()
         if (!rt.groupSessionsOf(bot.id).includes(sessionId)) throw new Error('The group Session changed.')
-      } } : undefined)
+      } } : undefined, guard)
         .catch(error => {
+          if (guard !== undefined && typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
           if (pinned) rt.warn('pocket settings: group selection unavailable')
           else rt.warn('omni-ui: model for %s in a group not applied: %s', bot.name, error)
         })
@@ -1039,19 +1140,49 @@ export function install(rt) {
     // model. A record left naming the CLI would skip the selection when the CLI is served
     // again, and the Sessions moved here would stay off it. Nothing is returned as applied.
     if (pinned) check()
-    if (!modelTargetLive(bot) || carried === 'unreadable') return undefined
+    else guard?.check?.()
+    if (!modelTargetLive(bot) || carried === 'unreadable' || superseded?.()) return undefined
+    if (deferSave) {
+      if (staying.size > 0 && staying.has(chat)) {
+        const clearApplied = bot.appliedModel !== undefined && bot.appliedModel !== ref
+        await commitSave(clearApplied ? target => {
+          delete target.appliedModel
+          delete target.appliedEffort
+        } : undefined)
+        return undefined
+      }
+      if (!ownChanged) {
+        await commitSave()
+        return ref
+      }
+      await commitSave(target => {
+        target.appliedModel = ref
+        if (effort === undefined) delete target.appliedEffort
+        else target.appliedEffort = effort
+      })
+      return staying.size > 0 ? undefined : ref
+    }
+    commit?.()
     if (staying.size > 0 && staying.has(chat)) {
-      if (bot.appliedModel === undefined || bot.appliedModel === ref) return undefined
+      if (bot.appliedModel === undefined || bot.appliedModel === ref) {
+        confirmOptimistic?.({ clearApplied: true })
+        return undefined
+      }
+      confirmOptimistic?.({ clearApplied: true, willSave: true })
       delete bot.appliedModel
       delete bot.appliedEffort
-      await rt.save()
+      await rt.save(requireSave ? { required: true } : undefined)
       return undefined
     }
-    if (!ownChanged) return ref
+    if (!ownChanged) {
+      confirmOptimistic?.()
+      return ref
+    }
+    confirmOptimistic?.({ appliedModel: ref, appliedEffort: effort, willSave: true })
     bot.appliedModel = ref
     if (effort === undefined) delete bot.appliedEffort
     else bot.appliedEffort = effort
-    await rt.save(pinned ? { required: true } : undefined)
+    await rt.save(pinned || requireSave ? { required: true } : undefined)
     return staying.size > 0 ? undefined : ref
   }
 
@@ -1133,7 +1264,7 @@ export function install(rt) {
     noteAsideQuota: provider => asideQuota.set(provider, Date.now() + QUOTA_HOLD_MS),
     clearAsideQuota: provider => asideQuota.delete(provider),
     skillReviewModel,
-    selectSessionModel, reselectOwnRoute, keepsCarriedRoute, assertReadableRoute, storedRouteOf: storedRoute,
+    selectSessionModel, sessionSelectGenOf, reselectOwnRoute, keepsCarriedRoute, assertReadableRoute, storedRouteOf: storedRoute,
     applyModel, waitForModel, syncModels, routeRefused,
     dropCatalog: () => {
       invalidate()
