@@ -123,17 +123,41 @@ const teamState = rt => structuredClone({
   switching: rt.state.switching,
 })
 
-// The reason each eligibility refusal must name, with the exact code the UI receives.
+// The next step each #844 refusal must name, exactly as the person reads it.
+const ADOPT_NEXT = {
+  unknown: 'Open the Bot from the team list and try again.',
+  invalid: 'Pick the project Session again.',
+  pending: 'Wait for the current change to finish, then try again.',
+  changed: 'Nothing was changed; try again.',
+  inTeam: 'Open a new blank Session or a fork of this Bot instead.',
+  root: "Open the project's own root Session instead.",
+  notBlank: "Start a new Session in the project or fork the Bot's current chat.",
+  presetUnserved: "Choose an available preset in the Bot's settings, then try again.",
+  presetNoSelect: 'Update DSH or pick a Session already on that preset.',
+  presetNotKept: 'Try again, or pick a Session already on that preset.',
+}
+
+// A #844 refusal names the Bot, the Session and its next step in the reply.
+const assertNames = (message, next) => {
+  assert.equal(message.includes(next), true, `the reply names ${next}: ${message}`)
+}
+
+// The reason each eligibility refusal must name, with the exact code the UI receives
+// and the next step it must offer.
 const ADOPT_REFUSALS = {
-  nonblank: ['bot/adopt-not-blank', /is neither blank nor a fork of the current part of Bot "Brain"/],
-  subagent: ['bot/adopt-root', /is not a root Session.*cannot join Bot "Brain"/],
-  depth: ['bot/adopt-root', /is not a root Session.*cannot join Bot "Brain"/],
-  task: ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/],
-  'other-owner': ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/],
-  group: ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/],
-  'wrong-source': ['bot/adopt-changed', /changed while Session picked was joining it/],
-  registration: ['bot/adopt-unknown', /Bot "Brain" is not an adopted DSH Bot, so Session picked cannot join it/],
-  ordinary: ['bot/adopt-unknown', /Bot "Brain" is not an adopted DSH Bot, so Session picked cannot join it/],
+  nonblank: ['bot/adopt-not-blank', /is neither blank nor a fork of the current part of Bot "Brain"/, ADOPT_NEXT.notBlank],
+  subagent: ['bot/adopt-root', /is not a root Session.*cannot join Bot "Brain"/, ADOPT_NEXT.root],
+  depth: ['bot/adopt-root', /is not a root Session.*cannot join Bot "Brain"/, ADOPT_NEXT.root],
+  task: ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/, ADOPT_NEXT.inTeam],
+  'other-owner': ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/, ADOPT_NEXT.inTeam],
+  group: ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/, ADOPT_NEXT.inTeam],
+  'wrong-source': ['bot/adopt-changed', /changed while Session picked was joining it/, ADOPT_NEXT.changed],
+  registration: [
+    'bot/adopt-unknown', /Bot "Brain" is not an adopted DSH Bot, so Session picked cannot join it/, ADOPT_NEXT.unknown,
+  ],
+  ordinary: [
+    'bot/adopt-unknown', /Bot "Brain" is not an adopted DSH Bot, so Session picked cannot join it/, ADOPT_NEXT.unknown,
+  ],
 }
 
 test('native project association persists the exact selected root and stable adopted identity', async t => {
@@ -191,13 +215,16 @@ for (const invalid of ['nonblank', 'subagent', 'depth', 'task', 'other-owner', '
     if (invalid === 'ordinary') delete bot.kind
     rt.indexSessions()
     const before = teamState(rt)
-    const [code, reason] = ADOPT_REFUSALS[invalid]
+    const [code, reason, next] = ADOPT_REFUSALS[invalid]
     const result = await bench.adopt()
     assert.equal(result.ok, false)
     assert.equal(result.error.code, code)
     assert.match(result.error.message, reason)
     assert.match(result.error.message, /Session picked/)
     assert.match(result.error.message, /Bot "Brain"/)
+    assertNames(result.error.message, next)
+    // A not-blank refusal also names the Bot's current part it was compared with.
+    if (invalid === 'nonblank') assertNames(result.error.message, `Session ${botId}`)
     assert.notEqual(rt.chatOf(botId), 'picked')
     assert.deepEqual(teamState(rt), before, 'a refused adopt must not change the team')
     assert.deepEqual(bench.selected, [])
@@ -217,21 +244,30 @@ for (const invalid of ['nonblank', 'subagent', 'depth', 'task', 'other-owner', '
 test('a native association without a valid Session id is refused by name and code', async t => {
   const bench = await nativeTransition(t)
   const before = teamState(bench.rt)
-  const payloads = [
-    { sessionId: '', sourceSessionId: bench.botId },
-    { sessionId: 42, sourceSessionId: bench.botId },
-    { sessionId: 'picked' },
+  // A missing or non-string id has no diagnostics Session id; the label still names it.
+  const cases = [
+    { payload: { sessionId: '', sourceSessionId: bench.botId }, session: 'Session ', sessionId: null },
+    { payload: { sessionId: undefined, sourceSessionId: bench.botId }, session: 'Session (missing)', sessionId: null },
+    { payload: { sessionId: 42, sourceSessionId: bench.botId }, session: 'Session 42', sessionId: null },
+    { payload: { sessionId: 'picked' }, session: 'Session picked', sessionId: 'picked' },
   ]
-  for (const payload of payloads) {
+  for (const { payload, session, sessionId } of cases) {
     const result = await bench.call('bot-session-adopt', { botId: bench.botId, ...payload })
     assert.equal(result.ok, false)
     assert.equal(result.error.code, 'bot/adopt-invalid-transition')
-    assert.match(result.error.message, /Bot "Brain"/)
-    assert.match(result.error.message, /Session/)
+    assert.match(result.error.message, /the request needs a valid Session id and the id of the Bot's current part/)
+    assertNames(result.error.message, 'Bot "Brain"')
+    assertNames(result.error.message, `${session}:`)
+    assertNames(result.error.message, ADOPT_NEXT.invalid)
     assert.deepEqual(teamState(bench.rt), before)
+    const noted = (await bench.rt.diagnostics.entries()).filter(item => item.code === 'bot/adopt-invalid-transition').at(-1)
+    assert.ok(noted)
+    assert.equal(noted.where, `bot-session-adopt (${session})`)
+    assert.equal(noted.text, result.error.message)
+    assert.equal(noted.sessionId, sessionId ?? undefined)
   }
   const entries = await bench.rt.diagnostics.entries()
-  assert.equal(entries.filter(item => item.code === 'bot/adopt-invalid-transition').length, 3)
+  assert.equal(entries.filter(item => item.code === 'bot/adopt-invalid-transition').length, 4)
   assert.ok(entries.every(item => item.code !== 'bot/adopt-invalid-transition'
     || (item.bot === 'Brain' && item.where.startsWith('bot-session-adopt (Session ') && item.stack === undefined)))
 })
@@ -243,6 +279,7 @@ test('an unknown Bot and a pending transition are refused by name and code witho
   assert.equal(unknown.ok, false)
   assert.equal(unknown.error.code, 'bot/adopt-unknown')
   assert.match(unknown.error.message, /Bot nope is not an adopted DSH Bot, so Session picked cannot join it/)
+  assertNames(unknown.error.message, ADOPT_NEXT.unknown)
   assert.deepEqual(teamState(bench.rt), beforeUnknown)
   const before = teamState(bench.rt)
   let release
@@ -253,6 +290,7 @@ test('an unknown Bot and a pending transition are refused by name and code witho
   await assert.rejects(bench.rt.adoptBotSession(bench.botId, 'picked', bench.botId), error => {
     assert.equal(error.code, 'bot/adopt-pending')
     assert.match(error.message, /A Bot Session transition is already pending for Bot "Brain", so Session picked cannot join it yet/)
+    assertNames(error.message, ADOPT_NEXT.pending)
     return true
   })
   assert.deepEqual(teamState(bench.rt), before)
@@ -387,6 +425,7 @@ test('native association refuses missing presets instead of downgrading silently
   assert.match(result.error.message, /preset cordis is not available/)
   assert.match(result.error.message, /Bot "Brain"/)
   assert.match(result.error.message, /Session picked/)
+  assertNames(result.error.message, ADOPT_NEXT.presetUnserved)
   assert.equal(bench.rt.selfOf('picked'), undefined)
   assert.deepEqual(teamState(bench.rt), before)
   const noted = (await bench.rt.diagnostics.entries()).find(item => item.code === 'bot/adopt-preset-unavailable')
@@ -403,15 +442,17 @@ test('native association refuses an unavailable or unpersisted native preset by 
       code: 'bot/adopt-preset-unavailable',
       setup: bench => { delete bench.presets.select },
       reason: /native preset selection is unavailable/,
+      next: ADOPT_NEXT.presetNoSelect,
     },
     {
       label: 'selection did not persist',
       code: 'bot/adopt-preset-not-persisted',
       setup: bench => { bench.presets.presetForSession = () => undefined },
       reason: /could not keep the native preset "cordis" for Session picked/,
+      next: ADOPT_NEXT.presetNotKept,
     },
   ]
-  for (const { label, code, setup, reason } of cases) {
+  for (const { label, code, setup, reason, next } of cases) {
     await t.test(label, async t => {
       const bench = await nativeTransition(t)
       const before = teamState(bench.rt)
@@ -422,6 +463,7 @@ test('native association refuses an unavailable or unpersisted native preset by 
       assert.match(result.error.message, reason)
       assert.match(result.error.message, /Bot "Brain"/)
       assert.match(result.error.message, /Session picked/)
+      assertNames(result.error.message, next)
       assert.equal(bench.rt.selfOf('picked'), undefined)
       assert.equal(bench.rt.chatOf(bench.botId), bench.botId)
       assert.deepEqual(teamState(bench.rt), before)
@@ -452,6 +494,7 @@ test('native association rolls back a Bot changed while its Session was saved', 
   assert.equal(result.ok, false)
   assert.equal(result.error.code, 'bot/adopt-changed-persisting')
   assert.match(result.error.message, /Bot "Brain" changed while Session picked was being saved/)
+  assertNames(result.error.message, ADOPT_NEXT.changed)
   assert.equal(bench.rt.chatOf(bench.botId), bench.botId)
   assert.equal(bench.rt.selfOf('picked'), undefined)
   assert.deepEqual(teamState(bench.rt), before)
