@@ -101,7 +101,7 @@ export const DSH_BOT_NAME_MAX = 40
 export const TEAM_TOOLS = [
   'list_bots', 'message_bot', 'stop_bot', 'create_bot', 'update_bot', 'delete_bot', 'list_bot_models',
   'create_group', 'update_group', 'delete_group', 'post_to_group', 'ask_user', 'show_view', 'show_settings', 'propose_bot_change',
-  'request_secret', 'list_secrets', 'group_relay', 'read_own_chat', 'solver_progress',
+  'request_secret', 'use_secret', 'group_relay', 'read_own_chat', 'solver_progress',
   'read_group_chat', 'remember', 'forget', 'recall', 'read_browser',
   'list_capabilities', 'save_capability', 'delete_capability',
   'load_skill',

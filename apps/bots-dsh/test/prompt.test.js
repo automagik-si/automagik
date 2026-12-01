@@ -63,6 +63,16 @@ test('the chief of staff prompt renders CHIEF_RULES before ordered rules and TEA
   assert.ok(worker.includes('Only the chief of staff can change other Bots'))
 })
 
+test('Bots ask for the exact saved key name and relay refusals verbatim', t => {
+  const { ctx, prompt } = start()
+  t.after(() => ctx.dispose())
+  const line = "- When you need a saved key, ask the person in the chat, saying what it is for, to send the key's exact name; then call use_secret. Never guess names. Repeat its refusal line as is."
+  for (const id of ['main', 'worker', 'group-worker']) {
+    assert.ok(prompt(id).split('\n').includes(line))
+    assert.doesNotMatch(prompt(id), /list_secrets/)
+  }
+})
+
 test('the parts other Omni plugins add go between CHIEF_RULES and TEAM_RULES, for Main/Omni via legacy mainRules and scoped hooks in order', (t) => {
   const { ctx, rt, prompt } = start()
   t.after(() => ctx.dispose())

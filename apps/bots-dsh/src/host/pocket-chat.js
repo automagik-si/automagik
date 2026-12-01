@@ -985,7 +985,7 @@ export class DshChatSource {
     try {
       const result = await this.adapter.prompt(entry.sessionId, {
         requestId: manifest.requestId, text: cleanedText, receipts: manifest.receiptIds,
-      }, signal)
+      }, signal, () => scope.live())
       if (result?.accepted !== true) throw new Error('Pocket send refused')
     } catch (error) {
       this.log('pocket chat: a send was not accepted')
@@ -1030,7 +1030,7 @@ export class DshChatSource {
     if (entry.botId !== undefined && this.switching(entry.botId)) running = true
     if (!live() || signal.aborted) return refused('not-watching', { id })
     try {
-      await this.adapter.prompt(entry.sessionId, { requestId, text: cleaned.text }, signal)
+      await this.adapter.prompt(entry.sessionId, { requestId, text: cleaned.text }, signal, live)
     } catch (error) {
       if (signal.aborted) return refused('not-watching', { id })
       this.log('pocket chat: a send was not accepted: %s', error?.message ?? error)
@@ -1393,7 +1393,7 @@ export function install(rt) {
         if (groups.available()) groups.start()
       }
       source = new DshChatSource({
-        adapter: createAdapter(controller), bots: ownBots(rt, reader), shown: reader.shown, registryIdOf: reader.registryIdOf,
+        adapter: createAdapter(controller, rt.humanSecretAdmission), bots: ownBots(rt, reader), shown: reader.shown, registryIdOf: reader.registryIdOf,
         log, writable, chatOwner, management: ownMemory(rt, reader), groups,
         schedules: ownSchedules(rt, reader), settings: ownSettings(rt, reader),
         fileUploads: () => ctx.get?.('fileUploads'), attachmentStore: () => ctx.get?.('attachments'),

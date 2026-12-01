@@ -1,7 +1,7 @@
 {
   "name": "@automagik/vault-dsh",
-  "version": "3.179.0",
-  "description": "Read Bitwarden vault fields for approved Bot commands in DeepSeek Harness.",
+  "version": "3.180.1",
+  "description": "Encrypted secret storage and import from Bitwarden and Bitwarden Secrets Manager.",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
@@ -23,10 +23,19 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./run": "./src/run.js",
+    "./lifecycle": "./src/lifecycle.js",
+    "./keychain": "./src/keychain/index.js",
+    "./scratch": "./src/scratch.js",
+    "./secrets-manager-token": "./src/secrets-manager-token.js",
+    "./clis/ensure": "./src/clis/ensure.js",
+    "./clis/versions": "./src/clis/versions.js",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "locale/",
     "src/",
     "cordis.patch.yml",
     "README.md",
@@ -36,7 +45,7 @@
   "scripts": {
     "test": "node --import ./test/harness-resolve.mjs --test \"test/*.test.js\"",
     "lint": "node scripts/lint.mjs",
-    "harness": "bun install --cwd dev/harness --no-save --no-summary"
+    "harness": "bun install --cwd dev/harness --frozen-lockfile --no-summary"
   },
   "engines": {
     "dsh": ">=0.2.2-rc.2 <0.3.0-0",
@@ -54,10 +63,10 @@
   "automagik": {
     "market": {
       "title": {
-        "en": "Vault (Bitwarden)"
+        "en": "Vault"
       },
       "description": {
-        "en": "Read Bitwarden vault fields for approved Bot commands in DeepSeek Harness."
+        "en": "Encrypted secret storage and import from Bitwarden and Bitwarden Secrets Manager."
       },
       "category": "automagik",
       "keywords": [

@@ -1108,6 +1108,24 @@ const implementation = {
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ` MCP permission: ${outcome}.` } })
       return { stopReason: 'end_turn' }
     }
+    const ompKey = /^omp-key(-without-id)? (\{.*\})$/m.exec(current)
+    if (ompKey !== null) {
+      const name = 'use_secret'
+      const toolCallId = `omp-key-${session.turns}`
+      const connection = session.mcp.get('dsh')
+      let text = 'the bridge is not connected'
+      if (connection !== undefined) {
+        await update({ sessionUpdate: 'tool_call', toolCallId, name: 'mcp__dsh_use_secret', title: 'Use named key', kind: 'execute', status: 'in_progress' })
+        const answer = await connection.request('tools/call', {
+          name, arguments: JSON.parse(ompKey[2]), ...(ompKey[1] === undefined && { _meta: { callId: toolCallId } }),
+        })
+        trace({ event: 'mcp-key-result', sessionId, answer })
+        text = (answer.content ?? []).map(block => block.text ?? '').join('\n')
+        await update({ sessionUpdate: 'tool_call_update', toolCallId, status: answer.isError ? 'failed' : 'completed' })
+      }
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+      return { stopReason: 'end_turn' }
+    }
     const history = /^history-lookup omp (\S+)/m.exec(current)
     if (history !== null) {
       const name = 'read_own_chat'
@@ -1239,11 +1257,13 @@ const implementation = {
           const history = agyBridge && name === 'read_own_chat'
           // Skills on the combined history bridge still need the verified ACP binding.
           const combinedSkill = agyBridge && server !== 'dsh' && name === 'load_skill'
+          const namedKey = name === 'use_secret'
           const answer = await connection.request('tools/call', {
             name, arguments: args,
-            ...((history || combinedSkill) && style === 'agy-bridge' && { _meta: { callId: toolCallId } }),
+            ...((history || combinedSkill || namedKey) && style === 'agy-bridge' && { _meta: { callId: toolCallId } }),
           })
           if (history) trace({ event: 'mcp-history-result', sessionId, toolCallId, answer })
+          if (namedKey) trace({ event: 'mcp-key-result', sessionId, answer })
           text = (answer.content ?? []).map(block => block.text ?? '').join('\n') || '(no text)'
         } catch (error) {
           text = `bridge failed: ${error?.message ?? error}`

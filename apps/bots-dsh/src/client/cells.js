@@ -1187,7 +1187,9 @@ function toolActivity(name, arg, findBot, self) {
   switch (name) {
     case 'ask_user': return null
     case 'request_secret': return null
-    case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
+    case 'use_secret':
+    case 'mcp__dsh__use_secret':
+      return arg('command')?.trim() ? toolActivity('bash', arg, findBot, self) : null
     case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
     case 'group_relay': return { relay: true, state: 'orbit' }
     case 'message_bot': {
@@ -1651,9 +1653,11 @@ export function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessio
         call.error.reason ?? contentText(call.content))
     }
     const name = toolName(call)
+    const keyed = name === 'use_secret' || name === 'mcp__dsh__use_secret'
     const allowFallback = !hidden && !roster.roomsById[sessionId] && call.phase !== 'preparing' &&
-      !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop
-    const activity = allowFallback ? toolActivityOf({ name, arguments: call.argsRaw ?? call.call?.argsRaw }) : undefined
+      !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop &&
+      !(keyed && !toolArgs(call).text('command')?.trim())
+    const activity = allowFallback ? toolActivityOf({ name: keyed ? 'bash' : name, arguments: call.argsRaw ?? call.call?.argsRaw }) : undefined
     const fallback = activity && h(ToolActivityRow, activity)
     const card = renderCall(call, env, fallback)
     const content = fallback && (!card || card.type === CellEmpty) ? fallback : card ?? h(CellEmpty)

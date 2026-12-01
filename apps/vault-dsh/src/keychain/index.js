@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import { isFile, resolveExecutable, runSensitive } from '../bw/run.js'
+import { isFile, resolveExecutable, runSensitive } from '../run.js'
 import { resolvePowerShell, WINDOWS_BLOB_BYTES, windowsCommand } from './windows.js'
 
 const prefix = 'automagik-vault:v1:'
@@ -28,6 +28,75 @@ export function keychainIdentity(ctx) {
         .update(JSON.stringify({ profile, provider, connection })).digest('hex').slice(0, 32),
     }
   } catch { return undefined }
+}
+
+export function storeKeyIdentity(keyId) {
+  if (typeof keyId !== 'string' || !/^[a-f0-9]{32}$/.test(keyId)) return undefined
+  return prefix + createHash('sha256').update(JSON.stringify({ provider: 'bot-secret-store', keyId })).digest('hex').slice(0, 32)
+}
+
+function storeKeyOwner(home) {
+  try {
+    if (typeof home === 'string' && isAbsolute(home)) return createHash('sha256').update(realpathSync(home)).digest()
+  } catch {}
+}
+
+function storeKeyRecord(blob, keyId) {
+  if (!validBlob(blob)) return undefined
+  const record = Buffer.from(blob, 'base64')
+  if (record.length !== 80 || record.toString('base64') !== blob || record.subarray(32, 48).toString('hex') !== keyId) return undefined
+  return { owner: record.subarray(0, 32), bytes: record.subarray(48) }
+}
+
+export function createStoreKeys(keychain) {
+  return {
+    async storeKey({ keyId, create = false, recover = false, home, signal, beforeCreate } = {}) {
+      const id = storeKeyIdentity(keyId)
+      if (id === undefined || !keychain.available || signal?.aborted) return unavailable()
+      const owner = storeKeyOwner(home)
+      if (home !== undefined && owner === undefined) return unavailable()
+      const uncertain = () => ({ ok: false, code: 'keychain-uncertain' })
+      const read = async () => {
+        const saved = await keychain.lookup(id, signal)
+        if (signal?.aborted || !saved.ok) return uncertain()
+        if (saved.blob === undefined) return { ok: true, absent: true }
+        const record = storeKeyRecord(saved.blob, keyId)
+        return record === undefined || owner !== undefined && !record.owner.equals(owner)
+          ? uncertain() : { ok: true, bytes: record.bytes }
+      }
+      if (!create) return read()
+      if (owner === undefined) return unavailable()
+      const existing = await keychain.present(id, signal)
+      if (signal?.aborted || !existing.ok) return unavailable()
+      if (existing.present) {
+        if (!recover) return uncertain()
+        const saved = await read()
+        return saved.bytes === undefined ? uncertain() : saved
+      }
+      const bytes = randomBytes(32)
+      const blob = Buffer.concat([owner, Buffer.from(keyId, 'hex'), bytes]).toString('base64')
+      beforeCreate?.()
+      const stored = await keychain.store(id, blob, signal)
+      if (!stored.ok) return stored.committed ? uncertain() : unavailable()
+      if (signal?.aborted) return uncertain()
+      const checked = await stored.confirm(signal)
+      return checked.ok && checked.blob === blob && !signal?.aborted ? { ok: true, bytes } : uncertain()
+    },
+    async dropStoreKey({ keyId, home, check, signal } = {}) {
+      const id = storeKeyIdentity(keyId)
+      const owner = storeKeyOwner(home)
+      if (id === undefined || owner === undefined || typeof check !== 'function' || !keychain.available || signal?.aborted) return unavailable()
+      const saved = await keychain.lookup(id, signal)
+      const record = storeKeyRecord(saved.blob, keyId)
+      if (record === undefined) {
+        const existing = await keychain.present(id, signal)
+        if (!signal?.aborted && existing.ok && !existing.present) { check(); return { ok: true } }
+        return unavailable()
+      }
+      if (!saved.ok || !record.owner.equals(owner) || signal?.aborted) return unavailable()
+      return keychain.clear(id, signal, undefined, check)
+    },
+  }
 }
 
 function macCommand(operation, id, blob, keychainFile) {
@@ -120,6 +189,7 @@ export function createKeychain({
       return command !== undefined && helper() !== undefined
     },
     lookup: (id, signal) => lookup(resolver(), id, { signal }),
+    present: (id, signal) => lookup(resolver(), id, { signal, presenceOnly: true }),
     async store(id, blob, signal) {
       if (!itemId.test(id) || !validBlob(blob)) return unavailable()
       const resolve = resolver()
@@ -131,12 +201,13 @@ export function createKeychain({
       // A helper that started may have written the credential before failing.
       return dispatched ? { ok: false, code: 'set', committed: true } : unavailable()
     },
-    async clear(id, signal, onDispatch) {
+    async clear(id, signal, onDispatch, check) {
       if (!itemId.test(id)) return clearFailed
       const resolve = resolver()
       const saved = await lookup(resolve, id, { signal, presenceOnly: true, onDispatch })
       if (!saved.ok) return saved
       if (!saved.present) return { ok: false, code: 'not-saved' }
+      check?.()
       const result = await raw(resolve, 'clear', id, { signal })
       if (result.failure !== undefined || (platform === 'win32' && ![0, 10].includes(result.code))) return clearFailed
       if (platform === 'linux' && (![0, 1].includes(result.code) || result.stdout || result.stderr)) return clearFailed

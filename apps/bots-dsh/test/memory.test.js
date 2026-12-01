@@ -152,7 +152,7 @@ let rt
 function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), state = TEAM,
   replies = [], replyWith, config = {}, history = {},
   reasoning = { efforts: [{ id: 'off' }, { id: 'high' }] }, models = ['v4'], defaultModel,
-  modelMaxTokens, requireSession = false, keyless = {}, keyed = {}, agents = {},
+  modelMaxTokens, requireSession = false, keyless = {}, keyed = {}, agents = {}, vault = false,
 } = {}) {
   if (!existsSync(join(home, 'state.json'))) writeFileSync(join(home, 'state.json'), JSON.stringify(state))
   const services = defaultModel === undefined ? {} : { agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: defaultModel }) } }
@@ -161,6 +161,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), state = T
     services.settings = { describe: () => [{ ns: 'keys', value: Object.fromEntries(Object.keys(keyless).map(id => [id, { apiKeyEnv: `${id.toUpperCase()}_API_KEY` }])) }] }
     services.credentials = { describe: async () => ({ configured: false, writable: true }) }
   }
+  if (vault) services.secretSources = { status: async () => ({ state: 'unlocked' }) }
   const ctx = fakeContext({ services })
   const warnings = []
   ctx.logger.warn = (...args) => warnings.push(format(...args))
@@ -202,9 +203,18 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), state = T
     return register(options)
   }
   rt = createRuntime(ctx, { home, ...config })
-  const call = async (endpoint, payload) => {
+  const request = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/omni-ui', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
+  }
+  const call = async (endpoint, payload) => {
+    if (vault && endpoint === 'secret-set') {
+      const roster = await request('state')
+      assert.equal(roster.ok, true)
+      const { teamTag, storeId, storeRev } = roster.value.secretSources.store
+      return request(endpoint, { ...payload, store: { teamTag, storeId, storeRev } })
+    }
+    return request(endpoint, payload)
   }
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
   const section = sessionId => ctx.sections.get('bot-memory').text({ agent: { id: sessionId } })
@@ -445,7 +455,7 @@ test('restoring a remove that took a topic with it makes the topic again', async
 })
 
 test('a restore does not put back a value that is a saved secret now', async (t) => {
-  const { tool, call, read, journal, stop } = start()
+  const { tool, call, read, journal, stop } = start({ vault: true })
   t.after(() => stop())
   await tool('remember', { text: 'The clubhouse code word is bricksparrow72' }, 'b2')
   await tool('remember', { text: 'Picks bricksparrow72 for the draw' }, 'b2')
@@ -475,7 +485,7 @@ test('a restore does not put back a value that is a saved secret now', async (t)
 })
 
 test('the row a restore wrote passes the same guards when it is restored', async (t) => {
-  const { tool, call, journal, stop } = start()
+  const { tool, call, journal, stop } = start({ vault: true })
   t.after(() => stop())
   await tool('remember', { text: 'Wears a green coat' }, 'b2')
   // Undoing the add leaves a remove row of its own.
@@ -626,11 +636,12 @@ test('memory-history lists a Bot\'s own and team changes, newest first', async (
 })
 
 test('memory-history reads a private Bot\'s own log beside the shared one', async (t) => {
-  const { tool, call, stop, home } = start()
-  t.after(() => stop())
-  const team = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-'))
+  const team = structuredClone(TEAM)
   team.bots.b2.private = true
   writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+  const { tool, call, stop } = start({ home })
+  t.after(() => stop())
   await tool('remember', { text: 'A private fact' }, 'b2')
   await tool('remember', { text: 'Team drinks tea', scope: 'team', always: true }, 'm1')
   const page = await call('memory-history', { botId: 'b2' })
@@ -734,7 +745,7 @@ test('a restore follows a hand-named topic file', async (t) => {
 })
 
 test('a restore checks the whole line for a saved secret, its metadata too', async (t) => {
-  const { tool, call, read, journal, stop, home } = start()
+  const { tool, call, read, journal, stop, home } = start({ vault: true })
   t.after(() => stop())
   await tool('remember', { text: 'Likes tea' }, 'b2')
   await tool('remember', { text: 'Lives in Hangzhou' }, 'b2')
@@ -849,7 +860,7 @@ test('a restore puts a removed topic back into its case-folded file, never over 
 })
 
 test('a restore refuses a removed topic whose name is a saved secret now', async (t) => {
-  const { tool, call, read, journal, stop, home } = start()
+  const { tool, call, read, journal, stop, home } = start({ vault: true })
   t.after(() => stop())
   await tool('remember', { text: 'Meet at the dock', topic: 'harbor-dock-meeting-9f3k' }, 'b2')
   await tool('forget', { entry: 'dock', topic: 'harbor-dock-meeting-9f3k' }, 'b2')
@@ -894,7 +905,7 @@ test('a restore rebuilds a removed topic whose file name is near the name limit'
 })
 
 test('a restore does not journal a line that is a saved secret now', async (t) => {
-  const { tool, call, read, journal, stop, home } = start()
+  const { tool, call, read, journal, stop, home } = start({ vault: true })
   t.after(() => stop())
   await tool('remember', { text: 'Lives in Hangzhou' }, 'b2')
   const addId = journal().at(-1).id
@@ -1003,7 +1014,7 @@ test('Only the chief of staff writes the instance memory or touches another Bot\
 test('keys and long entries are refused with what to do instead, and a full file makes room', async (t) => {
   const { tool, read, stop, home } = start()
   t.after(() => stop())
-  await assert.rejects(tool('remember', { text: 'API key sk-' + 'abcdefghijklmnopqrstuvwx' }, 'b2'), /looks like a key.*request_secret/)
+  await assert.rejects(tool('remember', { text: 'API key sk-' + 'abcdefghijklmnopqrstuvwx' }, 'b2'), /looks like a key.*send the key's exact name; then call use_secret\. Never guess names\. Repeat its refusal line as is\./)
   await assert.rejects(tool('remember', { text: 'x'.repeat(MEMORY_LIMITS.entry + 1) }, 'b2'), /at most 300 characters; this one has 301/)
   await assert.rejects(tool('remember', { text: '  ' }, 'b2'), /Write the entry to save\.$/)
 
@@ -3752,7 +3763,7 @@ test('an unavailable saved model uses background over applied and DSH default mo
 
 test('hidden model redacts both fields after async setup and in session creation', async t => {
   const world = asideWorld(t, { provider: 'acp-omp', system: true })
-  const h = start({ state: memoryState('acp-omp/default'), agents: { 'acp-omp': ['default'] } })
+  const h = start({ vault: true, state: memoryState('acp-omp/default'), agents: { 'acp-omp': ['default'] } })
   t.after(h.stop)
   h.ctx.provided.set('acpAgents', world.service)
   await h.call('state')

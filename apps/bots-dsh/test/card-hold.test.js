@@ -376,7 +376,7 @@ test('keyboard selection owns a dock card and busy questions cannot submit or di
   assert.equal(count('chief', 'question', question.id), 0)
 })
 
-test('secret edits stay local and an in-flight save preserves value and scope for a retry', async () => {
+test('secret edits stay local and an in-flight save preserves the value for a retry', async () => {
   const { actions, count, source } = lease()
   const wait = deferred()
   const sent = []
@@ -386,7 +386,7 @@ test('secret edits stay local and an in-flight save preserves value and scope fo
   const card = mount(SecretCard, { actions, sessionId: 'chief', bot: { id: 'chief', name: 'Omni' }, request, roster: { secrets: [] } })
   let out = card.render()
   find(out, node => node.type.name === 'MaskedInput').props.onChange('synthetic-test-value')
-  find(out, node => node.type.name === 'ScopeSwitch').props.onChange('bot')
+  assert.equal(find(out, node => node.type.name === 'ScopeSwitch'), undefined)
   out = card.render()
   const save = find(out, node => node.props.className === 'bt-q-submit').props.onClick
   save()
@@ -401,14 +401,14 @@ test('secret edits stay local and an in-flight save preserves value and scope fo
   await tick()
   out = card.render()
   assert.equal(find(out, node => node.type.name === 'MaskedInput').props.value, 'synthetic-test-value')
-  assert.equal(find(out, node => node.type.name === 'ScopeSwitch').props.value, 'bot')
+  assert.equal(find(out, node => node.type.name === 'ScopeSwitch'), undefined)
   assert.equal(find(out, node => node.props.className === 'bt-q-submit').props.disabled, false)
   result = Promise.resolve()
   find(out, node => node.props.className === 'bt-q-submit').props.onClick()
   await tick()
   assert.deepEqual(plain(sent), [
-    { requestId: 'request', value: 'synthetic-test-value', scope: 'bot' },
-    { requestId: 'request', value: 'synthetic-test-value', scope: 'bot' },
+    { requestId: 'request', value: 'synthetic-test-value' },
+    { requestId: 'request', value: 'synthetic-test-value' },
   ])
   assert.equal(find(card.render(), node => node.type.name === 'MaskedInput').props.value, '')
   card.unmount()

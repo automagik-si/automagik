@@ -215,6 +215,17 @@ test('G3/G14b/G14c: reads, research, asking the person, the notes file and the r
   await assert.rejects(run(bot, 'apply_patch', { patch: '.solver/notes.md' }), HELD)
 })
 
+test('G3: the plan guard leaves list_secrets open and holds use_secret in both spellings', async (t) => {
+  const { run, person, solver, reviewer } = bench(t)
+  const ada = await reviewer()
+  const bot = await solver({ reviewerId: ada.id })
+  person(bot.id, 'Compare two libraries.')
+  assert.equal(await run(bot, 'list_secrets'), 'ran')
+  assert.equal(await run(bot, 'mcp__dsh__list_secrets'), 'ran')
+  await assert.rejects(run(bot, 'use_secret'), HELD)
+  await assert.rejects(run(bot, 'mcp__dsh__use_secret'), HELD)
+})
+
 test('G14: every team tool is on exactly one list', () => {
   const open = new Set(OPEN_TEAM_TOOLS)
   const held = new Set(HELD_TEAM_TOOLS)

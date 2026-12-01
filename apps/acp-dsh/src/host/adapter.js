@@ -46,6 +46,7 @@ import { checkUploadSize, prepareUpload } from './upload-content.js'
 export const CANCEL_WAIT_MS = 5000
 // A bridge that never listed its tools fails the turn: codex-acp skips a server whose name the
 // person's own Codex config defines, and a Session must not run with half a tool set.
+const RESTRICTED_KEY_PROVIDERS = new Set(['acp-omp', 'acp-antigravity'])
 const SKILL_BRIDGE_PROVIDERS = new Set(['acp-claude', 'acp-codex', 'acp-antigravity', 'acp-omp'])
 const sameTools = (left, right) => left?.size === right.size && [...right].every(name => left.has(name))
 const BRIDGE_READY_MS = 15_000
@@ -1059,7 +1060,8 @@ export class AcpAdapter extends LlmAdapter {
       this.ctx.get?.('omniTeam')?.skillCalls?.available(sessionId) === true
   }
 
-  restrictedTools(agent, sessionId, provider, agyOff = false, agySkills = false, previous) {
+  restrictedTools(agent, sessionId, provider, nativeOff = false, agySkills = false, previous) {
+    const agyOff = provider === 'acp-antigravity' && nativeOff
     const only = new Set()
     const history = this.historyWanted(agent, sessionId, provider, agyOff) && typeof this.ctx.get?.('tools')?.definitions === 'function'
     // A retained Skills-only session must still answer a call from its old catalog with
@@ -1067,7 +1069,10 @@ export class AcpAdapter extends LlmAdapter {
     const keepSkillRefusal = !history && previous?.size === 1 && previous.has('load_skill')
     const skills = this.canMountSkills(sessionId, provider)
     if (agyOff ? agySkills && skills : skills || keepSkillRefusal) only.add('load_skill')
-    if (history) only.add(HISTORY_TOOL_NAME)
+    if (history) {
+      only.add(HISTORY_TOOL_NAME)
+      if (!nativeOff && RESTRICTED_KEY_PROVIDERS.has(provider)) only.add('use_secret')
+    }
     return only
   }
 
@@ -1082,13 +1087,17 @@ export class AcpAdapter extends LlmAdapter {
       this.ctx.agents?.get?.(sessionId) === dshAgent && dshAgent.session === session &&
       (typeof this.ctx.sessions?.get === 'function' ? this.ctx.sessions.get(sessionId) === session : !requireRegisteredSession) &&
       this.historyWanted(providerRow, sessionId, provider, provider === 'acp-antigravity' && live.nativeOff === true)
+    const restrictedSecretRequest = prompt => only?.has('use_secret') && live.nativeOff !== true && historyLive(true)
+      && live.run.currentHistoryPrompt(live.run.sessionId) && prompt === live.run.historySignal
     const record = this.backchannel.mint({
       sessionId, agent: dshAgent, name, only, skillRefusal, canList, native: live.twinsOff === true,
       promptRunning: () => live.open === true && live.run?.busy === true,
       promptSkillRefusals: () => live.open && live.run?.busy ? live.run.promptSkillRefusals : undefined,
       ...(only?.has(HISTORY_TOOL_NAME) && {
         historyPrompt: () => live.run?.historySignal,
-        restrictedCall: (callId, name, prompt, claim) => historyLive()
+        ...(only.has('use_secret') && { restrictedSecretRequest }),
+        restrictedCall: (callId, name, prompt, claim) => (name === 'use_secret'
+          ? restrictedSecretRequest(prompt) : historyLive())
           ? live.run.restrictedCall(callId, name, prompt, claim) : undefined,
         ...(provider === 'acp-antigravity' && !agyOff && {
           restrictedRequest: (name, prompt) => name === HISTORY_TOOL_NAME && prompt !== undefined &&
@@ -1613,9 +1622,10 @@ export class AcpAdapter extends LlmAdapter {
   async refork(agent, live, dshAgent, signal, { renew = false, checkAccount } = {}) {
     const { bridge: previous, run } = live
     const sessionId = dshAgent?.session?.id
-    const agyOff = live.provider === 'acp-antigravity' && live.nativeOff === true
+    const nativeOff = live.nativeOff === true
+    const agyOff = live.provider === 'acp-antigravity' && nativeOff
     const only = previous !== undefined && previous.only === undefined ? undefined
-      : this.restrictedTools(agent, sessionId, live.provider, agyOff, live.agySkillsVersion !== undefined)
+      : this.restrictedTools(agent, sessionId, live.provider, nativeOff, live.agySkillsVersion !== undefined)
     // A request from the old Skills catalog still needs its checked refusal.
     // The replacement lists only current tools, so it may have an empty bridge.
     const skillRefusal = only?.size === 0 && !agyOff && (previous?.skillOnly === true || previous?.skillRefusal === true)
@@ -2071,7 +2081,7 @@ export class AcpAdapter extends LlmAdapter {
         ? skills?.catalog(sessionId) : undefined
       const canMountSkills = () => this.canMountSkills(sessionId, options.provider)
       const agySkillsWanted = () => canMountSkills() ? agent.agySkillsVersion?.() : undefined
-      const restrictedTools = (agyOff, agySkills, previous) => this.restrictedTools(agent, sessionId, options.provider, agyOff, agySkills, previous)
+      const restrictedTools = (nativeOff, agySkills, previous) => this.restrictedTools(agent, sessionId, options.provider, nativeOff, agySkills, previous)
       const inputStart = turnStart(options.messages)
       const history = options.messages.slice(0, inputStart)
       const session = dshAgent?.session
@@ -2215,16 +2225,16 @@ export class AcpAdapter extends LlmAdapter {
       const desiredRules = claudeRules(policy.identity, native, turnLevel)
       if (!desiredRules) return yield stopPolicy()
       const asks = desiredRules.key
-      const agyOffLive = agy && live?.provider === options.provider && live.nativeOff === true
-      const wantedAgyVersion = agyOffLive ? agySkillsWanted() : undefined
-      const wantedOnly = restrictedTools(agyOffLive, wantedAgyVersion !== undefined, live?.bridge?.only)
+      const nativeOffLive = live?.provider === options.provider && live.nativeOff === true
+      const wantedAgyVersion = agy && nativeOffLive ? agySkillsWanted() : undefined
+      const wantedOnly = restrictedTools(nativeOffLive, wantedAgyVersion !== undefined, live?.bridge?.only)
       const bridgeGone = (live?.bridge?.closed === true || live?.bridge?.disconnected === true)
         && (this.bridgeOn(agent, sessionId) || wantedOnly.size > 0)
       const toolsChanged = live?.bridge === undefined ? wantedOnly.size > 0
         : live.bridge.only !== undefined && !sameTools(live.bridge.only, wantedOnly)
       // Antigravity OFF selects its exact tool list at process launch. When
       // eligibility or executable proof changes, replace the child and replay delivered history.
-      const relaunchForSkills = agyOffLive && live.agySkillsVersion !== wantedAgyVersion
+      const relaunchForSkills = agy && nativeOffLive && live.agySkillsVersion !== wantedAgyVersion
       const historyBridge = live?.bridge?.only?.has(HISTORY_TOOL_NAME) === true
       if (bridgeGone) this.warn(`${live.name} lost its ${BRIDGE_NAME} bridge: its session was ended and a new one starts`)
       // A new tool set or role needs a new agent session.
@@ -2453,11 +2463,11 @@ export class AcpAdapter extends LlmAdapter {
             const decision = this.bridgeDecision(agent, sessionId, codexOff)
             const bridged = decision.on
             state.bridgeDefault = decision.setting === undefined ? bridged : undefined
-            const only = bridged ? undefined : restrictedTools(agyOff, agySkills)
+            const only = bridged ? undefined : restrictedTools(nativeOff === true, agySkills)
             launchEligible = () => {
               const current = this.bridgeDecision(agent, sessionId, codexOff)
               return current.on === bridged && current.setting === decision.setting
-                && (bridged || sameTools(only, restrictedTools(agyOff, agySkills)))
+                && (bridged || sameTools(only, restrictedTools(nativeOff === true, agySkills)))
                 && (!fileOwner || this.sessionFiles.valid(fileOwner))
             }
             if ((bridged || only.size > 0) && !agySkills) {
@@ -3220,7 +3230,7 @@ export class AcpAdapter extends LlmAdapter {
       if (startChanged() || live.held !== undefined || this.live.get(sessionId) !== live || options.signal?.aborted
           || launchEligible?.() === false) return yield* stopChanged()
       if (live.run.spec?.dshTools !== true &&
-          !sameTools(live.bridge?.only ?? new Set(), restrictedTools(agy && live.nativeOff === true, live.agySkillsVersion !== undefined, live.bridge?.only))) {
+          !sameTools(live.bridge?.only ?? new Set(), restrictedTools(live.nativeOff === true, live.agySkillsVersion !== undefined, live.bridge?.only))) {
         return yield* stopChanged()
       }
       const promptRefusal = firstPromptRefusal()

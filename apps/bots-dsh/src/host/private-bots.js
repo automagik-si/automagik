@@ -6,9 +6,10 @@
 import { homedir } from 'node:os'
 import { realpathSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { install as installPrivateForward } from './private-forward.js'
 import { CONNECTOR_KEY, CONNECTOR_KEY_ORIGINS, keyFileName, readConnectorKeyOrigins } from './connectors/credential-key.js'
+import { STORE_FILE, STORE_IMPORT, STORE_KEY, STORE_PENDING, storeFileName } from './secret-store.js'
 import { within } from './folders.js'
 import { refusal } from './refusal.js'
 import { unquote } from './text.js'
@@ -139,6 +140,7 @@ export function install(rt) {
     join(rt.home, 'learning', 'state.json'),
     join(rt.home, 'ocr.json'),
     join(rt.home, 'secrets.json'),
+    ...[STORE_FILE, STORE_IMPORT, STORE_KEY, STORE_PENDING].map(name => join(rt.home, name)),
     join(rt.home, CONNECTOR_KEY),
     join(rt.home, 'vault-sources.json'),
     join(rt.home, 'vault-audit.jsonl'),
@@ -149,6 +151,7 @@ export function install(rt) {
     join(rt.home, 'logs', 'diagnostics.jsonl'),
   ].filter(Boolean)
   const sharedFiles = async () => (await Promise.all(sharedPaths().map(spellings))).flat()
+  const protectedStorePath = (key, root) => within(key, root) && storeFileName(relative(root, key))
 
   // The result walker resolves and holds its own root. Reuse the private
   // regions before it opens an entry, including discovery by magic bytes.
@@ -156,6 +159,9 @@ export function install(rt) {
     const others = protectedBots().filter(bot => bot.id !== self)
     const needles = others.flatMap(sessionsOf).filter(Boolean).map(fold)
     const paths = [...sharedPaths(), ...others.flatMap(regionPaths)]
+    const home = fold(resolve(rt.home))
+    let canonicalHome = home
+    try { canonicalHome = fold(realpathSync.native(rt.home)) } catch {}
     const closed = paths.flatMap(path => {
       const spelled = fold(resolve(path))
       try { return [spelled, fold(realpathSync.native(path))] } catch (error) {
@@ -166,6 +172,7 @@ export function install(rt) {
     return path => {
       const key = fold(path)
       return !closed.some(region => within(key, region)) && !needles.some(id => key.includes(id))
+        && !protectedStorePath(key, home) && !protectedStorePath(key, canonicalHome)
     }
   }
 
@@ -399,13 +406,14 @@ export function install(rt) {
           if (!(error instanceof parser.PatchParseError)) throw error
         }
       }
-      if (paths === undefined && ['wake.jsonl', CONNECTOR_KEY].some(file => fold(args.input).includes(file))) throw refusal(HOST_PATH_REFUSAL)
+      if (paths === undefined && (['wake.jsonl', CONNECTOR_KEY].some(file => fold(args.input).includes(file))
+        || /secret-store(?:[.-]|$)/i.test(args.input))) throw refusal(HOST_PATH_REFUSAL)
     } else if (SEARCH_TOOLS.includes(name)) {
       paths = [name === 'grep' && !args.path ? '.' : args.path]
       if (name === 'glob' && typeof args.pattern === 'string') {
         const target = args.pattern.split(/[*?[{]/, 1)[0]
         if (/^(?:[a-z]:|[\\/]|~)/i.test(target)) paths.push(target)
-        else if (keyFileName(basename(fold(target)))) paths.push(args.path ? join(args.path, target) : target)
+        else if (keyFileName(basename(fold(target))) || storeFileName(target)) paths.push(args.path ? join(args.path, target) : target)
       }
     }
     if (!paths?.some(path => typeof path === 'string' && path !== '')) return
@@ -417,6 +425,7 @@ export function install(rt) {
     const homes = guardHomes[0].paths
     for (const path of paths) {
       const targets = await hostOnlyTargets(path, { bases, homedir, realBeyond: rt.realBeyond })
+      if (targets.some(key => homes.some(root => protectedStorePath(key, root)))) throw refusal(HOST_PATH_REFUSAL)
       if (targets.some((key) => {
         const base = basename(key)
         return homes.includes(dirname(key)) && (base === 'wake.jsonl' || /^wake\.jsonl\.[^\\/]+\.tmp$/.test(base))
@@ -429,7 +438,7 @@ export function install(rt) {
           if (error?.code === 'ENOENT') return []
           throw refusal(HOST_PATH_REFUSAL)
         })
-        if (files.some(file => keyFileName(fold(file)))) throw refusal(HOST_PATH_REFUSAL)
+        if (files.some(file => keyFileName(fold(file)) || home === rt.home && storeFileName(file))) throw refusal(HOST_PATH_REFUSAL)
       }
     }
   }

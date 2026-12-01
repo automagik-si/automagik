@@ -51,7 +51,18 @@ function verify(f: ReturnType<typeof fixture>) {
   expect(output).toBe(`manifest=${manifest}\nchild=${child}\nrevision=${f.revision}\n`);
   const result = verifyCheckoutDirectory(f.target, { kind: 'checkout', event: 'pull_request', revision: f.revision,
     version: '1.2.3', manifest, repository: CHECKOUT_REPOSITORY });
-  expect(result.assets.size).toBe(8);
+  expect([...result.assets.keys()].sort()).toEqual([
+    'PLUGINS.SHA256SUMS',
+    'automagik-acp-dsh-1.2.3.tgz',
+    'automagik-bots-dsh-1.2.3.tgz',
+    'automagik-locale-pt-br-dsh-1.2.3.tgz',
+    'automagik-multiuser-dsh-1.2.3.tgz',
+    'automagik-vault-bitwarden-dsh-1.2.3.tgz',
+    'automagik-vault-bitwarden-secrets-dsh-1.2.3.tgz',
+    'automagik-vault-dsh-1.2.3.tgz',
+    'automagik-welcome-dsh-1.2.3.tgz',
+    'plugins.json',
+  ]);
   const archive = join(f.target, 'automagik-bots-dsh-1.2.3.tgz');
   expect(execFileSync('tar', ['-xOzf', archive, 'package/src/host/browser/script-child.js'])
     .equals(readFileSync(join(f.root, CHILD)))).toBe(true);

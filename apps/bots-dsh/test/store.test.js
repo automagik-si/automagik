@@ -7,7 +7,7 @@ import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { KEY_ERROR } from '../src/host/connectors/credential-key.js'
+import { KEY_ERROR, publishConnectorKey } from '../src/host/connectors/credential-key.js'
 import { install as installSkills } from '../src/host/skill-library.js'
 import { install } from '../src/host/store.js'
 import { stubSkillReviewer } from './fixtures/skill-review-model.js'
@@ -54,12 +54,22 @@ function host(home, saved, store = install) {
     retitleRoom: async () => {},
     warn: (...args) => warnings.push(args),
   }
+  let attachment = new AbortController()
+  rt.vaultAttachment = () => attachment
+  rt.requireVault = (...args) => {
+    const current = args.length === 0 ? attachment : args[0]
+    if (current === undefined || current !== attachment || current.signal.aborted) {
+      throw Object.assign(new Error('Install Vault and turn it on to save this.'), { code: 'bot/refused' })
+    }
+    return current
+  }
+  const vault = { off() { attachment = undefined }, on() { attachment = new AbortController() } }
   store(rt)
   const dispose = () => {
     disposed ??= Promise.all(disposers.splice(0).map(cleanup => cleanup()))
     return disposed
   }
-  return { rt, home, statePath, warnings, dispose }
+  return { rt, home, statePath, warnings, dispose, vault }
 }
 
 function runtime(t, saved, store) {
@@ -674,6 +684,36 @@ test('reclaim waits for a key before copying pending legacy credentials', async 
   assert.equal(rt.state.prefs.marker, 'outside edit')
   assert.equal(fs.readFileSync(statePath, 'utf8'), outside)
   assert.deepEqual(adopted, ['outside edit'])
+  assert.equal(backups().length, 1)
+  const bytes = fs.readFileSync(join(home, backups()[0]), 'utf8')
+  assert.equal(bytes.includes(clear), false)
+  assert.equal(savedToken(bytes).enc, 'v1')
+  assert.equal(JSON.parse(bytes).prefs.marker, 'our edits')
+})
+
+test('reclaim with Vault off keeps plaintext credentials out of the recovery copy until Vault is back', async t => {
+  const { rt, home, statePath, vault } = runtime(t, protectedTeam)
+  const key = join(home, 'connector-key')
+  const clear = protectedTeam.connectors.service.custom.env.TOKEN
+  vault.off()
+  await rt.load()
+  assert.equal(savedToken(fs.readFileSync(statePath)), clear)
+  rt.state.prefs.marker = 'our edits'
+  const outside = JSON.stringify({ version: 2, revision: 900, prefs: { marker: 'outside edit' } })
+  fs.writeFileSync(statePath, outside)
+  fs.unlinkSync(join(home, 'state.lock'))
+
+  const backups = () => fs.readdirSync(home).filter(name => name.startsWith('state.json.replaced-'))
+  await assert.rejects(rt.refresh(), { message: KEY_ERROR })
+  assert.deepEqual(backups(), [])
+  assert.equal(fs.readFileSync(statePath, 'utf8'), outside)
+  assert.equal(rt.state.prefs.marker, 'our edits')
+  assert.equal(rt.state.connectors.service.custom.env.TOKEN, clear)
+  assert.equal(fs.existsSync(key), false)
+
+  vault.on()
+  await rt.refresh()
+  assert.equal(rt.state.prefs.marker, 'outside edit')
   assert.equal(backups().length, 1)
   const bytes = fs.readFileSync(join(home, backups()[0]), 'utf8')
   assert.equal(bytes.includes(clear), false)
@@ -1683,4 +1723,33 @@ test('rfc0039 [P] S3 adopt moves the epoch not the term', async t => {
   await rt.save()
   assert.deepEqual(rt.teamGeneration?.(), { epoch: gen.epoch + 1, term: gen.term })
   assert.equal(rt.sameTeam?.(gen), false)
+})
+
+test('reclaim with Vault off keeps the team open when the outside roster comes from a newer Omni', async t => {
+  const { rt, home, statePath, vault } = runtime(t, protectedTeam)
+  publishConnectorKey(join(home, 'connector-key'))
+  const clear = protectedTeam.connectors.service.custom.env.TOKEN
+  vault.off()
+  await rt.load()
+  assert.equal(savedToken(fs.readFileSync(statePath)), clear)
+  rt.state.prefs.marker = 'our edits'
+  const outside = JSON.stringify({ version: 999, revision: 900, prefs: { marker: 'outside edit' } })
+  fs.writeFileSync(statePath, outside)
+  fs.unlinkSync(join(home, 'state.lock'))
+
+  const backups = () => fs.readdirSync(home).filter(name => name.startsWith('state.json.replaced-'))
+  await assert.rejects(rt.refresh(), { message: KEY_ERROR })
+  assert.deepEqual(backups(), [])
+  assert.equal(fs.readFileSync(statePath, 'utf8'), outside)
+  assert.equal(rt.state.prefs.marker, 'our edits')
+  assert.equal(rt.state.connectors.service.custom.env.TOKEN, clear)
+
+  vault.on()
+  await rt.refresh()
+  assert.equal(backups().length, 1)
+  const bytes = fs.readFileSync(join(home, backups()[0]), 'utf8')
+  assert.equal(bytes.includes(clear), false)
+  assert.equal(savedToken(bytes).enc, 'v1')
+  assert.equal(JSON.parse(bytes).prefs.marker, 'our edits')
+  assert.match(rt.readOnly(), /saved by a newer Omni/)
 })

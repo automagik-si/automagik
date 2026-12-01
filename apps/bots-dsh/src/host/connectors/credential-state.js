@@ -19,15 +19,28 @@ function fromBase64(value, length) {
   return bytes
 }
 
-function decrypt(field, envelope, key) {
+function sealedShape(envelope, key) {
   try {
     const { enc, kid, iv, data, tag, parts } = envelope
     if (enc !== 'v1' || key.kid === undefined || kid !== key.kid || Object.keys(envelope).length !== 6
-      || !Array.isArray(parts) || !parts.includes(null) || !parts.every(part => part === null || typeof part === 'string')) return undefined
-    const cipher = createDecipheriv('aes-256-gcm', key.bytes, fromBase64(iv, 12), { authTagLength: 16 })
+      || !Array.isArray(parts) || !parts.includes(null) || !parts.every(part => part === null || typeof part === 'string')) return false
+    fromBase64(iv, 12)
+    fromBase64(tag, 16)
+    fromBase64(data)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function decrypt(field, envelope, key) {
+  if (!sealedShape(envelope, key)) return undefined
+  try {
+    const { iv, data, tag, parts } = envelope
+    const cipher = createDecipheriv('aes-256-gcm', key.bytes, Buffer.from(iv, 'base64'), { authTagLength: 16 })
     cipher.setAAD(aad(field, parts))
-    cipher.setAuthTag(fromBase64(tag, 16))
-    const literals = JSON.parse(Buffer.concat([cipher.update(fromBase64(data)), cipher.final()]).toString())
+    cipher.setAuthTag(Buffer.from(tag, 'base64'))
+    const literals = JSON.parse(Buffer.concat([cipher.update(Buffer.from(data, 'base64')), cipher.final()]).toString())
     if (!Array.isArray(literals) || literals.length !== parts.filter(part => part === null).length
       || !literals.every(literal => typeof literal === 'string')) return undefined
     let index = 0
@@ -69,21 +82,22 @@ function copyConnectorFields(state) {
   return copy
 }
 
-export function checkImportedCredentials(bytes, key) {
+export function checkImportedCredentials(bytes, key, authenticate = false) {
   let parsed
   try { parsed = JSON.parse(bytes) } catch { return }
   if (!encryptedStateFormat(parsed?.version)) return
   for (const field of credentialFields(parsed.connectors)) {
-    if (isEnvelope(field.value) && decrypt(field, field.value, key) === undefined) {
-      throw new Error('The imported Bot team needs a matching connector key.')
-    }
+    if (!isEnvelope(field.value)) continue
+    const ok = authenticate ? decrypt(field, field.value, key) !== undefined : sealedShape(field.value, key)
+    if (!ok) throw new Error('The imported Bot team needs a matching connector key.')
   }
 }
 
-export function connectorState(home, mayCreateKey) {
+export function connectorState(home, mayCreateKey, vault) {
   const path = join(home, CONNECTOR_KEY)
   let committed = new Map()
   const unavailable = new WeakSet()
+  const available = () => vault === undefined || vault.attachment() !== undefined
 
   const preimageProblem = raw => {
     const wrapped = encryptedStateFormat(raw.version)
@@ -92,9 +106,12 @@ export function connectorState(home, mayCreateKey) {
       credentialParts(kind, name, wrapped && isLiteral(value) && !isEnvelope(value) ? value.literal : value)
         .some(part => part.forms !== undefined))
     if (unsealed === undefined) return
-    const key = wrapped && fields.some(field => isEnvelope(field.value)) ? readConnectorKey(path) : undefined
-    if (key && fields.some(field => isEnvelope(field.value) && decrypt(field, field.value, key) === undefined)) {
-      return { message: CREDENTIAL_UNAVAILABLE, code: 'bot/connector-key-unavailable' }
+    const sealed = wrapped ? fields.filter(field => isEnvelope(field.value)) : []
+    if (sealed.length) {
+      const key = available() ? readConnectorKey(path) : undefined
+      if (key === undefined || sealed.some(field => decrypt(field, field.value, key) === undefined)) {
+        return { message: CREDENTIAL_UNAVAILABLE, code: 'bot/connector-key-unavailable' }
+      }
     }
     const { id, kind, name } = unsealed
     return {
@@ -109,8 +126,8 @@ export function connectorState(home, mayCreateKey) {
     for (const field of credentialFields(parsed?.connectors)) {
       const { fields, name, value } = field
       if (encryptedStateFormat(parsed.version) && isEnvelope(value)) {
-        key ??= readConnectorKey(path)
-        const clear = decrypt(field, value, key)
+        if (available()) key ??= readConnectorKey(path)
+        const clear = key === undefined ? undefined : decrypt(field, value, key)
         committed.set(address(field), { value, envelope: true, hash: clear === undefined ? undefined : hash(clear) })
         if (clear === undefined) unavailable.add(value)
         else fields[name] = clear
@@ -122,6 +139,7 @@ export function connectorState(home, mayCreateKey) {
   }
 
   const retry = (connectors) => {
+    if (!available()) return
     let key
     for (const field of credentialFields(connectors)) {
       if (!unavailable.has(field.value)) continue
@@ -142,7 +160,7 @@ export function connectorState(home, mayCreateKey) {
     return copy
   }
 
-  const encode = (state, { initializeKey = true, protectedState = false } = {}) => {
+  const encode = (state, { initializeKey = true, protectedState = false, recovery = false } = {}) => {
     const copy = copyConnectorFields(state)
     const snapshot = new Map()
     let key
@@ -151,6 +169,9 @@ export function connectorState(home, mayCreateKey) {
     let encrypted = false
     let pending = false
     let keyDeferred = false
+    let vaultRefused = false
+    let vaultDeferred = false
+    const attachment = vault?.attachment()
     const keyIds = new Set([...committed.values()].filter(entry => entry.envelope).map(entry => entry.value.kid))
     const loadKeyForWrite = () => {
       if (key !== undefined) return
@@ -178,20 +199,31 @@ export function connectorState(home, mayCreateKey) {
         if (parts.some(part => part.forms !== undefined)) {
           const digest = hash(value)
           const saved = committed.get(slot)
-          loadKeyForWrite()
-          const matchesTeamKey = keyIds.size === 0 || (keyIds.size === 1 && keyIds.has(key.kid))
-          const envelope = matchesTeamKey ? encrypt(field, parts, key) : undefined
-          if (envelope !== undefined) {
-            usedKey = true
-            entry = { value: envelope, envelope: true, hash: digest }
-          } else if (saved?.hash === digest) {
+          if (vault !== undefined && attachment === undefined) {
             entry = saved
-          } else if (!saved?.envelope && saved?.value === value) {
-            pending = true
-            entry = saved
+            if (saved?.hash === digest) {
+              if (protectedState) key ??= readConnectorKey(path)
+            } else if (saved?.envelope === true || saved?.value !== value) vaultRefused = true
+            else if (protectedState || recovery) {
+              pending = true
+              vaultDeferred = true
+            }
           } else {
-            refused = true
-            entry = saved
+            loadKeyForWrite()
+            const matchesTeamKey = keyIds.size === 0 || (keyIds.size === 1 && keyIds.has(key.kid))
+            const envelope = matchesTeamKey ? encrypt(field, parts, key) : undefined
+            if (envelope !== undefined) {
+              usedKey = true
+              entry = { value: envelope, envelope: true, hash: digest }
+            } else if (saved?.hash === digest) {
+              entry = saved
+            } else if (!saved?.envelope && saved?.value === value) {
+              pending = true
+              entry = saved
+            } else {
+              refused = true
+              entry = saved
+            }
           }
         }
       }
@@ -210,8 +242,9 @@ export function connectorState(home, mayCreateKey) {
         }
       }
     }
-    return { bytes: JSON.stringify(copy), encrypted, refused, pending, keyDeferred,
+    return { bytes: JSON.stringify(copy), encrypted, refused, pending, keyDeferred, vaultRefused, vaultDeferred,
       format: copy.version,
+      checkVault: usedKey && vault !== undefined ? () => vault.require(attachment) : undefined,
       keyIsCurrent: () => {
         if (!usedKey && !(protectedState && key !== undefined)) return true
         const current = readConnectorKey(path)
@@ -221,7 +254,7 @@ export function connectorState(home, mayCreateKey) {
   }
 
   return { clone, decode, encode, retry, preimageProblem, hasUnavailable: custom => {
-    return Object.values(custom?.headers ?? {}).some(value => unavailable.has(value))
-      || Object.values(custom?.env ?? {}).some(value => unavailable.has(value))
+    return ['headers', 'env'].some(kind => Object.entries(custom?.[kind] ?? {}).some(([name, value]) => unavailable.has(value)
+      || !available() && credentialParts(kind, name, value).some(part => part.forms !== undefined)))
   } }
 }

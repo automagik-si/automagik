@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import * as yaml from 'yaml'
 import { hasReadScopeAdapters, mergePatch, replaceProfilePatch } from '../apps/desktop/src/profile-patch.mjs'
 import { pinStore, profileDirOf, PROFILE, seedProfile, workspaceFileStat } from './lib.mjs'
-import { ADAPTER, basePlugins, FOLLOW_STATUS, installedPlugins, LEGACY_PLUGINS, markSeed, ownership, packageHash, profileState, compareRelease, signedProfileReason, validBuild, vendorRelease, writeJson, readJson } from './profile-state.mjs'
+import { ADAPTER, basePlugins, FOLLOW_STATUS, installedPlugins, isPreVaultImage, LEGACY_PLUGINS, markSeed, ownership, packageHash, profileState, compareRelease, signedProfileReason, validBuild, vendorRelease, writeJson, readJson } from './profile-state.mjs'
 import { updateRecovery, updateStoreOf } from './profile-update.mjs'
 import { materializePlugins, PLUGINS, pruneImageArchives } from './plugin-payload.mjs'
 import { mergeImageProfile, readLock } from './profile-lock.mjs'
@@ -207,7 +207,8 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
   }
   const releaseOrder = compareRelease(build.automagik, own.release)
   const addsAdapter = !base.includes(ADAPTER) && base.every(name => plugins[name] === own.release)
-  if (releaseOrder < 0 || (releaseOrder === 0 && !own.signed && !addsAdapter)) return done('update-required')
+  const addsVault = isPreVaultImage(own) && base.every(name => plugins[name] === own.release)
+  if (releaseOrder < 0 || (releaseOrder === 0 && !own.signed && !addsAdapter && !addsVault)) return done('update-required')
 
   let staging
   const previous = `${target}.image-previous`

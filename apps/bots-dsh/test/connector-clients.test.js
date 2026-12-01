@@ -25,10 +25,10 @@ const TEAM = {
   bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: '', instructions: '', createdAt: 1 } },
   rooms: {}, exchanges: [], exchangeTurns: {}, questions: {},
 }
-function team(t, config = {}) {
+function team(t, config = {}, services = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-clients-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services })
   const rt = createRuntime(ctx, { home, ...config })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   return rt
@@ -65,7 +65,7 @@ test('GitHub with no sign-in app says NOT SET UP, and its device sign-in asks no
 })
 
 test('Google mail with no client says NOT SET UP and opens no sign-in', async (t) => {
-  const rt = team(t, { github: false, mail: { fetch: noNetwork } })
+  const rt = team(t, { github: false, mail: { fetch: noNetwork } }, { secretSources: {} })
   await rt.load()
   await assert.rejects(rt.connectorEndpoint('mail-account-add', { google: true }), error => error.code === 'bot/refused' && /^NOT SET UP/.test(error.message))
 })

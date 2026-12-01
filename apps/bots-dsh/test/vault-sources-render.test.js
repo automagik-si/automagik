@@ -33,12 +33,13 @@ runInNewContext(outputFiles[0].text, {
 })
 const { SecretsPage } = module.exports
 
-function fixture({ rows, secrets = [], broken = false }) {
+function fixture({ rows, secrets = [], broken = false, present = undefined }) {
   const calls = []
   const states = new Map()
   const Section = ({ title, children }) => react.createElement('section', {}, title, ...children)
   const props = {
-    roster: { byId: {}, bots: [], secrets, secretSources: { rows, broken } },
+    roster: { byId: {}, bots: [], secrets, secretSources: { rows, broken },
+      ...(present === undefined ? {} : { secretSourcesPresent: present, vaultInstalled: true }) },
     Section,
     actions: {
       secretSourceClear: name => { calls.push(['clear', name]); return Promise.resolve() },
@@ -105,10 +106,11 @@ test('a dual source shows both recovery actions with a stale or duplicated typed
   }
 })
 
-test('a mapped-only row shows its unavailable hint and confirms removal', async () => {
-  const h = fixture({ rows: [source] })
+test('with Vault on, a mapped-only row shows its source and confirms removal', async () => {
+  const h = fixture({ rows: [source], present: true })
   const shown = text(h.render())
-  assert.match(shown, /FIXTURE_KEYVault purposeUnavailable: the vault plugin cannot serve it yet/)
+  assert.match(shown, /FIXTURE_KEYVault purposeFrom a vault/)
+  assert.doesNotMatch(shown, /Unavailable/)
   assert.match(shown, /From a vault/)
   h.click(name)
   assert.doesNotMatch(text(h.render()), /Delete the typed key/)
@@ -116,9 +118,31 @@ test('a mapped-only row shows its unavailable hint and confirms removal', async 
   assert.match(text(h.render()), /Remove the mapping for FIXTURE_KEY\?/)
   assert.deepEqual(h.calls, [])
   h.click('Keep')
+  assert.doesNotMatch(text(h.render()), /Remove the mapping for FIXTURE_KEY\?/)
+  assert.deepEqual(h.calls, [])
   h.click('Remove the mapping')
   await h.click('Remove the mapping')
   assert.deepEqual(h.calls, [['clear', name]])
+})
+
+test('with Vault off or absent, a mapped-only row stays visible and offers no action', () => {
+  for (const [vaultInstalled, notice] of [
+    [true, 'Vault is off. Your keys are kept but cannot be used until you turn Vault on.'],
+    [false, 'Vault is not installed. Install Vault in Settings > Plugins to save and use keys.'],
+  ]) {
+    const { render } = fixture({})
+    const rendered = render(react.createElement(SecretsPage, {
+      roster: { secretSourcesPresent: false, vaultInstalled, secretSources: { rows: [source] } },
+      Section: 'section',
+      actions: {},
+    }))
+    const status = nodes(rendered, node => node.props.role === 'status')
+    assert.equal(status.length, 1)
+    assert.equal(text(status[0]), notice)
+    assert.match(text(rendered), /FIXTURE_KEYVault purposeUnavailableFrom a vault/)
+    assert.equal(nodes(rendered, node => node.type === 'button' || node.type === 'a'
+      || typeof node.props.onClick === 'function').length, 0)
+  }
 })
 
 test('a broken mapping shows one warning before the list', () => {

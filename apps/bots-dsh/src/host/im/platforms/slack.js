@@ -75,6 +75,9 @@ export default {
       await handlers.onMessage({
         chat: { key: String(event.channel ?? ''), kind: direct ? 'direct' : 'group', title: '' },
         sender: { id: String(event.user ?? ''), name: String(event.user ?? '') },
+        humanOriginal: typeof event.user === 'string' && event.user !== '' && event.subtype === undefined
+          && event.app_id === undefined && event.bot_profile === undefined && event.message === undefined
+          && event.attachments === undefined,
         text, images, files, mentioned,
         messageId: String(event.ts ?? ''),
       })

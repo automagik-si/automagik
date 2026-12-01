@@ -355,6 +355,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/execute',
     'on llm/stream',
     'on agent/status',
+    'on agent/inbox/inserted',
+    'on tools/execute',
     'on tools/execute',
     'on llm/stream',
     'effect ds-bot: load secrets',
@@ -412,6 +414,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect omni-ui: genui feed nudge',
     'effect omni-ui: genui media route',
     'route GET /api/omni-ui/genui-media',
+    'on connection/request',
     'effect omni-ui: role runtime',
     'on session/event',
     ...(typeof rt.refreshPositionTools === 'function' ? [

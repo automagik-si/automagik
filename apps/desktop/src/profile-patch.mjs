@@ -23,7 +23,7 @@ const SANDBOX_ADAPTER = `${BOT_PACKAGE}/sandbox-local`
 const STOCK_SANDBOX = '@deepseek-ai/dsh-sandbox-local'
 const SANDBOX_COMMENT = '# Automagik (#2024): DSH\'s sandbox with the system ssh drop-ins readable under bwrap.'
 
-function parsePatch(yaml, text, { allowOpaque = false, keepSourceTokens = false } = {}) {
+export function parsePatch(yaml, text, { allowOpaque = false, keepSourceTokens = false } = {}) {
   const document = yaml.parseDocument(text, { customTags: [JS_TAG], keepSourceTokens })
   document.contents ??= document.createNode([])
   if (document.errors.length || !yaml.isSeq(document.contents)) {

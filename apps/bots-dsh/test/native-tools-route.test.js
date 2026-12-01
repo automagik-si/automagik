@@ -489,7 +489,7 @@ test('a real DSH scheduled delivery to the indexed current chat follows the save
 // #1564 follow-up: the upgrade turns an IM-bound Bot's saved ON off once; an ON the person saves
 // after it applies to IM turns too.
 test('an IM-bound direct chat is OFF after the upgrade, and follows an ON saved after it', async t => {
-  const h = await host(t, { saved: true, hidden: true, im: true })
+  const h = await host(t, { saved: true, hidden: true, im: true, services: { secretSources: {} } })
   const chat = h.chat()
   const connected = Promise.withResolvers()
   const original = adapters.telegram

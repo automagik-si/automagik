@@ -3,6 +3,7 @@
 // `bun run harness` installs in dev/harness, else the nearest deepseek-harness/ checkout in
 // a folder above the plugin, else the same search from the plugin's place in the main
 // worktree (a git worktree has no checkout of its own).
+import './fixtures/resolve-vault.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { registerHooks } from 'node:module'
