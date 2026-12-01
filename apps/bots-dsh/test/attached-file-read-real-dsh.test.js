@@ -15,6 +15,10 @@ test('a real DSH prompt receipt lets its Bot read the ACP copy and guarded store
   const cwd = join(await realpath(home), 'work')
   await mkdir(cwd)
   const h = await realAdmission(home)
+  // The admission harness creates detached sessions without a workspace.
+  for (const agent of h.agents.values()) {
+    agent.session.header = { ...agent.session.header, cwd }
+  }
   const md = Buffer.from('# Notes\nThe code word is HERON.\n')
   const hex = createHash('sha256').update(md).digest('hex')
   const { receiptId, file } = await h.uploads.uploadStream({
@@ -31,7 +35,8 @@ test('a real DSH prompt receipt lets its Bot read the ACP copy and guarded store
   const storeFile = join(h.store.root, 'file-objects', hex.slice(0, 2), hex)
   assert.ok(existsSync(storeFile))
   const [handle] = await prepareUpload({
-    blocks: [{ type: 'file', attachment: file }], run: { sessionId: 'a' }, attachments: h.store, cwd, signal: t.signal, valid: () => {},
+    blocks: [{ type: 'file', attachment: file }], run: { sessionId: 'a' }, attachments: h.store,
+    cwd: h.agents.get('a').session.header.cwd, signal: t.signal, valid: () => {},
   })
   assert.equal(handle?.type, 'text')
   const pathMatch = handle.text.match(/copy saved at (".*")\. Read that path/)
@@ -45,7 +50,7 @@ test('a real DSH prompt receipt lets its Bot read the ACP copy and guarded store
   install({
     ctx: { on: (name, listener) => listeners.set(name, listener), get: () => undefined },
     botOf: id => bots[id], botOfSession: id => bots[id], chatOf: id => id, workDirOf: () => undefined,
-    teamFolder: () => cwd, sessionFolder: () => cwd, partsOf: id => [{ sessionId: id }], warn() {},
+    teamFolder: () => cwd, sessionFolder: session => session.header.cwd, partsOf: id => [{ sessionId: id }], warn() {},
     async *eventsBackwards(id) { yield* [...h.agents.get(id).session.snapshotEvents()].reverse() },
   })
   const guard = (id, file_path) => listeners.get('tools/execute')({

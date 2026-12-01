@@ -1,7 +1,7 @@
 // Store-backed copies belong to the Bot a picture was sent to, never to the team.
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { link, lstat, mkdir, open, readdir, realpath, unlink } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readdir, realpath, stat, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { HISTORY_PAGES_MAX } from './constants.js'
 import { refusal } from './refusal.js'
@@ -68,6 +68,18 @@ const shellFlagValue = word => /^-+[^=]+=/.test(word) ? [word, word.slice(word.i
 const shellPaths = text => shellWords(text).flatMap(shellFlagValue)
   .map(word => word.replace(/\\/g, '/'))
   .filter(word => shellPathWord.test(word) && !shellExpanded.test(word) && !word.includes('://'))
+
+// File grants use only simple shell words with an unambiguous spelling across shells.
+const simpleShellLine = /^[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+)(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+))*[ \t]*$/
+const shellLiteralWords = text => simpleShellLine.test(text) && !shellExpanded.test(text) && !/[\\!%#;&|<>\p{Cc}]/u.test(text)
+  ? shellWords(text) : []
+
+function withoutPresentedPath(text, path) {
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const suffix = String.raw`(?:[ \t]*(?::\d+(?:[:–-]\d+)*|\((?:lines?[ \t]+)?\d+(?:[–-]\d+)?\)))?[ \t:,.!?;)\]>]*$`
+  const reference = new RegExp(`(^|[\\s(\\[<])(?:(?:"${escaped}"|'${escaped}'|\`${escaped}\`)(?=[\\s:,.!?;)\\]>]|$)|${escaped}(?=${suffix}))`, 'g')
+  return text.replace(reference, '$1')
+}
 
 export function uploadLeaf(ref, kind) {
   const name = ref.name ?? (kind === 'image' ? `image.${extensions[ref.mediaType]}` : 'file')
@@ -343,17 +355,32 @@ export function install(rt) {
     return changed ? result : messages
   }
 
+  async function uploadRootOf(id, session, signal) {
+    try {
+      // ACP copies into the recorded cwd, which can differ from today's workspace.
+      const header = (id === session?.id ? session.header : undefined) ?? ctx.sessions?.get?.(id)?.header
+        ?? (await ctx.get?.('sessionPersistence')?.stat?.(id, { signal }))?.header
+      const cwd = header?.cwd
+      if (typeof cwd === 'string' && isAbsolute(cwd)) return join(await realpath(cwd), '.automagik', 'uploads')
+    } catch { /* Without a recorded root the file can still identify its store object. */ }
+    return undefined
+  }
+
   // Reading a stored picture or file already in this Bot's history is not a new forward
   // or edit grant. Include offloaded images and earlier parts after a restart.
-  async function inOwnHistory(botId, sessionId, hex, signal, kind, fileNames) {
+  async function inOwnHistory(botId, sessionId, hex, signal, kind, session) {
     if (kind === 'image' && historyImages.get(botId)?.has(hex)) return true
+    if (kind === 'file') signal?.throwIfAborted()
     if (!rt.eventsBackwards) return false
     const ids = new Set([sessionId, ...(rt.partsOf?.(botId) ?? []).map(part => part.sessionId)])
     const deadline = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(10_000)])
     try {
       return await bounded(async () => {
+        const copies = new Set()
+        let foundFile = false
         for (const id of ids) {
           deadline.throwIfAborted()
+          const leaves = new Set()
           try {
             for await (const event of rt.eventsBackwards(id, deadline, HISTORY_PAGES_MAX)) {
               deadline.throwIfAborted()
@@ -364,7 +391,7 @@ export function install(rt) {
                 continue
               }
               for (const block of message?.content ?? []) {
-                if (block?.type === 'file' && hexOf(block.attachment) === hex) fileNames.add(uploadLeaf(block.attachment, 'file'))
+                if (block?.type === 'file' && hexOf(block.attachment) === hex) leaves.add(uploadLeaf(block.attachment, 'file'))
               }
             }
           } catch (error) {
@@ -372,11 +399,21 @@ export function install(rt) {
             // in one session still leaves the verified Bot's other parts to check.
             if (kind === 'image') throw error
             deadline.throwIfAborted()
+            continue
+          }
+          if (leaves.size > 0) {
+            foundFile = true
+            const root = await uploadRootOf(id, session, deadline)
+            if (root !== undefined) for (const leaf of leaves) copies.add(join(root, hex, leaf))
           }
         }
-        return false
+        deadline.throwIfAborted()
+        return kind === 'file' && foundFile ? copies : false
       }, deadline)
-    } catch { return false }
+    } catch {
+      if (kind === 'file') signal?.throwIfAborted()
+      return false
+    }
   }
 
   // This is a tool-level guard, like private Bots. It does not inspect tools a coding agent
@@ -384,26 +421,24 @@ export function install(rt) {
   // collapses the path tools, and shell commands get a best-effort check of the path words
   // they spell out (see shellPaths), which is not a fence either.
   ctx.on('tools/execute', async (exec, next) => {
-    const caller = rt.botOfSession(exec.agent?.session?.id ?? exec.agent?.id, exec.agent)
+    const session = exec.agent?.session ?? exec.agent
+    const sessionId = session?.id ?? exec.agent?.id
+    const caller = rt.botOfSession(sessionId, exec.agent)
     if (!caller) return next()
-    const sessionId = exec.agent?.session?.id ?? exec.agent?.id
     // One history walk per hex and kind for this call, however many spellings of the path are checked.
     const walked = new Map()
     const inHistory = (hex, kind) => {
       const key = `${kind}:${hex}`
-      if (!walked.has(key)) {
-        const fileNames = new Set()
-        const lookup = inOwnHistory(caller.id, sessionId, hex, exec.signal, kind, fileNames)
-        walked.set(key, kind === 'image' ? lookup : lookup.then(() => exec.signal?.aborted ? new Set() : fileNames))
-      }
+      if (!walked.has(key)) walked.set(key, inOwnHistory(caller.id, sessionId, hex, exec.signal, kind, session))
       return walked.get(key)
     }
     const args = exec.arguments ?? {}
+    const folder = rt.sessionFolder(session)
+    let usedFilePermit = false
     const normalize = text => text.replace(/\\/g, '/').replace(/\/+/g, '/')
       .replace(/\/(?:\.\/)+/g, '/')
     const flatten = text => normalize(text.replace(/["']/g, ''))
-    const values = strings(args)
-    const raw = values.join('\n')
+    const raw = strings(args).join('\n')
     // A newline inside an argument cannot terminate a literal path.
     const literalValue = value => value.replaceAll('\n', '\0')
     const closed = () => { throw refusal(`That picture was not sent to ${caller.name}, so it cannot open it. Ask the user to send it here, or ask the Bot that has it to forward it.`) }
@@ -420,11 +455,10 @@ export function install(rt) {
     // folder the command runs in. See shellPaths for the known misses: best effort, not a fence.
     async function checkShellPaths() {
       if (!SHELL_TOOLS.includes(exec.name)) return
-      const folder = rt.sessionFolder(exec.agent?.session ?? exec.agent) ?? '.'
       // The folder as the file system has it: a link in the folder's own path is the same
       // folder for the command, so only a link inside a word can hide where a path leads.
-      const base = rt.realBeyond ? await rt.realBeyond(folder) : folder
-      for (const word of shellPaths(strings(args).join('\n'))) {
+      const base = rt.realBeyond ? await rt.realBeyond(folder ?? '.') : folder ?? '.'
+      for (const word of shellPaths(raw)) {
         const absolute = resolve(base, word)
         const real = rt.realBeyond ? await rt.realBeyond(absolute) : absolute
         // With no link followed, the text check below sees exactly this path, as written and
@@ -437,7 +471,20 @@ export function install(rt) {
       }
     }
     await checkShellPaths()
-    async function inspect(flat, literal = flat) {
+    async function allowsCopy(path, base, hex, leaf) {
+      if (!leaf || path.includes('\0') || path.split('/').includes('..') || (!isAbsolute(path) && !isAbsolute(base ?? ''))) return false
+      const absolute = resolve(base ?? '.', path)
+      const cwd = await realpath(resolve(absolute, '../../../..')).catch(() => undefined)
+      if (cwd === undefined) return false
+      const expected = join(cwd, '.automagik', 'uploads', hex, leaf)
+      const real = await realpath(absolute).catch(() => undefined)
+      if (real !== expected) return false
+      if (!(await lstat(absolute).catch(() => undefined))?.isFile()) return false
+      const copies = await inHistory(hex, 'file')
+      exec.signal?.throwIfAborted()
+      return copies !== false && copies.has(expected)
+    }
+    async function inspect(flat, literal, base) {
       // The bots root holds both a Bot's own folder, which is private, and the team's own
       // files and shared working folders (the state file, the registry, the workspace), which
       // are not. Only a Bot's own id is closed; matching every name under the root refused
@@ -456,7 +503,9 @@ export function install(rt) {
         const copy = literalCopies.length === copies.length ? literalCopies[index] : undefined
         const leaf = copy?.[0] === found[0] && found[0].endsWith('/')
           ? literal.slice(copy.index + copy[0].length).match(/^[^/\n]+(?=\n|$)/)?.[0] : undefined
-        if (!leaf || !(await inHistory(hex, 'file')).has(leaf)) closed()
+        const path = leaf && literal.slice(literal.lastIndexOf('\n', copy.index - 1) + 1, copy.index + copy[0].length + leaf.length)
+        if (!path || !await allowsCopy(path, base, hex, leaf)) closed()
+        usedFilePermit = true
       }
       const objects = [...flat.matchAll(STORE_OBJECT)]
       const literalObjects = literal === flat ? objects : [...literal.matchAll(STORE_OBJECT)]
@@ -467,49 +516,79 @@ export function install(rt) {
         const afterObject = object && literal[object.index + object[0].length]
         if (found[0].toLowerCase() === `file-objects/${hex.slice(0, 2)}/${hex}` &&
             object?.[0] === found[0] && (afterObject === undefined || afterObject === '\n') &&
-            (await inHistory(hex, 'file')).size > 0) continue
+            await inHistory(hex, 'file')) {
+          usedFilePermit = true
+          continue
+        }
         if (!await inHistory(hex, 'image')) closed()
       }
     }
-    async function check(text, literal = literalValue(text)) {
+    async function check(text, literal = literalValue(text), base = folder) {
       const flat = flatten(text)
-      const exact = normalize(literal)
+      const exact = process.platform !== 'win32' && literal.includes('\\') ? '' : normalize(literal)
       // As written first, so a later `..` can never erase a path already in the text; then
       // collapsed, so a parent segment that hides one is revealed the way a shell runs it.
-      if (flat === exact) {
-        await inspect(flat)
-      } else await inspect(flat, exact)
+      await inspect(flat, exact, base)
       const collapsed = collapse(flat)
-      if (collapsed !== flat) await inspect(collapsed, collapse(exact))
+      if (collapsed !== flat) await inspect(collapsed, exact === collapse(exact) ? exact : '', base)
     }
-    const literals = SHELL_TOOLS.includes(exec.name) ? shellWords(raw) : values
-    await check(raw, literals.map(literalValue).join('\n'))
-    const folder = rt.sessionFolder(exec.agent?.session ?? exec.agent) ?? '.'
-    const pattern = typeof args.pattern === 'string' ? args.pattern.replace(/[*?[{].*$/, '') : ''
-    const paths = exec.name in FILE_TOOLS ? [args[FILE_TOOLS[exec.name]]]
-      : SEARCH_TOOLS.includes(exec.name) ? [args.path ?? '.', pattern === '' ? undefined : resolve(folder, args.path ?? '.', pattern)]
-        : SHELL_TOOLS.includes(exec.name) ? [] : [args.cwd, args.cd]
-    for (const [index, path] of paths.entries()) {
-      if (typeof path !== 'string' || !path) continue
-      const absolute = resolve(folder, path)
-      if (index === 1 && SEARCH_TOOLS.includes(exec.name) && pattern !== args.pattern) {
-        // A prefix derived from a wildcard pattern does not identify one file.
-        await check(absolute, '')
-        if (rt.realBeyond) await check(await rt.realBeyond(absolute), '')
-        continue
-      }
-      await check(absolute)
-      if (index === 0 && exec.name === 'grep' && pattern && !/[\\/]/.test(args.pattern)) {
-        const real = rt.realBeyond ? await rt.realBeyond(absolute) : absolute
-        if (real !== absolute) await check(real)
-        // Grep uses the pattern as a content expression. It doesn't name a path
-        // beneath the checked ACP copy or verbatim store object.
-        if ([absolute, real].some(target => /(?:\.automagik\/uploads\/[a-f0-9]{64}\/[^/]+|(?:^|\/)file-objects\/[a-f0-9]{2}\/[a-f0-9]{64})$/i.test(normalize(target)))) break
-        continue
-      }
+    async function checkPath(path, literal = true) {
+      if (typeof path !== 'string' || !path) return undefined
+      const absolute = resolve(folder ?? '.', path)
+      const located = (isAbsolute(path) || isAbsolute(folder ?? '')) && !normalize(path).split('/').includes('..')
       // A link outside .automagik can lead into a Bot's own folder, so the real path is
       // checked even when the text names nothing closed.
-      if (rt.realBeyond) await check(await rt.realBeyond(absolute))
+      const real = rt.realBeyond ? await rt.realBeyond(absolute) : absolute
+      for (const target of new Set([path, absolute, real])) {
+        await check(target, literal && located ? literalValue(target) : '')
+      }
+      return real
+    }
+    if (SHELL_TOOLS.includes(exec.name)) {
+      const commandKey = exec.name === 'terminal_send' && typeof args.text === 'string' ? 'text' : 'command'
+      const { [commandKey]: command, ...extra } = args
+      // A command or a persistent terminal can change directories before it uses a word.
+      if (typeof command === 'string') await check(command, shellLiteralWords(command).filter(isAbsolute).map(literalValue).join('\n'), '')
+      for (const value of strings(extra)) await check(value, '')
+    } else if (SEARCH_TOOLS.includes(exec.name)) {
+      const { path, pattern, ...extra } = args
+      const root = await checkPath(path ?? '.')
+      // Keep the text check for explicit protected paths. Grep's regexp is never a path operand.
+      for (const value of strings([pattern, extra])) await check(value, '')
+      if (exec.name === 'glob' && root && typeof pattern === 'string' && (await stat(root).catch(() => undefined))?.isDirectory()) {
+        const prefix = pattern.replace(/[*?[{].*$/, '')
+        // A prefix derived from a wildcard pattern cannot identify an attached file.
+        if (prefix) await checkPath(resolve(folder ?? '.', path ?? '.', prefix), prefix === pattern)
+      }
+    } else if (exec.name === 'acp_tool') {
+      const { input, locations, diffs } = args
+      const paths = [input?.file_path, input?.filePath, input?.path,
+        ...[locations, diffs].flatMap(entries => Array.isArray(entries) ? entries.map(entry => entry?.path) : [])]
+        .filter(path => typeof path === 'string' && path)
+      const oneTarget = new Set(paths.map(path => resolve(folder ?? '.', path))).size === 1
+      const targets = new Set()
+      for (const path of paths) {
+        const real = await checkPath(path, oneTarget)
+        for (const target of [path, resolve(folder ?? '.', path), real]) targets.add(normalize(target))
+      }
+      for (const value of strings(args)) {
+        let remaining = normalize(value)
+        for (const target of targets) remaining = withoutPresentedPath(remaining, target)
+        // Presentation can repeat the checked target. A file permit covers that target alone.
+        const flat = flatten(remaining)
+        if (usedFilePermit && [flat, collapse(flat)].some(text => text.search(ACP_COPY) !== -1 || text.search(STORE_OBJECT) !== -1)) closed()
+        await check(remaining, '')
+      }
+    } else {
+      if (Object.hasOwn(FILE_TOOLS, exec.name)) {
+        const { [FILE_TOOLS[exec.name]]: filePath, ...extra } = args
+        await checkPath(filePath)
+        for (const value of strings(extra)) await check(value)
+      } else {
+        for (const value of strings(args)) await check(value)
+        await checkPath(args.cwd)
+        await checkPath(args.cd)
+      }
     }
     return next()
   })
