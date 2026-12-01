@@ -3,7 +3,6 @@ import { GITHUB_SECRET } from './connectors/index.js'
 import { mailSecretName } from './connectors/mail/presets.js'
 
 function pendingLegacyConnectorAlias(id, custom, { name, owner }) {
-  // pending owner decision, S/1271/ISSUE.md
   if (owner !== undefined || custom == null) return false
   return [['headers', 'HEAD_'], ['env', '']].some(([kind, prefix]) =>
     Object.entries(custom[kind] ?? {}).some(([field, expression]) =>

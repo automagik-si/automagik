@@ -494,27 +494,45 @@ test('adding a typed side changes the live key at the same team revision', async
   assert.deepEqual(readFileSync(file), bytes)
 })
 
-test('disconnect retains an unmapped held credential and removes a dual credential only from typed storage', async t => {
+test('disconnect keeps both typed rows with the Vault off and removes only the dual typed copy with the Vault on', async t => {
   const id = 'notion'
   const heldName = keySecretOf(id)
   const dualName = tokenSecretOf(id)
-  const home = tempHome(t, { connectors: { [id]: { connectedAt: 1 } } })
-  const writer = createSecretStore(home, { canWrite() {}, service: () => undefined })
-  await writer.save(writer.snapshot(), new Map([
-    [heldName, typed(heldName, 'pin')], [dualName, typed(dualName, fresh())],
-  ]))
-  setSources(home, { [dualName]: mapping() })
+  const seed = async () => {
+    const home = tempHome(t, { connectors: { [id]: { connectedAt: 1 } } })
+    await setSealedTyped(home, [typed(heldName, 'pin'), typed(dualName, fresh())])
+    setSources(home, { [dualName]: mapping() })
+    return home
+  }
+  const storedNames = home => {
+    const storage = createSecretStore(home, { service: () => undefined })
+    return [...storage.view(storage.snapshot()).rows.keys()].sort()
+  }
+
+  const home = await seed()
   const h = await start(home)
-  assert.equal(h.rt.secretStored(heldName), false)
+  assert.equal(h.rt.secretStored(heldName), true)
   assert.equal(h.rt.secretStored(dualName), true)
   assert.equal((await h.call('connector-disconnect', { id })).ok, true)
-  const storage = createSecretStore(home, { service: () => undefined })
-  const keys = [...storage.view(storage.snapshot()).rows.values()]
-  assert.deepEqual(keys.map(row => row.name), [heldName])
-  assert.equal(h.rt.secretSourceReason(dualName), off(dualName))
+  assert.equal(h.rt.state.connectors?.[id], undefined)
+  assert.deepEqual(storedNames(home), [heldName, dualName].sort())
+  assert.equal(h.rt.secretStored(heldName), true)
+  assert.equal(h.rt.secretStored(dualName), true)
+  assert.equal(h.rt.secretSourceReason(dualName), dual(dualName))
+
+  const homeWithVault = await seed()
+  const attached = await start(homeWithVault, { service: true })
+  assert.equal(attached.rt.secretStored(heldName), false)
+  assert.equal(attached.rt.secretStored(dualName), true)
+  assert.equal((await attached.call('connector-disconnect', { id })).ok, true)
+  assert.equal(attached.rt.state.connectors?.[id], undefined)
+  assert.deepEqual(storedNames(homeWithVault), [heldName])
+  assert.equal(attached.rt.secretStored(heldName), false)
+  assert.equal(attached.rt.secretStored(dualName), false)
+  assert.equal(attached.rt.secretSourceReason(dualName), `${dualName} comes from a vault, and this version of the Bot team cannot use vault secrets yet.`)
 })
 
-test('custom connector references refuse before dispatch while ordinary missing references still expand empty', async t => {
+test('custom connectors with missing keys are refused before dispatch with the Vault off', async t => {
   const home = tempHome(t)
   setSources(home, { [NAME]: mapping() })
   let loads = 0
@@ -524,30 +542,62 @@ test('custom connector references refuse before dispatch while ordinary missing 
   h.rt.state.connectors = { fixture: { custom: { url: 'https://fixture.invalid', headers } } }
   const { upstreamOf } = h.rt.connectorsInternals
   try {
-    assert.equal(upstreamOf('fixture').headers.Authorization, 'Bearer ')
+    assert.equal(h.rt.secretSourceReason('UNMAPPED_KEY'), undefined)
+    assert.equal(upstreamOf('fixture'), undefined)
+    assert.equal(loads, 0)
     headers.Authorization = 'Bearer $DSH_SECRET_SAMPLE_KEY'
-    assert.throws(() => upstreamOf('fixture'), { code: 'bot/refused', message: off(NAME) })
+    assert.equal(h.rt.secretSourceReason(NAME), off(NAME))
+    assert.equal(upstreamOf('fixture'), undefined)
   } finally { h.rt.state.connectors = connectors }
   await h.rt.connectorEndpoint('connector-add', { name: 'Fixture Connector', command: 'unused', env: { AUTH: '$DSH_SECRET_SAMPLE_KEY' } })
+  await h.rt.connectorEndpoint('connector-add', {
+    name: 'Fixture Remote', url: 'https://fixture.invalid', headers: { Authorization: 'Bearer $DSH_SECRET_SAMPLE_KEY' },
+  })
   assert.equal(loads, 0)
-  assert.ok(h.warnings.some(([, line]) => line.includes(off(NAME))))
+  assert.equal(h.rt.connectorsInternals.gateways.gw, null)
+  const { connectors: rows } = h.rt.connectorsView()
+  for (const name of ['Fixture Connector', 'Fixture Remote']) {
+    const row = rows.find(row => row.name === name)
+    assert.ok(row, name)
+    assert.equal(row.state, 'off', name)
+    assert.equal(row.custom, true, name)
+    for (const field of ['key', 'value', 'headers', 'env']) {
+      assert.equal(Object.hasOwn(row, field), false, `${name}.${field}`)
+    }
+  }
 })
 
-test('custom connector references refuse before dispatch when the mapping file is broken', async t => {
+test('custom connectors with missing keys are refused before dispatch when the mapping file is broken', async t => {
   const home = tempHome(t)
   writeFileSync(join(home, 'vault-sources.json'), 'broken fixture')
-  const h = await start(home, { services: { loader: { import: async () => assert.fail('must not dispatch') } } })
+  let loads = 0
+  const h = await start(home, { services: { loader: { import: async () => { loads++; assert.fail('must not dispatch') } } } })
   const connectors = h.rt.state.connectors
   h.rt.state.connectors = {
     fixture: { custom: { url: 'https://fixture.invalid', headers: { Authorization: 'Bearer $DSH_SECRET_SAMPLE_KEY' } } },
   }
   try {
-    assert.throws(() => h.rt.connectorsInternals.upstreamOf('fixture'), { code: 'bot/refused', message: BROKEN })
+    assert.equal(h.rt.secretSourceReason(NAME), BROKEN)
+    assert.equal(h.rt.connectorsInternals.upstreamOf('fixture'), undefined)
   } finally { h.rt.state.connectors = connectors }
   await h.rt.connectorEndpoint('connector-add', {
     name: 'Fixture Connector', command: 'unused', env: { AUTH: '$DSH_SECRET_SAMPLE_KEY' },
   })
-  assert.ok(h.warnings.some(([, line]) => line.includes(BROKEN)))
+  await h.rt.connectorEndpoint('connector-add', {
+    name: 'Fixture Remote', url: 'https://fixture.invalid', headers: { Authorization: 'Bearer $DSH_SECRET_SAMPLE_KEY' },
+  })
+  assert.equal(loads, 0)
+  assert.equal(h.rt.connectorsInternals.gateways.gw, null)
+  const { connectors: rows } = h.rt.connectorsView()
+  for (const name of ['Fixture Connector', 'Fixture Remote']) {
+    const row = rows.find(row => row.name === name)
+    assert.ok(row, name)
+    assert.equal(row.state, 'off', name)
+    assert.equal(row.custom, true, name)
+    for (const field of ['key', 'value', 'headers', 'env']) {
+      assert.equal(Object.hasOwn(row, field), false, `${name}.${field}`)
+    }
+  }
 })
 
 test('the private-Bot file guard protects vault-sources.json even inside an open folder', async t => {
