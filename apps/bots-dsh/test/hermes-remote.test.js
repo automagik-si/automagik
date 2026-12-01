@@ -955,23 +955,47 @@ test('each request field must be own data: an equal-value accessor envelope is r
   }
 })
 
-test('connection is off by default, record stores a reference and credential stays mode 0600', async t => {
+// Since the Vault (#2257) every store write needs Vault on, Remote Hermes'
+// credential included: the credential lives in the team's encrypted store.
+async function hermesHome(t, { vault }) {
   const home = await mkdtemp(join(tmpdir(), 'hermes-fixture-'))
   t.after(() => rm(home, { recursive: true, force: true }))
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: vault ? { secretSources: { status: async () => ({ state: 'unlocked' }) } } : {} })
   const rt = createRuntime(ctx, { home })
   t.after(() => ctx.dispose())
   await rt.load(); await rt.loadSecrets()
+  return { home, rt }
+}
+
+test('with Vault off, saving a Remote Hermes credential is refused and nothing is stored', async t => {
+  const { home, rt } = await hermesHome(t, { vault: false })
+  assert.equal(rt.hermesRemote.view().enabled, false)
+  const credential = randomUUID()
+  await assert.rejects(rt.hermesRemote.configure({ enabled: true, address: `https://${randomUUID()}.invalid`, profile: 'sample', credential }),
+    { message: 'Install Vault and turn it on to save this.' })
+  assert.equal(rt.hermesRemote.view().enabled, false)
+  assert.equal(rt.hermesRemote.view().credentialSet, false)
+  const stored = await readFile(join(home, 'state.json'), 'utf8').catch(() => '')
+  assert.ok(!stored.includes(credential))
+  assert.equal(rt.secretValue('HERMES_REMOTE_CREDENTIAL'), undefined)
+})
+
+test('connection is off by default, record stores a reference and credential stays mode 0600', async t => {
+  const { home, rt } = await hermesHome(t, { vault: true })
   assert.equal(rt.hermesRemote.view().enabled, false)
   const credential = randomUUID()
   await rt.hermesRemote.configure({ enabled: true, address: `https://${randomUUID()}.invalid`, profile: 'sample', credential })
   const stored = await readFile(join(home, 'state.json'), 'utf8')
   assert.ok(!stored.includes(credential))
+  assert.equal(JSON.parse(stored).prefs.hermesRemote.credentialRef, 'HERMES_REMOTE_CREDENTIAL')
   assert.equal((await stat(join(home, STORE_FILE))).mode & 0o777, 0o600)
   const storage = createSecretStore(home, { service: () => undefined })
   const { rows } = storage.view(storage.snapshot())
   assert.ok(rows.get('HERMES_REMOTE_CREDENTIAL')?.value === credential)
-  assert.equal(rt.canUseSecret('HERMES_REMOTE_CREDENTIAL', 'sample-chat'), false)
+  // The credential is Remote Hermes' own: no Bot may use it, even by its exact name.
+  assert.equal(rt.secretValue('HERMES_REMOTE_CREDENTIAL'), credential)
+  assert.equal(rt.capabilitySecretAvailable('HERMES_REMOTE_CREDENTIAL'), false)
+  assert.equal(await rt.canUseSecret('HERMES_REMOTE_CREDENTIAL', 'sample-chat', 'sample-chat'), false)
 })
 
 test('remote route crosses from Native and local ACP Hermes; changing only its model does not', () => {
