@@ -12,10 +12,8 @@ const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg',
 const FILE_TOOLS = { read: 'file_path', write: 'file_path', edit: 'file_path', read_image: 'file_path', str_replace_editor: 'path' }
 const SEARCH_TOOLS = ['glob', 'grep']
 const SHELL_TOOLS = ['bash', 'pwsh', 'terminal_open', 'terminal_send']
-// The store-object path counts pictures and files the caller was sent.
-// An ACP chat copy counts only files. A picture there still needs the caller's own copy.
-const UPLOADED = new Set(['image', 'file'])
-const SENT_FILE = new Set(['file'])
+const ACP_COPY = /\.automagik\/uploads\/([a-f0-9]{64})(?:\/|$)/gi
+const STORE_OBJECT = /(?:(?<![^/\s=;&|<>()])file-)?objects\/([a-f0-9]{2})\/([a-f0-9]{62,64})(?![a-f0-9])/gi
 const strings = value => (typeof value === 'string' ? [value] : Array.isArray(value) ? value.flatMap(strings) : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [])
 const hexOf = ref => /^sha256:[a-f0-9]{64}$/.test(ref?.attachmentId) ? ref.attachmentId.slice(7) : undefined
 // Windows and macOS file systems ignore case, so a Bot's id does too (private-bots.js folds
@@ -347,19 +345,33 @@ export function install(rt) {
 
   // Reading a stored picture or file already in this Bot's history is not a new forward
   // or edit grant. Include offloaded images and earlier parts after a restart.
-  async function inOwnHistory(botId, sessionId, hex, signal, kinds = UPLOADED) {
-    if (kinds.has('image') && historyImages.get(botId)?.has(hex)) return true
+  async function inOwnHistory(botId, sessionId, hex, signal, kind, fileNames) {
+    if (kind === 'image' && historyImages.get(botId)?.has(hex)) return true
     if (!rt.eventsBackwards) return false
     const ids = new Set([sessionId, ...(rt.partsOf?.(botId) ?? []).map(part => part.sessionId)])
     const deadline = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(10_000)])
     try {
       return await bounded(async () => {
         for (const id of ids) {
-          for await (const event of rt.eventsBackwards(id, deadline, HISTORY_PAGES_MAX)) {
+          deadline.throwIfAborted()
+          try {
+            for await (const event of rt.eventsBackwards(id, deadline, HISTORY_PAGES_MAX)) {
+              deadline.throwIfAborted()
+              const message = event.type === 'user/message' ? event.data
+                : kind === 'image' && event.type === 'tool/result' ? event.data?.message : undefined
+              if (kind === 'image') {
+                if (message?.content?.some(block => block?.type === 'image' && hexOf(block.attachment) === hex)) return true
+                continue
+              }
+              for (const block of message?.content ?? []) {
+                if (block?.type === 'file' && hexOf(block.attachment) === hex) fileNames.add(uploadLeaf(block.attachment, 'file'))
+              }
+            }
+          } catch (error) {
+            // Keep the picture lookup's existing failure behavior. A failed file lookup
+            // in one session still leaves the verified Bot's other parts to check.
+            if (kind === 'image') throw error
             deadline.throwIfAborted()
-            const message = event.type === 'user/message' ? event.data
-              : event.type === 'tool/result' ? event.data?.message : undefined
-            if (message?.content?.some(block => kinds.has(block?.type) && hexOf(block.attachment) === hex)) return true
           }
         }
         return false
@@ -377,15 +389,23 @@ export function install(rt) {
     const sessionId = exec.agent?.session?.id ?? exec.agent?.id
     // One history walk per hex and kind for this call, however many spellings of the path are checked.
     const walked = new Map()
-    const inHistory = (hex, kinds) => {
-      const key = `${kinds === SENT_FILE ? 'file' : 'any'}:${hex}`
-      if (!walked.has(key)) walked.set(key, inOwnHistory(caller.id, sessionId, hex, exec.signal, kinds))
+    const inHistory = (hex, kind) => {
+      const key = `${kind}:${hex}`
+      if (!walked.has(key)) {
+        const fileNames = new Set()
+        const lookup = inOwnHistory(caller.id, sessionId, hex, exec.signal, kind, fileNames)
+        walked.set(key, kind === 'image' ? lookup : lookup.then(() => exec.signal?.aborted ? new Set() : fileNames))
+      }
       return walked.get(key)
     }
     const args = exec.arguments ?? {}
-    const flatten = text => text.replace(/["']/g, '').replace(/\\/g, '/').replace(/\/+/g, '/')
+    const normalize = text => text.replace(/\\/g, '/').replace(/\/+/g, '/')
       .replace(/\/(?:\.\/)+/g, '/')
-    const raw = flatten(strings(args).join('\n'))
+    const flatten = text => normalize(text.replace(/["']/g, ''))
+    const values = strings(args)
+    const raw = values.join('\n')
+    // A newline inside an argument cannot terminate a literal path.
+    const literalValue = value => value.replaceAll('\n', '\0')
     const closed = () => { throw refusal(`That picture was not sent to ${caller.name}, so it cannot open it. Ask the user to send it here, or ask the Bot that has it to forward it.`) }
     const closedFolder = () => { throw refusal(`That is another Bot's own folder, which ${caller.name} does not open. Ask the user, or that Bot, to share what you need.`) }
     // A case variant names the same Bot on a case-insensitive host; rt.botOf is a plain lookup.
@@ -417,7 +437,7 @@ export function install(rt) {
       }
     }
     await checkShellPaths()
-    async function inspect(flat) {
+    async function inspect(flat, literal = flat) {
       // The bots root holds both a Bot's own folder, which is private, and the team's own
       // files and shared working folders (the state file, the registry, the workspace), which
       // are not. Only a Bot's own id is closed; matching every name under the root refused
@@ -426,33 +446,67 @@ export function install(rt) {
         if (fold(found[1]) === fold(caller.id) || botOfId(found[1]) === undefined) continue
         closedFolder()
       }
-      for (const found of flat.matchAll(/\.automagik\/uploads\/([a-f0-9]{64})(?:\/|$)/gi)) {
+      const copies = [...flat.matchAll(ACP_COPY)]
+      const literalCopies = literal === flat ? copies : [...literal.matchAll(ACP_COPY)]
+      for (const [index, found] of copies.entries()) {
         const hex = found[1].toLowerCase()
-        if (!await holds(caller.id, hex) && !await inHistory(hex, SENT_FILE)) closed()
+        if (await holds(caller.id, hex)) continue
+        // A digest directory can contain separately named copies. A file grant is
+        // proof for its leaf only, and quote stripping must not change that leaf.
+        const copy = literalCopies.length === copies.length ? literalCopies[index] : undefined
+        const leaf = copy?.[0] === found[0] && found[0].endsWith('/')
+          ? literal.slice(copy.index + copy[0].length).match(/^[^/\n]+(?=\n|$)/)?.[0] : undefined
+        if (!leaf || !(await inHistory(hex, 'file')).has(leaf)) closed()
       }
-      for (const found of flat.matchAll(/objects\/([a-f0-9]{2})\/([a-f0-9]{62,64})(?![a-f0-9])/gi)) {
+      const objects = [...flat.matchAll(STORE_OBJECT)]
+      const literalObjects = literal === flat ? objects : [...literal.matchAll(STORE_OBJECT)]
+      for (const [index, found] of objects.entries()) {
         const hex = (found[2].length === 64 ? found[2] : found[1] + found[2]).toLowerCase()
-        if (!await holds(caller.id, hex) && !await inHistory(hex, UPLOADED)) closed()
+        if (await holds(caller.id, hex)) continue
+        const object = literalObjects.length === objects.length ? literalObjects[index] : undefined
+        const afterObject = object && literal[object.index + object[0].length]
+        if (found[0].toLowerCase() === `file-objects/${hex.slice(0, 2)}/${hex}` &&
+            object?.[0] === found[0] && (afterObject === undefined || afterObject === '\n') &&
+            (await inHistory(hex, 'file')).size > 0) continue
+        if (!await inHistory(hex, 'image')) closed()
       }
     }
-    async function check(text) {
+    async function check(text, literal = literalValue(text)) {
       const flat = flatten(text)
+      const exact = normalize(literal)
       // As written first, so a later `..` can never erase a path already in the text; then
       // collapsed, so a parent segment that hides one is revealed the way a shell runs it.
-      await inspect(flat)
+      if (flat === exact) {
+        await inspect(flat)
+      } else await inspect(flat, exact)
       const collapsed = collapse(flat)
-      if (collapsed !== flat) await inspect(collapsed)
+      if (collapsed !== flat) await inspect(collapsed, collapse(exact))
     }
-    await check(raw)
+    const literals = SHELL_TOOLS.includes(exec.name) ? shellWords(raw) : values
+    await check(raw, literals.map(literalValue).join('\n'))
     const folder = rt.sessionFolder(exec.agent?.session ?? exec.agent) ?? '.'
     const pattern = typeof args.pattern === 'string' ? args.pattern.replace(/[*?[{].*$/, '') : ''
     const paths = exec.name in FILE_TOOLS ? [args[FILE_TOOLS[exec.name]]]
       : SEARCH_TOOLS.includes(exec.name) ? [args.path ?? '.', pattern === '' ? undefined : resolve(folder, args.path ?? '.', pattern)]
         : SHELL_TOOLS.includes(exec.name) ? [] : [args.cwd, args.cd]
-    for (const path of paths) {
+    for (const [index, path] of paths.entries()) {
       if (typeof path !== 'string' || !path) continue
       const absolute = resolve(folder, path)
+      if (index === 1 && SEARCH_TOOLS.includes(exec.name) && pattern !== args.pattern) {
+        // A prefix derived from a wildcard pattern does not identify one file.
+        await check(absolute, '')
+        if (rt.realBeyond) await check(await rt.realBeyond(absolute), '')
+        continue
+      }
       await check(absolute)
+      if (index === 0 && exec.name === 'grep' && pattern && !/[\\/]/.test(args.pattern)) {
+        const real = rt.realBeyond ? await rt.realBeyond(absolute) : absolute
+        if (real !== absolute) await check(real)
+        // Grep uses the pattern as a content expression. It doesn't name a path
+        // beneath the checked ACP copy or verbatim store object.
+        if ([absolute, real].some(target => /(?:\.automagik\/uploads\/[a-f0-9]{64}\/[^/]+|(?:^|\/)file-objects\/[a-f0-9]{2}\/[a-f0-9]{64})$/i.test(normalize(target)))) break
+        continue
+      }
       // A link outside .automagik can lead into a Bot's own folder, so the real path is
       // checked even when the text names nothing closed.
       if (rt.realBeyond) await check(await rt.realBeyond(absolute))
