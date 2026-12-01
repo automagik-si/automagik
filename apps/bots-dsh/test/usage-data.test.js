@@ -41,7 +41,7 @@ test('a summary sums the range, the span before it, and each owner, model, and s
   const week = summarize(view, range('7d'), undefined, item => `o${item[1]}`)
   assert.equal(week.total.total, 172)
   // The cache write counts as input.
-  assert.deepEqual(week.total, { input: 122, cacheRead: 30, output: 20, calls: 4, total: 172 })
+  assert.deepEqual(week.total, { input: 122, cacheRead: 30, output: 20, calls: 4, unreported: 0, parts: 0, total: 172 })
   assert.equal(week.previous, 50)
   assert.equal(week.buckets[2].key, '2026-10-05')
   assert.equal(week.buckets[2].sum.total, 165)

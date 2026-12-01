@@ -22,6 +22,7 @@ import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as Todo from '@deepseek-ai/dsh-tool-todo'
 import UserQuestions from '@deepseek-ai/dsh-user-questions'
 import { apply, inject } from '../index.js'
+import { USAGE_RECORD } from '../src/host/continuity.js'
 import { CLIENT_CAPABILITIES } from '../src/host/features.js'
 import { writeReceipt } from '../scripts/acp-receipts.mjs'
 
@@ -339,7 +340,20 @@ test('the reopened chat file the desktop test reads is the one this plugin write
     writeFileSync(FIXTURE, stable)
   }
   const committed = readFileSync(FIXTURE, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(shapeOf(committed), shapeOf(lines))
+  // The prompt's usage record is written as the prompt settles (#2229), which races the next
+  // step's rows across the two processes: it is checked on its own, never by its index.
+  const usage = rows => rows.filter(line => line.type === USAGE_RECORD)
+  const others = rows => rows.filter(line => line.type !== USAGE_RECORD)
+  assert.deepEqual(shapeOf(others(committed)), shapeOf(others(lines)))
+  assert.equal(usage(committed).length, 1)
+  assert.equal(usage(lines).length, 1)
+  const fields = ({ data }) => ({ provider: data.provider, model: data.model, turn: data.turn, step: data.step, completeness: data.completeness, semantics: data.semantics, tokens: data.tokens })
+  assert.deepEqual(fields(usage(lines)[0]), fields(usage(committed)[0]))
+  // Wherever it lands, it comes after the step that sent the prompt and before its notice.
+  const at = lines.indexOf(usage(lines)[0])
+  const sent = lines.findIndex(line => line.type === 'step/start')
+  const notice = lines.findIndex(line => line.type === 'user/message' && line.data?.source?.notice === 'usage')
+  assert.ok(sent >= 0 && notice >= 0 && sent < at && at < notice, `usage record at ${at}, sent at ${sent}, notice at ${notice}`)
 })
 
 // The other updates an agent sends beyond words and tools, each a chat row after the prompt,

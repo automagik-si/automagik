@@ -681,6 +681,12 @@ export class AgentRun {
     this.promptUsage = undefined
     const ordinal = ++this.prompts
     const nativeSessionId = this.sessionId
+    // What the adapter says of this prompt for its usage record (the model it runs on), kept with
+    // it whatever the next prompt says.
+    const meta = this.promptMeta ?? {}
+    const sink = this.promptSink
+    this.promptMeta = undefined
+    this.promptSink = undefined
     const run = this.conn.prompt({ sessionId: this.sessionId, prompt })
     this.prompting = Promise.race([run, this.gone]).then(
       result => {
@@ -692,13 +698,23 @@ export class AgentRun {
         // Read by the adapter at this end, once per prompt: its native session and ordinal are
         // the key a replay or a reconnect cannot repeat.
         try { this.spec.onPromptSettled?.(ordinal, result?.stopReason !== 'cancelled' || this.cancelled) } catch {}
-        this.promptUsage = { nativeSessionId, ordinal, ...promptUsageOf(result?.usage, this.spec.provider), ...(this.context === undefined ? {} : { context: this.context }) }
+        const reported = promptUsageOf(result?.usage, this.spec.provider)
+        // Recorded as it settles, whether or not DSH reads this end (a Stop, a held or archived
+        // chat, a mirror DSH never continues): a prompt the agent got, or one it reported counts
+        // for. A bare cancellation the agent answered nothing else to is no sign it got one, and
+        // has no usage, not even for the chat's notice.
+        if (this.deliveredOrdinal === ordinal || reported.completeness !== 'absent') {
+          this.promptUsage = { nativeSessionId, ordinal, ...meta, ...reported, ...(this.context === undefined ? {} : { context: this.context }) }
+          this.recordUsage(this.promptUsage, sink)
+        }
         return this.endPrompt({ type: 'end', stopReason: result?.stopReason ?? 'end_turn' })
       },
       error => {
         if (carried) this.preambleOutcome = 'unsure'
         // An error the agent answered ends its prompt; an exit leaves it unknown (continuity.js).
         try { this.spec.onPromptSettled?.(ordinal, Number.isInteger(error?.code)) } catch {}
+        // A prompt the agent got before it failed (or exited) is recorded too, with no counts.
+        if (this.deliveredOrdinal === ordinal) this.recordUsage({ nativeSessionId, ordinal, ...meta, ...promptUsageOf(undefined, this.spec.provider) }, sink)
         return this.endPrompt({
           type: 'error', message: error?.message ?? String(error),
           ...(error?.code === undefined ? {} : { code: error.code }),
@@ -728,7 +744,16 @@ export class AgentRun {
     this.push(event)
   }
 
+  // One usage record per prompt the agent got (#2229), written by the adapter (`onPromptUsage`).
+  // `sink` is the chat the prompt was sent in, which may have been replaced since.
+  recordUsage(usage, sink) {
+    try { this.spec.onPromptUsage?.(usage, sink) } catch {}
+  }
+
   confirmPromptDelivery() {
+    // The agent answered the open prompt (text, a thought, a tool call, or a result that is not
+    // a cancellation): it got it, so it has a usage record, with counts or none.
+    if (this.prompting !== undefined) this.deliveredOrdinal = this.prompts
     const delivered = this.onPromptDelivered
     this.onPromptDelivered = undefined
     delivered?.()
@@ -1061,7 +1086,10 @@ export class AgentRun {
         if (this.seeTool(update, observedAt, sessionId) === undefined) return
         break
       case 'tool_call_update': {
-        const tool = this.tools.get(update.toolCallId) ?? this.seeTool(update, observedAt, sessionId)
+        const known = this.tools.get(update.toolCallId)
+        const tool = known ?? this.seeTool(update, observedAt, sessionId)
+        // A call first seen in an update is the agent's answer, as a `tool_call` is.
+        if (known === undefined && tool !== undefined) this.confirmPromptDelivery()
         if (tool !== undefined && !this.changeTool(tool, update, sessionId)) return
         break
       }
@@ -1083,6 +1111,10 @@ export class AgentRun {
           break
         }
         const change = this.plans.take(plan)
+        // A plan the agent posts for the open prompt is its answer, as text or a tool call is, even
+        // one the chat already shows (a replayed load's plans are quarantined before this); a
+        // removal is one only when it removes a plan.
+        if (update.sessionUpdate !== 'plan_removed' || change !== undefined) this.confirmPromptDelivery()
         if (change !== undefined) this.push({ type: 'plan', change, plans: this.plans.list() })
         break
       }
@@ -1108,6 +1140,10 @@ export class AgentRun {
         if (typeof sessionId !== 'string' || sessionId !== this.sessionId) break
         const context = contextOf(update)
         if (context !== undefined) this.context = context
+        // A context report for the open prompt is the agent at work on it: the prompt has a record
+        // (and its notice), even when the agent is stopped before it says anything. Its occupancy
+        // is never a token count.
+        if (context !== undefined) this.confirmPromptDelivery()
         break
       }
       default:
@@ -1137,6 +1173,8 @@ export class AgentRun {
     if (this.quarantine !== undefined) return { action: 'cancel' }
     if (typeof params?.sessionId === 'string' && params.sessionId !== this.sessionId) return { action: 'cancel' }
     if (typeof this.spec.onElicitation !== 'function') return { action: 'cancel' }
+    // A question the agent asks while its prompt is open is its answer, as text or a plan is.
+    this.confirmPromptDelivery()
     try {
       const answer = await this.spec.onElicitation(params, signal)
       return answer?.action === 'accept' || answer?.action === 'decline' ? answer : { action: 'cancel' }
@@ -1412,6 +1450,8 @@ export class AgentRun {
     }
     const tool = known ?? this.seeTool({ status: 'pending', ...params.toolCall }, undefined, params.sessionId)
     if (tool === undefined) return Promise.resolve(CANCELLED)
+    // A call first seen in its permission request is the agent's answer, as a `tool_call` is.
+    if (known === undefined) this.confirmPromptDelivery()
     // The question's own title ("Run command?") names the question, not the call the card shows.
     const { title, ...details } = params.toolCall ?? {}
     if (tool.retired !== true && identity !== 'conflict') {

@@ -9,6 +9,7 @@ import { ToolNotFoundError } from '@deepseek-ai/dsh-tools'
 import { isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import { apply } from '../index.js'
+import { USAGE_RECORD } from '../src/host/continuity.js'
 import { structuredNameOf } from '../src/host/acp.js'
 import { AcpAdapter, aside, choose, NOTICE_KIND, promptOf, SIDE_MODEL } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
@@ -1211,7 +1212,10 @@ test('every drift turn records and cancels on its own trace, with no card on eit
     }
     assert.equal(h.asked.length, 0)
     // A latch that survived the first turn would let the second one through unrecorded.
-    const records = h.session.snapshotEvents().filter(event => event.type.startsWith('plugin:')).map(event => pluginRecordOf(event))
+    // Beside them, each turn's usage record (#2229): its agent answered with the call.
+    const plugin = h.session.snapshotEvents().filter(event => event.type.startsWith('plugin:'))
+    assert.equal(plugin.filter(event => event.type === USAGE_RECORD).length, 2)
+    const records = plugin.filter(event => event.type !== USAGE_RECORD).map(event => pluginRecordOf(event))
     assert.equal(records.length, 2)
     assert.ok(records.every(record => record.type === 'plugin:acp-dsh/toolset-drift' && record.data.name === 'Bash'))
     // Observed, not inferred: each turn's built-in call is followed by session/cancel on the
@@ -2166,7 +2170,8 @@ test('probe (delivery 6): codex\'s unstructured MCP calls stay unmatched — no 
     assert.equal(tool.mcp, true)
     assert.equal(tool.structuredName, undefined)
     assert.notEqual(tool.bridge, true, 'the call is not matched as the bridge either')
-    assert.equal(h.session.snapshotEvents().filter(event => event.type.startsWith('plugin:')).length, 0)
+    // No record of the call: only the prompt's usage record (#2229).
+    assert.deepEqual(h.session.snapshotEvents().filter(event => event.type.startsWith('plugin:')).map(event => event.type), [USAGE_RECORD])
   } finally {
     h.close()
   }
@@ -2177,7 +2182,8 @@ test('probe (delivery 6): codex\'s unstructured MCP calls stay unmatched — no 
     const chunks = await step(drift.adapter, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'mcp-call' }] }])
     assert.equal(chunks.at(-1).reason.kind, 'stop')
     assert.equal(chunks.some(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call'), false)
-    assert.equal(drift.session.snapshotEvents().filter(event => event.type.startsWith('plugin:')).length, 0)
+    // No drift record: only the prompt's usage record (#2229).
+    assert.deepEqual(drift.session.snapshotEvents().filter(event => event.type.startsWith('plugin:')).map(event => event.type), [USAGE_RECORD])
     assert.equal(drift.adapter.live.get('s1').drifted, false)
   } finally {
     drift.close()

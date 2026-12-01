@@ -15,6 +15,7 @@ import { AcpAdapter, NOTICE_KIND, promptOf } from '../src/host/adapter.js'
 import { AGENTS, cliIdOf, isNative, launchOf } from '../src/host/agents.js'
 import { Catalog } from '../src/host/catalog.js'
 import { MODEL_ACCESS_REQUIRED } from '../src/host/names.js'
+import { USAGE_RECORD } from '../src/host/continuity.js'
 import { assertLoadable, eventsOf } from './support/bridge-host.js'
 
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
@@ -444,8 +445,8 @@ for (const id of NATIVE) {
     messages.push({ role: 'assistant', source: { kind: 'model', provider: id, model: 'default' }, content: [] })
     await dsh.turn(() => step(h.adapter, id, 'plain', { messages }))
     assertLoadable(session, ` after ${id}'s second turn`)
-    // Nothing but the loop's own rows: the plugin wrote none for this agent.
-    assert.deepEqual(session.snapshotEvents().map(event => event.type).filter(type => !WROTE.has(type)), [])
+    // Nothing but the loop's own rows and each prompt's usage record (#2229): no bridge row.
+    assert.deepEqual(session.snapshotEvents().map(event => event.type).filter(type => !WROTE.has(type)), [USAGE_RECORD, USAGE_RECORD])
     // No bridge was minted for it, so no guard was put on the Session either.
     assert.equal(session[GUARD], undefined)
     assert.deepEqual(eventsOf(session, 'plugin:acp-dsh/write-guard'), [])

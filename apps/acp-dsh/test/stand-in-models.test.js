@@ -7,7 +7,9 @@ import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import { AcpAdapter, choose } from '../src/host/adapter.js'
+import { AgentRun } from '../src/host/acp.js'
 import { AGENTS } from '../src/host/agents.js'
+import { USAGE_RECORD } from '../src/host/continuity.js'
 import { Catalog } from '../src/host/catalog.js'
 
 const PROVIDER = 'acp-claude'
@@ -101,8 +103,10 @@ async function host(t, { env = {}, hostStopping } = {}) {
   catalog.kick()
   await catalog.probing
   catalog.spec.fallback = AGENT.fallback
-  assert.ok(catalog.current().some(model => model.id === 'fake-large'), probeLogs.join('\n'))
-  assert.equal(await catalog.model(ALIAS), undefined)
+  // An agent with no model menu (or one that refuses every session) offers no model to list.
+  if (env.FAKE_ACP_NO_OPTIONS !== '1' && env.FAKE_ACP_AUTH === undefined) assert.ok(catalog.current().some(model => model.id === 'fake-large'), probeLogs.join('\n'))
+  // One whose catalog could not be read offers its usual models instead.
+  if (env.FAKE_ACP_AUTH === undefined) assert.equal(await catalog.model(ALIAS), undefined)
   return { ctx, adapter, logs, agent, tools, live: () => adapter.live.get(SESSION) }
 }
 
@@ -295,4 +299,178 @@ test('a missing stand-in merges one catalog snapshot, keeps first effort metadat
   catalog.spec.fallback = [{ id: ALIAS, name: 'Sonnet' }]
   models.splice(0, models.length, { id: 'plain', name: 'Plain' })
   assert.deepEqual(await adapter.resolveModel(PROVIDER, ALIAS), { provider: PROVIDER, id: ALIAS, name: 'Sonnet' })
+})
+
+test('a prompt\'s usage record names the model it ran on: the agent\'s own for a missing stand-in, across a mirror continuation', async t => {
+  const h = await host(t, { env: { FAKE_ACP_PROMPT_USAGE: '1' } })
+  const models = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => event.data.model)
+  assert.equal(finishOf(await step(h, [said('plain')], { model: 'fake-small' })), 'stop')
+  assert.deepEqual(models(), ['fake-small'])
+  const messages = [said('unasked')]
+  const first = await step(h, messages)
+  assert.equal(finishOf(first), 'tool-calls')
+  await answerMirror(h, messages, first)
+  // The continuation asks for another model, but goes on with the prompt already sent, which the
+  // stand-in (not offered) sent on the agent's own model.
+  assert.equal(finishOf(await step(h, messages, { model: 'fake-small' })), 'stop')
+  assert.deepEqual(models(), ['fake-small', 'fake-large'])
+})
+
+test('a missing stand-in on an agent with no model menu is recorded under the agent\'s default, never the model it does not offer', async t => {
+  const h = await host(t, { env: { FAKE_ACP_NO_OPTIONS: '1', FAKE_ACP_PROMPT_USAGE: '1' } })
+  const chunks = await step(h, [said('plain')])
+  assert.equal(finishOf(chunks), 'stop')
+  assert.deepEqual(linesIn(chunks).slice(-1), [LINE])
+  assert.deepEqual(h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => event.data.model), ['default'])
+})
+
+test('every prompt the agent got is recorded, with no counts when it reported none, under the model it ran on', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness])
+  assert.equal(finishOf(await step(h, [said('plain')], { model: 'fake-small' })), 'stop')
+  assert.deepEqual(records(), [['fake-small', 'absent']], 'a prompt with nothing to report is still a prompt')
+  assert.deepEqual(linesIn(await step(h, [said('plain again')])).slice(-1), [LINE])
+  assert.deepEqual(records(), [['fake-small', 'absent'], ['fake-large', 'absent']])
+})
+
+test('a prompt the agent got before it exited is recorded, with no counts', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness, event.data.ordinal])
+  assert.equal(finishOf(await step(h, [said('exit-mid-prompt')], { model: 'fake-small' })), 'error')
+  assert.deepEqual(records(), [['fake-small', 'absent', 1]])
+})
+
+test('a missing stand-in\'s mirrored prompt that reported nothing is recorded under the model it ran on, whatever the continuation asks', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness])
+  const messages = [said('unasked')]
+  const first = await step(h, messages)
+  assert.equal(finishOf(first), 'tool-calls')
+  await answerMirror(h, messages, first)
+  // The continuation asks for the very model the agent ran on.
+  assert.equal(finishOf(await step(h, messages, { model: 'fake-large' })), 'stop')
+  assert.deepEqual(records(), [['fake-large', 'absent']])
+})
+
+test('a step whose prompt never reached the agent (its session was refused) writes no usage record', async t => {
+  const h = await host(t, { env: { FAKE_ACP_AUTH: 'session' } })
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD)
+  assert.equal(finishOf(await step(h, [said('plain')], { model: 'fake-small' })), 'error')
+  assert.deepEqual(records(), [])
+})
+
+test('a prompt the agent answered before a Stop is recorded once, with no counts', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness, event.data.ordinal])
+  const stop = new AbortController()
+  await step(h, [said('hang')], { model: 'fake-small', signal: stop.signal, onChunk: () => stop.abort() })
+  // The record is written as the prompt settles, which a Stop does not wait for.
+  for (let i = 0; i < 200 && records().length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(records(), [['fake-small', 'absent', 1]])
+})
+
+test('an answer that is only a cancellation is no prompt the agent got: it writes no usage record', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD)
+  await step(h, [said('reviewer denies 0')], { model: 'fake-small' })
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.deepEqual(records(), [])
+})
+
+test('a usage record says which DSH turn sent its prompt; a bare cancellation leaves no usage notice', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.turn, event.data.completeness])
+  const notices = () => h.agent.session.snapshotEvents().filter(event => event.data?.message?.source?.notice === 'usage' || event.data?.source?.notice === 'usage').length
+  h.agent.session.append('turn/start', { turn: 4 })
+  await step(h, [said('usage-demo')], { model: 'fake-small' })
+  assert.deepEqual(records(), [[4, 'complete']])
+  assert.equal(notices(), 1)
+  await step(h, [said('reviewer denies 0')], { model: 'fake-small' })
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(notices(), 1, 'a bare cancellation has no usage to show')
+})
+
+test('a plan that is the agent\'s only answer before a Stop is a prompt it got: one record, no counts', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness])
+  const plans = () => h.agent.session.snapshotEvents().filter(event => event.type === 'plugin:acp-dsh/plan').length
+  const stop = new AbortController()
+  const running = step(h, [said('plan-hang')], { model: 'fake-small', signal: stop.signal })
+  for (let i = 0; i < 300 && plans() === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(plans() > 0, 'the plan was written before the Stop')
+  stop.abort()
+  await running
+  for (let i = 0; i < 200 && records().length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(records(), [['fake-small', 'absent']])
+})
+
+test('a context report that is the agent\'s only answer before a Stop is a prompt it got: one record, no counts', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness, event.data.context?.used])
+  const stop = new AbortController()
+  const running = step(h, [said('usage-hang')], { model: 'fake-small', signal: stop.signal })
+  for (let i = 0; i < 300 && h.live()?.run?.context?.used !== 4321; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(h.live()?.run?.context?.used, 4321, 'the context report came before the Stop')
+  stop.abort()
+  await running
+  for (let i = 0; i < 200 && records().length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(records(), [['fake-small', 'absent', 4321]])
+})
+
+test('a plan the chat already shows is still the answer of the prompt that sent it again', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness])
+  const plans = () => h.agent.session.snapshotEvents().filter(event => event.type === 'plugin:acp-dsh/plan').length
+  const stopped = async (messages, model, ready) => {
+    const stop = new AbortController()
+    const running = step(h, messages, { model, signal: stop.signal })
+    for (let i = 0; i < 300 && !ready(); i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+    stop.abort()
+    await running
+  }
+  await stopped([said('plan-hang')], 'fake-small', () => plans() > 0)
+  for (let i = 0; i < 200 && records().length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  // The second prompt's plan is the same plan: the chat writes nothing new for it. It has no
+  // sign of its own to wait on, so the Stop comes once the agent had ample time to send it.
+  const started = Date.now()
+  await stopped([said('plan-hang'), said('plan-hang once more')], 'fake-large', () => Date.now() - started > 500)
+  for (let i = 0; i < 200 && records().length < 2; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(plans(), 1, 'the second plan changed nothing the chat shows')
+  assert.deepEqual(records(), [['fake-small', 'absent'], ['fake-large', 'absent']])
+})
+
+test('a question the agent asks while its prompt is open is its answer: the prompt was delivered', async () => {
+  const asked = (run, params) => AgentRun.prototype.onElicitation.call(run, params, new AbortController().signal)
+  const runOf = () => {
+    const run = { sessionId: 'native-1', quarantine: undefined, spec: { onElicitation: async () => ({ action: 'cancel' }) }, delivered: 0 }
+    run.confirmPromptDelivery = () => { run.delivered += 1 }
+    return run
+  }
+  const run = runOf()
+  await asked(run, { sessionId: 'native-1' })
+  assert.equal(run.delivered, 1)
+  // Another session's question, or one while history loads, is no answer to this prompt.
+  const other = runOf()
+  await asked(other, { sessionId: 'native-2' })
+  const loading = { ...runOf(), quarantine: {} }
+  loading.confirmPromptDelivery = () => { loading.delivered += 1 }
+  await asked(loading, { sessionId: 'native-1' })
+  assert.deepEqual([other.delivered, loading.delivered], [0, 0])
+})
+
+test('a permission request that is the agent\'s only answer before a Stop is a prompt it got: one record, no counts', async t => {
+  const h = await host(t)
+  const records = () => h.agent.session.snapshotEvents().filter(event => event.type === USAGE_RECORD).map(event => [event.data.model, event.data.completeness])
+  const seen = []
+  const asked = () => seen.some(chunk => JSON.stringify(chunk).includes('permission-first'))
+  const stop = new AbortController()
+  const running = step(h, [said('omp-permission-first')], { model: 'fake-small', signal: stop.signal, onChunk: chunk => seen.push(chunk) })
+  for (let i = 0; i < 300 && !asked(); i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(asked(), `the permission request reached the chat before the Stop: ${JSON.stringify(seen).slice(0, 600)}`)
+  // A Stop leaves the question waiting; ending the chat withdraws it, and the prompt settles.
+  stop.abort()
+  await running
+  h.adapter.endSession(SESSION)
+  for (let i = 0; i < 200 && records().length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(records(), [['fake-small', 'absent']])
 })

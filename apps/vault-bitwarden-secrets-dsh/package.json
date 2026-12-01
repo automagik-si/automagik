@@ -1,6 +1,6 @@
 {
   "name": "@automagik/vault-bitwarden-secrets-dsh",
-  "version": "3.178.36",
+  "version": "3.178.37",
   "description": "Connect a machine account and import selected secrets.",
   "license": "Apache-2.0",
   "type": "module",

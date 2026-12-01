@@ -14,9 +14,10 @@ import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { normalizeUsage, buildUsageStatsIterated, scopeFromAggregates, usageStatsResult } from '../shared/usage-stats.js'
+import { ACP_PART_PROVENANCE, normalizeUsage, buildUsageStatsIterated, scopeFromAggregates, usageStatsResult } from '../shared/usage-stats.js'
 
-const LEDGER_VERSION = 4
+// 5: an ACP turn is one row with its prompt records' tokens (#2229), so every log is read again.
+const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 400
 const PAGE_TIMEOUT_MS = 20_000
 const SCAN_TIMEOUT_MS = 180_000
@@ -55,6 +56,76 @@ const identity = (kind, session, ...position) => JSON.stringify([kind, session, 
 // Persist only the adapter discriminator, never arbitrary provider replay data.
 const provenanceOf = response => response ? JSON.stringify({ kind: response.kind, version: response.version, api: response.api }) : 'unknown'
 
+// An ACP agent (acp-dsh, providers `acp-*`) never puts a usage chunk in its stream. The bridge
+// writes what the agent reported as one record per prompt (#2145), and that record is the
+// only source of an ACP turn's tokens: a usage an ACP step carries is never read, so a
+// prompt cannot count twice (RFC 0018). Only a prompt whose record says `per-prompt` adds its
+// numbers up; any other semantics may be session totals, so that turn's tokens are not
+// reported (null), never zero and never summed.
+export const ACP_USAGE_RECORD = 'plugin:acp-dsh/usage'
+// The provenance of an ACP turn's row: the view lists it even when its tokens are not reported.
+export const ACP_PROVENANCE = JSON.stringify({ kind: 'acp' })
+export { ACP_PART_PROVENANCE }
+const isAcp = provider => typeof provider === 'string' && provider.startsWith('acp-')
+const isCount = value => Number.isSafeInteger(value) && value >= 0
+// The record's token names, by the ledger's (inputTokens excludes cache, as Anthropic's does).
+const ACP_TOKENS = [['input', 'inputTokens'], ['output', 'outputTokens'], ['cacheRead', 'cachedReadTokens'], ['cacheWrite', 'cachedWriteTokens'], ['totalTokens', 'totalTokens']]
+// Prompts already counted, kept across turns so a record read again is never added twice.
+const ACP_SEEN = 64
+// The ACP turns before the current one a late record (one that settled after its turn ended)
+// can still reach: as many as the ids a turn remembers, each kept without them.
+const ACP_EARLIER = 64
+
+
+// One ACP turn: its counted prompts, each as its record gave it ({ id, provider, model, time,
+// tokens }, tokens null when its counts are not whole), and the provider and model its
+// settlement named. A new turn starts with no prompt.
+function acpTurn(previous, turn, step, time) {
+  return { turn, step, time, provider: '', model: '', seq: null, outcome: null, prompts: [], count: 0, seen: previous?.seen ?? [] }
+}
+
+// The rows of an ACP turn, one per prompt. An ACP prompt is one call to the agent, and the DSH
+// steps inside it (each mirrored tool) are not billed calls, so the turn is one attempt, on the
+// row of its latest prompt (`<turn>:acp`): that prompt's tokens, under the provider and model it
+// ran on, dated at its record. Each earlier prompt is a part row (ACP_PART_PROVENANCE): its
+// tokens, its provider and model, its record's time, and no attempt. A prompt whose counts are
+// not whole has null tokens on its row: not reported, never zero, and the other prompts keep
+// theirs. A turn with no prompt counted is its attempt alone, named for its settlement.
+function acpRows(acp) {
+  // Each row is the request of the step that sent its prompt (Bot Advanced Stats' last request),
+  // at that step's position in the Session, never at the time its record came.
+  const base = { usageReported: true, turn: acp.turn, step: acp.step, retryOrdinal: 0, sourceSeq: acp.seq, outcome: acp.outcome, cacheSemantics: null }
+  const nulls = Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
+  const latest = acp.prompts.at(-1)
+  return [
+    { ...base, key: `${acp.turn}:acp`, step: latest?.step ?? acp.step, sourceSeq: latest?.seq ?? acp.seq, provider: latest?.provider ?? acp.provider, model: latest?.model ?? acp.model, time: latest?.time ?? acp.time, provenance: ACP_PROVENANCE, ...(latest?.tokens ?? nulls) },
+    ...acp.prompts.slice(0, -1).map(prompt => ({
+      ...base, key: `${acp.turn}:acp:${prompt.key}`, step: prompt.step ?? acp.step, sourceSeq: prompt.seq ?? acp.seq, promptId: prompt.key, provider: prompt.provider, model: prompt.model, time: prompt.time,
+      provenance: ACP_PART_PROVENANCE, ...(prompt.tokens ?? nulls),
+    })),
+  ]
+}
+
+// A prompt's counts the page can show as they are: per prompt, all four counts there, and
+// adding up to the total the agent declared, if it declared one (Claude Code sends all four
+// and their sum). Anything else would show a total the agent never gave: a prompt left out a
+// count, or counted cache inside its input. Such a prompt leaves its turn's tokens not reported.
+// Returns the prompt's total, or null when its counts are not whole.
+function wholeTotal(data) {
+  if (data.semantics !== 'per-prompt') return null
+  const parts = ACP_TOKENS.filter(([field]) => field !== 'totalTokens').map(([, name]) => data.tokens?.[name])
+  if (!parts.every(isCount)) return null
+  const sum = parts.reduce((total, value) => total + value, 0)
+  const declared = data.tokens.totalTokens
+  return isCount(sum) && (declared === undefined || declared === sum) ? sum : null
+}
+
+// A record's tokens as the row keeps them, or null when its counts are not whole.
+function recordTokens(data) {
+  const total = wholeTotal(data)
+  return total === null ? null : Object.fromEntries(ACP_TOKENS.map(([field, name]) => [field, field === 'totalTokens' ? total : data.tokens[name]]))
+}
+
 // No sample is not a replacement sample. This matches DSH's projection: a
 // settlement without usage cannot erase a previous sample of the same attempt.
 function replaceSample(previous, row) {
@@ -66,37 +137,224 @@ function replaceSample(previous, row) {
 // tokenUsage projection counts them: a later sample of one attempt replaces the earlier
 // one, and `llm/retry-started` begins a new attempt. The model is the one the latest
 // request header named. A fork's events up to its inherited cut are the parent's, so
-// the cut drops the rows before it (`reset`).
+// the cut drops the rows before it (`reset`). An ACP turn is one row (acpRow), whose tokens
+// come only from the prompt records inside it; the turn a record belongs to is the one
+// the latest `turn/start` or `step/start` named.
 export function foldCalls(events, from = {}) {
-  const state = { provider: from.provider ?? '', model: from.model ?? '', retry: from.retry ?? null }
+  const state = {
+    provider: from.provider ?? '', model: from.model ?? '', retry: from.retry ?? null,
+    ...(Number.isSafeInteger(from.turn) ? { turn: from.turn, step: Number.isSafeInteger(from.step) ? from.step : null } : {}),
+    // A copy: the fold changes its ACP turn in place, and the caller's state is never changed.
+    ...(from.acp && typeof from.acp === 'object' ? { acp: structuredClone(from.acp) } : {}),
+    // The ACP turns before it a late record can still reach, kept across scans as the turn is.
+    ...(Array.isArray(from.earlier) ? { earlier: structuredClone(from.earlier) } : {}),
+    // The turn's current ACP prompt: `{ open: true }` once one ended, so the next step (or a
+    // retry) sends a new one; else the step that sent it, with the provider and model its request
+    // named, and the key of its row (`key`) once it is in the turn.
+    ...(from.prompt && typeof from.prompt === 'object' ? { prompt: { ...from.prompt } } : {}),
+    // The steps of the current turn that sent a prompt, and where (`send`).
+    ...(from.sends && typeof from.sends === 'object' && Array.isArray(from.sends.list) ? { sends: structuredClone(from.sends) } : {}),
+  }
   const rows = new Map()
   let reset = false
+  // The ACP turn this event belongs to, started anew when the turn changes.
+  const acpAt = (turn, step, time) => {
+    if (state.acp?.turn !== turn) {
+      if (Number.isSafeInteger(state.acp?.turn)) state.earlier = [...(state.earlier ?? []), { ...state.acp, seen: [] }].slice(-ACP_EARLIER)
+      state.acp = acpTurn(state.acp, turn, Number.isSafeInteger(step) ? step : 0, time)
+    }
+    return state.acp
+  }
+  // A record acp-dsh wrote after the turn that sent its prompt ended (a Stop it settled after, a
+  // mirror DSH never continued) belongs to that turn: its prompt joins it, and the turn's rows
+  // are written again, never a row of the turn it landed in.
+  // A turn too far back to be kept (more than ACP_EARLIER ACP turns) is still that turn's: `null`,
+  // and the record is a part row of its own there (its tokens, no attempt), never the current turn's.
+  const lateTurn = (data) => {
+    if (!Number.isSafeInteger(data.turn) || data.turn === state.turn) return undefined
+    if (state.acp?.turn === data.turn) return state.acp
+    const kept = (state.earlier ?? []).find(acp => acp.turn === data.turn)
+    if (kept !== undefined) return kept
+    return Number.isSafeInteger(state.turn) && data.turn < state.turn ? null : undefined
+  }
+  // A prompt is sent by a turn's first step, the first step after a prompt ended, or a retry.
+  // Every step the current turn started, at its position (its `step/start`, or a retry's start
+  // that sent a prompt): a record names the step that sent its prompt, and takes that place, even
+  // after later steps, a mirror or the end of its turn (the turn's ACP state keeps them then). A
+  // step the fold took for a mirror's continuation may have sent a prompt of its own (a message
+  // the person added), so every step is kept, not only those the fold saw send.
+  // The list keeps the latest ACP_SEEN steps (a long run of mirrored tools has a step each); the
+  // turn's first step and the newest step pushed out (`evicted`) bound the rest, so a record that
+  // names a step pushed out still takes a place before every step kept.
+  const note = (seq) => {
+    if (state.sends === undefined || state.sends.turn !== state.turn) state.sends = { turn: state.turn, first: state.step, list: [] }
+    const list = [...state.sends.list, { step: state.step, seq }]
+    if (list.length > ACP_SEEN) state.sends.evicted = list.at(-ACP_SEEN - 1)
+    state.sends.list = list.slice(-ACP_SEEN)
+  }
+  // The turn's ACP state also keeps its latest send, for a record that names no step.
+  const send = (seq) => {
+    state.prompt = { open: false, step: state.step, seq, provider: state.provider, model: state.model }
+    note(seq)
+    if (state.acp?.turn === state.turn) state.acp.sent = { step: state.step, seq }
+  }
+  const seqOf = event => (Number.isSafeInteger(event?.seq) ? event.seq : null)
+  const sendsOf = acp => (acp.turn === state.sends?.turn ? state.sends : acp.sends && Array.isArray(acp.sends.list) ? acp.sends : { list: [] })
+  // The step a record names (one its turn started, never one it did not), else undefined. A step
+  // pushed out of the list takes the newest pushed-out step's place: no later than its own row's
+  // neighbours that are kept, and before every step kept.
+  const namedSend = (acp, data) => {
+    if (!Number.isSafeInteger(data.step)) return undefined
+    const sends = sendsOf(acp)
+    const kept = sends.list.findLast(sent => sent.step === data.step)
+    if (kept !== undefined) return kept
+    const { evicted, first } = sends
+    if (evicted === undefined || !Number.isSafeInteger(first) || data.step < first || data.step > evicted.step) return undefined
+    return { step: data.step, seq: evicted.seq }
+  }
+  // The turn's current prompt, put in the turn (a row of its own) by its record: the one that was
+  // sent and not yet in the turn, else one with the latest request's provider and model.
+  const promptIn = (acp, time) => {
+    const current = state.prompt
+    if (current?.key !== undefined && current.turn === acp.turn) return acp.prompts.find(prompt => prompt.key === current.key)
+    const sent = current?.open === false && current.key === undefined ? current : { open: false, step: state.step, provider: state.provider, model: state.model }
+    acp.count += 1
+    // A step with no request header of its own names its prompt by the turn's ACP agent.
+    const named = sent.provider !== '' ? sent : acp
+    const step = Number.isSafeInteger(sent.step) ? sent.step : Number.isSafeInteger(state.step) ? state.step : acp.step
+    const seq = Number.isSafeInteger(sent.seq) ? sent.seq : null
+    const prompt = { key: `p${acp.count}`, id: null, step, seq, provider: named.provider, model: named.model, time, tokens: null }
+    acp.sent = { step, seq }
+    acp.prompts.push(prompt)
+    state.prompt = { ...sent, key: prompt.key, turn: acp.turn }
+    return prompt
+  }
   for (const event of events) {
     const data = event?.data ?? {}
+    const time = Number.isFinite(event?.time) ? event.time : 0
     switch (event?.type) {
+      case 'turn/start':
+      case 'step/start': {
+        const before = state.turn
+        if (Number.isSafeInteger(data.turn)) Object.assign(state, { turn: data.turn, step: Number.isSafeInteger(data.step) ? data.step : null })
+        // A turn that ended keeps the steps that sent its prompts, for a record that comes late.
+        if (state.turn !== before && Number.isSafeInteger(before) && state.sends?.turn === before && state.acp?.turn === before) state.acp.sends = { ...state.sends }
+        // A turn's first step sends its prompt, and so does the first step after a prompt ended;
+        // a step after a mirrored tool goes on with the prompt already sent.
+        if (event.type === 'turn/start' || state.turn !== before) state.prompt = { open: true }
+        if (event.type === 'step/start' && (state.prompt === undefined || state.prompt.open)) send(seqOf(event))
+        else if (event.type === 'step/start' && Number.isSafeInteger(state.step)) note(seqOf(event))
+        break
+      }
+      case ACP_USAGE_RECORD: {
+        if (event.ignorable !== true) break
+        const late = lateTurn(data)
+        if (late === null) {
+          const id = `${data.runId}#${data.ordinal}`
+          if ((state.acp?.seen ?? []).includes(id)) break
+          if (state.acp) state.acp.seen = [...state.acp.seen, id].slice(-ACP_SEEN)
+          const nulls = Object.fromEntries(ACP_TOKENS.map(([field]) => [field, null]))
+          const key = `${data.turn}:acp:${id}`
+          rows.set(key, {
+            // No request position: it is no turn's latest request, only its counts.
+            usageReported: true, turn: data.turn, step: null, retryOrdinal: 0, sourceSeq: null, outcome: null, cacheSemantics: null,
+            key, promptId: id, provider: typeof data.provider === 'string' && data.provider !== '' ? data.provider : state.provider,
+            model: typeof data.model === 'string' && data.model !== '' ? data.model : state.model, time,
+            provenance: ACP_PART_PROVENANCE, ...(recordTokens(data) ?? nulls),
+          })
+          break
+        }
+        if (late !== undefined) {
+          const id = `${data.runId}#${data.ordinal}`
+          if (late.prompts.some(prompt => prompt.id === id) || (state.acp?.seen ?? []).includes(id)) break
+          if (state.acp) state.acp.seen = [...state.acp.seen, id].slice(-ACP_SEEN)
+          const provider = typeof data.provider === 'string' && data.provider !== '' ? data.provider : late.provider
+          late.count += 1
+          // Sent by the step its record names (acp-dsh writes it), else the turn's latest sending step.
+          const named = namedSend(late, data) ?? late.sent
+          const step = named?.step
+          const seq = Number.isSafeInteger(named?.seq) ? named.seq : null
+          late.prompts.push({ key: `p${late.count}`, id, step, seq, provider, model: typeof data.model === 'string' && data.model !== '' ? data.model : late.model, time, tokens: recordTokens(data) })
+          for (const row of acpRows(late)) rows.set(row.key, row)
+          break
+        }
+        const turn = state.turn ?? state.acp?.turn
+        if (!Number.isSafeInteger(turn)) break
+        const acp = acpAt(turn, turn === state.turn ? state.step : undefined, time)
+        const provider = typeof data.provider === 'string' && data.provider !== '' ? data.provider : state.provider
+        if (acp.provider === '') Object.assign(acp, { provider, model: state.model })
+        acp.seq = event.seq ?? acp.seq
+        // A record read again (a replay, a reconnect, a page read twice) is the same prompt.
+        const id = `${data.runId}#${data.ordinal}`
+        if (acp.seen.includes(id) || acp.prompts.some(prompt => prompt.id === id)) break
+        acp.seen = [...acp.seen, id].slice(-ACP_SEEN)
+        // The record is the current prompt's; a second record in one step is another prompt's.
+        let prompt = promptIn(acp, time)
+        if (prompt.id !== null) {
+          state.prompt = { open: true }
+          prompt = promptIn(acp, time)
+        }
+        // The model the prompt ran on, as acp-dsh records it; for a record from before it did,
+        // the one the request of the step that sent the prompt named.
+        const model = typeof data.model === 'string' && data.model !== '' ? data.model : prompt.provider === provider ? prompt.model : state.model
+        Object.assign(prompt, { id, provider, model, time, tokens: recordTokens(data) })
+        // The step its record names sent it, whatever step the turn is on now (a mirror, a native step).
+        const named = namedSend(acp, data)
+        if (named !== undefined) Object.assign(prompt, { step: named.step, seq: Number.isSafeInteger(named.seq) ? named.seq : null })
+        state.prompt = { open: true }
+        for (const row of acpRows(acp)) rows.set(row.key, row)
+        break
+      }
       case 'request/header': {
         const config = data.header?.config
         if (config?.provider && config?.model) Object.assign(state, { provider: config.provider, model: config.model })
+        if (state.prompt?.open === false && state.prompt.key === undefined && state.prompt.step === state.step) Object.assign(state.prompt, { provider: state.provider, model: state.model })
         break
       }
       case 'request/context':
         if (data.provider && data.model) Object.assign(state, { provider: data.provider, model: data.model })
+        if (state.prompt?.open === false && state.prompt.key === undefined && state.prompt.step === state.step) Object.assign(state.prompt, { provider: state.provider, model: state.model })
         break
       case 'llm/retry-started':
         state.retry = state.retry?.turn === data.turn && state.retry.step === data.step
           ? { ...state.retry, count: state.retry.count + 1 }
           : { turn: data.turn, step: data.step, count: 1 }
+        // A retry after its prompt ended sends a new one, from the same step.
+        if (state.prompt?.open) send(seqOf(event))
         break
       case 'session/end-seed':
         if (data.inherited === true) {
           rows.clear()
           reset = true
+          // The parent's turn is not the fork's; its counted prompts stay counted. The fork's next
+          // step sends a prompt of its own, on that step's model.
+          if (state.acp) state.acp = acpTurn(state.acp, null, 0, 0)
+          state.earlier = []
+          state.sends = undefined
+          state.prompt = { open: true }
         }
         break
       case 'assistant/message':
       case 'assistant/attempt': {
-        const usage = (event.type === 'assistant/message' ? data.usage : undefined) ?? usageChunk(data.stream)
         if (!Number.isSafeInteger(data.turn) || !Number.isSafeInteger(data.step)) break
+        const provider = data.message?.source?.provider ?? state.provider
+        if (isAcp(provider)) {
+          const acp = acpAt(data.turn, data.step, time)
+          Object.assign(acp, { provider, model: data.message?.source?.model ?? state.model, seq: event.seq ?? acp.seq })
+          if (event.type === 'assistant/message') acp.outcome = data.interrupted ? 'interrupted' : 'message'
+          else acp.outcome ??= 'attempt'
+          // A settlement is no sign a prompt reached the agent (a step can stop, or fail, before
+          // one is sent): only the prompt's own record puts it in the turn. acp-dsh writes one for
+          // each prompt the agent got, with no counts when it reported none.
+          // A step that ends with no mirrored tool call ends its prompt, record or not: the next
+          // step (or a retry) sends a new one.
+          if (!(data.message?.content ?? []).some(block => block?.type === 'tool-call')) state.prompt = { open: true }
+          for (const row of acpRows(acp)) rows.set(row.key, row)
+          break
+        }
+        // A step DSH ran itself (not an ACP agent) sent no ACP prompt: the next ACP step sends one.
+        if (state.prompt !== undefined) state.prompt = { open: true }
+        const usage = (event.type === 'assistant/message' ? data.usage : undefined) ?? usageChunk(data.stream)
         const attempt = state.retry?.turn === data.turn && state.retry.step === data.step ? state.retry.count : 0
         const key = `${data.turn}:${data.step}:${attempt}`
         rows.set(key, replaceSample(rows.get(key), {
@@ -115,17 +373,23 @@ export function foldCalls(events, from = {}) {
   return { rows: [...rows.values()], state, reset }
 }
 
-// One aggregate per Session, model, use, and quarter hour.
+// One aggregate per Session, model, use, and quarter hour. A call with no token count is
+// left out, except an ACP turn's: it counts as a call whose tokens are not reported.
 function addTo(groups, row) {
   const slot = Math.floor(row.time / SLOT_MS)
   const id = `${row.session}\n${row.provider}\n${row.model}\n${row.kind}\n${slot}`
-  const group = groups.get(id) ?? { session: row.session, provider: row.provider, model: row.model, kind: row.kind, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
-  if ([row.input, row.output, row.cacheRead, row.cacheWrite].every(value => value === null)) return
+  const group = groups.get(id) ?? { session: row.session, provider: row.provider, model: row.model, kind: row.kind, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0, unreported: 0, parts: 0 }
+  const unreported = [row.input, row.output, row.cacheRead, row.cacheWrite].every(value => value === null)
+  const part = row.provenance === ACP_PART_PROVENANCE
+  if (unreported && row.provenance !== ACP_PROVENANCE && !part) return
+  if (unreported) group.unreported += part ? 1 : row.calls ?? 1
+  if (part) group.parts += 1
   group.input += count(row.input)
   group.cacheRead += count(row.cacheRead)
   group.cacheWrite += count(row.cacheWrite)
   group.output += count(row.output)
-  group.calls += row.calls ?? 1
+  // A part row is a prompt of a turn whose one attempt is on another row.
+  group.calls += part ? 0 : row.calls ?? 1
   groups.set(id, group)
 }
 
@@ -142,10 +406,12 @@ function memoryLedger() {
   return {
     durable: false,
     mark: session => marks.get(session),
+    // One process holds this ledger, so the mark it read is always the one it replaces.
     commit(session, { rows, reset, mark }) {
       if (reset) for (const [key, row] of calls) if (row.session === session && !row.live) calls.delete(key)
       for (const row of rows) calls.set(row.key, replaceSample(calls.get(row.key), row))
       marks.set(session, mark)
+      return true
     },
     add: row => calls.set(row.key, { ...replaceSample(calls.get(row.key), row), live: true }),
     owners: () => new Map(owners),
@@ -183,7 +449,7 @@ function sqliteStats(db, options) {
     ORDER BY d.source_seq DESC LIMIT 1`)
   const strictSum = field => `CASE WHEN COUNT(${field}) = COUNT(*) AND TOTAL(${field}) <= 9007199254740991 THEN CAST(TOTAL(${field}) AS INTEGER) ELSE NULL END`
   const aggregates = `${['input', 'output', 'cacheRead', 'cacheWrite'].map(field => `${strictSum(field)} AS ${field}`).join(', ')},
-    COUNT(*) AS attempts, CASE WHEN COUNT(NULLIF(requestId, '')) = COUNT(*) THEN COUNT(DISTINCT requestId) ELSE NULL END AS calls,
+    COALESCE(SUM(provenance IS NOT '${ACP_PART_PROVENANCE}'), 0) AS attempts, CASE WHEN COUNT(NULLIF(requestId, '')) = COUNT(*) THEN COUNT(DISTINCT requestId) ELSE NULL END AS calls,
     CASE WHEN COUNT(retryOrdinal) = COUNT(*) THEN COALESCE(SUM(retryOrdinal > 0), 0) ELSE NULL END AS retries,
     CASE WHEN COUNT(cacheSemantics) = COUNT(*) AND COUNT(DISTINCT cacheSemantics) = 1 THEN MIN(cacheSemantics) ELSE NULL END AS semantics,
     ${strictSum('prompt')} AS prompt`
@@ -194,7 +460,7 @@ function sqliteStats(db, options) {
     samples AS NOT MATERIALIZED (
       SELECT c.provider, CASE WHEN c.kind = 'turn' THEN COALESCE(k.kind, 'chat') ELSE c.kind END AS kind,
       d.request_id AS requestId, d.retry_ordinal AS retryOrdinal, d.cache_semantics AS cacheSemantics, d.total_tokens AS totalTokens,
-      ${known('input', 'input')} AS input, ${known('output', 'output')} AS output,
+      d.provenance AS provenance, ${known('input', 'input')} AS input, ${known('output', 'output')} AS output,
       ${known('cache_read', 'cache_read')} AS cacheRead, ${known('cache_write', 'cache_write')} AS cacheWrite
       FROM calls c LEFT JOIN usage_details d ON c.key = d.key LEFT JOIN kinds k ON k.session = c.session
       WHERE c.session IN (SELECT value FROM json_each(:sessions)) AND c.key NOT IN (SELECT key FROM pending) ${filter}
@@ -202,7 +468,7 @@ function sqliteStats(db, options) {
       SELECT CASE WHEN p.usageReported = 0 AND d.key IS NOT NULL THEN c.provider ELSE p.provider END,
       CASE WHEN p.kind = 'turn' THEN COALESCE(k.kind, 'chat') ELSE p.kind END,
       p.requestId, p.retryOrdinal, ${pendingValue('cacheSemantics', 'cache_semantics')}, ${pendingValue('totalTokens', 'total_tokens')},
-      ${pendingValue('input', 'input')}, ${pendingValue('output', 'output')}, ${pendingValue('cacheRead', 'cache_read')}, ${pendingValue('cacheWrite', 'cache_write')}
+      NULL, ${pendingValue('input', 'input')}, ${pendingValue('output', 'output')}, ${pendingValue('cacheRead', 'cache_read')}, ${pendingValue('cacheWrite', 'cache_write')}
       FROM pending p LEFT JOIN usage_details d ON d.key = p.key LEFT JOIN calls c ON c.key = p.key LEFT JOIN kinds k ON k.session = p.session
       WHERE p.session IN (SELECT value FROM json_each(:sessions)) ${filter.replaceAll('c.session', 'p.session').replaceAll('d.session_id', 'p.session').replaceAll('d.request_id', 'p.requestId').replaceAll('d.turn_id', 'p.turnId')}
     ), normalized AS NOT MATERIALIZED (
@@ -278,6 +544,13 @@ function sqliteLedger(DatabaseSync, path) {
     const putKind = db.prepare('INSERT OR REPLACE INTO kinds (session, kind) VALUES (?, ?)')
     const putDetail = db.prepare('INSERT OR REPLACE INTO usage_details (key, session_id, request_id, turn_id, attempt_id, turn, step, retry_ordinal, source_seq, input, output, cache_read, cache_write, total_tokens, provenance, cache_semantics, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const dropDetails = db.prepare('DELETE FROM usage_details WHERE key IN (SELECT key FROM calls WHERE session = ? AND live = 0)')
+    // As addTo: a call with no token count is left out unless it is an ACP turn or prompt, counted as unreported.
+    const groupsOf = db.prepare(`SELECT c.session, c.provider, c.model, c.kind, c.time / ${SLOT_MS} AS slot, SUM(c.input) AS input, SUM(c.cache_read) AS cacheRead, SUM(c.cache_write) AS cacheWrite, SUM(c.output) AS output, COALESCE(SUM(d.provenance IS NOT ?1), 0) AS calls,
+      SUM(d.key IS NOT NULL AND d.input IS NULL AND d.output IS NULL AND d.cache_read IS NULL AND d.cache_write IS NULL) AS unreported,
+      COALESCE(SUM(d.provenance IS ?1), 0) AS parts
+      FROM calls c LEFT JOIN usage_details d ON c.key = d.key
+      WHERE d.key IS NULL OR d.input IS NOT NULL OR d.output IS NOT NULL OR d.cache_read IS NOT NULL OR d.cache_write IS NOT NULL OR d.provenance = ?2 OR d.provenance = ?1
+      GROUP BY c.session, c.provider, c.model, c.kind, slot`)
     const previousSample = db.prepare('SELECT d.input, d.output, d.cache_read AS cacheRead, d.cache_write AS cacheWrite, d.total_tokens AS totalTokens, d.provenance, d.cache_semantics AS cacheSemantics, c.provider, c.model FROM usage_details d JOIN calls c ON c.key = d.key WHERE d.key = ?')
     const insert = (row, live) => {
       if (row.usageReported === false) row = replaceSample(previousSample.get(row.key), row)
@@ -290,9 +563,20 @@ function sqliteLedger(DatabaseSync, path) {
         const row = getMark.get(session)
         return row === undefined ? undefined : { through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null }
       },
-      commit(session, { rows, reset, mark }) {
-        db.exec('BEGIN')
+      // Another host on this file (a desktop beside a web host, or an older version through an
+      // upgrade) may commit while a scan reads pages: the write lock is taken first, and the
+      // commit applies only when the mark is still the one the scan read (`expected`, from
+      // mark()); otherwise nothing is written and false says so, and the next scan starts over.
+      commit(session, { rows, reset, mark, expected }) {
+        db.exec('BEGIN IMMEDIATE')
         try {
+          const current = getMark.get(session)
+          const same = current === undefined ? expected === undefined
+            : expected !== undefined && current.through === expected.through && current.fold === JSON.stringify(expected.fold)
+          if (!same) {
+            db.exec('ROLLBACK')
+            return false
+          }
           if (reset) {
             dropDetails.run(session)
             dropLogged.run(session)
@@ -300,6 +584,7 @@ function sqliteLedger(DatabaseSync, path) {
           for (const row of rows) insert(row, false)
           setMark.run(session, mark.through, JSON.stringify(mark.fold), mark.sealed ? 1 : 0, mark.listed ?? null)
           db.exec('COMMIT')
+          return true
         } catch (error) {
           db.exec('ROLLBACK')
           throw error
@@ -331,7 +616,7 @@ function sqliteLedger(DatabaseSync, path) {
         }
       },
       stats: options => sqliteStats(db, options),
-      groups: () => db.prepare(`SELECT c.session, c.provider, c.model, c.kind, c.time / ${SLOT_MS} AS slot, SUM(c.input) AS input, SUM(c.cache_read) AS cacheRead, SUM(c.cache_write) AS cacheWrite, SUM(c.output) AS output, COUNT(*) AS calls FROM calls c LEFT JOIN usage_details d ON c.key = d.key WHERE d.key IS NULL OR d.input IS NOT NULL OR d.output IS NOT NULL OR d.cache_read IS NOT NULL OR d.cache_write IS NOT NULL GROUP BY c.session, c.provider, c.model, c.kind, slot`).all().map(row => ({ ...row, slot: Number(row.slot) })),
+      groups: () => groupsOf.all(ACP_PART_PROVENANCE, ACP_PROVENANCE).map(row => ({ ...row, slot: Number(row.slot) })),
       close: () => db.close(),
     }
   } catch (error) {
@@ -493,7 +778,11 @@ export function install(rt) {
 
   async function scanSession(ledger, address, asOfSeq, seal, signal) {
     const sessionId = address.kind === 'session' ? address.sessionId : address.childSessionId
-    const mark = ledger.mark(sessionId)
+    // Each mark names the ledger version whose fold wrote it. A host of an older version still
+    // open on this file (a desktop beside a web host, through an upgrade) moves marks this fold
+    // cannot resume from: its Session is read again from its start, and its rows rebuilt.
+    const stored = ledger.mark(sessionId)
+    const mark = stored?.fold?.ledger === LEDGER_VERSION ? stored : undefined
     // A seal stands only while the listing shows the watermark it was sealed at, so a
     // cold Session whose log grew since is read again.
     if (mark?.sealed && seal !== undefined && mark.listed === seal.listed) return true
@@ -507,7 +796,8 @@ export function install(rt) {
     if (!Number.isSafeInteger(through) || through < from) return false
     if (through === from) {
       // Nothing new to read: a warm Session's seal is cleared, and a cold one is sealed again at its watermark.
-      if (mark !== undefined && (seal !== undefined || mark.sealed)) ledger.commit(sessionId, { rows: [], reset: false, mark: { ...mark, ...sealFields(seal) } })
+      // A refused write (another host moved the mark meanwhile) leaves the Session unresolved.
+      if (mark !== undefined && (seal !== undefined || mark.sealed)) return ledger.commit(sessionId, { rows: [], reset: false, mark: { ...mark, ...sealFields(seal) }, expected: stored })
       return true
     }
     const events = []
@@ -534,17 +824,21 @@ export function install(rt) {
     events.reverse()
     if (events.length !== through - from || events.some((event, index) => event.seq !== from + index + 1)) throw new Error(`the history of ${sessionId} came back with a gap`)
     const fold = foldCalls(events, mark?.fold)
-    ledger.commit(sessionId, {
+    // A log read from its start rebuilds every logged row, so the rows an earlier fold kept
+    // (an ACP turn's steps, before #2229) go in the same commit. Live rows always stay.
+    // False when another host moved the mark meanwhile: the next scan reads from that mark.
+    return ledger.commit(sessionId, {
       rows: fold.rows.map(row => ({
         ...row, key: `${sessionId}#${row.key}`, session: sessionId, kind: 'turn',
         requestId: identity('request', sessionId, row.turn, row.step),
         turnId: identity('turn', sessionId, row.turn),
-        attemptId: identity('attempt', sessionId, row.turn, row.step, row.retryOrdinal),
+        // A part row is one more model's share of the turn's attempt, never an attempt of its own.
+        attemptId: identity('attempt', sessionId, row.turn, row.step, row.retryOrdinal, ...(row.provenance === ACP_PART_PROVENANCE ? [row.promptId] : [])),
       })),
-      reset: fold.reset,
-      mark: { through, fold: fold.state, ...sealFields(seal) },
+      reset: fold.reset || from === -1,
+      mark: { through, fold: { ...fold.state, ledger: LEDGER_VERSION }, ...sealFields(seal) },
+      expected: stored,
     })
-    return true
   }
 
   // Catches every known Session up to its log. A part that ended a while ago is
@@ -713,19 +1007,24 @@ export function install(rt) {
       const kind = group.kind === 'turn' ? (groupSessions.has(group.session) || storedKinds.get(group.session) === 'group' ? 'group' : 'chat') : group.kind
       const row = [hourOf(group.slot * SLOT_MS), ownerOf(group.session), modelOf(group.provider, group.model), kindOf(kind)]
       const id = row.join('\n')
-      const bucket = buckets.get(id) ?? [...row, 0, 0, 0, 0, 0]
+      const bucket = buckets.get(id) ?? [...row, 0, 0, 0, 0, 0, 0, 0]
       bucket[4] += group.input
       bucket[5] += group.cacheRead
       bucket[6] += group.cacheWrite
       bucket[7] += group.output
       bucket[8] += group.calls
+      bucket[9] += group.unreported ?? 0
+      bucket[10] += group.parts ?? 0
       buckets.set(id, bucket)
     }
     return {
       owners,
       models,
       kinds,
-      // [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls]
+      // [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls, unreported, parts]:
+      // `unreported` is how many of the ACP prompts (or turns with none counted) have no token
+      // count (an agent's that is not per prompt); their tokens are in no other column. `parts` is
+      // how many ACP prompts are counted without an attempt (a turn's earlier prompts).
       rows: [...buckets.values()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
       now: hourOf(Date.now()),
       scanning: scanning !== undefined,

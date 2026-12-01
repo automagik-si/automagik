@@ -1,6 +1,6 @@
 {
   "name": "@automagik/vault-bitwarden-dsh",
-  "version": "3.178.36",
+  "version": "3.178.37",
   "description": "Connect a Bitwarden account and import selected vault fields.",
   "license": "Apache-2.0",
   "type": "module",
