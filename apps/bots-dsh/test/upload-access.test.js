@@ -318,6 +318,7 @@ test('2133 Test 1 and P3 Linux reviewer receives a picture from the held parent'
   await writeFile(join(f.root, 'sub', 'visual.png'), f.data)
   f.markPassed()
   const seen = await observeResultRead(t, f, { portable: false })
+  assert.ifError(seen.error)
   assert.match(seen.receipt, /with 1 picture/)
   assert.match(seen.opened.at(-1), /^\/proc\/self\/fd\/\d+\/visual\.png$/)
   assert.equal(seen.reads, 1)
@@ -325,6 +326,50 @@ test('2133 Test 1 and P3 Linux reviewer receives a picture from the held parent'
   const ref = f.rows('b')[0].content.find(block => block.type === 'image').attachment
   assert.deepEqual(f.bytes.get(ref.attachmentId), f.data)
 })
+
+// #2271: a sibling created next to a folder above the result root changes only that
+// folder's ctime. The read keeps going there, but a new entry in the root or in a
+// folder below it still refuses the read.
+for (const [label, where] of [['a folder above the result root', 'ancestor'],
+  ['the result root', 'root'], ['a folder below the result root', 'below']]) {
+  test(`2271 Linux reader with a new entry in ${label} during the read`, { skip: process.platform !== 'linux' }, async t => {
+    const f = await resultFixture(t)
+    await mkdir(join(f.root, 'sub'))
+    await writeFile(join(f.root, 'sub', 'visual.png'), f.data)
+    f.markPassed()
+    const target = { ancestor: f.folder, root: f.root, below: join(f.root, 'sub') }[where]
+    const stat = fs.lstatSync
+    let touched = 0
+    const mock = t.mock.method(fs, 'lstatSync', (path, ...args) => {
+      const sample = stat(path, ...args)
+      if (touched === 0 && typeof path === 'string' && path.startsWith('/proc/self/fd/')
+        && basename(path) === basename(target) && new Error().stack.includes('at readResultFile ')) {
+        // Create entries between the reader's lstat and its open until the ctime moves.
+        do fs.mkdirSync(join(target, `sibling-${touched++}`))
+        while (stat(target, { bigint: true }).ctimeNs === sample.ctimeNs)
+      }
+      return sample
+    })
+    syncBuiltinESMExports()
+    let seen
+    try { seen = await observeResultRead(t, f, { portable: false }) } finally {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    }
+    assert.ok(touched > 0)
+    if (where === 'ancestor') {
+      assert.ifError(seen.error)
+      assert.match(seen.receipt, /with 1 picture/)
+      assert.equal(seen.reads, 1)
+      assert.equal(f.saves.length, 1)
+    } else {
+      assert.match(seen.error?.message ?? seen.receipt?.text ?? '', /changed while it was read/)
+      assert.equal(seen.reads, 0)
+      assert.equal(f.saves.length, 0)
+      assert.equal(f.rows('b').length, 0)
+    }
+  })
+}
 
 test('2133 P3 a portable result root can be reached through an ancestor alias', async t => {
   const f = await resultFixture(t)
