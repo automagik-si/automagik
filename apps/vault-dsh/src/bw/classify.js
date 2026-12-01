@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
 
-export const supportedVersion = version => /^2026\.10\.[1-9]\d*$/.test(version)
+import { supportsBw as supportedVersion } from '@automagik/vault-dsh/clis/versions'
+export { supportedVersion }
 
 const networkFailure = /^Syncing failed: FetchError: request to https?:\/\/[^\s]+ failed, reason: (.+)$/
 const dnsFailure = /^getaddrinfo (?:ENOTFOUND|EAI_AGAIN|EAI_FAIL) [A-Za-z\d_.-]+$/

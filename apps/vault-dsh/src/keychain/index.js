@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import { isFile, resolveExecutable, runSensitive } from '../bw/run.js'
+import { isFile, resolveExecutable, runSensitive } from '../run.js'
 import { resolvePowerShell, WINDOWS_BLOB_BYTES, windowsCommand } from './windows.js'
 
 const prefix = 'automagik-vault:v1:'

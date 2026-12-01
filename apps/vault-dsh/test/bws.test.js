@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { test } from 'node:test'
-import { checkSetToken, createBitwardenSecrets } from '../src/bws/adapter.js'
+import { createBitwardenSecrets } from '../src/bws/adapter.js'
 import { classify } from '../src/bws/classify.js'
-import { normalizeServer, runBws } from '../src/bws/run.js'
+import { runBws } from '../src/bws/run.js'
+import { checkSetToken, normalizeServer } from '../src/secrets-manager-token.js'
 import { createKeychain, keychainIdentity } from '../src/keychain/index.js'
 import { bwsReports } from './fixtures/bws-reports.mjs'
 import { completed, digest, fakeSpawn, fakeToken, memoryKeychain } from './fixtures/bws.mjs'
@@ -471,6 +472,22 @@ test('the shared runner caps a project secret list before the adapter projects i
   assert.equal((await adapter.listItems(ref)).ok, true)
   assert.deepEqual(await adapter.listItems({ ...ref, project: project.id }), unavailable)
   assert.deepEqual(readdirSync(home), [])
+})
+
+test('a managed connection identity is bws:<origin>#<organisation>#<token id>', async t => {
+  const token = '0.6F1A2B3C-0000-4000-8000-00000000A001.fixture-secret:AAECAwQFBgcICQoLDA0ODw=='
+  const organizationId = '0A1B2C3D-4E5F-4A6B-8C7D-8E9FA0B1C2D3'
+  const h = fixture(t, { run: args => args[0] === 'project' ? json([{ ...h.project, organizationId }]) : undefined })
+  const adapter = h.start({ managed: true })
+  t.after(() => adapter.prepareQuit())
+  for (const [server, identity] of [
+    ['us', 'bws:https://api.bitwarden.com#0a1b2c3d-4e5f-4a6b-8c7d-8e9fa0b1c2d3#caa6408bfc259b90'],
+    ['eu', 'bws:https://api.bitwarden.eu#0a1b2c3d-4e5f-4a6b-8c7d-8e9fa0b1c2d3#caa6408bfc259b90'],
+    ['https://sm.example.test/base', 'bws:https://sm.example.test#0a1b2c3d-4e5f-4a6b-8c7d-8e9fa0b1c2d3#caa6408bfc259b90'],
+  ]) {
+    assert.deepEqual(await adapter.setToken({ token, connection: 'Fixture', server }), { ok: true, identity })
+    assert.equal(adapter.identity, identity)
+  }
 })
 
 const memoryCommands = async args => args[0] === '--version' ? completed(0, 'bws 2.1.0\n')

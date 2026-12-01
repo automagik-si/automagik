@@ -1,5 +1,5 @@
 import { win32 } from 'node:path'
-import { runChild, windowsPath } from '../bw/run.js'
+import { runChild, windowsPath } from '../run.js'
 
 function resolvePass({ platform, env, exists }) {
   if (platform !== 'win32') return { file: 'pass-cli', prefix: [] }

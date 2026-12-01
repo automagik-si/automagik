@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { createVault } from '../src/bw/adapter.js'
 import { createBitwardenRunner, loginOutcome, plainText, readDemand } from '../src/bw/connect.js'
-import { startBw } from '../src/bw/run.js'
+import { startBw } from '../src/run.js'
 
 const credentials = { email: 'fixture@example.invalid', password: 'synthetic fixture password' }
 const session = Buffer.alloc(32, 73).toString('base64')

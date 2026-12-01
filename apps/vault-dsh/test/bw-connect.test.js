@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createVault } from '../src/bw/adapter.js'
-import { createBitwardenRunner, sweepBitwardenScratch } from '../src/bw/connect.js'
+import { createBitwardenRunner } from '../src/bw/connect.js'
 
 const digest = value => createHash('sha256').update(value).digest('hex')
 const unauthenticatedStatus = '{"success":true,"data":{"object":"template","template":{"serverUrl":null,"lastSync":null,"status":"unauthenticated"}}}'
@@ -206,20 +206,31 @@ test('a replaced managed CLI file gets no session before it is verified again', 
   assert.deepEqual(launches.filter(launch => launch.session !== undefined), [])
 })
 
-test('startup removes a tracked abandoned command and preserves unrelated folders', async t => {
-  const home = mkdtempSync(join(tmpdir(), 'bw-cleanup-fixture-'))
+test('Bitwarden writes its saved state only inside an owned scratch folder', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'bw-state-fixture-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const scratch = mkdtempSync(join(home, 'automagik-bw-'))
-  const other = mkdtempSync(join(home, 'automagik-bw-'))
-  const proof = randomUUID()
+  const saved = randomBytes(48)
+  const bridge = () => ({
+    checkout: async () => ({ storeId: 'fixture', record: { account: 'bw:fixture', value: { data: saved.toString('base64') } } }),
+    commit: async () => assert.fail('unchanged state should not be committed'),
+  })
+  const folders = []
   const index = join(home, 'bw-scratch')
-  mkdirSync(index, { mode: 0o700 })
-  writeFileSync(join(index, proof), JSON.stringify({ pid: process.pid, folder: scratch }), { mode: 0o600 })
-  writeFileSync(join(scratch, '.automagik-owner'), proof, { mode: 0o600 })
-  writeFileSync(join(scratch, 'data.json'), randomBytes(60), { mode: 0o600 })
-  await sweepBitwardenScratch({ home })
-  assert.equal(existsSync(scratch), false)
-  assert.equal(existsSync(other), true)
+  const run = createBitwardenRunner({
+    home, bridge, systemTemp: home, env: {}, launch: { file: join(home, 'fake-node'), prefix: [], node: true },
+    async run(args, options) {
+      const entries = readdirSync(index)
+      assert.equal(entries.length, 1)
+      assert.equal(JSON.parse(readFileSync(join(index, entries[0]), 'utf8')).folder, options.dataDir)
+      assert.deepEqual(readFileSync(join(options.dataDir, 'data.json')), saved)
+      folders.push(options.dataDir)
+      return { code: 0, stdout: unauthenticatedStatus, stderr: '' }
+    },
+  })
+  assert.deepEqual(await run(['status']), { code: 0, stdout: unauthenticatedStatus, stderr: '' })
+  assert.equal(folders.length, 1)
+  assert.equal(existsSync(folders[0]), false)
+  assert.deepEqual(readdirSync(index), [])
 })
 
 test('a runner created without a launch reports a missing CLI identity', () => {

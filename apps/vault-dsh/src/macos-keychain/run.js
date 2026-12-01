@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { posix } from 'node:path'
-import { runChild, tracing } from '../bw/run.js'
+import { runChild, tracing } from '../run.js'
 import { itemOf, loginKeychain } from './parse.js'
 
 const security = '/usr/bin/security'

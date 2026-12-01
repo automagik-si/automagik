@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -12,6 +12,7 @@ import { initProfile } from '@deepseek-ai/dsh-app-boot'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import { apply } from '../index.js'
 import { STORE_FILE } from '../src/host/secret-store.js'
+import { migrateRenamedRows } from '../../desktop/src/dsh.js'
 import { bwsReports } from '../../vault-dsh/test/fixtures/bws-reports.mjs'
 import { completed, fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
 import { fakeContext } from './fake-ctx.js'
@@ -23,9 +24,13 @@ const bws = '@automagik/vault-bitwarden-secrets-dsh'
 const names = [vault, bitwarden, bws]
 const members = [
   { pkg: vault, row: 'vault-dsh', title: 'Vault' },
-  { pkg: bitwarden, row: 'vault-bitwarden', title: 'Bitwarden' },
-  { pkg: bws, row: 'vault-bitwarden-secrets', title: 'Bitwarden Secrets Manager' },
+  { pkg: bitwarden, row: 'vault-bitwarden-dsh', title: 'Bitwarden' },
+  { pkg: bws, row: 'vault-bitwarden-secrets-dsh', title: 'Bitwarden Secrets Manager' },
 ]
+// The installed entries this build loads, each by its exact path under the profile's node_modules.
+const providerEntries = { bitwarden: [vault, 'src', 'bw', 'provider.js'], 'bitwarden-secrets': [vault, 'src', 'bws', 'provider.js'] }
+const scratchEntry = [vault, 'src', 'scratch.js']
+const installedUrl = (profile, parts) => pathToFileURL(join(profile, 'node_modules', ...parts)).href
 const apps = resolve(import.meta.dirname, '../..')
 const manifestOf = file => JSON.parse(readFileSync(file, 'utf8'))
 const json = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + '\n')
@@ -123,9 +128,11 @@ ${live ? `    - id: hmr
     "process.exit(child.status ?? 1)",
   ].join('\n'))
   const providerLoads = []
+  const scratchLoads = []
   const cliCalls = []
   const serverConfigs = []
   let checkInstall = async () => undefined
+  let holding
   const userId = randomUUID()
   const password = randomBytes(16).toString('hex')
   const sessionToken = randomBytes(32).toString('base64')
@@ -216,6 +223,12 @@ ${live ? `    - id: hmr
         return completed(0, 'bws 2.1.0')
       }
       const file = join(options.dataDir, 'data.json')
+      if (args[0] === '--version' && holding !== undefined) {
+        const { folder, gate } = holding
+        holding = undefined
+        folder.resolve(options.dataDir)
+        await gate.promise
+      }
       if (args[0] === '--version') return completed(0, '2026.10.1')
       // The base checkout opens its old password-and-code form on this refusal.
       if (args[0] === 'login') return completed(1, '', 'Code is required.')
@@ -239,14 +252,15 @@ ${live ? `    - id: hmr
     },
   }
   globalThis[fixtureHook] = supplied
-  const packedCore = pathToFileURL(join(packages, vault) + '/').href
+  const packagesUrl = pathToFileURL(packages).href + '/'
+  const coreEntry = installedUrl(profile, [vault, 'index.js'])
+  const providerUrls = Object.values(providerEntries).map(parts => installedUrl(profile, parts))
   hook = registerHooks({
     load(url, context, next) {
       const result = next(url, context)
-      if (!url.startsWith(packedCore) || ![
-        packedCore + 'index.js', packedCore + 'providers/bitwarden.js', packedCore + 'providers/bitwarden-secrets.js',
-      ].includes(url)) return result
-      if (url.includes('/providers/')) providerLoads.push(url)
+      if (url.startsWith(packagesUrl) && url.split(/[?#]/, 1)[0].endsWith('/src/scratch.js')) scratchLoads.push(url)
+      if (url !== coreEntry && !providerUrls.includes(url)) return result
+      if (providerUrls.includes(url)) providerLoads.push(url)
       // Pass the same optional I/O parameters used by provider-plugins-e2e.
       // Loader, carriers, provider registration and Vault stay the shipped code.
       const source = Buffer.from(result.source).toString('utf8')
@@ -268,13 +282,19 @@ ${live ? `    - id: hmr
   }
   await boot()
   return {
-    root, profile, requests, downloads, providerLoads, cliCalls, serverConfigs, password, items, bwsKeys,
+    root, profile, appHome, requests, downloads, providerLoads, scratchLoads, cliCalls, serverConfigs, password, items, bwsKeys,
     packageCalls: () => existsSync(packageLog) ? readFileSync(packageLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
     selection: () => manifestOf(packageFile).dsh.profile.bundles,
     service: () => ctx.get('secretSources'),
     rows: () => [...ctx.loader.entries()].map(entry => entry.options.id),
+    entry: id => [...ctx.loader.entries()].find(entry => entry.options.id === id),
     bindVault: attach => ctx.inject(['secretSources'], attach),
     interceptCli: check => { checkInstall = check },
+    holdNextBitwardenVersionProbe() {
+      const hold = { folder: Promise.withResolvers(), gate: Promise.withResolvers() }
+      holding = hold
+      return { folder: hold.folder.promise, release: () => hold.gate.resolve() }
+    },
     rawSet: (pkg, on) => manager.setBundleEnabled(pkg, on),
     bundles: () => manager.listBundles(),
     async set(pkg, on) {
@@ -292,19 +312,21 @@ ${live ? `    - id: hmr
       assert.equal(result.bundle, pkg, JSON.stringify(result))
       assert.equal(result.application, 'applied', JSON.stringify(result))
     },
-    async restart() { await ctx.fiber.dispose(); await boot() },
+    async restart(between) { await ctx.fiber.dispose(); await between?.(); await boot() },
     receipt: id => statSync(join(appHome, id, '.installed')).mtimeMs,
   }
 }
 
 const provides = (h, name) => h.service()?.providers.includes(name) === true
 
-async function storedCopy(t, h) {
+async function storedCopy(t, h, { reuse = false } = {}) {
   const home = join(h.root, 'team')
   const bot = 'fixture-bot'
-  mkdirSync(home)
-  json(join(home, 'state.json'), { version: 1, mainBotIds: [bot], rooms: {}, exchanges: [], questions: {},
-    bots: { [bot]: { id: bot, name: 'Fixture', sessionId: bot, role: 'Coordinator', createdAt: 1 } } })
+  if (!reuse) {
+    mkdirSync(home)
+    json(join(home, 'state.json'), { version: 1, mainBotIds: [bot], rooms: {}, exchanges: [], questions: {},
+      bots: { [bot]: { id: bot, name: 'Fixture', sessionId: bot, role: 'Coordinator', createdAt: 1 } } })
+  }
   const name = 'COPIED_KEY'
   const value = h.items[0].value
   const ctx = fakeContext()
@@ -328,7 +350,10 @@ async function storedCopy(t, h) {
   Object.assign(process.env, env)
   const send = process.send
   process.send = () => true
-  t.after(async () => {
+  let closed = false
+  const close = async () => {
+    if (closed) return
+    closed = true
     await ctx.dispose()
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]
@@ -336,7 +361,8 @@ async function storedCopy(t, h) {
     }
     if (send === undefined) delete process.send
     else process.send = send
-  })
+  }
+  t.after(close)
   const failures = []
   const responses = []
   const call = async (endpoint, payload = {}) => {
@@ -370,7 +396,7 @@ async function storedCopy(t, h) {
     return settings
   }
   let bytes
-  return { rt, name, value, page, call, failures, responses, bitwardenStatus: () => call('vault-status', { provider: 'bitwarden' }),
+  return { rt, name, value, page, call, close, failures, responses, bitwardenStatus: () => call('vault-status', { provider: 'bitwarden' }),
     remember: () => { bytes = readFileSync(join(home, STORE_FILE)) },
     intact: () => bytes?.equals(readFileSync(join(home, STORE_FILE))) ?? false }
 
@@ -407,7 +433,7 @@ test('outside-page install stays inert, providers apply when Vault returns and c
   await h.uninstall(bitwarden)
   await h.typedInstall(bitwarden)
   assert.ok(h.selection().includes(bitwarden))
-  assert.ok(h.rows().includes('vault-bitwarden'))
+  assert.ok(h.rows().includes('vault-bitwarden-dsh'))
   assert.equal(h.service(), undefined)
   assert.deepEqual(h.requests, [])
   assert.deepEqual(h.providerLoads, [])
@@ -416,9 +442,10 @@ test('outside-page install stays inert, providers apply when Vault returns and c
   await h.set(bws, true)
   await until(() => provides(h, 'bitwarden-secrets'), 'Secrets Manager did not apply')
   assert.deepEqual(h.downloads, ['bw', 'bws'])
-  for (const leaf of ['bitwarden.js', 'bitwarden-secrets.js']) {
-    assert.ok(h.providerLoads.some(url => url === pathToFileURL(join(h.profile, 'node_modules', vault, 'providers', leaf)).href))
+  for (const parts of Object.values(providerEntries)) {
+    assert.ok(h.providerLoads.includes(installedUrl(h.profile, parts)))
   }
+  assert.deepEqual(h.scratchLoads, [installedUrl(h.profile, scratchEntry)])
   const copied = await storedCopy(t, h)
   const page = await copied.page()
   await until(() => page.button('Import from Bitwarden') !== undefined, 'Settings did not offer the Bitwarden picker')
@@ -659,6 +686,72 @@ test("shipped Secrets Manager Settings lists every project's keys, and an import
   assert.equal(copied.rt.secretValue('DSH_SECRET_TAKEN'), undefined)
   assert.equal(copied.rt.secretValue('TAKEN'), typed)
   assert.equal(copied.responses.some(response => h.bwsKeys.some(key => response?.includes(key.value))), false)
+})
+
+test('a Bitwarden command keeps its scratch folder across a real Vault sweep', async t => {
+  const h = await setup(t)
+  await h.set(vault, true)
+  await h.set(bitwarden, true)
+  await until(() => provides(h, 'bitwarden'), 'Bitwarden did not register')
+  const held = h.holdNextBitwardenVersionProbe()
+  const status = h.service().status({ provider: 'bitwarden' })
+  const scratchUrl = installedUrl(h.profile, scratchEntry)
+  let folder
+  let record
+  try {
+    folder = await Promise.race([held.folder, status.then(() => assert.fail('Bitwarden did not stage the version probe'))])
+    assert.ok(statSync(folder).isDirectory())
+    const owner = readFileSync(join(folder, '.automagik-owner'), 'utf8')
+    record = join(h.appHome, 'vault', 'bw-scratch', owner)
+    assert.deepEqual(manifestOf(record), { folder, pid: process.pid, sequence: '--version' })
+    const { sweepBitwardenScratch } = await import(scratchUrl)
+    await sweepBitwardenScratch()
+    assert.equal(existsSync(folder), true)
+    assert.equal(existsSync(record), true)
+  } finally {
+    held.release()
+    await Promise.allSettled([status])
+  }
+  assert.equal(existsSync(folder), false)
+  assert.equal(existsSync(record), false)
+  await assert.rejects(status, { message: 'The vault did not answer.' })
+  assert.deepEqual(h.scratchLoads, [scratchUrl])
+})
+
+test('an upgraded profile keeps a component switched off under the renamed row', async t => {
+  const h = await setup(t)
+  await h.set(vault, true)
+  await h.set(bws, true)
+  await until(() => provides(h, 'bitwarden-secrets'), 'Secrets Manager did not apply')
+  const copied = await storedCopy(t, h)
+  const page = await copied.page()
+  page.button('Import from Bitwarden Secrets Manager').props.onClick()
+  page.input('Bitwarden Secrets Manager access token').props.ref.current.value = fakeToken()
+  await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  await until(() => visit(page.render(), node => node.props.role === 'switch').length === 203, 'Settings did not list the Secrets Manager keys')
+  assert.match(h.service().connectionOf('bitwarden-secrets')?.identity, /^bws:/)
+  await copied.close()
+
+  const patchFile = join(h.profile, 'cordis.patch.yml')
+  const override = '- id: vault-bitwarden-secrets\n  disabled: true\n'
+  await h.restart(() => appendFileSync(patchFile, override))
+  await until(() => provides(h, 'bitwarden-secrets'), 'the old override did not leave Secrets Manager enabled')
+  assert.notEqual(h.entry('vault-bitwarden-secrets-dsh').options.disabled, true)
+  const enabledMark = h.cliCalls.length
+  const enabled = await storedCopy(t, h, { reuse: true })
+  await until(() => h.cliCalls.slice(enabledMark).includes('project'), 'the saved Secrets Manager connection did not activate')
+  await enabled.close()
+
+  const asked = h.requests.length
+  await h.restart(() => assert.deepEqual(migrateRenamedRows({ target: h.profile, dshHome: join(h.root, 'dsh') }), [patchFile]))
+  assert.ok(h.service() !== undefined)
+  assert.equal(h.entry('vault-bitwarden-secrets-dsh').options.disabled, true)
+  assert.equal(provides(h, 'bitwarden-secrets'), false)
+  assert.equal(h.requests.length, asked)
+  const disabledMark = h.cliCalls.length
+  const disabled = await storedCopy(t, h, { reuse: true })
+  await disabled.call('state')
+  assert.equal(h.cliCalls.slice(disabledMark).includes('project'), false)
 })
 
 test('a held or failed managed CLI install does not publish the provider', async t => {

@@ -1,40 +1,12 @@
 import { createHash } from 'node:crypto'
-import { createLifecycle, untilAbort } from '../lifecycle.js'
-import { createKeychain, validBlob } from '../keychain/index.js'
-import { tracing } from '../bw/run.js'
+import { createLifecycle, untilAbort } from '@automagik/vault-dsh/lifecycle'
+import { createKeychain } from '@automagik/vault-dsh/keychain'
+import { tracing } from '@automagik/vault-dsh/run'
+import { normalizeServer, setRecord, uuid, validConnection, validToken } from '@automagik/vault-dsh/secrets-manager-token'
 import { classify, supportedVersion } from './classify.js'
-import { normalizeServer, runBws } from './run.js'
+import { runBws } from './run.js'
 
 const provider = 'bitwarden-secrets'
-const uuidPart = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-const uuid = new RegExp('^' + uuidPart + '$', 'i')
-const tokenPattern = new RegExp('^0\\.' + uuidPart + '\\.[A-Za-z0-9_+/-]+={0,2}:([A-Za-z0-9+/]+={0,2})$', 'i')
-function validToken(token) {
-  if (typeof token !== 'string' || token.length > 2048 || /\s/.test(token)) return false
-  const key = tokenPattern.exec(token)?.[1]
-  if (key === undefined) return false
-  const decoded = Buffer.from(key, 'base64')
-  if (decoded.length !== 16) return false
-  const canonical = decoded.toString('base64')
-  return key === canonical || key === canonical.slice(0, -2)
-}
-const validConnection = label => typeof label === 'string' && label.length > 0 && label.length <= 512
-function setRecord(input) {
-  const { token, connection, server } = input ?? {}
-  const normalized = normalizeServer(server)
-  if (!validConnection(connection) || !validToken(token) || normalized === undefined) return undefined
-  const credential = { token, server: normalized }
-  const blob = Buffer.from(JSON.stringify({ v: 1, ...credential })).toString('base64')
-  if (validBlob(blob)) return { credential, blob }
-}
-export const checkSetToken = input => setRecord(input) !== undefined
-
-export function decodeLegacyToken(blob) {
-  if (!validBlob(blob)) return undefined
-  const value = parse(Buffer.from(blob, 'base64').toString('utf8'))
-  return value?.v === 1 && validToken(value.token) && typeof value.server === 'string'
-    && normalizeServer(value.server) === value.server ? { token: value.token, server: value.server } : undefined
-}
 
 const validId = id => typeof id === 'string' && id.length === 36 && uuid.test(id)
 const timeouts = { version: 4500, list: 10000, read: 10000 }

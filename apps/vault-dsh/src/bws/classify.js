@@ -1,8 +1,5 @@
-export function supportedVersion(result) {
-  return result.code === 0 && result.stderr === ''
-    ? /^bws (2\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:\+[\w.-]+)?\r?\n?$/.exec(result.stdout)?.[1]
-    : undefined
-}
+import { supportsBws as supportedVersion } from '@automagik/vault-dsh/clis/versions'
+export { supportedVersion }
 
 const responseCause = /^Received error message from server: \[(\d{3}) ([^\]]+)\](?:[ \t]+(.*))?$/
 

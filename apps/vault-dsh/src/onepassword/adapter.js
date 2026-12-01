@@ -1,4 +1,4 @@
-import { runOp, tracing } from '../bw/run.js'
+import { runOp, tracing } from '../run.js'
 import { createLifecycle, untilAbort } from '../lifecycle.js'
 
 const id = /^[a-z0-9]{26}$/

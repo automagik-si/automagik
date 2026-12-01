@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
-import { runChild, tracing, windowsPath } from '../bw/run.js'
+import { runChild, tracing, windowsPath } from '../run.js'
 import { endpointOf, validToken } from './parse.js'
 
 function resolveVault({ platform, env, exists }) {

@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
-import { runBw, runOp, runSensitive } from '../src/bw/run.js'
+import { runBw, runOp, runSensitive } from '../src/run.js'
 import { createBitwardenSecrets } from '../src/bws/adapter.js'
 import { createKeychain } from '../src/keychain/index.js'
 import { completed, digest, fakeSpawn, fakeToken } from './fixtures/bws.mjs'
@@ -330,7 +330,7 @@ test('bw, op, and Windows taskkill keep credentials in only the intended child e
 })
 
 test('sensitive runner refuses tracing before spawn and handles EPIPE while waiting for child close', async () => {
-  const runner = new URL('../src/bw/run.js', import.meta.url).href
+  const runner = new URL('../src/run.js', import.meta.url).href
   const traced = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { randomBytes } from 'node:crypto'
     import { runSensitive } from ${JSON.stringify(runner)}

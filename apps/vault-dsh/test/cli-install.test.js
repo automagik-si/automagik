@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { ensureCli, versionParent } from '../src/clis/install.js'
+import { ensureManagedCli } from '../src/clis/ensure.js'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -212,3 +213,29 @@ for (const { name, overrides, ok = false } of bwVersionCases) {
     assert.equal(existsSync(probeDir), false)
   })
 }
+
+test('the provider CLI entry forwards only the cancellation signal', async () => {
+  let fetched = 0
+  const spy = async () => { fetched++ }
+  assert.deepEqual(await ensureManagedCli('bw', { signal: AbortSignal.abort(), pins: {}, bwLock: {}, fetch: spy }),
+    { ok: false, code: 'cancelled' })
+  assert.equal(fetched, 0)
+})
+
+test('a cold bw install reads the shipped package lock', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'managed-bw-lock-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const lock = JSON.parse(readFileSync(new URL('../src/clis/bw-lock.json', import.meta.url), 'utf8'))
+  const expected = new Set(Object.values(lock.packages).map(([spec]) => {
+    const at = spec.lastIndexOf('@')
+    const name = spec.slice(0, at)
+    return 'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-' + spec.slice(at + 1) + '.tgz'
+  }))
+  const requested = []
+  assert.deepEqual(await ensureCli('bw', { home, fetch: async url => {
+    requested.push(url)
+    return new Response(null, { status: 404 })
+  } }), { ok: false, code: 'network' })
+  assert.ok(requested.length > 0)
+  assert.ok(requested.every(url => expected.has(url)))
+})

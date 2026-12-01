@@ -1,18 +1,8 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolveBws, runSensitive } from '../bw/run.js'
-
-export function normalizeServer(input) {
-  if (input === 'us' || input === 'eu') return input
-  if (typeof input !== 'string' || input.length > 512 || !/^https:\/\//i.test(input) || /[\s\p{Cc}"\\?#]/u.test(input)) return undefined
-  try {
-    const url = new URL(input)
-    if (url.username || url.password || url.protocol !== 'https:' || input.slice(8).split('/')[0].includes('@')) return undefined
-    const normalized = url.origin + url.pathname.replace(/\/+$/, '')
-    return normalized.length <= 512 ? normalized : undefined
-  } catch { return undefined }
-}
+import { resolveBws, runSensitive } from '@automagik/vault-dsh/run'
+import { normalizeServer } from '@automagik/vault-dsh/secrets-manager-token'
 
 function configFor(server) {
   const region = server === 'us' ? 'com' : 'eu'

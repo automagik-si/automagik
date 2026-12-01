@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createVault } from '../../src/bw/adapter.js'
-import { runBw } from '../../src/bw/run.js'
-import { UNLOCK_ENV } from '../../src/bw/unlock-env.js'
+import { runBw } from '../../src/run.js'
+import { UNLOCK_ENV } from '../../src/unlock-env.js'
 
 export const digest = value => createHash('sha256').update(value).digest('hex')
 export const equalPrivate = (actual, expected) => {

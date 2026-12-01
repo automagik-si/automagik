@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { resolveBw, runBw, startBw } from '../src/bw/run.js'
+import { resolveBw, runBw, startBw } from '../src/run.js'
 
 test('Windows resolves standalone and npm JS executables without a shell', () => {
   const dir = 'C:\\Program Files\\Fixture'
@@ -74,7 +74,7 @@ for (const cancel of ['abort', 'timeout']) test(`Windows ${cancel} invokes taskk
 
 test('startup debug tracing still refuses a sensitive spawn after NODE_DEBUG is removed', async () => {
   const sentinel = randomBytes(32).toString('hex')
-  const runner = new URL('../src/bw/run.js', import.meta.url).href
+  const runner = new URL('../src/run.js', import.meta.url).href
   const command = `
     import { writeSync } from 'node:fs';
     import { runBw } from ${JSON.stringify(runner)};

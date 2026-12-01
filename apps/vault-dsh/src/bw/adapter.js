@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { classifySync, envelope, isAuthFailure, supportedVersion } from './classify.js'
 import { guid, itemFields } from './fields.js'
-import { runBw, tracing } from './run.js'
+import { runBw, tracing } from '@automagik/vault-dsh/run'
 import { bitwardenAccount, sessionKey } from './connect.js'
-import { createLifecycle, untilAbort } from '../lifecycle.js'
+import { createLifecycle, untilAbort } from '@automagik/vault-dsh/lifecycle'
 
 const fail = code => ({ ok: false, code })
 const unavailable = () => new Error('The vault did not answer.')

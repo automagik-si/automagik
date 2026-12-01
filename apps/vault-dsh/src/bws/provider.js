@@ -1,11 +1,11 @@
-import { createBitwardenSecrets } from '../src/bws/adapter.js'
-import { runBws } from '../src/bws/run.js'
-import { ensureCli } from '../src/clis/install.js'
+import { createBitwardenSecrets } from './adapter.js'
+import { runBws } from './run.js'
+import { ensureManagedCli } from '@automagik/vault-dsh/clis/ensure'
 
 export const name = 'vault-bitwarden-secrets'
 export const inject = ['secretSources']
 
-export async function apply(ctx, _config, { ensure = ensureCli, run = runBws } = {}) {
+export async function apply(ctx, _config, { ensure = ensureManagedCli, run = runBws } = {}) {
   const service = ctx.get('secretSources')
   const controller = new AbortController()
   let unregister

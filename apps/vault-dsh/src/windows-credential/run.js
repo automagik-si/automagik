@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { machine as osMachine } from 'node:os'
 import { isAbsolute, join, win32 } from 'node:path'
-import { isFile, tracing } from '../bw/run.js'
+import { isFile, tracing } from '../run.js'
 import { maxResponse, requestOf } from './parse.js'
 import { readerArgs } from './script.js'
 

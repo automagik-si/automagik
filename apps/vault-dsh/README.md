@@ -254,3 +254,5 @@ expose `providerBinding` for gate generation checks.
 `status()` defaults to Bitwarden, and `status({ provider })` checks the named provider.
 Run `bun run harness` to install the pinned test harness and `bun run test` to run the
 fake-CLI tests.
+
+The subpath exports `./run`, `./lifecycle`, `./keychain`, `./scratch`, `./secrets-manager-token`, `./clis/ensure` and `./clis/versions` exist for `@automagik/vault-bitwarden-dsh` and `@automagik/vault-bitwarden-secrets-dsh` at the same version. They are not a stable API.

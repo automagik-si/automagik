@@ -22,7 +22,9 @@ test('Vault ships an archive, appears in the desktop lane and is installed OFF a
     execFileSync(process.execPath, ['pm', 'pack', '--destination', dir], { cwd: join(root, folder), stdio: 'pipe' });
     const archive = readFileSync(join(dir, file));
     const packed = execFileSync('tar', ['-tzf', join(dir, file)], { encoding: 'utf8' });
-    expect(packed).toContain('package/src/bw/adapter.js');
+    expect(packed).toContain('package/src/scratch.js');
+    expect(packed).toContain('package/src/run.js');
+    expect(packed).not.toContain('package/providers/');
     expect(packed).not.toContain('package/test/');
     expect(kindOf([folder + '/package.json'], () => true)).toBe('full');
     const names = Object.keys(CHECKOUT_PACKAGES);

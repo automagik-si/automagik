@@ -5,9 +5,8 @@ import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { inflateRawSync } from 'node:zlib'
-import { runSensitive } from '../bw/run.js'
-import { supportedVersion as supportsBw } from '../bw/classify.js'
-import { supportedVersion as supportsBws } from '../bws/classify.js'
+import { runSensitive } from '../run.js'
+import { supportsBw, supportsBws } from './versions.js'
 import { cliTarget, launchCli, managedPath } from './managed.js'
 
 const runFile = promisify(execFile)

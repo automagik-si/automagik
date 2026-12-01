@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { runOp } from '../../src/bw/run.js'
+import { runOp } from '../../src/run.js'
 import { createOnePassword } from '../../src/onepassword/adapter.js'
 import { digest } from './harness.mjs'
 

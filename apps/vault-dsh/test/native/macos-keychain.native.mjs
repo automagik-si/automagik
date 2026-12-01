@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
-import { tracing } from '../../src/bw/run.js'
+import { tracing } from '../../src/run.js'
 import { createMacosKeychain } from '../../src/macos-keychain/adapter.js'
 import { connection, provider } from '../../src/macos-keychain/parse.js'
 

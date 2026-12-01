@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import * as core from '../index.js'
-import * as bitwarden from '../providers/bitwarden.js'
-import * as secretsManager from '../providers/bitwarden-secrets.js'
+import * as bitwarden from '../src/bw/provider.js'
+import * as secretsManager from '../src/bws/provider.js'
 import { createSecretStore } from '../../bots-dsh/src/host/secret-store.js'
 import { completed, fakeToken, memoryKeychain } from './fixtures/bws.mjs'
 import { fakeSpawn } from './fixtures/bws.mjs'
@@ -17,11 +17,13 @@ test('a real core runs with both providers off and only Secrets Manager can regi
   const profile = JSON.parse(readFileSync(new URL('../../desktop/profile/package.json', import.meta.url), 'utf8'))
   assert.ok(Object.hasOwn(profile.dependencies, '@automagik/vault-dsh'))
   assert.equal(profile.dsh.profile.bundles.includes('@automagik/vault-dsh'), false)
-  for (const id of ['vault-bitwarden', 'vault-bitwarden-secrets']) {
-    const name = `@automagik/${id}-dsh`
+  for (const { id, name, folder } of [
+    { id: 'vault-bitwarden-dsh', name: '@automagik/vault-bitwarden-dsh', folder: 'vault-bitwarden-dsh' },
+    { id: 'vault-bitwarden-secrets-dsh', name: '@automagik/vault-bitwarden-secrets-dsh', folder: 'vault-bitwarden-secrets-dsh' },
+  ]) {
     assert.ok(Object.hasOwn(profile.dependencies, name))
     assert.equal(profile.dsh.profile.bundles.includes(name), false)
-    const patch = readFileSync(new URL(`../../${id}-dsh/cordis.patch.yml`, import.meta.url), 'utf8')
+    const patch = readFileSync(new URL(`../../${folder}/cordis.patch.yml`, import.meta.url), 'utf8')
     assert.equal(patch, `- insert:\n    - id: ${id}\n      name: '${name}'\n`)
   }
   const locale = JSON.parse(readFileSync(new URL('../locale/en.json', import.meta.url), 'utf8'))

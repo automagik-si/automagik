@@ -1,11 +1,12 @@
-import { createVault } from '../src/bw/adapter.js'
-import { createBitwardenRunner, sweepBitwardenScratch } from '../src/bw/connect.js'
-import { ensureCli } from '../src/clis/install.js'
+import { createVault } from './adapter.js'
+import { createBitwardenRunner } from './connect.js'
+import { sweepBitwardenScratch } from '@automagik/vault-dsh/scratch'
+import { ensureManagedCli } from '@automagik/vault-dsh/clis/ensure'
 
 export const name = 'vault-bitwarden'
 export const inject = ['secretSources']
 
-export async function apply(ctx, _config, { ensure = ensureCli, create = createVault, sweep = sweepBitwardenScratch, run: child, start } = {}) {
+export async function apply(ctx, _config, { ensure = ensureManagedCli, create = createVault, sweep = sweepBitwardenScratch, run: child, start } = {}) {
   const service = ctx.get('secretSources')
   const controller = new AbortController()
   let unregister

@@ -4,7 +4,7 @@ import { url as inspectorUrl } from 'node:inspector'
 import { delimiter, isAbsolute, join, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { debuglog } from 'node:util'
-import { managedPath, vaultHome } from '../clis/managed.js'
+import { managedPath, vaultHome } from './clis/managed.js'
 import { isUnlockVariable } from './unlock-env.js'
 
 const debugChild = debuglog('child_process')
