@@ -1,15 +1,8 @@
 import Schema from '@deepseek-ai/schemastery'
 import { createHash, randomUUID } from 'node:crypto'
 import { sweepBitwardenScratch } from './src/scratch.js'
-import { cloudProfile } from './src/hashicorp-vault/adapter.js'
-import { endpointOf, provider as hashicorp, validMount, validToken } from './src/hashicorp-vault/parse.js'
-import { provider as secretService } from './src/secret-service/parse.js'
-import { cloudProfile as protonCloud } from './src/proton-pass/adapter.js'
-import { protonPass, validConnection as validProtonConnection, validToken as validProtonToken } from './src/proton-pass/parse.js'
 import { checkSetToken, decodeLegacyToken } from './src/secrets-manager-token.js'
 import { createKeychain, createStoreKeys, keychainIdentity } from './src/keychain/index.js'
-import { provider as macosKeychain } from './src/macos-keychain/parse.js'
-import { provider as windowsCredential } from './src/windows-credential/parse.js'
 
 const secretsManager = 'bitwarden-secrets'
 const managed = new Set(['bitwarden', secretsManager])
@@ -30,55 +23,23 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
   void sweepBitwardenScratch().catch(() => {})
   let selection
   let generation = 0
-  let secretServiceRevision = 0
   let managerLockRevision = 0
   let retiring
-  let windowsEntry
   let disposed = false
   const refused = () => ({ ok: false, code: 'refused' })
   async function enter(provider, options, operation) {
     const adapter = adapters.get(provider)
     if (adapter === undefined || disposed) return refused()
     options.admit?.()
-    if (provider === secretService || provider === macosKeychain) {
-      const code = adapter.availability()
-      if (code !== undefined) return { ok: false, code }
-    }
-    if (provider === protonPass) {
-      if (protonCloud()) return { ok: false, code: 'cloud' }
-      if (!validProtonToken(options.token) || !validProtonConnection(options.connection)) return refused()
-    }
     if (options.signal?.aborted) return { ok: false, code: 'locked' }
-    if (provider === macosKeychain && !adapter.validUnlock(options)) return refused()
-    if (provider === hashicorp) {
-      if (cloudProfile()) return { ok: false, code: 'cloud' }
-      if (!validToken(options.token) || !endpointOf(options.address, options.namespace)
-        || (options.mount !== undefined && !validMount(options.mount))) return refused()
-    }
     if (provider === secretsManager) {
       const code = adapter.availability()
       if (code !== undefined) return { ok: false, code }
     }
-    let windowsSignal
-    const gateBound = provider === macosKeychain || provider === windowsCredential
-    const binding = gateBound ? adapter.binding : undefined
-    if (provider === windowsCredential) {
-      if (!adapter.validUnlock(options)) return refused()
-      const before = selection
-      windowsEntry?.abort()
-      windowsEntry = new AbortController()
-      windowsSignal = options.signal ? AbortSignal.any([windowsEntry.signal, options.signal]) : windowsEntry.signal
-      const current = () => !disposed && before === selection && binding === adapter.binding && !windowsSignal.aborted
-      const answer = await adapter.preflight({ ...options, signal: windowsSignal }, current)
-      if (!answer.ok) return answer
-      if (!current()) return { ok: false, code: 'locked' }
-    }
-    const revision = secretServiceRevision
     const managerRevision = managerLockRevision
     const switching = provider !== selection?.provider
     const current = switching || retiring !== undefined ? ++generation : generation
     if (switching) {
-      if (provider !== windowsCredential) windowsEntry?.abort()
       const previous = adapters.get(selection?.provider)
       if (previous && !(previous.managed && adapter.managed && managed.has(selection.provider) && managed.has(provider))) {
         retiring ??= previous.retire().catch(() => false).finally(() => { retiring = undefined })
@@ -86,9 +47,7 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
     }
     const retired = await retiring
     if (disposed || current !== generation || options.signal?.aborted
-      || (provider === secretService && revision !== secretServiceRevision)
-      || (provider === secretsManager && managerRevision !== managerLockRevision)
-      || (gateBound && binding !== adapter.binding) || windowsSignal?.aborted) return { ok: false, code: 'locked' }
+      || (provider === secretsManager && managerRevision !== managerLockRevision)) return { ok: false, code: 'locked' }
     options.admit?.()
     if (switching) {
       if (retired === false) return { ok: false, code: 'unavailable' }
@@ -109,11 +68,8 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
       return enter(provider, options, 'unlock')
     },
     async lock({ provider } = {}) {
-      if (provider === secretService) secretServiceRevision++
-      else if (provider === secretsManager) managerLockRevision++
-      // These gates invalidate their own queued entries synchronously on retire.
-      else if (provider !== macosKeychain && provider !== windowsCredential) generation++
-      if (provider === undefined || provider === windowsCredential) windowsEntry?.abort()
+      if (provider === secretsManager) managerLockRevision++
+      else generation++
       if (provider !== undefined && !adapters.has(provider)) return false
       const ids = provider === undefined ? [...adapters.keys()] : [provider]
       for (const id of ids) registrations.get(id).generation++
@@ -129,7 +85,6 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
     },
     async prepareQuit() {
       disposed = true
-      windowsEntry?.abort()
       const results = await Promise.all([...adapters.values()].map(adapter => adapter.prepareQuit()))
       const unconfirmed = results.reduce((count, result) => count + (result.unconfirmed ?? 0), 0)
       return { ok: results.every(result => result.ok), ...(unconfirmed ? { unconfirmed } : {}) }
@@ -228,16 +183,6 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
     const connection = adapters.get(provider)?.connection
     return connection === undefined ? undefined : { provider, connection }
   } })
-  Object.defineProperties(service, {
-    connectionFor: { value: ({ provider, address, namespace }) =>
-      provider === hashicorp ? endpointOf(address, namespace)?.connection : undefined },
-    providerBinding: { value: provider =>
-      provider === secretService || provider === macosKeychain || provider === windowsCredential ? adapters.get(provider)?.binding : undefined },
-    resolveHandle: { value: ({ provider, ...options }) => adapters.get(provider)?.resolveHandle?.(options) ?? refused() },
-    itemDetail: { value: ({ provider, ...options }) => adapters.get(provider)?.detail?.(options) ?? refused() },
-    sessionOf: { value: ({ provider } = {}) => provider === protonPass ? adapters.get(provider)?.session : undefined },
-    listFields: { value: ({ provider, ...options }) => adapters.get(provider)?.listFields?.(options) ?? refused() },
-  })
   ctx.provide('secretSources', service)
   ctx.effect(() => service.prepareQuit)
 }

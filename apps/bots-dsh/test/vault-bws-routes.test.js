@@ -7,7 +7,6 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { checkSetToken } from '../../vault-dsh/src/secrets-manager-token.js'
 import { createBitwardenSecrets } from '../../vault-bitwarden-secrets-dsh/src/adapter.js'
-import { endpointOf } from '../../vault-dsh/src/hashicorp-vault/parse.js'
 import { createKeychain, keychainIdentity } from '../../vault-dsh/src/keychain/index.js'
 import { bwsReports } from '../../vault-bitwarden-secrets-dsh/test/fixtures/bws-reports.mjs'
 import { completed, digest, fakeSpawn, fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
@@ -17,7 +16,7 @@ import { managerRefusal, namedVaultUse, needsName, pauseVaultFile } from './fixt
 import { renderVaultSettings } from './fixtures/vault-settings-render.mjs'
 
 const provider = 'bitwarden-secrets'
-const providers = ['bitwarden', 'onepassword', 'hashicorp-vault', 'secret-service', 'proton-pass', provider]
+const providers = ['bitwarden', 'onepassword', provider]
 const uuid = randomUUID()
 const organizationId = randomUUID()
 const onePassword = { provider: 'onepassword', connection: 'onepassword', item: 'a'.repeat(26) + '/' + 'b'.repeat(26), field: 'password' }
@@ -45,7 +44,7 @@ async function managedVault(ctx, keychain) {
 }
 
 async function team(t, { initial, keychain = memoryKeychain(), identity: sharedIdentity, validateSet = true,
-  timers, legacyService, hashicorpPicker, managed = false, signoutIntent, onHome, home: reusedHome, projectResult: initialProjectResult } = {}) {
+  timers, legacyService, bitwardenUnlock, managed = false, signoutIntent, onHome, home: reusedHome, projectResult: initialProjectResult } = {}) {
   const home = reusedHome ?? mkdtempSync(join(tmpdir(), 'vault-bws-host-'))
   onHome?.(home)
   const journalPath = join(home, 'secret-store-pending.json')
@@ -58,7 +57,7 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   if (reusedHome === undefined) write('state.json', { version: 1, revision: 1, mainBotIds: ['fixture'], rooms: {}, exchanges: [], questions: {},
     bots: { fixture: { id: 'fixture', createdAt: 1, sessionId: 'fixture', name: 'Fixture', role: 'Coordinator' } } })
   if (initial) map(initial)
-  const states = { bitwarden: 'locked', onepassword: 'locked', 'proton-pass': 'locked', 'hashicorp-vault': 'locked' }
+  const states = { bitwarden: 'locked', onepassword: 'locked' }
   const identity = sharedIdentity ?? keychainIdentity({ get: () => ({ dir: home }) })
   const project = { id: randomUUID(), name: 'Fixture project', ...(managed ? { organizationId } : {}) }
   const value = randomBytes(24).toString('hex')
@@ -85,12 +84,9 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   let adapter = createAdapter()
   let override
   let failRetirement = false
-  let hashicorpConnection
   const service = {
     providers, providerSelection: { provider: 'bitwarden', generation: 0 },
-    activeConnection: () => hashicorpConnection !== undefined ? { provider: 'hashicorp-vault', connection: hashicorpConnection }
-      : adapter.connection === undefined ? undefined : { provider, connection: adapter.connection },
-    connectionFor: ({ address, namespace }) => endpointOf(address, namespace)?.connection,
+    activeConnection: () => adapter.connection === undefined ? undefined : { provider, connection: adapter.connection },
     status({ provider: selected } = {}) {
       return selected === provider ? override?.() ?? adapter.status() : { state: states[selected ?? 'bitwarden'] }
     },
@@ -103,19 +99,10 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
     },
     async unlock(options) {
       if (options.provider === provider) return adapter.unlock(options)
-      if (options.provider === 'hashicorp-vault' && hashicorpPicker !== undefined) {
-        canaries.push(options.token)
-        await adapter.lock()
-        hashicorpConnection = service.connectionFor(options)
-        states[options.provider] = 'unlocked'
-        service.providerSelection = { provider: options.provider, generation: service.providerSelection.generation + 1 }
-        return { ok: true }
-      }
-      if (options.provider !== 'proton-pass') return { ok: false, code: 'refused' }
-      canaries.push(options.token)
-      await adapter.lock()
-      states['proton-pass'] = 'unlocked'
-      service.providerSelection = { provider: 'proton-pass', generation: service.providerSelection.generation + 1 }
+      if (options.provider !== 'bitwarden' || bitwardenUnlock === undefined) return { ok: false, code: 'refused' }
+      await bitwardenUnlock(options)
+      if (options.signal?.aborted) return { ok: false, code: 'locked' }
+      states.bitwarden = 'unlocked'
       return { ok: true }
     },
     clearToken(options) { return options.provider === provider ? adapter.clearToken(options) : { ok: false, code: 'refused' } },
@@ -123,7 +110,7 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
       for (const legacy of Object.keys(states)) if (selected === undefined || selected === legacy) states[legacy] = 'locked'
       return selected === undefined || selected === provider ? adapter.lock() : true
     },
-    listItems: options => options.provider === 'hashicorp-vault' ? hashicorpPicker(options) : adapter.listItems(options),
+    listItems: options => adapter.listItems(options),
     async read(ref, options) {
       if (ref.provider !== provider) return { ok: false, code: 'locked' }
       const result = await adapter.read(ref, options)
@@ -719,18 +706,18 @@ test('rendered Settings requires the token to be entered again after a label or 
   assert.equal(h.keychain.entries.has(h.identity.item('Personal')), true)
 })
 
-test('a stale rendered Secrets Manager Lock leaves Proton unlocked and legacy Lock still locks all', async t => {
+test('a stale rendered Secrets Manager Lock leaves Bitwarden unlocked and legacy Lock still locks all', async t => {
   const h = await team(t)
   assert.equal((await h.set()).ok, true)
   const stale = await settings(h)
   const lock = stale.button('Lock').props.onClick
-  const token = 'pst_' + randomBytes(32).toString('hex') + '::' + randomBytes(32).toString('base64url')
-  assert.equal((await h.call('vault-token-set', { provider: 'proton-pass', token })).ok, true)
+  assert.equal((await h.call('vault-lock', { provider })).ok, true)
+  h.states.bitwarden = 'unlocked'
   await lock()
   assert.deepEqual(stale.errors, [])
-  assert.equal((await h.call('vault-status', { provider: 'proton-pass' })).value.state, 'unlocked')
+  assert.equal((await h.call('vault-status', { provider: 'bitwarden' })).value.state, 'unlocked')
   assert.equal((await h.call('vault-lock')).ok, true)
-  assert.equal((await h.call('vault-status', { provider: 'proton-pass' })).value.state, 'locked')
+  assert.equal((await h.call('vault-status', { provider: 'bitwarden' })).value.state, 'locked')
 })
 
 test('a named Secrets Manager Lock cannot dispatch to a D3 vault service', async t => {
@@ -781,32 +768,41 @@ test('Clear ends the Secrets Manager activation and in-flight read even when del
   }
 })
 
-test('Clear of an inactive Secrets Manager credential leaves an in-flight HashiCorp picker running', async t => {
+test('Clear of an inactive Secrets Manager credential leaves an in-flight Bitwarden unlock running', async t => {
   const started = Promise.withResolvers()
   const release = Promise.withResolvers()
-  const items = [{ id: 'fixture-folder', name: 'fixture-folder/', folder: true }]
-  const h = await team(t, { hashicorpPicker: async ({ signal }) => {
+  const clearing = Promise.withResolvers()
+  const h = await team(t, { bitwardenUnlock: async ({ signal }) => {
     started.resolve(signal)
     await release.promise
-    return { ok: true, items }
   } })
   const connection = 'Work'
   assert.equal((await h.set({ connection })).ok, true)
-  const { credentialRevision } = await h.status()
-  const hashicorp = 'hashicorp-vault'
-  assert.equal((await h.call('vault-token-set', {
-    provider: hashicorp, address: 'https://127.0.0.1', token: randomBytes(32).toString('hex'),
-  })).ok, true)
+  assert.equal((await h.call('vault-lock', { provider })).ok, true)
   assert.equal(h.activationId(), undefined)
+  const { credentialRevision } = await h.status()
 
-  const picker = h.call('vault-items', { provider: hashicorp, mount: 'kv' })
-  const signal = await started.promise
+  const dispatch = h.rt.vaultEndpoint
+  const hook = t.mock.method(h.rt, 'vaultEndpoint', (...args) => {
+    const result = dispatch(...args)
+    if (args[0] === 'vault-token-clear') clearing.resolve()
+    return result
+  })
+  const unlocking = h.call('vault-unlock', { provider: 'bitwarden', password: 'fixture' })
+  let clear
   try {
-    assert.equal((await h.call('vault-token-clear', { provider, connection, credentialRevision })).ok, true)
-    assert.equal(h.keychain.entries.has(h.identity.item(connection)), false)
-  } finally { release.resolve() }
-  assert.equal(signal.aborted, false)
-  assert.deepEqual((await picker).value, { items })
+    const signal = await Promise.race([started.promise, unlocking.then(() => assert.fail('Bitwarden unlock was not held'))])
+    clear = h.call('vault-token-clear', { provider, connection, credentialRevision })
+    await Promise.race([clearing.promise, clear.then(() => assert.fail('Secrets Manager clear was not admitted'))])
+    assert.equal(signal.aborted, false)
+  } finally {
+    release.resolve()
+    hook.mock.restore()
+  }
+  assert.equal((await unlocking).ok, true)
+  assert.equal((await clear).ok, true)
+  assert.equal(h.keychain.entries.has(h.identity.item(connection)), false)
+  assert.equal((await h.call('vault-status', { provider: 'bitwarden' })).value.state, 'unlocked')
 })
 
 test('Clear after restart and Unlock rejects an immediate Save key from an unpolled window', async t => {
@@ -1109,7 +1105,7 @@ function advanceTime(t, now = Date.now) {
 // Another provider plugin comes and goes, then a wait until the maintenance it queued has finished: the barrier runs in
 // the same mutation queue, cancels no restore and never reaches the server.
 async function toggleOtherProvider(h) {
-  const unregister = h.vault.register('onepassword', { managed: false, retire: async () => true,
+  const unregister = h.vault.register('fixture-provider', { managed: false, retire: async () => true,
     prepareQuit: async () => ({ ok: true }), status: async () => ({ state: 'locked' }) })
   await unregister()
   await new Promise(resolve => setImmediate(resolve))
@@ -1346,7 +1342,7 @@ test('a manual Lock holds when another provider plugin comes and goes', async t 
   assert.equal((await h.set()).ok, true)
   assert.equal((await h.call('vault-lock', { provider })).ok, true)
   const before = h.serverRuns()
-  const unregister = h.vault.register('onepassword', {
+  const unregister = h.vault.register('fixture-provider', {
     managed: false, retire: async () => true, prepareQuit: async () => ({ ok: true }),
     status: async () => ({ state: 'locked' }),
   })

@@ -45,7 +45,6 @@ const ciJobs = [
   'Pocket Link bridge',
   'Meter status line',
   'dsh-sandbox runner',
-  'vault-dsh (native macOS Keychain)',
   'acp-dsh (real Codex image reads) · required integration',
   'automagik-pets (tests)',
   'acp-dsh (Windows spawns)',

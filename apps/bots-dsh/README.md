@@ -735,21 +735,7 @@ In the desktop window, unlock Bitwarden under **Vault**, then use **Import from 
 
 A copied team gets a new encryption key when imported through the app. A manual folder copy can share the source team's key. If the system keychain locks while the app runs, saved secrets can keep working until the next key acquisition, including after restart or when Vault reconnects. The Bot team's shell bridge works with DSH native, Claude Code and Codex when they use the DSH shell. Antigravity has no bridge for these secrets.
 
-HashiCorp Vault uses a supported Vault CLI to browse KV v1 and v2 mounts. In local Settings › Secrets › Vault, connect with the server address, token and optional namespace. Enter them again after restarting. The mapping binds to the address and namespace through a hash, and replacing the connection invalidates an in-progress read. Reads assume a direct Vault server or a non-caching Vault Proxy that forwards the supplied token. Caching cannot be detected. The CLI uses OS TLS trust with no forward proxy, custom CA or redirect support. Before rolling back to a Bot team version that predates this provider, remove the HashiCorp Vault mappings.
-
-On a local Linux desktop, select **Secret Service (GNOME Keyring)** in Settings › Secrets › Vault.
-**Unlock** opens Automagik’s access without asking for a password. Unlock the actual keyring in
-GNOME when needed. Search the picker and select an item from an unlocked collection. Settings
-shows the item and collection labels for your selection. The mapping stores
-the item reference, which can include the collection name as part of the object path. Remove
-Secret Service mappings before rolling back to a Bot team version that predates this provider.
-Auto asks before recognized Secret Service reads, monitors and captures.
-
-Remove Proton Pass mappings before rolling back to a Bot team version that predates this provider.
-
-macOS Keychain uses `/usr/bin/security` for generic passwords in the login keychain. Unlock the plugin gate in local Settings › Secrets › Vault and find a single item by its exact service and account. macOS may ask on this Mac. Choose **Allow**, not **Always Allow**. The provider is unavailable on Linux, Windows and Automagik Cloud. Locking the gate stops reads through it.
-
-Windows Credential Manager opens a local Settings gate and finds one generic credential by its exact target. Settings can show the account name during Find. Locking the gate stops reads through it. Auto asks before recognized credential commands, including Windows PowerShell credential API calls or opaque invocations, vaultcmd and cmdkey listings or writes. Auto omits recognized credential command details from its diagnostics, audit and subsequent judge requests. A tool-call event emitted by an agent can still contain text the agent supplied. Same-user shell code can access the Windows credential store outside Automagik's gate, and Windows credential-access auditing can record the target name.
+Mappings saved with 1Password, HashiCorp Vault, Secret Service (GNOME Keyring), Proton Pass, macOS Keychain or Windows Credential Manager in an earlier version stay listed in Settings › Secrets as unavailable, keep their names reserved, and can be deleted there. A Bot that asks for one is told its password manager is off. Auto still asks before recognized password-manager and credential-store commands: Secret Service reads, monitors and captures, macOS `security` reads, Windows PowerShell credential API calls or opaque invocations, vaultcmd and cmdkey listings or writes, and Vault, Proton Pass and 1Password CLI reads. Auto omits recognized credential command details from its diagnostics, audit and subsequent judge requests. A tool-call event emitted by an agent can still contain text the agent supplied.
 
 Vault mappings live in a separate `vault-sources.json` in the team home, written atomically with file mode 600. Mapped names stay reserved even when the vault plugin is off. When Vault and the manager are available, a Bot can use a mapping whose exact name you sent in the conversation. The manager supplies the value to that command only. If a name appears in both files, remove one definition in Settings → Secrets to resolve the conflict. You can remove a mapping there with the vault plugin off. If the mapping file cannot be read, secret use stops until the file is fixed.
 

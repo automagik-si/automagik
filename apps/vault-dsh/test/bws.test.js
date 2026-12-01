@@ -7,9 +7,8 @@ import { test } from 'node:test'
 import { createBitwardenSecrets } from '../../vault-bitwarden-secrets-dsh/src/adapter.js'
 import { createKeychain, keychainIdentity } from '../src/keychain/index.js'
 import { bwsReports } from '../../vault-bitwarden-secrets-dsh/test/fixtures/bws-reports.mjs'
-import { completed, fakeSpawn, fakeToken, memoryKeychain } from './fixtures/bws.mjs'
-import { fakeVault } from './fixtures/harness.mjs'
-import { fakeOnePassword, useFakeVaultExecutables } from './fixtures/onepassword.mjs'
+import { completed, fakeSpawn, fakeToken, fakeProvider, memoryKeychain } from './fixtures/bws.mjs'
+import { fakeVault, useBitwardenExecutables } from './fixtures/harness.mjs'
 
 const provider = 'bitwarden-secrets'
 const unavailable = { ok: false, code: 'unavailable' }
@@ -29,7 +28,7 @@ test('failed Bitwarden retirement blocks the Secrets Manager switch at the servi
   const { createVault } = await import('../../vault-bitwarden-dsh/src/adapter.js')
   const bw = fakeVault(t)
   writeFileSync(join(bw.parent.PATH, 'secret-tool'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
-  const restore = useFakeVaultExecutables(fakeOnePassword(t), bw)
+  const restore = useBitwardenExecutables(bw)
   let service
   let profileRequested = false
   apply({
@@ -58,7 +57,7 @@ test('invalid Secrets Manager Set preserves an unlocked Bitwarden session and st
   const { apply } = await import('../index.js')
   const { createVault } = await import('../../vault-bitwarden-dsh/src/adapter.js')
   const bw = fakeVault(t)
-  const restore = useFakeVaultExecutables(fakeOnePassword(t), bw)
+  const restore = useBitwardenExecutables(bw)
   const parent = bw.parent.PATH
   const marker = join(parent, 'd4c-helper-called')
   for (const helper of ['bws', 'secret-tool']) {
@@ -94,24 +93,22 @@ test('invalid Secrets Manager Set preserves an unlocked Bitwarden session and st
   }
 })
 
-test('Cloud and missing-keychain refusals preserve an active 1Password session at the service seam', async t => {
+test('Cloud and missing-keychain refusals preserve an active non-Bitwarden provider at the service seam', async t => {
   const { apply } = await import('../index.js')
-  const { createOnePassword } = await import('../src/onepassword/adapter.js')
   const bw = fakeVault(t)
-  const op = fakeOnePassword(t)
-  const restore = useFakeVaultExecutables(op, bw)
+  const restore = useBitwardenExecutables(bw)
   const marker = 'AUTOMAGIK_GATE_CLOUD_WORKSPACE'
   const previousMarker = process.env[marker]
   let service
   apply({ get: () => ({ dir: bw.parent.HOME }), provide(_name, value) { service = value }, effect() {} })
   try {
-    service.register('onepassword', createOnePassword())
+    const other = fakeProvider()
+    service.register('fixture-provider', other)
     service.register(provider, createBitwardenSecrets({}, { managed: true, run: memoryCommands }))
     delete process.env[marker]
-    assert.deepEqual(await service.unlock({ provider: 'onepassword', connection: op.ref.connection, token: op.credential }), ok)
+    assert.deepEqual(await service.unlock({ provider: 'fixture-provider', connection: 'fixture' }), ok)
     const selection = service.providerSelection
     const connection = service.activeConnection()
-    const commands = op.commands()
     const target = { provider, connection: 'Work' }
     const set = { ...target, token: fakeToken(), server: 'us' }
     process.env[marker] = 'fixture'
@@ -120,13 +117,13 @@ test('Cloud and missing-keychain refusals preserve an active 1Password session a
     delete process.env[marker]
     assert.equal(service.providerSelection, selection)
     assert.equal(service.activeConnection()?.connection === connection.connection, true)
-    assert.deepEqual(op.commands(), commands)
-    assert.equal((await service.status({ provider: 'onepassword' })).state, 'unlocked')
+    assert.deepEqual(other.calls, ['unlock'])
+    assert.equal((await service.status({ provider: 'fixture-provider' })).state, 'unlocked')
     assert.equal(await service.lock({ provider }), true)
-    assert.equal((await service.status({ provider: 'onepassword' })).state, 'unlocked')
+    assert.equal((await service.status({ provider: 'fixture-provider' })).state, 'unlocked')
     assert.equal((await service.activate(set)).ok, true)
     assert.equal(await service.lock(), true)
-    assert.equal((await service.status({ provider: 'onepassword' })).state, 'locked')
+    assert.equal((await service.status({ provider: 'fixture-provider' })).state, 'locked')
   } finally {
     if (previousMarker === undefined) delete process.env[marker]
     else process.env[marker] = previousMarker
@@ -136,10 +133,8 @@ test('Cloud and missing-keychain refusals preserve an active 1Password session a
 
 test('missing keychain helpers preserve an active provider on each platform at the service seam', async t => {
   const { apply } = await import('../index.js')
-  const { createOnePassword } = await import('../src/onepassword/adapter.js')
   const bw = fakeVault(t)
-  const op = fakeOnePassword(t)
-  const restore = useFakeVaultExecutables(op, bw)
+  const restore = useBitwardenExecutables(bw)
   const powerShell = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
   try {
     for (const [label, platform, parent, expectedPaths] of [
@@ -158,9 +153,9 @@ test('missing keychain helpers preserve an active provider on each platform at t
         let service
         apply({ get: () => ({ dir: bw.parent.HOME }), provide(_name, value) { service = value }, effect() {} }, {}, { keychain })
         try {
-          service.register('onepassword', createOnePassword())
+          service.register('fixture-provider', fakeProvider())
           service.register(provider, createBitwardenSecrets({}, { managed: true, run: memoryCommands }))
-          assert.deepEqual(await service.unlock({ provider: 'onepassword', connection: op.ref.connection, token: op.credential }), ok)
+          assert.deepEqual(await service.unlock({ provider: 'fixture-provider', connection: 'fixture' }), ok)
           const target = { provider, connection: 'Work' }
           const unavailableKeychain = { ok: false, code: 'keychain' }
           assert.equal(Object.keys(service).includes('activationId'), false)
@@ -226,10 +221,8 @@ test('the service exposes the real Secrets Manager activation across Set, Lock, 
   skip: process.platform === 'win32',
 }, async t => {
   const { apply } = await import('../index.js')
-  const { createOnePassword } = await import('../src/onepassword/adapter.js')
   const bw = fakeVault(t)
-  const op = fakeOnePassword(t)
-  const restore = useFakeVaultExecutables(op, bw)
+  const restore = useBitwardenExecutables(bw)
   let service
   try {
     writeFileSync(join(bw.parent.PATH, 'bws'), '#!/bin/sh\n' +
@@ -241,7 +234,7 @@ test('the service exposes the real Secrets Manager activation across Set, Lock, 
       'esac\n', { mode: 0o700 })
     apply({ get: () => ({ dir: bw.parent.HOME }), provide(_name, value) { service = value }, effect() {} },
       {}, { keychain: memoryKeychain() })
-    service.register('onepassword', createOnePassword())
+    service.register('fixture-provider', fakeProvider())
     let refuseProject = false
     service.register(provider, createBitwardenSecrets({}, { managed: true,
       async run(args) {
@@ -265,11 +258,11 @@ test('the service exposes the real Secrets Manager activation across Set, Lock, 
 
     await t.test('Clear also leaves an unrelated service activation in flight', async () => {
       assert.equal((await service.activate(credential)).ok, true)
-      const unlocking = service.unlock({ provider: 'onepassword', connection: op.ref.connection, token: op.credential })
+      const unlocking = service.unlock({ provider: 'fixture-provider', connection: 'fixture' })
       const clearing = service.clearToken(target)
       assert.deepEqual(await unlocking, ok)
       assert.deepEqual(await clearing, ok)
-      assert.equal((await service.status({ provider: 'onepassword' })).state, 'unlocked')
+      assert.equal((await service.status({ provider: 'fixture-provider' })).state, 'unlocked')
     })
 
     refuseProject = true

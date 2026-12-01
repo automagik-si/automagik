@@ -167,25 +167,6 @@ export function startBw(args, { password, dataDir, signal } = {},
   }
 }
 
-function opEnv(parent) {
-  return Object.fromEntries(Object.entries(childEnv(parent)).filter(([name]) => !name.toUpperCase().startsWith('OP_')))
-}
-
-function resolveOp({ platform, env, exists }) {
-  if (platform !== 'win32') return { file: 'op', prefix: [] }
-  const file = windowsPath(env).map(dir => win32.join(dir, 'op.exe')).find(exists)
-  if (file !== undefined) return { file, prefix: [] }
-}
-
-export function runOp(args, { token, ...limits } = {}, options) {
-  const version = args.length === 1 && args[0] === '--version'
-  if (!version && token === undefined) return Promise.resolve({ failure: 'refused' })
-  const command = version ? args : args[0] === 'read'
-    ? [...args.slice(0, -1), '--cache=false', args.at(-1)] : [...args, '--cache=false']
-  return runChild(command, limits, options, opEnv, resolveOp,
-    version ? {} : { OP_SERVICE_ACCOUNT_TOKEN: token })
-}
-
 // Only trusted CLI wrappers supply executable resolution, credentials and pipe contents.
 export function runSensitive(args, { stdin, credentials = {}, sensitive = true, ...limits }, resolveCli, options) {
   return runChild(args, { ...limits, stdin, sensitive }, options, sensitiveEnv, resolveCli, credentials)

@@ -105,3 +105,20 @@ export function fakeVault(t, { timers, idleLockMinutes, shorten = {}, ...initial
     unlock: () => service.unlock({ password, connection }),
   }
 }
+
+// Puts the fake bw on PATH for code that resolves the CLI from process.env.
+export function useBitwardenExecutables(bw) {
+  const env = {
+    ...Object.fromEntries(Object.entries(bw.parent).filter(([name]) =>
+      ['BITWARDENCLI_APPDATA_DIR', 'BW_FIXTURE_DIR', 'BW_FIXTURE_SEED'].includes(name))),
+    PATH: bw.parent.PATH, HOME: bw.parent.HOME, TMPDIR: bw.parent.TMPDIR,
+  }
+  const before = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]))
+  Object.assign(process.env, env)
+  return () => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+}

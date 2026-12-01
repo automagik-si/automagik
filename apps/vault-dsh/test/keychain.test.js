@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
-import { runBw, runOp, runSensitive } from '../src/run.js'
+import { runBw, runSensitive } from '../src/run.js'
 import { createBitwardenSecrets } from '../../vault-bitwarden-secrets-dsh/src/adapter.js'
 import { createKeychain } from '../src/keychain/index.js'
 import { completed, digest, fakeSpawn, fakeToken } from './fixtures/bws.mjs'
@@ -303,7 +303,7 @@ test('store distinguishes missing or unspawnable helpers from failures after dis
   }
 })
 
-test('bw, op, and Windows taskkill keep credentials in only the intended child environment', async () => {
+test('bw, a sensitive helper, and Windows taskkill keep credentials in only the intended child environment', async () => {
   const token = fakeToken()
   const history = []
   let active
@@ -315,16 +315,17 @@ test('bw, op, and Windows taskkill keep credentials in only the intended child e
         secrets: Object.entries(options.env).filter(([, value]) => value === token).map(([key]) => key),
         stdio: options.stdio })
       if (file.endsWith('bw.exe')) return completed()
-      if (file.endsWith('op.exe')) { active = child; return undefined }
+      if (file.endsWith('bws.exe')) { active = child; return undefined }
       active.kill('SIGKILL')
       return completed()
     }),
   }
   assert.equal((await runBw(['status'], { session: token, timeout: 100 }, options)).code, 0)
-  assert.deepEqual(await runOp(['vault', 'list'], { token, timeout: 20 }, options), { failure: 'timeout' })
-  assert.deepEqual(history.map(row => row.secrets), [['BW_SESSION'], ['OP_SERVICE_ACCOUNT_TOKEN'], []])
+  assert.deepEqual(await runSensitive(['list'], { credentials: { BWS_ACCESS_TOKEN: token }, timeout: 20 },
+    () => ({ file: 'C:\\fixture\\bws.exe', prefix: [] }), options), { failure: 'timeout' })
+  assert.deepEqual(history.map(row => row.secrets), [['BW_SESSION'], ['BWS_ACCESS_TOKEN'], []])
   assert.equal(history.every(row => !row.pipe), true)
-  assert.deepEqual(history.map(row => row.args), [['status'], ['vault', 'list', '--cache=false'], ['/PID', '321', '/T', '/F']])
+  assert.deepEqual(history.map(row => row.args), [['status'], ['list'], ['/PID', '321', '/T', '/F']])
   assert.equal(history[2].file, 'C:\\Windows\\System32\\taskkill.exe')
   assert.equal(history[2].stdio, 'ignore')
 })

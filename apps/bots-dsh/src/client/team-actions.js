@@ -573,20 +573,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     vaultStatus: (signal, provider) => call('vault-status', provider === undefined ? undefined : { provider }, signal),
     vaultLogin: payload => after(call('vault-login', payload)),
     vaultSignout: payload => after(call('vault-signout', payload)),
-    vaultUnlock: (password, connection, provider = 'bitwarden') => call('vault-unlock',
-      (provider === 'macos-keychain' || provider === 'windows-credential') ? { provider } : { provider, password, connection }),
-    vaultUnlockSecretService: () => call('vault-unlock', { provider: 'secret-service' }),
+    vaultUnlock: (password, connection, provider = 'bitwarden') => call('vault-unlock', { provider, password, connection }),
     vaultUnlockSaved: (provider, connection, credentialRevision) => call('vault-unlock', { provider, connection,
       ...(credentialRevision === undefined ? {} : { credentialRevision }) }),
     vaultLock: provider => provider === undefined ? call('vault-lock') : call('vault-lock', { provider }),
-    vaultItems: (search, provider, project) => call('vault-items', provider === 'hashicorp-vault' || provider === 'macos-keychain' || provider === 'windows-credential'
-      ? { provider, ...search } : { search, ...(provider === undefined ? {} : { provider }),
-        ...(project === undefined ? {} : { project }) }),
-    vaultFields: (provider, mount, path) => call('vault-fields', { provider, mount, path }),
+    vaultItems: (search, provider, project) => call('vault-items', { search, ...(provider === undefined ? {} : { provider }),
+      ...(project === undefined ? {} : { project }) }),
     vaultTokenSet: (provider, token, connection, server, credentialRevision, store) => {
-      const result = call('vault-token-set', provider === 'hashicorp-vault'
-        ? { provider, token, ...connection } : { provider, token, connection, ...(server === undefined ? {} : { server }),
-          ...(credentialRevision === undefined ? {} : { credentialRevision }), ...(store === undefined ? {} : { store }) })
+      const result = call('vault-token-set', { provider, token, connection, ...(server === undefined ? {} : { server }),
+        ...(credentialRevision === undefined ? {} : { credentialRevision }), ...(store === undefined ? {} : { store }) })
       return store === undefined ? result : after(result)
     },
     vaultTokenClear: (provider, connection, credentialRevision) => call('vault-token-clear', { provider,

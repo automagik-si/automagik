@@ -9,7 +9,8 @@ const providerFolders = []
 const sources = folder => readdirSync(join(root, folder), { recursive: true })
   .filter(file => file.endsWith('.js'))
   .map(file => folder + '/' + file.split(sep).join('/'))
-const specifiers = file => [...readFileSync(join(root, file), 'utf8').matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)(['"])([^'"]+)\1/g)].map(([, , specifier]) => specifier)
+const absoluteSpecifiers = file => [...readFileSync(file, 'utf8').matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)(['"])([^'"]+)\1/g)].map(([, , specifier]) => specifier)
+const specifiers = file => absoluteSpecifiers(join(root, file))
 const manifest = folder => JSON.parse(readFileSync(join(apps, folder, 'package.json'), 'utf8'))
 
 test('Vault runtime code imports no provider code', () => {
@@ -51,4 +52,40 @@ test('Vault and both providers declare the same engines', () => {
 test('the Secrets Manager token module exports only the Vault\'s own checks and the server normaliser', async () => {
   assert.deepEqual(Object.keys(await import('../src/secrets-manager-token.js')).sort(), ['checkSetToken',
     'decodeLegacyToken', 'normalizeServer'])
+})
+
+test('no retired password manager remains in the Vault package or is imported from it', async () => {
+  const retired = ['onepassword', 'hashicorp-vault', 'proton-pass', 'secret-service', 'macos-keychain', 'windows-credential']
+  const directories = retired.map(folder => join(root, 'src', folder))
+  for (const directory of directories) {
+    let files = []
+    try { files = readdirSync(directory, { recursive: true, withFileTypes: true }) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
+    assert.equal(files.some(entry => !entry.isDirectory()), false, directory)
+  }
+  function* scripts(directory) {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name)
+      if (entry.isDirectory() && entry.name !== 'node_modules') yield* scripts(path)
+      else if (entry.isFile() && /\.m?js$/.test(entry.name)) yield path
+    }
+  }
+  const files = [join(root, 'index.js')]
+  for (const pkg of ['vault-dsh', 'vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'bots-dsh']) {
+    for (const folder of ['src', 'test']) files.push(...scripts(join(apps, pkg, folder)))
+  }
+  for (const file of files) {
+    for (const specifier of absoluteSpecifiers(file)) {
+      if (!specifier.startsWith('.')) continue
+      const target = resolve(dirname(file), specifier)
+      assert.ok(directories.every(directory => target !== directory && !target.startsWith(directory + sep)), file + ': ' + specifier)
+    }
+  }
+  const removedRunner = 'run' + 'Op'
+  assert.equal(Object.keys(await import('../src/run.js')).includes(removedRunner), false)
+  const { exports, files: packedFiles } = manifest('vault-dsh')
+  for (const folder of retired) {
+    assert.equal(JSON.stringify(exports).includes(folder), false, folder)
+    assert.equal(JSON.stringify(packedFiles).includes(folder), false, folder)
+  }
 })

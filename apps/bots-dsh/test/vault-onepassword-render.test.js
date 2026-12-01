@@ -21,7 +21,7 @@ const text = node => Array.isArray(node) ? node.map(text).join('')
   : typeof node === 'object' && node !== null ? text(node.props.children) : String(node ?? '')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
-function fixture({ hostname = 'localhost', mapped = false, cloud = false, machineAccount = false, manager, managed = false } = {}) {
+function fixture({ hostname = 'localhost', mapped = false, mappedProvider = 'onepassword', cloud = false, machineAccount = false, manager, managed = false } = {}) {
   const module = { exports: {} }
   const slots = new Map()
   const inputs = new Map()
@@ -72,7 +72,7 @@ function fixture({ hostname = 'localhost', mapped = false, cloud = false, machin
   const roster = { byId: {}, bots: [], secretSourcesPresent: true,
     secretSources: {
       ...(managed ? { providers: machineAccount ? ['bitwarden', secretsManager] : [], store: {} } : {}),
-      rows: mapped ? [{ name: 'SERVICE_KEY', provider: 'onepassword', scope: 'all', unavailable: managed }] : [],
+      rows: mapped ? [{ name: 'SERVICE_KEY', provider: mappedProvider, scope: 'all', unavailable: managed }] : [],
     } }
   const actions = {
     async vaultStatus(_signal, choice) {
@@ -134,6 +134,10 @@ function fixture({ hostname = 'localhost', mapped = false, cloud = false, machin
         { selector: sectionField, label: 'Password', section: 'Fixture section' },
       ] }] }
     },
+    async secretSourceClear(name) {
+      calls.push(['clear-mapping', name])
+      return true
+    },
     async secretSourceSet(row) {
       calls.push(['mapping', row.provider, row.connection, row.name, row.item === item, row.field === sectionField])
       if (row.provider === secretsManager) {
@@ -171,17 +175,12 @@ function fixture({ hostname = 'localhost', mapped = false, cloud = false, machin
   const button = name => find(node => node.type === 'button' && text(node) === name)
   const fill = (name, value) => label(name).props.onChange({ target: { value } })
   const enter = () => {
-    const input = label(machineAccount ? 'Bitwarden Secrets Manager access token' : '1Password service account token').props
+    const input = label(machineAccount ? 'Bitwarden Secrets Manager access token' : 'Bitwarden master password').props
     assert.equal(input.value, undefined)
     input.ref.current.value = token
     return input.ref.current
   }
-  const choose = async () => {
-    await ready()
-    fill('Vault provider', machineAccount ? secretsManager : 'onepassword')
-    await ready()
-  }
-  return { ready, render, find, label, button, fill, enter, choose, calls, observed, item, sectionField, project, projectItem,
+  return { ready, render, find, label, button, fill, enter, calls, observed, item, sectionField, project, projectItem,
     credentialPairs, accept: () => { acceptsToken = true },
     async pollAs(provider, connection) { polledPair = { provider, connection }; await poll(); render() },
     async poll() { await poll(); render() } }
@@ -196,6 +195,38 @@ test('OnePassword has no panel and a saved key shows Delete', async () => {
   assert.match(text(h.render()), /1Password is not available in this version/)
   assert.ok(h.button('Delete'))
   assert.deepEqual(h.calls, [])
+})
+
+test("each retired manager's saved mapping shows its name, is unavailable and can be deleted", async t => {
+  const managers = [
+    ['onepassword', '1Password'],
+    ['hashicorp-vault', 'HashiCorp Vault'],
+    ['secret-service', 'Secret Service (GNOME Keyring)'],
+    ['proton-pass', 'Proton Pass'],
+    ['macos-keychain', 'macOS Keychain'],
+    ['windows-credential', 'Windows Credential Manager'],
+  ]
+  for (const [mappedProvider, label] of managers) {
+    for (const hostname of ['localhost', 'fixture.invalid']) {
+      await t.test(`${mappedProvider} on ${hostname}`, async () => {
+        const h = fixture({ hostname, managed: true, mapped: true, mappedProvider })
+        await h.ready()
+        const summary = h.find(node => node.type === 'button' && node.props.className?.includes('bt-secret-summary'))
+        assert.match(text(summary), /Unavailable/)
+        assert.match(text(summary), /From a vault/)
+        summary.props.onClick()
+        const shown = text(h.render())
+        assert.ok(shown.includes(`${label} is not available in this version. Keep this key until it returns as a plugin, or delete it.`))
+        assert.equal(shown.includes('undefined'), false)
+        h.button('Delete').props.onClick()
+        assert.match(text(h.render()), /Remove the mapping for SERVICE_KEY\?/)
+        await h.button('Delete').props.onClick()
+        assert.deepEqual(h.calls.at(-1), ['clear-mapping', 'SERVICE_KEY'])
+        assert.equal(h.find(node => node.type === 'input' && node.props.ref !== undefined), undefined)
+        assert.equal(h.button('Set token'), undefined)
+      })
+    }
+  }
 })
 
 test("Secrets Manager connects with the selected region, then lists every project's keys on Import", async () => {
@@ -244,27 +275,21 @@ test('a second Secrets Manager window drops its stale token input on poll', asyn
   assert.deepEqual(second.credentialPairs, [])
 })
 
-for (const [provider, connection, label] of [
-  ['bitwarden', 'work', 'Bitwarden master password'],
-  ['onepassword', 'work', '1Password service account token'],
-]) {
-  test(`a status poll changing the credential pair to ${provider}/${connection} drops typed text before Enter`, async () => {
-    const h = fixture()
-    await h.choose()
-    const input = h.enter()
-    await h.pollAs(provider, connection)
-    const after = h.label(label).props
-    assert.equal(after.ref.current === input, false)
-    assert.equal(after.ref.current.value === '', true)
-    after.onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} })
-    await tick()
-    assert.deepEqual(h.calls, [])
-    if (provider === 'onepassword') h.enter()
-    else after.ref.current.value = randomBytes(24).toString('hex')
-    await h.button(provider === 'onepassword' ? 'Set token' : 'Unlock').props.onClick()
-    assert.deepEqual(h.credentialPairs, [[provider, connection]])
-  })
-}
+test('a status poll changing the credential pair to bitwarden/work drops typed text before Enter', async () => {
+  const h = fixture()
+  await h.ready()
+  const input = h.enter()
+  await h.pollAs('bitwarden', 'work')
+  const after = h.label('Bitwarden master password').props
+  assert.equal(after.ref.current === input, false)
+  assert.equal(after.ref.current.value === '', true)
+  after.onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} })
+  await tick()
+  assert.deepEqual(h.calls, [])
+  h.enter()
+  await h.button('Unlock').props.onClick()
+  assert.deepEqual(h.credentialPairs, [['bitwarden', 'work']])
+})
 
 test('removed providers are absent and remote and Cloud windows hide BWS token entry', async () => {
   for (const options of [{ hostname: 'fixture.invalid' }, { cloud: true }]) {

@@ -97,15 +97,9 @@ export function GitHubSteps({ bot, work }) {
 const macosKeychain = 'macos-keychain'
 const windowsCredential = 'windows-credential'
 const windowsLabel = 'Windows Credential Manager'
-const windowsHint = 'Find a generic credential by its exact target in the current Windows logon session.'
-const keychainHint = 'macOS may ask on this Mac. Choose “Allow”, not “Always Allow”.'
 
 const GNOME_PROVIDER_ID = 'secret-service'
 const GNOME_PROVIDER_LABEL = 'Secret Service (GNOME Keyring)'
-const createdLabel = created => {
-  const time = new Date(Number(created) * 1000)
-  return t('Created: {time}', { time: Number.isFinite(time.getTime()) ? time.toISOString() : created })
-}
 
 export function SecretCard({ sessionId, bot, request, roster, actions, inline = false }) {
   const [value, setValue] = useState('')
@@ -343,12 +337,6 @@ function AddSecret({ roster, actions, run, onDone }) {
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t('Save key'))))
 }
 
-const protonFieldLabels = {
-  username: 'Username', email: 'Email', password: 'Password', note: 'Note', cardholder_name: 'Cardholder name',
-  number: 'Card number', verification_number: 'Security code', expiration_date: 'Expiration date',
-  pin: 'PIN', ssid: 'Wi-Fi name', private_key: 'Private key',
-}
-
 function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, run, onDone, onPick, fallbackName }) {
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
@@ -357,80 +345,35 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
   const [itemId, setItemId] = useState('')
   const [field, setField] = useState('')
   const [busy, setBusy] = useState(false)
-  const [mount, setMount] = useState('')
-  const [folder, setFolder] = useState('')
-  const [fields, setFields] = useState([])
   const [projects, setProjects] = useState(null)
   const [project, setProject] = useState('')
-  const [service, setService] = useState('')
-  const [account, setAccount] = useState('')
-  const [target, setTarget] = useState('')
   const [proof, setProof] = useState(null)
-  const keyring = provider === GNOME_PROVIDER_ID
-  const item = items?.find(row => itemId !== '' && (keyring ? row.handle : row.id) === itemId && !row.folder)
-  const onePassword = provider === 'onepassword'
-  const proton = provider === 'proton-pass'
-  const hashicorp = provider === 'hashicorp-vault'
+  const item = items?.find(row => itemId !== '' && row.id === itemId)
   const machineAccount = provider === 'bitwarden-secrets'
-  const keychain = provider === macosKeychain
-  const windows = provider === windowsCredential
-  // Providers whose picker search names the provider explicitly (Bitwarden keeps the legacy call).
-  const namedSearch = provider === 'onepassword' || provider === GNOME_PROVIDER_ID
-  const optionId = row => hashicorp && row.folder ? row.id + '/' : row.id
-  const itemOption = (row, index) => {
-    if (!keyring) return h('option', { key: optionId(row), value: optionId(row) }, row.name)
-    if (row.locked) return h('option', { key: index, disabled: true, value: '' },
-      t('{collection} (locked)', { collection: row.collection }))
-    const label = t('{item} · {collection}', { item: row.name, collection: row.collection })
-    return h('option', { key: row.handle, value: row.handle },
-      row.created === undefined ? label : label + ' · ' + createdLabel(row.created))
-  }
-  const vaults = new Map()
-  if (onePassword || proton) for (const row of items ?? []) {
-    const id = row.id.split('/')[0]
-    if (!vaults.has(id)) vaults.set(id, { name: row.vault, options: [] })
-    vaults.get(id).options.push(itemOption(row))
-  }
-  const fieldLabel = row => {
-    if (proton) return t(protonFieldLabels[row.selector])
-    if (!onePassword) return row.selector.startsWith('field:') ? row.label : t(row.label)
-    if (!item.fields.some(other => other !== row && other.label === row.label)) return row.label
-    const section = row.section ?? row.selector
-    const suffix = item.fields.some(other => other !== row && other.label === row.label && other.section === section)
-      ? row.selector : section
-    return t('{label} ({section})', { label: row.label, section: suffix })
-  }
-  const ready = !busy && typedKeyName.test(name.trim()) && (keyring ? item?.field === 'secret' : hashicorp ? fields.includes(field) : item?.fields.some(row => row.selector === field))
+  const itemOption = row => h('option', { key: row.id, value: row.id }, row.name)
+  const fieldLabel = row => row.selector.startsWith('field:') ? row.label : t(row.label)
+  const ready = !busy && typedKeyName.test(name.trim()) && item?.fields.some(row => row.selector === field)
   const resetItems = () => {
     setItems(null)
     setItemId('')
     setField('')
-    setFields([])
     setProof(null)
   }
-  const find = async (next = hashicorp ? folder : project) => {
-    if (busy || (keychain && (!service || !account)) || (windows && target.length < 4)) return
+  const find = async (next = project) => {
+    if (busy) return
     setBusy(true)
     resetItems()
     try {
-      // A HashiCorp folder or a Secrets Manager project ('' lists the projects).
-      const listed = windows ? actions.vaultItems({ target }, provider)
-        : keychain ? actions.vaultItems({ service, account }, provider)
-        : hashicorp ? actions.vaultItems({ mount, folder: next }, provider)
-        : machineAccount ? actions.vaultItems(search, provider, next || undefined)
-        : (managed || namedSearch || proton) ? actions.vaultItems(search, provider) : actions.vaultItems(search)
+      const listed = machineAccount ? actions.vaultItems(search, provider, next || undefined)
+        : managed ? actions.vaultItems(search, provider) : actions.vaultItems(search)
       await run(listed.then(answer => {
         if (managed) setProof({ identity: answer.identity, registration: answer.registration, generation: answer.generation })
         if (machineAccount && !next) setProjects(answer.projects)
         else setItems(answer.items)
-        if ((keychain || windows) && answer.items.length === 1) {
-          setItemId(answer.items[0].id)
-          setField('password')
-        }
       }))
     } finally { setBusy(false) }
   }
-  const selectItem = async event => {
+  const selectItem = event => {
     const id = event.target.value
     setItemId(id)
     setField('')
@@ -442,18 +385,6 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
         setField(row.fields.some(field => field.selector === 'login.password') ? 'login.password' : row.fields[0]?.selector ?? '')
       }
     }
-    if (!hashicorp) return
-    setFields([])
-    const row = items.find(item => optionId(item) === id)
-    if (!row) return
-    if (row.folder) {
-      setFolder(row.id)
-      await find(row.id)
-      return
-    }
-    setBusy(true)
-    try { await run(actions.vaultFields(provider, mount, id).then(answer => setFields(answer.fields))) }
-    finally { setBusy(false) }
   }
   const save = async () => {
     if (!ready) return
@@ -461,9 +392,8 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
     try {
       const key = name.trim().replace(/-/g, '_')
       const scope = onPick ? [] : 'all'
-      const mapping = keyring ? { name: key, purpose, scope, provider, handle: itemId }
-        : { name: key, purpose, connection, item: hashicorp ? JSON.stringify([mount, itemId]) : itemId, field, scope }
-      if (onePassword || hashicorp || proton || machineAccount || keychain || windows) mapping.provider = provider
+      const mapping = { name: key, purpose, connection, item: itemId, field, scope }
+      if (machineAccount) mapping.provider = provider
       if (machineAccount) mapping.credentialRevision = credentialRevision
       if (onPick) { onPick(mapping, proof, item.name); return }
       if (await run(actions.secretSourceSet(mapping))) onDone()
@@ -480,33 +410,16 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
       onChange: event => { const selected = event.target.value; setProject(selected); void find(selected) },
     }, h('option', { value: '' }, t('Choose a project')), projects.map(row => h('option', { key: row.id, value: row.id }, row.name))) : null,
     (!machineAccount || project) ? h('form', { className: 'bt-secret-inline', onSubmit: event => { event.preventDefault(); return find() } },
-      keychain || windows ? (windows ? [['Target', target, setTarget, 256]]
-        : [['Service', service, setService, 128], ['Account', account, setAccount, 128]]).map(([label, value, setValue, maxLength]) =>
-        h('label', { key: label, className: 'bt-q-field' }, t(label),
-          h('input', { className: 'bt-input', 'aria-label': t(label), value, maxLength, disabled: busy,
-            spellCheck: false, autoComplete: 'off', onChange: event => { setValue(event.target.value); resetItems() } })))
-        : hashicorp ? [
-        h('input', { key: 'mount', className: 'bt-input', 'aria-label': t('Vault mount'), placeholder: t('Vault mount'), value: mount,
-          disabled: busy, spellCheck: false, autoComplete: 'off', onChange: event => { setMount(event.target.value); setFolder(''); resetItems() } }),
-        h('input', { key: 'folder', className: 'bt-input', 'aria-label': t('Vault folder (optional)'), placeholder: t('Vault folder (optional)'), value: folder,
-          disabled: busy, spellCheck: false, autoComplete: 'off', onChange: event => { setFolder(event.target.value); resetItems() } }),
-      ] : h('input', { className: 'bt-input', type: 'search', 'aria-label': t('Search the vault'), placeholder: t('Search the vault'), value: search, autoComplete: 'off', onChange: event => setSearch(event.target.value) }),
-      h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy || (hashicorp && !mount) || (keychain && (!service || !account)) || (windows && target.length < 4) },
-        t(keychain || windows ? 'Find' : hashicorp ? 'Browse' : 'Search'))) : null,
+      h('input', { className: 'bt-input', type: 'search', 'aria-label': t('Search the vault'), placeholder: t('Search the vault'), value: search, autoComplete: 'off', onChange: event => setSearch(event.target.value) }),
+      h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t('Search'))) : null,
     items?.length === 0 ? h('span', { className: 'bt-set-hint', role: 'status' }, t('No matching vault items.')) : null,
-    windows && item ? h('div', { className: 'bt-set-hint' }, t('User name: {name}', { name: item.userName ?? t('not shown') })) : null,
-    !keychain && !windows && items?.length > 0 ? h('select', {
-      className: 'bt-input', 'aria-label': t('Vault item'), value: itemId,
-      disabled: hashicorp ? busy : undefined, onChange: selectItem,
-    }, h('option', { value: '' }, t('Choose an item')),
-    (onePassword || proton) ? [...vaults].map(([id, { name, options }]) => h('optgroup', { key: id, label: name }, options))
-      : items.map(itemOption)) : null,
-    item && !keyring ? h('select', {
+    items?.length > 0 ? h('select', {
+      className: 'bt-input', 'aria-label': t('Vault item'), value: itemId, onChange: selectItem,
+    }, h('option', { value: '' }, t('Choose an item')), items.map(itemOption)) : null,
+    item ? h('select', {
       className: 'bt-input', 'aria-label': t('Vault field'), value: field, onChange: event => setField(event.target.value),
     }, h('option', { value: '' }, t('Choose a field')),
-    hashicorp ? fields.map(id => h('option', { key: id, value: id },
-      /^\s|\s$|[\t\r\n]| {2}/.test(id) ? JSON.stringify(id).replace(/ /g, '\u00a0') : id))
-      : item.fields.map(row => h('option', { key: row.selector, value: row.selector }, fieldLabel(row)))) : null,
+    item.fields.map(row => h('option', { key: row.selector, value: row.selector }, fieldLabel(row)))) : null,
     h('div', { className: 'bt-secret-row-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t(onPick ? 'Select item' : 'Save key'))))
@@ -519,6 +432,7 @@ const vaultStates = {
   unavailable: 'The vault did not answer.',
 }
 // Built from [id, label] pairs so no provider id reads as a credential key in the bundle.
+// The six retired labels still name old saved mappings in VaultSourceRow until they are deleted.
 const vaultProviders = Object.fromEntries([
   ['bitwarden', 'Bitwarden'], ['onepassword', '1Password'], ['hashicorp-vault', 'HashiCorp Vault'],
   [GNOME_PROVIDER_ID, GNOME_PROVIDER_LABEL], ['proton-pass', 'Proton Pass'], ['bitwarden-secrets', 'Bitwarden Secrets Manager'],
@@ -534,18 +448,10 @@ function VaultSection({ roster, actions, run, Section }) {
   const [server, setServer] = useState('us')
   const [connectionLabel, setConnectionLabel] = useState(undefined)
   const password = useRef(null)
-  const address = useRef(null)
-  const namespace = useRef(null)
   const readOnly = roster.readOnly != null
   const state = readOnly ? 'unavailable' : status?.state
   const connection = status?.connection
   const provider = status?.provider ?? choice ?? 'bitwarden'
-  const keyring = provider === GNOME_PROVIDER_ID
-  const onePassword = provider === 'onepassword'
-  const proton = provider === 'proton-pass'
-  const hashicorp = provider === 'hashicorp-vault'
-  const keychain = provider === macosKeychain
-  const windows = provider === windowsCredential
   const machineAccount = provider === 'bitwarden-secrets'
   const connectionKnown = status?.connectionKnown === true
   const target = connectionKnown ? connection : connectionLabel ?? connection
@@ -569,7 +475,7 @@ function VaultSection({ roster, actions, run, Section }) {
     void refresh()
     return () => { control.abort(); clearTimeout(timer) }
   }, [actions, busy, readOnly, refreshKey, choice])
-  useEffect(() => { if (state !== 'unlocked' || status?.mismatch) setAdding(false) }, [state, status?.mismatch])
+  useEffect(() => { if (state !== 'unlocked') setAdding(false) }, [state])
   useEffect(() => {
     if (machineAccount) setAdding(false)
   }, [managerStatusKey, machineAccount])
@@ -590,22 +496,13 @@ function VaultSection({ roster, actions, run, Section }) {
   }
   const unlock = async () => {
     const input = password.current
-    if (busy || (!keyring && !keychain && !windows && !input?.value) || (hashicorp && !address.current?.value) || (machineAccount && !target)) return
+    if (busy || !input?.value || (machineAccount && !target)) return
     setBusy(true)
-    const credential = input?.value
-    if (input) input.value = ''
+    const credential = input.value
+    input.value = ''
     try {
-      if (keyring) await run(actions.vaultUnlockSecretService())
-      else if (keychain || windows) await run(actions.vaultUnlock(undefined, undefined, provider))
-      else if (hashicorp) {
-        const endpoint = { address: address.current.value, namespace: namespace.current.value }
-        address.current.value = ''
-        namespace.current.value = ''
-        await run(actions.vaultTokenSet(provider, credential, endpoint))
-      } else {
-        await run(machineAccount ? actions.vaultTokenSet(provider, credential.trim(), target, server, credentialRevision)
-          : (onePassword || proton) ? actions.vaultTokenSet(provider, credential, connection) : actions.vaultUnlock(credential, connection))
-      }
+      await run(machineAccount ? actions.vaultTokenSet(provider, credential.trim(), target, server, credentialRevision)
+        : actions.vaultUnlock(credential, connection))
     } finally { changed() }
   }
   const savedToken = async clear => {
@@ -618,14 +515,13 @@ function VaultSection({ roster, actions, run, Section }) {
         : actions.vaultUnlockSaved(provider, target, credentialRevision))
     } finally { changed() }
   }
-  const credentialControls = !readOnly && (state === 'locked' || ((onePassword || hashicorp || proton || machineAccount) && state === 'unlocked')
-    || (windows && state === 'unavailable' && status?.retry === true)
+  const credentialControls = !readOnly && (state === 'locked' || (machineAccount && state === 'unlocked')
     || (machineAccount && state === 'unavailable' && status?.reason !== 'Bitwarden Secrets Manager is unavailable in Automagik Cloud.'))
   const lock = async () => {
     if (busy) return
     setBusy(true)
     setAdding(false)
-    try { await run(onePassword ? actions.vaultTokenClear(provider) : hashicorp || keyring || proton || machineAccount || keychain || windows ? actions.vaultLock(provider) : actions.vaultLock()) }
+    try { await run(machineAccount ? actions.vaultLock(provider) : actions.vaultLock()) }
     finally { changed() }
   }
   return h(Section, { title: t('Vault') },
@@ -634,16 +530,10 @@ function VaultSection({ roster, actions, run, Section }) {
         disabled: readOnly || busy || (roster.secretSources?.rows?.length ?? 0) > 0, onChange: choose },
       status.providers.map(id => h('option', { key: id, value: id }, t(vaultProviders[id]))))) : null,
     h('div', { className: 'bt-set-row', role: 'status' },
-      h('span', { className: 'bt-tag' }, t((keychain || windows) && status?.reason ? 'Unavailable' : status?.reason ?? vaultStates[state] ?? 'Checking vault status…')),
-      h('span', { className: 'bt-set-hint' }, t(keyring
-        ? 'Locking here closes Automagik’s access. Manage the keyring lock in GNOME.'
-        : keychain ? status?.reason ?? keychainHint
-        : windows ? status?.reason ?? windowsHint
-        : hashicorp ? 'The address, namespace and token are cleared when the vault locks or the app quits.'
-        : proton ? 'The token is used once to sign in and needs read access to a vault; items shared on their own are not listed. The session ends when the vault locks, after at most 110 minutes, or when the app quits.'
-        : onePassword ? 'The token is cleared when the vault locks or the app quits.' : 'The vault locks after the idle time set in the plugin’s settings.')),
-      state === 'unlocked' && (!onePassword || local)
-        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: lock }, t(onePassword ? 'Clear token' : 'Lock')) : null),
+      h('span', { className: 'bt-tag' }, t(status?.reason ?? vaultStates[state] ?? 'Checking vault status…')),
+      h('span', { className: 'bt-set-hint' }, t('The vault locks after the idle time set in the plugin’s settings.')),
+      state === 'unlocked'
+        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: lock }, t('Lock')) : null),
     credentialControls && !local ? h('div', { className: 'bt-secret-warn', role: 'note' },
       h(WarnIcon), t('Unlock the vault in Settings on this computer.')) : null,
     machineAccount && credentialControls && local ? h('div', { className: 'bt-set-row' },
@@ -656,26 +546,19 @@ function VaultSection({ roster, actions, run, Section }) {
         ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !target, onClick: () => savedToken(false) }, t('Unlock')) : null,
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !target, onClick: () => savedToken(true) }, t('Clear token'))) : null,
     credentialControls && local && !roster.secretSources?.broken
-      ? h('div', { className: 'bt-set-row bt-set-paste', key: hashicorp ? JSON.stringify([provider, connection]) : undefined },
-        hashicorp ? [
-          h('input', { key: 'address', ref: address, className: 'bt-input', 'aria-label': t('Vault address'), placeholder: t('Vault address'),
-            disabled: busy, autoComplete: 'off', spellCheck: false }),
-          h('input', { key: 'namespace', ref: namespace, className: 'bt-input', 'aria-label': t('Vault namespace (optional)'),
-            placeholder: t('Vault namespace (optional)'), disabled: busy, autoComplete: 'off', spellCheck: false }),
-        ] : null,
+      ? h('div', { className: 'bt-set-row bt-set-paste' },
         machineAccount ? h('input', {
           className: 'bt-input', 'aria-label': t('Server (us, eu, or HTTPS URL)'), placeholder: t('Server (us, eu, or HTTPS URL)'),
           value: server, disabled: busy, spellCheck: false, autoComplete: 'off',
           onChange: event => { clearCredential(); setServer(event.target.value) },
         }) : null,
-        keyring || keychain || windows ? null : h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, {
+        h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, {
           key: credentialKey,
-          inputRef: password, disabled: busy, onEnter: unlock, passwordType: hashicorp || proton,
-          label: t(hashicorp ? 'Vault token' : proton ? 'Proton Pass personal access token' : machineAccount ? 'Bitwarden Secrets Manager access token'
-            : onePassword ? '1Password service account token' : 'Bitwarden master password') })),
+          inputRef: password, disabled: busy, onEnter: unlock,
+          label: t(machineAccount ? 'Bitwarden Secrets Manager access token' : 'Bitwarden master password') })),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || (machineAccount && !target), onClick: unlock },
-          t(hashicorp ? 'Connect' : (onePassword || proton || machineAccount) ? (state === 'unlocked' ? 'Replace token' : 'Set token') : windows && status?.retry ? 'Retry' : 'Unlock'))) : null,
-    state === 'unlocked' && !status?.mismatch && !roster.secretSources?.broken
+          t(machineAccount ? (state === 'unlocked' ? 'Replace token' : 'Set token') : 'Unlock'))) : null,
+    state === 'unlocked' && !roster.secretSources?.broken
       ? adding ? h(AddVaultKey, { key: managerStatusKey ?? provider + '/' + connection, actions, provider, connection, credentialRevision, run, onDone: () => setAdding(false) })
         : h('div', { className: 'bt-set-row' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setAdding(true) }, t('Add a vault key')))
       : null)

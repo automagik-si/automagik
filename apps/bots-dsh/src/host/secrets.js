@@ -22,18 +22,11 @@ import { GITHUB_SECRET } from './connectors/index.js'
 import { isFeatureSecret } from './secret-ownership.js'
 import { installHumanSecretAdmission } from './human-secret-admission.js'
 import { installSecretShellCapture } from './secret-shell-capture.js'
-import {
-  hashicorp, hashicorpCloud, hashicorpItem, hashicorpItems, hashicorpMismatch,
-  validHashicorpConnection, validHashicorpField, validHashicorpMount, validHashicorpPath,
-} from './vault-hashicorp.js'
-import {
-  GNOME_PROVIDER_ID, secretServiceItem, secretServiceHandle, secretServiceRows, secretServiceMessage,
-} from './vault-secret-service.js'
-import {
-  protonPass, protonCloud, protonItems, PROTON_FIELDS, validProtonConnection, validProtonItem, validProtonToken,
-} from './vault-proton.js'
-import { keychain as macosKeychain, keychainConnection, keychainItem, keychainItems, keychainLookup, keychainReason } from './vault-keychain.js'
-import { mentionsWindowsTarget, windowsConnection, windowsCredential, windowsItems, windowsReason, windowsTarget } from './vault-wincred.js'
+import { hashicorp, hashicorpItem, validHashicorpConnection, validHashicorpField } from './vault-hashicorp.js'
+import { GNOME_PROVIDER_ID, secretServiceItem } from './vault-secret-service.js'
+import { protonPass, PROTON_FIELDS, validProtonItem } from './vault-proton.js'
+import { keychain as macosKeychain, keychainConnection, keychainItem } from './vault-keychain.js'
+import { mentionsWindowsTarget, windowsConnection, windowsCredential, windowsTarget } from './vault-wincred.js'
 
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 export const ENV_PREFIX = 'DSH_SECRET_'
@@ -82,7 +75,6 @@ const bitwardenLoginReasons = new Map([
   ['expired', 'The sign-in waited too long. Connect again.'],
   ['rate', 'Bitwarden asked to wait before another try. Try again in a few minutes.'],
 ])
-const cloudVault = '1Password is unavailable in Automagik Cloud.'
 const secretsManager = 'bitwarden-secrets'
 const cloudSecretsManager = 'Bitwarden Secrets Manager is unavailable in Automagik Cloud.'
 const managerChanged = 'The vault connection changed. Check it and try again.'
@@ -108,14 +100,8 @@ const sameManagerAccount = (a, b) => typeof a === 'string'
   && (a === b || managerAccount(a) !== undefined && managerAccount(a) === managerAccount(b))
 const secretsManagerFailureCodes = new Set([...secretsManagerReasons.keys(), 'keychain-uncertain', 'locked', 'refused', 'set', 'unavailable'])
 const validReference = value => typeof value === 'string' && value.length > 0 && value.length <= 512
+// The six retired ids stay so their saved mappings load and can be deleted (RFC 0034, 2026-12-01).
 const vaultProviders = ['bitwarden', 'onepassword', hashicorp, GNOME_PROVIDER_ID, protonPass, secretsManager, macosKeychain, windowsCredential]
-const typedGateProvider = provider => provider === macosKeychain || provider === windowsCredential
-const gateBoundProvider = provider => typedGateProvider(provider) || provider === GNOME_PROVIDER_ID
-const typedGateConnection = provider => provider === windowsCredential ? windowsConnection : keychainConnection
-const typedGateReason = (provider, code) => provider === windowsCredential ? windowsReason(code)
-  : provider === macosKeychain ? keychainReason(code) : undefined
-const fencedProvider = provider => provider === hashicorp || provider === protonPass
-const protonSetFailed = 'The Proton Pass token could not be set.'
 const validProvider = provider => vaultProviders.includes(provider)
 const validVaultReference = ({ provider, connection, item, field }) =>
   validProvider(provider) && [connection, item, field].every(validReference)
@@ -191,57 +177,14 @@ async function probeVault(service, provider, settings = false) {
       return { state, ...(lastSync !== undefined ? { lastSync } : {}) }
     }
   } catch (error) {
-    if (settings && provider === 'onepassword' && error?.code === 'cloud') {
-      return { state: 'unavailable', reason: cloudVault }
-    }
-    if (settings && provider === hashicorp && error?.code === 'cloud') return { state: 'unavailable', reason: hashicorpCloud }
-    if (settings && provider === GNOME_PROVIDER_ID) {
-      return { state: 'unavailable', reason: secretServiceMessage(error?.code, 'The vault did not answer.') }
-    }
-    if (settings && provider === protonPass && error?.code === 'cloud') return { state: 'unavailable', reason: protonCloud }
-    const reason = !settings ? undefined : provider === secretsManager ? secretsManagerReasons.get(error?.code)
-      : typedGateReason(provider, error?.code)
-    if (reason !== undefined) {
-      return { state: 'unavailable', reason, ...(provider === windowsCredential && error.code === 'blocked' ? { retry: true } : {}) }
-    }
+    const reason = settings && provider === secretsManager ? secretsManagerReasons.get(error?.code) : undefined
+    if (reason !== undefined) return { state: 'unavailable', reason }
     // The adapter's error may name its account or a vault reference.
   } finally { clearTimeout(timer) }
 }
 const vaultStatus = async (service, mapping) => {
   if (matchesLiveConnection(service, mapping)) return (await probeVault(service, mapping.provider))?.state
 }
-const gateOf = service => {
-  const gate = service?.providerBinding?.(GNOME_PROVIDER_ID)
-  return gate?.provider === GNOME_PROVIDER_ID && Number.isSafeInteger(gate.generation) ? gate : undefined
-}
-const sameGate = (service, gate) => {
-  const current = gateOf(service)
-  return gate !== undefined && current === gate
-}
-const hashicorpConnection = service => {
-  const active = service?.activeConnection?.()
-  return active?.provider === hashicorp ? active.connection : undefined
-}
-const defaultVaultProvider = service => {
-  const active = service.activeConnection?.()
-  return typedGateProvider(active?.provider) || (active?.provider === hashicorp && active.connection !== undefined)
-    ? active.provider : 'bitwarden'
-}
-const wrongHashicorpConnection = (service, mapping) => {
-  const active = mapping?.provider === hashicorp ? hashicorpConnection(service) : undefined
-  return active !== undefined && active !== mapping.connection
-}
-
-function onePasswordPickerFields(rows) {
-  const fields = new Map()
-  for (const row of rows) {
-    if (typeof row?.id !== 'string' || !OP_FIELD_ID.test(row.id) || typeof row.label !== 'string' || !row.label) continue
-    fields.set(row.id, { selector: row.id, label: row.label,
-      ...(typeof row.section === 'string' && row.section ? { section: row.section } : {}) })
-  }
-  return [...fields.values()]
-}
-
 function pickerField(selector) {
   switch (selector) {
     case 'login.username': return { selector, label: 'Username' }
@@ -843,7 +786,6 @@ export function install(rt) {
   const inVaultLifetime = task => vaultActions.getStore() === undefined
     ? vaultActions.run({ attachment: vaultAttachment }, task) : task()
   let credentialGeneration = new AbortController()
-  const typedGateEntries = new Map([macosKeychain, windowsCredential].map(provider => [provider, new AbortController()]))
   let credentialSelection
   let sourcesSnapshot
   let typedStamp
@@ -1011,11 +953,6 @@ export function install(rt) {
     previous.abort()
   }
 
-  function cancelTypedGateEntry(provider) {
-    typedGateEntries.get(provider).abort()
-    typedGateEntries.set(provider, new AbortController())
-  }
-
   function retireVault(attachment) {
     if (attachment === undefined || vaultAttachment !== attachment) return
     vaultAttachment = undefined
@@ -1023,7 +960,6 @@ export function install(rt) {
     vaultDetached = true
     rt.retireImVault?.(attachment)
     attachment.abort()
-    cancelTypedGateEntry(windowsCredential)
     advanceCredentialGeneration()
     detachProviderStorage?.()
     detachProviderStorage = undefined
@@ -1555,11 +1491,6 @@ export function install(rt) {
   const stillListed = (botId, request) => state.secretRequests?.[botId]?.includes(request) === true
   const mappingFor = name => unavailableForMapping(name) ? undefined : sources.get(name)
   const unavailableForMapping = name => sourcesBroken || hasStored(name) || legacyConflict.has(name) || storeBlocked
-  // Keep the service instance and token captured when the request was made.
-  const providerGateOf = (service, provider) => ({ service, provider,
-    token: provider === GNOME_PROVIDER_ID ? gateOf(service) : service?.providerBinding?.(provider) })
-  const providerGateCurrent = gate => gate?.token != null && gate.service === secretSources
-    && gate.token === providerGateOf(gate.service, gate.provider).token
   const sessionFolder = (session) => {
     const folder = session && (ctx.get?.('workingDirectory')?.get?.(session) ?? session.header?.cwd)
     return typeof folder === 'string' && isAbsolute(folder) ? folder : undefined
@@ -1827,14 +1758,10 @@ export function install(rt) {
       if (!sourcesPresent) throw refusal('The vault plugin is not on.')
       const name = exactName(body.name)
       if (blocked !== undefined) throw blockedWrite(blocked)
-      let { connection, item, field } = body
+      const { connection, item, field } = body
       const legacy = !Array.isArray(secretSources.providers)
       const provider = legacy && !validProvider(body.provider) ? 'bitwarden' : body.provider ?? 'bitwarden'
       const purpose = purposeOf(body.purpose)
-      if (provider === windowsCredential && windowsTarget(item)
-        && privateMappingMetadata(new Map(sources).set(name, { provider, item }), name, body.purpose)) {
-        throw refusal('Choose a valid vault reference.')
-      }
       // A failed typed write can leave the in-memory store different from disk.
       const typed = readTypedFile()
       if (typed.error !== undefined) throw blockedWrite(typed.error)
@@ -1842,24 +1769,6 @@ export function install(rt) {
         throw refusal(`The name ${name} is already a typed secret. Delete it in Settings › Secrets first, or map the vault item under another name.`)
       }
       if (provider === secretsManager) checkManagerRevision(body)
-      if (provider === GNOME_PROVIDER_ID) {
-        const service = secretSources
-        matchingProvider(provider)
-        if (!supportedProvider(service, provider) || !secretServiceHandle(body.handle)) throw refusal('Choose a valid vault reference.')
-        const gate = gateOf(service)
-        let result
-        try { result = await service.resolveHandle({ provider, handle: body.handle }) } catch {}
-        if (result?.ok !== true) throw refusal(secretServiceMessage(result?.code, 'Choose a valid vault reference.'))
-        if (secretSources !== service || !sameGate(service, gate)) throw refusal(vaultLocked)
-        await loadSecrets()
-        checkSourceWrite()
-        if (secretSources !== service || !sameGate(service, gate)) throw refusal(vaultLocked)
-        if (blocked !== undefined) throw blockedWrite(blocked)
-        if (secrets.has(name)) throw refusal(mappedWrite(name))
-        item = result.item
-        connection = GNOME_PROVIDER_ID
-        field = 'secret'
-      }
       const reference = { provider, connection, item, field }
       if (!validVaultReference(reference) || !supportedProvider(secretSources, provider)) throw refusal('Choose a valid vault reference.')
       if (!matchesLiveConnection(secretSources, reference)) throw refusal(secondConnection)
@@ -1867,14 +1776,6 @@ export function install(rt) {
         if (!sameConnection(row, reference) && (!legacy || other !== name || row.provider !== provider)) {
           throw refusal(legacy && row.provider === provider ? legacyConnection : secondConnection)
         }
-      }
-      const windowsGate = provider === windowsCredential ? providerGateOf(secretSources, provider) : undefined
-      const checkGate = windowsGate === undefined ? undefined : () => {
-        if (!providerGateCurrent(windowsGate) || !matchesLiveConnection(windowsGate.service, reference)) throw refusal(vaultLocked)
-      }
-      checkGate?.()
-      if (windowsGate && (await vaultStatus(windowsGate.service, reference) !== 'unlocked' || !providerGateCurrent(windowsGate))) {
-        throw refusal(vaultLocked)
       }
       const previous = sources.get(name)
       const now = Date.now()
@@ -1885,13 +1786,10 @@ export function install(rt) {
       }
       const next = new Map(sources).set(name, row)
       if (privateMappingMetadata(next, name, body.purpose)) throw refusal('Choose a valid vault reference.')
-      // The checked rename commits the mapping. A subsequent vault lock fences
-      // reads and grants through the gate, while the saved reference remains valid.
-      await persistSources(next, checkGate)
+      await persistSources(next)
       sources = next
       notifyIfSecretsChanged()
-      if (windowsGate === undefined) await revokeVault(name)
-      else await revokeVault(name).catch(error => rt.warn('ds-bot: revoking vault approval after mapping save failed (%s)', reason(error)))
+      await revokeVault(name)
       return sourceView(name, row)
     },
     async 'secret-source-clear'(body) {
@@ -2307,17 +2205,12 @@ export function install(rt) {
       : active?.provider === secretsManager ? active.connection : undefined
   }
   const connectionOf = (service, provider) => {
-    if (typedGateProvider(provider)) return typedGateConnection(provider)
     const mapped = sources.values().next().value
     if (mapped !== undefined) return mapped.connection
     const active = service.activeConnection?.()
-    return active?.provider === provider ? active.connection : provider === hashicorp ? undefined : provider
+    return active?.provider === provider ? active.connection : provider
   }
   const entryConnection = (service, provider, connection) => {
-    if (provider === protonPass) {
-      if (!validProtonConnection(connection)) throw refusal('Choose a valid vault reference.')
-      return protonPass
-    }
     if (connection === undefined) return connectionOf(service, provider)
     if (!validReference(connection)) throw refusal('Choose a valid vault reference.')
     const mapped = sources.values().next().value
@@ -2343,89 +2236,17 @@ export function install(rt) {
     if (body.credentialRevision !== managerRevision) throw refusal(managerChanged)
   }
 
-  async function hashicorpPicker(service, body, fields) {
-    matchingProvider(hashicorp)
-    if (!supportedProvider(service, hashicorp)) throw refusal('The vault did not answer.')
-    const { mount, path, folder = '' } = body
-    const candidate = fields ? path : folder
-    if (!validHashicorpMount(mount) || ((fields || candidate !== '') && !validHashicorpPath(mount, candidate))) {
-      throw refusal('Choose a valid vault reference.')
-    }
-    const mapping = sources.values().next().value
-    if (wrongHashicorpConnection(service, mapping)) throw refusal(hashicorpMismatch)
-    const connection = connectionOf(service, hashicorp)
-    const signal = credentialGeneration.signal
-    let result
-    try {
-      result = fields
-        ? await service.listFields({ provider: hashicorp, connection, mount, path, signal })
-        : await service.listItems({ provider: hashicorp, connection, mount, folder, signal })
-    } catch {}
-    if (result?.code === 'cloud') throw refusal(hashicorpCloud)
-    if (result?.code === 'connection' || wrongHashicorpConnection(service, sources.values().next().value)) throw refusal(hashicorpMismatch)
-    if (signal.aborted || (result?.ok === true && (connection === undefined || hashicorpConnection(service) !== connection))) {
-      throw refusal(vaultLocked)
-    }
-    if (fields) {
-      if (result?.ok !== true || !Array.isArray(result.fields)) throw refusal('The vault item details could not be loaded.')
-      return { fields: [...new Set(result.fields.slice(0, 50).filter(validHashicorpField))] }
-    }
-    if (result?.ok !== true || !Array.isArray(result.items)) throw refusal('The vault items could not be listed.')
-    return { items: hashicorpItems(mount, folder, result.items) }
-  }
-
-  async function keychainPicker(service, { service: name, account }) {
-    const id = keychainLookup(name, account)
-    if (id === undefined) throw refusal('Choose a valid vault reference.')
-    const gate = providerGateOf(service, macosKeychain)
-    if (!providerGateCurrent(gate)) throw refusal(vaultLocked)
-    let result
-    try {
-      result = await service.listItems({ provider: macosKeychain, connection: keychainConnection, service: name, account })
-    } catch {}
-    if (!providerGateCurrent(gate)) throw refusal(vaultLocked)
-    matchingProvider(macosKeychain)
-    const reason = keychainReason(result?.code)
-    if (reason !== undefined) throw refusal(reason)
-    if (result?.code === 'locked') throw refusal(vaultLocked)
-    const items = keychainItems(result, id, name, account)
-    if (items === undefined) throw refusal('The vault items could not be listed.')
-    return { items }
-  }
-
-  async function windowsPicker(service, { target }) {
-    if (!windowsTarget(target)) throw refusal('Choose a valid vault reference.')
-    const gate = providerGateOf(service, windowsCredential)
-    if (!providerGateCurrent(gate)) throw refusal(vaultLocked)
-    let result
-    try {
-      result = await service.listItems({ provider: windowsCredential, connection: windowsConnection, target })
-    } catch {}
-    matchingProvider(windowsCredential)
-    if (service === secretSources && result?.code === 'blocked') throw refusal(windowsReason('blocked'))
-    if (!providerGateCurrent(gate)) throw refusal(vaultLocked)
-    const reason = windowsReason(result?.code)
-    if (reason !== undefined) throw refusal(reason)
-    if (result?.code === 'locked') throw refusal(vaultLocked)
-    const items = windowsItems(result, target)
-    if (items === undefined) throw refusal('The vault items could not be listed.')
-    return { items }
-  }
-
   const vaultRoutes = {
     async 'vault-status'(service, body) {
-      const selected = service.providerSelection?.provider === GNOME_PROVIDER_ID ? GNOME_PROVIDER_ID : defaultVaultProvider(service)
-      const provider = activeProvider(body.provider ?? selected)
+      const provider = activeProvider(body.provider ?? 'bitwarden')
       const connection = connectionOf(service, provider)
       const active = service.activeConnection?.()
       const known = provider === secretsManager ? knownManagerConnection(active) : undefined
       const credentialRevision = provider === secretsManager ? managerRevision : undefined
       const answer = provider === secretsManager && active?.provider === provider && active.connection !== connection
         ? undefined : await probeVault(service, provider, true)
-      const mismatch = answer?.state === 'unlocked' && wrongHashicorpConnection(service, sources.values().next().value)
       return {
         present: true, ...(answer ?? { state: 'unavailable' }),
-        ...(mismatch ? { reason: hashicorpMismatch, mismatch: true } : {}),
         connection,
         ...(provider === secretsManager ? { connectionKnown: known !== undefined } : {}),
         ...(credentialRevision !== undefined ? { credentialRevision } : {}),
@@ -2433,14 +2254,6 @@ export function install(rt) {
       }
     },
     async 'vault-unlock'(service, body, enter) {
-      if (body.provider === GNOME_PROVIDER_ID) {
-        matchingProvider(GNOME_PROVIDER_ID)
-        if (!supportedProvider(service, GNOME_PROVIDER_ID)) throw refusal('The vault did not answer.')
-        let answer
-        try { answer = await enter(GNOME_PROVIDER_ID, {}) } catch {}
-        if (answer?.ok !== true) throw refusal(secretServiceMessage(answer?.code, 'The vault could not be unlocked.'))
-        return true
-      }
       if (body.provider === secretsManager) {
         matchingProvider(secretsManager)
         if (!supportedProvider(service, secretsManager)) throw refusal('The vault did not answer.')
@@ -2448,20 +2261,6 @@ export function install(rt) {
         let answer
         try { answer = await enter(secretsManager, { connection }) } catch {}
         if (answer?.ok !== true) throw managerConnectionRefusal(answer, 'The vault could not be unlocked.')
-        return true
-      }
-      if (typedGateProvider(body.provider)) {
-        const { provider } = body
-        const connection = typedGateConnection(provider)
-        matchingProvider(provider)
-        if (!supportedProvider(service, provider)) throw refusal('The vault did not answer.')
-        if ((body.connection !== undefined && body.connection !== connection)
-          || body.password !== undefined || body.token !== undefined) throw refusal('Choose a valid vault reference.')
-        let answer
-        try { answer = await enter(provider, { connection }) } catch {}
-        const reason = typedGateReason(provider, answer?.code)
-        if (reason !== undefined) throw refusal(reason)
-        if (answer?.ok !== true) throw refusal('The vault could not be unlocked.')
         return true
       }
       matchingProvider('bitwarden')
@@ -2477,133 +2276,53 @@ export function install(rt) {
       return true
     },
     async 'vault-lock'(service, body) {
-      if (body.provider === protonPass && !supportedProvider(service, protonPass)) throw refusal('The vault did not answer.')
       if (body.provider === secretsManager && !supportedProvider(service, secretsManager)) throw refusal('The vault did not answer.')
-      if (typedGateProvider(body.provider) && !supportedProvider(service, body.provider)) throw refusal('The vault did not answer.')
       let locked
       try {
-        const provider = fencedProvider(body.provider) || body.provider === GNOME_PROVIDER_ID
-          || body.provider === secretsManager || typedGateProvider(body.provider)
-          ? { provider: body.provider } : undefined
-        const result = provider === undefined ? await service.lock() : await service.lock(provider)
+        const result = body.provider === secretsManager ? await service.lock({ provider: body.provider }) : await service.lock()
         locked = result === true || (!Array.isArray(service.providers) && result === undefined)
       } catch {}
       if (!locked) throw refusal('The vault could not be locked.')
       return true
     },
     async 'vault-token-set'(service, body, enter) {
-      if (body.provider === hashicorp) {
-        matchingProvider(hashicorp)
-        if (!supportedProvider(service, hashicorp)) throw refusal('The vault did not answer.')
-        if (typeof body.token !== 'string' || body.token === '' || /[\s\u0000-\u001f\u007f]/.test(body.token)) throw refusal('Enter your Vault token.')
-        const { address, namespace } = body
-        const connection = service.connectionFor?.({ provider: hashicorp, address, namespace })
-        if (!validHashicorpConnection(connection)) throw refusal('Enter a valid Vault address and namespace.')
-        const mapped = sources.values().next().value
-        const previous = hashicorpConnection(service) ?? mapped?.connection
-        const [mount] = hashicorpItem(mapped?.item) ?? []
-        let answer
-        try {
-          answer = await enter(hashicorp, { token: body.token, address, namespace, mount },
-            { replacing: previous !== undefined && previous !== connection })
-        } catch {}
-        if (answer?.code === 'cloud') throw refusal(hashicorpCloud)
-        if (answer?.code === 'version') throw refusal('Install Vault CLI 2.0, 2.1 or 2.2.')
-        if (answer?.ok !== true) throw refusal('The Vault connection could not be set.')
-        return true
-      }
-      if (body.provider === protonPass) {
-        matchingProvider(protonPass)
-        if (!supportedProvider(service, protonPass)) throw refusal('The vault did not answer.')
-        const connection = entryConnection(service, protonPass, body.connection)
-        let answer
-        try { answer = await enter(protonPass, { token: body.token, connection }) } catch {}
-        if (answer?.code === 'cloud') throw refusal(protonCloud)
-        if (answer?.code === 'version') throw refusal('Install Proton Pass CLI 2.7.1.')
-        if (answer?.ok !== true) throw refusal(protonSetFailed)
-        return true
-      }
-      const machineAccount = body.provider === secretsManager
-      if (!machineAccount && body.provider !== 'onepassword') throw refusal('Choose a vault provider.')
-      matchingProvider(body.provider)
-      if (!supportedProvider(service, body.provider)) throw refusal('The vault did not answer.')
+      if (body.provider !== secretsManager) throw refusal('Choose a vault provider.')
+      matchingProvider(secretsManager)
+      if (!supportedProvider(service, secretsManager)) throw refusal('The vault did not answer.')
       if (typeof body.token !== 'string' || body.token.length === 0 || /[\s\0]/.test(body.token)) {
-        throw refusal(machineAccount ? 'Enter your Bitwarden Secrets Manager access token.' : 'Enter your 1Password service account token.')
+        throw refusal('Enter your Bitwarden Secrets Manager access token.')
       }
-      const connection = entryConnection(service, body.provider, body.connection)
-      const options = { token: body.token, connection, ...(machineAccount ? { server: body.server } : {}) }
-      if (machineAccount && typeof service.checkSetToken === 'function' && !service.checkSetToken(options)) {
+      const connection = entryConnection(service, secretsManager, body.connection)
+      const options = { token: body.token, connection, server: body.server }
+      if (typeof service.checkSetToken === 'function' && !service.checkSetToken(options)) {
         throw managerConnectionRefusal({ code: 'refused' }, managerSetFailed)
       }
-      const replacing = machineAccount && (sources.size > 0 || service.activeConnection?.()?.provider === secretsManager)
+      const replacing = sources.size > 0 || service.activeConnection?.()?.provider === secretsManager
       let answer
-      try {
-        answer = await enter(body.provider, options, { method: machineAccount ? 'setToken' : 'unlock', replacing })
-      } catch {}
-      if (machineAccount) {
-        if (answer?.ok !== true) throw managerConnectionRefusal(answer, managerSetFailed)
-        return true
-      }
-      if (answer?.code === 'cloud') throw refusal(cloudVault)
-      if (answer?.code === 'version') throw refusal('Install 1Password CLI 2.39.0 or a later 2.x version.')
-      if (answer?.ok !== true) throw refusal('The 1Password service account token could not be set.')
+      try { answer = await enter(secretsManager, options, { method: 'setToken', replacing }) } catch {}
+      if (answer?.ok !== true) throw managerConnectionRefusal(answer, managerSetFailed)
       return true
     },
     async 'vault-token-clear'(service, body) {
-      if (fencedProvider(body.provider)) {
-        if (!supportedProvider(service, body.provider)) throw refusal('The vault did not answer.')
-        return vaultRoutes['vault-lock'](service, body)
-      }
-      if (body.provider === secretsManager) {
-        if (!supportedProvider(service, secretsManager)) throw refusal('The vault did not answer.')
-        const mapped = sources.values().next().value
-        const connection = body.connection === undefined ? knownManagerConnection(service.activeConnection?.()) : body.connection
-        if (connection === undefined) throw refusal('Choose a vault connection to clear.')
-        if (!validReference(connection)) throw refusal('Choose a valid vault reference.')
-        if (mapped?.provider === secretsManager && mapped.connection !== connection) throw refusal(secondConnection)
-        cancelManagerEntry()
-        let answer
-        try { answer = await service.clearToken({ provider: secretsManager, connection }) } catch {}
-        if (answer?.ok === true || answer?.attempted === true) managerRevision = randomUUID()
-        if (answer?.ok !== true) throw managerRefusal(answer, 'The Bitwarden Secrets Manager access token could not be cleared.')
-        return true
-      }
-      if (body.provider !== 'onepassword') throw refusal('Choose a vault provider.')
-      if (!supportedProvider(service, body.provider)) throw refusal('The vault did not answer.')
-      let cleared
-      try { cleared = await service.lock({ provider: body.provider }) }
-      catch { cleared = false }
-      if (cleared === false) throw refusal('The 1Password service account token could not be cleared.')
+      if (body.provider !== secretsManager) throw refusal('Choose a vault provider.')
+      if (!supportedProvider(service, secretsManager)) throw refusal('The vault did not answer.')
+      const mapped = sources.values().next().value
+      const connection = body.connection === undefined ? knownManagerConnection(service.activeConnection?.()) : body.connection
+      if (connection === undefined) throw refusal('Choose a vault connection to clear.')
+      if (!validReference(connection)) throw refusal('Choose a valid vault reference.')
+      if (mapped?.provider === secretsManager && mapped.connection !== connection) throw refusal(secondConnection)
+      cancelManagerEntry()
+      let answer
+      try { answer = await service.clearToken({ provider: secretsManager, connection }) } catch {}
+      if (answer?.ok === true || answer?.attempted === true) managerRevision = randomUUID()
+      if (answer?.ok !== true) throw managerRefusal(answer, 'The Bitwarden Secrets Manager access token could not be cleared.')
       return true
     },
     async 'vault-items'(service, body) {
       const provider = activeProvider(body.provider ?? 'bitwarden')
       matchingProvider(body.provider ?? provider)
-      if (provider === hashicorp) return hashicorpPicker(service, body, false)
       if (!supportedProvider(service, provider)) throw refusal('The vault did not answer.')
-      if (provider === macosKeychain) return keychainPicker(service, body)
-      if (provider === windowsCredential) return windowsPicker(service, body)
       const search = typeof body.search === 'string' ? body.search.trim().slice(0, 512) : ''
-      if (provider === GNOME_PROVIDER_ID) {
-        const gate = gateOf(service)
-        let result
-        try { result = await service.listItems({ provider, search }) } catch {}
-        if (result?.ok !== true || !Array.isArray(result.items)) throw refusal(secretServiceMessage(result?.code, 'The vault items could not be listed.'))
-        if (service !== secretSources || !sameGate(service, gate)) throw refusal(vaultLocked)
-        matchingProvider(provider)
-        return { items: secretServiceRows(result.items) }
-      }
-      if (provider === protonPass) {
-        const connection = entryConnection(service, provider, body.connection)
-        const signal = credentialGeneration.signal
-        const session = service.sessionOf?.({ provider })
-        let result
-        try { result = await service.listItems({ provider, connection, search, signal }) } catch {}
-        if (result?.code === 'cloud') throw refusal(protonCloud)
-        if (signal.aborted || session === undefined || service.sessionOf?.({ provider }) !== session) throw refusal(vaultLocked)
-        if (result?.ok !== true || !Array.isArray(result.items)) throw refusal('The vault items could not be listed.')
-        return { items: protonItems(result.items) }
-      }
       const machineAccount = provider === secretsManager
       if (machineAccount && body.project !== undefined && (typeof body.project !== 'string' || !VAULT_ITEM_ID.test(body.project))) {
         throw refusal('Choose a valid vault reference.')
@@ -2613,7 +2332,6 @@ export function install(rt) {
         result = await service.listItems(providerArgs(service, provider, { connection: connectionOf(service, provider), search,
           ...(machineAccount && body.project !== undefined ? { project: body.project } : {}) }))
       } catch {}
-      if (result?.code === 'cloud' && provider === 'onepassword') throw refusal(cloudVault)
       if (machineAccount && result?.ok !== true) throw managerRefusal(result, 'The vault items could not be listed.')
       if (result?.ok !== true || !Array.isArray(result.items)) throw refusal('The vault items could not be listed.')
       if (machineAccount && body.project === undefined) {
@@ -2622,27 +2340,22 @@ export function install(rt) {
           && typeof row.name === 'string').map(({ id, name }) => ({ id, name })) }
       }
       const items = []
-      const onePassword = provider === 'onepassword'
       for (const item of result.items.slice(0, 50)) {
-        if (typeof item?.id !== 'string' || !(onePassword ? OP_ITEM_ID : VAULT_ITEM_ID).test(item.id)
+        if (typeof item?.id !== 'string' || !VAULT_ITEM_ID.test(item.id)
           || typeof item.name !== 'string' || !Array.isArray(item.fields)) continue
         const fields = machineAccount ? item.fields.filter(row => row?.id === 'value').slice(0, 1)
           .map(() => ({ selector: 'value', label: 'Value' }))
-          : onePassword ? onePasswordPickerFields(item.fields) : [...new Set(item.fields)].map(pickerField).filter(Boolean)
+          : [...new Set(item.fields)].map(pickerField).filter(Boolean)
         if (fields.length > 0) items.push({ id: item.id, name: item.name, fields,
-          ...((onePassword || machineAccount) && typeof item.vault === 'string' ? { vault: item.vault } : {}) })
+          ...(machineAccount && typeof item.vault === 'string' ? { vault: item.vault } : {}) })
       }
       return { items }
     },
-    'vault-fields'(service, body) {
-      if (body.provider !== hashicorp) throw refusal('Choose a vault provider.')
-      return hashicorpPicker(service, body, true)
-    },
+    'vault-fields'() { throw refusal('Choose a vault provider.') },
   }
 
   // Credential entry and Secrets Manager Clear share the mapping write queue.
   let tokenRevision = 0
-  let secretServiceEntry = new AbortController()
   function cancelManagerRestore() {
     managerRestoreWaiting = false
     managerRestoreEntry.abort()
@@ -3041,38 +2754,14 @@ export function install(rt) {
       return managedVaultEndpoint(secretSources, endpoint, body, refresh)
     }
     const entry = endpoint === 'vault-unlock' || endpoint === 'vault-token-set'
-    const typedGateEntry = endpoint === 'vault-unlock' && typedGateProvider(body.provider)
     const clear = endpoint === 'vault-token-clear'
     const managerMutation = (entry || clear) && body.provider === secretsManager
     const admitted = secretSources
-    if (body.provider === protonPass) {
-      if (!validProtonConnection(body.connection)) return Promise.reject(refusal('Choose a valid vault reference.'))
-      if (endpoint === 'vault-token-set' && !validProtonToken(body.token)) {
-        return Promise.reject(refusal('Enter your Proton Pass personal access token.'))
-      }
-    }
-    const locking = endpoint === 'vault-lock' || (clear && (body.provider === 'onepassword' || fencedProvider(body.provider))
-      && supportedProvider(admitted, body.provider))
-    const secretServiceOnly = body.provider === GNOME_PROVIDER_ID
+    const locking = endpoint === 'vault-lock'
     const managerOnly = body.provider === secretsManager
-    if (locking && secretServiceOnly) {
-      secretServiceEntry.abort()
-      secretServiceEntry = new AbortController()
-    } else if (locking && managerOnly) {
-      cancelManagerEntry()
-    } else if (locking && typedGateProvider(body.provider)) {
-      cancelTypedGateEntry(body.provider)
-    } else if (locking) {
-      if (body.provider === undefined || body.provider === 'bitwarden' || body.provider === 'onepassword') {
-        cancelTypedGateEntry(windowsCredential)
-      }
-      advanceCredentialGeneration()
-    }
-    const entrySignal = secretServiceOnly ? secretServiceEntry.signal
-      : managerOnly ? managerEntry.signal
-      : typedGateEntry ? typedGateEntries.get(body.provider).signal : undefined
-    // These locks also outdate a queued credential entry.
-    if (locking && fencedProvider(body.provider)) tokenRevision++
+    if (locking && managerOnly) cancelManagerEntry()
+    else if (locking) advanceCredentialGeneration()
+    const entrySignal = managerOnly ? managerEntry.signal : undefined
     let generation = credentialGeneration
     const revision = endpoint === 'vault-token-set' && !managerMutation ? ++tokenRevision : tokenRevision
     const checkEntry = () => {
@@ -3081,8 +2770,7 @@ export function install(rt) {
       if (endpoint === 'vault-token-set' && body.provider === secretsManager && revision === tokenRevision
         && providerSwitch?.provider === secretsManager && providerSwitch.from === generation
         && providerSwitch.to === credentialGeneration) generation = credentialGeneration
-      if ((body.provider !== windowsCredential && generation !== credentialGeneration)
-        || admitted !== secretSources || entrySignal?.aborted) {
+      if (generation !== credentialGeneration || admitted !== secretSources || entrySignal?.aborted) {
         throw refusal(vaultLocked)
       }
     }
@@ -3098,10 +2786,6 @@ export function install(rt) {
       if (service === undefined || service !== secretSources) throw refusal('The vault plugin is not on.')
       if (!Object.hasOwn(vaultRoutes, endpoint)) throw refusal('Unknown vault operation.')
       if (body.provider !== undefined && !validProvider(body.provider)) throw refusal('Choose a vault provider.')
-      if (endpoint === 'vault-token-set' && !managerMutation && revision !== tokenRevision) {
-        throw refusal(body.provider === hashicorp ? 'The Vault connection could not be set.'
-          : body.provider === protonPass ? protonSetFailed : 'The 1Password service account token could not be set.')
-      }
       const enter = async (provider, options, { method = 'unlock', replacing = false } = {}) => {
         checkEntry()
         if (provider === secretsManager) {
@@ -3124,8 +2808,7 @@ export function install(rt) {
             }
             checkEntry()
           }
-          const signal = provider === windowsCredential ? entrySignal
-            : entrySignal === undefined ? generation.signal : AbortSignal.any([entrySignal, generation.signal])
+          const signal = entrySignal === undefined ? generation.signal : AbortSignal.any([entrySignal, generation.signal])
           const pending = service[method](providerArgs(service, provider, Array.isArray(service.providers)
             ? { ...options, signal } : options))
           const revocations = replacing && !managerSet
@@ -3155,7 +2838,7 @@ export function install(rt) {
       if (secretSources !== service) throw refusal('The vault plugin is not on.')
       return answer
     }
-    return entry || (locking && fencedProvider(body.provider)) || (clear && body.provider === secretsManager) ? mutate(dispatch) : dispatch()
+    return entry || (clear && body.provider === secretsManager) ? mutate(dispatch) : dispatch()
   }
 
   // Internal cleanup only: the comparison and existing endpoint's map.delete run
@@ -3285,10 +2968,8 @@ export function install(rt) {
       || !supportedProvider(service, mapping.provider)) return undefined
     const provider = mapping.provider
     const generation = credentialGeneration
-    const gate = gateBoundProvider(provider) ? providerGateOf(service, provider) : undefined
     const account = supportsManagedProviders(service) && managedProviders.has(provider) ? service.connectionOf(provider) : undefined
     const managerId = provider === secretsManager ? managerActivationOf(service) : undefined
-    const protonId = provider === protonPass ? service.sessionOf?.({ provider }) : undefined
     const ref = boundVaultReference(service, mapping)
     if (ref === undefined) {
       if (provider === secretsManager) retryManagerRestore(service)
@@ -3303,11 +2984,10 @@ export function install(rt) {
       return current() && attachment === vaultAttachment && !attachment.signal.aborted && service === secretSources
         && row !== undefined && fingerprintOf(row) === fingerprint && !isFeatureSecret(state, { ...row, name })
         && onDisk !== undefined && fingerprintOf(onDisk) === fingerprint && typedAbsent(name)
-        && generation === credentialGeneration && (gate === undefined || providerGateCurrent(gate))
+        && generation === credentialGeneration
         && (account === undefined || sameProviderProof(account, service.connectionOf(provider)))
         && (provider !== secretsManager || (!managerReplacing && managerId !== undefined && managerId === managerActivationOf(service)))
-        && (provider !== protonPass || protonId !== undefined && service.sessionOf?.({ provider }) === protonId)
-        && matchesLiveConnection(service, row) && !wrongHashicorpConnection(service, row)
+        && matchesLiveConnection(service, row)
     }
     return { mapping, service, ref, alive, signal: generation.signal }
   }
