@@ -18,7 +18,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { AgentRun, isStopped, isUnanswered, valuesOf, waited } from './acp.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
-import { PLAN_RECORD, USAGE_RECORD, bindingOf, decide, latestNative, planEventsOf, plansFromLog, writeNative, writeSent } from './continuity.js'
+import { PLAN_RECORD, USAGE_RECORD, bindingOf, decide, latestNative, planEventsOf, plansFromLog, turnNow, writeNative, writeSent } from './continuity.js'
 import { bindingDigest, elicitationAnswer, elicitationQuestions, planNoticeOf, todosOf, usageNoticeOf } from './features.js'
 import { HOME_ENV, VERSION_ENV } from './cli-homes.js'
 import { GENERATION_ENV } from './cli-generations.js'
@@ -2546,6 +2546,18 @@ export class AcpAdapter extends LlmAdapter {
                 const answer = await service.ask({ agent: owner, signal: AbortSignal.any([signal, turn.promptStop.signal].filter(Boolean)), questions })
                 return elicitationAnswer(params, answer)
               },
+              // Each prompt's usage record, as the prompt settles, once (#2229): what the agent
+              // reported, as it reported it, never a DSH usage chunk, since the meter reads these
+              // CLIs' own logs (RFC 0018) and would count it twice.
+              // It goes to the chat the prompt was sent in; when that one is gone (a restored
+              // chat under the same id), to the chat this Session id has now.
+              onPromptUsage: (usage, sink) => {
+                const record = { provider: options.provider, runId: run.runId, ...usage }
+                try { appendPluginRecord(sink ?? dshAgent?.session, USAGE_RECORD, record) } catch {
+                  const now = this.ctx.sessions?.get?.(sessionId) ?? this.live.get(sessionId)?.session
+                  if (now !== undefined && now !== sink) try { appendPluginRecord(now, USAGE_RECORD, record) } catch {}
+                }
+              },
               onUnreadPlan: update => this.warn(`${agent.name} sent a plan this app does not read (${String(update?.plan?.type ?? update?.sessionUpdate).slice(0, 40)}); it is not shown`),
               onPromptSettled: (ordinal, settled) => {
                 if (state.run !== run || !settled || agent.continuity === undefined || state.binding === undefined) return
@@ -3313,6 +3325,21 @@ export class AcpAdapter extends LlmAdapter {
       })
       const generation = live.reviewGeneration
       entry.reviewGeneration = generation
+      // The model this prompt runs on, for its usage record: a step after a mirrored tool goes on
+      // with this prompt even when the Session's model was changed meanwhile (#2229). A stand-in
+      // that is not offered runs on the agent's own model (`substitution`): the one its model menu
+      // shows, else the one it started on, else its default, never the model it does not offer.
+      const named = value => (typeof value === 'string' && value !== '' ? value : undefined)
+      live.promptModel = substitution === undefined ? options.model
+        : named(live.run.option('model')?.currentValue) ?? named(live.run.startModel) ?? DEFAULT_MODEL
+      // The model and the DSH turn that sends the prompt ride with it to its usage record,
+      // written as it settles (acp.js), maybe in a later turn: the record says which.
+      // This step's chat: a run reused for a restored chat still holds the first chat object.
+      const sentIn = entry.session ?? live.session
+      // The DSH turn and step that send it ({ turn, step }).
+      const sentAt = turnNow(sentIn)
+      live.run.promptMeta = { ...(typeof live.promptModel === 'string' ? { model: live.promptModel } : {}), ...(sentAt ?? {}) }
+      live.run.promptSink = sentIn
       live.run.prompt(prompt, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })
         skills?.admit({ ...send, messages: rows }, session)
@@ -3424,13 +3451,10 @@ export class AcpAdapter extends LlmAdapter {
         yield* blocks.toolCall(id, TOOL_NAME, JSON.stringify(callArguments(tool)))
         return yield finish('tool-calls')
       } else if (event.type === 'end') {
-        // The usage the agent reported, as it reported it, once per prompt: never a DSH usage
-        // chunk, since the meter reads these CLIs' own logs (RFC 0018) and would count it twice.
+        // The prompt's usage record is written as it settled (acp.js recordUsage); here, the chat's
+        // notice of it.
         const usage = live.run.promptUsage
         live.run.promptUsage = undefined
-        if (usage !== undefined && (usage.completeness !== 'absent' || usage.context !== undefined)) {
-          try { appendPluginRecord(live.session, USAGE_RECORD, { provider: options.provider, runId: live.run.runId, ...usage }) } catch {}
-        }
         // What the person sees of this prompt beyond its words, written once as it settles: each
         // plan the todo panel does not draw (features.js planNoticeOf) and the prompt's usage.
         for (const plan of live.planRows?.values() ?? []) {

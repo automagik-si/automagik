@@ -5,7 +5,7 @@ import { BotAvatar, BotMark, catalogueLookOf, RoomAvatar } from './mark.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { reducedMotion, useGlide } from './motion.js'
 import { dateLocale, t } from './i18n.js'
-import { DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, mondayOf, percent, spanRange, summarize, tokensOf } from './usage-data.js'
+import { CALLS, DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, counted, dayKey, hourMs, mondayOf, partsOf, percent, spanRange, summarize, tokensOf, tokensUnreported, unreportedOf } from './usage-data.js'
 
 // Usage page: the host's ledger as hourly rows, summed here by hour, day, week, or
 // month, over a preset range or days picked on a calendar. The overview stacks the
@@ -145,19 +145,40 @@ function Tabs({ label, value, options, onChange, boxRef }) {
     options.map(([id, text, icon]) => h('button', { key: id, type: 'button', 'aria-pressed': value === id, onClick: () => onChange(id) }, icon ? h(icon) : null, text)))
 }
 
+// Prompts with no token counts (an ACP agent whose numbers are not per prompt, a prompt that
+// sent none or not all of them) count, but their tokens are in no total (#2229).
+const unreportedText = count => (count === 1
+  ? t('1 call has no token counts; its tokens are not in these totals.')
+  : t('{count} calls have no token counts; their tokens are not in these totals.', { count: full(count) }))
+// A hover's calls are the rows its sum holds: each attempt, and each earlier prompt of an ACP
+// turn, so a count of calls without token counts is never more than the calls it is part of.
+const callsOf = sum => sum.calls + (sum.parts ?? 0)
+const callsText = sum => (callsOf(sum) === 1 ? t('{tokens} tokens · 1 call', { tokens: full(sum.total) }) : t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(callsOf(sum)) }))
+const missingText = count => (count === 1 ? t('1 call without token counts') : t('{count} calls without token counts', { count: full(count) }))
+// A sum's tokens in words when some of its calls have no token counts, so a hover never
+// reads "0 tokens" for them; null when every prompt has its counts.
+const unreportedTokensText = sum => (!(sum.unreported > 0) ? null
+  : tokensUnreported(sum) ? (callsOf(sum) === 1 ? t('Tokens not reported · 1 call') : t('Tokens not reported · {calls} calls', { calls: full(callsOf(sum)) }))
+    : `${callsText(sum)} · ${missingText(sum.unreported)}`)
+const tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t('{count} tokens', { count: full(sum.total) })
+
 function Stats({ range, total, previous }) {
   const shown = useTween(total.total)
   const change = previous > 0 ? Math.round(((total.total - previous) / previous) * 100) : null
+  const unreported = tokensUnreported(total)
   const cell = (label, value) => h('div', { className: 'bt-us-stat' }, h('span', { className: 'bt-us-stat-label' }, label), h('span', { className: 'bt-us-stat-value' }, value))
   return h('section', { className: 'bt-us-stats', style: { '--i': 0 } },
     h('div', { className: 'bt-us-stat bt-us-stat-main' },
       h('span', { className: 'bt-us-stat-label' }, lastText(range)),
-      h('span', { className: 'bt-us-stat-value' }, compact(shown), h('small', null, t('tokens')),
-        change === null ? null : h('span', { className: 'bt-us-delta', title: compareText(range) },
-          `${change >= 0 ? '↑' : '↓'} ${Math.abs(change)}%`))),
+      unreported
+        ? h('span', { className: 'bt-us-stat-value' }, t('Not reported'))
+        : h('span', { className: 'bt-us-stat-value' }, compact(shown), h('small', null, t('tokens')),
+          change === null ? null : h('span', { className: 'bt-us-delta', title: compareText(range) },
+            `${change >= 0 ? '↑' : '↓'} ${Math.abs(change)}%`))),
     cell(t('Cache reporting'), t('Unknown')),
-    cell(t('Output'), compact(total.output)),
+    cell(t('Output'), unreported ? t('Not reported') : compact(total.output)),
     cell(t('Attempts'), full(total.calls)),
+    total.unreported > 0 ? h('p', { className: 'bt-set-hint', style: { gridColumn: '1 / -1', margin: 0 } }, unreportedText(total.unreported)) : null,
     h('p', { className: 'bt-set-hint', style: { gridColumn: '1 / -1', margin: 0 } }, t('Legacy aggregates may omit provider fields. Use Bot Advanced Stats for compatible cache ratios and coverage.')))
 }
 
@@ -196,7 +217,7 @@ function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
             : h('div', { className: 'bt-us-stub' })))),
         tip ? h('div', { className: 'bt-us-tip', style: tipSide },
           h('div', { className: 'bt-us-tip-title' }, tip.title),
-          h('div', { className: 'bt-us-tip-total' }, t('{count} tokens', { count: full(tip.total) })),
+          h('div', { className: 'bt-us-tip-total' }, tokensTip(tip.sum)),
           tip.tip.filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]).map(([key, value]) => h('div', { key, className: 'bt-us-tip-row' },
             h('i', { className: 'bt-us-dot', style: { background: tipOf.get(key)?.fill } }),
             h('span', null, tipOf.get(key)?.name),
@@ -213,9 +234,10 @@ function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
 
 function Row({ kind, glyph, name, sub, sum, whole, fill, index, onClick }) {
   const width = whole > 0 ? Math.max(sum.total > 0 ? 2 : 0, (sum.total / whole) * 100) : 0
+  const unreported = tokensUnreported(sum)
   return h(onClick ? 'button' : 'div', {
     className: 'bt-us-row', 'data-kind': kind, style: { '--i': index },
-    title: t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(sum.calls) }),
+    title: unreportedTokensText(sum) ?? callsText(sum),
     ...(onClick ? { type: 'button', onClick } : {}),
   },
   glyph ? h('span', { className: 'bt-us-row-glyph' }, glyph) : null,
@@ -224,7 +246,9 @@ function Row({ kind, glyph, name, sub, sum, whole, fill, index, onClick }) {
       h('span', { className: 'bt-us-row-name' }, name),
       sub ? h('span', { className: 'bt-us-row-sub' }, sub) : null),
     h('span', { className: 'bt-us-track' }, h('span', { style: { width: `${width}%`, background: fill } }))),
-  h('span', { className: 'bt-us-row-num' }, h('b', null, compact(sum.total)), h('small', null, `${percent(sum.total, whole)}%`)))
+  unreported
+    ? h('span', { className: 'bt-us-row-num' }, h('small', null, t('Not reported')))
+    : h('span', { className: 'bt-us-row-num' }, h('b', null, compact(sum.total)), h('small', null, `${percent(sum.total, whole)}%`)))
 }
 
 function ListCard({ title, count, index, children }) {
@@ -233,8 +257,9 @@ function ListCard({ title, count, index, children }) {
     h('div', { className: 'bt-us-rows' }, children))
 }
 
-// One Bot, group chat, or model: its face inside a ring as long as its share of the range.
-function Profile({ face, share, range }) {
+// One Bot, group chat, or model: its face inside a ring as long as its share of the range. One
+// whose attempts all lack token counts has no share to give: it says so, never "0%".
+function Profile({ face, share, range, total }) {
   const arc = Math.max(0, Math.min(1, share)) * RING
   return h('section', { className: 'bt-us-profile' },
     h('span', { className: 'bt-us-ring' },
@@ -247,7 +272,7 @@ function Profile({ face, share, range }) {
     h('div', { className: 'bt-us-profile-copy' },
       h('h3', null, face.name),
       face.sub ? h('span', { className: 'bt-us-profile-sub' }, face.sub) : null,
-      h('span', { className: 'bt-us-profile-share' }, range.from
+      h('span', { className: 'bt-us-profile-share' }, tokensUnreported(total) ? unreportedTokensText(total) : range.from
         ? t('{share}% of all usage from {span}', { share: percent(share, 1), span: spanText(range.from, range.to) })
         : t('{share}% of all usage in the last {range}', { share: percent(share, 1), range: rangeLabel(range.id) }))))
 }
@@ -331,12 +356,20 @@ function Heat({ view, keep, paint, index }) {
   const today = hourMs(`${view.now.slice(0, 10)} 00`)
   const first = mondayOf(today) - (HEAT_WEEKS - 1) * 7 * DAY_MS
   const from = dayKey(first)
+  // Each day's tokens, attempts and attempts without token counts: a day whose attempts all
+  // went unreported is active, unshaded, and its hover says the tokens are not reported.
   const daily = new Map()
   for (const row of view.rows) {
     const day = row[HOUR].slice(0, 10)
-    if (day >= from && keep(row)) daily.set(day, (daily.get(day) ?? 0) + tokensOf(row))
+    if (day < from || !keep(row)) continue
+    const sum = daily.get(day) ?? { total: 0, calls: 0, unreported: 0, parts: 0 }
+    sum.total += tokensOf(row)
+    sum.calls += row[CALLS]
+    sum.unreported += unreportedOf(row)
+    sum.parts += partsOf(row)
+    daily.set(day, sum)
   }
-  const most = Math.max(0, ...daily.values())
+  const most = Math.max(0, ...[...daily.values()].map(sum => sum.total))
   const levels = [0.3, 0.52, 0.76, 1]
   const months = []
   const cells = []
@@ -347,7 +380,7 @@ function Heat({ view, keep, paint, index }) {
     }
     for (let day = 0; day < 7; day += 1) {
       const ms = monday + day * DAY_MS
-      const value = daily.get(dayKey(ms)) ?? 0
+      const value = daily.get(dayKey(ms))?.total ?? 0
       const level = value > 0 ? Math.max(1, Math.ceil(4 * Math.sqrt(value / most))) : 0
       cells.push(h('span', {
         key: ms, className: 'bt-us-cell', style: { '--w': week },
@@ -365,7 +398,7 @@ function Heat({ view, keep, paint, index }) {
       ? { top: `calc(${(hover.day / 7) * 100}% - 2px)` }
       : { top: 'auto', bottom: `calc(${((6 - hover.day) / 7) * 100}% - 2px)` }),
   } : null
-  const active = [...daily.values()].filter(value => value > 0).length
+  const active = [...daily.values()].filter(counted).length
   const summary = active === 1 ? t('Active on 1 day in the last year') : t('Active on {count} days in the last year', { count: active })
   return h('section', { className: 'bt-us-card bt-us-heat', style: { '--i': index } },
     h('div', { className: 'bt-us-card-head' }, h('h3', null, t('Activity')), h('span', { className: 'bt-us-head-note' }, summary)),
@@ -374,7 +407,7 @@ function Heat({ view, keep, paint, index }) {
       h('div', { className: 'bt-us-heat-grid', role: 'img', 'aria-label': summary }, cells),
       hover ? h('div', { className: 'bt-us-tip bt-us-heat-tip', style: tipSide },
         h('div', { className: 'bt-us-tip-title' }, dates({ month: 'long', day: 'numeric', weekday: 'short' }).format(hover.ms)),
-        h('div', { className: 'bt-us-tip-total' }, t('{count} tokens', { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))) : null),
+        h('div', { className: 'bt-us-tip-total' }, tokensTip(daily.get(dayKey(hover.ms))))) : null),
     h('div', { className: 'bt-us-heat-scale', 'aria-hidden': true }, t('Light'),
       levels.map(level => h('span', { key: level, className: 'bt-us-cell' }, h('i', { style: { background: soften(paint, level) } }))),
       t('Heavy')))
@@ -456,22 +489,27 @@ export function UsagePage({ roster, actions, focusId }) {
     let first = view.now
     for (const row of view.rows) {
       if (row[HOUR] < first) first = row[HOUR]
-      if (keep(row) && tokensOf(row) > 0) activeDays.add(row[HOUR].slice(0, 10))
+      if (keep(row) && (row[CALLS] > 0 || tokensOf(row) > 0 || partsOf(row) > 0)) activeDays.add(row[HOUR].slice(0, 10))
     }
     const oldest = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12))
-    const ranked = map => [...map].filter(([, sum]) => sum.total > 0).sort((a, b) => b[1].total - a[1].total)
+    // The lists rank by tokens and keep a Bot or model whose tokens are not reported, after
+    // the others; the chart's series are only those with tokens to draw.
+    // Every Bot or model with an attempt in the range (a turn that reported zero tokens too),
+    // tokens, or a prompt: a model a turn changed from while it ran has prompts and no attempt.
+    const ranked = map => [...map].filter(([, sum]) => counted(sum)).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls)
+    const charted = map => ranked(map).filter(([, sum]) => sum.total > 0)
     // One Bot or model draws solid bars in its color; the token kinds show on hover.
     let series
     if (face) {
       series = [{ key: 'all', name: face.name, fill: soften(face.paint) }]
     } else {
       if (by === 'bot') {
-        const bots = ranked(all.owners).filter(([at]) => isBot(at))
+        const bots = charted(all.owners).filter(([at]) => isBot(at))
         series = bots.slice(0, TOP_SERIES).map(([at]) => ({ key: `o${at}`, name: faces[at].name, paint: faces[at].paint, pick: { kind: 'owner', key: view.owners[at].key } }))
         if (bots.length > TOP_SERIES) series.push({ key: 'more', name: t('More Bots'), paint: 'var(--bt-us-more)' })
-        if (ranked(all.owners).some(([at]) => !isBot(at))) series.push({ key: 'rest', name: t('Other'), paint: 'var(--bt-us-rest)' })
+        if (charted(all.owners).some(([at]) => !isBot(at))) series.push({ key: 'rest', name: t('Other'), paint: 'var(--bt-us-rest)' })
       } else {
-        const used = ranked(all.models)
+        const used = charted(all.models)
         series = used.slice(0, TOP_SERIES).map(([at]) => ({ key: `m${at}`, name: models[at].name, paint: models[at].paint, pick: { kind: 'model', key: view.models[at].key } }))
         if (used.length > TOP_SERIES) series.push({ key: 'more', name: t('More models'), paint: 'var(--bt-us-more)' })
       }
@@ -493,7 +531,7 @@ export function UsagePage({ roster, actions, focusId }) {
           ? [...bucket.stacks].filter(([key]) => key !== 'rest' && !shownKeys.has(key)).reduce((sum, [, value]) => sum + value, 0)
           : bucket.stacks.get(entry.key) ?? 0])
       const tip = face ? PARTS.map(([key]) => [key, bucket.sum[key]]) : parts
-      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf(range, bucket), total: bucket.sum.total, parts, tip }
+      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf(range, bucket), total: bucket.sum.total, sum: bucket.sum, parts, tip }
     })
     return { faces, models, ownerAt, modelAt, face, keep, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest }
   }, [view, rangeId, span, by, focusId, roster])
@@ -550,7 +588,7 @@ export function UsagePage({ roster, actions, focusId }) {
     const usedModels = ranked(part.models)
     const owners = ranked(part.owners)
     body = [
-      h(Profile, { key: 'profile', face, range, share: all.total.total > 0 ? whole / all.total.total : 0 }),
+      h(Profile, { key: 'profile', face, range, total: part.total, share: all.total.total > 0 ? whole / all.total.total : 0 }),
       h('div', { key: 'sheet', className: 'bt-us-sheet' },
         h(Stats, { key: 'stats', range, total: part.total, previous: part.previous }),
         h(Chart, { key: 'chart', range, columns, series, tipSeries, onPick: pick }),

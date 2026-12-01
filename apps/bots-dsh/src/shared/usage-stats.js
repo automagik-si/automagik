@@ -26,14 +26,20 @@ export function normalizeUsage(usage, provenance = {}) {
 
 const unique = rows => [...new Map(rows.map(row => [row.attemptId ?? row.key, row])).values()]
 
+// The provenance of an ACP turn's part row: the tokens one more model spent inside a turn
+// whose attempt is counted on the turn's own row. Its tokens count; it is never an attempt.
+export const ACP_PART_PROVENANCE = JSON.stringify({ kind: 'acp', part: true })
+const isAttempt = row => row.provenance !== ACP_PART_PROVENANCE
+
 export function summarizeUsage(rows) {
   const attempts = unique(rows)
+  const counted = attempts.filter(isAttempt)
   const requestIds = attempts.map(row => row.requestId)
   return {
     ...Object.fromEntries(tokenFields.map(field => [field, safeSum(attempts.map(row => row[field]))])),
     calls: requestIds.every(id => typeof id === 'string' && id !== '') ? new Set(requestIds).size : null,
-    attempts: attempts.length,
-    retries: attempts.every(row => isCount(row.retryOrdinal)) ? attempts.filter(row => row.retryOrdinal > 0).length : null,
+    attempts: counted.length,
+    retries: counted.every(row => isCount(row.retryOrdinal)) ? counted.filter(row => row.retryOrdinal > 0).length : null,
   }
 }
 
@@ -103,6 +109,7 @@ function accumulator() {
   const fields = Object.fromEntries(tokenFields.map(field => [field, 0]))
   const requests = new Set()
   let attempts = 0
+  let pushed = 0
   let knownCalls = true
   let retries = 0
   let semantics
@@ -110,12 +117,14 @@ function accumulator() {
   const add = (a, b) => isCount(a) && isCount(b) && isCount(a + b) ? a + b : null
   return {
     push(row) {
-      attempts += 1
+      const first = pushed === 0
+      pushed += 1
+      if (isAttempt(row)) attempts += 1
       for (const field of tokenFields) fields[field] = add(fields[field], row[field])
       if (typeof row.requestId === 'string' && row.requestId !== '') requests.add(row.requestId)
       else knownCalls = false
-      retries = isCount(row.retryOrdinal) ? add(retries, row.retryOrdinal > 0 ? 1 : 0) : null
-      semantics = attempts === 1 ? row.cacheSemantics ?? null : semantics === row.cacheSemantics ? semantics : null
+      if (isAttempt(row)) retries = isCount(row.retryOrdinal) ? add(retries, row.retryOrdinal > 0 ? 1 : 0) : null
+      semantics = first ? row.cacheSemantics ?? null : semantics === row.cacheSemantics ? semantics : null
       prompt = add(prompt, promptOf(row))
     },
     view: () => ({ ...fields, calls: knownCalls ? requests.size : null, attempts, retries, semantics: semantics ?? null, prompt }),
