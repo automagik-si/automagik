@@ -1148,12 +1148,15 @@ export function createOmniInstaller({
     const { route, login, fallback, laneRelease, laneFallback } = routing
     const failedTerminal = reason === 'npm-failed' && Number.isInteger(exitCode) && exitCode !== 0 && exitCode !== 130
     const terminalFallback = failedTerminal && fallback
-    const source = route === 'lane' ? 'lane' : terminalFallback ? 'github' : route
+    // The check offered the lane, and this read of it gets no answer: where the route is Omni's
+    // terminal, which the caller has already left for this job, install from npm as it would.
+    const laneGone = reason === 'lane' && route === 'terminal'
+    const source = route === 'lane' ? 'lane' : terminalFallback ? 'github' : laneGone ? 'npm' : route
     if (source !== 'github' && source !== 'npm' && source !== 'lane') {
       if (compareVersions(pin.version, version) < 0) throw omniRefusal('This Automagik release pins an older Omni. Update Automagik or use an Omni on another computer.')
       throw omniRefusal(source === 'terminal' ? 'Install this version through Omni’s terminal.' : 'Omni cannot be installed here. Use an Omni on another computer.')
     }
-    const firstReason = source === 'lane' ? 'lane' : terminalFallback ? 'npm-failed' : !login ? 'no-systemd' : npm === 'published' ? 'behind' : 'unpublished'
+    const firstReason = source === 'lane' || laneGone ? 'lane' : terminalFallback ? 'npm-failed' : !login ? 'no-systemd' : npm === 'published' ? 'behind' : 'unpublished'
     const release = source === 'lane' ? { version: laneRelease.version, tag: 'v' + laneRelease.version }
       : source === 'npm' ? { version, tag: null } : { version: pin.version, tag: 'v' + pin.version }
     const image = env.AUTOMAGIK_GATE_IMAGE === '1'

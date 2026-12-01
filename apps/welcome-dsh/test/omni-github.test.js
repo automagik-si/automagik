@@ -1491,3 +1491,26 @@ test('where the welcome would build the pin, the lane installs the pin, never an
   const check = fixture(t, laneSettings(pin.version, { login: true, commits: { [pin.version]: pin.commit } }))
   assert.equal((await endpointFixture(check)('omni-server-check', { version: newer, fallback: true })).value.notice, 'lane-unlisted')
 })
+
+// The capability check and the job read the lane separately. When the check found V listed and
+// the job's own read a moment later gets no answer, the job installs as before: npm, with the
+// notice. At login that "before" was Omni's terminal, already closed by then.
+test('a lane that stops answering between the check and the job still installs, from npm', async (t) => {
+  for (const options of [{}, { platform: 'darwin' }]) {
+    let up = true
+    const settings = laneSettings(newer, { login: true, options })
+    const served = settings.fetch
+    settings.fetch = (url, opts) => (!up && url.includes('/omni-lane/') ? new Response(null, { status: 503 }) : served(url, opts))
+    const f = fixture(t, settings)
+    const { value } = await endpointFixture(f)('omni-server-check', { version: newer, fallback: true })
+    assert.equal(value.reason, 'lane')
+    up = false
+    await f.installer.start({ version: newer, reason: value.reason })
+    const job = await f.done()
+    assert.equal(job.phase, 'done', job.error)
+    assert.equal(job.source, 'npm')
+    assert.equal(job.notice, 'lane-unreachable')
+    assert.deepEqual(f.calls.at(-1).args.slice(0, 3), ['x', '--bun', '@automagik/omni@' + newer])
+    assert.equal(f.calls.at(-1).args.includes('--at-login'), true)
+  }
+})
