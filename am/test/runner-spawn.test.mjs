@@ -39,7 +39,7 @@ async function serve(t, { host: hostOverrides = {}, config: configOverrides = {}
   return { root, bin, config, host, instance };
 }
 
-const run = (s, argv, env = {}, extra = {}) =>
+const run = (s, argv, env = {}, extra = {}, options) =>
   rawRequest(s.config.socket, {
     v: 1,
     member: "alice",
@@ -48,7 +48,7 @@ const run = (s, argv, env = {}, extra = {}) =>
     env,
     timeoutMs: 5000,
     ...extra,
-  });
+  }, options);
 
 test("runs the command as the member with HOME, the XDG homes and TMPDIR under its own home", async (t) => {
   const s = await serve(t);
@@ -203,7 +203,13 @@ test("the scope gets MemoryMax and TasksMax, and the child enters cwd after the 
 
 test("a run past its timeout ends with SIGKILL and the timeout marker", async (t) => {
   const s = await serve(t);
-  const result = await run(s, ["/bin/sh", "-c", "sleep 5"], {}, { timeoutMs: 150 });
+  const timeoutMs = 150;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Let the guard confirm the uid switch before advancing the runner's deadline.
+  const result = await run(s, ["/bin/sh", "-c", "sleep 5"], {}, { timeoutMs }, {
+    onStart: () => t.mock.timers.tick(timeoutMs),
+  });
+  assert.ok(result.exit, `expected an exit frame, received ${JSON.stringify(result.frames)}`);
   // The timeout's own report is the proof: a run that ignored the deadline would come back as a
   // plain exit 0 from the 5 s sleep, never as a SIGKILL with timedOut set.
   assert.equal(result.exit.timedOut, true);

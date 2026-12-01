@@ -273,19 +273,22 @@ export function prepareDirs(
   }
 }
 
+// Keep the socket watchdog on the real clock when a test advances the runner's clock manually.
+const { setTimeout: setWatchdog, clearTimeout: clearWatchdog } = globalThis;
+
 /** A client that skips the proof (the server is built with a proof that says yes) and sends one
  * request line, collecting the reply frames until the runner ends the connection. */
-export function rawRequest(socket, request, { timeoutMs = 10000 } = {}) {
+export function rawRequest(socket, request, { timeoutMs = 10000, onStart } = {}) {
   return new Promise((resolve, reject) => {
     const conn = connect(socket);
     let buffer = "";
     const frames = [];
-    const timer = setTimeout(() => {
+    const timer = setWatchdog(() => {
       conn.destroy();
       reject(new Error(`rawRequest: no reply from ${socket}`));
     }, timeoutMs);
     const finish = () => {
-      clearTimeout(timer);
+      clearWatchdog(timer);
       const exit = frames.find((frame) => frame.t === "exit") ?? null;
       const error = frames.find((frame) => frame.t === "error") ?? null;
       resolve({ frames, exit, error, output: outputOf(frames) });
@@ -298,12 +301,16 @@ export function rawRequest(socket, request, { timeoutMs = 10000 } = {}) {
       while (newline >= 0) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
-        if (line !== "") frames.push(JSON.parse(line));
+        if (line !== "") {
+          const frame = JSON.parse(line);
+          frames.push(frame);
+          if (frame.t === "start") onStart?.();
+        }
         newline = buffer.indexOf("\n");
       }
     });
     conn.on("error", (error) => {
-      clearTimeout(timer);
+      clearWatchdog(timer);
       reject(error);
     });
     conn.on("close", finish);
