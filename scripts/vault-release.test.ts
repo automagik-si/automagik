@@ -26,6 +26,7 @@ test('Vault ships an archive, appears in the desktop lane and is installed OFF a
     expect(packed).toContain('package/src/run.js');
     expect(packed).not.toContain('package/providers/');
     expect(packed).not.toContain('package/src/bw/');
+    expect(packed).not.toContain('package/src/bws/');
     expect(packed).not.toContain('package/test/');
     expect(kindOf([folder + '/package.json'], () => true)).toBe('full');
     const names = Object.keys(CHECKOUT_PACKAGES);
@@ -63,6 +64,21 @@ test('the Bitwarden provider ships its own entry and sources, and no tests or sc
     execFileSync(process.execPath, ['pm', 'pack', '--destination', dir], { cwd: join(root, folder), stdio: 'pipe' });
     const packed = execFileSync('tar', ['-tzf', join(dir, tarballOf(name, version))], { encoding: 'utf8' });
     for (const file of ['package/index.js', 'package/src/adapter.js', 'package/src/provider.js']) expect(packed).toContain(file);
+    expect(packed).not.toContain('package/carrier.js');
+    expect(packed).not.toContain('package/test/');
+    expect(packed).not.toContain('package/scripts/');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the Secrets Manager provider ships its own entry and sources, and no tests or scripts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vault-bitwarden-secrets-release-'));
+  try {
+    const name = '@automagik/vault-bitwarden-secrets-dsh';
+    const folder = CHECKOUT_PACKAGES[name];
+    const { version } = JSON.parse(readFileSync(join(root, folder, 'package.json'), 'utf8'));
+    execFileSync(process.execPath, ['pm', 'pack', '--destination', dir], { cwd: join(root, folder), stdio: 'pipe' });
+    const packed = execFileSync('tar', ['-tzf', join(dir, tarballOf(name, version))], { encoding: 'utf8' });
+    for (const file of ['package/index.js', 'package/src/adapter.js', 'package/src/provider.js', 'package/src/run.js']) expect(packed).toContain(file);
     expect(packed).not.toContain('package/carrier.js');
     expect(packed).not.toContain('package/test/');
     expect(packed).not.toContain('package/scripts/');

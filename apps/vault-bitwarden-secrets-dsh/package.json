@@ -4,26 +4,32 @@
   "description": "Connect a machine account and import selected secrets.",
   "license": "Apache-2.0",
   "type": "module",
-  "main": "carrier.js",
+  "main": "index.js",
   "exports": {
-    ".": "./carrier.js",
+    ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
-    "carrier.js",
+    "index.js",
+    "src/",
     "cordis.patch.yml",
     "locale/",
     "README.md",
     "LICENSE",
     "NOTICE"
   ],
+  "scripts": {
+    "test": "node --import ./test/harness-resolve.mjs --test \"test/*.test.js\"",
+    "lint": "node scripts/lint.mjs",
+    "harness": "bun install --cwd ../vault-dsh/dev/harness --frozen-lockfile --no-summary"
+  },
   "engines": {
     "dsh": ">=0.2.2-rc.2 <0.3.0-0",
     "node": ">=24.9"
   },
   "peerDependencies": {
-    "@automagik/vault-dsh": "*"
+    "@automagik/vault-dsh": ">=3.179.0 <4.0.0-0"
   },
   "peerDependenciesMeta": {
     "@automagik/vault-dsh": {

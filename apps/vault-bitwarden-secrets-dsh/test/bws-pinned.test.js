@@ -6,10 +6,10 @@ import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { runSensitive } from '../src/run.js'
-import { classify } from '../src/bws/classify.js'
-import { runBws } from '../src/bws/run.js'
-import { fakeToken } from './fixtures/bws.mjs'
+import { runSensitive } from '../../vault-dsh/src/run.js'
+import { classify } from '../src/classify.js'
+import { runBws } from '../src/run.js'
+import { fakeToken } from '../../vault-dsh/test/fixtures/bws.mjs'
 
 const executable = process.env.AUTOMAGIK_TEST_PINNED_BWS
 

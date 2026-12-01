@@ -100,7 +100,7 @@ const managerCredentialReason = code => code === 'auth' || code === 'no-project'
 // of it means the token stopped working. A set-token attempt keeps secretsManagerReasons' text.
 const managerExpired = 'Token expired or revoked.'
 const managerSavedReason = code => code === 'auth' ? managerExpired : managerCredentialReason(code)
-// A Secrets Manager connection is 'bws:<server origin>#<organisation>#<token id>' (vault-dsh src/bws/adapter.js
+// A Secrets Manager connection is 'bws:<server origin>#<organisation>#<token id>' (vault-bitwarden-secrets-dsh src/adapter.js
 // activateMemory). Copies belong to the server and organisation, so a replaced token keeps the copies made before it.
 const managerAccount = connection => typeof connection === 'string'
   ? /^(bws:[^#]+#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})#[0-9a-f]{16}$/.exec(connection)?.[1] : undefined

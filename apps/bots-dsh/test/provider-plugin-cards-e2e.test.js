@@ -13,7 +13,7 @@ import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environ
 import { apply } from '../index.js'
 import { STORE_FILE } from '../src/host/secret-store.js'
 import { migrateRenamedRows } from '../../desktop/src/dsh.js'
-import { bwsReports } from '../../vault-dsh/test/fixtures/bws-reports.mjs'
+import { bwsReports } from '../../vault-bitwarden-secrets-dsh/test/fixtures/bws-reports.mjs'
 import { completed, fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
 import { fakeContext } from './fake-ctx.js'
 import { renderVaultSettings, text, visit } from './fixtures/vault-settings-render.mjs'
@@ -28,7 +28,7 @@ const members = [
   { pkg: bws, row: 'vault-bitwarden-secrets-dsh', title: 'Bitwarden Secrets Manager' },
 ]
 // The installed entries this build loads, each by its exact path under the profile's node_modules.
-const providerEntries = { bitwarden: [bitwarden, 'src', 'provider.js'], 'bitwarden-secrets': [vault, 'src', 'bws', 'provider.js'] }
+const providerEntries = { bitwarden: [bitwarden, 'src', 'provider.js'], 'bitwarden-secrets': [bws, 'src', 'provider.js'] }
 const scratchEntry = [vault, 'src', 'scratch.js']
 const installedUrl = (profile, parts) => pathToFileURL(join(profile, 'node_modules', ...parts)).href
 const apps = resolve(import.meta.dirname, '../..')
@@ -45,7 +45,7 @@ async function until(check, message) {
   assert.fail(message)
 }
 
-async function setup(t, { live = true, loginScenario = 'code' } = {}) {
+async function setup(t, { live = true, loginScenario = 'code', install = names } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'provider-cards-'))
   const profileName = 'provider-cards'
   const home = join(root, 'dsh')
@@ -88,7 +88,7 @@ async function setup(t, { live = true, loginScenario = 'code' } = {}) {
   }
   json(packageFile, {
     ...initial,
-    dependencies: Object.fromEntries(names.filter(name => Object.hasOwn(desktop.dependencies, name))
+    dependencies: Object.fromEntries(names.filter(name => install.includes(name) && Object.hasOwn(desktop.dependencies, name))
       .map(name => [name, 'file:vendor/' + basename(pack(name))])),
     dsh: { profile: { bundles: desktop.dsh.profile.bundles.filter(name => names.includes(name)) } },
   })
@@ -102,7 +102,8 @@ async function setup(t, { live = true, loginScenario = 'code' } = {}) {
     assert.equal(realpathSync(join(packages, pkg)), join(packages, pkg))
   }
   const vaultManifest = join(vault, 'package.json')
-  assert.deepEqual(readdirSync(packages, { recursive: true }).filter(file => file.endsWith(vaultManifest)), [vaultManifest])
+  assert.deepEqual(readdirSync(packages, { recursive: true }).filter(file => file.endsWith(vaultManifest)),
+    install.includes(vault) ? [vaultManifest] : [])
   writeFileSync(join(profile, 'cordis.patch.yml'), `- insert:
     - id: timer
       name: '@deepseek-ai/cordis-plugin-timer'
@@ -426,6 +427,22 @@ test('desktop and server ship all three packages installed and OFF without start
   assert.deepEqual(h.requests, [])
   assert.deepEqual(h.cliCalls, [])
   assert.deepEqual(h.packageCalls(), [])
+})
+
+test('providers installed without Vault stay inert until Vault is installed', async t => {
+  const h = await setup(t, { install: [bitwarden, bws] })
+  await h.set(bitwarden, true)
+  await h.set(bws, true)
+  assert.ok(h.rows().includes('vault-bitwarden-dsh'))
+  assert.ok(h.rows().includes('vault-bitwarden-secrets-dsh'))
+  assert.equal(h.service(), undefined)
+  assert.deepEqual(h.providerLoads, [])
+  assert.deepEqual(h.requests, [])
+
+  await h.typedInstall(vault)
+  if (!h.selection().includes(vault)) await h.set(vault, true)
+  await until(() => provides(h, 'bitwarden') && provides(h, 'bitwarden-secrets'), 'waiting providers did not apply when Vault was installed')
+  assert.deepEqual(new Set(h.providerLoads), new Set(Object.values(providerEntries).map(parts => installedUrl(h.profile, parts))))
 })
 
 test('outside-page install stays inert, providers apply when Vault returns and copies survive manager OFF', async t => {

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
 import { runBw, runOp, runSensitive } from '../src/run.js'
-import { createBitwardenSecrets } from '../src/bws/adapter.js'
+import { createBitwardenSecrets } from '../../vault-bitwarden-secrets-dsh/src/adapter.js'
 import { createKeychain } from '../src/keychain/index.js'
 import { completed, digest, fakeSpawn, fakeToken } from './fixtures/bws.mjs'
 

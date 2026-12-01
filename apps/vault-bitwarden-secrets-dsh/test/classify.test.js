@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { classify } from '../src/bws/classify.js'
+import { classify } from '../src/classify.js'
 
 test('bws 2.1.0 classifies a 404 as absent only at the item get await site', () => {
   const stderr = 'Error: \n' +

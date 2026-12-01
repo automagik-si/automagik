@@ -5,7 +5,7 @@ import { test } from 'node:test'
 
 const root = resolve(import.meta.dirname, '..')
 const apps = dirname(root)
-const providerFolders = ['src/bws']
+const providerFolders = []
 const sources = folder => readdirSync(join(root, folder), { recursive: true })
   .filter(file => file.endsWith('.js'))
   .map(file => folder + '/' + file.split(sep).join('/'))
@@ -28,23 +28,9 @@ test('Vault runtime code imports no provider code', () => {
   }
 })
 
-function checkProvider(folder, subpaths) {
-  const allowed = new Set(subpaths.map(subpath => '@automagik/vault-dsh/' + subpath))
-  for (const file of sources(folder)) {
-    for (const specifier of specifiers(file)) {
-      assert.ok(specifier.startsWith('node:') || /^\.\/[^/]+\.js$/.test(specifier) || allowed.has(specifier), file + ': ' + specifier)
-    }
-  }
-}
-
-test('Secrets Manager provider sources import only node built-ins, siblings and six Vault subpaths', () => {
-  checkProvider('src/bws', ['run', 'lifecycle', 'keychain', 'secrets-manager-token', 'clis/ensure', 'clis/versions'])
-})
-
 test('Vault exports exactly the provider surface of this release', () => {
   assert.deepEqual(manifest('vault-dsh').exports, {
     '.': './index.js',
-    './bitwarden-secrets': './src/bws/provider.js',
     './run': './src/run.js',
     './lifecycle': './src/lifecycle.js',
     './keychain': './src/keychain/index.js',

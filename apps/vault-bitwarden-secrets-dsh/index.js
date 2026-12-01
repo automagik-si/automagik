@@ -6,7 +6,7 @@ export function apply(ctx) {
     name: 'vault-bitwarden-secrets-waiting',
     inject: ['secretSources'],
     async apply(waiting) {
-      const provider = waiting.plugin(await import('@automagik/vault-dsh/bitwarden-secrets'))
+      const provider = waiting.plugin(await import('./src/provider.js'))
       await provider.await()
     },
   })

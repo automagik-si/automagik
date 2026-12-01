@@ -7,11 +7,11 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import * as core from '../index.js'
 import * as bitwarden from '../../vault-bitwarden-dsh/src/provider.js'
-import * as secretsManager from '../src/bws/provider.js'
+import * as secretsManager from '../../vault-bitwarden-secrets-dsh/src/provider.js'
 import { createSecretStore } from '../../bots-dsh/src/host/secret-store.js'
 import { completed, fakeToken, memoryKeychain } from './fixtures/bws.mjs'
 import { fakeSpawn } from './fixtures/bws.mjs'
-import { runBws } from '../src/bws/run.js'
+import { runBws } from '../../vault-bitwarden-secrets-dsh/src/run.js'
 
 test('a real core runs with both providers off and only Secrets Manager can register', async t => {
   const profile = JSON.parse(readFileSync(new URL('../../desktop/profile/package.json', import.meta.url), 'utf8'))
