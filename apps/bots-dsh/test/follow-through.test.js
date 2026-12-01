@@ -299,6 +299,8 @@ test('an answer a turn produced while Omni was not watching goes to the Bot that
   assert.equal(second.agentOf('b').calls.length, 0)
 
   // Omni reads the answer; another restart finds nothing left to settle.
+  await settle(() => notes(home).queued?.a?.some(item => item.args.exchangeId === reply.source.exchangeId))
+  await second.rt.resumesDone
   second.emit('a', 'user/message', { content: reply.content, source: reply.source })
   await settleState(t, home, () => Object.keys(notes(home).queued ?? {}).length === 0)
   await second.stop()
@@ -333,6 +335,8 @@ test('a turn whose record cannot be read says the result is unknown, and is not 
   assert.equal(second.agentOf('b').calls.length, 0)
 
   // Another restart finds nothing left to settle: nothing is said or run twice.
+  await settle(() => notes(home).queued?.a?.some(item => item.args.exchangeId === reply.source.exchangeId))
+  await second.rt.resumesDone
   second.emit('a', 'user/message', { content: reply.content, source: reply.source })
   await settleState(t, home, () => Object.keys(notes(home).queued ?? {}).length === 0)
   await second.stop()
