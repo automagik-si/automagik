@@ -12,9 +12,8 @@ export function normalizeServer(input) {
 }
 
 const uuidPart = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-export const uuid = new RegExp('^' + uuidPart + '$', 'i')
 const tokenPattern = new RegExp('^0\\.' + uuidPart + '\\.[A-Za-z0-9_+/-]+={0,2}:([A-Za-z0-9+/]+={0,2})$', 'i')
-export function validToken(token) {
+function validToken(token) {
   if (typeof token !== 'string' || token.length > 2048 || /\s/.test(token)) return false
   const key = tokenPattern.exec(token)?.[1]
   if (key === undefined) return false
@@ -23,8 +22,8 @@ export function validToken(token) {
   const canonical = decoded.toString('base64')
   return key === canonical || key === canonical.slice(0, -2)
 }
-export const validConnection = label => typeof label === 'string' && label.length > 0 && label.length <= 512
-export function setRecord(input) {
+const validConnection = label => typeof label === 'string' && label.length > 0 && label.length <= 512
+function setRecord(input) {
   const { token, connection, server } = input ?? {}
   const normalized = normalizeServer(server)
   if (!validConnection(connection) || !validToken(token) || normalized === undefined) return undefined

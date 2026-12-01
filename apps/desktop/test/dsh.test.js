@@ -1106,12 +1106,32 @@ test('a component switch saved under an old provider row id moves to the renamed
   assert.equal(renameRowsPatch("- id: 'vault-bitwarden-secrets'   # off\n  disabled: true\n"), "- id: 'vault-bitwarden-secrets-dsh'   # off\n  disabled: true\n")
   assert.equal(renameRowsPatch('- id: "vault-bitwarden"\n  disabled: true\n'), '- id: "vault-bitwarden-dsh"\n  disabled: true\n')
   assert.equal(renameRowsPatch('- disabled: true\n  id: vault-bitwarden\n'), '- disabled: true\n  id: vault-bitwarden-dsh\n')
-  assert.equal(renameRowsPatch('# off by hand\n- id: vault-bitwarden\n  disabled: true\n- id: vault-bitwarden-dsh\n  disabled: false\n'), '- id: vault-bitwarden-dsh\n  disabled: false\n')
+  assert.equal(renameRowsPatch('# off by hand\n- id: vault-bitwarden\n  disabled: true\n- id: vault-bitwarden-dsh\n  disabled: false\n'), null)
   assert.equal(renameRowsPatch('- id: vault-bitwarden-extra\n  disabled: true\n- id: vault-bitwarden-dsh\n  disabled: true\n'), null)
   assert.equal(renameRowsPatch("- insert:\n    - id: vault-bitwarden\n      name: '@automagik/vault-bitwarden-dsh'\n- id: x\n  config:\n    id: vault-bitwarden\n"), null)
   assert.equal(renameRowsPatch('[]\n'), null)
   const once = renameRowsPatch('- id: vault-bitwarden-secrets\n  disabled: true\n')
   assert.equal(renameRowsPatch(once), null)
+})
+
+test('a provider row id moves in any YAML style, and only its scalar changes', () => {
+  assert.equal(renameRowsPatch('- { id: vault-bitwarden-secrets, disabled: true }\n'), '- { id: vault-bitwarden-secrets-dsh, disabled: true }\n')
+  assert.equal(renameRowsPatch("[{ id: 'vault-bitwarden', disabled: true }, { id: web }]\n"), "[{ id: 'vault-bitwarden-dsh', disabled: true }, { id: web }]\n")
+  assert.equal(renameRowsPatch('- {"id": "vault-bitwarden", "disabled": true}  # off\n'), '- {"id": "vault-bitwarden-dsh", "disabled": true}  # off\n')
+  assert.equal(renameRowsPatch('- id: vault-bitwarden\n  disabled: true\n- { id: vault-bitwarden-secrets, disabled: true }\n'),
+    '- id: vault-bitwarden-dsh\n  disabled: true\n- { id: vault-bitwarden-secrets-dsh, disabled: true }\n')
+  const mixed = '# profile\r\n- id: web\r\n  disabled: true\r\n\r\n- id:   vault-bitwarden   # was off\r\n  disabled: true\r\n'
+  assert.equal(renameRowsPatch(mixed), mixed.replace('vault-bitwarden ', 'vault-bitwarden-dsh '))
+  // An explicit override for the new id wins, and the old row stays as written.
+  assert.equal(renameRowsPatch('- { id: vault-bitwarden, disabled: true }\n- id: vault-bitwarden-dsh\n  disabled: false\n'), null)
+  assert.equal(renameRowsPatch('- id: vault-bitwarden-secrets\n  disabled: true\n- { id: "vault-bitwarden-secrets-dsh", disabled: true }\n'), null)
+  // An insert row that names the id, a nested id, an anchored id, a patch with neither id, and unreadable YAML stay.
+  assert.equal(renameRowsPatch('- id: vault-bitwarden\n  insert:\n    - id: x\n      name: y\n'), null)
+  assert.equal(renameRowsPatch('- { insert: [{ id: vault-bitwarden-secrets, name: x }] }\n'), null)
+  assert.equal(renameRowsPatch('- id: x\n  config: { id: vault-bitwarden }\n'), null)
+  assert.equal(renameRowsPatch('- { id: &old vault-bitwarden, disabled: true }\n- { id: web, note: *old }\n'), null)
+  assert.equal(renameRowsPatch('- id: web\n  disabled: true\n'), null)
+  assert.equal(renameRowsPatch('- id: vault-bitwarden\n  disabled: [\n'), null)
 })
 
 test('an update moves a provider component switched off under an old row id to its renamed row', async (t) => {

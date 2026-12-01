@@ -989,7 +989,11 @@ export function install(rt) {
   }
   const hasStored = name => secrets.has(name) || Object.hasOwn(storeState?.doc?.items ?? {}, name) || legacyInventory?.rows.has(name) === true
   // A saved name is taken as it is: an imported copy can keep a name normalizeName would change (DSH_SECRET_TOKEN).
-  const savedName = raw => typeof raw === 'string' && (hasStored(raw) || legacyConflict.has(raw)) ? raw : normalizeName(raw)
+  // Pasted text is trimmed first, so the exact lookup and the fallback read the same name.
+  const savedName = raw => {
+    const name = typeof raw === 'string' ? raw.trim() : raw
+    return typeof name === 'string' && (hasStored(name) || legacyConflict.has(name)) ? name : normalizeName(name)
+  }
   // Item id (lower case) -> sorted saved names of its Secrets Manager copies for this server and organisation.
   const managerCopies = (doc, connection) => {
     const copies = new Map()
@@ -1034,6 +1038,14 @@ export function install(rt) {
   let managerRestoreAt = 0
   let managerMaintenance
   let managerHeldLocked = false
+  // The legacy-token cleanup (label and hash) last read from or written to a trusted store, for Sign out after a
+  // write this host could not confirm (the store is then untrusted until a restart).
+  let managerLegacyCleanup
+  // The keychain hash of a legacy token the server refused at migration: it is not submitted again until it changes.
+  let managerLegacyRefused
+  // Automatic server attempts (restore, migration) wait 30 seconds after one that did not succeed, whatever queued them.
+  let managerFailedAt = 0
+  let managerFailedWaits = false
 
   function attachVault(service) {
     if (service === undefined) return
@@ -2672,7 +2684,10 @@ export function install(rt) {
   async function setManagerConnection(service, base, credential, signal, legacy) {
     const check = managerFence(service, signal)
     const preview = await service.activate({ provider: secretsManager, ...credential, verifyOnly: true, signal })
-    if (!preview?.ok) throw managerConnectionRefusal(preview, managerSetFailed)
+    if (!preview?.ok) {
+      if (legacy !== undefined && managerCredentialReason(preview?.code) !== undefined) managerLegacyRefused = legacy.expect
+      throw managerConnectionRefusal(preview, managerSetFailed)
+    }
     const account = preview.identity ?? service.connectionOf(secretsManager)?.identity
     if (typeof account !== 'string') throw secretsChanged()
     // Replacing a migrated connection keeps the old token's keychain cleanup (label and hash only). It is kept apart from
@@ -2682,15 +2697,20 @@ export function install(rt) {
     const retire = typeof owed?.connection === 'string' && /^[0-9a-f]{64}$/.test(owed?.expect ?? '')
       ? { connection: owed.connection, expect: owed.expect } : undefined
     const value = { ...credential, ...(legacy === undefined ? {} : { migrated: legacy }), ...(retire === undefined ? {} : { retire }) }
+    // Sign out uses this if the write below is renamed into place but not confirmed.
+    managerLegacyCleanup = legacy ?? retire
     const next = await storage.writeConnection(base, secretsManager, { account, value, updatedAt: Date.now() }, check)
     if (next.journal.signout?.[secretsManager]?.pending) {
       throw refusal('Finish signing out in Settings before connecting again.')
     }
     if (preview.identity !== undefined) {
-      const active = await service.activate({ provider: secretsManager, ...credential, signal })
+      // `saved`: the store now holds this token, so the refusal of the token it replaced no longer applies.
+      const active = await service.activate({ provider: secretsManager, ...credential, saved: true, signal })
       if (!active?.ok || active.identity !== account) {
         await service.lock({ provider: secretsManager })
-        throw managerConnectionRefusal(active, 'The vault could not be unlocked.')
+        // The token is saved now: a refusal names it as the saved token, the same text its status shows.
+        logManagerRefusal(active?.code)
+        throw refusal(managerSavedReason(active?.code) ?? secretsManagerReasons.get(active?.code) ?? 'The vault could not be unlocked.')
       }
     }
     storage.check(next, check)
@@ -2756,14 +2776,23 @@ export function install(rt) {
       const check = managerFence(service, entrySignal)
       const record = await storage.connection(base, secretsManager, check)
       managerRestoreWaiting = false
+      managerLegacyCleanup = record?.value.migrated ?? record?.value.retire
       if (record !== undefined) {
         if (service.connectionOf(secretsManager)?.identity !== record.account) {
           if (signal.aborted || managerHeldLocked || service.credentialRefusal?.({ provider: secretsManager }) !== undefined) return
+          // Every trigger (start, a provider registration, Settings, a mapped read) waits 30 seconds after a failed attempt.
+          if (Date.now() - managerFailedAt < 30_000) {
+            managerRestoreWaiting = managerFailedWaits
+            return
+          }
+          managerFailedAt = Date.now()
+          managerFailedWaits = false
           const activated = await service.activate({ provider: secretsManager, token: record.value.token, server: record.value.server, signal })
+          if (activated?.ok) managerFailedAt = 0
           if (signal.aborted || attachment !== vaultAttachment) return
           if (!activated?.ok) {
             logManagerRefusal(activated?.code)
-            managerRestoreWaiting = activated?.code === 'unavailable'
+            managerRestoreWaiting = managerFailedWaits = activated?.code === 'unavailable'
           }
           if (activated?.identity !== record.account) await service.lock({ provider: secretsManager })
         }
@@ -2778,7 +2807,10 @@ export function install(rt) {
       const connection = managerLabel()
       const legacy = await service.legacyToken?.({ connection, signal: entrySignal })
       if (!legacy?.ok || legacy.credential === undefined || entrySignal.aborted) return
+      if (legacy.expect === managerLegacyRefused || Date.now() - managerFailedAt < 30_000) return
+      managerFailedAt = Date.now()
       await setManagerConnection(service, base, legacy.credential, entrySignal, { connection, expect: legacy.expect })
+      managerFailedAt = 0
     })).catch(() => {}).finally(() => {
       if (managerMaintenance === job) managerMaintenance = undefined
     })
@@ -2954,9 +2986,11 @@ export function install(rt) {
           if (prior?.owed === true) {
             intent = { label: prior.label, expect: prior.expect, pending: true, ...(prior.expect === null ? { inspect: true } : {}) }
           } else if (!prior?.pending) {
-            const record = storage.trusted(base) ? await storage.connection(base, secretsManager, check) : undefined
-            // A token replaced after migration keeps the migrated token's cleanup in `retire` (setManagerConnection).
-            const known = record?.value.migrated ?? record?.value.retire
+            const trusted = storage.trusted(base)
+            const record = trusted ? await storage.connection(base, secretsManager, check) : undefined
+            // A token replaced after migration keeps the migrated token's cleanup in `retire` (setManagerConnection). After a
+            // write this host could not confirm, the cleanup last read from or written to the trusted store is used.
+            const known = trusted ? record?.value.migrated ?? record?.value.retire : managerLegacyCleanup
             const connection = known?.connection ?? managerLabel()
             const legacy = known ?? await service.legacyToken?.({ connection, signal })
             const inspect = legacy?.code !== 'no-keychain' && legacy?.ok !== true && legacy?.expect === undefined
@@ -2965,6 +2999,7 @@ export function install(rt) {
           if (intent !== undefined) {
             base = await storage.writeJournal(base, { ...base.journal, rev: base.journal.rev + 1,
               signout: { ...base.journal.signout, [secretsManager]: intent } }, check)
+            managerLegacyCleanup = undefined
           }
           const next = await finishManagerSignout(service, base, check)
           managerRevision = randomUUID()

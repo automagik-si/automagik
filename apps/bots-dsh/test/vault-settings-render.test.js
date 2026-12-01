@@ -957,6 +957,12 @@ test('a refused import keeps its row when the re-read no longer lists the key, u
   assert.deepEqual(h.listingCalls(), [listing(), listing(alpha.id), listing(alpha.id)])
   assert.equal(text(h.alert('COPIED_KEY')), 'Some selected items could not be copied.')
   assert.doesNotMatch(text(h.render()), /No items/)
+  // A second press on the retained row reads its project again and keeps the row and its refusal.
+  await h.toggle('COPIED_KEY').props.onClick()
+  await h.ready()
+  assert.deepEqual(h.listingCalls(), [listing(), listing(alpha.id), listing(alpha.id), listing(alpha.id)])
+  assert.equal(text(h.alert('COPIED_KEY')), 'Some selected items could not be copied.')
+  assert.doesNotMatch(text(h.render()), /No items/)
   failing.add('vault-status')
   await h.poll()
   await h.poll()
@@ -1214,3 +1220,21 @@ for (const [provider, message] of [
     assert.deepEqual(errors, [message])
   })
 }
+
+test('Add sends the trimmed key name it validated', async () => {
+  const sent = []
+  const h = renderVaultSettings({
+    roster: { byId: {}, bots: [], secrets: [], secretSourcesPresent: true,
+      secretSources: { providers: [], rows: [], store: { teamTag: 't', storeId: 's', storeRev: 'r' } } },
+    actions: { async secretSet(payload) { sent.push(payload) } },
+    run: async promise => { await promise; return true },
+  })
+  await h.ready()
+  h.button('Add a key').props.onClick()
+  await h.ready()
+  h.fill('Key name', 'DSH_SECRET_X ')
+  h.fill('Value', 'fixture-value-0001')
+  h.button('Save key').props.onClick()
+  await h.ready()
+  assert.deepEqual(sent.map(row => row.name), ['DSH_SECRET_X'])
+})

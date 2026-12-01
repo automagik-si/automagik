@@ -8,8 +8,7 @@ const apps = dirname(root)
 const sources = folder => readdirSync(join(root, folder), { recursive: true })
   .filter(file => file.endsWith('.js'))
   .map(file => folder + '/' + file.split(sep).join('/'))
-const specifiers = file => [...readFileSync(join(root, file), 'utf8').matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)'([^']+)'/g)]
-  .map(([, specifier]) => specifier)
+const specifiers = file => [...readFileSync(join(root, file), 'utf8').matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)(['"])([^'"]+)\1/g)].map(([, , specifier]) => specifier)
 const manifest = folder => JSON.parse(readFileSync(join(apps, folder, 'package.json'), 'utf8'))
 
 test('the Secrets Manager entry imports only its provider', async () => {
@@ -43,4 +42,13 @@ test('the Secrets Manager manifest ships its entry and sources and needs the sam
   assert.equal(pkg.peerDependencies['@automagik/vault-dsh'], manifest('vault-bitwarden-dsh').peerDependencies['@automagik/vault-dsh'])
   assert.equal(pkg.peerDependenciesMeta['@automagik/vault-dsh'].optional, true)
   assert.deepEqual(pkg.engines, manifest('vault-dsh').engines)
+})
+
+test('Secrets Manager takes only normalizeServer from the Vault token module', () => {
+  for (const file of sources('src')) {
+    const text = readFileSync(join(root, file), 'utf8')
+    for (const [, names] of text.matchAll(/import\s*\{([^}]*)\}\s*from\s*(['"])@automagik\/vault-dsh\/secrets-manager-token\2/g)) {
+      assert.deepEqual(names.split(',').map(name => name.trim()).filter(Boolean), ['normalizeServer'], file)
+    }
+  }
 })

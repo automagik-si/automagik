@@ -750,7 +750,7 @@ test('an upgraded profile keeps a component switched off under the renamed row',
   await copied.close()
 
   const patchFile = join(h.profile, 'cordis.patch.yml')
-  const override = '- id: vault-bitwarden-secrets\n  disabled: true\n'
+  const override = '- { id: vault-bitwarden-secrets, disabled: true }\n'
   await h.restart(() => appendFileSync(patchFile, override))
   await until(() => provides(h, 'bitwarden-secrets'), 'the old override did not leave Secrets Manager enabled')
   assert.notEqual(h.entry('vault-bitwarden-secrets-dsh').options.disabled, true)

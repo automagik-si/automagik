@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -45,7 +45,7 @@ async function managedVault(ctx, keychain) {
 }
 
 async function team(t, { initial, keychain = memoryKeychain(), identity: sharedIdentity, validateSet = true,
-  timers, legacyService, hashicorpPicker, managed = false, signoutIntent, onHome, home: reusedHome } = {}) {
+  timers, legacyService, hashicorpPicker, managed = false, signoutIntent, onHome, home: reusedHome, projectResult: initialProjectResult } = {}) {
   const home = reusedHome ?? mkdtempSync(join(tmpdir(), 'vault-bws-host-'))
   onHome?.(home)
   const journalPath = join(home, 'secret-store-pending.json')
@@ -70,13 +70,14 @@ async function team(t, { initial, keychain = memoryKeychain(), identity: sharedI
   let readHook
   let runs = 0
   let serverRuns = 0
-  let projectResult
+  let projectResult = initialProjectResult
   const createAdapter = () => createBitwardenSecrets({}, { identity, keychain, timers, managed,
     async run(args) {
       runs++
       if (args[0] === '--version') return completed(0, 'bws 2.1.0\n')
       serverRuns++
-      if (args[0] === 'project' && projectResult !== undefined) return projectResult
+      const projectAnswer = args[0] === 'project' && typeof projectResult === 'function' ? projectResult() : projectResult
+      if (args[0] === 'project' && projectAnswer !== undefined) return projectAnswer
       if (args[1] === 'get') reads++
       return completed(0, JSON.stringify(args[0] === 'project' ? [project] : args[1] === 'list' ? [item] : item))
     },
@@ -315,6 +316,52 @@ test('Replace token keeps a migrated legacy token owed until the keychain remove
   assert.equal((await h.signout()).ok, true)
   assert.deepEqual(h.signoutEntry(), { label: provider, expect, pending: false })
   assert.equal(state.blob === undefined, true)
+})
+
+test('an unconfirmed Replace token keeps a migrated legacy token owed at sign-out', async t => {
+  const blob = Buffer.from(JSON.stringify({ v: 1, token: fakeToken(), server: 'us' })).toString('base64')
+  const expect = digest(blob)
+  const state = { helper: true, blob, refuseClear: true }
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain(state) })
+  assert.equal((await h.unlock()).ok, true)
+  assert.equal(state.blob === blob, true)
+
+  const write = unconfirmNextStoreWrite(t, h.home)
+  assert.notEqual((await h.set()).ok, true)
+  assert.equal(write.done(), true)
+  write.restore()
+
+  state.helper = false
+  assert.equal((await h.signout()).error?.message, 'Signed out. Legacy cleanup will retry.')
+  assert.deepEqual(h.signoutEntry(), { label: provider, expect, pending: false, owed: true })
+
+  state.helper = true
+  state.refuseClear = false
+  assert.equal((await h.signout()).ok, true)
+  assert.deepEqual(h.signoutEntry(), { label: provider, expect, pending: false })
+  assert.equal(state.blob === undefined, true)
+})
+
+test('a restarted host keeps a migrated legacy token owed at sign-out after an unconfirmed key save', async t => {
+  const blob = Buffer.from(JSON.stringify({ v: 1, token: fakeToken(), server: 'us' })).toString('base64')
+  const expect = digest(blob)
+  const state = { helper: true, blob, refuseClear: true }
+  const original = await team(t, { managed: true, ...linuxLegacyKeychain(state) })
+  assert.equal((await original.unlock()).ok, true)
+  await original.close()
+  const restarted = await team(t, { managed: true, ...linuxLegacyKeychain(state), home: original.home })
+  try {
+    await waitManagerStatus(restarted, status => status.state === 'unlocked')
+    const write = unconfirmNextStoreWrite(t, restarted.home)
+    await restarted.rt.secretEndpoint('secret-set', { name: 'FIXTURE_TYPED', value: randomBytes(24).toString('hex') })
+      .then(() => assert.fail('the save was confirmed'), () => {})
+    assert.equal(write.done(), true)
+    write.restore()
+
+    state.helper = false
+    assert.equal((await restarted.signout()).error?.message, 'Signed out. Legacy cleanup will retry.')
+    assert.deepEqual(restarted.signoutEntry(), { label: provider, expect, pending: false, owed: true })
+  } finally { await restarted.close() }
 })
 
 test('Connect after a sign-out that could not delete the store key works once the keychain answers again', async t => {
@@ -1059,6 +1106,48 @@ function advanceTime(t, now = Date.now) {
   return ms => { elapsed += ms }
 }
 
+// Another provider plugin comes and goes, then a wait until the maintenance it queued has finished: the barrier runs in
+// the same mutation queue, cancels no restore and never reaches the server.
+async function toggleOtherProvider(h) {
+  const unregister = h.vault.register('onepassword', { managed: false, retire: async () => true,
+    prepareQuit: async () => ({ ok: true }), status: async () => ({ state: 'locked' }) })
+  await unregister()
+  await new Promise(resolve => setImmediate(resolve))
+  await h.rt.secretEndpoint('secret-delete', { name: 'BARRIER_KEY' }).catch(() => {})
+}
+
+// The next store publication is renamed into place, then the file is put back to its previous bytes before the host
+// reads it back: the host cannot confirm the write and stops trusting the store until it restarts. Any platform.
+function unconfirmNextStoreWrite(t, home) {
+  const target = join(home, 'secret-store.json')
+  const previous = readFileSync(target)
+  const rename = fs.renameSync
+  let done = false
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to)
+    if (!done && to === target) {
+      done = true
+      writeFileSync(target, previous)
+    }
+  })
+  return { done: () => done, restore: () => mock.mock.restore() }
+}
+
+// The next store publication fails before its rename: the saved store stays as it was, and trusted.
+function failNextStoreRename(t, home) {
+  const target = join(home, 'secret-store.json')
+  const rename = fs.renameSync
+  let done = false
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!done && to === target) {
+      done = true
+      throw Object.assign(new Error('fixture rename failure'), { code: 'EIO' })
+    }
+    return rename(from, to)
+  })
+  return { done: () => done, restore: () => mock.mock.restore() }
+}
+
 test('managed Secrets Manager activation and a mapped read schedule no idle timer', async t => {
   const delays = []
   const timers = {
@@ -1269,4 +1358,80 @@ test('a manual Lock holds when another provider plugin comes and goes', async t 
   await h.remount()
   await waitManagerStatus(h, status => status.state === 'unlocked')
   assert.equal(h.serverRuns(), before + 1)
+})
+
+test('a Replace token that cannot be saved keeps the saved token\'s refusal', async t => {
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain({ helper: true }) })
+  assert.equal((await h.set()).ok, true)
+  h.setProjectResult(completed(1, '', bwsReports.unauthorized))
+  assert.equal((await h.call('vault-items', { provider })).error?.message, 'Token expired or revoked.')
+  h.setProjectResult(undefined)
+
+  const write = failNextStoreRename(t, h.home)
+  assert.notEqual((await h.set({ token: fakeToken() })).ok, true)
+  assert.equal(write.done(), true)
+  write.restore()
+  const status = await h.status()
+  assert.deepEqual([status.state, status.connected, status.reason, status.refused], ['locked', true, 'Token expired or revoked.', true])
+
+  const before = h.serverRuns()
+  await toggleOtherProvider(h)
+  assert.equal(h.serverRuns(), before)
+  assert.equal((await h.status()).reason, 'Token expired or revoked.')
+})
+
+test('provider registration changes wait 30 seconds after a failed automatic restore', async t => {
+  const advance = advanceTime(t)
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain({ helper: true }) })
+  assert.equal((await h.set()).ok, true)
+  h.setProjectResult(completed(1, '', 'no report'))
+  const before = h.serverRuns()
+  await h.remount()
+  for (let i = 0; i < 100 && h.serverRuns() === before; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(h.serverRuns(), before + 1)
+  await new Promise(resolve => setImmediate(resolve))
+
+  await toggleOtherProvider(h)
+  await toggleOtherProvider(h)
+  assert.equal(h.serverRuns(), before + 1)
+  assert.equal((await h.status()).state, 'locked')
+
+  h.setProjectResult(undefined)
+  advance(31_000)
+  await waitManagerStatus(h, status => status.state === 'unlocked')
+  assert.equal(h.serverRuns(), before + 2)
+})
+
+test('a legacy token the server refused at migration is not submitted again until it changes', async t => {
+  const advance = advanceTime(t)
+  const legacyBlob = () => Buffer.from(JSON.stringify({ v: 1, token: fakeToken(), server: 'us' })).toString('base64')
+  const state = { helper: true, blob: legacyBlob() }
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain(state), projectResult: completed(1, '', bwsReports.unauthorized) })
+  assert.equal((await h.unlock()).ok, false)
+  assert.equal(h.serverRuns(), 1)
+
+  advance(31_000)
+  await toggleOtherProvider(h)
+  await toggleOtherProvider(h)
+  assert.equal(h.serverRuns(), 1)
+  assert.equal((await h.status()).connected, false)
+
+  state.blob = legacyBlob()
+  h.setProjectResult(undefined)
+  await toggleOtherProvider(h)
+  await waitManagerStatus(h, status => status.state === 'unlocked')
+  assert.ok(h.serverRuns() > 1)
+  assert.equal(state.blob === undefined, true)
+})
+
+test('a token revoked between its check and its activation is named as the saved token', async t => {
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain({ helper: true }) })
+  let checks = 0
+  h.setProjectResult(() => ++checks === 1 ? undefined : completed(1, '', bwsReports.unauthorized))
+  assert.equal((await h.set()).error?.message, 'Token expired or revoked.')
+  assert.equal(checks, 2)
+  const status = await h.status()
+  assert.deepEqual([status.state, status.connected, status.reason, status.refused], ['locked', true, 'Token expired or revoked.', true])
 })

@@ -1,12 +1,33 @@
 import { createHash } from 'node:crypto'
 import { createLifecycle, untilAbort } from '@automagik/vault-dsh/lifecycle'
-import { createKeychain } from '@automagik/vault-dsh/keychain'
+import { createKeychain, validBlob } from '@automagik/vault-dsh/keychain'
 import { tracing } from '@automagik/vault-dsh/run'
-import { normalizeServer, setRecord, uuid, validConnection, validToken } from '@automagik/vault-dsh/secrets-manager-token'
+import { normalizeServer } from '@automagik/vault-dsh/secrets-manager-token'
 import { classify, supportedVersion } from './classify.js'
 import { runBws } from './run.js'
 
 const provider = 'bitwarden-secrets'
+const uuidPart = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const uuid = new RegExp('^' + uuidPart + '$', 'i')
+const tokenPattern = new RegExp('^0\\.' + uuidPart + '\\.[A-Za-z0-9_+/-]+={0,2}:([A-Za-z0-9+/]+={0,2})$', 'i')
+function validToken(token) {
+  if (typeof token !== 'string' || token.length > 2048 || /\s/.test(token)) return false
+  const key = tokenPattern.exec(token)?.[1]
+  if (key === undefined) return false
+  const decoded = Buffer.from(key, 'base64')
+  if (decoded.length !== 16) return false
+  const canonical = decoded.toString('base64')
+  return key === canonical || key === canonical.slice(0, -2)
+}
+const validConnection = label => typeof label === 'string' && label.length > 0 && label.length <= 512
+function setRecord(input) {
+  const { token, connection, server } = input ?? {}
+  const normalized = normalizeServer(server)
+  if (!validConnection(connection) || !validToken(token) || normalized === undefined) return undefined
+  const credential = { token, server: normalized }
+  const blob = Buffer.from(JSON.stringify({ v: 1, ...credential })).toString('base64')
+  if (validBlob(blob)) return { credential, blob }
+}
 
 const validId = id => typeof id === 'string' && id.length === 36 && uuid.test(id)
 const timeouts = { version: 4500, list: 10000, read: 10000 }
@@ -69,10 +90,15 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
       ...(validId(organization) ? { organization: organization.toLowerCase() } : {}) }
   }
 
-  function activateMemory({ token, server, signal: caller, verifyOnly = false } = {}) {
+  function activateMemory({ token, server, signal: caller, verifyOnly = false, saved = false } = {}) {
     if (cloudProfile()) return Promise.resolve(fail('cloud'))
-    const record = setRecord({ token, server, connection: provider })
-    if (record === undefined || tracing()) return Promise.resolve(fail('refused'))
+    // Memory needs the credential only. Every managed entry was already checked by the Vault's checkSetToken (Connect)
+    // or decoded from a legacy blob within the keychain limit (migration), so no keychain blob is built here.
+    const normalized = validToken(token) ? normalizeServer(server) : undefined
+    if (normalized === undefined || tracing()) return Promise.resolve(fail('refused'))
+    const record = { credential: { token, server: normalized } }
+    // The host saved this token (setManagerConnection): the refusal of the token it replaced no longer applies.
+    if (saved && !verifyOnly) refused = undefined
     const closing = invalidate()
     const signal = caller === undefined ? state.signal : AbortSignal.any([caller, state.signal])
     return lifecycle(async () => {
@@ -95,8 +121,8 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
       const origin = server === 'us' ? 'https://api.bitwarden.com' : server === 'eu' ? 'https://api.bitwarden.eu' : new URL(server).origin
       const tokenId = createHash('sha256').update(record.credential.token.split('.')[1].toLowerCase()).digest('hex').slice(0, 16)
       const identity = 'bws:' + origin + '#' + result.organization + '#' + tokenId
-      // The server accepted the token about to be saved: an older token's refusal no longer applies.
-      if (verifyOnly) { refused = undefined; return { ok: true, identity } }
+      // A check leaves the saved token's remembered refusal as it is: the token checked may never be saved.
+      if (verifyOnly) return { ok: true, identity }
       activationId = Symbol()
       refused = undefined
       state.set({ ...record.credential, organization: result.organization }, identity)

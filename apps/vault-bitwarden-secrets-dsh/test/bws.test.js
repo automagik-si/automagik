@@ -544,8 +544,12 @@ test('managed Secrets Manager remembers refused reads and saved activations unti
   assert.equal(adapter.refused, 'no-project')
   projectResult = undefined
   assert.equal((await adapter.activate(preview)).ok, true)
-  assert.equal(adapter.refused, undefined)
+  // A check leaves the saved token's refusal; only a saved token's activation (or an accepted one) clears it.
+  assert.equal(adapter.refused, 'no-project')
   assert.deepEqual(await adapter.status(), { state: 'locked' })
+  projectResult = completed(1, '', 'no report')
+  assert.equal((await adapter.activate({ ...h.credentials, saved: true })).ok, false)
+  assert.equal(adapter.refused, undefined)
 
   projectResult = unauthorized
   assert.deepEqual(await adapter.unlock(h.credentials), auth)

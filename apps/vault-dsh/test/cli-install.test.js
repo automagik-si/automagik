@@ -220,6 +220,9 @@ test('the provider CLI entry forwards only the cancellation signal', async () =>
   assert.deepEqual(await ensureManagedCli('bw', { signal: AbortSignal.abort(), pins: {}, bwLock: {}, fetch: spy }),
     { ok: false, code: 'cancelled' })
   assert.equal(fetched, 0)
+  // Read from the source: the pre-aborted call above returns before ensureCli could use a forwarded bwLock or fetch.
+  const source = readFileSync(new URL('../src/clis/ensure.js', import.meta.url), 'utf8')
+  assert.deepEqual([...source.matchAll(/ensureCli\(([^)]*)\)/g)].map(([, args]) => args), ['id, { signal }'])
 })
 
 test('a cold bw install reads the shipped package lock', async t => {

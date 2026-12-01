@@ -9649,7 +9649,7 @@ function AddSecret({ roster, actions, run: run3, onDone }) {
   const ready = typedKeyName.test(name.trim()) && value.trim().length >= MIN_VALUE;
   const save = () => {
     if (!ready) return;
-    void run3(actions.secretSet({ name, purpose, value, store: storeProof(roster) })).then((ok) => {
+    void run3(actions.secretSet({ name: name.trim(), purpose, value, store: storeProof(roster) })).then((ok) => {
       if (ok) {
         setValue("");
         onDone();
@@ -10618,7 +10618,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       }
     }
   };
-  const importKey = (item, name, purpose, finish) => {
+  const importKey = (project, item, name, purpose, finish) => {
     if (occupied.has(name)) {
       finish(t("Choose a name that is not already saved."));
       return;
@@ -10627,7 +10627,6 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       finish(t(changedVaultProvider));
       return;
     }
-    const project = [...results].find(([, result]) => result.items?.some((row2) => row2.id === item.id))?.[0];
     submitted.current = { project, item };
     return write(item.id, async () => {
       try {
@@ -10701,7 +10700,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
         active: busy === item.id,
         blocked: storeChanged,
         Switch: Switch2,
-        onImport: importKey,
+        onImport: (...args) => importKey(id, ...args),
         onDismiss: dismissRefusal
       }));
       if (result.more > 0) rows2.push(hint3("more:" + id, "and {count} more", { count: result.more }));

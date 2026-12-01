@@ -332,7 +332,7 @@ function AddSecret({ roster, actions, run, onDone }) {
   const ready = typedKeyName.test(name.trim()) && value.trim().length >= MIN_VALUE
   const save = () => {
     if (!ready) return
-    void run(actions.secretSet({ name, purpose, value, store: storeProof(roster) })).then(ok => { if (ok) { setValue(''); onDone() } })
+    void run(actions.secretSet({ name: name.trim(), purpose, value, store: storeProof(roster) })).then(ok => { if (ok) { setValue(''); onDone() } })
   }
   return h('div', { className: 'bt-set-row bt-set-paste bt-secret-add' },
     h('input', { className: 'bt-input', 'aria-label': t('Key name'), placeholder: t('NAME, e.g. GITHUB_TOKEN'), value: name, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: event => setName(event.target.value.toUpperCase()) }),
@@ -1027,10 +1027,10 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
       }
     }
   }
-  const importKey = (item, name, purpose, finish) => {
+  // `project` is the project whose list rendered the row, so a retry re-reads it even after a re-read dropped the key.
+  const importKey = (project, item, name, purpose, finish) => {
     if (occupied.has(name)) { finish(t('Choose a name that is not already saved.')); return }
     if (!sameVaultProof(listing?.proof, status)) { finish(t(changedVaultProvider)); return }
-    const project = [...results].find(([, result]) => result.items?.some(row => row.id === item.id))?.[0]
     submitted.current = { project, item }
     return write(item.id, async () => {
       try {
@@ -1083,7 +1083,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
       if (listed.length === 0) rows.push(hint('empty:' + id, 'No items'))
       for (const item of listed) rows.push(h(ManagerKeyRow, { key: item.id, item, suggested: suggest(item),
         busy: busy !== null, active: busy === item.id, blocked: storeChanged,
-        Switch, onImport: importKey, onDismiss: dismissRefusal }))
+        Switch, onImport: (...args) => importKey(id, ...args), onDismiss: dismissRefusal }))
       if (result.more > 0) rows.push(hint('more:' + id, 'and {count} more', { count: result.more }))
     }
   }

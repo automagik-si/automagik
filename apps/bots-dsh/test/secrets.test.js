@@ -630,6 +630,26 @@ test('a saved prefixed key can be used, replaced, edited and deleted by its exac
   assert.equal(remaining[0].value === added, true)
 })
 
+test('a pasted name with spaces around it replaces the saved key it names, never the key without the prefix', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const name = 'DSH_SECRET_GITHUB'
+  const original = fresh(), added = fresh(), replacement = fresh()
+  assert.equal((await bench.tool('request_secret', { name, purpose: 'Original purpose' }, 'b2')).concluded, true)
+  const [request] = (await bench.view()).secretRequests.b2
+  const filled = await bench.call('secret-set', { requestId: request.id, value: original })
+  assert.equal(filled.ok, true)
+  assert.equal(filled.value.name, name)
+  assert.equal((await bench.call('secret-set', { name: 'GITHUB', value: added })).ok, true)
+
+  const replaced = await bench.call('secret-set', { name: ' DSH_SECRET_GITHUB ', value: replacement })
+  assert.equal(replaced.ok, true)
+  assert.equal(replaced.value.name, name)
+  const rows = storeRows(bench.home)
+  assert.equal(rows.find(row => row.name === name)?.value === replacement, true)
+  assert.equal(rows.find(row => row.name === 'GITHUB')?.value === added, true)
+})
+
 test('cards stay in a Bot\'s own chat; canceling tells the Bot', async (t) => {
   const bench = start()
   t.after(bench.stop)

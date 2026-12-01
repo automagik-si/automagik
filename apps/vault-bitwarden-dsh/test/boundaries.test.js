@@ -8,8 +8,7 @@ const apps = dirname(root)
 const sources = folder => readdirSync(join(root, folder), { recursive: true })
   .filter(file => file.endsWith('.js'))
   .map(file => folder + '/' + file.split(sep).join('/'))
-const specifiers = file => [...readFileSync(join(root, file), 'utf8').matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)'([^']+)'/g)]
-  .map(([, specifier]) => specifier)
+const specifiers = file => [...readFileSync(join(root, file), 'utf8').matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)(['"])([^'"]+)\1/g)].map(([, , specifier]) => specifier)
 const manifest = folder => JSON.parse(readFileSync(join(apps, folder, 'package.json'), 'utf8'))
 
 test('the Bitwarden entry imports only its provider', async () => {

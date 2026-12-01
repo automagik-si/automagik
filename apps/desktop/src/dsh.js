@@ -21,7 +21,7 @@ import { homedir } from 'node:os'
 import { delimiter, join, resolve, win32 } from 'node:path'
 import { DEFAULTS as PRIVACY_DEFAULTS, privacyEnv } from './privacy.js'
 import { CLOSE_INHERITED } from './child-paths.js'
-import { hasSandboxAdapter, mergePatch, reconcileSandboxPatch, replaceProfilePatch } from './profile-patch.mjs'
+import { hasSandboxAdapter, mergePatch, parsePatch, reconcileSandboxPatch, replaceProfilePatch } from './profile-patch.mjs'
 
 export const PROFILE = 'omni'
 const VAULT_PACKAGES = new Set(['@automagik/vault-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh'])
@@ -317,59 +317,32 @@ export function migrateRenamed({ target, dshHome, shipped, renamed = RENAMED }) 
 // The provider packages renamed the candidate build's row ids to vault-<name>-dsh.
 export const RENAMED_ROWS = Object.freeze({ 'vault-bitwarden': 'vault-bitwarden-dsh', 'vault-bitwarden-secrets': 'vault-bitwarden-secrets-dsh' })
 
+/**
+ * A profile patch with each old provider row id moved to its renamed id, or null when none moves. Only a top-level
+ * override row's own `id` scalar changes (block or flow style, plain or quoted); every other byte stays. An insert row,
+ * a nested `id`, an anchored or block-scalar id, and an old row whose new id the same file already overrides stay as
+ * written (DSH skips an override for an id no entry has). A file YAML cannot read stays as written.
+ */
 export function renameRowsPatch(text, rows = RENAMED_ROWS) {
-  const lines = String(text).split('\n')
-  // Blocks: a top-level row (from its "- " line through its indented and blank lines) with
-  // the comment lines right above it; anything else is a block of its own and stays.
-  const blocks = []
-  let comments = []
-  for (const line of lines) {
-    if (line.startsWith('- ')) {
-      blocks.push({ row: true, head: comments, lines: [line] })
-      comments = []
-    } else if (line.startsWith('#')) {
-      comments.push(line)
-    } else if (blocks.at(-1)?.row && comments.length === 0 && (line.trim() === '' || /^\s/.test(line))) {
-      blocks.at(-1).lines.push(line)
-    } else {
-      blocks.push({ row: false, head: comments, lines: [line] })
-      comments = []
-    }
+  const source = String(text)
+  const yaml = createRequire(import.meta.url)('yaml')
+  const patch = parsePatch(yaml, source, { allowOpaque: true })
+  if (patch === null) return null
+  const ownId = row => yaml.isMap(row) && !row.has('insert') ? row.get('id', true) : undefined
+  const present = new Set(patch.contents.items.map(ownId).filter(id => yaml.isScalar(id)).map(id => id.value))
+  const quotes = new Map([['PLAIN', ''], ['QUOTE_SINGLE', "'"], ['QUOTE_DOUBLE', '"']])
+  const edits = []
+  for (const row of patch.contents.items) {
+    const id = ownId(row)
+    if (!yaml.isScalar(id) || typeof id.value !== 'string' || !Object.hasOwn(rows, id.value)) continue
+    if (!quotes.has(id.type) || id.anchor !== undefined || present.has(rows[id.value])) continue
+    const quote = quotes.get(id.type)
+    edits.push({ start: id.range[0], end: id.range[1], value: quote + rows[id.value] + quote })
   }
-  if (comments.length > 0) blocks.push({ row: false, head: comments, lines: [] })
-
-  const rowBlocks = new Set(blocks.filter(block => block.row && !/^-\s+insert:\s*(?:#.*)?$/.test(block.lines[0])))
-  const ownLine = (line, index) => index === 0 || /^ {2}\S/.test(line)
-  const existing = [...rowBlocks].flatMap(block => block.lines.filter(ownLine))
-  const renames = Object.entries(rows).map(([old, renamed]) => {
-    const to = scalarLine('id', [renamed])
-    return { old, renamed, from: scalarLine('id', [old]), collision: existing.some(line => to.test(line)) }
-  })
-  let changed = false
-  const out = []
-  for (const block of blocks) {
-    if (!rowBlocks.has(block)) {
-      out.push(...block.head, ...block.lines)
-      continue
-    }
-    const index = block.lines.findIndex((line, index) => ownLine(line, index) && renames.some(({ from }) => from.test(line)))
-    if (index === -1) {
-      out.push(...block.head, ...block.lines)
-      continue
-    }
-    const line = block.lines[index]
-    const { old, renamed, collision } = renames.find(({ from }) => from.test(line))
-    if (collision) {
-      changed = true
-      if (block.lines.at(-1) === '') out.push('')
-      continue
-    }
-    const next = line.replace(new RegExp('^([\\s-]*id:\\s*)([\'"]?)' + escapeRegExp(old) + '\\2(?=\\s*(?:#.*)?$)'), '$1$2' + renamed + '$2')
-    changed ||= next !== line
-    block.lines[index] = next
-    out.push(...block.head, ...block.lines)
-  }
-  return changed ? out.join('\n') : null
+  if (edits.length === 0) return null
+  let next = source
+  for (const { start, end, value } of edits.sort((a, b) => b.start - a.start)) next = next.slice(0, start) + value + next.slice(end)
+  return next
 }
 
 export function migrateRenamedRows({ target, dshHome, rows = RENAMED_ROWS }) {

@@ -9,8 +9,7 @@ const providerFolders = []
 const sources = folder => readdirSync(join(root, folder), { recursive: true })
   .filter(file => file.endsWith('.js'))
   .map(file => folder + '/' + file.split(sep).join('/'))
-const specifiers = file => [...readFileSync(join(root, file), 'utf8').matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)'([^']+)'/g)]
-  .map(([, specifier]) => specifier)
+const specifiers = file => [...readFileSync(join(root, file), 'utf8').matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)(['"])([^'"]+)\1/g)].map(([, , specifier]) => specifier)
 const manifest = folder => JSON.parse(readFileSync(join(apps, folder, 'package.json'), 'utf8'))
 
 test('Vault runtime code imports no provider code', () => {
@@ -47,4 +46,9 @@ test('Vault and both providers declare the same engines', () => {
   const { engines } = manifest('vault-dsh')
   assert.deepEqual(manifest('vault-bitwarden-dsh').engines, engines)
   assert.deepEqual(manifest('vault-bitwarden-secrets-dsh').engines, engines)
+})
+
+test('the Secrets Manager token module exports only the Vault\'s own checks and the server normaliser', async () => {
+  assert.deepEqual(Object.keys(await import('../src/secrets-manager-token.js')).sort(), ['checkSetToken',
+    'decodeLegacyToken', 'normalizeServer'])
 })
