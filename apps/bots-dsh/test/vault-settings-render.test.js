@@ -940,6 +940,35 @@ for (const confirmed of [true, false]) {
   })
 }
 
+test('a refused import keeps its row when the re-read no longer lists the key, until the refusal is cleared', async () => {
+  const waiting = Promise.withResolvers()
+  const keys = { alpha: [copiedKey] }
+  const failing = new Set()
+  const h = managerKeys({ keys, failing, deferred: new Map([['secret-import', waiting]]) })
+  await h.open()
+  const saving = h.toggle('COPIED_KEY').props.onClick()
+  keys.alpha = []
+  waiting.resolve({ copied: 0, removed: 0, refused: 1 })
+  await saving
+  await h.ready()
+
+  assert.deepEqual(h.listingCalls(), [listing(), listing(alpha.id), listing(alpha.id)])
+  assert.equal(text(h.alert('COPIED_KEY')), 'Some selected items could not be copied.')
+  assert.doesNotMatch(text(h.render()), /No items/)
+  failing.add('vault-status')
+  await h.poll()
+  await h.poll()
+  assert.equal(text(h.alert('COPIED_KEY')), 'Some selected items could not be copied.')
+
+  h.description('COPIED_KEY').props.onChange({ target: { value: 'clear' } })
+  assert.deepEqual(h.switches(), [])
+  assert.match(text(h.render()), /No items/)
+  assert.ok(h.button('Hide'))
+  await h.poll()
+  await h.poll()
+  assert.equal(h.button('Hide'), undefined)
+})
+
 for (const target of ['projects', alpha.id]) {
   test('a refused Secrets Manager token shows its reason in the list and keeps it after the lock · ' + target, async () => {
     const waiting = Promise.withResolvers()
@@ -966,6 +995,37 @@ for (const target of ['projects', alpha.id]) {
     assert.doesNotMatch(lockedText, /The vault items could not be listed\./)
   })
 }
+
+test('a refused Secrets Manager token met by the re-read after an import shows its reason once and keeps it after the lock', async () => {
+  const waiting = Promise.withResolvers()
+  const reread = Promise.withResolvers()
+  const deferred = new Map([['secret-import', waiting]])
+  const h = managerKeys({ deferred })
+  await h.open()
+  deferred.set(alpha.id, reread)
+  const saving = h.toggle('COPIED_KEY').props.onClick()
+  waiting.resolve({ copied: 0, removed: 0, refused: 1 })
+  await h.ready()
+  reread.reject(new Error('Wrong token or region.'))
+  await saving
+  await h.ready()
+
+  assert.equal(text(h.alert('COPIED_KEY')), 'Wrong token or region.')
+  const openText = text(h.render())
+  assert.equal(openText.match(/Wrong token or region\./g)?.length, 1)
+  assert.doesNotMatch(openText, /The vault items could not be listed\./)
+
+  await h.ready()
+  h.status({ state: 'locked' })
+  await h.poll()
+  const lockedText = text(h.render())
+  assert.deepEqual(h.switches(), [])
+  assert.equal(h.button('Hide'), undefined)
+  assert.ok(h.find(node => node.props.role === 'status' && text(node) === 'Locked'))
+  assert.ok(h.find(node => node.props.role === 'alert' && text(node) === 'Wrong token or region.'))
+  assert.equal(lockedText.match(/Wrong token or region\./g)?.length, 1)
+  assert.doesNotMatch(lockedText, /The vault items could not be listed\./)
+})
 
 for (const [state, label] of [['locked', 'Locked'], ['unauthenticated', 'Connect an account'], ['unlocked', 'Unlocked']]) {
   test('a definitive ' + (state === 'unlocked' ? 'account change' : state) + ' hides Secrets Manager keys during a write', async () => {

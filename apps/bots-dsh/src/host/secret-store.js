@@ -861,6 +861,9 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     check(base, extra)
     if (value === undefined && base.doc?.connections?.[provider] === undefined) return base
     if (value !== undefined && !trusted(base)) throw damaged()
+    // An empty store whose key deletion is unfinished retries it first. While the key cannot be deleted the store stays
+    // pending and the write is refused below, so a new store never starts beside the old key.
+    if (value !== undefined && base.doc?.keyDelete) base = await finishDeletion(base, extra)
     if (base.doc === undefined) return save(base, new Map(), { connectionChanges: [[provider, value]], extra })
     await acquire(base)
     check(base, extra)

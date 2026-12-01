@@ -1704,7 +1704,7 @@ export function install(rt) {
         await commit(notes)
         return secretView(draft.rows.get(request.name))
       }
-      const name = normalizeName(body.name)
+      const name = savedName(body.name)
       refuseTypedWrite(name)
       const value = cleanValue(body.value)
       if (!SECRET_NAME.test(name)) throw refusal('A name uses capitals, digits, and underscores, and starts with a letter')
@@ -2649,7 +2649,13 @@ export function install(rt) {
     if (!preview?.ok) throw managerConnectionRefusal(preview, managerSetFailed)
     const account = preview.identity ?? service.connectionOf(secretsManager)?.identity
     if (typeof account !== 'string') throw secretsChanged()
-    const value = { ...credential, ...(legacy === undefined ? {} : { migrated: legacy }) }
+    // Replacing a migrated connection keeps the old token's keychain cleanup (label and hash only). It is kept apart from
+    // `migrated`, which also binds old mappings to the account, so it never follows the new token's account.
+    const prior = legacy === undefined ? await storage.connection(base, secretsManager, check) : undefined
+    const owed = prior?.value.migrated ?? prior?.value.retire
+    const retire = typeof owed?.connection === 'string' && /^[0-9a-f]{64}$/.test(owed?.expect ?? '')
+      ? { connection: owed.connection, expect: owed.expect } : undefined
+    const value = { ...credential, ...(legacy === undefined ? {} : { migrated: legacy }), ...(retire === undefined ? {} : { retire }) }
     const next = await storage.writeConnection(base, secretsManager, { account, value, updatedAt: Date.now() }, check)
     if (next.journal.signout?.[secretsManager]?.pending) {
       throw refusal('Finish signing out in Settings before connecting again.')
@@ -2883,8 +2889,10 @@ export function install(rt) {
             intent = { label: prior.label, expect: prior.expect, pending: true, ...(prior.expect === null ? { inspect: true } : {}) }
           } else if (!prior?.pending) {
             const record = storage.trusted(base) ? await storage.connection(base, secretsManager, check) : undefined
-            const connection = record?.value.migrated?.connection ?? managerLabel()
-            const legacy = record?.value.migrated ?? await service.legacyToken?.({ connection, signal })
+            // A token replaced after migration keeps the migrated token's cleanup in `retire` (setManagerConnection).
+            const known = record?.value.migrated ?? record?.value.retire
+            const connection = known?.connection ?? managerLabel()
+            const legacy = known ?? await service.legacyToken?.({ connection, signal })
             const inspect = legacy?.code !== 'no-keychain' && legacy?.ok !== true && legacy?.expect === undefined
             intent = { label: connection, expect: legacy?.expect ?? null, pending: true, ...(inspect ? { inspect: true } : {}) }
           }

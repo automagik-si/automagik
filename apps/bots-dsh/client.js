@@ -10497,6 +10497,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
   const retryProject = (0, import_react11.useRef)(null);
   const rereadProject = (0, import_react11.useRef)(null);
   const fallbackNames = (0, import_react11.useRef)(/* @__PURE__ */ new Map());
+  const submitted = (0, import_react11.useRef)(null);
   (0, import_react11.useEffect)(() => {
     mounted.current = true;
     return () => {
@@ -10532,7 +10533,10 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
         setProject(id, { state: "ready", items, more: answer.more });
         return items;
       } catch (error) {
-        if (live && !quiet2) setProject(id, { state: "failed", reason: refusedListing(error) });
+        if (!live) return;
+        const reason = refusedListing(error);
+        if (!quiet2) setProject(id, { state: "failed", reason });
+        else if (reason !== void 0) return { refused: error };
       }
     };
     const load = async () => {
@@ -10621,6 +10625,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       return;
     }
     const project = [...results].find(([, result]) => result.items?.some((row2) => row2.id === item.id))?.[0];
+    submitted.current = { project, item };
     return write(item.id, async () => {
       try {
         const answer = await actions.secretImport({
@@ -10632,15 +10637,16 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
         });
         if (answer.refused > 0 || answer.copied !== 1) throw new Error("Some selected items could not be copied.");
       } catch (error) {
-        const items = project === void 0 ? void 0 : await rereadProject.current?.(project);
-        if (items?.some((row2) => row2.id === item.id && Array.isArray(row2.copies) && row2.copies.length > 0)) return;
-        throw error;
+        const reread = project === void 0 ? void 0 : await rereadProject.current?.(project);
+        if (Array.isArray(reread) && reread.some((row2) => row2.id === item.id && Array.isArray(row2.copies) && row2.copies.length > 0)) return;
+        throw reread?.refused ?? error;
       }
       if (mounted.current) setCopies((previous) => ownCopies(previous, item.id, [name]));
     }, finish);
   };
   const dismissRefusal = (id) => {
     if (refusedRow.current !== id) return;
+    submitted.current = null;
     refusedRow.current = null;
     setRefused(null);
     onHold(false);
@@ -10679,7 +10685,10 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
     if (!result || result.state === "loading") rows2.push(hint3("loading:" + id, "Loading…"));
     else if (result.state === "failed") rows2.push(failed("failed:" + id, () => retryProject.current?.(id), result.reason));
     else {
-      const listed = result.items.filter((item) => item.id === busy || item.id === refused || !copiedHere(item));
+      const held = submitted.current;
+      const keep = held?.project === id && (held.item.id === busy || held.item.id === refused) && !result.items.some((item) => item.id === held.item.id);
+      const items = keep ? [...result.items, held.item].sort(sortVaultNames) : result.items;
+      const listed = items.filter((item) => item.id === busy || item.id === refused || !copiedHere(item));
       if (listed.length === 0) rows2.push(hint3("empty:" + id, "No items"));
       for (const item of listed) rows2.push((0, import_react11.createElement)(ManagerKeyRow, {
         key: item.id,

@@ -909,6 +909,8 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
   const retryProject = useRef(null)
   const rereadProject = useRef(null)
   const fallbackNames = useRef(new Map())
+  // The row whose import is in flight or refused, kept on screen even when a re-read no longer lists its key.
+  const submitted = useRef(null)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -942,7 +944,11 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
         setProject(id, { state: 'ready', items, more: answer.more })
         return items
       } catch (error) {
-        if (live && !quiet) setProject(id, { state: 'failed', reason: refusedListing(error) })
+        if (!live) return
+        const reason = refusedListing(error)
+        if (!quiet) setProject(id, { state: 'failed', reason })
+        // A quiet read hands a credential refusal to the import that asked for it, so its row shows the reason.
+        else if (reason !== undefined) return { refused: error }
       }
     }
     const load = async () => {
@@ -962,7 +968,8 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
       setProject(id, { state: 'loading' })
       queue = queue.then(() => loadProject(id))
     }
-    // Read one project again without unmounting its rows; resolves to its items, or undefined.
+    // Read one project again without unmounting its rows; resolves to its items, { refused }
+    // for a credential refusal, or undefined.
     rereadProject.current = id => (queue = queue.then(() => loadProject(id, true)))
     return () => { live = false; retryProject.current = null; rereadProject.current = null }
   }, [status.identity, status.registration, status.generation, reload])
@@ -1020,6 +1027,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
     if (occupied.has(name)) { finish(t('Choose a name that is not already saved.')); return }
     if (!sameVaultProof(listing?.proof, status)) { finish(t(changedVaultProvider)); return }
     const project = [...results].find(([, result]) => result.items?.some(row => row.id === item.id))?.[0]
+    submitted.current = { project, item }
     return write(item.id, async () => {
       try {
         const answer = await actions.secretImport({ store: current, connection: status.connection, provider, ...listing.proof,
@@ -1027,15 +1035,16 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
         if (answer.refused > 0 || answer.copied !== 1) throw new Error('Some selected items could not be copied.')
       } catch (error) {
         // The store may have saved the copy and lost the reply: read the project's copies again before a retry.
-        const items = project === undefined ? undefined : await rereadProject.current?.(project)
-        if (items?.some(row => row.id === item.id && Array.isArray(row.copies) && row.copies.length > 0)) return
-        throw error
+        const reread = project === undefined ? undefined : await rereadProject.current?.(project)
+        if (Array.isArray(reread) && reread.some(row => row.id === item.id && Array.isArray(row.copies) && row.copies.length > 0)) return
+        throw reread?.refused ?? error
       }
       if (mounted.current) setCopies(previous => ownCopies(previous, item.id, [name]))
     }, finish)
   }
   const dismissRefusal = id => {
     if (refusedRow.current !== id) return
+    submitted.current = null
     refusedRow.current = null
     setRefused(null)
     onHold(false)
@@ -1061,8 +1070,12 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
     else if (result.state === 'failed') rows.push(failed('failed:' + id, () => retryProject.current?.(id), result.reason))
     else {
       // A copied key lives in the Secrets list, not here; it comes back, off, when its last copy is removed.
-      // The row being saved, or showing its refusal, stays until that is settled.
-      const listed = result.items.filter(item => item.id === busy || item.id === refused || !copiedHere(item))
+      // The row being saved, or showing its refusal, stays until that is settled, even if a re-read dropped its key.
+      const held = submitted.current
+      const keep = held?.project === id && (held.item.id === busy || held.item.id === refused)
+        && !result.items.some(item => item.id === held.item.id)
+      const items = keep ? [...result.items, held.item].sort(sortVaultNames) : result.items
+      const listed = items.filter(item => item.id === busy || item.id === refused || !copiedHere(item))
       if (listed.length === 0) rows.push(hint('empty:' + id, 'No items'))
       for (const item of listed) rows.push(h(ManagerKeyRow, { key: item.id, item, suggested: suggest(item),
         busy: busy !== null, active: busy === item.id, blocked: storeChanged,

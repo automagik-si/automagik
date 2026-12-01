@@ -276,6 +276,51 @@ test('a known legacy token stays owed until the keychain removes it', async t =>
   assert.equal(state.blob, undefined)
 })
 
+test('Replace token keeps a migrated legacy token owed until the keychain removes it', async t => {
+  const blob = Buffer.from(JSON.stringify({ v: 1, token: fakeToken(), server: 'us' })).toString('base64')
+  const expect = digest(blob)
+  const state = { helper: true, blob, refuseClear: true }
+  const h = await team(t, { managed: true, ...linuxLegacyKeychain(state) })
+  assert.equal((await h.unlock()).ok, true)
+  assert.equal(state.blob === blob, true)
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.set()).ok, true)
+
+  state.helper = false
+  assert.equal((await h.signout()).error?.message, 'Signed out. Legacy cleanup will retry.')
+  assert.deepEqual(h.signoutEntry(), { label: provider, expect, pending: false, owed: true })
+  assert.equal((await h.set()).ok, true)
+
+  state.helper = true
+  state.refuseClear = false
+  assert.equal((await h.signout()).ok, true)
+  assert.deepEqual(h.signoutEntry(), { label: provider, expect, pending: false })
+  assert.equal(state.blob === undefined, true)
+})
+
+test('Connect after a sign-out that could not delete the store key works once the keychain answers again', async t => {
+  const keychain = memoryKeychain()
+  keychain.present = async id => ({ ok: true, present: keychain.entries.has(id) })
+  const h = await team(t, { managed: true, keychain })
+  assert.equal((await h.set()).ok, true)
+  assert.equal(keychain.entries.size, 1)
+  const [oldItem] = keychain.entries.keys()
+  const oldStore = h.rt.secretStoreView().storeId
+
+  keychain.available = false
+  assert.equal((await h.signout()).ok, true)
+  assert.match(h.rt.secretStoreView().storeId, /^deleting:/)
+  assert.equal((await h.set()).error?.message, 'Unlock the system keychain and try again.')
+
+  keychain.available = true
+  assert.equal((await h.set()).ok, true)
+  assert.equal((await h.status()).state, 'unlocked')
+  assert.equal(keychain.entries.has(oldItem), false)
+  const nextStore = h.rt.secretStoreView().storeId
+  assert.notEqual(nextStore, oldStore)
+  assert.doesNotMatch(nextStore, /^deleting:/)
+})
+
 test('startup retries an owed legacy cleanup', async t => {
   const blob = Buffer.from(JSON.stringify({ v: 1, token: fakeToken(), server: 'us' })).toString('base64')
   const expect = digest(blob)

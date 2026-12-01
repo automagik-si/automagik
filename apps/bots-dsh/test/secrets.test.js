@@ -566,6 +566,25 @@ test('a key\'s purpose can be changed or cleared on its own', async (t) => {
   assert.equal(saved.scope, 'all')
 })
 
+test('replacing a saved key named DSH_SECRET_... writes that key, never the key without the prefix', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  const original = fresh(), prefixed = fresh(), replacement = fresh(), added = fresh()
+  assert.equal((await bench.call('secret-set', { name: 'X_KEY', value: original })).ok, true)
+  assert.equal((await bench.call('secret-set', { name: 'DSH-SECRET-X-KEY', value: prefixed })).ok, true)
+  assert.deepEqual((await bench.view()).secrets.map(row => row.name).sort(), ['DSH_SECRET_X_KEY', 'X_KEY'])
+
+  assert.equal((await bench.call('secret-set', { name: 'DSH_SECRET_X_KEY', value: replacement })).ok, true)
+  const replaced = storeRows(bench.home)
+  assert.equal(replaced.find(row => row.name === 'DSH_SECRET_X_KEY')?.value === replacement, true)
+  assert.equal(replaced.find(row => row.name === 'X_KEY')?.value === original, true)
+
+  assert.equal((await bench.call('secret-set', { name: '$DSH_SECRET_NEW_KEY', value: added })).ok, true)
+  const rows = storeRows(bench.home)
+  assert.equal(rows.find(row => row.name === 'NEW_KEY')?.value === added, true)
+  assert.equal(rows.some(row => row.name === 'DSH_SECRET_NEW_KEY'), false)
+})
+
 test('cards stay in a Bot\'s own chat; canceling tells the Bot', async (t) => {
   const bench = start()
   t.after(bench.stop)

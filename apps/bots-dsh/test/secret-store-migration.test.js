@@ -782,6 +782,34 @@ test('connection-only and mixed stores retain the proper keys on rewrite, promot
   assert.equal(fs.readFileSync(join(home, STORE_FILE), 'utf8').includes(credential), false)
 })
 
+test('a connection written over an empty store whose key deletion failed starts a new store only after the old key is gone', async t => {
+  const home = homes(t)
+  const fake = fakeKeys()
+  const store = createSecretStore(home, { canWrite() {}, service: () => fake.service })
+  const connection = 'bitwarden-secrets'
+  const account = 'bws:https://api.bitwarden.com#' + randomUUID() + '#1234567890abcdef'
+  const record = token => ({ account, value: { token, server: 'us' }, updatedAt: 1 })
+  let snapshot = await store.writeConnection(store.snapshot(), connection, record(canary()))
+  assert.equal(snapshot.doc.keyStore, 'keychain')
+  const oldKey = snapshot.doc.keyId
+
+  fake.service.silent = true
+  snapshot = await store.writeConnection(snapshot, connection, undefined)
+  assert.equal(snapshot.doc.keyDelete, 'pending')
+  assert.equal(fake.keys.has(oldKey), true)
+  const bytes = fs.readFileSync(join(home, STORE_FILE))
+  await assert.rejects(store.writeConnection(snapshot, connection, record(canary())), /Unlock the system keychain and try again\./)
+  assert.equal(fs.readFileSync(join(home, STORE_FILE)).equals(bytes), true)
+
+  fake.service.silent = false
+  const token = canary()
+  const next = await store.writeConnection(store.snapshot(), connection, record(token))
+  assert.equal(fake.keys.has(oldKey), false)
+  assert.notEqual(next.doc.keyId, oldKey)
+  assert.equal(next.doc.keyDelete, undefined)
+  assert.equal((await store.connection(next, connection)).value.token === token, true)
+})
+
 for (const backend of ['file', 'keychain']) test('mixed team import strips provider connections and retains a pending withdrawal through retry: ' + backend, async t => {
   const root = homes(t)
   const from = join(root, 'from')
