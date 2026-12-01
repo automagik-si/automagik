@@ -1888,6 +1888,106 @@ function linkedRow(s, extra = {}) {
     created_ms: 1700000000008, machine: "vm", at: "2026-11-18T00:00:00.000Z", by: "attach", ...extra };
 }
 
+function nativeRestart(t, { status = null, label = ATLAS, confirmed = true, caller = "absent" } = {}) {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: label }, status })] });
+  s.env.HC_FAKE_TWO_CORE = "1";
+  const app = vmApp(s), bin = join(s.root, "vm-bin");
+  seedCallerLedger({ app }, confirmed ? [linkedRow(s, { machine: null })] : []);
+  if (caller === "empty") seedCallerLedger(s);
+  if (caller === "bound") seedCallerLedger(s, [linkedRow(s)]);
+  writeFileSync(join(app, "programs.json"), JSON.stringify({ programs: { hermes: { run: ["hermes", "--tui"] } } }));
+  exe(join(bin, "hc"), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_HC}" "$@"\n`);
+  exe(join(bin, "herdr-app"), "#!/bin/sh\nexit 1\n");
+  const holdingCli = new URL("./fake-holding-cli.mjs", import.meta.url).pathname;
+  exe(join(bin, "automagik-herdr"), `#!/bin/sh\nexec "${process.execPath}" "${holdingCli}" "$@"\n`);
+  s.setState((state) => { state.machines[0].env = { HOLDING_CLI: CLI, HOLDING_APP: app }; });
+  return { ...s, targetLedger: attachPath(app), targetRows: () => readAttach(readFileSync(attachPath(app), "utf8")).rows };
+}
+
+for (const [action, caller, status, flags, agent, mode] of [
+  ["Restart", "absent", null, [], "hermes", "resume"],
+  ["New conversation", "empty", { state: "done", app: "hermes" }, ["--fresh"], "hermes", "fresh"],
+  ["Restart on another agent", "empty", { state: "done", app: "hermes" }, ["--agent", "claude"], "claude", "swap"],
+]) test(`native linked bot: ${action} with an ${caller} caller ledger`, (t) => {
+  const s = nativeRestart(t, { caller, status });
+  const r = s.cli(["restart", ATLAS, ...s.on, ...flags, "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const out = r.json();
+  assert.deepEqual([out.machine, out.replaced, out.agent, out.mode], ["vm", "t8", agent, mode]);
+  assert.equal(s.hcState().terminals.some((p) => p.address === "vm/t8" && p.state === "live"), false);
+  const target = heldIn(foldAttach(s.targetRows()), ATLAS);
+  const mirror = heldIn(foldAttach(s.rows()), ATLAS, CORE);
+  assert.deepEqual([target.terminal, target.created_ms], [out.terminal, mirror.created_ms]);
+  assert.deepEqual([mirror.terminal, mirror.machine, mirror.by], [out.terminal, "vm", "import"]);
+  if (caller === "absent") {
+    unlinkSync(s.targetLedger);
+    const retry = s.cli(["restart", ATLAS, ...s.on, "--force", "--fresh", "--json"]);
+    assert.equal(retry.code, 1, retry.err);
+    assert.match(retry.err, /no confirmed attachment in the target ledger/);
+    assert.equal(s.rows().at(-1).terminal, out.terminal);
+  }
+  noLaunchOrKill(s);
+});
+
+test("native linked bot: a caller binding cannot override the target ledger", (t) => {
+  const s = nativeRestart(t, { confirmed: false, caller: "bound" });
+  const r = s.cli(["restart", ATLAS, ...s.on, "--force", "--fresh", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /attachment|ledger/);
+  assert.deepEqual(s.targetRows(), []);
+  assert.equal(s.rows().at(-1).terminal, "t8");
+  noLaunchOrKill(s);
+});
+
+test("native linked bot: the target ledger cannot authorize a pane playing another bot", (t) => {
+  const s = nativeRestart(t, { label: HEDGE, caller: "bound" });
+  const r = s.cli(["restart", ATLAS, ...s.on, "--force", "--fresh", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /attachment|label|another bot/);
+  assert.equal(s.targetRows().at(-1).terminal, "t8");
+  assert.equal(s.rows().at(-1).terminal, "t8");
+  noLaunchOrKill(s);
+});
+
+test("native linked bot: a working pane still waits", (t) => {
+  const s = nativeRestart(t, { status: { state: "working", app: "hermes" } });
+  const r = s.cli(["restart", ATLAS, ...s.on, "--fresh", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "working", r.err);
+  assert.equal(s.targetRows().at(-1).terminal, "t8");
+  assert.deepEqual(s.rows(), []);
+  noLaunchOrKill(s);
+});
+
+test("native linked bot: force cannot retire a chosen-home worker under its pane", (t) => {
+  const s = nativeRestart(t, { status: { state: "done", app: "hermes" } });
+  const argv = chosenArgv("codex");
+  s.setState((state) => state.terminals.push({
+    address: "vm/t9", parent: "vm/t8", die_with_parent: true, state: "live", created_ms: 9,
+    cwd: s.project, labels: {}, argv, foreground: { argv }, status: { state: "idle", app: "codex" },
+  }));
+  const r = s.cli(["restart", ATLAS, ...s.on, "--force", "--fresh", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "chosen-home", r.err);
+  assert.deepEqual(s.hcState().terminals.filter((p) => p.state === "live").map((p) => p.address), ["vm/t8", "vm/t9"]);
+  assert.equal(s.targetRows().at(-1).terminal, "t8");
+  assert.deepEqual(s.rows(), []);
+  noLaunchOrKill(s);
+});
+
+test("native linked bot: a new target attachment during readiness keeps the old pane alive", (t) => {
+  const s = nativeRestart(t, { status: { state: "done", app: "hermes" } });
+  const now = linkedRow(s, { bot: HEDGE, machine: null });
+  s.setState((state) => { state.onRunWrite = { path: s.targetLedger, text: attachLine(now) }; });
+  const r = s.cli(["restart", ATLAS, ...s.on, "--fresh", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "binding");
+  assert.deepEqual(s.targetRows(), [now]);
+  assert.deepEqual(s.hcState().terminals.filter((p) => p.state === "live").map((p) => p.address), ["vm/t8"]);
+  assert.deepEqual(s.rows(), []);
+  noLaunchOrKill(s);
+});
+
 test("whois --machine reads the target ledger for a bot, terminal and --all", (t) => {
   const s = scene(t, { terminals: [atlasPane(), atlasPane({ address: "vm/t9", created_ms: 9 })] });
   const target = join(s.root, "vm", "selected-app-home");
