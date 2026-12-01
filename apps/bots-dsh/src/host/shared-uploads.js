@@ -12,6 +12,10 @@ const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg',
 const FILE_TOOLS = { read: 'file_path', write: 'file_path', edit: 'file_path', read_image: 'file_path', str_replace_editor: 'path' }
 const SEARCH_TOOLS = ['glob', 'grep']
 const SHELL_TOOLS = ['bash', 'pwsh', 'terminal_open', 'terminal_send']
+// The store-object path counts pictures and files the caller was sent.
+// An ACP chat copy counts only files. A picture there still needs the caller's own copy.
+const UPLOADED = new Set(['image', 'file'])
+const SENT_FILE = new Set(['file'])
 const strings = value => (typeof value === 'string' ? [value] : Array.isArray(value) ? value.flatMap(strings) : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [])
 const hexOf = ref => /^sha256:[a-f0-9]{64}$/.test(ref?.attachmentId) ? ref.attachmentId.slice(7) : undefined
 // Windows and macOS file systems ignore case, so a Bot's id does too (private-bots.js folds
@@ -341,10 +345,10 @@ export function install(rt) {
     return changed ? result : messages
   }
 
-  // Reading a stored picture already in this Bot's history is not a new forward
+  // Reading a stored picture or file already in this Bot's history is not a new forward
   // or edit grant. Include offloaded images and earlier parts after a restart.
-  async function inOwnHistory(botId, sessionId, hex, signal) {
-    if (historyImages.get(botId)?.has(hex)) return true
+  async function inOwnHistory(botId, sessionId, hex, signal, kinds = UPLOADED) {
+    if (kinds.has('image') && historyImages.get(botId)?.has(hex)) return true
     if (!rt.eventsBackwards) return false
     const ids = new Set([sessionId, ...(rt.partsOf?.(botId) ?? []).map(part => part.sessionId)])
     const deadline = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(10_000)])
@@ -355,7 +359,7 @@ export function install(rt) {
             deadline.throwIfAborted()
             const message = event.type === 'user/message' ? event.data
               : event.type === 'tool/result' ? event.data?.message : undefined
-            if (message?.content?.some(block => block?.type === 'image' && hexOf(block.attachment) === hex)) return true
+            if (message?.content?.some(block => kinds.has(block?.type) && hexOf(block.attachment) === hex)) return true
           }
         }
         return false
@@ -370,6 +374,14 @@ export function install(rt) {
   ctx.on('tools/execute', async (exec, next) => {
     const caller = rt.botOfSession(exec.agent?.session?.id ?? exec.agent?.id, exec.agent)
     if (!caller) return next()
+    const sessionId = exec.agent?.session?.id ?? exec.agent?.id
+    // One history walk per hex and kind for this call, however many spellings of the path are checked.
+    const walked = new Map()
+    const inHistory = (hex, kinds) => {
+      const key = `${kinds === SENT_FILE ? 'file' : 'any'}:${hex}`
+      if (!walked.has(key)) walked.set(key, inOwnHistory(caller.id, sessionId, hex, exec.signal, kinds))
+      return walked.get(key)
+    }
     const args = exec.arguments ?? {}
     const flatten = text => text.replace(/["']/g, '').replace(/\\/g, '/').replace(/\/+/g, '/')
       .replace(/\/(?:\.\/)+/g, '/')
@@ -414,10 +426,13 @@ export function install(rt) {
         if (fold(found[1]) === fold(caller.id) || botOfId(found[1]) === undefined) continue
         closedFolder()
       }
-      for (const found of flat.matchAll(/\.automagik\/uploads\/([a-f0-9]{64})(?:\/|$)/gi)) if (!await holds(caller.id, found[1].toLowerCase())) closed()
+      for (const found of flat.matchAll(/\.automagik\/uploads\/([a-f0-9]{64})(?:\/|$)/gi)) {
+        const hex = found[1].toLowerCase()
+        if (!await holds(caller.id, hex) && !await inHistory(hex, SENT_FILE)) closed()
+      }
       for (const found of flat.matchAll(/objects\/([a-f0-9]{2})\/([a-f0-9]{62,64})(?![a-f0-9])/gi)) {
         const hex = (found[2].length === 64 ? found[2] : found[1] + found[2]).toLowerCase()
-        if (!await holds(caller.id, hex) && !await inOwnHistory(caller.id, exec.agent?.session?.id ?? exec.agent?.id, hex, exec.signal)) closed()
+        if (!await holds(caller.id, hex) && !await inHistory(hex, UPLOADED)) closed()
       }
     }
     async function check(text) {

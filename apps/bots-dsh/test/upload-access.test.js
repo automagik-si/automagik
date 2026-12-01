@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { link, lstat, mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
@@ -121,6 +121,20 @@ async function fixture(t, { withTools = true, standalone = false } = {}) {
   const show = id => rt.sharedUploads.withPaths(rows(id), id, 'native')
   return { rt, bots, ref, other, folder, books, approval, opened, person, show, rows, guard, call, agentOf, append, storePath,
     saves, data, bytes, edits: () => edits }
+}
+
+function filePaths(folder, hex, name) {
+  return {
+    storeFile: join(folder, 'dsh/attachments/file-objects', hex.slice(0, 2), hex),
+    acpCopy: join(folder, '.automagik/uploads', hex, name),
+  }
+}
+
+function fileUpload(folder, data = Buffer.from('# Notes\nThe code word is HERON.\n'), name = 'notes.md', mediaType = 'text/markdown') {
+  const hex = createHash('sha256').update(data).digest('hex')
+  const attachment = { attachmentId: `sha256:${hex}`, name, mediaType, bytes: data.length }
+  const fileRow = { source: { kind: 'user' }, content: [{ type: 'text', text: 'read this' }, { type: 'file', attachment }] }
+  return { hex, fileRow, ...filePaths(folder, hex, name) }
 }
 
 async function resultFixture(t, { solver = 'a', rootParts = ['result'], normalization, standalone = false, mountedLookup = false } = {}) {
@@ -802,6 +816,138 @@ test('a picture belongs only to its recipient; all direct tools and shell spelli
   assert.equal(f.rt.sharedUploads.grantedTo('a').size, 0)
   assert.equal(await f.rt.sharedUploads.holds('a', hex), true)
   assert.equal(await f.rt.sharedUploads.holds('b', hex), false)
+})
+
+test("a file the person attached in this Bot's own chat opens from its ACP copy and the DSH store object", async t => {
+  const f = await fixture(t, { withTools: false })
+  const { hex, fileRow, storeFile, acpCopy } = fileUpload(f.folder)
+  f.append('a', fileRow)
+  assert.equal(await f.guard('a', 'read', { file_path: acpCopy }), 'ran', "the owner's ACP case")
+  assert.equal(await f.guard('a', 'read', { file_path: storeFile }), 'ran', 'the guarded store object')
+  assert.equal(await f.rt.sharedUploads.holds('a', hex), false)
+  const nativeAlias = join(f.folder, 'dsh/attachments/v1/files', hex.slice(0, 2), hex, 'notes.md')
+  assert.equal(await f.guard('a', 'read', { file_path: nativeAlias }), 'ran', 'the DSH-native alias control')
+})
+
+test('an attached file in an earlier part stays readable', async t => {
+  const f = await fixture(t, { withTools: false })
+  const { fileRow, storeFile, acpCopy } = fileUpload(f.folder)
+  f.append('earlier-a', fileRow)
+  f.rt.partsOf = id => id === 'a' ? [{ sessionId: 'earlier-a' }, { sessionId: 'a' }] : [{ sessionId: id }]
+  for (const file_path of [storeFile, acpCopy]) {
+    assert.equal(await f.guard('a', 'read', { file_path }), 'ran')
+  }
+})
+
+test('an attached PDF opens like any file', async t => {
+  const f = await fixture(t, { withTools: false })
+  const { fileRow, storeFile, acpCopy } = fileUpload(f.folder, Buffer.from('%PDF-1.7\nexample'), 'report.pdf', 'application/pdf')
+  f.append('a', fileRow)
+  for (const file_path of [storeFile, acpCopy]) {
+    assert.equal(await f.guard('a', 'read', { file_path }), 'ran')
+  }
+})
+
+test('every guarded tool opens the own attached file and refuses it to another Bot', async t => {
+  const f = await fixture(t, { withTools: false })
+  const { fileRow, storeFile, acpCopy } = fileUpload(f.folder)
+  f.append('a', fileRow)
+  for (const path of [storeFile, acpCopy]) {
+    const calls = [
+      ...['read', 'read_image', 'write', 'edit'].map(name => [name, { file_path: path }]),
+      ['str_replace_editor', { path }],
+      ...['glob', 'grep'].flatMap(name => [[name, { path: dirname(path), pattern: basename(path) }], [name, { path }]]),
+      ...['bash', 'pwsh', 'terminal_open', 'terminal_send'].map(name => [name, { command: `cat ${JSON.stringify(path)}` }]),
+      ['custom_tool', { text: path }],
+      ['acp_tool', { kind: 'read', title: `Read ${path}`, input: { file_path: path } }],
+    ]
+    for (const [name, args] of calls) {
+      const label = `${name} ${JSON.stringify(args)}`
+      assert.equal(await f.guard('a', name, args), 'ran', label)
+      await assert.rejects(f.guard('b', name, args), /not sent to the test Bot b/, label)
+    }
+  }
+})
+
+test('the same file sent only to another Bot stays closed on both paths', async t => {
+  const f = await fixture(t, { withTools: false })
+  const { fileRow, storeFile, acpCopy } = fileUpload(f.folder)
+  f.append('a', fileRow)
+  for (const file_path of [storeFile, acpCopy]) {
+    await assert.rejects(f.guard('b', 'read', { file_path }), /not sent to the test Bot b/)
+    await assert.rejects(f.guard('outside', 'read', { file_path }), /not sent to the test Bot outside/)
+  }
+
+  // Give the room its own history so the member's positive check depends on the relay.
+  const group = await fixture(t, { withTools: false })
+  const groupFile = fileUpload(group.folder)
+  group.append('ga', { ...groupFile.fileRow, source: { kind: 'bot', form: 'relay', role: 'room', roomId: 'g' } })
+  for (const file_path of [groupFile.storeFile, groupFile.acpCopy]) {
+    await assert.rejects(group.guard('outside', 'read', { file_path }), /not sent to the test Bot outside/)
+    assert.equal(await group.guard('ga', 'read', { file_path }), 'ran')
+  }
+})
+
+test('a hash that appears nowhere stays refused', async t => {
+  const f = await fixture(t, { withTools: false })
+  const { storeFile, acpCopy } = filePaths(f.folder, randomBytes(32).toString('hex'), 'notes.md')
+  for (const file_path of [storeFile, acpCopy]) {
+    await assert.rejects(f.guard('a', 'read', { file_path }), /not sent to the test Bot a/)
+  }
+  f.append('a', { source: { kind: 'user' }, content: [{ type: 'text', text: acpCopy }] })
+  for (const file_path of [storeFile, acpCopy]) {
+    await assert.rejects(f.guard('a', 'read', { file_path }), /not sent to the test Bot a/)
+  }
+})
+
+test("pictures keep today's rule on both paths", async t => {
+  const f = await fixture(t, { withTools: false })
+  const hex = f.ref.attachmentId.slice(7)
+  const storeFile = f.storePath(f.ref)
+  const acpCopy = join(f.folder, '.automagik/uploads', hex, f.ref.name)
+  f.person('a', f.ref)
+  assert.equal(await f.guard('a', 'read', { file_path: storeFile }), 'ran')
+  await assert.rejects(f.guard('a', 'read', { file_path: acpCopy }), /not sent to the test Bot a/)
+  for (const file_path of [storeFile, acpCopy]) {
+    await assert.rejects(f.guard('b', 'read', { file_path }), /not sent to the test Bot b/)
+  }
+
+  // A tool row populates the picture history memo without saving a per-Bot copy.
+  await f.rt.sharedUploads.withPaths([{ role: 'tool', content: f.rows('a')[0].content }], 'a', 'native')
+  assert.equal(await f.rt.sharedUploads.holds('a', hex), false)
+  await assert.rejects(f.guard('a', 'read', { file_path: acpCopy }), /not sent to the test Bot a/)
+
+  await f.show('a')
+  for (const file_path of [storeFile, acpCopy]) {
+    assert.equal(await f.guard('a', 'read', { file_path }), 'ran')
+    await assert.rejects(f.guard('b', 'read', { file_path }), /not sent to the test Bot b/)
+  }
+})
+
+test('one history walk per hash per call', async t => {
+  const f = await fixture(t, { withTools: false })
+  const { fileRow, storeFile } = fileUpload(f.folder)
+  f.append('a', fileRow)
+  const calls = new Map()
+  const eventsBackwards = f.rt.eventsBackwards
+  f.rt.eventsBackwards = async function* (id, ...args) {
+    calls.set(id, (calls.get(id) ?? 0) + 1)
+    yield* eventsBackwards(id, ...args)
+  }
+  assert.equal(await f.guard('a', 'read', { file_path: storeFile }), 'ran')
+  assert.equal(calls.get('a'), 1)
+})
+
+test("a subagent or task of the Bot reads a file attached in the Bot's own chat", async t => {
+  const f = await fixture(t, { withTools: false })
+  const { fileRow, storeFile, acpCopy } = fileUpload(f.folder)
+  f.append('a', fileRow)
+  const own = f.rt.botOfSession
+  f.rt.botOfSession = id => id === 'sub-1' ? f.bots.a : own(id)
+  for (const file_path of [acpCopy, storeFile]) {
+    assert.equal(await f.guard('sub-1', 'read', { file_path }), 'ran')
+    await assert.rejects(f.guard('b', 'read', { file_path }), /not sent to the test Bot b/)
+  }
 })
 
 test('explicit forwards deliver the stored refs, merge unread pictures and bind replay identity', async t => {
