@@ -179,6 +179,11 @@ const MARKS = `
 .lb-st-needs{color:var(--lb-needs-ink)}
 .lb-st-error{color:var(--st-bad-strong,var(--bt-danger))}
 .lb-st-not-installed{color:var(--lb-muted)}
+/* A channel's name comes first (#2235): its word gives way, ending in an ellipsis, before the
+   name does, so a long word (pt-BR's "não está em execução") never hides which channel it is. */
+.lb-st-word{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.lb-row-channel .lb-name{flex:1 1 auto}
+.lb-row-channel .lb-st{flex:0 1000 auto;min-width:0;overflow:hidden}
 .lb-mark{flex:none;display:block;width:var(--lb-mark);height:var(--lb-mark)}
 .lb-mark svg{display:block;width:100%;height:100%;overflow:visible}
 .lb-mark-working{color:var(--st-work,var(--bt-accent))}

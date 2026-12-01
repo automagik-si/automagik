@@ -48,6 +48,7 @@ export function botRowStatus(bot) {
 }
 
 const NO_FOLDS = new Set()
+const NO_CHANNELS = new Map()
 
 // A channel's chats, newest first: a source's lastAt; chats without one keep the source's order.
 const chatsOf = channel => [...(channel.chats ?? [])].sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0))
@@ -61,15 +62,48 @@ const foldedStatusOf = (own, chats) => {
 }
 
 /**
- * A Bot's channel and chat rows, under its own row. `folded` holds the `botId/channelId` keys a
- * person folded. A channel stays folded while its source has not read its chats (its Bot is not
+ * The folds `channelRows` reads, as one `channel(botId, channelId)`: the two ids stay apart, so a
+ * slash in either cannot name another channel. `folded` and `opened` map a Bot id to the ids of
+ * its channels a person folded and unfolded. A source reads all of a Bot's chats at once, so
+ * unfolding one channel (its Bot in `pressed`) brings every channel's chats: there only the
+ * channels in `opened` open (#2235). A Bot whose Session is shown (`current` is `bot:<id>`) opens
+ * every channel whose chats are known, as before.
+ */
+export function channelFolds({ folded = NO_CHANNELS, opened = NO_CHANNELS, pressed = NO_FOLDS, current } = {}) {
+  return {
+    channel(botId, channelId) {
+      if (folded.get(botId)?.has(channelId)) return true
+      return current !== `bot:${botId}` && pressed.has(botId) && !opened.get(botId)?.has(channelId)
+    },
+  }
+}
+
+/** `channels` (a Bot id to its channel ids) with one channel put in (`on`) or taken out. */
+export function withChannel(channels, botId, channelId, on) {
+  if (Boolean(channels.get(botId)?.has(channelId)) === Boolean(on)) return channels
+  const ids = new Set(channels.get(botId))
+  if (on) ids.add(channelId)
+  else ids.delete(channelId)
+  const after = new Map(channels)
+  if (ids.size) after.set(botId, ids)
+  else after.delete(botId)
+  return after
+}
+
+// `folded` is channelFolds' check, or a plain set of `botId/channelId` keys.
+const isFoldedIn = (folded, botId, channelId) =>
+  (typeof folded.channel === 'function' ? folded.channel(botId, channelId) : folded.has(`${botId}/${channelId}`))
+
+/**
+ * A Bot's channel and chat rows, under its own row. `folded` holds the channels a person folded
+ * (channelFolds). A channel stays folded while its source has not read its chats (its Bot is not
  * open and the person has not unfolded it): its own status speaks, and a press asks for them.
  */
 export function channelRows(bot, channels = [], folded = NO_FOLDS) {
   const rows = []
   for (const channel of channels) {
     const chats = chatsOf(channel)
-    const isFolded = channel.chats === undefined || folded.has(`${bot.id}/${channel.id}`)
+    const isFolded = channel.chats === undefined || isFoldedIn(folded, bot.id, channel.id)
     const own = channelStatusOf(channel)
     rows.push({
       kind: 'channel', key: `channel:${bot.id}/${channel.id}`, id: channel.id, botId: bot.id, name: channel.name, channel,
@@ -258,8 +292,8 @@ function BotRows({ row, channels, source, renderRow, folded = NO_FOLDS }) {
  * row that the bar does not draw itself (a Bot's running tasks, what other plugins add under a
  * Bot, a DSH bot's Sessions); it is drawn as is, between that row and the next. `renderEnd(row)`
  * draws inside a Bot's row, between its name and its mark (the badges other plugins add).
- * `folded` holds the channel keys a person folded, and `loads(botId)` says whether that Bot is
- * open (or a channel of it was unfolded), which is when its source reads its chats.
+ * `folded` holds the channels a person folded (channelFolds), and `loads(botId)` says whether
+ * that Bot is open (or a channel of it was unfolded), which is when its source reads its chats.
  */
 export function TeamRows({ team, current, onOpen, onMenu, renderAfter, renderEnd, label, skin, renderArt = drawBot, renderGlyph, worded = WORDED, quiet = QUIET, folded = NO_FOLDS, loads }) {
   const ref = useRef(null)

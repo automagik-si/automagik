@@ -358,6 +358,34 @@ test('the view\'s switch reads Chat and Terminal, the open face raised, on both 
   assert.equal(await page.locator('.lb-face').count(), 0)
 })
 
+test('a channel keeps its name beside a long status word, which ends in an ellipsis (#2235)', async (t) => {
+  const page = await fixture(t)
+  if (!page) return
+  await mount(page, { kase: 'team', skin: 'stage' })
+  // A paused channel's word as pt-BR says it, on a narrow row: the name stays readable and the
+  // word gives way, ending in an ellipsis inside the row.
+  const at = await page.evaluate(() => {
+    const row = document.querySelector('.lb-row[data-kind=channel][data-id=ch-help]')
+    row.style.width = '200px'
+    const st = document.createElement('span')
+    st.className = 'lb-st lb-st-off'
+    st.dataset.status = 'off'
+    st.innerHTML = '<span class="lb-mark lb-mark-off" aria-hidden="true"></span><span class="lb-st-word">não está em execução</span>'
+    row.insertBefore(st, row.querySelector('.lb-chev'))
+    const name = row.querySelector('.lb-name')
+    const word = st.querySelector('.lb-st-word')
+    return {
+      name: name.getBoundingClientRect().width, nameText: name.scrollWidth,
+      wordCut: word.scrollWidth > word.clientWidth, ellipsis: getComputedStyle(word).textOverflow,
+      inside: st.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5,
+    }
+  })
+  assert.ok(at.name >= Math.min(at.nameText, 60), `the name keeps its width (${at.name}px of ${at.nameText}px)`)
+  assert.equal(at.wordCut, true, 'the word gives way')
+  assert.equal(at.ellipsis, 'ellipsis')
+  assert.equal(at.inside, true, 'the word stays inside its row')
+})
+
 test('a channel that disappears while its row is open leaves the bar whole and focusable', async (t) => {
   const page = await fixture(t)
   if (!page) return

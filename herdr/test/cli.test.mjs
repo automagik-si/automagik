@@ -157,10 +157,16 @@ function scene(t, { terminals = [], briefing = true, amPart = false, window = { 
     const r = spawnSync(RUNTIME, [CLI, ...args], { cwd, env: { ...env, ...extra }, input, encoding: "utf8" });
     return { code: r.status, out: r.stdout, err: r.stderr, json: () => JSON.parse(r.stdout) };
   };
-  const cliAsync = (args, { env: extra = {} } = {}) => new Promise((resolve) => {
+  const startCli = (args, { env: extra = {} } = {}) => {
     core.control({ ...env, ...extra });
-    execFile(RUNTIME, [CLI, ...args], { cwd: project, env: { ...env, ...extra }, encoding: "utf8" }, (e, out, err) => resolve({ code: e ? e.code : 0, out, err }));
-  });
+    let child;
+    const result = new Promise((resolve) => {
+      child = execFile(RUNTIME, [CLI, ...args], { cwd: project, env: { ...env, ...extra }, encoding: "utf8" },
+        (e, out, err) => resolve({ code: e ? e.code : 0, signal: e?.signal, out, err }));
+    });
+    return { child, result };
+  };
+  const cliAsync = (...args) => startCli(...args).result;
   const calls = () => readJsonLines(logPath);
   const agyCalls = () => readFileSync(agyLog, "utf8").split("\n").filter(Boolean);
   const hcState = () => JSON.parse(readFileSync(statePath, "utf8"));
@@ -169,7 +175,7 @@ function scene(t, { terminals = [], briefing = true, amPart = false, window = { 
   const botsPath = join(project, ".herdr/bots.json");
   const bots = () => JSON.parse(readFileSync(botsPath, "utf8"));
   const seed = (file) => { mkdirSync(join(project, ".herdr"), { recursive: true }); writeFileSync(botsPath, `${JSON.stringify(file, null, 2)}\n`); };
-  return { root, project, app, home, env, cli, cliAsync, calls, agyCalls, hcState, appCalls, windowNow, bots, botsPath, seed };
+  return { root, project, app, home, env, cli, cliAsync, startCli, calls, agyCalls, hcState, appCalls, windowNow, bots, botsPath, seed };
 }
 
 const bot = (id, kind, extra = {}) => ({ id, name: `Bot ${id.slice(2, 4)}`, kind, look: { character: "star", colour: "blue" }, role: "r", instructions: "i", agent: "claude", ...extra });
@@ -7002,6 +7008,84 @@ test("restart --self T2 refuses a due watcher started before self-handoff suppor
   assert.deepEqual(s.calls().slice(before).filter(c => ["run", "kill", "send"].includes(c[0])), []);
 });
 
+test("restart --self U3 refuses registration while a foreground due pass awaits a reply", async (t) => {
+  const s = selfRestartScene(t, { status: "idle" });
+  assert.equal(s.cli(["edit", "Genie", "--restart-at", "1000"]).code, 0);
+  seatTranscript(s, SID, [assistantUsage(5000)]);
+  const running = s.cliAsync(["restart", "--due", "--json"], { env: {
+    AUTOMAGIK_HERDR_HANDOFF_WAIT_MS: "20000", AUTOMAGIK_HERDR_HANDOFF_POLL_MS: "10",
+  } });
+  await waitUntil("the foreground handoff request", () => s.hcState().sent?.some(row => row.to === "t5"));
+  let self;
+  try {
+    assert.ok(existsSync(join(s.app, "automagik-herdr/restart-due.lock")));
+    self = s.self();
+    assert.equal(self.code, 1, self.out || self.err);
+    assert.match(self.err, /restart --due.*Retry --self/);
+    assert.equal(existsSync(selfHandoffFile(s, ID.main)), false);
+    assert.deepEqual(watcherRuns(s), []);
+  } finally {
+    writeFileSync(handoffFile(s, ID.main), "Foreground handoff.\n");
+    await running;
+  }
+  const result = await running;
+  assert.equal(result.code, 0, result.err);
+  assert.equal(JSON.parse(result.out).restarted.length, 1);
+});
+
+for (const dueUsesProjectHome of [true, false]) {
+  const direction = dueUsesProjectHome ? "P2A project-home pass" : "P2B default-home pass";
+  test(`restart --self F-J2 refuses registration during the ${direction} for a recovered seat`, async (t) => {
+    const s = selfRestartScene(t, { attached: false, status: "idle",
+      paneArgv: ["/usr/bin/env", "-u", "CLAUDE_CONFIG_DIR", "claude"] });
+    const projectHome = join(s.project, ".herdr/app-home");
+    const owner = { ...s, app: projectHome };
+    const dueHome = dueUsesProjectHome ? projectHome : "";
+    const selfHome = dueUsesProjectHome ? "" : projectHome;
+    if (selfHome) {
+      const state = s.hcState();
+      state.terminals[0].argv.splice(3, 0, `HERDR_APP_HOME=${selfHome}`);
+      saveRateState(s, state);
+    }
+    mkdirSync(join(projectHome, "mods/am-sidebar"), { recursive: true });
+    writeFileSync(join(projectHome, "mods/am-sidebar/briefing.mjs"), "// stand-in\n");
+    const attached = s.cli(["attach", "Genie", "t5"], { env: { HERDR_APP_HOME: projectHome } });
+    assert.equal(attached.code, 0, attached.err);
+    assert.equal(s.cli(["edit", "Genie", "--restart-at", "1000"]).code, 0);
+    seatTranscript(s, SID, [assistantUsage(5000)]);
+
+    const args = ["restart", "--due", "--json"];
+    const { child, result } = s.startCli(args, { env: {
+      HERDR_APP_HOME: dueHome, AUTOMAGIK_HERDR_HANDOFF_WAIT_MS: "30000", AUTOMAGIK_HERDR_HANDOFF_POLL_MS: "10",
+    } });
+    const asked = () => s.hcState().sent?.some(row => row.to === "t5");
+    try {
+      await waitUntil("the project home's foreground handoff request", asked);
+      const dueApp = dueHome || join(s.home, ".config/herdr-app");
+      assert.ok(existsSync(join(dueApp, "automagik-herdr/restart-due.lock")));
+      const self = s.self(s.file, [], { HERDR_APP_HOME: selfHome });
+      assert.equal(self.code, 1, self.out || self.err);
+      assert.match(self.err, /restart --due.*Retry --self/);
+      assert.equal(existsSync(selfHandoffFile(owner, ID.main)), false);
+      assert.deepEqual(watcherRuns(s), []);
+
+      const competing = s.cli(args, { env: {
+        HERDR_APP_HOME: selfHome, AUTOMAGIK_HERDR_HANDOFF_WAIT_MS: "100", AUTOMAGIK_HERDR_HANDOFF_POLL_MS: "10",
+      } });
+      assert.equal(competing.code, 0, competing.err);
+      assert.match(competing.json().notes.join(" "), /another restart --due pass is already running/);
+      assert.deepEqual(s.hcState().sent.map(row => row.to), ["t5"]);
+    } finally {
+      if (asked()) writeFileSync(handoffFile(owner, ID.main), "Foreground handoff.\n");
+      else child.kill("SIGTERM");
+      await result;
+    }
+    const finished = await result;
+    assert.equal(finished.code, 0, finished.err);
+    assert.equal(JSON.parse(finished.out).restarted.length, 1);
+  });
+}
+
 test("restart --self R2 rejects non-whitespace controls on both reads", async (t) => {
   for (const [name, control] of [["NUL", "\0"], ["BEL", "\x07"]]) {
     for (const stage of ["source", "watcher"]) {
@@ -7154,6 +7238,122 @@ test("restart --queued T1 ends a recorded replacement left unattached by its wat
   assert.equal(foldRows(attachOf(s)).byBot.get(ID.main).terminal, "t5");
   assert.deepEqual(s.hcState().sent ?? [], []);
 });
+
+test("restart --queued U1 retires the predecessor after its watcher dies just after attachment moves", async (t) => {
+  const s = selfRestartScene(t);
+  assert.equal(s.self().code, 0);
+  const [queued] = savedRateQueue(s);
+  selfRestartIdle(s);
+  const release = join(s.root, "release-get");
+  const ledger = attachFile(s.app);
+  saveRateState(s, { ...s.hcState(), pauseGetAfterAttach: { release, ledger, terminal: "t5", replacement: "t101" } });
+  const [run] = watcherRuns(s);
+  const watcher = startRecordedWatcher(s, run);
+  const exited = new Promise((resolve, reject) => {
+    watcher.once("exit", (_code, signal) => resolve(signal));
+    watcher.once("error", reject);
+  });
+  try {
+    await waitUntil("the first get of the old pane after attachment moved", () => existsSync(`${release}.ready`));
+    assert.equal(foldRows(attachOf(s)).byBot.get(ID.main).terminal, "t101");
+    assert.ok(s.hcState().terminals.find(pane => pane.address === "t5" && pane.state === "live"));
+  } finally {
+    watcher.kill("SIGKILL");
+    writeFileSync(release, "");
+    assert.equal(await exited, "SIGKILL");
+  }
+  const state = s.hcState();
+  state.terminals = state.terminals.filter(pane => pane.address !== queued.watcher);
+  state.failKill = "t5";
+  state.lockProbe = { path: `${ledger}.lock`, terminal: "t5" };
+  saveRateState(s, state);
+  const sweep = () => s.cli(["restart", "--queued", "--json"], { env: { AUTOMAGIK_HERDR_LOCK_STALE_MS: "100" } });
+  const retry = sweep();
+  assert.equal(retry.code, 0, retry.err);
+  assert.equal(retry.json().queued[0]?.id, queued.id, "a failed retirement must keep the recovery claim");
+  assert.ok(s.hcState().lockProbe.seen.some(check => check.call === "kill" && check.held));
+
+  const ready = s.hcState();
+  delete ready.failKill;
+  saveRateState(s, ready);
+  const done = sweep();
+  assert.equal(done.code, 0, done.err);
+  assert.deepEqual(done.json().queued, []);
+  assert.equal(done.json().handoff_failures[0].terminal, "t101");
+  assert.deepEqual(s.hcState().terminals.filter(pane => pane.state === "live").map(pane => pane.address), ["t101"]);
+  assert.equal(foldRows(attachOf(s)).byBot.get(ID.main).terminal, "t101");
+  assert.deepEqual(s.hcState().sent ?? [], []);
+});
+
+test("restart --queued F-J1 preserves a rate-limit-held self handoff without a watcher", (t) => {
+  const s = selfRestartScene(t, { status: "idle", runAs: "exit" });
+  setScreen(s, "t5", rateDialog());
+  const held = s.self();
+  assert.equal(held.code, 1, held.err);
+  assert.match(held.err, /The queued restart was kept/);
+  const [entry] = savedRateQueue(s);
+  assert.equal(entry.selfHandoff, true);
+  assert.equal(entry.watcher, null);
+  assert.equal(entry.watcherStartedAt, undefined);
+  const [attention] = openItems(s);
+  assert.ok(attention);
+  assert.equal(entry.episode, attention.id);
+
+  const sweep = s.cli(["restart", "--queued", "--json"], { env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "1" } });
+  assert.equal(sweep.code, 0, sweep.err);
+  assert.deepEqual(sweep.json().queued.map(row => row.id), [entry.id]);
+  assert.deepEqual(savedRateQueue(s), [entry]);
+  assert.deepEqual(sweep.json().handoff_failures ?? [], []);
+  assert.deepEqual(openItems(s), [attention]);
+  assert.equal(at(s.calls(), "kill", "t5"), -1);
+});
+
+for (const started of [true, false]) {
+  test(`restart --queued U2 ${started ? "finds" : "drops"} the watcher after Ctrl-C interrupts registration`, async (t) => {
+    const s = selfRestartScene(t);
+    const release = join(s.root, "release-watcher-reply");
+    saveRateState(s, { ...s.hcState(), pauseRunReply: release, ...(started ? {} : { runAs: "exit" }) });
+    const { child, result } = s.startCli(["restart", "--self", "--handoff", s.file], {
+      env: { HC_TERMINAL_ID: "t5" },
+    });
+    let pending, watcher, interrupted;
+    try {
+      await waitUntil("the watcher reply barrier or CLI exit", () => existsSync(`${release}.ready`) || child.exitCode !== null);
+      assert.ok(existsSync(`${release}.ready`), "the watcher reply must wait for release");
+      assert.equal(child.exitCode, null);
+      watcher = s.hcState().terminals.find(pane => pane.labels?.["herdr.queued-restart"] === ID.main);
+      assert.ok(watcher);
+      [pending] = savedRateQueue(s);
+      assert.equal(pending.watcher, null);
+      assert.ok(pending.invocation);
+    } finally {
+      child.kill("SIGINT");
+      // Wait for SIGINT to take effect before allowing the fake to reply.
+      interrupted = await result;
+      writeFileSync(release, "");
+    }
+    assert.equal(interrupted.signal, "SIGINT", interrupted.err);
+    const sweep = (timeout) => s.cli(["restart", "--queued", "--json"], { env: {
+      AUTOMAGIK_HERDR_LOCK_STALE_MS: "100",
+      ...(timeout ? { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: timeout } : {}),
+    } });
+    const first = sweep();
+    assert.equal(first.code, 0, first.err);
+    if (started) {
+      assert.equal(first.json().queued[0]?.watcher, watcher.address);
+      assert.equal(savedRateQueue(s)[0].watcherCreatedMs, watcher.created_ms);
+    } else {
+      assert.equal(first.json().queued[0]?.id, pending.id, "keep a launch that can still reply");
+      const expired = sweep("1");
+      assert.equal(expired.code, 0, expired.err);
+      assert.deepEqual(expired.json().queued, []);
+      assert.equal(expired.json().handoff_failures[0].kind, "dropped");
+      assert.equal(expired.json().handoff_failures[0].handoff, pending.handoffFile);
+    }
+    assert.equal(watcherRuns(s).length, 1);
+    assert.equal(s.hcState().terminals.find(pane => pane.address === "t5").state, "live");
+  });
+}
 
 test("restart --self S5 requires an affirmative wait status before delivering", async (t) => {
   const s = selfRestartScene(t);

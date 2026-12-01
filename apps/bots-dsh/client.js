@@ -29205,7 +29205,7 @@ function Status({ status, worded = WORDED, quiet: quiet2 = QUIET, detail = "" })
   if (quiet2.includes(kind)) return null;
   const says = detail === "" ? word(kind) : `${word(kind)} · ${detail}`;
   if (!worded.includes(kind)) return (0, import_react52.createElement)(StatusMark, { status: kind, detail });
-  return (0, import_react52.createElement)("span", { className: `lb-st lb-st-${kind}`, "data-status": kind, title: says }, (0, import_react52.createElement)(StatusMark, { status: kind, named: false }), word(kind));
+  return (0, import_react52.createElement)("span", { className: `lb-st lb-st-${kind}`, "data-status": kind, title: says }, (0, import_react52.createElement)(StatusMark, { status: kind, named: false }), (0, import_react52.createElement)("span", { className: "lb-st-word" }, word(kind)));
 }
 
 // src/client/left-bar-faces.js
@@ -30172,17 +30172,37 @@ function botRowStatus(bot) {
   return closed && channels.some((channel) => channelStatusOf(channel) === "needs") ? worstStatus([status, "needs"]) : status;
 }
 var NO_FOLDS = /* @__PURE__ */ new Set();
+var NO_CHANNELS = /* @__PURE__ */ new Map();
 var chatsOf = (channel) => [...channel.chats ?? []].sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0));
 var foldedStatusOf = (own3, chats) => {
   const statuses = [own3, ...chats.map(chatStatusOf)];
   const worst = worstStatus(statuses);
   return worst === "idle" && statuses.includes("off") ? "off" : worst;
 };
+function channelFolds({ folded = NO_CHANNELS, opened = NO_CHANNELS, pressed: pressed2 = NO_FOLDS, current } = {}) {
+  return {
+    channel(botId, channelId) {
+      if (folded.get(botId)?.has(channelId)) return true;
+      return current !== `bot:${botId}` && pressed2.has(botId) && !opened.get(botId)?.has(channelId);
+    }
+  };
+}
+function withChannel(channels, botId, channelId, on) {
+  if (Boolean(channels.get(botId)?.has(channelId)) === Boolean(on)) return channels;
+  const ids = new Set(channels.get(botId));
+  if (on) ids.add(channelId);
+  else ids.delete(channelId);
+  const after = new Map(channels);
+  if (ids.size) after.set(botId, ids);
+  else after.delete(botId);
+  return after;
+}
+var isFoldedIn = (folded, botId, channelId) => typeof folded.channel === "function" ? folded.channel(botId, channelId) : folded.has(`${botId}/${channelId}`);
 function channelRows(bot, channels = [], folded = NO_FOLDS) {
   const rows2 = [];
   for (const channel of channels) {
     const chats = chatsOf(channel);
-    const isFolded = channel.chats === void 0 || folded.has(`${bot.id}/${channel.id}`);
+    const isFolded = channel.chats === void 0 || isFoldedIn(folded, bot.id, channel.id);
     const own3 = channelStatusOf(channel);
     rows2.push({
       kind: "channel",
@@ -30584,6 +30604,11 @@ var MARKS2 = `
 .lb-st-needs{color:var(--lb-needs-ink)}
 .lb-st-error{color:var(--st-bad-strong,var(--bt-danger))}
 .lb-st-not-installed{color:var(--lb-muted)}
+/* A channel's name comes first (#2235): its word gives way, ending in an ellipsis, before the
+   name does, so a long word (pt-BR's "não está em execução") never hides which channel it is. */
+.lb-st-word{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.lb-row-channel .lb-name{flex:1 1 auto}
+.lb-row-channel .lb-st{flex:0 1000 auto;min-width:0;overflow:hidden}
 .lb-mark{flex:none;display:block;width:var(--lb-mark);height:var(--lb-mark)}
 .lb-mark svg{display:block;width:100%;height:100%;overflow:visible}
 .lb-mark-working{color:var(--st-work,var(--bt-accent))}
@@ -30901,19 +30926,17 @@ function LeftBar({ roster, order, marked, seats = [], front, useSessions, useSes
   const narrow = useNarrow();
   const [note, setNote] = (0, import_react60.useState)(null);
   useEntries(botChannels);
-  const [folded, setFolded] = (0, import_react60.useState)(() => /* @__PURE__ */ new Set());
+  const [folded, setFolded] = (0, import_react60.useState)(() => /* @__PURE__ */ new Map());
+  const [opened, setOpened] = (0, import_react60.useState)(() => /* @__PURE__ */ new Map());
   const [wanted, setWanted] = (0, import_react60.useState)(() => /* @__PURE__ */ new Set());
   const loads = (id) => current === `bot:${id}` || wanted.has(id);
   const fold = (row2, next) => {
-    const key = `${row2.botId}/${row2.id}`;
-    setFolded((before) => {
-      const after = new Set(before);
-      if (next) after.add(key);
-      else after.delete(key);
-      return after;
-    });
-    if (!next) setWanted((before) => before.has(row2.botId) ? before : new Set(before).add(row2.botId));
+    setFolded((before) => withChannel(before, row2.botId, row2.id, next));
+    if (next) return;
+    setOpened((before) => withChannel(before, row2.botId, row2.id, true));
+    setWanted((before) => before.has(row2.botId) ? before : new Set(before).add(row2.botId));
   };
+  const folds = (0, import_react60.useMemo)(() => channelFolds({ folded, opened, pressed: wanted, current }), [folded, opened, wanted, current]);
   const press = (row2) => row2.kind === "channel" ? fold(row2, !row2.folded) : open(row2);
   const spaces = [{ id: LOCAL_SPACE, name: t("This computer"), icon: (0, import_react60.createElement)(OmniMark, { size: 26 }) }];
   return (0, import_react60.createElement)(
@@ -30947,7 +30970,7 @@ function LeftBar({ roster, order, marked, seats = [], front, useSessions, useSes
         ),
         sideSwitch ?? null,
         notice,
-        codeList ?? (team.bots.length === 0 && empty ? empty : (0, import_react60.createElement)(TeamRows, { team, current, skin: LEFT_BAR_SKIN, renderArt, renderGlyph: channelGlyph, onOpen: press, onMenu: menu, renderAfter, renderEnd, folded, loads, worded: narrow ? NO_WORDS : void 0, label: t("Bot list") })),
+        codeList ?? (team.bots.length === 0 && empty ? empty : (0, import_react60.createElement)(TeamRows, { team, current, skin: LEFT_BAR_SKIN, renderArt, renderGlyph: channelGlyph, onOpen: press, onMenu: menu, renderAfter, renderEnd, folded: folds, loads, worded: narrow ? NO_WORDS : void 0, label: t("Bot list") })),
         (0, import_react60.createElement)("div", { className: "lb-foot" }, tools)
       )
     ),

@@ -720,6 +720,108 @@ test("R16 explicit worker retirement has no watch callback", () => {
     "the worker kill path still has the orphaned beforeKill hook");
 });
 
+test("watch drains released worker notices without translating them into PR facts", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  const merged = notice(2, "merged");
+  s.setState({ ...s.state(), pending: [
+    merged,
+    `[am] watch worker t2 #2 merged working ${BASE}/pull/2`,
+    `[am] watch worker t3 #3 closed blocked ${BASE}/pull/3`,
+  ] });
+
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s), [merged]);
+  assert.deepEqual(s.state().pending, []);
+});
+
+test("watch sends one close for a live worker on a closed PR after upgrade", async (t) => {
+  const s = scene(t);
+  const headRefName = "work/closed";
+  s.worker("t2", headRefName);
+  s.fixture({ prs: [pr(2, { headRefName, state: "CLOSED", closedAt: time(-60_000) })], runs: [] });
+  await s.pass();
+  const state = s.state();
+  assert.equal(state.prs[2].state, "CLOSED");
+  assert.equal(state.closedNotices, undefined);
+  s.setState({ ...state, pending: [
+    `[am] watch worker t2 #2 closed blocked ${BASE}/pull/2`,
+  ] });
+
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s), [notice(2, "closed")]);
+  assert.deepEqual(s.state().pending, []);
+  assert.equal((await s.pass()).sent, false);
+  assert.equal(s.sent().length, 1);
+});
+
+test("R18 watch drops retried kill advice after the worker switches branches", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  const dir = s.worker("t2", "work/old");
+  const merged = pr(2, { headRefName: "work/old", state: "MERGED", mergedAt: time(-60_000) });
+  s.fixture({ prs: [merged], runs: [] });
+  s.setHc({ ...s.hc(), failSend: ["t1"] });
+  const refused = await s.pass();
+  assert.equal(refused.sent, false);
+  assert.match(refused.lines.at(-1), /end it with am worker kill t2$/);
+
+  s.git(dir, "switch", "-qc", "work/new");
+  s.fixture({ prs: [merged, pr(3, { headRefName: "work/new" })], runs: [] });
+  s.setHc({ ...s.hc(), failSend: [] });
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s),
+    [notice(2, "head aaaaaaaa"), notice(2, "merged"), notice(3, "head aaaaaaaa")]);
+  assert.deepEqual(s.state().pending, []);
+});
+
+test("J2 watch drops retried kill advice when the same branch has a new open PR", async (t) => {
+  const s = scene(t);
+  await s.pass();
+  const headRefName = "work/head";
+  s.worker("t2", headRefName);
+  const merged = pr(2, { headRefName, state: "MERGED", mergedAt: time(-60_000) });
+  s.fixture({ prs: [merged], runs: [] });
+  s.setHc({ ...s.hc(), failSend: ["t1"] });
+  const refused = await s.pass();
+  assert.equal(refused.sent, false);
+  assert.match(refused.lines.at(-1), /end it with am worker kill t2$/);
+
+  s.fixture({ prs: [merged, pr(3, { headRefName, headRefOid: NEXT_SHA })], runs: [] });
+  s.setHc({ ...s.hc(), failSend: [] });
+  assert.equal((await s.pass()).sent, true);
+  assert.deepEqual(sentLines(s),
+    [notice(2, "head aaaaaaaa"), notice(2, "merged"), notice(3, "head bbbbbbbb")]);
+  assert.deepEqual(s.state().pending, []);
+});
+
+test("R19 watch suppresses a merge fallback after the first batch confirmed the fact", async (t) => {
+  const s = scene(t);
+  s.worker("t2", "work/head");
+  const first = pr(2, { headRefName: "work/head" });
+  s.fixture({ prs: [first], runs: [] });
+  await s.pass();
+
+  const merged = notice(2, "merged");
+  const padding = "[am] watch CI #1 red https://github.com/example/project/actions/runs/";
+  const filler = Array.from({ length: 32 }, () => padding.padEnd(240, "1"));
+  const remaining = 7999 - filler.join("\n").length;
+  filler.push(padding.padEnd(remaining - merged.length - 2, "1"));
+  s.setState({ ...s.state(), pending: filler });
+  s.fixture({ prs: [{ ...first, state: "MERGED", mergedAt: time() }], runs: [] });
+  const split = await s.pass();
+  assert.equal(split.sent, true);
+  assert.deepEqual(sentLines(s), [...filler, merged]);
+  assert.equal(sentLines(s).join("\n").length, 7999);
+  assert.equal(split.pending, 1, "the worker advice remains in the next batch");
+
+  s.setHc({ ...s.hc(), terminals: [s.hc().terminals[0]] });
+  s.fixture({ prs: [], runs: [] });
+  assert.equal((await s.pass()).sent, false);
+  assert.equal(s.sent().length, 1);
+  assert.deepEqual(s.state().pending, []);
+});
+
 test("watch ignores worker end events that predate the current pane", async (t) => {
   const s = scene(t);
   await s.pass();

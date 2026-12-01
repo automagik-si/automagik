@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { OmniMark } from './logo.js'
 import { currentPart } from './text.js'
@@ -11,7 +11,7 @@ import { isMainOf } from './sources.js'
 import { botChannels, botChannelSource, useEntries } from './extend.js'
 import { agentRowSessions } from './task-card.js'
 import { ProjectRail } from './left-bar-rail.js'
-import { TeamRows, drawBot } from './left-bar-team.js'
+import { TeamRows, channelFolds, drawBot, withChannel } from './left-bar-team.js'
 import { LEFT_BAR_SKIN } from './left-bar-css.js'
 import { roleTagOf } from '../shared/roles.js'
 
@@ -278,19 +278,19 @@ export function LeftBar({ roster, order, marked, seats = [], front, useSessions,
   useEntries(botChannels)
   // A channel is unfolded by default once its chats are known; a person's fold is kept here. A
   // person unfolding one asks its Bot's chats to load, as opening the Bot's Session does.
-  const [folded, setFolded] = useState(() => new Set())
+  // `folded` and `opened` map a Bot id to its channel ids, kept apart (channelFolds).
+  const [folded, setFolded] = useState(() => new Map())
+  const [opened, setOpened] = useState(() => new Map())
   const [wanted, setWanted] = useState(() => new Set())
   const loads = id => current === `bot:${id}` || wanted.has(id)
   const fold = (row, next) => {
-    const key = `${row.botId}/${row.id}`
-    setFolded((before) => {
-      const after = new Set(before)
-      if (next) after.add(key)
-      else after.delete(key)
-      return after
-    })
-    if (!next) setWanted(before => (before.has(row.botId) ? before : new Set(before).add(row.botId)))
+    setFolded(before => withChannel(before, row.botId, row.id, next))
+    if (next) return
+    setOpened(before => withChannel(before, row.botId, row.id, true))
+    setWanted(before => (before.has(row.botId) ? before : new Set(before).add(row.botId)))
   }
+  // Unfolding one channel loads all of its Bot's chats; only the channels unfolded open (#2235).
+  const folds = useMemo(() => channelFolds({ folded, opened, pressed: wanted, current }), [folded, opened, wanted, current])
   // A channel folds and unfolds here; every other row opens as today.
   const press = row => (row.kind === 'channel' ? fold(row, !row.folded) : open(row))
   const spaces = [{ id: LOCAL_SPACE, name: t('This computer'), icon: h(OmniMark, { size: 26 }) }]
@@ -311,7 +311,7 @@ export function LeftBar({ roster, order, marked, seats = [], front, useSessions,
         sideSwitch ?? null,
         notice,
         codeList ?? (team.bots.length === 0 && empty ? empty
-          : h(TeamRows, { team, current, skin: LEFT_BAR_SKIN, renderArt, renderGlyph: channelGlyph, onOpen: press, onMenu: menu, renderAfter, renderEnd, folded, loads, worded: narrow ? NO_WORDS : undefined, label: t('Bot list') })),
+          : h(TeamRows, { team, current, skin: LEFT_BAR_SKIN, renderArt, renderGlyph: channelGlyph, onOpen: press, onMenu: menu, renderAfter, renderEnd, folded: folds, loads, worded: narrow ? NO_WORDS : undefined, label: t('Bot list') })),
         h('div', { className: 'lb-foot' }, tools))),
     note ? h(SpaceNote, { anchor: note, onClose: () => setNote(null) }) : null)
 }
