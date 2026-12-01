@@ -460,9 +460,9 @@ test('G11: only the person\'s create with a kept reviewer stores it; a copy keep
   assert.equal(rt.botOf(gone.value.id).reviewGuard, undefined)
   const unticked = await solver({ reviewerId: ada.id, reviewGuard: false })
   assert.equal(unticked.reviewGuard, undefined)
-  // A Main Bot's create_bot carries only its declared parameters.
+  // The chief of staff's create_bot carries only its declared parameters.
   const main = await plain('Main One')
-  rt.state.mainBotIds.push(main.id)
+  await rt.setChief(main.id)
   await tool('create_bot', { name: 'Made By Main', role: 'Solver', instructions: 'Solve.', reviewerId: ada.id, reviewGuard: true }, main.id)
   const made = rt.findBot('Made By Main')
   assert.ok(made)
@@ -517,7 +517,7 @@ test('G13/G13c: no Bot moves a guarded Bot to another model; the person can; an 
   const ada = await reviewer()
   const bot = await solver({ reviewerId: ada.id })
   const main = await plain('Main Two')
-  rt.state.mainBotIds.push(main.id)
+  await rt.setChief(main.id)
   const model = bot.model
   const MOVE = /Only the person can move .* to another model while its review guard is on/
   for (const actor of [bot.id, main.id]) {

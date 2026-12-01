@@ -820,7 +820,7 @@ export function install(rt) {
   // Recheck group Sessions after every restart: Bot-level applied fields cannot
   // prove that an older group Session received the member's thinking level.
   const sessionSelections = new Map()
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, pocket) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, pocket, guard) {
     const release = rt.holdGrants?.({ sessionIds: [sessionId] }, () => {
       const selected = sessionSelections.get(sessionId)
         ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
@@ -828,9 +828,33 @@ export function install(rt) {
     })
     const run = selecting.then(async () => {
       pocket?.check()
+      guard?.check?.()
       rt.assertShellChoice?.(sessionId)
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
+      let prior
+      if (guard !== undefined) {
+        let agents
+        try { agents = ctx.get?.('agents') } catch {}
+        if (agents === undefined) {
+          try { agents = ctx.agents } catch {}
+        }
+        const liveModel = agents?.get?.(sessionId)?.model?.current?.()
+        prior = readableRoute(liveModel) ?? sessionSelections.get(sessionId)
+        if (!prior) {
+          const stored = await storedRoute(sessionId)
+          const pending = readableRoute(stored?.pendingSelection)
+          guard.check?.()
+          prior = pending
+            ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
+            ?? readableRoute(stored)
+            ?? (before?.provider && before?.model ? {
+              provider: before.provider,
+              model: before.model,
+              ...(before.reasoningEffort === undefined ? {} : { reasoningEffort: before.reasoningEffort }),
+            } : undefined)
+        }
+      }
       const controller = ctx.sessionController
       const select = controller?.selectModel
       if (pocket !== undefined && typeof select !== 'function') throw new Error('Model selection is unavailable.')
@@ -845,6 +869,7 @@ export function install(rt) {
         throw error
       }
       pocket?.selected?.()
+      guard?.selected?.({ sessionId, prior })
       const saved = result?.selected ?? { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
       if (before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch((error) => {
@@ -969,8 +994,31 @@ export function install(rt) {
 
   // Group Sessions already logged as keeping their route, so the warning comes once.
   const keptGroupRoutes = new Set()
-  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected } = {}) {
+  async function applyModelHeld(bot, { force = false, requireReadable = false, modelEntry, checkChoice, selected, preview, applyDraft, commit } = {}) {
     const pinned = modelEntry !== undefined
+    const guard = !pinned && typeof checkChoice === 'function' ? { check: checkChoice, selected } : undefined
+    const subject = preview ?? bot
+    const deferSave = guard !== undefined && typeof commit === 'function' && typeof applyDraft === 'function'
+    const commitSave = async (applyApplied) => {
+      const checkLive = () => {
+        guard.check()
+        if (!modelTargetLive(bot)) throw refusal('The Bot changed during model selection.')
+      }
+      await rt.save({
+        required: true,
+        beforeWrite: checkLive,
+        botDraft: () => {
+          const draft = { ...bot }
+          applyDraft(draft)
+          applyApplied?.(draft)
+          return draft
+        },
+        afterWrite: () => {
+          commit()
+          applyApplied?.(bot)
+        },
+      })
+    }
     const expectedChat = pinned ? rt.chatOf(bot.id) : undefined
     const live = () => modelTargetLive(bot) && !rt.switchingChat?.(bot.id)
     const check = () => {
@@ -981,20 +1029,32 @@ export function install(rt) {
     }
     const accept = () => { check(); selected?.() }
     if (pinned) check()
+    else guard?.check()
     if (!live()) return undefined
     // The Bot's own part is in a route switch: selecting the new model there would move the
     // old conversation, and restore() would then leave that Session on the target route. A
     // plain fresh part has no target and keeps taking the pick on the old part.
-    const ref = pinned ? modelEntry.ref : await desiredModel(bot, { aside: true })
-    if (ref === undefined) return ref
+    const ref = pinned ? modelEntry.ref : await desiredModel(subject, { aside: true })
+    if (ref === undefined) {
+      guard?.check()
+      if (!modelTargetLive(bot)) return undefined
+      if (deferSave) await commitSave()
+      else commit?.()
+      return ref
+    }
     // A move off the Bot's coding CLI skips each Session that is at Full access; the others
     // take the model as before. When every one stays, nothing moved and the record stands.
     const chat = rt.chatOf(bot.id)
     if (!modelTargetLive(bot)) return undefined
-    const staying = offCli(bot, ref) ? wideAmong([chat, ...rt.groupSessionsOf(bot.id)]) : new Set()
-    if (staying.size > 0) stays(bot, ref)
-    if (staying.has(chat) && rt.groupSessionsOf(bot.id).every(sessionId => staying.has(sessionId))) return undefined
-    const effort = await desiredEffort(bot, ref, modelEntry)
+    const staying = offCli(subject, ref) ? wideAmong([chat, ...rt.groupSessionsOf(bot.id)]) : new Set()
+    if (staying.size > 0) stays(subject, ref)
+    if (staying.has(chat) && rt.groupSessionsOf(bot.id).every(sessionId => staying.has(sessionId))) {
+      guard?.check()
+      if (deferSave) await commitSave()
+      else commit?.()
+      return undefined
+    }
+    const effort = await desiredEffort(subject, ref, modelEntry)
     const ownChanged = force || staying.size > 0 || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
     const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
     const applyOwn = ownChanged && !staying.has(chat)
@@ -1006,7 +1066,7 @@ export function install(rt) {
       } else if (carried === true) {
         if (pinned) accept()
       } else {
-        await selectSessionModel(chat, route, pinned ? { check, selected: accept } : undefined)
+        await selectSessionModel(chat, route, pinned ? { check, selected: accept } : undefined, guard)
       }
     }
     for (const sessionId of rt.groupSessionsOf(bot.id)) {
@@ -1027,8 +1087,9 @@ export function install(rt) {
       await selectSessionModel(sessionId, route, pinned ? { check: () => {
         check()
         if (!rt.groupSessionsOf(bot.id).includes(sessionId)) throw new Error('The group Session changed.')
-      } } : undefined)
+      } } : undefined, guard)
         .catch(error => {
+          if (guard !== undefined && typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
           if (pinned) rt.warn('pocket settings: group selection unavailable')
           else rt.warn('omni-ui: model for %s in a group not applied: %s', bot.name, error)
         })
@@ -1039,7 +1100,29 @@ export function install(rt) {
     // model. A record left naming the CLI would skip the selection when the CLI is served
     // again, and the Sessions moved here would stay off it. Nothing is returned as applied.
     if (pinned) check()
+    else guard?.check()
     if (!modelTargetLive(bot) || carried === 'unreadable') return undefined
+    if (deferSave) {
+      if (staying.size > 0 && staying.has(chat)) {
+        const clearApplied = bot.appliedModel !== undefined && bot.appliedModel !== ref
+        await commitSave(clearApplied ? target => {
+          delete target.appliedModel
+          delete target.appliedEffort
+        } : undefined)
+        return undefined
+      }
+      if (!ownChanged) {
+        await commitSave()
+        return ref
+      }
+      await commitSave(target => {
+        target.appliedModel = ref
+        if (effort === undefined) delete target.appliedEffort
+        else target.appliedEffort = effort
+      })
+      return staying.size > 0 ? undefined : ref
+    }
+    commit?.()
     if (staying.size > 0 && staying.has(chat)) {
       if (bot.appliedModel === undefined || bot.appliedModel === ref) return undefined
       delete bot.appliedModel
