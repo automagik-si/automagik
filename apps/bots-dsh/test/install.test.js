@@ -355,6 +355,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/execute',
     'on llm/stream',
     'on agent/status',
+    'on llm/stream', // Attached file text is added before secrets and usage.
     'on agent/inbox/inserted',
     'on tools/execute',
     'on tools/execute',

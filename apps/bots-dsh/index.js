@@ -71,6 +71,7 @@ import * as callerView from './src/host/caller-view.js'
 import * as callerFeed from './src/host/caller-feed.js'
 import * as callerRoutes from './src/host/caller-routes.js'
 import * as images from './src/host/images.js'
+import * as attachedText from './src/host/attached-text.js'
 import * as avatarLibrary from './src/host/avatar-library.js'
 import * as browser from './src/host/browser.js'
 import * as imagegen from './src/host/imagegen.js'
@@ -145,7 +146,7 @@ const MODULES = [
     decodeKey: key => Buffer.from(key, 'base64url'),
     instanceId, machine: machineOf(rt),
   }) },
-  sharedUploads, images, imagegen,
+  sharedUploads, images, attachedText, imagegen,
   avatarLibrary, secrets, connectors, capabilities, learning, schedules, browser, browserPlugins, computer, usage,
   update, selfUpdate, selfUpdateCheck, selfUpdateHold, dshUpdate, thinking, agentSpace, feed, codeSide, codeStart, automations, accounts, genui, channel, appManifest, pocketChat, seatChat, hermesRemote,
   officeSkills, goalSkills, grants, skillLibrary, skillLibraryCall,

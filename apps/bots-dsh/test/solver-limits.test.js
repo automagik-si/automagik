@@ -164,6 +164,21 @@ async function setup(t, extra = {}, turn, configure) {
   return h
 }
 
+test('an available attachment read still follows the Solver’s workspace policy', async t => {
+  const outside = scopedReadMarker(t)
+  const workspace = mkdtempSync(join(tmpdir(), 'solver-attachment-workspace-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+  const h = await setup(t, { workDir: workspace })
+  const agent = h.agentOf('solver')
+  const bot = h.rt.botOf('solver')
+  const inside = join(bot.workDir, 'attachment.txt')
+  writeFileSync(inside, 'synthetic attachment')
+  h.ctx.tools.executable = () => ({})
+  assert.equal(await h.rt.canReadAttachedPath(agent, bot, outside), false)
+  assert.equal(await h.rt.canReadAttachedPath(agent, bot, inside), true)
+})
+
+
 const requestOf = async h => /^Request: ([\w-]+)/.exec(await h.progress('status'))?.[1]
 const plan = (h, request, checks = ['check-a', 'check-b'], commands = checks.map(check => ({ check, command: `fake ${check}` }))) =>
   h.progress('plan', { request, checks, commands })
