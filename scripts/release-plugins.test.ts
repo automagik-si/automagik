@@ -32,6 +32,20 @@ describe("a release's plugins.json", () => {
     }
   });
 
+  test('a held 1Password provider folder stays out of release discovery', () => {
+    const fixture = mkdtempSync(join(tmpdir(), 'release-plugins-held-'));
+    try {
+      for (const folder of ['bots-dsh', 'vault-onepassword-dsh']) {
+        const dir = join(fixture, 'apps', folder);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@automagik/${folder}` }));
+      }
+      expect(pluginNames(fixture)).toEqual(['@automagik/bots-dsh']);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
   test('carries each tarball\'s integrity, as npm computes it', () => {
     const dir = mkdtempSync(join(tmpdir(), 'automagik-release-'));
     writeFileSync(join(dir, 'automagik-bots-dsh-3.261024.1.tgz'), 'team');
