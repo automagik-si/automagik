@@ -1,3 +1,4 @@
+import { runClock } from "./hc-run-clock.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -90,13 +91,16 @@ function scene(t, { pool = true, core = true, qualifiedSpare, proxyTerminal } = 
       const firstRun = main(first);
       let overlapping = null;
       if (next?.overlap) {
+        const { existsSync, writeFileSync } = await import("node:fs");
         const { setTimeout: delay } = await import("node:timers/promises");
-        const until = Date.now() + 3000;
-        while (process.env.HC_SOCKET !== process.env.AUTOMAGIK_HERDR_CORE_SOCKET) {
-          if (Date.now() >= until) throw new Error("the first call did not pin its socket");
+        const until = Date.now() + 10_000;
+        while (!existsSync(next.overlap + ".ready")) {
+          if (Date.now() >= until) throw new Error("the first call did not reach the run barrier");
           await delay(10);
         }
+        if (process.env.HC_SOCKET !== process.env.AUTOMAGIK_HERDR_CORE_SOCKET) throw new Error("the first call did not pin its socket");
         overlapping = main(next.args);
+        writeFileSync(next.overlap, "");
       }
       const code = await firstRun;
       const { HC_SOCKET, AUTOMAGIK_HERDR_CORE_SOCKET, HC_SESSION, HC_TERMINAL_ID, HC_TERMINAL_SOCKET } = process.env;
@@ -416,13 +420,17 @@ test("an unrelated ordinary start preserves the local reservation after a second
   assert.deepEqual(s.reservations(), []);
 });
 
+const localRunTimeout = (s) => ({
+  AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "1000",
+  ...runClock(join(s.root, "run-timeout"), 2000, { timeout: true }),
+});
+
 test("a timed-out local start records the pane found by name in the live list", (t) => {
   const s = scene(t);
   s.setState((state) => {
-    state.runDelayMs = 10_000;
     state.terminals.push({ address: "t200", name: "member", state: "live", labels: {} });
   });
-  const out = assertSuccess(s.localStart({ AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "1000" }));
+  const out = assertSuccess(s.localStart(localRunTimeout(s)));
   assert.equal(option(runs(s)[0], "--name"), "member-bbbb");
   const after = s.calls().slice(s.calls().findIndex(([verb]) => verb === "run") + 1);
   assert.deepEqual(after.slice(0, 2), [["ls", "--json"], ["get", out.terminal, "--json"]]);
@@ -436,8 +444,8 @@ test("a timed-out local start records the pane found by name in the live list", 
 for (const delayed of [false, true]) {
   test("a qualified address from " + (delayed ? "the timeout lookup" : "the run reply") + " is left alone", (t) => {
     const s = scene(t);
-    s.setState((state) => { state.runAddress = "lab/t100"; if (delayed) state.runDelayMs = 10_000; });
-    assert.match(assertRefused(s.localStart(delayed ? { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "1000" } : {}), 1, "not-local"), /left as it is/);
+    s.setState((state) => { state.runAddress = "lab/t100"; });
+    assert.match(assertRefused(s.localStart(delayed ? localRunTimeout(s) : {}), 1, "not-local"), /left as it is/);
     const after = s.calls().slice(s.calls().findIndex(([verb]) => verb === "run") + 1);
     assert.deepEqual(after, delayed ? [["ls", "--json"]] : []);
     assertLocalCalls(s);
@@ -489,10 +497,9 @@ test("post-start tidy and session recording only get canonical local ids", (t) =
 test("timeout recovery refuses an ambiguous name without getting either terminal", (t) => {
   const s = scene(t);
   s.setState((state) => {
-    state.runDelayMs = 10_000;
     state.addAfterLs = { nth: 2, terminal: { address: "lab/t101", name: "member", state: "live", labels: {} } };
   });
-  const result = s.localStart({ AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "1000" });
+  const result = s.localStart(localRunTimeout(s));
   assert.equal(result.code, 1, result.err);
   assert.match(result.err, /Terminal name member is ambiguous/);
   const after = s.calls().slice(s.calls().findIndex(([verb]) => verb === "run") + 1);
@@ -504,10 +511,9 @@ test("timeout recovery refuses an ambiguous name without getting either terminal
 test("timeout recovery verifies the chosen pane's bot label before attaching", (t) => {
   const s = scene(t);
   s.setState((state) => {
-    state.runDelayMs = 10_000;
     state.getReply = { t100: { address: "t100", state: "live", created_ms: 100, labels: { bot: OTHER } } };
   });
-  const result = s.localStart({ AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "1000" });
+  const result = s.localStart(localRunTimeout(s));
   assert.equal(result.code, 1, result.err);
   assert.match(result.err, /did not verify the live pane's bot label/);
   const after = s.calls().slice(s.calls().findIndex(([verb]) => verb === "run") + 1);
@@ -660,9 +666,10 @@ test("an imported main restores the pin and the next ordinary start discovers it
 
 test("overlapping imported starts serialize the pin and restore the original transport", (t) => {
   const s = scene(t, { pool: false });
-  s.setState((state) => { state.runDelayMs = 1500; });
+  const release = join(s.root, "first-run-release");
+  s.setState((state) => { state.pauseRunReply = release; });
   const transport = { AUTOMAGIK_HERDR_CORE_SOCKET: s.socket, HC_SOCKET: "", HC_SESSION: "original-session" };
-  const result = s.cliInProcess(s.startArgs(), transport, { args: ["start", UNRELATED, "--json"], overlap: true });
+  const result = s.cliInProcess(s.startArgs(), transport, { args: ["start", UNRELATED, "--json"], overlap: release });
   assert.deepEqual(result, { code: 0, restored: transport, second: 0, final: transport });
   const [local, ordinary] = s.envCalls().filter(({ argv }) => argv[0] === "run");
   assert.ok(local.argv.includes(`bot=${MEMBER}`));
