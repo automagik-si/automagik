@@ -1034,8 +1034,7 @@ export function install(rt) {
     vaultAttachment = attachment
     credentialSelection = service.providerSelection
     secretSources = service
-    const registrations = () => new Set(Array.isArray(service.providers) ? service.providers : [])
-    let registered = registrations()
+    let onePasswordRegistered = supportedProvider(service, onepasswordService)
     detachProviderStorage = service.bindBitwardenStorage?.({
       checkout: review => mutate(async () => {
         requireVault(attachment)
@@ -1069,16 +1068,22 @@ export function install(rt) {
       providersChanged: () => {
         if (vaultAttachment !== attachment) return
         queueMicrotask(notifyIfSecretsChanged)
-        const previous = registered
-        registered = registrations()
-        for (const [provider, state] of tokenState) {
-          if (registered.has(provider) === previous.has(provider)) continue
-          if (registered.has(provider)) queueProviderMaintenance(service, provider)
-          else {
-            state.heldLocked = false
-            if (provider === secretsManager) cancelTokenRestore(state)
-            else cancelTokenEntry(state)
-          }
+        const providers = service.providers
+        if (Array.isArray(providers) && !providers.includes(secretsManager)) {
+          managerState.heldLocked = false
+          cancelTokenRestore(managerState)
+        }
+        // Registration changes also prompt Secrets Manager to check for legacy tokens and pending cleanup.
+        queueProviderMaintenance(service, secretsManager)
+
+        const registered = Array.isArray(providers) && providers.includes(onepasswordService)
+        if (registered === onePasswordRegistered) return
+        onePasswordRegistered = registered
+        if (registered) queueProviderMaintenance(service, onepasswordService)
+        else {
+          const state = tokenState.get(onepasswordService)
+          state.heldLocked = false
+          cancelTokenEntry(state)
         }
       },
     })
@@ -2563,9 +2568,11 @@ export function install(rt) {
   }
 
   function queueProviderMaintenance(service, provider) {
-    if (!supportsManagedProviders(service) || !supportedProvider(service, provider)) return
+    const manager = provider === secretsManager
+    if (!supportsManagedProviders(service) || (!manager && !supportedProvider(service, provider))) return
     const state = tokenState.get(provider)
-    if (state.maintenance !== undefined) {
+    // Each Secrets Manager registration check keeps its place in the mutation queue, even during a keychain read.
+    if (!manager && state.maintenance !== undefined) {
       // A new registration can arrive while the previous one is still settling.
       if (state.maintenance.restoreEntry !== state.restoreEntry) state.maintenance.nextService = service
       return
@@ -2574,7 +2581,6 @@ export function install(rt) {
     state.maintenance = maintenance
     state.restoreAt = Date.now()
     const attachment = vaultAttachment
-    const manager = provider === secretsManager
     // Unlock cancels a saved-token restore. Startup migration still supplies the credential for the queued Unlock.
     const entrySignal = AbortSignal.any([attachment.signal, state.entry.signal])
     const signal = AbortSignal.any([attachment.signal, state.restoreEntry.signal])
@@ -2629,7 +2635,7 @@ export function install(rt) {
         }
         return
       }
-      if (!manager || base.journal.signout?.[secretsManager] !== undefined) return
+      if (!manager || state.heldLocked || base.journal.signout?.[secretsManager] !== undefined) return
       const connection = managerLabel()
       const legacy = await service.legacyToken?.({ connection, signal: entrySignal })
       if (!legacy?.ok || legacy.credential === undefined || entrySignal.aborted) return
@@ -2638,6 +2644,7 @@ export function install(rt) {
       await setManagerConnection(service, base, legacy.credential, entrySignal, { connection, expect: legacy.expect })
       state.failedAt = 0
     })).catch(() => {}).finally(() => {
+      if (state.maintenance !== maintenance) return
       state.maintenance = undefined
       if (maintenance.nextService !== undefined && maintenance.nextService === secretSources) {
         queueProviderMaintenance(secretSources, provider)

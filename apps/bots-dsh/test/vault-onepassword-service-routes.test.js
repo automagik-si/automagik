@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { keychainIdentity } from '../../vault-dsh/src/keychain/index.js'
 import { fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
 import { apply } from '../index.js'
 import { copySourceId, createSecretStore, STORE_PENDING } from '../src/host/secret-store.js'
@@ -183,7 +184,7 @@ async function mount(t, { saved = [], enabled = [manager, onepassword], copies =
       store: rt.secretStoreView(), ...payload }, options)
   }
   return { fake, vault, rt, store, tokens, accounts, call, status, mutate, connection, enable, disable, named, warnings, keychain,
-    copyAction,
+    copyAction, legacyManagerItem: keychainIdentity(ctx).item(manager),
     journal: () => existsSync(journalPath) ? readFileSync(journalPath) : undefined }
 }
 
@@ -309,6 +310,31 @@ for (const [provider, other] of [[onepassword, manager], [manager, onepassword]]
     assert.equal(otherCalls.length, 1)
   })
 }
+
+test('1Password registration resumes Secrets Manager migration after its Lock is released', async t => {
+  const h = await mount(t, { saved: [onepassword] })
+  await waitFor(() => h.vault.connectionOf(onepassword))
+  assert.equal((await h.call('vault-lock', manager)).value, true)
+  const legacy = { v: 1, token: h.tokens[manager], server: 'us' }
+  h.keychain.entries.set(h.legacyManagerItem, Buffer.from(JSON.stringify(legacy)).toString('base64'))
+
+  await h.disable(onepassword)
+  // Wait for any migration queued by the registration change.
+  await h.rt.secretEndpoint('secret-delete', { name: 'BARRIER_KEY' }).catch(() => {})
+  assert.equal((await h.status(manager)).state, 'locked')
+  assert.deepEqual(h.fake[manager].calls, [])
+  assert.equal(h.keychain.entries.has(h.legacyManagerItem), true)
+
+  // Unlock releases the hold, but the legacy token still needs to be migrated.
+  assert.equal((await h.call('vault-unlock', manager)).error?.message,
+    'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.')
+  h.enable(onepassword)
+  await waitFor(() => !h.keychain.entries.has(h.legacyManagerItem) && h.vault.connectionOf(onepassword))
+  assert.equal((await h.status(manager)).connection, h.accounts[manager])
+  assert.equal((await h.status(onepassword)).connection, h.accounts[onepassword])
+  assert.equal(h.fake[manager].calls.length, 2)
+  assert.equal(h.fake[onepassword].calls.length, 2)
+})
 
 test('either Sign out preserves the other connection; 1Password leaves the manager journal byte-equal', async t => {
   const h = await mount(t, { saved: [manager, onepassword], journal: true, copies: true })
