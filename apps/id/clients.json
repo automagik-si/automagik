@@ -38,6 +38,7 @@
   {
     "clientId": "brain",
     "name": "Brain",
+    "refreshRevocationPolicy": "strict-per-grant",
     "applicationType": "web",
     "tokenEndpointAuthMethod": "client_secret_basic",
     "redirectUris": [],
