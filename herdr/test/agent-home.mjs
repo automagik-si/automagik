@@ -1,5 +1,5 @@
 // A worker on a chosen agent home (#1208): `am worker --agent-home DIR` and a bot's
-// `worker.agentHome`. Shared by the pack and am (agent-home.test.mjs in each): the pure rules
+// `worker.agentHome`. The pack exercises the pure rules
 // (agentHome.js, the roster, the ledger rows) and the worker launch itself, run as a program
 // against a scratch git project with the fake hc first on PATH (fake-hc.mjs). The real hc,
 // herdr-core and herdr-app are never run; a fake claude and codex print the environment they

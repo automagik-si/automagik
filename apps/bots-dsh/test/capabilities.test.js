@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { Session } from '@deepseek-ai/dsh-session'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -61,14 +64,61 @@ function testAgent(id, mounts, skillsBySession, { awaitMount = async () => {} } 
   return { id, session: { id }, ctx: agentCtx }
 }
 
-async function setup({ state = team(), secret, beforeLoad } = {}) {
+// Test the actual protected prompt wrapper. The fake controller supplies the
+// inbox and Session events that the real DSH controller would deliver.
+function installBrowserPrompt(ctx, services) {
+  const browserPeer = { signal: new AbortController().signal }
+  ctx.connection.browserPeer = browserPeer
+  services.connection = ctx.connection
+  const agents = new Map()
+  services.agents = { get: id => agents.get(id) }
+  const sessionFor = id => {
+    if (!agents.has(id)) agents.set(id, { id, session: Session.create(id) })
+    return agents.get(id).session
+  }
+  const controller = {
+    prompt({ sessionId, requestId, content }) {
+      const session = sessionFor(sessionId)
+      const message = createUserMessage({ content, source: { kind: 'user', rpcId: requestId } })
+      const input = session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [message] })
+      ctx.emit('agent/inbox/inserted', { agent: agents.get(sessionId), message: input.data.inserted[0] })
+      session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] })
+      const posted = session.append('user/message', message, { surfaceOp: 'append' })
+      // DSH dispatches session/event with two arguments. fakeContext.emit
+      // dispatches only one-argument listeners, so deliver this shape here.
+      for (const listener of ctx.listeners.get('session/event') ?? []) {
+        if (listener.length === 2) listener(session, posted)
+      }
+    },
+  }
+  services.sessionController = controller
+  ctx.inject = (names, mount) => {
+    if (Array.isArray(names) && names.every(name => Object.hasOwn(services, name))) {
+      mount({ ...services, get: ctx.get, effect: ctx.effect })
+    }
+  }
+  return {
+    sessionFor,
+    nameKey(sessionId, text) {
+      const invocation = { peer: browserPeer, signal: new AbortController().signal,
+        service: 'sessionController', request: { namespace: 'session', method: 'prompt' } }
+      return controller.prompt.call({ ctx: { invocation } }, {
+        sessionId, requestId: randomUUID(), content: [{ type: 'text', text }],
+      })
+    },
+  }
+}
+
+async function setup({ state = team(), secret, beforeLoad, admit = false } = {}) {
   const home = makeHome(state)
   if (secret) writeFileSync(join(home, 'secrets.json'), JSON.stringify({ secrets: [secret] }))
   const mounts = []
   const skills = new Map()
   const mcpPlugin = { name: 'mcp-client', apply() {} }
   const loader = { import: async () => ({ default: mcpPlugin }), unwrapExports: exports => exports.default }
-  const ctx = fakeContext({ services: { loader } })
+  const services = { loader, ...(admit ? { secretSources: {} } : {}) }
+  const ctx = fakeContext({ services })
+  const browser = admit ? installBrowserPrompt(ctx, services) : undefined
   rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
   ctx.sessionTitle = { rename: async () => {} }
   rt.resolveAgent = async sessionId => ({ session: { id: sessionId } })
@@ -81,6 +131,7 @@ async function setup({ state = team(), secret, beforeLoad } = {}) {
     mounts,
     skills,
     mcpPlugin,
+    browser,
     async dispose() {
       ctx.dispose()
       await rt.scheduleCapabilitiesReconcile()
@@ -521,11 +572,19 @@ test('unset capability statuses are omitted from the view and tool listing', asy
   assert.doesNotMatch(listed, /attached to you \(connecting\)/)
 })
 
-test('mounts agent-only MCP and skills, remounts changed config, resolves scoped secrets and reports missing secrets', async t => {
-  const env = await setup({ secret: { name: 'TOKEN', value: 'fake-secret-value', purpose: '', scope: ['chief'], requestedBy: null, createdAt: 1, updatedAt: 1 } })
+test('mounts agent-only MCP and skills, remounts changed config, resolves named secrets and reports missing secrets', async t => {
+  const state = team()
+  Object.assign(state.rooms.room, { name: 'Fixture group', named: true, createdAt: 1, log: [] })
+  const env = await setup({ state, admit: true,
+    secret: { name: 'TOKEN', value: 'fake-secret-value', purpose: '', scope: ['chief'], requestedBy: null, createdAt: 1, updatedAt: 1 } })
   t.after(() => env.dispose())
-  const { ctx, rt, mounts, skills, mcpPlugin } = env
-  await rt.capabilitySave({ ...mcp('echo'), transport: 'streamable-http', url: 'https://example.test/mcp', headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' } }, { botId: 'chief' })
+  const { ctx, rt, mounts, skills, mcpPlugin, browser } = env
+  await browser.nameKey('chief', 'TOKEN')
+  await browser.nameKey('room', 'TOKEN')
+  const relay = rt.teamTools.find(tool => tool.name === 'group_relay')
+  await relay.execute({}, { agent: { id: 'room', session: browser.sessionFor('room') }, callId: randomUUID() })
+  await rt.ledger.written('group-room')
+  await rt.capabilitySave({ ...mcp('echo'), transport: 'streamable-http', url: 'https://example.test/mcp', headers: { Authorization: 'Bearer $DSH_SECRET_TOKEN' } }, { botId: 'chief', sessionId: 'chief' })
   await rt.capabilitySave({ name: 'guide', kind: 'skill', description: 'How to work', content: 'Capability marker.' }, { botId: 'chief' })
   await rt.capabilitySave({ name: 'team', kind: 'pack', items: ['echo', 'guide'] }, { botId: 'chief' })
   await rt.changeCapabilityAttachment('attach', { name: 'team' }, 'chief')
@@ -538,6 +597,8 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
   const room = testAgent('room-chief', mounts, skills)
   const worker = testAgent('worker', mounts, skills)
   const dsh = testAgent('outside', mounts, skills)
+  chief.session = browser.sessionFor('chief')
+  room.session = browser.sessionFor('room-chief')
   for (const agent of [chief, room, worker, dsh]) ctx.emit('agent/created', { agent })
   await rt.scheduleCapabilitiesReconcile()
   assert.equal(mounts.filter(mount => mount.plugin === mcpPlugin).length, 2)
@@ -563,14 +624,22 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
   assert.equal(skills.get('chief').get('guide').content, 'Changed capability marker.')
   assert.equal(mounts.filter(mount => mount.plugin === mcpPlugin && mount.config.serverName === 'echo').length, 5)
   assert.equal(rt.capabilityStatusesView().worker.team.state, 'ready')
-  // A Bot cannot save one with a key that is not its own; the person can, and the mount reports it.
+  // The worker's conversation did not receive TOKEN. A person can name it in Settings for any Bot.
   const missingSecret = { ...mcp('missing-secret'), transport: 'streamable-http', url: 'https://example.test/mcp', headers: { Authorization: '$DSH_SECRET_TOKEN' } }
   await assert.rejects(rt.capabilitySave(missingSecret, { botId: 'worker' }), /Not saved: missing-secret uses TOKEN, which is not saved for you/)
   await rt.capabilitySave({ ...missingSecret, unverified: true }, { ui: true })
   await rt.changeCapabilityAttachment('attach', { name: 'missing-secret' }, 'worker')
   await rt.scheduleCapabilitiesReconcile()
+  assert.equal(rt.capabilityStatusesView().worker['missing-secret'].state, 'ready')
+  const mounted = mounts.find(mount => mount.plugin === mcpPlugin && mount.sessionId === 'worker' && mount.config?.serverName === 'missing-secret')
+  assert.equal(mounted?.config.headers.Authorization, 'fake-secret-value')
+
+  const { teamTag, storeId, storeRev } = rt.secretStoreView()
+  assert.equal(await rt.settingsSecretEndpoint('secret-delete', { name: 'TOKEN', store: { teamTag, storeId, storeRev } }), true)
+  await rt.scheduleCapabilitiesReconcile()
   assert.equal(rt.capabilityStatusesView().worker['missing-secret'].state, 'error')
   assert.match(rt.capabilityStatusesView().worker['missing-secret'].error, /TOKEN/)
+  assert.equal(mounted.disposed, true)
   await rt.changeCapabilityAttachment('detach', { name: 'team' }, 'chief')
   await rt.scheduleCapabilitiesReconcile()
   assert.equal(first.disposed, true)
@@ -580,12 +649,17 @@ test('mounts agent-only MCP and skills, remounts changed config, resolves scoped
 
 const exaSecret = (value, scope = ['chief']) => ({ name: 'EXA_API_KEY', value, purpose: '', scope, requestedBy: null, createdAt: 1, updatedAt: 1 })
 async function mountUrlCapability(t, { value, url, bots = ['chief'], awaitMount }) {
-  const env = await setup({ secret: exaSecret(value) })
+  const env = await setup({ secret: exaSecret(value), admit: true })
   t.after(() => env.dispose())
-  const { ctx, rt, mounts, skills } = env
-  await rt.capabilitySave({ name: 'exa-cap', kind: 'mcp', description: '', transport: 'streamable-http', url, headers: {} }, { botId: 'chief' })
+  const { ctx, rt, mounts, skills, browser } = env
+  await browser.nameKey('chief', 'EXA_API_KEY')
+  await rt.capabilitySave({ name: 'exa-cap', kind: 'mcp', description: '', transport: 'streamable-http', url, headers: {} }, { botId: 'chief', sessionId: 'chief' })
   for (const bot of bots) await rt.changeCapabilityAttachment('attach', { name: 'exa-cap', bot: rt.state.bots[bot].name }, 'chief')
-  for (const bot of bots) ctx.emit('agent/created', { agent: testAgent(bot, mounts, skills, { awaitMount }) })
+  for (const bot of bots) {
+    const agent = testAgent(bot, mounts, skills, { awaitMount })
+    agent.session = browser.sessionFor(bot)
+    ctx.emit('agent/created', { agent })
+  }
   await rt.scheduleCapabilitiesReconcile()
   const mountFor = bot => mounts.find(mount => mount.sessionId === bot && mount.config?.serverName === 'exa-cap')
   return { ...env, mountFor }

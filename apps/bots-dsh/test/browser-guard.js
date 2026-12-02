@@ -4,6 +4,7 @@
 // structural checks still run.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
+import { after } from 'node:test'
 
 export const DARWIN_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 export const LINUX_CHROMIUM = '/usr/bin/chromium'
@@ -32,4 +33,24 @@ export async function browserGuard({
     return { skip: 'Browser layout check requires the root bun install (playwright-core)' }
   }
   return { chromium, executablePath }
+}
+
+// Each calling file gets its own browser. Playwright gives each page a fresh
+// context, so routes, local storage and permissions stay local to the case.
+export function sharedBrowserPage() {
+  let launch
+  after(async () => {
+    const result = await launch?.catch(() => undefined)
+    await result?.browser?.close()
+  })
+  return async (t, options) => {
+    launch ??= browserGuard().then(async guard => guard.skip
+      ? { skip: guard.skip }
+      : { browser: await guard.chromium.launch({ executablePath: guard.executablePath, headless: true }) })
+    const { browser, skip } = await launch
+    if (skip) { t.skip(skip); return null }
+    const page = await browser.newPage(options)
+    t.after(() => page.isClosed() ? undefined : page.close())
+    return page
+  }
 }

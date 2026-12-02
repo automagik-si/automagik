@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
@@ -69,7 +69,7 @@ function fixture(t, settings = {}) {
   const build = join(root, 'automagik-build')
   const marker = join(home, 'automagik-supervised.json')
   const intent = join(home, 'automagik-install.json')
-  const env = { HOME: join(scratch, 'home'), OMNI_HOME: root, PATH: join(scratch, 'path'), ...settings.env }
+  const env = { HOME: join(scratch, 'home'), OMNI_HOME: root, PATH: join(scratch, 'path'), AUTOMAGIK_HOME: join(scratch, 'automagik'), ...settings.env }
   mkdirSync(env.PATH.split(delimiter)[0], { recursive: true })
   const calls = [], requests = [], signals = [], groups = new Map(), pids = new Set([process.pid])
   let lastPid = 40000
@@ -85,6 +85,8 @@ function fixture(t, settings = {}) {
     if (url.endsWith('/releases/latest')) return json({ tag_name: 'v' + newer })
     if (url.endsWith('/dist-tags')) return json({ latest: older })
     if (url.includes('/@automagik%2fomni/')) return new Response(null, { status: settings.npmStatus ?? 200 })
+    // Omni's signed release lane does not exist yet unless a test serves one.
+    if (url.startsWith('https://github.com/automagik-si/omni/releases/download/omni-lane/')) return new Response(null, { status: 404 })
     assert.fail('Unexpected URL: ' + url)
   }
   const spawn = (file, args, options) => {
@@ -610,17 +612,19 @@ function endpointFixture(f, team) {
 }
 
 test('capability check preserves legacy replies and advertises only a route the host can start', async (t) => {
+  // Every capability reply says when Omni's signed release lane could not be read.
+  const unreachable = { notice: 'lane-unreachable' }
   const cases = [
-    [{ login: true }, older, { ok: false, reason: 'behind', version: older, npm: older, github: 'v' + newer, fallback }],
-    [{ login: true }, pin.version, { ok: true, fallback }],
-    [{ login: true, npmStatus: 404 }, older, { ok: false, reason: 'unpublished', version: older, npm: older, github: 'v' + newer, fallback }],
-    [{ login: true, npmStatus: 500 }, older, { ok: true, unchecked: true, fallback }],
-    [{ env: image }, older, { ok: false, reason: 'no-systemd', version: older, npmHas: false, fallback }],
-    [{ env: image }, newer, { ok: false, reason: 'no-systemd', version: newer, npmHas: true, fallback: null }],
-    [{ env: { AUTOMAGIK_GATE_IMAGE: '1' } }, older, { ok: false, reason: 'no-systemd', version: older, npmHas: false, fallback: null }],
-    [{ login: true, env: { AUTOMAGIK_MULTIUSER: '1' } }, older, { ok: true, fallback: null }],
-    [{ env: { ...image, AUTOMAGIK_MULTIUSER: '1' } }, newer, { ok: false, reason: 'no-systemd', version: newer, npmHas: false, fallback: null }],
-    [{ login: true, env: { AUTOMAGIK_HOST: 'unfold' } }, older, { ok: true, fallback: null }],
+    [{ login: true }, older, { ok: false, reason: 'behind', version: older, npm: older, github: 'v' + newer, fallback, ...unreachable }],
+    [{ login: true }, pin.version, { ok: true, fallback, ...unreachable }],
+    [{ login: true, npmStatus: 404 }, older, { ok: false, reason: 'unpublished', version: older, npm: older, github: 'v' + newer, fallback, ...unreachable }],
+    [{ login: true, npmStatus: 500 }, older, { ok: true, unchecked: true, fallback, ...unreachable }],
+    [{ env: image }, older, { ok: false, reason: 'no-systemd', version: older, npmHas: false, fallback, ...unreachable }],
+    [{ env: image }, newer, { ok: false, reason: 'no-systemd', version: newer, npmHas: true, fallback: null, ...unreachable }],
+    [{ env: { AUTOMAGIK_GATE_IMAGE: '1' } }, older, { ok: false, reason: 'no-systemd', version: older, npmHas: false, fallback: null, ...unreachable }],
+    [{ login: true, env: { AUTOMAGIK_MULTIUSER: '1' } }, older, { ok: true, fallback: null, ...unreachable }],
+    [{ env: { ...image, AUTOMAGIK_MULTIUSER: '1' } }, newer, { ok: false, reason: 'no-systemd', version: newer, npmHas: false, fallback: null, ...unreachable }],
+    [{ login: true, env: { AUTOMAGIK_HOST: 'unfold' } }, older, { ok: true, fallback: null, ...unreachable }],
   ]
   for (const [settings, version, expected] of cases) {
     const f = fixture(t, settings)
@@ -1235,5 +1239,278 @@ test('the GitHub token stays on fixed REST requests and out of both job outcomes
       assert.equal(Object.hasOwn(options.env, 'GITHUB_TOKEN'), false)
       assert.equal(JSON.stringify(options.env).includes(token), false)
     }
+  }
+})
+
+// Omni's signed release lane (omni-lane.js), signed with a key made for this run.
+const laneKey = (() => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  return {
+    keys: [{ keyId: 'omni-2026-10', publicKey: publicKey.export({ type: 'spki', format: 'pem' }) }],
+    sign: bytes => sign(null, bytes, privateKey).toString('base64'),
+  }
+})()
+const LANE = 'https://github.com/automagik-si/omni/releases/download/omni-lane/channels.json'
+const lanePack = Buffer.from('packed Omni from its release')
+const packURL = v => `https://github.com/automagik-si/omni/releases/download/v${v}/automagik-omni-${v}.tgz`
+
+// Serves a lane listing `listed`, its package (`pack`, else the real bytes) and a signature by
+// `signWith` (else the run's key). Every other URL is the fixture's.
+function laneSettings(listed, { pack, signWith = laneKey.sign, sequence = 7, commits = {}, ...settings } = {}) {
+  const versions = [listed].flat()
+  const lane = Buffer.from(JSON.stringify({
+    schemaVersion: 1, publisher: 'omni', kind: 'omni-channels', keyId: 'omni-2026-10', sequence,
+    issuedAt: '2026-12-02T10:00:00Z', repository: 'https://github.com/automagik-si/omni',
+    channels: { latest: versions[0], next: versions[0] },
+    releases: versions.map(v => ({ version: v, channel: 'stable', commit: commits[v] ?? 'd'.repeat(40), publishedAt: '2026-12-02T09:58:00Z',
+      package: { name: `automagik-omni-${v}.tgz`, url: packURL(v), sha256: sha(lanePack), size: lanePack.length } })),
+  }))
+  return {
+    ...settings,
+    options: { laneKeys: laneKey.keys, ...settings.options },
+    fetch(url, options) {
+      if (url === LANE) return new Response(lane)
+      if (url === LANE + '.sig') return new Response(signWith(lane))
+      if (versions.some(v => url === packURL(v))) return typeof pack === 'function' ? pack() : new Response(pack ?? lanePack)
+      return settings.fetch?.(url, options)
+    },
+  }
+}
+
+test('the lane takes the route wherever the job may run', () => {
+  for (const [login, npm, V, eligible, npmJobUsable, expected] of [
+    [true, 'published', newer, false, true, 'lane'],
+    [true, 'unpublished', newer, false, true, 'lane'],
+    [false, 'unpublished', older, true, true, 'lane'],
+    [false, 'unknown', newer, false, true, 'lane'],
+    [true, 'published', older, false, false, 'terminal'],
+    [false, 'unpublished', newer, false, false, 'no-systemd'],
+  ]) {
+    assert.equal(routeOf({ npm, V, P: pin.version, atLoginUsable: login, eligible, npmJobUsable, lane: true }), expected)
+  }
+})
+
+test('a version the signed lane lists installs from its verified package, with no npm and no build', async (t) => {
+  for (const settings of [{ npmStatus: 404 }, { login: true }, { env: image }]) {
+    const f = fixture(t, laneSettings(newer, settings))
+    await f.installer.start({ version: newer, reason: 'unpublished' })
+    const job = await f.done()
+    assert.equal(job.phase, 'done', job.error)
+    assert.equal(job.source, 'lane')
+    assert.equal(job.reason, 'lane')
+    assert.equal(job.notice, null)
+    assert.deepEqual(job.release, { version: newer, tag: 'v' + newer })
+    assert.deepEqual(job.steps.map(({ id, state }) => [id, state]), [['check', 'done'], ['download', 'done'], ['build', 'skipped'], ['install', 'done']])
+    const tgz = join(f.root, 'packages', `automagik-omni-${newer}.tgz`)
+    assert.deepEqual(readFileSync(tgz), lanePack)
+    assert.equal(readFileSync(tgz + '.sha256', 'utf8'), `${sha(lanePack)}  automagik-omni-${newer}.tgz\n`)
+    assert.equal(statSync(tgz).mode & 0o777, 0o600)
+    const flags = settings.env ? ['--no-start'] : settings.login ? ['--at-login'] : []
+    assert.deepEqual(f.calls.map(call => call.args), [
+      ['x', '--bun', '--package', tgz, 'omni', 'install', '--sandbox', '--home', f.home, '--package', 'file:' + tgz, ...flags, '--json'],
+    ])
+    assert.equal(f.requests.some(url => url.startsWith('https://codeload.github.com/') || url.includes('/git/')), false)
+    if (settings.env) assert.equal(JSON.parse(readFileSync(f.marker, 'utf8')).version, newer)
+    assert.deepEqual(JSON.parse(readFileSync(join(f.env.AUTOMAGIK_HOME, 'welcome', 'omni-lane.json'), 'utf8')), { sequence: 7 })
+  }
+})
+
+test('without the lane, the install goes as before and says why', async (t) => {
+  // The lane does not answer (the fixture's 404): npm, as today.
+  const off = fixture(t)
+  await off.installer.start({ version: newer, reason: 'no-systemd' })
+  let job = await off.done()
+  assert.equal(job.phase, 'done', job.error)
+  assert.equal(job.source, 'npm')
+  assert.equal(job.notice, 'lane-unreachable')
+  assert.match(job.log, /release lane did not answer/)
+  assert.deepEqual(off.calls[0].args.slice(0, 3), ['x', '--bun', '@automagik/omni@' + newer])
+  // The lane answers without this version: npm, or the GitHub build of the pin, as today.
+  const unlisted = fixture(t, laneSettings(newer))
+  await unlisted.installer.start(defaultPayload)
+  job = await unlisted.done()
+  assert.equal(job.phase, 'done', job.error)
+  assert.equal(job.source, 'github')
+  assert.equal(job.notice, 'lane-unlisted')
+})
+
+test('a lane that does not verify stops the install, with no npm and no build', async (t) => {
+  const other = generateKeyPairSync('ed25519').privateKey
+  const g = fixture(t, laneSettings(newer, { signWith: bytes => sign(null, bytes, other).toString('base64') }))
+  await assert.rejects(g.installer.start({ version: newer, reason: 'unpublished' }), error => error.code === 'omni-ai/refused' && /signature/.test(error.message))
+  assert.deepEqual(g.calls, [])
+  assert.equal(g.installer.view(), null)
+  assert.equal(g.requests.some(url => url.includes('/@automagik%2fomni/') && !url.endsWith('/dist-tags')), true, 'npm is only asked, never installed from')
+  // So does one older than the lane already taken here.
+  const record = join(g.env.AUTOMAGIK_HOME, 'welcome')
+  mkdirSync(record, { recursive: true })
+  writeFileSync(join(record, 'omni-lane.json'), JSON.stringify({ sequence: 8 }))
+  const h = fixture(t, { ...laneSettings(newer), env: { AUTOMAGIK_HOME: g.env.AUTOMAGIK_HOME } })
+  await assert.rejects(h.installer.start({ version: newer, reason: 'unpublished' }), /older \(sequence 7\)/)
+  assert.deepEqual(h.calls, [])
+})
+
+test('a package that is not the lane\'s is an error; one that cannot be downloaded goes back to npm', async (t) => {
+  const bad = fixture(t, laneSettings(newer, { pack: Buffer.from('packed Omni from elsewhere') }))
+  await bad.installer.start({ version: newer, reason: 'unpublished' })
+  let job = await bad.done()
+  assert.equal(job.phase, 'failed')
+  assert.equal(job.source, 'lane')
+  assert.match(job.error, /does not match Omni's signed release lane/)
+  assert.deepEqual(job.steps.find(({ state }) => state === 'failed'), { id: 'download', state: 'failed' })
+  assert.deepEqual(bad.calls, [])
+  assert.equal(existsSync(join(bad.root, 'packages', `automagik-omni-${newer}.tgz`)), false)
+
+  const down = fixture(t, laneSettings(newer, { pack: () => new Response(null, { status: 503 }) }))
+  await down.installer.start({ version: newer, reason: 'unpublished' })
+  job = await down.done()
+  assert.equal(job.phase, 'done', job.error)
+  assert.equal(job.source, 'npm')
+  assert.equal(job.notice, 'lane-unreachable')
+  assert.match(job.log, /could not be downloaded/)
+  assert.deepEqual(down.calls[0].args.slice(0, 3), ['x', '--bun', '@automagik/omni@' + newer])
+})
+
+test('the capability check offers the lane job, and refuses a lane that does not verify', async (t) => {
+  const f = fixture(t, laneSettings(newer, { login: true }))
+  assert.deepEqual(await endpointFixture(f)('omni-server-check', { version: newer, fallback: true }), {
+    ok: true, value: { ok: false, reason: 'lane', version: newer, fallback: { version: newer, tag: 'v' + newer, commit: 'd'.repeat(40), source: 'lane' } },
+  })
+  const unlisted = fixture(t, laneSettings(newer, { login: true }))
+  assert.deepEqual(await endpointFixture(unlisted)('omni-server-check', { version: pin.version, fallback: true }), {
+    ok: true, value: { ok: true, fallback, notice: 'lane-unlisted' },
+  })
+  const other = generateKeyPairSync('ed25519').privateKey
+  const forged = fixture(t, laneSettings(newer, { login: true, signWith: bytes => sign(null, bytes, other).toString('base64') }))
+  const { value } = await endpointFixture(forged)('omni-server-check', { version: newer, fallback: true })
+  assert.equal(value.ok, false)
+  assert.equal(value.reason, 'lane-invalid')
+  assert.match(value.message, /signature/)
+  assert.equal(Object.hasOwn(value, 'fallback'), false)
+  // The endpoint takes the lane job's reason.
+  const { value: { job } } = await endpointFixture(fixture(t, laneSettings(newer)))('omni-github-install', { version: newer, reason: 'lane' })
+  assert.equal(job.source, 'lane')
+})
+
+// #2250: the Omni plugin asks for npm's older version, and the welcome used to build the pinned
+// release from GitHub. With the pinned release in the lane, it installs that release's package.
+test('the pinned release the welcome would build installs from the lane instead', async (t) => {
+  for (const settings of [{}, { login: true }, { env: image }]) {
+    const f = fixture(t, laneSettings(pin.version, { commits: { [pin.version]: pin.commit }, ...settings }))
+    await f.installer.start(defaultPayload)
+    const job = await f.done()
+    assert.equal(job.phase, 'done', job.error)
+    assert.equal(job.source, 'lane')
+    assert.deepEqual(job.npm, { version: older, latest: older, exitCode: null })
+    assert.deepEqual(job.release, { version: pin.version, tag })
+    assert.equal(job.report.version, pin.version)
+    const tgz = join(f.root, 'packages', `automagik-omni-${pin.version}.tgz`)
+    assert.deepEqual(f.calls.map(call => call.args.slice(0, 5)), [['x', '--bun', '--package', tgz, 'omni']])
+    assert.equal(f.requests.some(url => url.startsWith('https://codeload.github.com/') || url.includes('/git/')), false)
+  }
+  const f = fixture(t, laneSettings(pin.version, { login: true, commits: { [pin.version]: pin.commit } }))
+  assert.deepEqual(await endpointFixture(f)('omni-server-check', { version: older, fallback: true }), {
+    ok: true, value: { ok: false, reason: 'lane', version: older, fallback: { version: pin.version, tag, commit: pin.commit, source: 'lane' } },
+  })
+  // A package that cannot be downloaded goes back to the build.
+  const down = fixture(t, laneSettings(pin.version, { commits: { [pin.version]: pin.commit }, pack: () => new Response(null, { status: 502 }) }))
+  await down.installer.start(defaultPayload)
+  const built = await down.done()
+  assert.equal(built.phase, 'done', built.error)
+  assert.equal(built.source, 'github')
+  assert.equal(built.notice, 'lane-unreachable')
+  assert.equal(down.requests.includes('https://codeload.github.com/automagik-si/omni/tar.gz/' + pin.commit), true)
+})
+
+// The lane lists the older version asked for, not the pin: the pin is built, as before.
+test('where the welcome would build the pin, an older version the lane lists is not installed instead', async (t) => {
+  for (const settings of [{}, { login: true }, { env: image }]) {
+    const f = fixture(t, laneSettings(older, settings))
+    await f.installer.start(defaultPayload)
+    const job = await f.done()
+    assert.equal(job.phase, 'done', job.error)
+    assert.equal(job.source, 'github')
+    assert.deepEqual(job.release, { version: pin.version, tag })
+    assert.equal(f.requests.some(url => url === packURL(older)), false)
+    const check = fixture(t, laneSettings(older, settings))
+    const { value } = await endpointFixture(check)('omni-server-check', { version: older, fallback: true })
+    assert.notEqual(value.reason, 'lane')
+    assert.deepEqual(value.fallback, fallback)
+  }
+})
+
+test('a lane that names another commit for the pinned release is refused, not built over', async (t) => {
+  const f = fixture(t, laneSettings(pin.version, { commits: { [pin.version]: 'f'.repeat(40) } }))
+  await assert.rejects(f.installer.start(defaultPayload), /another commit/)
+  assert.deepEqual(f.calls, [])
+  const check = fixture(t, laneSettings(pin.version, { login: true, commits: { [pin.version]: 'f'.repeat(40) } }))
+  const { value } = await endpointFixture(check)('omni-server-check', { version: older, fallback: true })
+  assert.equal(value.reason, 'lane-invalid')
+  assert.match(value.message, /another commit/)
+  // So is one asked for the pinned version itself, and one that names no commit for it.
+  for (const [commit, settings] of [['f'.repeat(40), { npmStatus: 404 }], ['f'.repeat(40), { npmStatus: 404, login: true }], ['f'.repeat(40), {}], ['not a commit', { npmStatus: 404 }]]) {
+    const own = fixture(t, laneSettings(pin.version, { commits: { [pin.version]: commit }, ...settings }))
+    await assert.rejects(own.installer.start({ version: pin.version, reason: 'unpublished' }), /another commit/)
+    assert.deepEqual(own.calls, [])
+  }
+  const ownCheck = fixture(t, laneSettings(pin.version, { login: true, npmStatus: 404, commits: { [pin.version]: 'f'.repeat(40) } }))
+  const { value: own } = await endpointFixture(ownCheck)('omni-server-check', { version: pin.version, fallback: true })
+  assert.equal(own.reason, 'lane-invalid')
+})
+
+test('a package download that never answers goes back to npm at the download deadline', async (t) => {
+  const settings = laneSettings(newer, { options: { downloadMs: 100 } })
+  const laneFetch = settings.fetch
+  settings.fetch = (url, options) => url === packURL(newer)
+    ? new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }))
+    : laneFetch(url, options)
+  const f = fixture(t, settings)
+  await f.installer.start({ version: newer, reason: 'unpublished' })
+  const job = await f.done()
+  assert.equal(job.phase, 'done', job.error)
+  assert.equal(job.source, 'npm')
+  assert.equal(job.notice, 'lane-unreachable')
+  assert.deepEqual(f.calls[0].args.slice(0, 3), ['x', '--bun', '@automagik/omni@' + newer])
+})
+
+test('where the welcome would build the pin, the lane installs the pin, never an older version it also lists', async (t) => {
+  for (const settings of [{}, { env: image }, { login: true }]) {
+    const f = fixture(t, laneSettings([pin.version, older], { commits: { [pin.version]: pin.commit }, ...settings }))
+    await f.installer.start(defaultPayload)
+    const job = await f.done()
+    assert.equal(job.phase, 'done', job.error)
+    assert.equal(job.source, 'lane')
+    assert.deepEqual(job.release, { version: pin.version, tag })
+  }
+  // A newer V on npm's route without the lane listing it says why it installs as before.
+  const f = fixture(t, laneSettings(pin.version, { commits: { [pin.version]: pin.commit } }))
+  await f.installer.start({ version: newer, reason: 'no-systemd' })
+  const job = await f.done()
+  assert.equal(job.source, 'npm')
+  assert.equal(job.notice, 'lane-unlisted')
+  const check = fixture(t, laneSettings(pin.version, { login: true, commits: { [pin.version]: pin.commit } }))
+  assert.equal((await endpointFixture(check)('omni-server-check', { version: newer, fallback: true })).value.notice, 'lane-unlisted')
+})
+
+// The capability check and the job read the lane separately. When the check found V listed and
+// the job's own read a moment later gets no answer, the job installs as before: npm, with the
+// notice. At login that "before" was Omni's terminal, already closed by then.
+test('a lane that stops answering between the check and the job still installs, from npm', async (t) => {
+  for (const options of [{}, { platform: 'darwin' }]) {
+    let up = true
+    const settings = laneSettings(newer, { login: true, options })
+    const served = settings.fetch
+    settings.fetch = (url, opts) => (!up && url.includes('/omni-lane/') ? new Response(null, { status: 503 }) : served(url, opts))
+    const f = fixture(t, settings)
+    const { value } = await endpointFixture(f)('omni-server-check', { version: newer, fallback: true })
+    assert.equal(value.reason, 'lane')
+    up = false
+    await f.installer.start({ version: newer, reason: value.reason })
+    const job = await f.done()
+    assert.equal(job.phase, 'done', job.error)
+    assert.equal(job.source, 'npm')
+    assert.equal(job.notice, 'lane-unreachable')
+    assert.deepEqual(f.calls.at(-1).args.slice(0, 3), ['x', '--bun', '@automagik/omni@' + newer])
+    assert.equal(f.calls.at(-1).args.includes('--at-login'), true)
   }
 })

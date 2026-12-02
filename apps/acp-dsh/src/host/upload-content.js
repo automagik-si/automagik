@@ -39,7 +39,7 @@ export function checkUploadSize(sessionId, prompt) {
 
 /** Prepare current uploads before any dispatch or replay consumption. */
 export async function prepareUpload({ blocks, replay = [], run, attachments, cwd, signal,
-  valid, remember, warn = () => {}, timers = globalThis }) {
+  valid, remember, onFileCopy, warn = () => {}, timers = globalThis }) {
   valid()
   const images = run.init?.agentCapabilities?.promptCapabilities?.image === true
   const reader = attachments?.readImage
@@ -101,6 +101,7 @@ export async function prepareUpload({ blocks, replay = [], run, attachments, cwd
       if (result.error) warn('Upload copy unavailable')
       if (input.type === 'file') {
         block.text = fileHandleText(input.attachment, result.path)
+        onFileCopy?.(input, result.path, block)
       } else if (result.path) {
         const ref = input.attachment
         const text = `[Image ${JSON.stringify(uploadLeaf(ref, 'image'))} ` +

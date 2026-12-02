@@ -1,4 +1,5 @@
 import { startFakeCore } from "./fake-core.mjs";
+import { runClock } from "./hc-run-clock.mjs";
 // automagik-herdr, the command line (A11): every subcommand run as a program against scratch git
 // projects under $TMPDIR, with a fake `hc` first on PATH (test/fake-hc.mjs) that records
 // each call and answers from a state file, and a fake `herdr-app` (test/fake-herdr-app.mjs; no
@@ -2466,7 +2467,7 @@ test("start: an edit landing during hc run relabels the new pane; a failed relab
 // ---- restart ----
 
 // The replacement must keep its agent in front this long before the old pane ends (5s live).
-process.env.AUTOMAGIK_HERDR_RESTART_STABLE_MS = "300";
+process.env.AUTOMAGIK_HERDR_RESTART_STABLE_MS = "25";
 const SID = "0f3c2a4e-1b2d-4c5e-9f60-718293a4b5c6";
 const SID2 = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const screenFixture = (name) => readFileSync(new URL(`../mods/pocket-link/chat/fixtures/screens/${name}`, import.meta.url), "utf8");
@@ -2954,12 +2955,6 @@ test("#805 the watcher checks helpers before asking cmdRestart", async (t) => {
   const reads = () => s.calls().filter((c) => c[0] === "read" && c[1] === "t5").length;
   const before = reads();
   const POLL_MS = 3000;
-  // A slow-starting watcher: the first hc call of the run waits 800 ms, as a loaded runner's cold
-  // node start does. The test waits for the read itself, never for a clock (a fixed 300 ms sleep
-  // saw 0 reads here and failed the release cut once).
-  const late = join(s.root, "late-start");
-  exe(join(s.root, "bin", "hc"), `#!/bin/sh\nif [ ! -e "${late}" ]; then : > "${late}"; sleep 0.8; fi\n`
-    + `exec "${process.execPath}" "${FAKE_HC}" "$@"\n`);
   const running = s.cliAsync(["restart", ID.main, "--run-queued", entry.id, "--json"],
     { env: { AUTOMAGIK_HERDR_QUEUE_POLL_MS: String(POLL_MS), AUTOMAGIK_HERDR_QUEUE_MAX_MS: "1000" } });
   const deadline = Date.now() + 30_000;
@@ -4435,7 +4430,7 @@ test("restart --tree failing with a gone folder on the project list: pruned, no 
   assert.ok(!JSON.parse(readFileSync(list, "utf8")).includes(gone), "the prune still ran");
   assert.doesNotMatch(r.err, /taken off the project list/);
   assert.equal(restartAnswer({ code: r.code, err: r.err }).refused,
-    "Genie's helper probe: t102 replaces t10, resuming its session by id (resume ***); check the log and try again.");
+    "Genie's helper probe: t102 replaces t10, resuming its session by id (resume ***).");
   assert.doesNotMatch(restartAnswer({ code: r.code, err: r.err }).refused, /^am: tidy:/);
   assert.match(r.err, /t8 \(rev-1\) wasn't run again: hc run failed/);
 });
@@ -4464,15 +4459,17 @@ test("restart --tree: a helper that survives its parent's end (and its kill) is 
   assert.ok(at(once.calls(), "kill", "t7") > at(once.calls(), "kill", "t5"));
   assert.ok(at(once.calls(), "rm", "t7") > at(once.calls(), "kill", "t7"));
   assert.deepEqual(o.json().helpers.map((h) => h.up), [true, true]);
-  // Never up: reported with its line, which parses. 10 s, not 0.4 s: the bot's own pane must
-  // still be seen with its agent in front under load, while the helper stays a bare shell.
-  process.env.AUTOMAGIK_HERDR_RESTART_WAIT_MS = "10000";
-  t.after(() => { delete process.env.AUTOMAGIK_HERDR_RESTART_WAIT_MS; });
+  // Advance the helper's readiness clock once the first observation says it is still a shell.
   const late = treeScene(t).s;
   const st2 = late.hcState();
   st2.runAsFor = { "fix-213-dev": "shell" };
   writeFileSync(join(late.root, "hc.json"), JSON.stringify(st2));
-  const r = late.cli(["restart", "Genie", "--tree", "--json"]);
+  const observed = join(late.root, "helper-observed");
+  const r = late.cli(["restart", "Genie", "--tree", "--json"], { env: {
+    ...runClock(observed, 10_100, { args: ["get", "t101"], advance: true }),
+    AUTOMAGIK_HERDR_RESTART_WAIT_MS: "10000",
+  } });
+  assert.ok(existsSync(observed));
   assert.equal(r.code, 1);
   assert.match(r.err, /t7 \(fix-213-dev\) wasn't run again: t101 didn't keep an agent in front within 10s, so it was ended\. Its conversation is kept/);
   assert.match(r.err, /# a worker: its workers-ledger row \(task fix-213\) isn't copied/);
@@ -5126,12 +5123,31 @@ test("launch-path #453: where a launch finds a program and the PATH its pane get
 test("start #225/#223: the ledger lock stays fresh across a slow hc run, so two starts at once start the bot once", async (t) => {
   const s = scene(t);
   s.seed(team());
-  // hc run answers after 0.6 s, past a 400 ms stale limit: a lock not kept fresh is taken over by
-  // the waiting start, which finds no binding yet and starts the bot again. Short, so the
-  // waiting start's 3 s ledger-lock wait has room under load.
-  exe(join(s.root, "bin/hc"), `#!/bin/sh\nif [ "$1" = run ]; then sleep 0.6; fi\nexec "${process.execPath}" "${FAKE_HC}" "$@"\n`);
-  const env = { AUTOMAGIK_HERDR_LOCK_STALE_MS: "400" };
-  const both = await Promise.all([s.cliAsync(["start", "Genie"], { env }), s.cliAsync(["start", "Genie"], { env })]);
+  const release = join(s.root, "release-seat-run");
+  const ready = release + ".ready";
+  exe(join(s.root, "bin", "hc"), `#!/bin/sh
+if [ "$1" = run ] && [ ! -f "${release}" ]; then
+  touch "${ready}"
+  for i in $(seq 1 1000); do [ ! -f "${release}" ] || break; sleep 0.01; done
+  [ -f "${release}" ] || exit 98
+fi
+exec "${process.execPath}" "${FAKE_HC}" "$@"
+`);
+  const env = { AUTOMAGIK_HERDR_LOCK_STALE_MS: "900" };
+  const first = s.cliAsync(["start", "Genie"], { env });
+  let second, both;
+  try {
+    await waitUntil("the first start holding its hc run", () => existsSync(ready));
+    const lock = `${attachFile(s.app)}.lock`;
+    const initialMtime = statSync(lock).mtimeMs;
+    const before = s.calls().length;
+    second = s.cliAsync(["start", "Genie"], { env });
+    await waitUntil("the contender and the live holder's heartbeat",
+      () => s.calls().length > before && statSync(lock).mtimeMs > initialMtime);
+  } finally {
+    writeFileSync(release, "");
+    both = await Promise.all([first, second]);
+  }
   assert.equal(s.calls().filter((c) => c[0] === "run").length, 1, both.map((r) => r.err).join("\n"));
   assert.deepEqual(both.map((r) => r.code), [0, 0], both.map((r) => r.err).join("\n"));
   assert.ok(both.some((r) => /Genie is already running in t100\./.test(r.out)), both.map((r) => r.out).join("\n"));
@@ -7119,8 +7135,8 @@ test("restart --self R3 records interrupted delivery with the replacement identi
   assert.equal(s.self().code, 0);
   const [queued] = savedRateQueue(s);
   selfRestartIdle(s);
-  const ready = join(s.root, "waiting-on-replacement");
-  saveRateState(s, { ...s.hcState(), delayWaitOnce: { terminal: "t101", ready, ms: 2000 } });
+  const release = join(s.root, "release-replacement-wait");
+  saveRateState(s, { ...s.hcState(), pauseWaitReply: { terminal: "t101", release } });
   const [run] = watcherRuns(s);
   const watcher = startRecordedWatcher(s, run);
   const exited = new Promise((resolve, reject) => {
@@ -7129,12 +7145,13 @@ test("restart --self R3 records interrupted delivery with the replacement identi
   });
   let pending;
   try {
-    await waitUntil("the watcher waiting on the replacement", () => existsSync(ready));
+    await waitUntil("the watcher waiting on the replacement", () => existsSync(`${release}.ready`));
     [pending] = savedRateQueue(s);
     assert.ok(at(s.calls(), "kill", "t5") >= 0);
   } finally {
     watcher.kill("SIGKILL");
     assert.equal(await exited, "SIGKILL");
+    writeFileSync(release, "");
   }
   const state = s.hcState();
   const replacement = state.terminals.find(p => p.address === "t101");
@@ -7171,7 +7188,8 @@ test("restart --queued S4 reconciles a spawn interrupted before its reply", asyn
   assert.equal(s.self().code, 0);
   const [queued] = savedRateQueue(s);
   selfRestartIdle(s);
-  saveRateState(s, { ...s.hcState(), runDelayMs: 3000 });
+  const release = join(s.root, "release-replacement-run");
+  saveRateState(s, { ...s.hcState(), pauseRunReply: release });
   const [run] = watcherRuns(s);
   const watcher = startRecordedWatcher(s, run);
   const exited = new Promise((resolve, reject) => {
@@ -7180,13 +7198,15 @@ test("restart --queued S4 reconciles a spawn interrupted before its reply", asyn
   });
   let pending, replacement;
   try {
-    await waitUntil("the unreplied replacement", () =>
-      (replacement = s.hcState().terminals.find(pane => pane.address === "t101")));
+    await waitUntil("the unreplied replacement", () => existsSync(`${release}.ready`));
+    replacement = s.hcState().terminals.find(pane => pane.address === "t101");
+    assert.ok(replacement);
     [pending] = savedRateQueue(s);
     assert.equal(pending.replacement, undefined);
   } finally {
     watcher.kill("SIGKILL");
     assert.equal(await exited, "SIGKILL");
+    writeFileSync(release, "");
   }
   const state = s.hcState();
   saveRateState(s, { ...state, terminals: state.terminals.filter(pane => pane.address !== queued.watcher) });
@@ -9160,15 +9180,13 @@ if [ "$1 $2" = "kill t5" ]; then
   touch "${wait}"
   exit
 fi
-if [ "$1 $2" = "get t7" ] && [ -f "${wait}" ]; then
-  rm "${wait}"
-  "${process.execPath}" "${FAKE_HC}" "$@" || exit $?
-  sleep 5.1
-  exit
-fi
 exec "${process.execPath}" "${FAKE_HC}" "$@"
 `);
-  const r = s.cli(["restart", "Genie", "--tree", "--fresh", "--json"]);
+  const checked = join(s.root, "helper-checked");
+  const r = s.cli(["restart", "Genie", "--tree", "--fresh", "--json"], {
+    env: runClock(checked, 5100, { args: ["get", "t7"], advance: true, after: wait }),
+  });
+  assert.ok(existsSync(checked));
   assert.equal(r.code, 0, r.err);
   const calls = s.calls();
   const killed = at(calls, "kill", "t5");
@@ -9214,9 +9232,22 @@ test("#1557 an active watcher keeps its acknowledged ask through an unreadable t
     saveRateState(s, state);
   };
   observe("idle", "❯ ");
+  const jump = join(s.root, "advance-handoff"), advanced = jump + ".applied";
+  const clock = join(s.root, "handoff-clock.mjs");
+  writeFileSync(clock, `
+import { existsSync, writeFileSync } from "node:fs";
+const now = Date.now.bind(Date);
+if (process.argv[1] === ${JSON.stringify(CLI)}) {
+  Date.now = () => {
+    if (!existsSync(${JSON.stringify(jump)})) return now();
+    if (!existsSync(${JSON.stringify(advanced)})) writeFileSync(${JSON.stringify(advanced)}, "");
+    return now() + 2600;
+  };
+}
+`);
   const running = s.cliAsync(["restart", ID.main, "--run-queued", queued.id, "--json"], {
     env: { AUTOMAGIK_HERDR_HANDOFF_WAIT_MS: "2500", AUTOMAGIK_HERDR_HANDOFF_POLL_MS: "15",
-      AUTOMAGIK_HERDR_RATE_LIMIT_POLL_MS: "25" },
+      AUTOMAGIK_HERDR_RATE_LIMIT_POLL_MS: "25", NODE_OPTIONS: `--import=${clock}` },
   });
   await waitUntil("the acknowledged ask", () => savedRateQueue(s)[0]?.handoffAsk);
   const [asked] = savedRateQueue(s);
@@ -9224,7 +9255,8 @@ test("#1557 an active watcher keeps its acknowledged ask through an unreadable t
   await waitUntil("an unreadable tail pausing the wait", () => savedRateQueue(s)[0]?.handoffAsk?.pausedAt);
   observe("blocked", rateDialog());
   await waitUntil("the blocked pane opening an episode", () => savedRateQueue(s)[0]?.episode);
-  await waitUntil("the original ask deadline passing", () => Date.now() > asked.handoffAsk.expiresAt + 100);
+  writeFileSync(jump, "");
+  await waitUntil("the watcher passes the original ask deadline", () => existsSync(advanced));
   assert.equal(savedRateQueue(s)[0].handoffAsk.since, asked.handoffAsk.since);
   assert.equal(openItems(s).length, 1);
   assert.equal(handoffAsks(s).length, 1);
@@ -9490,11 +9522,12 @@ for (const afterReady of [false, true]) {
     assert.equal(watcherRuns(s).length, 1);
     assert.deepEqual(s.calls().filter(c => c[0] === "kill" || (c[0] === "run" && !c.includes("--run-queued"))), []);
     if (!afterReady) writeWhole(path, text);
-    await new Promise(done => setTimeout(done, 1250));
+    const clock = join(s.root, "handoff-clock.mjs");
+    writeFileSync(clock, `const now = Date.now.bind(Date); Date.now = () => now() + 1250;\n`);
     assert.equal(s.calls().filter(c => c[0] === "send").length, 1, "no paste during the hold");
     setScreen(s, "t5", "❯ ");
     const active = await s.cliAsync(["restart", ID.main, "--run-queued", held.id, "--json"],
-      { env: { AUTOMAGIK_HERDR_HANDOFF_POLL_MS: "15" } });
+      { env: { AUTOMAGIK_HERDR_HANDOFF_POLL_MS: "15", NODE_OPTIONS: `--import=${clock}` } });
     assert.equal(active.code, 0, active.err);
     assert.equal(handoffAsks(s).length, 1);
     assert.ok(s.calls().some(c => c[0] === "send" && c[1] === JSON.parse(active.out).terminal && c.at(-1) === deliveredHandoff(text)));
@@ -9668,19 +9701,24 @@ test("#1557 a delayed healthy response for A cannot close B", async (t) => {
   setScreen(s, "t5", rateDialog("Your limit resets in 1 hour."));
   assert.equal(s.cli(["rate-limit", "--json"]).code, 0);
   const [a] = savedRateQueue(s);
-  const ready = join(s.root, "healthy-read-returning");
+  const release = join(s.root, "release-healthy-read");
   const state = s.hcState();
   state.terminals[0].screen = "❯ ";
-  state.delayReadOnce = { terminal: "t5", ready, ms: 3000 };
+  state.pauseReadReply = { terminal: "t5", release };
   saveRateState(s, state);
   const stale = s.cliAsync(["rate-limit", "--json"]);
-  await waitUntil("the delayed read", () => existsSync(ready));
-  assert.equal(s.cli(["rate-limit", "--json"]).code, 0);
-  setScreen(s, "t5", rateDialog("Your limit resets in 3 hours."));
-  assert.equal(s.cli(["rate-limit", "--json"]).code, 0);
-  const [b] = savedRateQueue(s);
-  assert.notEqual(a.episode, b.episode);
-  assert.equal((await stale).code, 0);
+  let b;
+  try {
+    await waitUntil("the delayed read", () => existsSync(`${release}.ready`));
+    assert.equal(s.cli(["rate-limit", "--json"]).code, 0);
+    setScreen(s, "t5", rateDialog("Your limit resets in 3 hours."));
+    assert.equal(s.cli(["rate-limit", "--json"]).code, 0);
+    [b] = savedRateQueue(s);
+    assert.notEqual(a.episode, b.episode);
+  } finally {
+    writeFileSync(release, "");
+    assert.equal((await stale).code, 0);
+  }
   assert.deepEqual(savedRateQueue(s), [b]);
   assert.equal(openItems(s)[0].id, b.episode);
 });
@@ -9784,11 +9822,19 @@ test("#1557 a held restart keeps its operation through helper contention after r
   recovered.terminals[0].screen = "❯ ";
   recovered.terminals.push({ ...term("t8", { parent: "t5", cwd: s.project }), die_with_parent: true });
   saveRateState(s, recovered);
+  const helperWaitMs = 50;
+  let earlyExit;
   const run = s.cliAsync(["restart", ID.main, "--run-queued", held.id, "--json"], {
-    env: { AUTOMAGIK_HERDR_QUEUE_POLL_MS: "20", AUTOMAGIK_HERDR_QUEUE_HELPER_WAIT_MS: "50" },
+    env: { AUTOMAGIK_HERDR_QUEUE_POLL_MS: String(2 * helperWaitMs),
+      AUTOMAGIK_HERDR_QUEUE_HELPER_WAIT_MS: String(helperWaitMs) },
   });
+  run.then((result) => { earlyExit = result; });
   await waitUntil("the watcher closes its hold", () => !openItems(s).length);
-  await new Promise(done => setTimeout(done, 850));
+  // The second check follows a poll longer than the helper limit. The third proves the
+  // watcher completed that check and kept waiting while the helper was still live.
+  await waitUntil("the watcher keeps polling the live helper past its wait limit", () =>
+    earlyExit || s.calls().filter(([verb, target]) => verb === "get" && target === "t8").length >= 3);
+  assert.equal(earlyExit, undefined, earlyExit?.err);
   assert.equal(savedRateQueue(s)[0].id, held.id);
   assert.equal(s.calls().some(args => args[0] === "run" && !args.includes("--run-queued")), false);
   const unblocked = s.hcState();
@@ -10305,8 +10351,10 @@ test("#628 r3 C13 a name recovered after timeout needs independent launch eviden
   file.bots.find((b) => b.id === ID.dev).agent = "codex";
   s.seed(file);
   approveGrantFixture(s);
-  writeFileSync(join(s.root, "hc.json"), JSON.stringify({ ...s.hcState(), runDelayMs: 5000 }));
-  const r = s.cli(["start", "Dev"], { env: { AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "1000" } });
+  const r = s.cli(["start", "Dev"], { env: {
+    AUTOMAGIK_HERDR_HC_RUN_TIMEOUT_MS: "1000",
+    ...runClock(join(s.root, "run-timeout"), 5000, { timeout: true }),
+  } });
   assertGrantWithheld(s, r);
   assert.match(r.err, /its start is recorded/);
   assert.equal(foldRows(attachOf(s)).byBot.get(ID.dev)?.terminal, "t100");

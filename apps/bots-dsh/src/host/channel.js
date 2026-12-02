@@ -99,6 +99,17 @@ export function install(rt) {
   installBtw(rt)
   installSide(rt)
   const { ctx, state } = rt
+  const browserSend = new AsyncLocalStorage()
+  ctx.on('connection/request', async (req, res, next) => {
+    if (req.method !== 'POST' || req.url?.split('?')[0] !== ROUTE) return next()
+    const connection = ctx.connection
+    const peer = rt.humanSecretAdmission?.browserPeer(connection, req)
+    if (peer === undefined) return next()
+    let open = true
+    const current = () => open && !peer.signal.aborted && !res.destroyed
+      && rt.humanSecretAdmission?.browserPeer(ctx.connection, req) === peer
+    try { return await browserSend.run(current, next) } finally { open = false }
+  })
   installRoles(rt)
   ctx.on('session/event', (session, event) => {
     const sessionId = session?.id
@@ -134,11 +145,12 @@ export function install(rt) {
     const { reviewTrack, ...view } = publicBot(bot)
     return ok({ ...view, effectiveSwitches: rt.effectiveBotSwitches(bot) })
   }
-  const fail = (message, code = 'bot/error', reason) => ({
+  const fail = (message, code = 'bot/error', reason, endpoint) => ({
     ok: false,
     error: { code, message, details: {},
       ...(isGuardGroupRefusal({ code, reason })
-        || (code === 'bot/refused' && ['needs-new-conversation', 'reply-running', ROLES_OFF_REASON].includes(reason))
+        || (code === 'bot/refused' && (['needs-new-conversation', 'reply-running', ROLES_OFF_REASON].includes(reason)
+          || endpoint === 'vault-login' && reason === 'code'))
         ? { reason } : {}) },
   })
   // Keep native holds and releases for one Bot in order across all browser controls.
@@ -385,7 +397,7 @@ export function install(rt) {
     try { acp = ctx.get?.('acpAgents') } catch { acp = undefined }
     return nativeWorkersView(rt, acp)
   }
-  const live = (roles, roleRuntime) => ({
+  const live = (roles, roleRuntime, vaultInstalled) => ({
     activity: rt.activityView(),
     roomActivity: rt.roomActivityView?.() ?? {},
     // The web self-update holds new work (update-hold.js): the composer says so.
@@ -396,8 +408,9 @@ export function install(rt) {
     learning: rt.learningView(),
     learningSettled: rt.learningSettledView(),
     connectors: rt.connectorsView(),
-    secretSources: rt.secretSourcesView(),
+    secretSources: { ...rt.secretSourcesView(), store: rt.secretStoreView?.() },
     secretSourcesPresent: rt.secretSourcesPresent(),
+    vaultInstalled,
     capabilityStatuses: rt.capabilityStatusesView(),
     ...rt.extended.live(),
     // Per Bot whose model menu a plugin owns, that menu (host-models.js); absent otherwise.
@@ -739,8 +752,8 @@ export function install(rt) {
   const liveRun = randomUUID()
   let liveSeq = 0
   let liveCache = null
-  const liveAnswer = (roles, roleRuntime) => {
-    const value = { ...live(roles, roleRuntime), ...positionView() }
+  const liveAnswer = (roles, roleRuntime, vaultInstalled) => {
+    const value = { ...live(roles, roleRuntime, vaultInstalled), ...positionView() }
     const json = JSON.stringify(value)
     if (liveCache?.json === json) return liveCache
     return liveCache = { key: `${liveRun}:${++liveSeq}`, value, json }
@@ -760,7 +773,7 @@ export function install(rt) {
     'cli-login-noticed', 'cli-login-switch', 'cli-login-signout', 'cli-login-reset',
     'cli-login-reserve', 'cli-login-release',
   ])
-  const VAULT_LOCAL = new Set(['vault-unlock', 'vault-token-set', 'vault-token-clear'])
+  const VAULT_LOCAL = new Set(['vault-unlock', 'vault-token-set', 'vault-token-clear', 'vault-login', 'vault-signout'])
   const VAULT = new Set(['vault-status', 'vault-lock', 'vault-items', 'vault-fields', ...VAULT_LOCAL])
   // The endpoints whose text reaches a Bot or a model: one that carries a Claude sign-in state
   // acp-dsh showed is refused before anything is queued (cli-login.js, loginTextMatches).
@@ -1057,7 +1070,14 @@ export function install(rt) {
           await rt.refreshInstallation?.()
           const roles = await rt.roleRecordsView()
           await rt.prepareLearning()
-          const answer = liveAnswer(roles, await rt.roleRuntime.publicView())
+          let vaultInstalled = rt.secretSourcesPresent()
+          if (!vaultInstalled) {
+            try {
+              const bundles = await ctx.get?.('pluginManager')?.listBundles?.()
+              vaultInstalled = bundles?.some(bundle => bundle.name === '@automagik/vault-dsh' && bundle.installed === true) === true
+            } catch {}
+          }
+          const answer = liveAnswer(roles, await rt.roleRuntime.publicView(), vaultInstalled)
           const newBlocks = nativeToolsNewMap()
           if (body.since === state.revision && (body.models === undefined || body.models === modelsKey(newBlocks))) {
             if (body.live === answer.key) return ok({ revision: state.revision, unchanged: true, liveKey: answer.key })
@@ -1464,15 +1484,13 @@ export function install(rt) {
           }
           return ok(true)
         case 'secret-set':
-        case 'secret-allow':
         case 'secret-cancel':
         case 'secret-update':
         case 'secret-delete':
         case 'secret-source-set':
         case 'secret-source-clear':
-        case 'secret-source-detail':
           await rt.load()
-          return ok(await rt.secretEndpoint(endpoint, body))
+          return ok(await rt.settingsSecretEndpoint(endpoint, body))
         case 'connector-connect':
         case 'connector-disconnect':
         case 'connector-retry':
@@ -1578,6 +1596,7 @@ export function install(rt) {
           const images = ids.map(id => staged.get(id))
           if (images.some(entry => entry === undefined)) return fail('A photo did not arrive. Send it again.', 'bot/stale')
           await rt.load()
+          const admitted = browserSend.getStore()
           await rt.sendUser({
             sessionId: body.sessionId,
             voicePane: body.voicePane,
@@ -1585,7 +1604,7 @@ export function install(rt) {
               ...(text === '' ? [] : [{ type: 'text', text }]),
               ...images.map(({ mediaType, data }) => ({ type: 'image', mediaType, data })),
             ],
-          })
+          }, admitted === undefined ? undefined : () => !signal?.aborted && admitted())
           for (const id of ids) staged.delete(id)
           return ok(true)
         }
@@ -1893,7 +1912,7 @@ export function install(rt) {
       // or `memory/` code (memory writes `memory/*`). Any other error may be a
       // provider's, carrying its request or endpoint text, or a file system's, carrying
       // a path: neither the log nor the reply says its message, only its kind.
-      if (code !== 'bot/internal' && exposition(error) !== undefined) return fail(error.message, code, error.reason)
+      if (code !== 'bot/internal' && exposition(error) !== undefined) return fail(error.message, code, error.reason, endpoint)
       if (VAULT.has(endpoint)) return fail('The vault did not answer.', 'bot/internal')
       const kind = errorKind(error)
       rt.noteFailure({ source: 'api', text: `${endpoint}: ${kind}`, code: kind, stack: error?.stack })
@@ -1987,7 +2006,7 @@ export function install(rt) {
     return true
   }
 
-  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, trustedImAuthor }) {
+  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, trustedImAuthor }, humanCurrent) {
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref)
     const sessionId = rt.botOf(ref) ? rt.chatOf(ref)
@@ -2001,7 +2020,12 @@ export function install(rt) {
       if (imAuthors.size > 1000) imAuthors.delete(imAuthors.keys().next().value)
     }
     try {
-      await ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content }, AbortSignal.timeout(30_000))
+      const signal = AbortSignal.timeout(30_000)
+      const send = () => ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content }, signal)
+      const admission = rt.humanSecretAdmission
+      if (admission === undefined || humanCurrent === undefined) await send()
+      else await admission.dispatch({ id: sessionId, requestId, content,
+        current: () => !signal.aborted && humanCurrent() }, send)
     } catch (error) {
       imAuthors.delete(requestId)
       throw error
@@ -2071,7 +2095,8 @@ export function install(rt) {
       const desktopWindow = proof !== false
       const ticket = endpoint === 'grant-approval' ? mint(request, body?.payload) : undefined
       const dispatch = () => {
-        if (VAULT_LOCAL.has(endpoint)) {
+        const confirmingVaultSource = endpoint === 'secret-source-set' && body?.payload?.confirm === true
+        if (VAULT_LOCAL.has(endpoint) || confirmingVaultSource) {
           // DSH rebuilds the request on an internal URL (http://dsh.internal), so the page's own
           // origin is read from what the browser sent: Origin, else Host. Neither means refuse.
           let page
@@ -2083,20 +2108,18 @@ export function install(rt) {
           // RFC 0034 Q10: Pocket and remote may approve but never unlock, so HTTPS from another host is
           // refused too; only the desktop's own window or a page on this computer unlocks.
           // The server gate rewrites its upstream Origin and Host to loopback.
-          if (request.headers.has('x-automagik-principal')
+          if (request.headers.has('x-automagik-principal') || (confirmingVaultSource && !desktopWindow)
             || (!desktopWindow && (page === undefined || !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(page.hostname)))) {
             return fail('Unlock the vault in Settings on this computer.', 'bot/refused')
           }
           // Clear must reach the adapter to end the activation even when deletion is unavailable.
-          if (endpoint !== 'vault-token-clear' && body?.payload?.provider === 'bitwarden-secrets'
+          if (endpoint !== 'vault-token-clear' && endpoint !== 'vault-signout' && body?.payload?.provider === 'bitwarden-secrets'
             && process.env.AUTOMAGIK_GATE_CLOUD_WORKSPACE?.trim()) {
             return fail('Bitwarden Secrets Manager is unavailable in Automagik Cloud.', 'bot/refused')
           }
         }
         return handle(endpoint, body?.payload, request.signal, proof, ticket, viewer)
       }
-      // Read before the dispatch, as #1845 does: the dispatch can settle the request it names.
-      const keyringDetail = endpoint === 'secret-source-detail' && rt.secretServiceDetail?.(body?.payload?.requestId)
       const leave = enterRequestOwnership(endpoint, body?.payload)
       let result
       try {
@@ -2106,9 +2129,10 @@ export function install(rt) {
         desk.voidTicket(ticket)
         revokeWindowProof(proof)
       }
-      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || VOICE_ACTIONS.has(endpoint) || keyringDetail
+      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || VOICE_ACTIONS.has(endpoint)
+        || endpoint === 'secret-source-set' && body?.payload?.confirm === true
         || ['automations-entry', 'accounts-codex'].includes(endpoint)
-        || endpoint === 'secret-source-detail'
+        || ['secret-source-detail', 'secret-import', 'secret-import-update', 'secret-import-remove'].includes(endpoint)
         || ['accounts-claude', 'accounts-claude-use', 'accounts-claude-add', 'accounts-claude-remove'].includes(endpoint)
         || ['role-settings', 'role-settings-set'].includes(endpoint)
         || ['agent-access', 'agent-token-create', 'agent-token-revoke'].includes(body?.endpoint)

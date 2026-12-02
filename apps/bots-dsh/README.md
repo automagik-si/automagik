@@ -498,6 +498,23 @@ that looks like a path is resolved from the command's working folder, and a word
 another Bot's own folder is refused. A path a command builds, a variable or glob it expands, a
 folder it changes into, or a file a script opens is still not seen.
 
+A Bot that cannot open an attached file with a tool receives the text of files delivered to its
+Session. The fallback shows up to 50,000 UTF-16 units per file and 100,000 per request, newest
+first. Repeated attachments count separately. The fallback text is redacted and stays out of
+DSH Session history. The file reference stays in history and supplies the initial token estimate.
+DSH can include the text again on each model step until compaction removes the row. A newer
+file can change the allocation and the cached prompt prefix. ACP keeps its ordinary workspace
+copies and can add the text beside a copy or a retained handle on a switch or renewal. A file
+beside a skill can get inline text even when the projected row cannot be restored as a workspace
+copy. A PTC step whose read tool is nested, an ACP terminal that can open a copy, or a retained
+copy from an earlier turn can still make the text available twice. Unverified readers and
+large files on the DSH reader path also get the fallback. When the extraction deadline expires,
+the remaining filenames share a retry notice. Recovery of an interrupted turn from durable
+rows uses the stored file references. Detection inspects
+a bounded prefix and can miss later binary data. A capped read can end before the store's final
+integrity check. For detected non-text files the Bot gets the type and name. PDF and Office
+text extraction is deferred.
+
 A Bot with shell access can read what the operating-system user can read; the folder fence covers file tools, and shell commands get only a best-effort check. The per-Bot shell
 capability that can take the shell away from a Bot that must stay fenced is
 [#1471](https://github.com/automagik-si/automagik/issues/1471).
@@ -724,32 +741,20 @@ dsh Web has no browser panel or `read_browser`. Its Bots use the browser above.
 
 ## Secrets
 
-When a Bot needs an API key, token or password, it calls `request_secret`, and a secret card shows in its own chat. The Bot never sees the value.
+When a Bot needs a saved key, send its exact key name in that conversation. The name is case-sensitive. To save a new key, use the card the Bot opens in its own chat. The field hides what you type and requires at least four characters. Saving a new key in the card lets that Bot use it in the conversation.
 
-- **Fill in**: the field hides what you type, is not part of a form and is not autofilled. Choose "All Bots" or "Only this Bot" and select Save. A value must have at least 4 characters (a 4-digit PIN works). A value of 8 characters or more is hidden wherever it appears; a shorter one only where no letter or digit touches it, so ordinary words stay intact.
-- **Allow**: if the secret is already saved but this Bot is not allowed to use it, the card only asks whether to allow it. You can also replace the value there.
-- **Use**: the value goes into the Bot's shell environment as `DSH_SECRET_<NAME>` (`$DSH_SECRET_NAME` in bash, `$env:DSH_SECRET_NAME` in PowerShell). `list_secrets` lists the names a Bot can use. An MCP capability can also take `$DSH_SECRET_<NAME>` in its env, its headers and its URL (path or query); in the URL the value is URL-encoded. Use headers when the server accepts them.
+- **Use**: the Bot calls `use_secret` with the exact name you sent. A shell command refers to the value as `$DSH_SECRET_NAME` in bash or `$env:DSH_SECRET_NAME` in PowerShell. An MCP capability can also take `$DSH_SECRET_<NAME>` in its env, headers or URL. In the URL the value is URL-encoded. Use headers when the server accepts them.
 - **Masking**: before a tool result is saved and before each request goes to the model, every copy of a secret value that the redactor recognizes is replaced with `[secret:<NAME>]`.
-- **Manage**: Settings → Secrets lists every secret by name, purpose, the Bot that asked and the last use. You can change who may use it, replace the value, delete it or add one. Deleting a Bot removes it from every secret.
-- **Storage**: `<DSH_HOME>/bot/secrets.json`, file mode 600, written atomically. Values are never in `state.json` or logs.
+- **Manage**: Settings → Secrets lists every secret by name, purpose, the Bot that asked and the last use. You can edit its purpose, replace its value, delete it or add another key.
+- **Storage**: typed keys and Bitwarden copies use `<DSH_HOME>/bot/secret-store.json`, encrypted and written atomically. The team key is in the system keychain when available. Otherwise Settings warns that the team folder also holds a private `secret-store-key` file, which is weaker. The old `secrets.json` is removed after the encrypted migration is verified. Settings names unresolved entries so you can save or delete them again. Older app versions cannot read the encrypted secrets.
 
-HashiCorp Vault uses a supported Vault CLI to browse KV v1 and v2 mounts. In local Settings › Secrets › Vault, connect with the server address, token and optional namespace. Enter them again after restarting. The mapping binds to the address and namespace through a hash, and replacement cancels pending approvals and grants. Reads assume a direct Vault server or a non-caching Vault Proxy that forwards the supplied token. Caching cannot be detected. The CLI uses OS TLS trust with no forward proxy, custom CA or redirect support. Before rolling back to a Bot team version that predates this provider, remove the HashiCorp Vault mappings.
+In the desktop window, unlock Bitwarden under **Vault**, then use **Import from Bitwarden** to select individual item fields. **Update** requires a fresh Bitwarden sync. It refreshes the source's copies and withdraws items or fields confirmed missing. A locked or offline vault leaves the copies as they were. **Remove** withdraws all copies from that source even if Bitwarden is locked. An imported value can only be changed at its source, then refreshed with **Update**.
 
-On a local Linux desktop, select **Secret Service (GNOME Keyring)** in Settings › Secrets › Vault.
-**Unlock** opens Automagik’s access without asking for a password. Unlock the actual keyring in
-GNOME when needed. Search the picker and select an item from an unlocked collection. Settings
-and the approval card show the item and collection labels for your selection. The mapping stores
-the item reference, which can include the collection name as part of the object path. Remove
-Secret Service mappings before rolling back to a Bot team version that predates this provider.
-Auto asks before recognized Secret Service reads, monitors and captures.
+A copied team gets a new encryption key when imported through the app. A manual folder copy can share the source team's key. If the system keychain locks while the app runs, saved secrets can keep working until the next key acquisition, including after restart or when Vault reconnects. The Bot team's shell bridge works with DSH native, Claude Code and Codex when they use the DSH shell. Antigravity has no bridge for these secrets.
 
-Remove Proton Pass mappings before rolling back to a Bot team version that predates this provider.
+Mappings saved with 1Password, HashiCorp Vault, Secret Service (GNOME Keyring), Proton Pass, macOS Keychain or Windows Credential Manager in an earlier version stay listed in Settings › Secrets as unavailable, keep their names reserved, and can be deleted there. A Bot that asks for one is told its password manager is off. Auto still asks before recognized password-manager and credential-store commands: Secret Service reads, monitors and captures, macOS `security` reads, Windows PowerShell credential API calls or opaque invocations, vaultcmd and cmdkey listings or writes, and Vault, Proton Pass and 1Password CLI reads. Auto omits recognized credential command details from its diagnostics, audit and subsequent judge requests. A tool-call event emitted by an agent can still contain text the agent supplied.
 
-macOS Keychain uses `/usr/bin/security` for generic passwords in the login keychain. Unlock the plugin gate in local Settings › Secrets › Vault and find a single item by its exact service and account. macOS may ask on this Mac. Choose **Allow**, not **Always Allow**. The provider is unavailable on Linux, Windows and Automagik Cloud. Locking the gate invalidates its pending approvals and grants.
-
-Windows Credential Manager opens a local Settings gate and finds one generic credential by its exact target. The user's private card shows the saved target. Settings can show its user name during Find. A lock invalidates pending approvals and grants for this provider. Auto asks before recognized credential commands, including Windows PowerShell credential API calls or opaque invocations, vaultcmd and cmdkey listings or writes. Auto omits recognized credential command details from its diagnostics, audit and subsequent judge requests. A tool-call event emitted by an agent can still contain text the agent supplied. Same-user shell code can access the Windows credential store outside Automagik's gate, and Windows credential-access auditing can record the target name.
-
-Vault mappings live in a separate `vault-sources.json` in the team home, written atomically with file mode 600. Mapped names stay reserved even when the vault plugin is off. When the vault is unlocked, a Bot in scope can ask for approval in its own chat. Each approval covers one attempt at the exact command, in the shell and folder shown on the card. Vault values cannot reach a shell in this version. If a name appears in both files, remove one definition in Settings → Secrets to resolve the conflict. You can remove a mapping there with the vault plugin off. If the mapping file cannot be read, secret use stops until the file is fixed.
+Vault mappings live in a separate `vault-sources.json` in the team home, written atomically with file mode 600. Mapped names stay reserved even when the vault plugin is off. When Vault and the manager are available, a Bot can use a mapping whose exact name you sent in the conversation. The manager supplies the value to that command only. If a name appears in both files, remove one definition in Settings → Secrets to resolve the conflict. You can remove a mapping there with the vault plugin off. If the mapping file cannot be read, secret use stops until the file is fixed.
 
 Limits:
 
@@ -761,13 +766,13 @@ Limits:
 
 ### A capability for one Session
 
-Another plugin can mount one MCP capability from Settings → Capabilities into one plain Session it owns, such as a thread it keeps for one person, and only there. A secret that capability uses is then scoped to that one Session. The mount goes through the same path as a Bot's. It takes only a capability the person last saved in Settings → Capabilities: one a Bot made or changed is refused, and a live mount whose capability a Bot changes stops until the person saves it there again.
+Another plugin can mount one MCP capability from Settings → Capabilities into one plain Session it owns, such as a thread it keeps for one person, and only there. The mount goes through the same path as a Bot's. It takes only a capability the person last saved in Settings → Capabilities: one a Bot made or changed is refused, and a live mount whose capability a Bot changes stops until the person saves it there again.
 
 - **`rt.mountCapability(sessionId, name, grant)`** resolves to `{ sessionId, name, state, error?, toolPrefix }`. `grant` is `{ secrets: [NAME, …] }`: exactly the secrets the capability uses as `$DSH_SECRET_<NAME>` (its args, env, URL or headers), or none. `state` is `ready`, `connecting` (still connecting after 15 seconds; it goes on in the background), `needs-approval` (a stdio server not yet approved) or `error` (with `error`, secrets masked). Every tool of the mount is named `mcp__<name>__…` (`toolPrefix`) and is registered in that Session's Agent scope only, so no other Session lists or runs it; a plugin that restricts the Session's tools adds these names to what it allows. Calling it again with the same arguments changes nothing.
-- **The secret**: save it for no Bot (Settings → Secrets, Chosen Bots with none picked). The first mount scopes it to its Session and saves that scope in `secrets.json` (`session`, beside an empty Bot list). From then on it never resolves for a Bot (shell, Bot capabilities, the capability check) or for another Session; it is never offered to a Bot: not in `list_secrets` or a shell's declared variables, a Bot that names it in `request_secret` is told it cannot have it, no card can allow or fill it, a capability a Bot saves cannot use it (a Bot's save may use only keys saved for that Bot), and Add in Settings cannot give it to Bots. A new value keeps the scope. Choosing Bots for it under Who may use it ends the scope. Its value is masked as `[secret:<NAME>]` in every tool result and model request, as any secret's is.
-- **Refused** (an error with code `bot/refused` and a message for the person): a Session that belongs to a Bot (its own chat, a group, a task or run, an earlier part, or a subagent of one); a name that is no capability or not an MCP server; a capability last saved by a Bot; a grant that leaves out a secret the capability uses, or names one it does not use; a secret that is missing, held, usable by any Bot, or scoped to another Session; a Session DSH cannot resolve; and, on a dsh that only reads the team, a secret not yet scoped to this Session.
-- **Lifetime**: a mount lives in memory until `rt.unmountCapability`, until the Session closes (DSH disposes it), until its capability is deleted, or until dsh restarts; a restart restores none. While it lives, each new Agent of the Session (a clear, a compaction) gets it before its first step. Mount again whenever you prepare the Session. The secret's scope is saved apart, so after a restart or a close it still belongs to that Session alone. A version of this plugin from before this change that rewrites `secrets.json` drops that scope: the key then reads as no Bot's, and after the next upgrade the first Session that mounts it takes it.
-- **`rt.unmountCapability(sessionId, name)`** ends the mount (its tools leave the Session; a stdio server stops) and the saved scope of the secrets the capability uses, with or without a live mount; for a capability that is gone, each secret still scoped to that Session that no saved capability and no live mount there still use. It resolves to `true` when a mount or a scope ended, `false` when there was nothing.
+- **The secret**: with Vault on, the person-saved capability resolves exactly the keys named in its grant inside the mounted Session. A saved `scope` or `session` field stays in the file and has no effect on access. A mount grants no Bot shell access. The value is masked as `[secret:<NAME>]` in tool results and model requests.
+- **Refused** (an error with code `bot/refused` and a message for the person): a Session that belongs to a Bot (its own chat, a group, a task or run, an earlier part, or a subagent of one); a name that is no capability or not an MCP server; a capability last saved by a Bot; a grant that leaves out a secret the capability uses, or names one it does not use; a secret that is missing, held or owned by a feature; a Session DSH cannot resolve; or Vault is off or absent.
+- **Lifetime**: a mount lives in memory until `rt.unmountCapability`, until the Session closes (DSH disposes it), until its capability is deleted, or until dsh restarts; a restart restores none. While it lives, each new Agent of the Session (a clear, a compaction) gets it before its first step. Mount again whenever you prepare the Session.
+- **`rt.unmountCapability(sessionId, name)`** ends the live mount and its grant. Its tools leave the Session and a stdio server stops. It resolves to `true` when a mount ended and `false` when there was no live mount.
 
 ## Data and backups
 
@@ -798,7 +803,10 @@ Files in `ui/`:
 | `browser-downloads/` | A folder per Bot that its browser may also upload from |
 | `update.json` | Left by an update that reinstalled the plugin, for the start that follows it |
 | `workspace` | The team workspace: the working folder of every Bot without one of its own (`config.workspace` changes it) |
-| `secrets.json` | Saved secrets. Treat backups of it like passwords. |
+| `secret-store.json` | Encrypted typed secrets and imported copies. |
+| `secret-store-key` | Team encryption key when the system keychain is unavailable. Keep it private. |
+| `secret-store-pending.json` | Pending restrictions and store generation information. |
+| `secrets.json` | Legacy secrets and any unresolved migration entries. Treat old backups like passwords. |
 | `omni.json` | The Omni this UI is linked to (kept by the channels plugin): its URL and the key pairing minted (0600). Treat backups of it like passwords. |
 | `logs/diagnostics.jsonl` | Recent errors and warnings, with keys, tokens, saved secrets and the home folder removed. It moves to `diagnostics.jsonl.1` past 1 MB. Safe to delete. |
 

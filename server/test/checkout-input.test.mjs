@@ -35,7 +35,7 @@ function fixture() {
 
 test('verifies all four identities and returns exactly the four profile packages', () => {
   const f = fixture(), got = verifyCheckoutDirectory(f.dir, f.options)
-  assert.deepEqual(Object.keys(got.plugins).sort(), ['@automagik/acp-dsh', '@automagik/bots-dsh', '@automagik/multiuser-dsh', '@automagik/welcome-dsh'])
+  assert.deepEqual(Object.keys(got.plugins).sort(), ['@automagik/acp-dsh', '@automagik/bots-dsh', '@automagik/multiuser-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh', '@automagik/welcome-dsh'])
   assert.equal(got.plugins['@automagik/bots-dsh'].sha256, sha256(f.assets.get(checkoutFile('@automagik/bots-dsh', '1.2.3'))))
 })
 
@@ -140,7 +140,7 @@ test('checkout build carries all independently supplied bindings; release ignore
   const reader = await import(pathToFileURL(join(server, 'checkout-input.mjs')))
   const out = join(root, 'vendor')
   const loaded = reader.readCheckoutPlugins({ ...f.options, out })
-  assert.deepEqual(Object.keys(loaded.plugins).sort(), ['@automagik/acp-dsh', '@automagik/bots-dsh', '@automagik/multiuser-dsh', '@automagik/welcome-dsh'])
+  assert.deepEqual(Object.keys(loaded.plugins).sort(), ['@automagik/acp-dsh', '@automagik/bots-dsh', '@automagik/multiuser-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh', '@automagik/welcome-dsh'])
   assert.equal(existsSync(join(out, checkoutFile('@automagik/locale-pt-br-dsh', f.options.version))), false)
   rmSync(log)
   assert.notEqual(run([...args, '--image-version', f.options.version]).status, 0)

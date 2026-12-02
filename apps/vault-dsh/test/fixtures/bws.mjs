@@ -64,3 +64,18 @@ export function memoryKeychain() {
   }
   return keychain
 }
+
+export function fakeProvider() {
+  const calls = []
+  let state = 'locked'
+  const adapter = {
+    managed: false, connection: undefined, calls,
+    async status() { return { state } },
+    async unlock({ connection }) { calls.push('unlock'); state = 'unlocked'; adapter.connection = connection; return { ok: true } },
+    async retire() { calls.push('retire'); state = 'locked'; adapter.connection = undefined; return true },
+    async prepareQuit() { state = 'locked'; adapter.connection = undefined; return { ok: true } },
+    async read() { return { ok: false, code: 'locked' } },
+    async listItems() { return { ok: false, code: 'locked' } },
+  }
+  return adapter
+}

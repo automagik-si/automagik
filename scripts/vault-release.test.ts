@@ -12,7 +12,7 @@ const root = resolve(import.meta.dir, '..');
 const vault = '@automagik/vault-dsh';
 const revision = 'a'.repeat(40);
 
-test('Vault ships an archive, appears in the desktop lane and is verified without becoming a server default', () => {
+test('Vault ships an archive, appears in the desktop lane and is installed OFF among the server defaults', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vault-release-'));
   try {
     const folder = CHECKOUT_PACKAGES[vault];
@@ -22,7 +22,12 @@ test('Vault ships an archive, appears in the desktop lane and is verified withou
     execFileSync(process.execPath, ['pm', 'pack', '--destination', dir], { cwd: join(root, folder), stdio: 'pipe' });
     const archive = readFileSync(join(dir, file));
     const packed = execFileSync('tar', ['-tzf', join(dir, file)], { encoding: 'utf8' });
-    expect(packed).toContain('package/src/bw/adapter.js');
+    expect(packed).toContain('package/icon.svg');
+    expect(packed).toContain('package/src/scratch.js');
+    expect(packed).toContain('package/src/run.js');
+    expect(packed).not.toContain('package/providers/');
+    expect(packed).not.toContain('package/src/bw/');
+    expect(packed).not.toContain('package/src/bws/');
     expect(packed).not.toContain('package/test/');
     expect(kindOf([folder + '/package.json'], () => true)).toBe('full');
     const names = Object.keys(CHECKOUT_PACKAGES);
@@ -43,8 +48,40 @@ test('Vault ships an archive, appears in the desktop lane and is verified withou
     const verified = verifyCheckoutDirectory(dir, options);
     expect(verified.assets.has(file)).toBe(true);
     expect(Object.keys(verified.plugins).sort()).toEqual([...DEFAULT_PACKAGES].sort());
-    expect(verified.plugins).not.toHaveProperty(vault);
+    expect(Object.keys(verified.plugins)).toHaveLength(7);
+    expect(verified.plugins).toHaveProperty(vault);
+    expect(JSON.parse(readFileSync(join(root, 'server/profile/package.json'), 'utf8')).dsh.profile.bundles).not.toContain(vault);
     writeFileSync(join(dir, file), Buffer.alloc(archive.length));
     expect(() => verifyCheckoutDirectory(dir, options)).toThrow();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the Bitwarden provider ships its own entry and sources, and no tests or scripts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vault-bitwarden-release-'));
+  try {
+    const name = '@automagik/vault-bitwarden-dsh';
+    const folder = CHECKOUT_PACKAGES[name];
+    const { version } = JSON.parse(readFileSync(join(root, folder, 'package.json'), 'utf8'));
+    execFileSync(process.execPath, ['pm', 'pack', '--destination', dir], { cwd: join(root, folder), stdio: 'pipe' });
+    const packed = execFileSync('tar', ['-tzf', join(dir, tarballOf(name, version))], { encoding: 'utf8' });
+    for (const file of ['package/index.js', 'package/icon.svg', 'package/src/adapter.js', 'package/src/provider.js']) expect(packed).toContain(file);
+    expect(packed).not.toContain('package/carrier.js');
+    expect(packed).not.toContain('package/test/');
+    expect(packed).not.toContain('package/scripts/');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the Secrets Manager provider ships its own entry and sources, and no tests or scripts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vault-bitwarden-secrets-release-'));
+  try {
+    const name = '@automagik/vault-bitwarden-secrets-dsh';
+    const folder = CHECKOUT_PACKAGES[name];
+    const { version } = JSON.parse(readFileSync(join(root, folder, 'package.json'), 'utf8'));
+    execFileSync(process.execPath, ['pm', 'pack', '--destination', dir], { cwd: join(root, folder), stdio: 'pipe' });
+    const packed = execFileSync('tar', ['-tzf', join(dir, tarballOf(name, version))], { encoding: 'utf8' });
+    for (const file of ['package/index.js', 'package/icon.svg', 'package/src/adapter.js', 'package/src/provider.js', 'package/src/run.js']) expect(packed).toContain(file);
+    expect(packed).not.toContain('package/carrier.js');
+    expect(packed).not.toContain('package/test/');
+    expect(packed).not.toContain('package/scripts/');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

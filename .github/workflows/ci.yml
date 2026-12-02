@@ -2003,7 +2003,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [acp-dsh, bots-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, welcome-dsh]
+        app: [acp-dsh, bots-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, vault-bitwarden-dsh, vault-bitwarden-secrets-dsh, welcome-dsh]
     defaults:
       run:
         working-directory: apps/${{ matrix.app }}
@@ -2033,6 +2033,11 @@ jobs:
           bun install --frozen-lockfile
           [ -d dev/harness/node_modules ] || bun run harness
 
+      - name: pnpm for the Bot team's provider cards test
+        # provider-plugin-cards-e2e.test.js installs packed plugins offline through dsh plugin.
+        if: matrix.app == 'bots-dsh'
+        run: npm install --global --no-fund --no-audit pnpm@10.34.6
+
       - name: ACP plugin dependencies for the role identity test
         # role-runtime.test.js drives acp-dsh's adapter with the Bot team's identity reader.
         if: matrix.app == 'bots-dsh'
@@ -2052,7 +2057,8 @@ jobs:
 
       - name: Omni's plugins at the pinned release
         # The welcome lists the tools Omni's channels and canvases register; its test reads
-        # them from Omni at the release apps/desktop/omni.json pins.
+        # them from Omni at the release apps/desktop/omni.json pins. Its release-lane test
+        # checks the Omni key it pins against Omni's own (plugin-lane/keys.json).
         if: matrix.app == 'welcome-dsh'
         run: |
           set -euo pipefail
@@ -2060,7 +2066,7 @@ jobs:
           commit=$(node -p "require('../desktop/omni.json').commit")
           git init -q "${dir}"
           git -C "${dir}" remote add origin https://github.com/automagik-si/omni
-          git -C "${dir}" sparse-checkout set --no-cone /apps/omni-channels-dsh/ /apps/omni-canvas-dsh/
+          git -C "${dir}" sparse-checkout set --no-cone /apps/omni-channels-dsh/ /apps/omni-canvas-dsh/ /plugin-lane/keys.json
           git -C "${dir}" fetch -q --depth 1 --filter=blob:none origin "${commit}"
           git -C "${dir}" checkout -q FETCH_HEAD
           echo "OMNI_CHECKOUT=${dir}" >> "$GITHUB_ENV"
@@ -2215,72 +2221,6 @@ jobs:
       - name: Two-user reservation test
         working-directory: apps/bots-dsh
         run: node --test test/reservation-two-users.test.js
-
-  vault-macos:
-    name: vault-dsh (native macOS Keychain)
-    runs-on: macos-15
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      VAULT_MACOS_NATIVE: '1'
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-
-      - name: Read Node version
-        id: node
-        run: echo "version=$(jq -r '.release' .github/node-versions.json)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: ${{ steps.node.outputs.version }}
-
-      - name: Record macOS image
-        run: |
-          sw_vers
-          printf 'ImageOS=%s\nImageVersion=%s\n' "$ImageOS" "$ImageVersion"
-
-      - name: Native Keychain checks
-        run: node apps/vault-dsh/test/native/macos-keychain.native.mjs
-
-  vault-windows:
-    name: vault-dsh (native Windows Credential Manager)
-    runs-on: windows-2025
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    env:
-      VAULT_WINDOWS_NATIVE: '1'
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-
-      - name: Read Node version
-        id: node
-        shell: pwsh
-        run: |
-          $version = (Get-Content .github/node-versions.json -Raw | ConvertFrom-Json).release
-          "version=$version" >> $env:GITHUB_OUTPUT
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: ${{ steps.node.outputs.version }}
-
-      - name: Record Windows image
-        shell: powershell
-        run: |
-          "ImageOS=$env:ImageOS"
-          "ImageVersion=$env:ImageVersion"
-          "WindowsBuild=$([System.Environment]::OSVersion.Version.Build)"
-          "PowerShellEdition=$($PSVersionTable.PSEdition)"
-          "PowerShellVersion=$($PSVersionTable.PSVersion)"
-          "PowerShell64Bit=$([System.Environment]::Is64BitProcess)"
-
-      - name: Native Windows Credential Manager checks
-        run: node apps/vault-dsh/test/native/windows-credential.native.mjs
 
   acp-image-read:
     name: acp-dsh (real Codex image reads) · required integration
@@ -2516,7 +2456,7 @@ jobs:
 
       - name: Test disposable macOS vault keychain
         working-directory: apps/vault-dsh
-        run: node --test test/keychain-macos-native.test.js
+        run: node --import ./test/fixtures/resolve-vault.mjs --test test/keychain-macos-native.test.js
 
   acp-macos:
     # #869: the Bot's isolated CLI homes against the real Claude Code and Codex on macOS, with a
@@ -2583,7 +2523,7 @@ jobs:
     name: CI result
     needs: [changes, nodes, repo, landing, brand-font, id, privacy, herdr, scheduler, am, am-linked-native, herdr-macos-doctor,
             runner-vm, pocket, pocket-link, pocket-link-required, meter, usagemeter, dsh-sandbox,
-            plugin, reservations-macos, vault-macos, vault-windows, acp-image-read, pets, desktop, acp-windows, vault-keychain-macos, acp-macos, boot]
+            plugin, reservations-macos, acp-image-read, pets, desktop, acp-windows, vault-keychain-macos, acp-macos, boot]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

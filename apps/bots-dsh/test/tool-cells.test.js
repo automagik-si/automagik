@@ -10,7 +10,7 @@ import { build } from 'esbuild'
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { ToolCell, TriggerCell, TurnProcessCell, callTree, stackReplies, CellEmpty, Bubbles, ChatRows } from './src/client/cells.js'",
+      "export { ToolCell, ToolActivityCell, registerToolActivity, TriggerCell, TurnProcessCell, callTree, stackReplies, CellEmpty, Bubbles, ChatRows } from './src/client/cells.js'",
       "export { toolCards } from './src/client/extend.js'",
       "export { QuestionDock, SettledQuestion } from './src/client/questions.js'",
       "export { SecretDock } from './src/client/secret-card.js'",
@@ -77,7 +77,7 @@ const page = {
   },
 }
 runInNewContext(outputFiles[0].text, page)
-const { ToolCell, TriggerCell, TurnProcessCell, callTree, stackReplies, CellEmpty, Bubbles, ChatRows, toolCards, QuestionDock, SettledQuestion, SecretDock, countCards, ViewMenuList, WidgetView, WidgetDock } = module.exports
+const { ToolCell, ToolActivityCell, registerToolActivity, TriggerCell, TurnProcessCell, callTree, stackReplies, CellEmpty, Bubbles, ChatRows, toolCards, QuestionDock, SettledQuestion, SecretDock, countCards, ViewMenuList, WidgetView, WidgetDock } = module.exports
 
 // Runs the effects collected since the last render; returns the cleanups.
 const mount = () => {
@@ -241,6 +241,58 @@ const show = (root, options) => {
   return out
 }
 const shown = (root, options) => text(show(root, options))
+
+test('both use_secret names match bash rows and live notes when they have a command', () => {
+  const command = 'printf "%s" "$DSH_SECRET_DEMO_TOKEN"'
+  const masked = '[secret:DEMO_TOKEN]'
+  const value = 'fixture-key-value'
+  const originalArgs = { name: 'DEMO_TOKEN', command }
+  const content = `${masked}\n${value}`
+
+  let definition
+  registerToolActivity({ uiConversation: { events: { register: spec => { definition = spec } } } })
+  const location = { turn: { turn: 1 } }
+  // Replay the same committed call and result events that build the transcript on reload.
+  const drawProjected = root => {
+    const { callId, name } = root
+    const args = JSON.parse(root.argsRaw ?? root.call.argsRaw)
+    const start = { location, event: { type: 'tool/call', seq: 2, data: { callId, name, arguments: args, turn: 1 } } }
+    let state = definition.start({}, start)
+    if (root.kind === 'tool-result') {
+      state = definition.update({ state }, { location, event: { type: 'tool/result', data: { message: { content: root.content } } } })
+    }
+    const node = definition.buildViewNode({ key: 'committed', id: callId, start, state })
+    const out = expand(ToolActivityCell({ ...props(root), node }))
+    effects = []
+    return out
+  }
+
+  const bashNotes = notes(call('bash', 'key-call', { args: originalArgs, running: true }))
+  assert.deepEqual(bashNotes[0].entry, { label: 'Running shell commands', state: 'working' })
+  for (const tool of ['use_secret', 'mcp__dsh__use_secret']) {
+    assert.deepEqual(notes(call(tool, 'key-call', { args: originalArgs, running: true })), bashNotes)
+    for (const running of [true, false]) {
+      const options = { args: originalArgs, content, running }
+      const keyed = call(tool, 'key-call', options)
+      const bash = call('bash', 'key-call', options)
+      for (const [out, expected] of [
+        [show(keyed), show(bash)],
+        [show(program([keyed], { running })), show(program([bash], { running }))],
+        [drawProjected(keyed), drawProjected(bash)],
+      ]) {
+        assert.equal(text(expected), 'Tool: bash')
+        assert.deepEqual(out, expected)
+        const rendered = JSON.stringify(out)
+        for (const hidden of ['$DSH_SECRET_DEMO_TOKEN', masked, value]) assert.ok(!rendered.includes(hidden))
+      }
+      for (const args of [{ name: 'DEMO_TOKEN' }, { name: 'DEMO_TOKEN', command: ' ' }]) {
+        const commandless = call(tool, 'commandless', { args, content, running })
+        assert.equal(shown(commandless), '')
+        assert.equal(text(drawProjected(commandless)), '')
+      }
+    }
+  }
+})
 
 // One finished call of every kind ToolCell draws, and what it shows.
 const BRANCHES = [

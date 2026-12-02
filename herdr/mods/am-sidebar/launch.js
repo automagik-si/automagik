@@ -70,6 +70,7 @@ export async function honoursTimeout() {
 }
 
 const shellWord = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${String(w).replace(/'/g, "'\\''")}'`);
+export const terminalCommand = (args) => `am ${args.map(shellWord).join(" ")}`;
 
 /**
  * runCli for `start` or `restart` with --machine (`what`), or this computer's `restart --tree`
@@ -86,7 +87,7 @@ export async function machineCli(args, what) {
   const at = args.indexOf("--machine");
   const machine = at >= 0 ? args[at + 1] : "this computer";
   const onMachine = at >= 0 ? ` --machine ${shellWord(machine)}` : "";
-  const command = `am ${args.map(shellWord).join(" ")}`;
+  const command = terminalCommand(args);
   const long = await honoursTimeout();
   if (!long && what === "restart") {
     return { code: 1, out: null, asIs: true,
@@ -108,9 +109,9 @@ export async function machineCli(args, what) {
 }
 
 const refusedBy = (r, what) => {
-  if (what !== "start") return { refused: r.err || `am ${what} failed (exit ${r.code}).` };
+  if (what !== "start") return { refused: actionError(r.out?.error || r.err || `am ${what} failed (exit ${r.code}).`, "Attach") };
   console.error(`am ${what}: ${r.err || `exit ${r.code}`}`);
-  return { refused: actionError(r.err, what === "start" ? "Start" : "Attach") };
+  return { refused: actionError(r.out?.error ?? r.err, "Start") };
 };
 const warn = (bodies) => { for (const body of bodies ?? []) notify({ title: "Bots", body, level: "warning", timeout: 15000 }); };
 

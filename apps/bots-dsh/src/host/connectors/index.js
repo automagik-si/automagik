@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { CATALOG, CONNECTOR_SECRET_REF, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
 import { CREDENTIAL_UNAVAILABLE } from './credential-key.js'
+import { credentialParts } from './credential-fields.js'
 import * as oauth from './oauth.js'
 import { createGateway, parseConnectorUrl } from './gateway.js'
 import { install as installMail } from './mail/index.js'
@@ -87,6 +88,9 @@ export function install(rt) {
   const checkCredentials = (entry) => {
     if (rt.connectorCredentialsUnavailable(entry?.custom)) throw refusal(CREDENTIAL_UNAVAILABLE)
   }
+  const needsVault = (entry) => entry.custom === undefined ? entry.auth.kind !== 'none'
+    : ['headers', 'env'].some(kind => Object.entries(entry.custom[kind] ?? {}).some(([name, value]) =>
+      [...String(value).matchAll(CONNECTOR_SECRET_REF)].length > 0 || credentialParts(kind, name, value).some(part => part.forms !== undefined)))
 
   // --- credentials ------------------------------------------------------
 
@@ -107,7 +111,17 @@ export function install(rt) {
   const hasCredential = (id) => {
     const entry = entryFor(id)
     if (entry === undefined) return false
-    if (entry.custom !== undefined) return true
+    if (entry.custom !== undefined) {
+      if (rt.connectorCredentialsUnavailable(entry.custom)) return false
+      for (const fields of [entry.custom.headers, entry.custom.env]) {
+        for (const value of Object.values(fields ?? {})) {
+          for (const [, name] of String(value).matchAll(CONNECTOR_SECRET_REF)) {
+            if (rt.secretValue(name) === undefined) return false
+          }
+        }
+      }
+      return true
+    }
     if (entry.auth.kind === 'none') return state.connectors?.[id] !== undefined
     return credentialOf(id) !== undefined
   }
@@ -115,8 +129,9 @@ export function install(rt) {
   // What the gateway sends upstream for a connector.
   const upstreamOf = (id) => {
     const entry = entryFor(id)
-    if (entry === undefined || !hasCredential(id)) return undefined
+    if (entry === undefined) return undefined
     checkCredentials(entry)
+    if (!hasCredential(id)) return undefined
     let url = entry.custom?.url ?? entry.remote?.url
     if (url === undefined) return undefined
     const headers = { ...(entry.headers ?? {}) }
@@ -163,7 +178,9 @@ export function install(rt) {
   const resolveRefs = (value) => String(value).replace(CONNECTOR_SECRET_REF, (_match, name) => {
     const unavailable = rt.secretSourceReason(name)
     if (unavailable !== undefined) throw refusal(unavailable)
-    return rt.secretValue(name) ?? ''
+    const secret = rt.secretValue(name)
+    if (secret === undefined) throw refusal(CREDENTIAL_UNAVAILABLE)
+    return secret
   })
 
   async function configFor(id) {
@@ -188,21 +205,24 @@ export function install(rt) {
   const unmount = async (id) => {
     const mount = mounts.get(id)
     mounts.delete(id)
-    if (mount?.fiber !== undefined) await Promise.resolve().then(() => mount.fiber.dispose()).catch(() => {})
+    try { await mount?.fiber?.dispose() } catch {}
   }
 
   async function mountOne(id) {
+    if (stopped) return
     let fp
     let mask = rt.connectorDiagnosticRedactor()
+    const attachment = needsVault(entryFor(id)) ? rt.vaultAttachment() : undefined
     try {
       fp = await fingerprint(id)
       if (mounts.get(id)?.fp === fp) return
       await unmount(id)
       statuses.set(id, { state: 'connecting' })
       const plugin = await loadMcpPlugin()
-      if (stopped) return
+      if (stopped || attachment?.signal.aborted || !hasCredential(id)) return
       mask = rt.connectorDiagnosticRedactor()
       const config = { ...(await configFor(id)), failOnStartupError: true }
+      if (stopped || attachment?.signal.aborted || !hasCredential(id)) return
       const fiber = ctx.plugin(plugin, config)
       const mount = { fp, fiber }
       mounts.set(id, mount)
@@ -211,6 +231,7 @@ export function install(rt) {
       statuses.delete(id)
       settleRequests(id)
     } catch (error) {
+      if (attachment?.signal.aborted) return
       await unmount(id)
       if (fp !== undefined) mounts.set(id, { fp })
       statuses.set(id, { state: 'error', error: reason(error, mask) })
@@ -243,7 +264,9 @@ export function install(rt) {
   }
   const keptSecret = async (name) => { await rt.loadSecrets(); return rt.secretValue(name) !== undefined }
   const storeSecret = async (name, value, purpose, beforeWrite) => {
+    const attachment = rt.requireVault()
     const kept = await keptSecret(name)
+    rt.requireVault(attachment)
     beforeWrite?.()
     await rt.secretEndpoint('secret-set', { name, value, purpose, ...(kept ? {} : { scope: [] }) })
   }
@@ -689,6 +712,7 @@ export function install(rt) {
         await sync()
         return connectorsView()
       }
+      rt.requireVault()
       if (entry.auth.kind === 'key') {
         const key = typeof body.key === 'string' ? body.key.trim() : ''
         if (key === '') throw refusal('Paste a key first')
@@ -866,12 +890,12 @@ export function install(rt) {
   const mailHasAccounts = () => mailApi.hasAccounts()
   rt.mailView = mailApi.mailView
 
-  const connectorEndpoint = async (endpoint, body) => {
+  const connectorEndpoint = (endpoint, body) => rt.inVaultLifetime(async () => {
     await rt.loadSecrets()
     if (endpoint === 'mail-account-add' || endpoint === 'mail-account-remove') requireConnectorWrite()
     if (endpoint.startsWith('mail-')) return mailApi.endpoint(endpoint, body)
     return endpoints[endpoint](body ?? {})
-  }
+  })
 
   ctx.on('tools/change', () => { rt.reapplyToolMasks?.() })
 
@@ -905,7 +929,14 @@ export function install(rt) {
     },
     connectorSettleRequests: settleRequests,
     connectorStateChanged: sync,
-    secretsChanged: () => { void sync() },
+    secretsChanged: () => {
+      if (rt.secretSourcesPresent()) rt.retryConnectorCredentials()
+      else {
+        for (const id of mounts.keys()) if (!hasCredential(id)) void unmount(id)
+        mailApi.retireVault()
+      }
+      void sync()
+    },
     connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf },
   })
 }

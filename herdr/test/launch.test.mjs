@@ -542,8 +542,8 @@ const ownPane = (extra = {}) => ({ pane: "p-new1", terminal: "t-sh1", tab: "tb-n
 const withWindow = (w) => writeFileSync(join(w.root, "herdr-app.json"), JSON.stringify({ spaces: [] }));
 const appCreates = (w) => readJsonLines(join(w.root, "herdr-app.log")).filter((a) => a[0] === "do" && a[1] === "space.new");
 const closes = () => state.runs.filter(([name]) => name === "space.close" || name === "tab.close");
-// The cleanup runs after Start returns, on the test's own sleep: wait for it by the clock.
-const settle = async (ms = 300) => { await new Promise((done) => setTimeout(done, ms)); };
+// Let the cleanup drain the microtasks from the injected sleep.
+const settle = () => new Promise((done) => setImmediate(done));
 const FAST = { waitMs: 100, stepMs: 10, lateWaitMs: 100, lateStepMs: 10 };
 const ELSEWHERE = () => ({ id: "s0", folder: "/elsewhere", machine: null, active: true, tabs: [{ id: "x", active: true }] });
 
@@ -566,9 +566,7 @@ test("#217 ack: a rival space seen one poll before this Start's own: the bot use
     }
   };
   assert.deepEqual(await startBot(w.main, ID.main, { sleep, ...FAST }), { terminal: "t100" });
-  const until = Date.now() + 2000;
-  while (Date.now() < until && !state.runs.some(([n]) => n === "space.close")) await settle(10);
-  await settle(100);
+  await settle();
   const runArgs = w.calls().find((a) => a[0] === "run");
   assert.ok(runArgs.includes("herdr.space=s4"), runArgs.join(" "));
   assert.equal(appCreates(w).length, 1, "one create, through herdr-app");
@@ -628,9 +626,7 @@ test("#217 ack: a user space showing before this Start's late own space is never
       }
     };
     assert.equal((await startBot(w.main, ID.main, { sleep, ...FAST })).terminal, "t100");
-    const until = Date.now() + 2000;
-    while (Date.now() < until && !state.runs.some(([n]) => n === "space.close")) await settle(10);
-    await settle(100);
+    await settle();
     const runArgs = w.calls().filter((a) => a[0] === "run").at(-1);
     assert.ok(runArgs.includes(timeout ? "herdr.space=s0" : "herdr.space=s-user"), runArgs.join(" "));
     assert.deepEqual(closes(), [["space.close", { id: "sp-new1", confirmed: true }]], `timeout=${timeout}: only the acknowledged id`);
@@ -857,7 +853,7 @@ for (const probe of ["ignores", "unreadable"]) {
     state.execTimeouts = [];
     const again = restartAnswer(await machineCli(restartArgs({ botId: ID.dev, projectKey: project, machine: "vm" }), "restart"));
     assert.deepEqual([again.forceable, again.freshable], [false, false]);
-    assert.equal(again.refused, "This Herdr cannot wait long enough for a linked-machine restart; restart it from a terminal.");
+    assert.equal(again.refused, "This Herdr cannot wait long enough for a linked-machine restart. Restart it from a terminal.");
     assert.deepEqual(state.execTimeouts, [{ command: "true", timeout: "probe" }], "only the probe ran");
     assert.equal(w.calls().length, runs, "no hc call");
     assert.equal(w.ledger().length, 1);
@@ -870,10 +866,10 @@ test("Herdr ending the CLI (its 30 s, or the 600 s): may have stopped part-way, 
   state.execFault = (command) => (command === "env" ? new Error("env took longer than 600 s and was stopped") : null);
   t.after(() => { delete state.execFault; });
   const r = await startBot(project, ID.dev, {}, "vm");
-  assert.equal(r.refused, "Herdr stopped the start command before it finished; check the panes for a partial start before retrying from a terminal.");
+  assert.equal(r.refused, "Herdr stopped the start command before it finished. Check the panes before retrying from a terminal.");
   const again = restartAnswer(await machineCli(restartArgs({ botId: ID.dev, projectKey: project, force: true, machine: "vm" }), "restart"));
   assert.deepEqual([again.forceable, again.freshable], [false, false], "--force in the command offers no Restart anyway");
-  assert.equal(again.refused, "Herdr stopped the restart command before it finished; check the panes for a partial start before retrying from a terminal.");
+  assert.equal(again.refused, "Herdr stopped the restart command before it finished. Check the panes before retrying from a terminal.");
 });
 
 test("the terminal command quotes a folder the shell would split", async () => {

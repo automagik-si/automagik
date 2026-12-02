@@ -284,7 +284,13 @@ async function scopedHost(t, executor, f) {
       return result.value.result
     } finally { toolSet.dispose() }
   }
-  return { rt, endpoints, stops, add, call, child: (id, parent) => add(id, childSessionMeta({ session: parent, ctx }, 1, false)),
+  async function attachmentReadable(session, path) {
+    const agent = { session, ctx, options: { provider: 'fixture', model: 'vision' } }
+    const toolSet = await ctx.tools.resolve({ agent, signal: new AbortController().signal })
+    try { return await rt.readScopeAllowsAttachment(agent, path, toolSet) }
+    finally { toolSet.dispose() }
+  }
+  return { rt, endpoints, stops, add, call, attachmentReadable, child: (id, parent) => add(id, childSessionMeta({ session: parent, ctx }, 1, false)),
     setLoaded: value => { loaded = value } }
 }
 
@@ -303,6 +309,8 @@ test('#1295 a root Session folder confines read, read_image, glob and grep throu
       assert.deepEqual(await h.endpoints['set-session-read-scope']({ sessionId: 'root-a', folder: f.inside }), { editable: true, folder: f.inside })
       await h.endpoints['set-session-read-scope']({ sessionId: 'root-b', folder: f.other })
     }
+    assert.equal(await h.attachmentReadable(rootA, f.targets.inside.file), true)
+    assert.equal(await h.attachmentReadable(rootA, f.targets.absolute.file), false)
     // The PTC host is a fresh install over the same state folder: the setting persisted.
     assert.deepEqual(await h.endpoints['session-read-scope']({ sessionId: 'root-a' }), { editable: true, folder: f.inside }, label('persisted'))
     for (const name of SCOPED) for (const [target, paths] of Object.entries(f.targets)) {

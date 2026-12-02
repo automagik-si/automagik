@@ -485,6 +485,7 @@ describe('Follow Omni tests the candidate pin before it commits it', () => {
       'test/bot-types.test.js',
       'test/install-resolved.test.js',
       'test/omni-github-contract.test.js',
+      'test/omni-lane.test.js',
       'test/release-resolve.test.js',
     ];
     for (const file of listed) expect(tests.run).toContain(file);
@@ -543,7 +544,7 @@ describe('Follow Omni tests the candidate pin before it commits it', () => {
       calls: [
         'node --test apps/desktop/test/version.test.js',
         'bun install --frozen-lockfile --ignore-scripts',
-        'node --import ./test/harness-resolve.mjs --test test/bot-types.test.js test/install-resolved.test.js test/omni-github-contract.test.js test/release-resolve.test.js',
+        'node --import ./test/harness-resolve.mjs --test test/bot-types.test.js test/install-resolved.test.js test/omni-github-contract.test.js test/omni-lane.test.js test/release-resolve.test.js',
       ],
     });
   });

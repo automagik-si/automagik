@@ -80,9 +80,11 @@ export default {
         if (stopped) return
         try {
           const next = await getToken(fields, env)
+          if (stopped || env.signal?.aborted) return
           token = next.token
           expiresAt = next.expiresAt
         } catch (error) {
+          if (stopped || env.signal?.aborted) return
           env.log?.warn?.('ds-bot im: qq token refresh failed: %s', error?.message ?? error)
         }
         refresh()
@@ -171,6 +173,7 @@ export default {
       while (!stopped) {
         try {
           const got = await getToken(fields, env)
+          if (stopped || env.signal?.aborted) return
           token = got.token
           expiresAt = got.expiresAt
           const gateway = await api(env, token, '/gateway', { method: 'GET' })

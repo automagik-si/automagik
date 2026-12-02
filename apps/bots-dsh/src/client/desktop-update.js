@@ -76,6 +76,9 @@ const PLUGIN_NAMES = {
   '@automagik/acp-dsh': () => t('ACP agents'),
   '@automagik/genie-dsh': () => 'Genie',
   '@automagik/locale-pt-br-dsh': () => 'Português (Brasil)',
+  '@automagik/vault-dsh': () => 'Vault',
+  '@automagik/vault-bitwarden-dsh': () => 'Bitwarden',
+  '@automagik/vault-bitwarden-secrets-dsh': () => 'Bitwarden Secrets Manager',
 }
 
 /** What a plugin is called on the page. */

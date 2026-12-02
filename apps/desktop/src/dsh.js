@@ -21,9 +21,10 @@ import { homedir } from 'node:os'
 import { delimiter, join, resolve, win32 } from 'node:path'
 import { DEFAULTS as PRIVACY_DEFAULTS, privacyEnv } from './privacy.js'
 import { CLOSE_INHERITED } from './child-paths.js'
-import { hasSandboxAdapter, mergePatch, reconcileSandboxPatch, replaceProfilePatch } from './profile-patch.mjs'
+import { hasSandboxAdapter, mergePatch, parsePatch, reconcileSandboxPatch, replaceProfilePatch } from './profile-patch.mjs'
 
 export const PROFILE = 'omni'
+const VAULT_PACKAGES = new Set(['@automagik/vault-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh'])
 const READY_TIMEOUT_MS = 120_000
 const STOP_GRACE_MS = 8_000
 
@@ -313,6 +314,50 @@ export function migrateRenamed({ target, dshHome, shipped, renamed = RENAMED }) 
   return changed
 }
 
+// The provider packages renamed the candidate build's row ids to vault-<name>-dsh.
+export const RENAMED_ROWS = Object.freeze({ 'vault-bitwarden': 'vault-bitwarden-dsh', 'vault-bitwarden-secrets': 'vault-bitwarden-secrets-dsh' })
+
+/**
+ * A profile patch with each old provider row id moved to its renamed id, or null when none moves. Only a top-level
+ * override row's own `id` scalar changes (block or flow style, plain or quoted); every other byte stays. An insert row,
+ * a nested `id`, an anchored or block-scalar id, and an old row whose new id the same file already overrides stay as
+ * written (DSH skips an override for an id no entry has). A file YAML cannot read stays as written.
+ */
+export function renameRowsPatch(text, rows = RENAMED_ROWS) {
+  const source = String(text)
+  const yaml = createRequire(import.meta.url)('yaml')
+  const patch = parsePatch(yaml, source, { allowOpaque: true })
+  if (patch === null) return null
+  const ownId = row => yaml.isMap(row) && !row.has('insert') ? row.get('id', true) : undefined
+  const present = new Set(patch.contents.items.map(ownId).filter(id => yaml.isScalar(id)).map(id => id.value))
+  const quotes = new Map([['PLAIN', ''], ['QUOTE_SINGLE', "'"], ['QUOTE_DOUBLE', '"']])
+  const edits = []
+  for (const row of patch.contents.items) {
+    const id = ownId(row)
+    if (!yaml.isScalar(id) || typeof id.value !== 'string' || !Object.hasOwn(rows, id.value)) continue
+    if (!quotes.has(id.type) || id.anchor !== undefined || present.has(rows[id.value])) continue
+    const quote = quotes.get(id.type)
+    edits.push({ start: id.range[0], end: id.range[1], value: quote + rows[id.value] + quote })
+  }
+  if (edits.length === 0) return null
+  let next = source
+  for (const { start, end, value } of edits.sort((a, b) => b.start - a.start)) next = next.slice(0, start) + value + next.slice(end)
+  return next
+}
+
+export function migrateRenamedRows({ target, dshHome, rows = RENAMED_ROWS }) {
+  const changed = []
+  for (const file of [join(target, 'cordis.patch.yml'), join(dshHome, 'cordis.patch.yml')]) {
+    if (!existsSync(file)) continue
+    const next = renameRowsPatch(readFileSync(file, 'utf8'), rows)
+    if (next !== null) {
+      writeFileSync(file, next)
+      changed.push(file)
+    }
+  }
+  return changed
+}
+
 /**
  * Where a pre-upgrade copy of DSH's settings.yaml is kept: DSH_HOME/profile-backups, the
  * folder DSH itself writes profile backups into.
@@ -398,6 +443,8 @@ export async function installProfile({ dshHome, source }) {
     migrateRenamed({ target, dshHome, shipped })
     // A profile with a package this build no longer ships (RETIRED).
     migrateRetired({ target, dshHome, shipped })
+    // A component switched off under a provider row id that was renamed (RENAMED_ROWS).
+    migrateRenamedRows({ target, dshHome })
     // Only the packages the app ships are replaced: a plugin the user installed (the market,
     // Settings → Plugins) stays, with its dependencies, and in package.json.
     for (const name of packagesIn(join(source, 'node_modules'))) {
@@ -538,7 +585,9 @@ export function mergeProfilePackage(user, shipped) {
   const extraDependencies = ownDependencies(user, shipped)
   if (extraDependencies.length > 0) merged.dependencies = { ...shipped.dependencies, ...Object.fromEntries(extraDependencies) }
   const shippedBundles = shipped.dsh?.profile?.bundles ?? []
-  const extraBundles = (user?.dsh?.profile?.bundles ?? []).filter(name => !shippedBundles.includes(name) && !replaced.has(name))
+  const extraBundles = (user?.dsh?.profile?.bundles ?? []).filter(name =>
+    !shippedBundles.includes(name) && !replaced.has(name) &&
+    (!VAULT_PACKAGES.has(name) || !Object.hasOwn(shipped.dependencies ?? {}, name) || Object.hasOwn(user.dependencies ?? {}, name)))
   if (extraBundles.length > 0) merged.dsh.profile.bundles = [...shippedBundles, ...extraBundles]
   return `${JSON.stringify(merged, null, 2)}\n`
 }

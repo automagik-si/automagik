@@ -54,6 +54,11 @@ export const MESSAGE_INLINE_MAX = GROUP_LINE_READ
 export const LONG_HEAD = 1000
 // DSH's read tool shows this much of one line (dsh-tool-fs `readMaxLineLength`, default).
 export const READ_LINE_MAX = 2000
+// A Bot that cannot open files with a tool gets attachment text in its model request,
+// bounded per file and across the request, newest first.
+export const ATTACHED_TEXT_FILE_MAX = 50_000
+export const ATTACHED_TEXT_REQUEST_MAX = 100_000
+export const ATTACHED_TEXT_READ_MS = 10_000
 export const ROOM_REPLY_TIMEOUT_MS = 240_000
 // Lines a member writes less than this apart while it works reach its group together.
 export const ROOM_STEP_GAP_MS = 30_000
@@ -101,7 +106,7 @@ export const DSH_BOT_NAME_MAX = 40
 export const TEAM_TOOLS = [
   'list_bots', 'message_bot', 'stop_bot', 'create_bot', 'update_bot', 'delete_bot', 'list_bot_models',
   'create_group', 'update_group', 'delete_group', 'post_to_group', 'ask_user', 'show_view', 'show_settings', 'propose_bot_change',
-  'request_secret', 'list_secrets', 'group_relay', 'read_own_chat', 'solver_progress',
+  'request_secret', 'use_secret', 'group_relay', 'read_own_chat', 'solver_progress',
   'read_group_chat', 'remember', 'forget', 'recall', 'read_browser',
   'list_capabilities', 'save_capability', 'delete_capability',
   'load_skill',

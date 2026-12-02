@@ -36,11 +36,22 @@ function keyed(ctx, stored, records) {
 // Enough of the dsh services for the roster to make Sessions; kickoff messages are dropped.
 // With `keys`, the models' route takes an API key and these are the ones set.
 let rt
-function start(team, { models = [], reasoning = {}, archiveError, renameError, config = {}, keys, selection, connectorKey, home = mkdtempSync(join(tmpdir(), 'ds-bot-roster-')) } = {}) {
+function start(team, { models = [], reasoning = {}, archiveError, renameError, config = {}, keys, selection,
+  connectorKey, vault = false, lateVault = false, home = mkdtempSync(join(tmpdir(), 'ds-bot-roster-')) } = {}) {
   if (team !== undefined) writeFileSync(join(home, 'state.json'), Buffer.isBuffer(team) ? team : JSON.stringify(team))
   if (connectorKey) writeFileSync(join(home, 'connector-key'), connectorKey, { mode: 0o600 })
   const services = {}
+  if (vault) services.secretSources = { status: async () => ({ state: 'unlocked' }) }
   const ctx = fakeContext({ services })
+  let attachVault
+  if (lateVault) {
+    // Attaching after runtime creation lets the secrets refresh retry connector decoding.
+    ctx.inject = (names, mount) => {
+      if (Array.isArray(names) && names.length === 1 && names[0] === 'secretSources') {
+        attachVault = () => mount({ secretSources: services.secretSources, effect: ctx.effect })
+      }
+    }
+  }
   const records = new Set()
   if (keys !== undefined) Object.assign(services, keyed(ctx, new Set(keys), records))
   if (selection !== undefined) {
@@ -93,6 +104,7 @@ function start(team, { models = [], reasoning = {}, archiveError, renameError, c
     return register(options)
   }
   rt = createRuntime(ctx, { home, ...config })
+  attachVault?.()
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/omni-ui', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -2715,7 +2727,7 @@ test('incumbent reselect and the post-save retry share one positions publication
   const seed = JSON.parse(readFileSync(join(prepared.home, 'state.json')))
   await prepared.stop()
   seed.connectors = { local: { custom: { env: { TOKEN: 'synthetic-reselect-marker-27583' } } } }
-  const host = start(seed, { config })
+  const host = start(seed, { config, vault: true })
   t.after(host.stop)
   const path = join(host.home, 'state.json')
   await rt.load()
@@ -2763,7 +2775,7 @@ test('positions wait for an owner save to seal the exact connector preimage', as
   const seed = JSON.parse(readFileSync(join(prepared.home, 'state.json')))
   await prepared.stop()
   seed.connectors = { local: { custom: { name: 'Local', command: 'unused', env: { TOKEN: marker } } } }
-  const h = start(seed, { config })
+  const h = start(seed, { config, vault: true })
   t.after(h.stop)
   const path = join(h.home, 'state.json')
   const backups = () => readdirSync(h.home).filter(name => name.startsWith('state.json.pre-positions-'))
@@ -2802,9 +2814,10 @@ test('positions wait for an owner save to seal the exact connector preimage', as
   const committed = readFileSync(path)
   assert.equal(committed.includes(marker), false)
   await h.stop()
-  const restored = start(sealed, { config, connectorKey: key })
+  const restored = start(sealed, { config, connectorKey: key, vault: true, lateVault: true })
   t.after(restored.stop)
   await rt.load()
+  await rt.loadSecrets()
   assert.equal(rt.state.connectors.local.custom.env.TOKEN === marker, true)
 })
 
@@ -2976,7 +2989,7 @@ function healingSeed(version) {
 
 test('chief recovery with a wrong connector key leaves no backup and succeeds with the matching key', async t => {
   const marker = 'synthetic-recovery-marker-51692'
-  const h = start(omniRetrySeed(), { config: { omni: { url: 'http://127.0.0.1:1' } } })
+  const h = start(omniRetrySeed(), { config: { omni: { url: 'http://127.0.0.1:1' } }, vault: true })
   t.after(h.stop)
   await rt.load()
   rt.state.connectors = { local: { custom: { env: { TOKEN: marker } } } }
@@ -2985,7 +2998,7 @@ test('chief recovery with a wrong connector key leaves no backup and succeeds wi
   const sealed = JSON.parse(readFileSync(join(h.home, 'state.json')))
   const source = { ...healingSeed(5), connectors: sealed.connectors }
   assert.equal(JSON.stringify(source).includes(marker), false)
-  const held = start(source, { connectorKey: Buffer.alloc(32, 7) })
+  const held = start(source, { connectorKey: Buffer.alloc(32, 7), vault: true })
   t.after(held.stop)
   const path = join(held.home, 'state.json')
   const original = readFileSync(path)
@@ -2999,12 +3012,12 @@ test('chief recovery with a wrong connector key leaves no backup and succeeds wi
   }
   await check(held)
   await held.close()
-  const stillHeld = start(undefined, { home: held.home })
+  const stillHeld = start(undefined, { home: held.home, vault: true })
   t.after(stillHeld.stop)
   await check(stillHeld)
   await stillHeld.close()
   writeFileSync(join(held.home, 'connector-key'), key)
-  const reopened = start(undefined, { home: held.home })
+  const reopened = start(undefined, { home: held.home, vault: true })
   t.after(reopened.stop)
   assert.equal((await reopened.call('set-chief', { id: 'a' })).ok, true)
   const [backup] = readdirSync(held.home).filter(name => name.startsWith('state.json.pre-positions-'))

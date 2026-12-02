@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { test } from 'node:test'
-import { runSensitive } from '../src/bw/run.js'
+import { runSensitive } from '../src/run.js'
 import { createKeychain } from '../src/keychain/index.js'
 import { resolvePowerShell, windowsCommand } from '../src/keychain/windows.js'
 

@@ -28,7 +28,7 @@ async function fixture(t, { bots = {}, rooms = {}, empty = false } = {}) {
       c: { id: 'c', name: 'Gamma', instructions: '', capabilities: [] },
       ...bots,
     }, rooms, agents: {}, exchanges: [] }))
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { secretSources: {} } })
   const agents = new Map()
   let count = 0
   ctx.llm = { listProviders: () => [], listModels: async () => [] }

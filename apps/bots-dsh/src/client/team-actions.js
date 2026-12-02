@@ -570,28 +570,34 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closeGoal: () => ui.set(state => (state.goalOpen ? { ...state, goalOpen: null } : state)),
     // Values go out in these requests and never come back in a response.
     secretSet: payload => after(call('secret-set', payload)),
-    secretAllow: (requestId, approval) => after(call('secret-allow', { ...approval, requestId })),
-    secretSourceDetail: requestId => call('secret-source-detail', { requestId }),
     vaultStatus: (signal, provider) => call('vault-status', provider === undefined ? undefined : { provider }, signal),
-    vaultUnlock: (password, connection, provider = 'bitwarden') => call('vault-unlock',
-      (provider === 'macos-keychain' || provider === 'windows-credential') ? { provider } : { provider, password, connection }),
-    vaultUnlockSecretService: () => call('vault-unlock', { provider: 'secret-service' }),
+    vaultLogin: payload => after(call('vault-login', payload)),
+    vaultSignout: payload => after(call('vault-signout', payload)),
+    vaultUnlock: (password, connection, provider = 'bitwarden') => call('vault-unlock', { provider, password, connection }),
     vaultUnlockSaved: (provider, connection, credentialRevision) => call('vault-unlock', { provider, connection,
       ...(credentialRevision === undefined ? {} : { credentialRevision }) }),
     vaultLock: provider => provider === undefined ? call('vault-lock') : call('vault-lock', { provider }),
-    vaultItems: (search, provider, project) => call('vault-items', provider === 'hashicorp-vault' || provider === 'macos-keychain' || provider === 'windows-credential'
-      ? { provider, ...search } : { search, ...(provider === undefined ? {} : { provider }),
-        ...(project === undefined ? {} : { project }) }),
-    vaultFields: (provider, mount, path) => call('vault-fields', { provider, mount, path }),
-    vaultTokenSet: (provider, token, connection, server, credentialRevision) => call('vault-token-set', provider === 'hashicorp-vault'
-      ? { provider, token, ...connection } : { provider, token, connection, ...(server === undefined ? {} : { server }),
-        ...(credentialRevision === undefined ? {} : { credentialRevision }) }),
+    vaultItems: (search, provider, project) => call('vault-items', { search, ...(provider === undefined ? {} : { provider }),
+      ...(project === undefined ? {} : { project }) }),
+    vaultTokenSet: (provider, token, connection, server, credentialRevision, store) => {
+      const result = call('vault-token-set', { provider, token, connection, ...(server === undefined ? {} : { server }),
+        ...(credentialRevision === undefined ? {} : { credentialRevision }), ...(store === undefined ? {} : { store }) })
+      return store === undefined ? result : after(result)
+    },
     vaultTokenClear: (provider, connection, credentialRevision) => call('vault-token-clear', { provider,
       ...(connection === undefined ? {} : { connection }), ...(credentialRevision === undefined ? {} : { credentialRevision }) }),
     secretSourceSet: mapping => after(call('secret-source-set', mapping)),
     secretCancel: requestId => after(call('secret-cancel', { requestId })),
-    secretUpdate: (name, { scope, purpose } = {}) => after(call('secret-update', { name, scope, purpose })),
-    secretDelete: name => after(call('secret-delete', { name })),
+    secretUpdate: (name, { scope, purpose, store } = {}) => after(call('secret-update', { name, scope, purpose, ...(store === undefined ? {} : { store }) })),
+    secretDelete: (name, store) => after(call('secret-delete', { name, ...(store === undefined ? {} : { store }) })),
+    async secretImport(payload) {
+      // A refused import can reveal a name saved since the last roster read.
+      const result = await after(call('secret-import', payload).then(value => ({ value }), error => ({ error })))
+      if ('error' in result) throw result.error
+      return result.value
+    },
+    secretImportUpdate: payload => after(call('secret-import-update', payload)),
+    secretImportRemove: payload => after(call('secret-import-remove', payload)),
     secretSourceClear: name => after(call('secret-source-clear', { name })),
     connectorConnect: (id, payload = {}) => after(call('connector-connect', { id, ...payload })),
     connectorDisconnect: id => after(call('connector-disconnect', { id })),

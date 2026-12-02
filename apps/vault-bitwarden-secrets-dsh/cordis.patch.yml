@@ -1,0 +1,3 @@
+- insert:
+    - id: vault-bitwarden-secrets-dsh
+      name: '@automagik/vault-bitwarden-secrets-dsh'

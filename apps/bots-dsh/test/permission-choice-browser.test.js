@@ -10,7 +10,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { build } from 'esbuild'
-import { browserGuard } from './browser-guard.js'
+import { sharedBrowserPage } from './browser-guard.js'
+
+const browserPage = sharedBrowserPage()
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai')
@@ -37,11 +39,8 @@ const SETS = [['3', THREE], ['4', FOUR]]
 const THEMES = [['light', false], ['dark', true]]
 
 async function fixture(t, { width = 720, height = 900, dark = false } = {}) {
-  const guard = await browserGuard()
-  if (guard.skip) { t.skip(guard.skip); return null }
-  const browser = await guard.chromium.launch({ executablePath: guard.executablePath, headless: true })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' })
+  const page = await browserPage(t, { viewport: { width, height }, reducedMotion: 'reduce' })
+  if (!page) return null
   page.setDefaultTimeout(6000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))

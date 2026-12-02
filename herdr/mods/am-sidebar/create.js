@@ -23,8 +23,9 @@ import { refreshAgModels } from "./modelCache.js";
 import { INKS, characterSvg, characterFile, inkOf, isDark } from "./characters.js";
 import { UI_ICONS, uiIconFile, NEW_CATEGORY, MAX_WAVE, commandOf, countTone, editChanged, entryOf, formFrom, leadOptions, modelInfo, modelLine, modelOptions, omniLook, placeOf, problemOf, rowLineOf, thousands } from "./formModel.js";
 import { restartAnswer, restartArgs } from "./restart.js";
+import { actionError } from "./actionError.js";
 import { changesIn, discoverProjects, editFolderOf, folderExists, keyOf, ownKeyOf, projectOfFolder, writeBots } from "./bots.js";
-import { attachBot, startBot, liveTerminalOf, machineCli, runCli, sleepOf } from "./launch.js";
+import { attachBot, startBot, liveTerminalOf, machineCli, runCli, sleepOf, terminalCommand } from "./launch.js";
 import { historyLines, menuItems } from "./inspect.js";
 import { clickActionOf } from "./rows.js";
 import { openWorkerTab, workerClick } from "./workerTab.js";
@@ -53,6 +54,7 @@ function icon(p, size, color) {
 // "Not saved: <why>", once: bots.js's writeBots says "Not saved:" itself.
 // Which Restart a busy menu runs (the item whose label says "Restarting…").
 const restartKey = ({ agent = null, force = false, fresh = false } = {}) => (agent ? "restart-on" : force ? "restart-force" : fresh ? "restart-fresh" : "restart");
+const botTarget = (project) => ["--project", project.key, ...(project.machine ? ["--machine", project.machine] : [])];
 
 // A linked machine's write whose answer was lost says "State unknown:" itself (remoteFile.js).
 const notSaved = (why) => (/^(Not saved|State unknown):/.test(String(why)) ? String(why) : `Not saved: ${why}`);
@@ -517,10 +519,14 @@ export class BotForm {
     if (this.busy) return;
     this.busy = "attach";
     this.error = null;
+    this.recovery = null;
     cx.spawn(async (cx) => {
       const r = await attachBot(project.key, bot.id, this.p.terminal, project.machine ?? null);
       this.busy = false;
-      if (r.refused) this.error = r.refused;
+      if (r.refused) {
+        this.error = r.refused;
+        this.offerCommand(["attach", bot.id, this.p.terminal, ...botTarget(project)]);
+      }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
       cx.notify();
     });
@@ -542,10 +548,14 @@ export class BotForm {
     if (this.busy) return;
     this.busy = "start";
     this.error = null;
+    this.recovery = null;
     cx.spawn(async (cx) => {
       const r = await startBot(project.key, bot.id, { sleep: sleepOf(cx) }, project.machine ?? null);
       this.busy = false;
-      if (r.refused) this.error = r.refused;
+      if (r.refused) {
+        this.error = r.refused;
+        this.offerCommand(["start", bot.id, ...botTarget(project)]);
+      }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
       cx.notify();
     });
@@ -558,9 +568,7 @@ export class BotForm {
     if (this.busy) return;
     this.busy = restartKey({ agent, force, fresh });
     this.error = null;
-    this.forceable = null;
-    this.freshable = null;
-    this.helperRestart = null;
+    this.recovery = null;
     cx.spawn(async (cx) => {
       // On a linked machine: past Herdr's 30 s exec limit, or refused where Herdr has only that (#444).
       const args = restartArgs({ botId: bot.id, projectKey: project.key, agent, force, fresh, tree, machine: project.machine ?? null });
@@ -575,9 +583,23 @@ export class BotForm {
       this.busy = false;
       if (r.refused) {
         this.error = r.refused;
-        this.forceable = r.forceable ? { project, bot, agent } : null;
-        this.freshable = r.freshable ? { project, bot } : null;
-        this.helperRestart = r.helpers ? { project, bot, agent, fresh } : null;
+        const retry = (id, label, overrides) => ({ id, label,
+          act: (cx) => this.restart(project, bot, cx, { agent, force, fresh, tree, ...overrides }) });
+        const choices = [];
+        if (r.forceable && !force) choices.push(retry("menu-restart-force", "Restart anyway (ends what it is doing)", { force: true }));
+        if (r.freshable && !fresh) choices.push(retry("menu-restart-fresh", "Restart with a new conversation", { fresh: true }));
+        if (r.helpers) choices.push(
+          retry("menu-restart-helpers", "Restart with its helpers", { tree: true, force: Boolean(project.machine) }),
+          retry("menu-end-helpers-restart", "End helpers and restart", { tree: false, force: true }));
+        if (r.configure) choices.push({ id: "bot-configure-recovery", label: "Configure…", act: () => this.edit(project, bot) });
+        if (r.running) choices.push({ id: "bot-open-recovery", label: "Open pane", act: () => {
+          const terminal = project.machine && !r.running.includes("/") ? `${project.machine}/${r.running}` : r.running;
+          run("agent.focus", { terminal });
+          closeOverlay(this.p.overlay);
+        } });
+        if (choices.length) this.recovery = choices;
+        else if (r.link) this.offerCommand(["attach", bot.id, r.link, ...botTarget(project)], "Copy link command");
+        else this.offerCommand(args);
       } else {
         if (r.queued) {
           notify({ title: "Bots", level: "info", timeout: 15000,
@@ -648,6 +670,7 @@ export class BotForm {
   // (problemOf), entry (entryOf) and stale-snapshot write.
   savePrompt(cx) {
     if (this.busy || !this.promptBase) return;
+    this.recovery = null;
     const { dir, text, expected, changes, raw, file, state: initial } = this.promptBase;
     const key = this.p.project;
     const state = { ...initial, instructions: this.prompt.value() };
@@ -728,16 +751,29 @@ export class BotForm {
     if (this.busy) return;
     this.busy = "detach";
     this.error = null;
+    this.recovery = null;
     cx.spawn(async (cx) => {
-      const r = await runCli(["detach", this.p.bot, "--project", this.p.project, ...(this.machine ? ["--machine", this.machine] : [])]);
+      const args = ["detach", this.p.bot, ...botTarget({ key: this.p.project, machine: this.machine })];
+      const r = await runCli(args);
       this.busy = false;
-      if (r.code !== 0) this.error = r.err || `am detach failed (exit ${r.code}).`;
+      if (r.code !== 0) {
+        this.error = actionError(r.out?.error || r.err || `am detach failed (exit ${r.code}).`, "Detach");
+        this.offerCommand(args);
+      }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
       cx.notify();
     });
   }
 
   // ---- drawing (automations' helpers) ----
+
+  offerCommand(args, label = "Copy command") {
+    this.recovery = [{ id: "bot-copy-recovery", label, act: (cx) => {
+      cx.write_to_clipboard(terminalCommand(args));
+      this.recovery[0].label = "Copied";
+      cx.notify();
+    } }];
+  }
 
   button(id, label, t, onClick, opts = {}) {
     return h_flex().id(id).h(opts.h ?? 26).px(9).flex_none().items_center().justify_center().rounded(7).text_size(12)
@@ -752,6 +788,7 @@ export class BotForm {
     const list = this.mode === "attach" || this.mode === "pick" || this.mode === "menu";
     const title = { attach: `Attach ${this.p.terminal} as a bot`, pick: "Bots", menu: this.p.name }[this.mode] ?? "Bots";
     const body = this.mode === "menu" ? this.menuBody(t) : this.listBody(t);
+    const recovery = this.error ? this.recovery : null;
     // A popup is as tall as its content, its height only the most (openOverlay), and a live
     // Herdr showed what keeps the body's height there. A scroll area sized as a share of its
     // wrapper (size_full) measures 0 in it: overflow_y_scrollbar's wrapper (#239) and #327's
@@ -768,6 +805,10 @@ export class BotForm {
         .child(Scrollbar.vertical("bot-form-body").absolute().inset_0()))
       .child(v_flex().flex_none().px(14).py(10).gap(8).border_t(1).border_color(t.border)
         .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.ansi1).child(this.error)))
+        .when(Boolean(recovery?.length), (el) => el.children(recovery.map(({ id, label, act }) =>
+          this.button(id, label, t, (cx) => {
+            if (!this.busy && this.error && this.recovery === recovery) act(cx);
+          }))))
         .child(h_flex().gap(8).justify_end()
           .when(list, (el) => el.child(this.button("bot-cancel", "Cancel", t, () => closeOverlay(this.p.overlay))))));
   }
@@ -779,7 +820,8 @@ export class BotForm {
   // its Prompt, written there (remoteMenu).
   menuBody(t) {
     if (this.machine && this.p.stale) return this.remoteMenu(t);
-    const project = { key: this.p.project, machine: this.machine }, bot = { id: this.p.bot };
+    const project = { key: this.p.project, machine: this.machine };
+    const bot = { id: this.p.bot, name: this.p.name ?? this.p.bot };
     // The panes this bot can play: its project machine's (this computer's: a bare tN).
     const local = (x) => (typeof x === "string" && x && (this.machine ? x.startsWith(`${this.machine}/`) : !x.includes("/")) ? x : null);
     const pane = local(this.p.terminal), live = local(this.p.live), focus = local(this.p.focus ?? this.p.live);
@@ -791,7 +833,7 @@ export class BotForm {
     const label = (s) => div().px(10).pt(8).pb(2).text_size(10).font_semibold().text_color(t.dim).child(s);
     const fold = (section) => (this.shown.has(section) ? "▾" : "▸");
     const note = (s) => div().px(10).text_size(12).text_color(t.muted).child(s);
-    const fresh = items.has("restart-fresh") || this.freshable;
+    const fresh = items.has("restart-fresh") && !(this.error && this.recovery?.some(({ id }) => id === "menu-restart-fresh"));
     return v_flex().p(6).gap(2)
       .child(item("menu-configure", this.paired ? "Configure… (unpair)" : "Configure…", () => this.edit(project, bot)))
       .when(this.paired, (el) => el.child(div().id("menu-paired-note").px(10).pt(4).pb(6).text_size(12).text_color(t.muted)
@@ -803,22 +845,6 @@ export class BotForm {
       .when(items.has("focus"), (el) => el.child(item("menu-focus", this.busy === "focus" ? "Opening…" : `Focus (${focus})`, (cx) => this.focusPane(cx))))
       .when(items.has("start"), (el) => el.child(item("menu-start", this.busy === "start" ? "Starting…" : "Start", (cx) => this.start(project, bot, cx))))
       .when(items.has("restart"), (el) => el.child(item("menu-restart", this.busy === "restart" ? "Restarting…" : "Restart", (cx) => this.restart(project, bot, cx))))
-      .when(Boolean(this.forceable), (el) => el.child(item("menu-restart-force", this.busy === "restart-force" ? "Restarting…" : "Restart anyway (ends what it is doing)",
-        (cx) => {
-          const next = this.forceable;
-          if (next) this.restart(next.project, next.bot, cx, { agent: next.agent, force: true });
-        })))
-      .when(Boolean(this.helperRestart), (el) => el
-        .child(item("menu-restart-helpers", "Restart with its helpers", (cx) => {
-          const next = this.helperRestart;
-          if (!next) return;
-          this.restart(next.project, next.bot, cx, { agent: next.agent, fresh: next.fresh, tree: true, force: true });
-        }))
-        .child(item("menu-end-helpers-restart", "End helpers and restart", (cx) => {
-          const next = this.helperRestart;
-          if (!next) return;
-          this.restart(next.project, next.bot, cx, { agent: next.agent, fresh: next.fresh, force: true });
-        })))
       .when(Boolean(fresh), (el) => el.child(item("menu-restart-fresh", this.busy === "restart-fresh" ? "Restarting…" : "Restart with a new conversation",
         (cx) => this.restart(project, bot, cx, { fresh: true }))))
       .when(items.has("restart-on"), (el) => el.child(item("menu-restart-on", this.busy === "restart-on" ? "Restarting…" : `Restart on… ${this.swapOpen ? "▾" : "▸"}`, (cx) => this.toggleSwap(cx))))

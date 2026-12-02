@@ -1,0 +1,38 @@
+{
+  "bw": { "version": "2026.10.1", "bin": "node_modules/@bitwarden/cli/build/bw.js" },
+  "bws": {
+    "version": "2.1.0",
+    "assets": {
+      "linux-x64": {
+        "url": "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-x86_64-unknown-linux-gnu-2.1.0.zip",
+        "sha256": "ba8233c3a4aee5d43e3c73bbd04d99e9bc5aba13bbbfd06d89b073abe732b860",
+        "bin": "bws"
+      },
+      "linux-arm64": {
+        "url": "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-aarch64-unknown-linux-gnu-2.1.0.zip",
+        "sha256": "18253757286e119d450133a87eb463bf8c1ce418ce24c834f4f250d60cba6f9e",
+        "bin": "bws"
+      },
+      "darwin-x64": {
+        "url": "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-macos-universal-2.1.0.zip",
+        "sha256": "286159545c7c834d93785c5a86e91d51026a5cc9858713936f391beb1ead2524",
+        "bin": "bws"
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-macos-universal-2.1.0.zip",
+        "sha256": "286159545c7c834d93785c5a86e91d51026a5cc9858713936f391beb1ead2524",
+        "bin": "bws"
+      },
+      "win32-x64": {
+        "url": "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-x86_64-pc-windows-msvc-2.1.0.zip",
+        "sha256": "8d6f2b51beb6f992b5b1de8b85a98bdf18de74096b724d17fa06219fc23f2bd5",
+        "bin": "bws.exe"
+      },
+      "win32-arm64": {
+        "url": "https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-aarch64-pc-windows-msvc-2.1.0.zip",
+        "sha256": "ba18adeb5d123481211c47c4e4d0ad6d81a6b0139150704785542fdee542e583",
+        "bin": "bws.exe"
+      }
+    }
+  }
+}

@@ -512,7 +512,7 @@ test('Bot messaging and agent creation skip approved stdio and HTTP MCP, while t
   Object.assign(state.capabilities.items, { [entry.name]: entry, [http.name]: http, [pack.name]: pack })
   state.bots[BOT].capabilities = [pack.name]
   const load = t.mock.fn(async () => ({ default: {} }))
-  const { rt, ctx, bot, owner, add, warnings } = setup(t, '1', { state, services: { loader: { import: load } } })
+  const { rt, ctx, bot, owner, add, warnings } = setup(t, '1', { state, services: { loader: { import: load }, secretSources: {} } })
   const mounts = t.mock.fn(() => ({ await: async () => {}, dispose: () => {} }))
   bot.ctx.plugin = mounts
   owner.ctx.plugin = mounts

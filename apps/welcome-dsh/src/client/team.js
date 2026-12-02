@@ -203,6 +203,7 @@ function newerOmniTag(github, npm) {
 }
 
 function serverRefusal({ reason, version, npm, github }) {
+  if (reason === 'lane-invalid') return t('Omni\'s signed release lane did not pass its check, so nothing was installed. Try again later, or use an Omni on another computer.')
   if (reason === 'no-systemd') return t('Omni\'s installer needs systemd on this computer, and it has none (a container, for example). Use an Omni on another computer.')
   const message = t('Omni {version} is not on npm, where Omni\'s installer gets it. The newest there is {npm}.', { version, npm: npm ?? t('unknown') })
   const newer = newerOmniTag(github, npm) ? ` ${t('Omni {github} is out on GitHub and not on npm yet.', { github })}` : ''
@@ -319,8 +320,8 @@ function showStoppedJobError(error, signal) {
   }
 }
 
-const detailOf = ({ id, source, reason, npm, release, step, steps, log, error, fellBack, phase, cancelRequested }) =>
-  ({ job: id, source, reason, npm, release, step, steps, log, error: error ?? null, fellBack, phase, cancelRequested })
+const detailOf = ({ id, source, reason, npm, release, step, steps, log, error, fellBack, notice, phase, cancelRequested }) =>
+  ({ job: id, source, reason, npm, release, step, steps, log, error: error ?? null, fellBack, notice: notice ?? null, phase, cancelRequested })
 
 // Keep in sync with cleanOmniUrl in omni-channels-dsh.
 function cleanUrl(text) {
@@ -449,7 +450,7 @@ export async function githubInstall({
   check()
   let job = resume
   if (resume === null) {
-    show('sandbox', { job: null, source: 'github', reason: start.reason, npm, release: null, step: 'check', steps: [], log: '', fellBack: false })
+    show('sandbox', { job: null, source: start.reason === 'lane' ? 'lane' : 'github', reason: start.reason, npm, release: null, step: 'check', steps: [], log: '', fellBack: false })
     const { version, reason, exitCode } = start
     const payload = { version, reason }
     if (reason === 'npm-failed' && Number.isInteger(exitCode)) payload.exitCode = exitCode
@@ -943,13 +944,21 @@ function installReason({ reason, release, npm }) {
 }
 
 function installSource({ source, fellBack, release }) {
-  if (!release) return t('Installing Omni from GitHub instead.')
+  if (!release) return source === 'lane' ? t('Installing Omni from its signed release on GitHub.') : t('Installing Omni from GitHub instead.')
   const { version } = release
   if (fellBack) return t('npm could not install it either. Installing Omni {version} from GitHub instead.', { version })
+  if (source === 'lane') return t('Installing Omni {version} from its signed release on GitHub.', { version })
   return source === 'npm' ? t('Installing Omni {version} from npm.', { version }) : t('Installing Omni {version} from GitHub instead.', { version })
 }
 
-const installLogLabel = source => source === 'npm' ? t('What Omni\'s installer printed') : t('What the GitHub install printed')
+// Why the job installs as it always did, when Omni's signed release lane could not say.
+function installNotice({ notice }) {
+  if (notice === 'lane-unreachable') return t('Omni\'s signed release lane did not answer, so Omni installs as before.')
+  if (notice === 'lane-unlisted') return t('Omni\'s signed release lane does not list this version, so Omni installs as before.')
+  return null
+}
+
+const installLogLabel = source => source === 'npm' || source === 'lane' ? t('What Omni\'s installer printed') : t('What the GitHub install printed')
 
 // What the box shows under the status line: one thing at a time, in the same place.
 function Inside({ phase, detail, power, live }) {
@@ -960,9 +969,11 @@ function Inside({ phase, detail, power, live }) {
   // has no room for its log as well: the log shows if it fails.
   if (phase === 'sandbox' && detail && 'job' in detail) {
     const reason = installReason(detail)
+    const notice = installNotice(detail)
     const steps = [...detail.steps, { id: 'connect', state: detail.step === 'connect' ? 'now' : 'next' }]
     return h('div', null,
       reason ? h('p', { className: 'oai-inside-note oai-bad' }, reason) : null,
+      notice ? h('p', { className: 'oai-inside-note' }, notice) : null,
       h('p', { className: 'oai-inside-note' }, detail.phase === 'running' && detail.cancelRequested ? t('Stopping after this step…') : installSource(detail)),
       h('ol', { className: 'oai-install', 'aria-label': t('The install steps') }, steps.filter(({ state }) => state !== 'skipped').map(({ id, state }) => {
         const style = state === 'done' || state === 'now' ? state : 'next'

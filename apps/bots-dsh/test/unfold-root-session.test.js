@@ -165,7 +165,10 @@ async function instance(t, { team = EMPTY, services = {} } = {}) {
   Object.assign(ctx, {
     // Like DSH, a callback waits until every service it names is there.
     // The names come as a list, or as an object's keys (office-skills.js).
-    inject: (deps, callback) => { if ((Array.isArray(deps) ? deps : Object.keys(deps)).every(dep => dep in ctx)) callback(ctx) },
+    inject: (deps, callback) => {
+      const present = dep => { try { ctx[dep]; return dep in ctx } catch { return false } }
+      if ((Array.isArray(deps) ? deps : Object.keys(deps)).every(present)) callback(ctx)
+    },
     effect(execute) {
       const dispose = execute()
       if (typeof dispose === 'function') disposers.push(dispose)

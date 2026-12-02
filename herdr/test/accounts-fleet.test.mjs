@@ -462,6 +462,8 @@ test("the fleet read (acceptance): local, vm-away, vm-old, vm-two, vm-other give
     ]);
   }
   const calls = s.log();
+  assert.equal(READ_SECONDS, 20);
+  assert.ok(calls.filter((args) => args.includes(DISCOVER)).every((args) => args[args.indexOf("--timeout") + 1] === "20"));
   for (const [m, runs] of [[away, 0], [old, 1], [two, 2], [different, 2]]) {
     const commands = calls.filter((args) => args[0] === "exec" && args[args.indexOf("--on") + 1] === m.name);
     assert.equal(commands.length, 2 * runs);
@@ -521,38 +523,88 @@ test("a mixed folder fails at link time: a new bin/accounts.mjs over an old CLI 
   assert.equal(existsSync(log), false);
 });
 
+// Advance discovery time after the first transport answer, before the pool starts its next child.
+function discoveryClock(s, elapsed, seconds = 13) {
+  const file = join(s.root, "discovery-clock.mjs");
+  writeFileSync(file, `
+import cp from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const spawn = cp.spawn;
+const start = Date.now();
+let offset = 0;
+Date.now = () => start + offset;
+cp.spawn = function (command, args, ...options) {
+  const child = spawn.call(this, command, args, ...options);
+  if (args.includes(${JSON.stringify(DISCOVER)})) child.once("close", () => { offset = ${elapsed}; });
+  return child;
+};
+syncBuiltinESMExports();
+`);
+  return { NODE_OPTIONS: `--import=${file}`, AUTOMAGIK_HERDR_TEST_READ_SECONDS: String(seconds) };
+}
+
+test("the fleet read ignores the test budget without test roots", (t) => {
+  const s = scene(t);
+  s.machine("vm-other").ship("pack");
+  const env = { ...s.env, AUTOMAGIK_HERDR_TEST_READ_SECONDS: "12" };
+  delete env.AUTOMAGIK_HERDR_TEST_ROOTS;
+  const result = spawnSync(process.execPath, [READER, "fleet"], {
+    cwd: s.root, env, encoding: "utf8", timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  const discovery = s.log().find((args) => args.includes(DISCOVER));
+  assert.ok(discovery, "the fleet reader queried the linked machine");
+  assert.equal(discovery[discovery.indexOf("--timeout") + 1], "20");
+});
+
+function fleetBarrier(s, name) {
+  const path = join(s.root, name);
+  assert.equal(spawnSync("mkfifo", [path]).status, 0);
+  return path;
+}
+
 test("the per-machine 20 s covers discovery and read from each first child's start, even past eight queued machines", async (t) => {
   const s = scene(t);
   for (let i = 0; i < 9; i += 1) s.machine(`vm-two-${i}`).ship("pack");
-  s.hcWrapper(`case "$*" in *'one "$app_home'*) sleep 8;; esac`);
-  const start = Date.now();
-  const r = await s.start(READER, ["fleet"]);
+  const r = await s.start(READER, ["fleet"], discoveryClock(s, 3000, 15));
   assert.equal(r.code, 0, r.stderr);
   const out = r.json();
   assert.equal(out.machines.length, 9);
   assert.ok(out.machines.every((row) => row.state === "read" || row.state === "failed" && row.reason === "timeout"));
   const calls = s.log();
   const runs = calls.filter((a) => a.includes(RUN_HERE));
-  assert.ok(runs.length > 0);
+  assert.equal(runs.length, 9);
+  const discoveries = calls.filter((a) => a.includes(DISCOVER));
+  assert.equal(discoveries.length, 9);
+  assert.ok(discoveries.every((a) => a[a.indexOf("--timeout") + 1] === "15"));
   for (const args of runs) {
     const timeout = Number(args[args.indexOf("--timeout") + 1]);
     const within = Number(args[args.indexOf("--within") + 1]);
-    assert.ok(timeout <= 12);
+    const machine = args[args.indexOf("--on") + 1];
+    assert.equal(timeout, machine === "vm-two-8" ? 15 : 12, machine);
     assert.ok(within <= timeout - HERE_MARGIN_S);
     assert.ok(within <= Math.floor(timeout / 2));
   }
-  assert.ok(Date.now() - start < 42_000);
 });
 
 test("a target whose runtime is slow to start still ends its read before the transport and leaves no probe", async (t) => {
   const s = scene(t), m = s.machine("vm-other");
   m.ship("pack");
-  s.hcWrapper(`case "$*" in *'one "$app_home'*) sleep 8;; esac`);
   const node = join(m.bin, "node");
-  exe(node, readFileSync(node, "utf8").replace("#!/bin/sh\n", '#!/bin/sh\n[ "$1" = --version ] || sleep 3\n'));
+  const clock = join(s.root, "target-clock.mjs");
+  writeFileSync(clock, `
+const i = process.argv.indexOf("--started");
+if (i >= 0) {
+  const now = Date.now.bind(Date);
+  const offset = Number(process.argv[i + 1]) * 1000 + 3000 - now();
+  Date.now = () => now() + offset;
+}
+`);
+  exe(node, readFileSync(node, "utf8").replace("#!/bin/sh\n", `#!/bin/sh\nexport NODE_OPTIONS="--import=${clock}"\n`));
   const file = join(m.target, "probe-pids");
-  exe(join(m.bin, "claude"), `#!/bin/sh\necho $$ >> "${file}"\nexec sleep 60\n`);
-  const r = await s.start(READER, ["fleet"]);
+  const fifo = fleetBarrier(s, "probe-blocked");
+  exe(join(m.bin, "claude"), `#!/bin/sh\necho $$ >> "${file}"\nexec cat "${fifo}"\n`);
+  const r = await s.start(READER, ["fleet"], { AUTOMAGIK_HERDR_TEST_READ_SECONDS: "12" });
   assert.equal(r.code, 0, r.stderr);
   const [row] = r.json().machines;
   assert.deepEqual([row.state, row.reason], ["read", null]);
@@ -573,11 +625,12 @@ test("a target whose runtime is slow to start still ends its read before the tra
 
 test("a discovery that leaves under 10 s starts no read on that machine", async (t) => {
   for (const seconds of [13, 11]) {
-    await t.test(`${seconds} s discovery`, (t) => {
+    await t.test(`${seconds} s discovery`, async (t) => {
       const s = scene(t), m = s.machine("vm-other");
       m.ship("pack");
-      s.hcWrapper(`case "$*" in *'one "$app_home'*) sleep ${seconds};; esac`);
-      const [row] = safeFleet(s, READER).machines;
+      const r = await s.start(READER, ["fleet"], discoveryClock(s, (seconds - 8) * 1000 + 1));
+      assert.equal(r.code, 0, r.stderr);
+      const [row] = r.json().machines;
       assert.deepEqual([row.state, row.reason], ["failed", "timeout"]);
       assert.ok(s.log().some((args) => args.includes(DISCOVER)));
       assert.equal(s.log().filter((args) => args.includes(RUN_HERE)).length, 0);
@@ -674,14 +727,22 @@ test("hc exec's stderr and target CLI stderr never appear in the fleet output or
 
 test("a second fleet read while one runs is refused as busy; it writes nothing", async (t) => {
   const s = scene(t);
-  s.hcWrapper('[ "$1" != machine ] || sleep 1');
+  const release = join(s.root, "release-fleet"), ready = join(s.root, "fleet-ready");
+  s.hcWrapper(`if [ "$1" = machine ] && [ ! -f "${release}" ]; then
+    touch "${ready}"
+    for i in $(seq 1 1000); do [ ! -f "${release}" ] || break; sleep 0.01; done
+    [ -f "${release}" ] || exit 98
+  fi`);
   const pending = s.start(READER, ["fleet"]);
-  for (let i = 0; i < 100 && !existsSync(join(dirname(s.file), "fleet.lock")); i += 1) await delay(20);
-  const refused = runFleet(s);
-  assert.equal(refused.code, 1);
-  assert.deepEqual(refused.json(), { error: "busy" });
-  assert.equal(existsSync(s.file), false);
-  assert.equal((await pending).code, 0);
+  try {
+    const deadline = Date.now() + 10000;
+    while (!existsSync(ready) && Date.now() < deadline) await delay(10);
+    assert.ok(existsSync(ready), "the first fleet read is holding the lock");
+    const refused = runFleet(s);
+    assert.equal(refused.code, 1);
+    assert.deepEqual(refused.json(), { error: "busy" });
+    assert.equal(existsSync(s.file), false);
+  } finally { writeFileSync(release, ""); assert.equal((await pending).code, 0); }
 });
 
 test("no app home folder: the read runs and kept is false", (t) => {
@@ -785,13 +846,31 @@ test("a bot lookup that outlasts its 20 s keeps the machine's rows and fails onl
   s.ledger(attach);
   const [baseline] = safeFleet(s).machines;
   assert.equal(baseline.bots.codex.length, 1);
-  s.hcWrapper(`[ "$1" != get ] || [ "$2" != "${pane.address}" ] || sleep 25`);
-  const start = Date.now();
-  const r = await s.start(READER, ["fleet"]);
+  const fifo = fleetBarrier(s, "bot-blocked"), marker = join(s.root, "bot-started");
+  s.hcWrapper(`if [ "$1 $2" = "get ${pane.address}" ]; then touch "${marker}"; exec cat "${fifo}"; fi`);
+  const clock = join(s.root, "bot-clock.mjs");
+  writeFileSync(clock, `
+import cp from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const spawn = cp.spawn, later = globalThis.setTimeout;
+cp.spawn = function (command, args, ...options) {
+  const child = spawn.call(this, command, args, ...options);
+  if (args[0] === "get" && args[1] === ${JSON.stringify(pane.address)}) {
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      globalThis.setTimeout = later;
+      if (!(ms > 1000 && ms <= 20000)) throw new Error("unexpected bot lookup deadline " + ms);
+      return later(fn, 300, ...rest);
+    };
+  }
+  return child;
+};
+syncBuiltinESMExports();
+`);
+  const r = await s.start(READER, ["fleet"], { NODE_OPTIONS: `--import=${clock}` });
   assert.equal(r.code, 0, r.stderr);
   const [machine] = r.json().machines;
   assert.equal(machine.state, "read");
   assert.deepEqual(machine.rows, baseline.rows);
   assert.deepEqual(machine.bots, { reason: "failed" });
-  assert.ok(Date.now() - start < READ_SECONDS * 1000 + 15_000);
+  assert.ok(existsSync(marker), "the timed-out lookup reached the fake transport");
 });

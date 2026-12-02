@@ -839,7 +839,7 @@ test("briefing.mjs: a member whose machine doesn't answer shows unreachable, and
   const fx = JSON.parse(readFileSync(join(root, "hc.json"), "utf8"));
   fx.slow = [ID.solo, "t2"]; // Solo's label query hangs; so does every call naming the captain's pane
   writeFileSync(join(root, "hc.json"), JSON.stringify(fx));
-  const { stdout } = await brief({ HC_TERMINAL_ID: "t1", CLAUDE_PROJECT_DIR: main });
+  const { stdout } = await brief({ HC_TERMINAL_ID: "t1", CLAUDE_PROJECT_DIR: main, HERDR_BRIEFING_TIME_SCALE: "1" });
   // Checked on what happened, not on a clock a loaded machine can stretch: Solo's call really
   // hung, and the script returned before any hung call was let finish (it never waited one
   // out). The block printed whole is the guard's part: past it the script exits with nothing.

@@ -79,7 +79,11 @@ and no other Bot is made. `state` reports it as `host`, and Omni and Genie come 
 instance: Omni's card offers no new Omni of its own, and Genie's names the command line the
 instance brought instead of the line that installs one.
 
-When **Install Omni here** finds that npm cannot install the Omni this Automagik pins
+When Omni's signed release lane lists the version, **Install Omni here** installs it from
+that release's own package, checked against the lane, with no npm and no build (see
+[Installing Omni from its signed release](#installing-omni-from-its-signed-release)). When
+the lane does not answer or does not list the version, the card says so and installs as
+before. When npm cannot install the Omni this Automagik pins
 (npm has an older version, the version is unpublished, the install failed, or systemd is
 unavailable), the card says why and falls back to GitHub when needed. Without systemd,
 the installer can also use npm when the version is available there. The card shows
@@ -134,11 +138,12 @@ installs them from. A DSH that has the team under its former name,
 `@automagik/omni-dsh`, has the team: it is switched on, not installed over. Omni's channels
 and canvases (`@automagik/omni-channels-dsh`, `@automagik/omni-canvas-dsh`) install from one
 commit in Omni's repository. `follow-omni.yml` keeps `automagik.omni` and the desktop app's
-pin at the newest Omni release on GitHub; when npm lacks that release's Omni server, the welcome
-builds it from GitHub (below, "Installing Omni from GitHub").
+pin at the newest Omni release on GitHub; the welcome installs that release's Omni server from
+its package in Omni's signed release lane, else from npm, else it builds it from GitHub (below).
 On a fresh install the welcome compares that pin with Omni's signed plugin lane. It picks
 the newest candidate that works with this DSH, the Bot team, and an Omni server it can install:
-the latest on npm, or the pinned release built from GitHub.
+the newest release Omni's signed release lane carries a package for, the latest on npm, or the
+pinned release built from GitHub.
 If no candidate pairs with the server, it picks the newest one compatible with DSH and the Bot
 team. With one Omni plugin already installed, it looks for a candidate with that exact plugin
 version. The shared pin is the fallback.
@@ -306,7 +311,7 @@ The shape was read from DSH 0.2.1-rc.2:
 | `omni-plugins-install` | none | Installs the missing ones in order through DSH's plugin manager. The Bot team comes from this plugin's sibling source or checked release tarball. Omni's plugins come from the release chosen above. Switches on installed plugins that are off. |
 | `genie-plugin-install` | none | Installs the Bot team if needed, then installs Genie from its signed lane or its pin. Switches on installed plugins that are off. |
 | `omni-server-check` | `{ version, fallback?: true }` | Checks the version named by the card's installer command on its npm registry. With `fallback: true`, reports whether the local installer can take over and the pinned GitHub release it can use. |
-| `omni-github-install` | `{ version, reason, exitCode? }` | Starts the local Omni install or returns the running job. The host checks which source is usable. |
+| `omni-github-install` | `{ version, reason, exitCode? }` | Starts the local Omni install or returns the running job. The host checks which source is usable: `lane`, `npm` or `github`. |
 | `omni-github-status`, `omni-github-cancel` | `{ id? }` | Reads the current or named job, or requests cancellation. Once Omni's installer starts, it runs to completion. |
 | `omni-github-ack` | `{ id }` | Claims a completed job once so a single card connects to the new Omni. |
 | `acp` | `{ refresh? }` | Claude Code and Codex, from acp-dsh's `acpAgents` service: `{ available, agents: [{ id, key, name, on, cli: { found, installUrl?, state?, version?, updating?, error?, diagnostic?, logPath? }, connector: { state, version?, error? }, signedIn?, signInCheck?, listed, restartNeeded }] }`. `signInCheck` is `timeout` or `unreadable`: why the last check could not tell, only while `signedIn` is absent. `refresh` looks for the CLIs again and asks each whether it is signed in. `{ available: false }` without acp-dsh. |
@@ -321,6 +326,35 @@ The shape was read from DSH 0.2.1-rc.2:
 The host declares `inject: ['settings', 'credentials', 'connection']`; `connection` serves
 the route. It reads DSH's `llm`, `authorization`, `pluginManager`, `agentDefaultModel`, `tools`, `skills`
 and `permissionPresets` services when they are there, and acp-dsh's `acpAgents`.
+
+### Installing Omni from its signed release
+
+Omni publishes a signed release lane (`omni-lane/README.md` in Omni's repository):
+`channels.json` and `channels.json.sig` on its rolling `omni-lane` release, read only from
+`https://github.com/automagik-si/omni/releases/download/omni-lane/`, never from
+api.github.com. `src/host/omni-lane.js` checks the detached ed25519 signature against the key
+this plugin pins (`omni` in `src/host/publisher-keys.json`, keyId `omni-2026-10`, a copy of
+Omni's `plugin-lane/keys.json`, which a test compares) before it parses a byte, and refuses a
+lane whose `sequence` is lower than the last one it took (`<AUTOMAGIK_HOME>/welcome/omni-lane.json`).
+For a version the lane lists, and for the pinned release where the welcome would otherwise
+build it from GitHub (the lane must then name the pinned commit; a lane that lists only an older
+version leaves the build as it was), the install job (`source: 'lane'`) downloads
+`automagik-omni-<v>.tgz`, checks its size and sha256 against the lane, keeps it 0600 as
+`<OMNI_HOME>/packages/automagik-omni-<v>.tgz` with its `.sha256` line, and runs
+`bun x --bun --package <tgz> omni install --sandbox --home <sandbox> --package file:<tgz>`, so
+`@automagik/omni` never comes from npm (its third-party dependencies still do). The capability
+check answers `reason: 'lane'` with the job as its fallback. Nothing new is configured; Omni's
+own `OMNI_RELEASE_CHANNELS_URL` (https, or http on loopback) names a mirror, which the pinned
+key must still sign.
+
+The lane changes nothing when it cannot say: a lane that does not answer (it is 404 until
+Omni's first release after it) or that does not list the version leaves the install on npm or
+the GitHub build as before, with a notice (`notice: 'lane-unreachable'` or `'lane-unlisted'`)
+on the card and in the job's log. So does a package download that does not answer. What
+answers and does not verify is an error with no fallback: a signature that does not match
+(checked once more after two seconds, for the moment both files are being replaced), a
+malformed or older lane, or package bytes that are not the lane's. The capability check then
+answers `reason: 'lane-invalid'`, and nothing is installed.
 
 ### Installing Omni from GitHub
 

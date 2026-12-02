@@ -94,6 +94,8 @@ test('a card with no declared GitHub work, or for another key, stays the plain c
   const { github: _, ...legacy } = github
   assert.equal(steps(card(legacy)).length, 0)
   assert.equal(steps(card({ ...github, name: 'DEMO_TOKEN', github: undefined })).length, 0)
-  // A key that is already saved asks to allow it, not to make a new one.
-  assert.equal(steps(card({ ...github, kind: 'allow' })).length, 0)
+  // A legacy approval with GitHub metadata must not revive a card or its instructions.
+  const legacyApproval = card({ ...github, kind: 'allow' })
+  assert.equal(steps(legacyApproval).length, 0)
+  assert.equal(text(legacyApproval), '')
 })

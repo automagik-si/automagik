@@ -103,5 +103,26 @@
         "after": "19830e050eb6f7600333b111804a2ff7c23e8a3c4b14ce7d1c3c2c4d16858f5d"
       }
     ]
+  },
+  {
+    "patch": "password-vaults-group.json",
+    "about": "Plugin manager: group the three shipped password vaults last, use the live Vault service and current package inventory at enable time, and keep the grouped controls enable-only.",
+    "dsh": "0.2.2-rc.2",
+    "files": [
+      {
+        "package": "@deepseek-ai/dsh-plugin-manager",
+        "version": "0.2.2-rc.2",
+        "file": "lib/index.js",
+        "before": "33cbad2bdce9679a9f4fbebe072db87ecbb162e0ceb93237f6a627de07d3ab74",
+        "after": "3ce96a53887f9e45fad883c4534fd4a61bab98441457898c9e401ee2a69c1ae6"
+      },
+      {
+        "package": "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "version": "0.2.2-rc.2",
+        "file": "lib/client.js",
+        "before": "9d994c53926f088f6a9612eabee69fbc10431a29bd64dc86157211dc40abd85b",
+        "after": "613db3142e606967900708c2391e2292b6603b3ba635becd3a0cf29839460306"
+      }
+    ]
   }
 ]

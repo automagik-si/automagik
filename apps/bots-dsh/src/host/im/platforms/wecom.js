@@ -16,6 +16,7 @@ const WSS = 'wss://openws.work.weixin.qq.com'
 const TEXT_LIMIT = 4000
 
 const socketUrl = env => String(env.config?.gateway ?? env.config?.api ?? WSS).replace(/\/+$/, '')
+const openSocket = env => env.openSocket === undefined ? new WebSocket(socketUrl(env)) : env.openSocket(WebSocket, socketUrl(env))
 // Keep the cause on screen: a refused handshake reports its HTTP status here.
 const socketError = (error) => {
   const code = error?.code ?? error?.cause?.code
@@ -43,7 +44,7 @@ export default {
         else reject(error)
       }
       const timer = setTimeout(() => finish(new Error('WeCom did not answer the subscription')), 10_000)
-      try { socket = new WebSocket(socketUrl(env)) } catch (error) {
+      try { socket = openSocket(env) } catch (error) {
         finish(new Error(`WeCom could not open a socket: ${socketError(error)}`))
         return
       }
@@ -58,7 +59,7 @@ export default {
         else finish(new Error(String(packet.errmsg ?? `WeCom answered ${packet.errcode}`)))
       })
       socket.on('error', error => finish(new Error(`WeCom could not connect: ${socketError(error)}`)))
-      socket.on('close', () => {})
+      socket.on('close', () => { if (env.signal?.aborted) finish(env.signal.reason) })
     })
   },
 
@@ -132,7 +133,7 @@ export default {
 
     const open = () => {
       const gen = generation
-      try { socket = new WebSocket(socketUrl(env)) } catch (error) {
+      try { socket = openSocket(env) } catch (error) {
         fail(`WeCom could not open a socket: ${socketError(error)}`)
         return
       }

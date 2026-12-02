@@ -95,6 +95,6 @@ test("sidebar row Start logs unexpected failures and shows an actionable sentenc
   sidebar.startFromRow("b-aaaaaaaaaa", { spawn: (fn) => pending.push(fn({})) });
   await Promise.all(pending);
   assert.equal(state.notes.length, 1);
-  assert.equal(state.notes[0].body, "launch failed; check the log and try again.");
+  assert.equal(state.notes[0].body, "launch failed.");
   assert.ok(logs.some((line) => line.includes("at launchRun")));
 });

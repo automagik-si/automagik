@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { registerHooks } from 'node:module'
+import { registerHooks, syncBuiltinESMExports } from 'node:module'
+import { createRuntime } from '../index.js'
 import { install as installChatIndex } from '../src/host/chat-index.js'
 import { install } from '../src/host/parts.js'
 import { install as installModelState } from '../src/host/model-state.js'
 import { install as installFallback } from '../src/host/fallback.js'
 import { cutByRestart } from '../src/host/resume.js'
+import { STORE_FILE } from '../src/host/secret-store.js'
 import { redactor } from '../src/host/secrets.js'
 import { fakeContext } from './fake-ctx.js'
 import { textOf } from '../src/host/text.js'
@@ -1591,6 +1594,243 @@ test('AD-1 drops both stale handoff excerpts when the redactor changes during fr
   assert.match(text, /## Handoff note\n\(No note, on purpose: the agent of the previous part wrote no summary in time for the switch\./)
   assert.match(text, /Everything earlier stays saved: read_own_chat searches every part/)
   assert.match(text, /Nothing needs an answer now; wait for the next message\.$/)
+})
+
+async function handoffVault(t, b) {
+  const home = mkdtempSync(join(tmpdir(), 'handoff-publication-'))
+  const ctx = fakeContext({ services: { secretSources: {} } })
+  let vault
+  t.after(async () => {
+    vault?.dispose()
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true })
+  })
+  vault = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  // Order the Settings writes after startup store maintenance.
+  await vault.load()
+  await vault.loadSecrets()
+  await vault.deleteSecretIfUnchanged('ABSENT_KEY', '')
+  Object.assign(b.rt, {
+    loadSecrets: vault.loadSecrets,
+    connectorDiagnosticRedactor: vault.connectorDiagnosticRedactor,
+    secretStorePublishing: vault.secretStorePublishing,
+  })
+  b.ctx.provide('omniTeam', { redactSecrets: vault.redactSecrets })
+  return vault
+}
+
+function holdHandoffPublication(t, vault) {
+  const prefix = `${join(vault.home, STORE_FILE)}.`
+  const staging = deferred()
+  const release = deferred()
+  const open = fsPromises.open
+  // The store starts publication before staging the file. The old mask is still current here.
+  const mock = t.mock.method(fsPromises, 'open', async (file, ...args) => {
+    if (typeof file === 'string' && file.startsWith(prefix) && file.endsWith('.tmp')) {
+      staging.resolve(true)
+      await release.promise
+    }
+    return open(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  return { staging: staging.promise, release: release.resolve }
+}
+
+test('a handoff during a key replacement discards its excerpts', async t => {
+  const b = await switchBench({ perNode: 10, routed: ['api', 'small'] })
+  t.after(b.stop)
+  const vault = await handoffVault(t, b)
+  const save = value => vault.settingsSecretEndpoint('secret-set', {
+    name: 'HANDOFF_KEY', value, scope: [], store: vault.secretStoreView(),
+  })
+  const oldPrefix = 'OldHandoffFixture'
+  const oldValue = `${oldPrefix}${'x'.repeat(4_200)}`
+  await save(oldValue)
+  assert.equal(vault.connectorDiagnosticRedactor()(oldValue), '[secret:HANDOFF_KEY]')
+  // The transcript contains only a prefix of the old key, long enough for the handoff to clip again.
+  b.session.append('user/message', createUserMessage({
+    content: [{ type: 'text', text: `handoff excerpt marker ${oldValue.slice(0, -100)}` }], source: { kind: 'user' },
+  }), { surfaceOp: 'append' })
+  b.rt.resolveModel = async ref => ref
+  b.rt.cachedCatalog = () => [{ ref: 'acp-codex/default' }]
+
+  const capture = deferred()
+  const load = b.rt.loadSecrets
+  b.rt.loadSecrets = () => {
+    const loading = load()
+    capture.resolve(true)
+    return loading
+  }
+  const publication = holdHandoffPublication(t, vault)
+  const saving = save('replacement-handoff-fixture')
+  const eventsBackwards = b.rt.eventsBackwards
+  // Finish the replacement after capture starts and before the first transcript page.
+  b.rt.eventsBackwards = async function* (...args) {
+    await saving
+    yield* eventsBackwards(...args)
+  }
+  let finished
+  try {
+    assert.equal(await Promise.race([publication.staging, saving.then(() => false)]), true)
+    assert.equal((await b.rt.switchRoute('b1', 'acp-codex/default')).status, 'switching')
+    finished = [...b.rt.switchJobs()][0].finished
+    assert.equal(await Promise.race([capture.promise, finished.then(() => false)]), true)
+    publication.release()
+    await saving
+    await finished
+
+    const handoff = b.agents.get('fresh1')?.inbox.nextTurn.find(message => message.source?.handoff)
+    assert.ok(handoff, 'the fresh Session received the handoff')
+    const text = textOf(handoff.content)
+    assert.equal(text.includes(oldPrefix), false, 'the clipped prefix of the old key stays out of the handoff')
+    assert.doesNotMatch(text, /handoff excerpt marker/)
+    assert.match(text, /## Latest messages \(oldest first\)\n\(none\)/)
+  } finally {
+    publication.release()
+    await Promise.allSettled([saving, finished])
+  }
+})
+
+function failHandoffPublicationAtStaging(t, vault) {
+  const prefix = `${join(vault.home, STORE_FILE)}.`
+  const staging = deferred()
+  const release = Promise.withResolvers()
+  const open = fsPromises.open
+  let held = false
+  const mock = t.mock.method(fsPromises, 'open', async (file, ...args) => {
+    if (!held && typeof file === 'string' && file.startsWith(prefix) && file.endsWith('.tmp')) {
+      held = true
+      staging.resolve(true)
+      await release.promise
+    }
+    return open(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  return { staging: staging.promise, fail: release.reject, release: release.resolve }
+}
+
+test('a handoff that captured its excerpts during a save that then fails before the rename still discards them', async t => {
+  // All assertions pass on 822e40475. Removing !lines.capturedDuringPublication makes the "(none)" assertion fail.
+  const b = await switchBench({ perNode: 10, routed: ['api', 'small'] })
+  t.after(b.stop)
+  const vault = await handoffVault(t, b)
+  const save = value => vault.settingsSecretEndpoint('secret-set', {
+    name: 'HANDOFF_KEY', value, scope: [], store: vault.secretStoreView(),
+  })
+  const oldValue = 'old-handoff-fixture-value'
+  await save(oldValue)
+  assert.equal(vault.connectorDiagnosticRedactor()(oldValue), '[secret:HANDOFF_KEY]')
+  b.session.append('user/message', createUserMessage({
+    content: [{ type: 'text', text: `handoff excerpt marker ${oldValue}` }], source: { kind: 'user' },
+  }), { surfaceOp: 'append' })
+  b.rt.resolveModel = async ref => ref
+  b.rt.cachedCatalog = () => [{ ref: 'acp-codex/default' }]
+
+  const capture = deferred()
+  const load = b.rt.loadSecrets
+  b.rt.loadSecrets = () => {
+    const loading = load()
+    capture.resolve(true)
+    return loading
+  }
+  const publication = failHandoffPublicationAtStaging(t, vault)
+  const saving = save('replacement-handoff-fixture')
+  const eventsBackwards = b.rt.eventsBackwards
+  b.rt.eventsBackwards = async function* (...args) {
+    await saving.catch(() => {})
+    yield* eventsBackwards(...args)
+  }
+  let finished
+  try {
+    assert.equal(await Promise.race([publication.staging, saving.then(() => false)]), true)
+    assert.equal((await b.rt.switchRoute('b1', 'acp-codex/default')).status, 'switching')
+    finished = [...b.rt.switchJobs()][0].finished
+    assert.equal(await Promise.race([capture.promise, finished.then(() => false)]), true)
+    const m1 = vault.connectorDiagnosticRedactor()
+    publication.fail(new Error('fixture staging failure'))
+    await assert.rejects(saving, /fixture staging failure/)
+    const m2 = vault.connectorDiagnosticRedactor()
+    await finished
+
+    assert.equal(m1, m2)
+    const handoff = b.agents.get('fresh1')?.inbox.nextTurn.find(message => message.source?.handoff)
+    assert.ok(handoff, 'the fresh Session received the handoff')
+    const text = textOf(handoff.content)
+    assert.match(text, /## Latest messages \(oldest first\)\n\(none\)/)
+    assert.doesNotMatch(text, /handoff excerpt marker/)
+  } finally {
+    publication.release()
+    await Promise.allSettled([saving, finished])
+  }
+})
+
+test('a prompt sent during a handoff never precedes the handoff note', async t => {
+  const b = await switchBench({ perNode: 10, routed: ['api', 'small'] })
+  t.after(b.stop)
+  const vault = await handoffVault(t, b)
+  const resolving = deferred()
+  const freshReady = deferred()
+  const promptReady = deferred()
+  const resolveAgent = b.rt.resolveAgent
+  b.rt.resolveAgent = id => {
+    if (id !== 'fresh1') return resolveAgent(id)
+    resolving.resolve(true)
+    return freshReady.promise
+  }
+  // Route the real channel's Bot lookup through the bench that moves its Session.
+  vault.botOf = b.rt.botOf
+  vault.chatOf = b.rt.chatOf
+  vault.ensureCapabilities = () => promptReady.promise
+  vault.ctx.sessionController = {
+    async prompt({ sessionId, content }) {
+      b.agents.get(sessionId).send(createUserMessage({ content, source: { kind: 'user' } }))
+    },
+  }
+  let sending
+  b.rt.applyToolDeny = async (_bot, [id]) => {
+    if (id === b.bot.sessionId) {
+      sending = vault.sendUser({ sessionId: b.bot.id, content: [{ type: 'text', text: 'prompt during the move' }] })
+    }
+  }
+
+  const publication = holdHandoffPublication(t, vault)
+  let finished, saving
+  try {
+    assert.equal(await b.rt.newPart('s1'), true)
+    finished = [...b.rt.switchJobs()][0].finished
+    assert.equal(await Promise.race([resolving.promise, finished.then(() => false)]), true)
+    assert.ok(sending, 'the prompt was sent once the Bot pointed to the new Session')
+    saving = vault.settingsSecretEndpoint('secret-set', {
+      name: 'UNRELATED_KEY', value: 'unrelated-handoff-fixture', scope: [], store: vault.secretStoreView(),
+    })
+    assert.equal(await Promise.race([publication.staging, saving.then(() => false)]), true)
+
+    const fresh = b.agents.get('fresh1')
+    // Admit the handoff's last existing await first, then let the prompt queue while the save is held.
+    freshReady.resolve(fresh)
+    promptReady.resolve()
+    await sending
+    publication.release()
+    await saving
+    await finished
+
+    assert.deepEqual(fresh.inbox.nextTurn.map(message => message.source?.handoff ? 'handoff' : textOf(message.content)),
+      ['handoff', 'prompt during the move'])
+    assert.match(textOf(fresh.inbox.nextTurn[0].content), /## Latest messages \(oldest first\)\n\(none\)/)
+  } finally {
+    freshReady.resolve(b.agents.get('fresh1'))
+    promptReady.resolve()
+    publication.release()
+    await Promise.allSettled([sending, saving, finished])
+  }
 })
 
 // The restart classifier is also used by same-harness moves and their first turns.

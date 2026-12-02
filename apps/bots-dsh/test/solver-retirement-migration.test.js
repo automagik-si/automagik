@@ -112,12 +112,12 @@ function pendingGuard() {
   return Buffer.from(JSON.stringify(raw))
 }
 
-function fixture(t, bytes) {
+function fixture(t, bytes, services = {}) {
   const home = scratch(t)
   const path = join(home, 'state.json')
   writeFileSync(path, bytes)
   const open = () => {
-    const ctx = fakeContext()
+    const ctx = fakeContext({ services })
     const warnings = []
     ctx.logger.warn = (...args) => warnings.push(formatLog(...args))
     ctx.workspaceRegistry = { get: () => undefined }
@@ -307,7 +307,7 @@ test('Solver compare waits for sealing and restarts from the exact sealed preima
   const source = rosterBytes(2, { roles: [pins.S1],
     connectors: { service: { custom: { command: 'fixture-never-exec', env: { TOKEN: marker } } } },
   })
-  const f = fixture(t, source)
+  const f = fixture(t, source, { secretSources: {} })
   const first = f.open()
   first.rt.stateWriteProof = () => 'compare'
   await first.rt.load()

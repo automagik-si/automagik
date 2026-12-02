@@ -1,5 +1,5 @@
 import { startFakeCore } from "./fake-core.mjs";
-// Shared by the pack and am CI jobs: real CLI calls, only scratch homes and fake hc.
+// The pack tests real CLI calls with scratch homes and fake hc.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

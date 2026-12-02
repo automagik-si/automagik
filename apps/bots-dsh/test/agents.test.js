@@ -123,17 +123,41 @@ const teamState = rt => structuredClone({
   switching: rt.state.switching,
 })
 
-// The reason each eligibility refusal must name, with the exact code the UI receives.
+// The next step each #844 refusal must name, exactly as the person reads it.
+const ADOPT_NEXT = {
+  unknown: 'Open the Bot from the team list and try again.',
+  invalid: 'Pick the project Session again.',
+  pending: 'Wait for the current change to finish, then try again.',
+  changed: 'Nothing was changed; try again.',
+  inTeam: 'Open a new blank Session or a fork of this Bot instead.',
+  root: "Open the project's own root Session instead.",
+  notBlank: "Start a new Session in the project or fork the Bot's current chat.",
+  presetUnserved: "Choose an available preset in the Bot's settings, then try again.",
+  presetNoSelect: 'Update DSH or pick a Session already on that preset.',
+  presetNotKept: 'Try again, or pick a Session already on that preset.',
+}
+
+// A #844 refusal names the Bot, the Session and its next step in the reply.
+const assertNames = (message, next) => {
+  assert.equal(message.includes(next), true, `the reply names ${next}: ${message}`)
+}
+
+// The reason each eligibility refusal must name, with the exact code the UI receives
+// and the next step it must offer.
 const ADOPT_REFUSALS = {
-  nonblank: ['bot/adopt-not-blank', /is neither blank nor a fork of the current part of Bot "Brain"/],
-  subagent: ['bot/adopt-root', /is not a root Session.*cannot join Bot "Brain"/],
-  depth: ['bot/adopt-root', /is not a root Session.*cannot join Bot "Brain"/],
-  task: ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/],
-  'other-owner': ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/],
-  group: ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/],
-  'wrong-source': ['bot/adopt-changed', /changed while Session picked was joining it/],
-  registration: ['bot/adopt-unknown', /Bot "Brain" is not an adopted DSH Bot, so Session picked cannot join it/],
-  ordinary: ['bot/adopt-unknown', /Bot "Brain" is not an adopted DSH Bot, so Session picked cannot join it/],
+  nonblank: ['bot/adopt-not-blank', /is neither blank nor a fork of the current part of Bot "Brain"/, ADOPT_NEXT.notBlank],
+  subagent: ['bot/adopt-root', /is not a root Session.*cannot join Bot "Brain"/, ADOPT_NEXT.root],
+  depth: ['bot/adopt-root', /is not a root Session.*cannot join Bot "Brain"/, ADOPT_NEXT.root],
+  task: ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/, ADOPT_NEXT.inTeam],
+  'other-owner': ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/, ADOPT_NEXT.inTeam],
+  group: ['bot/adopt-in-team', /already belongs to the team.*cannot join Bot "Brain"/, ADOPT_NEXT.inTeam],
+  'wrong-source': ['bot/adopt-changed', /changed while Session picked was joining it/, ADOPT_NEXT.changed],
+  registration: [
+    'bot/adopt-unknown', /Bot "Brain" is not an adopted DSH Bot, so Session picked cannot join it/, ADOPT_NEXT.unknown,
+  ],
+  ordinary: [
+    'bot/adopt-unknown', /Bot "Brain" is not an adopted DSH Bot, so Session picked cannot join it/, ADOPT_NEXT.unknown,
+  ],
 }
 
 test('native project association persists the exact selected root and stable adopted identity', async t => {
@@ -156,6 +180,8 @@ test('native project association persists the exact selected root and stable ado
   assert.equal(bot.effort, 'high')
   assert.deepEqual(bot.permissions, { mode: 'ask' })
   assert.deepEqual(bench.selected, [['picked', 'cordis']])
+  assert.equal(target.preset, 'cordis')
+  assert.equal((await rt.diagnostics.entries()).some(entry => String(entry.code).startsWith('bot/adopt-')), false)
   assert.deepEqual(rt.state.agents[entry.id], original)
   assert.equal((await bench.adopt()).ok, true)
   assert.equal(bot.segments.filter(part => part.sessionId === botId).length, 1)
@@ -189,13 +215,16 @@ for (const invalid of ['nonblank', 'subagent', 'depth', 'task', 'other-owner', '
     if (invalid === 'ordinary') delete bot.kind
     rt.indexSessions()
     const before = teamState(rt)
-    const [code, reason] = ADOPT_REFUSALS[invalid]
+    const [code, reason, next] = ADOPT_REFUSALS[invalid]
     const result = await bench.adopt()
     assert.equal(result.ok, false)
     assert.equal(result.error.code, code)
     assert.match(result.error.message, reason)
     assert.match(result.error.message, /Session picked/)
     assert.match(result.error.message, /Bot "Brain"/)
+    assertNames(result.error.message, next)
+    // A not-blank refusal also names the Bot's current part it was compared with.
+    if (invalid === 'nonblank') assertNames(result.error.message, `Session ${botId}`)
     assert.notEqual(rt.chatOf(botId), 'picked')
     assert.deepEqual(teamState(rt), before, 'a refused adopt must not change the team')
     assert.deepEqual(bench.selected, [])
@@ -215,21 +244,30 @@ for (const invalid of ['nonblank', 'subagent', 'depth', 'task', 'other-owner', '
 test('a native association without a valid Session id is refused by name and code', async t => {
   const bench = await nativeTransition(t)
   const before = teamState(bench.rt)
-  const payloads = [
-    { sessionId: '', sourceSessionId: bench.botId },
-    { sessionId: 42, sourceSessionId: bench.botId },
-    { sessionId: 'picked' },
+  // A missing or non-string id has no diagnostics Session id; the label still names it.
+  const cases = [
+    { payload: { sessionId: '', sourceSessionId: bench.botId }, session: 'Session ', sessionId: null },
+    { payload: { sessionId: undefined, sourceSessionId: bench.botId }, session: 'Session (missing)', sessionId: null },
+    { payload: { sessionId: 42, sourceSessionId: bench.botId }, session: 'Session 42', sessionId: null },
+    { payload: { sessionId: 'picked' }, session: 'Session picked', sessionId: 'picked' },
   ]
-  for (const payload of payloads) {
+  for (const { payload, session, sessionId } of cases) {
     const result = await bench.call('bot-session-adopt', { botId: bench.botId, ...payload })
     assert.equal(result.ok, false)
     assert.equal(result.error.code, 'bot/adopt-invalid-transition')
-    assert.match(result.error.message, /Bot "Brain"/)
-    assert.match(result.error.message, /Session/)
+    assert.match(result.error.message, /the request needs a valid Session id and the id of the Bot's current part/)
+    assertNames(result.error.message, 'Bot "Brain"')
+    assertNames(result.error.message, `${session}:`)
+    assertNames(result.error.message, ADOPT_NEXT.invalid)
     assert.deepEqual(teamState(bench.rt), before)
+    const noted = (await bench.rt.diagnostics.entries()).filter(item => item.code === 'bot/adopt-invalid-transition').at(-1)
+    assert.ok(noted)
+    assert.equal(noted.where, `bot-session-adopt (${session})`)
+    assert.equal(noted.text, result.error.message)
+    assert.equal(noted.sessionId, sessionId ?? undefined)
   }
   const entries = await bench.rt.diagnostics.entries()
-  assert.equal(entries.filter(item => item.code === 'bot/adopt-invalid-transition').length, 3)
+  assert.equal(entries.filter(item => item.code === 'bot/adopt-invalid-transition').length, 4)
   assert.ok(entries.every(item => item.code !== 'bot/adopt-invalid-transition'
     || (item.bot === 'Brain' && item.where.startsWith('bot-session-adopt (Session ') && item.stack === undefined)))
 })
@@ -241,6 +279,7 @@ test('an unknown Bot and a pending transition are refused by name and code witho
   assert.equal(unknown.ok, false)
   assert.equal(unknown.error.code, 'bot/adopt-unknown')
   assert.match(unknown.error.message, /Bot nope is not an adopted DSH Bot, so Session picked cannot join it/)
+  assertNames(unknown.error.message, ADOPT_NEXT.unknown)
   assert.deepEqual(teamState(bench.rt), beforeUnknown)
   const before = teamState(bench.rt)
   let release
@@ -251,6 +290,7 @@ test('an unknown Bot and a pending transition are refused by name and code witho
   await assert.rejects(bench.rt.adoptBotSession(bench.botId, 'picked', bench.botId), error => {
     assert.equal(error.code, 'bot/adopt-pending')
     assert.match(error.message, /A Bot Session transition is already pending for Bot "Brain", so Session picked cannot join it yet/)
+    assertNames(error.message, ADOPT_NEXT.pending)
     return true
   })
   assert.deepEqual(teamState(bench.rt), before)
@@ -385,6 +425,7 @@ test('native association refuses missing presets instead of downgrading silently
   assert.match(result.error.message, /preset cordis is not available/)
   assert.match(result.error.message, /Bot "Brain"/)
   assert.match(result.error.message, /Session picked/)
+  assertNames(result.error.message, ADOPT_NEXT.presetUnserved)
   assert.equal(bench.rt.selfOf('picked'), undefined)
   assert.deepEqual(teamState(bench.rt), before)
   const noted = (await bench.rt.diagnostics.entries()).find(item => item.code === 'bot/adopt-preset-unavailable')
@@ -401,15 +442,17 @@ test('native association refuses an unavailable or unpersisted native preset by 
       code: 'bot/adopt-preset-unavailable',
       setup: bench => { delete bench.presets.select },
       reason: /native preset selection is unavailable/,
+      next: ADOPT_NEXT.presetNoSelect,
     },
     {
       label: 'selection did not persist',
       code: 'bot/adopt-preset-not-persisted',
       setup: bench => { bench.presets.presetForSession = () => undefined },
       reason: /could not keep the native preset "cordis" for Session picked/,
+      next: ADOPT_NEXT.presetNotKept,
     },
   ]
-  for (const { label, code, setup, reason } of cases) {
+  for (const { label, code, setup, reason, next } of cases) {
     await t.test(label, async t => {
       const bench = await nativeTransition(t)
       const before = teamState(bench.rt)
@@ -420,6 +463,7 @@ test('native association refuses an unavailable or unpersisted native preset by 
       assert.match(result.error.message, reason)
       assert.match(result.error.message, /Bot "Brain"/)
       assert.match(result.error.message, /Session picked/)
+      assertNames(result.error.message, next)
       assert.equal(bench.rt.selfOf('picked'), undefined)
       assert.equal(bench.rt.chatOf(bench.botId), bench.botId)
       assert.deepEqual(teamState(bench.rt), before)
@@ -450,14 +494,185 @@ test('native association rolls back a Bot changed while its Session was saved', 
   assert.equal(result.ok, false)
   assert.equal(result.error.code, 'bot/adopt-changed-persisting')
   assert.match(result.error.message, /Bot "Brain" changed while Session picked was being saved/)
+  assertNames(result.error.message, ADOPT_NEXT.changed)
   assert.equal(bench.rt.chatOf(bench.botId), bench.botId)
   assert.equal(bench.rt.selfOf('picked'), undefined)
   assert.deepEqual(teamState(bench.rt), before)
+  const stored = JSON.parse(readFileSync(join(bench.home, 'state.json'), 'utf8'))
+  assert.equal(stored.bots[bench.botId].sessionId, before.bots[bench.botId].sessionId, 'the failed persistence left the old part on disk')
+  assert.deepEqual(stored.bots[bench.botId].segments, before.bots[bench.botId].segments)
   const noted = (await bench.rt.diagnostics.entries()).find(item => item.code === 'bot/adopt-changed-persisting')
   assert.ok(noted)
   assert.equal(noted.bot, 'Brain')
   assert.equal(noted.where, 'bot-session-adopt (Session picked)')
   assert.equal(noted.stack, undefined)
+})
+
+const ADOPT_READ_ONLY = 'The Bot team in /team is open in another dsh (Web or Desktop, pid 7). This window shows the team but cannot change it; close the other one and reload.'
+const READ_ONLY_ADOPT = `Session picked cannot join Bot "Brain" because this window cannot change the Bot team now. ${ADOPT_READ_ONLY}`
+const PRESET_SELECTED = 'For the Bot team: Nothing was changed; try again. The native preset of Session picked was set to "cordis" before this refusal.'
+const UNCHANGED = 'Nothing was changed; try again.'
+
+function onPickedSession(bench, after) {
+  const resolve = bench.rt.resolveAgent
+  bench.rt.resolveAgent = async id => {
+    const live = await resolve(id)
+    if (id === 'picked') after(bench)
+    return live
+  }
+}
+
+function afterPresetSelection(bench, after) {
+  const select = bench.presets.select
+  bench.presets.select = async (live, preset) => {
+    await select(live, preset)
+    after(bench)
+  }
+}
+
+function afterAdoptSave(bench, after) {
+  const save = bench.rt.save
+  bench.rt.save = async options => {
+    bench.rt.save = save
+    const result = await save(options)
+    after(bench)
+    return result
+  }
+}
+
+const makeReadOnly = bench => { bench.rt.readOnly = () => ADOPT_READ_ONLY }
+const changeCurrentPart = bench => { bench.rt.chatOf = () => 'edited-elsewhere' }
+const changeRegistration = bench => { bench.rt.state.agents[bench.entry.id].profile = 'edited-during-persist' }
+
+async function assertAdoptDiagnostic(rt, code, message) {
+  const entries = (await rt.diagnostics.entries()).filter(entry => entry.code === code)
+  assert.equal(entries.length, 1)
+  const [entry] = entries
+  assert.equal(entry.source, 'api')
+  assert.equal(entry.where, 'bot-session-adopt (Session picked)')
+  assert.equal(entry.sessionId, 'picked')
+  assert.equal(entry.bot, 'Brain')
+  assert.equal(entry.text, message)
+  assert.equal(entry.stack, undefined)
+}
+
+test('#877: native association identifies read-only hosts and rolls back a failed save', async t => {
+  const cases = [
+    { name: 'already read-only', arm: makeReadOnly, endpoint: true },
+    { name: 'read-only while resolving', arm: bench => onPickedSession(bench, makeReadOnly) },
+    { name: 'read-only after selecting', arm: bench => afterPresetSelection(bench, makeReadOnly), selected: true },
+    { name: 'read-only at save', failure: () => new Error(`This host cannot save the Bot team: ${ADOPT_READ_ONLY}`), selected: true },
+    { name: 'lock lost during write', failure: () => Object.assign(new Error('lock lost during write'), { code: 'ELOCKLOST' }), selected: true },
+    { name: 'disk failure while still writable', failure: () => new Error('ENOSPC: no space left on device'), selected: true, disk: true },
+  ]
+  for (const row of cases) {
+    const bench = await nativeTransition(t)
+    const before = teamState(bench.rt)
+    const readOnly = bench.rt.readOnly
+    row.arm?.(bench)
+    if (row.failure) {
+      const save = bench.rt.save
+      bench.rt.save = () => {
+        bench.rt.save = save
+        if (!row.disk) makeReadOnly(bench)
+        throw row.failure()
+      }
+    }
+    try {
+      const result = await bench.adopt()
+      assert.equal(result.ok, false, row.name)
+      if (row.endpoint) {
+        assert.equal(result.error.code, 'bot/read-only')
+        assert.equal(result.error.message, ADOPT_READ_ONLY)
+        await assert.rejects(() => bench.rt.adoptBotSession(bench.botId, 'picked', bench.botId),
+          { code: 'bot/adopt-read-only', message: READ_ONLY_ADOPT })
+        await assertAdoptDiagnostic(bench.rt, 'bot/adopt-read-only', READ_ONLY_ADOPT)
+        await assert.rejects(() => bench.rt.adoptBotSession('no-such-bot', 'picked', 'no-such-bot'),
+          { code: 'bot/adopt-read-only' })
+      } else if (row.disk) {
+        assert.doesNotMatch(String(result.error.code), /^bot\/adopt-/, row.name)
+        assert.equal((await bench.rt.diagnostics.entries()).some(entry => entry.code === 'bot/adopt-read-only'), false)
+      } else {
+        assert.equal(result.error.code, 'bot/adopt-read-only', row.name)
+        assert.equal(result.error.message, READ_ONLY_ADOPT, row.name)
+        await assertAdoptDiagnostic(bench.rt, result.error.code, result.error.message)
+      }
+    } finally {
+      bench.rt.readOnly = readOnly
+    }
+    assert.deepEqual(teamState(bench.rt), before, row.name)
+    assert.equal(bench.rt.chatOf(bench.botId), bench.botId, row.name)
+    assert.deepEqual(bench.selected, row.selected ? [['picked', 'cordis']] : [], row.name)
+  }
+})
+
+test('#877: native association reports the actual preset effect of a changed Bot', async t => {
+  const cases = [
+    { name: 'change after selection', arm: bench => afterPresetSelection(bench, changeCurrentPart), selected: true },
+    { name: 'change during save', arm: bench => afterAdoptSave(bench, changeRegistration), saving: true, selected: true },
+    { name: 'change before selection', arm: bench => onPickedSession(bench, changeCurrentPart), unchanged: true },
+    { name: 'already on the same preset', preset: 'cordis', arm: bench => afterAdoptSave(bench, changeRegistration), saving: true, unchanged: true },
+    {
+      name: 'original preset restored', selected: true, unchanged: true,
+      arm: bench => afterPresetSelection(bench, bench => {
+        bench.target.preset = 'standard'
+        changeCurrentPart(bench)
+      }),
+    },
+    {
+      name: 'original preset is unreadable', selected: true,
+      arm: bench => {
+        bench.presets.presetForSession = () => undefined
+        afterPresetSelection(bench, changeCurrentPart)
+      },
+    },
+    {
+      name: 'simultaneous refusal and read-only state', saving: true, selected: true,
+      arm: bench => afterAdoptSave(bench, bench => {
+        changeRegistration(bench)
+        makeReadOnly(bench)
+      }),
+    },
+    { name: 'earlier preset name', preset: 'alpha', arm: bench => afterAdoptSave(bench, changeRegistration), saving: true, selected: true },
+    {
+      name: 'preset service removed after selection', selected: true,
+      arm: bench => afterPresetSelection(bench, bench => {
+        delete bench.presets.presetForSession
+        changeCurrentPart(bench)
+      }),
+    },
+  ]
+  for (const row of cases) {
+    const bench = await nativeTransition(t)
+    const before = teamState(bench.rt)
+    if (row.preset) bench.target.preset = row.preset
+    const presetReads = t.mock.method(bench.presets, 'presetForSession')
+    const readOnly = bench.rt.readOnly
+    const chatOf = bench.rt.chatOf
+    row.arm(bench)
+    const code = row.saving ? 'bot/adopt-changed-persisting' : 'bot/adopt-changed'
+    const reason = row.saving ? 'was being saved.' : 'was joining it (another window or an edit).'
+    const message = `Bot "Brain" changed while Session picked ${reason} ${row.unchanged ? UNCHANGED : PRESET_SELECTED}`
+    try {
+      const result = await bench.adopt()
+      assert.equal(result.ok, false, row.name)
+      assert.equal(result.error.code, code, row.name)
+      assert.equal(result.error.message, message, row.name)
+      await assertAdoptDiagnostic(bench.rt, code, message)
+    } finally {
+      bench.rt.readOnly = readOnly
+      bench.rt.chatOf = chatOf
+      bench.rt.state.agents[bench.entry.id].profile = before.agents[bench.entry.id].profile
+    }
+    assert.deepEqual(teamState(bench.rt), before, row.name)
+    assert.equal(bench.rt.chatOf(bench.botId), bench.botId, row.name)
+    assert.deepEqual(bench.selected, row.selected ? [['picked', 'cordis']] : [], row.name)
+    if (row.name === 'change after selection') {
+      assert.equal(bench.target.preset, 'cordis')
+      assert.ok(presetReads.mock.callCount() >= 3, 'the preset is read before and after selection')
+      for (const { arguments: [session] } of presetReads.mock.calls) assert.equal(session, bench.target.session)
+    }
+  }
 })
 
 test('adoption is additive, retains registration, and rollback restores the original', async (t) => {

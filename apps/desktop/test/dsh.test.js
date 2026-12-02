@@ -13,8 +13,8 @@ import {
   appHome, automagikHome, backupSettings, backupSettingsOrLog, dshEnv, dshRun, forgetDshLogins, freePort,
   guardContents, installProfile, keepPort, LAUNCH_URL_FILE, launchPort, launchUrlFileOf,
   launchUrlFromFile, launchUrlOf, listenFailed, mergeProfilePackage, mergeProfilePatch,
-  migrateRenamed, migrateRetired, navigationOf, pageUrlOf, pinProfileStore, PORT_WAIT_MS,
-  PORT_WAIT_STEP_MS, portFileOf, portFree, preloadAsked, preloadOf, RENAMED, renamePatch, resourcesOf, RETIRED, retirePatch, scrubBuildPaths,
+  migrateRenamed, migrateRenamedRows, migrateRetired, navigationOf, pageUrlOf, pinProfileStore, PORT_WAIT_MS,
+  PORT_WAIT_STEP_MS, portFileOf, portFree, preloadAsked, preloadOf, RENAMED, RENAMED_ROWS, renamePatch, renameRowsPatch, resourcesOf, RETIRED, retirePatch, scrubBuildPaths,
   serveDsh, servesOrigin, SHIPPED_STORE, startDsh, startDshOnPort, stopDsh, storedPort,
   storeLayoutOf, toolFileOf, writeTools,
 } from '../src/dsh.js'
@@ -321,10 +321,11 @@ test('the shipped profile bundles the Bot team first, Omni\'s plugins, the welco
   const profile = JSON.parse(readFileSync(new URL('../profile/package.json', import.meta.url), 'utf8'))
   // ACP agents (RFC 0003) are on by default here: Claude Code and Codex as models when their CLIs are installed.
   const omni = ['@automagik/bots-dsh', '@automagik/omni-channels-dsh', '@automagik/omni-canvas-dsh', '@automagik/welcome-dsh', '@automagik/acp-dsh']
+  const vaults = ['@automagik/vault-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh']
   // Omni's plugins first, then the add-ons that connect AI subscriptions, each a reviewed fork at
   // a pinned commit (the build checks it holds the version addonVersions names), bundled after.
   const addons = Object.keys(profile.omni.addonVersions)
-  assert.deepEqual(Object.keys(profile.dependencies), [...omni, ...addons])
+  assert.deepEqual(Object.keys(profile.dependencies), [...omni, ...vaults, ...addons])
   for (const name of addons) assert.match(profile.dependencies[name], /^github:automagik-genie\/[\w.-]+#[0-9a-f]{40}$/)
   assert.deepEqual(profile.dsh.profile.bundles.filter(name => name.startsWith('@automagik/')), omni)
   assert.deepEqual(profile.dsh.profile.bundles.slice(-addons.length), addons)
@@ -338,6 +339,29 @@ test('the shipped profile bundles the Bot team first, Omni\'s plugins, the welco
   assert.match(patch, /^- id: plugin-market\n {2}config:\n {4}indexes:\n {6}- https:\/\/raw\.githubusercontent\.com\/automagik-si\/dsh-marketplace\/main\/index\.json$/m)
   // Omni's dsh-subscriptions has no local-Ollama fallback to switch off.
   assert.doesNotMatch(patch, /ollamaFallback/)
+})
+
+test('a desktop update installs missing vault packages OFF and keeps genuine selections', () => {
+  const vault = '@automagik/vault-dsh'
+  const bitwarden = '@automagik/vault-bitwarden-dsh'
+  const secrets = '@automagik/vault-bitwarden-secrets-dsh'
+  const unrelated = '@example/ordinary'
+  const shipped = JSON.parse(readFileSync(new URL('../profile/package.json', import.meta.url), 'utf8'))
+  for (const { dependencies, bundles, kept } of [
+    { dependencies: {}, bundles: [vault], kept: [] },
+    { dependencies: { [vault]: 'file:vendor/old-vault.tgz' }, bundles: [], kept: [] },
+    { dependencies: { [vault]: '1.0.0', [bitwarden]: '1.0.0', [secrets]: '1.0.0' },
+      bundles: [vault, secrets], kept: [vault, secrets] },
+  ]) {
+    const user = {
+      dependencies: { [unrelated]: '1.0.0', ...dependencies },
+      dsh: { profile: { bundles: [unrelated, ...bundles] } },
+    }
+    const merged = JSON.parse(mergeProfilePackage(user, shipped))
+    for (const name of [vault, bitwarden, secrets]) assert.equal(merged.dependencies[name], shipped.dependencies[name])
+    assert.equal(merged.dependencies[unrelated], '1.0.0')
+    assert.deepEqual(merged.dsh.profile.bundles, [...shipped.dsh.profile.bundles, unrelated, ...kept])
+  }
 })
 
 test('the launch URL is read from dsh\'s output, only for the port it was given', () => {
@@ -1074,6 +1098,73 @@ test('the retirement takes only the retired package\'s rows, and none while the 
   // The rows stay, and so does the package, in a build that still ships it.
   const shipping = { dependencies: { 'dsh-oh-my-claude': '1' } }
   assert.deepEqual(JSON.parse(mergeProfilePackage({ dependencies: { 'dsh-oh-my-claude': '1' }, dsh: { profile: { bundles: ['dsh-oh-my-claude'] } } }, { ...shipping, dsh: { profile: { bundles: [] } } })).dsh.profile.bundles, ['dsh-oh-my-claude'])
+})
+
+test('a component switch saved under an old provider row id moves to the renamed row, and nothing else does', () => {
+  assert.deepEqual(RENAMED_ROWS, { 'vault-bitwarden': 'vault-bitwarden-dsh', 'vault-bitwarden-secrets': 'vault-bitwarden-secrets-dsh' })
+  assert.equal(renameRowsPatch('- id: vault-bitwarden\n  disabled: true\n'), '- id: vault-bitwarden-dsh\n  disabled: true\n')
+  assert.equal(renameRowsPatch("- id: 'vault-bitwarden-secrets'   # off\n  disabled: true\n"), "- id: 'vault-bitwarden-secrets-dsh'   # off\n  disabled: true\n")
+  assert.equal(renameRowsPatch('- id: "vault-bitwarden"\n  disabled: true\n'), '- id: "vault-bitwarden-dsh"\n  disabled: true\n')
+  assert.equal(renameRowsPatch('- disabled: true\n  id: vault-bitwarden\n'), '- disabled: true\n  id: vault-bitwarden-dsh\n')
+  assert.equal(renameRowsPatch('# off by hand\n- id: vault-bitwarden\n  disabled: true\n- id: vault-bitwarden-dsh\n  disabled: false\n'), null)
+  assert.equal(renameRowsPatch('- id: vault-bitwarden-extra\n  disabled: true\n- id: vault-bitwarden-dsh\n  disabled: true\n'), null)
+  assert.equal(renameRowsPatch("- insert:\n    - id: vault-bitwarden\n      name: '@automagik/vault-bitwarden-dsh'\n- id: x\n  config:\n    id: vault-bitwarden\n"), null)
+  assert.equal(renameRowsPatch('[]\n'), null)
+  const once = renameRowsPatch('- id: vault-bitwarden-secrets\n  disabled: true\n')
+  assert.equal(renameRowsPatch(once), null)
+})
+
+test('a provider row id moves in any YAML style, and only its scalar changes', () => {
+  assert.equal(renameRowsPatch('- { id: vault-bitwarden-secrets, disabled: true }\n'), '- { id: vault-bitwarden-secrets-dsh, disabled: true }\n')
+  assert.equal(renameRowsPatch("[{ id: 'vault-bitwarden', disabled: true }, { id: web }]\n"), "[{ id: 'vault-bitwarden-dsh', disabled: true }, { id: web }]\n")
+  assert.equal(renameRowsPatch('- {"id": "vault-bitwarden", "disabled": true}  # off\n'), '- {"id": "vault-bitwarden-dsh", "disabled": true}  # off\n')
+  assert.equal(renameRowsPatch('- id: vault-bitwarden\n  disabled: true\n- { id: vault-bitwarden-secrets, disabled: true }\n'),
+    '- id: vault-bitwarden-dsh\n  disabled: true\n- { id: vault-bitwarden-secrets-dsh, disabled: true }\n')
+  const mixed = '# profile\r\n- id: web\r\n  disabled: true\r\n\r\n- id:   vault-bitwarden   # was off\r\n  disabled: true\r\n'
+  assert.equal(renameRowsPatch(mixed), mixed.replace('vault-bitwarden ', 'vault-bitwarden-dsh '))
+  // An explicit override for the new id wins, and the old row stays as written.
+  assert.equal(renameRowsPatch('- { id: vault-bitwarden, disabled: true }\n- id: vault-bitwarden-dsh\n  disabled: false\n'), null)
+  assert.equal(renameRowsPatch('- id: vault-bitwarden-secrets\n  disabled: true\n- { id: "vault-bitwarden-secrets-dsh", disabled: true }\n'), null)
+  // An insert row that names the id, a nested id, an anchored id, a patch with neither id, and unreadable YAML stay.
+  assert.equal(renameRowsPatch('- id: vault-bitwarden\n  insert:\n    - id: x\n      name: y\n'), null)
+  assert.equal(renameRowsPatch('- { insert: [{ id: vault-bitwarden-secrets, name: x }] }\n'), null)
+  assert.equal(renameRowsPatch('- id: x\n  config: { id: vault-bitwarden }\n'), null)
+  assert.equal(renameRowsPatch('- { id: &old vault-bitwarden, disabled: true }\n- { id: web, note: *old }\n'), null)
+  assert.equal(renameRowsPatch('- id: web\n  disabled: true\n'), null)
+  assert.equal(renameRowsPatch('- id: vault-bitwarden\n  disabled: [\n'), null)
+})
+
+test('an update moves a provider component switched off under an old row id to its renamed row', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'omni-desktop-rows-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dshHome = join(root, 'dsh')
+  const target = join(dshHome, 'profiles', 'omni')
+  const source = join(root, 'shipped')
+  const shipped = ['@automagik/vault-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh']
+  const manifest = JSON.stringify({
+    dependencies: Object.fromEntries(shipped.map(name => [name, '*'])),
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
+  })
+  for (const dir of [target, source]) {
+    for (const name of shipped) {
+      const pkg = join(dir, 'node_modules', ...name.split('/'))
+      mkdirSync(pkg, { recursive: true })
+      writeFileSync(join(pkg, 'index.js'), '')
+    }
+    writeFileSync(join(dir, 'package.json'), manifest)
+  }
+  writeFileSync(join(target, '.omni-desktop-profile'), 'old build')
+  writeFileSync(join(target, 'cordis.patch.yml'), "- insert:\n    - id: web-search-auto\n      name: '@automagik/bots-dsh/web-search'\n- id: vault-bitwarden-secrets\n  disabled: true\n")
+  writeFileSync(join(dshHome, 'cordis.patch.yml'), '- id: vault-bitwarden\n  disabled: true\n')
+  writeFileSync(join(source, 'cordis.patch.yml'), readFileSync(new URL('../profile/cordis.patch.yml', import.meta.url), 'utf8'))
+  writeFileSync(join(source, '.build-id'), 'new build')
+
+  assert.equal((await installProfile({ dshHome, source })).installed, true)
+  const patch = readFileSync(join(target, 'cordis.patch.yml'), 'utf8')
+  assert.match(patch, /^- id: vault-bitwarden-secrets-dsh\n {2}disabled: true$/m)
+  assert.doesNotMatch(patch, /^- id: vault-bitwarden-secrets$/m)
+  assert.equal(readFileSync(join(dshHome, 'cordis.patch.yml'), 'utf8'), '- id: vault-bitwarden-dsh\n  disabled: true\n')
+  assert.deepEqual(migrateRenamedRows({ target, dshHome }), [])
 })
 
 test('a preload comes from the launch and stays in the app\'s home; none is no preference', (t) => {

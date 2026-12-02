@@ -6,7 +6,7 @@
 | Milestone | none (ships outside the five milestones) |
 | Lanes | plugin (3.N.P), desktop (3.N) |
 | Created | 2026-11-19 |
-| Amended | 2026-11-19: the review's blocking findings — the freshness rule, the command-bound approval, the dual-name refusal — and its other gaps, as rules with numbers. Re-amended the same day: the vault Allow path, the sync gate, Bot-safe refusals, the always-read sources file, and a grant bound to command, shell and folder. Q1-Q12 answered the same day as decided, Q6 by the delegated #1668 contract; that contract pins `bw` 2026.10.1, allows only its network-failure list, and refuses and locks every other failure. 2026-11-21: destination grants for delivery 5 decided and held for DSH upstream; the 1Password desktop app integration deferred out of delivery 4. 2026-11-22: KeePassXC (delivery 6) deferred, decided by the owner's delegate |
+| Amended | 2026-11-19: the review's blocking findings — the freshness rule, the command-bound approval, the dual-name refusal — and its other gaps, as rules with numbers. Re-amended the same day: the vault Allow path, the sync gate, Bot-safe refusals, the always-read sources file, and a grant bound to command, shell and folder. Q1-Q12 answered the same day as decided, Q6 by the delegated #1668 contract; that contract pins `bw` 2026.10.1, allows only its network-failure list, and refuses and locks every other failure. 2026-11-21: destination grants for delivery 5 decided and held for DSH upstream; the 1Password desktop app integration deferred out of delivery 4. 2026-11-22: KeePassXC (delivery 6) deferred, decided by the owner's delegate. 2026-12-01: the six dormant managers leave the Vault package (owner). |
 
 > Approved by Guga's delegation while the owner is away (19/11); the owner may amend on return.
 
@@ -73,7 +73,7 @@ first manager. The owner's delegate chose (b) below on 2026-11-19: an optional p
 | Is a vault a source at all? | (a) No: no new trust boundary, but the copy stays. (b) An optional plugin: the boundary exists only where installed; one more plugin to install, update and audit. (c) Build it into `bots-dsh`: every team gets it, but every install carries vault code and cannot turn the boundary off cleanly. | **(b)** |
 | Bitwarden transport | (a) Wrap the installed `bw` CLI: login, unlock, 2FA, SSO and Vaultwarden through `bw config server` already work; it parses CLI output, trusts third-party code, needs the vault's whole session key in the child's environment for the read (the exposure below), and a Bot with a shell could run the same CLI. (b) Speak the Vault Management API: no local CLI, but its public contract is organizational, not a personal vault, and it needs more credential and crypto handling. (c) Use Bitwarden Secrets Manager (`bws`): machine accounts and least privilege, but a separate paid product for organizations. | **(a) first**; (c) next; (b) only if a stable personal-vault API appears |
 | A local `bw serve` | (a) `bw serve`: a loopback HTTP API avoids parsing CLI text, but it is a listener that stays up holding a session-key server and must be supervised. (b) The installed `bw` CLI: no listener, one short-lived child per invocation, at the cost of parsing its text. | **(b)**; `bw serve` loses on the no-listener rule below and buys nothing for freshness |
-| Where values live at rest | (a) Nowhere outside the vault: no value cache, and the session key exists only in the plugin's memory. (b) An in-memory value cache with a TTL: fewer reads, wider exposure. (c) The OS keychain for the session key: survives a restart, but turns "unlock" into "already open" and adds a platform store. | **(a)**; no value cache; no keychain in the first cut |
+| Where values live at rest | (a) Nowhere outside the vault: no value cache, and the session key exists only in the plugin's memory. (b) An in-memory value cache with a TTL: fewer reads, wider exposure. (c) The OS keychain for the session key: survives a restart, but turns "unlock" into "already open" and adds a platform store. | **(a)** for mapped reads and the session key. Delivery 5a adds explicit selected copies in the Bot team's encrypted store (owner, 2026-11-26). |
 | Locked vault | (a) Refuse, name the lock, and let the person unlock in Settings, then retry. (b) Ask for the master password in the Bot's chat: the Bot and the chat see it. (c) Use a cached value. | **(a)**; never (b) or (c) |
 | Offline vault | (a) Refuse unless a `bw sync` just succeeded, or the failure is one of the recognized network failures of the pinned `bw` version; the local cache is never the authority. (b) Read `bw`'s local encrypted cache whenever it is unlocked: it works offline, and it also serves a deleted or rotated item forever. | **(a)**; there is no default-off cache option in the first cut |
 | A revoked session | (a) Trust `bw status`'s `unlocked`: the local vault still decrypts, so a recognized network failure can still serve the old value. (b) Make `bw sync` the gate and treat an auth failure as decisive: refuse and `bw lock` regardless of `lastSync`. | **(b)** |
@@ -299,10 +299,10 @@ bare `ENOTFOUND` or `timeout` substring, and never treats a non-`FetchError` mes
 it cannot parse as network.
 
 **Where the classifier will live and how it will be tested.** It will be a pure function in
-`apps/vault-dsh/src/bw/classify.js`, called by the adapter between the sync child and the read.
+`apps/vault-bitwarden-dsh/src/classify.js`, called by the adapter between the sync child and the read.
 It will take only the observed version, the child's exit code and the decoded `BW_RESPONSE`
 stdout/stderr, return `ok`, `stale-network`, `auth` or `unknown`, and perform no I/O and no
-logging. `apps/vault-dsh/test/classify.test.js` will forge both classes without a real vault:
+logging. `apps/vault-bitwarden-dsh/test/classify.test.js` will forge both classes without a real vault:
 table-driven fixtures of the exact strings above (recorded from `bw` 2026.10.1) plus auth, 5xx,
 TLS, truncated JSON and unknown text, all passed as text. The delivery 3 adapter test will also
 put a fake `bw` on `PATH` that prints a fixture and exits 1, so the refusal, the `bw lock` call
@@ -391,9 +391,11 @@ this rule. `vault-sources.json` is an object keyed by name. The rule:
 ### Lock, cache and quit
 
 The value cache is zero by default. The vault locks after an idle time the person sets, default
-5 minutes (Q4) and at most 8 hours, and when the app quits or the plugin is turned off. On lock the
+5 minutes (Q4) and at most 8 hours, and when the app quits or the plugin is turned off. A connected
+Bitwarden Secrets Manager account has no idle lock (Secrets Manager stay-connected amendment). On lock the
 plugin drops the session key and runs `bw lock`. The next use says the vault is locked; only the
-person unlocks. Unlock credentials are typed into the host's Settings, never into a Bot's chat,
+person unlocks, apart from the Secrets Manager restore that amendment describes.
+Unlock credentials are typed into the host's Settings, never into a Bot's chat,
 and never travel over a plain-HTTP page off loopback.
 
 **The session key's exposure.** `bw` takes the session key through `BW_SESSION` or `--session`.
@@ -408,6 +410,18 @@ process. The boundary is that no file, log, session, diagnostics or audit ever h
 not that no same-user process can read it while a child runs.
 
 ### Boundaries
+
+**Delivery 5a amendment (owner, 2026-11-26, Refs #1271).** In desktop Settings the person can copy selected Bitwarden fields. Each source has Update and Remove. A successful sync and explicit fresh result are required before replacing or withdrawing any copy during Update. Copies use the existing Bot grants and consent cards. Re-import starts without the old grants. Antigravity has no secret bridge. Live vault mappings and the Bitwarden session key retain their existing boundaries.
+
+**Provider plugins amendment (owner, 2026-11-27, Refs #1271).** Settings › Plugins exposes separate Bitwarden and Bitwarden Secrets Manager switches. The app installs and verifies each pinned CLI and keeps the executable when the switch is off. Settings › Secrets connects an account, picks fields and lets the person rename the copied keys. The encrypted store keeps the provider connection state as well as typed and copied keys. Bitwarden uses email, master password and a one-time verification code. The app never stores the password. CLI data is decrypted only for a command, with private RAM-backed scratch where available and cleanup on app start and provider enable. On disk-backed scratch, a forced stop can leave the temporary copy until the next sweep. The one-time code uses the pinned CLI's login-only argv option. The six other managers' saved mappings remain visible for deletion until their providers return as plugins. Existing unbound Bitwarden mappings require one confirmation with the connected account. The confirmed mapping can resolve at the adapter boundary. Per-command live shell delivery remains deferred.
+
+**Secrets Manager stay-connected amendment (owner, 2026-11-30, Refs #1271).** A connected Bitwarden Secrets Manager account stays connected. Its access token has no idle lock; `idleLockMinutes` keeps governing Bitwarden and the other providers. The token stays in the host's memory while the app runs and leaves it on **Lock**, **Sign out**, **Replace token**, quit, turning the plugin off, a provider switch, or a token the server refuses. After a restart, an update or turning the plugin off and on, the host activates it again from the encrypted store without the person. When the saved connection cannot be read yet (a locked system keychain) or the server cannot be reached, the next Settings status check or a Bot's use of a live mapping tries again, at most every 30 seconds, until the person acts. After **Lock**, Settings offers **Unlock**, which uses the saved token; nothing else unlocks it while the app runs. A token the server refuses stays refused until the person replaces it, unlocks it again or signs out; Settings shows the reason and offers **Replace token** first and **Unlock** second, and the host never retries it by itself. Copies keep their saved value, and Update works after a token of the same server and organisation replaces the one they were copied with; it never removes a copy that the replacing token cannot read. Nothing changes at rest: the token was already in the encrypted store, which any process of the same OS user can open with the store key. Bitwarden is unchanged: the master password is never stored and is asked again after its idle lock, **Lock**, a restart or turning the plugin off.
+
+**Dormant managers amendment (owner, 2026-12-01, Refs #1271).** 1Password, HashiCorp Vault, Proton Pass, Secret Service (GNOME Keyring), macOS Keychain and Windows Credential Manager leave the Vault package: their adapters, Settings forms, route branches, tests and native CI jobs are removed from this delivery. Each returns later, on demand, as its own provider plugin (`vault-<name>-dsh`) under its own amendment. Saved mappings of these managers stay listed in Settings › Secrets as unavailable, keep their names reserved and can be deleted there; a Bot that asks for one is told its password manager is off. The Bot team keeps each manager's id and mapping format only to read those rows. Auto and Claude ACP keep asking before recognized password-manager and credential-store commands, and the Bot team keeps scrubbing their unlock variables.
+
+Typed secrets and copies share one AES-256-GCM store. Store and row identity, provenance and grants are authenticated with each row. The system keychain holds the team key when available, with a private key file and Settings warning otherwise. Legacy typed values move after a verified durable readback, and unresolved names remain unavailable pending a Settings decision. Journaled Bot and Session revocations restrict access while the keychain is unavailable. Authorized team import stages encrypted files before state publication and re-encrypts under a new destination key.
+
+Copies remain at their saved value until Update. Shells and other processes of the same local user retain their existing access while a value is in use. Locking the system keychain may leave a running process's cached key usable until the next acquisition. Older app versions cannot read the encrypted store and may leave its fallback key less protected. Unlinking legacy plaintext does not erase old backups, and a manual folder copy can share a key until it is re-encrypted. These limits apply to 5a only.
 
 - **Never logged, never in the profile, a session, diagnostics or the audit:** the value, the
   session key or API token, the master password, the item reference and path, the field, the
@@ -472,7 +486,7 @@ not that no same-user process can read it while a child runs.
   `>= 2026.10.1` and `< 2026.11.0`; any other version refuses and locks. Only the 2026.10.1
   messages listed under "Freshness, offline and revocation" may yield `stale`; every other
   failure, including an auth failure, an unknown message, a 5xx and a TLS or certificate error,
-  refuses and locks. The classifier will be `apps/vault-dsh/src/bw/classify.js`, a pure function
+  refuses and locks. The classifier will be `apps/vault-bitwarden-dsh/src/classify.js`, a pure function
   over the version, the exit code and the decoded `BW_RESPONSE` output. A new `bw` line is refused
   until an RFC amendment names it and its messages; it never widens the allowlist by itself. This
   is the #1668 contract.
@@ -638,8 +652,8 @@ Each delivery is on one release lane, per [RFC 0011](0011-monorepo-parts-and-rel
    still refuses a typed fallback. *Rollback:* turn off or remove the plugin; mappings remain and
    no value is converted.
 4. **1Password, then Secrets Manager** (plugin, 3.N.P). Service accounts first; `bws` machine
-   accounts second. A `bws` access token is kept in the OS keychain where the platform has one,
-   and the adapter is unshipped where it does not. The 1Password desktop app integration is
+   accounts second. A `bws` access token is kept in the encrypted store (Provider plugins
+   amendment), on every platform, with or without a system keychain. The 1Password desktop app integration is
    deferred out of this delivery (Decided questions, 2026-11-21) and cannot be reached until it
    is qualified. *Check:* fake `op` and `bws`, least-privilege reads, refusal when the account
    cannot see the item, and the token absent from every file and log. *Rollback:* remove that
@@ -748,6 +762,9 @@ on the real application with its defaults on.
 4. **Idle lock time.** **Decided: 5 minutes by default**, the conservative end of the recommended
    5–15-minute range, person-set, with an 8-hour maximum, because a longer lock weakens revocation
    and a much shorter one makes a Bot fail often.
+   A connected Bitwarden Secrets Manager account has no idle lock (Secrets Manager stay-connected
+   amendment, 2026-11-30): its token is readable at rest by the same OS user through the store key,
+   and every `bws` command authenticates again, so a revoked or expired token stops at the next use.
 5. **Where the mapping lives.** **Decided: the separate 0600 `vault-sources.json`**, not a
    `source` field in `secrets.json`, because #1271 requires the reference to stay out of
    `secrets.json` and an older `bots-dsh` cannot turn it into a stored value.

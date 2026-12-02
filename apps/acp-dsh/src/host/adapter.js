@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import {
   LlmAdapter, boundContextSummary, createUserMessage, fileHandleText,
-  isAgentLoopRequest, offloadedImageText,
+  isAgentLoopRequest, markAgentLoopRequest, offloadedImageText,
 } from '@deepseek-ai/dsh-llm'
 import { AgentRun, isStopped, isUnanswered, valuesOf, waited } from './acp.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
@@ -24,7 +24,7 @@ import { HOME_ENV, VERSION_ENV } from './cli-homes.js'
 import { GENERATION_ENV } from './cli-generations.js'
 import { AGY_NOT_LOADED_TEXT, AGY_TOOLS_OFF_TEXT } from './agy-off.js'
 import { ACP_USAGE_LIMIT_CODES } from './usage-limit.js'
-import { advertise, openStepOf, recordDrift, routeOf } from './backchannel.js'
+import { advertise, offeredTools, openStepOf, recordDrift, routeOf } from './backchannel.js'
 import { DEFAULT_MODEL } from './catalog.js'
 import { SessionFiles, restrictedLevel } from './session-files.js'
 import { chatProfileModes, gateProfileOf } from './codex-chat-profiles.js'
@@ -46,6 +46,7 @@ import { checkUploadSize, prepareUpload } from './upload-content.js'
 export const CANCEL_WAIT_MS = 5000
 // A bridge that never listed its tools fails the turn: codex-acp skips a server whose name the
 // person's own Codex config defines, and a Session must not run with half a tool set.
+const RESTRICTED_KEY_PROVIDERS = new Set(['acp-omp', 'acp-antigravity'])
 const SKILL_BRIDGE_PROVIDERS = new Set(['acp-claude', 'acp-codex', 'acp-antigravity', 'acp-omp'])
 const sameTools = (left, right) => left?.size === right.size && [...right].every(name => left.has(name))
 const BRIDGE_READY_MS = 15_000
@@ -415,7 +416,30 @@ function reviewRunKey(run) {
   return reviewRunKeys.get(run)
 }
 
-function uploadBlocks(messages, redact, session, ctx) {
+function fileHandleMatches(part, file, redact) {
+  if (part?.type === 'file') return isDeepStrictEqual(part.attachment, file.attachment)
+  if (part?.type !== 'text') return false
+  return isFileHandle(part.text, file.attachment) ||
+    isFileHandle(part.text, { ...file.attachment, name: redact?.(file.attachment.name) ?? file.attachment.name })
+}
+
+function attachmentOccurrences(row, saved, session, ctx) {
+  if (!Array.isArray(row.content)) return []
+  const redact = teamService(ctx)?.connectorDiagnosticRedactor?.()
+  const files = saved.source?.uploads === undefined ? saved.content : roomUploads(row, saved, session, ctx)
+  const used = new Set()
+  return files.flatMap((file, index) => {
+    if (file?.type !== 'file') return []
+    const at = row.content.findIndex((part, at) => !used.has(at) && fileHandleMatches(part, file, redact))
+    if (at < 0) return []
+    used.add(at)
+    return [{ index, ref: file.attachment }]
+  })
+}
+
+const fileCopyKey = (rowId, ref) => JSON.stringify([rowId, ref.attachmentId, ref.name, ref.bytes])
+
+function uploadBlocks(messages, redact, session, ctx, fileRows) {
   const selected = promptRows(messages).rows
   const durable = session?.deriveMessages?.() ?? []
   const files = new Set()
@@ -486,7 +510,9 @@ function uploadBlocks(messages, redact, session, ctx) {
     if (blocks.length) blocks.push({ type: 'text', text: '\n\n' })
     for (let i = 0; i < parts.length; i++) {
       if (i > 0 && parts[i - 1].type === 'text' && parts[i].type === 'text') blocks.push({ type: 'text', text: '\n' })
-      blocks.push({ ...parts[i] })
+      const block = { ...parts[i] }
+      if (fileRows && files.has(parts[i])) fileRows.set(block, row.id)
+      blocks.push(block)
     }
   }
   return { blocks, roomIds: [...relays].map(row => row.source.uploads.roomId), reviews }
@@ -594,7 +620,14 @@ export function aside(providers, ctx, sideModel = () => SIDE_MODEL, redact = tex
       // A bridge review block that outlived its call (a crash, a failed replacement) is not a
       // turn: drop it before any native model sees it. The nested call re-enters here clean.
       if (Array.isArray(options.messages) && options.messages.some(synthetic) && ctx?.llm !== undefined) {
-        return ctx.llm.stream({ ...options, messages: options.messages.filter(message => !synthetic(message)) })
+        const messages = options.messages.filter(message => !synthetic(message))
+        const request = { ...options, messages }
+        teamService(ctx)?.carryUsageTag?.(options.messages, messages)
+        if (isAgentLoopRequest(options)) {
+          Object.freeze(messages)
+          markAgentLoopRequest(Object.freeze(request))
+        }
+        return ctx.llm.stream(request)
       }
       return next()
     }
@@ -1059,7 +1092,8 @@ export class AcpAdapter extends LlmAdapter {
       this.ctx.get?.('omniTeam')?.skillCalls?.available(sessionId) === true
   }
 
-  restrictedTools(agent, sessionId, provider, agyOff = false, agySkills = false, previous) {
+  restrictedTools(agent, sessionId, provider, nativeOff = false, agySkills = false, previous) {
+    const agyOff = provider === 'acp-antigravity' && nativeOff
     const only = new Set()
     const history = this.historyWanted(agent, sessionId, provider, agyOff) && typeof this.ctx.get?.('tools')?.definitions === 'function'
     // A retained Skills-only session must still answer a call from its old catalog with
@@ -1067,7 +1101,10 @@ export class AcpAdapter extends LlmAdapter {
     const keepSkillRefusal = !history && previous?.size === 1 && previous.has('load_skill')
     const skills = this.canMountSkills(sessionId, provider)
     if (agyOff ? agySkills && skills : skills || keepSkillRefusal) only.add('load_skill')
-    if (history) only.add(HISTORY_TOOL_NAME)
+    if (history) {
+      only.add(HISTORY_TOOL_NAME)
+      if (!nativeOff && RESTRICTED_KEY_PROVIDERS.has(provider)) only.add('use_secret')
+    }
     return only
   }
 
@@ -1082,13 +1119,17 @@ export class AcpAdapter extends LlmAdapter {
       this.ctx.agents?.get?.(sessionId) === dshAgent && dshAgent.session === session &&
       (typeof this.ctx.sessions?.get === 'function' ? this.ctx.sessions.get(sessionId) === session : !requireRegisteredSession) &&
       this.historyWanted(providerRow, sessionId, provider, provider === 'acp-antigravity' && live.nativeOff === true)
+    const restrictedSecretRequest = prompt => only?.has('use_secret') && live.nativeOff !== true && historyLive(true)
+      && live.run.currentHistoryPrompt(live.run.sessionId) && prompt === live.run.historySignal
     const record = this.backchannel.mint({
       sessionId, agent: dshAgent, name, only, skillRefusal, canList, native: live.twinsOff === true,
       promptRunning: () => live.open === true && live.run?.busy === true,
       promptSkillRefusals: () => live.open && live.run?.busy ? live.run.promptSkillRefusals : undefined,
       ...(only?.has(HISTORY_TOOL_NAME) && {
         historyPrompt: () => live.run?.historySignal,
-        restrictedCall: (callId, name, prompt, claim) => historyLive()
+        ...(only.has('use_secret') && { restrictedSecretRequest }),
+        restrictedCall: (callId, name, prompt, claim) => (name === 'use_secret'
+          ? restrictedSecretRequest(prompt) : historyLive())
           ? live.run.restrictedCall(callId, name, prompt, claim) : undefined,
         ...(provider === 'acp-antigravity' && !agyOff && {
           restrictedRequest: (name, prompt) => name === HISTORY_TOOL_NAME && prompt !== undefined &&
@@ -1099,6 +1140,15 @@ export class AcpAdapter extends LlmAdapter {
     })
     if (record.restrictedRequest !== undefined) record.serverName = agyRunServerName()
     return record
+  }
+
+  uploadReaders(live, agent) {
+    const provider = live.provider
+    const native = provider === 'acp-claude' ? live.run.spec.sessionMeta?.disableBuiltInTools !== true
+      : (provider === 'acp-codex' || ARGS_SWITCH.has(provider)) && live.nativeOff !== true
+    const bridged = live.bridge !== undefined && !live.bridge.closed &&
+      offeredTools(this.ctx, agent, live.bridge).some(tool => tool.name === 'read')
+    return { native, bridged }
   }
 
   bridgeOn(agent, sessionId) {
@@ -1613,9 +1663,10 @@ export class AcpAdapter extends LlmAdapter {
   async refork(agent, live, dshAgent, signal, { renew = false, checkAccount } = {}) {
     const { bridge: previous, run } = live
     const sessionId = dshAgent?.session?.id
-    const agyOff = live.provider === 'acp-antigravity' && live.nativeOff === true
+    const nativeOff = live.nativeOff === true
+    const agyOff = live.provider === 'acp-antigravity' && nativeOff
     const only = previous !== undefined && previous.only === undefined ? undefined
-      : this.restrictedTools(agent, sessionId, live.provider, agyOff, live.agySkillsVersion !== undefined)
+      : this.restrictedTools(agent, sessionId, live.provider, nativeOff, live.agySkillsVersion !== undefined)
     // A request from the old Skills catalog still needs its checked refusal.
     // The replacement lists only current tools, so it may have an empty bridge.
     const skillRefusal = only?.size === 0 && !agyOff && (previous?.skillOnly === true || previous?.skillRefusal === true)
@@ -2071,7 +2122,7 @@ export class AcpAdapter extends LlmAdapter {
         ? skills?.catalog(sessionId) : undefined
       const canMountSkills = () => this.canMountSkills(sessionId, options.provider)
       const agySkillsWanted = () => canMountSkills() ? agent.agySkillsVersion?.() : undefined
-      const restrictedTools = (agyOff, agySkills, previous) => this.restrictedTools(agent, sessionId, options.provider, agyOff, agySkills, previous)
+      const restrictedTools = (nativeOff, agySkills, previous) => this.restrictedTools(agent, sessionId, options.provider, nativeOff, agySkills, previous)
       const inputStart = turnStart(options.messages)
       const history = options.messages.slice(0, inputStart)
       const session = dshAgent?.session
@@ -2215,16 +2266,16 @@ export class AcpAdapter extends LlmAdapter {
       const desiredRules = claudeRules(policy.identity, native, turnLevel)
       if (!desiredRules) return yield stopPolicy()
       const asks = desiredRules.key
-      const agyOffLive = agy && live?.provider === options.provider && live.nativeOff === true
-      const wantedAgyVersion = agyOffLive ? agySkillsWanted() : undefined
-      const wantedOnly = restrictedTools(agyOffLive, wantedAgyVersion !== undefined, live?.bridge?.only)
+      const nativeOffLive = live?.provider === options.provider && live.nativeOff === true
+      const wantedAgyVersion = agy && nativeOffLive ? agySkillsWanted() : undefined
+      const wantedOnly = restrictedTools(nativeOffLive, wantedAgyVersion !== undefined, live?.bridge?.only)
       const bridgeGone = (live?.bridge?.closed === true || live?.bridge?.disconnected === true)
         && (this.bridgeOn(agent, sessionId) || wantedOnly.size > 0)
       const toolsChanged = live?.bridge === undefined ? wantedOnly.size > 0
         : live.bridge.only !== undefined && !sameTools(live.bridge.only, wantedOnly)
       // Antigravity OFF selects its exact tool list at process launch. When
       // eligibility or executable proof changes, replace the child and replay delivered history.
-      const relaunchForSkills = agyOffLive && live.agySkillsVersion !== wantedAgyVersion
+      const relaunchForSkills = agy && nativeOffLive && live.agySkillsVersion !== wantedAgyVersion
       const historyBridge = live?.bridge?.only?.has(HISTORY_TOOL_NAME) === true
       if (bridgeGone) this.warn(`${live.name} lost its ${BRIDGE_NAME} bridge: its session was ended and a new one starts`)
       // A new tool set or role needs a new agent session.
@@ -2453,11 +2504,11 @@ export class AcpAdapter extends LlmAdapter {
             const decision = this.bridgeDecision(agent, sessionId, codexOff)
             const bridged = decision.on
             state.bridgeDefault = decision.setting === undefined ? bridged : undefined
-            const only = bridged ? undefined : restrictedTools(agyOff, agySkills)
+            const only = bridged ? undefined : restrictedTools(nativeOff === true, agySkills)
             launchEligible = () => {
               const current = this.bridgeDecision(agent, sessionId, codexOff)
               return current.on === bridged && current.setting === decision.setting
-                && (bridged || sameTools(only, restrictedTools(agyOff, agySkills)))
+                && (bridged || sameTools(only, restrictedTools(nativeOff === true, agySkills)))
                 && (!fileOwner || this.sessionFiles.valid(fileOwner))
             }
             if ((bridged || only.size > 0) && !agySkills) {
@@ -3001,8 +3052,13 @@ export class AcpAdapter extends LlmAdapter {
       const beforeUploads = currentSkills()
       // The uncertain prompt's rows (below) carry no upload again either.
       const heldBack = live.reattached === true && live.interrupted === true ? new Set(live.uncertainRows ?? []) : undefined
-      const uploads = uploadBlocks(
-        heldBack === undefined ? beforeUploads.messages : beforeUploads.messages.filter(row => !heldBack.has(row.id)), this.redact, dshAgent?.session, this.ctx)
+      const uploadMessages = heldBack === undefined ? beforeUploads.messages : beforeUploads.messages.filter(row => !heldBack.has(row.id))
+      const team = teamService(this.ctx)
+      const useInline = typeof team?.inlineAttachedText === 'function' && team.ownRequest?.(options) !== true &&
+        (['acp-claude', 'acp-codex'].includes(options.provider) || ARGS_SWITCH.has(options.provider))
+      const fileRows = useInline ? new Map() : undefined
+      const copies = useInline ? new Map() : undefined
+      const uploads = uploadBlocks(uploadMessages, this.redact, session, this.ctx, fileRows)
       const uploadRun = live.run
       const uploadSession = uploadRun.sessionId
       // Only the asynchronous upload path uses this stricter ownership check. Never
@@ -3031,6 +3087,7 @@ export class AcpAdapter extends LlmAdapter {
             attachments: this.ctx.get?.('attachments'), cwd: dshAgent?.session?.header?.cwd,
             warn: message => this.warn(message),
             remember: teamService(this.ctx)?.rememberReviewUpload,
+            onFileCopy: copies && ((file, path, block) => copies.set(fileCopyKey(fileRows.get(file), file.attachment), { path, block })),
             signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
             timers: this.timers,
             valid: () => { if (!uploadValid()) throw new Error('Uploaded image turn changed before the prompt. Send again.') },
@@ -3047,6 +3104,35 @@ export class AcpAdapter extends LlmAdapter {
         if (refused !== undefined) return yield refused
         if (!uploadValid()) return yield uploadStopped()
         if (startChanged()) return yield* stopChanged()
+      }
+      let renderAttachments
+      let attachmentRows
+      if (useInline) {
+        const ids = new Set(options.messages.slice(inputStart).map(row => row.id).filter(Boolean))
+        const current = promptRows(uploadMessages).rows.filter(row => ids.has(row.id))
+        const currentRows = new Set(current)
+        attachmentRows = [...(replaySource ?? []), ...current]
+        try {
+          renderAttachments = await team.inlineAttachedText({ ...options, messages: attachmentRows }, {
+            agent: dshAgent, defer: true,
+            filesOf: (row, saved) => attachmentOccurrences(row, saved, session, this.ctx),
+            canRead: async (ref, { bot, row, signal }) => {
+              if (!currentRows.has(row)) return false
+              const path = copies.get(fileCopyKey(row.id, ref))?.path
+              const mask = team.connectorDiagnosticRedactor?.()
+              if (path === undefined || (mask && mask(path) !== path)) return false
+              const { native, bridged } = this.uploadReaders(live, dshAgent)
+              if (native && await team.canReadAttachedPath?.(dshAgent, bot, path, { native: true })) return true
+              return bridged && await team.canReadAttachedPath?.(dshAgent, bot, path, { ref, signal }) === true
+            },
+          })
+        } catch (error) {
+          if (options.signal?.aborted) return yield STOPPED()
+          throw error
+        }
+        if (archived()) return yield finish('stop')
+        if (startChanged()) return yield* stopChanged()
+        if (!uploadValid()) return yield uploadStopped()
       }
       // Asked again right before the prompt: a Session held since the first ask (while consent,
       // the start, a fork or the mode were awaited) gets no prompt. One that was ended since
@@ -3170,6 +3256,8 @@ export class AcpAdapter extends LlmAdapter {
       ]
       if (uncertain) recovered.push({ type: 'text', text: 'The app restarted while you were answering the previous message, so that turn may have partly run. Check what it did before repeating any action.' })
       const prompt = prepared ?? [...(replay ?? []), ...recovered, ...promptOf(current, this.redact)]
+      let firstReplay = 0
+      let trailingCatalog = false
       if (catalog?.text && live.skillCatalog !== catalog.key) {
         if (live.bridge === undefined) return yield finish('error', 'Send this turn again.', 'acp_bridge_missing')
         const block = { type: 'text', text: this.redact(catalog.text) }
@@ -3177,8 +3265,13 @@ export class AcpAdapter extends LlmAdapter {
         // above. Use the checked parts in the final selection to order either prompt.
         const hasPersonCall = promptRows(current).rows.some(row =>
           Array.isArray(row.content) && row.content.some(part => personCalls.has(part)))
-        if (hasPersonCall) prompt.unshift(block)
-        else prompt.push(block)
+        if (hasPersonCall) {
+          prompt.unshift(block)
+          firstReplay = 1
+        } else {
+          prompt.push(block)
+          trailingCatalog = true
+        }
       }
       if (prepared !== undefined) {
         try { checkUploadSize(uploadRun.sessionId, prompt) } catch (error) {
@@ -3220,7 +3313,7 @@ export class AcpAdapter extends LlmAdapter {
       if (startChanged() || live.held !== undefined || this.live.get(sessionId) !== live || options.signal?.aborted
           || launchEligible?.() === false) return yield* stopChanged()
       if (live.run.spec?.dshTools !== true &&
-          !sameTools(live.bridge?.only ?? new Set(), restrictedTools(agy && live.nativeOff === true, live.agySkillsVersion !== undefined, live.bridge?.only))) {
+          !sameTools(live.bridge?.only ?? new Set(), restrictedTools(live.nativeOff === true, live.agySkillsVersion !== undefined, live.bridge?.only))) {
         return yield* stopChanged()
       }
       const promptRefusal = firstPromptRefusal()
@@ -3262,6 +3355,40 @@ export class AcpAdapter extends LlmAdapter {
       }
       if (codexRow && live.appliedGate && !verifiedGate(finalPolicy.identity, true)) return yield stopProfile()
       if (!uploadValid()) return yield uploadStopped()
+      const attachmentPrompt = () => {
+        const projected = renderAttachments?.()
+        if (projected === undefined || projected === attachmentRows) return prompt
+        const replayCount = replaySource?.length ?? 0
+        const replayRows = projected.slice(0, replayCount)
+        const changedReplay = replayRows.some((row, index) => row !== replaySource[index])
+        const currentIds = new Set(promptRows(current).rows.map(row => row.id))
+        const extra = projected.slice(replayCount).flatMap((row, index) => {
+          const original = attachmentRows[replayCount + index]
+          return row === original || !currentIds.has(row.id) ? []
+            : [{ type: 'text', text: textOf(row.content.slice(original.content.length)) }]
+        })
+        if (!changedReplay && !extra.length) return prompt
+        const output = [...prompt]
+        if (changedReplay) {
+          output.splice(firstReplay, (replay ?? []).length, ...replayOf(replayRows, live.owed))
+        }
+        output.splice(output.length - Number(trailingCatalog), 0, ...extra)
+        if (extra.length) {
+          const mask = team.connectorDiagnosticRedactor?.()
+          if (mask) for (const { block } of copies.values()) {
+            const at = output.indexOf(block)
+            if (at >= 0) output[at] = { ...block, text: mask(block.text) }
+          }
+        }
+        return output
+      }
+      let delivery = attachmentPrompt()
+      if (delivery !== prompt) {
+        if (!isDeepStrictEqual(send.messages, beforeUploads.messages)) return yield uploadStopped()
+        try { checkUploadSize(uploadRun.sessionId, delivery) } catch (error) {
+          return yield finish('error', error.message, 'acp_upload_content')
+        }
+      }
       // Written, and on disk, before the prompt is: from here a restart cannot tell whether the
       // agent acted. Only a route that can take its session back keeps a binding in the chat. A
       // record that will not save sends nothing; one saved for a prompt that then does not go is
@@ -3293,6 +3420,13 @@ export class AcpAdapter extends LlmAdapter {
         if (startChanged() || live.held !== undefined || this.live.get(sessionId) !== live || options.signal?.aborted || !uploadValid()) {
           withdraw()
           return yield* stopChanged()
+        }
+        delivery = attachmentPrompt()
+        if (delivery !== prompt) {
+          try { checkUploadSize(uploadRun.sessionId, delivery) } catch (error) {
+            withdraw()
+            return yield finish('error', error.message, 'acp_upload_content')
+          }
         }
       }
       started()
@@ -3340,7 +3474,7 @@ export class AcpAdapter extends LlmAdapter {
       const sentAt = turnNow(sentIn)
       live.run.promptMeta = { ...(typeof live.promptModel === 'string' ? { model: live.promptModel } : {}), ...(sentAt ?? {}) }
       live.run.promptSink = sentIn
-      live.run.prompt(prompt, () => {
+      live.run.prompt(delivery, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })
         skills?.admit({ ...send, messages: rows }, session)
       }, options.signal).catch(() => review?.reviewGenerationOutput?.(generation, { confirmed: false }))

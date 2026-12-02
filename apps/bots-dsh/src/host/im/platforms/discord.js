@@ -98,6 +98,10 @@ export default {
       await handlers.onMessage({
         chat,
         sender: { id: String(data.author?.id ?? ''), name: String(data.author?.username ?? '') },
+        humanOriginal: typeof data.author?.id === 'string' && data.author.id !== ''
+          && (data.type === 0 || data.type === 19) && data.author.system !== true
+          && data.webhook_id == null && data.application_id == null && data.message_snapshots == null
+          && data.message_reference?.type !== 1,
         text: mentioned && self.name ? text.replaceAll(`<@${self.id}>`, '').replaceAll(`<@!${self.id}>`, '').trim() : text,
         images, files, mentioned, messageId: String(data.id ?? ''),
       })

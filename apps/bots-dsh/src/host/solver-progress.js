@@ -229,7 +229,7 @@ export function readResultFile(folder, selector, { maxBytes, signal, ...scope })
   let parentPath = parent
   const rootComponents = partsOf(root.slice(parent.length)).filter(Boolean)
   try {
-    for (const component of ['', ...rootComponents, ...parts.slice(0, -1)]) {
+    for (const [index, component] of ['', ...rootComponents, ...parts.slice(0, -1)].entries()) {
       parent = join(parent, component)
       parentPath = join(parentPath, component)
       const stat = entryStat(parent)
@@ -239,7 +239,11 @@ export function readResultFile(folder, selector, { maxBytes, signal, ...scope })
       held.push(entry)
       if (confined) {
         entry.fd = openDirectory(parent)
-        if (!sameVersion(stat, directoryStat(entry.fd))) throw snapshotError(changedDuringRead)
+        // Folders above the result root, such as /tmp, change ctime whenever another
+        // process adds or removes a sibling. Hold them by identity; the result root
+        // and every folder below it must still keep the same version.
+        const same = index < rootComponents.length ? sameEntry : sameVersion
+        if (!same(stat, directoryStat(entry.fd))) throw snapshotError(changedDuringRead)
         parent = fdPath(entry.fd)
       }
     }
