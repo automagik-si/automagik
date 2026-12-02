@@ -1,13 +1,45 @@
 // Translate ticket checks and D1 reservation state into Better Auth's JSON API errors.
 import { APIError } from 'better-auth/api';
 import {
-  AdmissionRefused, reserveSignup, verifyAdmission, ADMISSION_MESSAGES,
-  type Admission, type AdmissionCode, type AdmissionEnv,
+  AdmissionRefused, admissionExpired, reserveSignup, verifyAdmission, ADMISSION_MESSAGES,
+  type Admission, type AdmissionCode, type AdmissionEnv, type RecoveryAdmission,
 } from './admission';
 
 /** A refused ticket: HTTP 403 with `{code, message}`. */
 export function refusal(code: AdmissionCode): APIError {
   return new APIError('FORBIDDEN', { code, message: ADMISSION_MESSAGES[code] });
+}
+
+const RECOVERY_ERRORS = {
+  INVITATION_REQUIRED: { code: 'RECOVERY_REQUIRED', message: 'Recovering an account needs a recovery link' },
+  INVITATION_INVALID: { code: 'RECOVERY_INVALID', message: 'This recovery link is not valid or has expired' },
+  INVITATION_USED: { code: 'RECOVERY_USED', message: 'This recovery link has already been used' },
+} satisfies Record<AdmissionCode, { code: string; message: string }>;
+
+export function recoveryRefusal(code: AdmissionCode): APIError {
+  return new APIError('FORBIDDEN', RECOVERY_ERRORS[code]);
+}
+
+/** Verify the named account and the shared ticket claim before a ceremony can write anything. */
+export async function checkRecovery(env: AdmissionEnv & { DB: D1Database }, token: string | null) {
+  let ticket: RecoveryAdmission;
+  try {
+    ticket = await verifyAdmission(env, token, 'recover');
+  } catch (error) {
+    if (error instanceof AdmissionRefused) throw recoveryRefusal(error.code);
+    throw error;
+  }
+  const { code, user } = await recoveryState(env.DB, ticket);
+  if (!user || code) throw recoveryRefusal(code ?? 'INVITATION_INVALID');
+  return { ticket, name: user.name };
+}
+
+export async function recoveryState(db: D1Database, ticket: RecoveryAdmission) {
+  const user = await db.prepare(`SELECT name, EXISTS (SELECT 1 FROM admission_ticket WHERE jti = ?1) AS claimed
+    FROM "user" WHERE id = ?2`).bind(ticket.jti, ticket.sub).first<{ name: string; claimed: number }>();
+  const code: AdmissionCode | null = !user || admissionExpired(ticket.expiresAt) ? 'INVITATION_INVALID' :
+    user.claimed ? 'INVITATION_USED' : null;
+  return { code, user };
 }
 
 /** Checks a sign-up ticket without writing anything. */
@@ -48,7 +80,8 @@ export async function passkeyAdmissionFailure(db: D1Database, userId: string, sa
 /** A short-lived authorization for this verified (user, credential) pair. The INSERT trigger
  * checks the invitation or live owner session again and consumes this row atomically. */
 export async function authorizeCredential(db: D1Database, userId: string, credentialId: string,
-  authorization: { purpose: 'signup' } | { purpose: 'add'; sessionId: string; freshUntil: number }) {
+  authorization: { purpose: 'signup' } | { purpose: 'add'; sessionId: string; freshUntil: number } |
+    { purpose: 'recover'; ticket: RecoveryAdmission }) {
   const now = Date.now();
   const deadline = now + 60_000;
   const expiresAt = authorization.purpose === 'add' ? Math.min(deadline, authorization.freshUntil) : deadline;
@@ -56,14 +89,18 @@ export async function authorizeCredential(db: D1Database, userId: string, creden
     // A failed write or interrupted Worker can leave a short-lived authorization behind.
     db.prepare(`DELETE FROM passkey_write_authorization WHERE rowid IN
       (SELECT rowid FROM passkey_write_authorization WHERE expiresAt <= ? LIMIT 20)`).bind(new Date(now).toISOString()),
-    db.prepare(`INSERT INTO passkey_write_authorization (userId, credentialId, purpose, sessionId, expiresAt)
-      VALUES (?, ?, ?, ?, ?) ON CONFLICT(userId, credentialId) DO UPDATE
-      SET purpose = excluded.purpose, sessionId = excluded.sessionId, expiresAt = excluded.expiresAt
+    db.prepare(`INSERT INTO passkey_write_authorization
+      (userId, credentialId, purpose, sessionId, expiresAt, recoveryJti, recoveryExpiresAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(userId, credentialId) DO UPDATE
+      SET purpose = excluded.purpose, sessionId = excluded.sessionId, expiresAt = excluded.expiresAt,
+        recoveryJti = excluded.recoveryJti, recoveryExpiresAt = excluded.recoveryExpiresAt
       WHERE passkey_write_authorization.expiresAt <= ?
         OR (passkey_write_authorization.purpose = excluded.purpose
-          AND passkey_write_authorization.sessionId IS excluded.sessionId)`)
+          AND passkey_write_authorization.sessionId IS excluded.sessionId
+          AND passkey_write_authorization.recoveryJti IS excluded.recoveryJti)`)
       .bind(userId, credentialId, authorization.purpose, authorization.purpose === 'add' ? authorization.sessionId : null,
-        new Date(expiresAt).toISOString(), new Date(now).toISOString()),
+        new Date(expiresAt).toISOString(), authorization.purpose === 'recover' ? authorization.ticket.jti : null,
+        authorization.purpose === 'recover' ? authorization.ticket.expiresAt : null, new Date(now).toISOString()),
   ]);
   if (!issued[1].meta.changes) throw new APIError('CONFLICT', { message: 'Please start again' });
 }

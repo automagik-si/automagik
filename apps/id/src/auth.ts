@@ -8,6 +8,7 @@ import { passkeySiteName } from './site';
 import { passkeyAccountPlugin } from './passkeys';
 import { admitSignup } from './gate';
 import { ADMISSION_HEADER } from './admission';
+import type { checkRecovery } from './gate';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
   const url = new URL(uri);
@@ -44,7 +45,9 @@ export interface Env {
 }
 
 export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
-  authorizeRegistration?: (endpoint: GenericEndpointContext, userId: string, credentialId: string) => Promise<void>) {
+  authorizeRegistration?: (endpoint: GenericEndpointContext, userId: string, credentialId: string,
+    ceremonyContext: string | null | undefined) => Promise<void>,
+  recovery?: Awaited<ReturnType<typeof checkRecovery>>) {
   if (!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be provisioned');
   }
@@ -75,12 +78,14 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         rpID,
         rpName: 'Automagik ID',
         origin,
+        ...(recovery ? { advanced: { webAuthnChallengeCookie: 'automagik-id-recovery' } } : {}),
         authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
         registration: {
           requireSession: false,
           // Invite only (RFC 0032, Decided 9): the ticket is checked, and reserved, before the
           // user row is written. Every ceremony on one ticket gets the same row.
           async resolveUser({ ctx: endpoint }) {
+            if (recovery) return { id: recovery.ticket.sub, name: recovery.name || 'Automagik user' };
             const id = await admitSignup(env, endpoint.headers?.get(ADMISSION_HEADER));
             const adapter = endpoint.context.internalAdapter;
             let user = await adapter.findUserById(id);
@@ -97,9 +102,9 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
             }
             return { id: user.id, name: 'Automagik user', displayName: 'Automagik user' };
           },
-          async afterVerification({ ctx: endpoint, user, verification }) {
+          async afterVerification({ ctx: endpoint, user, verification, context }) {
             if (!authorizeRegistration) throw new APIError('FORBIDDEN');
-            await authorizeRegistration(endpoint, user.id, verification.registrationInfo!.credential.id);
+            await authorizeRegistration(endpoint, user.id, verification.registrationInfo!.credential.id, context);
           },
         },
       }),

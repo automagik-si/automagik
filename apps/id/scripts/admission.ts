@@ -1,4 +1,4 @@
-// The operator's stand-in for Cloud's admission tickets, until Cloud mints them itself.
+// The signer for staff recovery and for sign-up until Cloud mints its own tickets.
 //
 //   bun scripts/admission.ts keygen <path>   writes a new Ed25519 private JWK to <path> only
 //                                            (mode 0600, never inside a git checkout) and
@@ -6,6 +6,7 @@
 //   bun scripts/admission.ts mint            prints one sign-up ticket, signed with the
 //                                            private JWK in ADMISSION_PRIVATE_KEY, for
 //                                            ADMISSION_ISSUER and the ID at ID_WORKER_ORIGIN
+//   bun scripts/admission.ts mint --recover <sub>   prints one staff recovery ticket
 //
 // The private key never goes through argv, stdout or a log. `mint` reads it from the
 // environment only; pass it from the secret store, never in shell history.
@@ -13,7 +14,9 @@ import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { chmod, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
-import { ADMISSION_MAX_LIFE, parseAdmissionIssuer } from '../src/admission';
+import { ADMISSION_MAX_LIFE, isRecoverySubject, parseAdmissionIssuer } from '../src/admission';
+
+const USAGE = 'usage: bun scripts/admission.ts keygen <path> | mint [--recover <sub>]';
 
 function fail(message: string): never {
   process.stderr.write(`${message}\n`);
@@ -51,7 +54,10 @@ async function keygen(target: string | undefined) {
 }
 
 async function mint(extra: string[]) {
-  if (extra.length) fail('mint takes no arguments: the key comes from ADMISSION_PRIVATE_KEY');
+  const sub = extra[1];
+  if (extra.length && (extra.length !== 2 || extra[0] !== '--recover' || !isRecoverySubject(sub) || sub.startsWith('-'))) {
+    fail(USAGE);
+  }
   let jwk: Record<string, unknown>;
   try { jwk = JSON.parse(process.env.ADMISSION_PRIVATE_KEY ?? ''); } catch { fail('Set ADMISSION_PRIVATE_KEY to the private JWK'); }
   if (!jwk || jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519' || typeof jwk.d !== 'string' ||
@@ -67,7 +73,7 @@ async function mint(extra: string[]) {
   try { key = await importJWK(jwk, 'EdDSA'); } catch { fail('ADMISSION_PRIVATE_KEY could not be read'); }
   const now = Math.floor(Date.now() / 1000);
   const jti = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('base64url');
-  const ticket = await new SignJWT({ use: 'signup' })
+  const ticket = await new SignJWT(sub ? { use: 'recover', sub } : { use: 'signup' })
     .setProtectedHeader({ alg: 'EdDSA', kid: jwk.kid as string })
     .setIssuer(issuer).setAudience(audience).setJti(jti)
     .setIssuedAt(now).setExpirationTime(now + ADMISSION_MAX_LIFE)
@@ -78,4 +84,4 @@ async function mint(extra: string[]) {
 const [command, ...rest] = process.argv.slice(2);
 if (command === 'keygen' && rest.length <= 1) await keygen(rest[0]);
 else if (command === 'mint') await mint(rest);
-else fail('usage: bun scripts/admission.ts keygen <path> | mint');
+else fail(USAGE);

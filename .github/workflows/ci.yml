@@ -439,7 +439,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.id != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 31
     env:
       WRANGLER_SEND_METRICS: 'false'
       # The pages are tested in a real Chromium; without this their browser tests would skip.

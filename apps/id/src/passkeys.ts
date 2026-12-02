@@ -21,6 +21,11 @@ export const ADD_PASSKEY_ROUTES = new Map([
   ['/passkey/add/generate-register-options', '/passkey/generate-register-options'],
   ['/passkey/add/verify-registration', '/passkey/verify-registration'],
 ]);
+export const RECOVER_PASSKEY_ROUTES = new Map([
+  ['/passkey/recover/generate-register-options', '/passkey/generate-register-options'],
+  ['/passkey/recover/verify-registration', '/passkey/verify-registration'],
+]);
+export const RECOVERY_CONTEXT_PREFIX = 'recovery:';
 const ADD_TARGETS = new Set(ADD_PASSKEY_ROUTES.values());
 
 export const PASSKEY_ACCOUNT_ROUTES = ['/passkey/account/list', '/passkey/account/rename', '/passkey/account/delete'];

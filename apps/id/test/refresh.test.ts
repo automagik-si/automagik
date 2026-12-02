@@ -172,6 +172,51 @@ function userinfo(accessToken: string) {
 }
 
 describe('refresh tokens', () => {
+  test('recovery ends refresh tokens across clients, including grants without a session', async () => {
+    const other = await signup();
+    const unaffected = await signIn();
+    cookie = '';
+    const sub = await signup();
+    const desktopTokens = await signIn();
+    const rotated = await jsonOK(await refresh(desktopTokens.refresh_token));
+    const cloudTokens = await signIn(cloud);
+    await jsonOK(await request('/api/auth/sign-out', {}));
+    const db = await runtime.getD1Database('DB');
+    const oldGrant = await db.prepare(`SELECT clientId, authorizationCodeId FROM oauthRefreshToken
+      WHERE userId = ? AND revoked IS NULL AND sessionId IS NULL AND clientId = ?`)
+      .bind(sub, desktop.client_id).first<{ clientId: string; authorizationCodeId: string }>();
+    expect(oldGrant?.authorizationCodeId).toBeTruthy();
+    expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken WHERE userId = ?').bind(sub).first('n')).toBe(3);
+
+    const headers = { [ADMISSION_HEADER]: await tickets.mint({ use: 'recover', sub }) };
+    const authenticator = new SoftwareAuthenticator();
+    const options = await jsonOK(await request('/api/auth/passkey/recover/generate-register-options', undefined, { headers }));
+    expect(await jsonOK(await request('/api/auth/passkey/recover/verify-registration', {
+      response: authenticator.register(options, origin),
+    }, { headers }))).toEqual({ status: true });
+
+    await expectInvalid(await refresh(rotated.refresh_token));
+    await expectInvalid(await refresh(cloudTokens.refresh_token, cloud.client_id, { authorization: cloudBasic }));
+    expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken WHERE userId = ?').bind(sub).first('n')).toBe(0);
+    expect((await jsonOK(await userinfo((await jsonOK(await refresh(unaffected.refresh_token))).access_token))).sub).toBe(other);
+
+    // The provider writes a successor separately after retiring its predecessor. An insert that
+    // arrives after recovery wiped a sessionless lineage cannot restore that grant.
+    await expect(db.prepare(`INSERT INTO oauthRefreshToken
+      (id, token, clientId, userId, authorizationCodeId, expiresAt, createdAt, scopes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, '[]')`).bind(crypto.randomUUID(), crypto.randomUUID(), oldGrant!.clientId, sub,
+      oldGrant!.authorizationCodeId, new Date(Date.now() + 60_000).toISOString(), new Date().toISOString()).run())
+      .rejects.toThrow('refresh grant ended');
+
+    const challenge = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+    await jsonOK(await request('/api/auth/passkey/verify-authentication', {
+      response: authenticator.authenticate(challenge, origin),
+    }));
+    const fresh = await signIn();
+    await jsonOK(await request('/api/auth/sign-out', {}));
+    expect((await jsonOK(await refresh(fresh.refresh_token))).refresh_token).toBeTruthy();
+  });
+
   test('a refresh token is issued only with offline_access', async () => {
     await signup();
     const without = await signIn(desktop, 'openid profile');

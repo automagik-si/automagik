@@ -9,7 +9,7 @@ account without a prior session, but only for a request carrying an admission
 ticket in the `X-Automagik-Admission` header: a short-lived Ed25519 JWS that
 Automagik Cloud signs after it redeems an invitation, checked against the public
 keys in `ADMISSION_KEYS` and the issuer in `ADMISSION_ISSUER`. Invitations stay
-Cloud records; this service keeps only each ticket's `jti`, in D1. Without a
+Cloud records. ID records admission ticket claims in D1. Without a
 valid, unused ticket, `generate-register-options` answers 403 before any row is
 written; with no admission key configured, no account can be created, while
 sign-in and OIDC keep working. One ticket reserves one user row: a retry after a
@@ -21,7 +21,7 @@ together. A failed insert leaves the live ticket available for a fresh ceremony.
 When a signed-in owner adds a passkey, the verified credential is instead bound
 to the owner's fresh passkey session. That insert consumes its own short-lived
 authorization and leaves invitations alone, including for accounts created before admission. `src/admission.ts` checks tickets; `src/gate.ts` applies them. See
-[DEPLOY.md](DEPLOY.md) for the keys and the operator's stand-in signer
+[DEPLOY.md](DEPLOY.md) for the keys and the operator's signer
 (`scripts/admission.ts`), and [PAGES-CONTRACT.md](PAGES-CONTRACT.md) for the
 header and the refusals.
 
@@ -29,8 +29,16 @@ Passkey registration needs no prior session. The authenticator
 must support a discoverable credential and user verification. Authentication uses
 discoverable credential options without requiring a username. The pages start the
 authenticator from an explicit passkey action. No email, password, social login
-or public OAuth client registration is exposed. There is no account management or recovery UI in
-this delivery. The service does not provide a passkey recovery mechanism.
+or public OAuth client registration is exposed.
+
+For account recovery (RFC 0032, Decided 10), staff verify the person separately
+and send a one-time recovery link. It carries a ticket with `use: "recover"`
+and the account's `sub`. The sign-in page lets the person save a new passkey to
+that account. D1 saves the credential, spends the ticket and ends every session
+and refresh token for that account in one transaction. Existing passkeys remain
+registered so the person can still use their other devices. The person signs in
+again after saving the passkey. Previously issued JWT access tokens can remain
+valid until they expire. Self-service recovery codes are later work.
 
 A signed-in person can add a second passkey to their account, list, rename and
 delete their passkeys (routes in PAGES-CONTRACT.md). These
@@ -43,7 +51,7 @@ global setting, also behind `/list-sessions`, and cannot tell a passkey sign-in
 from a WhatsApp one. An account can delete its last passkey only when WhatsApp
 sign-in is enabled and it has a verified phone number usable for that sign-in.
 Another person's passkey ID answers exactly like a missing one.
-No page offers these yet; the account page is later work.
+The account page is later work.
 
 Better Auth's user schema requires a unique email. Accounts receive a random
 address under the reserved `.invalid` domain solely for that database field.

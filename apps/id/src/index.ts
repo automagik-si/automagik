@@ -7,10 +7,12 @@ import { getCookies } from 'better-auth/cookies';
 import { APIError } from 'better-auth/api';
 import { inbound, readChallenge, whatsappEnabled } from './whatsapp';
 import { passkeySiteName } from './site';
-import { ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, freshPasskeySession, FRESH_SIGN_IN_MS, passkeyView } from './passkeys';
+import { ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, RECOVER_PASSKEY_ROUTES,
+  RECOVERY_CONTEXT_PREFIX, freshPasskeySession, FRESH_SIGN_IN_MS, passkeyView } from './passkeys';
 import { cleanupOrphanUsers } from './cleanup';
-import { authorizeCredential, passkeyAdmissionFailure, refusal } from './gate';
-import { ADMISSION_MESSAGES } from './admission';
+import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailure, recoveryRefusal,
+  recoveryState, refusal } from './gate';
+import { ADMISSION_HEADER, ADMISSION_MESSAGES } from './admission';
 
 function publicData(value: unknown, hidden: readonly string[] = ['email', 'emailVerified']): unknown {
   if (Array.isArray(value)) return value.map(entry => publicData(entry, hidden));
@@ -59,6 +61,11 @@ function directPage(pathname: string): boolean {
   } catch {
     return true;
   }
+}
+
+function admissionError(error: unknown): Response {
+  if (!(error instanceof APIError) || error.statusCode !== 403) throw error;
+  return Response.json(error.body, { status: 403, headers: { 'cache-control': 'no-store' } });
 }
 
 const router = {
@@ -115,9 +122,26 @@ const router = {
     }
     const path = url.pathname.replace(/^\/api\/auth/, '');
     const addTarget = ADD_PASSKEY_ROUTES.get(path);
+    const recoverTarget = url.pathname.startsWith('/api/auth/') ? RECOVER_PASSKEY_ROUTES.get(path) : undefined;
+    let recovery: Awaited<ReturnType<typeof checkRecovery>> | undefined;
+    if (recoverTarget) {
+      const method = recoverTarget === '/passkey/verify-registration' ? 'POST' : 'GET';
+      if (request.method !== method) return new Response('Not found', { status: 404 });
+      try { recovery = await checkRecovery(env, request.headers.get(ADMISSION_HEADER)); }
+      catch (error) { return admissionError(error); }
+    }
     let verifiedSignup: { userId: string; credentialId: string } | undefined;
     // The original public route selects the operation before the provider receives its mapped URL.
-    const auth = createAuth(env, ctx, async (endpoint, userId, credentialId) => {
+    const auth = createAuth(env, ctx, async (endpoint, userId, credentialId, ceremonyContext) => {
+      if (recovery && recoverTarget === '/passkey/verify-registration') {
+        const { ticket } = recovery;
+        if (userId !== ticket.sub || ceremonyContext !== `${RECOVERY_CONTEXT_PREFIX}${ticket.jti}`) {
+          throw recoveryRefusal('INVITATION_INVALID');
+        }
+        await authorizeCredential(env.DB, userId, credentialId, { purpose: 'recover', ticket });
+        return;
+      }
+      if (ceremonyContext?.startsWith(RECOVERY_CONTEXT_PREFIX)) throw refusal('INVITATION_INVALID');
       if (addTarget === '/passkey/verify-registration') {
         const owner = await freshPasskeySession(endpoint);
         if (owner.user.id !== userId) throw new APIError('FORBIDDEN');
@@ -130,7 +154,7 @@ const router = {
       if (code) throw refusal(code);
       await authorizeCredential(env.DB, userId, credentialId, { purpose: 'signup' });
       verifiedSignup = { userId, credentialId };
-    });
+    }, recovery);
     if (url.pathname === '/.well-known/openid-configuration' ||
         url.pathname === '/api/auth/.well-known/openid-configuration') {
       return oauthProviderOpenIdConfigMetadata(auth)(request);
@@ -148,14 +172,13 @@ const router = {
       '/oauth2/end-session', '/oauth2/end-session/confirm', '/oauth2/consent', '/oauth2/continue',
       '/oauth2/public-client-prelogin',
       ...(whatsappOn ? ['/whatsapp/start', '/whatsapp/status'] : []),
-      ...ADD_PASSKEY_ROUTES.keys(), ...PASSKEY_ACCOUNT_ROUTES,
+      ...ADD_PASSKEY_ROUTES.keys(), ...RECOVER_PASSKEY_ROUTES.keys(), ...PASSKEY_ACCOUNT_ROUTES,
     ]);
     if (!url.pathname.startsWith('/api/auth/') || !allowed.has(path)) {
       return new Response('Not found', { status: 404 });
     }
-    if (path === '/passkey/generate-register-options' || path === '/passkey/verify-registration') {
-      // These routes create an account. Keep the ceremony cookie, but ignore session identity
-      // in both steps so the passkey plugin cannot enroll into the current account.
+    if (recoverTarget || path === '/passkey/generate-register-options' || path === '/passkey/verify-registration') {
+      // Ticket-based enrollment keeps the ceremony cookie and ignores browser session identity.
       const cookies = getCookies(auth.options);
       const sessionNames = [cookies.sessionToken.name, cookies.sessionData.name];
       const headers = new Headers(request.headers);
@@ -168,6 +191,34 @@ const router = {
       headers.delete('authorization');
       headers.delete(ADD_PASSKEY_HEADER);
       request = new Request(request, { headers });
+    }
+    if ((path === '/passkey/generate-register-options' || addTarget === '/passkey/generate-register-options') &&
+        url.searchParams.getAll('context').some(value => value.startsWith(RECOVERY_CONTEXT_PREFIX))) {
+      // Ordinary registration callers cannot tag a challenge as recovery.
+      url.searchParams.delete('context');
+      request = new Request(url, request);
+    }
+    if (recovery && recoverTarget) {
+      const target = new URL(`/api/auth${recoverTarget}${url.search}`, url);
+      if (request.method === 'GET') {
+        // The provider stores this context in the challenge and returns it after verification.
+        target.searchParams.set('context', `${RECOVERY_CONTEXT_PREFIX}${recovery.ticket.jti}`);
+        request = new Request(target, request);
+      } else {
+        // Recovery verifies only the credential. Starting a session and resuming a product
+        // request belong to the next sign-in, after the old sessions have been revoked.
+        let credential: unknown;
+        try { ({ response: credential } = await request.json() as { response?: unknown }); }
+        catch { return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }); }
+        const headers = new Headers(request.headers);
+        headers.delete('content-length');
+        headers.set('content-type', 'application/json');
+        request = new Request(target, { method: 'POST', headers, body: JSON.stringify({ response: credential }) });
+      }
+    } else if (path === '/passkey/verify-registration' && request.headers.has(ADMISSION_HEADER)) {
+      // Older signup callers only sent the ticket with options. Validate its purpose if repeated.
+      try { await checkTicket(env, request.headers.get(ADMISSION_HEADER)); }
+      catch (error) { return admissionError(error); }
     }
     // Adding a passkey to the signed-in account: the same plugin step, with the session kept.
     // The passkey-account plugin refuses it without a fresh passkey session (src/passkeys.ts).
@@ -207,6 +258,14 @@ const router = {
     } catch {
       // A thrown provider error still needs the admission diagnostic.
     }
+    if (recovery && recoverTarget === '/passkey/verify-registration') {
+      if (response?.ok) return Response.json({ status: true }, { headers: response.headers });
+      if (!response || response.status === 500) {
+        // A concurrent redemption or deletion may have won after the preflight read.
+        const state = await recoveryState(env.DB, recovery.ticket).catch(() => null);
+        if (state?.code) return admissionError(recoveryRefusal(state.code));
+      }
+    }
     if ((!response || response.status === 500) && verifiedSignup) {
       // A D1 outage may also prevent the diagnostic read. Keep the provider's original error.
       const code = await passkeyAdmissionFailure(env.DB, verifiedSignup.userId, verifiedSignup.credentialId)
@@ -214,7 +273,7 @@ const router = {
       if (code) return Response.json({ code, message: ADMISSION_MESSAGES[code] },
         { status: 403, headers: response?.headers });
     }
-    if (!response) return internalServerError();
+    if (!response || (recoverTarget && response.status === 500)) return internalServerError();
     if (response.headers.get('content-type')?.includes('application/json')) {
       const text = await response.text();
       if (!text) return new Response(null, response);

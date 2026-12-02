@@ -1,10 +1,10 @@
-// Admission tickets: account creation is invite only (RFC 0032, Decided 9).
+// Admission tickets authorize invite-only sign-up or staff recovery (RFC 0032, Decided 9 and 10).
 //
 // Invitations are Automagik Cloud records; this service stores none and no invite code. After
 // Cloud redeems an invitation it signs a short-lived admission ticket: a compact JWS, EdDSA
 // (Ed25519) only, checked here against the public keys in `ADMISSION_KEYS`. A ticket's `jti`
-// is kept in D1 (`admission_ticket`), so one ticket creates at most one account. With no valid
-// key or issuer configured, every ticket is refused and no account can be created.
+// is kept in D1 (`admission_ticket`), so one ticket can be redeemed only once. With no valid
+// key or issuer configured, every ticket is refused.
 import { compactVerify, decodeProtectedHeader, importJWK } from 'jose';
 
 /** The request header that carries a ticket. Never the URL query: queries land in logs. */
@@ -13,7 +13,7 @@ export const ADMISSION_HEADER = 'x-automagik-admission';
 export const ADMISSION_MAX_LIFE = 15 * 60;
 /** Clock skew allowed between Cloud and this service, in seconds. */
 export const ADMISSION_SKEW = 30;
-/** How many passkey ceremonies one ticket may start; each one reuses the ticket's one user row. */
+/** How many passkey ceremonies a signup ticket may start on its reserved user row. */
 export const ADMISSION_CEREMONIES = 10;
 const MAX_KEYS = 8;
 const MAX_TICKET = 4096;
@@ -77,15 +77,12 @@ export function parseAdmissionIssuer(raw: string | undefined): string | null {
   return raw;
 }
 
-/** What a ticket may do. Only sign-up exists; recovery is an open owner decision (RFC 0032 (c)). */
-export type AdmissionUse = 'signup';
+export type AdmissionUse = 'signup' | 'recover';
+export interface RecoveryAdmission extends Admission { sub: string }
 
-// The one place a ticket's purpose is checked. A later `use: "recover"` ticket, which names the
-// account in `sub`, would be accepted here and nowhere else.
-function checkUse(payload: Record<string, unknown>, use: AdmissionUse): void {
-  if (payload.use !== use) throw new AdmissionRefused('INVITATION_INVALID');
-  // A sign-up ticket names no account.
-  if (payload.sub !== undefined) throw new AdmissionRefused('INVITATION_INVALID');
+/** ID uses the account's user id as its public OIDC subject. */
+export function isRecoverySubject(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 255 && value.trim() === value;
 }
 
 function audienceMatches(aud: unknown, audience: string): boolean {
@@ -99,8 +96,12 @@ function audienceMatches(aud: unknown, audience: string): boolean {
  * INVITATION_REQUIRED without a ticket, INVITATION_INVALID for every other failure, including
  * a service with no valid key or issuer configured.
  */
+export function verifyAdmission(env: AdmissionEnv, token: string | null | undefined,
+  use: 'recover', now?: number): Promise<RecoveryAdmission>;
+export function verifyAdmission(env: AdmissionEnv, token: string | null | undefined,
+  use: 'signup', now?: number): Promise<Admission>;
 export async function verifyAdmission(env: AdmissionEnv, token: string | null | undefined,
-  use: AdmissionUse, now = Date.now()): Promise<Admission> {
+  use: AdmissionUse, now = Date.now()): Promise<Admission | RecoveryAdmission> {
   if (!token) throw new AdmissionRefused('INVITATION_REQUIRED');
   const invalid = () => new AdmissionRefused('INVITATION_INVALID');
   const keys = parseAdmissionKeys(env.ADMISSION_KEYS);
@@ -132,8 +133,14 @@ export async function verifyAdmission(env: AdmissionEnv, token: string | null | 
   if ((exp as number) <= (iat as number) || (exp as number) - (iat as number) > ADMISSION_MAX_LIFE) throw invalid();
   if (nbf !== undefined && (!Number.isSafeInteger(nbf) || (nbf as number) > seconds + ADMISSION_SKEW)) throw invalid();
   if (typeof jti !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(jti)) throw invalid();
-  checkUse(payload, use);
-  return { jti, expiresAt: (exp as number) * 1000 };
+  if (payload.use !== use) throw invalid();
+  const admission = { jti, expiresAt: (exp as number) * 1000 };
+  if (use === 'recover') {
+    if (!isRecoverySubject(payload.sub)) throw invalid();
+    return { ...admission, sub: payload.sub };
+  }
+  if (payload.sub !== undefined) throw invalid();
+  return admission;
 }
 
 /** A user id in Better Auth's own shape: 32 letters and digits. */

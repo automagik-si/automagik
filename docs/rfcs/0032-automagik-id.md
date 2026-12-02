@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | In delivery. Delivery 1 merged (#1094, #1118, #1377). Delivery 2's sign-up and session controls, security headers, cleanup, token lifetimes and refresh tests are in place. The operations guide and Workers Logs configuration are ready for the owner to validate. Staff recovery and the owner's first deployment remain open, followed by deliveries 3–5. Questions (a)–(d) are decided and (e)–(g) remain open. Replaces RFC 0024's identity-provider choice. |
+| Status | In delivery. Delivery 1 merged (#1094, #1118, #1377). Delivery 2's sign-up and session controls, security headers, cleanup, token lifetimes, refresh tests and staff recovery are in place. The operations guide and Workers Logs configuration are ready for the owner to validate. The owner's first deployment remains open, followed by deliveries 3–5. Questions (a)–(d) are decided and (e)–(g) remain open. Replaces RFC 0024's identity-provider choice. |
 | Milestone | none (independent Worker deployment) |
 | Lanes | none: `apps/id/` deploys on its own and no release carries it |
 | Created | 2026-11-11 |
@@ -208,9 +208,10 @@ Content-Security-Policy. Without the `PAGES` binding both routes answer 501.
 
 ### Residual risks
 
-- A person who loses every sign-in method needs staff recovery. The recovery
-  ticket is a separate delivery 2 change and depends on staff verifying the
-  person's identity.
+- Staff recovery is only as strong as staff's out-of-band check of the person.
+  Existing passkeys can still sign in after recovery until the account owner removes them.
+  Self-service recovery codes are later work.
+- Previously issued JWT access tokens can still be used until their 15-minute expiry.
 - Signing-key rotation and re-encryption of stored keys need operator tooling
   before the first rotation. The order and verification steps are written in
   [DEPLOY.md](../../apps/id/DEPLOY.md#credential-rotation).
@@ -254,12 +255,13 @@ real account; 3 and 4 after 2; 5 after 3.
      rotation plan for JWT signing keys, `BETTER_AUTH_SECRET` and
      `OMNI_INBOUND_TOKEN`. The runbook covers the paid plan, the D1 location
      decision, restore and alert setup. [DEPLOY.md](../../apps/id/DEPLOY.md).
-   - Pending: the staff recovery ticket (Decided 10) is a separate change.
-     The owner runs the first deployment, records the plan and location
-     decision, verifies both HTTP status alerts, and completes the Time Travel
-     drill on a copy before admitting real accounts.
+   - In place: the one-time staff recovery link adds a passkey to the same
+     `sub` and ends all of that account's sessions and refresh tokens (Decided 10).
+   - Pending: the owner runs the first deployment, records the subscription and
+     location decision, verifies both HTTP status alerts, and completes the
+     Time Travel drill on a copy before admitting real accounts.
    *Check.* The ID tests cover API and page headers, same-`sub` sign-in with a
-   second passkey, sessions, refresh and cleanup. The owner verifies
+   second or recovered passkey, sessions, refresh and cleanup. The owner verifies
    discovery and client sign-in, records alert delivery and compares users,
    passkeys and sessions in the restore drill.
    *Rollback.* Preserve D1 and its matching secret. Before reverting the Worker,
