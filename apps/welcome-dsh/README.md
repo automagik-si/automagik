@@ -7,6 +7,8 @@ writes goes through DSH's own settings and credential store.
 
 ## What it does
 
+Renews the browser session while an Arca Cloud workspace page is open.
+
 Two steps on DSH's `settings.onboarding` slot, shown once each on a fresh start (a new
 chat with nothing in it), ahead of DSH's own steps:
 

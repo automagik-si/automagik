@@ -1068,7 +1068,10 @@ with `429` before it calls Cloud and keeps every code it remembered; it never ev
 to make room, because forgetting a live code would make a replay pass the gate's own record. A
 code's 15-minute expiry frees its slot, and the refused code is not consumed. At most 8 exchanges
 run at once; more get `429` and leave their code unused. Refusals log only a status and a
-generated request id, never a code or a token.
+generated request id, never a code or a token. With multiuser on or off, the open answers with a
+small page on the gate origin. That page posts `POST /_gate/cloud/open/finish` within 60 seconds.
+Only the finish sets the session cookie and redirects to `/`. The gate refuses to sign in a
+cross-site navigation.
 
 **The token.** The gate checks that the token is signed with EdDSA (Ed25519) by a key the
 published key set names, with the token's key id. The set holds one or two keys: the
@@ -1093,7 +1096,7 @@ person renews (below) or opens the workspace from the rail again; a new open rep
 browser's previous session. The session list and "sign out everywhere" cover only the signed-in
 person's own sessions.
 
-**Renewal (contracts v2).** The page posts `application/json` to `POST /_gate/cloud/renew` on
+**Renewal (contracts v2).** The welcome plugin's client posts `application/json` to `POST /_gate/cloud/renew` on
 the gate's origin, with exactly `{version: 2, renew: true, workspace}` and its current session
 cookie: no single-use code, no token and no `Authorization` header. `workspace` is the configured
 workspace id, the same value as version 1's `aud`, never a host. The gate refuses an expired or
@@ -1113,6 +1116,11 @@ In either multiuser mode, a concurrent Cloud renewal of the same session receive
 call, the pending renewal returns `401` without issuing a session or cookie.
 `POST /_gate/session/renew` remains the plain cookie rotation and still never extends a Cloud
 session's hard end.
+
+In Cloud mode `GET /_gate/sessions` adds `cloud: {workspace, expires_in}` for the current session.
+The client renews when 90 seconds or less are left and uses Web Locks, where available, to run one
+renewal at a time across tabs. It stops on a refusal unless another tab has already renewed the
+session. Each successful renewal reconnects DSH's live connection once.
 
 **Revocation.** The Cloud service sends `POST /_gate/cloud/revocation` to the gate's origin as
 `application/json`, with the version 1 call body. The call carries a detached JWS in

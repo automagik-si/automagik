@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
+import { startCloudRenewal } from '../../apps/welcome-dsh/src/client/cloud-renew.js'
 import { cloudConfig, CloudConfigurationError, CloudSignIn, KEYS_TTL_MS, LIST_MAX_AGE_MS, MAX_EXCHANGES, MAX_OPEN_CODES, REFRESH_INTERVAL_MS } from '../gate-cloud.mjs'
 import { CLOUD_OPEN_PATH, CLOUD_OPEN_FINISH_PATH, createGate } from '../gate.mjs'
 import { COOKIE, SessionStore } from '../gate-store.mjs'
@@ -71,8 +72,13 @@ function request(port, { path = '/', method = 'GET', headers = {}, body } = {}) 
     req.end(body)
   })
 }
+const navigation = site => ({ 'sec-fetch-site': site, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' })
 const form = value => ({ method: 'POST', path: CLOUD_OPEN_PATH, body: value,
-  headers: { origin: RAIL, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' } })
+  headers: { origin: RAIL, 'content-type': 'application/x-www-form-urlencoded', ...navigation('cross-site') } })
+const railOpen = (port, value) => request(port, form(new URLSearchParams({ code: value }).toString()))
+const finishBody = rail => `open=${/name="open" value="([^"]+)"/.exec(rail.body)[1]}`
+const finish = (body, headers = {}, origin = ORIGIN) => ({ method: 'POST', path: CLOUD_OPEN_FINISH_PATH, body,
+  headers: { origin, ...navigation('same-origin'), 'content-type': 'application/x-www-form-urlencoded', ...headers } })
 const cookieOf = response => response.headers['set-cookie']?.[0]?.split(';', 1)[0]
 
 // One workspace gate in front of a fake DSH, and the fake Cloud it talks to.
@@ -196,13 +202,11 @@ async function fixture(t, { env = ENV, origin = ORIGIN, cloudState, pollInterval
     return value
   }
   const open = async (value, cookie) => {
-    const rail = await request(gatePort, form(new URLSearchParams({ code: value }).toString()))
-    if (!multiuser || rail.status !== 200) return rail
+    const rail = await railOpen(gatePort, value)
+    if (rail.status !== 200) return rail
     assert.equal(rail.headers['set-cookie'], undefined)
     assert.match(rail.body, new RegExp(`action="${CLOUD_OPEN_FINISH_PATH}"`))
-    const open = /name="open" value="([^"]+)"/.exec(rail.body)[1]
-    return request(gatePort, { method: 'POST', path: CLOUD_OPEN_FINISH_PATH, body: `open=${open}`,
-      headers: { origin, 'content-type': 'application/x-www-form-urlencoded', ...(cookie ? { cookie } : {}) } })
+    return request(gatePort, finish(finishBody(rail), cookie ? { cookie } : {}, origin))
   }
   const renew = (body, cookie, headers = {}) => request(gatePort, {
     method: 'POST', path: RENEW, body: JSON.stringify(body),
@@ -210,6 +214,306 @@ async function fixture(t, { env = ENV, origin = ORIGIN, cloudState, pollInterval
   })
   return { state, dir, audit, proxied, sessions, cloud, port: gatePort, issue, open, renew }
 }
+
+test("mode off: the rail's open lands through the same-origin finish in a browser's navigation", async t => {
+  const f = await fixture(t)
+  const rail = await railOpen(f.port, f.issue())
+  assert.equal(rail.status, 200)
+  assert.equal(rail.headers['content-type'], 'text/html; charset=utf-8')
+  assert.equal(rail.headers['set-cookie'], undefined)
+  const nonce = /<script nonce="([a-f0-9-]+)">/.exec(rail.body)?.[1]
+  assert.ok(nonce)
+  assert.equal(rail.headers['content-security-policy'],
+    `default-src 'none'; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`)
+  assert.match(rail.body, /action="\/_gate\/cloud\/open\/finish"/)
+
+  const landed = await request(f.port, finish(finishBody(rail)))
+  assert.equal(landed.status, 303)
+  assert.equal(landed.headers.location, '/')
+  assert.match(landed.headers['set-cookie'][0], /Max-Age=300$/)
+  const cookie = cookieOf(landed)
+  const page = await request(f.port, { headers: { cookie, ...navigation('same-origin') } })
+  assert.equal(page.status, 200)
+  assert.deepEqual(JSON.parse(page.body).principal, {
+    issuer: 'https://id.invalid', subject: 'person-1', roles: ['owner'], workspace: 'workspace-a',
+  })
+  assert.equal((await request(f.port, { headers: { cookie, ...navigation('none') } })).status, 200)
+})
+
+function removeSubject(f, subject = 'person-1') {
+  const body = JSON.stringify({ version: 1, event: 'session.revoke', workspace: 'workspace-a',
+    subject, reason: 'removed', issued_at: iso(f.state.now) })
+  return request(f.port, { method: 'POST', path: REVOKE, body,
+    headers: { 'content-type': 'application/json', [SIGN]: detached(body) } })
+}
+
+test('mode off: the finish refuses cross-site, replay, foreign origin, late and dropped opens; a cross-site navigation is never signed in', async t => {
+  const f = await fixture(t)
+  async function pending() {
+    const rail = await railOpen(f.port, f.issue())
+    assert.equal(rail.status, 200)
+    return finishBody(rail)
+  }
+  async function refused(init, status = 401) {
+    const result = await request(f.port, init)
+    assert.equal(result.status, status)
+    assert.deepEqual(JSON.parse(result.body), { error: 'Open refused' })
+    assert.equal(result.headers['set-cookie'], undefined)
+  }
+
+  const body = await pending()
+  const landed = await request(f.port, finish(body))
+  assert.equal(landed.status, 303)
+  const foreign = await request(f.port, { headers: { cookie: cookieOf(landed), ...navigation('cross-site') } })
+  assert.equal(foreign.status, 401)
+  assert.deepEqual(JSON.parse(foreign.body), { error: 'Session required' })
+  await refused(finish(body))
+
+  const stillPending = await pending()
+  for (const origin of [RAIL, 'https://attacker.invalid']) await refused(finish(stillPending, { origin }), 403)
+  const noOrigin = finish(stillPending)
+  delete noOrigin.headers.origin
+  await refused(noOrigin, 403)
+  await refused(finish(stillPending, navigation('cross-site')), 403)
+  assert.equal((await request(f.port, finish(stillPending))).status, 303)
+
+  const late = await pending()
+  f.state.now += 60_001
+  await refused(finish(late))
+  await refused(finish('open=unknown'))
+  const query = await pending()
+  await refused(finish(`${query}&extra=1`))
+  const exchanges = f.state.exchanges.length
+  const attacker = form(`code=${f.issue()}`)
+  attacker.headers.origin = 'https://attacker.invalid'
+  assert.equal((await request(f.port, attacker)).status, 403)
+  assert.equal(f.state.exchanges.length, exchanges)
+  await refused({ ...finish(query), path: `${CLOUD_OPEN_FINISH_PATH}?x=1` }, 403)
+  assert.equal((await request(f.port, finish(query))).status, 303)
+
+  const dropped = await pending()
+  assert.equal((await removeSubject(f)).status, 204)
+  await refused(finish(dropped))
+})
+
+test('mode off: a browser holding the previous session replaces it on the next open', async t => {
+  const f = await fixture(t)
+  const old = cookieOf(await f.open(f.issue()))
+  const rail = await railOpen(f.port, f.issue())
+  assert.equal(rail.status, 200)
+  assert.equal((await request(f.port, { headers: { cookie: old } })).status, 200)
+  const landed = await request(f.port, finish(finishBody(rail), { cookie: old }))
+  assert.equal(landed.status, 303)
+  assert.equal((await request(f.port, { headers: { cookie: old } })).status, 401)
+  assert.equal((await request(f.port, { headers: { cookie: cookieOf(landed) } })).status, 200)
+})
+
+test('/_gate/sessions tells a Cloud page its workspace and time left', async t => {
+  const f = await fixture(t)
+  const cookie = cookieOf(await f.open(f.issue()))
+  async function left(cookie, expires_in) {
+    const result = await request(f.port, { path: '/_gate/sessions', headers: { cookie } })
+    assert.equal(result.status, 200)
+    assert.deepEqual(JSON.parse(result.body).cloud, { workspace: 'workspace-a', expires_in })
+  }
+  await left(cookie, 300)
+  f.state.now += 100_000
+  await left(cookie, 200)
+  const iat = Math.floor(f.state.now / 1000)
+  await left(cookieOf(await f.open(f.issue({ claims: { exp: iat + 120 } }))), 120)
+})
+
+function browserTab(t, f, jar, locks) {
+  const timers = new Map()
+  const requests = []
+  const { promise: ready, resolve: setFirstTimer } = Promise.withResolvers()
+  const document = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+  const window = new EventTarget()
+  const dispose = startCloudRenewal({
+    location: { protocol: 'https:' }, document, window, locks,
+    now: () => f.state.now,
+    setTimer(fn, ms) {
+      const id = Symbol()
+      timers.set(id, { fn, ms })
+      setFirstTimer()
+      return id
+    },
+    clearTimer: id => timers.delete(id),
+    async fetch(path, { method = 'GET', headers, body }) {
+      const result = await request(f.port, { path, method, body, headers: {
+        ...headers, host: new URL(ORIGIN).host, cookie: jar.cookie,
+        'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty',
+        ...(method === 'POST' ? { origin: ORIGIN } : {}),
+      } })
+      requests.push([method, path, result.status])
+      jar.cookie = cookieOf(result) ?? jar.cookie
+      return new Response(result.body, { status: result.status, headers: { 'content-type': result.headers['content-type'] } })
+    },
+  })
+  t.after(dispose)
+  return { document, window, requests, dispose,
+    ready: ready.then(() => new Promise(resolve => setImmediate(resolve))),
+    delays: () => [...timers.values()].map(({ ms }) => ms),
+    fire() {
+      assert.equal(timers.size, 1)
+      const [id, { fn }] = timers.entries().next().value
+      timers.delete(id)
+      return fn()
+    },
+  }
+}
+
+async function openJar(f) {
+  const opened = await f.open(f.issue())
+  assert.equal(opened.status, 303)
+  return { cookie: cookieOf(opened) }
+}
+
+test("the welcome's page code renews against the real gate and outlives five minutes", async t => {
+  const f = await fixture(t)
+  const jar = await openJar(f)
+  const oldCookie = jar.cookie
+  const tab = browserTab(t, f, jar)
+  await tab.ready
+  assert.deepEqual(tab.requests, [['GET', '/_gate/sessions', 200]])
+  assert.deepEqual(tab.delays(), [210_000])
+  f.state.now += 210_000
+  await tab.fire()
+  assert.equal(f.state.renewals.length, 1)
+  assert.deepEqual(f.state.renewals[0].body, {
+    version: 2, renew: true, workspace: 'workspace-a', token: f.state.tokens[0],
+  })
+  assert.notEqual(jar.cookie, oldCookie)
+  assert.equal((await request(f.port, { headers: { cookie: jar.cookie } })).status, 200)
+  assert.equal((await request(f.port, { headers: { cookie: oldCookie } })).status, 401)
+  assert.deepEqual(tab.delays(), [210_000])
+  f.state.now += 210_000
+  await tab.fire()
+  assert.equal(f.state.renewals.length, 2)
+  f.state.now += 10_000
+  assert.equal((await request(f.port, { headers: { cookie: jar.cookie } })).status, 200)
+  tab.dispose()
+  assert.deepEqual(tab.delays(), [])
+})
+
+test('when Cloud refuses, the page stops and the session ends at its hard end', async t => {
+  const f = await fixture(t)
+  const jar = await openJar(f)
+  const tab = browserTab(t, f, jar)
+  await tab.ready
+  f.state.now += 210_000
+  await tab.fire()
+  assert.equal(f.state.renewals.length, 1)
+  f.state.renewStatus = 403
+  f.state.now += 210_000
+  await tab.fire()
+  assert.equal(f.state.renewals.length, 2)
+  assert.deepEqual(tab.requests.slice(-3), [['GET', '/_gate/sessions', 200], ['POST', RENEW, 401], ['GET', '/_gate/sessions', 200]])
+  assert.deepEqual(tab.delays(), [])
+  const beforeWake = tab.requests.length
+  tab.document.dispatchEvent(new Event('visibilitychange'))
+  for (const event of ['focus', 'online', 'pageshow']) tab.window.dispatchEvent(new Event(event))
+  f.state.now += 91_000
+  assert.equal((await request(f.port, { headers: { cookie: jar.cookie } })).status, 401)
+  assert.equal(tab.requests.length, beforeWake)
+})
+
+test('a signed revocation stops the page before its next renewal reaches Cloud', async t => {
+  const f = await fixture(t)
+  const tab = browserTab(t, f, await openJar(f))
+  await tab.ready
+  assert.equal((await removeSubject(f)).status, 204)
+  f.state.now += 210_000
+  await tab.fire()
+  assert.deepEqual(tab.requests, [['GET', '/_gate/sessions', 200], ['GET', '/_gate/sessions', 401]])
+  assert.equal(f.state.renewals.length, 0)
+  assert.deepEqual(tab.delays(), [])
+})
+
+function sharedLocks() {
+  let tail = Promise.resolve()
+  const names = []
+  return { names, idle: () => tail,
+    request(name, fn) {
+      names.push(name)
+      const pending = tail.then(fn)
+      tail = pending.catch(() => {})
+      return pending
+    },
+  }
+}
+
+function holdCloudRenewal(t, f) {
+  const { promise: entered, resolve: signalEntered } = Promise.withResolvers()
+  const { promise: released, resolve: release } = Promise.withResolvers()
+  const call = f.cloud.call
+  f.cloud.call = async (url, body) => {
+    const reply = await call(url, body)
+    if (body?.version === 2) { signalEntered(); await released }
+    return reply
+  }
+  t.after(release)
+  return { entered, release }
+}
+
+test('tabs share one renewal', async t => {
+  await t.test('two tabs due together use the renewed cookie', async t => {
+    const f = await fixture(t)
+    const jar = await openJar(f)
+    const locks = sharedLocks()
+    const a = browserTab(t, f, jar, locks)
+    const b = browserTab(t, f, jar, locks)
+    await Promise.all([a.ready, b.ready])
+    f.state.now += 210_000
+    await Promise.all([a.fire(), b.fire()])
+    assert.equal(f.state.renewals.length, 1)
+    assert.deepEqual(a.delays(), [210_000])
+    assert.deepEqual(b.delays(), [210_000])
+    assert.deepEqual(b.requests, [['GET', '/_gate/sessions', 200], ['GET', '/_gate/sessions', 200]])
+  })
+
+  await t.test('a starting tab waits for the in-flight renewal before its first read', async t => {
+    const f = await fixture(t)
+    const jar = await openJar(f)
+    const locks = sharedLocks()
+    const a = browserTab(t, f, jar, locks)
+    await a.ready
+    const held = holdCloudRenewal(t, f)
+    f.state.now += 210_000
+    const pending = a.fire()
+    await held.entered
+    const b = browserTab(t, f, jar, locks)
+    try {
+      await Promise.resolve()
+      assert.deepEqual(locks.names, Array(3).fill('automagik.cloud-renew'))
+      assert.deepEqual(b.requests, [])
+      assert.deepEqual(b.delays(), [])
+    } finally { held.release() }
+    await pending
+    await locks.idle()
+    assert.equal(f.state.renewals.length, 1)
+    assert.deepEqual(b.requests, [['GET', '/_gate/sessions', 200]])
+    assert.deepEqual(b.delays(), [210_000])
+  })
+
+  await t.test('a gate 429 backs off for five seconds', async t => {
+    const f = await fixture(t)
+    const jar = await openJar(f)
+    const tab = browserTab(t, f, jar)
+    await tab.ready
+    const held = holdCloudRenewal(t, f)
+    f.state.now += 210_000
+    const pending = f.renew({ version: 2, renew: true, workspace: 'workspace-a' }, jar.cookie)
+    await held.entered
+    try {
+      await tab.fire()
+      assert.deepEqual(tab.requests.at(-1), ['POST', RENEW, 429])
+      assert.deepEqual(tab.delays(), [5_000])
+      assert.equal(f.state.renewals.length, 1)
+    } finally { held.release() }
+    assert.equal((await pending).status, 200)
+  })
+})
 
 test('a rail open code becomes a gate session; the token never leaves the server', async t => {
   const f = await fixture(t)
@@ -455,7 +759,7 @@ test('a person\'s session list and sign-out-everywhere are their own', async t =
   assert.equal((await request(f.port, { headers: { cookie: second } })).status, 401)
   assert.equal((await request(f.port, { headers: { cookie: other } })).status, 200)
   // A new open from a browser that already holds a session replaces it.
-  const again = await request(f.port, { ...form(`code=${f.issue({ sub: 'person-2' })}`), headers: { ...form().headers, cookie: other } })
+  const again = await f.open(f.issue({ sub: 'person-2' }), other)
   assert.equal(again.status, 303)
   assert.equal((await request(f.port, { headers: { cookie: other } })).status, 401)
   assert.equal(f.sessions.list().length, 1)

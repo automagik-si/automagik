@@ -113,7 +113,11 @@ test('H2 gated Welcome reports a plain HTTP error once and forwards a non-2xx vi
 // factory's `require` answers only the shell's platform modules.
 test('client.js registers its three onboarding steps on settings.onboarding, in order', () => {
   const registrations = []
-  runInNewContext(committed(), { window: { __ModuleLoader__: { load: registration => registrations.push(registration) } } })
+  const requests = []
+  runInNewContext(committed(), {
+    window: { __ModuleLoader__: { load: registration => registrations.push(registration) } },
+    fetch: (...request) => { requests.push(request) },
+  })
   assert.equal(registrations.length, 1)
   const [{ id, factory }] = registrations
   assert.equal(id, '@automagik/welcome-dsh')
@@ -155,7 +159,12 @@ test('client.js registers its three onboarding steps on settings.onboarding, in 
     'omni-ai: Claude Code and Codex in Settings',
     "omni-ai: power in each Bot's settings",
     OFFICIAL_INSTALL_EFFECT,
+    'omni-ai: Cloud session renewal (contracts v2)',
   ])
+  const dispose = runs.get('omni-ai: Cloud session renewal (contracts v2)')()
+  assert.equal(typeof dispose, 'function')
+  assert.deepEqual(requests, [])
+  dispose()
   // The team step's copy goes to DSH's locale service as welcome.team.
   runs.get('omni-ai: team step copy')()
   assert.deepEqual(registers, [['welcome.team', ['en', 'pt', 'pt-BR', 'zh']]])

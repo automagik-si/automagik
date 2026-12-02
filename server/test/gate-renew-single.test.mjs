@@ -80,7 +80,6 @@ function fixture(t, multiuser) {
     const opened = await request(CLOUD_OPEN_PATH, {
       source: rail, type: form, body: `code=${subject}`,
     }).done
-    if (!multiuser) return opened
     const id = /name="open" value="([^"]+)"/.exec(opened.body)?.[1]
     assert.ok(id)
     return request(CLOUD_OPEN_FINISH_PATH, { cookie, type: form, body: `open=${id}` }).done

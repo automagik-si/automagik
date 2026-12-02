@@ -258,9 +258,8 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
     try { opened = await cloud.open(form.get('code')) }
     catch (error) { refuse(error?.status === 429 ? 429 : 401, 'Open refused'); return }
     if (res.destroyed) return
-    if (!multiuser) { issueCloudSession(req, res, opened); return }
-    // The rail's cross-site POST omits the old Lax cookie. A document on the
-    // gate origin can post it back before the new session replaces it.
+    // The rail's cross-site POST omits the old Lax cookie, and a cross-site redirect would land the
+    // new session on a cross-site navigation the gate refuses. A document on the gate origin posts it back first.
     const now = sessions.now()
     for (const [id, pending] of pendingOpens) if (pending.deadline <= now) pendingOpens.delete(id)
     if (pendingOpens.size >= MAX_PENDING_OPENS) { refuse(429, 'Open refused'); return }
@@ -277,7 +276,7 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
 <button>Continue to Automagik</button></form><script nonce="${nonce}">document.forms[0].requestSubmit()</script></html>`)
   }
   async function finishCloudOpen(req, res) {
-    if (!multiuser || req.url !== CLOUD_OPEN_FINISH_PATH || req.method !== 'POST' || !trustedRequest(req, origin, false) ||
+    if (req.url !== CLOUD_OPEN_FINISH_PATH || req.method !== 'POST' || !trustedRequest(req, origin, false) ||
         req.headers.authorization !== undefined ||
         req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
       answer(res, 403, { error: 'Open refused' })
@@ -492,7 +491,9 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       if (url.searchParams.has('token')) { answer(res, 401, { error: 'Session required' }); return }
       if (url.pathname.startsWith('/_gate/')) {
         if (url.pathname === '/_gate/sessions' && req.method === 'GET') {
-          answer(res, 200, { sessions: sessions.list(mine(family)), current: family.id, local_trust_notice: LOCAL_TRUST_NOTICE })
+          answer(res, 200, { sessions: sessions.list(mine(family)), current: family.id, local_trust_notice: LOCAL_TRUST_NOTICE,
+            ...(cloud?.config?.workspace && Number.isSafeInteger(family.expires) ? { cloud: { workspace: cloud.config.workspace,
+              expires_in: Math.max(0, Math.floor((family.expires - sessions.now()) / 1000)) } } : {}) })
         } else if (url.pathname === '/_gate/session/renew' && req.method === 'POST') {
           res.setHeader('set-cookie', sessionCookie(sessions.renew(family), sessions.maxAge(family)))
           answer(res, 200, {})
