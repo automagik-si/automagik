@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { HELD } from './release-plugins';
 import { packCheckout } from './server-checkout';
 import { CHECKOUT_PACKAGES, CHECKOUT_REPOSITORY, CHILD, sha256, verifyCheckoutDirectory } from '../server/checkout-input.mjs';
 
@@ -16,6 +17,18 @@ const bundledFile = 'node_modules/@x/a/package.json';
 const bundledIndex = 'node_modules/@x/a/index.js';
 const indexBytes = 'module.exports = 42;\n';
 const bundledBytes = '{"name":"@x/a","version":"1.0.0"}\n';
+
+// Step 9b deletes this helper together with HELD.
+function withProvider(run: () => void) {
+  return () => {
+    const held = HELD.splice(0);
+    try {
+      run();
+    } finally {
+      HELD.push(...held);
+    }
+  };
+}
 
 function fixture(optional: { pinName?: string } | undefined = undefined) {
   const root = mkdtempSync(join(tmpdir(), 'server-pack-test-')); owned.push(root);
@@ -105,7 +118,7 @@ test('real Bun pack carries bundleDependencies from hoisted node_modules', () =>
   expect(JSON.parse(packed)).toEqual(JSON.parse(committed));
 });
 
-test('packs and verifies all nine checkout plugins including the optional provider and its pinned bundle', () => {
+test('packs and verifies all nine checkout plugins including the optional provider and its pinned bundle', withProvider(() => {
   const f = fixture({});
   const p = pack(f);
   const result = verifyCheckoutDirectory(p.dir, { kind: 'checkout', event: f.event, revision: p.revision,
@@ -116,25 +129,25 @@ test('packs and verifies all nine checkout plugins including the optional provid
   const archive = join(p.dir, manifest.packages[provider].file);
   expect(execFileSync('tar', ['-xOzf', archive, `package/${bundledFile}`], { encoding: 'utf8' })).toBe(bundledBytes);
   expect(f.git('status', '--porcelain')).toBe('');
-});
+}));
 
-test('refuses changed bundled bytes in the hoisted install', () => {
+test('refuses changed bundled bytes in the hoisted install', withProvider(() => {
   const f = fixture({});
   writeFileSync(join(f.root, providerFolder, bundledIndex), 'module.exports = 43;\n');
   expect(() => pack(f)).toThrow(/bundled bytes are not the pin/);
-});
+}));
 
-test('refuses an archived bundled source map absent from the HEAD pin', () => {
+test('refuses an archived bundled source map absent from the HEAD pin', withProvider(() => {
   const f = fixture({});
   writeFileSync(join(f.root, providerFolder, 'node_modules/@x/a/extra.map'), '{}\n');
   expect(() => pack(f)).toThrow('unlisted bundled file: node_modules/@x/a/extra.map');
-});
+}));
 
-test('refuses a bundleDependencies name missing from the committed pin', () => {
+test('refuses a bundleDependencies name missing from the committed pin', withProvider(() => {
   expect(() => pack(fixture({ pinName: '@x/other' }))).toThrow(/bundled set differs from pin/);
-});
+}));
 
-test('refuses a changed field in the packed bundle manifest', () => {
+test('refuses a changed field in the packed bundle manifest', withProvider(() => {
   const f = fixture({});
   expect(() => pack(f)).not.toThrow();
   const run = execFileSync;
@@ -156,7 +169,7 @@ test('refuses a changed field in the packed bundle manifest', () => {
   } finally {
     extract.mockRestore();
   }
-});
+}));
 
 function pack(input: ReturnType<typeof fixture>) {
   const result = packCheckout(input); owned.push(result.staging); return result;
