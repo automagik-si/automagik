@@ -3099,6 +3099,25 @@ var ZH2 = {
   "This token sees no project.": "此令牌无法访问任何项目。",
   "The Bitwarden Secrets Manager access token could not be set.": "无法设置 Bitwarden 机密管理器访问令牌。",
   "The Bitwarden Secrets Manager access token could not be cleared.": "无法清除 Bitwarden 机密管理器访问令牌。",
+  "Import from 1Password": "从 1Password 导入",
+  "1Password service account token": "1Password 服务账户令牌",
+  "Enter your 1Password service account token.": "请输入你的 1Password 服务账户令牌。",
+  "Enter a valid 1Password service account token.": "请输入有效的 1Password 服务账户令牌。",
+  "Wrong token.": "令牌不正确。",
+  "This token sees no vault.": "此令牌无法访问任何保险库。",
+  "1Password is unavailable in Automagik Cloud.": "1Password 无法在 Automagik 云端使用。",
+  "The 1Password service account token could not be set.": "无法设置 1Password 服务账户令牌。",
+  "The 1Password service account token could not be cleared.": "无法清除 1Password 服务账户令牌。",
+  "This secret is a copy from 1Password. Change it there and press Update.": "此密钥是从 1Password 复制的。请在 1Password 中修改，然后点击更新。",
+  "Unlock 1Password in Settings and try again.": "请在设置中解锁 1Password 后再试。",
+  "1Password could not read the selected items.": "1Password 无法读取所选条目。",
+  "Open Settings in the desktop window to change 1Password copies.": "请在桌面应用窗口中打开设置，以更改 1Password 副本。",
+  "No such 1Password source.": "找不到该 1Password 来源。",
+  "Choose the 1Password items to copy.": "请选择要复制的 1Password 条目。",
+  "Choose a valid 1Password connection.": "请选择有效的 1Password 连接。",
+  "Connect a service account and import selected secrets.": "连接服务账户并导入所选密钥。",
+  "1Password's request limit was reached. Try again later.": "已达到 1Password 请求次数上限。请稍后再试。",
+  "Only items with a password or a credential are listed.": "仅列出含有密码或凭据的条目。",
   "The vault connection changed. Check it and try again.": "保管库连接已更改。请检查后重试。",
   "Choose a vault connection to clear.": "请选择要清除的保管库连接。",
   "Vault connection · {connection}": "保管库连接 · {connection}",
@@ -4799,6 +4818,7 @@ function t(key, params) {
   return bound ? bound(key, params) : fill2(key, params);
 }
 var HOST_TEMPLATES = [
+  "1Password's request limit was reached. Try again later.",
   "The linked SKILL.md now names the skill {name}. Create it as a new skill from the link.",
   "The link's server answered with an error (HTTP {status}). Try again later.",
   "GitHub's limit for public requests from this network is used up. Try again in about {minutes} minutes, or download the skill and use File or Folder.",
@@ -9440,9 +9460,9 @@ function SecretRow({ secret, roster, actions, run: run3, open, onToggle }) {
   if (imported) {
     const manager = vaultProviderLabel(source?.provider);
     if (!secret.unavailable || source?.provider === "bitwarden") {
-      copyHint = t("This secret is a copy from Bitwarden. Change it there and press Update.");
+      copyHint = t(source?.provider === onePassword ? "This secret is a copy from 1Password. Change it there and press Update." : "This secret is a copy from Bitwarden. Change it there and press Update.");
     } else if (manager !== void 0) {
-      copyHint = source.provider === "bitwarden-secrets" ? t(manager) : unavailableCopyHint(manager);
+      copyHint = tokenVaults.has(source.provider) ? t(manager) : unavailableCopyHint(manager);
     }
   }
   (0, import_react11.useEffect)(() => {
@@ -9514,7 +9534,7 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
   const account = async () => {
     const store = storeProof(roster);
     await run3(actions.vaultStatus(void 0, "bitwarden").then((status) => {
-      if (status.state !== "unlocked" || !status.identity) throw new Error(t("Unlock Bitwarden in Settings and try again."));
+      if (status.state !== "unlocked" || !status.identity) throw new Error(t(unlockVaultText(source.provider)));
       const { identity, registration, generation } = status;
       setConfirm({ kind: "bind", store, identity, registration, generation, confirmation: source.confirmation });
     }));
@@ -9567,7 +9587,7 @@ function VaultSourceRow({ source, present, roster, actions, run: run3, open, onT
         (0, import_react11.createElement)(WarnIcon),
         t("Defined twice: this name is also mapped to a vault item, so no Bot can use it. Delete one of them.")
       ) : null,
-      unavailable2 && !["bitwarden", "bitwarden-secrets"].includes(source.provider) ? (0, import_react11.createElement)(
+      unavailable2 && unsupportedCopyProvider(source.provider) ? (0, import_react11.createElement)(
         "p",
         { className: "bt-set-hint" },
         t("{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.", { manager: t(vaultProviders[source.provider]) })
@@ -9658,7 +9678,7 @@ function AddVaultKey({ actions, provider, connection, credentialRevision, manage
   const [project, setProject] = (0, import_react11.useState)("");
   const [proof, setProof] = (0, import_react11.useState)(null);
   const item = items?.find((row2) => itemId !== "" && row2.id === itemId);
-  const machineAccount = provider === "bitwarden-secrets";
+  const machineAccount = tokenVaults.has(provider);
   const itemOption = (row2) => (0, import_react11.createElement)("option", { key: row2.id, value: row2.id }, row2.name);
   const fieldLabel = (row2) => row2.selector.startsWith("field:") ? row2.label : t(row2.label);
   const ready = !busy && typedKeyName.test(name.trim()) && item?.fields.some((row2) => row2.selector === field);
@@ -9777,10 +9797,31 @@ var vaultStates = {
   unauthenticated: "Not signed in to Bitwarden CLI",
   unavailable: "The vault did not answer."
 };
+var onePassword = "onepassword-service";
+var onePasswordRate = "1Password's request limit was reached. Try again later.";
+var matchesHostText = (message, key) => message === key || message === hostText(key);
+var tokenVaults = /* @__PURE__ */ new Map([
+  ["bitwarden-secrets", {
+    tokenLabel: "Bitwarden Secrets Manager access token",
+    importLabel: "Import from Bitwarden Secrets Manager",
+    cloudReason: "Bitwarden Secrets Manager is unavailable in Automagik Cloud.",
+    fallback: "BITWARDEN_SECRETS_ITEM_",
+    credentialRefusals: ["Wrong token or region.", "This token sees no project."],
+    region: true
+  }],
+  [onePassword, {
+    tokenLabel: "1Password service account token",
+    importLabel: "Import from 1Password",
+    cloudReason: "1Password is unavailable in Automagik Cloud.",
+    fallback: "ONEPASSWORD_ITEM_",
+    credentialRefusals: ["Wrong token.", "This token sees no vault."]
+  }]
+]);
+var unlockVaultText = (provider) => provider === onePassword ? "Unlock 1Password in Settings and try again." : "Unlock Bitwarden in Settings and try again.";
 var vaultProviders = Object.fromEntries([
   ["bitwarden", "Bitwarden"],
   ["onepassword", "1Password"],
-  ["onepassword-service", "1Password"],
+  [onePassword, "1Password"],
   ["hashicorp-vault", "HashiCorp Vault"],
   [GNOME_PROVIDER_ID, GNOME_PROVIDER_LABEL],
   ["proton-pass", "Proton Pass"],
@@ -9790,7 +9831,7 @@ var vaultProviders = Object.fromEntries([
 ]);
 var vaultProviderLabel = (provider) => Object.hasOwn(vaultProviders, provider) ? vaultProviders[provider] : void 0;
 var copiedSourceFor = (roster, copy2) => copy2?.importedFrom === void 0 ? void 0 : roster.secretSources?.store?.sources?.find(({ id }) => id === copy2.importedFrom);
-var unsupportedCopyProvider = (provider) => typeof provider === "string" && provider !== "bitwarden" && provider !== "bitwarden-secrets";
+var unsupportedCopyProvider = (provider) => typeof provider === "string" && provider !== "bitwarden" && !tokenVaults.has(provider);
 var unavailableCopyHint = (manager) => t(
   "{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.",
   { manager: t(manager) }
@@ -9808,9 +9849,11 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
   const state2 = readOnly ? "unavailable" : status?.state;
   const connection = status?.connection;
   const provider = status?.provider ?? choice ?? "bitwarden";
-  const machineAccount = provider === "bitwarden-secrets";
+  const tokenVault = tokenVaults.get(provider);
+  const machineAccount = tokenVault !== void 0;
   const connectionKnown = status?.connectionKnown === true;
   const target = connectionKnown ? connection : connectionLabel2 ?? connection;
+  const needsTarget = tokenVault?.region === true && !target;
   const credentialRevision = status?.credentialRevision;
   const managerStatusKey = machineAccount ? JSON.stringify([state2, provider, connection, credentialRevision]) : void 0;
   const credentialKey = JSON.stringify(machineAccount ? [managerStatusKey, target, server] : [provider, connection]);
@@ -9861,12 +9904,12 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
   };
   const unlock = async () => {
     const input = password.current;
-    if (busy || !input?.value || machineAccount && !target) return;
+    if (busy || !input?.value || needsTarget) return;
     setBusy(true);
     const credential = input.value;
     input.value = "";
     try {
-      await run3(machineAccount ? actions.vaultTokenSet(provider, credential.trim(), target, server, credentialRevision) : actions.vaultUnlock(credential, connection));
+      await run3(machineAccount ? actions.vaultTokenSet(provider, credential.trim(), target, tokenVault.region ? server : void 0, credentialRevision) : actions.vaultUnlock(credential, connection));
     } finally {
       changed();
     }
@@ -9882,7 +9925,7 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
       changed();
     }
   };
-  const credentialControls = !readOnly && (state2 === "locked" || machineAccount && state2 === "unlocked" || machineAccount && state2 === "unavailable" && status?.reason !== "Bitwarden Secrets Manager is unavailable in Automagik Cloud.");
+  const credentialControls = !readOnly && (state2 === "locked" || machineAccount && state2 === "unlocked" || machineAccount && state2 === "unavailable" && status?.reason !== tokenVault.cloudReason);
   const lock = async () => {
     if (busy) return;
     setBusy(true);
@@ -9924,7 +9967,7 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
       (0, import_react11.createElement)(WarnIcon),
       t("Unlock the vault in Settings on this computer.")
     ) : null,
-    machineAccount && credentialControls && local ? (0, import_react11.createElement)(
+    tokenVault?.region && credentialControls && local ? (0, import_react11.createElement)(
       "div",
       { className: "bt-set-row" },
       connectionKnown ? (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Vault connection · {connection}", { connection })) : (0, import_react11.createElement)("input", {
@@ -9947,7 +9990,7 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
     credentialControls && local && !roster.secretSources?.broken ? (0, import_react11.createElement)(
       "div",
       { className: "bt-set-row bt-set-paste" },
-      machineAccount ? (0, import_react11.createElement)("input", {
+      tokenVault?.region ? (0, import_react11.createElement)("input", {
         className: "bt-input",
         "aria-label": t("Server (us, eu, or HTTPS URL)"),
         placeholder: t("Server (us, eu, or HTTPS URL)"),
@@ -9965,11 +10008,11 @@ function VaultSection({ roster, actions, run: run3, Section: Section3 }) {
         inputRef: password,
         disabled: busy,
         onEnter: unlock,
-        label: t(machineAccount ? "Bitwarden Secrets Manager access token" : "Bitwarden master password")
+        label: t(tokenVault?.tokenLabel ?? "Bitwarden master password")
       })),
       (0, import_react11.createElement)(
         "button",
-        { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || machineAccount && !target, onClick: unlock },
+        { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || needsTarget, onClick: unlock },
         t(machineAccount ? state2 === "unlocked" ? "Replace token" : "Set token" : "Unlock")
       )
     ) : null,
@@ -10014,7 +10057,7 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
     return (0, import_react11.createElement)(
       "div",
       { className: "bt-set-row" },
-      (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Unlock Bitwarden in Settings and try again.")),
+      (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t(unlockVaultText(provider))),
       (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel"))
     );
   }
@@ -10033,7 +10076,7 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
     ...(roster.secretSources?.store?.unavailable ?? []).map((row2) => row2.name),
     ...roster.secretSources?.store?.conflicts ?? []
   ]);
-  const fallbackName = provider === "bitwarden-secrets" ? "BITWARDEN_SECRETS_ITEM_1" : "BITWARDEN_ITEM_1";
+  const fallbackName = (tokenVaults.get(provider)?.fallback ?? "BITWARDEN_ITEM_") + "1";
   const names = selected.map((row2) => row2.name.trim().toUpperCase().replace(/-/g, "_"));
   const errors = names.map((name, index) => {
     if (!typedKeyName.test(name)) return "A name uses capitals, digits, and underscores, and starts with a letter";
@@ -10128,7 +10171,8 @@ function CopiedSource({ source, roster, actions, run: run3 }) {
     if (!managed) return actions.secretImportUpdate(reviewed);
     const status = await actions.vaultStatus(void 0, source.provider);
     if (status.state !== "unlocked" || !status.identity) {
-      throw new Error(source.provider === "bitwarden-secrets" && status.state === "locked" ? t("Unlock Bitwarden in Settings and try again.") : t("The provider changed. Open Import again."));
+      if (source.provider === onePassword && matchesHostText(status.reason, onePasswordRate)) throw new Error(hostText(onePasswordRate));
+      throw new Error(tokenVaults.has(source.provider) && status.state === "locked" ? t(unlockVaultText(source.provider)) : t("The provider changed. Open Import again."));
     }
     const { identity, registration, generation } = status;
     return actions.secretImportUpdate({ ...reviewed, identity, registration, generation });
@@ -10167,8 +10211,6 @@ var changedVaultProvider = "The provider changed. Open Import again.";
 var sameVaultProof = (answer, status) => answer?.identity !== void 0 && answer.identity === status.identity && answer.registration === status.registration && answer.generation === status.generation;
 var suggestedVaultName = (name) => name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^[^A-Z]+/, "").slice(0, 64);
 var sortVaultNames = (a, b) => a.name.localeCompare(b.name);
-var managerCredentialTexts = ["Wrong token or region.", "This token sees no project.", "Token expired or revoked."];
-var managerCredentialText = (error) => managerCredentialTexts.map(hostText).find((text2) => text2 === error?.message);
 function ownCopies(previous, id, names) {
   const next = /* @__PURE__ */ new Map();
   for (const [other, owned] of previous) {
@@ -10296,6 +10338,8 @@ function ManagerKeyRow({ item, suggested, busy, active: active2, blocked, Switch
   );
 }
 function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHold, onRefused }) {
+  const tokenVault = tokenVaults.get(provider);
+  const isOnePassword = provider === onePassword;
   const { current, storeChanged } = useReviewedStore(roster);
   const [listing, setListing] = (0, import_react11.useState)(null);
   const [results, setResults] = (0, import_react11.useState)(/* @__PURE__ */ new Map());
@@ -10330,10 +10374,13 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
     };
     const setProject = (id, result) => setResults((previous) => new Map(previous).set(id, result));
     const refusedListing = (error) => {
-      const reason = managerCredentialText(error);
-      if (reason !== void 0) onRefused(reason);
+      const key = [...tokenVault.credentialRefusals, "Token expired or revoked."].find((text2) => matchesHostText(error?.message, text2));
+      if (key === void 0) return void 0;
+      const reason = hostText(key);
+      onRefused(reason);
       return reason;
     };
+    const listingRate = (error) => isOnePassword && matchesHostText(error?.message, onePasswordRate) ? hostText(onePasswordRate) : void 0;
     const loadProject = async (id, quiet2 = false) => {
       if (!live || changed) return;
       if (!quiet2) setProject(id, { state: "loading" });
@@ -10347,7 +10394,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       } catch (error) {
         if (!live) return;
         const reason = refusedListing(error);
-        if (!quiet2) setProject(id, { state: "failed", reason });
+        if (!quiet2) setProject(id, { state: "failed", reason: reason ?? listingRate(error) });
         else if (reason !== void 0) return { refused: error };
       }
     };
@@ -10360,7 +10407,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
         setListing({ projects, proof: { identity, registration, generation } });
         for (const project of projects) await loadProject(project.id);
       } catch (error) {
-        if (live) setListing({ failed: true, reason: refusedListing(error) });
+        if (live) setListing({ failed: true, reason: refusedListing(error) ?? listingRate(error) });
       }
     };
     let queue = load();
@@ -10398,8 +10445,8 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
     const name = suggestedVaultName(item.name);
     if (name) return name;
     if (fallbackNames.current.has(item.id)) return fallbackNames.current.get(item.id);
-    while (names.has("BITWARDEN_SECRETS_ITEM_" + fallback)) fallback++;
-    const next = "BITWARDEN_SECRETS_ITEM_" + fallback++;
+    while (names.has(tokenVault.fallback + fallback)) fallback++;
+    const next = tokenVault.fallback + fallback++;
     names.add(next);
     fallbackNames.current.set(item.id, next);
     return next;
@@ -10439,12 +10486,13 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
     submitted.current = { project, item };
     return write(item.id, async () => {
       try {
+        const field = isOnePassword ? item.fields[0].selector : "value";
         const answer = await actions.secretImport({
           store: current,
           connection: status.connection,
           provider,
           ...listing.proof,
-          items: [{ name, item: item.id, field: "value", purpose }]
+          items: [{ name, item: item.id, field, purpose }]
         });
         if (answer.refused > 0 || answer.copied !== 1) throw new Error("Some selected items could not be copied.");
       } catch (error) {
@@ -10482,13 +10530,14 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
     )
   );
   const rows2 = storeChanged ? [hint3("store", "The secrets changed; reload and try again.")] : [];
-  if (listing === null) return [...rows2, hint3("projects", "Loading…")];
-  if (listing.changed) return [...rows2, hint3("projects", changedVaultProvider)];
-  if (listing.failed) return [...rows2, failed("projects", () => setReload((value) => value + 1), listing.reason)];
-  if (listing.projects.length === 0) return [...rows2, hint3("projects", "No items")];
+  const note = isOnePassword ? [hint3("main-field", "Only items with a password or a credential are listed.")] : [];
+  if (listing === null) return [...rows2, hint3("projects", "Loading…"), ...note];
+  if (listing.changed) return [...rows2, hint3("projects", changedVaultProvider), ...note];
+  if (listing.failed) return [...rows2, failed("projects", () => setReload((value) => value + 1), listing.reason), ...note];
+  if (listing.projects.length === 0) return [...rows2, hint3("projects", "No items"), ...note];
   for (const { id, name } of listing.projects) {
     const result = results.get(id);
-    if (listing.projects.length > 1) rows2.push((0, import_react11.createElement)(
+    if (isOnePassword || listing.projects.length > 1) rows2.push((0, import_react11.createElement)(
       "div",
       { key: id, className: "bt-set-row" },
       (0, import_react11.createElement)("span", { className: "bt-secret-edit-label", role: "heading", "aria-level": 4 }, name)
@@ -10515,7 +10564,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       if (result.more > 0) rows2.push(hint3("more:" + id, "and {count} more", { count: result.more }));
     }
   }
-  return rows2;
+  return [...rows2, ...note];
 }
 function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Section3, Switch: Switch2 }) {
   const [status, setStatus] = (0, import_react11.useState)(null);
@@ -10533,7 +10582,10 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const importOpen = (0, import_react11.useRef)(false);
   const importHeld = (0, import_react11.useRef)(false);
   const importReview = (0, import_react11.useRef)(null);
-  const machine = provider === "bitwarden-secrets";
+  const tokenVault = tokenVaults.get(provider);
+  const machine = tokenVault !== void 0;
+  const isOnePassword = provider === onePassword;
+  const tokenLabel = tokenVault?.tokenLabel ?? "Bitwarden master password";
   const readOnly = roster.readOnly != null;
   const local = !insecure() && !readOnly;
   const unlocked = status?.state === "unlocked" && status.identity !== void 0;
@@ -10587,7 +10639,8 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
       return true;
     } catch (failure) {
       if (!machine) throw failure;
-      setError({ message: failure?.message ?? String(failure) });
+      const message = failure?.message ?? String(failure);
+      setError({ message: isOnePassword ? hostText(message) : message });
       return false;
     } finally {
       setBusy(false);
@@ -10627,8 +10680,13 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     const enteredEmail = email.current?.value;
     if (!entered || !machine && !connected && !enteredEmail) return;
     input.value = "";
+    const token = machine ? entered.trim() : void 0;
+    if (isOnePassword && (!token.startsWith("ops_") || token.length > 4096 || /[\s\p{Cc}]/u.test(token))) {
+      setError({ message: t("Enter a valid 1Password service account token.") });
+      return;
+    }
     if (!machine && !connected) setAddress(enteredEmail);
-    return perform(() => machine ? actions.vaultTokenSet(provider, entered.trim(), void 0, server, status?.credentialRevision, proof) : connected ? actions.vaultUnlock(entered, void 0, provider) : login({ email: enteredEmail, password: entered, server, store: proof })).then((ok) => {
+    return perform(() => machine ? actions.vaultTokenSet(provider, token, void 0, tokenVault.region ? server : void 0, status?.credentialRevision, proof) : connected ? actions.vaultUnlock(entered, void 0, provider) : login({ email: enteredEmail, password: entered, server, store: proof })).then((ok) => {
       if (ok !== false) setReplacing(false);
     });
   };
@@ -10643,7 +10701,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   };
   const unavailable2 = status?.state === "unavailable";
   const statusText4 = status === null ? "Checking vault status…" : status.reason ?? (connected ? vaultStates[status.state] : unavailable2 ? vaultStates.unavailable : "Connect an account");
-  const entry = machine ? "Import from Bitwarden Secrets Manager" : "Import from Bitwarden";
+  const entry = tokenVault?.importLabel ?? "Import from Bitwarden";
   const canImport = local && status !== null && !unavailable2;
   const locked = status?.state === "locked";
   const refused = machine && status?.refused === true;
@@ -10756,6 +10814,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     credentialForm ? (0, import_react11.createElement)(
       "form",
       { className: "bt-set-row bt-set-paste bt-secret-add", onSubmit: submit },
+      isOnePassword ? (0, import_react11.createElement)("span", { className: "bt-set-hint" }, t("Enter your 1Password service account token.")) : null,
       !machine && !connected ? (0, import_react11.createElement)("input", {
         ref: email,
         type: "email",
@@ -10772,13 +10831,13 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         className: "bt-input",
         required: true,
         autoComplete: "new-password",
-        "aria-label": t(machine ? "Bitwarden Secrets Manager access token" : "Bitwarden master password"),
-        placeholder: t(machine ? "Bitwarden Secrets Manager access token" : "Bitwarden master password")
+        "aria-label": t(tokenLabel),
+        placeholder: t(tokenLabel)
       }),
       (0, import_react11.createElement)(
         "div",
         { className: "bt-secret-row-actions" },
-        machine || !connected ? (0, import_react11.createElement)(
+        tokenVault?.region || !machine && !connected ? (0, import_react11.createElement)(
           "label",
           { className: "bt-set-hint" },
           t("Region"),
@@ -10837,7 +10896,7 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3, Switch: Sw
   const store = roster.secretSources?.store;
   const providers = roster.secretSources?.providers;
   const managed = Array.isArray(providers);
-  const hasUnsupportedSource = store?.sources?.some((source) => unsupportedCopyProvider(source.provider));
+  const hasOtherSource = store?.sources?.some(({ provider }) => provider === onePassword || unsupportedCopyProvider(provider));
   const mapped = new Set(sources.map((source) => source.name));
   const rows2 = new Map((roster.secrets ?? []).map((secret) => [secret.name, secret]));
   for (const entry of store?.unavailable ?? []) rows2.set(entry.name, { ...entry, unavailable: true });
@@ -10906,7 +10965,7 @@ function SecretsPage({ roster, actions, run: run3, Section: Section3, Switch: Sw
     vaultOff || adding ? null : (0, import_react11.createElement)("div", { key: "add", className: "bt-actions" }, (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setAdding(true) }, t("Add a key"))),
     !vaultOff && store && (!managed && roster.secretSourcesPresent || store.sources?.length > 0) ? (0, import_react11.createElement)(
       Section3,
-      { key: "copies", title: t(managed || hasUnsupportedSource ? "Imported secrets" : "Bitwarden copies") },
+      { key: "copies", title: t(managed || hasOtherSource ? "Imported secrets" : "Bitwarden copies") },
       store.sources?.length > 0 ? (0, import_react11.createElement)(
         "div",
         { className: "bt-set-row" },
@@ -34464,7 +34523,8 @@ var PLUGIN_NAMES = {
   "@automagik/locale-pt-br-dsh": () => "Português (Brasil)",
   "@automagik/vault-dsh": () => "Vault",
   "@automagik/vault-bitwarden-dsh": () => "Bitwarden",
-  "@automagik/vault-bitwarden-secrets-dsh": () => "Bitwarden Secrets Manager"
+  "@automagik/vault-bitwarden-secrets-dsh": () => "Bitwarden Secrets Manager",
+  "@automagik/vault-onepassword-dsh": () => "1Password"
 };
 function pluginName(name) {
   return PLUGIN_NAMES[name]?.() ?? String(name ?? "").replace(/^@[^/]+\//, "");

@@ -97,7 +97,7 @@ function settingsTree(props) {
 }
 
 for (const { provider, heading, hint } of [
-  { provider: 'onepassword-service', heading: '1Password', hint: '1Password is not available in this version.' },
+  { provider: 'onepassword', heading: '1Password', hint: '1Password is not available in this version.' },
   { provider: 'acme-vault', heading: 'From a vault' },
 ]) {
   test(`T1/Q-08 Settings attributes an unavailable ${provider} copy and source`, () => {
@@ -132,19 +132,38 @@ for (const { provider, heading, hint } of [
   })
 }
 
-function copyRoster(provider, name = 'C') {
+function copyRoster(provider, name = 'C', unavailable = true) {
   const id = 'fixture-source-id'
   return {
     byId: {}, bots: [], secretSourcesPresent: true,
-    secrets: [{ name, importedFrom: id, scope: [], createdAt: 0, unavailable: true }],
+    secrets: [{ name, importedFrom: id, scope: [], createdAt: 0, unavailable }],
     secretSources: { rows: [], providers: [], store: {
       teamTag: 'team', storeId: 'store', storeRev: 'rev', sources: [{ id, provider, count: 1, updatedAt: 1000 }],
     } },
   }
 }
 
+for (const [unavailable, hint] of [
+  [false, 'This secret is a copy from 1Password. Change it there and press Update.'],
+  [true, '1Password'],
+]) {
+  test(`Settings attributes an ${unavailable ? 'unavailable' : 'available'} 1Password service copy`, () => {
+    const roster = copyRoster('onepassword-service', 'COPIED_KEY', unavailable)
+    const render = settingsTree(() => ({ roster, actions: {}, run: () => assert.fail('no actions during render'),
+      Section: ({ title, children }) => [title, children] }))
+    render().find(node => node.type === 'button' && text(node).includes('COPIED_KEY')).props.onClick()
+    const expanded = render()
+    const source = expanded.find(node => node.props.className === 'bt-set-copy' && text(node).includes('1 copies · Updated'))
+    assert.equal(text(source.props.children[0]), '1Password')
+    assert.ok(expanded.some(node => node.type === 'button' && text(node) === 'Update'))
+    const editor = expanded.find(node => node.props.className === 'bt-secret-edit')
+    const hints = editor.props.children.filter(node => node?.props?.className === 'bt-set-hint')
+    assert.deepEqual(hints.map(text), [hint])
+  })
+}
+
 test('S2-04 Settings offers Delete for an unsupported copy with a legacy conflict', () => {
-  const roster = copyRoster('onepassword-service', 'COPIED_KEY')
+  const roster = copyRoster('acme-vault', 'COPIED_KEY')
   roster.secrets.push({ name: 'TYPED_KEY', scope: [], createdAt: 0 })
   roster.secretSources.store.conflicts = ['COPIED_KEY', 'TYPED_KEY']
   const render = settingsTree(() => ({ roster, actions: {}, run: () => assert.fail('no writes expected'),
@@ -173,7 +192,7 @@ test('S2-04 Settings offers Delete for an unsupported copy with a legacy conflic
 })
 
 test('S1-08 Imported secrets offers Remove and no Update for an unsupported source', async () => {
-  const roster = copyRoster('onepassword-service')
+  const roster = copyRoster('acme-vault')
   const removed = []
   const actions = { async secretImportRemove({ sourceId }) { removed.push(sourceId) } }
   const render = settingsTree(() => ({ roster, actions, run: promise => promise.then(() => true),
@@ -189,9 +208,10 @@ test('S1-08 Imported secrets offers Remove and no Update for an unsupported sour
 
 const onePasswordRefusal = '1Password is not available in this version. Keep this key until it returns as a plugin, or delete it.'
 for (const [title, provider, message, savedName = 'C', submittedName = savedName] of [
-  ['S1-08 Add a key shows the unavailable refusal for onepassword-service', 'onepassword-service', onePasswordRefusal, 'MY_KEY'],
+  ['S1-08 Add a key shows the unavailable refusal for the retired 1Password provider', 'onepassword', onePasswordRefusal, 'MY_KEY'],
   ['S1-08 Add a key shows the unavailable refusal for acme-vault', 'acme-vault', 'C is unavailable. Check Settings › Secrets.'],
-  ['S2-05 Add a key attributes MY--KEY to the saved 1Password copy MY_KEY', 'onepassword-service', onePasswordRefusal, 'MY_KEY', 'MY--KEY'],
+  ['S2-05 Add a key attributes MY--KEY to the saved acme-vault copy MY_KEY', 'acme-vault', 'MY_KEY is unavailable. Check Settings › Secrets.', 'MY_KEY', 'MY--KEY'],
+  ['S2-05 Add a key shows the retired provider for the normalized copy name', 'onepassword', onePasswordRefusal, 'MY_KEY', 'MY--KEY'],
 ]) {
   test(title, async () => {
     const roster = copyRoster(provider, savedName)
