@@ -23,7 +23,7 @@ import { profileDirOf, PROFILE, pinStore } from './lib.mjs'
 import { pruneNodeModules } from '../apps/desktop/scripts/prune-runtime.mjs'
 import { patchRuntime } from '../apps/desktop/scripts/runtime-patches.mjs'
 import { writeShippedProfilePatch } from '../apps/desktop/src/profile-patch.mjs'
-import { ADAPTER, ADAPTER_SINCE, compareRelease } from './profile-state.mjs'
+import { ADAPTER, ADAPTER_SINCE, OPTIONAL_PLUGINS, compareRelease } from './profile-state.mjs'
 import { buildOfflineStore } from './offline-store.mjs'
 import { HERDR_CORE_SHA256, HERDR_CORE_TARBALL, HERDR_CORE_VERSION } from './toolchain.mjs'
 
@@ -239,6 +239,9 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
   const excludeNames = [...names]
   for (const name of names) {
     const installed = readJson(join(installDir, 'node_modules', ...name.split('/'), 'package.json'))
+    if (OPTIONAL_PLUGINS.includes(name) && installed.name !== name) {
+      throw new Error(`${name} installed with a different package name`)
+    }
     if (installed.version !== version) throw new Error(`${name} installed at ${installed.version}, not the release's ${version}`)
     // These installed trees travel in the rebuilt plugin archive and have no separate store index.
     if (Array.isArray(installed.bundleDependencies)) excludeNames.push(...installed.bundleDependencies)

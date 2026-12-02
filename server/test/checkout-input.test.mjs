@@ -83,6 +83,7 @@ test('assembly records exactly the fetched profile packages in versions.json', a
   write(join(desktop, 'src/profile-patch.mjs'), 'export const writeShippedProfilePatch = () => {}\n')
   write(join(desktop, 'runtime/package.json'), JSON.stringify({ dependencies: { '@deepseek-ai/dsh': dsh, pnpm } }))
   write(join(desktop, 'runtime/package-lock.json'), '{}')
+  let wrongProviderName = false
   t.mock.method(childProcess, 'execFileSync', (command, args, { cwd, env }) => {
     if (command === 'npm') {
       assert.equal(args[0], 'ci')
@@ -97,8 +98,11 @@ test('assembly records exactly the fetched profile packages in versions.json', a
       assert.equal(spec, `file:vendor/${checkoutFile(name, version)}`)
       assert.ok(existsSync(join(cwd, spec.slice(5))))
       const folder = join(cwd, 'node_modules', name)
-      const bundleDependencies = name === provider ? ['@x/a'] : undefined
-      write(join(folder, 'package.json'), JSON.stringify({ name, version, bundleDependencies }))
+      const substituted = name === provider && wrongProviderName
+      const bundleDependencies = name === provider && !substituted ? ['@x/a'] : undefined
+      write(join(folder, 'package.json'), JSON.stringify({
+        name: substituted ? '@automagik/vault-dsh' : name, version, bundleDependencies,
+      }))
       if (bundleDependencies) write(join(folder, 'node_modules/@x/a/package.json'), '{"name":"@x/a","version":"1.0.0"}')
     }
     mkdirSync(join(env.DSH_HOME, 'pnpm-store/v10/index'), { recursive: true })
@@ -121,6 +125,11 @@ test('assembly records exactly the fetched profile packages in versions.json', a
     assert.equal(existsSync(join(out, 'profile/vendor')), false)
     assert.equal(existsSync(join(out, 'offline-store/v10/index')), false)
   }
+  await t.test('rejects a provider install whose manifest names another plugin at the same version', async () => {
+    const f = fixture(provider, version), out = join(root, 'out')
+    wrongProviderName = true
+    await assert.rejects(assembleFixture({ ...f.options, out, dsh }), /installed with a different package name/)
+  })
 })
 
 for (const [field, value] of [['kind', 'other'], ['kind', 'release'], ['event', 'push'], ['event', 'unknown'], ['revision', 'b'.repeat(40)], ['revision', 'main'], ['manifest', 'b'.repeat(64)], ['manifest', ''], ['repository', 'https://example.invalid/fork'], ['version', '../1.2.3']]) {

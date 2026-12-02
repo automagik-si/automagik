@@ -4,7 +4,9 @@ import {
   renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { ADAPTER, LEGACY_PLUGINS, OPTIONAL_PLUGINS, PLUGINS, compareRelease, pluginsOf, readJson, releaseVersion } from './profile-state.mjs'
+import {
+  ADAPTER, LEGACY_PLUGINS, OPTIONAL_PLUGINS, PLUGINS, compareRelease, pluginsOf, readJson, releaseVersion, validBuild,
+} from './profile-state.mjs'
 
 export const LAUNCH_FILE = 'launch-url'
 const PROFILE_STATE_FILE = 'profile-state.json'
@@ -147,6 +149,7 @@ function unavailableProfileState(reason, build) {
 }
 
 export function readProfileState(view, build, { keepRollback = false } = {}) {
+  if (!validBuild(build)) return unavailableProfileState('invalid-image-metadata', build)
   const state = readJson(join(view, PROFILE_STATE_FILE))
   if (!isProfileState(state, build)) return unavailableProfileState('no-profile-state', build)
   const age = Date.now() - Date.parse(state.at)

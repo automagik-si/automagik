@@ -62,6 +62,20 @@ test('direct and gated health report exactly the baseline or provider image inve
   }
 })
 
+test('health treats a different package at the provider path as missing even at the image version', async t => {
+  const provider = '@automagik/vault-onepassword-dsh'
+  const f = fixture(t, [...PLUGINS, provider].sort())
+  writeFileSync(join(f.profile, 'node_modules', provider, 'package.json'),
+    JSON.stringify({ name: '@automagik/vault-dsh', version: f.build.automagik }))
+  for (const env of [{}, { AUTOMAGIK_GATE_ENABLED: '1' }]) {
+    const state = await healthReport({ root: f.root, dshHome: f.home, viewDir: f.viewDir, env, probe: async () => 401 })
+    assert.equal(state.plugins[provider], null)
+    assert.equal(state.followsImage, false)
+    assert.equal(state.reason, 'missing-plugins')
+    assert.equal(state.healthy, false)
+  }
+})
+
 test('a 401 fence accepts a signed-ahead commit, while an unfinished trial stays unhealthy', async t => {
   const f = fixture(t)
   const get = (env = {}) => healthReport({

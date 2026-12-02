@@ -52,7 +52,7 @@ function fixture(optional: { pinName?: string } | undefined = undefined) {
           ])),
         },
       },
-      prunable: [],
+      prunable: ['*.map'],
     }));
     writeFileSync(join(folder, 'scripts/sdk-pin.mjs'), `
 import { createHash } from 'node:crypto';
@@ -69,8 +69,10 @@ for (const [name, pkg] of Object.entries(pin.packages)) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) { visit(path); continue; }
       if (!entry.isFile()) process.exit(1);
+      const file = relative(folder, path);
+      if (!Object.hasOwn(pkg.files, file) && pin.prunable.includes('*.map') && file.endsWith('.map')) continue;
       const actual = createHash('sha256').update(readFileSync(path)).digest('hex');
-      if (actual !== pkg.files[relative(folder, path)]) process.exit(1);
+      if (actual !== pkg.files[file]) process.exit(1);
       verified++;
     }
   }
@@ -120,6 +122,12 @@ test('refuses changed bundled bytes in the hoisted install', () => {
   const f = fixture({});
   writeFileSync(join(f.root, providerFolder, bundledIndex), 'module.exports = 43;\n');
   expect(() => pack(f)).toThrow(/bundled bytes are not the pin/);
+});
+
+test('refuses an archived bundled source map absent from the HEAD pin', () => {
+  const f = fixture({});
+  writeFileSync(join(f.root, providerFolder, 'node_modules/@x/a/extra.map'), '{}\n');
+  expect(() => pack(f)).toThrow('unlisted bundled file: node_modules/@x/a/extra.map');
 });
 
 test('refuses a bundleDependencies name missing from the committed pin', () => {

@@ -305,6 +305,21 @@ test('the gate view round-trips the provider only for an image that lists it', t
   assert.equal(readProfileState(viewDir, providerBuild).reason, 'no-profile-state')
 })
 
+test('gated health refuses a matching snapshot when the image metadata is invalid', async t => {
+  const { root, report, viewDir, state } = fixture(t)
+  writeProfileState(viewDir, state())
+  assert.equal((await report(gateEnv)).followsImage, true)
+
+  const provider = '@automagik/vault-onepassword-dsh'
+  writeFileSync(join(root, 'versions.json'), JSON.stringify({ ...build, plugins: { ...plugins, [provider]: '3.92.0' } }))
+  for (const env of [gateEnv, {}]) {
+    const result = await report(env)
+    assert.equal(result.followsImage, false)
+    assert.equal(result.reason, 'invalid-image-metadata')
+    assert.equal(result.healthy, false)
+  }
+})
+
 test('DSH health refreshes the view and gate health uses it without the live profile', async t => {
   const { profile, report } = fixture(t)
   assert.equal((await report()).healthy, true)

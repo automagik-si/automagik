@@ -37,7 +37,9 @@ export function writeJson(path, value) {
 }
 export function installedPlugins(profile, names = PLUGINS) {
   return Object.fromEntries(names.map(name => {
-    const version = readJson(join(profile, 'node_modules', ...name.split('/'), 'package.json'))?.version
+    const installed = readJson(join(profile, 'node_modules', ...name.split('/'), 'package.json'))
+    if (OPTIONAL_PLUGINS.includes(name) && installed?.name !== name) return [name, null]
+    const version = installed?.version
     return [name, releaseVersion(version) ? version : null]
   }))
 }

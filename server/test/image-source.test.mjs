@@ -1,15 +1,34 @@
 import assert from 'node:assert/strict'
-import { existsSync, writeFileSync } from 'node:fs'
-import test from 'node:test'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { afterEach } from 'node:test'
 import { assertPublish, proveImage } from '../image-source.mjs'
-import { sha256 } from '../checkout-input.mjs'
+import { CHECKOUT_PACKAGES, CHECKOUT_REPOSITORY, sha256 } from '../checkout-input.mjs'
 import { DEFAULT_PACKAGES } from '../fetch-plugins.mjs'
+import { ADAPTER_SINCE, compareRelease, LEGACY_PLUGINS, PLUGINS } from '../profile-state.mjs'
 
-const revision = 'a'.repeat(40), manifest = 'b'.repeat(64), imageId = `sha256:${'c'.repeat(64)}`
+const revision = 'a'.repeat(40), imageId = `sha256:${'c'.repeat(64)}`
 const provider = '@automagik/vault-onepassword-dsh'
-function fixture(kind = 'checkout', change = '') {
-  const options = { image: 'automagik-server:test', kind, event: kind === 'checkout' ? 'pull_request' : 'release', revision, version: '1.2.3',
-    manifest: kind === 'checkout' ? manifest : '', child: sha256('committed child') }
+const owned = []
+afterEach(() => {
+  for (const dir of owned.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+function fixture(kind = 'checkout', change = '', providerListed = false) {
+  const version = '1.2.3'
+  let manifest = '', manifestPath
+  if (kind === 'checkout') {
+    const dir = mkdtempSync(join(tmpdir(), 'image-source-test-'))
+    owned.push(dir)
+    const names = [...Object.keys(CHECKOUT_PACKAGES), ...(providerListed ? [provider] : [])].sort()
+    const packages = Object.fromEntries(names.map(name => [name, { version }]))
+    const bytes = `${JSON.stringify({ repository: CHECKOUT_REPOSITORY, version, commit: revision, packages }, null, 2)}\n`
+    manifest = sha256(bytes)
+    manifestPath = join(dir, 'plugins.json')
+    writeFileSync(manifestPath, bytes)
+  }
+  const options = { image: 'automagik-server:test', kind, event: kind === 'checkout' ? 'pull_request' : 'release',
+    revision, version, manifest, child: sha256('committed child') }
   const source = { kind, ...(kind === 'checkout' ? { revision, manifest } : {}) }
   const labels = { 'ai.automagik.input.kind': kind, 'ai.automagik.input.manifest': options.manifest,
     'org.opencontainers.image.revision': revision, 'org.opencontainers.image.version': kind === 'checkout' ? `checkout-${revision}` : options.version }
@@ -42,13 +61,13 @@ function fixture(kind = 'checkout', change = '') {
     if (args[0] === 'rm') return ''
     throw new Error('unexpected Docker operation')
   }
-  return { options, run, calls, copies }
+  return { options, calls, copies, manifestPath, prove: () => proveImage(options, run, manifestPath) }
 }
 
 test('binds stopped-container child, source metadata, full revision and actual image ID; cleans only owned resources', () => {
-  const f = fixture(), proof = proveImage(f.options, f.run)
+  const f = fixture(), proof = f.prove()
   assert.equal(proof.imageId, imageId); assert.equal(proof.revision, revision)
-  assert.equal(proof.checkoutChild, proof.installedChild); assert.equal(proof.source.manifest, manifest)
+  assert.equal(proof.checkoutChild, proof.installedChild); assert.equal(proof.source.manifest, f.options.manifest)
   const create = f.calls.find((c) => c[0] === 'create')
   assert.equal(create[3], imageId); assert.match(create[2], /^automagik-source-/)
   assert.deepEqual(f.calls.at(-1), ['rm', create[2]])
@@ -59,7 +78,7 @@ test('binds stopped-container child, source metadata, full revision and actual i
 
 for (const change of ['label-revision', 'label-manifest', 'container-image', 'copy-failure', 'metadata-revision', 'metadata-manifest', 'plugin-version', 'version', 'child']) {
   test(`refuses ${change} and removes a created container and copied files`, () => {
-    const f = fixture('checkout', change); assert.throws(() => proveImage(f.options, f.run))
+    const f = fixture('checkout', change); assert.throws(f.prove)
     const create = f.calls.find((c) => c[0] === 'create')
     if (create) assert.deepEqual(f.calls.at(-1), ['rm', create[2]])
     assert.ok(f.copies.every((path) => !existsSync(path)))
@@ -69,23 +88,36 @@ for (const change of ['label-revision', 'label-manifest', 'container-image', 'co
 test('release publication checks actual loaded rootfs and labels, not just upstream mode', () => {
   for (const event of ['release', 'workflow_dispatch']) {
     const f = fixture('release'); f.options.event = event
-    assert.deepEqual(proveImage(f.options, f.run).source, { kind: 'release' })
+    assert.deepEqual(f.prove().source, { kind: 'release' })
     assert.equal(f.copies.length, 1)
   }
   for (const change of ['label-kind', 'metadata-kind', 'label-manifest', 'metadata-manifest', 'metadata-revision']) {
-    const f = fixture('release', change); assert.throws(() => proveImage(f.options, f.run))
+    const f = fixture('release', change); assert.throws(f.prove)
   }
 })
 
 test('image proof accepts the recorded provider only at the content version', () => {
   for (const kind of ['checkout', 'release']) {
-    const f = fixture(kind, 'provider')
-    assert.equal(proveImage(f.options, f.run).version, f.options.version)
+    const f = fixture(kind, 'provider', true)
+    assert.equal(f.prove().version, f.options.version)
     for (const change of ['provider-version', 'unknown-plugin']) {
-      const invalid = fixture(kind, change)
-      assert.throws(() => proveImage(invalid.options, invalid.run), /loaded image source metadata mismatch/)
+      const invalid = fixture(kind, change, change === 'provider-version')
+      assert.throws(invalid.prove, /loaded image source metadata mismatch/)
     }
   }
+})
+
+test('checkout image inventory must match provider presence in the authenticated manifest', () => {
+  const held = fixture('checkout', 'provider')
+  assert.throws(held.prove, /loaded image plugin inventory differs from checkout manifest/)
+  const listed = fixture('checkout', '', true)
+  assert.throws(listed.prove, /loaded image plugin inventory differs from checkout manifest/)
+})
+
+test('checkout image proof rejects a manifest that differs from the independent digest', () => {
+  const f = fixture()
+  writeFileSync(f.manifestPath, `${readFileSync(f.manifestPath, 'utf8')}\n`)
+  assert.throws(f.prove, /independent manifest digest mismatch/)
 })
 
 test('forged publishing outputs cannot authorize PR/push/unknown events or checkout source', () => {
@@ -95,9 +127,6 @@ test('forged publishing outputs cannot authorize PR/push/unknown events or check
     assert.throws(() => assertPublish(event, 'checkout'))
   }
 })
-
-import { readFileSync } from 'node:fs'
-import { ADAPTER_SINCE, compareRelease, LEGACY_PLUGINS, PLUGINS } from '../profile-state.mjs'
 
 test('checkout and release image inventory carry four plugins and follow pins the three-plugin companion', () => {
   const pin = JSON.parse(readFileSync(new URL('../follow-companion.json', import.meta.url)))

@@ -73,16 +73,18 @@ export function packCheckout({ root = ROOT, event, revision }: { root?: string; 
       if (bundle?.some(dep => typeof dep !== 'string' || !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(dep))) {
         throw new Error('unverified bundled path');
       }
+      const bundledFiles: { dependency: string; relative: string }[] = [];
       for (const member of members) {
         const file = join(unpacked, member);
         const directory = lstatSync(file).isDirectory();
         const relative = member.slice('package/'.length).replace(/\/$/, '');
         if (bundle && (relative === 'node_modules' || relative.startsWith('node_modules/'))) {
-          const allowed = bundle.some(dep => {
+          const dependency = bundle.find(dep => {
             const base = `node_modules/${dep}`;
             return relative.startsWith(`${base}/`) || (directory && (relative === base || base.startsWith(`${relative}/`)));
           });
-          if (!allowed) throw new Error('unverified bundled path');
+          if (!dependency) throw new Error('unverified bundled path');
+          if (!directory) bundledFiles.push({ dependency, relative });
           continue;
         }
         if (directory) continue;
@@ -111,6 +113,12 @@ export function packCheckout({ root = ROOT, event, revision }: { root?: string; 
             typeof pin.packages !== 'object' || Array.isArray(pin.packages) ||
             JSON.stringify([...bundle].sort()) !== JSON.stringify(Object.keys(pin.packages).sort())) {
           throw new Error('bundled set differs from pin');
+        }
+        // The runtime checker permits unlisted prunable files, but every archived file needs a HEAD pin.
+        for (const { dependency, relative } of bundledFiles) {
+          const files = pin.packages[dependency]?.files;
+          const path = relative.slice(`node_modules/${dependency}/`.length);
+          if (!files || !Object.hasOwn(files, path)) throw new Error(`unlisted bundled file: ${relative}`);
         }
         const checker = `${folder}/scripts/sdk-pin.mjs`;
         try {
