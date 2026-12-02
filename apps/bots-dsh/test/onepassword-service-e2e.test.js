@@ -270,7 +270,7 @@ test('1Password service-account copies through Settings, the worker and a Bot co
 
   await click(toggle(loginKey), loginKey)
   await click(toggle(apiKey), apiKey)
-  assert.deepEqual(app.imports, [imported(loginKey, h.login), imported(apiKey, h.api)])
+  assert.deepEqual(structuredClone(app.imports), [imported(loginKey, h.login), imported(apiKey, h.api)])
   assert.ok(saved(loginKey), 'The Login copy is in Secrets')
   assert.ok(saved(apiKey), 'The API Credential copy is in Secrets')
   const rows = visit(page.render(), node => node.props.role === 'switch' || node.props.className === 'bt-set-hint')
@@ -290,6 +290,7 @@ test('1Password service-account copies through Settings, the worker and a Bot co
   assert.equal(await app.use(), '[secret:' + loginKey + ']')
   assert.deepEqual(app.deliveries, [digest(h.login.value)])
 
+  await until(() => page.button(importLabel), 'Settings did not offer Import after restart')
   await button(importLabel)
   await until(() => toggle(loginKey), 'The other item with the same title did not appear')
   assert.deepEqual(switches().map(node => node.props['aria-label']), [loginKey])
@@ -300,7 +301,7 @@ test('1Password service-account copies through Settings, the worker and a Bot co
   page.fill('Key name', renamedKey)
   page.input('Key name').props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false }, preventDefault() {} })
   await click(toggle(renamedKey), renamedKey)
-  assert.deepEqual(app.imports, [imported(renamedKey, h.duplicate)])
+  assert.deepEqual(structuredClone(app.imports), [imported(renamedKey, h.duplicate)])
   assert.ok(saved(renamedKey), 'The renamed copy is in Secrets')
 
   await button('Lock')
@@ -327,8 +328,10 @@ test('1Password service-account copies through Settings, the worker and a Bot co
   assert.deepEqual((await app.call('state')).secretSources.store.sources, copiesBeforeReplace)
   assert.deepEqual(savedValues(), expectedValues)
 
+  // Start the rate check with a card whose status comes from the replacement connection.
+  page = await app.page()
+  await until(() => page.button(importLabel), 'Settings did not offer Import after replacement')
   h.rateNextListing()
-  await until(() => page.button(importLabel), 'The replacement did not reopen the Import control')
   await button(importLabel)
   await until(() => page.find(node => node.props.role === 'status' && text(node) === rateText), 'The card did not show the rate-limit text')
   assert.equal(h.ratePending(), false)
