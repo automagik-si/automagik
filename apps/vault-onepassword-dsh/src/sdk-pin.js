@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, relative, isAbsolute, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 export const SDK = '@1password/sdk'
 export const CORE = '@1password/sdk-core'
@@ -9,6 +10,7 @@ export const SDK_VERSION = '0.5.0'
 export const PRUNABLE = Object.freeze(['*.map', '*.d.ts', '*.d.cts', '*.d.mts', 'README.md', 'CHANGELOG.md', 'HISTORY.md'])
 export const registryURL = name => `https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${SDK_VERSION}.tgz`
 const names = [SDK, CORE]
+const pinnedDependencies = Object.fromEntries(names.map(name => [name, SDK_VERSION]))
 const sdkScope = '@1password'
 
 export function readPin(packageDir) {
@@ -98,10 +100,16 @@ export function verifyTree(packageDir, pin) {
     !names.every(name => Object.hasOwn(pin.packages, name))) throw new Error('Invalid SDK pin')
   const manifest = join(packageDir, 'package.json')
   if (!lstatSync(manifest).isFile()) throw new Error('Expected a regular provider package.json')
-  const { bundleDependencies } = JSON.parse(readFileSync(manifest, 'utf8'))
+  const { bundleDependencies, dependencies, optionalDependencies } = JSON.parse(readFileSync(manifest, 'utf8'))
   if (!Array.isArray(bundleDependencies) || bundleDependencies.length !== names.length ||
     !names.every(name => bundleDependencies.includes(name))) {
     throw new Error('bundleDependencies differ from the SDK pin')
+  }
+  if (!isDeepStrictEqual(dependencies, pinnedDependencies)) {
+    throw new Error('dependencies differ from the SDK pin')
+  }
+  if (optionalDependencies !== undefined && !isDeepStrictEqual(optionalDependencies, {})) {
+    throw new Error('optionalDependencies must be absent or empty')
   }
   const dirs = sdkFolders(packageDir)
   for (const [name, dir] of Object.entries(dirs)) verifyPackage(dir, name, pin.packages[name])

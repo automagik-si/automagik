@@ -22,6 +22,7 @@ function fixture(t, parent = 'node_modules') {
   copyFileSync(verifier, join(dir, 'src', 'sdk-pin.js'))
   writeFileSync(join(dir, 'package.json'), JSON.stringify({
     name: '@automagik/vault-onepassword-dsh', type: 'module', bundleDependencies: [SDK, CORE],
+    dependencies: { [SDK]: SDK_VERSION, [CORE]: SDK_VERSION },
   }))
   const packages = {}
   for (const name of [SDK, CORE]) {

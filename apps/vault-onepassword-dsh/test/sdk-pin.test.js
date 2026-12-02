@@ -99,6 +99,32 @@ test('the tarball must carry the exact pre-pack pin bytes', t => {
   assert.throws(() => checked('--check-tarball', pack(dir)), /Tarball sdk-pin\.json differs from the pre-pack pin/)
 })
 
+for (const [label, field, mutate] of [
+  ['an extra ordinary dependency', 'dependencies', manifest => { manifest.dependencies.extra = '1.0.0' }],
+  ['an extra optional dependency', 'optionalDependencies', manifest => { manifest.optionalDependencies = { extra: '1.0.0' } }],
+  ['a changed peer range', 'peerDependencies', manifest => { manifest.peerDependencies['@automagik/vault-dsh'] = '*' }],
+  ['an added postinstall', 'scripts.postinstall', manifest => { manifest.scripts.postinstall = 'node postinstall.js' }],
+]) {
+  test(`the tarball rejects ${label}`, t => {
+    const dir = fixture(t)
+    const path = join(dir, 'package.json')
+    const manifest = JSON.parse(readFileSync(path, 'utf8'))
+    mutate(manifest)
+    writeFileSync(path, JSON.stringify(manifest))
+    assert.throws(() => checked('--check-tarball', pack(dir)), error =>
+      error.status === 1 && error.stderr.toString().includes(`Tarball package.json ${field} differs`))
+  })
+}
+
+test('the installed tree rejects an extra ordinary dependency', t => {
+  const dir = fixture(t)
+  const path = join(dir, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.dependencies.extra = '1.0.0'
+  writeFileSync(path, JSON.stringify(manifest))
+  assert.throws(() => verifyTree(dir, pin()), /dependencies differ from the SDK pin/)
+})
+
 for (const [label, bundles, folder] of [
   ['an extra declaration and folder', ['@1password/sdk', '@1password/sdk-core', 'extra'], 'extra'],
   ['a missing declaration', ['@1password/sdk']],
@@ -121,7 +147,8 @@ for (const [label, bundles, folder] of [
     }
     const mismatch = /(?:bundleDependencies|Bundled folders) differ from the SDK pin/
     assert.throws(() => checked('--check-tree', dir), mismatch)
-    assert.throws(() => checked('--check-tarball', pack(dir)), mismatch)
+    assert.throws(() => checked('--check-tarball', pack(dir)), bundles
+      ? /Tarball package\.json bundleDependencies differs/ : mismatch)
   })
 }
 

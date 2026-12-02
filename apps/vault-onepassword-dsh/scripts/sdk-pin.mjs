@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { CORE, PRUNABLE, SDK, SDK_VERSION, hashTree, readPin, registryURL, sdkFolders, verifyTree } from '../src/sdk-pin.js'
 
 const provider = resolve(import.meta.dirname, '..')
@@ -59,6 +60,26 @@ function checkTree(dir) {
   verifyTree(dir, readPin(dir))
 }
 
+function checkPackedManifest(dir) {
+  const manifest = join(dir, 'package.json')
+  if (!lstatSync(manifest).isFile()) throw new Error('Expected a regular provider package.json in the tarball')
+  const packed = JSON.parse(readFileSync(manifest, 'utf8'))
+  const source = JSON.parse(readFileSync(join(provider, 'package.json'), 'utf8'))
+  for (const field of [
+    'dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta',
+    'bundleDependencies', 'bundledDependencies',
+  ]) {
+    if (!isDeepStrictEqual(packed[field], source[field])) {
+      throw new Error(`Tarball package.json ${field} differs from the source`)
+    }
+  }
+  for (const script of ['preinstall', 'install', 'postinstall', 'prepare']) {
+    if (!isDeepStrictEqual(packed.scripts?.[script], source.scripts?.[script])) {
+      throw new Error(`Tarball package.json scripts.${script} differs from the source`)
+    }
+  }
+}
+
 function checkTarball(path) {
   const prePackPin = readFileSync(join(provider, 'sdk-pin.json'))
   const scratch = mkdtempSync(join(tmpdir(), 'onepassword-sdk-pin-'))
@@ -70,6 +91,7 @@ function checkTarball(path) {
     if (!lstatSync(embeddedPin).isFile() || !readFileSync(embeddedPin).equals(prePackPin)) {
       throw new Error('Tarball sdk-pin.json differs from the pre-pack pin')
     }
+    checkPackedManifest(dir)
     verifyTree(dir, JSON.parse(prePackPin.toString('utf8')))
   } finally {
     rmSync(scratch, { recursive: true, force: true })

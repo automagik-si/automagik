@@ -463,7 +463,7 @@ for (const nodeLinker of ['hoisted', 'isolated']) test(`the packed 1Password pro
     await worker.terminate()
     await drained
   }
-  assert.equal(stderr, '')
+  assert.equal(stderr.trim(), 'unavailable')
 })
 
 test('desktop and server ship the baseline vault packages installed and OFF without starting provider I/O', async t => {

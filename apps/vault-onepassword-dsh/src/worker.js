@@ -7,6 +7,7 @@ import { SDK, readPin, verifyTree } from './sdk-pin.js'
 
 // Worker stdio streams forward chunks to the parent before the parent can discard them.
 // Sink writes here, before importing any SDK code, so parent stream tracing never sees them.
+const codeLog = process.stderr.write.bind(process.stderr)
 for (const stream of [process.stdout, process.stderr]) {
   const sink = new Writable({ write(_chunk, _encoding, done) { done() } })
   stream.write = sink.write.bind(sink)
@@ -39,7 +40,7 @@ async function loadSDK() {
     try {
       entry = verifyTree(dir, readPin(dir))
     } catch {
-      console.error('unavailable')
+      codeLog('unavailable\n')
       return undefined
     }
     return import(pathToFileURL(entry).href)
