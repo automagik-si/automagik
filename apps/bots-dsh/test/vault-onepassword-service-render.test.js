@@ -51,7 +51,7 @@ function fixture({ connected = true, items = [[login], [api]], saved = [], listi
     const button = role === undefined ? view.button(label)
       : view.find(node => node.props.role === role && node.props['aria-label'] === label)
     assert.ok(button, 'button ' + label)
-    assert.equal(button.props.disabled, false)
+    assert.equal(button.props.disabled ?? false, false)
     await button.props.onClick()
     await view.ready()
   }
@@ -104,7 +104,7 @@ test('1Password refuses a taken name and suggests a provider-specific fallback',
   const card = fixture({ saved: [{ name: 'LOGIN', scope: [], createdAt: 0 }],
     items: [[login, { ...login, id: projects[0].id + '/' + 'f'.repeat(26), name: '123' }], [api]] })
   await card.open()
-  assert.equal(card.input('ONEPASSWORD_ITEM_1').props.role, 'switch')
+  assert.ok(card.find(node => node.props.role === 'switch' && node.props['aria-label'] === 'ONEPASSWORD_ITEM_1'))
   await card.click('LOGIN', 'switch')
   assert.equal(text(card.find(node => node.props.role === 'alert')), 'Choose a name that is not already saved.')
   assert.deepEqual(card.copies, [])
@@ -120,6 +120,7 @@ test('1Password shows the listing rate limit and keeps the list open for retry',
   const card = fixture({ listingError: rate })
   await card.open()
   assert.equal(text(card.find(node => node.props.role === 'status' && text(node) === rate)), rate)
+  assert.equal(card.itemCalls(), 3)
   await card.click('Try again')
   assert.equal(card.itemCalls(), 4)
 })
