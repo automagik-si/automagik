@@ -14738,6 +14738,8 @@ function startCloudRenewal(env = browserEnv()) {
   const { document: document2, window: window2 } = env;
   const wakeEvents = ["focus", "online", "pageshow"];
   let stopped = false;
+  let disposed = false;
+  let reconcile = false;
   let running;
   let timer;
   let dueAt = null;
@@ -14747,6 +14749,8 @@ function startCloudRenewal(env = browserEnv()) {
   let refused = false;
   let dueMono = null;
   let lastId;
+  let endAt = null;
+  let endMono = null;
   const waiting = /* @__PURE__ */ new Set();
   async function readOnce() {
     const response = await env.fetch("/_gate/sessions", {
@@ -14759,8 +14763,8 @@ function startCloudRenewal(env = browserEnv()) {
     if (response.status === 429 || response.status >= 500) throw new Error("Gate unavailable");
     const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
     if (!response.ok || type !== "application/json") throw new NotCloud();
-    const body = await response.json().catch(() => {
-      throw new NotCloud();
+    const body = await response.json().catch((error) => {
+      throw error?.name === "SyntaxError" ? new NotCloud() : error;
     });
     if (stopped) return;
     const cloud = body?.cloud;
@@ -14792,6 +14796,10 @@ function startCloudRenewal(env = browserEnv()) {
     if (timer !== void 0) env.clearTimer(timer);
     timer = void 0;
   }
+  function remaining(at2, atMono) {
+    const mono = env.mono?.();
+    return atMono !== null && Number.isFinite(mono) ? Math.min(at2 - env.now(), atMono - mono) : at2 - env.now();
+  }
   function stop() {
     stopped = true;
     for (const give of [...waiting]) give();
@@ -14800,6 +14808,17 @@ function startCloudRenewal(env = browserEnv()) {
     dueMono = null;
     document2?.removeEventListener("visibilitychange", visible);
     for (const event of wakeEvents) window2?.removeEventListener(event, wake);
+  }
+  function dispose() {
+    disposed = true;
+    reconcile = false;
+    stop();
+  }
+  function revive() {
+    stopped = false;
+    retries = 0;
+    listen();
+    step();
   }
   function schedule(ms2) {
     dueAt = env.now() + ms2;
@@ -14812,14 +14831,27 @@ function startCloudRenewal(env = browserEnv()) {
     retries++;
   }
   function settle(session) {
-    if (!session || session.expires_in <= 0) {
+    if (!session) {
+      const left = endAt === null ? 0 : remaining(endAt, endMono);
+      if (left > 0 && left < RENEW_AHEAD_S * 1e3) {
+        retry();
+        return false;
+      }
       stop();
       return false;
     }
+    if (session.expires_in <= 0) {
+      stop();
+      return false;
+    }
+    const mono = env.mono?.();
+    endAt = env.now() + session.expires_in * 1e3;
+    endMono = Number.isFinite(mono) ? mono + session.expires_in * 1e3 : null;
     const seen = session.id === void 0 || session.id === lastId;
     lastId = session.id;
     if (!seen || session.expires_in > RENEW_AHEAD_S) {
       refused = false;
+      retries = 0;
       schedule(nextDelay(session.expires_in) * 1e3);
       return false;
     }
@@ -14848,13 +14880,30 @@ function startCloudRenewal(env = browserEnv()) {
         throw error;
       }
       if (stopped || !settle(session)) return;
-      const response = await bounded(env.fetch("/_gate/cloud/renew", {
+      const pending = env.fetch("/_gate/cloud/renew", {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ version: 2, renew: true, workspace: session.workspace })
-      }));
+      });
+      let response;
+      try {
+        response = await bounded(pending);
+      } catch (error) {
+        if (!disposed) {
+          pending.then((late) => {
+            if (disposed || late?.status !== 200) return;
+            if (running) {
+              reconcile = true;
+              return;
+            }
+            if (stopped) revive();
+          }, () => {
+          });
+        }
+        throw error;
+      }
       if (stopped) return;
       if (response.status === 429 || response.status >= 500) {
         retry();
@@ -14869,6 +14918,10 @@ function startCloudRenewal(env = browserEnv()) {
       if (!stopped) retry();
     }).finally(() => {
       running = void 0;
+      if (reconcile) {
+        reconcile = false;
+        if (stopped && !disposed) revive();
+      }
     });
     return running;
   }
@@ -14890,10 +14943,13 @@ function startCloudRenewal(env = browserEnv()) {
   function visible() {
     if (document2.visibilityState === "visible") wake();
   }
-  document2?.addEventListener("visibilitychange", visible);
-  for (const event of wakeEvents) window2?.addEventListener(event, wake);
+  function listen() {
+    document2?.addEventListener("visibilitychange", visible);
+    for (const event of wakeEvents) window2?.addEventListener(event, wake);
+  }
+  listen();
   step();
-  return stop;
+  return dispose;
 }
 
 // src/client/index.js
