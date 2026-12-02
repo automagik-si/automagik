@@ -61,12 +61,14 @@ export const LIST_FILE = "scripts/privacy-list.json";
 const HOME = /(?:\/Users\/|\/home\/|[A-Za-z]:\\Users\\)([A-Za-z0-9._-]+)/g;
 const EMAIL = /\b[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b/g;
 const EMAIL_OK = /(?:^|\.)(?:example(?:\.(?:com|org|net))?|test|invalid|localhost|users\.noreply\.github\.com)$/i;
+const ONEPASSWORD_TOKEN = /\bops_[A-Za-z0-9+/_=-]{100,}/g;
 const SECRETS = [
   /\bgh[pousr]_[A-Za-z0-9]{30,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{40,}/g,
   /\bsk-(?:ant-)?[A-Za-z0-9_-]{32,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  ONEPASSWORD_TOKEN,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/g,
 ];
 const DB_FILE = /(?:^|\/)(?:genie\.db|[^/]+\.(?:db|sqlite|sqlite3|db-wal|db-shm))$/i;
@@ -166,7 +168,9 @@ export function scan(file, text, list = {}, denied = denyMatcher(list.deny), lis
     for (const m of line.matchAll(HOME)) if (!users.has(m[1])) hit("home-path", m[0]);
     for (const c of deniedNames(line, denied)) hit("private-name", c.text);
     for (const m of line.matchAll(EMAIL)) if (!EMAIL_OK.test(m[1]) && !emails.has(m[0])) hit("email", m[0]);
-    for (const re of SECRETS) for (const m of line.matchAll(re)) hit("secret", `${m[0].slice(0, 8)}…`);
+    for (const re of SECRETS) for (const m of line.matchAll(re)) {
+      hit("secret", re === ONEPASSWORD_TOKEN ? "ops_…" : `${m[0].slice(0, 8)}…`);
+    }
   });
   return hits;
 }

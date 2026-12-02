@@ -242,6 +242,17 @@ test("the scan root is the repository's top level: a hit outside herdr/ fails th
   assert.match(fromHerdr.output, /docs\/note\.md:1: private-name:/);
 });
 
+test("the privacy gate rejects a 1Password service-account token without logging it", (t) => {
+  const file = "docs/probe.txt";
+  const canary = "ops" + "_" + "eyJ" + "A".repeat(200);
+  const { root, script } = fixtureRepo({ files: { [file]: `fixture\n${canary}\n` } });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const run = runCheck(script, join(root, "herdr"));
+  assert.equal(run.status, 1);
+  assert.ok(!run.output.includes(canary), "the CLI output must redact the canary");
+  assert.ok(run.output.split("\n").includes(`${file}:2: secret: ops_…`), "the CLI must report the redacted finding");
+});
+
 test("the standalone pack scans from its own root, script and list beside each other", () => {
   const { root, script } = fixtureRepo({ at: "scripts", list: FAKE_LIST, files: { "docs/note.md": `on ${FAKE}\n` } });
   const run = runCheck(script, join(root, "docs"));

@@ -71,6 +71,7 @@ export const SECRET_RULES = [
   { rule: 'key', re: /\bgithub_pat_[A-Za-z0-9_]{40,}\b/g, label: 'key-github-pat' },
   { rule: 'key', re: /\bAKIA[0-9A-Z]{16}\b/g, label: 'key-akia' },
   { rule: 'key', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, label: 'key-xox' },
+  { rule: 'key', re: /\bops_[A-Za-z0-9+/_=-]{100,}/g, label: 'key-op' },
   // A real block: a header, at least one body element (a base64 line of any length, including a
   // short final line, a Proc-Type/DEK-Info header, or the blank line after it), and a footer. A
   // bare BEGIN/END label constant is not a key.
@@ -233,6 +234,7 @@ export const LABELS = Object.freeze({
   'key-github-pat': 'github_pat_***',
   'key-akia': 'AKIA***',
   'key-xox': 'xox***',
+  'key-op': 'ops_***',
   'private-key': 'PRIVATE KEY block',
   'private-path': '/mnt/ai',
   token: 'token=***',
