@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { CORE, PRUNABLE, SDK, SDK_VERSION, hashTree, registryURL } from '../../vault-onepassword-dsh/src/sdk-pin.js'
 import { checkBundledPins } from '../scripts/bundled-pins.mjs'
@@ -39,7 +39,7 @@ function fixture(t, parent = 'node_modules') {
   }
   const pin = join(dir, 'sdk-pin.json')
   writeFileSync(pin, JSON.stringify({ packages, prunable: PRUNABLE }))
-  return { installDir, nodeModules, pin, sdkDist: join(dir, 'node_modules', SDK, 'dist') }
+  return { dir, installDir, nodeModules, pin, sdkDist: join(dir, 'node_modules', SDK, 'dist') }
 }
 
 test('accepts a pinned bundled tree before and after pruning', async t => {
@@ -65,4 +65,43 @@ test('refuses a bundled dependency tree without its pin', async t => {
   const { installDir, pin } = fixture(t)
   rmSync(pin)
   await assert.rejects(checkBundledPins(installDir), /sdk-pin\.json/)
+})
+
+test('refuses a bundled provider linked outside the installed tree', async t => {
+  const { dir, installDir, nodeModules } = fixture(t, 'outside')
+  const scope = join(nodeModules, '@automagik')
+  mkdirSync(scope)
+  symlinkSync(dir, join(scope, 'vault-onepassword-dsh'), 'junction')
+  await assert.rejects(checkBundledPins(installDir), /resolves outside the installed tree/)
+})
+
+test('refuses a scope linked outside the installed tree', async t => {
+  const { dir, installDir, nodeModules } = fixture(t, 'outside')
+  symlinkSync(dirname(dir), join(nodeModules, '@automagik'), 'junction')
+  await assert.rejects(checkBundledPins(installDir), /resolves outside the installed tree/)
+})
+
+test('checks a bundled provider inside a scope linked within the installed tree', async t => {
+  const { dir, installDir, nodeModules, pin } = fixture(t, 'node_modules/.store')
+  symlinkSync(dirname(dir), join(nodeModules, '@automagik'), 'junction')
+  await checkBundledPins(installDir)
+  rmSync(pin)
+  await assert.rejects(checkBundledPins(installDir), /sdk-pin\.json/)
+})
+
+test('refuses a bundled provider link with a missing target', async t => {
+  const { dir, installDir, nodeModules } = fixture(t, 'node_modules/.store')
+  const scope = join(nodeModules, '@automagik')
+  mkdirSync(scope)
+  symlinkSync(dir, join(scope, 'vault-onepassword-dsh'), 'junction')
+  rmSync(dir, { recursive: true })
+  await assert.rejects(checkBundledPins(installDir), { code: 'ENOENT' })
+})
+
+test('refuses a changed declaration before pruning removes it', async t => {
+  const { installDir, nodeModules, sdkDist } = fixture(t)
+  writeFileSync(join(sdkDist, 'types.d.ts'), 'export { }\n')
+  await assert.rejects(checkBundledPins(installDir), /Changed SDK file: @1password\/sdk\/dist\/types\.d\.ts/)
+  assert.equal(pruneNodeModules(nodeModules).files, 2)
+  await checkBundledPins(installDir)
 })

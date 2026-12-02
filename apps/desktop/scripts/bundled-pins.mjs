@@ -2,31 +2,44 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'no
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-function* packagePaths(nodeModules) {
-  for (const entry of readdirSync(nodeModules, { withFileTypes: true })) {
-    if (entry.name.startsWith('.')) continue
-    const path = join(nodeModules, entry.name)
-    if (entry.name.startsWith('@') && entry.isDirectory()) {
-      for (const name of readdirSync(path)) if (!name.startsWith('.')) yield join(path, name)
-    } else {
+function checkedDirectory(path, root) {
+  const entry = lstatSync(path, { throwIfNoEntry: false })
+  if (entry?.isDirectory()) return path
+  if (!entry?.isSymbolicLink()) return undefined
+
+  const dir = realpathSync(path)
+  const fromRoot = relative(root, dir)
+  if (fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+    throw new Error(`Package path resolves outside the installed tree: ${path}`)
+  }
+  if (!statSync(dir).isDirectory()) throw new Error(`Expected a package directory: ${path}`)
+  return dir
+}
+
+function* packagePaths(nodeModules, root) {
+  for (const name of readdirSync(nodeModules)) {
+    if (name.startsWith('.')) continue
+    const path = join(nodeModules, name)
+    if (!name.startsWith('@')) {
       yield path
+      continue
     }
+    const scope = checkedDirectory(path, root)
+    if (!scope) continue
+    for (const child of readdirSync(scope)) if (!child.startsWith('.')) yield join(scope, child)
   }
 }
 
 export async function checkBundledPins(installDir) {
-  const nodeModules = join(installDir, 'node_modules')
-  const root = realpathSync(nodeModules)
+  const profile = realpathSync(installDir)
+  const root = checkedDirectory(join(profile, 'node_modules'), profile)
+  if (!root) throw new Error(`Expected a node_modules directory in ${installDir}`)
   const seen = new Set()
 
   async function checkPackages(modules) {
-    if (!lstatSync(modules, { throwIfNoEntry: false })?.isDirectory()) return
-    for (const path of packagePaths(modules)) {
-      if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) continue
-      const dir = realpathSync(path)
-      const fromRoot = relative(root, dir)
-      // A package link can name a copy already visited or point outside the shipped profile.
-      if (fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot) || seen.has(dir)) continue
+    for (const path of packagePaths(modules, root)) {
+      const dir = checkedDirectory(path, root)
+      if (!dir || seen.has(dir)) continue
       seen.add(dir)
 
       const manifestFile = join(dir, 'package.json')
@@ -40,7 +53,8 @@ export async function checkBundledPins(installDir) {
           await verifyTree(dir, pin)
         }
       }
-      await checkPackages(join(dir, 'node_modules'))
+      const nested = checkedDirectory(join(dir, 'node_modules'), root)
+      if (nested) await checkPackages(nested)
     }
   }
 

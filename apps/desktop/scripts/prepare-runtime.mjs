@@ -200,6 +200,7 @@ execFileSync(process.execPath, [join(runtimeDir, 'node_modules', '@deepseek-ai',
   env: { ...env, DSH_HOME: dshHome, PATH: [join(runtimeDir, 'node_modules', '.bin'), env.PATH].filter(Boolean).join(process.platform === 'win32' ? ';' : ':') },
   stdio: ['ignore', 'inherit', 'inherit'],
 })
+await checkBundledPins(installDir)
 writeShippedProfilePatch(join(APP, 'profile'), installDir, runtimeDir, { requireAdapters: true })
 if (!hasSandboxAdapter(installDir, runtimeDir)) throw new Error('The desktop build is missing the Bot sandbox adapter or its DSH peers')
 for (const [name, version] of Object.entries(ADDONS)) {
