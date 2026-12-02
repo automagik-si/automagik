@@ -3,12 +3,24 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
-import { nextDelay, RENEW_AHEAD_S, RETRY_S, startCloudRenewal, WAKE_GAP_MS } from '../src/client/cloud-renew.js'
+import { nextDelay, RENEW_AHEAD_S, REQUEST_TIMEOUT_MS, RETRY_S, startCloudRenewal, WAKE_GAP_MS } from '../src/client/cloud-renew.js'
 
 const SESSIONS = '/_gate/sessions'
 const RENEW = '/_gate/cloud/renew'
 const json = (body, status = 200) => Response.json(body, { status })
 const session = expires_in => json({ cloud: { workspace: 'workspace-a', expires_in } })
+const read = (expires_in, current) => json({ current, cloud: { workspace: 'workspace-a', expires_in } })
+function sharedLocks() {
+  let tail = Promise.resolve()
+  return {
+    request(name, fn) {
+      const run = tail.then(() => fn())
+      tail = run.catch(() => {})
+      return run
+    },
+  }
+}
+const turns = async () => { await setImmediate(); await setImmediate() }
 
 function events() {
   const listeners = new Map()
@@ -134,7 +146,7 @@ test('nextDelay gives long sessions a renewal window and short sessions a floor'
   for (let e = 2; e <= 180; e++) assert.ok(nextDelay(e) >= 1 && nextDelay(e) < e)
 })
 
-test('a short first read renews immediately, then waits before another POST', async t => {
+test('without a session id, a short first read renews at once, then waits before another POST', async t => {
   const f = fake(t, [session(60), json({}), session(60), session(30), json({}), session(300)])
   const ended = fake(t, [session(0)])
   await setImmediate()
@@ -154,6 +166,52 @@ test('a short first read renews immediately, then waits before another POST', as
   assert.deepEqual(f.delays(), [210_000])
 })
 
+test('a page renews only a session it saw on its previous read', async t => {
+  const f = fake(t, [read(60, 'a'), read(30, 'a'), json({}), read(60, 'b'), read(30, 'b'), json({}), read(60, 'c')])
+  await setImmediate()
+  assert.deepEqual(f.routes(), [SESSIONS])
+  assert.deepEqual(f.delays(), [30_000])
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.delays(), [30_000])
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS, SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.delays(), [30_000])
+})
+
+test('a session another tab renewed is not renewed again at once', async t => {
+  const f = fake(t, [read(300, 'a'), read(60, 'b'), read(30, 'b'), json({}), read(60, 'c')])
+  await setImmediate()
+  assert.deepEqual(f.delays(), [210_000])
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS])
+  assert.deepEqual(f.delays(), [30_000])
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.delays(), [30_000])
+})
+
+test('a refusal is lifted by a different session inside the renewal window', async t => {
+  const f = fake(t, [read(60, 'a'), read(30, 'a'), json({}, 401), read(60, 'b'), read(30, 'b'), json({}), read(60, 'c')])
+  await setImmediate()
+  assert.deepEqual(f.delays(), [30_000])
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.delays(), [30_000])
+  await f.fire()
+  assert.deepEqual(f.routes().slice(-3), [SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.delays(), [30_000])
+})
+
+test('a refusal stops renewal when the same session id is still current', async t => {
+  const f = fake(t, [read(60, 'a'), read(30, 'a'), json({}, 401), read(30, 'a')])
+  await setImmediate()
+  await f.fire()
+  assert.deepEqual(f.delays(), [])
+  assert.equal(f.document.listeners.size, 0)
+  assert.equal(f.window.listeners.size, 0)
+})
+
 test('the first read waits for the Cloud Web Lock', async t => {
   const { promise, resolve } = Promise.withResolvers()
   const names = []
@@ -165,6 +223,45 @@ test('the first read waits for the Cloud Web Lock', async t => {
   await setImmediate()
   assert.deepEqual(f.routes(), [SESSIONS])
   assert.deepEqual(f.delays(), [210_000])
+})
+
+test('disposal releases the shared lock while a read stalls', async t => {
+  const locks = sharedLocks()
+  const stalled = fake(t, [new Promise(() => {})], { locks })
+  const waiting = fake(t, [session(300)], { locks })
+  await turns()
+  assert.deepEqual(stalled.routes(), [SESSIONS])
+  assert.deepEqual(waiting.routes(), [])
+  stalled.dispose()
+  await turns()
+  assert.deepEqual(waiting.routes(), [SESSIONS])
+  assert.deepEqual(waiting.delays(), [210_000])
+  assert.deepEqual(stalled.delays(), [])
+})
+
+test('a stalled renewal gives up the lock at the deadline and is retried', async t => {
+  assert.equal(REQUEST_TIMEOUT_MS, 15_000)
+  const locks = sharedLocks()
+  const deadlines = []
+  const deadline = (fn, ms) => {
+    const entry = { fn, ms, cancelled: false }
+    deadlines.push(entry)
+    return () => { entry.cancelled = true }
+  }
+  const stalled = fake(t, [session(60), new Promise(() => {}), session(60), json({}), session(300)], { locks, deadline })
+  const waiting = fake(t, [session(300)], { locks, deadline })
+  await turns()
+  assert.deepEqual(stalled.routes(), [SESSIONS, RENEW])
+  assert.deepEqual(waiting.routes(), [])
+  assert.deepEqual(deadlines.map(({ ms, cancelled }) => [ms, cancelled]), [[15_000, true], [15_000, false]])
+  deadlines[1].fn()
+  await turns()
+  assert.deepEqual(stalled.delays(), [5_000])
+  assert.deepEqual(waiting.routes(), [SESSIONS])
+  assert.deepEqual(waiting.delays(), [210_000])
+  await stalled.fire()
+  assert.deepEqual(stalled.routes(), [SESSIONS, RENEW, SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(stalled.delays(), [210_000])
 })
 
 test('429, 503 and a rejected fetch back off until a later 401 ends the session', async t => {
@@ -257,6 +354,35 @@ test('two idle wakes within ten seconds re-arm once', async t => {
   f.window.emit('pageshow')
   assert.deepEqual(f.scheduled, [210_000, 60_000, 50_000])
   assert.deepEqual(f.routes(), [SESSIONS])
+})
+
+test('a wall clock set back cannot push a woken timer past the end', async t => {
+  let mono = 0
+  const f = fake(t, [session(300)], { mono: () => mono })
+  await setImmediate()
+  f.advance(100_000); mono += 100_000
+  f.advance(-120_000)
+  f.window.emit('focus')
+  assert.deepEqual(f.delays(), [110_000])
+})
+
+test('sleep still wakes on the wall clock when the monotonic clock paused', async t => {
+  const f = fake(t, [session(300)], { mono: () => 0 })
+  await setImmediate()
+  f.advance(150_000)
+  f.window.emit('focus')
+  assert.deepEqual(f.delays(), [60_000])
+})
+
+test('a wall clock set back does not swallow the next wake', async t => {
+  let mono = 0
+  const f = fake(t, [session(300)], { mono: () => mono })
+  await setImmediate()
+  f.advance(150_000); mono += 150_000
+  f.window.emit('focus')
+  f.advance(-120_000); mono += 1_000
+  f.window.emit('pageshow')
+  assert.deepEqual(f.scheduled, [210_000, 60_000, 59_000])
 })
 
 test('disposal clears timers and listeners and ignores a late response', async t => {

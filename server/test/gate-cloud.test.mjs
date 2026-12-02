@@ -80,6 +80,19 @@ const finishBody = rail => `open=${/name="open" value="([^"]+)"/.exec(rail.body)
 const finish = (body, headers = {}, origin = ORIGIN) => ({ method: 'POST', path: CLOUD_OPEN_FINISH_PATH, body,
   headers: { origin, ...navigation('same-origin'), 'content-type': 'application/x-www-form-urlencoded', ...headers } })
 const cookieOf = response => response.headers['set-cookie']?.[0]?.split(';', 1)[0]
+const jarOf = response => response.headers['set-cookie'].map(value => value.split(';', 1)[0]).join('; ')
+const bindingOf = jar => jar.split('; ').find(part => part.startsWith('__Host-automagik-browser='))
+const RENEWAL = { version: 2, renew: true, workspace: 'workspace-a' }
+async function mux(t, port, cookie) {
+  const live = await request(port, { path: '/api/remote.mux',
+    headers: { cookie, connection: 'Upgrade', upgrade: 'websocket', origin: ORIGIN } })
+  assert.equal(live.status, 101)
+  let closed = false
+  live.socket.on('error', () => {})
+  live.socket.on('close', () => { closed = true })
+  t.after(() => live.socket.destroy())
+  return { closed: () => closed }
+}
 
 // One workspace gate in front of a fake DSH, and the fake Cloud it talks to.
 async function fixture(t, { env = ENV, origin = ORIGIN, cloudState, pollInterval, multiuser = false } = {}) {
@@ -184,6 +197,12 @@ async function fixture(t, { env = ENV, origin = ORIGIN, cloudState, pollInterval
   const upstream = http.createServer((req, res) => {
     proxied.push(req.headers)
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ principal: JSON.parse(Buffer.from(req.headers['x-automagik-principal'], 'base64url')) }))
+  })
+  upstream.on('upgrade', (req, socket) => {
+    proxied.push(req.headers)
+    socket.on('error', () => {})
+    socket.on('end', () => socket.end())
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
   })
   const upstreamPort = await listen(upstream)
   const gate = createGate({ origin, sessions, cloud, multiuser, caller: { sign() { assert.fail('owner fixture signed') } }, auditAccess: entry => audit.push(entry),
@@ -306,6 +325,113 @@ test('mode off: a browser holding the previous session replaces it on the next o
   assert.equal(landed.status, 303)
   assert.equal((await request(f.port, { headers: { cookie: old } })).status, 401)
   assert.equal((await request(f.port, { headers: { cookie: cookieOf(landed) } })).status, 200)
+})
+
+for (const multiuser of [false, true]) {
+  test(`multiuser ${multiuser ? 'on' : 'off'}: an open finished with a cookie renewed a moment earlier ends the renewed session`, async t => {
+    const f = await fixture(t, { multiuser })
+    const first = await f.open(f.issue({ sub: 'person-1' }))
+    assert.equal(first.status, 303)
+    const before = jarOf(first)
+    f.state.now += 210_000
+    // Person 2 starts an open in another tab of the same browser.
+    const rail = await railOpen(f.port, f.issue({ sub: 'person-2' }))
+    assert.equal(rail.status, 200)
+    // Person 1's background renewal commits; the browser has not stored its answer yet.
+    const renewed = await f.renew(RENEWAL, before)
+    assert.equal(renewed.status, 200)
+    const successor = cookieOf(renewed)
+    const live = await mux(t, f.port, successor)
+    // Person 2's finish still carries the pre-renewal cookie.
+    const landed = await request(f.port, finish(finishBody(rail), { cookie: before }))
+    assert.equal(landed.status, 303)
+    await waitFor(live.closed)
+    assert.equal((await request(f.port, { headers: { cookie: successor } })).status, 401)
+    assert.equal((await request(f.port, { headers: { cookie: before } })).status, 401)
+    const page = await request(f.port, { headers: { cookie: cookieOf(landed) } })
+    assert.equal(page.status, 200)
+    assert.equal(JSON.parse(page.body).principal.subject, 'person-2')
+    assert.equal(f.sessions.families.length, 1)
+    assert.equal(landed.headers['clear-site-data'], multiuser ? '"cache", "storage"' : undefined)
+  })
+}
+
+test('an open finished with a pre-renewal cookie also ends that session\'s later renewals', async t => {
+  const f = await fixture(t)
+  const before = cookieOf(await f.open(f.issue()))
+  f.state.now += 210_000
+  const middle = cookieOf(await f.renew(RENEWAL, before))
+  f.state.now += 1_000
+  const newest = await f.renew(RENEWAL, middle)
+  assert.equal(newest.status, 200)
+  const landed = await f.open(f.issue({ sub: 'person-2' }), before)
+  assert.equal(landed.status, 303)
+  assert.equal((await request(f.port, { headers: { cookie: cookieOf(newest) } })).status, 401)
+  assert.equal(f.sessions.families.length, 1)
+})
+
+test('an open ends only the renewals of the cookie it carries; renewal keeps working', async t => {
+  const f = await fixture(t)
+  const other = cookieOf(await f.open(f.issue({ sub: 'person-1' })))   // another browser
+  const mine = cookieOf(await f.open(f.issue({ sub: 'person-2' })))
+  f.state.now += 210_000
+  const otherRenewed = cookieOf(await f.renew(RENEWAL, other))         // leaves its own record, first
+  const mineRenewed = cookieOf(await f.renew(RENEWAL, mine))
+  const live = await mux(t, f.port, otherRenewed)
+  // An open with no cookie finds no record; one carrying person 2's pre-renewal cookie finds only its own.
+  assert.equal((await f.open(f.issue({ sub: 'person-3' }))).status, 303)
+  assert.equal((await request(f.port, { headers: { cookie: mineRenewed } })).status, 200)
+  assert.equal((await f.open(f.issue({ sub: 'person-3' }), mine)).status, 303)
+  assert.equal((await request(f.port, { headers: { cookie: mineRenewed } })).status, 401)
+  assert.equal((await request(f.port, { headers: { cookie: otherRenewed } })).status, 200)
+  assert.equal(live.closed(), false)
+  // An ordinary renewal of the untouched session still works.
+  f.state.now += 210_000
+  const again = await f.renew(RENEWAL, otherRenewed)
+  assert.equal(again.status, 200)
+  assert.equal((await request(f.port, { headers: { cookie: cookieOf(again) } })).status, 200)
+})
+
+test('after the old cookie\'s own end an open with it no longer reaches its renewal', async t => {
+  const f = await fixture(t)
+  const before = cookieOf(await f.open(f.issue()))
+  f.state.now += 210_000
+  const renewed = cookieOf(await f.renew(RENEWAL, before))
+  f.state.now += 90_000 + 60_000 + 1   // the old session's end plus the finish window
+  assert.equal((await f.open(f.issue({ sub: 'person-2' }), before)).status, 303)
+  assert.equal((await request(f.port, { headers: { cookie: renewed } })).status, 200)
+})
+
+test('multiuser on: an open finished after another person\'s binding-only open retires that person and ends the renewal', async t => {
+  const f = await fixture(t, { multiuser: true })
+  const first = await f.open(f.issue({ sub: 'person-1' }))
+  assert.equal(first.status, 303)
+  const before = jarOf(first)                                         // A0 and the browser binding
+  const binding = bindingOf(before)
+  assert.ok(binding)
+  f.state.now += 210_000
+  // Person 1 starts an open in another tab of the same browser.
+  const rail = await railOpen(f.port, f.issue({ sub: 'person-1' }))
+  assert.equal(rail.status, 200)
+  // Person 1's renewal commits (the binding follows it to A1).
+  const renewed = await f.renew(RENEWAL, before)
+  assert.equal(renewed.status, 200)
+  const successor = cookieOf(renewed)
+  // Person 2 finishes an open carrying only the binding: the binding moves to B0, A1 stays live (G8).
+  const other = await f.open(f.issue({ sub: 'person-2' }), binding)
+  assert.equal(other.status, 303)
+  assert.equal((await request(f.port, { headers: { cookie: successor } })).status, 200)
+  const live = await mux(t, f.port, cookieOf(other))
+  // Person 1's finish was sent before the browser stored either answer: it carries A0 and the binding.
+  const landed = await request(f.port, finish(finishBody(rail), { cookie: before }))
+  assert.equal(landed.status, 303)
+  assert.equal(landed.headers['clear-site-data'], '"cache", "storage"')
+  await waitFor(live.closed)
+  assert.equal((await request(f.port, { headers: { cookie: successor } })).status, 401)
+  const page = await request(f.port, { headers: { cookie: cookieOf(landed) } })
+  assert.equal(page.status, 200)
+  assert.equal(JSON.parse(page.body).principal.subject, 'person-1')
+  assert.equal(bindingOf(jarOf(landed)), binding)                    // the same browser id, now on the new session
 })
 
 test('/_gate/sessions tells a Cloud page its workspace and time left', async t => {
@@ -487,6 +613,46 @@ test('tabs share one renewal', async t => {
     assert.deepEqual(a.delays(), [210_000])
     assert.deepEqual(b.delays(), [210_000])
     assert.deepEqual(b.requests, [['GET', '/_gate/sessions', 200], ['GET', '/_gate/sessions', 200]])
+  })
+
+  await t.test('two tabs due together with a short renewed token renew once per cycle', async t => {
+    const f = await fixture(t)
+    const jar = await openJar(f)
+    const locks = sharedLocks()
+    const a = browserTab(t, f, jar, locks)
+    const b = browserTab(t, f, jar, locks)
+    await Promise.all([a.ready, b.ready])
+    f.state.renewExp = 60
+    f.state.now += 210_000
+    await Promise.all([a.fire(), b.fire()])
+    assert.equal(f.state.renewals.length, 1)
+    assert.deepEqual(a.delays(), [30_000])
+    assert.deepEqual(b.delays(), [30_000])
+    assert.deepEqual(b.requests, [['GET', '/_gate/sessions', 200], ['GET', '/_gate/sessions', 200]])
+    f.state.now += 30_000
+    await Promise.all([a.fire(), b.fire()])
+    assert.equal(f.state.renewals.length, 2)
+    assert.equal((await request(f.port, { headers: { cookie: jar.cookie } })).status, 200)
+  })
+
+  await t.test('a tab started during a short renewal waits half the time left', async t => {
+    const f = await fixture(t)
+    const jar = await openJar(f)
+    const locks = sharedLocks()
+    const a = browserTab(t, f, jar, locks)
+    await a.ready
+    f.state.renewExp = 60
+    const held = holdCloudRenewal(t, f)
+    f.state.now += 210_000
+    const pending = a.fire()
+    await held.entered
+    const b = browserTab(t, f, jar, locks)
+    held.release()
+    await pending
+    await locks.idle()
+    assert.equal(f.state.renewals.length, 1)
+    assert.deepEqual(b.requests, [['GET', '/_gate/sessions', 200]])
+    assert.deepEqual(b.delays(), [30_000])
   })
 
   await t.test('a starting tab waits for the in-flight renewal before its first read', async t => {

@@ -3,6 +3,7 @@
 export const RENEW_AHEAD_S = 90
 export const RETRY_S = [5, 10, 20, 30]
 export const WAKE_GAP_MS = 10_000
+export const REQUEST_TIMEOUT_MS = 15_000
 
 export function nextDelay(expiresIn) {
   return expiresIn > 2 * RENEW_AHEAD_S ? expiresIn - RENEW_AHEAD_S : Math.max(1, Math.floor(expiresIn / 2))
@@ -12,8 +13,15 @@ export function browserEnv() {
   return {
     fetch: globalThis.fetch?.bind(globalThis),
     now: () => globalThis.Date.now(),
+    // Monotonic time, so a wall clock set back cannot push a woken timer past the end.
+    mono: () => globalThis.performance?.now?.(),
     setTimer: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimer: id => globalThis.clearTimeout(id),
+    // The page's own deadline for one gate request; returns its cancel.
+    deadline: (fn, ms) => {
+      const id = globalThis.setTimeout(fn, ms)
+      return () => globalThis.clearTimeout(id)
+    },
     location: globalThis.location,
     document: globalThis.document,
     window: globalThis.window,
@@ -36,8 +44,11 @@ export function startCloudRenewal(env = browserEnv()) {
   let retries = 0
   let identified = false
   let refused = false
+  let dueMono = null
+  let lastId
+  const waiting = new Set()
 
-  async function read() {
+  async function readOnce() {
     const response = await env.fetch('/_gate/sessions', {
       credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' },
     })
@@ -51,8 +62,22 @@ export function startCloudRenewal(env = browserEnv()) {
     const cloud = body?.cloud
     if (typeof cloud?.workspace !== 'string' || !Number.isSafeInteger(cloud.expires_in)) throw new NotCloud()
     identified = true
-    return cloud
+    return { workspace: cloud.workspace, expires_in: cloud.expires_in, id: typeof body.current === 'string' ? body.current : undefined }
   }
+
+  // The page stops waiting for a gate request after REQUEST_TIMEOUT_MS, or at once when it is
+  // disposed, so a stalled request never holds the shared lock. That counts as a transient
+  // error; the browser still applies any answer, and its cookie, that arrives later.
+  function bounded(promise) {
+    return new Promise((resolve, reject) => {
+      let cancel
+      const give = () => { waiting.delete(give); cancel?.(); reject(new Error('Gate request abandoned')) }
+      waiting.add(give)
+      cancel = env.deadline?.(give, REQUEST_TIMEOUT_MS)
+      promise.then(resolve, reject).finally(() => { waiting.delete(give); cancel?.() })
+    })
+  }
+  const read = () => bounded(readOnce())
 
   function locked(fn) {
     return env.locks ? env.locks.request('automagik.cloud-renew', fn) : fn()
@@ -65,14 +90,18 @@ export function startCloudRenewal(env = browserEnv()) {
 
   function stop() {
     stopped = true
+    for (const give of [...waiting]) give()
     clearTimer()
     dueAt = null
+    dueMono = null
     document?.removeEventListener('visibilitychange', visible)
     for (const event of wakeEvents) window?.removeEventListener(event, wake)
   }
 
   function schedule(ms) {
     dueAt = env.now() + ms
+    const mono = env.mono?.()
+    dueMono = Number.isFinite(mono) ? mono + ms : null
     timer = env.setTimer(() => step(), ms)
   }
 
@@ -81,12 +110,15 @@ export function startCloudRenewal(env = browserEnv()) {
     retries++
   }
 
-  // After a read: stop, wait, or let the caller renew now. A refused renewal is never posted
-  // again for the same session; a later read with more than RENEW_AHEAD_S left means another
-  // tab renewed it.
+  // After a read: stop, wait, or let the caller renew now. The page renews only a session it
+  // also saw on its previous read: a different one was just issued, by another tab's renewal
+  // or an Open. A refused renewal is never posted again for the same session; a different
+  // session, or one with more than RENEW_AHEAD_S left, lifts the refusal.
   function settle(session) {
     if (!session || session.expires_in <= 0) { stop(); return false }
-    if (session.expires_in > RENEW_AHEAD_S) {
+    const seen = session.id === undefined || session.id === lastId
+    lastId = session.id
+    if (!seen || session.expires_in > RENEW_AHEAD_S) {
       refused = false
       schedule(nextDelay(session.expires_in) * 1000)
       return false
@@ -98,7 +130,7 @@ export function startCloudRenewal(env = browserEnv()) {
   function step() {
     if (stopped || running) return
     clearTimer()
-    dueAt = null
+    dueAt = null; dueMono = null
     running = Promise.resolve().then(() => locked(async () => {
       if (stopped) return
       let session
@@ -113,11 +145,11 @@ export function startCloudRenewal(env = browserEnv()) {
       }
       if (stopped || !settle(session)) return
 
-      const response = await env.fetch('/_gate/cloud/renew', {
+      const response = await bounded(env.fetch('/_gate/cloud/renew', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ version: 2, renew: true, workspace: session.workspace }),
-      })
+      }))
       if (stopped) return
       if (response.status === 429 || response.status >= 500) { retry(); return }
       if (response.status === 200) retries = 0
@@ -133,12 +165,16 @@ export function startCloudRenewal(env = browserEnv()) {
 
   function wake() {
     const now = env.now()
-    if (stopped || now - lastWake < WAKE_GAP_MS) return
+    if (stopped) return
+    // A wall clock set back never swallows a wake.
+    if (now >= lastWake && now - lastWake < WAKE_GAP_MS) return
     lastWake = now
     if (dueAt === null || running) return
-    if (now >= dueAt) { step(); return }
+    const mono = env.mono?.()
+    const left = dueMono !== null && Number.isFinite(mono) ? Math.min(dueAt - now, dueMono - mono) : dueAt - now
+    if (left <= 0) { step(); return }
     clearTimer()
-    timer = env.setTimer(() => step(), dueAt - now)
+    timer = env.setTimer(() => step(), left)
   }
 
   function visible() {

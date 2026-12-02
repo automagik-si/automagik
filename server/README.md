@@ -1093,8 +1093,11 @@ safeguards of (f) hold. The gate admits a token only when its roles include `own
 The session ends when the token does, and never more than 5 minutes after the open or the last
 renewal. Cloud sessions are kept in memory only; a gate restart ends them. To keep working, the
 person renews (below) or opens the workspace from the rail again; a new open replaces the
-browser's previous session. The session list and "sign out everywhere" cover only the signed-in
-person's own sessions.
+browser's previous session, including one renewed from that browser's cookie a moment before the
+open finished. For each renewed cookie the gate keeps a record of the session that replaced it
+until the old session's end plus one minute (at most 4096 records), so the browser never keeps the
+earlier session; in that race it may be left with no live session, and the person opens again.
+The session list and "sign out everywhere" cover only the signed-in person's own sessions.
 
 **Renewal (contracts v2).** The welcome plugin's client posts `application/json` to `POST /_gate/cloud/renew` on
 the gate's origin, with exactly `{version: 2, renew: true, workspace}` and its current session
@@ -1119,11 +1122,16 @@ session's hard end.
 
 In Cloud mode `GET /_gate/sessions` adds `cloud: {workspace, expires_in}` for the current session.
 The client renews when 90 seconds or less are left and uses Web Locks, where available, to run one
-renewal at a time across tabs. A network error, a `429` or a `5xx` is retried after 5, 10, 20 and
-then every 30 seconds; any other refusal stops it unless another tab has already renewed the
-session. Each successful renewal closes the old session's live connections: DSH's own connection
-reconnects with the new cookie, and with multiuser on an open Bot terminal pane waits for its
-Reconnect button.
+renewal at a time across tabs. A page renews only a session it also saw on its previous read: a
+session another tab has just renewed, or a new open, waits for its normal schedule first (until
+90 seconds remain, or half its time left when 180 seconds or less remain). A gate request with
+no answer after 15 seconds counts as a network error, and an unloaded page stops waiting at once,
+so a stalled tab does not hold up the others. A check falls due by the earlier of the wall clock
+and the page's monotonic clock, so neither sleep nor a clock set back delays it. A network error,
+a `429` or a `5xx` is retried after 5, 10, 20 and then every 30 seconds; any other refusal stops it
+unless another tab has already renewed the session. Each successful renewal closes the old
+session's live connections: DSH's own connection reconnects with the new cookie, and with multiuser
+on an open Bot terminal pane waits for its Reconnect button.
 
 **Revocation.** The Cloud service sends `POST /_gate/cloud/revocation` to the gate's origin as
 `application/json`, with the version 1 call body. The call carries a detached JWS in

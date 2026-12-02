@@ -9,6 +9,9 @@ export const COOKIE = '__Host-automagik-session'
 export const LOCAL_TRUST_NOTICE = 'On loopback, another local service can receive your cookie. A local process holding it can replay it with any Origin; origin binding does not prevent this. Local processes are inside the host trust boundary.'
 const digest = value => createHash('sha256').update(value).digest('hex')
 export const sessionHash = familyId => createHash('sha256').update(familyId).digest('base64url')
+// The hash the store keeps for a cookie secret (`current`, `used`). The gate keys its renewal
+// record on it, so it never holds a cookie value.
+export const cookieDigest = value => digest(value)
 const secret = () => randomBytes(32).toString('base64url')
 const hashPattern = /^[a-f0-9]{64}$/
 const localPrincipal = p => p && typeof p.subject === 'string' && p.subject.length > 0 &&
