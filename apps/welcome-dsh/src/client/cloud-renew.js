@@ -37,6 +37,10 @@ export function startCloudRenewal(env = browserEnv()) {
   const { document, window } = env
   const wakeEvents = ['focus', 'online', 'pageshow']
   let stopped = false
+  // Set only by the page's own disposer: nothing ever starts a disposed page again.
+  let disposed = false
+  // A late successful renewal answer that came while a step was running.
+  let reconcile = false
   let running
   let timer
   let dueAt = null
@@ -46,6 +50,9 @@ export function startCloudRenewal(env = browserEnv()) {
   let refused = false
   let dueMono = null
   let lastId
+  // The end of the session the last read saw, on both clocks.
+  let endAt = null
+  let endMono = null
   const waiting = new Set()
 
   async function readOnce() {
@@ -57,7 +64,8 @@ export function startCloudRenewal(env = browserEnv()) {
     if (response.status === 429 || response.status >= 500) throw new Error('Gate unavailable')
     const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
     if (!response.ok || type !== 'application/json') throw new NotCloud()
-    const body = await response.json().catch(() => { throw new NotCloud() })
+    // Only a body that is not JSON is a non-Cloud answer; a body that breaks off is a network error.
+    const body = await response.json().catch(error => { throw error?.name === 'SyntaxError' ? new NotCloud() : error })
     if (stopped) return
     const cloud = body?.cloud
     if (typeof cloud?.workspace !== 'string' || !Number.isSafeInteger(cloud.expires_in)) throw new NotCloud()
@@ -88,6 +96,11 @@ export function startCloudRenewal(env = browserEnv()) {
     timer = undefined
   }
 
+  function remaining(at, atMono) {
+    const mono = env.mono?.()
+    return atMono !== null && Number.isFinite(mono) ? Math.min(at - env.now(), atMono - mono) : at - env.now()
+  }
+
   function stop() {
     stopped = true
     for (const give of [...waiting]) give()
@@ -96,6 +109,22 @@ export function startCloudRenewal(env = browserEnv()) {
     dueMono = null
     document?.removeEventListener('visibilitychange', visible)
     for (const event of wakeEvents) window?.removeEventListener(event, wake)
+  }
+
+  function dispose() {
+    disposed = true
+    reconcile = false
+    stop()
+  }
+
+  // This page's own renewal answered 200 after the page stopped waiting for it, and the page
+  // has stopped since: read again. The new session's id differs from the one last seen, so
+  // that read waits for its normal schedule and never posts at once.
+  function revive() {
+    stopped = false
+    retries = 0
+    listen()
+    step()
   }
 
   function schedule(ms) {
@@ -113,13 +142,25 @@ export function startCloudRenewal(env = browserEnv()) {
   // After a read: stop, wait, or let the caller renew now. The page renews only a session it
   // also saw on its previous read: a different one was just issued, by another tab's renewal
   // or an Open. A refused renewal is never posted again for the same session; a different
-  // session, or one with more than RENEW_AHEAD_S left, lifts the refusal.
+  // session, or one with more than RENEW_AHEAD_S left, lifts the refusal and restarts the
+  // backoff. The old cookie's 401 can come before a renewal's new cookie does (an answer this
+  // page stopped waiting for, or another tab's): inside the renewal window, until the session
+  // last seen ends, read again.
   function settle(session) {
-    if (!session || session.expires_in <= 0) { stop(); return false }
+    if (!session) {
+      const left = endAt === null ? 0 : remaining(endAt, endMono)
+      if (left > 0 && left < RENEW_AHEAD_S * 1000) { retry(); return false }
+      stop(); return false
+    }
+    if (session.expires_in <= 0) { stop(); return false }
+    const mono = env.mono?.()
+    endAt = env.now() + session.expires_in * 1000
+    endMono = Number.isFinite(mono) ? mono + session.expires_in * 1000 : null
     const seen = session.id === undefined || session.id === lastId
     lastId = session.id
     if (!seen || session.expires_in > RENEW_AHEAD_S) {
       refused = false
+      retries = 0
       schedule(nextDelay(session.expires_in) * 1000)
       return false
     }
@@ -145,11 +186,26 @@ export function startCloudRenewal(env = browserEnv()) {
       }
       if (stopped || !settle(session)) return
 
-      const response = await bounded(env.fetch('/_gate/cloud/renew', {
+      const pending = env.fetch('/_gate/cloud/renew', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ version: 2, renew: true, workspace: session.workspace }),
-      }))
+      })
+      let response
+      try {
+        response = await bounded(pending)
+      } catch (error) {
+        // The browser still stores a late answer's cookie. A late success on a page that has
+        // stopped meanwhile is reconciled with a fresh read (a running step finishes first).
+        if (!disposed) {
+          pending.then(late => {
+            if (disposed || late?.status !== 200) return
+            if (running) { reconcile = true; return }
+            if (stopped) revive()
+          }, () => {})
+        }
+        throw error
+      }
       if (stopped) return
       if (response.status === 429 || response.status >= 500) { retry(); return }
       if (response.status === 200) retries = 0
@@ -159,7 +215,13 @@ export function startCloudRenewal(env = browserEnv()) {
       if (settle(current)) schedule(nextDelay(current.expires_in) * 1000)
     })).catch(() => {
       if (!stopped) retry()
-    }).finally(() => { running = undefined })
+    }).finally(() => {
+      running = undefined
+      if (reconcile) {
+        reconcile = false
+        if (stopped && !disposed) revive()
+      }
+    })
     return running
   }
 
@@ -181,8 +243,12 @@ export function startCloudRenewal(env = browserEnv()) {
     if (document.visibilityState === 'visible') wake()
   }
 
-  document?.addEventListener('visibilitychange', visible)
-  for (const event of wakeEvents) window?.addEventListener(event, wake)
+  function listen() {
+    document?.addEventListener('visibilitychange', visible)
+    for (const event of wakeEvents) window?.addEventListener(event, wake)
+  }
+
+  listen()
   step()
-  return stop
+  return dispose
 }

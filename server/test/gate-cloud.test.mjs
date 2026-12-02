@@ -356,6 +356,35 @@ for (const multiuser of [false, true]) {
   })
 }
 
+for (const multiuser of [false, true]) {
+  test(`multiuser ${multiuser ? 'on' : 'off'}: an open finished with a cookie rotated and then renewed ends the renewed session`, async t => {
+    const f = await fixture(t, { multiuser })
+    const first = await f.open(f.issue({ sub: 'person-1' }))
+    assert.equal(first.status, 303)
+    const before = jarOf(first)
+    f.state.now += 210_000
+    const rail = await railOpen(f.port, f.issue({ sub: 'person-2' }))
+    assert.equal(rail.status, 200)
+    // A plain rotation of person 1's session completes, then the Cloud renewal of the same session commits.
+    const rotated = await request(f.port, { method: 'POST', path: '/_gate/session/renew', headers: { cookie: before, origin: ORIGIN } })
+    assert.equal(rotated.status, 200)
+    const renewed = await f.renew(RENEWAL, [cookieOf(rotated), bindingOf(before)].filter(Boolean).join('; '))
+    assert.equal(renewed.status, 200)
+    const successor = cookieOf(renewed)
+    const live = await mux(t, f.port, successor)
+    // Person 2's finish was sent before the browser stored either answer: it carries the cookie from before the rotation.
+    const landed = await request(f.port, finish(finishBody(rail), { cookie: before }))
+    assert.equal(landed.status, 303)
+    await waitFor(live.closed)
+    assert.equal((await request(f.port, { headers: { cookie: successor } })).status, 401)
+    const page = await request(f.port, { headers: { cookie: cookieOf(landed) } })
+    assert.equal(page.status, 200)
+    assert.equal(JSON.parse(page.body).principal.subject, 'person-2')
+    assert.equal(f.sessions.families.length, 1)
+    assert.equal(landed.headers['clear-site-data'], multiuser ? '"cache", "storage"' : undefined)
+  })
+}
+
 test('an open finished with a pre-renewal cookie also ends that session\'s later renewals', async t => {
   const f = await fixture(t)
   const before = cookieOf(await f.open(f.issue()))
@@ -432,6 +461,35 @@ test('multiuser on: an open finished after another person\'s binding-only open r
   assert.equal(page.status, 200)
   assert.equal(JSON.parse(page.body).principal.subject, 'person-1')
   assert.equal(bindingOf(jarOf(landed)), binding)                    // the same browser id, now on the new session
+})
+
+test('multiuser on: a finish from a browser the gate cannot identify ends its renewed session and takes no other browser\'s binding', async t => {
+  const f = await fixture(t, { multiuser: true })
+  const first = await f.open(f.issue({ sub: 'person-1' }))
+  assert.equal(first.status, 303)
+  const before = jarOf(first)
+  const binding = bindingOf(before)
+  f.state.now += 210_000
+  const rail = await railOpen(f.port, f.issue({ sub: 'person-1' }))
+  assert.equal(rail.status, 200)
+  const renewed = await f.renew(RENEWAL, before)
+  assert.equal(renewed.status, 200)
+  const successor = cookieOf(renewed)
+  // Person 2 finishes an open carrying only the binding: the binding moves to B0, A1 stays live (G8).
+  const other = await f.open(f.issue({ sub: 'person-2' }), binding)
+  assert.equal(other.status, 303)
+  const live = await mux(t, f.port, cookieOf(other))
+  // A finish carrying person 1's pre-renewal cookie and no browser binding.
+  const landed = await request(f.port, finish(finishBody(rail), { cookie: cookieOf(first) }))
+  assert.equal(landed.status, 303)
+  assert.equal(landed.headers['clear-site-data'], '"cache", "storage"')
+  const fresh = bindingOf(jarOf(landed))
+  assert.ok(fresh)
+  assert.notEqual(fresh, binding)
+  assert.equal((await request(f.port, { headers: { cookie: successor } })).status, 401)
+  assert.equal(live.closed(), false)
+  // Person 2's binding still names person 2's session, so its renewal works.
+  assert.equal((await f.renew(RENEWAL, jarOf(other))).status, 200)
 })
 
 test('/_gate/sessions tells a Cloud page its workspace and time left', async t => {

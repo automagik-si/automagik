@@ -120,6 +120,21 @@ test('a transient first read retries until the gate answers', async t => {
   }
 })
 
+test('a first answer whose body breaks off retries; a body that is not JSON ends discovery', async t => {
+  const broken = { status: 200, ok: true, headers: new Headers({ 'content-type': 'application/json' }),
+    json: () => Promise.reject(new TypeError('terminated')) }
+  const f = fake(t, [broken, session(300)])
+  const malformed = fake(t, [new Response('{"cloud":', { headers: { 'content-type': 'application/json' } })])
+  await turns()
+  assert.deepEqual(f.delays(), [5_000])
+  assert.equal(f.window.listeners.size, 3)
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS])
+  assert.deepEqual(f.delays(), [210_000])
+  assert.deepEqual(malformed.delays(), [])
+  assert.equal(malformed.window.listeners.size, 0)
+})
+
 test('a non-Cloud answer after a failed first read ends discovery', async t => {
   const f = fake(t, [new Error('offline'), json({ sessions: [] })])
   await setImmediate()
@@ -264,16 +279,139 @@ test('a stalled renewal gives up the lock at the deadline and is retried', async
   assert.deepEqual(stalled.delays(), [210_000])
 })
 
-test('429, 503 and a rejected fetch back off until a later 401 ends the session', async t => {
+test('a renewal answered after the deadline is read again instead of ending on the old cookie', async t => {
+  const deadlines = []
+  const deadline = (fn, ms) => {
+    const entry = { fn, ms, cancelled: false }
+    deadlines.push(entry)
+    return () => { entry.cancelled = true }
+  }
+  const post = Promise.withResolvers()
+  const f = fake(t, [read(300, 'a'), read(90, 'a'), post.promise, json({}, 401), read(300, 'b'), new Error('offline')], { deadline })
+  await turns()
+  assert.deepEqual(f.delays(), [210_000])
+  const pending = f.fire()
+  await turns()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW])
+  f.advance(REQUEST_TIMEOUT_MS)
+  deadlines.findLast(entry => !entry.cancelled).fn()
+  await pending
+  assert.deepEqual(f.delays(), [5_000])
+  // The old cookie's 401: the renewed cookie has not arrived yet.
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.delays(), [10_000])
+  assert.equal(f.window.listeners.size, 3)
+  post.resolve(json({}))
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS, SESSIONS])
+  assert.deepEqual(f.delays(), [210_000])
+  // Recovered: the next failure backs off from 5 seconds again.
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS, SESSIONS, SESSIONS])
+  assert.deepEqual(f.delays(), [5_000])
+})
+
+test('a 401 inside the renewal window is read again until the session last seen ends', async t => {
+  const waited = fake(t, [read(300, 'a'), json({}, 401), read(300, 'b')])
+  const ended = fake(t, [read(300, 'a'), json({}, 401), json({}, 401)])
+  const due = fake(t, [read(300, 'a'), json({}, 401)])
+  await turns()
+  for (const tab of [waited, ended]) {
+    tab.advance(15_000)            // the timer ran late: the tab waited for another tab's lock
+    await tab.fire()
+    assert.deepEqual(tab.delays(), [5_000])
+    assert.equal(tab.window.listeners.size, 3)
+  }
+  await waited.fire()
+  assert.deepEqual(waited.routes(), [SESSIONS, SESSIONS, SESSIONS])
+  assert.deepEqual(waited.delays(), [210_000])
+  ended.advance(70_000)
+  await ended.fire()               // the session last seen has ended: stop
+  assert.deepEqual(ended.delays(), [])
+  assert.equal(ended.window.listeners.size, 0)
+  await due.fire()                 // a 401 at a normal check, nothing in flight: stop at once
+  assert.deepEqual(due.delays(), [])
+  assert.equal(due.window.listeners.size, 0)
+})
+
+test('a renewal answered after the session last seen ended starts the stopped page again', async t => {
+  const deadlines = []
+  const deadline = (fn, ms) => {
+    const entry = { fn, ms, cancelled: false }
+    deadlines.push(entry)
+    return () => { entry.cancelled = true }
+  }
+  const post = Promise.withResolvers()
+  const f = fake(t, [read(30, 'a'), read(15, 'a'), post.promise, json({}, 401), read(300, 'b')], { deadline })
+  await turns()
+  assert.deepEqual(f.delays(), [15_000])
+  const pending = f.fire()
+  await turns()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW])
+  f.advance(REQUEST_TIMEOUT_MS)
+  deadlines.findLast(entry => !entry.cancelled).fn()
+  await pending
+  assert.deepEqual(f.delays(), [5_000])
+  // The old cookie's 401 after the session last seen has ended: the page stops.
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.delays(), [])
+  assert.equal(f.document.listeners.size, 0)
+  assert.equal(f.window.listeners.size, 0)
+  // The renewal's success arrives: one fresh read, no second post, timer and listeners back.
+  post.resolve(json({}))
+  await turns()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS, SESSIONS])
+  assert.deepEqual(f.delays(), [210_000])
+  assert.equal(f.document.listeners.size, 1)
+  assert.equal(f.window.listeners.size, 3)
+})
+
+test('a disposed page ignores a renewal answered after it stopped or while it waited', async t => {
+  const deadlines = []
+  const deadline = (fn, ms) => {
+    const entry = { fn, ms, cancelled: false }
+    deadlines.push(entry)
+    return () => { entry.cancelled = true }
+  }
+  const late = Promise.withResolvers()
+  const stopped = fake(t, [read(30, 'a'), read(15, 'a'), late.promise, json({}, 401), read(300, 'b')], { deadline })
+  const waiting = Promise.withResolvers()
+  const inFlight = fake(t, [session(60), waiting.promise, session(300)])
+  await turns()
+  const pending = stopped.fire()
+  await turns()
+  stopped.advance(REQUEST_TIMEOUT_MS)
+  deadlines.findLast(entry => !entry.cancelled).fn()
+  await pending
+  await stopped.fire()
+  assert.deepEqual(stopped.delays(), [])
+  assert.deepEqual(inFlight.routes(), [SESSIONS, RENEW])
+  stopped.dispose()
+  inFlight.dispose()
+  late.resolve(json({}))
+  waiting.resolve(json({}))
+  await turns()
+  assert.deepEqual(stopped.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(inFlight.routes(), [SESSIONS, RENEW])
+  for (const f of [stopped, inFlight]) {
+    assert.deepEqual(f.delays(), [])
+    assert.equal(f.document.listeners.size, 0)
+    assert.equal(f.window.listeners.size, 0)
+  }
+})
+
+test('429, 503 and a rejected fetch back off; a 401 stops once the session last seen has ended', async t => {
   assert.deepEqual(RETRY_S, [5, 10, 20, 30])
   const f = fake(t, [session(60), json({}, 429), session(60), json({}, 503), session(60), new Error('offline'),
-    session(60), json({}, 429), session(60), json({}, 503), json({}, 401)])
+    session(60), json({}, 429), session(60), json({}, 503), json({}, 401), json({}, 401)])
   await setImmediate()
-  for (const delay of [5_000, 10_000, 20_000, 30_000, 30_000]) {
+  for (const delay of [5_000, 10_000, 20_000, 30_000, 30_000, 30_000]) {
     assert.deepEqual(f.delays(), [delay])
     await f.fire()
   }
-  assert.deepEqual(f.routes(), [SESSIONS, RENEW, SESSIONS, RENEW, SESSIONS, RENEW, SESSIONS, RENEW, SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.routes(), [SESSIONS, RENEW, SESSIONS, RENEW, SESSIONS, RENEW, SESSIONS, RENEW, SESSIONS, RENEW, SESSIONS, SESSIONS])
   assert.deepEqual(f.delays(), [])
 })
 

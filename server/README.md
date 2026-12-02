@@ -1092,11 +1092,16 @@ safeguards of (f) hold. The gate admits a token only when its roles include `own
 **The session.** The gate sets its usual `__Host-automagik-session` cookie on its own origin.
 The session ends when the token does, and never more than 5 minutes after the open or the last
 renewal. Cloud sessions are kept in memory only; a gate restart ends them. To keep working, the
-person renews (below) or opens the workspace from the rail again; a new open replaces the
-browser's previous session, including one renewed from that browser's cookie a moment before the
-open finished. For each renewed cookie the gate keeps a record of the session that replaced it
-until the old session's end plus one minute (at most 4096 records), so the browser never keeps the
-earlier session; in that race it may be left with no live session, and the person opens again.
+person renews (below) or opens the workspace from the rail again; a new open replaces the browser's
+previous session, including one renewed from that browser's cookie a moment before the open
+finished, also when that session's cookie was rotated just before the renewal. For each renewal the
+gate keeps a record of the session that replaced it, keyed by the hash of the cookie it was renewed
+with and of up to four cookies the same session held before through the plain rotation, until the
+old session's end plus one minute. While that record is kept the browser never keeps the earlier
+session; in that race it may be left with no live session, and the person opens again. The gate
+keeps at most 4096 such cookie records: if more renewal cookie records than that accumulate within
+one session's life, the oldest records are dropped, and a finish carrying a cookie whose record was
+dropped ends only the session that cookie still authenticates.
 The session list and "sign out everywhere" cover only the signed-in person's own sessions.
 
 **Renewal (contracts v2).** The welcome plugin's client posts `application/json` to `POST /_gate/cloud/renew` on
@@ -1127,9 +1132,13 @@ session another tab has just renewed, or a new open, waits for its normal schedu
 90 seconds remain, or half its time left when 180 seconds or less remain). A gate request with
 no answer after 15 seconds counts as a network error, and an unloaded page stops waiting at once,
 so a stalled tab does not hold up the others. A check falls due by the earlier of the wall clock
-and the page's monotonic clock, so neither sleep nor a clock set back delays it. A network error,
-a `429` or a `5xx` is retried after 5, 10, 20 and then every 30 seconds; any other refusal stops it
-unless another tab has already renewed the session. Each successful renewal closes the old
+and the page's monotonic clock, so neither sleep nor a clock set back delays it. A network error
+(including an answer whose body breaks off), a `429` or a `5xx` is retried after 5, 10, 20 and then
+every 30 seconds; any other refusal stops it unless another tab has already renewed the session. A
+`401` on the session read while the session last seen has under 90 seconds left and has not ended is
+retried the same way, because a renewal's new cookie can still be on its way; at that session's end
+the page stops. If the page's own renewal is answered with success after that, the page reads the
+session list again and carries on. Each successful renewal closes the old
 session's live connections: DSH's own connection reconnects with the new cookie, and with multiuser
 on an open Bot terminal pane waits for its Reconnect button.
 

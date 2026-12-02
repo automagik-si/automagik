@@ -18,6 +18,7 @@ const MAX_PENDING_OPENS = 128
 const OPEN_FINISH_MS = 60_000
 const MAX_RENEW_BODY = 4096
 const MAX_RENEW_HISTORY = 4096
+const RENEWED_ROTATIONS = 4 // earlier cookies of a renewed session (plain rotation) a finish may still carry
 const MAX_REVOCATION_BODY = 4096
 const MAX_EARLY_UPGRADE_BYTES = 1_048_576 + 1024 * 14 // One max-size mux message, with frame headers.
 // Match the adapter's socket limits while the gate is still holding the handshake.
@@ -161,10 +162,11 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
   const renewals = new Map()
   const consumed = new Set()
   // A Cloud renewal revokes the cookie it was proved with in the same tick it answers, so a
-  // finish the browser sent before it stored that answer still carries the old cookie. Per
-  // renewed cookie (keyed by the store's hash, never the value): the session that replaced it,
-  // the person, and until when the browser can still send that cookie. Only the finish reads it,
-  // and only to end sessions; it never admits a request.
+  // finish the browser sent before it stored that answer still carries the old cookie, or one the
+  // session held before a plain rotation. Per renewal, keyed by the store's hash of each of those
+  // cookies (never a value): the session that replaced it, the person, and until when the browser
+  // can still send such a cookie. Only the finish reads it, and only to end sessions; it never
+  // admits a request.
   const renewedCookies = new Map()
   const sweepRenewedCookies = () => {
     const now = sessions.now()
@@ -178,7 +180,7 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
     const key = cookieDigest(value)
     const entry = renewedCookies.get(key)
     if (!entry) return []
-    renewedCookies.delete(key)
+    for (const used of entry.keys) renewedCookies.delete(used)
     const chain = [], seen = new Set()
     for (let session = entry.session; session && !seen.has(session); session = successors.get(session)?.session) {
       seen.add(session)
@@ -259,7 +261,9 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
     const renewed = previous ? [] : renewedChain(presented)
     // In multiuser the browser binding names the browser's current family; it stays first, so
     // an Open finished in between (binding moved to its session) is still retired and purged.
-    const browserFamily = previous ?? (multiuser ? boundFamily(req.headers.cookie) : undefined) ?? renewed.at(-1)
+    // The renewal record only ends its own chain: it never names the browser, so a finish with
+    // neither a live cookie nor a live binding is purged and gets a fresh binding.
+    const browserFamily = previous ?? (multiuser ? boundFamily(req.headers.cookie) : undefined)
     const purge = !browserFamily || !sessions.active(browserFamily) ||
       !samePerson(browserFamily.principal, opened.principal) ||
       renewed.some(family => !samePerson(family.principal, opened.principal))
@@ -409,9 +413,11 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       })
       if (successors.size > MAX_RENEW_HISTORY) successors.delete(successors.keys().next().value)
       sweepRenewedCookies()
-      renewedCookies.set(current, { session, person: family.principal,
-        until: (family.expires ?? sessions.now()) + OPEN_FINISH_MS })
-      if (renewedCookies.size > MAX_RENEW_HISTORY) renewedCookies.delete(renewedCookies.keys().next().value)
+      const keys = [...family.used.slice(-RENEWED_ROTATIONS), current]
+      const entry = { keys, session, person: family.principal,
+        until: (family.expires ?? sessions.now()) + OPEN_FINISH_MS }
+      for (const key of keys) renewedCookies.set(key, entry)
+      while (renewedCookies.size > MAX_RENEW_HISTORY) renewedCookies.delete(renewedCookies.keys().next().value)
       res.setHeader('set-cookie', cloudCookies(issued, binding))
       answer(res, 200, {})
     } catch (error) {
