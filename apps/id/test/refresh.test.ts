@@ -249,6 +249,48 @@ describe('refresh tokens', () => {
     await jsonOK(await refresh(cloudTokens.refresh_token, cloud.client_id, { authorization: cloudBasic }));
   });
 
+  test('P0 stock refresh commits its rotation marker before a failed successor write', async () => {
+    await signup();
+    const first = await signIn();
+    const other = await signIn();
+    const db = await runtime.getD1Database('DB');
+    await db.prepare(`CREATE TRIGGER p0_successor_failure BEFORE INSERT ON oauthRefreshToken
+      BEGIN SELECT RAISE(ABORT, 'fixture storage unavailable'); END`).run();
+    expect((await refresh(first.refresh_token)).status).toBe(500);
+    expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken').first('n')).toBe(2);
+    expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken WHERE rotatedAt IS NOT NULL').first('n')).toBe(1);
+    await db.prepare('DROP TRIGGER p0_successor_failure').run();
+    await expectInvalid(await refresh(first.refresh_token));
+    await expectInvalid(await refresh(other.refresh_token));
+  });
+
+  test('P0 stock concurrent refresh records successor and sibling admission after duplicate redemption', async () => {
+    await signup();
+    const first = await signIn();
+    const other = await signIn();
+    const same = await Promise.all([refresh(first.refresh_token), refresh(first.refresh_token)]);
+    expect(same.map(response => response.status).sort()).toEqual([200, 400]);
+    await expectInvalid(same.find(response => response.status === 400)!);
+    const winner = await jsonOK(same.find(response => response.status === 200)!);
+    const db = await runtime.getD1Database('DB');
+    const state = (await db.prepare('SELECT count(*) AS total, count(rotatedAt) AS spent FROM oauthRefreshToken')
+      .first<{ total: number; spent: number }>())!;
+    const successor = await refresh(winner.refresh_token);
+    const sibling = await refresh(other.refresh_token);
+    for (const answer of [successor, sibling]) {
+      if (answer.status === 200) expect((await jsonOK(answer)).refresh_token).toBeTruthy();
+      else await expectInvalid(answer);
+    }
+    // D1 scheduling can send the loser through the CAS or the broad replay path.
+    expect([
+      [3, 1, 200, 200], // CAS loser never invalidated the family
+      [0, 0, 400, 400], // broad cleanup ran after issuance
+      [1, 0, 200, 400], // broad cleanup preceded the winner's insert
+    ]).toContainEqual([state.total, state.spent, successor.status, sibling.status]);
+    console.info('P0 stock concurrent refresh', { total: state.total, spent: state.spent,
+      successor: successor.status, sibling: sibling.status });
+  });
+
   test('an expired refresh token fails', async () => {
     await signup();
     const tokens = await signIn();

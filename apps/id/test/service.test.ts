@@ -736,6 +736,30 @@ describe('Worker + D1 identity', () => {
     expect((await exchange(expired)).status).toBe(400);
   });
 
+  test('P0 authorization code permits one concurrent exchange', async () => {
+    await signup();
+    const once = await code();
+    const answers = await Promise.all([exchange(once), exchange(once)]);
+    expect(answers.map(answer => answer.status).sort()).toEqual([200, 400]);
+    const denied = await answers.find(answer => answer.status === 400)!.json() as { error: string };
+    expect(denied.error).toBe('invalid_grant');
+  });
+
+  test('P0 passkey sign-in challenge permits one concurrent verification', async () => {
+    const { authenticator } = await signup();
+    cookie = '';
+    const options = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+    const assertion = authenticator.authenticate(options, origin);
+    // Both requests carry the exact cookie that issued the challenge.
+    const signInCookie = cookie;
+    const answers = await Promise.all([1, 2].map(() => request('/api/auth/passkey/verify-authentication',
+      { response: assertion }, { cookie: signInCookie })));
+    expect(answers.map(answer => answer.status).sort()[0]).toBe(200);
+    expect(answers.filter(answer => answer.status === 200)).toHaveLength(1);
+    const db = await runtime.getD1Database('DB');
+    expect(await db.prepare('SELECT count(*) AS n FROM session').first('n')).toBe(2);
+  });
+
   test('passkey wrong origin and challenge replay fail', async () => {
     const authenticator = new SoftwareAuthenticator();
     const options = await jsonOK(await request('/api/auth/passkey/generate-register-options', undefined,
@@ -749,7 +773,8 @@ describe('Worker + D1 identity', () => {
 
   test('unsupported sign-in, sign-up, recovery, social and public registration routes are absent', async () => {
     for (const path of ['/sign-up/email', '/sign-in/email', '/sign-in/social', '/request-password-reset',
-      '/oauth2/register', '/oauth2/create-client', '/sign-in/phone-number']) {
+      '/oauth2/register', '/oauth2/create-client', '/sign-in/phone-number',
+      '/organization/create', '/organization/accept-invitation', '/device/code', '/oauth2/introspect']) {
       expect((await request(`/api/auth${path}`, {})).status).toBe(404);
     }
     expect((await request('/api/auth/oauth2/register', {
@@ -833,6 +858,42 @@ describe('Worker + D1 identity', () => {
       .toBe(401);
   });
 
+  test.each([true, false])('P0 prompt=login max_age=0 requires a fresh passkey with skipConsent=%s',
+    async skip => {
+      const { authenticator, userId } = await signup();
+      const db = await runtime.getD1Database('DB');
+      if (!skip) {
+        await db.prepare('UPDATE oauthClient SET skipConsent = 0 WHERE clientId = ?').bind('automagik-desktop').run();
+        const consent = await authorizationResult();
+        expect(consent.url.pathname).toBe('/consent');
+        await jsonOK(await request('/api/auth/oauth2/consent', {
+          accept: true, oauth_query: consent.url.search.slice(1),
+        }));
+        expect(await db.prepare('SELECT count(*) AS n FROM oauthConsent').first('n')).toBe(1);
+      }
+      expect((await authorizationResult()).url.searchParams.get('code')).toBeTruthy();
+      const started = Math.floor(Date.now() / 1000);
+      await db.prepare('UPDATE session SET createdAt = ?').bind((started - 60) * 1000).run();
+      const nonce = crypto.randomUUID();
+      const login = await authorizationResult({ prompt: 'login', max_age: '0', nonce });
+      expect(login.url.pathname).toBe('/sign-in');
+      expect(login.url.searchParams.has('code')).toBe(false);
+      const oauth_query = login.url.search.slice(1);
+      const options = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+      const after = await jsonOK(await request('/api/auth/passkey/verify-authentication', {
+        response: authenticator.authenticate(options, origin), oauth_query,
+      }));
+      const callback = new URL(after.url);
+      expect(callback.origin).toBe('http://127.0.0.1:53001');
+      const issued = await jsonOK(await exchange(callback.searchParams.get('code')!));
+      const metadata = await jsonOK(await request('/.well-known/openid-configuration'));
+      const jwks = createLocalJWKSet(await jsonOK(await request(new URL(metadata.jwks_uri).pathname)));
+      const id = await jwtVerify(issued.id_token, jwks, { issuer: metadata.issuer, audience: 'automagik-desktop' });
+      expect(id.payload).toMatchObject({ sub: userId, nonce, auth_time: expect.any(Number) });
+      expect(id.payload.auth_time).toBeGreaterThanOrEqual(started);
+      expect(id.payload['https://id.automagik.si/sign_in_method']).toBeUndefined();
+    });
+
   test('D1 challenges and sessions work in a separate runtime', async () => {
     const authenticator = new SoftwareAuthenticator();
     const options = await jsonOK(await request('/api/auth/passkey/generate-register-options', undefined,
@@ -896,9 +957,11 @@ describe('Worker + D1 identity', () => {
     const peer = await instance();
     const limited = await request('/api/auth/get-session', undefined, { mf: peer, ip: '192.0.2.201' });
     expect(limited.status).toBe(429);
+    const independent = await request('/api/auth/get-session', undefined, { mf: peer, ip: '192.0.2.202' });
+    expect(independent.status).toBe(200);
     const db = await peer.getD1Database('DB');
-    expect((await db.prepare('SELECT count(*) AS n FROM rateLimit').first<{ n: number }>())!.n)
-      .toBeGreaterThan(0);
+    const counts = await db.prepare('SELECT count FROM rateLimit ORDER BY count').all<{ count: number }>();
+    expect(counts.results.map(row => row.count)).toEqual([1, 60]);
   });
 });
 
@@ -1375,6 +1438,31 @@ describe('invite gate', () => {
     expect(await count('passkey')).toBe(1);
   });
 
+  test('P0 session write failure leaves committed passkey admission recoverable by sign-in', async () => {
+    const ticket = await tickets.mint();
+    const ceremony = await begin(ticket);
+    const auth = new SoftwareAuthenticator();
+    const options = await jsonOK(ceremony.response);
+    const db = await runtime.getD1Database('DB');
+    await db.prepare(`CREATE TRIGGER p0_fail_session BEFORE INSERT ON session
+      BEGIN SELECT RAISE(ABORT, 'fixture storage unavailable'); END`).run();
+    const failed = await request('/api/auth/passkey/verify-registration', {
+      response: auth.register(options, origin), createSession: true,
+    }, { cookie: ceremony.jar });
+    expect(failed.status).toBe(500);
+    expect(await db.prepare('SELECT state FROM admission_ticket').first('state')).toBe('used');
+    expect(await count('passkey')).toBe(1);
+    expect(await count('session')).toBe(0);
+    await db.prepare('DROP TRIGGER p0_fail_session').run();
+    await refusedWith((await begin(ticket)).response, 'INVITATION_USED');
+    cookie = '';
+    const login = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+    await jsonOK(await request('/api/auth/passkey/verify-authentication', { response: auth.authenticate(login, origin) }));
+    expect(await count('user')).toBe(1);
+    expect(await count('passkey')).toBe(1);
+    expect(await count('session')).toBe(1);
+  });
+
   test('one ticket starts at most ten ceremonies', async () => {
     const ticket = await tickets.mint();
     for (let i = 0; i < 10; i++) await jsonOK((await begin(ticket)).response);
@@ -1507,6 +1595,46 @@ describe('invite gate', () => {
     expect((await deliver(mf, retry.code)).status).toBe(200);
     expect((await jsonOK(await request('/api/auth/whatsapp/status', undefined, { mf }))).status).toBe('verified');
     for (const table of ['user', 'admission_ticket', 'session']) expect(await count(table, mf)).toBe(1);
+  });
+
+  test('P0 inbound batch fault rolls back deduplication, both rate buckets and verification', async () => {
+    const mf = await instance(true);
+    const first = await startWhatsApp(mf);
+    const db = await mf.getD1Database('DB');
+    await db.prepare(`CREATE TRIGGER p0_fail_inbound BEFORE UPDATE OF state ON whatsapp_challenge
+      BEGIN SELECT RAISE(ABORT, 'fixture storage unavailable'); END`).run();
+    const failed = await deliver(mf, first.code, { eventId: 'p0-event', externalId: 'p0-external' });
+    expect(failed.status).toBe(500);
+    expect(await count('whatsapp_event', mf)).toBe(0);
+    expect(await count('whatsapp_rate', mf)).toBe(0);
+    expect(await db.prepare('SELECT state FROM whatsapp_challenge').first('state')).toBe('pending');
+    await db.prepare('DROP TRIGGER p0_fail_inbound').run();
+    const retried = await deliver(mf, first.code, { eventId: 'p0-event', externalId: 'p0-external' });
+    expect(retried.status).toBe(200);
+    expect(await count('whatsapp_event', mf)).toBe(1);
+    expect(await count('whatsapp_rate', mf)).toBe(2);
+    expect(await db.prepare('SELECT state FROM whatsapp_challenge').first('state')).toBe('verified');
+    expect((await deliver(mf, first.code, { eventId: 'p0-event', externalId: 'p0-external' })).status).toBe(204);
+  });
+
+  test('P0 phone session fault leaves one admitted account and a fresh phone proof restores sign-in', async () => {
+    const mf = await instance(true);
+    const first = await startWhatsApp(mf);
+    expect((await deliver(mf, first.code)).status).toBe(200);
+    const db = await mf.getD1Database('DB');
+    await db.prepare(`CREATE TRIGGER p0_phone_session BEFORE INSERT ON session
+      BEGIN SELECT RAISE(ABORT, 'fixture storage unavailable'); END`).run();
+    expect((await request('/api/auth/whatsapp/status', undefined, { mf })).status).toBe(500);
+    expect(await count('user', mf)).toBe(1);
+    expect(await count('admission_ticket', mf)).toBe(1);
+    expect(await count('session', mf)).toBe(0);
+    expect(await db.prepare('SELECT state FROM whatsapp_challenge').first('state')).toBe('used');
+    await db.prepare('DROP TRIGGER p0_phone_session').run();
+    const retry = await startWhatsApp(mf, undefined, null);
+    expect((await deliver(mf, retry.code)).status).toBe(200);
+    expect((await jsonOK(await request('/api/auth/whatsapp/status', undefined, { mf }))).status).toBe('verified');
+    expect(await count('user', mf)).toBe(1);
+    expect(await count('session', mf)).toBe(1);
   });
 
   test('WhatsApp: one ticket creates one phone account, and a used or bad ticket is refused at start', async () => {
