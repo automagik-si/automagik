@@ -1424,6 +1424,29 @@ test("#387: fresh install and repair change only unambiguous workspace-status bl
   }
 });
 
+test("#387: same-version repair preserves edits to the layout added by the pack", (t) => {
+  const s = scratch(t);
+  const dir = join(s.appHome, "layouts");
+  const layout = join(dir, "automagik.json");
+  s.publish(DEFAULT_VERSION);
+  assert.equal(existsSync(dir), false);
+  const installed = s.run("--yes");
+  assert.equal(installed.code, 0, installed.err);
+  assert.match(s.mark(), /^layout=added$/m);
+
+  const edited = JSON.parse(readFileSync(layout, "utf8"));
+  edited.children.find(({ id }) => id === "sidebar").size.px += 20;
+  const expected = `${JSON.stringify(edited, null, 4)}\n`;
+  writeFileSync(layout, expected.replace('"mod": "am-status"', '"mod": "workspace-status"'));
+
+  const repaired = s.run("--yes");
+  assert.equal(repaired.code, 0, repaired.err);
+  assert.match(repaired.out, /Checking the installed Automagik Herdr 9\.9\.0/);
+  assert.match(s.mark(), /^layout=added$/m);
+  assert.equal(readFileSync(layout, "utf8"), expected, "only the status block changed");
+  assert.match(repaired.out, new RegExp(`${SWAPPED.source}\\S*/layouts/automagik\\.json`));
+});
+
 test("no herdr-app, or no status from it: the command is printed and nothing else is tried", (t) => {
   const s = scratch(t);
   s.publish("9.9.0");
