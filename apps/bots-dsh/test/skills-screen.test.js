@@ -9,12 +9,13 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deep
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { build } from 'esbuild'
 import { apply } from '../index.js'
+import { DESCRIPTION_FAILED } from '../src/host/skill-description.js'
 import { SKILL_CHECK_FINGERPRINT, SKILL_CHECK_HISTORY, SKILL_CHECK_VERSION } from '../src/host/skill-check-version.js'
 import { install as installLibrary } from '../src/host/skill-library.js'
 import { skillHash } from '../src/host/skill-library-rules.js'
 import { fakeLocale } from '../../locale-pt-br-dsh/test/fake-locale.js'
 import { member, serviceStub } from './caller-fixture.js'
-import { assembledReview, stubSkillReviewer } from './fixtures/skill-review-model.js'
+import { assembledReview, FIXTURE_DESCRIPTION, isDescriptionRequest, stubSkillReviewer } from './fixtures/skill-review-model.js'
 import { directLink, publicResolver, response, skillMd } from './fixtures/skill-link-fixtures.js'
 import { browser } from './viewer-fixture.js'
 
@@ -129,18 +130,36 @@ test('the Skills screen submits text and the original file bytes', async t => {
   const form = walk(render(), entry => typeof entry.type === 'function' && entry.type.name === 'SkillForm')[0]
   const renderForm = f.mount(form.type, form.props)
   const fields = () => walk(renderForm(), entry => typeof entry.type === 'function' && entry.type.name === 'Field')
-  for (const [label, value] of [['Name', 'fixture'], ['One-line description', 'Fixture description'], ['Skill instructions', 'Fixture body']]) {
+  assert.deepEqual(Array.from(fields(), field => field.props.label), ['Name', 'Skill instructions'])
+  const segmented = () => walk(renderForm(), node => node.type?.name === 'Segmented')[0]
+  assert.equal(segmented().props.value, 'text')
+  for (const label of ['From text', 'From file', 'From link']) {
+    const button = match(segmented(), label)
+    assert.equal(button.type, 'button')
+    assert.equal(button.props.className, undefined)
+  }
+  assert.equal(match(segmented(), 'From folder'), undefined)
+  assert.ok(match(renderForm(), 'From folder'))
+  match(renderForm(), 'From link').props.onClick()
+  assert.equal(segmented().props.value, 'link')
+  assert.equal(match(segmented(), 'From link').props['aria-pressed'], true)
+  match(renderForm(), 'From text').props.onClick()
+  for (const [label, value] of [['Name', 'fixture'], ['Skill instructions', 'Fixture body']]) {
     fields().find(field => field.props.label === label).props.onChange(value)
   }
   const submit = () => renderForm().props.onSubmit({ preventDefault() {} })
   await submit()
   assert.equal(inputs[0].content, 'Fixture body')
+  assert.equal(Object.hasOwn(inputs[0], 'description'), false)
   const file = new Uint8Array([0x80, 0x0a])
   await walk(renderForm(), entry => entry.props?.type === 'file')[0].props.onChange({
     target: { files: [{ name: 'fixture.md', size: file.length, arrayBuffer: async () => file.buffer }] },
   })
   await submit()
+  assert.equal(segmented().props.value, 'file')
+  assert.equal(match(segmented(), 'From file').props['aria-pressed'], true)
   assert.equal(inputs[1].source, 'file')
+  assert.equal(Object.hasOwn(inputs[1], 'description'), false)
   assert.equal(inputs[1].fileName, 'fixture.md')
   assert.deepEqual(Buffer.from(inputs[1].fileBytes, 'base64'), Buffer.from(file))
 })
@@ -253,9 +272,10 @@ test('owner Edit reconfirms a held checker warning from the saved file', { timeo
 
   const name = 'notes', description = 'Write a mint note.', content = 'Explain sudo. MINT-PRIVATE-BODY.'
   const fileName = 'imported-notes.markdown'
-  const frontmatter = `\uFEFF---\r\nname: ${name}\r\ndescription: '${description}'\r\n---\r\n${content}\r\n`
-  const fileBytes = Buffer.from(frontmatter).toString('base64')
-  const original = { name, description, source: 'file', fileName, fileBytes }
+  const uploaded = `\uFEFF---\r\nname: ${name}\r\ndescription: 'An old file description.'\r\n---\r\n${content}\r\n`
+  const frontmatter = `\uFEFF---\nname: ${name}\ndescription: "${description}"\n---\n${content}\n`
+  const fileBytes = Buffer.from(uploaded).toString('base64')
+  const original = { name, source: 'file', fileName, fileBytes }
   const commands = new Map()
   const requests = []
   class Model extends LlmAdapter {
@@ -300,7 +320,7 @@ test('owner Edit reconfirms a held checker warning from the saved file', { timeo
   })
   apply(root, { home, github: false, memory: false, browser: false, diagnosticsFile: false, updateCheck: false })
   const rt = root.get('omniTeam')
-  stubSkillReviewer(rt)
+  stubSkillReviewer(rt, { [name]: description })
   const post = async (endpoint, payload, viewer, role = 'owner') => {
     const principal = Buffer.from(JSON.stringify({ ...member.person, roles: [role] })).toString('base64url')
     const response = await routes.get('/api/omni-ui').fetch(new Request('http://fixture.invalid/api/omni-ui', {
@@ -755,7 +775,11 @@ function linkedPanel(t) {
     sameTeam: generation => generation === 1, teamCurrent: () => true, botOf: () => undefined }
   let fetches = 0, reviews = 0, content = 'LINK-BODY-1', waitForOpen
   stubSkillReviewer(rt)
-  rt.assembleLlm = async () => { reviews++; return assembledReview() }
+  rt.assembleLlm = async request => {
+    if (isDescriptionRequest(request)) return assembledReview(FIXTURE_DESCRIPTION)
+    reviews++
+    return assembledReview()
+  }
   installLibrary(rt, { linkTransport: {
     resolve: publicResolver,
     async open(url) {
@@ -899,4 +923,66 @@ test('2160 fallback review names the model in the library row and confirmation r
   await renderForm().props.onSubmit({ preventDefault() {} })
   assert.match(text(renderForm()), /Reviewed by Fixture Model \(fallback\)/)
   assert.match(text(renderForm()), /Fixture warning/)
+})
+
+test('a description refusal appears as a localized alert', async t => {
+  const f = fixture(t)
+  const refused = { refused: true, message: DESCRIPTION_FAILED }
+  const owner = f.mount(f.SkillsScreen, {
+    actions: { skillLibrary: async () => group(), saveSkill: async () => refused },
+    rosterSource: { subscribe() {}, getSnapshot: () => ({}) },
+  })()
+  const screen = f.mount(owner.type, owner.props)
+  await flush()
+  match(screen(), 'New skill').props.onClick()
+  const form = walk(screen(), node => node.type?.name === 'SkillForm')[0]
+  const render = f.mount(form.type, form.props)
+  await render().props.onSubmit({ preventDefault() {} })
+  const alert = () => walk(render(), node => node.type === 'p' && node.props.role === 'alert')[0]
+  assert.equal(alert().props.className, 'bt-danger bt-set-hint')
+  assert.equal(text(alert()), DESCRIPTION_FAILED)
+  const locale = fakeLocale()
+  locale.addLanguage({ id: 'pt-BR', label: 'Português (Brasil)', fallback: 'en' })
+  locale.register('omni-ui', 'pt-BR', JSON.parse(readFileSync(
+    new URL('../../locale-pt-br-dsh/src/client/locales/pt-BR/omni-ui.json', import.meta.url), 'utf8')))
+  locale.setLocale('pt-BR')
+  t.after(f.installLocale(locale))
+  assert.equal(text(alert()), 'Não salvo: o modelo não conseguiu escrever uma descrição válida de uma linha para esta skill. Confira se a skill diz claramente o que faz e tente de novo.')
+})
+
+test('a deleted skill drops immediately and an older library response cannot bring it back', async t => {
+  const f = fixture(t)
+  const alpha = { name: 'alpha' }, beta = { name: 'beta' }
+  const original = { skills: [alpha, beta], active: { a: [beta] } }
+  const older = Promise.withResolvers()
+  const latest = Promise.withResolvers()
+  let reads = 0
+  const deleted = []
+  const owner = f.mount(f.SkillsScreen, {
+    actions: {
+      skillLibrary: () => [Promise.resolve(original), older.promise, latest.promise][reads++],
+      deleteSkill: async name => deleted.push(name),
+    },
+    rosterSource: { subscribe() {}, getSnapshot: () => ({}) },
+  })()
+  const screen = f.mount(owner.type, owner.props)
+  const rows = () => walk(screen(), node => node.props.className === 'bt-connector-name').map(text)
+  screen()
+  await flush()
+  assert.deepEqual(rows(), ['alpha', 'beta'])
+  match(screen(), 'New skill').props.onClick()
+  const form = walk(screen(), node => node.type?.name === 'SkillForm')[0]
+  const refreshing = form.props.saved()
+  walk(screen(), node => node.type === 'button' && text(node) === 'Delete')[1].props.onClick()
+  match(screen(), 'Click again to delete.').props.onClick()
+  await flush()
+  assert.deepEqual(deleted, ['beta'])
+  assert.deepEqual(rows(), ['alpha'])
+  older.resolve(original)
+  await refreshing
+  assert.deepEqual(rows(), ['alpha'])
+  latest.resolve({ skills: [alpha], active: { a: [] } })
+  await flush()
+  assert.equal(reads, 3)
+  assert.deepEqual(rows(), ['alpha'])
 })

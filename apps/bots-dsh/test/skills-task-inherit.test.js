@@ -23,7 +23,7 @@ import { offeredTools } from '../../acp-dsh/src/host/backchannel.js'
 import { redactorFor } from '../../acp-dsh/src/host/redact.js'
 import { replayBlocks } from '../../acp-dsh/src/host/switch.js'
 import * as bots from '../index.js'
-import { CLEAN_REVIEW } from './fixtures/skill-review-model.js'
+import { CLEAN_REVIEW, fixtureDescription, isDescriptionRequest } from './fixtures/skill-review-model.js'
 
 const botA = 'b-aaaaaaaaaa'
 const botB = 'b-bbbbbbbbbb'
@@ -84,7 +84,10 @@ async function fixture(t, { program = false, depth, respond, reopen, roster = {}
     }
 
     async *stream({ sessionId, messages, tools, system, signal }) {
-      if (tools.length === 0 && system?.startsWith('Review the supplied skill')) {
+      if (isDescriptionRequest({ system })) {
+        const lines = Object.fromEntries([marker, manual, late, inactive].map(row => [row.name, row.description]))
+        yield { type: 'text-delta', index: 0, text: fixtureDescription({ messages }, lines) }
+      } else if (tools.length === 0 && system?.startsWith('Review the supplied skill')) {
         reviews++
         yield { type: 'text-delta', index: 0, text: CLEAN_REVIEW }
       } else {

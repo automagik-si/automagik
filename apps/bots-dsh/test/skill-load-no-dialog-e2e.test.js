@@ -13,7 +13,7 @@ import { Session } from '@deepseek-ai/dsh-session'
 import { Backchannel } from '../../acp-dsh/src/host/backchannel.js'
 import { apply } from '../index.js'
 import { isTrustedToolRegistration, registerTrustedTool } from '../src/host/tool-registrations.js'
-import { CLEAN_REVIEW } from './fixtures/skill-review-model.js'
+import { CLEAN_REVIEW, isDescriptionRequest } from './fixtures/skill-review-model.js'
 
 const botId = 'b-aaaaaaaaaa'
 const sessionId = 'fixture-skill-chat'
@@ -64,8 +64,9 @@ async function fixture(t, { assigned = true, selfOpened = false, allow = false, 
     }
     async *stream({ tools, system }) {
       assert.equal(tools.length, 0)
-      assert.ok(system?.startsWith('Review the supplied skill'))
-      yield { type: 'text-delta', index: 0, text: CLEAN_REVIEW }
+      const describing = isDescriptionRequest({ system })
+      assert.ok(describing || system?.startsWith('Review the supplied skill'))
+      yield { type: 'text-delta', index: 0, text: describing ? skill.description : CLEAN_REVIEW }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }

@@ -12,7 +12,7 @@ import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { apply, createRuntime } from '../index.js'
 import { install } from '../src/host/skill-library.js'
 import { NEVER_FIELDS } from '../src/shared/registry.js'
-import { assembledReview, CLEAN_REVIEW, stubSkillReviewer } from './fixtures/skill-review-model.js'
+import { assembledReview, CLEAN_REVIEW, fixtureDescription, isDescriptionRequest, stubSkillReviewer } from './fixtures/skill-review-model.js'
 import { fakeContext } from './fake-ctx.js'
 
 const actor = { role: 'owner', id: 'fixture-owner' }
@@ -55,7 +55,7 @@ function fixture(t, { home = scratch(t), platform, writer = true, ids = ['a', 'b
   for (const name of ['Saved', 'LockGained', 'Adopted']) {
     rt['on' + name] = fn => { listeners.set(name, fn); return () => listeners.delete(name) }
   }
-  stubSkillReviewer(rt)
+  stubSkillReviewer(rt, { [notes.name]: notes.description, [memo.name]: memo.description })
   install(rt, { platform })
   const dir = join(home, 'skills', '.bots')
   const target = join(dir, 'a.json')
@@ -149,7 +149,7 @@ test('#2084 case 3 startup excludes changed, unreviewed and model-blocked record
   delete data.skills.unreviewed.review
   delete data.skills.unreviewed.reviewSeal
   const hash = data.skills.blocked.hash
-  delete data.reviews[hash]
+  delete data.reviews[data.skills.blocked.review.reviewedHash]
   write(f.library, data)
   f.rt.assembleLlm = async () => assembledReview(blocked)
   assert.equal((await f.save({ ...notes, name: 'blocked', edit: true })).refused, true)
@@ -329,7 +329,7 @@ for (const kind of ['directory sync', 'temp cleanup']) {
     const data = read(f.library)
     const { hash, review, reviewSeal } = data.skills.memo
     assert.ok(data.reviews[hash])
-    delete data.reviews[hash]
+    delete data.reviews[review.reviewedHash]
     write(f.library, data)
     assert.equal(f.rt.skillLibrary.active('a')[0].hash, hash, 'per-record review remains valid')
     await settle(f.rt)
@@ -850,9 +850,14 @@ test('#2084 joined fake e2e publishes, holds, revokes, restores and removes via 
       assert.equal(provider, 'fixture-native')
       assert.equal(model, 'fixture-model')
       assert.deepEqual(tools, [])
-      assert.match(system, /^Review the supplied skill/)
-      reviews.push(/^skill (.+)$/m.exec(messages[0].content[0].text)[1])
-      yield { type: 'text-delta', index: 0, text: CLEAN_REVIEW }
+      const describing = isDescriptionRequest({ system })
+      if (!describing) {
+        assert.match(system, /^Review the supplied skill/)
+        reviews.push(/^skill (.+)$/m.exec(messages[0].content[0].text)[1])
+      }
+      const text = describing ? fixtureDescription({ messages }, { [notes.name]: notes.description, [memo.name]: memo.description })
+        : CLEAN_REVIEW
+      yield { type: 'text-delta', index: 0, text }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }

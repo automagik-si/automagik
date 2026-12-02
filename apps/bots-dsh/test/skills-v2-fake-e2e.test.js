@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { CLEAN_REVIEW } from './fixtures/skill-review-model.js'
+import { CLEAN_REVIEW, fixtureDescription, isDescriptionRequest } from './fixtures/skill-review-model.js'
 import { apply } from '../index.js'
 
 const botId = 'b-aaaaaaaaaa'
@@ -61,6 +61,12 @@ test('Skills v2 owner and Bot flow from checked creation to removal', { timeout:
     }
 
     async *stream({ provider, model, sessionId, messages, tools, system }) {
+      if (isDescriptionRequest({ system })) {
+        const line = fixtureDescription({ messages }, { [skill.name]: skill.description, [inactive.name]: inactive.description })
+        yield { type: 'text-delta', index: 0, text: line }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
       if (tools.length === 0 && system?.startsWith('Review the supplied skill')) {
         yield { type: 'text-delta', index: 0, text: CLEAN_REVIEW }
         yield { type: 'finish', reason: { kind: 'stop' } }

@@ -16,6 +16,8 @@ import { SKILL_CHECK_HISTORY } from '../src/host/skill-check-version.js'
 import { skillHash, textSkillMd } from '../src/host/skill-library-rules.js'
 import { fakeContext } from './fake-ctx.js'
 import { browser, bundle, load, manualTimeouts, react, reply, refusal, tick, viewerReply } from './viewer-fixture.js'
+import { PENDING_DESCRIPTION } from '../src/host/skill-description.js'
+import { assembledReview, isDescriptionRequest } from './fixtures/skill-review-model.js'
 
 const actor = { id: 'fixture-owner', role: 'owner' }
 const form = { name: 'sample-notes', description: 'A sample note.', content: 'Write a sample note.' }
@@ -44,7 +46,8 @@ function fixture(t, { dir = home(t), llm, stream } = {}) {
     home: dir, ctx, botOf: id => id === 'b' ? { id } : undefined, readOnly: () => undefined,
     teamCurrent: () => true, teamGeneration: () => generation, sameTeam: value => value === generation,
     skillReviewModel: async () => 'fixture-provider/fixture-model',
-    assembleLlm: (request, options) => assembleLlmStream(ctx, request, options),
+    assembleLlm: async (request, options) => isDescriptionRequest(request)
+      ? assembledReview(form.description) : assembleLlmStream(ctx, request, options),
   }
   const restart = () => skills.install(rt)
   restart()
@@ -100,7 +103,7 @@ test('exception 1 requires a provider finish reason through actual pi-ai compati
   assert.equal(requests, 2)
   assert.equal(result.refused, true, 'an inferred compatibility stop must not sign a review')
   assert.equal(read(f.path).skills['missing-finish'], undefined)
-  assert.equal(Object.keys(read(f.path).reviews).length, 1)
+  assert.equal(Object.keys(read(f.path).reviews).length, 2)
   const ordinary = await assembleLlmStream({ llm }, { provider: transportModel.provider, model: transportModel.id,
     messages: [{ role: 'user', content: [{ type: 'text', text: 'A fixture request.' }] }], tools: [] })
   assert.equal(ordinary.observedFinish?.kind, 'stop')
@@ -137,7 +140,7 @@ for (const mode of ['aborted', 'timeout', 'sibling', 'error']) {
       if (mode === 'timeout' || mode === 'sibling') await release.promise
       else yield { type: 'finish', reason: mode === 'aborted' ? { kind: 'aborted' } : { kind: 'error', failure: { code: 'FIXTURE', message: 'Fixture interruption' } } }
     } })
-    const entries = [{ path: 'SKILL.md', bytes: textSkillMd(form) }]
+    const entries = [{ path: 'SKILL.md', bytes: textSkillMd({ ...form, description: PENDING_DESCRIPTION }) }]
     if (mode === 'sibling') entries.push({ path: 'notes.txt', bytes: Buffer.from('A local note.') })
     const hash = skillHash(entries)
     const run = () => mode === 'sibling'
@@ -211,7 +214,7 @@ for (const warn of [false, true]) {
   test(`exception 3 recovers ${warn ? 'the warning and exact form' : 'one committed Edit'} after a same-viewer remount`, async t => {
     const f = fixture(t, { async *stream(_request, count) { yield* [delta(warn && count > 1 ? report('other') : clean), stop] } })
     await f.save()
-    const input = { ...form, edit: true, content: 'A second sample note.' }
+    const input = { name: form.name, edit: true, content: 'A second sample note.' }
     const code = await bundle(`
       export { startViewer } from './src/client/viewer.js'
       export { call } from './src/client/api.js'
@@ -411,7 +414,7 @@ test('final exception 1 preserves a native failure behind a normalized stop', as
   const state = read(f.path)
   assert.deepEqual({ refused: !!refused.refused, skill: state.skills[input.name], seals: Object.keys(state.reviews).length,
     finish: direct.finish.kind, observed: direct.observedFinish?.kind, requests },
-  { refused: true, skill: undefined, seals: 1, finish: 'error', observed: 'error', requests: 3 })
+  { refused: true, skill: undefined, seals: 2, finish: 'error', observed: 'error', requests: 3 })
 })
 
 for (const mode of ['aborted', 'sibling', 'cut report']) {
@@ -439,7 +442,7 @@ for (const mode of ['aborted', 'sibling', 'cut report']) {
       if (mode === 'sibling') await release.promise
       else yield mode === 'aborted' ? { type: 'finish', reason: { kind: 'aborted' } } : stop
     } })
-    const entries = [{ path: 'SKILL.md', bytes: textSkillMd(form) }]
+    const entries = [{ path: 'SKILL.md', bytes: textSkillMd({ ...form, description: PENDING_DESCRIPTION }) }]
     if (mode === 'sibling') entries.push({ path: 'notes.txt', bytes: Buffer.from('A local note.') })
     const hash = skillHash(entries)
     const run = () => mode === 'sibling'
@@ -478,7 +481,7 @@ async function assertCancelledReviewBlocked(t, ...chunks) {
     sent.resolve()
     await release.promise
   } })
-  const entries = [{ path: 'SKILL.md', bytes: textSkillMd(form) }, { path: 'notes.txt', bytes: Buffer.from('A local note.') }]
+  const entries = [{ path: 'SKILL.md', bytes: textSkillMd({ ...form, description: PENDING_DESCRIPTION }) }, { path: 'notes.txt', bytes: Buffer.from('A local note.') }]
   const hash = skillHash(entries)
   const run = () => f.rt.skillLibrary.reviewSkill({ name: form.name, entries,
     check: { hash, injection: [], verdict: 'pass', findings: [], counts: {} },

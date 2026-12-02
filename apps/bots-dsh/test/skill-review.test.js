@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import * as library from '../src/host/skill-library.js'
+import { PENDING_DESCRIPTION } from '../src/host/skill-description.js'
 import { checkSkill } from '../src/host/skill-check.js'
 import { SKILL_CHECK_HISTORY } from '../src/host/skill-check-version.js'
 import { fileEntries, LIMITS, manifestOf, skillHash, textSkillMd } from '../src/host/skill-library-rules.js'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
-import { assembledReview, CLEAN_REVIEW } from './fixtures/skill-review-model.js'
+import { assembledReview, CLEAN_REVIEW, isDescriptionRequest } from './fixtures/skill-review-model.js'
 
 const reviewer = await import('../src/host/skill-review.js').catch(error => {
   if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.url?.endsWith('/src/host/skill-review.js')) throw error
@@ -21,7 +22,7 @@ const owner = { id: 'fixture-owner', role: 'owner' }
 const form = { name: 'notes', description: 'Write a short note.', content: 'Use the fixture template.' }
 const entry = (path, text) => ({ path, bytes: Buffer.from(text) })
 const entriesFor = (name, extras = []) => [
-  { path: 'SKILL.md', bytes: textSkillMd({ ...form, name }) }, ...extras,
+  { path: 'SKILL.md', bytes: textSkillMd({ ...form, name, description: PENDING_DESCRIPTION }) }, ...extras,
 ]
 const finding = (changes = {}) => ({ file: 'SKILL.md', line: 1, area: 'other', severity: 'low',
   reason: 'Synthetic reviewer observation.', ...changes })
@@ -46,8 +47,9 @@ function fixture(t, { home = fs.mkdtempSync(join(tmpdir(), 'skill-review-')), ho
     assembleLlm: async (options, context) => {
       // This fake transport captures the provider's JSON string encoding.
       const request = JSON.parse(JSON.stringify(options))
-      calls.push({ options, request })
       context.dispatch.check()
+      if (isDescriptionRequest(options)) return assembledReview(form.description)
+      calls.push({ options, request })
       return assemble(options, calls.length)
     },
   }
@@ -286,7 +288,7 @@ const pathOf = frame => /^SKR\w+ chunk [^\n]* path=([^\n]+)$/m.exec(frame)?.[1]
 
 async function backgroundReview(t, name, content) {
   const input = { ...form, name, content }
-  const entries = [{ path: 'SKILL.md', bytes: textSkillMd(input) }]
+  const entries = [{ path: 'SKILL.md', bytes: textSkillMd({ ...input, description: PENDING_DESCRIPTION }) }]
   const check = checkSkill(entries)
   assert.equal(check.verdict, 'pass')
   assert.equal(check.truncated, false)

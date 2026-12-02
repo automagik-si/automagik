@@ -778,7 +778,7 @@ test('Skills row 10: assignments follow failed deletion, rollback and re-adoptio
   t.after(stop)
   await call('state', {})
   const rt = ctx.provided.get('omniTeam')
-  stubSkillReviewer(rt)
+  stubSkillReviewer(rt, { notes: 'Take notes.' })
   const saveSkill = await call('skill-library-save', { name: 'notes', description: 'Take notes.', content: 'Write a note.' })
   assert.equal(saveSkill.ok, true)
   const attach = async id => {

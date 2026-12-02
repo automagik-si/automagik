@@ -8,6 +8,7 @@ import { hasOnlyHostPublicationLinks, publishHostFile, replaceFile, syncDirector
 import { checkSkill, parseSkillMd, SKILL_CHECK_FINGERPRINT } from './skill-check.js'
 import { SKILL_CHECK_HISTORY } from './skill-check-version.js'
 import { fileEntries, LIMITS, skillHash, skillName, textSkillMd } from './skill-library-rules.js'
+import { DESCRIPTION_FAILED, PENDING_DESCRIPTION, withDescription, writeSkillDescription } from './skill-description.js'
 import { runSkillReview } from './skill-review.js'
 import { ARCHIVE_BASE64_MAX, ARCHIVE_INPUT_MAX, readSkillArchive, skillArchiveKind } from './skill-archive.js'
 import { readSkillFolder } from './skill-folder.js'
@@ -20,7 +21,6 @@ export const isSkillEndpoint = endpoint => SKILL_READS.has(endpoint) || SKILL_WR
 export const SKILL_PERSON_ONLY = "Only the person adds or removes a Bot's skills, on the Skills screen and in Details."
 const FILE_FORMAT = 'Choose a .md, .markdown or .txt file in UTF-8.'
 const TOO_LARGE = 'The skill is over 64 KiB. Shorten it.'
-const DESCRIPTION = 'Write a one-line description of up to 200 characters.'
 const CHANGED = 'Its stored files are missing or changed; save the skill again.'
 const CONFIRM = 'Review the warnings, then save again to confirm.'
 const NO_MODEL = 'Not saved: every skill needs a model review, and no background model is available. Choose one in Settings, Background model, then try again.'
@@ -41,7 +41,6 @@ const ARCHIVE_LARGE = 'The skill archive is over 6 MiB.'
 const FOLDER_OWNER = 'Only the owner of this computer can read a folder on it. Upload a .zip or .tar.gz instead.'
 const NOT_LINK = 'Only a skill made from a link can check for updates.'
 const LINK_EDIT = 'A skill made from a link changes only through Check for update.'
-const LINK_DESCRIPTION = 'The linked SKILL.md needs a one-line description of up to 200 characters.'
 const LINK_BUSY = 'Another link is being fetched. Wait for it to finish.'
 const CHECK_CHANGED = 'The skill changed while it was checked. Check for update again.'
 const APPLY_CHANGED = 'The skill changed since the check. Check for update again.'
@@ -99,8 +98,25 @@ function checkOf(name, bytes, parsed, entries = [{ path: SKILL_MD, bytes }]) {
   if (bytes.equals(delivered)) return raw
   return mergeSkillChecks(raw, scan(delivered))
 }
+const describedEntries = (entries, line) => entries.map(entry =>
+  entry.path === SKILL_MD ? { ...entry, bytes: withDescription(entry.bytes, line) } : entry)
+const pendingEntries = entries => describedEntries(entries, PENDING_DESCRIPTION)
+const pendingHash = document => document
+  ? skillHash(pendingEntries(document.entries ?? [{ path: SKILL_MD, bytes: document.bytes }])) : null
+const checkView = check => JSON.stringify([check.verdict, check.truncated, check.injection, checkFindings(check),
+  check.uses, check.counts])
+
+function describedDocument(name, document, line, tree) {
+  const entries = describedEntries(document.entries, line)
+  if (tree) return treeDocument(name, entries)
+  const { bytes } = entries[0]
+  const parsed = parseSkillMd(bytes)
+  return { bytes, parsed, check: checkOf(name, bytes, parsed), entries,
+    frontmatter: document.frontmatter === undefined ? undefined : fromUtf8(bytes) }
+}
+
 const validDescription = value => typeof value === 'string' && value.trim() !== '' &&
-  value.length <= 200 && !/[\r\n\u0085\u2028\u2029]/u.test(value)
+  [...value].length <= 200 && !/[\r\n\u0085\u2028\u2029]/u.test(value)
 const wellFormed = value => typeof value === 'string' && Buffer.from(value).toString('utf8') === value
 const fromUtf8 = bytes => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
 const sourceFile = name => typeof name === 'string' && name.length <= 255 && basename(name) === name &&
@@ -210,7 +226,6 @@ const activeAssignments = (data, skills, id) =>
 function documentOf(name, body) {
   if (![undefined, 'text', 'file'].includes(body.source)) throw reject(FILE_FORMAT)
   if (body.source === 'file' && body.fileBytes === undefined && body.edit !== true) throw reject(FILE_FORMAT)
-  if (!validDescription(body.description)) throw reject(DESCRIPTION)
   let content = body.content
   if (body.source === 'file' && body.fileBytes !== undefined) {
     if (!sourceFile(body.fileName) || typeof body.fileBytes !== 'string') throw reject(FILE_FORMAT)
@@ -219,11 +234,14 @@ function documentOf(name, body) {
     if (raw.length > LIMITS.skillMd) throw reject(TOO_LARGE)
     if (raw.toString('base64') !== body.fileBytes) throw reject(FILE_FORMAT)
     try { content = fromUtf8(raw) } catch { throw reject(FILE_FORMAT) }
-    if (/^\ufeff?---\r?(?:\n|$)/.test(content)) return { bytes: raw, frontmatter: content }
+    if (/^\ufeff?---\r?(?:\n|$)/.test(content)) {
+      const bytes = withDescription(raw, PENDING_DESCRIPTION)
+      return { bytes, frontmatter: fromUtf8(bytes) }
+    }
   }
   if (typeof content === 'string' && Buffer.byteLength(content) > LIMITS.skillMd) throw reject(TOO_LARGE)
   if (!wellFormed(content)) throw reject(FILE_FORMAT)
-  return { bytes: textSkillMd({ name, description: body.description, content }) }
+  return { bytes: textSkillMd({ name, description: PENDING_DESCRIPTION, content }) }
 }
 
 function checkFailure(check) {
@@ -714,6 +732,12 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       review?.via === 'fallback' ? `${reason}:fallback:${review.fallbackFrom}` : reason)
   }
 
+  function descriptionRefusal(view, decision, why, name, identity, generation, findings = decision.findings) {
+    authorizedGeneration(generation)
+    audit('skill-library-save', { name }, identity, 'refused', 'description-failed:' + why)
+    return { ...view, ...saveView({ ...decision, decision: 'refuse', message: DESCRIPTION_FAILED }, findings) }
+  }
+
   const reviewDone = review => review?.via === 'fallback' ? `review-done:fallback:${review.fallbackFrom}` : 'review-done'
 
   async function write(data, generation, before, durable = false) {
@@ -773,6 +797,28 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
     return { ...out, decision: 'confirm', receipt: reviewReceipt(check, reviewDigest, findingsDigest, identity, generation) }
   }
 
+  function finalDecision(document0, decision0, line, { name, tree, identity, generation, data, key }) {
+    const document = describedDocument(name, document0, line, tree)
+    if (checkView(document.check) !== checkView(document0.check) || document.parsed.description !== line) {
+      return { failed: 'check' }
+    }
+    // The model reviewed the placeholder form. Seal the resulting decision
+    // for the stored bytes only after the generated line passes the same check.
+    const review = { ...decision0.review, hash: document.check.hash, reviewedHash: document0.check.hash }
+    const decision = decisionOf(document.check, review, blockFor(data, document.check.hash, key), identity, generation)
+    return { document, decision }
+  }
+
+  function rememberReview(data, review, seal) {
+    const { hash } = review
+    const reviews = { ...data.reviews, [hash]: { review, seal } }
+    const retained = new Set(Object.values(data.skills).map(record => record?.hash))
+    const recent = Object.keys(reviews).filter(other => !retained.has(other) && other !== hash)
+      .sort((a, b) => (reviews[b]?.review?.at ?? 0) - (reviews[a]?.review?.at ?? 0))
+    for (const other of recent.slice(retained.has(hash) ? 50 : 49)) delete reviews[other]
+    return { ...data, reviews }
+  }
+
   async function reviewSkill({ name, entries, check, caller }) {
     const { identity, generation } = caller
     const ensureCurrent = () => authorizedGeneration(generation)
@@ -799,24 +845,30 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
         const block = findings => serial(async () => {
           ensureCurrent()
           const { data, stamp } = snapshot(true)
-          const previous = blockFor(data, check.hash, signingKey) ?? []
-          const all = uniqueModelFindings([...previous, ...findings])
-          if (previous.length === all.length) return
-          const seal = mac(signingKey, 'injection-v1', check.hash, hashJson(all))
-          await write({ ...data, reviewBlocks: { ...data.reviewBlocks, [check.hash]: { findings: all, seal } } },
-            generation, stamp, true)
+          const record = own(data.skills, name)
+          const hashes = new Set([check.hash])
+          // Preserve the durable block for the stored revision when it differs
+          // from the reviewed bytes only by the description.
+          if (record?.hash !== check.hash && pendingHash(verifiedDocument(name, record)) === check.hash) {
+            hashes.add(record.hash)
+          }
+          const reviewBlocks = { ...data.reviewBlocks }
+          let changed = false
+          for (const hash of hashes) {
+            const previous = blockFor(data, hash, signingKey) ?? []
+            const all = uniqueModelFindings([...previous, ...findings])
+            if (previous.length === all.length) continue
+            reviewBlocks[hash] = { findings: all, seal: mac(signingKey, 'injection-v1', hash, hashJson(all)) }
+            changed = true
+          }
+          if (changed) await write({ ...data, reviewBlocks }, generation, stamp, true)
         })
         const result = await runSkillReview(rt, { name, entries: ownedEntries, hash: check.hash }, { check: ensureCurrent, block })
         if (result.status === 'done') {
           await serial(async () => {
             ensureCurrent()
             const { data, stamp } = snapshot(true)
-            const reviews = { ...data.reviews, [check.hash]: { review: result, seal: attestation(signingKey, result) } }
-            const retained = new Set(Object.values(data.skills).map(record => record?.hash))
-            const recent = Object.keys(reviews).filter(hash => !retained.has(hash) && hash !== check.hash)
-              .sort((a, b) => (reviews[b]?.review?.at ?? 0) - (reviews[a]?.review?.at ?? 0))
-            for (const hash of recent.slice(retained.has(check.hash) ? 50 : 49)) delete reviews[hash]
-            await write({ ...data, reviews }, generation, stamp)
+            await write(rememberReview(data, result, attestation(signingKey, result)), generation, stamp)
           })
         }
         return result
@@ -840,7 +892,7 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       if (!document?.valid || document.check.hash !== body.reviewHash) throw reject(CHANGED, 'bot/refused')
       const record = checkedRecord(name, previous, data, hostKey())
       if (!record.reviewHash && (previous.source.kind === 'link' || !record.held)) throw reject(CHANGED, 'bot/refused')
-      return { ...document, previous, source: previous.source, frontmatter: previous.frontmatter }
+      return { ...document, previous, source: previous.source, frontmatter: previous.frontmatter, stored: true }
     }
     if (treeSource(previous?.source?.kind)) throw reject(REPLACE_REQUIRED, 'bot/refused')
     if (previous?.source?.kind === 'link') throw reject(LINK_EDIT, 'bot/refused')
@@ -848,13 +900,13 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
     if (bytes.length > LIMITS.skillMd) throw reject(TOO_LARGE)
     const parsed = parseSkillMd(bytes)
     const check = checkOf(name, bytes, parsed)
-    if (check.verdict !== 'block' && !validDescription(parsed.description)) throw reject(DESCRIPTION)
     let source = previous?.source ?? { kind: 'text' }
     if (body.source === 'file' && (body.fileBytes !== undefined || previous?.source.kind !== 'file')) {
       if (!sourceFile(body.fileName)) throw reject(FILE_FORMAT)
       source = { kind: 'file', fileName: body.fileName }
     }
-    return { bytes, entries: [{ path: SKILL_MD, bytes }], parsed, check, previous, source, frontmatter }
+    const keep = previous && pendingHash(verifiedDocument(name, previous)) === check.hash ? previous.description : undefined
+    return { bytes, entries: [{ path: SKILL_MD, bytes }], parsed, check, previous, source, frontmatter, keep }
   }
 
   function saveView(decision, findings = decision.findings) {
@@ -891,7 +943,9 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       record.acceptedReview = decision.reviewDigest
       record.acceptanceSeal = acceptance(key, record, check.fingerprint, decision.reviewDigest, decision.findingsDigest)
     }
-    await write({ ...data, skills: { ...data.skills, [name]: record } }, generation, stamp)
+    const next = { ...data, skills: { ...data.skills, [name]: record } }
+    await write(decision.review?.status === 'done' && !cachedReview(data, check.hash, key)
+      ? rememberReview(next, decision.review, record.reviewSeal) : next, generation, stamp)
     bumpEpoch(name)
     return { saved: true }
   }
@@ -924,20 +978,19 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
   }
 
   function linkDocument(entries, expected) {
-    const { name, description } = parseSkillMd(entries.find(entry => entry.path === SKILL_MD).bytes)
+    const { name } = parseSkillMd(entries.find(entry => entry.path === SKILL_MD).bytes)
     if (!skillName(name)) throw reject('Use lowercase letters, digits and single hyphens, up to 32 characters, starting with a letter.')
     if (reservedCommandOf(name)) throw reject(`The name ${name} is reserved for the /${name} command. Choose another name.`)
     if (expected !== undefined && name !== expected) {
       throw reject(`The linked SKILL.md now names the skill ${name}. Create it as a new skill from the link.`)
     }
-    if (!validDescription(description)) throw reject(LINK_DESCRIPTION)
-    return treeDocument(name, entries)
+    return treeDocument(name, pendingEntries(entries))
   }
 
   function linkView(document, source, skipped) {
     const { parsed, entries, check } = document
     const manifest = treeManifest(entries, check)
-    return { name: parsed.name, description: parsed.description, source, hash: check.hash,
+    return { name: parsed.name, source, hash: check.hash,
       check: { verdict: check.verdict }, files: manifest.tree, ...manifest, skipped }
   }
 
@@ -968,7 +1021,7 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       if (own(snapshot().data.skills, name)) throw reject(`A skill named ${name} already exists. Edit it, or choose another name.`)
     }
     ensureAbsent()
-    const decision = await reviewSkill({ name, entries, check, caller })
+    const decision = await reviewSkill({ name, entries: document.entries, check, caller })
     ensureAbsent()
     if (epoch(name) !== nameEpoch) throw reject(REPLACE_CHANGED, 'bot/refused')
     const view = { preview: true, ...linkView(document, source, skipped), keyNames: check.uses.secrets }
@@ -992,7 +1045,7 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       endpoints: { new: endpoints.new.map(endpoint), gone: endpoints.gone.map(endpoint) },
       scriptChanges: changes(old?.check.uses.scripts ?? [], check.uses.scripts, script => JSON.stringify([script.path, script.interpreter])),
       keyNames: changes(old?.check.uses.secrets ?? [], check.uses.secrets),
-      diff: { ...(old ? { files: compareFiles(diffEntries(old.entries), diffEntries(entries)) } : { held: true }),
+      diff: { ...(old ? { files: compareFiles(diffEntries(pendingEntries(old.entries)), diffEntries(entries)) } : { held: true }),
         findings: findingDelta(priorFindings, treeReportFindings(check, decision)) } }
   }
 
@@ -1004,7 +1057,7 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
     const base = { record: JSON.stringify(previous), epoch: epoch(name) }
     const old = verifiedDocument(name, previous)
     job.target = name
-    job.base = old?.check.hash ?? null
+    job.base = pendingHash(old)
     const ensureBase = () => {
       authorizedGeneration(caller.generation)
       const current = snapshot(true)
@@ -1022,7 +1075,7 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       return { upToDate: true, checkedAt: source.fetchedAt, revision: source.revision,
         ...(held ? { held } : {}), ...(reviewHash ? { reviewHash } : {}) }
     }
-    const decision = await reviewSkill({ name, entries, check: document.check, caller })
+    const decision = await reviewSkill({ name, entries: document.entries, check: document.check, caller })
     const latest = ensureBase()
     const view = updateView(latest, old, previous, document, decision, source, skipped)
     return linkResult(document, decision, view, caller, source, base)
@@ -1041,14 +1094,13 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       const parsedName = parseSkillMd(entries.find(entry => entry.path === SKILL_MD).bytes).name
       const edit = body.edit === true
       const name = edit ? body.name : parsedName
-      const document = treeDocument(name, entries)
-      const { check, parsed } = document
-      const manifest = treeManifest(entries, check)
-      const view = { preview: true, name, description: parsed.description, files: manifest.tree, ...manifest, skipped }
+      const pending = pendingEntries(entries)
+      const { check } = treeDocument(name, pending)
+      const manifest = treeManifest(pending, check)
+      const view = { preview: true, name, files: manifest.tree, ...manifest, skipped }
       if (skillName(name) && reservedCommandOf(name)) {
         throw reject(`The name ${name} is reserved for the /${name} command. Choose another name.`)
       }
-      if (check.verdict !== 'block' && !validDescription(parsed.description)) throw reject(DESCRIPTION)
       const { data, skills } = snapshot(true)
       const previous = own(data.skills, name)
       if (edit && !previous) throw reject('Unknown skill', 'bot/not-found')
@@ -1057,24 +1109,22 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       const verified = edit ? skills.get(name) : undefined
       const baseline = edit ? replacementBaseline(previous, verified) : undefined
       const earlier = verified && !verified.held ? storedDocument(name, previous, treeChecks) : undefined
-      const decision = await reviewSkill({ name, entries, check, caller })
+      const decision = await reviewSkill({ name, entries: pending, check, caller })
       const { identity, generation } = caller
       const findings = treeReportFindings(check, decision)
       if (earlier || edit) {
         view.diff = {
-          ...(earlier ? { files: compareFiles(diffEntries(earlier.entries), diffEntries(entries)) } : { held: true }),
+          ...(earlier ? { files: compareFiles(diffEntries(pendingEntries(earlier.entries)), diffEntries(pending)) } : { held: true }),
           findings: findingDelta(earlier ? treeReportFindings(earlier.check, verified) : [], findings),
         }
       }
       if (decision.decision === 'block' || decision.decision === 'refuse') {
-        if (decision.decision === 'block' && (!parsed.ok || !parsed.name || !parsed.description)) {
-          decision.message = 'SKILL.md needs a name and a one-line description in its frontmatter.'
-        }
         auditReviewRefusal(name, identity, generation, decision)
         return { ...view, ...saveView(decision, findings) }
       }
       const token = randomBytes(16).toString('hex')
-      previews.set(token, { identity, generation: JSON.stringify(generation), name, edit, baseline, source, entries,
+      const keep = edit && pendingHash(verifiedDocument(name, previous)) === check.hash ? previous.description : undefined
+      previews.set(token, { identity, generation: JSON.stringify(generation), name, edit, baseline, source, entries: pending, keep,
         hash: check.hash, reviewDigest: decision.reviewDigest, expires: Date.now() + PREVIEW_TTL })
       prunePreviews(previews)
       return { ...view, token, ...(decision.decision === 'confirm' ? saveView(decision, findings)
@@ -1082,56 +1132,85 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
     } finally { previewing = false }
   }
 
-  function saveTree(body, identity, generation) {
-    return serial(async () => {
-      authorizedGeneration(generation)
-      prunePreviews(previews)
-      const preview = previews.get(body.token)
-      if (!preview || preview.identity !== identity || preview.generation !== JSON.stringify(generation)) {
-        throw reject(PREVIEW_EXPIRED, 'bot/refused')
-      }
-      const link = preview.kind === 'link' || preview.kind === 'update'
-      const update = body.update === 'apply'
-      if (update !== (preview.kind === 'update') || (link && body.name !== preview.name)) {
-        throw reject(PREVIEW_EXPIRED, 'bot/refused')
-      }
-      const { name, source } = preview
-      const current = snapshot(true)
-      const { data, skills } = current
-      const previous = own(data.skills, name)
-      if (update && (epoch(name) !== preview.base.epoch || JSON.stringify(previous) !== preview.base.record)) {
-        previews.delete(body.token)
-        throw reject(APPLY_CHANGED, 'bot/refused')
-      }
-      if (!update && (preview.edit ? !previous || replacementBaseline(previous, skills.get(name)) !== preview.baseline : previous)) {
-        previews.delete(body.token)
-        throw reject(preview.edit ? REPLACE_CHANGED : `A skill named ${name} already exists. Edit it, or choose another name.`, 'bot/refused')
-      }
-      if (preview.kind === 'link' && epoch(name) !== preview.base.epoch) {
-        previews.delete(body.token)
-        throw reject(REPLACE_CHANGED, 'bot/refused')
-      }
-      const document = treeDocument(name, preview.entries)
-      const { check } = document
-      if (check.hash !== preview.hash) throw reject(CHANGED, 'bot/refused')
-      const key = hostKey()
-      const decision = decisionOf(check, cachedReview(data, check.hash, key), blockFor(data, check.hash, key), identity, generation)
-      if (decision.decision === 'block' || decision.why === 'injection' || (link && decision.decision === 'refuse')) {
-        previews.delete(body.token)
-        auditReviewRefusal(name, identity, generation, decision)
-        return { ...preview.view, ...saveView(decision, treeReportFindings(check, decision)) }
-      }
-      if (decision.reviewDigest !== preview.reviewDigest || (link && decision.findingsDigest !== preview.findingsDigest)) {
-        previews.delete(body.token)
-        throw reject(PREVIEW_EXPIRED, 'bot/refused')
-      }
-      if (decision.decision !== 'accept' && (decision.decision !== 'confirm' || !equalMac(body.confirm, decision.receipt))) {
-        return { ...preview.view, ...(update ? { token: body.token } : {}), ...saveView(decision, treeReportFindings(check, decision)) }
-      }
-      if (link) previews.delete(body.token)
-      const result = await writeSkill(document, name, source, decision, key, current, generation)
+  function treeSaveCheck(body, identity, generation) {
+    authorizedGeneration(generation)
+    prunePreviews(previews)
+    const preview = previews.get(body.token)
+    if (!preview || preview.identity !== identity || preview.generation !== JSON.stringify(generation)) {
+      throw reject(PREVIEW_EXPIRED, 'bot/refused')
+    }
+    const link = preview.kind === 'link' || preview.kind === 'update'
+    const update = body.update === 'apply'
+    if (update !== (preview.kind === 'update') || (link && body.name !== preview.name)) {
+      throw reject(PREVIEW_EXPIRED, 'bot/refused')
+    }
+    const { name } = preview
+    const current = snapshot(true)
+    const { data, skills } = current
+    const previous = own(data.skills, name)
+    if (update && (epoch(name) !== preview.base.epoch || JSON.stringify(previous) !== preview.base.record)) {
       previews.delete(body.token)
-      audit('skill-library-save', { name }, identity, 'allowed', reviewDone(decision.review))
+      throw reject(APPLY_CHANGED, 'bot/refused')
+    }
+    if (!update && (preview.edit ? !previous || replacementBaseline(previous, skills.get(name)) !== preview.baseline : previous)) {
+      previews.delete(body.token)
+      throw reject(preview.edit ? REPLACE_CHANGED : `A skill named ${name} already exists. Edit it, or choose another name.`, 'bot/refused')
+    }
+    if (preview.kind === 'link' && epoch(name) !== preview.base.epoch) {
+      previews.delete(body.token)
+      throw reject(REPLACE_CHANGED, 'bot/refused')
+    }
+    const document = treeDocument(name, preview.entries)
+    const { check } = document
+    if (check.hash !== preview.hash) throw reject(CHANGED, 'bot/refused')
+    const key = hostKey()
+    const decision = decisionOf(check, cachedReview(data, check.hash, key), blockFor(data, check.hash, key), identity, generation)
+    if (decision.decision === 'block' || decision.why === 'injection' || (link && decision.decision === 'refuse')) {
+      previews.delete(body.token)
+      auditReviewRefusal(name, identity, generation, decision)
+      return { response: { ...preview.view, ...saveView(decision, treeReportFindings(check, decision)) } }
+    }
+    if (decision.reviewDigest !== preview.reviewDigest || (link && decision.findingsDigest !== preview.findingsDigest)) {
+      previews.delete(body.token)
+      throw reject(PREVIEW_EXPIRED, 'bot/refused')
+    }
+    if (decision.decision !== 'accept' && (decision.decision !== 'confirm' || !equalMac(body.confirm, decision.receipt))) {
+      return { response: { ...preview.view, ...(update ? { token: body.token } : {}),
+        ...saveView(decision, treeReportFindings(check, decision)) } }
+    }
+    return { preview, document, decision, current, key, link }
+  }
+
+  async function saveTree(body, identity, generation) {
+    const first = await serial(() => treeSaveCheck(body, identity, generation))
+    if (first.response) return first.response
+    const { name, source, keep } = first.preview
+    const described = keep !== undefined ? { line: keep }
+      : await writeSkillDescription(rt, { name, bytes: first.document.bytes }, { check: () => authorizedGeneration(generation) })
+    const refuse = ({ preview, document, decision }, why) => {
+      authorizedGeneration(generation)
+      previews.delete(body.token)
+      return descriptionRefusal(preview.view, decision, why, name, identity, generation,
+        treeReportFindings(document.check, decision))
+    }
+    if (described.why) return serial(() => refuse(first, described.why))
+
+    return serial(async () => {
+      const again = treeSaveCheck(body, identity, generation)
+      if (again.response) return again.response
+      if (again.document.check.hash !== first.document.check.hash) throw reject(CHANGED, 'bot/refused')
+      const final = finalDecision(again.document, again.decision, described.line,
+        { name, tree: true, identity, generation, data: again.current.data, key: again.key })
+      if (final.failed) return refuse(again, final.failed)
+      if (final.decision.why === 'injection') {
+        previews.delete(body.token)
+        auditReviewRefusal(name, identity, generation, final.decision)
+        return { ...again.preview.view, ...saveView(final.decision, treeReportFindings(final.document.check, final.decision)) }
+      }
+      if (again.link) previews.delete(body.token)
+      const result = await writeSkill(final.document, name, source, final.decision, again.key, again.current, generation)
+      previews.delete(body.token)
+      audit('skill-library-save', { name }, identity, 'allowed', reviewDone(final.decision.review))
       return result
     })
   }
@@ -1158,7 +1237,7 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
     if (kind === 'apply') return { ...result, form: { kind, target } }
     const { skills } = snapshot().data
     const current = own(skills, kind === 'check' ? target : result.name)
-    const stale = kind === 'check' ? (verifiedDocument(target, current)?.check.hash ?? null) !== job.base
+    const stale = kind === 'check' ? pendingHash(verifiedDocument(target, current)) !== job.base
       : !!current || epoch(result.name) !== job.nameEpoch
     return { ...result, form: { kind, target }, stale }
   }
@@ -1175,6 +1254,14 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
         auditReviewRefusal(name, identity, generation, reviewed)
         return saveView(reviewed)
       }
+      if (reviewed.decision === 'confirm' && !equalMac(body.confirm, reviewed.receipt)) {
+        authorizedGeneration(generation)
+        audit(action, body, identity, 'pending', 'confirmation')
+        return saveView(reviewed)
+      }
+      const described = first.stored ? undefined : first.keep !== undefined ? { line: first.keep }
+        : await writeSkillDescription(rt, { name, bytes: first.bytes }, { check: () => authorizedGeneration(generation) })
+      if (described?.why) return descriptionRefusal({}, reviewed, described.why, name, identity, generation)
 
       return await serial(async () => {
         authorizedGeneration(generation)
@@ -1191,12 +1278,19 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
           audit(action, body, identity, decision.decision === 'confirm' ? 'pending' : 'refused', decision.why ?? 'confirmation')
           return saveView(decision)
         }
-        const result = await writeSkill(document, name, source, decision, key, current, generation)
+        const final = document.stored ? { document, decision }
+          : finalDecision(document, decision, described.line, { name, tree: false, identity, generation, data, key })
+        if (final.failed) return descriptionRefusal({}, decision, final.failed, name, identity, generation)
+        if (final.decision.why === 'injection') {
+          auditReviewRefusal(name, identity, generation, final.decision)
+          return saveView(final.decision)
+        }
+        const result = await writeSkill(final.document, name, source, final.decision, key, current, generation)
         audit(action, body, identity, 'allowed', reviewDone(decision.review))
         return result
       })
     } catch (error) {
-      if (rt.sameTeam(generation) && rt.teamCurrent?.() !== false) {
+      if (rt.readOnly() === undefined && rt.sameTeam(generation) && rt.teamCurrent?.() !== false) {
         audit(action, body, identity, 'refused', error.auditReason ?? error.code ?? 'error')
       }
       throw error
@@ -1263,7 +1357,7 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       // The initiating viewer may be gone before it receives a warning. Keep
       // its exact form with the result, behind the same actor and team checks.
       if (result.needsConfirm && !preview && !kind) {
-        const fields = input.reviewHash === undefined ? ['name', 'description', 'content', 'source', 'fileName', 'fileBytes']
+        const fields = input.reviewHash === undefined ? ['name', 'content', 'source', 'fileName', 'fileBytes']
           : ['name', 'reviewHash']
         if (input.token !== undefined) fields.push('token')
         job.form = Object.fromEntries(fields.filter(key => typeof input[key] === 'string').map(key => [key, input[key]]))

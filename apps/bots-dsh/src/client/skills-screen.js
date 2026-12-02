@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useRef, useState, useSyncExternalStore }
 import { ChevronLeftIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { lineDiff } from './learning-card-model.js'
+import { Segmented } from './motion.js'
 import { bootView, isRetired, mountedViewer } from './viewer.js'
 
 export const SKILLS_PANEL = 'automagik-skills'
@@ -21,13 +22,21 @@ const EMPTY = { skills: [], active: {} }
 export function useSkillLibrary(actions) {
   const [library, setLibrary] = useState(EMPTY)
   const [error, setError] = useState('')
+  const sequence = useRef(0)
   const refresh = async signal => {
+    const request = ++sequence.current
     try {
       const result = await actions.skillLibrary(signal)
-      if (!signal?.aborted && Array.isArray(result?.skills) && result.active) setLibrary(result)
+      if (!signal?.aborted && request === sequence.current && Array.isArray(result?.skills) && result.active) setLibrary(result)
     } catch (failure) {
-      if (!signal?.aborted) setError(hostText(failure.message))
+      if (!signal?.aborted && request === sequence.current) setError(hostText(failure.message))
     }
+  }
+  const drop = name => {
+    sequence.current++
+    const withoutSkill = skills => skills.filter(skill => skill.name !== name)
+    setLibrary(current => ({ ...current, skills: withoutSkill(current.skills),
+      active: Object.fromEntries(Object.entries(current.active).map(([id, skills]) => [id, withoutSkill(skills)])) }))
   }
   useEffect(() => {
     if (typeof actions?.skillLibrary !== 'function') return
@@ -35,7 +44,7 @@ export function useSkillLibrary(actions) {
     void refresh(controller.signal)
     return () => controller.abort()
   }, [actions])
-  return { library, error, setError, refresh }
+  return { library, error, setError, refresh, drop }
 }
 
 function Field({ label, value, onChange, disabled, maxLength, multiline }) {
@@ -189,7 +198,7 @@ function TreePreview({ tree, onClose, readOnly }) {
   const { view, busy, error } = tree
   return h('div', { className: 'bt-set-card bt-task-form' },
     h('div', { className: 'bt-set-row bt-bs-stack' },
-      h('strong', null, view.name), h('span', { className: 'bt-set-hint' }, view.description)),
+      h('strong', null, view.name)),
     view.source?.kind === 'link' ? h('p', { className: 'bt-set-hint' }, sourceLine(view.source)) : null,
     view.keyNames?.length ? h('p', { className: 'bt-set-hint' }, t('Declared key names'), ' · ', view.keyNames.join(', ')) : null,
     h(TreeDetails, { view }),
@@ -307,7 +316,7 @@ function TreeForm({ item, report, preview, actions, onClose, saved, readOnly }) 
 
 function SkillForm({ item, initial, actions, onClose, saved, readOnly, report }) {
   const [draft, setDraft] = useState(() => ({
-    name: item?.name ?? '', description: item?.description ?? '', content: item?.content ?? '',
+    name: item?.name ?? '', content: item?.content ?? '',
     source: item?.source?.kind ?? 'text', fileName: item?.source?.fileName,
     reviewHash: item?.reviewHash, ...initial,
   }))
@@ -364,20 +373,18 @@ function SkillForm({ item, initial, actions, onClose, saved, readOnly, report })
   return h('form', { className: 'bt-set-card bt-task-form', onSubmit: linking ? submitLink : submit },
     linking ? null : h(Field, { label: t('Name'), value: draft.name, disabled: disabled || !!item, maxLength: 32,
       onChange: value => set('name', value) }),
-    linking ? null : h(Field, { label: t('One-line description'), value: draft.description, disabled, maxLength: 200,
-      onChange: value => set('description', value) }),
     h('div', { className: 'bt-set-row' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
-        'aria-pressed': draft.source === 'text', onClick: () => {
+      h(Segmented, { value: linking ? 'link' : draft.source },
+        h('button', { type: 'button', disabled, 'aria-pressed': draft.source === 'text', onClick: () => {
           setDraft(current => ({ ...current, source: 'text', fileName: undefined, fileBytes: undefined, reviewHash: undefined }))
           setWarning(null)
         } }, t('From text')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
-        'aria-pressed': draft.source === 'file', onClick: () => fileInput.current?.click() }, t('From file')),
+        h('button', { type: 'button', disabled, 'aria-pressed': draft.source === 'file',
+          onClick: () => fileInput.current?.click() }, t('From file')),
+        !item ? h('button', { type: 'button', disabled, 'aria-pressed': linking,
+          onClick: () => set('source', 'link') }, t('From link')) : null),
       !item && viewerRole() === 'owner' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
         onClick: tree.fromFolder }, t('From folder')) : null,
-      !item ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
-        'aria-pressed': linking, onClick: () => set('source', 'link') }, t('From link')) : null,
       h('input', { ref: fileInput, type: 'file', accept: `.md,.markdown,.txt${item ? '' : ',' + archiveAccept}`, hidden: true, disabled, onChange: choose }),
       draft.source === 'file' ? h('span', { className: 'bt-set-hint' }, draft.fileName) : null),
     h(FolderPath, { tree, disabled }),
@@ -400,7 +407,7 @@ export function SkillsScreen({ actions, rosterSource, onBack }) {
 }
 
 function OwnerSkillsScreen({ actions, readOnly, onBack }) {
-  const { library, error, setError, refresh } = useSkillLibrary(actions)
+  const { library, error, setError, refresh, drop } = useSkillLibrary(actions)
   const [form, setForm] = useState(null)
   const [confirmDelete, setConfirmDelete] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -550,6 +557,7 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
             if (confirmDelete !== skill.name) return setConfirmDelete(skill.name)
             void change(async () => {
               await actions.deleteSkill(skill.name)
+              drop(skill.name)
               setConfirmDelete(null)
               setCheckedLinks(current => ({ ...current, [skill.name]: undefined }))
               await refresh()
