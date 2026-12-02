@@ -849,6 +849,7 @@ test('a queued request kept over a restart is sent again however old, and the as
   await first.tool('message_bot', { to: 'Writer', message: 'Draft the plan', when: 'queue' }, 'a')
   await settle(() => (notes(home).queued.b ?? []).length === 1)
   const [plan] = first.agentOf('b').calls
+  await settle(() => stateOf(home).works?.[plan.source.exchangeId] !== undefined)
   await first.stop()
 
   // The note waited through a long stop: it is still sent again, not dropped.
