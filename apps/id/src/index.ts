@@ -61,7 +61,6 @@ const router = {
     try {
       passkeySiteName(env);
     } catch (error) {
-      console.error(error);
       return new Response(`Automagik ID is not configured: ${(error as Error).message}\n`, {
         status: 500, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
       });
@@ -219,9 +218,21 @@ const router = {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return withSecurityHeaders(await router.route(request, env, ctx));
+    try {
+      return withSecurityHeaders(await router.route(request, env, ctx));
+    } catch {
+      // A dependency error can include request data. Surface only the HTTP failure.
+      return withSecurityHeaders(new Response('Internal Server Error', {
+        status: 500, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+      }));
+    }
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    await cleanupOrphanUsers(env.DB);
+    try {
+      const removed = await cleanupOrphanUsers(env.DB);
+      if (removed > 0) console.info('Automagik ID orphan cleanup', { removed });
+    } catch {
+      throw new Error('Automagik ID orphan cleanup failed');
+    }
   },
 } satisfies ExportedHandler<Env>;

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | In delivery (delivery 1 authorized by the owner and merged: #1094, #1118, #1377; deliveries 2-5 open; questions (a)-(d) decided by the owner on 2026-11-18, (e)-(g) open; replaces RFC 0024's identity-provider choice) |
+| Status | In delivery. Delivery 1 merged (#1094, #1118, #1377). Delivery 2's sign-up and session controls, security headers, cleanup, token lifetimes and refresh tests are in place. The operations guide and Workers Logs configuration are ready for the owner to validate. Staff recovery and the owner's first deployment remain open, followed by deliveries 3–5. Questions (a)–(d) are decided and (e)–(g) remain open. Replaces RFC 0024's identity-provider choice. |
 | Milestone | none (independent Worker deployment) |
 | Lanes | none: `apps/id/` deploys on its own and no release carries it |
 | Created | 2026-11-11 |
@@ -18,7 +18,7 @@ license. Passkeys are the sign-in method. There is no email, password, social si
 or sign-up form. Products connect through OpenID Connect with a code flow and S256
 PKCE. Clients come from a reviewed seed list in the repository.
 
-This RFC records what is built (delivery 1), the contracts products may rely on, the
+This RFC records what is built, the contracts products may rely on, the
 threat model, and the deliveries that remain before real people use it.
 
 ## Motivation
@@ -148,8 +148,8 @@ Content-Security-Policy. Without the `PAGES` binding both routes answer 501.
   present and disabled.
 - **The pages contract.** `apps/id/PAGES-CONTRACT.md`: the endpoints the pages call,
   the opaque `oauth_query` they carry, and the error shapes.
-- **Token lifetimes.** Delivery 2 pins them in config (#1512) and tests each one, so a
-  library upgrade cannot change them silently:
+- **Token lifetimes.** Delivery 2 pins the access, ID and refresh token
+  lifetimes and the refresh reuse window in config (#1512) and tests them:
 
   | Item | Lifetime | Where it is set |
   |---|---|---|
@@ -159,10 +159,8 @@ Content-Security-Policy. Without the `PAGES` binding both routes answer 501.
   | Refresh token | 30 days; each refresh starts a new 30 days | config (#1512) |
   | Refresh rotation | a new token on every use, reuse window 0 | config (#1512) |
   | Browser session | 7 days, renewed daily | library default; no absolute maximum |
-  | Signing key | no rotation | gap: delivery 2 ops plan |
+  | Signing key | no automatic rotation | staged rotation plan in [DEPLOY.md](../../apps/id/DEPLOY.md#oidc-jwt-signing-keys) |
   | WhatsApp challenge | 5 minutes | set in code |
-
-  Until #1512 merges, the library defaults apply (access 1 hour, ID token 10 hours).
 
 ## Threat model
 
@@ -174,7 +172,8 @@ Content-Security-Policy. Without the `PAGES` binding both routes answer 501.
 - **Signing keys.** The JWKS private keys in D1, encrypted with `BETTER_AUTH_SECRET`.
 - **`BETTER_AUTH_SECRET`, the root of trust.** It encrypts the signing keys and signs
   cookies and the provider's signed query. Whoever holds it and the database can mint
-  tokens for any `sub`. It lives only in the Worker's secret store.
+  tokens for any `sub`. The operator keeps a recovery copy in the private
+  secret store and supplies the value as a Worker secret.
 - **`OMNI_INBOUND_TOKEN`.** Whoever holds it can claim any phone number while a
   challenge is open. Shared only with Omni's private environment.
 - **The Cloud client secret.** Held by Cloud's backend; D1 keeps only its hash.
@@ -209,13 +208,16 @@ Content-Security-Policy. Without the `PAGES` binding both routes answer 501.
 
 ### Residual risks
 
-- Account creation open to anyone, until delivery 2's invite gate and cleanup.
-- One passkey per account and no recovery, until delivery 2 adds a second passkey and the
-  staff recovery ticket; a staff ticket is only as strong as staff's check of the person.
-- No session list or revoke for the person; sign-out ends only the current session.
-- No security headers on API responses, no HSTS and no header CSP yet (delivery 2).
-- No signing-key rotation, and no written plan to rotate `BETTER_AUTH_SECRET`.
-- The free Workers plan, no named D1 region, no backup routine and no alerting.
+- A person who loses every sign-in method needs staff recovery. The recovery
+  ticket is a separate delivery 2 change and depends on staff verifying the
+  person's identity.
+- Signing-key rotation and re-encryption of stored keys need operator tooling
+  before the first rotation. The order and verification steps are written in
+  [DEPLOY.md](../../apps/id/DEPLOY.md#credential-rotation).
+- The owner must enable Workers Paid, record the D1 location hint, verify
+  notifications and complete a Time Travel restore drill on an isolated copy
+  before admitting real accounts. D1 restores historical bookmarks in place.
+  [Deployment runbook](../../apps/id/DEPLOY.md).
 - Leaking `BETTER_AUTH_SECRET` with a D1 copy lets an attacker sign tokens for anyone.
 - Presenting an already-rotated refresh token makes the library revoke every refresh
   token that person holds for that client, and the access tokens issued from them, not
@@ -239,29 +241,34 @@ real account; 3 and 4 after 2; 5 after 3.
    proof, the cross-runtime limiter; the page tests in a real Chromium; each
    mutation in `scripts/mutations.mjs` fails its test.
    *Rollback:* remove the custom domain or the Worker; keep D1 and the secret.
-2. **Ready for real accounts.**
-   - the public name `id.automagik.si` as the Worker's custom domain (Decided 4);
-   - the invite gate: account creation and a first phone proof need an admission
-     ticket (Decided 9);
-   - the sign-in and consent pages on it, with the contract's states;
-   - security headers on every response (HSTS, header CSP, `nosniff`,
-     `frame-ancestors 'none'`);
-   - a second passkey on an existing account, behind a fresh sign-in;
-   - the staff recovery ticket (Decided 10);
-   - a session list and revoke, for the person's own sessions;
-   - refresh-token tests: rotation, reuse of an old token, revoke, expiry;
-   - orphan cleanup: users with no passkey and no phone after a short window;
-   - token lifetimes pinned in config (#1512);
-   - ops: the paid Workers plan, a named D1 location, Time Travel restore tested,
-     alerting on errors and 429 spikes, and a written rotation plan for the signing
-     keys, `BETTER_AUTH_SECRET` and `OMNI_INBOUND_TOKEN`.
-   *Check:* tests for each item; a Time Travel restore drill on a copy; header tests
-   on API and page responses; a second passkey signs in to the same `sub`.
-   *Rollback:* revert the Worker; D1 migrations only add, so the old Worker still runs.
+2. **Ready for real accounts (in progress).**
+   - In place: invite-only account creation, including a first phone proof
+     (Decided 9), checked-in sign-in and consent pages, security headers on
+     Worker responses (#1506), a second passkey behind a fresh sign-in, and
+     listing and revoking one's own sessions (#1513).
+   - In place: the hourly cleanup of eligible abandoned accounts (#1513) and
+     pinned token lifetimes with tests for refresh rotation, replay, revocation
+     and expiry (#1512).
+   - In place: first-deployment configuration for the `id.automagik.si` Custom
+     Domain (#1542), Workers Logs with invocation capture off, and the written
+     rotation plan for JWT signing keys, `BETTER_AUTH_SECRET` and
+     `OMNI_INBOUND_TOKEN`. The runbook covers the paid plan, the D1 location
+     decision, restore and alert setup. [DEPLOY.md](../../apps/id/DEPLOY.md).
+   - Pending: the staff recovery ticket (Decided 10) is a separate change.
+     The owner runs the first deployment, records the plan and location
+     decision, verifies both HTTP status alerts, and completes the Time Travel
+     drill on a copy before admitting real accounts.
+   *Check.* The ID tests cover API and page headers, same-`sub` sign-in with a
+   second passkey, sessions, refresh and cleanup. The owner verifies
+   discovery and client sign-in, records alert delivery and compares users,
+   passkeys and sessions in the restore drill.
+   *Rollback.* Preserve D1 and its matching secret. Before reverting the Worker,
+   check which migrations its write paths support. The admission triggers can
+   refuse registration and passkey additions from an older Worker.
 3. **First client: Cloud web (confidential).** Cloud's real callback in
    `clients.json`; Cloud checks issuer, audience, nonce and PKCE and keys on
    `(iss, sub)`.
-   *Check:* a sign-in on the trial name end to end; a wrong issuer, audience or nonce
+   *Check:* a sign-in on `id.automagik.si` end to end; a wrong issuer, audience or nonce
    is refused by Cloud.
    *Rollback:* set the client `disabled: true` and reseed.
 4. **Desktop client** (RFC 8252). Secure token storage comes first (RFC 0024 (d);

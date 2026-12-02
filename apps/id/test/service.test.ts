@@ -1028,6 +1028,15 @@ describe('passkey site name', () => {
       expect(await response.text()).toContain(message);
     }
   });
+
+  test('an unexpected auth error returns a generic 500 with security headers', async () => {
+    const mf = await instance(false, undefined, false, { BETTER_AUTH_SECRET: '' });
+    const response = await at(mf, origin, '/api/auth/get-session');
+    expect(response.status).toBe(500);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await response.text()).toBe('Internal Server Error');
+  });
 });
 
 // Passkeys on an existing account: add behind a fresh sign-in, list, delete.
