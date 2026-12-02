@@ -41,6 +41,7 @@ import { bindTicketDesk, createTicketDesk } from './grant-ticket.js'
 import { isSolverLooks } from '../shared/solver-look-policy.js'
 import { SOLVER_WEARS } from '../shared/solver-looks.js'
 import { isGuardGroupRefusal, refusal } from './refusal.js'
+import { tokenProviders } from './secrets.js'
 
 const publicBot = bot => {
   if (!bot || (!Object.hasOwn(bot, 'waitingRole') && !Object.hasOwn(bot, 'reviewerMade') && !Object.hasOwn(bot, 'reviewerModelChoices'))) return bot
@@ -975,7 +976,7 @@ export function install(rt) {
       // takes no input.
       if (endpoint === 'diagnostics-permissions') return ok(rt.permissionDiagnostics())
       if (endpoint === 'vault-unlock' || endpoint === 'vault-token-set'
-        || (endpoint === 'vault-token-clear' && body.provider === 'bitwarden-secrets')) {
+        || (endpoint === 'vault-token-clear' && tokenProviders.has(body.provider))) {
         return ok(await rt.vaultEndpoint(endpoint, body, true))
       }
       const healthForm = body.health === true && Object.keys(body).length === 1
@@ -2113,9 +2114,10 @@ export function install(rt) {
             return fail('Unlock the vault in Settings on this computer.', 'bot/refused')
           }
           // Clear must reach the adapter to end the activation even when deletion is unavailable.
-          if (endpoint !== 'vault-token-clear' && endpoint !== 'vault-signout' && body?.payload?.provider === 'bitwarden-secrets'
+          const provider = tokenProviders.get(body?.payload?.provider)
+          if (endpoint !== 'vault-token-clear' && endpoint !== 'vault-signout' && provider !== undefined
             && process.env.AUTOMAGIK_GATE_CLOUD_WORKSPACE?.trim()) {
-            return fail('Bitwarden Secrets Manager is unavailable in Automagik Cloud.', 'bot/refused')
+            return fail(provider.reasons.get('cloud'), 'bot/refused')
           }
         }
         return handle(endpoint, body?.payload, request.signal, proof, ticket, viewer)
