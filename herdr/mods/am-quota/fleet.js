@@ -219,6 +219,7 @@ export function restartWords(r) {
   }
   const refused = r.out?.refused ?? r.refused;
   if (refused === "binding") return `${name}'s pane is no longer the one shown: nothing was restarted.`;
+  if (refused === "target-ledger-mismatch") return `${name}'s attachment couldn't be confirmed. Check its pane on the linked machine before restarting.`;
   if (refused === "helpers") return `${name} has running helpers: nothing was restarted.`;
   if (refused === "busy" || refused === "working") return `${name} is busy: nothing was restarted.`;
   if (refused === "duplicate") return `${name} has more than one live pane: nothing was restarted.`;

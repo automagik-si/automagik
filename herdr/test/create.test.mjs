@@ -1859,6 +1859,22 @@ test("menu restart with an unconfirmed attachment copies the link command for th
   assert.equal(cx.clip, `am attach ${OMP.id} vm/t8 --project ${project} --machine vm`);
 });
 
+test("Fable: menu restart shows target ledger mismatch guidance without a retry command", async (t) => {
+  seed([MAIN, OMP]);
+  const args = fakeCli({ refused: "target-ledger-mismatch", terminal: "vm/t8", error: "Unexpected wording mentioning --force." }, 1);
+  state.timeoutProbe = "honours";
+  t.after(() => { delete state.timeoutProbe; });
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t8" });
+  draw();
+  await click("menu-restart");
+  const copy = textOf(draw());
+  assert.match(copy, /Inspect the pane on that machine before restarting/);
+  assert.doesNotMatch(copy, /--force|--fresh|Copy (?:link )?command/);
+  assert.equal(nodes.has("menu-restart-force"), false);
+  assert.equal(nodes.has("bot-copy-recovery"), false);
+  assert.equal(args().length, 1);
+});
+
 // Herdr ends a mod's program at 30 s unless exec gets a timeout; a tree restart runs each helper in
 // turn (26.5 s with 4 helpers, 36.8 s with 6), so the button must pass the long one (or not run).
 for (const machine of [null, "vm"]) test(`menu Restart with its helpers on ${machine ?? "local"}: the CLI runs with the 600 s exec timeout`, async (t) => {

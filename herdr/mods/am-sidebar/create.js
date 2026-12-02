@@ -599,7 +599,7 @@ export class BotForm {
         } });
         if (choices.length) this.recovery = choices;
         else if (r.link) this.offerCommand(["attach", bot.id, r.link, ...botTarget(project)], "Copy link command");
-        else this.offerCommand(args);
+        else if (r.copyCommand !== false) this.offerCommand(args);
       } else {
         if (r.queued) {
           notify({ title: "Bots", level: "info", timeout: 15000,
