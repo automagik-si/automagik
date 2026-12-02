@@ -6,6 +6,7 @@ import { sha256 } from '../checkout-input.mjs'
 import { DEFAULT_PACKAGES } from '../fetch-plugins.mjs'
 
 const revision = 'a'.repeat(40), manifest = 'b'.repeat(64), imageId = `sha256:${'c'.repeat(64)}`
+const provider = '@automagik/vault-onepassword-dsh'
 function fixture(kind = 'checkout', change = '') {
   const options = { image: 'automagik-server:test', kind, event: kind === 'checkout' ? 'pull_request' : 'release', revision, version: '1.2.3',
     manifest: kind === 'checkout' ? manifest : '', child: sha256('committed child') }
@@ -31,6 +32,9 @@ function fixture(kind = 'checkout', change = '') {
       if (change === 'metadata-revision') versions.source.revision = 'e'.repeat(40)
       if (change === 'metadata-manifest') versions.source.manifest = 'e'.repeat(64)
       if (change === 'plugin-version') versions.plugins['@automagik/bots-dsh'] = '1.2.4'
+      if (change === 'provider') versions.plugins[provider] = options.version
+      if (change === 'provider-version') versions.plugins[provider] = '1.2.4'
+      if (change === 'unknown-plugin') versions.plugins['@automagik/unknown-dsh'] = options.version
       if (change === 'version') versions.automagik = '1.2.4'
       writeFileSync(args[2], args[1].endsWith('/versions.json') ? JSON.stringify(versions) : change === 'child' ? 'wrong child' : 'committed child')
       return ''
@@ -70,6 +74,17 @@ test('release publication checks actual loaded rootfs and labels, not just upstr
   }
   for (const change of ['label-kind', 'metadata-kind', 'label-manifest', 'metadata-manifest', 'metadata-revision']) {
     const f = fixture('release', change); assert.throws(() => proveImage(f.options, f.run))
+  }
+})
+
+test('image proof accepts the recorded provider only at the content version', () => {
+  for (const kind of ['checkout', 'release']) {
+    const f = fixture(kind, 'provider')
+    assert.equal(proveImage(f.options, f.run).version, f.options.version)
+    for (const change of ['provider-version', 'unknown-plugin']) {
+      const invalid = fixture(kind, change)
+      assert.throws(() => proveImage(invalid.options, invalid.run), /loaded image source metadata mismatch/)
+    }
   }
 })
 

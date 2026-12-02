@@ -6,19 +6,46 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { parse, stringify } from 'yaml'
 import { readLock } from './profile-lock.mjs'
-import { PLUGINS } from './profile-state.mjs'
+import { pluginsOf } from './profile-state.mjs'
 
-export { PLUGINS }
+export { PLUGINS } from './profile-state.mjs'
 const sha512 = bytes => `sha512-${createHash('sha512').update(bytes).digest('base64')}`
 
 /** USTAR files, ordered deterministically, with no owner, build path or timestamp metadata. */
 export function packPlugin(dir) {
   const blocks = []
-  const visit = (folder, relative = '') => {
+  const manifest = join(dir, 'package.json')
+  const stat = lstatSync(manifest, { throwIfNoEntry: false })
+  if (stat && !stat.isFile()) throw new Error('Unsupported plugin payload entry')
+  const declared = stat && JSON.parse(readFileSync(manifest, 'utf8'))?.bundleDependencies
+  const bundles = Array.isArray(declared) ? [...new Set(declared)].sort() : []
+  for (const name of bundles) {
+    if (typeof name !== 'string' || !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)) {
+      throw new Error('Unsupported plugin bundle name')
+    }
+  }
+  const visitBundles = modules => {
+    for (const name of bundles) {
+      const parts = name.split('/')
+      let folder = modules
+      for (const part of parts) {
+        folder = join(folder, part)
+        if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new Error('Unsupported plugin payload entry')
+      }
+      visit(folder, `node_modules/${name}/`, true)
+    }
+  }
+  const visit = (folder, relative = '', bundled = false) => {
     for (const entry of readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-      if (entry.name === 'node_modules') continue
       const path = join(folder, entry.name), name = `${relative}${entry.name}`
-      if (entry.isDirectory()) { visit(path, `${name}/`); continue }
+      if (!bundled && entry.name === 'node_modules') {
+        if (!relative && bundles.length) {
+          if (!entry.isDirectory()) throw new Error('Unsupported plugin payload entry')
+          visitBundles(path)
+        }
+        continue
+      }
+      if (entry.isDirectory()) { visit(path, `${name}/`, bundled); continue }
       if (!entry.isFile()) throw new Error('Unsupported plugin payload entry')
       const content = readFileSync(path), header = Buffer.alloc(512), fullName = `package/${name}`
       let short = fullName, prefix = ''
@@ -41,6 +68,9 @@ export function packPlugin(dir) {
       header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8)
       blocks.push(header, content, Buffer.alloc((512 - content.length % 512) % 512))
     }
+  }
+  if (bundles.length && !lstatSync(join(dir, 'node_modules'), { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error('Unsupported plugin payload entry')
   }
   visit(dir)
   return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))
@@ -82,13 +112,13 @@ function replaceInput(path, bytes, stat) {
   }
 }
 
-export function materializePlugins({ source, target, previousFiles = [], lock = parse(readFileSync(join(source, 'pnpm-lock.yaml'), 'utf8')) }) {
+export function materializePlugins({ source, target, build, previousFiles = [], lock = parse(readFileSync(join(source, 'pnpm-lock.yaml'), 'utf8')) }) {
   const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
   const vendor = join(target, 'vendor'), lockPath = join(target, 'pnpm-lock.yaml')
   const vendorStat = lstatSync(vendor, { throwIfNoEntry: false }), lockStat = lstatSync(lockPath, { throwIfNoEntry: false })
   if (vendorStat && !vendorStat.isDirectory()) throw new Error('Unsupported image profile vendor directory')
   if (lockStat && !lockStat.isFile()) throw new Error('Unsupported image profile lock file')
-  const archives = PLUGINS.map(name => {
+  const archives = pluginsOf(build).map(name => {
     const match = /^file:vendor\/([A-Za-z0-9._-]+\.tgz)$/.exec(manifest.dependencies?.[name] ?? '')
     if (!match) throw new Error('Unsupported image plugin source')
     const file = match[1], path = join(vendor, file)

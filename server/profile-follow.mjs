@@ -6,9 +6,9 @@ import { basename, dirname, join } from 'node:path'
 import * as yaml from 'yaml'
 import { hasReadScopeAdapters, mergePatch, replaceProfilePatch } from '../apps/desktop/src/profile-patch.mjs'
 import { pinStore, profileDirOf, PROFILE, seedProfile, workspaceFileStat } from './lib.mjs'
-import { ADAPTER, basePlugins, FOLLOW_STATUS, installedPlugins, isPreVaultImage, LEGACY_PLUGINS, markSeed, ownership, packageHash, profileState, compareRelease, signedProfileReason, validBuild, vendorRelease, writeJson, readJson } from './profile-state.mjs'
+import { ADAPTER, basePlugins, FOLLOW_STATUS, installedPlugins, isPreVaultImage, LEGACY_PLUGINS, markSeed, ownership, packageHash, pluginsOf, profileState, compareRelease, signedProfileReason, validBuild, vendorRelease, writeJson, readJson } from './profile-state.mjs'
 import { updateRecovery, updateStoreOf } from './profile-update.mjs'
-import { materializePlugins, PLUGINS, pruneImageArchives } from './plugin-payload.mjs'
+import { materializePlugins, pruneImageArchives } from './plugin-payload.mjs'
 import { mergeImageProfile, readLock } from './profile-lock.mjs'
 import { withVolumeLock } from './volume-lock.mjs'
 
@@ -124,7 +124,7 @@ function record(dshHome, target, build, result) {
 }
 
 /** Recover the directory-swap window before first-start seeding can mistake it for no profile. */
-function recoverSwap(target, source) {
+function recoverSwap(target, source, names) {
   const previous = `${target}.image-previous`
   if (!existsSync(previous)) return false
   if (!ownership(previous, source, { updateStore: updateStoreOf(target) }).managed) throw new Error('Unsupported previous image profile')
@@ -133,10 +133,10 @@ function recoverSwap(target, source) {
   // edit afterwards wins: never replace it with the previous image's directory.
   const current = ownership(target, source)
   if (!current.managed) return false
-  const plugins = installedPlugins(target)
   // Recovery needs the recorded base, even when reporting can use a fallback inventory.
   const dependencies = current.imagePackage.dependencies ?? {}
-  const base = PLUGINS.filter(name => Object.hasOwn(dependencies, name))
+  const base = basePlugins(current).filter(name => Object.hasOwn(dependencies, name))
+  const plugins = installedPlugins(target, [...new Set([...names, ...base])])
   if (!LEGACY_PLUGINS.every(name => base.includes(name)) ||
       !base.every(name => plugins[name] === current.release)) throw new Error('Incomplete image profile swap')
   rmSync(previous, { recursive: true, force: true })
@@ -155,12 +155,13 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
       rolledBack: result === 'update-rolled-back' }) }
   }
   if (updateRecovery(target) === 'recover') return done('self-update-unfinished')
-  const recovered = recoverSwap(target, source)
+  const names = pluginsOf(build)
+  const recovered = recoverSwap(target, source, names)
   if (!existsSync(target)) {
     if (!validBuild(build)) throw new Error('Invalid image metadata for first seed')
     const seeded = await seedProfile({ dshHome, source, release: build.automagik })
     if (seeded.seeded) {
-      materializePlugins({ source, target })
+      materializePlugins({ source, target, build })
       pinStore(target, dshHome)
       record(dshHome, target, build, 'seeded')
       return { ...seeded, result: 'seeded', ...profileState({ profile: target, source, build, dshHome }) }
@@ -176,7 +177,7 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
   if (recovered) return done('update-rolled-back')
   if (!own.managed) return done(own.reason)
   if (!validBuild(build)) return done('invalid-image-metadata')
-  const plugins = installedPlugins(target)
+  const plugins = installedPlugins(target, names)
   const base = basePlugins(own)
   const signedReason = signedProfileReason(own, build.automagik, plugins)
   if (signedReason) return done(signedReason)
@@ -185,7 +186,7 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
       compareRelease(own.release, build.automagik) > 0) return done('newer-than-image')
   const oldSpecs = own.imagePackage.dependencies ?? {}
   const previousFiles = base.filter(name => vendorRelease(name, oldSpecs[name])).map(name => basename(oldSpecs[name]))
-  if (!own.signed && base.length === PLUGINS.length && PLUGINS.every(name => plugins[name] === build.plugins[name])) {
+  if (!own.signed && base.length === names.length && names.every(name => base.includes(name) && plugins[name] === build.plugins[name])) {
     // Repair seeds made by older images too. These inputs must survive every later
     // `dsh plugin install`, which resolves all direct dependencies again.
     // Rebuild the lock too: a stopped seed may have written the archives but not
@@ -195,7 +196,7 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
       workspaceFileStat(join(target, 'pnpm-workspace.yaml'))
       let lock
       try { lock = readLock(target) } catch { /* Use the image lock when the workspace lock is unreadable. */ }
-      materializePlugins({ source, target, lock, previousFiles })
+      materializePlugins({ source, target, build, lock, previousFiles })
     } catch { return done('update-rolled-back') }
     try { pinStore(target, dshHome) }
     catch (error) {
@@ -215,7 +216,7 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
   try {
     const listing = profileListing(target)
     const inputs = ['cordis.patch.yml', 'pnpm-lock.yaml'].map(name => [name, inputHash(target, name)])
-    const extras = Object.keys(readJson(join(target, 'package.json')).dependencies).filter(name => !PLUGINS.includes(name))
+    const extras = Object.keys(readJson(join(target, 'package.json')).dependencies).filter(name => !names.includes(name))
     const addedVersions = Object.fromEntries(extras.map(name => [name, readJson(join(target, 'node_modules', name, 'package.json'))?.version]))
     if (Object.values(addedVersions).some(version => typeof version !== 'string')) throw new Error('Missing added plugin')
     const stamp = `${now().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
@@ -236,17 +237,17 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
       if (stat && !stat.isDirectory()) throw new Error('Unsupported image profile plugin manager directory')
     }
     rmSync(join(profile, 'node_modules'), { recursive: true, force: true })
-    const lock = mergeImageProfile({ source, target: profile, base, signedEntries: own.signedEntries })
+    const lock = mergeImageProfile({ source, target: profile, build, base, signedEntries: own.signedEntries })
     const readScope = hasReadScopeAdapters(source)
     mergeReadScopePatch(source, profile, readScope)
     mergeImageRows(source, profile)
-    materializePlugins({ source, target: profile, lock, previousFiles })
+    materializePlugins({ source, target: profile, build, lock, previousFiles })
     pinStore(profile, dshHome)
     await overlayStore(store, join(dshHome, 'pnpm-store'))
     reuseInstalledIndexes(join(dshHome, 'pnpm-store'))
     await install({ dshBin, profile, dshHome: staging })
-    const staged = installedPlugins(profile)
-    if (!PLUGINS.every(name => staged[name] === build.plugins[name])) throw new Error('Image plugin install did not converge')
+    const staged = installedPlugins(profile, names)
+    if (!names.every(name => staged[name] === build.plugins[name])) throw new Error('Image plugin install did not converge')
     if (readScope && !hasReadScopeAdapters(profile)) throw new Error('Image profile install lost the file-scope adapters')
     if (!extras.every(name => readJson(join(profile, 'node_modules', name, 'package.json'))?.version === addedVersions[name])) throw new Error('Added plugin did not survive image update')
     // Keep the materialized inputs on the data volume for subsequent plugin installs; the

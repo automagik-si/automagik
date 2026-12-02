@@ -21,12 +21,13 @@ import { parse, stringify } from 'yaml'
 import { installSignedProfile } from './fixtures/signed-profile.mjs'
 
 const original = JSON.parse(readFileSync(new URL('../profile/package.json', import.meta.url), 'utf8'))
+const provider = '@automagik/vault-onepassword-dsh'
 const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
-function image(root, release) {
-  const source = join(root, 'profile'), build = { automagik: release, revision: 'a'.repeat(40), plugins: Object.fromEntries(PLUGINS.map(name => [name, release])) }
+function image(root, release, names = PLUGINS) {
+  const source = join(root, 'profile'), build = { automagik: release, revision: 'a'.repeat(40), plugins: Object.fromEntries(names.map(name => [name, release])) }
   const pkg = structuredClone(original)
   const lock = { lockfileVersion: '9.0', importers: { '.': { dependencies: {} } }, packages: {}, snapshots: {} }
-  for (const name of PLUGINS) {
+  for (const name of names) {
     const file = `automagik-${name.split('/')[1]}-${release}.tgz`
     pkg.dependencies[name] = `file:vendor/${file}`
     const dir = join(source, 'node_modules', ...name.split('/'))
@@ -230,10 +231,10 @@ test('fresh seed records its package hash; a newer image installs in staging aft
   assert.ok(readdirSync(backupVendor).includes('automagik-bots-dsh-3.90.1.tgz'), 'the backup keeps the old archives')
 })
 
-function assertInstallInputs(profile) {
+function assertInstallInputs(profile, names = PLUGINS) {
   const manifest = JSON.parse(readFileSync(join(profile, 'package.json'), 'utf8'))
   const lock = parse(readFileSync(join(profile, 'pnpm-lock.yaml'), 'utf8'))
-  for (const name of PLUGINS) {
+  for (const name of names) {
     const bytes = readFileSync(join(profile, manifest.dependencies[name].slice(5)))
     assert.ok(gunzipSync(bytes).includes(Buffer.from('package/package.json')))
     assert.deepEqual(lock.packages[`${name}@${manifest.dependencies[name]}`].resolution, {
@@ -241,6 +242,68 @@ function assertInstallInputs(profile) {
     })
   }
 }
+
+test('a provider image materializes its bundled archive on first seed and keeps it through a staged upgrade', async t => {
+  const f = fixture(t), names = [...PLUGINS, provider].sort()
+  const images = [image(join(f.dir, 'provider-old'), '3.180.2', names), image(join(f.dir, 'provider-next'), '3.181.0', names)]
+  for (const { source, build } of images) {
+    const folder = join(source, 'node_modules', provider)
+    write(join(folder, 'package.json'), JSON.stringify({
+      name: provider, version: build.automagik, bundleDependencies: ['@x/a'],
+    }))
+    write(join(folder, 'node_modules/@x/a/package.json'), '{"name":"@x/a","version":"1.0.0"}')
+    write(join(folder, 'node_modules/@x/a/index.js'), 'module.exports = 42\n')
+  }
+  const seeded = await prepare(f, images[0], () => assert.fail('first seed reached the installer'))
+  assert.equal(seeded.seeded, true)
+  assert.deepEqual(seeded.plugins, images[0].build.plugins)
+  assertInstallInputs(f.target, names)
+  const upgraded = await prepare(f, images[1], args => {
+    assert.notEqual(args.profile, f.target)
+    assertInstallInputs(args.profile, names)
+    successful(images[1].source)(args)
+  })
+  assert.equal(upgraded.result, 'updated')
+  assert.equal(upgraded.followsImage, true)
+  assert.deepEqual(upgraded.plugins, images[1].build.plugins)
+  const spec = readJson(join(f.target, 'package.json')).dependencies[provider]
+  const archive = gunzipSync(readFileSync(join(f.target, spec.slice(5))))
+  assert.ok(archive.includes(Buffer.from('package/node_modules/@x/a/index.js')))
+  assert.equal((await prepare(f, images[1], () => assert.fail('matching image reinstalled'))).followsImage, true)
+  const older = await prepare(f, f.next, () => assert.fail('older image reinstalled'))
+  assert.equal(older.reason, 'newer-than-image')
+  assert.deepEqual(Object.keys(older.plugins), PLUGINS)
+})
+
+test('an upgrade to a provider image takes over its direct dependency while preserving workspace additions', async t => {
+  const f = fixture(t), img = image(join(f.dir, 'provider'), '3.180.2', [...PLUGINS, provider])
+  await prepare(f)
+  addPlugin(f.target, provider)
+  const extra = addPlugin(f.target)
+  const result = await prepare(f, img, args => {
+    successful(img.source)(args)
+    write(join(args.profile, 'node_modules', extra.name, 'package.json'), JSON.stringify({ name: extra.name, version: '1.2.3' }))
+  })
+  assert.equal(result.result, 'updated')
+  assert.equal(result.followsImage, true)
+  assert.equal(result.plugins[provider], img.build.automagik)
+  const manifest = readJson(join(f.target, 'package.json'))
+  assert.equal(manifest.dependencies[extra.name], extra.spec)
+  assert.equal(manifest.dependencies[provider], readJson(join(img.source, 'package.json')).dependencies[provider])
+})
+
+test('an install missing the image provider rolls back before cutover', async t => {
+  const f = fixture(t), img = image(join(f.dir, 'provider'), '3.180.2', [...PLUGINS, provider])
+  await prepare(f)
+  const result = await prepare(f, img, args => {
+    successful(img.source)(args)
+    rmSync(join(args.profile, 'node_modules', provider), { recursive: true })
+  })
+  assert.equal(result.result, 'update-rolled-back')
+  assert.equal(result.plugins[provider], null)
+  assert.equal(readJson(join(f.target, SEED_MARKER)).release, f.old.build.automagik)
+  assert.equal(Object.hasOwn(readJson(join(f.target, 'package.json')).dependencies, provider), false)
+})
 
 test('fresh and legacy matching seeds retain valid inputs for subsequent plugin installs', async t => {
   const f = fixture(t)

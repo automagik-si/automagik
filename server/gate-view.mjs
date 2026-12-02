@@ -4,7 +4,7 @@ import {
   renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { ADAPTER, LEGACY_PLUGINS, PLUGINS, compareRelease, readJson, releaseVersion } from './profile-state.mjs'
+import { ADAPTER, LEGACY_PLUGINS, OPTIONAL_PLUGINS, PLUGINS, compareRelease, pluginsOf, readJson, releaseVersion } from './profile-state.mjs'
 
 export const LAUNCH_FILE = 'launch-url'
 const PROFILE_STATE_FILE = 'profile-state.json'
@@ -91,7 +91,8 @@ export function writePrivateFile(target, bytes) {
 }
 
 export function writeProfileState(view, { plugins, followsImage, ownerManaged, reason }) {
-  const versions = Object.fromEntries(PLUGINS.map(name => [name, plugins?.[name] ?? null]))
+  const names = [...PLUGINS, ...OPTIONAL_PLUGINS.filter(name => Object.hasOwn(plugins ?? {}, name))].sort()
+  const versions = Object.fromEntries(names.map(name => [name, plugins?.[name] ?? null]))
   const state = {
     schemaVersion: 1, at: new Date().toISOString(), plugins: versions,
     followsImage, ownerManaged, reason,
@@ -111,15 +112,16 @@ function isTimestamp(value) {
 }
 
 function isProfileState(state, build) {
+  const names = pluginsOf(build)
   if (!hasKeys(state, STATE_KEYS) || state.schemaVersion !== 1 || !isTimestamp(state.at) ||
-      !hasKeys(state.plugins, PLUGINS) || typeof state.followsImage !== 'boolean' ||
+      !hasKeys(state.plugins, names) || typeof state.followsImage !== 'boolean' ||
       typeof state.ownerManaged !== 'boolean' || !REASONS.has(state.reason)) return false
-  const versions = PLUGINS.map(name => state.plugins[name])
+  const versions = names.map(name => state.plugins[name])
   if (state.followsImage) {
     // profileState: followsImage only when the profile is image-managed and every plugin is the
     // image's own version.
     return !state.ownerManaged && state.reason === 'matching-image' &&
-      PLUGINS.every(name => releaseVersion(state.plugins[name]) && state.plugins[name] === build?.plugins?.[name])
+      names.every(name => releaseVersion(state.plugins[name]) && state.plugins[name] === build?.plugins?.[name])
   }
   // profileState: ownerManaged only with reason owner-managed.
   if (state.ownerManaged && state.reason !== 'owner-managed') return false
@@ -135,9 +137,9 @@ function isProfileState(state, build) {
   return true
 }
 
-function unavailableProfileState(reason) {
+function unavailableProfileState(reason, build) {
   return {
-    plugins: Object.fromEntries(PLUGINS.map(name => [name, null])),
+    plugins: Object.fromEntries(pluginsOf(build).map(name => [name, null])),
     followsImage: false,
     ownerManaged: false,
     reason,
@@ -146,10 +148,10 @@ function unavailableProfileState(reason) {
 
 export function readProfileState(view, build, { keepRollback = false } = {}) {
   const state = readJson(join(view, PROFILE_STATE_FILE))
-  if (!isProfileState(state, build)) return unavailableProfileState('no-profile-state')
+  if (!isProfileState(state, build)) return unavailableProfileState('no-profile-state', build)
   const age = Date.now() - Date.parse(state.at)
   if ((age > MAX_AGE && !(keepRollback && state.reason === 'update-rolled-back')) || age < -MAX_CLOCK_SKEW) {
-    return unavailableProfileState('stale-profile-state')
+    return unavailableProfileState('stale-profile-state', build)
   }
   return state
 }

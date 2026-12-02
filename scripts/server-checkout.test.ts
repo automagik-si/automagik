@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,14 @@ import { CHECKOUT_PACKAGES, CHECKOUT_REPOSITORY, CHILD, sha256, verifyCheckoutDi
 
 const owned: string[] = [];
 afterEach(() => { for (const dir of owned.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-function fixture() {
+const provider = '@automagik/vault-onepassword-dsh';
+const providerFolder = 'apps/vault-onepassword-dsh';
+const bundledFile = 'node_modules/@x/a/package.json';
+const bundledIndex = 'node_modules/@x/a/index.js';
+const indexBytes = 'module.exports = 42;\n';
+const bundledBytes = '{"name":"@x/a","version":"1.0.0"}\n';
+
+function fixture(optional: { pinName?: string } | undefined = undefined) {
   const root = mkdtempSync(join(tmpdir(), 'server-pack-test-')); owned.push(root);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
   writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'automagik', version: '1.2.3' }));
@@ -22,11 +30,96 @@ function fixture() {
     writeFileSync(join(root, folder, '.gitignore'), 'src/ignored.js\n');
     writeFileSync(join(root, folder, 'excluded.txt'), 'not selected by normal package files\n');
   }
+  if (optional) {
+    const folder = join(root, providerFolder);
+    mkdirSync(join(folder, 'scripts'), { recursive: true });
+    mkdirSync(join(folder, 'node_modules/@x/a'), { recursive: true });
+    writeFileSync(join(folder, '.gitignore'), '/node_modules/\n');
+    writeFileSync(join(folder, 'bunfig.toml'), '[install]\nlinker = "hoisted"\n');
+    writeFileSync(join(folder, bundledFile), bundledBytes);
+    writeFileSync(join(folder, bundledIndex), indexBytes);
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({
+      name: provider, version: '1.2.3', files: ['scripts/', 'sdk-pin.json'],
+      dependencies: { '@x/a': '1.0.0' }, bundleDependencies: ['@x/a'],
+    }));
+    writeFileSync(join(folder, 'sdk-pin.json'), JSON.stringify({
+      packages: {
+        [optional.pinName ?? '@x/a']: {
+          version: '1.0.0', integrity: 'fixture', url: 'https://example.invalid/a.tgz',
+          files: Object.fromEntries([[bundledFile, bundledBytes], [bundledIndex, indexBytes]].map(([file, bytes]) => [
+            file.split('/').at(-1), createHash('sha256').update(bytes).digest('hex'),
+          ])),
+        },
+      },
+      prunable: [],
+    }));
+    writeFileSync(join(folder, 'scripts/sdk-pin.mjs'), `
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+const [flag, dir] = process.argv.slice(2);
+if (flag !== '--check-tree') process.exit(1);
+const pin = JSON.parse(readFileSync(join(dir, 'sdk-pin.json'), 'utf8'));
+for (const [name, pkg] of Object.entries(pin.packages)) {
+  const folder = join(dir, 'node_modules', name);
+  let verified = 0;
+  function visit(directory) {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) { visit(path); continue; }
+      if (!entry.isFile()) process.exit(1);
+      const actual = createHash('sha256').update(readFileSync(path)).digest('hex');
+      if (actual !== pkg.files[relative(folder, path)]) process.exit(1);
+      verified++;
+    }
+  }
+  visit(folder);
+  if (verified !== Object.keys(pkg.files).length) process.exit(1);
+}
+`);
+  }
   git('init', '-q'); git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture');
   const revision = git('rev-parse', 'HEAD');
   return { root, revision, git, event: 'pull_request' };
 }
+
+test('real Bun pack carries bundleDependencies from hoisted node_modules', () => {
+  const f = fixture({});
+  const output = mkdtempSync(join(tmpdir(), 'server-pack-bundle-')); owned.push(output);
+  execFileSync(process.execPath, ['pm', 'pack', '--ignore-scripts', '--destination', output], {
+    cwd: join(f.root, providerFolder), stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const archive = join(output, 'automagik-vault-onepassword-dsh-1.2.3.tgz');
+  const members = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+  expect(members.split('\n')).toContain(`package/${bundledFile}`);
+  expect(members.split('\n')).toContain(`package/${bundledIndex}`);
+  expect(execFileSync('tar', ['-xOzf', archive, `package/${bundledFile}`], { encoding: 'utf8' })).toBe(bundledBytes);
+  expect(execFileSync('tar', ['-xOzf', archive, `package/${bundledIndex}`], { encoding: 'utf8' })).toBe(indexBytes);
+});
+
+test('packs and verifies all nine checkout plugins including the optional provider and its pinned bundle', () => {
+  const f = fixture({});
+  const p = pack(f);
+  const result = verifyCheckoutDirectory(p.dir, { kind: 'checkout', event: f.event, revision: p.revision,
+    version: p.version, manifest: p.manifest, repository: CHECKOUT_REPOSITORY });
+  const manifest = JSON.parse(readFileSync(join(p.dir, 'plugins.json'), 'utf8'));
+  expect(Object.keys(manifest.packages)).toEqual([...Object.keys(CHECKOUT_PACKAGES), provider].sort());
+  expect(result.plugins[provider]).toEqual(expect.objectContaining({ version: p.version }));
+  const archive = join(p.dir, manifest.packages[provider].file);
+  expect(execFileSync('tar', ['-xOzf', archive, `package/${bundledFile}`], { encoding: 'utf8' })).toBe(bundledBytes);
+  expect(f.git('status', '--porcelain')).toBe('');
+});
+
+test('refuses changed bundled bytes in the hoisted install', () => {
+  const f = fixture({});
+  writeFileSync(join(f.root, providerFolder, bundledIndex), 'module.exports = 43;\n');
+  expect(() => pack(f)).toThrow(/bundled bytes are not the pin/);
+});
+
+test('refuses a bundleDependencies name missing from the committed pin', () => {
+  expect(() => pack(fixture({ pinName: '@x/other' }))).toThrow(/bundled set differs from pin/);
+});
 function pack(input: ReturnType<typeof fixture>) {
   const result = packCheckout(input); owned.push(result.staging); return result;
 }

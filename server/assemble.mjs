@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { fetchPlugins, DEFAULT_PACKAGES } from './fetch-plugins.mjs'
+import { fetchPlugins } from './fetch-plugins.mjs'
 import { fetchAm } from './fetch-am.mjs'
 import { readCheckoutPlugins, validateInput, verifyCheckoutDirectory } from './checkout-input.mjs'
 import { profileDirOf, PROFILE, pinStore } from './lib.mjs'
@@ -214,7 +214,7 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
   // image serves the web app, so the index cache policy is the one the desktop's patch sets.
   applyRuntimePatches(runtimeDir)
 
-  say(`fetching ${DEFAULT_PACKAGES.join(', ')} at ${version}`)
+  say(`fetching profile plugins at ${version}`)
   mkdirSync(installDir, { recursive: true })
   say(`fetching am ${version} from its pinned release tarball`)
   const am = await fetchAm({ version, out: join(out, 'am'), repository })
@@ -222,8 +222,9 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
   const fetched = kind === 'checkout'
     ? readCheckoutPlugins({ ...input, out: join(installDir, 'vendor') })
     : await fetchPlugins({ version, out: join(installDir, 'vendor'), repository })
+  const names = Object.keys(fetched.plugins)
   const profile = readJson(join(PROFILE_SOURCE, 'package.json'))
-  for (const name of DEFAULT_PACKAGES) profile.dependencies[name] = `file:vendor/${fetched.plugins[name].file}`
+  for (const name of names) profile.dependencies[name] = `file:vendor/${fetched.plugins[name].file}`
   writeFileSync(join(installDir, 'package.json'), `${JSON.stringify(profile, null, 2)}\n`)
   cpSync(join(PROFILE_SOURCE, 'pnpm-workspace.yaml'), join(installDir, 'pnpm-workspace.yaml'))
   pinStore(installDir, dshHome)
@@ -235,9 +236,12 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
     env: { ...ENV, DSH_HOME: dshHome, PATH: path },
   })
 
-  for (const name of DEFAULT_PACKAGES) {
-    const installed = readJson(join(installDir, 'node_modules', ...name.split('/'), 'package.json')).version
-    if (installed !== version) throw new Error(`${name} installed at ${installed}, not the release's ${version}`)
+  const excludeNames = [...names]
+  for (const name of names) {
+    const installed = readJson(join(installDir, 'node_modules', ...name.split('/'), 'package.json'))
+    if (installed.version !== version) throw new Error(`${name} installed at ${installed.version}, not the release's ${version}`)
+    // These installed trees travel in the rebuilt plugin archive and have no separate store index.
+    if (Array.isArray(installed.bundleDependencies)) excludeNames.push(...installed.bundleDependencies)
   }
   writeShippedProfilePatch(PROFILE_SOURCE, installDir, runtimeDir)
 
@@ -249,7 +253,7 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
   say('pruning what the runtime and the profile nothing read')
   const { pruned: runtimePruned, extras: runtimeExtras } = pruneRuntime(join(runtimeDir, 'node_modules'))
   const profilePruned = pruneNodeModules(join(installDir, 'node_modules'), {
-    keepDocsOf: (name) => name.startsWith('@deepseek-ai/') || DEFAULT_PACKAGES.includes(name),
+    keepDocsOf: (name) => name.startsWith('@deepseek-ai/') || names.includes(name),
     docs: false,
   })
   say(`runtime: left out ${runtimePruned.files} files, ${mib(runtimePruned.bytes)}`)
@@ -258,7 +262,7 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
   say(`runtime: left out ${runtimeExtras.files} test/example files, ${mib(runtimeExtras.bytes)}`)
   say(`profile: left out ${profileExtras.files} test/example files, ${mib(profileExtras.bytes)}`)
   const offline = buildOfflineStore({ store: join(dshHome, 'pnpm-store'), profile: installDir,
-    out: join(out, 'offline-store'), excludeNames: DEFAULT_PACKAGES })
+    out: join(out, 'offline-store'), excludeNames })
   say(`offline store: ${offline.packages} inspected dependency packages; plugin inputs materialize from scanned profile files`)
   // The tarballs were verified and installed; the image does not carry them (or an archive the
   // secrecy scan would have to excuse). The profile's node_modules is the installed result.
@@ -275,7 +279,7 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
     am,
     herdrCore: { version: HERDR_CORE_VERSION, sha256: HERDR_CORE_SHA256, tarball: HERDR_CORE_TARBALL },
     profile: PROFILE,
-    plugins: Object.fromEntries(DEFAULT_PACKAGES.map((name) => [name, version])),
+    plugins: Object.fromEntries(names.map((name) => [name, fetched.plugins[name].version])),
   }, null, 2)}\n`)
   return { out, version, dsh: installedDsh, runtime: runtimeDir }
 }

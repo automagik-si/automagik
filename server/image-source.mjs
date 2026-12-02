@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CHECKOUT_REPOSITORY, CHILD, sha256, validateInput } from './checkout-input.mjs'
-import { DEFAULT_PACKAGES } from './fetch-plugins.mjs'
+import { validBuild } from './profile-state.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const INSTALLED_CHILD = '/opt/automagik/profile/node_modules/@automagik/bots-dsh/src/host/browser/script-child.js'
@@ -40,7 +40,7 @@ export function proveImage({ image, kind, event, revision, version, manifest = '
     const versions = JSON.parse(readFileSync(join(temp, 'versions.json'), 'utf8'))
     if (versions.automagik !== version || versions.revision !== revision ||
         JSON.stringify(versions.source) !== JSON.stringify(source) ||
-        DEFAULT_PACKAGES.some((name) => versions.plugins?.[name] !== version)) throw new Error('loaded image source metadata mismatch')
+        !validBuild(versions)) throw new Error('loaded image source metadata mismatch')
     let installedChild
     if (kind === 'checkout') {
       run(['cp', `${container}:${INSTALLED_CHILD}`, join(temp, 'child.js')])

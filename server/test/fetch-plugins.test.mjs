@@ -134,6 +134,45 @@ async function run({ host = {}, repository = REPOSITORY, api, token = '', attemp
   return { result, error, logs, requests: fake.requests, out }
 }
 
+const provider = '@automagik/vault-onepassword-dsh'
+function providerFiles(version = VERSION, withChecksum = true) {
+  const file = fileName(provider), bytes = Buffer.from('bundled provider tarball')
+  const manifest = JSON.stringify({
+    ...PLUGINS, packages: { ...PLUGINS.packages, [provider]: {
+      version, file, size: bytes.length, integrity: integrityOf(bytes),
+    } },
+  })
+  const sums = SUMS.toString().replace(sha256(PLUGINS_BYTES), sha256(manifest))
+  return { ...FILES, 'plugins.json': manifest,
+    'PLUGINS.SHA256SUMS': withChecksum ? sums + `${sha256(bytes)}  ${file}\n` : sums, [file]: bytes }
+}
+
+test('a release without the provider fetches only the baseline packages', async () => {
+  const r = await run()
+  assert.equal(r.error, undefined)
+  assert.deepEqual(Object.keys(r.result.plugins), DEFAULT_PACKAGES)
+  assert.ok(r.requests.every(({ url }) => !url.endsWith(fileName(provider))))
+})
+
+test('a content release listing the provider fetches its verified archive', async () => {
+  const files = providerFiles(), r = await run({ host: { files } }), file = fileName(provider)
+  assert.equal(r.error, undefined)
+  assert.deepEqual(Object.keys(r.result.plugins), [...DEFAULT_PACKAGES, provider])
+  assert.equal(r.result.plugins[provider].sha256, sha256(files[file]))
+  assert.deepEqual(readFileSync(join(r.out, file)), files[file])
+})
+
+test('a listed provider needs the release version and a verified checksum', async () => {
+  for (const [files, error] of [
+    [providerFiles('3.108.1'), /@automagik\/vault-onepassword-dsh is 3\.108\.1, not 3\.108\.0/],
+    [providerFiles(VERSION, false), /not in PLUGINS\.SHA256SUMS/],
+  ]) {
+    const r = await run({ host: { files } })
+    assert.match(r.error?.message ?? '', error)
+    assert.equal(existsSync(join(r.out, fileName(provider))), false)
+  }
+})
+
 const publicRequests = (r, repository = REPOSITORY) =>
   r.requests.filter(({ url }) => url.startsWith(`${repository}/releases/download/${TAG}/`))
 const apiRequests = (r, apiRoot = API) => r.requests.filter(({ url }) => url.startsWith(`${apiRoot}/`))
