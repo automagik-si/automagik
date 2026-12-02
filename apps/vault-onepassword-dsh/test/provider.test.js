@@ -1,23 +1,10 @@
 import assert from 'node:assert/strict'
-import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import '../../vault-dsh/test/harness-resolve.mjs'
+import { Context } from '@deepseek-ai/cordis'
 import * as core from '../../vault-dsh/index.js'
 import * as entry from '../index.js'
 import { canary, itemId, vaultId } from './fixtures/fake-sdk.mjs'
-
-// Cordis is a peer of Vault. Use the same test resolver as the Vault core.
-const vaultUrl = new URL('../../vault-dsh/index.js', import.meta.url).href
-const cordisResolution = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const parentURL = specifier === '@deepseek-ai/cordis' && context.parentURL === import.meta.url
-      ? vaultUrl : context.parentURL
-    return nextResolve(specifier, { ...context, parentURL })
-  },
-})
-const { Context } = await import('@deepseek-ai/cordis')
-cordisResolution.deregister()
 
 const provider = 'onepassword-service'
 const sdk = new URL('./fixtures/fake-sdk.mjs', import.meta.url).href
@@ -25,21 +12,37 @@ const token = (...parts) => ['ops', 'synthetic', ...parts].join('_')
 const fail = code => ({ ok: false, code })
 const ref = connection => ({ provider, connection, item: vaultId + '/' + itemId, field: 'password' })
 
+function mountEntry(ctx, config = {}) {
+  return ctx.plugin({
+    async apply(sub) {
+      // Cordis awaits each fiber separately. The waiting child owns the async provider registration.
+      let waiting
+      const off = sub.on('internal/plugin', fiber => {
+        if (fiber.parent.fiber === sub.fiber) waiting = fiber
+      })
+      try {
+        entry.apply(sub, config, { sdk })
+      } finally {
+        off()
+      }
+      assert.ok(waiting)
+      await waiting.await()
+    },
+  })
+}
+
 async function mount(t, config) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   await ctx.plugin({ apply: sub => core.apply(sub, {}, { keychain: { available: false } }) })
-  const plugin = ctx.plugin({ apply: sub => entry.apply(sub, config, { sdk }) })
-  await plugin.await()
+  const plugin = await mountEntry(ctx, config)
   return { service: ctx.get('secretSources'), plugin }
 }
 
 test('the waiting plugin mounts without Vault and skips an older Vault without checkToken', async t => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  const enable = () => ctx.plugin({ apply: sub => entry.apply(sub, {}, { sdk }) })
-  const waiting = enable()
-  await waiting.await()
+  const waiting = await mountEntry(ctx)
   await waiting.dispose()
   let checked = 0
   let registered = 0
@@ -51,7 +54,7 @@ test('the waiting plugin mounts without Vault and skips an older Vault without c
       })
     },
   })
-  await enable().await()
+  await mountEntry(ctx)
   assert.ok(checked > 0)
   assert.equal(registered, 0)
 })

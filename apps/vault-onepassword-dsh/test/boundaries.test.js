@@ -23,7 +23,7 @@ test('only the worker loads the SDK and runtime sources use only the Vault lifec
       if (specifier.startsWith('@automagik/vault-dsh')) {
         assert.ok(['@automagik/vault-dsh/lifecycle', '@automagik/vault-dsh/run'].includes(specifier), specifier)
       }
-      assert.doesNotMatch(specifier, /(?:^|\/)vault-dsh\//, file)
+      assert.doesNotMatch(specifier, /^(?=\.{1,2}\/|\/|file:).*\/vault-dsh\//, file)
     }
     if (file !== 'src/worker.js') {
       const source = readFileSync(join(root, file), 'utf8')
