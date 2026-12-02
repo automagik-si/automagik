@@ -917,8 +917,9 @@ test("attach: a machine's terminal with another project, or this computer's, is 
 test("restart --machine of a pane that reports no status: refused in plain words; --force starts hermes --tui --continue, then ends the old one", (t) => {
   const s = scene(t, { terminals: [atlasPane()] });
   assert.equal(s.cli(["attach", "Atlas", "vm/t8", ...s.on]).code, 0);
-  const refused = s.cli(["restart", "Atlas", ...s.on]);
+  const refused = s.cli(["restart", "Atlas", ...s.on, "--json"]);
   assert.equal(refused.code, 1);
+  assert.equal(JSON.parse(refused.out || "{}").refused, "status-unknown");
   assert.match(refused.err, /vm\/t8 doesn't tell hc whether Atlas's agent is busy or waiting for an approval/);
   assert.match(refused.err, /pass --force to restart anyway \(it sends the pane no keys/);
   assert.equal(s.calls().filter((c) => c[0] === "run" || c[0] === "kill").length, 0);
@@ -1076,7 +1077,9 @@ test("restart --machine: --continue is refused while another bot's same agent ru
   assert.equal(s.cli(["attach", "Atlas", "vm/t8", ...s.on]).code, 0);
   assert.equal(s.cli(["attach", "Hedge", "vm/t9", ...s.on]).code, 0);
   // No session id: refused unless --force; with --force, refused while another pane shares the folder.
-  assert.match(s.cli(["restart", "Atlas", ...s.on]).err, /carries no session id/);
+  const missing = s.cli(["restart", "Atlas", ...s.on, "--json"]);
+  assert.match(missing.err, /carries no session id/);
+  assert.equal(JSON.parse(missing.out || "{}").refused, "session-unknown");
   const r = s.cli(["restart", "Atlas", ...s.on, "--force"]);
   assert.equal(r.code, 1);
   assert.match(r.err, /Hedge \(vm\/t9\) also runs Hermes/);
@@ -2109,6 +2112,7 @@ for (const ledger of ["absent", "empty", "unrelated"]) test(`#1634 target-only w
     const r = s.cli(["restart", "Atlas", ...s.on, ...flags, "--json"]);
     assert.equal(r.code, 1, r.err);
     assert.match(r.err, /without a confirmed caller attachment.*am attach/);
+    assert.equal(JSON.parse(r.out || "{}").refused, "attachment-unconfirmed");
   }
   assert.deepEqual(linkedBytes(s), before);
   noLaunchOrKill(s);

@@ -130,13 +130,27 @@ test("the sidebar's Restart: the CLI's restart through launch.js runCli; its ans
   assert.deepEqual(restartArgs({ botId: "b-1", projectKey: "/p" }), ["restart", "b-1", "--project", "/p"]);
   assert.deepEqual(restartArgs({ botId: "b-1", projectKey: "/p", agent: "codex", force: true, fresh: true }).slice(4), ["--agent", "codex", "--force", "--fresh"]);
   assert.deepEqual(restartAnswer({ code: 0, out: { terminal: "t100", replaced: "t5", warnings: ["w"] }, err: "" }), { terminal: "t100", replaced: "t5", warnings: ["w"] });
-  assert.deepEqual(restartAnswer({ code: 0, out: { id: "b-1", running: "t7" }, err: "" }), { refused: "It is already running in t7.", forceable: false, freshable: false });
+  assert.deepEqual(restartAnswer({ code: 0, out: { id: "b-1", running: "t7" }, err: "" }), { refused: "It is already running in t7.", running: "t7", forceable: false, freshable: false });
   const working = restartAnswer({ code: 1, out: null, err: "a warning\nGenie is working in t5; restarting now would cut its turn in half. Wait until it is idle, or pass --force." });
-  assert.match(working.refused, /^Genie is working in t5/);
+  assert.match(working.refused, /still working/);
   assert.equal(working.forceable, true);
   assert.equal(restartAnswer({ code: 1, err: "Genie has no recorded Claude session ... restart with --fresh for a new conversation." }).freshable, true);
-  assert.deepEqual(restartAnswer({ code: 1, out: null, err: "No bot x in this project." }), { refused: "No bot x in this project; check the log and try again.", forceable: false, freshable: false });
-  assert.deepEqual(restartAnswer({ code: 127, out: null, err: "" }), { refused: "Restart failed; check the log and try again.", forceable: false, freshable: false });
+  assert.deepEqual(restartAnswer({ code: 1, out: null, err: "No bot x in this project." }), { refused: "No bot x in this project.", forceable: false, freshable: false });
+  assert.deepEqual(restartAnswer({ code: 127, out: null, err: "" }), { refused: "Restart failed.", forceable: false, freshable: false });
+});
+
+test("a missing conversation offers a fresh restart, even when the diagnostic also mentions force", () => {
+  const err = "The pane carries no session id, so it could resume someone else's conversation. Restart with --fresh for a new conversation, or pass --force to resume the latest one.";
+  for (const failure of [
+    { err },
+    { out: { refused: "session-unknown", error: "Conversation is unavailable." }, err: "Warning: pass --force to skip an unrelated check." },
+  ]) {
+    const result = restartAnswer({ code: 1, ...failure });
+    assert.match(result.refused, /conversation/i);
+    assert.doesNotMatch(result.refused, /wait until|--(?:force|fresh)/i);
+    assert.equal(result.freshable, true);
+    assert.equal(result.forceable, false);
+  }
 });
 
 test("session ids: only UUID-shaped ones resume; a flag-like value never reaches --resume; the ledger's last row for the terminal stands in", () => {

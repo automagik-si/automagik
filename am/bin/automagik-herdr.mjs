@@ -2161,7 +2161,8 @@ async function describeLinked(project, bot) {
 
 async function linkedRestartHeld(project, bot, observation) {
   const candidate = observation.candidate;
-  if (candidate && !candidate.binding) throw new CliError(`${bot.name} already runs in ${candidate.get.address}, without a confirmed caller attachment. Inspect it, then use am attach ${bot.id} ${candidate.get.address} --machine ${project.machine} --project ${project.key} before restarting.`);
+  if (candidate && !candidate.binding) throw new CliError(`${bot.name} already runs in ${candidate.get.address}, without a confirmed caller attachment. Inspect it, then use am attach ${bot.id} ${candidate.get.address} --machine ${project.machine} --project ${project.key} before restarting.`,
+    1, { refused: "attachment-unconfirmed", terminal: candidate.get.address });
   // #1208: a binding to a worker on a chosen agent home (an older CLI's attach) is never replaced.
   if (candidate) await requireRestartPane(candidate.get, candidate.row, project);
   return candidate;
@@ -2191,7 +2192,7 @@ async function checkLinkedRestartPane(project, bot, old, opts) {
   if (refusal) throw busyRefusal(refusal, old);
   if (!old.status && !opts.force) throw new CliError(`${old.address} doesn't tell hc whether ${bot.name}'s agent is busy or waiting for an approval, so a restart `
     + `could end it mid-turn. Nothing was restarted. Look at the pane first, then pass --force to restart anyway `
-    + `(it sends the pane no keys: it starts a new pane, then ends this one).`);
+    + `(it sends the pane no keys: it starts a new pane, then ends this one).`, 1, { refused: "status-unknown", terminal: old.address });
   return observed;
 }
 
@@ -6882,7 +6883,7 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
     if (!opts.force) {
       throw new CliError(`${old.address} carries no session id, so ${plan.agent} would resume the latest conversation in ${cwd}, `
         + `which may not be ${bot.name}'s (one started there by hand, say). Nothing was restarted. Restart with --fresh for a new `
-        + `conversation, or pass --force to resume the latest one.`);
+        + `conversation, or pass --force to resume the latest one.`, 1, { refused: "session-unknown", terminal: old.address });
     }
     const rows = rowsOf(await hcJson(["ls"])).filter((r) => typeof r?.address === "string" && r.address.startsWith(`${machine}/`)
       && r.address !== old.address && r.state === "live");
@@ -6890,7 +6891,7 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
     const sharers = gets.filter((g) => (g.foreground?.cwd ?? g.cwd) === cwd && agentKeyOfArgv(unwrapKeep(g.foreground?.argv), agentTable()) === plan.agent)
       .map((g) => ({ address: g.address, name: file.bots.find((b) => b.id === g.labels?.[BOT_LABEL])?.name ?? "a pane" }));
     const refusal = continueRefusal({ name: bot.name, old, cwd, sharers, agent: agentTable()[plan.agent]?.name ?? plan.agent });
-    if (refusal) throw new CliError(refusal);
+    if (refusal) throw new CliError(refusal, 1, { refused: "session-unknown", terminal: old.address });
   }
   let seat = await seatOnMachine(project, bot, { agent: plan.agent, argv: plan.argv, cwd, place: old ? placementFrom([old]) : undefined,
     carry: { ...carriedLabels(old), ...(session ?? plan.sessionId ? { [SESSION_LABEL]: session ?? plan.sessionId } : {}) }, replacing: Boolean(old), recheck });
@@ -6927,7 +6928,7 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
     if (up.state !== "live") {
       if (up.state === "ended") {
         throw await exitedBefore(seat.address, `${old.address} still runs ${bot.name}, untouched.`
-          + (plan.mode === "resume" ? ` Try am restart ${bot.id} --machine ${machine} --project ${key} --fresh.` : ""));
+          + (plan.mode === "resume" ? ` Try am restart ${bot.id} --machine ${machine} --project ${key} --fresh.` : ""), plan.mode === "resume");
       }
       const ended = (await hcKill(seat.address)).code === 0;
       throw new CliError(`${seat.address} didn't keep an agent in front within ${RESTART_WAIT_MS / 1000}s${ended ? ", so it was ended" : ` and couldn't be ended (hc kill ${seat.address})`}; `
@@ -7644,9 +7645,9 @@ const providerGoneNote = (thread, terminal, cause) =>
   `codex can't resume ${thread ? `its thread (${SESSION_MASK})` : "the folder's latest thread"} (${terminal} said "${cause}"), so it starts on a new one`;
 
 /** A replacement that exited before its agent was up: the refusal; --json prints the cause beside the replacement `terminal`. */
-async function exitedBefore(terminal, rest) {
+async function exitedBefore(terminal, rest, freshable = false) {
   const { cause, text } = await exitedWhy(terminal);
-  return new CliError(`${text}; ${rest}`, 1, { terminal, cause });
+  return new CliError(`${text}; ${rest}`, 1, { terminal, cause, ...(freshable ? { refused: "fresh-required" } : {}) });
 }
 
 /** The workers ledger's rows ([] when it can't be read). */
@@ -8030,13 +8031,14 @@ async function treeIdle(old, plans, say, { force = false, revive = false } = {})
     const asking = panes.filter((p) => p.live && (p.status === "blocked" || p.dialog)).map((p) => p.address);
     if (asking.length) {
       const one = asking.length === 1;
-      throw new CliError(`${asking.join(", ")} ${one ? "is" : "are"} waiting for an answer. Nothing was started: answer ${one ? "it" : "them"} first, or pass --force to end ${one ? "it" : "them"}.`);
+      throw new CliError(`${asking.join(", ")} ${one ? "is" : "are"} waiting for an answer. Nothing was started: answer ${one ? "it" : "them"} first, or pass --force to end ${one ? "it" : "them"}.`,
+        1, { refused: "tree-blocked" });
     }
     const silent = panes.filter((p) => p.agent && p.live && typeof p.status !== "string").map((p) => p.address);
     if (silent.length) {
       const one = silent.length === 1;
       throw new CliError(`${silent.join(", ")} ${one ? "doesn't" : "don't"} tell hc whether ${one ? "it is" : "they are"} busy, so --tree can't tell whether ${one ? "it has" : "they have"} finished. `
-        + `Nothing was started. Look at ${one ? "it" : "them"} first, then pass --force to restart anyway.`);
+        + `Nothing was started. Look at ${one ? "it" : "them"} first, then pass --force to restart anyway.`, 1, { refused: "status-unknown" });
     }
     const busy = panes.filter((p) => p.live && (p.status === "working" || ["idle", "done"].includes(p.status)) && !p.idle).map((p) => p.address);
     if (!busy.length) {
@@ -8046,7 +8048,8 @@ async function treeIdle(old, plans, say, { force = false, revive = false } = {})
     }
     if (Date.now() >= until) {
       throw new CliError(`${busy.join(", ")} ${busy.length === 1 ? "was" : "were"} still mid-turn ${TREE_TURN_WAIT_MS / 1000}s later. Nothing was started: `
-        + `restart once ${busy.length === 1 ? "it is" : "they are"} idle, or pass --force to cut ${busy.length === 1 ? "its turn" : "their turns"}.`);
+        + `restart once ${busy.length === 1 ? "it is" : "they are"} idle, or pass --force to cut ${busy.length === 1 ? "its turn" : "their turns"}.`,
+        1, { refused: "tree-working" });
     }
     await later(TREE_TURN_POLL_MS);
   }
@@ -11172,7 +11175,8 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
         ? `${bot.name} is pinned to "${bot.model}", which isn't on ${project.machine}'s ${bot.agent} model list. `
           + `Pick one with am edit ${bot.id} --model <model>, restart it on one with --model <model>, or clear the pin with --no-model.`
         : `${bot.name} is pinned to "${bot.model}", which isn't a ${bot.agent} model this computer lists. `
-          + `Pick one with am edit ${bot.id} --model <model>, restart it on one with --model <model>, or clear the pin with --no-model.`);
+          + `Pick one with am edit ${bot.id} --model <model>, restart it on one with --model <model>, or clear the pin with --no-model.`,
+        1, { refused: "model-unavailable" });
     }
   }
   if (project.machine) return restartOnMachine(opts, project, bot, entry, target);
@@ -11308,7 +11312,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   if (slugMoved && plan.mode === "resume" && plan.agent === "claude") {
     throw new CliError(`Claude keeps ${bot.name}'s conversation under its folder's slug, ${claudeSlug(movedFrom)} (${movedFrom}); ${wanted} is `
       + `${claudeSlug(wanted)}, so a resume there would find nothing. Nothing was started. Restart with --fresh for a new conversation in ${wanted}, `
-      + `or pick a folder whose slug is the same.`);
+      + `or pick a folder whose slug is the same.`, 1, { refused: "fresh-required" });
   }
   // A restart with no --space keeps the old pane's place when its labels name one; no labels is
   // no place, never an invitation to open a space (#217): the replacement runs unseen, and says so.
@@ -11527,7 +11531,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       // An abandoned replacement is ended (no seat row was written for it); the old pane stays.
       if (up.state === "ended") {
         throw await exitedBefore(seat.terminal, `${old.address} still runs ${bot.name}, untouched.`
-          + (plan.mode === "resume" ? ` Try am restart ${bot.id} --fresh.` : ""));
+          + (plan.mode === "resume" ? ` Try am restart ${bot.id} --fresh.` : ""), plan.mode === "resume");
       }
       const ended = (await endReplacement())?.code === 0;
       throw new CliError(`${seat.terminal} didn't keep an agent in front within ${RESTART_WAIT_MS / 1000}s${ended ? ", so it was ended" : ` and couldn't be ended (hc kill ${seat.terminal})`}; `
@@ -11611,7 +11615,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     const up = await agentUp(seat.terminal, { project, reviveBot: bot.id });
     if (up.state === "ended") {
       throw await exitedBefore(seat.terminal, `${bot.name} isn't running.`
-        + (plan.mode === "resume" ? ` Try am restart ${bot.id} --fresh.` : ""));
+        + (plan.mode === "resume" ? ` Try am restart ${bot.id} --fresh.` : ""), plan.mode === "resume");
     }
     if (up.state !== "live") {
       const ended = (await hcKill(seat.terminal)).code === 0;

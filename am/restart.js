@@ -793,9 +793,6 @@ export function restartArgs({ botId, projectKey, agent = null, force = false, fr
  * overrides, or one a new conversation, --fresh, avoids).
  */
 export function restartAnswer(r) {
-  if (r?.out?.refused === "helpers" || (r?.code !== 0 && /has (?:a helper that ends|helpers that end) with it:/.test(r?.err ?? ""))) {
-    return { refused: "Its helpers would end with it; choose whether to restart them or end them.", helpers: true, forceable: false, freshable: false };
-  }
   if (r?.code === 0 && r.out?.queued) return { terminal: r.out.terminal, replaced: null, queued: true,
     reason: r.out.reason ?? null, dialog: r.out.dialog ?? null, warnings: [] };
   // A tree restart can replace the lead and then fail to bring back a helper. Do not
@@ -807,12 +804,44 @@ export function restartAnswer(r) {
     }
     return { terminal: r.out.terminal, replaced: r.out.replaced ?? null, warnings };
   }
-  if (r?.code === 0 && r.out?.running) return { refused: `It is already running in ${r.out.running}.`, forceable: false, freshable: false };
+  if (r?.code === 0 && r.out?.running) return { refused: `It is already running in ${r.out.running}.`, running: r.out.running, forceable: false, freshable: false };
   // Not run, or ended by Herdr (launch.js machineCli, #444): neither --force nor --fresh is the answer.
   if (r?.asIs) return { refused: actionError(r.err, "Restart"), forceable: false, freshable: false };
-  // The CLI's refusal is its last stderr line (warnings come before it).
-  const raw = String(r?.err ?? "");
-  return { refused: actionError(raw, "Restart"), forceable: /pass --force/.test(raw), freshable: /--fresh\b/.test(raw) };
+  const raw = String(r?.out?.error ?? r?.err ?? "");
+  // Older CLIs on linked machines may only report these refusals on stderr.
+  const link = /already runs in ([\w./-]+), without a confirmed caller attachment/.exec(raw);
+  const code = r?.out?.refused ?? (
+    link ? "attachment-unconfirmed"
+      : /has (?:a helper that ends|helpers that end) with it:/.test(raw) ? "helpers"
+      : /carries no session id/.test(raw) ? "session-unknown"
+      : /--fresh(?![\w-])/.test(raw) ? "fresh-required"
+      : /is working in /.test(raw) && /pass --force/.test(raw) ? "working"
+      : /pass --force/.test(raw) ? "force-available" : null);
+  const fallback = { forceable: false, freshable: false };
+  switch (code) {
+    case "attachment-unconfirmed":
+      return { ...fallback, refused: "This bot is running in a pane this sidebar hasn't linked. Check the pane, then link it before restarting.",
+        link: r?.out?.terminal ?? link?.[1] };
+    case "helpers":
+      return { ...fallback, refused: "Its helpers would end with it. Choose whether to restart them or end them.", helpers: true };
+    case "session-unknown":
+      return { ...fallback, refused: "The bot's conversation could not be identified. Resuming could open someone else's conversation.", freshable: true };
+    case "fresh-required":
+      return { ...fallback, refused: actionError(raw.split(/\s+(?:Try am restart|Restart with --fresh)\b/i)[0], "Restart"), freshable: true };
+    case "working":
+    case "tree-working":
+      return { ...fallback, refused: "A pane is still working. Wait for it to finish, or restart now and end its current turn.", forceable: true };
+    case "tree-blocked":
+      return { ...fallback, refused: "A pane is waiting for an answer. Answer it before restarting, or restart now and dismiss the prompt.", forceable: true };
+    case "status-unknown":
+      return { ...fallback, refused: "Herdr can't tell whether a pane is busy. Check it before restarting.", forceable: true };
+    case "force-available":
+      return { ...fallback, refused: actionError(raw.replace(/,?\s+(?:or|then) pass --force[^\n]*/g, ""), "Restart"), forceable: true };
+    case "model-unavailable":
+      return { ...fallback, refused: "The bot's pinned model is unavailable. Pick a different model or clear the pin in Configure.", configure: true };
+    default:
+      return { ...fallback, refused: actionError(raw, "Restart") };
+  }
 }
 
 export { durationMs, rateLimitDialog, resetTimeFrom } from "./dialog.js";

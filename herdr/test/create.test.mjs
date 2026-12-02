@@ -1174,11 +1174,12 @@ test("Attach draws the sidebar's known bots at once too; with nothing known it s
 
 // The CLI as runCli runs it (sh <app home>/mods/am-sidebar/bin/run.sh <cli> <args> --json): a
 // stand-in that logs its arguments and prints `answer` (exits `code`).
-function fakeCli(answer, code = 0) {
+function fakeCli(answer, code = 0, stderr = "") {
   const bin = join(state.appHome, "mods/am-sidebar/bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "answer.json"), JSON.stringify(answer));
-  writeFileSync(join(bin, "run.sh"), `shift\nprintf '%s\\n' "$*" >> "${bin}/args.log"\ncat "${bin}/answer.json"\nexit ${code}\n`);
+  writeFileSync(join(bin, "error.txt"), stderr);
+  writeFileSync(join(bin, "run.sh"), `shift\nprintf '%s\\n' "$*" >> "${bin}/args.log"\ncat "${bin}/answer.json"\ncat "${bin}/error.txt" >&2\nexit ${code}\n`);
   return () => readFileSync(join(bin, "args.log"), "utf8").trim().split("\n");
 }
 const menu = (extra = {}) => open({ form: "menu", bot: OMP.id, name: OMP.name, planned: false, machine: null, terminal: null, live: null, ...extra });
@@ -1702,22 +1703,22 @@ test("the menu's Prompt saved twice in a worktree keeps the main checkout's tabs
   }
 });
 
-test("menu Restart queued: an info toast names the pane and who must answer", async () => {
+test("menu Restart queued: the click shows the bot's name and who must answer", async () => {
   seed([MAIN, OMP]);
   fakeCli({ queued: true, terminal: "t5", reason: "blocked", dialog: { question: "Do you want to proceed?", who: "the owner" } });
-  const { form, cx } = await menu({ live: "t5", terminal: "t5" });
-  form.restart({ key: project }, OMP, cx);
-  await cx.settle();
+  const { draw, click } = await menu({ live: "t5", terminal: "t5" });
+  draw();
+  await click("menu-restart");
   assert.equal(state.notes.length, 1);
   assert.deepEqual(state.notes[0], { title: "Bots", level: "info", timeout: 15000,
     body: `${OMP.name}: restart queued for t5 (blocked on "Do you want to proceed?" — the owner must answer); it will restart at its next idle.` });
 });
 
 for (const machine of [null, "vm"]) for (const action of ["start", "restart", "restart-on"]) for (const failure of ["throw", "exit"]) {
-  test(`menu ${action} ${machine ?? "local"} ${failure}: a failed command shows one sentence, logs its trace and clears busy`, async (t) => {
+  test(`menu ${action} ${machine ?? "local"} ${failure}: a failed command shows its cause and offers a command to copy`, async (t) => {
     seed([MAIN, OMP]);
     fakeCli({});
-    const { form, cx } = await menu({ machine });
+    const { form, cx, draw, click } = await menu({ machine });
     const trace = "Error: launch failed\n    at launchRun (models.js:508:3)\n    at startOnMachine (cli.mjs:42:1)";
     const logs = [];
     t.mock.method(console, "error", (...words) => logs.push(words.join(" ")));
@@ -1735,7 +1736,10 @@ for (const machine of [null, "vm"]) for (const action of ["start", "restart", "r
     assert.equal(form.busy, false);
     assert.ok(form.error);
     assert.doesNotMatch(form.error, /\n|Error:|at launchRun|models\.js/);
-    assert.match(form.error, /; (?:check|retry)/);
+    assert.match(form.error, /launch failed|Check the panes/);
+    draw();
+    await click("bot-copy-recovery");
+    assert.match(cx.clip, action === "start" ? /^am start / : /^am restart /);
     assert.ok(logs.some((line) => line.includes("at launchRun")), logs.join("\n"));
     assert.equal(state.closed.length, 0);
   });
@@ -1762,7 +1766,7 @@ for (const machine of [null, "vm"]) for (const choice of ["menu-restart-helpers"
     assert.equal(args().length, 2, "one initial refusal and only one retry");
     const last = args().at(-1);
     assert.match(last, /--agent codex/);
-    assert.match(last, /--force/);
+    assert.equal(last.includes("--force"), Boolean(machine) || choice === "menu-end-helpers-restart", last);
     assert.match(last, /--fresh/);
     assert.equal(last.includes("--tree"), choice === "menu-restart-helpers");
     assert.equal(last.includes("--machine vm"), Boolean(machine));
@@ -1772,17 +1776,87 @@ for (const machine of [null, "vm"]) for (const choice of ["menu-restart-helpers"
   });
 }
 
+test("menu Restart with its helpers for a linked bot sends both --tree and --force to the CLI", async (t) => {
+  seed([MAIN, OMP]);
+  const args = fakeCli({ refused: "helpers", terminal: "vm/t8" }, 1);
+  state.timeoutProbe = "honours";
+  t.after(() => { delete state.timeoutProbe; });
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t8", terminal: "vm/t8" });
+  draw();
+  await click("menu-restart");
+  draw();
+  fakeCli({ terminal: "vm/t100", replaced: "vm/t8" });
+  await click("menu-restart-helpers");
+  const target = `restart ${OMP.id} --project ${project} --machine vm`;
+  assert.deepEqual(args(), [`${target} --json`, `${target} --force --tree --json`]);
+  assert.deepEqual(state.closed, ["o9"]);
+});
+
 test("a repeated Restart anyway click does not read a cleared retry choice", async () => {
   seed([MAIN, OMP]);
-  const args = fakeCli({ terminal: "t100" });
-  const { form, cx, draw } = await menu();
-  form.forceable = { project: { key: project }, bot: OMP, agent: null };
+  const args = fakeCli({ refused: "working" }, 1);
+  const { cx, draw, click } = await menu();
+  draw();
+  await click("menu-restart");
+  fakeCli({ terminal: "t100" });
   draw();
   const press = nodes.get("menu-restart-force").click;
   press(null, cx);
   assert.doesNotThrow(() => press(null, cx));
   await cx.settle();
-  assert.equal(args().length, 1);
+  assert.equal(args().length, 2);
+});
+
+test("menu Restart anyway keeps the fresh conversation selected on the first attempt", async () => {
+  seed([MAIN, OMP]);
+  const args = fakeCli({ refused: "working", error: "The bot is working." }, 1,
+    "The bot is working; wait until it is idle or pass --force.\n");
+  const { draw, click } = await menu({ live: "t5" });
+  draw();
+  await click("menu-restart-fresh");
+  draw();
+  fakeCli({ terminal: "t100" });
+  await click("menu-restart-force");
+  assert.match(args().at(-1), /--force --fresh/);
+});
+
+test("Bot settings renders and runs restart retries for the selected bot", async () => {
+  seed([MAIN, OMP]);
+  state.spaces = [{ id: "s1", folder: project, machine: null }];
+  const failures = [
+    [{ refused: "helpers", error: "Helpers would end." }, "menu-restart-helpers", "--tree"],
+    [{ refused: "session-unknown", error: "Conversation unavailable." }, "menu-restart-fresh", "--fresh"],
+    [{ refused: "working", error: "The bot is still working." }, "menu-restart-force", "--force"],
+  ];
+  state.timeoutProbe = "honours";
+  try {
+    for (const [failure, button, flag] of failures) {
+      const args = fakeCli(failure, 1);
+      const { draw, click } = await open({ form: "pick" });
+      draw();
+      await click(`restart-${OMP.id}`);
+      draw();
+      assert.ok(nodes.has(button), button);
+      fakeCli({ terminal: "t100" });
+      await click(button);
+      assert.ok(args().at(-1).startsWith(`restart ${OMP.id} `));
+      assert.ok(args().at(-1).includes(flag));
+    }
+  } finally { delete state.timeoutProbe; }
+});
+
+test("menu restart with an unconfirmed attachment copies the link command for the running pane", async (t) => {
+  seed([MAIN, OMP]);
+  fakeCli({ refused: "attachment-unconfirmed", terminal: "vm/t8", error: "Unexpected wording." }, 1);
+  state.timeoutProbe = "honours";
+  t.after(() => { delete state.timeoutProbe; });
+  const { cx, draw, click } = await menu({ machine: "vm", live: "vm/t8" });
+  draw();
+  await click("menu-restart");
+  const view = draw();
+  assert.match(textOf(view), /running in a pane this sidebar hasn.t linked/);
+  await click("bot-copy-recovery");
+  assert.equal(cx.clip, `am attach ${OMP.id} vm/t8 --project ${project} --machine vm`);
 });
 
 // Herdr ends a mod's program at 30 s unless exec gets a timeout; a tree restart runs each helper in
@@ -1809,7 +1883,7 @@ test("menu Restart with its helpers on a Herdr that takes no exec timeout: not r
   await cx.settle();
   assert.equal(state.execTimeouts.some((x) => x.command === "env"), false, "the CLI never ran");
   assert.throws(() => args(), /ENOENT/, "no restart reached the CLI");
-  assert.match(form.error, /cannot wait long enough for a restart with its helpers; restart it from a terminal/);
+  assert.match(form.error, /cannot wait long enough for a restart with its helpers\. Restart it from a terminal/);
   assert.equal(form.busy, false);
 });
 
