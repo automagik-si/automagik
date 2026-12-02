@@ -1,9 +1,10 @@
 import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, test } from 'vitest';
 import { build } from 'esbuild';
-import { Miniflare } from 'miniflare';
+import { Miniflare, type MiniflareOptions } from 'miniflare';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { text as readStream } from 'node:stream/consumers';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { migrate } from './migrations';
 import { clientSeedSQL } from '../scripts/client-seed';
@@ -111,10 +112,12 @@ beforeAll(async () => {
 });
 afterAll(async () => { await rm(root, { recursive: true, force: true }); });
 
-async function instance(whatsapp = false, _unused?: undefined, pages = false, config: Record<string, string> = {}) {
+async function instance(whatsapp = false, _unused?: undefined, pages = false, config: Record<string, string> = {},
+  handleRuntimeStdio?: MiniflareOptions['handleRuntimeStdio']) {
   const mf = new Miniflare({
     modules: [{ type: 'ESModule', path: bundle }],
     compatibilityDate: '2025-11-18', compatibilityFlags: ['nodejs_compat'],
+    handleRuntimeStdio,
     d1Databases: { DB: 'test-identity-database' }, d1Persist: state,
     outboundService: async request => {
       // Better Auth validates RP logout hints by fetching its own published JWKS.
@@ -819,6 +822,41 @@ describe('Worker + D1 identity', () => {
     expect(new URL(registration.redirect).searchParams.get('code')).toBeTruthy();
   });
 
+  test('an auth endpoint D1 fault returns a generic 500 without console output', async () => {
+    const login = await authorizationResult({ prompt: 'login' });
+    const options = await jsonOK(await request('/api/auth/passkey/generate-register-options', undefined,
+      await withTicket({})));
+    const db = await runtime.getD1Database('DB');
+    await db.prepare(`CREATE TRIGGER fail_authorization_code BEFORE INSERT ON verification
+      WHEN json_valid(NEW.value) AND json_extract(NEW.value, '$.type') = 'authorization_code'
+      BEGIN SELECT RAISE(ABORT, 'test storage unavailable'); END`).run();
+
+    let output!: Promise<string[]>;
+    const mf = await instance(false, undefined, false, {}, (stdout, stderr) => {
+      output = Promise.all([readStream(stdout), readStream(stderr)]);
+    });
+    const response = await request('/api/auth/passkey/verify-registration', {
+      response: new SoftwareAuthenticator().register(options, origin), createSession: true,
+      oauth_query: login.url.search.slice(1),
+    }, { mf });
+    await mf.dispose();
+    runtimes.pop();
+    expect(await output).toEqual(['', '']);
+    expect(response.status).toBe(500);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(await response.text()).toBe('Internal Server Error');
+    expect(await db.prepare('SELECT state FROM admission_ticket').first('state')).toBe('used');
+    // The credential was saved before OAuth failed. The diagnostic must keep a 500 for this case.
+    const reads = await db.prepare("SELECT count(*) AS n FROM query_log WHERE sql LIKE '%AS saved%'").first('n');
+    expect(reads).toBe(2); // Before registration and again after the fault.
+  });
+
   test('account creation can resume prompt=create with an explicit created continuation', async () => {
     const login = await authorizationResult({ prompt: 'create' });
     expect(login.url.pathname).toBe('/sign-in');
@@ -1034,6 +1072,15 @@ describe('passkey site name', () => {
       expect(response.status, value).toBe(500);
       expect(await response.text()).toContain(message);
     }
+  });
+
+  test('a missing auth secret returns a generic 500 with security headers', async () => {
+    const mf = await instance(false, undefined, false, { BETTER_AUTH_SECRET: '' });
+    const response = await at(mf, origin, '/api/auth/get-session');
+    expect(response.status).toBe(500);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await response.text()).toBe('Internal Server Error');
   });
 });
 
@@ -1543,21 +1590,42 @@ describe('staff recovery', () => {
         .toBe(Number(accepted));
     });
 
-  test('recovery rolls back the credential and ticket if revocation fails', async () => {
-    const { userId: sub } = await signup();
-    const oldSession = cookie;
-    const headers = await admit({ use: 'recover', sub });
-    const db = await runtime.getD1Database('DB');
-    await db.prepare(`CREATE TRIGGER fail_session_delete BEFORE DELETE ON session BEGIN
-      SELECT RAISE(ABORT, 'session delete failed');
-    END`).run();
-    expect((await finish(await start(headers), headers)).status).toBe(500);
-    expect((await jsonOK(await request('/api/auth/get-session', undefined, { cookie: oldSession }))).user.id).toBe(sub);
-    expect(await db.prepare("SELECT count(*) AS n FROM admission_ticket WHERE purpose = 'recover'").first('n')).toBe(0);
-    expect(await db.prepare('SELECT count(*) AS n FROM passkey WHERE userId = ?').bind(sub).first('n')).toBe(1);
-    await db.prepare('DROP TRIGGER fail_session_delete').run();
-    expect((await finish(await start(headers), headers)).status).toBe(200);
-  });
+  test.each(['verification', 'session'])('recovery returns a generic 500 and preserves state when a %s delete fails',
+    async table => {
+      const { userId: sub } = await signup();
+      const oldSession = cookie;
+      const headers = await admit({ use: 'recover', sub });
+      const ceremony = await start(headers);
+      const db = await runtime.getD1Database('DB');
+      await db.prepare(`CREATE TRIGGER fail_recovery_delete BEFORE DELETE ON ${table} BEGIN
+        SELECT RAISE(ABORT, 'test storage unavailable');
+      END`).run();
+
+      let output!: Promise<string[]>;
+      const mf = await instance(false, undefined, false, {}, (stdout, stderr) => {
+        output = Promise.all([readStream(stdout), readStream(stderr)]);
+      });
+      const response = await request(recoveryVerify, {
+        response: new SoftwareAuthenticator().register(ceremony.options, origin),
+      }, { headers, cookie: ceremony.jar, mf });
+      await mf.dispose();
+      runtimes.pop();
+      expect(await output).toEqual(['', '']);
+      expect(response.status).toBe(500);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+      expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(await response.text()).toBe('Internal Server Error');
+      expect((await jsonOK(await request('/api/auth/get-session', undefined, { cookie: oldSession }))).user.id).toBe(sub);
+      expect(await db.prepare("SELECT count(*) AS n FROM admission_ticket WHERE purpose = 'recover'").first('n')).toBe(0);
+      expect(await db.prepare('SELECT count(*) AS n FROM passkey WHERE userId = ?').bind(sub).first('n')).toBe(1);
+      await db.prepare('DROP TRIGGER fail_recovery_delete').run();
+      expect((await finish(await start(headers), headers)).status).toBe(200);
+    });
 });
 
 describe('invite gate', () => {

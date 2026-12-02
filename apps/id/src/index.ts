@@ -47,6 +47,12 @@ function withSecurityHeaders(response: Response): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+function internalServerError(): Response {
+  return new Response('Internal Server Error', {
+    status: 500, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
 // The pages answer only at /sign-in and /consent, where the Worker adds their headers.
 // A direct .html path, however it is spelled, is not a page.
 function directPage(pathname: string): boolean {
@@ -68,7 +74,6 @@ const router = {
     try {
       passkeySiteName(env);
     } catch (error) {
-      console.error(error);
       return new Response(`Automagik ID is not configured: ${(error as Error).message}\n`, {
         status: 500, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
       });
@@ -247,22 +252,28 @@ const router = {
       headers.set('content-type', 'application/json');
       request = new Request(url, { method: 'POST', headers, body: JSON.stringify({ token }) });
     }
-    const response = await auth.handler(request);
+    let response: Response | undefined;
+    try {
+      response = await auth.handler(request);
+    } catch {
+      // A thrown provider error still needs the admission diagnostic.
+    }
     if (recovery && recoverTarget === '/passkey/verify-registration') {
-      if (response.ok) return Response.json({ status: true }, { headers: response.headers });
-      if (response.status === 500) {
+      if (response?.ok) return Response.json({ status: true }, { headers: response.headers });
+      if (!response || response.status === 500) {
         // A concurrent redemption or deletion may have won after the preflight read.
         const state = await recoveryState(env.DB, recovery.ticket).catch(() => null);
         if (state?.code) return admissionError(recoveryRefusal(state.code));
       }
     }
-    if (response.status === 500 && verifiedSignup) {
+    if ((!response || response.status === 500) && verifiedSignup) {
       // A D1 outage may also prevent the diagnostic read. Keep the provider's original error.
       const code = await passkeyAdmissionFailure(env.DB, verifiedSignup.userId, verifiedSignup.credentialId)
         .catch(() => null);
       if (code) return Response.json({ code, message: ADMISSION_MESSAGES[code] },
-        { status: 403, headers: response.headers });
+        { status: 403, headers: response?.headers });
     }
+    if (!response || (recoverTarget && response.status === 500)) return internalServerError();
     if (response.headers.get('content-type')?.includes('application/json')) {
       const text = await response.text();
       if (!text) return new Response(null, response);
@@ -278,9 +289,19 @@ const router = {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return withSecurityHeaders(await router.route(request, env, ctx));
+    try {
+      return withSecurityHeaders(await router.route(request, env, ctx));
+    } catch {
+      // A dependency error can include request data. Surface only the HTTP failure.
+      return withSecurityHeaders(internalServerError());
+    }
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    await cleanupOrphanUsers(env.DB);
+    try {
+      const removed = await cleanupOrphanUsers(env.DB);
+      if (removed > 0) console.info('Automagik ID orphan cleanup', { removed });
+    } catch {
+      throw new Error('Automagik ID orphan cleanup failed');
+    }
   },
 } satisfies ExportedHandler<Env>;
