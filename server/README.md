@@ -1068,7 +1068,10 @@ with `429` before it calls Cloud and keeps every code it remembered; it never ev
 to make room, because forgetting a live code would make a replay pass the gate's own record. A
 code's 15-minute expiry frees its slot, and the refused code is not consumed. At most 8 exchanges
 run at once; more get `429` and leave their code unused. Refusals log only a status and a
-generated request id, never a code or a token.
+generated request id, never a code or a token. With multiuser on or off, the open answers with a
+small page on the gate origin. That page posts `POST /_gate/cloud/open/finish` within 60 seconds.
+Only the finish sets the session cookie and redirects to `/`. The gate refuses to sign in a
+cross-site navigation.
 
 **The token.** The gate checks that the token is signed with EdDSA (Ed25519) by a key the
 published key set names, with the token's key id. The set holds one or two keys: the
@@ -1089,11 +1092,19 @@ safeguards of (f) hold. The gate admits a token only when its roles include `own
 **The session.** The gate sets its usual `__Host-automagik-session` cookie on its own origin.
 The session ends when the token does, and never more than 5 minutes after the open or the last
 renewal. Cloud sessions are kept in memory only; a gate restart ends them. To keep working, the
-person renews (below) or opens the workspace from the rail again; a new open replaces the
-browser's previous session. The session list and "sign out everywhere" cover only the signed-in
-person's own sessions.
+person renews (below) or opens the workspace from the rail again; a new open replaces the browser's
+previous session, including one renewed from that browser's cookie a moment before the open
+finished, also when that session's cookie was rotated just before the renewal. For each renewal the
+gate keeps a record of the session that replaced it, keyed by the hash of the cookie it was renewed
+with and of up to four cookies the same session held before through the plain rotation, until the
+old session's end plus one minute. While that record is kept the browser never keeps the earlier
+session; in that race it may be left with no live session, and the person opens again. The gate
+keeps at most 4096 such cookie records: if more renewal cookie records than that accumulate within
+one session's life, the oldest records are dropped, and a finish carrying a cookie whose record was
+dropped ends only the session that cookie still authenticates.
+The session list and "sign out everywhere" cover only the signed-in person's own sessions.
 
-**Renewal (contracts v2).** The page posts `application/json` to `POST /_gate/cloud/renew` on
+**Renewal (contracts v2).** The welcome plugin's client posts `application/json` to `POST /_gate/cloud/renew` on
 the gate's origin, with exactly `{version: 2, renew: true, workspace}` and its current session
 cookie: no single-use code, no token and no `Authorization` header. `workspace` is the configured
 workspace id, the same value as version 1's `aud`, never a host. The gate refuses an expired or
@@ -1113,6 +1124,23 @@ In either multiuser mode, a concurrent Cloud renewal of the same session receive
 call, the pending renewal returns `401` without issuing a session or cookie.
 `POST /_gate/session/renew` remains the plain cookie rotation and still never extends a Cloud
 session's hard end.
+
+In Cloud mode `GET /_gate/sessions` adds `cloud: {workspace, expires_in}` for the current session.
+The client renews when 90 seconds or less are left and uses Web Locks, where available, to run one
+renewal at a time across tabs. A page renews only a session it also saw on its previous read: a
+session another tab has just renewed, or a new open, waits for its normal schedule first (until
+90 seconds remain, or half its time left when 180 seconds or less remain). A gate request with
+no answer after 15 seconds counts as a network error, and an unloaded page stops waiting at once,
+so a stalled tab does not hold up the others. A check falls due by the earlier of the wall clock
+and the page's monotonic clock, so neither sleep nor a clock set back delays it. A network error
+(including an answer whose body breaks off), a `429` or a `5xx` is retried after 5, 10, 20 and then
+every 30 seconds; any other refusal stops it unless another tab has already renewed the session. A
+`401` on the session read while the session last seen has under 90 seconds left and has not ended is
+retried the same way, because a renewal's new cookie can still be on its way; at that session's end
+the page stops. If the page's own renewal is answered with success after that, the page reads the
+session list again and carries on. Each successful renewal closes the old
+session's live connections: DSH's own connection reconnects with the new cookie, and with multiuser
+on an open Bot terminal pane waits for its Reconnect button.
 
 **Revocation.** The Cloud service sends `POST /_gate/cloud/revocation` to the gate's origin as
 `application/json`, with the version 1 call body. The call carries a detached JWS in

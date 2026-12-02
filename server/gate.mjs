@@ -1,7 +1,7 @@
 import http from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { Transform } from 'node:stream'
-import { COOKIE, cookieSecret, IDLE_MS, LOCAL_TRUST_NOTICE, sessionCookie, sessionHash } from './gate-store.mjs'
+import { COOKIE, cookieDigest, cookieSecret, IDLE_MS, LOCAL_TRUST_NOTICE, sessionCookie, sessionHash } from './gate-store.mjs'
 import { frontendPath } from './gate-frontend.mjs'
 import { agentMcpHeaders, callerHeaders, callerUpgradeHeaders, DSH_HOST, ownerAssertionHeaders,
   responseHeaders, upstreamHeaders, validBodyFraming } from './gate-upstream.mjs'
@@ -18,6 +18,7 @@ const MAX_PENDING_OPENS = 128
 const OPEN_FINISH_MS = 60_000
 const MAX_RENEW_BODY = 4096
 const MAX_RENEW_HISTORY = 4096
+const RENEWED_ROTATIONS = 4 // earlier cookies of a renewed session (plain rotation) a finish may still carry
 const MAX_REVOCATION_BODY = 4096
 const MAX_EARLY_UPGRADE_BYTES = 1_048_576 + 1024 * 14 // One max-size mux message, with frame headers.
 // Match the adapter's socket limits while the gate is still holding the handshake.
@@ -160,6 +161,34 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
   const pendingOpens = new Map()
   const renewals = new Map()
   const consumed = new Set()
+  // A Cloud renewal revokes the cookie it was proved with in the same tick it answers, so a
+  // finish the browser sent before it stored that answer still carries the old cookie, or one the
+  // session held before a plain rotation. Per renewal, keyed by the store's hash of each of those
+  // cookies (never a value): the session that replaced it, the person, and until when the browser
+  // can still send such a cookie. Only the finish reads it, and only to end sessions; it never
+  // admits a request.
+  const renewedCookies = new Map()
+  const sweepRenewedCookies = () => {
+    const now = sessions.now()
+    for (const [key, entry] of renewedCookies) if (entry.until <= now) renewedCookies.delete(key)
+  }
+  // The live sessions a finish's own cookie was renewed into, oldest first: the recorded
+  // successor and that successor's own renewals. Only that person's, only on this origin.
+  function renewedChain(value) {
+    if (!value) return []
+    sweepRenewedCookies()
+    const key = cookieDigest(value)
+    const entry = renewedCookies.get(key)
+    if (!entry) return []
+    for (const used of entry.keys) renewedCookies.delete(used)
+    const chain = [], seen = new Set()
+    for (let session = entry.session; session && !seen.has(session); session = successors.get(session)?.session) {
+      seen.add(session)
+      const family = sessions.familyBySessionHash(session)
+      if (family && family.origin === origin.origin && samePerson(family.principal, entry.person)) chain.push(family)
+    }
+    return chain
+  }
   const browserBindings = new WeakMap()
   // Gated HTTP responses are piped apart from the socket table. Family changes cut
   // forwarded requests at both ends, including owner streams.
@@ -225,11 +254,25 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
     return [cookie, `${CLOUD_BROWSER_COOKIE}=${binding.id}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${IDLE_MS / 1000}`]
   }
   function issueCloudSession(req, res, opened) {
-    const previous = sessions.authenticate(cookieSecret(req.headers.cookie), origin.origin)
+    const presented = cookieSecret(req.headers.cookie)
+    const previous = sessions.authenticate(presented, origin.origin)
+    // A cookie renewed a moment before this finish is no longer a session, but the session it
+    // was renewed into can still reach this browser after this answer: it ends here too.
+    const renewed = previous ? [] : renewedChain(presented)
+    // In multiuser the browser binding names the browser's current family; it stays first, so
+    // an Open finished in between (binding moved to its session) is still retired and purged.
+    // The renewal record only ends its own chain: it never names the browser, so a finish with
+    // neither a live cookie nor a live binding is purged and gets a fresh binding.
     const browserFamily = previous ?? (multiuser ? boundFamily(req.headers.cookie) : undefined)
-    const purge = !browserFamily || !sessions.active(browserFamily) || !samePerson(browserFamily.principal, opened.principal)
+    const purge = !browserFamily || !sessions.active(browserFamily) ||
+      !samePerson(browserFamily.principal, opened.principal) ||
+      renewed.some(family => !samePerson(family.principal, opened.principal))
     if (browserFamily) retireTransports(browserFamily.id, true)
     if (previous) sessions.revoke(previous)
+    for (const family of renewed) {
+      retireTransports(family.id, true)
+      sessions.revoke(family)
+    }
     const issued = sessions.issue(origin.origin, opened.principal, { expires: opened.expires, proof: opened.proof })
     if (purge) clearSite(res)
     res.writeHead(303, { location: '/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
@@ -258,9 +301,8 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
     try { opened = await cloud.open(form.get('code')) }
     catch (error) { refuse(error?.status === 429 ? 429 : 401, 'Open refused'); return }
     if (res.destroyed) return
-    if (!multiuser) { issueCloudSession(req, res, opened); return }
-    // The rail's cross-site POST omits the old Lax cookie. A document on the
-    // gate origin can post it back before the new session replaces it.
+    // The rail's cross-site POST omits the old Lax cookie, and a cross-site redirect would land the
+    // new session on a cross-site navigation the gate refuses. A document on the gate origin posts it back first.
     const now = sessions.now()
     for (const [id, pending] of pendingOpens) if (pending.deadline <= now) pendingOpens.delete(id)
     if (pendingOpens.size >= MAX_PENDING_OPENS) { refuse(429, 'Open refused'); return }
@@ -277,7 +319,7 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
 <button>Continue to Automagik</button></form><script nonce="${nonce}">document.forms[0].requestSubmit()</script></html>`)
   }
   async function finishCloudOpen(req, res) {
-    if (!multiuser || req.url !== CLOUD_OPEN_FINISH_PATH || req.method !== 'POST' || !trustedRequest(req, origin, false) ||
+    if (req.url !== CLOUD_OPEN_FINISH_PATH || req.method !== 'POST' || !trustedRequest(req, origin, false) ||
         req.headers.authorization !== undefined ||
         req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
       answer(res, 403, { error: 'Open refused' })
@@ -370,6 +412,12 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
         session, origin: family.origin, roles: family.principal.roles,
       })
       if (successors.size > MAX_RENEW_HISTORY) successors.delete(successors.keys().next().value)
+      sweepRenewedCookies()
+      const keys = [...family.used.slice(-RENEWED_ROTATIONS), current]
+      const entry = { keys, session, person: family.principal,
+        until: (family.expires ?? sessions.now()) + OPEN_FINISH_MS }
+      for (const key of keys) renewedCookies.set(key, entry)
+      while (renewedCookies.size > MAX_RENEW_HISTORY) renewedCookies.delete(renewedCookies.keys().next().value)
       res.setHeader('set-cookie', cloudCookies(issued, binding))
       answer(res, 200, {})
     } catch (error) {
@@ -492,7 +540,9 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       if (url.searchParams.has('token')) { answer(res, 401, { error: 'Session required' }); return }
       if (url.pathname.startsWith('/_gate/')) {
         if (url.pathname === '/_gate/sessions' && req.method === 'GET') {
-          answer(res, 200, { sessions: sessions.list(mine(family)), current: family.id, local_trust_notice: LOCAL_TRUST_NOTICE })
+          answer(res, 200, { sessions: sessions.list(mine(family)), current: family.id, local_trust_notice: LOCAL_TRUST_NOTICE,
+            ...(cloud?.config?.workspace && Number.isSafeInteger(family.expires) ? { cloud: { workspace: cloud.config.workspace,
+              expires_in: Math.max(0, Math.floor((family.expires - sessions.now()) / 1000)) } } : {}) })
         } else if (url.pathname === '/_gate/session/renew' && req.method === 'POST') {
           res.setHeader('set-cookie', sessionCookie(sessions.renew(family), sessions.maxAge(family)))
           answer(res, 200, {})
@@ -790,7 +840,7 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
   let rebinding = false, closing = false
   server.on('close', () => {
     if (!rebinding || closing) {
-      pendingOpens.clear()
+      pendingOpens.clear(); renewedCookies.clear()
       clearInterval(timer); clearInterval(pollTimer); sessions.off('revoke', revoke)
     }
   })

@@ -14703,6 +14703,255 @@ function installOfficialInstall(load = () => require("@automagik/bots-dsh/client
   };
 }
 
+// src/client/cloud-renew.js
+var RENEW_AHEAD_S = 90;
+var RETRY_S = [5, 10, 20, 30];
+var WAKE_GAP_MS = 1e4;
+var REQUEST_TIMEOUT_MS = 15e3;
+function nextDelay(expiresIn) {
+  return expiresIn > 2 * RENEW_AHEAD_S ? expiresIn - RENEW_AHEAD_S : Math.max(1, Math.floor(expiresIn / 2));
+}
+function browserEnv() {
+  return {
+    fetch: globalThis.fetch?.bind(globalThis),
+    now: () => globalThis.Date.now(),
+    // Monotonic time, so a wall clock set back cannot push a woken timer past the end.
+    mono: () => globalThis.performance?.now?.(),
+    setTimer: (fn2, ms2) => globalThis.setTimeout(fn2, ms2),
+    clearTimer: (id) => globalThis.clearTimeout(id),
+    // The page's own deadline for one gate request; returns its cancel.
+    deadline: (fn2, ms2) => {
+      const id = globalThis.setTimeout(fn2, ms2);
+      return () => globalThis.clearTimeout(id);
+    },
+    location: globalThis.location,
+    document: globalThis.document,
+    window: globalThis.window,
+    locks: globalThis.navigator?.locks
+  };
+}
+var NotCloud = class extends Error {
+};
+function startCloudRenewal(env = browserEnv()) {
+  if (env.location?.protocol !== "https:" || !env.fetch) return () => {
+  };
+  const { document: document2, window: window2 } = env;
+  const wakeEvents = ["focus", "online", "pageshow"];
+  let stopped = false;
+  let disposed = false;
+  let reconcile = false;
+  let running;
+  let timer;
+  let dueAt = null;
+  let lastWake = -Infinity;
+  let retries = 0;
+  let identified = false;
+  let refused = false;
+  let dueMono = null;
+  let lastId;
+  let endAt = null;
+  let endMono = null;
+  const waiting = /* @__PURE__ */ new Set();
+  async function readOnce() {
+    const response = await env.fetch("/_gate/sessions", {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { accept: "application/json" }
+    });
+    if (stopped) return;
+    if (response.status === 401 || response.status === 403) return null;
+    if (response.status === 429 || response.status >= 500) throw new Error("Gate unavailable");
+    const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+    if (!response.ok || type !== "application/json") throw new NotCloud();
+    const body = await response.json().catch((error) => {
+      throw error?.name === "SyntaxError" ? new NotCloud() : error;
+    });
+    if (stopped) return;
+    const cloud = body?.cloud;
+    if (typeof cloud?.workspace !== "string" || !Number.isSafeInteger(cloud.expires_in)) throw new NotCloud();
+    identified = true;
+    return { workspace: cloud.workspace, expires_in: cloud.expires_in, id: typeof body.current === "string" ? body.current : void 0 };
+  }
+  function bounded(promise) {
+    return new Promise((resolve, reject) => {
+      let cancel;
+      const give = () => {
+        waiting.delete(give);
+        cancel?.();
+        reject(new Error("Gate request abandoned"));
+      };
+      waiting.add(give);
+      cancel = env.deadline?.(give, REQUEST_TIMEOUT_MS);
+      promise.then(resolve, reject).finally(() => {
+        waiting.delete(give);
+        cancel?.();
+      });
+    });
+  }
+  const read = () => bounded(readOnce());
+  function locked(fn2) {
+    return env.locks ? env.locks.request("automagik.cloud-renew", fn2) : fn2();
+  }
+  function clearTimer() {
+    if (timer !== void 0) env.clearTimer(timer);
+    timer = void 0;
+  }
+  function remaining(at2, atMono) {
+    const mono = env.mono?.();
+    return atMono !== null && Number.isFinite(mono) ? Math.min(at2 - env.now(), atMono - mono) : at2 - env.now();
+  }
+  function stop() {
+    stopped = true;
+    for (const give of [...waiting]) give();
+    clearTimer();
+    dueAt = null;
+    dueMono = null;
+    document2?.removeEventListener("visibilitychange", visible);
+    for (const event of wakeEvents) window2?.removeEventListener(event, wake);
+  }
+  function dispose() {
+    disposed = true;
+    reconcile = false;
+    stop();
+  }
+  function revive() {
+    stopped = false;
+    retries = 0;
+    listen();
+    step();
+  }
+  function schedule(ms2) {
+    dueAt = env.now() + ms2;
+    const mono = env.mono?.();
+    dueMono = Number.isFinite(mono) ? mono + ms2 : null;
+    timer = env.setTimer(() => step(), ms2);
+  }
+  function retry() {
+    schedule(RETRY_S[Math.min(retries, RETRY_S.length - 1)] * 1e3);
+    retries++;
+  }
+  function settle(session) {
+    if (!session) {
+      const left = endAt === null ? 0 : remaining(endAt, endMono);
+      if (left > 0 && left < RENEW_AHEAD_S * 1e3) {
+        retry();
+        return false;
+      }
+      stop();
+      return false;
+    }
+    if (session.expires_in <= 0) {
+      stop();
+      return false;
+    }
+    const mono = env.mono?.();
+    endAt = env.now() + session.expires_in * 1e3;
+    endMono = Number.isFinite(mono) ? mono + session.expires_in * 1e3 : null;
+    const seen = session.id === void 0 || session.id === lastId;
+    lastId = session.id;
+    if (!seen || session.expires_in > RENEW_AHEAD_S) {
+      refused = false;
+      retries = 0;
+      schedule(nextDelay(session.expires_in) * 1e3);
+      return false;
+    }
+    if (refused) {
+      stop();
+      return false;
+    }
+    return true;
+  }
+  function step() {
+    if (stopped || running) return;
+    clearTimer();
+    dueAt = null;
+    dueMono = null;
+    running = Promise.resolve().then(() => locked(async () => {
+      if (stopped) return;
+      let session;
+      try {
+        session = await read();
+      } catch (error) {
+        if (stopped) return;
+        if (error instanceof NotCloud && !identified) {
+          stop();
+          return;
+        }
+        throw error;
+      }
+      if (stopped || !settle(session)) return;
+      const pending = env.fetch("/_gate/cloud/renew", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: 2, renew: true, workspace: session.workspace })
+      });
+      let response;
+      try {
+        response = await bounded(pending);
+      } catch (error) {
+        if (!disposed) {
+          pending.then((late) => {
+            if (disposed || late?.status !== 200) return;
+            if (running) {
+              reconcile = true;
+              return;
+            }
+            if (stopped) revive();
+          }, () => {
+          });
+        }
+        throw error;
+      }
+      if (stopped) return;
+      if (response.status === 429 || response.status >= 500) {
+        retry();
+        return;
+      }
+      if (response.status === 200) retries = 0;
+      else refused = true;
+      const current = await read();
+      if (stopped) return;
+      if (settle(current)) schedule(nextDelay(current.expires_in) * 1e3);
+    })).catch(() => {
+      if (!stopped) retry();
+    }).finally(() => {
+      running = void 0;
+      if (reconcile) {
+        reconcile = false;
+        if (stopped && !disposed) revive();
+      }
+    });
+    return running;
+  }
+  function wake() {
+    const now = env.now();
+    if (stopped) return;
+    if (now >= lastWake && now - lastWake < WAKE_GAP_MS) return;
+    lastWake = now;
+    if (dueAt === null || running) return;
+    const mono = env.mono?.();
+    const left = dueMono !== null && Number.isFinite(mono) ? Math.min(dueAt - now, dueMono - mono) : dueAt - now;
+    if (left <= 0) {
+      step();
+      return;
+    }
+    clearTimer();
+    timer = env.setTimer(() => step(), left);
+  }
+  function visible() {
+    if (document2.visibilityState === "visible") wake();
+  }
+  function listen() {
+    document2?.addEventListener("visibilitychange", visible);
+    for (const event of wakeEvents) window2?.addEventListener(event, wake);
+  }
+  listen();
+  step();
+  return dispose;
+}
+
 // src/client/index.js
 var STEPS = [
   { id: "omni-companion", order: -300, component: CompanionStep },
@@ -14729,6 +14978,7 @@ function apply(ctx) {
   ctx.effect(() => installAcpSection(ctx), "omni-ai: Claude Code and Codex in Settings");
   ctx.effect(() => installPowerSettings(), "omni-ai: power in each Bot's settings");
   ctx.effect(() => installOfficialInstall(), "omni-ai: Omni and Genie install on the Apps page");
+  ctx.effect(() => startCloudRenewal(), "omni-ai: Cloud session renewal (contracts v2)");
 }
 /*! Bundled license information:
 

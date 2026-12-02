@@ -184,6 +184,7 @@ test('session list omits secrets, reports local trust, and sign out everywhere c
   assert.equal(list.sessions.length, 2)
   assert.equal(list.current, f.issued.family.id)
   assert.match(list.local_trust_notice, /replay.*Origin/)
+  assert.equal('cloud' in list, false)
   assert.ok(!response.body.includes(f.issued.secret))
   const logout = await request(f.gatePort, '/_gate/sign-out-everywhere', { method: 'POST', headers: f.headers })
   assert.equal(logout.status, 200)
