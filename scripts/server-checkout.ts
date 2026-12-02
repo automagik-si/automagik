@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { pluginNames, releasePlugins } from './release-plugins';
 import {
   CHECKOUT_OPTIONAL, CHECKOUT_PACKAGES, CHECKOUT_REPOSITORY, CHILD, checkoutFile, regularPath, sha256, verifyCheckoutDirectory,
@@ -12,6 +13,8 @@ import {
 
 const ROOT = resolve(import.meta.dir, '..');
 const blobHash = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+// Strip only JSON whitespace outside quoted strings. Latin-1 preserves each byte for comparison.
+const jsonWithoutWhitespace = (bytes: Buffer) => bytes.toString('latin1').replace(/("(?:[^"\\]|\\.)*")|[ \t\r\n]+/g, '$1');
 
 /** All outputs are owned temporary files; the CLI alone copies verified inputs into the context. */
 export function packCheckout({ root = ROOT, event, revision }: { root?: string; event: string; revision: string }) {
@@ -64,7 +67,8 @@ export function packCheckout({ root = ROOT, event, revision }: { root?: string; 
       mkdirSync(unpacked);
       execFileSync('tar', ['-xzf', archive, '-C', unpacked, '--no-same-owner', '--no-same-permissions']);
       const packedManifest = 'package/package.json';
-      const packed = JSON.parse(readFileSync(join(unpacked, packedManifest), 'utf8'));
+      const manifestBytes = readFileSync(join(unpacked, packedManifest));
+      const packed = JSON.parse(manifestBytes.toString('utf8'));
       const bundle: string[] | undefined = Array.isArray(packed.bundleDependencies) ? packed.bundleDependencies : undefined;
       if (bundle?.some(dep => typeof dep !== 'string' || !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(dep))) {
         throw new Error('unverified bundled path');
@@ -84,9 +88,21 @@ export function packCheckout({ root = ROOT, event, revision }: { root?: string; 
         if (directory) continue;
         const source = `${folder}/${relative}`;
         const tracked = tree.get(source);
-        if (!tracked || !/^100(644|755)$/.test(tracked.mode) || blobHash(readFileSync(file)) !== tracked.hash) throw new Error(`packed bytes are not HEAD: ${source}`);
-        regularPath(join(root, source));
-        if (blobHash(readFileSync(join(root, source))) !== tracked.hash) throw new Error(`source changed during pack: ${source}`);
+        const bundledManifest = member === packedManifest && bundle !== undefined;
+        const bytes = member === packedManifest ? manifestBytes : readFileSync(file);
+        const matchesHead = blobHash(bytes) === tracked?.hash;
+        if (!tracked || !/^100(644|755)$/.test(tracked.mode) || (!matchesHead && !bundledManifest)) {
+          throw new Error(`packed bytes are not HEAD: ${source}`);
+        }
+        const sourceFile = join(root, source);
+        regularPath(sourceFile);
+        const sourceBytes = readFileSync(sourceFile);
+        if (blobHash(sourceBytes) !== tracked.hash) throw new Error(`source changed during pack: ${source}`);
+        // Bun reprints the bundled package manifest. Its fields and all non-formatting bytes must still match HEAD.
+        if (!matchesHead && (jsonWithoutWhitespace(bytes) !== jsonWithoutWhitespace(sourceBytes) ||
+            !isDeepStrictEqual(packed, JSON.parse(sourceBytes.toString('utf8'))))) {
+          throw new Error(`packed bytes are not HEAD: ${source}`);
+        }
       }
       if (bundle) {
         const pinFile = 'package/sdk-pin.json';

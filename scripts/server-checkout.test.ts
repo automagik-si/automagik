@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
+import * as childProcess from 'node:child_process';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
@@ -96,6 +97,10 @@ test('real Bun pack carries bundleDependencies from hoisted node_modules', () =>
   expect(members.split('\n')).toContain(`package/${bundledIndex}`);
   expect(execFileSync('tar', ['-xOzf', archive, `package/${bundledFile}`], { encoding: 'utf8' })).toBe(bundledBytes);
   expect(execFileSync('tar', ['-xOzf', archive, `package/${bundledIndex}`], { encoding: 'utf8' })).toBe(indexBytes);
+  const committed = readFileSync(join(f.root, providerFolder, 'package.json'), 'utf8');
+  const packed = execFileSync('tar', ['-xOzf', archive, 'package/package.json'], { encoding: 'utf8' });
+  expect(packed).not.toBe(committed);
+  expect(JSON.parse(packed)).toEqual(JSON.parse(committed));
 });
 
 test('packs and verifies all nine checkout plugins including the optional provider and its pinned bundle', () => {
@@ -120,6 +125,31 @@ test('refuses changed bundled bytes in the hoisted install', () => {
 test('refuses a bundleDependencies name missing from the committed pin', () => {
   expect(() => pack(fixture({ pinName: '@x/other' }))).toThrow(/bundled set differs from pin/);
 });
+
+test('refuses a changed field in the packed bundle manifest', () => {
+  const f = fixture({});
+  expect(() => pack(f)).not.toThrow();
+  const run = execFileSync;
+  let changed = false;
+  const extract = spyOn(childProcess, 'execFileSync').mockImplementation((file, args, options) => {
+    const result = run(file, args, options);
+    if (file === 'tar' && args?.[0] === '-xzf' && args[3].endsWith('/automagik-vault-onepassword-dsh')) {
+      const manifest = join(args[3], 'package/package.json');
+      const original = readFileSync(manifest, 'utf8');
+      const modified = original.replace('"1.0.0"', '"2.0.0"');
+      changed = modified !== original;
+      writeFileSync(manifest, modified);
+    }
+    return result;
+  });
+  try {
+    expect(() => pack(f)).toThrow('packed bytes are not HEAD: apps/vault-onepassword-dsh/package.json');
+    expect(changed).toBe(true);
+  } finally {
+    extract.mockRestore();
+  }
+});
+
 function pack(input: ReturnType<typeof fixture>) {
   const result = packCheckout(input); owned.push(result.staging); return result;
 }
