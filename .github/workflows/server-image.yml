@@ -285,10 +285,12 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # releasePlugins imports the locked root marketplace tooling. No plugin installs/hooks.
+      # releasePlugins imports the locked root marketplace tooling. The checkout packs the pinned SDK.
       - name: Install locked checkout tooling
         if: github.event_name == 'pull_request'
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          (cd apps/vault-onepassword-dsh && bun install --frozen-lockfile --ignore-scripts && node scripts/sdk-pin.mjs --check)
 
       - name: Pack committed checkout inputs
         id: checkout-input

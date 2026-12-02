@@ -24,7 +24,7 @@ import { CLOSE_INHERITED } from './child-paths.js'
 import { hasSandboxAdapter, mergePatch, parsePatch, reconcileSandboxPatch, replaceProfilePatch } from './profile-patch.mjs'
 
 export const PROFILE = 'omni'
-const VAULT_PACKAGES = new Set(['@automagik/vault-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh'])
+const VAULT_PACKAGES = new Set(['@automagik/vault-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-onepassword-dsh'])
 const READY_TIMEOUT_MS = 120_000
 const STOP_GRACE_MS = 8_000
 

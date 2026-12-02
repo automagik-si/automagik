@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { INDEX_PATH, LEGACY_REPO_URL, REPO_URL, REPO_URLS, VETTED, checkIndex, pinIndex, unlisted } from './marketplace';
 import { pluginNames } from './release-plugins';
 
-const providers = ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh'];
+const providers = ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-onepassword-dsh'];
 const repoDir = join(import.meta.dir, '..');
 const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
 const team = JSON.parse(readFileSync(join(repoDir, 'apps/bots-dsh/package.json'), 'utf8'));

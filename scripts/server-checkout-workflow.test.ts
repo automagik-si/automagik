@@ -94,7 +94,10 @@ test('PR tooling import coverage, frozen setup and source proof precede smoke; p
   const pr = workflow.split('  pull_request:\n')[1].split('  push:\n')[0];
   for (const path of ['apps/*-dsh/**', 'package.json', 'bun.lock', 'scripts/server-checkout.ts', 'scripts/release-plugins.ts', 'scripts/marketplace.ts', 'scripts/version.ts']) expect(pr).toContain(`- ${path}`);
   const setup = block('Install locked checkout tooling'); expect(setup).toContain("if: github.event_name == 'pull_request'");
-  expect(setup).toContain('run: bun install --frozen-lockfile --ignore-scripts');
+  expect(script('Install locked checkout tooling').trim().split('\n')).toEqual([
+    'bun install --frozen-lockfile --ignore-scripts',
+    '(cd apps/vault-onepassword-dsh && bun install --frozen-lockfile --ignore-scripts && node scripts/sdk-pin.mjs --check)',
+  ]);
   expect(workflow.indexOf(setup)).toBeLessThan(workflow.indexOf(block('Pack committed checkout inputs')));
   expect(workflow.indexOf(block('Prove the installed checkout child and image identity'))).toBeLessThan(workflow.indexOf(block('Smoke')));
   expect(block('Smoke')).toContain('SMOKE_INPUT_KIND: ${{ steps.gate.outputs.source }}');

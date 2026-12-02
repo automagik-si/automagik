@@ -57,6 +57,31 @@ test('every release carries the stable download names under Automagik and under 
 
 const DESKTOP_BUILD = new URL('../../../.github/workflows/desktop-build.yml', import.meta.url)
 
+test('desktop and Linux image builds verify the locked 1Password SDK before packing the profile', () => {
+  for (const name of ['desktop-build.yml', 'linux-image.yml']) {
+    const text = readFileSync(new URL('../../../.github/workflows/' + name, import.meta.url), 'utf8')
+    const steps = text.split(/^ {6}- /m)
+    const bun = steps.findIndex(step => step.startsWith('uses: oven-sh/setup-bun@') && step.includes('bun-version: 1.4.4\n'))
+    const sdk = steps.findIndex(step => step.startsWith('name: Prepare the 1Password SDK\n'))
+    const profile = steps.findIndex(step => step.includes('run: node scripts/prepare-runtime.mjs\n'))
+    assert.ok(bun >= 0 && bun < sdk && sdk < profile, name)
+    assert.match(steps[sdk], /working-directory: apps\/vault-onepassword-dsh\n {8}run: bun install --frozen-lockfile --ignore-scripts && node scripts\/sdk-pin\.mjs --check\n/)
+    if (name === 'desktop-build.yml') {
+      for (const step of [steps[bun], steps[sdk]]) {
+        assert.ok(step.includes("if: hashFiles('apps/vault-onepassword-dsh/bun.lock') != ''"))
+      }
+    }
+  }
+})
+
+test('local desktop packaging prepares the locked SDK before packing the profile', () => {
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(scripts['prepare-runtime'], 'cd ../vault-onepassword-dsh && bun install --frozen-lockfile --ignore-scripts && node scripts/sdk-pin.mjs --check && cd ../desktop && node scripts/prepare-runtime.mjs')
+  for (const target of ['linux', 'mac', 'win']) {
+    assert.match(scripts['dist:' + target], /^npm run prepare-runtime && electron-builder /)
+  }
+})
+
 // The native Windows app is off (2026-11-04): its build and files wait behind the `windows`
 // input, false by default, which release.yml never sets. Its code (D27, D28, D36) stays.
 test('the Windows build is still there behind the switch; a missing certificate fails nothing', () => {

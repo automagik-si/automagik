@@ -54,15 +54,11 @@ export function releasePlugins(version: string, commit: string, dir: string, nam
  */
 export const unshipped = (name: string) => name.startsWith('@automagik/unfold-');
 
-/** The provider stays outside release discovery until its gated release. */
-export const HELD = ['@automagik/vault-onepassword-dsh'];
-
 export function pluginNames(root = join(import.meta.dir, '..')): string[] {
   return readdirSync(join(root, 'apps'))
     .filter((name) => name.endsWith('-dsh'))
     .map((name) => JSON.parse(readFileSync(join(root, 'apps', name, 'package.json'), 'utf8')).name as string)
     .filter((name) => !unshipped(name))
-    .filter((name) => !HELD.includes(name))
     .sort();
 }
 

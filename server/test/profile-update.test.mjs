@@ -152,8 +152,8 @@ test('signed ownership includes lane plugins added to an image-managed workspace
   assert.equal(signedUpdate(profile, baseline, store), null)
 })
 
-test('a signed lane update still checks the installed provider at the image version', t => {
-  const { home, profile } = fixture(t), provider = '@automagik/vault-onepassword-dsh'
+test('a signed lane update owns the provider only with a matching record, archive and installed version', t => {
+  const { home, profile, store } = fixture(t), provider = '@automagik/vault-onepassword-dsh'
   const source = join(home, 'image')
   const baseline = JSON.parse(readFileSync(new URL('../profile/package.json', import.meta.url), 'utf8'))
   const imageVersion = '3.180.2'
@@ -170,15 +170,28 @@ test('a signed lane update still checks the installed provider at the image vers
   writeFileSync(join(source, 'package.json'), manifest)
   writeFileSync(join(profile, 'package.json'), manifest)
   markSeed(profile, imageVersion)
-  const { current } = installSignedProfile(profile, '3.181.0')
-  assert.equal(Object.hasOwn(current.entries, provider), false)
+  const release = '3.181.0'
+  const { current, manifest: updated, path } = installSignedProfile(profile, release)
   const state = () => profileState({ profile, source, build, dshHome: home })
+  assert.equal(signedUpdate(profile, baseline, store), null, 'provider is missing from the signed update record')
+  const archive = `vendor/automagik-update/${'a'.repeat(64)}.tgz`
+  current.base[provider] = baseline.dependencies[provider]
+  current.entries[provider] = updated.dependencies[provider] = 'file:' + archive
+  writeFileSync(join(profile, archive), 'fixture provider archive')
+  writeFileSync(join(profile, 'package.json'), JSON.stringify(updated))
+  writeFileSync(installed(provider), JSON.stringify({ name: provider, version: release }))
+  writeFileSync(path, JSON.stringify(current))
+  assert.equal(signedUpdate(profile, baseline, store), release)
   assert.equal(state().reason, 'signed-update-ahead')
-  assert.equal(state().plugins[provider], imageVersion)
+  assert.equal(state().plugins[provider], release)
   writeFileSync(installed(provider), JSON.stringify({ name: provider, version: '3.180.1' }))
-  assert.equal(state().reason, 'update-required')
+  assert.equal(signedUpdate(profile, baseline, store), null)
   rmSync(installed(provider))
-  assert.equal(state().reason, 'missing-plugins')
+  assert.equal(state().plugins[provider], null)
+  assert.equal(signedUpdate(profile, baseline, store), null)
+  writeFileSync(installed(provider), JSON.stringify({ name: provider, version: release }))
+  rmSync(join(profile, archive))
+  assert.equal(signedUpdate(profile, baseline, store), null)
 })
 
 test('the supervisor and signed ownership both reject malformed version-1 current records', t => {

@@ -16,6 +16,7 @@
     "@automagik/vault-dsh": "*",
     "@automagik/vault-bitwarden-dsh": "*",
     "@automagik/vault-bitwarden-secrets-dsh": "*",
+    "@automagik/vault-onepassword-dsh": "*",
     "@goodandready/dsh-subscriptions": "github:automagik-genie/dsh-subscriptions#2eff034ede95c9d06ecee290517101e6419c7fee"
   },
   "dsh": {

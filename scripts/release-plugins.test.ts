@@ -9,7 +9,7 @@ const root = join(import.meta.dir, '..');
 
 describe("a release's plugins.json", () => {
   test('lists this repository\'s plugins, and none of Unfold\'s', () => {
-    expect(pluginNames()).toEqual(['@automagik/acp-dsh', '@automagik/bots-dsh', '@automagik/locale-pt-br-dsh', '@automagik/multiuser-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh', '@automagik/welcome-dsh']);
+    expect(pluginNames()).toEqual(['@automagik/acp-dsh', '@automagik/bots-dsh', '@automagik/locale-pt-br-dsh', '@automagik/multiuser-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh', '@automagik/vault-onepassword-dsh', '@automagik/welcome-dsh']);
     // No Unfold folder is left here (RFC 0020): Unfold's own release ships them, and this
     // repository's releases never attach one.
     expect(pluginNames().filter(unshipped)).toEqual([]);
@@ -29,20 +29,6 @@ describe("a release's plugins.json", () => {
       expect(pluginNames(back)).toEqual(['@automagik/bots-dsh']);
     } finally {
       rmSync(back, { recursive: true, force: true });
-    }
-  });
-
-  test('a held 1Password provider folder stays out of release discovery', () => {
-    const fixture = mkdtempSync(join(tmpdir(), 'release-plugins-held-'));
-    try {
-      for (const folder of ['bots-dsh', 'vault-onepassword-dsh']) {
-        const dir = join(fixture, 'apps', folder);
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@automagik/${folder}` }));
-      }
-      expect(pluginNames(fixture)).toEqual(['@automagik/bots-dsh']);
-    } finally {
-      rmSync(fixture, { recursive: true, force: true });
     }
   });
 

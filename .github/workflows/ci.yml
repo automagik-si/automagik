@@ -2003,7 +2003,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [acp-dsh, bots-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, vault-bitwarden-dsh, vault-bitwarden-secrets-dsh, welcome-dsh]
+        app: [acp-dsh, bots-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, vault-bitwarden-dsh, vault-bitwarden-secrets-dsh, vault-onepassword-dsh, welcome-dsh]
         include:
           - app: vault-onepassword-dsh
             harness: vault-dsh
@@ -2046,6 +2046,11 @@ jobs:
         # provider-plugin-cards-e2e.test.js installs packed plugins offline through dsh plugin.
         if: matrix.app == 'bots-dsh'
         run: npm install --global --no-fund --no-audit pnpm@10.34.6
+
+      - name: Prepare the 1Password SDK for the provider cards test
+        if: matrix.app == 'bots-dsh'
+        working-directory: apps/vault-onepassword-dsh
+        run: bun install --frozen-lockfile --ignore-scripts && node scripts/sdk-pin.mjs --check
 
       - name: ACP plugin dependencies for the role identity test
         # role-runtime.test.js drives acp-dsh's adapter with the Bot team's identity reader.

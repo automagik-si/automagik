@@ -15,6 +15,9 @@ describe('the plugin lane', () => {
     expect(kindOf(['apps/bots-dsh/src/client/mark.js', 'apps/desktop/src/main.js'], none)).toBe('full');
     expect(kindOf(['apps/bots-dsh/dev/harness/package.json'], none)).toBe('full');
     expect(kindOf(['apps/welcome-dsh/bun.lock'], none)).toBe('full');
+    expect(kindOf(['apps/vault-onepassword-dsh/src/worker.js'], none)).toBe('plugins');
+    expect(kindOf(['apps/vault-onepassword-dsh/package.json'], plugin => plugin === 'vault-onepassword-dsh')).toBe('full');
+    expect(kindOf(['apps/vault-onepassword-dsh/bun.lock'], plugin => plugin === 'vault-onepassword-dsh')).toBe('full');
     expect(kindOf(['.github/workflows/release.yml', 'scripts/lane.ts', 'scripts/version.test.ts', 'apps/desktop/test/version.test.js', 'AGENTS.md', 'apps/welcome-dsh/client.js'], none)).toBe('plugins');
     expect(kindOf(['apps/desktop/package.json', 'apps/welcome-dsh/client.js'], none)).toBe('full');
     expect(kindOf(['apps/desktop/package.json', 'apps/desktop/package-lock.json', 'package.json', 'apps/welcome-dsh/client.js'], none, path => path !== 'apps/welcome-dsh/client.js')).toBe('plugins');
@@ -49,7 +52,7 @@ describe('the plugin lane', () => {
     try {
       for (const path of ['scripts/lane.ts', 'scripts/version.ts', 'scripts/release-plugins.ts', 'package.json', 'am/part.json', 'meter/usagemeter/part.json',
         'meter/usagemeter/Cargo.toml', 'meter/usagemeter/Cargo.lock', 'apps/acp-dsh/package.json', 'apps/bots-dsh/package.json',
-        'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/welcome-dsh/package.json']) {
+        'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/vault-onepassword-dsh/package.json', 'apps/welcome-dsh/package.json']) {
         mkdir(dirname(join(repo, path)), { recursive: true });
         cpSync(join(root, path), join(repo, path));
       }
@@ -82,7 +85,7 @@ describe('the plugin lane', () => {
     try {
       for (const file of ['scripts/lane.ts', 'scripts/version.ts', 'scripts/release-plugins.ts', 'package.json', 'am/part.json',
         'meter/usagemeter/part.json', 'apps/acp-dsh/package.json', 'apps/bots-dsh/package.json',
-        'apps/locale-pt-br-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/welcome-dsh/package.json']) copy(file);
+        'apps/locale-pt-br-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/vault-onepassword-dsh/package.json', 'apps/welcome-dsh/package.json']) copy(file);
       git('init', '-q'); git('add', '.'); git('commit', '-qm', 'base');
       const base = git('rev-parse', 'HEAD');
       for (const file of ['package.json', 'dev/harness/package.json', 'index.js', 'src/carrier.js', 'NOTICE']) copy('apps/multiuser-dsh/' + file);
@@ -134,7 +137,7 @@ describe('the plugin lane', () => {
       try {
         for (const file of ['scripts/lane.ts', 'scripts/version.ts', 'package.json', 'am/part.json',
           'meter/usagemeter/part.json', METER_CONTRACT, 'apps/acp-dsh/package.json', 'apps/bots-dsh/package.json',
-          'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json',
+          'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/vault-onepassword-dsh/package.json',
           'apps/welcome-dsh/package.json']) copy(file);
         writeFileSync(join(repo, METER_KEYS), '{"keys":[]}\n');
         git('init', '-q');
@@ -439,7 +442,7 @@ describe('the plugin lane', () => {
     try {
       for (const path of ['scripts/lane.ts', 'scripts/version.ts', 'scripts/release-plugins.ts', 'am/part.json', 'meter/usagemeter/part.json',
         'meter/usagemeter/Cargo.toml', 'meter/usagemeter/Cargo.lock', 'apps/acp-dsh/package.json', 'apps/bots-dsh/package.json',
-        'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/welcome-dsh/package.json']) copy(path);
+        'apps/locale-pt-br-dsh/package.json', 'apps/multiuser-dsh/package.json', 'apps/vault-dsh/package.json', 'apps/vault-bitwarden-dsh/package.json', 'apps/vault-bitwarden-secrets-dsh/package.json', 'apps/vault-onepassword-dsh/package.json', 'apps/welcome-dsh/package.json']) copy(path);
       put('meter/usagemeter/src/main.rs', 'fn main() {}\n');
       put(METER_KEYS, NO_KEY);
       put(METER_CONTRACT, DEV);
