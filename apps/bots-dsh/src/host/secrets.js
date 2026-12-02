@@ -2423,14 +2423,19 @@ export function install(rt) {
 
   // Credential entry and Secrets Manager Clear share the mapping write queue.
   let tokenRevision = 0
-  function cancelTokenRestore(state) {
-    state.restoreWaiting = false
-    state.savedActivation = undefined
+  function cancelTokenRestore(state, preserveRecovery = false) {
+    if (preserveRecovery) {
+      // An interrupted saved-token activation stays eligible at the next retry gate.
+      if (state.restoreWaiting) state.failedWaits = true
+    } else {
+      state.restoreWaiting = false
+      state.savedActivation = undefined
+    }
     state.restoreEntry.abort()
     state.restoreEntry = new AbortController()
   }
-  function cancelTokenEntry(state) {
-    cancelTokenRestore(state)
+  function cancelTokenEntry(state, preserveRecovery = false) {
+    cancelTokenRestore(state, preserveRecovery)
     state.entry.abort()
     state.entry = new AbortController()
   }
@@ -2480,6 +2485,7 @@ export function install(rt) {
     // Sign out uses this if the write below is renamed into place but not confirmed.
     managerState.legacyCleanup = legacy ?? retire
     const next = await storage.writeConnection(base, secretsManager, { account, value, updatedAt: Date.now() }, check)
+    if (legacy === undefined && !signal.aborted) cancelTokenRestore(managerState)
     if (next.journal.signout?.[secretsManager]?.pending) {
       throw refusal('Finish signing out in Settings before connecting again.')
     }
@@ -2544,14 +2550,23 @@ export function install(rt) {
     state.savedActivation = {}
   }
 
-  function setOnePasswordRetry(state, waiting, at = Date.now()) {
+  function setTokenRetry(state, waiting, at = Date.now()) {
     state.restoreAt = state.failedAt = at
     state.restoreWaiting = state.failedWaits = waiting
   }
 
+  function observeRetiredSavedToken(state, refusalCode) {
+    const activation = state.savedActivation
+    if (activation === undefined) return
+    state.savedActivation = undefined
+    if (!state.heldLocked && !state.restoreWaiting && refusalCode === undefined) {
+      setTokenRetry(state, true, activation.unavailableAt)
+    }
+  }
+
   function onePasswordActivationFailed(state, code) {
     logTokenFailure(onepasswordService, code)
-    setOnePasswordRetry(state, transientTokenFailure(onepasswordService, code))
+    setTokenRetry(state, transientTokenFailure(onepasswordService, code))
   }
 
   async function setOnePasswordConnection(service, base, token, signal, options, state) {
@@ -2559,15 +2574,9 @@ export function install(rt) {
     const check = tokenFence(service, provider, signal)
     const setFailed = options.reasons.get('set')
     if (!service.checkToken?.({ provider, token })) throw refusal(setFailed)
-    const wasActive = service.connectionOf(provider) !== undefined
     const preview = await service.activate({ provider, token, verifyOnly: true, signal })
     const account = preview?.identity
     if (!preview?.ok || typeof account !== 'string' || !options.identityRe.test(account)) {
-      // Verify retires the live activation before it checks the replacement. The prior token is still saved.
-      if (wasActive && !signal.aborted && service === secretSources && base.doc?.connections?.[provider] !== undefined
-        && service.connectionOf(provider) === undefined && service.credentialRefusal?.({ provider }) === undefined) {
-        setOnePasswordRetry(state, true)
-      }
       logTokenFailure(provider, preview?.code)
       throw refusal(options.reasons.get(preview?.code) ?? setFailed)
     }
@@ -2578,6 +2587,7 @@ export function install(rt) {
       logTokenFailure(provider, 'set')
       throw refusal(setFailed)
     }
+    if (!signal.aborted) cancelTokenRestore(state)
     state.revision = randomUUID()
     refreshSecrets(true)
     storage.check(next, check)
@@ -2611,8 +2621,9 @@ export function install(rt) {
     const entrySignal = AbortSignal.any([attachment.signal, state.entry.signal])
     const signal = AbortSignal.any([attachment.signal, state.restoreEntry.signal])
     void Promise.resolve().then(() => mutate(async () => {
-      if (stopped || attachment !== vaultAttachment || service !== secretSources || !supportedProvider(service, provider)) return
-      state.restoreWaiting = !signal.aborted && !state.heldLocked
+      if (stopped || attachment !== vaultAttachment || service !== secretSources || !supportedProvider(service, provider)
+        || (!manager && signal.aborted)) return
+      if (!signal.aborted) state.restoreWaiting = !state.heldLocked
       await rt.load()
       await loadSecrets()
       requireVault(attachment)
@@ -2633,7 +2644,8 @@ export function install(rt) {
       if (entrySignal.aborted) return
       const check = tokenFence(service, provider, entrySignal)
       const record = await storage.connection(base, provider, check)
-      state.restoreWaiting = false
+      if (!manager && signal.aborted) return
+      if (!signal.aborted) state.restoreWaiting = false
       if (manager) state.legacyCleanup = record?.value.migrated ?? record?.value.retire
       if (record !== undefined) {
         if (service.connectionOf(provider)?.identity !== record.account) {
@@ -2645,10 +2657,14 @@ export function install(rt) {
           }
           state.failedAt = Date.now()
           if (manager) state.restoreAt = state.failedAt
+          state.savedActivation = undefined
           state.failedWaits = false
+          // A replacement can abort this attempt while the same credential still needs recovery.
+          state.restoreWaiting = true
           const activated = await activateSavedToken(service, provider, record.value, signal)
-          if (activated?.ok) state.failedAt = 0
           if (signal.aborted || attachment !== vaultAttachment) return
+          if (activated?.ok) state.failedAt = 0
+          state.restoreWaiting = false
           if (!activated?.ok) {
             logTokenFailure(provider, activated?.code)
             state.restoreWaiting = state.failedWaits = transientTokenFailure(provider, activated?.code)
@@ -2743,11 +2759,7 @@ export function install(rt) {
       if (tokenProvider !== undefined && answer?.state === 'locked') {
         if (connected) {
           const refusalCode = service.credentialRefusal?.({ provider })
-          if (provider === onepasswordService && credential.savedActivation !== undefined && proof === undefined) {
-            const { unavailableAt } = credential.savedActivation
-            credential.savedActivation = undefined
-            if (!credential.heldLocked && refusalCode === undefined) setOnePasswordRetry(credential, true, unavailableAt)
-          }
+          if (proof === undefined) observeRetiredSavedToken(credential, refusalCode)
           const savedReason = tokenProvider.savedReason(refusalCode)
           if (savedReason !== undefined) {
             reason ??= savedReason
@@ -2835,21 +2847,35 @@ export function install(rt) {
     } else if (tokenProvider !== undefined) {
       if (endpoint === 'vault-token-set') {
         reviewTokenAction(service, body, provider, credential)
-        cancelTokenEntry(credential)
+        cancelTokenEntry(credential, true)
         credential.heldLocked = false
         const signal = credential.entry.signal
         return mutate(async () => {
           await loadSecrets()
           const base = reviewTokenAction(service, body, provider, credential)
-          if (provider === onepasswordService) {
-            return setOnePasswordConnection(service, base, body.token, signal, tokenProvider, credential)
+          const hasSavedToken = base.doc?.connections?.[provider] !== undefined
+          // Keep track of the saved activation even if a newer Replace interrupts this preview.
+          if (hasSavedToken && service.connectionOf(provider) !== undefined) credential.savedActivation ??= {}
+          try {
+            if (provider === onepasswordService) {
+              return await setOnePasswordConnection(service, base, body.token, signal, tokenProvider, credential)
+            }
+            if (base.journal.signout?.[secretsManager]?.pending) throw refusal('Finish signing out in Settings before connecting again.')
+            if (!service.checkSetToken?.({ token: body.token, server: body.server, connection: secretsManager })) {
+              logTokenFailure(provider, 'refused')
+              throw refusal('Enter a valid Bitwarden Secrets Manager access token.')
+            }
+            return await setManagerConnection(service, base, { token: body.token, server: body.server }, signal)
+          } catch (error) {
+            if (hasSavedToken && !signal.aborted && service === secretSources) {
+              if (service.connectionOf(provider) === undefined) {
+                observeRetiredSavedToken(credential, service.credentialRefusal?.({ provider }))
+              } else if (provider === secretsManager) {
+                credential.savedActivation = undefined
+              }
+            }
+            throw error
           }
-          if (base.journal.signout?.[secretsManager]?.pending) throw refusal('Finish signing out in Settings before connecting again.')
-          if (!service.checkSetToken?.({ token: body.token, server: body.server, connection: secretsManager })) {
-            logTokenFailure(provider, 'refused')
-            throw refusal('Enter a valid Bitwarden Secrets Manager access token.')
-          }
-          return setManagerConnection(service, base, { token: body.token, server: body.server }, signal)
         })
       }
       if (endpoint === 'vault-token-clear' || endpoint === 'vault-signout') {
