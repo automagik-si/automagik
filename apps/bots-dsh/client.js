@@ -6287,7 +6287,7 @@ function SkillForm({ item, initial, actions, onClose, saved, readOnly, report })
     }),
     (0, import_react3.createElement)(
       "div",
-      { className: "bt-set-row" },
+      { className: "bt-set-row bt-skill-source" },
       (0, import_react3.createElement)(
         Segmented,
         { value: linking ? "link" : draft.source },
@@ -6463,19 +6463,23 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
   };
   return (0, import_react3.createElement)(
     "main",
-    { className: "bt-drawer-body" },
+    { className: "bt-drawer-body bt-skills" },
     (0, import_react3.createElement)(
       "header",
-      { className: "bt-set-row" },
-      (0, import_react3.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", "aria-label": t("Back"), onClick: () => {
-        stopCheck();
-        onBack();
-      } }, (0, import_react3.createElement)(ChevronLeftIcon)),
-      (0, import_react3.createElement)("h1", { className: "bt-section-title" }, t("Skills")),
+      { className: "bt-app-section-head" },
+      (0, import_react3.createElement)(
+        "div",
+        { className: "bt-app-sub-head" },
+        (0, import_react3.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: () => {
+          stopCheck();
+          onBack();
+        } }, (0, import_react3.createElement)(ChevronLeftIcon)),
+        (0, import_react3.createElement)("h1", null, t("Skills"))
+      ),
       (0, import_react3.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: () => openForm({}) }, t("New skill"))
     ),
     error ? (0, import_react3.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, error) : null,
-    recovered.filter((entry) => entry.report && !entry.initial).map(({ report }, index) => (0, import_react3.createElement)(SkillReport, { key: index, report })),
+    recovered.filter((entry) => entry.report && !entry.initial).map(({ report }, index) => (0, import_react3.createElement)("div", { key: index, className: "bt-set-card" }, (0, import_react3.createElement)(SkillReport, { report }))),
     activeForm ? (0, import_react3.createElement)(
       activeType,
       {
@@ -6496,20 +6500,20 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
         }
       }
     ) : null,
-    library.skills.length ? (0, import_react3.createElement)("div", { className: "bt-set-card" }, library.skills.map((skill) => {
+    (0, import_react3.createElement)("div", { className: "bt-set-card" }, library.skills.length ? library.skills.map((skill) => {
       const result = skill.held ? hostText(skill.held) : skill.check?.verdict === "warn" ? t("Warnings") : t("Verified");
       const checked = skill.check?.ranAt ? t("Checked {time}", { time: new Date(skill.check.ranAt).toLocaleString() }) : null;
       const linked = skill.source?.kind === "link";
       const checkedAt = Object.hasOwn(checkedLinks, skill.name) ? checkedLinks[skill.name] : void 0;
       return (0, import_react3.createElement)(
         "div",
-        { key: skill.name, className: "bt-connector bt-connector-head" },
+        { key: skill.name, className: "bt-connector bt-skill-row" },
         (0, import_react3.createElement)(
           "div",
           { className: "bt-connector-text" },
           (0, import_react3.createElement)("span", { className: "bt-connector-name" }, skill.name),
-          (0, import_react3.createElement)("span", { className: "bt-connector-status" }, [
-            skill.description,
+          skill.description ? (0, import_react3.createElement)("span", { className: "bt-connector-status" }, skill.description) : null,
+          (0, import_react3.createElement)("span", { className: "bt-set-hint" }, [
             t({
               folder: "From folder",
               archive: "From archive",
@@ -6539,8 +6543,8 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
           rowReview?.name === skill.name ? rowReview.report ? SkillReport({ report: rowReview.report }) : (0, import_react3.createElement)("span", { className: "bt-set-hint", role: "status" }, t("Checking the skill…")) : null
         ),
         (0, import_react3.createElement)(
-          "span",
-          { className: "bt-connector-actions" },
+          "div",
+          { className: "bt-actions" },
           skill.reviewHash ? (0, import_react3.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
@@ -6571,7 +6575,7 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
           } }, confirmDelete === skill.name ? t("Click again to delete.") : t("Delete"))
         )
       );
-    })) : (0, import_react3.createElement)("p", { className: "bt-set-hint" }, t("No skills yet."))
+    }) : (0, import_react3.createElement)("div", { className: "bt-set-row" }, (0, import_react3.createElement)("span", { className: "bt-set-hint" }, t("No skills yet."))))
   );
 }
 
@@ -28082,6 +28086,20 @@ font:12px/17px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;overf
 .bt-mail-rules-title{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-mail-rule{display:flex;align-items:center;gap:12px;min-height:36px}
 .bt-mail-rule-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Settings > Skills (skills-screen.js). Copies: the Apps sub-page title (.bt-app-sub-head h3),
+   the Settings row padding (.bt-set-row) for the cards' plain lines, the Automations prompt
+   wrap (.bt-task-prompt[data-open]), the Settings wrap of long hints (.bt-set-places .bt-set-hint),
+   the content-sized one-line segments (.bt-gs-perm .bt-seg button) with the small button's
+   padding (.bt-soft-sm), and the Apps about text (13px, ink-2) for the description. */
+.bt-skills :is(p,pre){margin:0}
+.bt-skills .bt-app-sub-head h1{margin:0;font-size:14px;line-height:20px;font-weight:600}
+.bt-skills .bt-set-card>:is(p,strong,pre){padding:10px 12px}
+.bt-skills pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.bt-skills .bt-set-hint{overflow-wrap:anywhere}
+.bt-skill-source{flex-wrap:wrap}
+.bt-skill-source .bt-seg button{flex:auto;padding:0 12px;white-space:nowrap}
+.bt-skill-source>.bt-set-hint{min-width:0}
+.bt-skill-row .bt-connector-status{font-size:13px;line-height:18px;color:var(--bt-ink-2);white-space:normal;overflow-wrap:anywhere}
 
 /* Shell chrome reshaped for the team view. Selectors use stable data attributes where the
    shell offers them and CSS-module name suffixes elsewhere. */
