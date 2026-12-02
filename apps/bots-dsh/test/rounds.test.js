@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { afterRound } from './relay-rows.js'
+import { until } from './until.js'
 import { createRuntime } from '../index.js'
 import { ROOM_IDLE_RELAY_LIMIT } from '../src/host/constants.js'
 import { isIdleRelayText, lineText } from '../src/host/groups.js'
@@ -118,7 +119,24 @@ const waitFor = async (check) => {
   }
   return undefined
 }
-const turnFor = (sent, ...earlier) => waitFor(() => sent.find(entry => !earlier.includes(entry) && entry.message.source.role === 'room'))
+const nextTurn = (sent, earlier) => sent.find(entry => !earlier.includes(entry) && entry.message.source.role === 'room')
+const turnFor = (sent, ...earlier) => waitFor(() => nextTurn(sent, earlier))
+
+async function answerUntilRoundEnds(running, sent, answerTurn) {
+  let finished = false
+  const markFinished = () => { finished = true }
+  void running.then(markFinished, markFinished)
+  const answered = []
+  await until(() => finished || nextTurn(sent, answered), { label: 'the next member turn or round completion' })
+  while (!finished) {
+    const turn = nextTurn(sent, answered)
+    await answerTurn(turn, answered.length)
+    answered.push(turn)
+    await until(() => finished || nextTurn(sent, answered), { label: 'the next member turn or round completion' })
+  }
+  await running
+  return answered
+}
 
 test('a new group Session waits for capabilities before its first member prompt', async (t) => {
   const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
@@ -1112,28 +1130,21 @@ test('a group stops answering its own status posts once the idle steps reach the
 
   // A paused room answers no status post of its own, and says nothing more about it.
   const { round: seventh } = await posted('暂无待办', 'relay-7')
-  await settle()
+  const seventhResult = JSON.parse(await seventh)
   assert.equal(sent.filter(entry => entry.message.source.role === 'room').length, 0, 'no turn starts on its own')
-  assert.equal(JSON.parse(await seventh).replies.filter(reply => reply.kind === 'paused').length <= 1, true)
+  assert.deepEqual(seventhResult.replies, [], 'a status post emits no new round replies')
   assert.equal(state().log.filter(line => line.kind === 'notice').length, 1, 'no second notice')
 
   // The user's message opens the round and lifts the pause.
   await emit(room.id, userMessage('@Omni 我们接着做'))
   const resumed = relay(room.id, 'relay-8')
-  const answered = []
-  for (let n = 0; n < 3; n += 1) {
-    const turn = await turnFor(sent, ...answered)
-    if (turn === undefined) break
-    answered.push(turn)
-    await answer(turn.sessionId, turn.message.source.exchangeId, `好，先从第 ${n + 1} 段日志看起`, 9 + n)
-    await settle()
-  }
+  const answered = await answerUntilRoundEnds(resumed, sent, (turn, n) =>
+    answer(turn.sessionId, turn.message.source.exchangeId, `好，先从第 ${n + 1} 段日志看起`, 9 + n))
   const sessions = answered.map(turn => turn.sessionId)
   assert.ok(sessions.includes(state().sessions[chief]), 'the user reaches the admin')
   assert.ok(sessions.includes(state().sessions[writer.id]), 'the held call runs after the user writes')
   assert.equal(state().idlePaused, undefined)
   assert.equal(state().idleRelays, undefined)
-  await resumed
 })
 
 // #853: the pause holds idle calls back and lets new work through. A pause that is in
@@ -1199,18 +1210,11 @@ test('a paused group holds idle calls, lets new work through, and only the user 
   sent.length = 0
   await emit(room.id, userMessage('@Writer 继续'))
   const resumed = relay(room.id, 'relay-3')
-  const answered = []
-  for (let n = 0; n < 4; n += 1) {
-    const turn = await turnFor(sent, ...answered)
-    if (turn === undefined) break
-    answered.push(turn)
-    await answer(turn.sessionId, turn.message.source.exchangeId, `继续核对第 ${n + 1} 段日志`, 4 + n)
-    await settle()
-  }
+  const answered = await answerUntilRoundEnds(resumed, sent, (turn, n) =>
+    answer(turn.sessionId, turn.message.source.exchangeId, `继续核对第 ${n + 1} 段日志`, 4 + n))
   assert.ok(answered.length >= 1, "the user's message reaches a member")
   assert.deepEqual(answered.map(turn => turn.sessionId).includes(state().sessions[chief]), true, 'the call held back runs after the user writes')
   assert.equal(state().idlePaused, undefined)
-  await resumed
 })
 
 // #853: an admin's "@all" is a call to every member. A paused room holds all of them,
@@ -1242,17 +1246,11 @@ test('a paused group parks every member an @all called, in a new round', async (
   sent.length = 0
   await emit(room.id, userMessage('@Writer 继续'))
   const resumed = relay(room.id, 'relay-2')
-  const answered = []
-  for (let n = 0; n < 4; n += 1) {
-    const turn = await turnFor(sent, ...answered)
-    if (turn === undefined) break
-    answered.push(turn)
-    await answer(turn.sessionId, turn.message.source.exchangeId, `继续第 ${n + 1} 步`, n + 1)
-    await settle()
-  }
+  const answered = await answerUntilRoundEnds(resumed, sent, (turn, n) =>
+    answer(turn.sessionId, turn.message.source.exchangeId, `继续第 ${n + 1} 步`, n + 1))
   assert.equal(state().paused, undefined)
-  assert.ok(answered.length >= 1)
-  await resumed
+  assert.deepEqual(new Set(answered.map(turn => turn.sessionId)),
+    new Set(room.members.filter(id => id !== chief).map(id => state().sessions[id])), 'every parked member answers')
 })
 
 // #853: the same for a running round: an "@all" that lands while a member works is held

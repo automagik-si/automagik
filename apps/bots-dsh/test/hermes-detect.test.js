@@ -46,7 +46,7 @@ elif args == ["profile", "list"]:
     if mode == "fail":
         sys.exit(7)
     if mode == "slow":
-        time.sleep(9)
+        time.sleep(2)
 else:
     sys.exit(2)
 `)
@@ -105,7 +105,8 @@ test('a nonzero gateway CLI exit cannot diagnose a running gateway from its outp
 test('a gateway CLI timeout stays plain not-running even after printing a running row', async t => {
   if (!await hasPython()) { t.skip('python3 is not available'); return }
   const fixture = await gatewayAttachFixture(t, { mode: 'slow' })
-  assertGatewayError(await runAttach(fixture, { stateDir: fixture.chosen, hermesHome: fixture.home }))
+  // The supervisor requires at least half a second of budget before it asks the CLI.
+  assertGatewayError(await runAttach(fixture, { stateDir: fixture.chosen, hermesHome: fixture.home, controlMs: 500 }))
   assert.deepEqual((await gatewayCalls(fixture)).map(call => call.args), [['--version'], ['profile', 'list']])
 })
 
@@ -1360,7 +1361,7 @@ else:
   return { root, home, otherHome, chosen, other, shared, port, otherToken, sharedToken, hermes }
 }
 
-function runAttach(fixture, { stateDir, hermesHome, gatewayLockDir = fixture.other, status = {} } = {}) {
+function runAttach(fixture, { stateDir, hermesHome, gatewayLockDir = fixture.other, status = {}, controlMs = 8000 } = {}) {
   return new Promise((resolve, reject) => {
     const proc = spawnChild('python3', ['-u', '-c', attachSupervisor], {
       env: { ...process.env, HOME: fixture.root, HERMES_GATEWAY_LOCK_DIR: gatewayLockDir, XDG_STATE_HOME: join(fixture.root, 'state'), FAKE_HERMES_STATUS: JSON.stringify(status) },
@@ -1374,7 +1375,7 @@ function runAttach(fixture, { stateDir, hermesHome, gatewayLockDir = fixture.oth
       try { resolve({ frames: out.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)), raw: out, err }) }
       catch (error) { reject(new Error(`${error.message}: ${out} ${err}`)) }
     })
-    proc.stdin.write(`${JSON.stringify({ nonce: randomBytes(8).toString('hex'), hermesPath: fixture.hermes, hermesHome, stateDir: stateDir ?? '', minVersion: HERMES_MINIMUM, startMs: 20000, controlMs: 8000 })}\n`)
+    proc.stdin.write(`${JSON.stringify({ nonce: randomBytes(8).toString('hex'), hermesPath: fixture.hermes, hermesHome, stateDir: stateDir ?? '', minVersion: HERMES_MINIMUM, startMs: 20000, controlMs })}\n`)
     proc.stdin.end()
   })
 }

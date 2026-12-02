@@ -29,8 +29,10 @@ const SHELL_NO_DRAG = [
 const TOP_CONTAINERS = ['.bt-brand']
 
 // The stylesheet is hand-written and compact; these checks only need selectors and the
-// app-region declaration, so this reader stays small.
-function cssRules(text) {
+// app-region declaration, so this reader stays small. A rule inside an at-rule block
+// (@media, @supports, @keyframes) is kept with the at-rule preludes around it, so an
+// app-region hidden in one still takes part in the cascade and fails the scope check.
+function cssRules(text, ancestors = []) {
   const clean = text.replace(/\/\*[\s\S]*?\*\//g, '')
   const found = []
   let start = 0
@@ -47,7 +49,9 @@ function cssRules(text) {
     } else if (clean[i] === '}') {
       depth -= 1
       if (depth === 0) {
-        if (!prelude.startsWith('@')) found.push({ prelude, body: clean.slice(bodyStart, i) })
+        const body = clean.slice(bodyStart, i)
+        if (prelude.startsWith('@')) found.push(...cssRules(body, [...ancestors, prelude]))
+        else found.push({ prelude, body, ancestors })
         start = i + 1
       }
     }
@@ -56,7 +60,20 @@ function cssRules(text) {
 }
 
 const rules = cssRules(sidebarCss)
-const appRegionOf = rule => rule.body.match(/(?:^|;)\s*(?:-webkit-)?app-region\s*:\s*(drag|no-drag)/)?.[1]
+// The rule's app-region declaration, its value and whether it is !important.
+function appRegionDeclaration(rule) {
+  for (const chunk of rule.body.split(';')) {
+    const colon = chunk.indexOf(':')
+    if (colon < 0) continue
+    const property = chunk.slice(0, colon).trim().toLowerCase()
+    if (property !== '-webkit-app-region' && property !== 'app-region') continue
+    const raw = chunk.slice(colon + 1).trim()
+    const important = /!\s*important$/i.test(raw)
+    return { value: raw.replace(/!\s*important$/i, '').trim(), important }
+  }
+  return undefined
+}
+const appRegionOf = rule => appRegionDeclaration(rule)?.value
 
 // Split on a comma outside `()` and `[]`, so a `:is(a, b)` stays one selector.
 function splitTop(text, separator = ',') {
@@ -258,15 +275,17 @@ const compare = (a, b) => {
   return 0
 }
 
-// The app-region an element declares itself, by specificity and then source order.
+// The app-region an element declares itself: an !important declaration first, then
+// specificity, then source order.
 function declaredAppRegion(element) {
   let winner = null
   rules.forEach((rule, index) => {
-    const value = appRegionOf(rule)
-    if (!value) return
+    const declaration = appRegionDeclaration(rule)
+    if (!declaration) return
+    const { value, important } = declaration
     for (const selector of splitTop(rule.prelude)) {
       if (!matchesComplex(element, selector)) continue
-      const score = [...specificityOf(selector), index]
+      const score = [important ? 1 : 0, ...specificityOf(selector), index]
       if (!winner || compare(score, winner.score) >= 0) winner = { value, score }
     }
   })
@@ -354,6 +373,11 @@ test('the darwin top bar and header keep their drag regions and empty space', ()
   const emptyHeader = append(header, 'div', { class: 'empty-space' })
   assert.equal(appRegion(emptyTop), 'drag', 'empty space in the top row still drags')
   assert.equal(appRegion(emptyHeader), 'drag', 'empty space in the header still drags')
+  for (const wrapper of [emptyTop, emptyHeader]) {
+    const control = append(wrapper, 'button', { type: 'button' })
+    assert.equal(appRegion(control), 'no-drag', 'a nested control takes clicks')
+    assert.equal(appRegion(wrapper), 'drag', 'the bare wrapper around the control still drags')
+  }
 })
 
 test('every interactive sidebar top-bar item is no-drag on darwin', () => {
@@ -428,6 +452,11 @@ test('the drag rules stay darwin-scoped and leave Linux alone', () => {
   const appRegionRules = rules.filter(rule => appRegionOf(rule))
   assert.ok(appRegionRules.length >= 5, 'the sidebar stylesheet carries the drag and no-drag rules')
   for (const rule of appRegionRules) {
+    // An at-rule could switch the region by media or support, off the Darwin gate's
+    // control, so every app-region rule is top-level.
+    assert.deepEqual(rule.ancestors, [], `a sidebar app-region rule is top-level: ${rule.prelude}`)
+    assert.ok(['drag', 'no-drag'].includes(appRegionOf(rule)),
+      `a sidebar app-region is drag or no-drag: ${rule.prelude}`)
     for (const selector of splitTop(rule.prelude)) {
       assert.ok(selector.startsWith('html[data-automagik-desktop=darwin]'),
         `a sidebar app-region rule must be darwin-scoped: ${selector}`)

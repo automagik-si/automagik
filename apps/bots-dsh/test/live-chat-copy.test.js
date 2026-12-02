@@ -40,8 +40,8 @@ test('the live-chat copy is byte-equal to the herdr pack folder, file for file',
 
 test('the copied folder-rule test reads the pack\'s shared vectors, byte for byte', () => {
   // The copied test asks for test/fixtures/transcript-folder-rule.json from its own place; the
-  // pack's copy of the rule and am-sidebar's read the same shared file. Keeping a byte copy here
-  // lets the byte-equal test folder run in this plugin's CI without changing its bytes.
+  // pack's copy of the rule and am-sidebar's read the same shared file. The pocket-link CI job
+  // runs the source tests and this job verifies the copies, including their shared vectors.
   assert.equal(readFileSync(COPIED_VECTORS).equals(readFileSync(SHARED_VECTORS)), true,
     'test/fixtures/transcript-folder-rule.json is the pack\'s shared vectors (herdr/test/fixtures)')
 })
