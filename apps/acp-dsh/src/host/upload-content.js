@@ -49,8 +49,8 @@ export async function prepareUpload({ blocks, replay = [], run, attachments, cwd
   const copies = new Map()
   const prompt = [...replay, ...blocks.map(block => {
     if (block.type === 'file') {
-      const text = { type: 'text', text: fileHandleText(block.attachment, undefined) }
-      copies.set(text, block)
+      const text = { type: 'text', text: fileHandleText(block.attachment, block.preparedPath) }
+      if (block.preparedPath === undefined) copies.set(text, block)
       return text
     }
     if (block.type !== 'image') return { type: 'text', text: block.text }

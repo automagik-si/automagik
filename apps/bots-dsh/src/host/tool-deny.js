@@ -735,6 +735,18 @@ export function install(rt) {
     && rt.readOnly?.() === undefined && rt.teamCurrent?.() !== false
 
   // Retries stop on a Session that leaves the team, so a lift is not attempted on a gone agent.
-  Object.assign(rt, { botOfSession, ownChatLineage, applyToolDeny, applyToolDenyToAgent: apply, cleanDenyTools, unknownDenyTools, assertDenyTools })
+  async function canReadAttachedPath(agent, bot, path, { toolSet, native = false } = {}) {
+    if (typeof path !== 'string' || path === '') return false
+    const policy = solverPolicyOf(agent?.session?.id, agent)
+    if (policy.state === 'unavailable' || rt.omniPolicyUnavailable?.(bot.id)) return false
+    if (policy.state === 'solver' && policy.own && solverReadPolicy(rt, bot, 'read', { file_path: path },
+      rt.sessionFolder?.(agent.session), { agentConsumes: native })?.held) return false
+    if (native) return true
+    return ctx.tools.executable?.('read', agent, toolSet) !== undefined &&
+      !deniedNames(bot, agent).includes('read') && !rt.legacyOmniRestrictions?.(bot.id) &&
+      await rt.readScopeAllowsAttachment?.(agent, path, toolSet) === true
+  }
+
+  Object.assign(rt, { canReadAttachedPath, botOfSession, ownChatLineage, applyToolDeny, applyToolDenyToAgent: apply, cleanDenyTools, unknownDenyTools, assertDenyTools })
   Object.assign(rt, { reviewGuardOfExec: heldOfExec, sessionPolicyOf, solverPolicyOf })
 }

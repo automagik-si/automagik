@@ -498,11 +498,19 @@ that looks like a path is resolved from the command's working folder, and a word
 another Bot's own folder is refused. A path a command builds, a variable or glob it expands, a
 folder it changes into, or a file a script opens is still not seen.
 
-A Bot that cannot open an attached file with a tool (its `read` is denied or
-hidden, or its agent runs with no file tools) gets the text of the files in that Session's own messages
-in its model request: at most 50,000 characters of one file and 100,000 of all, newest first, with a note
-when a file is cut. A file that is not text is named, with its type, and the Bot says it cannot read it
-yet. Nothing is saved or granted: no file tool is added, and the text is redacted like any message.
+A Bot that cannot open an attached file with a tool receives the text of files delivered to its
+Session. The fallback shows up to 50,000 UTF-16 units per file and 100,000 per request, newest
+first. Repeated attachments count separately. The fallback text is redacted and stays out of
+DSH Session history. The file reference stays in history and supplies the initial token estimate.
+DSH can include the text again on each model step until compaction removes the row. A newer
+file can change the allocation and the cached prompt prefix. ACP adds text to the current
+prompt after its ordinary upload restoration checks and can include retained attachments on
+a switch or renewal. If the current person's projected row fails the restoration checks,
+ACP sends the projected text as supplied. Recovery of an interrupted turn from durable rows
+uses the stored file references. Detection inspects
+a bounded prefix and can miss later binary data. A capped read can end before the store's final
+integrity check. For detected non-text files the Bot gets the type and name. PDF and Office
+text extraction is deferred.
 
 A Bot with shell access can read what the operating-system user can read; the folder fence covers file tools, and shell commands get only a best-effort check. The per-Bot shell
 capability that can take the shell away from a Bot that must stay fenced is

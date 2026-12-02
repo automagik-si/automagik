@@ -36,7 +36,7 @@ test('a Windows-1252 CSV containing ç decodes as text', async () => {
 })
 
 test('a split UTF-8 character at the byte cap stays UTF-8 and closes the reader', async () => {
-  const f = fixture(Buffer.from('abc€tail'))
+  const f = fixture(Buffer.from('abcd€tail'))
   assert.deepEqual(await attachmentText(f.ref, { read: f.read, maxChars: 1 }), reading('a', 'UTF-8', true))
   assert.equal(f.closed(), 1)
   assert.equal(f.reachedEnd(), 0)
@@ -73,4 +73,9 @@ test('a cached signature still uses the current filename to identify an Office f
   assert.deepEqual(await attachmentText(f.ref, { read: f.read, maxChars: 100 }), { kind: 'not-text', type: 'Word document' })
   assert.deepEqual(await attachmentText({ ...f.ref, name: 'two.zip' }, { read: f.read, maxChars: 100 }), { kind: 'not-text', type: 'ZIP archive' })
   assert.equal(f.reads(), 1)
+})
+
+test('the PDF signature is recognized with only one display unit left', async () => {
+  const { ref, read } = fixture(Buffer.from('%PDF-1.7'), 'named.txt')
+  assert.deepEqual(await attachmentText(ref, { read, maxChars: 1 }), { kind: 'not-text', type: 'PDF document' })
 })

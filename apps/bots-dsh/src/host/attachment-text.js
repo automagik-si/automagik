@@ -11,15 +11,34 @@ const OFFICE_TYPES = new Map([
   ['.pptx', 'PowerPoint presentation'],
 ])
 
+// Observe late failures without waiting for a store or policy lookup that ignores Stop.
+export async function abortable(work, signal) {
+  signal?.throwIfAborted()
+  let stop
+  const cancelled = new Promise((_, reject) => {
+    stop = () => reject(signal.reason)
+    signal?.addEventListener('abort', stop, { once: true })
+  })
+  try {
+    return await Promise.race([Promise.resolve().then(() => {
+      signal?.throwIfAborted()
+      return work()
+    }), cancelled])
+  } finally {
+    signal?.removeEventListener('abort', stop)
+  }
+}
+
 async function readPrefix(ref, read, signal, limit) {
-  const iterator = read(ref, signal)[Symbol.asyncIterator]()
+  const source = await abortable(() => read(ref, signal), signal)
+  const iterator = source[Symbol.asyncIterator]()
   const chunks = []
   let size = 0
   let capped = false
   let done = false
   try {
     while (!done) {
-      const next = await iterator.next()
+      const next = await abortable(() => iterator.next(), signal)
       done = next.done
       if (done) break
       const chunk = next.value
@@ -33,7 +52,11 @@ async function readPrefix(ref, read, signal, limit) {
       }
     }
   } finally {
-    if (!done) await iterator.return?.()
+    if (!done) {
+      const close = () => iterator.return?.()
+      if (signal?.aborted) void Promise.resolve().then(close).catch(() => {})
+      else await abortable(close, signal)
+    }
   }
   return { bytes: Buffer.concat(chunks, size), capped }
 }
@@ -63,36 +86,37 @@ function decodeText(bytes, capped) {
   return { text, encoding }
 }
 
-async function extract(ref, read, signal, maxChars) {
-  const { bytes, capped } = await readPrefix(ref, read, signal, maxChars * 4)
+async function extract(ref, read, signal, limit) {
+  const { bytes, capped } = await readPrefix(ref, read, signal, limit)
   if (bytes.subarray(0, PDF.length).equals(PDF)) return { format: 'pdf' }
   if (bytes.subarray(0, ZIP.length).equals(ZIP)) return { format: 'zip' }
   if (bytes.subarray(0, GZIP.length).equals(GZIP)) return { format: 'gzip' }
-  const decoded = decodeText(bytes, capped)
-  if (decoded === undefined) return {}
-  const { text, encoding } = decoded
-  let shown = Math.min(text.length, maxChars)
-  const last = text.charCodeAt(shown - 1)
-  if (shown < text.length && last >= 0xd800 && last <= 0xdbff) shown--
-  return { text: text.slice(0, shown), shown, cut: capped || shown < text.length, encoding }
+  return { ...decodeText(bytes, capped), capped }
 }
 
 // Map one attachment to its text or a named type. Future extractors can use the
 // detected format here. The display name can differ for the same stored bytes.
-export async function attachmentText(ref, { read, signal, maxChars }) {
+export async function attachmentText(ref, { read, signal, maxChars, mask }) {
   signal?.throwIfAborted()
   let cache = caches.get(read)
   if (cache === undefined) caches.set(read, cache = new Map())
   let entry = cache.get(ref.attachmentId)
-  if (entry?.maxChars !== maxChars) {
-    const result = await extract(ref, read, signal, maxChars)
+  const limit = Math.max(PDF.length, (maxChars + (mask?.lookahead ?? 0)) * 4)
+  if (entry?.limit !== limit) {
+    const result = await extract(ref, read, signal, limit)
     signal?.throwIfAborted()
-    entry = { maxChars, result }
+    entry = { limit, result }
     cache.set(ref.attachmentId, entry)
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value)
   }
-  const { format, ...decoded } = entry.result
-  if (decoded.text !== undefined) return { kind: 'text', ...decoded, type: 'text' }
+  const { format, text: raw, capped, encoding } = entry.result
+  if (raw !== undefined) {
+    const text = (capped ? mask?.cut?.(raw) : undefined) ?? mask?.(raw) ?? raw
+    let shown = Math.min(text.length, maxChars)
+    const last = text.charCodeAt(shown - 1)
+    if (shown < text.length && last >= 0xd800 && last <= 0xdbff) shown--
+    return { kind: 'text', type: 'text', text: text.slice(0, shown), shown, cut: capped || shown < text.length, encoding }
+  }
   const ext = extname(ref.name ?? '').toLowerCase()
   let type
   if (format === 'pdf') type = 'PDF document'

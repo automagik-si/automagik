@@ -274,6 +274,23 @@ export function install(rt) {
   rt.readScopeOrphansForgotten = Promise.resolve().then(() => rt.load()).then(forgetOrphanReadScopes)
     .catch((error) => { rt.warn('ds-bot: earlier deleted Sessions\' file-tool records were not removed: %s', error); return [] })
 
+  function checkFileTool(binding, name, args, agent, toolSet) {
+    const folder = boundFolder(binding)
+    if (folder === null) return {}
+    const definition = ctx.tools.executable(name, agent, toolSet)
+    if (scopedProviderOf(definition) === undefined) return { reason: PROVIDER_REFUSAL }
+    const { reason } = scopedArguments(folder, name, args)
+    return { reason, folder, definition }
+  }
+
+  async function readScopeAllowsAttachment(agent, path, toolSet) {
+    const session = agent.session
+    try {
+      const binding = await resolveBinding(session.id, session.header)
+      return checkFileTool(binding, 'read', { file_path: path }, agent, toolSet).reason === undefined
+    } catch { return false }
+  }
+
   const prepared = new WeakMap()
   ctx.on('tools/pre-execute', async function prepareReadScope(exec, next) {
     if (Object.hasOwn(READ_PATH, exec.name)) {
@@ -292,13 +309,9 @@ export function install(rt) {
     try {
       const binding = prepared.get(exec.token)
       if (binding === undefined) return deny(BINDING_REFUSAL)
-      const folder = boundFolder(binding)
-      if (folder === null) return undefined
-      const definition = ctx.tools.executable(exec.name, exec.agent, exec.toolSet)
-      if (scopedProviderOf(definition) === undefined) return deny(PROVIDER_REFUSAL)
-      const checked = scopedArguments(folder, exec.name, exec.arguments)
-      if (checked.reason !== undefined) return deny(checked.reason)
-      admitScopedRead(exec, folder, definition)
+      const { reason, folder, definition } = checkFileTool(binding, exec.name, exec.arguments, exec.agent, exec.toolSet)
+      if (reason !== undefined) return deny(reason)
+      if (folder !== undefined) admitScopedRead(exec, folder, definition)
       return undefined
     } catch {
       return deny(BINDING_REFUSAL)
@@ -338,5 +351,5 @@ export function install(rt) {
     return { editable: true, folder: real }
   }), 'ds-bot: set-session-read-scope endpoint')
 
-  Object.assign(rt, { resolveReadScope, reserveReadScope, assertNoConfiguredReadScope, bindScheduledReadScope, markScheduledReadCandidates, forgetReadScopes })
+  Object.assign(rt, { readScopeAllowsAttachment, resolveReadScope, reserveReadScope, assertNoConfiguredReadScope, bindScheduledReadScope, markScheduledReadCandidates, forgetReadScopes })
 }

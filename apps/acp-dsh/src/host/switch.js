@@ -10,6 +10,8 @@ import { SYNTHETIC_KIND } from './names.js'
 export const BOUNDARY_KIND = 'acp-boundary'
 const REPLAY_LIMIT = 120_000
 const PART_LIMIT = 8_000
+// Host-only occurrence metadata shared with the Bot team's request projector.
+export const ATTACHED_TEXT = Symbol.for('automagik.attached-text')
 const ATTACHED_TEXT_LIMIT = 50_000
 // A handoff package is sized by the Bot team for the part's model; it still fits the replay cap.
 const HANDOFF_LIMIT = 60_000
@@ -324,19 +326,30 @@ export function renderMessage(message) {
       const body = textOf(message.content)
       return body === '' ? undefined : `Tool result: ${clip(body)}`
     }
-    if (kind !== 'user' && kind !== undefined) return undefined
+    const relay = kind === 'bot' && message.source.form === 'relay' && !message.source.resultReview
+    if (!relay && kind !== 'user' && kind !== undefined) return undefined
     const words = []
     const attachments = []
     if (typeof message.content === 'string') words.push(message.content)
     else for (const block of message.content ?? []) {
       if (block?.type !== 'text') continue
-      if (block.text?.startsWith('[Attached file sha256:')) {
-        attachments.push(block.text.length <= ATTACHED_TEXT_LIMIT ? block.text
-          : `${block.text.slice(0, ATTACHED_TEXT_LIMIT)}\n[Cut in this replay: only the first 50000 characters are shown.]`)
+      const mark = block[ATTACHED_TEXT]
+      if (mark !== undefined && mark.rowId === message.id) {
+        let end = ''
+        if (mark.closed) end = block.text.slice(block.text.lastIndexOf('\n'))
+        const body = block.text.slice(0, block.text.length - end.length)
+        attachments.push(body.length <= ATTACHED_TEXT_LIMIT ? block.text
+          : `${body.slice(0, ATTACHED_TEXT_LIMIT)}\n[Cut in this replay: only the first 50000 characters are shown.]${end}`)
       } else words.push(block.text)
     }
-    const text = words.join('\n')
-    if (text !== '') attachments.unshift(`User: ${clip(text)}`)
+    if (relay) {
+      if (attachments.length === 0) return undefined
+      const attribution = words[0]?.split('\n', 1)[0] || message.source.senderName
+      if (typeof attribution === 'string' && attribution !== '') attachments.unshift(clip(attribution))
+    } else {
+      const text = words.join('\n')
+      if (text !== '') attachments.unshift(`User: ${clip(text)}`)
+    }
     return attachments.length === 0 ? undefined : attachments.join('\n')
   }
   if (message?.role === 'assistant') {
