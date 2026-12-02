@@ -35,7 +35,7 @@ test('the Secrets Manager manifest ships its entry and sources and needs the sam
     './locale/*.json': './locale/*.json',
     './package.json': './package.json',
   })
-  assert.deepEqual(pkg.files, ['index.js', 'src/', 'cordis.patch.yml', 'locale/', 'README.md', 'LICENSE', 'NOTICE'])
+  assert.deepEqual(pkg.files, ['index.js', 'src/', 'cordis.patch.yml', 'locale/', 'icon.svg', 'README.md', 'LICENSE', 'NOTICE'])
   assert.equal(pkg.dependencies, undefined)
   assert.deepEqual(Object.keys(pkg.peerDependencies), ['@automagik/vault-dsh'])
   assert.match(pkg.peerDependencies['@automagik/vault-dsh'], /^>=3\.\d+\.0 <4\.0\.0-0$/)

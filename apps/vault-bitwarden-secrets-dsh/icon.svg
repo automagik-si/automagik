@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="automagik-vault-icon-body" x1="18" y1="7" x2="18" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#69B9FF"/>
+      <stop offset="1" stop-color="#324DE2"/>
+    </linearGradient>
+  </defs>
+  <rect x="11" y="25" width="4" height="3.5" rx="1.25" fill="#324DE2"/>
+  <rect x="21" y="25" width="4" height="3.5" rx="1.25" fill="#324DE2"/>
+  <rect x="7" y="7" width="22" height="19.5" rx="5" fill="url(#automagik-vault-icon-body)"/>
+  <circle cx="18" cy="16.75" r="5.25" stroke="#FFFFFF" stroke-width="2"/>
+  <circle cx="18" cy="16.75" r="1.75" fill="#FFFFFF"/>
+  <path d="M18 16.75L20.47 14.28" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+</svg>

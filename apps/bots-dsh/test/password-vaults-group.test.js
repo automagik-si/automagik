@@ -92,12 +92,16 @@ async function mountPage(t, root, code) {
 }
 
 function installFixtureRows(profile) {
+  const icon = readFileSync(new URL('../../vault-dsh/icon.svg', import.meta.url))
   const writeBundle = (name, id, source, title) => {
     const folder = join(profile, 'node_modules', name)
+    const iconPath = group.includes(name) ? './icon.svg' : undefined
     json(join(folder, 'package.json'), {
-      name, version: '3.178.5', type: 'module', exports: { '.': './index.js', './locale/*.json': './locale/*.json' },
+      name, version: '3.178.5', type: 'module', icon: iconPath,
+      exports: { '.': './index.js', './locale/*.json': './locale/*.json', './package.json': './package.json' },
       dsh: { bundle: { patch: './cordis.patch.yml' } },
     })
+    if (iconPath) write(join(folder, iconPath), icon)
     write(join(folder, 'cordis.patch.yml'), `- insert:\n    - id: ${id}\n      name: '${name}'\n`)
     json(join(folder, 'locale/en.json'), { meta: { title } })
     write(join(folder, 'index.js'), source)
@@ -114,6 +118,7 @@ function installFixtureRows(profile) {
     writeBundle(providers[index], 'vault-' + slug, source, ['Bitwarden', 'Bitwarden Secrets Manager'][index])
   }
   writeBundle(ordinary, 'ordinary', 'export function apply() {}', 'Ordinary plugin')
+  return 'data:image/svg+xml;base64,' + icon.toString('base64')
 }
 
 async function waitFor(predicate) {
@@ -154,7 +159,7 @@ test('Password vaults uses the shipped manager patch', async t => {
     ...pkg, dependencies: Object.fromEntries([...group, ordinary].map(name => [name, '3.178.5'])),
     dsh: { profile: { bundles: [] } },
   })
-  installFixtureRows(profile)
+  const iconSrc = installFixtureRows(profile)
   write(join(profile, 'cordis.patch.yml'), `- insert:
     - id: timer
       name: '@deepseek-ai/cordis-plugin-timer'
@@ -272,12 +277,21 @@ test('Password vaults uses the shipped manager patch', async t => {
       }
     }
   })
-  await t.test('gated row has nothing clickable', () => {
+  await t.test('gated rows have nothing clickable and keep their artwork when Vault is ready', async () => {
     for (const language of ['pt', 'en', 'zh', 'ja', 'es', 'fr', 'de', 'ru']) {
       draw(initial, language)
       for (const name of providers) inert(name, language === 'pt'
         ? 'Este plug-in precisa do Vault. Ative o Vault primeiro.'
         : 'This plugin needs Vault. Turn Vault on first.')
+    }
+    for (const name of providers) {
+      assert.equal(row(name)?.querySelector('img')?.getAttribute('src'), iconSrc, `waiting card for ${name}`)
+    }
+    await turnVaultOn()
+    draw(await load())
+    for (const name of providers) {
+      assert.ok(row(name)?.querySelector('[role="switch"]'))
+      assert.equal(row(name)?.querySelector('img')?.getAttribute('src'), iconSrc, `ready card for ${name}`)
     }
   })
   await t.test('stale render cannot enable', async () => {
