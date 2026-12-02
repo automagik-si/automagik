@@ -59,6 +59,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
     emailAndPassword: { enabled: false },
     socialProviders: {},
     logger: { disabled: true },
+    onAPIError: { throw: true },
     user: { additionalFields: {
       phoneNumber: { type: 'string', required: false, unique: true, input: false },
       phoneNumberVerified: { type: 'boolean', required: false, defaultValue: false, input: false },

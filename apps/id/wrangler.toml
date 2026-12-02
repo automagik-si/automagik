@@ -7,6 +7,18 @@ compatibility_flags = ["nodejs_compat"]
 # deployment script adds that name as the Worker's Custom Domain route.
 workers_dev = false
 preview_urls = false
+logpush = false
+
+[observability]
+enabled = true
+
+# Auth request URLs can contain credentials. Persist only application logs.
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[observability.traces]
+enabled = false
 
 # Hourly removal of accounts whose passkey ceremony was abandoned (src/cleanup.ts).
 [triggers]

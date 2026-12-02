@@ -1,7 +1,7 @@
 # Owner-run first deployment
 
-Delivery 1 deploys nothing. Run these steps only when the owner authorizes the
-first deployment. Only the owner deploys.
+Only the owner runs the first deployment. Complete the restore drill and verify
+alert delivery before admitting real accounts.
 
 ## The public name and the passkey site name
 
@@ -23,11 +23,16 @@ Worker has no workers.dev address (`workers_dev = false`); its only address is
 These are the owner's steps, done in the Cloudflare dashboard. Nobody else makes
 the token; the deploy reads it only from the secret store.
 
-1. **The name is free.** `id.automagik.si` must have no DNS record in the
+1. **Workers Paid.** Enable Workers Paid on the deployment account for D1's
+   30-day Time Travel window. Record the plan in the private deployment record.
+   [D1 Time Travel retention](https://developers.cloudflare.com/d1/reference/time-travel/).
+2. **The name is free.** `id.automagik.si` must have no DNS record in the
    `automagik.si` zone. The deploy creates the record and its certificate.
-2. **The deploy token.** Create an API token scoped to the deployment account and
-   to the `automagik.si` zone only, and save it straight into the operator's
-   secret store:
+3. **The deploy token.** In the Cloudflare dashboard, open **My Profile → API
+   Tokens → Create Token → Create Custom Token**. Add the six permissions below.
+   In Account Resources, include only the deployment account. In Zone Resources,
+   include only the `automagik.si` zone. Save the token directly in the operator's
+   secret store.
 
    | Scope | Permission | Access | Purpose |
    |---|---|---|---|
@@ -44,11 +49,9 @@ the token; the deploy reads it only from the secret store.
    that zone's Worker routes (`GET /zones/<zone>/workers/routes`, Workers Routes),
    then attaches the Custom Domain through the Worker's account endpoint
    (`PUT …/workers/scripts/automagik-id/domains/records`), which creates the DNS
-   record and certificate. Wrangler's source does not name the permission that last
-   call checks; the Workers Routes Edit and DNS Edit rows cover the route and the
-   record it writes. If the deploy fails with an authentication error at the Custom
-   Domain step, compare the token with Cloudflare's API reference for Workers
-   Custom Domains before widening anything.
+   record and certificate. If the deploy fails with an authentication error at
+   the Custom Domain step, verify the six permissions and both resource scopes
+   in the dashboard. [Cloudflare API token setup](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/).
 
 Supply the account through `CLOUDFLARE_ACCOUNT_ID` and the token through
 `CLOUDFLARE_API_TOKEN` from that secret store. Do not put either in shell history or a tracked
@@ -66,14 +69,32 @@ bun run check
 bun run test
 ```
 
-The following commands use Cloudflare only when the operator runs them:
+### Create D1 and record its location
+
+Before creating the database, the owner chooses a supported primary location
+hint based on where most writes will come from. For example, `enam` is Eastern
+North America and `weur` is Western Europe. The hint guides placement for write
+latency. A data residency requirement needs a jurisdiction chosen at creation,
+which takes precedence over the hint. Record the decision privately. [D1 data location](https://developers.cloudflare.com/d1/configuration/data-location/).
+
+| Deployment decision | Owner's private record |
+|---|---|
+| Primary D1 location hint | Selected hint, date, expected write geography and reason |
+| Data residency, if required | Chosen jurisdiction and reason |
+
+Create `automagik-id` in the dashboard under **D1 SQL Database → Create database**
+and select the recorded **Location**, or run the pinned Wrangler command below.
+Set `ID_D1_LOCATION_HINT` to the recorded hint first. If the owner recorded a
+jurisdiction requirement, choose **Specify jurisdiction** in the dashboard or
+use `--jurisdiction` with the recorded value in the CLI.
 
 ```sh
-bun x --no-install wrangler d1 create automagik-id
+bun x --no-install wrangler d1 create automagik-id --location "${ID_D1_LOCATION_HINT:?Set the recorded D1 location hint}"
 ```
 
-Set `ID_DATABASE_ID` to that result and `ID_WORKER_ORIGIN` to
-`https://id.automagik.si`, through the operator's private environment. Then:
+Save the database UUID in the operator's secret store alongside the account and
+token. Load it from there into `ID_DATABASE_ID` and set `ID_WORKER_ORIGIN` to
+`https://id.automagik.si`. Then generate the local config.
 
 ```sh
 bun scripts/configure.ts
@@ -91,17 +112,19 @@ put its value into a tracked file. This service has no outbound OTP endpoint.
 
 ## Secrets, migration and client seed
 
-Create the auth secret directly into Wrangler's secret input. Do not run the
-generator by itself, use command substitution, echo it, or save it in a file:
+Generate a high-entropy `BETTER_AUTH_SECRET` in the operator's secret store
+(at least 32 random bytes) and keep the original there for recovery. Pipe the
+stored value into Wrangler's standard input using the store's CLI. The command
+below reads the secret from that pipe. Avoid command substitution, shell
+history, and plaintext files.
 
 ```sh
-openssl rand -base64 48 | bun x --no-install wrangler secret put BETTER_AUTH_SECRET --config wrangler.local.toml
+bun x --no-install wrangler secret put BETTER_AUTH_SECRET --config wrangler.local.toml
 ```
 
 If Wrangler asks to create the named Worker before its first upload, accept only
-the intended `automagik-id` Worker. That is an operator action, not part of this delivery.
-Keep this secret stable: it protects sessions and stored signing keys. Rotate only
-with a reviewed session/signing-key plan. For the later authorized WhatsApp
+the intended `automagik-id` Worker. Keep this secret stable between planned
+rotations. For the later authorized WhatsApp
 rollout, provision the same existing shared secret into the Worker with
 `bun x --no-install wrangler secret put OMNI_INBOUND_TOKEN --config wrangler.local.toml`
 and into Omni's private environment through its operator workflow. Pipe the
@@ -190,10 +213,11 @@ signer, then remove the old key once its last tickets have expired.
 
 Until Cloud mints tickets itself, an operator can, with `scripts/admission.ts`.
 It goes away when Cloud's own minting ships. Make the key once, to a file outside
-any git checkout (the script refuses a path inside one, and never overwrites):
+any git checkout (the script refuses a path inside one, and never overwrites).
+Set `ID_ADMISSION_KEY_FILE` to the destination path.
 
 ```sh
-bun scripts/admission.ts keygen <path outside any checkout>
+bun scripts/admission.ts keygen "${ID_ADMISSION_KEY_FILE:?Set the private key destination}"
 ```
 
 The private JWK goes only to that file, mode 0600; move it into the operator's
@@ -209,7 +233,7 @@ bun scripts/admission.ts mint
 It prints one ticket, good for 15 minutes and one account. Hand the person
 `https://<service name>/sign-in#ticket=<ticket>`, or a product's authorization
 URL with the same fragment. The ticket travels only in the fragment and the
-`X-Automagik-Admission` header, never in a query, so it stays out of request logs.
+`X-Automagik-Admission` header. Keep it out of query strings and logs.
 
 ## Scheduled cleanup
 
@@ -227,14 +251,13 @@ redeploy; the Worker's cron settings in the dashboard show the next run.
 Run the upload yourself, from an interactive terminal. Wrangler asks before it
 replaces a DNS record or another Worker's Custom Domain on the name only when it
 runs in a terminal; without one it replaces them silently. Answer no to either
-question: the name should have been free (step 1).
+question: the name should have been free (step 2).
 
 ```sh
 bun x --no-install wrangler deploy --config wrangler.local.toml
 ```
 
-Only run this after the owner supplies the HTML described in PAGES-CONTRACT.md,
-or explicitly approves a backend-only first deployment with 501 pages. Wrangler
+The checked-in pages follow PAGES-CONTRACT.md and ship with this Worker. Wrangler
 lists `id.automagik.si (custom domain)` among the Worker's triggers. Then open
 `https://id.automagik.si/.well-known/openid-configuration` and check its `issuer`
 is exactly `https://id.automagik.si/api/auth` (Better Auth's base URL with its
@@ -249,9 +272,278 @@ Sessions issued before `0004` carry no sign-in method, so they can never add or 
 a new passkey sign-in can. Existing phone-account
 fields remain intact; the service does not migrate or link identities automatically. Never
 share operational identifiers or current deployment details in public evidence.
+Use only owner-controlled test accounts until the logs, both alerts and the
+restore drill below have been checked.
 
 To roll back, remove the Custom Domain (which removes its DNS record) or the
 Worker through the operator's deployment workflow. Preserve the database and auth secret
 until issued sessions have been deliberately retired. Do not drop D1 as a routine
 rollback. A later deploy from the same `wrangler.local.toml` attaches the name
 again. This delivery does not change a product's identity settings.
+
+## Workers Logs and alerts
+
+`wrangler.toml` enables Workers Logs and disables automatic invocation logs,
+traces and Logpush. `configure.ts` copies those settings verbatim. With
+invocation logging enabled, Cloudflare records the fetch method and URL,
+response status and other invocation metadata. The documented fetch event has
+header metadata and no request body. Cloudflare's Tail API redacts common
+credential headers by name, including cookies and authorization, but its URL
+and header redaction are heuristic. OAuth query strings can carry signed state
+and token hints, and custom headers can carry admission tickets. Keep invocation
+logs, traces, live tail, Tail Workers and log exports off during real sign-ins.
+Better Auth's logger stays disabled. The Worker emits only a cleanup count or a
+fixed cleanup failure. Unexpected fetch errors return a generic 500 with
+security headers and `Cache-Control: no-store` without writing to the console.
+Keep request bodies, URLs, tokens, cookies and secrets out of
+application logs. [Workers Logs defaults](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) ·
+[Cloudflare Tail event fields and redaction](https://developers.cloudflare.com/workers/runtime-apis/handlers/tail/).
+
+In the dashboard, verify the Worker's Observability settings after deploy.
+Leave Workers Issues off as it can collect request details independently of
+Workers Logs. Use only dummy request values for a logging check. Check stored
+events after a test sign-in and a cleanup run for unexpected request fields or
+raw errors before issuing tickets for real accounts. [Workers Issues](https://developers.cloudflare.com/workers/observability/issues/investigate/).
+
+In **Observability → Alerts → Monitors**, create two Threshold monitors in
+Cloudflare Notifications and send them to the owner's on-call destination. Use
+the HTTP Requests dataset (`events.httpRequests`) for the `automagik.si` zone.
+Filter to `id.automagik.si` (the Worker's only hostname) and visitor-facing
+responses. This counts the status the client received even when the Worker
+returned a 500 normally. Workers execution errors measure runtime failures and
+miss ordinary HTTP 5xx and 429 responses. Zone-wide traffic alerts can include
+other products. [Cloudflare Monitors](https://developers.cloudflare.com/notifications/monitors/) ·
+[Workers metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/).
+
+Use a five-minute evaluation window and **Manual** time bounds with the queries
+below. Use a one-minute execution interval if supported, or the fastest
+supported default. Start with a one-hour repeat interval. Counts and rates may
+be estimates because HTTP traffic analytics can be sampled. In the dashboard
+only, replace `<zone ID>` with the zone identifier.
+
+**Automagik ID HTTP 5xx rate.** Set the comparison to **greater than or equal to
+5**. Require at least three 5xx responses in the window so one failure at low
+traffic does not page. Five percent is high enough to distinguish sporadic
+errors while surfacing a bad deploy or a D1 outage.
+
+```sql
+SELECT IF(countIf(edgeResponseStatus BETWEEN 500 AND 599) >= 3,
+          100 * AVG(IF(edgeResponseStatus BETWEEN 500 AND 599, 1, 0)), 0) AS value
+FROM events.httpRequests
+WHERE zoneTag = '<zone ID>'
+  AND timestamp >= NOW() - INTERVAL '5' MINUTE
+  AND clientRequestHttpHost = 'id.automagik.si'
+  AND requestSource = 'eyeball'
+```
+
+**Automagik ID HTTP 429 spike.** Set the comparison to **greater than or equal
+to 20**. A few rate-limit refusals are expected. Twenty in five minutes can
+indicate a client retry loop, abuse, or rate limits affecting legitimate
+sign-ins. Check the zone's security analytics to distinguish edge blocks from
+the Worker's limiter before changing either.
+
+```sql
+SELECT COUNT(*) AS value
+FROM events.httpRequests
+WHERE zoneTag = '<zone ID>'
+  AND timestamp >= NOW() - INTERVAL '5' MINUTE
+  AND clientRequestHttpHost = 'id.automagik.si'
+  AND requestSource = 'eyeball'
+  AND edgeResponseStatus = 429
+```
+
+Preview both queries and verify receipt through the chosen destination. An
+owner can temporarily use a successful smoke status and a low threshold to
+test delivery, then restore and recheck the settings above. Record the two
+monitor names, thresholds, destination and receipt time privately. Review the
+thresholds after observing a normal traffic baseline. The dashboard must expose
+the dataset and fields for the selected zone. If access or delivery fails,
+resolve it before admitting accounts. Keep alert setup in the dashboard so the
+deploy token retains its six permissions.
+
+## D1 Time Travel restore drill
+
+Time Travel is on by default. A bookmark belongs to its database, and
+`d1 time-travel restore` overwrites that database in place. To drill, import a
+snapshot into a separate copy and take a **new bookmark on that copy**. A
+production bookmark cannot restore into a new database. For an actual incident,
+a saved SQL export can be imported into a fresh database. Recovering an older
+bookmark with no export requires an in-place restore and explicit owner
+authorization. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) ·
+[D1 import and export](https://developers.cloudflare.com/d1/best-practices/import-export-data/).
+
+1. Before issuing tickets for real accounts, use the migrated and seeded
+   database after the owner smoke test, with at least one test user, passkey and
+   session. Record the source counts and keep it quiet until the export
+   finishes. Export to an owner-only directory outside every checkout with
+   a restrictive umask. The SQL contains credentials and personal data. Keep
+   it out of terminal output, source control and shared storage.
+
+   ```sh
+   umask 077
+   counts='SELECT (SELECT COUNT(*) FROM "user") AS users, (SELECT COUNT(*) FROM passkey) AS passkeys, (SELECT COUNT(*) FROM session) AS sessions'
+   bun x --no-install wrangler d1 execute DB --remote --config wrangler.local.toml --command "$counts"
+   bun x --no-install wrangler d1 export DB --remote --config wrangler.local.toml \
+     --output "${ID_DRILL_DUMP:?Set the private path for the SQL export}"
+   ```
+
+2. Create the empty `automagik-id-restore-drill` database in the dashboard,
+   separate from `automagik-id`, with the recorded location hint. Confirm the
+   two database identities privately. Keep the copy unbound from any Worker
+   that serves traffic. Use the copy's explicit name and the tracked
+   `wrangler.toml` base config, which has no production binding, for every
+   operation below.
+
+   ```sh
+   bun x --no-install wrangler d1 execute automagik-id-restore-drill --remote --config wrangler.toml \
+     --file "${ID_DRILL_DUMP:?Set the private path for the SQL export}"
+
+   bun x --no-install wrangler d1 execute automagik-id-restore-drill --remote --config wrangler.toml --command "$counts"
+   bun x --no-install wrangler d1 time-travel info automagik-id-restore-drill --config wrangler.toml
+   ```
+
+   Confirm the copy's counts match the source and record the copy bookmark.
+   Store the current bookmark from `info` in `ID_DRILL_BOOKMARK`.
+
+3. Delete sessions on the **copy** and rerun the count query. Verify that its
+   session count dropped to zero.
+
+   ```sh
+   bun x --no-install wrangler d1 execute automagik-id-restore-drill --remote --config wrangler.toml --command 'DELETE FROM session'
+   bun x --no-install wrangler d1 execute automagik-id-restore-drill --remote --config wrangler.toml --command "$counts"
+   ```
+
+   Run the restore interactively and confirm Wrangler names the drill copy
+   before accepting. Never run a Time Travel
+   restore against production without the owner. Save the undo bookmark that
+   Wrangler returns.
+
+   ```sh
+   bun x --no-install wrangler d1 time-travel restore automagik-id-restore-drill --config wrangler.toml \
+     --bookmark "${ID_DRILL_BOOKMARK:?Set the bookmark from the drill copy}"
+   bun x --no-install wrangler d1 execute automagik-id-restore-drill --remote --config wrangler.toml --command "$counts"
+   bun x --no-install wrangler d1 execute automagik-id-restore-drill --remote --config wrangler.toml --command 'PRAGMA foreign_key_check'
+   ```
+
+4. Compare restored users, passkeys and sessions with the copy's baseline.
+   Require all three counts to match and the foreign-key check to return no
+   violations. Verify the source still has its original counts. A mismatch,
+   partial import or restore error fails the drill. Record the result and
+   clean up the copy and private SQL export once the owner has checked the result.
+
+In an incident, pause writes and capture the current bookmark before the owner
+considers an in-place restore. Establish which account changes will be lost and
+which sessions, refresh tokens, OAuth codes or spent admission tickets the
+restore could bring back. Reconcile those before reopening traffic. Confirm
+which version of `BETTER_AUTH_SECRET` can decrypt the restored signing keys.
+Keep the known-good database and matching secret until the recovery is verified.
+
+### Private drill record
+
+| Item | Record |
+|---|---|
+| Operator and date | Owner's approval, UTC start and finish |
+| Target | Source and isolated copy confirmed, location hint, Wrangler and migration versions |
+| Recovery point | Copy bookmark, UTC capture time, resulting and undo bookmarks |
+| Secret version | Secret store version reference for the signing keys in the snapshot |
+| Counts | Users / passkeys / sessions on source, on copy before the change, after the change, after restore, and on source after the drill |
+| Validation | Foreign-key check, result, discrepancy and follow-up if any |
+| Cleanup | Copy and export disposition |
+
+## Credential rotation
+
+### OIDC JWT signing keys
+
+Better Auth generates Ed25519 signing keys in `jwks`, encrypts their private
+parts with `BETTER_AUTH_SECRET` and serves the public parts at the discovery
+document's `jwks_uri`. These keys sign ID tokens and any JWT access tokens.
+Admission tickets use a separate signing key set. The pinned JWT plugin
+chooses the newest live signing key and can still publish expired keys for a
+grace period (30 days by default in 1.7.21). ID sets no `rotationInterval`.
+Existing keys have no expiry, so enabling that option alone would leave
+existing keys live. The Worker has no operator command to stage or activate a
+key. Deleting the active row would remove the public key needed by clients
+holding its tokens.
+
+Add an owner-only offline tool that uses the pinned plugin's encrypted row
+format. It needs to insert a fresh Ed25519 pair with a unique `kid`, initially
+expired for signing but within JWKS grace, then activate it and expire the
+previous active signing keys in one D1 batch. Test the staged and active
+`kid`s, private-key encryption, and verification of tokens issued before
+and after the switch across the overlap. The tool needs no public route.
+
+1. Rehearse on a copy. In a planned rotation, stage the key, check that JWKS
+   serves both public keys and that tokens still carry the old `kid`. Let
+   product verifiers load the new JWKS. Verify they refresh promptly on an
+   unknown `kid`, or wait for their longest JWKS cache lifetime before switching.
+2. Activate the new key and record the cutover in UTC. Confirm that a fresh
+   sign-in and refresh issue JWTs with the new `kid` and that clients can still
+   validate unexpired tokens with the old `kid`. Account for token requests
+   already in flight when determining the last issuance with the old key.
+3. Keep the old public key in JWKS for at least **15 minutes after its last
+   issuance**, plus the largest verifier clock tolerance and time to drain
+   in-flight requests if the last issuance time is uncertain. Both ID and
+   access token lifetimes are 15 minutes. Refresh tokens are opaque and last
+   30 days. A refresh after cutover uses the new key, so the refresh lifetime
+   does not extend the signing key overlap. Only retire the old row after
+   the overlap and verifier checks.
+
+For a compromised signing key, the owner can retire it immediately and
+coordinate JWKS cache eviction across products. This can invalidate unexpired
+tokens. The normal overlap assumes the old private key stayed confidential.
+
+### `BETTER_AUTH_SECRET`
+
+This secret signs browser session cookies and in-progress OAuth queries. It
+also encrypts the private JWT keys stored in D1. Directly replacing it makes
+old cookies and signed queries unusable and makes signing fail against the
+existing ciphertext. The browser must sign in again. Changing the secret does
+not by itself revoke OAuth refresh tokens.
+
+The current Worker supplies a single secret. Before the first rotation, add
+an offline re-encryption tool using the pinned `better-auth/crypto`
+`symmetricDecrypt` and `symmetricEncrypt` routines. Read both secrets directly
+from the operator's store. For each `jwks.privateKey`, parse the JSON-encoded
+ciphertext, decrypt with the old secret and encrypt with the new one. Check
+that each result decrypts and represents the same key pair, then JSON-encode
+the replacement ciphertext. Preserve `kid`, public key, timestamps and
+algorithm. Use one atomic D1 batch and abort before writing if any row fails
+validation or changed since it was read. Plaintext key material stays in
+memory. Rehearse the update and rollback on a copy.
+
+1. Keep the old secret and generate the replacement in the private store.
+   Put ID into maintenance and drain in-flight requests, including token
+   issuance and any JWKS call that might create a signing key. Record a D1
+   bookmark and retain a protected copy of the original encrypted key rows.
+2. While traffic is held, re-encrypt the key rows and verify decryption using
+   the new secret. Then install the new `BETTER_AUTH_SECRET` in the Worker.
+   Keep all writes paused between the D1 change and secret activation, since
+   the database and Worker switch separately.
+3. Before reopening traffic, verify the unchanged JWKS and `kid`s, fresh
+   passkey sign-in and successful token signing with the new secret. Confirm
+   old browser cookies require a new sign-in. If verification fails, keep
+   traffic paused, restore the original encrypted rows and redeploy the old
+   secret together, then verify the pair before reopening.
+4. Retain the old secret under restricted access as long as any approved
+   restore point or export contains ciphertext encrypted with it. Retire it
+   when those backups expire or are retired. For exposure, explicitly revoke
+   affected sessions and OAuth grants. If exposure included a D1 copy, treat
+   the JWT signing keys as compromised and rotate them as well.
+
+### `OMNI_INBOUND_TOKEN`
+
+The Worker accepts one bearer token for the inbound WhatsApp automation.
+Schedule a short maintenance window for WhatsApp and keep passkey sign-in
+available. Generate a fresh shared token in the secret store with at least
+32 characters. Pause Omni forwarding and drain in-flight deliveries. Update
+the Worker's `OMNI_INBOUND_TOKEN` first over standard input, then set the
+identical value in Omni's private environment and activate its configuration.
+Each side reads from the secret store.
+
+With forwarding still paused, confirm a controlled request with the old token
+returns 401 and a test message forwarded with the new token completes a fresh
+WhatsApp challenge. Resume forwarding and clear the old token from both sides.
+Retry only events still within their original challenge window, preserving
+`X-Omni-Event-Id` for deduplication. If a routine cutover fails, restore the
+previous value on both sides while forwarding is paused and verify before
+resuming. For a leaked token, keep forwarding off until the replacement works.

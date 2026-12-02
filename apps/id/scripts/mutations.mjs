@@ -11,6 +11,21 @@ async function replaceFile(file, text) {
 
 const mutations = [
   {
+    name: 'let the auth router log unexpected errors',
+    test: 'an auth endpoint D1 fault returns a generic 500 without console output',
+    edits: [['src/auth.ts', '    onAPIError: { throw: true },\n', '']],
+  },
+  {
+    name: 'skip admission diagnostics when the auth handler throws',
+    test: 'an auth endpoint D1 fault returns a generic 500 without console output',
+    edits: [['src/index.ts', `    let response: Response | undefined;
+    try {
+      response = await auth.handler(request);
+    } catch {
+      // A thrown provider error still needs the admission diagnostic.
+    }`, '    const response = await auth.handler(request);']],
+  },
+  {
     name: 'restore the untrimmed registration cookie name',
     test: 'registration ignores whitespace session cookies',
     edits: [['src/index.ts', "part.split('=', 1)[0].trim()", "part.trim().split('=')[0]"]],
