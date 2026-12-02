@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import {
   LlmAdapter, boundContextSummary, createUserMessage, fileHandleText,
-  isAgentLoopRequest, offloadedImageText,
+  isAgentLoopRequest, markAgentLoopRequest, offloadedImageText,
 } from '@deepseek-ai/dsh-llm'
 import { AgentRun, isStopped, isUnanswered, valuesOf, waited } from './acp.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
@@ -33,14 +33,13 @@ import { IDENTITY_PROVIDERS, identityText, readIdentity, rolePromptOf } from './
 import { AGENT_INTERRUPTED, agyRunServerName, BRIDGE_NAME, CREDENTIAL_ENV, HISTORY_TOOL_NAME, isAuthRequired, MODEL_ACCESS_REQUIRED, SYNTHETIC_KIND, URL_ENV } from './names.js'
 import { shownText } from './shown-text.js'
 import {
-  agentRoute, answered, ATTACHED_TEXT, boundaryNotice, CONTEXT_KINDS, isHandoff, lastProviderOf, missedBy, NOTICE_KIND, renderMessage,
+  agentRoute, answered, boundaryNotice, CONTEXT_KINDS, isHandoff, lastProviderOf, missedBy, NOTICE_KIND, renderMessage,
   replayBlocks, turnStart, unreadHandoff,
 } from './switch.js'
 import { ImageLinks, savedPathsOf } from './agent-image.js'
 import { callArguments, entered, levelOf, mirrorTool, nestedPermissionMatches, reviewed, TOOL_NAME } from './tool.js'
 import { guardSession } from './write-guard.js'
 import { checkUploadSize, prepareUpload } from './upload-content.js'
-import { copyUpload } from './upload-files.js'
 
 // How long a prompt has to end after it was asked to stop. `session/cancel` is a notification:
 // nothing says the agent took it, and one that ignores it would stay busy for good.
@@ -270,7 +269,7 @@ export function ownPermissionsNotice(name) {
 // and the new-session notice is for the person. A Bot part's handoff package is the record the
 // part carries on from, so it stays beside the person's words (in its place) rather than being
 // dropped for them; it is a crossing of earlier text, so it passes the redactor.
-function promptRows(messages, hasDelivery = () => false) {
+function promptRows(messages) {
   let start = messages.length
   while (start > 0 && messages[start - 1].role === 'user') start--
   // A failed request may leave no assistant row. Retry starts a new continuation even
@@ -280,21 +279,16 @@ function promptRows(messages, hasDelivery = () => false) {
   const own = turn.filter(message => message.source?.kind === 'user' || message.source?.kind === 'retry' || isHandoff(message))
   // Offload is a durable DSH decision, not permission to recover an omitted image. Use
   // DSH's existing no-path placeholder for a genuine user's marked occurrence.
-  const rows = (own.length > 0 ? turn.filter(row => own.includes(row) || hasDelivery(row)) : turn).map(row => row.source?.kind === 'user' && !isHandoff(row) && Array.isArray(row.content)
+  const rows = (own.length > 0 ? own : turn).map(row => row.source?.kind === 'user' && !isHandoff(row) && Array.isArray(row.content)
     ? { ...row, content: row.content.map(block => block?.type === 'image' && block.offloaded === true
       ? { type: 'text', text: offloadedImageText(block.attachment) } : block) } : row)
   return { own, rows }
 }
 
-export function promptOf(messages, redact = text => text, inline) {
-  const { own, rows } = promptRows(messages, row => inline?.has(row.id))
+export function promptOf(messages, redact = text => text) {
+  const { own, rows } = promptRows(messages)
   const text = rows
-    .map(message => {
-      const body = textOf(message.content)
-      const added = inline?.get(message.id)
-      if (added !== undefined) return [body, textOf(added)].filter(Boolean).join('\n')
-      return isHandoff(message) ? redact(body) : body
-    })
+    .map(message => (isHandoff(message) ? redact(textOf(message.content)) : textOf(message.content)))
     .filter(Boolean).join('\n\n')
   return [{ type: 'text', text: text || (own.some(message => message.source?.kind === 'retry') ? 'Continue.' : '') }]
 }
@@ -423,70 +417,47 @@ function reviewRunKey(run) {
 }
 
 function fileHandleMatches(part, file, redact) {
-  if (part?.type !== 'text' || part[ATTACHED_TEXT] !== undefined) return false
+  if (part?.type === 'file') return isDeepStrictEqual(part.attachment, file.attachment)
+  if (part?.type !== 'text') return false
   return isFileHandle(part.text, file.attachment) ||
     isFileHandle(part.text, { ...file.attachment, name: redact?.(file.attachment.name) ?? file.attachment.name })
 }
 
-function attachmentOccurrences(row, saved, session, ctx, current, restoreRow) {
+function attachmentOccurrences(row, saved, session, ctx) {
   if (!Array.isArray(row.content)) return []
   const redact = teamService(ctx)?.connectorDiagnosticRedactor?.()
-  const roomId = attachmentRoom(saved)
-  if (roomId !== undefined && !ownsRoomUploads(ctx, session, roomId)) return []
-  if (saved.source?.uploads !== undefined) {
-    const verified = roomUploads(row, saved, session, ctx)
-    return verified.flatMap((file, position) => file.type === 'file'
-      ? [{ index: saved.content.length + position, ref: file.attachment, copyable: restoreRow !== undefined }] : [])
-  }
-  const copyable = restoreRow !== undefined && restoresPersonFiles(restoreRow, saved)
-  if (current && row.source?.kind === 'user' && !copyable) return []
-  return saved.content.flatMap((file, index) => file?.type === 'file' &&
-    fileHandleMatches(row.content[index], file, redact) ? [{ index, ref: file.attachment, copyable }] : [])
+  const files = saved.source?.uploads === undefined ? saved.content : roomUploads(row, saved, session, ctx)
+  const used = new Set()
+  return files.flatMap((file, index) => {
+    if (file?.type !== 'file') return []
+    const at = row.content.findIndex((part, at) => !used.has(at) && fileHandleMatches(part, file, redact))
+    if (at < 0) return []
+    used.add(at)
+    return [{ index, ref: file.attachment }]
+  })
 }
 
-function attachmentRoom(row) {
-  const { source } = row
-  return source?.uploads?.roomId ?? (source?.kind === 'bot' && source.role === 'room' ? source.roomId : undefined)
-}
+const fileCopyKey = (rowId, ref) => JSON.stringify([rowId, ref.attachmentId, ref.name, ref.bytes])
 
-function restoresPersonFiles(row, saved) {
-  if (row.source?.kind !== 'user' || isHandoff(row) || !row.id ||
-      !Array.isArray(row.content)) return false
-  if (!saved || saved.source?.kind !== 'user' || isHandoff(saved) ||
-      !Array.isArray(saved.content) || saved.content.length !== row.content.length) return false
-  return !saved.content.some((block, index) =>
-    block?.type === 'file' && row.content[index]?.type !== 'text')
-}
-
-function plannedFilePath(plans, index, ref) {
-  const plan = plans?.get(index)
-  return isDeepStrictEqual(plan?.ref, ref) ? plan?.path : undefined
-}
-
-function uploadBlocks(messages, redact, session, ctx, filePlans, inline) {
-  const original = promptRows(messages).rows
-  const selected = inline.size === 0 ? original : promptRows(messages, row => inline.has(row.id)).rows
-  const originalIds = selected === original ? undefined : new Set(original.map(row => row.id))
+function uploadBlocks(messages, redact, session, ctx, fileRows) {
+  const selected = promptRows(messages).rows
   const durable = session?.deriveMessages?.() ?? []
   const files = new Set()
   const relays = new Set()
   const reviews = new Map()
   const rows = selected.map(row => {
-    if (originalIds !== undefined && !originalIds.has(row.id)) return row
     const saved = row.id ? durable.find(message => message.id === row.id) : undefined
-    if (row.source?.resultReview?.v === 1 && original.findLast(message => message.source?.exchangeId === row.source.exchangeId) === row) {
+    if (row.source?.resultReview?.v === 1 && selected.findLast(message => message.source?.exchangeId === row.source.exchangeId) === row) {
       const review = designatedImages(row, saved, session, ctx)
       if (review) reviews.set(row, review)
     }
-    const plans = filePlans?.get(row.id)
     const verified = roomUploads(row, saved, session, ctx)
     if (verified.length > 0) {
       const content = Array.isArray(row.content)
         ? row.content.filter(block => block?.type === 'text') : []
       if (!Array.isArray(row.content)) content.push({ type: 'text', text: textOf(row.content) })
       const consumed = new Set()
-      for (const [position, block] of verified.entries()) {
-        const plan = plannedFilePath(plans, (saved.content?.length ?? 0) + position, block.attachment)
+      for (const block of verified) {
         const index = Array.isArray(saved.content) && Array.isArray(row.content) &&
           saved.content.length === row.content.length
           ? saved.content.findIndex((part, index) => {
@@ -496,31 +467,28 @@ function uploadBlocks(messages, redact, session, ctx, filePlans, inline) {
                 row.content[index]?.type !== 'text') return false
             return isFileHandle(row.content[index].text, part.attachment)
           }) : -1
-        if (plan === null) {
-          if (index >= 0) consumed.add(index)
-          continue
-        }
-        const file = plan === undefined ? block : { ...block, preparedPath: plan }
         const projected = index < 0 ? undefined : row.content[index]
         const at = projected === undefined ? -1 : content.indexOf(projected)
-        if (at < 0) content.push(file)
+        if (at < 0) content.push(block)
         else {
-          content.splice(at, 1, file)
+          content.splice(at, 1, block)
           consumed.add(index)
         }
-        files.add(file)
+        files.add(block)
       }
       const relay = { ...row, content }
       relays.add(relay)
       return relay
     }
-    if (!restoresPersonFiles(row, saved)) return row
+    if (row.source?.kind !== 'user' || isHandoff(row) || !row.id ||
+        !Array.isArray(row.content)) return row
+    if (!saved || saved.source?.kind !== 'user' || isHandoff(saved) ||
+        !Array.isArray(saved.content) || saved.content.length !== row.content.length) return row
+    if (saved.content.some((block, index) =>
+      block?.type === 'file' && row.content[index]?.type !== 'text')) return row
     return { ...row, content: row.content.map((block, index) => {
-      const savedFile = saved.content[index]
-      if (savedFile?.type !== 'file') return block
-      const plan = plannedFilePath(plans, index, savedFile.attachment)
-      if (plan === null) return block
-      const file = plan === undefined ? savedFile : { ...savedFile, preparedPath: plan }
+      if (saved.content[index]?.type !== 'file') return block
+      const file = saved.content[index]
       files.add(file)
       return file
     }) }
@@ -538,13 +506,13 @@ function uploadBlocks(messages, redact, session, ctx, filePlans, inline) {
       : genuine(row) && Array.isArray(row.content)
       ? row.content.filter(block => upload(block) || block?.type === 'text')
       : [{ type: 'text', text: isHandoff(row) ? redact(textOf(row.content)) : textOf(row.content) }]
-    const added = inline.get(row.id)
-    if (added !== undefined) parts.push(...added)
     if (!parts.some(block => upload(block) || block.text)) continue
     if (blocks.length) blocks.push({ type: 'text', text: '\n\n' })
     for (let i = 0; i < parts.length; i++) {
       if (i > 0 && parts[i - 1].type === 'text' && parts[i].type === 'text') blocks.push({ type: 'text', text: '\n' })
-      blocks.push({ ...parts[i] })
+      const block = { ...parts[i] }
+      if (fileRows && files.has(parts[i])) fileRows.set(block, row.id)
+      blocks.push(block)
     }
   }
   return { blocks, roomIds: [...relays].map(row => row.source.uploads.roomId), reviews }
@@ -652,7 +620,14 @@ export function aside(providers, ctx, sideModel = () => SIDE_MODEL, redact = tex
       // A bridge review block that outlived its call (a crash, a failed replacement) is not a
       // turn: drop it before any native model sees it. The nested call re-enters here clean.
       if (Array.isArray(options.messages) && options.messages.some(synthetic) && ctx?.llm !== undefined) {
-        return ctx.llm.stream({ ...options, messages: options.messages.filter(message => !synthetic(message)) })
+        const messages = options.messages.filter(message => !synthetic(message))
+        const request = { ...options, messages }
+        teamService(ctx)?.carryUsageTag?.(options.messages, messages)
+        if (isAgentLoopRequest(options)) {
+          Object.freeze(messages)
+          markAgentLoopRequest(Object.freeze(request))
+        }
+        return ctx.llm.stream(request)
       }
       return next()
     }
@@ -2153,9 +2128,7 @@ export class AcpAdapter extends LlmAdapter {
       const session = dshAgent?.session
       const skillOptions = { catalog: false, session }
       const historyOf = rows => skills?.project({ ...options, messages: rows }, { ...skillOptions, historyOnly: true }).messages ?? rows
-      let attachmentRows
-      const attachmentRow = row => attachmentRows?.get(row) ?? row
-      const replayOf = (rows, owed) => replayBlocks(historyOf(rows.map(attachmentRow)), { redact: this.redact, to: agent.name, ...owed })
+      const replayOf = (rows, owed) => replayBlocks(historyOf(rows), { redact: this.redact, to: agent.name, ...owed })
       const durableHistory = () => {
         const saved = new Set(session?.deriveMessages?.().map(row => row.id))
         return history.filter(row => saved.has(row.id))
@@ -2834,9 +2807,11 @@ export class AcpAdapter extends LlmAdapter {
           // handoff turn the Bot team answered itself) is a crossing too: the chat, the handoff
           // package included, reaches it. No boundary row: the chat did not change providers.
           const blocks = replayOf(history, { renewed: true })
-          replaySource = history
-          live.owed = { renewed: true }
-          live.replay = blocks.length > 1 ? blocks : undefined
+          if (blocks.length > 1) {
+            replaySource = history
+            live.owed = { renewed: true }
+            live.replay = blocks
+          }
         } else if (!replaying) {
           // The kill switch carries no chat, but a Bot part's handoff package is not chat: it is the record the
           // part starts from, which the Bot team acknowledged itself, so the agent has never read it. It goes
@@ -2848,7 +2823,7 @@ export class AcpAdapter extends LlmAdapter {
             live.replay = [{ type: 'text', text: this.redact(line) }]
           }
         }
-      } else if (live.owed?.skills || (replaying && live.owed && !live.owed.handoff)) {
+      } else if (live.owed?.skills || (replaying && live.replay !== undefined)) {
         // The last turn never reached its prompt (a refused model, a busy agent): its replay is
         // still owed, read again over the chat as it is now. Its row is already written.
         replaySource = live.owed?.skills ? durableHistory()
@@ -2864,10 +2839,10 @@ export class AcpAdapter extends LlmAdapter {
         const missed = missedBy(history, options.provider)
         const owed = { from: this.agents.get(prior)?.name ?? 'DSH', missed: true }
         const blocks = missed === undefined ? [] : replayOf(missed, owed)
-        if (missed !== undefined) {
-          if (blocks.length > 1 && prior !== undefined && prior !== options.provider) this.appendBoundary(dshAgent, agent, options.provider)
+        if (blocks.length > 1) {
+          if (prior !== undefined && prior !== options.provider) this.appendBoundary(dshAgent, agent, options.provider)
           live.owed = owed
-          live.replay = blocks.length > 1 ? blocks : undefined
+          live.replay = blocks
           replaySource = missed
         }
       }
@@ -3073,82 +3048,22 @@ export class AcpAdapter extends LlmAdapter {
       }
       refused = reforkRefusal()
       if (refused !== undefined) return yield refused
-      // An uncertain prompt's rows must not send their attachments again.
-      const heldBack = live.reattached === true && live.interrupted === true ? new Set(live.uncertainRows ?? []) : undefined
       const currentSkills = personCalls => skills?.project(options, { ...skillOptions, turnStart: inputStart, personCalls }) ?? options
       const beforeUploads = currentSkills()
+      // The uncertain prompt's rows (below) carry no upload again either.
+      const heldBack = live.reattached === true && live.interrupted === true ? new Set(live.uncertainRows ?? []) : undefined
       const uploadMessages = heldBack === undefined ? beforeUploads.messages : beforeUploads.messages.filter(row => !heldBack.has(row.id))
       const team = teamService(this.ctx)
-      const filePlans = new Map()
-      const inline = new Map()
-      const inlineRooms = new Set()
-      if (typeof team?.inlineAttachedText === 'function' && team.ownRequest?.(options) !== true &&
-          (['acp-claude', 'acp-codex'].includes(options.provider) || ARGS_SWITCH.has(options.provider))) {
-        const current = options.messages.slice(inputStart).filter(row => !heldBack?.has(row.id))
-        const currentRows = new Set(current)
-        const restoreRows = new Map(promptRows(uploadMessages).rows.filter(row => !isHandoff(row)).map(row => [row.id, row]))
-        const rows = [...(replaySource ?? []), ...current]
-        const attachments = this.ctx.get?.('attachments')
-        const mask = team.connectorDiagnosticRedactor?.()
-        let projected
-        try {
-          projected = await team.inlineAttachedText({ ...options, messages: rows }, {
-            agent: dshAgent,
-            filesOf: (row, saved) => {
-              const fresh = currentRows.has(row)
-              return attachmentOccurrences(row, saved, session, this.ctx, fresh, fresh ? restoreRows.get(row.id) : undefined)
-            },
-            canRead: async (ref, { bot, row, index, copyable, signal }) => {
-              const roomId = attachmentRoom(row)
-              if (roomId !== undefined) inlineRooms.add(roomId)
-              if (!copyable) return false
-              let plans = filePlans.get(row.id)
-              if (plans === undefined) filePlans.set(row.id, plans = new Map())
-              // A timed-out copy leaves the fallback selected. The same signal fences publication.
-              plans.set(index, { ref, path: null })
-              const { native, bridged } = this.uploadReaders(live, dshAgent)
-              if (!native && !bridged) return false
-              const canRead = async (path, destination = path) => {
-                if ((mask && mask(destination) !== destination) || archived() || startChanged() || entry.held !== undefined ||
-                    (roomId !== undefined && !ownsRoomUploads(this.ctx, session, roomId))) return false
-                if (native && await team.canReadAttachedPath?.(dshAgent, bot, path, { native: true })) return true
-                return bridged && await team.canReadAttachedPath?.(dshAgent, bot, path) === true
-              }
-              const copy = await copyUpload({
-                cwd: session?.header?.cwd, ref, kind: 'file', attachments, signal,
-                remember: team.rememberReviewUpload, canRead,
-              })
-              if (signal.aborted || copy.path === undefined || !await canRead(copy.path) || signal.aborted) return false
-              plans.set(index, { ref, path: copy.path })
-              return true
-            },
-          })
-        } catch (error) {
-          if (options.signal?.aborted) return yield STOPPED()
-          throw error
-        }
-        if (archived()) return yield finish('stop')
-        if (startChanged()) return yield* stopChanged()
-        attachmentRows = new Map(rows.map((row, index) => [row, projected[index]]))
-        for (const row of current) {
-          const projectedRow = attachmentRow(row)
-          if (projectedRow !== row) inline.set(row.id, projectedRow.content.slice(row.content.length))
-        }
-        if (replaySource !== undefined) {
-          const blocks = replayOf(replaySource, live.owed)
-          if (live.owed?.missed === true && live.replay === undefined && blocks.length > 1 &&
-              prior !== undefined && prior !== options.provider) this.appendBoundary(dshAgent, agent, options.provider)
-          live.replay = blocks.length > 1 || crossing ? blocks : undefined
-        }
-      }
-      const hasDelivery = row => inline.has(row.id)
-      // Restore uploads from the original projection before adding the Bot's inline text.
-      const uploads = uploadBlocks(uploadMessages, this.redact, session, this.ctx, filePlans, inline)
+      const useInline = typeof team?.inlineAttachedText === 'function' && team.ownRequest?.(options) !== true &&
+        (['acp-claude', 'acp-codex'].includes(options.provider) || ARGS_SWITCH.has(options.provider))
+      const fileRows = useInline ? new Map() : undefined
+      const copies = useInline ? new Map() : undefined
+      const uploads = uploadBlocks(uploadMessages, this.redact, session, this.ctx, fileRows)
       const uploadRun = live.run
       const uploadSession = uploadRun.sessionId
       // Only the asynchronous upload path uses this stricter ownership check. Never
       // endSession on a failed check: the live map may already contain a replacement.
-      const uploadValid = () => [...inlineRooms].every(roomId => ownsRoomUploads(this.ctx, session, roomId)) && (uploads === undefined || (
+      const uploadValid = () => uploads === undefined || (
         !archived() && !options.signal?.aborted && entry.held === undefined && live.held === undefined &&
         this.starting.get(sessionId) === entry && this.live.get(sessionId) === live &&
         live.run === uploadRun && uploadRun.alive && uploadRun.sessionId === uploadSession &&
@@ -3159,7 +3074,7 @@ export class AcpAdapter extends LlmAdapter {
           const durable = dshAgent?.session?.deriveMessages?.().find(message => message.id === row.id)
           return isDeepStrictEqual(designatedImages(row, durable, dshAgent?.session, this.ctx), review)
         })
-      ))
+      )
       const uploadStopped = () => options.signal?.aborted ? STOPPED()
         : finish('error', entry.held ?? live.held ?? 'Uploaded image turn changed before the prompt. Send again.', 'acp_upload_content')
       let prepared
@@ -3172,6 +3087,7 @@ export class AcpAdapter extends LlmAdapter {
             attachments: this.ctx.get?.('attachments'), cwd: dshAgent?.session?.header?.cwd,
             warn: message => this.warn(message),
             remember: teamService(this.ctx)?.rememberReviewUpload,
+            onFileCopy: copies && ((file, path, block) => copies.set(fileCopyKey(fileRows.get(file), file.attachment), { path, block })),
             signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
             timers: this.timers,
             valid: () => { if (!uploadValid()) throw new Error('Uploaded image turn changed before the prompt. Send again.') },
@@ -3188,6 +3104,35 @@ export class AcpAdapter extends LlmAdapter {
         if (refused !== undefined) return yield refused
         if (!uploadValid()) return yield uploadStopped()
         if (startChanged()) return yield* stopChanged()
+      }
+      let renderAttachments
+      let attachmentRows
+      if (useInline) {
+        const ids = new Set(options.messages.slice(inputStart).map(row => row.id).filter(Boolean))
+        const current = promptRows(uploadMessages).rows.filter(row => ids.has(row.id))
+        const currentRows = new Set(current)
+        attachmentRows = [...(replaySource ?? []), ...current]
+        try {
+          renderAttachments = await team.inlineAttachedText({ ...options, messages: attachmentRows }, {
+            agent: dshAgent, defer: true,
+            filesOf: (row, saved) => attachmentOccurrences(row, saved, session, this.ctx),
+            canRead: async (ref, { bot, row, signal }) => {
+              if (!currentRows.has(row)) return false
+              const path = copies.get(fileCopyKey(row.id, ref))?.path
+              const mask = team.connectorDiagnosticRedactor?.()
+              if (path === undefined || (mask && mask(path) !== path)) return false
+              const { native, bridged } = this.uploadReaders(live, dshAgent)
+              if (native && await team.canReadAttachedPath?.(dshAgent, bot, path, { native: true })) return true
+              return bridged && await team.canReadAttachedPath?.(dshAgent, bot, path, { ref, signal }) === true
+            },
+          })
+        } catch (error) {
+          if (options.signal?.aborted) return yield STOPPED()
+          throw error
+        }
+        if (archived()) return yield finish('stop')
+        if (startChanged()) return yield* stopChanged()
+        if (!uploadValid()) return yield uploadStopped()
       }
       // Asked again right before the prompt: a Session held since the first ask (while consent,
       // the start, a fork or the mode were awaited) gets no prompt. One that was ended since
@@ -3310,7 +3255,9 @@ export class AcpAdapter extends LlmAdapter {
         { type: 'text', text: 'The previous turn was interrupted. Check any tool outcomes before repeating work.' },
       ]
       if (uncertain) recovered.push({ type: 'text', text: 'The app restarted while you were answering the previous message, so that turn may have partly run. Check what it did before repeating any action.' })
-      const prompt = prepared ?? [...(replay ?? []), ...recovered, ...promptOf(current, this.redact, inline)]
+      const prompt = prepared ?? [...(replay ?? []), ...recovered, ...promptOf(current, this.redact)]
+      let firstReplay = 0
+      let trailingCatalog = false
       if (catalog?.text && live.skillCatalog !== catalog.key) {
         if (live.bridge === undefined) return yield finish('error', 'Send this turn again.', 'acp_bridge_missing')
         const block = { type: 'text', text: this.redact(catalog.text) }
@@ -3318,8 +3265,13 @@ export class AcpAdapter extends LlmAdapter {
         // above. Use the checked parts in the final selection to order either prompt.
         const hasPersonCall = promptRows(current).rows.some(row =>
           Array.isArray(row.content) && row.content.some(part => personCalls.has(part)))
-        if (hasPersonCall) prompt.unshift(block)
-        else prompt.push(block)
+        if (hasPersonCall) {
+          prompt.unshift(block)
+          firstReplay = 1
+        } else {
+          prompt.push(block)
+          trailingCatalog = true
+        }
       }
       if (prepared !== undefined) {
         try { checkUploadSize(uploadRun.sessionId, prompt) } catch (error) {
@@ -3403,6 +3355,40 @@ export class AcpAdapter extends LlmAdapter {
       }
       if (codexRow && live.appliedGate && !verifiedGate(finalPolicy.identity, true)) return yield stopProfile()
       if (!uploadValid()) return yield uploadStopped()
+      const attachmentPrompt = () => {
+        const projected = renderAttachments?.()
+        if (projected === undefined || projected === attachmentRows) return prompt
+        const replayCount = replaySource?.length ?? 0
+        const replayRows = projected.slice(0, replayCount)
+        const changedReplay = replayRows.some((row, index) => row !== replaySource[index])
+        const currentIds = new Set(promptRows(current).rows.map(row => row.id))
+        const extra = projected.slice(replayCount).flatMap((row, index) => {
+          const original = attachmentRows[replayCount + index]
+          return row === original || !currentIds.has(row.id) ? []
+            : [{ type: 'text', text: textOf(row.content.slice(original.content.length)) }]
+        })
+        if (!changedReplay && !extra.length) return prompt
+        const output = [...prompt]
+        if (changedReplay) {
+          output.splice(firstReplay, (replay ?? []).length, ...replayOf(replayRows, live.owed))
+        }
+        output.splice(output.length - Number(trailingCatalog), 0, ...extra)
+        if (extra.length) {
+          const mask = team.connectorDiagnosticRedactor?.()
+          if (mask) for (const { block } of copies.values()) {
+            const at = output.indexOf(block)
+            if (at >= 0) output[at] = { ...block, text: mask(block.text) }
+          }
+        }
+        return output
+      }
+      let delivery = attachmentPrompt()
+      if (delivery !== prompt) {
+        if (!isDeepStrictEqual(send.messages, beforeUploads.messages)) return yield uploadStopped()
+        try { checkUploadSize(uploadRun.sessionId, delivery) } catch (error) {
+          return yield finish('error', error.message, 'acp_upload_content')
+        }
+      }
       // Written, and on disk, before the prompt is: from here a restart cannot tell whether the
       // agent acted. Only a route that can take its session back keeps a binding in the chat. A
       // record that will not save sends nothing; one saved for a prompt that then does not go is
@@ -3417,7 +3403,7 @@ export class AcpAdapter extends LlmAdapter {
         const flush = typeof this.ctx.sessions?.flush === 'function' ? () => this.ctx.sessions.flush(session) : undefined
         // A row with no id is named null: the record then cannot say which rows it carried, and
         // a restart after it does not take the session back (decide, 'uncertain-rows-unknown').
-        const rows = [...(dropped ?? []), ...promptRows(current, hasDelivery).rows.map(row => (typeof row.id === 'string' && row.id !== '' ? row.id : null))]
+        const rows = [...(dropped ?? []), ...promptRows(current).rows.map(row => (typeof row.id === 'string' && row.id !== '' ? row.id : null))]
         try {
           await writeSent(session, { provider: options.provider, nativeSessionId: live.run.sessionId, digest: live.binding, ordinal: live.run.prompts + 1, run: live.run.runId, rows }, flush)
         } catch (error) {
@@ -3434,6 +3420,13 @@ export class AcpAdapter extends LlmAdapter {
         if (startChanged() || live.held !== undefined || this.live.get(sessionId) !== live || options.signal?.aborted || !uploadValid()) {
           withdraw()
           return yield* stopChanged()
+        }
+        delivery = attachmentPrompt()
+        if (delivery !== prompt) {
+          try { checkUploadSize(uploadRun.sessionId, delivery) } catch (error) {
+            withdraw()
+            return yield finish('error', error.message, 'acp_upload_content')
+          }
         }
       }
       started()
@@ -3481,7 +3474,7 @@ export class AcpAdapter extends LlmAdapter {
       const sentAt = turnNow(sentIn)
       live.run.promptMeta = { ...(typeof live.promptModel === 'string' ? { model: live.promptModel } : {}), ...(sentAt ?? {}) }
       live.run.promptSink = sentIn
-      live.run.prompt(prompt, () => {
+      live.run.prompt(delivery, () => {
         review?.reviewGenerationOutput?.(generation, { confirmed: true })
         skills?.admit({ ...send, messages: rows }, session)
       }, options.signal).catch(() => review?.reviewGenerationOutput?.(generation, { confirmed: false }))

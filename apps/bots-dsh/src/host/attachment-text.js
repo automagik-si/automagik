@@ -96,7 +96,7 @@ async function extract(ref, read, signal, limit) {
 
 // Map one attachment to its text or a named type. Future extractors can use the
 // detected format here. The display name can differ for the same stored bytes.
-export async function attachmentText(ref, { read, signal, maxChars, mask }) {
+export async function prepareAttachmentText(ref, { read, signal, maxChars, mask }) {
   signal?.throwIfAborted()
   let cache = caches.get(read)
   if (cache === undefined) caches.set(read, cache = new Map())
@@ -110,8 +110,9 @@ export async function attachmentText(ref, { read, signal, maxChars, mask }) {
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value)
   }
   const { format, text: raw, capped, encoding } = entry.result
-  if (raw !== undefined) {
-    const text = (capped ? mask?.cut?.(raw) : undefined) ?? mask?.(raw) ?? raw
+  if (raw !== undefined) return (maxChars, mask, redact) => {
+    const masked = (capped ? mask?.cut?.(raw) : undefined) ?? mask?.(raw) ?? raw
+    const text = redact?.(masked) ?? masked
     let shown = Math.min(text.length, maxChars)
     const last = text.charCodeAt(shown - 1)
     if (shown < text.length && last >= 0xd800 && last <= 0xdbff) shown--
@@ -123,5 +124,10 @@ export async function attachmentText(ref, { read, signal, maxChars, mask }) {
   else if (format === 'zip') type = OFFICE_TYPES.get(ext) ?? 'ZIP archive'
   else if (format === 'gzip') type = 'gzip archive'
   else type = ext.length > 1 ? `${ext.slice(1).toUpperCase()} file` : 'file of unknown type'
-  return { kind: 'not-text', type }
+  return () => ({ kind: 'not-text', type })
+}
+
+export async function attachmentText(ref, options) {
+  const render = await prepareAttachmentText(ref, options)
+  return render(options.maxChars, options.mask)
 }

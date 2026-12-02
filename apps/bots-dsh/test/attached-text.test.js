@@ -6,10 +6,16 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createUserMessage, fileHandleText, isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
+import { aside } from '../../acp-dsh/src/host/adapter.js'
+import { SYNTHETIC_KIND } from '../../acp-dsh/src/host/names.js'
+import { redactText } from '../../acp-dsh/src/host/redact.js'
+import { crossed, redactTranscript } from '../../acp-dsh/src/host/switch.js'
 import { apply } from '../index.js'
 import { install as images } from '../src/host/images.js'
 import { coverLegacyOmni } from '../src/host/positions.js'
 import { install as secrets, redactDeep } from '../src/host/secrets.js'
+import { install as sharedUploads } from '../src/host/shared-uploads.js'
+import { install as skills, skillPart } from '../src/host/skill-library-call.js'
 import { filesDenyMirror } from '../src/shared/computer-settings.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -47,25 +53,26 @@ function requestChain(ctx) {
       : (async function* provider() { sent = options; yield { type: 'finish', reason: { kind: 'stop' } } })()
     return dispatch(0)
   }
-  return async (messages, options = {}) => {
+  return async (messages, { marked = true, ...options } = {}) => {
     restarts = -1 // The initial stream is not a restart.
     sent = undefined
-    const original = markAgentLoopRequest({ provider: 'deepseek-official', model: 'test', sessionId: 'a', messages, ...options })
+    const original = { provider: 'deepseek-official', model: 'test', sessionId: 'a', messages, ...options }
+    if (marked) markAgentLoopRequest(original)
     await Array.fromAsync(ctx.llm.stream(original))
-    assert.ok(isAgentLoopRequest(sent), 'the agent-loop mark reaches the provider')
+    assert.equal(isAgentLoopRequest(sent), marked, 'the agent-loop mark reaches the provider only on a loop request')
     return { request: sent, restarts }
   }
 }
 
 async function fixture({ bot = covered, legacy = false, own = false,
-  visible, fileReadPath, home, withSecrets = false, read } = {}) {
+  visible, fileReadPath, home, withSecrets = false, imageData, read } = {}) {
   const { install } = await import('../src/host/attached-text.js')
   const listeners = new Map()
   const registrations = []
   const stored = new Map()
   const agents = new Map(['a', 'b'].map(id => [id, { id, session: Session.create(id) }]))
   let reads = 0, failures = 0
-  const attachments = { async *readFileStream(ref) {
+  const attachments = { async readImage(ref) { return { ref, data: imageData } }, async *readFileStream(ref) {
     reads++
     if (read) return yield* read(ref)
     if (failures > 0) { failures--; throw new Error('read failed') }
@@ -73,9 +80,10 @@ async function fixture({ bot = covered, legacy = false, own = false,
   } }
   const ctx = {
     listeners,
-    on(name, fn) {
+    on(name, fn, { prepend } = {}) {
       registrations.push(name)
-      listeners.set(name, [...listeners.get(name) ?? [], fn])
+      const chain = listeners.get(name) ?? []
+      listeners.set(name, prepend ? [fn, ...chain] : [...chain, fn])
     },
     get: key => ({ attachments, agents })[key],
     llm: { fileReadPath },
@@ -89,6 +97,10 @@ async function fixture({ bot = covered, legacy = false, own = false,
       !legacy && !owner.denyTools?.includes('read')),
     load: async () => {}, carryUsageTag() {}, warn() {}, readOnly: () => undefined }
   const run = requestChain(ctx)
+  if (imageData) {
+    Object.assign(rt, { workDirOf: () => undefined, teamFolder: () => home, roomOf: () => undefined })
+    sharedUploads(rt)
+  }
   if (withSecrets) images(rt)
   const beforeInstall = Object.getOwnPropertyDescriptors(rt)
   install(rt)
@@ -232,25 +244,86 @@ test('T8 files in one row get the residual budget newest first and keep display 
   ])
 })
 
-test('T9 images and secrets compose with the listener in exactly two restarts', async t => {
+test('T9 a saved picture and secrets compose with the listener in exactly three restarts', async t => {
   const home = await scratch(t)
   const value = `test-${randomBytes(16).toString('hex')}`
   await writeFile(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [
     { name: 'FILE_TOKEN', value, scope: 'all', createdAt: 1, updatedAt: 1 },
   ] }))
-  const f = await fixture({ home, withSecrets: true })
+  const imageData = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfXYAAAAASUVORK5CYII=', 'base64')
+  const picture = { type: 'image', attachment: { ...refOf(imageData, 'picture.png'), mediaType: 'image/png', width: 1, height: 1 } }
+  const f = await fixture({ home, withSecrets: true, imageData, bot: { ...botA, ...filesDenyMirror({}, false, undefined, 64) } })
   await f.rt.loadSecrets()
   const file = f.file(Buffer.from(`The saved value is ${value}.`), `${value}.md`)
-  const { request, restarts } = await f.run([userRow(file)])
-  assert.equal(restarts, 2)
-  assert.equal(request.messages[0].content.length, 2)
+  const { request, restarts } = await f.run([userRow(picture, file)])
+  assert.equal(restarts, 3)
+  assert.equal(request.messages[0].content.length, 4)
+  assert.match(request.messages[0].content[1].text, /^\[Saved picture sha256:/)
   assert.ok(!JSON.stringify(request).includes(value))
-  assert.match(request.messages[0].content[1].text, /The saved value is \[secret:FILE_TOKEN\]\./)
+  assert.match(request.messages[0].content[3].text, /The saved value is \[secret:FILE_TOKEN\]\./)
   const second = await f.run(request.messages)
   assert.equal(second.restarts, 0)
   assert.equal(second.request.messages, request.messages)
   assert.equal(f.reads(), 1)
 })
+
+test('a Files-off Bot gets notes.md beside the checked body of an active skill', async () => {
+  const f = await fixture({ bot: { ...botA, ...filesDenyMirror({}, false, undefined, 64) } })
+  const skill = { name: 'marker', hash: 'marker', mode: 'automatic', description: 'Test workflow', content: 'CHECKED SKILL BODY' }
+  Object.assign(f.rt, { selfOf: id => id, botOf: id => f.rt.state.bots[id], skillLibrary: { active: () => [skill] } })
+  skills(f.rt)
+  const row = createUserMessage({ source: { kind: 'user', automagikSkillParts: [skillPart('a', skill)] },
+    content: [textBlock('Read both.'), f.file()] })
+  f.agents.get('a').session.append('turn/start', { turn: 1 })
+  const { request } = await f.run([row])
+  const projected = request.messages.find(message => message.id === row.id)
+  assert.equal(projected.source.automagikSkillParts, undefined)
+  assert.ok(projected.content.some(part => part.text === skill.content))
+  assert.equal(projected.content.filter(part => part.text?.includes(notes.toString())).length, 1)
+})
+
+test('the native synthetic-row filter preserves loop and usage authority through the listener chain', async () => {
+  const f = await fixture()
+  const row = userRow(f.file())
+  admit(f.agents.get('a').session, row)
+  const synthetic = { role: 'assistant', content: [textBlock('old review')], source: { synthetic: SYNTHETIC_KIND } }
+  const rows = [synthetic, row]
+  const tagged = new WeakSet([rows])
+  f.rt.ownRequest = options => tagged.has(options.messages)
+  f.rt.carryUsageTag = (from, to) => { if (tagged.has(from)) tagged.add(to) }
+  const ctx = f.rt.ctx
+  const get = ctx.get
+  ctx.get = key => key === 'omniTeam' ? f.rt : get(key)
+  ctx.on('llm/stream', aside(new Map(), ctx), { prepend: true })
+
+  const side = await f.run(rows, { marked: false, admitRows: false })
+  assert.deepEqual(side.request.messages, [row])
+  assert.ok(tagged.has(side.request.messages))
+  const untagged = await f.run([...rows], { marked: false, admitRows: false })
+  assert.deepEqual(untagged.request.messages, [row])
+  assert.equal(f.reads(), 0)
+  const loop = await f.run([...rows], { admitRows: false })
+  assert.equal(loop.request.messages.length, 1)
+  assert.equal(loop.request.messages[0].content.at(-1).text, reading(row.content[0].attachment, notes.toString()))
+})
+
+for (const prepend of [false, true]) {
+  test(`native crossing redacts exactly one payload with the crossing listener ${prepend ? 'first' : 'last'}`, async () => {
+    const f = await fixture()
+    const value = 'ghp_syntheticCredential123456'
+    const file = f.file(Buffer.from(`BODY-MARKER ${value}`))
+    const row = userRow(file)
+    admit(f.agents.get('a').session, row)
+    const answer = { role: 'assistant', source: { kind: 'model', provider: 'acp-codex' }, content: [textBlock('Prior answer')] }
+    f.rt.ctx.on('llm/stream', crossed(new Map(), f.rt.ctx, redactText), { prepend })
+    const { request } = await f.run([answer, row], { admitRows: false })
+    const serialized = JSON.stringify(request.messages)
+    assert.equal(serialized.split('BODY-MARKER').length - 1, 1)
+    assert.match(serialized, /BODY-MARKER \[hidden\]/)
+    assert.ok(!serialized.includes(value))
+    assert.equal(f.reads(), 1)
+  })
+}
 
 test('ordinary text that spells the opening marker cannot suppress an attachment', async () => {
   const f = await fixture()
@@ -301,6 +374,7 @@ test('a request shares one deadline and stops after an uncooperative reader', as
   assert.equal(timeout.mock.callCount(), 1)
   assert.equal(f.reads(), 2)
   assert.match(request.messages[1].content.at(-1).text, /could not be read right now/)
+  assert.match(request.messages[1].content.at(-1).text, /"blocked", "old"/)
   assert.equal(request.messages[0], rows[0])
 })
 
@@ -320,6 +394,17 @@ test('notices and file probes are bounded when files spend no payload budget', a
   const rows = Array.from({ length: 40 }, () => userRow(file))
   const { request } = await f.run(rows)
   assert.equal(request.messages.filter(row => row.content.length === 2).length, 32)
+})
+
+test('more than 32 small files still use the available payload budget', async () => {
+  const f = await fixture()
+  const rows = Array.from({ length: 40 }, (_, index) => userRow(f.file(Buffer.from([65 + index % 26]), `small-${index}.txt`)))
+  const { request } = await f.run(rows)
+  assert.equal(request.messages.length, rows.length)
+  for (const [index, row] of request.messages.entries()) {
+    assert.equal(row.content.length, 2)
+    assert.match(row.content[1].text, new RegExp(`small-${index}\\.txt`))
+  }
 })
 
 test('T10 a failed read yields the exact notice and retries on a fresh request', async () => {
@@ -378,7 +463,7 @@ test('T19 a native Bot with visible read still gets text when DSH reports no rea
 })
 
 test('T20 a native Bot gets text when read is hidden only in its tool surface', async () => {
-  const f = await fixture({ bot: botA, visible: new Map([['write', {}]]) })
+  const f = await fixture({ bot: botA, visible: new Map([['write', {}]]), fileReadPath: () => '/store/notes.md' })
   const file = f.file()
   assert.equal((await f.run([userRow(file)])).request.messages[0].content.at(-1).text, reading(file.attachment, notes.toString()))
 })
@@ -396,6 +481,22 @@ test('an admitted file stays on the tool path when the tool can open it', async 
   assert.equal(f.reads(), 0)
 })
 
+test('masking the filename gives a Files-on Bot the text as well as its handle', async t => {
+  const home = await scratch(t)
+  const value = 'synthetic-file-name-secret'
+  await writeFile(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [
+    { name: 'FILE_TOKEN', value, scope: 'all', createdAt: 1, updatedAt: 1 },
+  ] }))
+  const f = await fixture({ home, withSecrets: true, bot: botA, visible: new Map([['read', {}]]),
+    fileReadPath: ref => `/store/${ref.name}` })
+  await f.rt.loadSecrets()
+  const { request } = await f.run([userRow(f.file(notes, `${value}.md`))])
+  assert.ok(!JSON.stringify(request).includes(value))
+  assert.match(request.messages[0].content.at(-1).text, /\[secret:FILE_TOKEN\]\.md/)
+  assert.match(request.messages[0].content.at(-1).text, /The code word is HERON\./)
+  assert.equal(f.reads(), 1)
+})
+
 test('host occurrence metadata survives a redaction that copies the attachment block', async () => {
   const f = await fixture()
   const { request } = await f.run([userRow(f.file())])
@@ -405,4 +506,15 @@ test('host occurrence metadata survives a redaction that copies the attachment b
   assert.equal(repeat.restarts, 0)
   assert.equal(repeat.request.messages[0].content.length, 2)
   assert.match(repeat.request.messages[0].content.at(-1).text, /\[secret:MARKER\]/)
+})
+
+test('a crossing clone and an additional block spread keep occurrence identity', async () => {
+  const f = await fixture()
+  const { request } = await f.run([userRow(f.file())])
+  const redacted = redactTranscript(request.messages, text => text.replaceAll('HERON', '[hidden]'))
+  const cloned = redacted.map(row => ({ ...row, content: row.content.map(part => ({ ...part })) }))
+  const repeat = await f.run(cloned, { admitRows: false })
+  assert.equal(repeat.request.messages, cloned)
+  assert.equal(repeat.request.messages[0].content.length, 2)
+  assert.equal(f.reads(), 1)
 })

@@ -503,11 +503,14 @@ Session. The fallback shows up to 50,000 UTF-16 units per file and 100,000 per r
 first. Repeated attachments count separately. The fallback text is redacted and stays out of
 DSH Session history. The file reference stays in history and supplies the initial token estimate.
 DSH can include the text again on each model step until compaction removes the row. A newer
-file can change the allocation and the cached prompt prefix. ACP adds text to the current
-prompt after its ordinary upload restoration checks and can include retained attachments on
-a switch or renewal. If the current person's projected row fails the restoration checks,
-ACP sends the projected text as supplied. Recovery of an interrupted turn from durable rows
-uses the stored file references. Detection inspects
+file can change the allocation and the cached prompt prefix. ACP keeps its ordinary workspace
+copies and can add the text beside a copy or a retained handle on a switch or renewal. A file
+beside a skill can get inline text even when the projected row cannot be restored as a workspace
+copy. A PTC step whose read tool is nested, an ACP terminal that can open a copy, or a retained
+copy from an earlier turn can still make the text available twice. Unverified readers and
+large files on the DSH reader path also get the fallback. When the extraction deadline expires,
+the remaining filenames share a retry notice. Recovery of an interrupted turn from durable
+rows uses the stored file references. Detection inspects
 a bounded prefix and can miss later binary data. A capped read can end before the store's final
 integrity check. For detected non-text files the Bot gets the type and name. PDF and Office
 text extraction is deferred.

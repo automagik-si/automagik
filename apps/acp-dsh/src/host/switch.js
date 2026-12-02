@@ -15,7 +15,7 @@ export const ATTACHED_TEXT = Symbol.for('automagik.attached-text')
 const ATTACHED_TEXT_LIMIT = 50_000
 // A handoff package is sized by the Bot team for the part's model; it still fits the replay cap.
 const HANDOFF_LIMIT = 60_000
-const CROSSING_REDACTED = Symbol('ACP crossing redacted')
+const CROSSING_REDACTED = Symbol.for('automagik.acp-crossing-redactor')
 
 /** Where this turn's user messages start: the transcript before it is replay material. */
 export function turnStart(messages) {
@@ -172,6 +172,8 @@ export function redactTranscript(messages, redact) {
         const out = { ...block }
         if (typeof out.text === 'string') out.text = redact(out.text)
         if (typeof out.arguments === 'string') out.arguments = redact(out.arguments)
+        const occurrence = Object.getOwnPropertyDescriptor(block, ATTACHED_TEXT)
+        if (occurrence !== undefined) Object.defineProperty(out, ATTACHED_TEXT, occurrence)
         return out
       }),
     }
@@ -213,7 +215,7 @@ export function crossed(providers, ctx, redact, on = () => true) {
     if (options[CROSSING_REDACTED] || ctx?.llm?.stream === undefined) return next()
     if (!fromAgent(options.messages, providers)) return next()
     const messages = redactTranscript(options.messages, redact)
-    const request = { ...options, messages, [CROSSING_REDACTED]: true }
+    const request = { ...options, messages, [CROSSING_REDACTED]: redact }
     ctx.get?.('omniTeam')?.carryUsageTag?.(options.messages, messages)
     if (isAgentLoopRequest(options)) {
       for (const row of messages) {

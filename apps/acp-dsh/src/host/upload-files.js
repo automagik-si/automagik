@@ -123,7 +123,7 @@ export async function copyUpload(options) {
   try { return await writeCopy(options) } catch (error) { return { error } }
 }
 
-async function writeCopy({ cwd, ref, kind, attachments, signal, remember, canRead }) {
+async function writeCopy({ cwd, ref, kind, attachments, signal, remember }) {
   let temp, file, iterator, written, created, published
   try {
     signal?.throwIfAborted()
@@ -135,13 +135,12 @@ async function writeCopy({ cwd, ref, kind, attachments, signal, remember, canRea
     // The chat folder itself may be a link (a workspace on another disk); only the folders
     // created below it must be real directories.
     if (typeof cwd === 'string' && isAbsolute(cwd)) cwd = await realpath(resolve(cwd))
-    if (typeof cwd !== 'string' || !isAbsolute(cwd)) throw new Error('No chat working folder.')
-    const path = join(cwd, '.automagik', 'uploads', ref.attachmentId.slice(7), uploadLeaf(ref, kind))
     const root = await ensureUploadsFolder(cwd, remember)
     const folder = await directory(join(root, ref.attachmentId.slice(7)), true, remember)
+    const path = join(folder, uploadLeaf(ref, kind))
     if (await existing(path, ref, signal)) {
       signal?.throwIfAborted()
-      return canRead === undefined || await canRead(path) ? { path } : {}
+      return { path }
     }
     signal?.throwIfAborted()
     temp = join(folder, `.upload-${randomUUID()}`)
@@ -183,9 +182,6 @@ async function writeCopy({ cwd, ref, kind, attachments, signal, remember, canRea
     await directory(join(cwd, '.automagik'))
     await directory(root)
     await directory(folder)
-    // The completed sibling has the same folder policy as the eventual copy. Checking
-    // it before publication also lets the read policy validate a real regular file.
-    if (canRead !== undefined && !await canRead(temp, path)) return {}
     if (!await existing(path, ref, signal)) {
       signal?.throwIfAborted()
       await checkFolder(cwd, folder, ref)

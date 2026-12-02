@@ -34,6 +34,8 @@ import { solverTracked } from './solver-progress.js'
 import { WHY_EN } from './stops.js'
 import { actualSolver, solverCallId } from './review-guard.js'
 import { solverReadPolicy } from './solver-confine.js'
+import { scopedProviderOf } from './read-scope-provider.js'
+import { scopeWith, sessionScope } from './member-wall/principals.js'
 
 export { DENY_MAX }
 /** The longest tool name accepted. */
@@ -735,16 +737,30 @@ export function install(rt) {
     && rt.readOnly?.() === undefined && rt.teamCurrent?.() !== false
 
   // Retries stop on a Session that leaves the team, so a lift is not attempted on a gone agent.
-  async function canReadAttachedPath(agent, bot, path, { toolSet, native = false } = {}) {
+  async function canReadAttachedPath(agent, bot, path, { toolSet, native = false, ref, signal } = {}) {
     if (typeof path !== 'string' || path === '') return false
     const policy = solverPolicyOf(agent?.session?.id, agent)
     if (policy.state === 'unavailable' || rt.omniPolicyUnavailable?.(bot.id)) return false
     if (policy.state === 'solver' && policy.own && solverReadPolicy(rt, bot, 'read', { file_path: path },
       rt.sessionFolder?.(agent.session), { agentConsumes: native })?.held) return false
-    if (native) return true
-    return ctx.tools.executable?.('read', agent, toolSet) !== undefined &&
-      !deniedNames(bot, agent).includes('read') && !rt.legacyOmniRestrictions?.(bot.id) &&
-      await rt.readScopeAllowsAttachment?.(agent, path, toolSet) === true
+    if (deniedNames(bot, agent).includes('read') || rt.legacyOmniRestrictions?.(bot.id)) return false
+    if (native) return await rt.readScopeAllowsAttachment?.(agent, path, toolSet) === true
+    const definition = ctx.tools.executable?.('read', agent, toolSet)
+    if (definition === undefined || await rt.readScopeAllowsAttachment?.(agent, path, toolSet) !== true) return false
+    if (ref === undefined) return true
+    // Use the effective filesystem to check the path and encoding. Large or
+    // unverified paths keep the fallback without a tool call.
+    const fs = scopedProviderOf(definition)
+    if (fs === undefined || !Number.isSafeInteger(ref.bytes) || ref.bytes < 0 || ref.bytes > 200_000) return false
+    return sessionScope.run(scopeWith(agent.session.id), async () => {
+      const target = await fs.resolve(path, { signal })
+      const info = await fs.stat(target, signal)
+      if (info?.type !== 'file' || info.size !== ref.bytes) return false
+      const bytes = await fs.readByteRange(target, { offset: 0, length: ref.bytes }, signal)
+      if (bytes.byteLength !== ref.bytes || bytes.includes(0)) return false
+      new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      return true
+    }).catch(() => false)
   }
 
   Object.assign(rt, { canReadAttachedPath, botOfSession, ownChatLineage, applyToolDeny, applyToolDenyToAgent: apply, cleanDenyTools, unknownDenyTools, assertDenyTools })
