@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest';
-import { jwtVerify } from 'jose';
+import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from 'jose';
 import { localDeviceResources } from '../src/oauth-resources';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from '../src/strict-oauth-grants';
-import { cli, desktop, issuer, jsonOK, p1aWorker, type Tokens, type WorkerResponse } from './brain-p1a';
+import { cli, desktop, issuer, jsonOK, p1aWorker, verifier, type Tokens, type WorkerResponse } from './brain-p1a';
 
 const id = p1aWorker();
 const resource = localDeviceResources[0].identifier;
@@ -24,7 +24,7 @@ function revoke(token: string, clientId = cli.client_id) {
   });
 }
 
-function readGrant(tokens: GrantTokens, path = GRANT_STATUS, grantId = tokens.grant_id, extra = {}) {
+function readGrant(tokens: Tokens & { grant_id: string }, path = GRANT_STATUS, grantId = tokens.grant_id, extra = {}) {
   return id.request('/api/auth' + path + '?' + new URLSearchParams({ grant_id: grantId, ...extra }), {
     session: false, headers: { authorization: 'Bearer ' + tokens.access_token },
   });
@@ -103,6 +103,105 @@ test('another client cannot revoke and logout through a spent refresh revokes it
   await error(await refresh(next.refresh_token), 400, 'invalid_grant');
 });
 
+test('strict revoke of a spent Desktop token leaves both strict grants refreshable', async () => {
+  await id.signup();
+  const a = await grant();
+  const b = await grant();
+  const code = await id.code({ ...desktop, scope: 'openid offline_access' });
+  const upstream = await jsonOK<GrantTokens>(await id.exchange(code, desktop));
+  await jsonOK(await refresh(upstream.refresh_token, { client_id: desktop.client_id }));
+
+  const response = await revoke(upstream.refresh_token);
+  const db = await id.db();
+  expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken WHERE clientId = ?')
+    .bind(cli.client_id).first()).toEqual({ n: 2 });
+  expect(await jsonOK(response)).toEqual({});
+  for (const tokens of [a, b]) {
+    expect(await jsonOK(await readGrant(tokens))).toMatchObject({ active: true, revision: 0 });
+    expect((await refresh(tokens.refresh_token)).status).toBe(200);
+  }
+});
+
+test('strict revoke returns RFC 7009 success for an unknown token', async () => {
+  expect(await jsonOK(await revoke(crypto.randomUUID()))).toEqual({});
+});
+
+test('assertion-only revoke authenticates once on strict and RFC 0032 paths', async () => {
+  const studio = { client_id: 'brain', redirect_uri: 'https://studio.example.test/auth/callback' };
+  const { privateKey, publicKey } = await generateKeyPair('ES256');
+  const jwk = { ...await exportJWK(publicKey), kid: 'local-revoke-test', alg: 'ES256' };
+  async function credentials(endpoint: string) {
+    return {
+      client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+      client_assertion: await new SignJWT({}).setProtectedHeader({ alg: 'ES256', kid: jwk.kid })
+        .setIssuer(studio.client_id).setSubject(studio.client_id).setAudience(issuer + endpoint)
+        .setIssuedAt().setExpirationTime('60s').setJti(crypto.randomUUID()).sign(privateKey),
+    };
+  }
+  const db = await id.db();
+  await db.prepare('UPDATE oauthClient SET disabled = 0, redirectUris = ?, jwks = ? WHERE clientId = ?')
+    .bind(JSON.stringify([studio.redirect_uri]), JSON.stringify({ keys: [jwk] }), studio.client_id).run();
+  const form = { token: crypto.randomUUID(), ...await credentials('/oauth2/revoke') };
+  const revokeWithAssertion = (fields: Record<string, string>) =>
+    id.request('/api/auth/oauth2/revoke', { session: false, form: fields });
+  expect(await jsonOK(await revokeWithAssertion(form))).toEqual({});
+  await error(await revokeWithAssertion(form), 400, 'invalid_client');
+
+  // A generated ID uses RFC 0032 even if its public client ID matches a seed.
+  await db.prepare("UPDATE oauthClient SET id = 'generated-id' WHERE clientId = ?").bind(studio.client_id).run();
+  await id.signup();
+  const code = await id.code({ ...studio, scope: 'openid offline_access' });
+  const tokens = await jsonOK<Tokens>(await id.exchange(code, { ...studio, ...await credentials('/oauth2/token') }));
+  const response = await revokeWithAssertion({ token: tokens.refresh_token!, ...await credentials('/oauth2/revoke') });
+  expect(response.status, await response.text()).toBe(200);
+  expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken WHERE clientId = ? AND revoked IS NOT NULL')
+    .bind(studio.client_id).first()).toEqual({ n: 1 });
+});
+
+test('UserInfo checks the strict grant for both bearer and form JWTs', async () => {
+  await id.signup();
+  const tokens = await grant({ scope: 'openid brain:interactive offline_access', resource });
+  const info = (form: boolean) => id.request('/api/auth/oauth2/userinfo', {
+    session: false,
+    ...(form ? { form: { access_token: tokens.access_token } } :
+      { headers: { authorization: 'Bearer ' + tokens.access_token } }),
+  });
+  expect(await jsonOK(await info(true))).toEqual(await jsonOK(await info(false)));
+  expect(await jsonOK(await revoke(tokens.access_token))).toEqual({});
+  await error(await info(false), 401, 'invalid_token');
+  await error(await info(true), 401, 'invalid_token');
+});
+
+test.each(['brain:interactive', 'brain:interactive offline_access'])('code replay invalidates the grant for %s', async scope => {
+  await id.signup();
+  const code = await id.code({ scope, resource });
+  const tokens = await jsonOK<Tokens & { grant_id: string }>(await id.exchange(code, { resource }));
+  expect(Boolean(tokens.refresh_token)).toBe(scope.includes('offline_access'));
+  await error(await id.exchange(code, { resource, client_id: 'missing-client' }), 400, 'invalid_client');
+  expect(await jsonOK(await readGrant(tokens))).toMatchObject({ active: true, revision: 0 });
+  expect(await jsonOK(await readGrant(tokens, GRANT_INVALIDATIONS))).toEqual({ invalidations: [] });
+
+  await error(await id.exchange(code, { resource }), 400, 'invalid_grant');
+  const invalidations = await jsonOK(await readGrant(tokens, GRANT_INVALIDATIONS, tokens.grant_id, { after: '0' }));
+  expect(invalidations).toEqual({
+    invalidations: [{ grant_id: tokens.grant_id, revision: 1, revoked_at: expect.any(Number) }],
+  });
+  expect(await jsonOK(await readGrant(tokens))).toMatchObject({ active: false, revision: 1 });
+  await error(await id.exchange(code, { resource }), 400, 'invalid_grant');
+  expect(await jsonOK(await readGrant(tokens, GRANT_INVALIDATIONS))).toEqual(invalidations);
+});
+
+test.each([
+  ['resource', localDeviceResources[1].identifier], ['scope', 'brain:agent'],
+] as const)('spent refresh revokes the successor before checking a mismatched %s', async (field, value) => {
+  await id.signup();
+  const original = await grant();
+  const next = await jsonOK<GrantTokens>(await refresh(original.refresh_token));
+  await error(await refresh(original.refresh_token, { [field]: value }), 400, 'invalid_grant');
+  expect(await jsonOK(await readGrant(next))).toMatchObject({ active: false, revision: 1 });
+  await error(await refresh(next.refresh_token), 400, 'invalid_grant');
+});
+
 test('logout and refresh interleaving cannot leave the grant active', async () => {
   await id.signup();
   const a = await grant();
@@ -155,4 +254,25 @@ test('an initial grant write failure releases no tokens and leaves no family', a
   expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken').first()).toEqual({ n: 0 });
   await db.prepare('DROP TRIGGER fail_initial_receipt').run();
   await error(await id.exchange(code, { resource }), 400, 'invalid_grant');
+});
+
+test('a multi-resource code exchange rejected by the strict grant hook leaves no provider tokens', async () => {
+  await id.signup();
+  const code = await id.code();
+  const form = new URLSearchParams({ grant_type: 'authorization_code', ...cli, code, code_verifier: verifier });
+  for (const { identifier } of localDeviceResources) form.append('resource', identifier);
+  await error(await id.request('/api/auth/oauth2/token', { session: false, form }), 400, 'invalid_target');
+  const db = await id.db();
+  expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken').first()).toEqual({ n: 0 });
+});
+
+test('a client disabled during code issuance leaves neither provider token row', async () => {
+  await id.signup();
+  const code = await id.code({ scope: 'openid offline_access' });
+  const db = await id.db();
+  await db.prepare(`CREATE TRIGGER disable_issuing_client AFTER INSERT ON oauthAccessToken
+    BEGIN UPDATE oauthClient SET disabled = 1 WHERE clientId = NEW.clientId; END`).run();
+  await error(await id.exchange(code), 400, 'invalid_grant');
+  expect(await db.prepare('SELECT count(*) AS n FROM oauthAccessToken').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken').first()).toEqual({ n: 0 });
 });

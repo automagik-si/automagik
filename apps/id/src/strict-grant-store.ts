@@ -85,6 +85,13 @@ export class StrictGrantStore {
     return created.meta.changes === 1;
   }
 
+  discardProviderTokens(grantId: string) {
+    return this.db.batch([
+      this.sql('DELETE FROM oauthAccessToken WHERE authorizationCodeId = ?', grantId),
+      this.sql('DELETE FROM oauthRefreshToken WHERE authorizationCodeId = ?', grantId),
+    ]);
+  }
+
   private receipt(digest: string, grantId: string, expiresAt: number, refreshId: string | null) {
     return this.sql(`INSERT INTO strictOAuthAccess (digest, grantId, expiresAt)
       SELECT ?, id, ? FROM strictOAuthGrant WHERE id = ? AND currentRefreshId IS ? AND revokedAt IS NULL`,

@@ -1,5 +1,6 @@
 import type { BetterAuthPlugin, GenericEndpointContext } from 'better-auth';
-import { APIError, createAuthEndpoint, createAuthMiddleware } from 'better-auth/api';
+import { APIError, createAuthEndpoint, createAuthMiddleware, isAPIError } from 'better-auth/api';
+import { decodeBasicCredentials, parseAccessTokenAuthorization, stripAccessTokenAuthorizationScheme } from 'better-auth/oauth2';
 import {
   extendOAuthProvider, getOAuthProviderApi,
   type Confirmation, type OAuthOptions, type OAuthTokenResponse, type SchemaClient,
@@ -27,6 +28,25 @@ const bearerToken = (ctx: GenericEndpointContext) =>
 
 function options(ctx: GenericEndpointContext) {
   return ctx.context.getPlugin('oauth-provider')?.options as OAuthOptions<string[]>;
+}
+
+/** Route revoke by the claimed ID. The provider verifies the credentials on the selected path. */
+async function claimedRevokeClient(request: Request) {
+  const form = new URLSearchParams(await request.clone().text());
+  const assertion = form.getAll('client_assertion').find(Boolean);
+  const authorization = request.headers.get('authorization');
+  try {
+    if (assertion) {
+      const { sub, iss } = decodeJwt(assertion);
+      const clientId = sub ?? iss;
+      return typeof clientId === 'string' ? clientId : undefined;
+    }
+    if (authorization && /^Basic +/i.test(authorization)) return decodeBasicCredentials(authorization).clientId;
+  } catch {
+    // The provider reports malformed credentials.
+    return;
+  }
+  return form.getAll('client_id').find(Boolean);
 }
 
 /** On refresh, let the pinned provider prepare signed tokens and the matching DB rows.
@@ -72,6 +92,10 @@ async function rotate(ctx: GenericEndpointContext, store: StrictGrantStore, clie
   row: StoredRefresh, grant: Grant, opts: OAuthOptions<string[]>) {
   if (grant.revokedAt !== null || grant.idleExpiresAt <= epochSeconds() ||
       row.userId !== grant.userId || row.clientId !== grant.clientId || !grant.currentRefreshId) throw invalidGrant();
+  if (row.id !== grant.currentRefreshId) {
+    await store.revoke(grant.id, grant.clientId).catch(() => { throw unavailable(); });
+    throw invalidGrant();
+  }
 
   // Read the submitted list, including duplicates that the form parser may collapse.
   const form = new URLSearchParams(await ctx.request!.clone().text());
@@ -110,41 +134,38 @@ async function rotate(ctx: GenericEndpointContext, store: StrictGrantStore, clie
   return ctx.json({ ...tokens, grant_id: grant.id });
 }
 
-async function openCodeGrant(ctx: GenericEndpointContext, returned: unknown, db: D1Database, store: StrictGrantStore) {
-  const tokens = returned as Partial<OAuthTokenResponse> | undefined;
-  if (!tokens?.access_token || typeof tokens.expires_at !== 'number' || typeof ctx.body?.code !== 'string') return;
-  const provider = getOAuthProviderApi(ctx, options(ctx));
-  const grantId = await provider.hashToken(ctx.body.code, 'authorization_code');
-  const accessDigest = await provider.hashToken(tokens.access_token, 'access_token');
-  const refresh = tokens.refresh_token ? await store.refresh(await provider.hashToken(tokens.refresh_token, 'refresh_token')) : null;
-  const opaque = !tokens.access_token.includes('.') ? await db.prepare(
-    'SELECT clientId, userId FROM oauthAccessToken WHERE token = ? AND authorizationCodeId = ?',
-  ).bind(accessDigest, grantId).first<{ clientId: string; userId: string }>() : null;
-  // A JWT here is the provider response, still inside the issuer.
-  const jwt = tokens.access_token.includes('.') ? decodeJwt(tokens.access_token) : undefined;
-  const clientId = refresh?.clientId ?? opaque?.clientId ?? jwt?.client_id;
-  if (typeof clientId !== 'string') return;
-  const client = await provider.getClient(clientId);
-  if (!client || !strict(client)) return;
-  if (client.disabled || (tokens.refresh_token && !refresh)) throw invalidGrant();
-  const userId = refresh?.userId ?? opaque?.userId ?? jwt?.sub;
-  if (!userId) throw invalidGrant();
-  const audiences = Array.isArray(jwt?.aud) ? jwt.aud : jwt?.aud ? [jwt.aud] : [];
-  const resources = audiences.filter(value => value !== ctx.context.baseURL + USERINFO);
-  if (resources.length > 1) throw new APIError('BAD_REQUEST', { error: 'invalid_target' });
-  const stored = await store.open({
-    id: grantId, clientId, userId, resource: resources[0] ?? null, currentRefreshId: refresh?.id ?? null,
-    idleExpiresAt: refresh ? Math.floor(new Date(refresh.expiresAt).getTime() / 1000) : tokens.expires_at,
-    revokedAt: null,
-  }, accessDigest, tokens.expires_at).catch(async () => {
-    // The code was spent by the provider. Any tokens it staged stay inside this request.
-    await db.batch([
-      db.prepare('DELETE FROM oauthAccessToken WHERE authorizationCodeId = ?').bind(grantId),
-      db.prepare('DELETE FROM oauthRefreshToken WHERE authorizationCodeId = ?').bind(grantId),
-    ]).catch(() => undefined);
-    throw unavailable();
-  });
-  if (!stored) throw invalidGrant();
+async function openCodeGrant(ctx: GenericEndpointContext, tokens: OAuthTokenResponse, db: D1Database,
+  store: StrictGrantStore, provider: ReturnType<typeof getOAuthProviderApi>, grantId: string) {
+  try {
+    const accessDigest = await provider.hashToken(tokens.access_token, 'access_token');
+    const refresh = tokens.refresh_token ? await store.refresh(await provider.hashToken(tokens.refresh_token, 'refresh_token')) : null;
+    const opaque = !tokens.access_token.includes('.') ? await db.prepare(
+      'SELECT clientId, userId FROM oauthAccessToken WHERE token = ? AND authorizationCodeId = ?',
+    ).bind(accessDigest, grantId).first<{ clientId: string; userId: string }>() : null;
+    // A JWT here is the provider response, still inside the issuer.
+    const jwt = tokens.access_token.includes('.') ? decodeJwt(tokens.access_token) : undefined;
+    const clientId = refresh?.clientId ?? opaque?.clientId ?? jwt?.client_id;
+    if (typeof clientId !== 'string') throw invalidGrant();
+    const client = await provider.getClient(clientId);
+    if (!client) throw invalidGrant();
+    if (!strict(client)) return;
+    if (client.disabled || (tokens.refresh_token && !refresh)) throw invalidGrant();
+    const userId = refresh?.userId ?? opaque?.userId ?? jwt?.sub;
+    if (!userId) throw invalidGrant();
+    const audiences = Array.isArray(jwt?.aud) ? jwt.aud : jwt?.aud ? [jwt.aud] : [];
+    const resources = audiences.filter(value => value !== ctx.context.baseURL + USERINFO);
+    if (resources.length > 1) throw new APIError('BAD_REQUEST', { error: 'invalid_target' });
+    const stored = await store.open({
+      id: grantId, clientId, userId, resource: resources[0] ?? null, currentRefreshId: refresh?.id ?? null,
+      idleExpiresAt: refresh ? Math.floor(new Date(refresh.expiresAt).getTime() / 1000) : tokens.expires_at,
+      revokedAt: null,
+    }, accessDigest, tokens.expires_at);
+    if (!stored) throw invalidGrant();
+  } catch (error) {
+    // The provider spent the code and wrote its token rows before this hook ran.
+    await store.discardProviderTokens(grantId).catch(() => { throw unavailable(); });
+    throw isAPIError(error) ? error : unavailable();
+  }
   return ctx.json({ ...tokens, grant_id: grantId });
 }
 
@@ -200,15 +221,19 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
               'application/x-www-form-urlencoded') return;
           const isRefresh = ctx.path === TOKEN;
           const value: unknown = isRefresh ? ctx.body?.refresh_token : ctx.body?.token;
-          if (typeof value !== 'string' || !value) return;
-          const token = isRefresh ? value : value.replace(/^(?:bearer|dpop) +/i, '');
+          const token = typeof value !== 'string' ? '' : isRefresh ? value : stripAccessTokenAuthorizationScheme(value);
           const opts = options(ctx);
           const provider = getOAuthProviderApi(ctx, opts, isRefresh ? 'refresh_token' : undefined);
-          const row = await store.refresh(await provider.hashToken(token, 'refresh_token'));
-          const access = isRefresh || row ? null : await store.access(
+          const row = token ? await store.refresh(await provider.hashToken(token, 'refresh_token')) : null;
+          const access = isRefresh || row || !token ? null : await store.access(
             await provider.hashToken(token, 'access_token'), epochSeconds(),
           );
-          if (!(row && strictRefresh(row)) && !access) return;
+          if (!(row && strictRefresh(row)) && !access) {
+            if (isRefresh) return;
+            const claimedId = await claimedRevokeClient(ctx.request);
+            const claimed = claimedId && await provider.getClient(claimedId);
+            if (!claimed || !strict(claimed)) return;
+          }
           ctx.setHeader('cache-control', 'no-store');
           const { client } = await provider.authenticateClient({ requireCredentials: false });
           if (isRefresh) {
@@ -218,8 +243,10 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
             return rotate(ctx, store, client, row, grant, opts);
           }
           // RFC 7009 hides unknown and other-client tokens.
+          if (!token) throw new APIError('BAD_REQUEST', { error: 'invalid_request' });
           const grantId = row?.authorizationCodeId ?? access?.id;
-          if (strict(client) && grantId && (row?.clientId ?? access?.clientId) === client.clientId) {
+          if (strict(client) && grantId && (row ? strictRefresh(row) && row.clientId === client.clientId :
+            access?.clientId === client.clientId)) {
             await store.revoke(grantId, client.clientId).catch(() => { throw unavailable(); });
           }
           return ctx.json({});
@@ -227,7 +254,12 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
       }, {
         matcher: ctx => ctx.path === USERINFO,
         handler: createAuthMiddleware(async ctx => {
-          const token = bearerToken(ctx);
+          const headerToken = parseAccessTokenAuthorization(ctx.headers?.get('authorization'))?.token;
+          const bodyToken = ctx.request?.method === 'POST' && typeof ctx.body?.access_token === 'string' ?
+            ctx.body.access_token : undefined;
+          // The provider rejects a request that uses both transports.
+          if (headerToken && bodyToken) return;
+          const token = headerToken ?? bodyToken;
           if (!token) return;
           const digest = await getOAuthProviderApi(ctx, options(ctx)).hashToken(token, 'access_token');
           const grant = await store.access(digest, epochSeconds());
@@ -236,7 +268,23 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
       }],
       after: [{
         matcher: ctx => ctx.path === TOKEN && ctx.body?.grant_type?.trim?.() === 'authorization_code',
-        handler: createAuthMiddleware(ctx => openCodeGrant(ctx, ctx.context.returned, db, store)),
+        handler: createAuthMiddleware(async ctx => {
+          if (typeof ctx.body?.code !== 'string') return;
+          const returned: unknown = ctx.context.returned;
+          const provider = getOAuthProviderApi(ctx, options(ctx));
+          if (isAPIError(returned)) {
+            // In 1.7.21 only a missing/spent code reaches this error after client authentication.
+            if (returned.statusCode !== 400 || returned.body?.error !== 'invalid_grant' ||
+                returned.body.error_description !== 'invalid code') return;
+            const grant = await store.grant(await provider.hashToken(ctx.body.code, 'authorization_code'));
+            if (grant) await store.revoke(grant.id, grant.clientId).catch(() => { throw unavailable(); });
+            return;
+          }
+          const tokens = returned as OAuthTokenResponse | undefined;
+          if (!tokens?.access_token || typeof tokens.expires_at !== 'number') return;
+          const grantId = await provider.hashToken(ctx.body.code, 'authorization_code');
+          return openCodeGrant(ctx, tokens, db, store, provider, grantId);
+        }),
       }],
     },
   };
