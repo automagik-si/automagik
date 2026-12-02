@@ -40,7 +40,7 @@ import { isHcTerminalId } from "../hcProxy.mjs";
 import { PANE_ENV_PATH, agentOnMachine, interpreterPath, paneEnvOf } from "../agentPath.mjs";
 import { amPartEntryPath, amPartRunnerPath, briefingFilePath, briefingPath, installHook, launchBriefingText, runnerPath, screenTail, stableBriefingPath, withExclude } from "../briefingText.mjs";
 import { gatherBriefing } from "../briefing.mjs";
-import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
+import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
   promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgySettings, withBriefing, withOverrides } from "../models.js";
 import { AG_MODELS_TIMEOUT_MS, agModelsSpawnResult, refreshAgModelsSync } from "../modelCache.js";
 import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, WORKER_OF_LABEL, WORKER_ROLE_LABEL, WORKER_TEMPLATE_LABEL, WORKTREES_EXCLUDE,
@@ -2218,7 +2218,7 @@ async function checkLinkedRestartPane(project, bot, old, opts) {
   if (!old.status && !opts.force) throw new CliError(`${old.address} doesn't tell hc whether ${bot.name}'s agent is busy or waiting for an approval, so a restart `
     + `could end it mid-turn. Nothing was restarted. Look at the pane first, then pass --force to restart anyway `
     + `(it sends the pane no keys: it starts a new pane, then ends this one).`, 1, { refused: "status-unknown", terminal: old.address });
-  if (!opts.force) linkedWait(bot, old, await readScreenText(old.address), opts);
+  if (!opts.force) refuseBusyRestart(bot, old, await readScreenText(old.address), opts);
   return observed;
 }
 
@@ -2361,6 +2361,7 @@ const OPTIONS = {
   task: { type: "string" }, bot: { type: "string" }, move: { type: "boolean" },
   queued: { type: "boolean" }, cancel: { type: "boolean" }, "run-queued": { type: "string" },
   self: { type: "boolean" }, handoff: { type: "string" },
+  start: { type: "boolean" }, "idle-only": { type: "boolean" },
   fresh: { type: "boolean" }, force: { type: "boolean" }, save: { type: "boolean" }, tree: { type: "boolean" }, "fresh-shared": { type: "boolean" },
   cwd: { type: "string" }, "expect-pane": { type: "string" }, "linked-pane": { type: "string" },
   revive: { type: "boolean" }, boot: { type: "boolean" }, wait: { type: "string" }, "dry-run": { type: "boolean" }, last: { type: "boolean" },
@@ -2373,7 +2374,7 @@ export const USAGE = `am: Automagik Herdr's bots and updates from the command li
 
 Usage: am <command> [options]                   (every command takes --json and --project <folder>)
        am <command> --machine M --project <folder there> ...
-                                                 ls, show, create, edit, main, rm, category, start,
+                                                 ls, show, models, create, edit, main, rm, category, start,
                                                  restart, attach, detach, whois and history on a linked
                                                  machine (hc machine ls), through hc
        am --version                              the installed pack's version
@@ -2391,6 +2392,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 Linked start checks existing panes and checks again before run;
                                 independent caller hosts are not serialized. Linked restart
                                 requires an existing pane to have a confirmed attachment.
+  models --agent A              available models and the configured default (--json)
   create --name N --agent A [--kind main|member] [--role R]
          [--code true|false]            false omits the worker instruction; default true
          [--person-features on|off]     Claude Code only: keep the prompt suggestions, away
@@ -2424,6 +2426,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                        worker agent runs on; an edit that changes that agent
                                        drops it unless given again (empty on edit clears it)
   edit <bot> [the create options] [--code true|false] [--unplanned] [--no-model] [--no-category]
+             [--start]                  start the bot once the edit is saved
              [--no-lead-project] [--no-cross-members] [--rank=] [--effort=] [--tier=]
              [--restart-at N | --no-restart-at]   a context threshold in tokens (#1556):
                                        a main bot defaults to 250000, a member has none
@@ -2510,7 +2513,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 write the file in time is reported, not restarted. --dry-run
                                 prints the plan and touches nothing; --all covers this CLI's
                                 remembered projects. A timer or the login service runs the pass.
-  restart <bot> [--fresh] [--agent A] [--model M [--save]] [--tree [--fresh-shared]] [--force] [--cwd DIR]
+  restart <bot> [--fresh] [--agent A] [--model M | --no-model] [--save] [--idle-only] [--tree [--fresh-shared]] [--force] [--cwd DIR]
     [--machine M --expect-pane CORE/TERMINAL/CREATED_MS]
                                 With --expect-pane, restart only the linked pane shown.
                                 the bot's agent again in its pane's place (same space and tab,
@@ -2530,8 +2533,9 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 resume --last, --continue for the rest), unless another bot
                                 on that agent runs there: then a new one, and why;
                                 --fresh: a new one; --agent/--model: a swap (always new;
-                                --save: also into ${BOTS_PATH}). Queues a working or blocked
-                                bot until its next idle; the owner answers dialogs.
+                                --no-model: clear its pin; --save: also into ${BOTS_PATH}).
+                                Queues a working or blocked bot until its next idle, unless
+                                --idle-only was given; the owner answers dialogs.
                                 Helpers that would end with it still refuse, unless --force
                                 (they end with it) or --tree (they run again under the new pane,
                                 one at a time, each in its folder with its command, resumed: by
@@ -2881,37 +2885,49 @@ async function homeOn(machine) {
   return home.startsWith("/") && !/[\x00-\x1f\x7f]/.test(home) ? home.replace(/\/+$/, "") : null;
 }
 
-/**
- * The models `agent` may be pinned to on `machine`, from that machine's own knowledge (#1173):
- * Codex's `~/.codex/models_cache.json` there, Antigravity's pack cache under its app home there,
- * Claude's `~/.claude/settings.json` default there (its static list is the same everywhere, but
- * its settings default is each computer's own). Resolves an array, or null when that machine has
- * no list to read (an older cache, no app home, no settings, a machine that can't answer): the
- * launch there then judges the pin, never this computer's stale cache.
- */
+/** Model files on the bot's machine. A missing file supplies no knowledge of its own. */
+async function modelTextsOnMachine(machine, key, agent) {
+  const names = {
+    claude: ["claudeSettings"], codex: ["codexModels", "codexConfig"],
+    antigravity: ["antigravitySettings"], hermes: ["hermesConfig"],
+  }[agent];
+  if (!names) return {};
+  const home = await homeOn(machine);
+  const paths = home ? configPaths(home) : {};
+  if (agent === "antigravity") {
+    const paneEnv = await paneEnvOn(machine, key);
+    const app = paneEnv.appHome ?? (home ? defaultLaunchHome(home) : null);
+    if (app) paths.antigravityModels = agModelsPath(app);
+    names.push("antigravityModels");
+  }
+  const read = async (name) => {
+    try { return paths[name] ? await readRemoteText(remoteIo, machine, paths[name]) : null; }
+    catch { return null; }
+  };
+  return Object.fromEntries(await Promise.all(names.map(async (name) => [name, await read(name)])));
+}
+
+/** A linked pin is checked from the target's files (#1173), never the caller's cache. */
 async function modelsOnMachine(machine, key, agent) {
-  if (agent !== "claude" && agent !== "codex" && agent !== "antigravity") return null;
   try {
-    let text = null;
-    if (agent === "antigravity") {
-      const paneEnv = await paneEnvOn(machine, key);
-      const app = paneEnv.appHome ?? await appHomeOn(machine);
-      if (app) text = await readRemoteText(remoteIo, machine, agModelsPath(app));
-    } else {
-      const home = await homeOn(machine);
-      if (!home) return null;
-      text = await readRemoteText(remoteIo, machine, agent === "claude"
-        ? `${home}/.claude/settings.json` : `${home}/.codex/models_cache.json`);
-    }
-    // No file there is no list to judge a pin by: never fall back to this computer's knowledge.
-    if (text === null) return null;
-    const texts = agent === "antigravity" ? { antigravityModels: text }
-      : agent === "claude" ? { claudeSettings: text } : { codexModels: text };
+    const texts = await modelTextsOnMachine(machine, key, agent);
     const list = knownModelsFrom(agent, texts);
-    return list.length ? list : null;
+    return Object.values(texts).some((text) => text !== null) && list.length ? list : null;
   } catch {
     return null;
   }
+}
+
+async function cmdModels(opts) {
+  const agent = resolveAgent(opts.agent ?? "", agentTable());
+  if (!agent) throw new CliError("Use am models --agent <agent> [--project DIR --machine M].", 2);
+  const texts = opts.machine !== undefined
+    ? await modelTextsOnMachine(opts.machine, await remoteKeyOf(opts), agent)
+    : { ...configTexts(home(), modelIo().read), antigravityModels: modelIo().read(agModelsPath(appHome())) };
+  const def = defaultModelFrom(agent, texts);
+  const models = offeredModelsFrom(agent, texts);
+  return opts.json ? { def, models, accepted: knownModelsFrom(agent, texts) }
+    : [def ? `Default: ${def}` : "Default", ...models].join("\n");
 }
 
 /**
@@ -3416,7 +3432,7 @@ async function editProjectFor(opts) {
   return loadProject(key, await writeDirOf(opts, key));
 }
 // The commands that take --machine (the definitions ones, and meter's own --machine).
-const ON_MACHINE = new Set(["ls", "show", "create", "edit", "main", "rm", "category", "start", "restart", "attach", "detach", "whois", "history", "meter", "doc", "machines", "rate-limit"]);
+const ON_MACHINE = new Set(["ls", "show", "models", "create", "edit", "main", "rm", "category", "start", "restart", "attach", "detach", "whois", "history", "meter", "doc", "machines", "rate-limit"]);
 // A project's place in --json answers: `machine` only for a linked machine's.
 const placeOf = (project) => ({ project: project.key, ...(project.machine ? { machine: project.machine } : {}) });
 
@@ -4023,15 +4039,27 @@ async function cmdCreate(opts) {
   return opts.json ? { id, ...placeOf(project), bot: entry, relabelled, ...wake } : id;
 }
 
-async function cmdEdit(opts, [ref]) {
+async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
   const project = await editProjectFor(opts);
   const bot = await botIn(project, ref, opts);
   const stored = project.raw.bots.find((b) => b?.id === bot.id);
-  const entry = entryFrom(opts, stored, project, { creating: false });
+  const agent = opts.agent === undefined ? bot.agent : resolveAgent(opts.agent, agentTable());
+  const modelEdit = opts.model !== undefined || (opts.agent !== undefined && stored?.model && !opts["no-model"]);
+  const list = project.machine && modelEdit && agent ? await modelsOnMachine(project.machine, project.key, agent) : null;
+  const entry = entryFrom(opts, stored, project, {
+    creating: false, listOf: project.machine && modelEdit ? () => list : null,
+  });
   const raw = applyBotEdit(project.raw, entry, null, {
     workerHomeGiven: opts["worker-agent-home"] !== undefined,
     workerTierGiven: opts["worker-tier"] !== undefined,
   });
+  if (opts.start) {
+    if (project.dir && project.dir !== project.key) {
+      throw new CliError("Save and start from the project's main checkout.", 2);
+    }
+    const why = startRefusal(parseBots(botsText(raw)).file, bot.id);
+    if (why) throw new CliError(why);
+  }
   await saveProject(project, raw);
   const saved = raw.bots.find((b) => b?.id === bot.id);
   if (entry.worker?.tier !== undefined && saved.worker?.tier === undefined) {
@@ -4045,7 +4073,18 @@ async function cmdEdit(opts, [ref]) {
   warnCrossLinkAfterSave(project, raw, bot.id);
   const relabelled = project.machine ? [] : await relabelAfter(project.file, raw, bot.id);
   const wake = await saveWake(project, bot.id, opts);
-  return opts.json ? { id: bot.id, ...placeOf(project), bot: entry, relabelled, ...wake } : `${entry.name} (${bot.id}) saved.`;
+  const result = { id: bot.id, ...placeOf(project), bot: entry, relabelled, ...wake };
+  if (opts.start) {
+    try {
+      const started = await cmdStart({ project: project.key, machine: project.machine ?? undefined, json: true },
+        [bot.id], warnedRelabels, repairCliLinks);
+      if (opts.json) return { ...result, ...started, bot: entry, saved: true };
+      return `${entry.name} saved; ${started.running ? "already running" : "started"} in ${started.running ?? started.terminal}.`;
+    } catch (e) {
+      throw new CliError(`Saved, but couldn't start: ${e?.message ?? e}`, 1, { ...e?.detail, saved: true });
+    }
+  }
+  return opts.json ? result : `${entry.name} (${bot.id}) saved.`;
 }
 
 const MAIN_USAGE = "usage: am main <bot> [--old-lead <bot>] [--dry-run] [--project DIR] [--machine M] [--json]";
@@ -5408,7 +5447,7 @@ function restartOnHolder(opts, project, bot, held) {
   }
   const words = [];
   for (const [flag, value] of [["--tree", opts.tree], ["--force", opts.force], ["--fresh", opts.fresh], ["--save", opts.save],
-    ["--fresh-shared", opts["fresh-shared"]], ["--agent", opts.agent], ["--model", opts.model]]) {
+    ["--fresh-shared", opts["fresh-shared"]], ["--idle-only", opts["idle-only"]], ["--no-model", opts["no-model"]], ["--agent", opts.agent], ["--model", opts.model]]) {
     if (value === undefined || value === false) continue;
     words.push(flag);
     if (value !== true) words.push(value);
@@ -6784,7 +6823,7 @@ async function restartAtTarget(opts, project, bot, observed, held) {
   const args = ["restart", bot.id, "--project", key, ...(opts.tree ? ["--tree"] : []), "--json"];
   const targetHome = held?.targetHome;
   if (targetHome) args.push("--linked-pane", `${core}/${held.binding.terminal}/${held.binding.created_ms}`);
-  for (const flag of ["force", "fresh", "fresh-shared", "save"]) if (opts[flag]) args.push(`--${flag}`);
+  for (const flag of ["force", "fresh", "fresh-shared", "save", "idle-only", "no-model"]) if (opts[flag]) args.push(`--${flag}`);
   for (const flag of ["agent", "model"]) if (opts[flag] !== undefined) args.push(`--${flag}`, opts[flag]);
   const script = `
 if [ -n "$1" ]; then HERDR_APP_HOME=$1; export HERDR_APP_HOME; fi
@@ -6813,7 +6852,7 @@ exec "$restart_cli" "$@"`;
   let out;
   try { out = JSON.parse(result.stdout); } catch { /* a missing CLI or a lost reply */ }
   if (!out || out.error || !out.terminal) {
-    if (targetHome && result.code === 2 && result.stderr.includes("Unknown option '--linked-pane'")) {
+    if (targetHome && result.code === 2 && /Unknown option '--(?:linked-pane|idle-only)'/.test(result.stderr)) {
       throw new CliError(`Update Automagik on ${machine} to support confirmed linked restarts, then retry.`);
     }
     if (result.stderr) {
@@ -9628,7 +9667,8 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
       saveSelfHandoff(selfFile, self, ownerHome);
     }
     const options = { fresh: Boolean(opts.fresh), agent: opts.agent ?? null,
-      model: opts.model ?? null, save: Boolean(opts.save), tree: Boolean(opts.tree), freshShared: Boolean(opts["fresh-shared"]),
+      model: opts.model ?? null, ...(opts["no-model"] ? { "no-model": true } : {}), save: Boolean(opts.save),
+      tree: Boolean(opts.tree), freshShared: Boolean(opts["fresh-shared"]),
       cwd: wanted ?? null, space: opts.space ?? null, tab: opts.tab ?? null, force: Boolean(opts.force),
       ...(opts.handoff ? { handoff: true, contextTokens: opts.contextTokens ?? null, restartAt: opts.restartAt ?? null } : {}),
       ...(recovered || !sameHome(dir, ownerHome) ? { recoveredHome: true } : {}) };
@@ -11114,8 +11154,9 @@ async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
   if (opts["run-queued"]) { repairCliLinks?.(); return runQueuedRestart(opts); }
   if (opts.queued || opts.cancel) { repairCliLinks?.(); return queuedRestarts(opts, ref); }
   if (opts.tab && !opts.space) throw new CliError("--tab needs --space (the space that tab is in).", 2);
-  const swap = opts.agent !== undefined || opts.model !== undefined;
-  if (opts.save && !swap) throw new CliError("--save keeps a swap in the bot's definition; it goes with --agent or --model.", 2);
+  const swap = opts.agent !== undefined || opts.model !== undefined || opts["no-model"];
+  if (opts.save && !swap) throw new CliError("--save keeps a swap in the bot's definition; give an agent, a model, or --no-model.", 2);
+  if (opts.model !== undefined && opts["no-model"]) throw new CliError("Give --model or --no-model, not both.", 2);
   if (opts["fresh-shared"] && !opts.tree) throw new CliError("--fresh-shared picks how --tree restarts helpers; it goes with --tree.", 2);
   // --cwd DIR: the folder the new pane starts in (a real path, as Claude Code and hc see it).
   let wanted = null;
@@ -11222,7 +11263,7 @@ const linkedLocalRefusal = (bot, pin) => new CliError(
   `${bot.name}'s pane ${pin.terminal} no longer matches the target attachment. Nothing was restarted.`,
   1, { refused: "binding", terminal: pin.terminal });
 
-function linkedWait(bot, get, screen, opts) {
+function refuseBusyRestart(bot, get, screen, opts) {
   if (opts.force || isPaneIdle(get, screen)) return;
   if (["working", "blocked"].includes(get.status?.state) || pendingDialog(screen) || rateLimitDialog(screen)) {
     throw new CliError(`${bot.name} is ${get.status?.state === "working" ? "working" : "waiting"} in ${get.address}. Wait until it is idle, or pass --force.`,
@@ -11239,7 +11280,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     const stored = project.raw.bots.find((b) => b?.id === bot.id);
     const target = opts.agent !== undefined ? resolveAgent(opts.agent, agentTable()) : bot.agent;
     const edit = { agent: opts.agent, model: opts.model };
-    if (opts.model === undefined && target !== bot.agent) edit["no-model"] = true;
+    if (opts["no-model"] || (opts.model === undefined && target !== bot.agent)) edit["no-model"] = true;
     // #1173: a swap on a linked machine weighs its pin against that machine's list, when it has
     // one; a list that can't be read leaves the pin to the launch there.
     let listOf = null;
@@ -11272,7 +11313,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       throw new CliError(`${bot.name}'s attachment changed while planning the restart; nothing was started.`);
     }
     if (!current?.held) return undefined;
-    if (linked) linkedWait(bot, current.held.get, await readScreenText(old.address), opts);
+    if (linked || opts["idle-only"]) refuseBusyRestart(bot, current.held.get, await readScreenText(old.address), opts);
     // The pointer record (#1509) decides this launch's login (launchSeat), so the app home's
     // Claude login record is not what the new pane runs on, and its check against the old pane
     // does not apply. A refusal of the record stops here, before anything is stopped or queued.
@@ -11322,7 +11363,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   } else if (refusal) {
     throw new CliError(refusal, 1, { refused: "helpers", terminal: old.address });
   }
-  if (linked) linkedWait(bot, old, screen, opts);
+  if (old && (linked || opts["idle-only"])) refuseBusyRestart(bot, old, screen, opts);
   const agents = agentTable();
   const ledger = workerLedgerRows();
   const runningAgent = old ? agentKeyOfArgv(old.foreground?.argv, agents) : null;
@@ -11465,7 +11506,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   let seat, selfRestartEntry;
   if (old && !opts.force && (opts.handoff || targetRow?.wasHeld || resolveAgent(bot.agent) === "claude")) {
     const capture = await readScreenCapture(old.address);
-    if (linked) linkedWait(bot, old, capture.text, opts);
+    if (linked || opts["idle-only"]) refuseBusyRestart(bot, old, capture.text, opts);
     if ((!capture.ok && (opts.handoff || targetRow?.wasHeld)) || rateLimitDialog(capture.text)) {
       if (targetRow) return RETRY_QUEUED;
       return queueRestart({ bot, key, old, screen: capture.text, opts: { ...opts, _holdForScreen: true },
@@ -18614,7 +18655,7 @@ function cmdLoginEnv(opts, rest) {
   return PRINTED;
 }
 
-const COMMANDS = { ls: cmdLs, show: cmdShow, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, category: cmdCategory,
+const COMMANDS = { ls: cmdLs, show: cmdShow, models: cmdModels, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, category: cmdCategory,
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
   tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, watch: cmdWatch, skill: cmdSkill,
   reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
@@ -18660,6 +18701,10 @@ async function dispatch(argv, io) {
   }
   const { values: opts, positionals, tokens } = parsed;
   const [command, ...rest] = positionals;
+  if ((opts.start && command !== "edit") || (opts["idle-only"] && command !== "restart")) {
+    report(["--start goes with edit; --idle-only goes with restart."]);
+    return 2;
+  }
   if (opts["linked-pane"] !== undefined && command !== "restart") {
     report(["The linked pane pin goes with restart only."]);
     return 2;
@@ -18729,7 +18774,7 @@ async function dispatch(argv, io) {
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
     if (!preview && !callerAction && !endingWorker
-        && !["accounts", "proxy", "watch"].includes(command)
+        && !["accounts", "models", "proxy", "watch"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
   }
@@ -18757,12 +18802,13 @@ async function dispatch(argv, io) {
       throw new CliError(`${command} needs a bot (its id or name).`, 2);
     }
     if (opts.machine !== undefined && !ON_MACHINE.has(command)) {
-      throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, create, edit, main, rm, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
+      throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, models, create, edit, main, rm, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
     }
     exitAfter.code = 0;
     // Tidy is this computer's window and labels: never after a command on a linked machine.
-    const tidy = !preview && !opts.self && TIDIES.has(command) && opts.machine === undefined;
-    const warnedRelabels = tidy && (command === "start" || command === "attach") ? new Set() : undefined;
+    const starting = command === "start" || (command === "edit" && opts.start);
+    const tidy = !preview && !opts.self && (TIDIES.has(command) || starting) && opts.machine === undefined;
+    const warnedRelabels = tidy && (starting || command === "attach") ? new Set() : undefined;
     const skipRelabels = tidy && command === "attach" ? new Set() : undefined;
     const out = command === "proxy" ? await run(opts, rest, io)
       : linkedInstall ? await run(opts, rest, { ...io, machineCount: tokens.filter((t) => t.kind === "option" && t.name === "machine").length })

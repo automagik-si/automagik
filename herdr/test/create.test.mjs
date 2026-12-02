@@ -67,6 +67,8 @@ beforeEach((t) => {
   state.pickFolder = null;
   state.terminals = [];
   state.agents = AGENTS;
+  delete state.agentsOn;
+  delete state.execAnswer;
   state.hcAnswer = () => ({ code: 0, stdout: "{}", stderr: "" });
   state.offline = new Set();
   state.calls = [];
@@ -1184,7 +1186,7 @@ function fakeCli(answer, code = 0, stderr = "") {
 }
 const menu = (extra = {}) => open({ form: "menu", bot: OMP.id, name: OMP.name, planned: false, machine: null, terminal: null, live: null, ...extra });
 
-test("menu, bot without a pane: Configure, Prompt, Start, Restart, Restart on…, Inspect; no Focus or Detach", async () => {
+test("menu, bot without a pane: Configure, Prompt, Start, Restart, Switch agent / model…, Inspect; no Focus or Detach", async () => {
   seed([MAIN, OMP]);
   const { draw } = await menu({ terminal: "t3" });
   draw();
@@ -1959,3 +1961,107 @@ test("#1208 menu Prompt: the form's save keeps a stored worker.agentHome as it i
   assert.equal(saved.instructions, "new words");
   assert.deepEqual(saved.worker, { agent: "codex", agentHome: "/homes/codex-b" }, "kept, never dropped by a form that doesn't edit it");
 });
+
+for (const [machine, agent, model] of [[null, "claude", "sonnet"], ["vm", "antigravity", "target-model"]]) {
+  test(`PR 3 Switch applies agent and model in one command (${machine ? "linked" : "local"})`, async () => {
+    seed([MAIN, OMP]);
+    seedAgModels([{ id: "local-only", label: "Local only" }]);
+    state.agents = AGENTS.filter((a) => a.key !== "antigravity");
+    if (machine) {
+      state.agentsOn = { vm: [AGENTS[1]] };
+      state.execAnswer = (cmd, args, on) => on === "vm" && cmd === "sh"
+        ? { code: 0, stdout: "", stderr: "" }
+        : null;
+    }
+    const args = fakeCli({ terminal: "t100", replaced: "t5", saved: true, models: ["target-model"], accepted: ["target-model"] });
+    const { draw, click } = await menu({ machine, agent: OMP.agent, live: machine ? "vm/t5" : "t5" });
+    draw();
+    assert.match(textOf(nodes.get("menu-restart-on")), /Switch agent \/ model/);
+    await click("menu-restart-on");
+    draw();
+    assert.ok(nodes.has(`menu-switch-agent-${agent}`));
+    if (machine) assert.equal(nodes.has("menu-switch-agent-claude"), false, "only the target's agents");
+    await click(`menu-switch-agent-${agent}`);
+    draw();
+    assert.equal(textOf(nodes.get("menu-switch-model-")), "Default");
+    if (machine) assert.equal(nodes.has("menu-switch-model-local-only"), false);
+    await click(`menu-switch-model-${model}`);
+    draw();
+    assert.equal(textOf(nodes.get("menu-switch-apply")), "Apply & restart");
+    await click("menu-switch-apply");
+    assert.deepEqual(args().filter((line) => line.startsWith("restart ")), [
+      `restart ${OMP.id} --project ${project}${machine ? " --machine vm" : ""} --agent ${agent} --model ${model} --save --idle-only --json`,
+    ]);
+    assert.deepEqual(state.closed, ["o9"]);
+  });
+}
+
+for (const andStart of [false, true]) {
+  test(`PR 3 a stopped bot offers ${andStart ? "Save & start" : "Save"} in one command`, async () => {
+    seed([MAIN, OMP]);
+    const args = fakeCli({ terminal: andStart ? "t100" : null, saved: true });
+    const { draw, click } = await menu({ agent: OMP.agent, model: OMP.model });
+    draw();
+    await click("menu-restart-on");
+    draw();
+    await click("menu-switch-agent-claude");
+    draw();
+    assert.equal(textOf(nodes.get("menu-switch-save")), "Save");
+    assert.equal(textOf(nodes.get("menu-switch-start")), "Save & start");
+    assert.equal(nodes.has("menu-switch-apply"), false);
+    await click(andStart ? "menu-switch-start" : "menu-switch-save");
+    assert.deepEqual(args(), [
+      `edit ${OMP.id} --project ${project} --agent claude --no-model${andStart ? " --start" : ""} --json`,
+    ]);
+  });
+}
+
+test("PR 3 Edit on a linked machine shows the machine's models and installed Antigravity", async () => {
+  seed([MAIN, OMP]);
+  seedAgModels([{ id: "local-only", label: "Local only" }]);
+  state.agentsOn = { vm: [AGENTS[1]] };
+  state.execAnswer = (cmd, args, on) => on === "vm" && cmd === "sh"
+    ? { code: 0, stdout: "", stderr: "" }
+    : null;
+  fakeCli({ models: ["linked-only"], accepted: ["linked-only"], def: "linked-default" });
+  const { form, draw, click } = await open({ form: "edit", bot: OMP.id, machine: "vm" });
+  draw();
+  assert.ok(nodes.has("bot-agent-antigravity"), "the target has agy even though Herdr omits it");
+  await click("bot-agent-antigravity");
+  form.pop = "models";
+  draw();
+  assert.match(textOf(nodes.get("bot-pin-0")), /Default \(linked-default\)/);
+  assert.match(textOf(nodes.get("bot-pin-1")), /linked-only/);
+  assert.equal(nodes.has("bot-pin-2"), false);
+});
+
+for (const [field, patch] of [
+  ["agent", { agent: "claude", pin: "" }],
+  ["model", { pin: "" }],
+  ["Antigravity mode", { agyMode: "plan" }],
+  ["instructions", null],
+]) {
+  test(`PR 3 running Edit offers Save & restart after changing ${field}`, async () => {
+    const bot = field === "Antigravity mode" ? { ...OMP, agent: "antigravity", model: undefined } : OMP;
+    seed([MAIN, bot]);
+    seedAgModels();
+    const args = fakeCli({ terminal: "t5", replaced: "t4" });
+    const { form, cx, draw, click } = await open({ form: "edit", bot: bot.id });
+    draw();
+    assert.equal(nodes.has("bot-save-restart"), false);
+    if (patch) form.set(patch, cx); else form.instructions.type("Updated instructions", cx);
+    draw();
+    assert.equal(textOf(nodes.get("bot-save-restart")), "Save & restart");
+    assert.ok(nodes.has("bot-save"));
+    await click("bot-save-restart");
+    const selection = patch ? ` --agent ${patch.agent ?? bot.agent} --no-model` : "";
+    assert.deepEqual(args().filter((line) => line.startsWith("restart ")), [
+      `restart ${bot.id} --project ${project}${selection} --idle-only --json`,
+    ]);
+    const entry = stored().bots.find((b) => b.id === bot.id);
+    if (patch && "agent" in patch) assert.equal(entry.agent, patch.agent);
+    if (patch && "pin" in patch) assert.equal(entry.model, undefined);
+    if (field === "Antigravity mode") assert.equal(entry.agyMode, patch.agyMode);
+    if (!patch) assert.equal(entry.instructions, "Updated instructions");
+  });
+}

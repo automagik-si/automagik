@@ -96,3 +96,20 @@ export function dueRemoteProbes(want, lastAt, now, every = REMOTE_MODEL_EVERY_MS
     return at === undefined || now < at || now - at >= every;
   });
 }
+
+// A project may set its own app home, where the machine's Antigravity cache lives. Coalesce
+// requests from Edit and Switch, and retry failed reads the next time someone opens a picker.
+export function cachedMachineModels(cache, { machine, project, agent, read, now = Date.now }) {
+  const key = JSON.stringify([machine, project, agent]);
+  const at = now();
+  const last = cache.get(key);
+  if (last && (last.until === Infinity || (last.at <= at && at < last.until))) return last.result;
+  const entry = { at, until: Infinity, result: null };
+  entry.result = Promise.resolve().then(read).catch(() => null).then((info) => {
+    if (info === null) cache.delete(key);
+    else entry.until = now() + REMOTE_MODEL_EVERY_MS;
+    return info;
+  });
+  cache.set(key, entry);
+  return entry.result;
+}

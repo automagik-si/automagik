@@ -15,7 +15,7 @@ export const state = {
 
 export const terminals = () => state.terminals;
 export const focused = () => state.focused;
-export const knownAgents = async () => state.agents;
+export const knownAgents = async ({ on } = {}) => state.agentsOn?.[on] ?? state.agents;
 // state.runFault(name, args): an error to throw for that call (theme.js's app.theme), or nothing.
 export function run(name, args) {
   state.runs.push([name, args]);
@@ -58,6 +58,8 @@ export function exec(command, args = [], { cwd, on, timeout } = {}) {
   }
   if (on && state.offline.has(on)) return Promise.reject(new Error(`${on} is unreachable`));
   if (on && state.hung.has(on)) return new Promise(() => {});
+  const answer = state.execAnswer?.(command, args, on);
+  if (answer) return Promise.resolve(answer);
   return new Promise((resolve, reject) => execFile(command, args, { cwd }, (err, stdout, stderr) => {
     if (err && typeof err.code !== "number") reject(err);
     // state.trimExec: Herdr returning stdout trimmed (#626); the rule must not need a v1

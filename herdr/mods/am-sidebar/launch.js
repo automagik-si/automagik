@@ -119,9 +119,9 @@ const warn = (bodies) => { for (const body of bodies ?? []) notify({ title: "Bot
  * A bot's pane by the attach ledger (`automagik-herdr whois --bot`): { terminal, duplicate:
  * false }, or null when it plays nowhere (or the CLI can't answer).
  */
-export async function liveTerminalOf(botId, machine = null) {
+export async function liveTerminalOf(botId, machine = null, project = null) {
   // On a linked machine: its binding there (whois keeps the bare tN), addressed machine/tN.
-  const r = await runCli(["whois", "--bot", botId, ...(machine ? ["--machine", machine] : [])]);
+  const r = await runCli(["whois", "--bot", botId, ...(machine ? ["--machine", machine] : []), ...(project ? ["--project", project] : [])]);
   const terminal = r.code === 0 ? r.out?.terminal ?? null : null;
   return terminal ? { terminal: machine ? `${machine}/${terminal}` : terminal, duplicate: false } : null;
 }
