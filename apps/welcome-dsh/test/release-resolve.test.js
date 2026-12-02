@@ -313,3 +313,40 @@ test('a pair counts the pinned release the welcome builds from GitHub as an inst
   assert.equal(unknown.from, 'pin')
   assert.equal(unknown.server, undefined)
 })
+
+// Omni's signed release lane (omni-lane.js) names an installable server too: the newest release
+// it carries a package for counts with npm's newest.
+test('the release lane\'s latest counts as an installable server, newer than npm\'s', async (t) => {
+  const channelsURL = 'https://github.com/automagik-si/omni/releases/download/omni-lane/channels.json'
+  const signed = (latest, signWith = privateKey) => {
+    const bytes = JSON.stringify({
+      schemaVersion: 1, publisher: 'omni', kind: 'omni-channels', keyId: key.keyId, sequence: 9,
+      channels: { latest, next: latest },
+      releases: [{ version: latest, package: { name: `automagik-omni-${latest}.tgz`, url: `https://github.com/automagik-si/omni/releases/download/v${latest}/automagik-omni-${latest}.tgz`, sha256: 'f'.repeat(64), size: 10 } }],
+    })
+    return [bytes, sign(null, Buffer.from(bytes), signWith).toString('base64')]
+  }
+  const f = fixture(t)
+  f.files.set(npm, JSON.stringify({ latest: server }))
+  const [bytes, sig] = signed('2.261125.4')
+  f.files.set(channelsURL, bytes)
+  f.files.set(channelsURL + '.sig', sig)
+  const choice = await f.omni()
+  assert.equal(choice.server, '2.261125.4')
+  assert.equal(choice.from, 'lane')
+  assert.equal(choice.pair, true)
+  // A lane that does not verify names no server here; npm's still does.
+  const forged = fixture(t)
+  forged.files.set(npm, JSON.stringify({ latest: server }))
+  const [other, otherSig] = signed('2.261125.4', generateKeyPairSync('ed25519').privateKey)
+  forged.files.set(channelsURL, other)
+  forged.files.set(channelsURL + '.sig', otherSig)
+  assert.equal((await forged.omni()).server, server)
+  // An older npm never hides the lane's, and an older lane never hides npm's.
+  const behind = fixture(t)
+  behind.files.set(npm, JSON.stringify({ latest: '2.261130.1' }))
+  const [old, oldSig] = signed('2.261125.4')
+  behind.files.set(channelsURL, old)
+  behind.files.set(channelsURL + '.sig', oldSig)
+  assert.equal((await behind.omni()).server, '2.261130.1')
+})

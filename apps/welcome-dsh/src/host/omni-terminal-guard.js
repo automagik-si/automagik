@@ -23,6 +23,10 @@ const WORDS = {
   'npm-failed': ['Installing Omni from npm failed (exit code {code}).', 'A instalação do Omni pelo npm falhou (código de saída {code}).'],
   npmFailed: ['Installing Omni from npm failed.', 'A instalação do Omni pelo npm falhou.'],
   github: ['Installing Omni {version} from GitHub instead.', 'Instalando o Omni {version} pelo GitHub.'],
+  lane: ["Installing Omni {version} from its signed release on GitHub.", 'Instalando o Omni {version} pela release assinada no GitHub.'],
+  'lane-invalid': ["Omni's signed release lane did not pass its check, so nothing was installed.", 'A lista assinada de releases do Omni não passou na verificação, então nada foi instalado.'],
+  'lane-unreachable': ["Omni's signed release lane did not answer, so Omni installs as before.", 'A lista assinada de releases do Omni não respondeu, então o Omni é instalado como antes.'],
+  'lane-unlisted': ["Omni's signed release lane does not list this version, so Omni installs as before.", 'A lista assinada de releases do Omni não traz esta versão, então o Omni é instalado como antes.'],
   npm: ['Installing Omni {version} from npm.', 'Instalando o Omni {version} pelo npm.'],
   fellBack: ['npm could not install it either. Installing Omni {version} from GitHub instead.', 'A instalação pelo npm também falhou. Instalando o Omni {version} pelo GitHub.'],
   unknown: ['unknown', 'desconhecida'],
@@ -50,6 +54,8 @@ const WORDS = {
 const words = (entry, key, fields = {}) => WORDS[key][entry.pt ? 1 : 0].replace(/\{(\w+)\}/g, (_, name) => fields[name])
 
 function reasonLine(entry, { reason, npm, release }) {
+  // The lane is the install itself, not a reason npm could not.
+  if (reason === 'lane') return null
   if (reason === 'behind' && !release?.version) return words(entry, 'older')
   if (reason === 'npm-failed' && !Number.isInteger(npm.exitCode)) return words(entry, 'npmFailed')
   return words(entry, reason, {
@@ -384,6 +390,11 @@ export function createOmniTerminalGuard({
   async function driveJob(entry, payload, answer) {
     if (!canContinue(entry)) return
     try {
+      // A lane that did not verify starts no job: the job's own read of the lane, a moment
+      // later, could find it unreachable and install from npm.
+      if (payload.reason === 'lane-invalid') {
+        throw Object.assign(new Error(answer?.message || words(entry, 'lane-invalid')), { code: 'omni-ai/refused' })
+      }
       const previousId = installer.status()?.job?.id
       entry.starting = Promise.resolve(installer.start(payload))
       const started = await until(entry.signal, entry.starting)
@@ -398,7 +409,9 @@ export function createOmniTerminalGuard({
       if (!job) return fail(entry, words(entry, 'lost'))
       entry.jobId = job.id
       entry.steps = new Map()
-      line(entry, reasonLine(entry, job), 33)
+      const why = reasonLine(entry, job)
+      if (why) line(entry, why, 33)
+      if (job.notice && Object.hasOwn(WORDS, job.notice)) line(entry, words(entry, job.notice), 33)
       if (!job.fellBack) line(entry, words(entry, job.source, job.release), 36)
       for (;;) {
         showJob(entry, job)
@@ -423,10 +436,11 @@ export function createOmniTerminalGuard({
     } catch (error) {
       if (!entry.useDispatched && !canContinue(entry)) return
       if (!entry.jobId) {
-        line(entry, reasonLine(entry, {
+        const why = reasonLine(entry, {
           reason: payload.reason, npm: { version: payload.version, latest: answer?.npm, exitCode: payload.exitCode },
           release: answer?.fallback,
-        }), 33)
+        })
+        if (why) line(entry, why, 33)
       }
       const fallback = words(entry, entry.phase === 'connect' ? 'connectFailed' : 'installFailed')
       fail(entry, publicError(error, fallback))

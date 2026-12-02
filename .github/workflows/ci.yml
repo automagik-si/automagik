@@ -2057,7 +2057,8 @@ jobs:
 
       - name: Omni's plugins at the pinned release
         # The welcome lists the tools Omni's channels and canvases register; its test reads
-        # them from Omni at the release apps/desktop/omni.json pins.
+        # them from Omni at the release apps/desktop/omni.json pins. Its release-lane test
+        # checks the Omni key it pins against Omni's own (plugin-lane/keys.json).
         if: matrix.app == 'welcome-dsh'
         run: |
           set -euo pipefail
@@ -2065,7 +2066,7 @@ jobs:
           commit=$(node -p "require('../desktop/omni.json').commit")
           git init -q "${dir}"
           git -C "${dir}" remote add origin https://github.com/automagik-si/omni
-          git -C "${dir}" sparse-checkout set --no-cone /apps/omni-channels-dsh/ /apps/omni-canvas-dsh/
+          git -C "${dir}" sparse-checkout set --no-cone /apps/omni-channels-dsh/ /apps/omni-canvas-dsh/ /plugin-lane/keys.json
           git -C "${dir}" fetch -q --depth 1 --filter=blob:none origin "${commit}"
           git -C "${dir}" checkout -q FETCH_HEAD
           echo "OMNI_CHECKOUT=${dir}" >> "$GITHUB_ENV"

@@ -130,7 +130,7 @@ test('a read-only capability check does not offer an install job that mutations 
     omniInstaller: { platform: 'linux' },
   }).handle
   assert.deepEqual(await handle('omni-server-check', { version, fallback: true }), {
-    ok: true, value: { ok: false, reason: 'no-systemd', version, npmHas: false, fallback: null },
+    ok: true, value: { ok: false, reason: 'no-systemd', version, npmHas: false, fallback: null, notice: 'lane-unreachable' },
   })
   assert.deepEqual(await handle('omni-github-install', { version, reason: 'no-systemd' }), {
     ok: false, error: { code: 'omni-ai/refused', message },

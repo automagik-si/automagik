@@ -118,10 +118,13 @@ async function installOmni(path, deadline, formatFailure) {
   await published.body?.cancel()
   if (!published.ok) throw new Error('The npm version behind the pin is not published')
   const server = await call('omni-server-check', { version, fallback: true })
-  if (server.ok !== false || !['behind', 'no-systemd'].includes(server.reason) ||
+  // Once Omni's signed release lane lists the pin, the welcome installs its package instead of
+  // building it (reason 'lane'); until then, it builds it from GitHub.
+  if (server.ok !== false || !['behind', 'no-systemd', 'lane'].includes(server.reason) ||
       server.fallback?.version !== pin.version || server.fallback.commit !== pin.commit) {
-    throw new Error('Welcome did not offer GitHub for the published Omni version behind its pin')
+    throw new Error('Welcome did not offer GitHub or the signed release for the published Omni version behind its pin')
   }
+  const source = server.reason === 'lane' ? 'lane' : 'github'
   let { job } = await call('omni-github-install', { version, reason: server.reason })
   if (!job?.id) throw new Error('Welcome did not start an Omni job')
   const { id } = job
@@ -132,7 +135,7 @@ async function installOmni(path, deadline, formatFailure) {
   }
   const mismatch = Object.entries({
     phase: job.phase === 'done',
-    source: job.source === 'github',
+    source: job.source === source,
     'npm.version': job.npm?.version === version,
     'release.version': job.release?.version === pin.version,
     'report.version': job.report?.version === pin.version,

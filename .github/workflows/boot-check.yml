@@ -95,14 +95,15 @@ jobs:
       # tests that read the pin (apps/desktop/omni.json, the welcome's automagik.omni) run here
       # on the candidate as it is written above. One that fails stops the carry, as a boot does.
       - name: Omni's plugins at the candidate
-        # The welcome's tool list is read against the plugins of the Omni it pins (ci.yml).
+        # The welcome's tool list is read against the plugins of the Omni it pins (ci.yml), and
+        # the release-lane key it pins against the candidate's plugin-lane/keys.json.
         if: inputs.omni_version != ''
         run: |
           set -euo pipefail
           dir="${RUNNER_TEMP}/omni"
           git init -q "${dir}"
           git -C "${dir}" remote add origin https://github.com/automagik-si/omni
-          git -C "${dir}" sparse-checkout set --no-cone /apps/omni-channels-dsh/ /apps/omni-canvas-dsh/
+          git -C "${dir}" sparse-checkout set --no-cone /apps/omni-channels-dsh/ /apps/omni-canvas-dsh/ /plugin-lane/keys.json
           git -C "${dir}" fetch -q --depth 1 --filter=blob:none origin "${OMNI_COMMIT}"
           git -C "${dir}" checkout -q FETCH_HEAD
           echo "OMNI_CHECKOUT=${dir}" >> "$GITHUB_ENV"
@@ -122,6 +123,7 @@ jobs:
             test/bot-types.test.js \
             test/install-resolved.test.js \
             test/omni-github-contract.test.js \
+            test/omni-lane.test.js \
             test/release-resolve.test.js
 
       - name: Boot
