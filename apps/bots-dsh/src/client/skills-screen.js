@@ -373,7 +373,7 @@ function SkillForm({ item, initial, actions, onClose, saved, readOnly, report })
   return h('form', { className: 'bt-set-card bt-task-form', onSubmit: linking ? submitLink : submit },
     linking ? null : h(Field, { label: t('Name'), value: draft.name, disabled: disabled || !!item, maxLength: 32,
       onChange: value => set('name', value) }),
-    h('div', { className: 'bt-set-row' },
+    h('div', { className: 'bt-set-row bt-skill-source' },
       h(Segmented, { value: linking ? 'link' : draft.source },
         h('button', { type: 'button', disabled, 'aria-pressed': draft.source === 'text', onClick: () => {
           setDraft(current => ({ ...current, source: 'text', fileName: undefined, fileBytes: undefined, reviewHash: undefined }))
@@ -510,36 +510,40 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
     if (form) setForm(current => current === activeForm ? null : current)
     else setRecovered(current => current.filter(entry => entry !== activeForm))
   }
-  return h('main', { className: 'bt-drawer-body' },
-    h('header', { className: 'bt-set-row' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-label': t('Back'), onClick: () => {
-        stopCheck()
-        onBack()
-      } }, h(ChevronLeftIcon)),
-      h('h1', { className: 'bt-section-title' }, t('Skills')),
+  return h('main', { className: 'bt-drawer-body bt-skills' },
+    h('header', { className: 'bt-app-section-head' },
+      h('div', { className: 'bt-app-sub-head' },
+        h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: () => {
+          stopCheck()
+          onBack()
+        } }, h(ChevronLeftIcon)),
+        h('h1', null, t('Skills'))),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => openForm({}) }, t('New skill'))),
     error ? h('p', { className: 'bt-danger bt-set-hint', role: 'alert' }, error) : null,
-    recovered.filter(entry => entry.report && !entry.initial).map(({ report }, index) => h(SkillReport, { key: index, report })),
+    recovered.filter(entry => entry.report && !entry.initial).map(({ report }, index) =>
+      h('div', { key: index, className: 'bt-set-card' }, h(SkillReport, { report }))),
     activeForm ? h(activeType,
       { key: form ? `form-${form.id}` : activeForm.update?.token ?? activeForm.update?.hash ?? activeForm.preview?.token ??
         (activeForm.initial ? activeForm.report.needsConfirm : activeForm.item?.name ?? ''),
       item: activeForm.item, initial: activeForm.initial, report: activeForm.update ?? activeForm.report,
       preview: activeForm.preview, actions, readOnly,
       onClose: () => { stopCheck(); dismissForm() }, saved: async () => { dismissForm(); await refresh() } }) : null,
-    library.skills.length ? h('div', { className: 'bt-set-card' }, library.skills.map(skill => {
+    h('div', { className: 'bt-set-card' }, library.skills.length ? library.skills.map(skill => {
       const result = skill.held ? hostText(skill.held) : skill.check?.verdict === 'warn' ? t('Warnings') : t('Verified')
       const checked = skill.check?.ranAt ? t('Checked {time}', { time: new Date(skill.check.ranAt).toLocaleString() }) : null
       const linked = skill.source?.kind === 'link'
       const checkedAt = Object.hasOwn(checkedLinks, skill.name) ? checkedLinks[skill.name] : undefined
-      return h('div', { key: skill.name, className: 'bt-connector bt-connector-head' },
+      return h('div', { key: skill.name, className: 'bt-connector bt-skill-row' },
         h('div', { className: 'bt-connector-text' },
           h('span', { className: 'bt-connector-name' }, skill.name),
-          h('span', { className: 'bt-connector-status' }, [skill.description, t({
+          skill.description ? h('span', { className: 'bt-connector-status' }, skill.description) : null,
+          h('span', { className: 'bt-set-hint' }, [t({
             folder: 'From folder', archive: 'From archive', file: 'From file', text: 'From text', link: 'From link',
           }[skill.source?.kind] ?? 'From text'), result,
             skill.scripts?.length ? t('Scripts: {count}', { count: skill.scripts.length }) : null,
             skill.references?.length ? t('References: {count}', { count: skill.references.length }) : null,
-            skill.review?.status === 'done' ? fallbackReviewLabel(skill.review) ?? t('Reviewed by a model') : null, checked].filter(Boolean).join(' · ')),
+            skill.review?.status === 'done' ? fallbackReviewLabel(skill.review) ?? t('Reviewed by a model') : null,
+            checked].filter(Boolean).join(' · ')),
           linked ? h('p', { className: 'bt-set-hint' }, sourceLine(skill.source), ' · ',
             t('Fetched {time}', { time: new Date(skill.source.fetchedAt).toLocaleString() })) : null,
           checkedAt !== undefined ? h('p', { className: 'bt-set-hint', role: 'status' },
@@ -547,7 +551,7 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
           skill.tree?.length > 1 ? h('p', { className: 'bt-set-hint' }, treeNote()) : null,
           rowReview?.name === skill.name ? (rowReview.report ? SkillReport({ report: rowReview.report })
             : h('span', { className: 'bt-set-hint', role: 'status' }, t('Checking the skill…'))) : null),
-        h('span', { className: 'bt-connector-actions' },
+        h('div', { className: 'bt-actions' },
           skill.reviewHash ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
             onClick: () => void reviewStored(skill) }, t('Review skill')) : null,
           skill.checkable ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
@@ -564,5 +568,5 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
               void refresh()
             })
           } }, confirmDelete === skill.name ? t('Click again to delete.') : t('Delete'))))
-    })) : h('p', { className: 'bt-set-hint' }, t('No skills yet.')))
+    }) : h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No skills yet.')))))
 }

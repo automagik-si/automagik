@@ -126,12 +126,35 @@ test('the Skills screen submits text and the original file bytes', async t => {
   const render = f.mount(owner.type, owner.props)
   render()
   await flush()
+  const main = walk(render(), node => node.type === 'main')[0]
+  assert.equal(main.props.className, 'bt-drawer-body bt-skills')
+  const head = walk(render(), node => node.type === 'header')[0]
+  assert.equal(head.props.className, 'bt-app-section-head')
+  const [sub, add] = [head.props.children].flat().filter(Boolean)
+  assert.equal(sub.props.className, 'bt-app-sub-head')
+  assert.equal(match(sub, 'Back').props.className, 'bt-icon-btn')
+  const title = walk(sub, node => node.type === 'h1')[0]
+  assert.equal(text(title), 'Skills')
+  assert.equal(title.props.className, undefined)
+  assert.equal(add.type, 'button')
+  assert.equal(text(add), 'New skill')
+  const empty = walk(render(), node => node.props?.className === 'bt-set-card' && text(node) === 'No skills yet.')
+  assert.equal(empty.length, 1)
+  const line = [empty[0].props.children].flat().filter(Boolean)[0]
+  assert.equal(line.type, 'div')
+  assert.equal(line.props.className, 'bt-set-row')
+  assert.equal(line.props.children[0].type, 'span')
+  assert.equal(line.props.children[0].props.className, 'bt-set-hint')
+  assert.equal(walk(render(), node => node.type === 'p' && text(node) === 'No skills yet.').length, 0)
   match(render(), 'New skill').props.onClick()
   const form = walk(render(), entry => typeof entry.type === 'function' && entry.type.name === 'SkillForm')[0]
   const renderForm = f.mount(form.type, form.props)
   const fields = () => walk(renderForm(), entry => typeof entry.type === 'function' && entry.type.name === 'Field')
   assert.deepEqual(Array.from(fields(), field => field.props.label), ['Name', 'Skill instructions'])
   const segmented = () => walk(renderForm(), node => node.type?.name === 'Segmented')[0]
+  const sourceRow = walk(renderForm(), node => [node.props?.children].flat(Infinity)
+    .some(child => child?.type?.name === 'Segmented'))[0]
+  assert.equal(sourceRow.props.className, 'bt-set-row bt-skill-source')
   assert.equal(segmented().props.value, 'text')
   for (const label of ['From text', 'From file', 'From link']) {
     const button = match(segmented(), label)
@@ -755,6 +778,19 @@ test('#2079 Skills shows every refusal finding, never Apply, and Cancel sends no
   assert.deepEqual(ui.requests, [])
 })
 
+test('a recovered refusal without a form sits in its own card', async t => {
+  const ui = linkScreen(t, { recovered: { refused: true, message: 'A synthetic refusal.' } })
+  ui.render()
+  await flush()
+  await flush()
+  const cards = walk(ui.render(), node => node.props?.className === 'bt-set-card' &&
+    [node.props.children].flat(Infinity).some(child => child?.type?.name === 'SkillReport'))
+  assert.equal(cards.length, 1)
+  const report = [cards[0].props.children].flat(Infinity).find(child => child?.type?.name === 'SkillReport')
+  assert.equal(report.props.report.message, 'A synthetic refusal.')
+  assert.equal(report.props.report.refused, true)
+})
+
 test('#2079 F4 recovered expiry copy uses the tombstone kind and starts no new operation', async t => {
   for (const [kind, message] of [['check', 'Check for update again.'], ['apply', 'Check for update again.'],
     ['preview', 'Save the skill again.']]) {
@@ -915,6 +951,22 @@ test('2160 fallback review names the model in the library row and confirmation r
   const render = f.mount(owner.type, owner.props)
   render()
   await flush()
+  const rows = walk(render(), node => node.props?.className === 'bt-connector bt-skill-row')
+  assert.equal(rows.length, 2)
+  for (const [index, name] of ['fallback-item', 'background-item'].entries()) {
+    const kids = [rows[index].props.children].flat().filter(Boolean)
+    assert.deepEqual(kids.map(kid => kid.props.className), ['bt-connector-text', 'bt-actions'])
+    const lines = [kids[0].props.children].flat().filter(Boolean)
+    assert.deepEqual(lines.map(line => line.type), ['span', 'span', 'span'])
+    assert.deepEqual(lines.map(line => line.props.className), ['bt-connector-name', 'bt-connector-status', 'bt-set-hint'])
+    assert.equal(text(lines[0]), name)
+    assert.equal(text(lines[1]), 'Fixture.')
+    assert.match(text(lines[2]), /^From text · Verified/)
+    assert.equal(text(lines[2]).includes('Fixture.'), false)
+    assert.ok(match(kids[1], 'Edit'))
+    assert.ok(match(kids[1], 'Delete'))
+  }
+  assert.equal(walk(render(), node => String(node.props?.className ?? '').includes('bt-connector-head')).length, 0)
   assert.match(text(render()), /Reviewed by Fixture Model \(fallback\)/)
   assert.match(text(render()), /Reviewed by a model/)
   match(render(), 'New skill').props.onClick()
