@@ -2,7 +2,10 @@ import { expect, test } from 'vitest';
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from 'jose';
 import { localDeviceResources } from '../src/oauth-resources';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from '../src/strict-oauth-grants';
-import { cli, desktop, issuer, jsonOK, p1aWorker, verifier, type Tokens, type WorkerResponse } from './brain-p1a';
+import {
+  cli, digest, desktop, issuer, jsonOK, p1aWorker, RACE_HOLD_HEADER, verifier,
+  type RaceHoldStage, type Tokens, type WorkerResponse,
+} from './brain-p1a';
 
 const id = p1aWorker({ provisionCli: true });
 const resource = localDeviceResources[0].identifier;
@@ -12,8 +15,8 @@ async function grant(params: Record<string, string> = { resource }) {
   return jsonOK<GrantTokens>(await id.exchange(await id.code(params), params.resource ? { resource: params.resource } : {}));
 }
 
-function refresh(token: string, fields: Record<string, string> = {}) {
-  return id.request('/api/auth/oauth2/token', { session: false, form: {
+function refresh(token: string, fields: Record<string, string> = {}, headers?: Record<string, string>) {
+  return id.request('/api/auth/oauth2/token', { session: false, headers, form: {
     grant_type: 'refresh_token', client_id: cli.client_id, refresh_token: token, ...fields,
   } });
 }
@@ -28,6 +31,44 @@ function readGrant(tokens: Tokens & { grant_id: string }, path = GRANT_STATUS, g
   return id.request('/api/auth' + path + '?' + new URLSearchParams({ grant_id: grantId, ...extra }), {
     session: false, headers: { authorization: 'Bearer ' + tokens.access_token },
   });
+}
+
+function userInfo(accessToken: string, form = false) {
+  return id.request('/api/auth/oauth2/userinfo', {
+    session: false,
+    ...(form ? { form: { access_token: accessToken } } : { headers: { authorization: 'Bearer ' + accessToken } }),
+  });
+}
+
+async function assertReplayResult(code: string, responses: [WorkerResponse, WorkerResponse], offline: boolean,
+  headers?: Record<string, string>) {
+  const grantId = digest(code);
+  const ok = responses.filter(response => response.ok);
+  const failed = responses.filter(response => !response.ok);
+  expect(ok.length).toBeLessThanOrEqual(1);
+  expect(failed.length).toBeGreaterThanOrEqual(1);
+  for (const response of failed) await error(response, 400, 'invalid_grant');
+  const db = await id.db();
+  if (ok.length === 1) {
+    const tokens = await jsonOK<Tokens & { grant_id: string }>(ok[0]);
+    expect(tokens.grant_id).toBe(grantId);
+    expect(Boolean(tokens.refresh_token)).toBe(offline);
+    expect(await jsonOK(await readGrant(tokens))).toMatchObject({ grant_id: grantId, active: false, revision: 1 });
+    expect(await jsonOK(await readGrant(tokens, GRANT_INVALIDATIONS))).toEqual({
+      invalidations: [{ grant_id: grantId, revision: 1, revoked_at: expect.any(Number) }],
+    });
+    await error(await userInfo(tokens.access_token, false), 401, 'invalid_token');
+    await error(await userInfo(tokens.access_token, true), 401, 'invalid_token');
+    if (offline) await error(await refresh(tokens.refresh_token!, {}, headers), 400, 'invalid_grant');
+    const row = await db.prepare('SELECT revokedAt FROM strictOAuthGrant WHERE id = ?')
+      .bind(grantId).first<{ revokedAt: number | null }>();
+    expect(row?.revokedAt).toEqual(expect.any(Number));
+  } else {
+    expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthGrant WHERE id = ?').bind(grantId).first()).toEqual({ n: 0 });
+    expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthAccess WHERE grantId = ?').bind(grantId).first()).toEqual({ n: 0 });
+    expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken WHERE authorizationCodeId = ?').bind(grantId).first()).toEqual({ n: 0 });
+    expect(await db.prepare('SELECT count(*) AS n FROM oauthAccessToken WHERE authorizationCodeId = ?').bind(grantId).first()).toEqual({ n: 0 });
+  }
 }
 
 async function error(response: WorkerResponse, status: number, code: string) {
@@ -189,6 +230,61 @@ test.each(['brain:interactive', 'brain:interactive offline_access'])('code repla
   expect(await jsonOK(await readGrant(tokens))).toMatchObject({ active: false, revision: 1 });
   await error(await id.exchange(code, { resource }), 400, 'invalid_grant');
   expect(await jsonOK(await readGrant(tokens, GRANT_INVALIDATIONS))).toEqual(invalidations);
+});
+
+test.each([
+  ['access-only', 'openid brain:interactive', false],
+  ['offline_access', 'openid brain:interactive offline_access', true],
+] as const)('deterministic code replay across D1 ordering refuses or revokes %s grants', async (_label, scope, offline) => {
+  await id.signup();
+  for (const stage of ['after-consume', 'before-open', 'after-open'] as const satisfies readonly RaceHoldStage[]) {
+    const code = await id.code({ scope, resource });
+    let reached!: () => void;
+    let release!: () => void;
+    const atBarrier = new Promise<void>(resolve => { reached = resolve; });
+    const allowContinue = new Promise<void>(resolve => { release = resolve; });
+    const heldRuntime = await id.raceIsolate(async heldStage => {
+      expect(heldStage).toBe(stage);
+      reached();
+      await allowContinue;
+    });
+    const winnerPromise = id.request('/api/auth/oauth2/token', {
+      runtime: heldRuntime,
+      session: false,
+      headers: { [RACE_HOLD_HEADER]: stage },
+      form: { grant_type: 'authorization_code', ...cli, code, code_verifier: verifier, resource },
+    });
+    await atBarrier;
+    const replay = await id.exchange(code, { resource });
+    release();
+    const winner = await winnerPromise;
+    await assertReplayResult(code, [winner, replay], offline);
+    if (stage !== 'after-open') {
+      expect(winner.status).toBe(400);
+      expect(replay.status).toBe(400);
+    } else {
+      expect(winner.status).toBe(200);
+      expect(replay.status).toBe(400);
+    }
+  }
+});
+
+test.each([
+  ['access-only', 'openid brain:interactive', false],
+  ['offline_access', 'openid brain:interactive offline_access', true],
+] as const)('concurrent code exchange and replay never leaves %s grant active', async (_label, scope, offline) => {
+  await id.signup();
+  const iterations = 10;
+  for (let i = 0; i < iterations; i++) {
+    const code = await id.code({ scope, resource });
+    // Separate IPv4 addresses avoid tripping the /oauth2/token 20/min per-IP bucket across iterations.
+    const headers = { 'cf-connecting-ip': `198.51.100.${i + 1}` };
+    const exchange = () => id.request('/api/auth/oauth2/token', {
+      session: false, headers, form: { grant_type: 'authorization_code', ...cli, code, code_verifier: verifier, resource },
+    });
+    const responses = await Promise.all([exchange(), exchange()]);
+    await assertReplayResult(code, responses, offline, headers);
+  }
 });
 
 test.each([

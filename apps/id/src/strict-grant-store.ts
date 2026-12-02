@@ -73,13 +73,15 @@ export class StrictGrantStore {
   async open(grant: Grant, accessDigest: string, accessExpiry: number) {
     const { id, clientId, userId, resource, currentRefreshId, idleExpiresAt } = grant;
     const [created] = await this.db.batch([
-      // The code replay cleanup can run after the provider's insert and before this batch.
+      // A concurrent code replay may commit its tombstone before this batch, or delete
+      // the provider's refresh row after issuance and before this batch.
       this.sql(`INSERT INTO strictOAuthGrant (id, clientId, userId, resource, currentRefreshId, idleExpiresAt)
         SELECT ?1, ?2, ?3, ?4, ?5, ?6
-        WHERE ?5 IS NULL OR EXISTS (
-          SELECT 1 FROM oauthRefreshToken WHERE id = ?5 AND authorizationCodeId = ?1
-            AND clientId = ?2 AND userId = ?3
-        )`, id, clientId, userId, resource, currentRefreshId, idleExpiresAt),
+        WHERE NOT EXISTS (SELECT 1 FROM strictOAuthReplay WHERE id = ?1)
+          AND (?5 IS NULL OR EXISTS (
+            SELECT 1 FROM oauthRefreshToken WHERE id = ?5 AND authorizationCodeId = ?1
+              AND clientId = ?2 AND userId = ?3
+          ))`, id, clientId, userId, resource, currentRefreshId, idleExpiresAt),
       this.receipt(accessDigest, id, accessExpiry, currentRefreshId),
     ]);
     return created.meta.changes === 1;
@@ -134,6 +136,21 @@ export class StrictGrantStore {
     JSON.stringify(token.scopes), json(token.resources), json(token.confirmation), json(token.requestedUserInfoClaims),
     token.createdAt.toISOString(), token.expiresAt.toISOString(), model === 'oauthRefreshToken' ? authTime : refreshId,
     grantId, refreshId);
+  }
+
+  recordCodeReplay(id: string) {
+    const now = epochSeconds();
+    const iso = new Date().toISOString();
+    return this.db.batch([
+      this.sql('INSERT OR IGNORE INTO strictOAuthReplay (id, at) VALUES (?, ?)', id, now),
+      this.sql('UPDATE strictOAuthGrant SET revokedAt = ? WHERE id = ? AND revokedAt IS NULL', now, id),
+      this.sql(`UPDATE oauthRefreshToken SET revoked = ? WHERE authorizationCodeId = ? AND revoked IS NULL
+        AND EXISTS (SELECT 1 FROM strictOAuthGrant g WHERE g.id = ? AND g.clientId = oauthRefreshToken.clientId
+          AND g.revokedAt IS NOT NULL)`, iso, id, id),
+      this.sql(`UPDATE oauthAccessToken SET revoked = ? WHERE authorizationCodeId = ? AND revoked IS NULL
+        AND EXISTS (SELECT 1 FROM strictOAuthGrant g WHERE g.id = ? AND g.clientId = oauthAccessToken.clientId
+          AND g.revokedAt IS NOT NULL)`, iso, id, id),
+    ]);
   }
 
   revoke(id: string, clientId: string) {

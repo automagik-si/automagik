@@ -261,9 +261,21 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
           if (headerToken && bodyToken) return;
           const token = headerToken ?? bodyToken;
           if (!token) return;
-          const digest = await getOAuthProviderApi(ctx, options(ctx)).hashToken(token, 'access_token');
+          const provider = getOAuthProviderApi(ctx, options(ctx));
+          const digest = await provider.hashToken(token, 'access_token');
           const grant = await store.access(digest, epochSeconds());
-          if (grant && grant.active !== 1) throw invalidToken();
+          if (grant) {
+            if (grant.active !== 1) throw invalidToken();
+            return;
+          }
+          if (token.includes('.')) {
+            let clientId: unknown;
+            try { clientId = decodeJwt(token).client_id; } catch { return; }
+            if (typeof clientId === 'string') {
+              const client = await provider.getClient(clientId);
+              if (client && strict(client)) throw invalidToken();
+            }
+          }
         }),
       }],
       after: [{
@@ -276,8 +288,8 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
             // In 1.7.21 only a missing/spent code reaches this error after client authentication.
             if (returned.statusCode !== 400 || returned.body?.error !== 'invalid_grant' ||
                 returned.body.error_description !== 'invalid code') return;
-            const grant = await store.grant(await provider.hashToken(ctx.body.code, 'authorization_code'));
-            if (grant) await store.revoke(grant.id, grant.clientId).catch(() => { throw unavailable(); });
+            const grantId = await provider.hashToken(ctx.body.code, 'authorization_code');
+            await store.recordCodeReplay(grantId).catch(() => { throw unavailable(); });
             return;
           }
           const tokens = returned as OAuthTokenResponse | undefined;

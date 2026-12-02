@@ -11,6 +11,10 @@ import { clientSeedSQL } from '../scripts/client-seed';
 import { SoftwareAuthenticator } from './authenticator';
 import { ADMISSION_HEADER, admissions, TEST_ISSUER, type Admissions } from './admission';
 
+export const RACE_HOLD_HEADER = 'x-test-race-hold';
+export const RACE_BARRIER_URL = 'https://race-barrier.invalid/hold';
+export type RaceHoldStage = 'after-consume' | 'before-open' | 'after-open';
+
 export const origin = 'https://id.automagik.si';
 export const issuer = origin + '/api/auth';
 export const cli = { client_id: 'brain-cli', redirect_uri: 'http://127.0.0.1:53001/callback' };
@@ -24,6 +28,7 @@ export function p1aWorker({ provisionCli = false } = {}) {
   let ticket: Admissions;
   let secret: string;
   let script: string;
+  let raceScript: string | undefined;
   let state: string;
   let runtimes: Miniflare[];
   let cookie: string;
@@ -41,6 +46,36 @@ export function p1aWorker({ provisionCli = false } = {}) {
       },
       outboundService: async request => {
         if (request.method === 'GET' && request.url === issuer + '/jwks') return runtime.dispatchFetch(request.url);
+        throw new Error('Unexpected outbound HTTP request');
+      },
+    });
+    runtimes.push(runtime);
+    return runtime;
+  }
+
+  async function raceIsolate(onHold: (stage: string) => Promise<void>) {
+    if (!raceScript) {
+      const bundle = await build({
+        entryPoints: ['test/p1a-race-worker.ts'], write: false, bundle: true, format: 'esm',
+        platform: 'browser', target: 'es2022', conditions: ['workerd', 'worker'], external: ['node:*', 'cloudflare:*'],
+      });
+      raceScript = bundle.outputFiles[0].text;
+    }
+    const runtime = new Miniflare({
+      modules: [{ type: 'ESModule', path: 'worker-p1a-race.mjs', contents: raceScript }],
+      compatibilityDate: '2025-11-18', compatibilityFlags: ['nodejs_compat'],
+      d1Databases: { DB: 'brain-p1a-local' }, d1Persist: state,
+      bindings: {
+        BETTER_AUTH_URL: origin, PASSKEY_RP_ID: 'automagik.si', BETTER_AUTH_SECRET: secret,
+        ADMISSION_KEYS: ticket.keys, ADMISSION_ISSUER: TEST_ISSUER,
+        WHATSAPP_RECEIVING_NUMBER: '+15550001002', OMNI_INBOUND_TOKEN: secret,
+      },
+      outboundService: async request => {
+        if (request.method === 'GET' && request.url === issuer + '/jwks') return runtime.dispatchFetch(request.url);
+        if (request.url.startsWith(RACE_BARRIER_URL)) {
+          await onHold(new URL(request.url).searchParams.get('stage') ?? '');
+          return new Response('ok');
+        }
         throw new Error('Unexpected outbound HTTP request');
       },
     });
@@ -144,7 +179,7 @@ export function p1aWorker({ provisionCli = false } = {}) {
     await (await db()).prepare('UPDATE oauthClient SET disabled = 0 WHERE clientId = ?').bind(cli.client_id).run();
   }
   const jwks = async () => createLocalJWKSet(await jsonOK(await request('/api/auth/jwks')));
-  return { request, redirect, signup, authorize, code, exchange, jwks, isolate,
+  return { request, redirect, signup, authorize, code, exchange, jwks, isolate, raceIsolate,
     db, enableCli, inboundSecret: () => secret, mintTicket: () => ticket.mint() };
 }
 

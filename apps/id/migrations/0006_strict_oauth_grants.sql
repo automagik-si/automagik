@@ -19,3 +19,10 @@ CREATE TABLE strictOAuthAccess (
 );
 CREATE INDEX strictOAuthAccess_grant ON strictOAuthAccess (grantId);
 CREATE INDEX strictOAuthAccess_expiry ON strictOAuthAccess (expiresAt);
+
+-- Tombstones serialize concurrent authorization-code replays against strict grant creation.
+CREATE TABLE strictOAuthReplay (
+  id TEXT PRIMARY KEY NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX strictOAuthReplay_at ON strictOAuthReplay (at);
