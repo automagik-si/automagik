@@ -14703,6 +14703,150 @@ function installOfficialInstall(load = () => require("@automagik/bots-dsh/client
   };
 }
 
+// src/client/cloud-renew.js
+var RENEW_AHEAD_S = 90;
+var RETRY_S = [5, 10, 20, 30];
+var WAKE_GAP_MS = 1e4;
+function nextDelay(expiresIn) {
+  return expiresIn > 2 * RENEW_AHEAD_S ? expiresIn - RENEW_AHEAD_S : Math.max(5, Math.floor(expiresIn / 2));
+}
+function browserEnv() {
+  return {
+    fetch: globalThis.fetch?.bind(globalThis),
+    now: () => globalThis.Date.now(),
+    setTimer: (fn2, ms2) => globalThis.setTimeout(fn2, ms2),
+    clearTimer: (id) => globalThis.clearTimeout(id),
+    location: globalThis.location,
+    document: globalThis.document,
+    window: globalThis.window,
+    locks: globalThis.navigator?.locks
+  };
+}
+var NotCloud = class extends Error {
+};
+function startCloudRenewal(env = browserEnv()) {
+  if (env.location?.protocol !== "https:" || !env.fetch) return () => {
+  };
+  const { document: document2, window: window2 } = env;
+  const wakeEvents = ["focus", "online", "pageshow"];
+  let stopped = false;
+  let running;
+  let timer;
+  let dueAt = null;
+  let lastWake = -Infinity;
+  let retries = 0;
+  async function read() {
+    const response = await env.fetch("/_gate/sessions", {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { accept: "application/json" }
+    });
+    if (stopped) return;
+    if (response.status === 401 || response.status === 403) return null;
+    const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+    if (!response.ok || type !== "application/json") throw new NotCloud();
+    const body = await response.json().catch(() => {
+      throw new NotCloud();
+    });
+    if (stopped) return;
+    const cloud = body?.cloud;
+    if (typeof cloud?.workspace !== "string" || !Number.isSafeInteger(cloud.expires_in)) throw new NotCloud();
+    return cloud;
+  }
+  function locked(fn2) {
+    return env.locks ? env.locks.request("automagik.cloud-renew", fn2) : fn2();
+  }
+  function clearTimer() {
+    if (timer !== void 0) env.clearTimer(timer);
+    timer = void 0;
+  }
+  function stop() {
+    stopped = true;
+    clearTimer();
+    dueAt = null;
+    document2?.removeEventListener("visibilitychange", visible);
+    for (const event of wakeEvents) window2?.removeEventListener(event, wake);
+  }
+  function schedule(ms2) {
+    dueAt = env.now() + ms2;
+    timer = env.setTimer(() => step(false), ms2);
+  }
+  function retry() {
+    schedule(RETRY_S[Math.min(retries, RETRY_S.length - 1)] * 1e3);
+    retries++;
+  }
+  function step(first) {
+    if (stopped || running) return;
+    clearTimer();
+    dueAt = null;
+    running = Promise.resolve().then(() => locked(async () => {
+      if (stopped) return;
+      let session;
+      try {
+        session = await read();
+        if (stopped) return;
+      } catch (error) {
+        if (stopped) return;
+        if (first && error instanceof NotCloud) {
+          stop();
+          return;
+        }
+        throw error;
+      }
+      if (!session || session.expires_in <= 0) {
+        stop();
+        return;
+      }
+      if (session.expires_in > RENEW_AHEAD_S) {
+        schedule(nextDelay(session.expires_in) * 1e3);
+        return;
+      }
+      const response = await env.fetch("/_gate/cloud/renew", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: 2, renew: true, workspace: session.workspace })
+      });
+      if (stopped) return;
+      if (response.status === 429 || response.status >= 500) {
+        retry();
+        return;
+      }
+      if (response.status === 200) retries = 0;
+      const current = await read();
+      if (stopped) return;
+      if (current && (response.status === 200 || current.expires_in > RENEW_AHEAD_S)) {
+        schedule(nextDelay(current.expires_in) * 1e3);
+      } else stop();
+    })).catch(() => {
+      if (!stopped) retry();
+    }).finally(() => {
+      running = void 0;
+    });
+    return running;
+  }
+  function wake() {
+    const now = env.now();
+    if (stopped || now - lastWake < WAKE_GAP_MS) return;
+    lastWake = now;
+    if (dueAt === null || running) return;
+    if (now >= dueAt) {
+      step(false);
+      return;
+    }
+    clearTimer();
+    timer = env.setTimer(() => step(false), dueAt - now);
+  }
+  function visible() {
+    if (document2.visibilityState === "visible") wake();
+  }
+  document2?.addEventListener("visibilitychange", visible);
+  for (const event of wakeEvents) window2?.addEventListener(event, wake);
+  step(true);
+  return stop;
+}
+
 // src/client/index.js
 var STEPS = [
   { id: "omni-companion", order: -300, component: CompanionStep },
@@ -14729,6 +14873,7 @@ function apply(ctx) {
   ctx.effect(() => installAcpSection(ctx), "omni-ai: Claude Code and Codex in Settings");
   ctx.effect(() => installPowerSettings(), "omni-ai: power in each Bot's settings");
   ctx.effect(() => installOfficialInstall(), "omni-ai: Omni and Genie install on the Apps page");
+  ctx.effect(() => startCloudRenewal(), "omni-ai: Cloud session renewal (contracts v2)");
 }
 /*! Bundled license information:
 
