@@ -630,7 +630,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // The panel-scoped Check refreshes its own rows. Hand it the result before a team pull can delay delivery.
     saveSkill: (skill, signal) => signal ? saveSkill(skill, signal) : after(saveSkill(skill)),
     resumeSkillSaves,
-    deleteSkill: name => after(call('skill-library-delete', { name })),
+    deleteSkill: name => {
+      const acknowledgement = call('skill-library-delete', { name })
+      void after(acknowledgement).catch(() => {})
+      return acknowledgement
+    },
     setBotSkill: (id, name, attached, mode) => after(call(attached ? 'bot-skill-add' : 'bot-skill-remove', { id, name, mode })),
     setBotSkillMode: (id, name, mode) => after(call('bot-skill-mode', { id, name, mode })),
     saveCapability: capability => after(call('capability-save', capability)),

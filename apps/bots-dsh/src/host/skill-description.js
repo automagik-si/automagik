@@ -137,8 +137,9 @@ async function askAside(rt, bound, frame, check) {
 export async function writeSkillDescription(rt, { name, bytes }, { check }) {
   const route = await chooseReviewer(rt)
   check()
+  const source = withDescription(bytes, undefined)
   let frame
-  try { frame = descriptionFrame(name, withDescription(bytes, undefined), SKILL_DESCRIPTION_INSTRUCTIONS) }
+  try { frame = descriptionFrame(name, source, SKILL_DESCRIPTION_INSTRUCTIONS) }
   catch { return { why: 'coverage' } }
 
   const result = route ? await askNative(rt, await frameOptions(rt, route), frame, check) : { why: 'no-model' }
@@ -150,13 +151,16 @@ export async function writeSkillDescription(rt, { name, bytes }, { check }) {
   check()
   if (!bound) return result
   if (bound.unsupported) return { why: 'lead-unsupported' }
+  let fallbackFrame
+  try { fallbackFrame = descriptionFrame(name, source, SKILL_DESCRIPTION_INSTRUCTIONS) }
+  catch { return { why: 'coverage', via: 'fallback' } }
   const live = () => { check(); checkLead(rt, bound) }
-  const fallback = bound.connectedBy === 'acp' ? await askAside(rt, bound, frame, live)
-    : await askNative(rt, await frameOptions(rt, bound), frame, live)
+  const fallback = bound.connectedBy === 'acp' ? await askAside(rt, bound, fallbackFrame, live)
+    : await askNative(rt, await frameOptions(rt, bound), fallbackFrame, live)
   check()
   try { checkLead(rt, bound) } catch (error) {
     if (error?.code !== 'bot/reviewer-changed') throw error
     return { why: 'reviewer-changed', via: 'fallback' }
   }
-  return Object.hasOwn(fallback, 'text') ? descriptionReply(fallback.text, frame.token) : { ...fallback, via: 'fallback' }
+  return Object.hasOwn(fallback, 'text') ? descriptionReply(fallback.text, fallbackFrame.token) : { ...fallback, via: 'fallback' }
 }

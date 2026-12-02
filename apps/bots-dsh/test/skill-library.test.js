@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +9,7 @@ import { rootMember, zip } from './fixtures/skill-archives.js'
 import { assembledReview, CLEAN_REVIEW, FIXTURE_DESCRIPTION, isDescriptionRequest, stubSkillReviewer } from './fixtures/skill-review-model.js'
 import { install } from '../src/host/skill-library.js'
 import { DESCRIPTION_FAILED, DESCRIPTION_REFUSED, PENDING_DESCRIPTION, withDescription } from '../src/host/skill-description.js'
-import { textSkillMd } from '../src/host/skill-library-rules.js'
+import { skillHash, textSkillMd } from '../src/host/skill-library-rules.js'
 import { credentialShapes } from '../src/host/redact.js'
 
 function fixture(t) {
@@ -171,11 +172,11 @@ const finding = (severity, area = 'other') =>
   ({ area, file: 'references/guide.md', line: 1, severity, reason: 'Synthetic classification for a fixture.' })
 const answer = (...findings) => JSON.stringify({ findings, overflow: false })
 
-function reviewer(f, respond = () => CLEAN_REVIEW) {
+function reviewer(f, respond = () => CLEAN_REVIEW, describe = () => FIXTURE_DESCRIPTION) {
   const calls = []
   f.rt.assembleLlm = async request => {
     assert.equal(request.tools.length, 0)
-    if (isDescriptionRequest(request)) return assembledReview(FIXTURE_DESCRIPTION)
+    if (isDescriptionRequest(request)) return assembledReview(await describe(request))
     const frame = request.messages[0].content[0].text
     calls.push(frame)
     const path = / chunk .* path=([^\n]+)\n/.exec(frame)?.[1]
@@ -192,7 +193,6 @@ test('#2078 archives refuse before review and clean preview commits with only it
   await assert.rejects(save({ preview: true, source: 'folder', path: join(f.home, 'absent') }, admin), /Only the owner/)
   await assert.rejects(save(archiveInput([rootMember, { path: '../outside' }]), admin), /Unsafe skill path/)
   await assert.rejects(save(archiveInput([treeMd('help')]), admin), /reserved.*\/help/)
-  await assert.rejects(save(archiveInput([treeMd('long-notes', 'Fixture.', 'a'.repeat(201))]), admin), /up to 200/)
   assert.equal(existsSync(f.path), false)
   await assert.rejects(save({ token: 'unissued', name: 'notes' }, admin), /preview expired/)
   assert.equal(calls.length, 0)
@@ -214,6 +214,11 @@ test('#2078 archives refuse before review and clean preview commits with only it
   const projected = await f.call('skill-library-get', { name: 'notes' }, admin)
   assert.equal(projected.files, undefined)
   assert.deepEqual(projected.references, ['references/empty.md'])
+  // Preview reviews the content with the placeholder and Save replaces the imported line.
+  const oversizedLine = await save(archiveInput([treeMd('long-notes', 'Fixture.', 'a'.repeat(201))]), admin)
+  assert.match(oversizedLine.token, /^[a-f0-9]{32}$/)
+  assert.deepEqual(await save({ token: oversizedLine.token }, admin), { saved: true })
+  assert.equal((await f.call('skill-library-get', { name: 'long-notes' }, admin)).description, FIXTURE_DESCRIPTION)
 })
 
 test('#2078 folder preview reviews the full tree and persists only admitted text', { skip: process.platform !== 'linux' }, async t => {
@@ -420,6 +425,80 @@ test('#2078 tree injection is a hard block and failed review remains retryable',
   assert.equal(resumed.needsConfirm, undefined)
 })
 
+test('identical archive replacement keeps locally reviewed bytes and regenerates a foreign description', async t => {
+  const f = fixture(t)
+  const content = 'Write a short note.'
+  const initial = `---\nname: notes\ndescription: Upstream description.\nlicense: MIT\n---\n${content}\n`
+  const guide = { path: 'references/guide.md', data: 'Checked reference.' }
+  const archive = archiveInput([{ path: 'SKILL.md', data: initial }, guide])
+  const replacement = { ...archive, edit: true, name: 'notes' }
+  const save = input => f.call('skill-library-save', input)
+  const preview = await save(archive)
+  assert.deepEqual(await save({ token: preview.token }), { saved: true })
+  await f.call('bot-skill-add', { id: 'a', name: 'notes', mode: 'automatic' })
+  const prior = JSON.parse(readFileSync(f.path)).skills.notes
+  assert.equal(prior.frontmatter, `---\nname: notes\ndescription: "${FIXTURE_DESCRIPTION}"\nlicense: MIT\n---\n${content}\n`)
+
+  let descriptions = 0
+  const calls = reviewer(f, undefined, () => { descriptions++; return DESCRIPTION_REFUSED })
+  const unchanged = await save(replacement)
+  assert.ok(unchanged.token)
+  assert.deepEqual(unchanged.review, prior.review)
+  assert.deepEqual(await save({ token: unchanged.token }), { saved: true })
+  const retained = JSON.parse(readFileSync(f.path)).skills.notes
+  assert.equal(retained.frontmatter, prior.frontmatter)
+  assert.equal(retained.hash, prior.hash)
+  assert.equal(retained.reviewSeal, prior.reviewSeal)
+  assert.equal(calls.length, 0)
+  assert.equal(descriptions, 0)
+
+  const local = fixture(t)
+  mkdirSync(join(local.home, 'skill-library'), { mode: 0o700 })
+  writeFileSync(local.path, readFileSync(f.path), { mode: 0o600 })
+  assert.match((await local.call('skill-library-get', { name: 'notes' })).held, /has not reviewed/)
+  assert.deepEqual(local.rt.skillLibrary.active('a'), [])
+  const line = 'Prepares local notes for review.'
+  const localCalls = reviewer(local, undefined, () => { descriptions++; return line })
+  const replace = await local.call('skill-library-save', replacement)
+  assert.ok(localCalls.some(frame => frame.includes(guide.data)))
+  assert.equal(descriptions, 0)
+  assert.deepEqual(await local.call('skill-library-save', { token: replace.token }), { saved: true })
+  assert.equal(descriptions, 1)
+  const [active] = local.rt.skillLibrary.active('a')
+  assert.equal(active.mode, 'automatic')
+  assert.equal(active.description, line)
+})
+
+test('an upgrade honors original upload and archive injection blocks even with no saved skill', async t => {
+  const f = fixture(t)
+  const md = treeMd('notes')
+  const guide = { path: 'references/guide.md', data: 'Previously classified reference.' }
+  const bytes = [{ path: md.path, bytes: md.data }]
+  const archiveHash = skillHash([...bytes, { path: guide.path, bytes: Buffer.from(guide.data) }])
+  const fileHash = skillHash(bytes)
+  const key = randomBytes(32)
+  const data = { version: 1, skills: {}, active: {}, reviewBlocks: {} }
+  for (const [hash, file] of [[archiveHash, guide.path], [fileHash, md.path]]) {
+    const findings = [{ ...finding('low', 'prompt-injection'), file }]
+    const digest = createHash('sha256').update(JSON.stringify(findings)).digest('hex')
+    const seal = createHmac('sha256', key).update(JSON.stringify(['injection-v1', hash, digest])).digest('hex')
+    data.reviewBlocks[hash] = { findings, seal }
+  }
+  mkdirSync(join(f.home, 'skill-library'), { mode: 0o700 })
+  writeFileSync(join(f.home, 'skill-review.key'), key, { mode: 0o600 })
+  writeFileSync(f.path, JSON.stringify(data), { mode: 0o600 })
+  const calls = reviewer(f)
+  const archive = await f.call('skill-library-save', archiveInput([md, guide]))
+  assert.equal(archive.refused, true)
+  assert.equal(archive.token, undefined)
+  assert.ok(archive.findings.some(row => row.file === guide.path && row.injection))
+  const file = await f.save({ source: 'file', fileName: 'notes.md', fileBytes: md.data.toString('base64') })
+  assert.equal(file.refused, true)
+  assert.ok(file.findings.some(row => row.file === md.path && row.injection))
+  assert.equal(calls.length, 0)
+  assert.deepEqual(JSON.parse(readFileSync(f.path)), data)
+})
+
 test('#2078 correction replace retains identical model-finding occurrences and their confirmation', async t => {
   const f = fixture(t)
   const row = finding('low')
@@ -472,14 +551,22 @@ test('#2078 correction H3 a locally blocked stored tree cannot deliver, Add or r
   assert.equal(accepted.accepted, accepted.hash)
   assert.equal(accepted.review.reviewedHash, hash)
   assert.ok(accepted.acceptedReview)
-  // Submit the stored bytes to a fresh local review while the accepted record is still assigned.
+  // A held replacement needs review even when its bytes match the prior revision.
   forgetReview(f, hash)
+  const heldRevision = JSON.parse(readFileSync(f.path))
+  delete heldRevision.skills.notes.reviewSeal
+  writeFileSync(f.path, JSON.stringify(heldRevision))
   row = finding('low', 'prompt-injection')
   const blocked = await save({ ...input, edit: true, name: 'notes' })
   assert.equal(blocked.refused, true)
   assert.equal(blocked.review.hash, hash)
   assert.deepEqual(blocked.review.findings, [row])
-  assert.ok(JSON.parse(readFileSync(f.path)).reviewBlocks[hash].seal)
+  const recorded = JSON.parse(readFileSync(f.path))
+  assert.ok(recorded.reviewBlocks[hash].seal)
+  assert.ok(recorded.reviewBlocks[accepted.hash].seal)
+  recorded.skills.notes = accepted
+  delete recorded.reviewBlocks[accepted.hash]
+  writeFileSync(f.path, JSON.stringify(recorded))
   install(f.rt)
 
   const held = await f.call('skill-library-get', { name: 'notes' })
@@ -647,8 +734,7 @@ function linkFixture(t) {
     fn(value)
     writeFileSync(f.path, JSON.stringify(value))
   }
-  const block = async (hash, area = 'prompt-injection') => {
-    const { createHash, createHmac } = await import('node:crypto')
+  const block = (hash, area = 'prompt-injection') => {
     const findings = [{ file: 'SKILL.md', line: 1, severity: 'low', area, reason: 'Synthetic durable finding.' }]
     const digest = createHash('sha256').update(JSON.stringify(findings)).digest('hex')
     const seal = createHmac('sha256', readFileSync(join(f.home, 'skill-review.key')))
@@ -664,6 +750,29 @@ function linkFixture(t) {
 
 const linkFinding = (area = 'other') => JSON.stringify({
   findings: [{ file: 'SKILL.md', line: 1, severity: 'low', area, reason: 'Synthetic reviewer finding.' }], overflow: false,
+})
+
+test('link Check and Apply honor an injection block on the original upstream bytes', async t => {
+  const f = linkFixture(t)
+  await f.seed()
+  const originalHash = body => skillHash([{ path: 'SKILL.md',
+    bytes: Buffer.from(`---\nname: ${f.name}\ndescription: Write a short note.\n---\n${body}\n`) }])
+  const previous = f.data().skills[f.name]
+  f.block(originalHash('LINK-BODY-1'))
+  const unchanged = await f.run(f.check)
+  assert.equal(unchanged.refused, true)
+  assert.equal(unchanged.token, undefined)
+  assert.deepEqual(f.counts(), [2, 1])
+  f.upstream('LINK-BODY-2')
+  const changed = await f.run(f.check)
+  assert.ok(changed.token)
+  f.block(originalHash('LINK-BODY-2'))
+  const apply = await f.run(f.applyUpdate(changed.token))
+  assert.equal(apply.refused, true)
+  assert.match(apply.message, /prompt injection was found/)
+  assert.deepEqual(f.counts(), [3, 2])
+  assert.equal(f.descriptions(), 1)
+  assert.deepEqual(f.data().skills[f.name], previous)
 })
 
 test('#2079 link Check and Apply bind the source, complete diff and latest receipt', async t => {

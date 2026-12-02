@@ -152,13 +152,15 @@ test('Save waits for warning confirmation and caches the stored review for re-ac
 
   delete record.acceptanceSeal
   writeFileSync(join(f.root, 'library.json'), JSON.stringify(data))
-  f.rt.skillReviewModel = () => { assert.fail('The stored review should be cached') }
+  let selections = 0
+  f.rt.skillReviewModel = () => { selections++ }
   const stored = { name, edit: true, reviewHash: record.hash }
   const held = await f.save(stored)
   assert.match(held.needsConfirm, /^[a-f0-9]{64}$/)
   assert.deepEqual(await f.save({ ...stored, confirm: held.needsConfirm }), { saved: true })
   assert.equal((await f.get()).held, undefined)
   assert.equal(f.requests.length, 1)
+  assert.equal(selections, 0, 're-confirming a stored review never selects a model')
 })
 
 test('Save replaces file frontmatter and preserves its license', async t => {
@@ -169,6 +171,10 @@ test('Save replaces file frontmatter and preserves its license', async t => {
   assert.doesNotMatch(f.requests[0].messages[0].content[0].text, /Old line\.|^description:/m)
   assert.equal(f.audit().reason, 'review-done')
   assert.equal(f.requests.length, 1)
+  const updated = 'Explain the updated class timetable.'
+  assert.deepEqual(await f.save({ name, edit: true, source: 'file', fileName: 'notes.md', content: updated }), { saved: true })
+  assert.equal(f.data().skills[name].frontmatter, `---\nname: ${name}\ndescription: "${line}"\nlicense: MIT\n---\n\n${updated}\n`)
+  assert.equal(f.requests.length, 2)
 })
 
 test('frontmatter rewriting keeps the BOM and full body and leaves invalid frontmatter intact', () => {
@@ -181,17 +187,23 @@ test('frontmatter rewriting keeps the BOM and full body and leaves invalid front
   }
 })
 
-test('identical content retains generated and legacy descriptions until the content changes', async t => {
-  const f = fixture(t)
-  const legacy = { name, content, description: 'Typed legacy description.', source: { kind: 'text' } }
-  legacy.hash = hash(legacy.description)
-  legacy.review = { status: 'done', hash: legacy.hash, findings: [] }
+function seedLegacy(f, description, findings) {
+  const legacy = { name, content, description, source: { kind: 'text' }, hash: hash(description) }
+  legacy.review = { status: 'done', hash: legacy.hash, findings }
   const key = randomBytes(32)
   const digest = createHash('sha256').update(JSON.stringify(legacy.review)).digest('hex')
   legacy.reviewSeal = createHmac('sha256', key).update(JSON.stringify(['review-v3', digest])).digest('hex')
   mkdirSync(f.root, { mode: 0o700 })
   writeFileSync(join(f.rt.home, 'skill-review.key'), key, { mode: 0o600 })
-  writeFileSync(join(f.root, 'library.json'), JSON.stringify({ version: 1, skills: { [name]: legacy }, active: {} }), { mode: 0o600 })
+  const data = { version: 1, skills: { [name]: legacy }, active: {},
+    reviews: { [legacy.hash]: { review: legacy.review, seal: legacy.reviewSeal } } }
+  writeFileSync(join(f.root, 'library.json'), JSON.stringify(data), { mode: 0o600 })
+  return legacy
+}
+
+test('identical content retains generated and legacy descriptions until the content changes', async t => {
+  const f = fixture(t)
+  const legacy = seedLegacy(f, 'Typed legacy description.', [])
   assert.equal((await f.get()).held, undefined)
   const edit = { ...form, edit: true }
   assert.deepEqual(await f.save(edit), { saved: true })
@@ -202,6 +214,46 @@ test('identical content retains generated and legacy descriptions until the cont
   assert.equal(f.data().skills[name].description, line)
   assert.equal(f.audit().reason, 'review-done')
   assert.equal(f.requests.length, 1)
+})
+
+test('unchanged Edit retains a locally accepted legacy description and its warnings', async t => {
+  const f = fixture(t)
+  const finding = { file: 'SKILL.md', line: 3, area: 'other', severity: 'low', reason: 'Legacy description finding.' }
+  const legacy = seedLegacy(f, 'Runs sudo updates on the host.', [finding])
+  const edit = { ...form, edit: true }
+  const pending = await f.save(edit)
+  assert.match(pending.needsConfirm, /^[a-f0-9]{64}$/)
+  assert.ok(pending.findings.some(row => row.rule === 'sudo'))
+  assert.ok(pending.findings.some(row => row.reason === finding.reason))
+  assert.deepEqual(f.data().skills[name], legacy)
+  assert.deepEqual(await f.save({ ...edit, confirm: pending.needsConfirm }), { saved: true })
+  const accepted = f.data().skills[name]
+  assert.deepEqual(accepted.review, legacy.review)
+  assert.ok(accepted.acceptanceSeal)
+  assert.equal((await f.get()).held, undefined)
+  assert.deepEqual(await f.save(edit), { saved: true })
+  const unchanged = f.data().skills[name]
+  for (const key of ['hash', 'description', 'accepted', 'acceptedReview', 'acceptanceSeal', 'review', 'reviewSeal']) {
+    assert.deepEqual(unchanged[key], accepted[key], key)
+  }
+  assert.deepEqual(f.order, [])
+})
+
+test('ordinary unchanged Edit replaces the description of a foreign signed record', async t => {
+  const foreign = fixture(t)
+  const legacy = seedLegacy(foreign, 'The foreign author description.', [])
+  const local = fixture(t)
+  const localKey = randomBytes(32)
+  mkdirSync(local.root, { mode: 0o700 })
+  writeFileSync(join(local.rt.home, 'skill-review.key'), localKey, { mode: 0o600 })
+  writeFileSync(join(local.root, 'library.json'), JSON.stringify(foreign.data()), { mode: 0o600 })
+  assert.match((await local.get()).held, /has not reviewed/)
+  assert.deepEqual(await local.save({ ...form, edit: true }), { saved: true })
+  assert.deepEqual(local.order, [REVIEW_PROMPT, SKILL_DESCRIPTION_INSTRUCTIONS])
+  const saved = local.data().skills[name]
+  assert.notEqual(saved.hash, legacy.hash)
+  assert.equal(saved.description, line)
+  assert.equal((await local.get()).held, undefined)
 })
 
 test('Save refuses when the background model disappears after review and there is no lead', async t => {

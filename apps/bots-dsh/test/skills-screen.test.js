@@ -373,7 +373,7 @@ test('owner Edit reconfirms a held checker warning from the saved file', { timeo
   }
   const toolResult = (sent, id) => sent.at(-1).find(row => row.role === 'tool' && row.toolCallId === id)
   const modelText = rows => JSON.stringify(rows)
-  const catalog = rows => modelText(rows.filter(row => row.role === 'system'))
+  const catalog = rows => modelText(rows.filter(row => row.role === 'system' || row.source?.kind === 'skill-catalog'))
   const heldList = await call('skill-library', {})
   const heldView = heldList.skills.find(skill => skill.name === name)
   assert.equal(heldView.reviewHash, stored.hash)
@@ -956,13 +956,21 @@ test('a deleted skill drops immediately and an older library response cannot bri
   const original = { skills: [alpha, beta], active: { a: [beta] } }
   const older = Promise.withResolvers()
   const latest = Promise.withResolvers()
+  const acknowledgement = Promise.withResolvers()
+  const state = Promise.withResolvers()
   let reads = 0
+  let pulls = 0
   const deleted = []
+  const call = async (action, input) => {
+    if (action === 'skill-library') return [Promise.resolve(original), older.promise, latest.promise][reads++]
+    if (action === 'state') { pulls++; return state.promise }
+    assert.equal(action, 'skill-library-delete')
+    deleted.push(input.name)
+    return acknowledgement.promise
+  }
+  const actions = f.teamActions({ call, after: promise => promise.then(async value => { await call('state'); return value }) })
   const owner = f.mount(f.SkillsScreen, {
-    actions: {
-      skillLibrary: () => [Promise.resolve(original), older.promise, latest.promise][reads++],
-      deleteSkill: async name => deleted.push(name),
-    },
+    actions,
     rosterSource: { subscribe() {}, getSnapshot: () => ({}) },
   })()
   const screen = f.mount(owner.type, owner.props)
@@ -977,7 +985,13 @@ test('a deleted skill drops immediately and an older library response cannot bri
   match(screen(), 'Click again to delete.').props.onClick()
   await flush()
   assert.deepEqual(deleted, ['beta'])
+  assert.deepEqual(rows(), ['alpha', 'beta'])
+  assert.equal(pulls, 0)
+  acknowledgement.resolve({ saved: true })
+  await flush()
+  assert.equal(pulls, 1)
   assert.deepEqual(rows(), ['alpha'])
+  assert.equal(match(screen(), 'New skill').props.disabled, false)
   older.resolve(original)
   await refreshing
   assert.deepEqual(rows(), ['alpha'])
@@ -985,4 +999,74 @@ test('a deleted skill drops immediately and an older library response cannot bri
   await flush()
   assert.equal(reads, 3)
   assert.deepEqual(rows(), ['alpha'])
+  state.resolve({})
+})
+
+test('a pending Save disables Cancel and closes only the form that submitted it', async t => {
+  const f = fixture(t)
+  const response = Promise.withResolvers()
+  const owner = f.mount(f.SkillsScreen, {
+    actions: { skillLibrary: async () => group(), saveSkill: () => response.promise },
+    rosterSource: { subscribe() {}, getSnapshot: () => ({}) },
+  })()
+  const screen = f.mount(owner.type, owner.props)
+  const form = () => walk(screen(), node => node.type?.name === 'SkillForm')[0]
+  match(screen(), 'New skill').props.onClick()
+  const first = form()
+  const render = f.mount(first.type, first.props)
+  assert.equal(match(render(), 'Cancel').props.disabled, false)
+  const saving = render().props.onSubmit({ preventDefault() {} })
+  assert.equal(match(render(), 'Cancel').props.disabled, true)
+  match(screen(), 'New skill').props.onClick()
+  const next = form()
+  assert.notEqual(next.props.key, first.props.key)
+  response.resolve({ saved: true })
+  await saving
+  assert.equal(form().props.key, next.props.key)
+  form().props.onClose()
+  assert.equal(form(), undefined)
+})
+
+test('Edit then Save leaves an uploaded file and its local review intact', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'skill-file-edit-'))
+  const rt = { home, ctx: {}, readOnly: () => undefined, teamGeneration: () => 1, sameTeam: value => value === 1 }
+  stubSkillReviewer(rt)
+  const assemble = rt.assembleLlm
+  let descriptions = 0
+  rt.assembleLlm = (request, options) => {
+    if (isDescriptionRequest(request)) descriptions++
+    return assemble(request, options)
+  }
+  installLibrary(rt)
+  t.after(async () => { await rt.skillLibrary.settled(); rmSync(home, { recursive: true, force: true }) })
+  const call = (endpoint, input) => rt.skillLibrary.endpoint(endpoint, input, { role: 'owner' })
+  const name = 'notes', fileName = 'notes.md'
+  const bytes = Buffer.from('---\nname: notes\nlicense: MIT\ndescription: Old line.\n---\nWrite short notes.\n')
+  assert.deepEqual(await call('skill-library-save', { name, source: 'file', fileName, fileBytes: bytes.toString('base64') }), { saved: true })
+  const read = () => JSON.parse(readFileSync(join(home, 'skill-library', 'library.json'))).skills[name]
+  const original = read()
+  assert.equal(original.frontmatter, `---\nname: notes\ndescription: "${FIXTURE_DESCRIPTION}"\nlicense: MIT\n---\nWrite short notes.\n`)
+  const f = fixture(t)
+  const saves = []
+  const owner = f.mount(f.SkillsScreen, {
+    actions: { skillLibrary: () => call('skill-library'), getSkill: name => call('skill-library-get', { name }),
+      saveSkill: async input => { saves.push(input); return call('skill-library-save', input) } },
+    rosterSource: { subscribe() {}, getSnapshot: () => ({}) },
+  })()
+  const screen = f.mount(owner.type, owner.props)
+  screen()
+  await flush()
+  match(screen(), 'Edit').props.onClick()
+  await flush()
+  const form = () => walk(screen(), node => node.type?.name === 'SkillForm')[0]
+  const edit = form()
+  const render = f.mount(edit.type, edit.props)
+  assert.ok(match(render(), 'Save changes'))
+  await render().props.onSubmit({ preventDefault() {} })
+  assert.equal(form(), undefined)
+  assert.equal(saves.length, 1)
+  assert.equal(saves[0].fileBytes, undefined)
+  assert.equal(descriptions, 1)
+  const saved = read()
+  for (const key of ['frontmatter', 'source', 'hash', 'review', 'reviewSeal']) assert.deepEqual(saved[key], original[key], key)
 })

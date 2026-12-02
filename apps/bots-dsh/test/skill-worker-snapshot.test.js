@@ -148,10 +148,16 @@ test('#2084 case 3 startup excludes changed, unreviewed and model-blocked record
   data.skills.changed.content = 'Changed without updating its hash.'
   delete data.skills.unreviewed.review
   delete data.skills.unreviewed.reviewSeal
-  const hash = data.skills.blocked.hash
+  const { hash, reviewSeal } = data.skills.blocked
   delete data.reviews[data.skills.blocked.review.reviewedHash]
+  delete data.skills.blocked.reviewSeal
   write(f.library, data)
-  f.rt.assembleLlm = async () => assembledReview(blocked)
+  f.rt.assembleLlm = async () => {
+    const current = read(f.library)
+    current.skills.blocked.reviewSeal = reviewSeal
+    write(f.library, current)
+    return assembledReview(blocked)
+  }
   assert.equal((await f.save({ ...notes, name: 'blocked', edit: true })).refused, true)
   const checked = read(f.library)
   assert.equal(checked.reviewBlocks[hash].findings[0].area, 'prompt-injection')
@@ -333,10 +339,18 @@ for (const kind of ['directory sync', 'temp cleanup']) {
     write(f.library, data)
     assert.equal(f.rt.skillLibrary.active('a')[0].hash, hash, 'per-record review remains valid')
     await settle(f.rt)
+    delete data.skills.memo.reviewSeal
+    write(f.library, data)
     let calls = 0
     let failed = false
     f.rt.assembleLlm = async () => {
       calls++
+      const current = read(f.library)
+      current.skills.memo.reviewSeal = reviewSeal
+      write(f.library, current)
+      assert.equal(f.rt.skillLibrary.active('a')[0].hash, hash)
+      await settle(f.rt)
+      available(f)
       return assembledReview(blocked)
     }
     const error = makeError('synthetic ' + kind + ' failure', 'EIO')

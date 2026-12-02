@@ -10,7 +10,7 @@ import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { asideWorld } from '../../acp-dsh/test/fixtures/aside-world.mjs'
 import { apply } from '../index.js'
 import { checkSkill } from '../src/host/skill-check.js'
-import { DESCRIPTION_FAILED, PENDING_DESCRIPTION, SKILL_DESCRIPTION_INSTRUCTIONS } from '../src/host/skill-description.js'
+import { DESCRIPTION_FAILED, PENDING_DESCRIPTION } from '../src/host/skill-description.js'
 import { install as installLibrary } from '../src/host/skill-library.js'
 import { skillHash, textSkillMd } from '../src/host/skill-library-rules.js'
 import { REVIEW_PROMPT, reviewFrames } from '../src/host/skill-review.js'
@@ -91,6 +91,8 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
   const bg = []
   const leads = []
   const descriptions = []
+  const descriptionFrames = []
+  const asideReviewFrames = new Set()
   const chatPrompts = []
   class FakeModel extends LlmAdapter {
     async listModels(providerId) {
@@ -103,6 +105,7 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
       const { provider: providerId, model, system, messages, tools, purpose, sessionId: requestSession } = request
       if (isDescriptionRequest(request)) {
         descriptions.push({ provider: providerId, model, tools, purpose, sessionId: requestSession })
+        descriptionFrames.push(messages[0].content[0].text)
         if (providerId === background.provider && backgroundDescriptionFailure) yield { type: 'finish', reason: quota }
         else yield* [delta(descriptionAnswer(providerId)), stop]
         return
@@ -130,7 +133,10 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
     const service = wrapService ? wrapService(world) : world.service
     root.provide('acpAgents', { ...service, async answerReview(request) {
       const fields = request.readPrompt()
-      if (!isDescriptionRequest(fields)) return service.answerReview(request)
+      if (!isDescriptionRequest(fields)) {
+        asideReviewFrames.add(fields.text)
+        return service.answerReview(request)
+      }
       const { provider: providerId, model, purpose } = request
       descriptions.push({ provider: providerId, model, purpose })
       if (asideDescriptionFailure) throw Object.assign(new Error('Fixture aside is unavailable'), { code: 'acp/aside-unavailable' })
@@ -162,9 +168,8 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
   const data = () => existsSync(store) ? JSON.parse(readFileSync(store)) : {}
   const audits = () => readFileSync(join(home, 'skill-library', 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
   const prompts = () => (world?.events() ?? []).filter(event => event.event === 'prompt' &&
-    event.prompt[0].text !== SKILL_DESCRIPTION_INSTRUCTIONS &&
-    !event.prompt.at(-1).text.includes('SKILL DESCRIPTION FRAME 1'))
-  return { owner, world, rt, bg, leads, data, audits, prompts, chatPrompts, descriptions,
+    asideReviewFrames.has(event.prompt.at(-1).text))
+  return { owner, world, rt, bg, leads, data, audits, prompts, chatPrompts, descriptions, descriptionFrames,
     save: payload => owner('skill-library-save', payload), reload: () => installLibrary(rt),
     createChat: () => harness.create(sessionId, background, { cwd: home }) }
 }
@@ -215,6 +220,7 @@ test('2160 archive restarts every frame on the Codex lead, saves and activates',
   assert.ok(f.data().skills[input.name].frontmatter.includes(`description: "${line}"`))
   assert.equal(f.audits().at(-1).reason, 'review-done:fallback:provider-error')
   await f.owner('bot-skill-add', { id: botId, name: input.name, mode: 'automatic' })
+  assert.deepEqual(f.rt.skillLibrary.active(botId).map(skill => skill.name), [input.name])
   assert.equal(f.rt.skillLibrary.active(botId)[0].description, line)
   const { review, seal } = f.data().reviews[hash]
   assert.equal(review.model, 'acp-codex/gpt-6.2-sol')
@@ -746,6 +752,11 @@ test('a background description transport failure falls back to the native lead',
   assert.equal(f.bg.length, 1)
   assert.equal(f.leads.length, 0)
   assert.deepEqual(f.descriptions.map(ref), [ref(background), ref(nativeLead)])
+  const tokens = f.descriptionFrames.map(frame => /^token (SKR[0-9a-f]{32})$/m.exec(frame)?.[1])
+  assert.equal(tokens.length, 2)
+  assert.ok(tokens.every(Boolean))
+  assert.notEqual(tokens[0], tokens[1])
+  assert.equal(f.descriptionFrames[0].replaceAll(tokens[0], tokens[1]), f.descriptionFrames[1])
   await assertDescriptionSaved(f, input, line)
 })
 
