@@ -99,6 +99,7 @@ const managerAccount = connection => typeof connection === 'string'
   ? /^(bws:[^#]+#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})#[0-9a-f]{16}$/.exec(connection)?.[1] : undefined
 const sameManagerAccount = (a, b) => typeof a === 'string'
   && (a === b || managerAccount(a) !== undefined && managerAccount(a) === managerAccount(b))
+const onepasswordIdentityRe = /^op1:[0-9a-f]{32}$/
 const onepasswordReasons = new Map([
   ['auth', 'Wrong token.'],
   ['no-project', 'This token sees no vault.'],
@@ -107,11 +108,61 @@ const onepasswordReasons = new Map([
   ['set', 'The 1Password service account token could not be set.'],
   ['clear', 'The 1Password service account token could not be cleared.'],
 ])
+const bitwardenCopyTexts = {
+  typedWrite: 'This secret is a copy from Bitwarden. Change it there and press Update.',
+  readErrors: {
+    locked: 'Unlock Bitwarden in Settings and try again.',
+    auth: 'Sign in to Bitwarden again and try again.',
+    stale: 'Bitwarden could not sync. Your saved copies are unchanged.',
+  },
+  readFailed: 'Bitwarden could not read the selected items.',
+  window: 'Open Settings in the desktop window to change Bitwarden copies.',
+  missingSource: 'No such Bitwarden source.',
+  items: 'Choose the Bitwarden items to copy.',
+  connection: 'Choose a valid Bitwarden connection.',
+}
+const onepasswordCopyTexts = {
+  typedWrite: 'This secret is a copy from 1Password. Change it there and press Update.',
+  readErrors: { locked: 'Unlock 1Password in Settings and try again.' },
+  readFailed: '1Password could not read the selected items.',
+  window: 'Open Settings in the desktop window to change 1Password copies.',
+  missingSource: 'No such 1Password source.',
+  items: 'Choose the 1Password items to copy.',
+  connection: 'Choose a valid 1Password connection.',
+}
+const copiedSource = (doc, id) => typeof id === 'string' && Object.hasOwn(doc?.sources ?? {}, id) ? doc.sources[id] : undefined
+// Item id (lower case) -> sorted saved names of its copies in the matching sources.
+function copiesByItem(doc, matchesSource) {
+  const copies = new Map()
+  for (const [name, row] of Object.entries(doc?.items ?? {})) {
+    const source = copiedSource(doc, row?.source)
+    if (source === undefined || typeof row.item !== 'string' || !matchesSource(source)) continue
+    const id = row.item.toLowerCase()
+    copies.set(id, [...(copies.get(id) ?? []), name].sort())
+  }
+  return copies
+}
+const managerCopies = (doc, connection) => copiesByItem(doc,
+  source => source.provider === secretsManager && sameManagerAccount(source.connection, connection))
 export const tokenProviders = new Map([
-  [secretsManager, { id: secretsManager, identityRe: /^bws:/, reasons: secretsManagerReasons, savedReason: managerSavedReason }],
-  [onepasswordService, { id: onepasswordService, identityRe: /^op1:[0-9a-f]{32}$/, reasons: onepasswordReasons,
-    savedReason: code => code === 'auth' ? managerExpired : code === 'no-project' ? onepasswordReasons.get(code) : undefined }],
+  [secretsManager, { id: secretsManager, identityRe: /^bws:/, reasons: secretsManagerReasons, savedReason: managerSavedReason,
+    itemId: VAULT_ITEM_ID,
+    fields: fields => fields.filter(row => row?.id === 'value').slice(0, 1).map(() => ({ selector: 'value', label: 'Value' })),
+    liveSource: (source, identity) => sameManagerAccount(source.connection, identity),
+    copiesIndex: managerCopies,
+    texts: bitwardenCopyTexts }],
+  [onepasswordService, { id: onepasswordService, identityRe: onepasswordIdentityRe, reasons: onepasswordReasons,
+    savedReason: code => code === 'auth' ? managerExpired : code === 'no-project' ? onepasswordReasons.get(code) : undefined,
+    itemId: OP_ITEM_ID,
+    fields: fields => fields.filter(row => (row?.id === 'password' || row?.id === 'credential') && typeof row.label === 'string')
+      .map(({ id, label }) => ({ selector: id, label })),
+    liveSource: (source, identity) => source.provider === onepasswordService && onepasswordIdentityRe.test(source.connection)
+      && typeof identity === 'string' && onepasswordIdentityRe.test(identity),
+    copiesIndex: doc => copiesByItem(doc, source => source.provider === onepasswordService),
+    texts: onepasswordCopyTexts }],
 ])
+const copyTexts = provider => tokenProviders.get(provider)?.texts ?? bitwardenCopyTexts
+const tokenReadReason = (provider, code) => provider?.savedReason(code) ?? (code === 'rate' ? provider?.reasons.get(code) : undefined)
 const secretsManagerFailureCodes = new Set([...secretsManagerReasons.keys(), 'keychain-uncertain', 'locked', 'refused', 'set', 'unavailable'])
 const validReference = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 // The six retired ids stay so their saved mappings load and can be deleted (RFC 0034, 2026-12-01).
@@ -907,7 +958,6 @@ export function install(rt) {
 
   // Error messages from JSON.parse quote the file, so only the code or name is logged.
   const reason = error => error?.code ?? error?.name ?? 'error'
-  const copiedSource = (doc, id) => typeof id === 'string' && Object.hasOwn(doc?.sources ?? {}, id) ? doc.sources[id] : undefined
   const copyUnavailable = name => {
     const doc = storeState?.doc
     const row = doc?.items[name]
@@ -932,9 +982,10 @@ export function install(rt) {
     if (sourcesBroken || sources.has(name)) throw refusal(sourcesBroken ? brokenSources : mappedWrite(name))
     const doc = storeState?.doc
     const sourceId = doc?.items[name]?.source
-    if (unsupportedProvider(copiedSource(doc, sourceId)?.provider)) throw refusal(storedReason(name))
+    const provider = copiedSource(doc, sourceId)?.provider
+    if (unsupportedProvider(provider)) throw refusal(storedReason(name))
     if (sourceId && sourceId !== 'typed' && !legacyConflict.has(name)) {
-      throw refusal('This secret is a copy from Bitwarden. Change it there and press Update.')
+      throw refusal(copyTexts(provider).typedWrite)
     }
   }
   const hasStored = name => secrets.has(name) || Object.hasOwn(storeState?.doc?.items ?? {}, name) || legacyInventory?.rows.has(name) === true
@@ -943,17 +994,6 @@ export function install(rt) {
   const savedName = raw => {
     const name = typeof raw === 'string' ? raw.trim() : raw
     return typeof name === 'string' && (hasStored(name) || legacyConflict.has(name)) ? name : normalizeName(name)
-  }
-  // Item id (lower case) -> sorted saved names of its Secrets Manager copies for this server and organisation.
-  const managerCopies = (doc, connection) => {
-    const copies = new Map()
-    for (const [name, row] of Object.entries(doc?.items ?? {})) {
-      const source = copiedSource(doc, row?.source)
-      if (source?.provider !== secretsManager || typeof row.item !== 'string' || !sameManagerAccount(source.connection, connection)) continue
-      const id = row.item.toLowerCase()
-      copies.set(id, [...(copies.get(id) ?? []), name].sort())
-    }
-    return copies
   }
   function advanceCredentialGeneration() {
     const previous = credentialGeneration
@@ -2034,14 +2074,10 @@ export function install(rt) {
     }
   }
 
-  const providerErrors = {
-    locked: 'Unlock Bitwarden in Settings and try again.',
-    auth: 'Sign in to Bitwarden again and try again.',
-    stale: 'Bitwarden could not sync. Your saved copies are unchanged.',
-  }
-
   async function freshCopies(vault, refs, signal, checkPrepared) {
     const provider = refs[0]?.ref.provider
+    const tokenProvider = tokenProviders.get(provider)
+    const { readErrors, readFailed } = copyTexts(provider)
     const fresh = supportsManagedProviders(vault) ? vault.freshProviderRead?.(provider) : vault?.freshBitwardenRead
     if (fresh !== 1 || typeof vault.read !== 'function') throw refusal('The provider cannot refresh these copies.')
     if (!refs.every(({ ref }) => copyRef(ref))) throw refusal('Choose a valid vault item and field.')
@@ -2051,7 +2087,7 @@ export function install(rt) {
       checkPrepared?.()
       const answer = await (async () => vault.read(ref, { fresh: true, signal }))().catch(() => undefined)
       if (signal?.aborted || vault !== secretSources) throw secretsChanged()
-      const reason = provider === secretsManager && !answer?.ok ? managerSavedReason(answer?.code) : undefined
+      const reason = !answer?.ok ? tokenReadReason(tokenProvider, answer?.code) : undefined
       if (reason !== undefined) throw refusal(reason)
       checkPrepared?.()
       if (answer?.fresh === true && answer.stale !== true) {
@@ -2064,7 +2100,7 @@ export function install(rt) {
           continue
         }
       }
-      throw refusal(Object.hasOwn(providerErrors, answer?.code) ? providerErrors[answer.code] : 'Bitwarden could not read the selected items.')
+      throw refusal(Object.hasOwn(readErrors, answer?.code) ? readErrors[answer.code] : readFailed)
     }
     return reads
   }
@@ -2075,7 +2111,10 @@ export function install(rt) {
   }
 
   async function copies(endpoint, body, signal, proof) {
-    if (!fromWindow(proof)) throw refusal('Open Settings in the desktop window to change Bitwarden copies.')
+    if (!fromWindow(proof)) {
+      const source = endpoint === 'secret-import' ? undefined : copiedSource(storeState?.doc, body?.sourceId)
+      throw refusal(copyTexts(source?.provider ?? body?.provider).window)
+    }
     const attachment = requireVault()
     const prepared = await mutate(async () => {
       refreshSecrets()
@@ -2091,8 +2130,8 @@ export function install(rt) {
         }
       }
       if (endpoint !== 'secret-import') {
-        const source = base.doc?.sources[body.sourceId]
-        if (!Object.hasOwn(base.doc?.sources ?? {}, body.sourceId) || !source) throw refusal('No such Bitwarden source.')
+        const source = copiedSource(base.doc, body.sourceId)
+        if (!source) throw refusal(copyTexts(body.provider).missingSource)
         if (endpoint === 'secret-import-remove') {
           const names = Object.keys(base.doc.items).filter(name => base.doc.items[name]?.source === body.sourceId)
           const sources = { ...base.doc.sources }
@@ -2101,8 +2140,8 @@ export function install(rt) {
           for (const name of names) await auditStore('import', name, body.sourceId, 'removed')
           return { done: { removed: names.length } }
         }
-        const live = managed && source.provider === secretsManager && source.connection !== body.identity
-          && sameManagerAccount(source.connection, body.identity)
+        const live = managed && source.connection !== body.identity
+          && tokenProviders.get(source.provider)?.liveSource(source, body.identity)
           ? { ...source, connection: body.identity } : source
         checkAccount(live)
         const generation = credentialGeneration
@@ -2117,15 +2156,17 @@ export function install(rt) {
         return { base, vault, refs, check: checkCurrent, sourceId: body.sourceId, source, replaced: live !== source }
       }
       if (sourcesBroken || storeBlocked) throw refusal('Check the saved secrets and try again.')
-      if (!Array.isArray(body.items) || body.items.length === 0) throw refusal('Choose the Bitwarden items to copy.')
-      if (typeof body.connection !== 'string' || body.connection === '') throw refusal('Choose a valid Bitwarden connection.')
       const source = { provider: managed ? body.provider : 'bitwarden', connection: body.connection }
+      const texts = copyTexts(source.provider)
+      if (!Array.isArray(body.items) || body.items.length === 0) throw refusal(texts.items)
+      if (typeof body.connection !== 'string' || body.connection === ''
+        || source.provider === onepasswordService && !onepasswordIdentityRe.test(body.connection)) throw refusal(texts.connection)
       if (!managedProviders.has(source.provider)) throw refusal('Choose a provider to import from.')
       checkAccount(source)
       const sourceId = copySourceId(source)
-      // One copy per Secrets Manager item: a copy made under an earlier token of the same server and organisation
-      // counts, whatever name is asked. The list hides copied keys, so this refuses only a list that is out of date.
-      const copiedItems = source.provider === secretsManager ? new Set(managerCopies(base.doc, source.connection).keys()) : undefined
+      // Use the same scope for duplicate detection and for marking the picker rows as copied.
+      const index = tokenProviders.get(source.provider)?.copiesIndex(base.doc, source.connection)
+      const copiedItems = index === undefined ? undefined : new Set(index.keys())
       const names = new Set()
       const refs = body.items.map(item => {
         const name = exactName(item?.name)
@@ -2157,6 +2198,9 @@ export function install(rt) {
       const checkPrepared = () => storage.check(currentBase(), check)
       const active = signal === undefined ? attachment.signal : AbortSignal.any([signal, attachment.signal])
       reads = await freshCopies(vault, refs, active, checkPrepared)
+      if (source.provider === onepasswordService && replaced && reads.every(read => read.missing)) {
+        throw refusal('The provider changed. Open Import again.')
+      }
     }
     catch (error) {
       for (const { name } of refs) await auditStore('import', name, sourceId, 'refused')
@@ -2684,20 +2728,22 @@ export function install(rt) {
       const result = await service.listItems({ provider, connection: proof.identity, search: body.search, project: body.project })
       if (secretSources !== service) throw refusal(vaultLocked)
       // An auth failure locks the adapter, invalidating the proof before the picker receives the failure.
-      const reason = provider === secretsManager && !result?.ok ? managerSavedReason(result?.code) : undefined
+      const reason = !result?.ok ? tokenReadReason(tokenProvider, result?.code) : undefined
       if (reason !== undefined) throw refusal(reason)
       if (!result?.ok || !sameProviderProof(proof, service.connectionOf(provider))) throw refusal(vaultLocked)
-      const copies = provider === secretsManager ? managerCopies(storeState?.doc, proof.identity) : new Map()
+      const copies = tokenProvider?.copiesIndex(storeState?.doc, proof.identity)
+      const itemId = tokenProvider?.itemId ?? VAULT_ITEM_ID
       const items = []
       for (const item of result.items ?? []) {
-        if (!VAULT_ITEM_ID.test(item?.id) || typeof item.name !== 'string' || !Array.isArray(item.fields)) continue
-        const fields = provider === secretsManager ? item.fields.filter(row => row?.id === 'value').slice(0, 1)
-          .map(() => ({ selector: 'value', label: 'Value' })) : item.fields.map(pickerField).filter(Boolean)
-        const copied = copies.get(item.id.toLowerCase())
-        if (fields.length) items.push({ id: item.id, name: item.name, fields, ...(copied === undefined ? {} : { copies: copied }) })
+        if (typeof item?.id !== 'string' || !itemId.test(item.id) || typeof item.name !== 'string' || !Array.isArray(item.fields)) continue
+        const fields = tokenProvider?.fields(item.fields) ?? item.fields.map(pickerField).filter(Boolean)
+        const copied = copies?.get(item.id.toLowerCase())
+        if (fields.length) items.push({ id: item.id, name: item.name,
+          ...(provider === onepasswordService && typeof item.vault === 'string' ? { vault: item.vault } : {}),
+          fields, ...(copied === undefined ? {} : { copies: copied }) })
       }
       return { ...proof, ...(Array.isArray(result.projects) ? { projects: result.projects } : {}), items,
-        ...(provider === secretsManager && Number.isInteger(result.more) && result.more > 0 ? { more: result.more } : {}) }
+        ...(tokenProvider !== undefined && Number.isInteger(result.more) && result.more > 0 ? { more: result.more } : {}) }
     }
     if (endpoint === 'vault-lock') {
       if (credential !== undefined) {

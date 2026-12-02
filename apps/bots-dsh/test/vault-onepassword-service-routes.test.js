@@ -15,11 +15,31 @@ import { namedVaultUse } from './fixtures/named-vault-use.mjs'
 const onepassword = 'onepassword-service'
 const manager = 'bitwarden-secrets'
 const secretName = 'FIXTURE_KEY'
+const credentialName = 'FIXTURE_CREDENTIAL'
+const project = 'a'.repeat(26)
+const passwordItem = `${project}/${'b'.repeat(26)}`
+const credentialItem = `${project}/${'c'.repeat(26)}`
 const managerAccount = 'bws:https://api.bitwarden.com#00000000-0000-0000-0000-000000000001#1234567890abcdef'
 const onePasswordToken = () => ['ops', 'synthetic', randomBytes(16).toString('hex')].join('_')
 const onePasswordIdentity = token => 'op1:' + createHash('sha256').update(token).digest('hex').slice(0, 32)
+const fixtureValue = () => randomBytes(24).toString('hex')
 const rate = "1Password's request limit was reached. Try again later."
+const changed = 'The provider changed. Open Import again.'
 const headers = { origin: 'http://localhost', host: 'localhost' }
+
+function desktopHeaders(t) {
+  const marker = randomBytes(32).toString('hex')
+  const digest = createHash('sha256').update(marker).digest('hex')
+  for (const [key, value] of Object.entries({ AUTOMAGIK_APP_BROWSER: '1', AUTOMAGIK_WINDOW_DIGEST: digest })) {
+    const previous = process.env[key]
+    process.env[key] = value
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+  }
+  const send = Object.getOwnPropertyDescriptor(process, 'send')
+  process.send = () => true
+  t.after(() => send ? Object.defineProperty(process, 'send', send) : delete process.send)
+  return { ...headers, 'x-automagik-window': marker }
+}
 
 function fakeAdapter(provider, onActivate) {
   const calls = []
@@ -58,7 +78,8 @@ function fakeAdapter(provider, onActivate) {
   return { adapter, calls }
 }
 
-async function mount(t, { saved = [], enabled = [manager, onepassword], copies = false, journal = false } = {}) {
+async function mount(t, { saved = [], enabled = [manager, onepassword], copies = false, journal = false, desktop = false } = {}) {
+  const windowHeaders = desktop ? desktopHeaders(t) : headers
   const home = mkdtempSync(join(tmpdir(), 'vault-op-host-'))
   const keychain = memoryKeychain()
   keychain.present = async id => ({ ok: true, present: keychain.entries.has(id) })
@@ -86,7 +107,7 @@ async function mount(t, { saved = [], enabled = [manager, onepassword], copies =
   } finally { hook.deregister() }
   const vault = ctx.get('secretSources')
   const store = createSecretStore(home, { canWrite() {}, service: () => vault })
-  const value = randomBytes(24).toString('hex')
+  const value = fixtureValue()
   const tokens = { [onepassword]: onePasswordToken(), [manager]: fakeToken() }
   const accounts = { [onepassword]: onePasswordIdentity(tokens[onepassword]), [manager]: managerAccount }
   const fixtureStore = createSecretStore(home, { canWrite() {}, service: () => undefined })
@@ -96,7 +117,7 @@ async function mount(t, { saved = [], enabled = [manager, onepassword], copies =
     const source = { provider: onepassword, connection: accounts[onepassword], updatedAt: 1 }
     const sourceId = copySourceId(source)
     rows = new Map([[secretName, { name: secretName, value, source: sourceId, scope: 'all',
-      item: 'a'.repeat(26) + '/' + 'b'.repeat(26), field: 'password', purpose: '', requestedBy: null,
+      item: passwordItem, field: 'password', purpose: '', requestedBy: null,
       createdAt: 1, updatedAt: 1, importedAt: 1 }]])
     sources = { [sourceId]: source }
   }
@@ -142,11 +163,11 @@ async function mount(t, { saved = [], enabled = [manager, onepassword], copies =
   rt.deliver = async () => {}
   await rt.load()
 
-  const call = async (endpoint, provider, payload) => {
+  const call = async (endpoint, provider, payload, { proof = true } = {}) => {
     const response = await route.fetch(new Request('http://dsh.internal/api/omni-ui', {
-      method: 'POST', body: JSON.stringify({ endpoint, payload: { provider, ...payload } }), headers,
+      method: 'POST', body: JSON.stringify({ endpoint, payload: { provider, ...payload } }), headers: proof ? windowHeaders : headers,
     }))
-    assert.equal(response.headers.get('cache-control'), 'no-store')
+    if (endpoint !== 'secret-set') assert.equal(response.headers.get('cache-control'), 'no-store')
     const answer = await response.json()
     for (const token of Object.values(tokens)) assert.equal(JSON.stringify(answer).includes(token), false)
     return answer
@@ -156,7 +177,13 @@ async function mount(t, { saved = [], enabled = [manager, onepassword], copies =
     const { credentialRevision } = await status(provider)
     return call(endpoint, provider, { credentialRevision, store: rt.secretStoreView(), ...payload })
   }
-  return { fake, vault, rt, tokens, accounts, call, status, mutate, connection, enable, disable, named, warnings, keychain,
+  const copyAction = async (endpoint, payload, options) => {
+    const { identity, registration, generation, connection } = await status(onepassword)
+    return call(endpoint, onepassword, { identity, registration, generation, connection,
+      store: rt.secretStoreView(), ...payload }, options)
+  }
+  return { fake, vault, rt, store, tokens, accounts, call, status, mutate, connection, enable, disable, named, warnings, keychain,
+    copyAction,
     journal: () => existsSync(journalPath) ? readFileSync(journalPath) : undefined }
 }
 
@@ -329,4 +356,170 @@ test('1Password Sign out keeps a usable copy; disabling the plugin refuses Bot d
   assert.equal(await tool.execute({ name: secretName, command: 'echo "$DSH_SECRET_FIXTURE_KEY"' }, { agent: h.named.agent() }),
     'There is no key named ' + secretName + '.')
   assert.equal(deliveries, 0)
+})
+
+const itemFields = [
+  { name: secretName, item: passwordItem, field: 'password' },
+  { name: credentialName, item: credentialItem, field: 'credential' },
+]
+const confirmed = value => ({ ok: true, fresh: true, value })
+const failed = code => ({ ok: false, fresh: true, code })
+
+async function copyHost(t, { copies = false } = {}) {
+  const h = await mount(t, { enabled: [onepassword], saved: [onepassword], desktop: true, copies })
+  await waitFor(() => h.vault.connectionOf(onepassword))
+  return h
+}
+
+test('1Password listing forwards vaults, main fields, copies and more', async t => {
+  const h = await copyHost(t, { copies: true })
+  const adapter = h.fake[onepassword].adapter
+  const projects = [{ id: project, name: 'Fixture vault' }]
+  const items = [
+    { id: passwordItem, name: 'Fixture login', vault: project,
+      fields: [{ id: 'password', label: 'Password' }, { id: 'notes', label: 'Notes' }] },
+    { id: credentialItem, name: 'Fixture API credential', vault: project,
+      fields: [{ id: 'credential', label: 'API credential' }] },
+    { id: '00000000-0000-0000-0000-000000000001', name: 'Wrong item id', vault: project,
+      fields: [{ id: 'password', label: 'Password' }] },
+    { id: `${project}/${'d'.repeat(26)}`, name: 'No main field', vault: project,
+      fields: [{ id: 'value', label: 'Value' }] },
+  ]
+  t.mock.method(adapter, 'listItems', async options => {
+    assert.equal(options.connection, h.accounts[onepassword])
+    if (options.project === undefined) return { ok: true, projects, items: [] }
+    assert.equal(options.project, project)
+    assert.equal(options.search, 'Fixture')
+    return { ok: true, items, more: 7 }
+  })
+  const vaults = await h.call('vault-items', onepassword)
+  assert.deepEqual(vaults.value?.projects, projects)
+  assert.deepEqual(vaults.value?.items, [])
+  const result = await h.call('vault-items', onepassword, { project, search: 'Fixture' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.value.items, [
+    { id: passwordItem, name: 'Fixture login', vault: project,
+      fields: [{ selector: 'password', label: 'Password' }], copies: [secretName] },
+    { id: credentialItem, name: 'Fixture API credential', vault: project,
+      fields: [{ selector: 'credential', label: 'API credential' }] },
+  ])
+  assert.equal(result.value.more, 7)
+  assert.deepEqual({ identity: result.value.identity, registration: result.value.registration, generation: result.value.generation },
+    h.vault.connectionOf(onepassword))
+})
+
+test('1Password listing, import and Update show the rate text without refusing the saved token', async t => {
+  const h = await copyHost(t, { copies: true })
+  const { adapter, calls } = h.fake[onepassword]
+  let code = 'rate'
+  t.mock.method(adapter, 'listItems', async () => failed(code))
+  t.mock.method(adapter, 'read', async () => failed(code))
+  const sourceId = copySourceId({ provider: onepassword, connection: h.accounts[onepassword] })
+  const before = h.rt.secretStoreView()
+  assert.equal((await h.call('vault-items', onepassword)).error?.message, rate)
+  assert.equal((await h.copyAction('secret-import', { items: [itemFields[1]] })).error?.message, rate)
+  assert.equal((await h.copyAction('secret-import-update', { sourceId })).error?.message, rate)
+  assert.equal((await h.status(onepassword)).refused, undefined)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(h.rt.secretStoreView(), before)
+  code = 'auth'
+  assert.equal((await h.call('vault-items', onepassword)).error?.message, 'Token expired or revoked.')
+  assert.equal((await h.copyAction('secret-import-update', { sourceId })).error?.message, 'Token expired or revoked.')
+})
+
+test('1Password imports both listed selectors and refuses a taken name or item under a replacement token', async t => {
+  const h = await copyHost(t)
+  const adapter = h.fake[onepassword].adapter
+  const values = [fixtureValue(), fixtureValue()]
+  let identity = h.accounts[onepassword]
+  const reads = t.mock.method(adapter, 'read', async (ref, { fresh }) => {
+    assert.equal(fresh, true)
+    assert.equal(ref.connection, identity)
+    const index = itemFields.findIndex(({ item, field }) => ref.item === item && ref.field === field)
+    assert.notEqual(index, -1)
+    return confirmed(values[index])
+  })
+  const importItem = item => h.copyAction('secret-import', { items: [item] })
+  for (const [index, item] of itemFields.entries()) {
+    const result = await importItem(item)
+    assert.deepEqual(result.value, { copied: 1, removed: 0, refused: 0 })
+    assert.equal(h.rt.secretValue(item.name) === values[index], true)
+    assert.equal(h.store.snapshot().doc.items[item.name].field, item.field)
+  }
+  assert.equal((await importItem({ ...itemFields[1], name: secretName })).error?.message,
+    'Choose a name that is not already saved.')
+
+  const replacement = onePasswordToken()
+  assert.equal((await h.mutate('vault-token-set', onepassword, { token: replacement })).value, true)
+  identity = onePasswordIdentity(replacement)
+  assert.match((await importItem({ ...itemFields[0], name: 'DUPLICATE_ITEM' })).error?.message ?? '', /secrets changed/)
+  assert.equal(reads.mock.callCount(), 2)
+  assert.equal(h.rt.secretValue('DUPLICATE_ITEM'), undefined)
+  t.mock.method(adapter, 'listItems', async () => ({ ok: true, items: [{ id: passwordItem, name: 'Fixture login', vault: project,
+    fields: [{ id: 'password', label: 'Password' }] }] }))
+  const listing = await h.call('vault-items', onepassword, { project })
+  assert.equal(listing.value?.identity, identity)
+  assert.deepEqual(listing.value?.items[0]?.copies, [secretName])
+})
+
+test('1Password Update keeps missing copies after Replace and writes only after every read is certain', async t => {
+  const h = await copyHost(t, { copies: true })
+  const adapter = h.fake[onepassword].adapter
+  const credential = fixtureValue()
+  const initialPassword = fixtureValue()
+  let identity = h.accounts[onepassword]
+  const answers = new Map([[passwordItem, confirmed(initialPassword)], [credentialItem, confirmed(credential)]])
+  const reads = t.mock.method(adapter, 'read', async (ref, { fresh }) => {
+    assert.equal(ref.connection, identity)
+    assert.equal(fresh, true)
+    return answers.get(ref.item)
+  })
+  const sourceId = copySourceId({ provider: onepassword, connection: identity })
+  const update = () => h.copyAction('secret-import-update', { sourceId, provider: undefined })
+  assert.deepEqual((await update()).value, { copied: 1, removed: 0, refused: 0 })
+  assert.equal(h.rt.secretValue(secretName) === initialPassword, true)
+  assert.deepEqual((await h.copyAction('secret-import', { items: [itemFields[1]] })).value, { copied: 1, removed: 0, refused: 0 })
+  const replacement = onePasswordToken()
+  assert.equal((await h.mutate('vault-token-set', onepassword, { token: replacement })).value, true)
+  identity = onePasswordIdentity(replacement)
+  const before = h.rt.secretStoreView()
+  answers.set(passwordItem, failed('revoked'))
+  answers.set(credentialItem, failed('revoked'))
+  assert.equal((await update()).error?.message, changed)
+  assert.equal(reads.mock.callCount(), 4)
+  assert.deepEqual(h.rt.secretStoreView(), before)
+
+  const next = fixtureValue()
+  answers.set(passwordItem, confirmed(next))
+  answers.set(credentialItem, failed('unavailable'))
+  assert.equal((await update()).error?.message, '1Password could not read the selected items.')
+  assert.equal(reads.mock.callCount(), 6)
+  assert.deepEqual(h.rt.secretStoreView(), before)
+  assert.equal(h.rt.secretValue(secretName) === initialPassword, true)
+  assert.equal(h.rt.secretValue(credentialName) === credential, true)
+
+  answers.set(credentialItem, failed('revoked'))
+  assert.deepEqual((await update()).value, { copied: 1, removed: 0, refused: 1 })
+  assert.equal(h.rt.secretValue(secretName) === next, true)
+  assert.equal(h.rt.secretValue(credentialName) === credential, true)
+  assert.equal(h.rt.secretStoreView().sources[0]?.id, sourceId)
+})
+
+test('1Password copy actions show the approved typed-write, locked and admission texts', async t => {
+  const h = await copyHost(t, { copies: true })
+  const sourceId = copySourceId({ provider: onepassword, connection: h.accounts[onepassword] })
+  const before = h.rt.secretStoreView()
+  const attempt = (endpoint, payload, options) => h.copyAction(endpoint, payload, options).then(answer => answer.error?.message)
+  assert.equal((await h.call('secret-set', undefined, { name: secretName, value: fixtureValue(), store: before })).error?.message,
+    'This secret is a copy from 1Password. Change it there and press Update.')
+  assert.equal(await attempt('secret-import', { items: itemFields }, { proof: false }),
+    'Open Settings in the desktop window to change 1Password copies.')
+  assert.equal(await attempt('secret-import-remove', { sourceId, provider: undefined }, { proof: false }),
+    'Open Settings in the desktop window to change 1Password copies.')
+  assert.equal(await attempt('secret-import-update', { sourceId: 'missing' }), 'No such 1Password source.')
+  assert.equal(await attempt('secret-import', { items: [] }), 'Choose the 1Password items to copy.')
+  assert.equal(await attempt('secret-import', { items: itemFields, connection: 'bad-identity' }), 'Choose a valid 1Password connection.')
+  t.mock.method(h.fake[onepassword].adapter, 'read', async () => failed('locked'))
+  assert.equal(await attempt('secret-import-update', { sourceId }), 'Unlock 1Password in Settings and try again.')
+  assert.deepEqual(h.rt.secretStoreView(), before)
 })
