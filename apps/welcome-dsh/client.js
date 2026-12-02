@@ -9127,6 +9127,11 @@ var PT_BR = {
   "Installing Omni from GitHub instead.": "Instalando o Omni pelo GitHub.",
   "Installing Omni {version} from npm.": "Instalando o Omni {version} pelo npm.",
   "npm could not install it either. Installing Omni {version} from GitHub instead.": "A instalação pelo npm também falhou. Instalando o Omni {version} pelo GitHub.",
+  "Installing Omni {version} from its signed release on GitHub.": "Instalando o Omni {version} pela release assinada no GitHub.",
+  "Installing Omni from its signed release on GitHub.": "Instalando o Omni pela release assinada no GitHub.",
+  "Omni's signed release lane did not answer, so Omni installs as before.": "A lista assinada de releases do Omni não respondeu, então o Omni é instalado como antes.",
+  "Omni's signed release lane does not list this version, so Omni installs as before.": "A lista assinada de releases do Omni não traz esta versão, então o Omni é instalado como antes.",
+  "Omni's signed release lane did not pass its check, so nothing was installed. Try again later, or use an Omni on another computer.": "A lista assinada de releases do Omni não passou na verificação, então nada foi instalado. Tente novamente mais tarde ou use um Omni em outro computador.",
   "The install steps": "As etapas da instalação",
   "Check": "Verificar",
   "Download": "Baixar",
@@ -11014,6 +11019,7 @@ function newerOmniTag(github, npm) {
   return at2 !== -1 && left[at2] > right[at2];
 }
 function serverRefusal({ reason, version, npm, github }) {
+  if (reason === "lane-invalid") return t("Omni's signed release lane did not pass its check, so nothing was installed. Try again later, or use an Omni on another computer.");
   if (reason === "no-systemd") return t("Omni's installer needs systemd on this computer, and it has none (a container, for example). Use an Omni on another computer.");
   const message = t("Omni {version} is not on npm, where Omni's installer gets it. The newest there is {npm}.", { version, npm: npm ?? t("unknown") });
   const newer = newerOmniTag(github, npm) ? ` ${t("Omni {github} is out on GitHub and not on npm yet.", { github })}` : "";
@@ -11126,7 +11132,7 @@ function showStoppedJobError(error, signal) {
     showPower("omni", "failed", { message: error.message, removed: true });
   }
 }
-var detailOf = ({ id, source, reason, npm, release, step, steps, log, error, fellBack, phase, cancelRequested }) => ({ job: id, source, reason, npm, release, step, steps, log, error: error ?? null, fellBack, phase, cancelRequested });
+var detailOf = ({ id, source, reason, npm, release, step, steps, log, error, fellBack, notice, phase, cancelRequested }) => ({ job: id, source, reason, npm, release, step, steps, log, error: error ?? null, fellBack, notice: notice ?? null, phase, cancelRequested });
 function cleanUrl(text) {
   const value = String(text ?? "").trim();
   if (value === "") return null;
@@ -11258,7 +11264,7 @@ async function githubInstall({
   check();
   let job = resume;
   if (resume === null) {
-    show("sandbox", { job: null, source: "github", reason: start.reason, npm, release: null, step: "check", steps: [], log: "", fellBack: false });
+    show("sandbox", { job: null, source: start.reason === "lane" ? "lane" : "github", reason: start.reason, npm, release: null, step: "check", steps: [], log: "", fellBack: false });
     const { version, reason, exitCode } = start;
     const payload = { version, reason };
     if (reason === "npm-failed" && Number.isInteger(exitCode)) payload.exitCode = exitCode;
@@ -11719,23 +11725,31 @@ function installReason({ reason, release, npm }) {
   return null;
 }
 function installSource({ source, fellBack, release }) {
-  if (!release) return t("Installing Omni from GitHub instead.");
+  if (!release) return source === "lane" ? t("Installing Omni from its signed release on GitHub.") : t("Installing Omni from GitHub instead.");
   const { version } = release;
   if (fellBack) return t("npm could not install it either. Installing Omni {version} from GitHub instead.", { version });
+  if (source === "lane") return t("Installing Omni {version} from its signed release on GitHub.", { version });
   return source === "npm" ? t("Installing Omni {version} from npm.", { version }) : t("Installing Omni {version} from GitHub instead.", { version });
 }
-var installLogLabel = (source) => source === "npm" ? t("What Omni's installer printed") : t("What the GitHub install printed");
+function installNotice({ notice }) {
+  if (notice === "lane-unreachable") return t("Omni's signed release lane did not answer, so Omni installs as before.");
+  if (notice === "lane-unlisted") return t("Omni's signed release lane does not list this version, so Omni installs as before.");
+  return null;
+}
+var installLogLabel = (source) => source === "npm" || source === "lane" ? t("What Omni's installer printed") : t("What the GitHub install printed");
 function Inside({ phase, detail, power, live }) {
   const channels = live?.configured ? live.channels ?? [] : [];
   if (phase === "installing") return (0, import_react7.createElement)(InstallProgress, { plugins: detail?.plugins });
   if (phase === "pairing") return (0, import_react7.createElement)(Pairing, { pairing: detail.pairing, onCancel: power.cancelPairing });
   if (phase === "sandbox" && detail && "job" in detail) {
     const reason = installReason(detail);
+    const notice = installNotice(detail);
     const steps = [...detail.steps, { id: "connect", state: detail.step === "connect" ? "now" : "next" }];
     return (0, import_react7.createElement)(
       "div",
       null,
       reason ? (0, import_react7.createElement)("p", { className: "oai-inside-note oai-bad" }, reason) : null,
+      notice ? (0, import_react7.createElement)("p", { className: "oai-inside-note" }, notice) : null,
       (0, import_react7.createElement)("p", { className: "oai-inside-note" }, detail.phase === "running" && detail.cancelRequested ? t("Stopping after this step…") : installSource(detail)),
       (0, import_react7.createElement)("ol", { className: "oai-install", "aria-label": t("The install steps") }, steps.filter(({ state }) => state !== "skipped").map(({ id, state }) => {
         const style = state === "done" || state === "now" ? state : "next";
