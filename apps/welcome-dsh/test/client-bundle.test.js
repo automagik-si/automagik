@@ -111,7 +111,7 @@ test('H2 gated Welcome reports a plain HTTP error once and forwards a non-2xx vi
 
 // DSH runs client.js as a classic script that hands a factory to the module loader; the
 // factory's `require` answers only the shell's platform modules.
-test('client.js registers its three onboarding steps on settings.onboarding, in order', () => {
+test('client.js registers its three onboarding steps on settings.onboarding, in order', async () => {
   const registrations = []
   const requests = []
   runInNewContext(committed(), {
@@ -162,6 +162,7 @@ test('client.js registers its three onboarding steps on settings.onboarding, in 
     'omni-ai: Cloud session renewal (contracts v2)',
   ])
   const dispose = runs.get('omni-ai: Cloud session renewal (contracts v2)')()
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(typeof dispose, 'function')
   assert.deepEqual(requests, [])
   dispose()

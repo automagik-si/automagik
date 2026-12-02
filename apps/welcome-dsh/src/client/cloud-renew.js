@@ -5,7 +5,7 @@ export const RETRY_S = [5, 10, 20, 30]
 export const WAKE_GAP_MS = 10_000
 
 export function nextDelay(expiresIn) {
-  return expiresIn > 2 * RENEW_AHEAD_S ? expiresIn - RENEW_AHEAD_S : Math.max(5, Math.floor(expiresIn / 2))
+  return expiresIn > 2 * RENEW_AHEAD_S ? expiresIn - RENEW_AHEAD_S : Math.max(1, Math.floor(expiresIn / 2))
 }
 
 export function browserEnv() {
@@ -34,6 +34,8 @@ export function startCloudRenewal(env = browserEnv()) {
   let dueAt = null
   let lastWake = -Infinity
   let retries = 0
+  let identified = false
+  let refused = false
 
   async function read() {
     const response = await env.fetch('/_gate/sessions', {
@@ -41,12 +43,14 @@ export function startCloudRenewal(env = browserEnv()) {
     })
     if (stopped) return
     if (response.status === 401 || response.status === 403) return null
+    if (response.status === 429 || response.status >= 500) throw new Error('Gate unavailable')
     const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
     if (!response.ok || type !== 'application/json') throw new NotCloud()
     const body = await response.json().catch(() => { throw new NotCloud() })
     if (stopped) return
     const cloud = body?.cloud
     if (typeof cloud?.workspace !== 'string' || !Number.isSafeInteger(cloud.expires_in)) throw new NotCloud()
+    identified = true
     return cloud
   }
 
@@ -69,7 +73,7 @@ export function startCloudRenewal(env = browserEnv()) {
 
   function schedule(ms) {
     dueAt = env.now() + ms
-    timer = env.setTimer(() => step(false), ms)
+    timer = env.setTimer(() => step(), ms)
   }
 
   function retry() {
@@ -77,7 +81,21 @@ export function startCloudRenewal(env = browserEnv()) {
     retries++
   }
 
-  function step(first) {
+  // After a read: stop, wait, or let the caller renew now. A refused renewal is never posted
+  // again for the same session; a later read with more than RENEW_AHEAD_S left means another
+  // tab renewed it.
+  function settle(session) {
+    if (!session || session.expires_in <= 0) { stop(); return false }
+    if (session.expires_in > RENEW_AHEAD_S) {
+      refused = false
+      schedule(nextDelay(session.expires_in) * 1000)
+      return false
+    }
+    if (refused) { stop(); return false }
+    return true
+  }
+
+  function step() {
     if (stopped || running) return
     clearTimer()
     dueAt = null
@@ -86,14 +104,14 @@ export function startCloudRenewal(env = browserEnv()) {
       let session
       try {
         session = await read()
-        if (stopped) return
       } catch (error) {
         if (stopped) return
-        if (first && error instanceof NotCloud) { stop(); return }
+        // Discovery ends only on a definitive answer: until one Cloud read succeeded, a non-Cloud
+        // answer stops; a network error, 429 or 5xx retries.
+        if (error instanceof NotCloud && !identified) { stop(); return }
         throw error
       }
-      if (!session || session.expires_in <= 0) { stop(); return }
-      if (session.expires_in > RENEW_AHEAD_S) { schedule(nextDelay(session.expires_in) * 1000); return }
+      if (stopped || !settle(session)) return
 
       const response = await env.fetch('/_gate/cloud/renew', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -103,11 +121,10 @@ export function startCloudRenewal(env = browserEnv()) {
       if (stopped) return
       if (response.status === 429 || response.status >= 500) { retry(); return }
       if (response.status === 200) retries = 0
+      else refused = true
       const current = await read()
       if (stopped) return
-      if (current && (response.status === 200 || current.expires_in > RENEW_AHEAD_S)) {
-        schedule(nextDelay(current.expires_in) * 1000)
-      } else stop()
+      if (settle(current)) schedule(nextDelay(current.expires_in) * 1000)
     })).catch(() => {
       if (!stopped) retry()
     }).finally(() => { running = undefined })
@@ -119,9 +136,9 @@ export function startCloudRenewal(env = browserEnv()) {
     if (stopped || now - lastWake < WAKE_GAP_MS) return
     lastWake = now
     if (dueAt === null || running) return
-    if (now >= dueAt) { step(false); return }
+    if (now >= dueAt) { step(); return }
     clearTimer()
-    timer = env.setTimer(() => step(false), dueAt - now)
+    timer = env.setTimer(() => step(), dueAt - now)
   }
 
   function visible() {
@@ -130,6 +147,6 @@ export function startCloudRenewal(env = browserEnv()) {
 
   document?.addEventListener('visibilitychange', visible)
   for (const event of wakeEvents) window?.addEventListener(event, wake)
-  step(true)
+  step()
   return stop
 }

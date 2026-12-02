@@ -93,9 +93,45 @@ test('the initial read stops for a missing route, HTML, non-Cloud JSON or an end
   }
 })
 
+test('a transient first read retries until the gate answers', async t => {
+  const replies = [json({}, 503), json({}, 429), new Error('offline')]
+  const clients = replies.map(response => fake(t, [response, session(300)]))
+  await setImmediate()
+  for (const f of clients) {
+    assert.deepEqual(f.routes(), [SESSIONS])
+    assert.deepEqual(f.delays(), [5_000])
+    assert.equal(f.document.listeners.size, 1)
+    assert.equal(f.window.listeners.size, 3)
+    await f.fire()
+    assert.deepEqual(f.routes(), [SESSIONS, SESSIONS])
+    assert.deepEqual(f.delays(), [210_000])
+  }
+})
+
+test('a non-Cloud answer after a failed first read ends discovery', async t => {
+  const f = fake(t, [new Error('offline'), json({ sessions: [] })])
+  await setImmediate()
+  assert.deepEqual(f.delays(), [5_000])
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, SESSIONS])
+  assert.deepEqual(f.delays(), [])
+  assert.equal(f.document.listeners.size, 0)
+  assert.equal(f.window.listeners.size, 0)
+})
+
+test('once Cloud answered, a non-Cloud read retries', async t => {
+  const f = fake(t, [session(300), json({ sessions: [] })])
+  await setImmediate()
+  await f.fire()
+  assert.deepEqual(f.delays(), [5_000])
+  assert.equal(f.document.listeners.size, 1)
+  assert.equal(f.window.listeners.size, 3)
+})
+
 test('nextDelay gives long sessions a renewal window and short sessions a floor', () => {
   assert.equal(RENEW_AHEAD_S, 90)
-  assert.deepEqual([300, 181, 180, 100, 9, 1].map(nextDelay), [210, 91, 90, 50, 5, 5])
+  assert.deepEqual([300, 181, 180, 100, 9, 4, 2, 1].map(nextDelay), [210, 91, 90, 50, 4, 2, 1, 1])
+  for (let e = 2; e <= 180; e++) assert.ok(nextDelay(e) >= 1 && nextDelay(e) < e)
 })
 
 test('a short first read renews immediately, then waits before another POST', async t => {
@@ -157,6 +193,29 @@ test('a renewal refusal reschedules only if another tab renewed', async t => {
   assert.deepEqual(refused.delays(), [])
 })
 
+test('a refused renewal is not posted again when its confirmation read fails', async t => {
+  const f = fake(t, [session(60), json({}, 401), json({}, 503), session(55), json({}, 401), session(50)])
+  await setImmediate()
+  assert.deepEqual(f.routes(), [SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.delays(), [5_000])
+  await f.fire()
+  assert.deepEqual(f.routes(), [SESSIONS, RENEW, SESSIONS, SESSIONS])
+  assert.deepEqual(f.delays(), [])
+  assert.equal(f.document.listeners.size, 0)
+  assert.equal(f.window.listeners.size, 0)
+})
+
+test('a refusal is lifted when another tab renewed', async t => {
+  const f = fake(t, [session(60), json({}, 401), new Error('offline'), session(300), session(60), json({}), session(300)])
+  await setImmediate()
+  assert.deepEqual(f.delays(), [5_000])
+  await f.fire()
+  assert.deepEqual(f.delays(), [210_000])
+  await f.fire()
+  assert.deepEqual(f.routes().slice(-3), [SESSIONS, RENEW, SESSIONS])
+  assert.deepEqual(f.delays(), [210_000])
+})
+
 test('wakes re-arm paused timers and run a due check only once', async t => {
   assert.equal(WAKE_GAP_MS, 10_000)
   const post = Promise.withResolvers()
@@ -183,6 +242,21 @@ test('wakes re-arm paused timers and run a due check only once', async t => {
   await setImmediate()
   assert.deepEqual(f.routes(), [SESSIONS, SESSIONS, RENEW, SESSIONS])
   assert.deepEqual(f.delays(), [210_000])
+})
+
+test('two idle wakes within ten seconds re-arm once', async t => {
+  const f = fake(t, [session(300)])
+  await setImmediate()
+  f.advance(150_000)
+  f.window.emit('focus')
+  assert.deepEqual(f.scheduled, [210_000, 60_000])
+  f.advance(WAKE_GAP_MS - 1)
+  f.window.emit('online')
+  assert.deepEqual(f.scheduled, [210_000, 60_000])
+  f.advance(1)
+  f.window.emit('pageshow')
+  assert.deepEqual(f.scheduled, [210_000, 60_000, 50_000])
+  assert.deepEqual(f.routes(), [SESSIONS])
 })
 
 test('disposal clears timers and listeners and ignores a late response', async t => {

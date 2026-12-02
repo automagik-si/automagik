@@ -1119,8 +1119,11 @@ session's hard end.
 
 In Cloud mode `GET /_gate/sessions` adds `cloud: {workspace, expires_in}` for the current session.
 The client renews when 90 seconds or less are left and uses Web Locks, where available, to run one
-renewal at a time across tabs. It stops on a refusal unless another tab has already renewed the
-session. Each successful renewal reconnects DSH's live connection once.
+renewal at a time across tabs. A network error, a `429` or a `5xx` is retried after 5, 10, 20 and
+then every 30 seconds; any other refusal stops it unless another tab has already renewed the
+session. Each successful renewal closes the old session's live connections: DSH's own connection
+reconnects with the new cookie, and with multiuser on an open Bot terminal pane waits for its
+Reconnect button.
 
 **Revocation.** The Cloud service sends `POST /_gate/cloud/revocation` to the gate's origin as
 `application/json`, with the version 1 call body. The call carries a detached JWS in

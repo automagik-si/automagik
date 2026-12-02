@@ -418,6 +418,23 @@ test('when Cloud refuses, the page stops and the session ends at its hard end', 
   assert.equal(tab.requests.length, beforeWake)
 })
 
+test("a short renewed token is renewed again before its hard end on the gate's clock", async t => {
+  const f = await fixture(t)
+  const jar = await openJar(f)
+  const tab = browserTab(t, f, jar)
+  await tab.ready
+  f.state.renewExp = 4
+  f.state.now += 210_000
+  await tab.fire()
+  assert.equal(f.state.renewals.length, 1)
+  const [delay] = tab.delays()
+  assert.ok(delay >= 1_000 && delay < 4_000, `next check in ${delay} ms`)
+  f.state.now += delay
+  await tab.fire()
+  assert.equal(f.state.renewals.length, 2)
+  assert.equal((await request(f.port, { headers: { cookie: jar.cookie } })).status, 200)
+})
+
 test('a signed revocation stops the page before its next renewal reaches Cloud', async t => {
   const f = await fixture(t)
   const tab = browserTab(t, f, await openJar(f))
