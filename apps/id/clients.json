@@ -37,12 +37,36 @@
   },
   {
     "clientId": "brain",
-    "name": "Brain",
+    "name": "Brain Studio",
     "refreshRevocationPolicy": "strict-per-grant",
     "applicationType": "web",
-    "tokenEndpointAuthMethod": "client_secret_basic",
+    "tokenEndpointAuthMethod": "private_key_jwt",
     "redirectUris": [],
+    "scopes": ["openid", "profile", "offline_access", "brain:interactive"],
+    "skipConsent": false,
+    "disabled": false
+  },
+  {
+    "clientId": "brain-device",
+    "name": "Brain device login",
+    "refreshRevocationPolicy": "strict-per-grant",
+    "applicationType": "native",
+    "tokenEndpointAuthMethod": "none",
+    "redirectUris": [],
+    "scopes": ["offline_access", "brain:agent"],
+    "grantTypes": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
     "skipConsent": false,
     "disabled": true
+  },
+  {
+    "clientId": "brain-cli",
+    "name": "Brain foreground CLI",
+    "refreshRevocationPolicy": "strict-per-grant",
+    "applicationType": "native",
+    "tokenEndpointAuthMethod": "none",
+    "redirectUris": ["http://127.0.0.1:49152/callback"],
+    "scopes": ["openid", "profile", "offline_access", "brain:interactive", "brain:admin", "brain:diagnostics"],
+    "skipConsent": false,
+    "disabled": false
   }
 ]

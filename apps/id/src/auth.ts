@@ -8,6 +8,7 @@ import { passkeySiteName } from './site';
 import { passkeyAccountPlugin } from './passkeys';
 import { admitSignup } from './gate';
 import { ADMISSION_HEADER } from './admission';
+import { oauthResourceOptions } from './oauth-resources';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
   const url = new URL(uri);
@@ -107,7 +108,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
       oauthProvider({
         loginPage: '/sign-in',
         consentPage: '/consent',
-        scopes: ['openid', 'profile', 'offline_access'],
+        ...oauthResourceOptions,
         grantTypes: ['authorization_code', 'refresh_token'],
         allowDynamicClientRegistration: false,
         allowUnauthenticatedClientRegistration: false,
