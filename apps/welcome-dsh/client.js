@@ -14707,15 +14707,23 @@ function installOfficialInstall(load = () => require("@automagik/bots-dsh/client
 var RENEW_AHEAD_S = 90;
 var RETRY_S = [5, 10, 20, 30];
 var WAKE_GAP_MS = 1e4;
+var REQUEST_TIMEOUT_MS = 15e3;
 function nextDelay(expiresIn) {
-  return expiresIn > 2 * RENEW_AHEAD_S ? expiresIn - RENEW_AHEAD_S : Math.max(5, Math.floor(expiresIn / 2));
+  return expiresIn > 2 * RENEW_AHEAD_S ? expiresIn - RENEW_AHEAD_S : Math.max(1, Math.floor(expiresIn / 2));
 }
 function browserEnv() {
   return {
     fetch: globalThis.fetch?.bind(globalThis),
     now: () => globalThis.Date.now(),
+    // Monotonic time, so a wall clock set back cannot push a woken timer past the end.
+    mono: () => globalThis.performance?.now?.(),
     setTimer: (fn2, ms2) => globalThis.setTimeout(fn2, ms2),
     clearTimer: (id) => globalThis.clearTimeout(id),
+    // The page's own deadline for one gate request; returns its cancel.
+    deadline: (fn2, ms2) => {
+      const id = globalThis.setTimeout(fn2, ms2);
+      return () => globalThis.clearTimeout(id);
+    },
     location: globalThis.location,
     document: globalThis.document,
     window: globalThis.window,
@@ -14735,7 +14743,12 @@ function startCloudRenewal(env = browserEnv()) {
   let dueAt = null;
   let lastWake = -Infinity;
   let retries = 0;
-  async function read() {
+  let identified = false;
+  let refused = false;
+  let dueMono = null;
+  let lastId;
+  const waiting = /* @__PURE__ */ new Set();
+  async function readOnce() {
     const response = await env.fetch("/_gate/sessions", {
       credentials: "same-origin",
       cache: "no-store",
@@ -14743,6 +14756,7 @@ function startCloudRenewal(env = browserEnv()) {
     });
     if (stopped) return;
     if (response.status === 401 || response.status === 403) return null;
+    if (response.status === 429 || response.status >= 500) throw new Error("Gate unavailable");
     const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
     if (!response.ok || type !== "application/json") throw new NotCloud();
     const body = await response.json().catch(() => {
@@ -14751,8 +14765,26 @@ function startCloudRenewal(env = browserEnv()) {
     if (stopped) return;
     const cloud = body?.cloud;
     if (typeof cloud?.workspace !== "string" || !Number.isSafeInteger(cloud.expires_in)) throw new NotCloud();
-    return cloud;
+    identified = true;
+    return { workspace: cloud.workspace, expires_in: cloud.expires_in, id: typeof body.current === "string" ? body.current : void 0 };
   }
+  function bounded(promise) {
+    return new Promise((resolve, reject) => {
+      let cancel;
+      const give = () => {
+        waiting.delete(give);
+        cancel?.();
+        reject(new Error("Gate request abandoned"));
+      };
+      waiting.add(give);
+      cancel = env.deadline?.(give, REQUEST_TIMEOUT_MS);
+      promise.then(resolve, reject).finally(() => {
+        waiting.delete(give);
+        cancel?.();
+      });
+    });
+  }
+  const read = () => bounded(readOnce());
   function locked(fn2) {
     return env.locks ? env.locks.request("automagik.cloud-renew", fn2) : fn2();
   }
@@ -14762,63 +14794,77 @@ function startCloudRenewal(env = browserEnv()) {
   }
   function stop() {
     stopped = true;
+    for (const give of [...waiting]) give();
     clearTimer();
     dueAt = null;
+    dueMono = null;
     document2?.removeEventListener("visibilitychange", visible);
     for (const event of wakeEvents) window2?.removeEventListener(event, wake);
   }
   function schedule(ms2) {
     dueAt = env.now() + ms2;
-    timer = env.setTimer(() => step(false), ms2);
+    const mono = env.mono?.();
+    dueMono = Number.isFinite(mono) ? mono + ms2 : null;
+    timer = env.setTimer(() => step(), ms2);
   }
   function retry() {
     schedule(RETRY_S[Math.min(retries, RETRY_S.length - 1)] * 1e3);
     retries++;
   }
-  function step(first) {
+  function settle(session) {
+    if (!session || session.expires_in <= 0) {
+      stop();
+      return false;
+    }
+    const seen = session.id === void 0 || session.id === lastId;
+    lastId = session.id;
+    if (!seen || session.expires_in > RENEW_AHEAD_S) {
+      refused = false;
+      schedule(nextDelay(session.expires_in) * 1e3);
+      return false;
+    }
+    if (refused) {
+      stop();
+      return false;
+    }
+    return true;
+  }
+  function step() {
     if (stopped || running) return;
     clearTimer();
     dueAt = null;
+    dueMono = null;
     running = Promise.resolve().then(() => locked(async () => {
       if (stopped) return;
       let session;
       try {
         session = await read();
-        if (stopped) return;
       } catch (error) {
         if (stopped) return;
-        if (first && error instanceof NotCloud) {
+        if (error instanceof NotCloud && !identified) {
           stop();
           return;
         }
         throw error;
       }
-      if (!session || session.expires_in <= 0) {
-        stop();
-        return;
-      }
-      if (session.expires_in > RENEW_AHEAD_S) {
-        schedule(nextDelay(session.expires_in) * 1e3);
-        return;
-      }
-      const response = await env.fetch("/_gate/cloud/renew", {
+      if (stopped || !settle(session)) return;
+      const response = await bounded(env.fetch("/_gate/cloud/renew", {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ version: 2, renew: true, workspace: session.workspace })
-      });
+      }));
       if (stopped) return;
       if (response.status === 429 || response.status >= 500) {
         retry();
         return;
       }
       if (response.status === 200) retries = 0;
+      else refused = true;
       const current = await read();
       if (stopped) return;
-      if (current && (response.status === 200 || current.expires_in > RENEW_AHEAD_S)) {
-        schedule(nextDelay(current.expires_in) * 1e3);
-      } else stop();
+      if (settle(current)) schedule(nextDelay(current.expires_in) * 1e3);
     })).catch(() => {
       if (!stopped) retry();
     }).finally(() => {
@@ -14828,22 +14874,25 @@ function startCloudRenewal(env = browserEnv()) {
   }
   function wake() {
     const now = env.now();
-    if (stopped || now - lastWake < WAKE_GAP_MS) return;
+    if (stopped) return;
+    if (now >= lastWake && now - lastWake < WAKE_GAP_MS) return;
     lastWake = now;
     if (dueAt === null || running) return;
-    if (now >= dueAt) {
-      step(false);
+    const mono = env.mono?.();
+    const left = dueMono !== null && Number.isFinite(mono) ? Math.min(dueAt - now, dueMono - mono) : dueAt - now;
+    if (left <= 0) {
+      step();
       return;
     }
     clearTimer();
-    timer = env.setTimer(() => step(false), dueAt - now);
+    timer = env.setTimer(() => step(), left);
   }
   function visible() {
     if (document2.visibilityState === "visible") wake();
   }
   document2?.addEventListener("visibilitychange", visible);
   for (const event of wakeEvents) window2?.addEventListener(event, wake);
-  step(true);
+  step();
   return stop;
 }
 
