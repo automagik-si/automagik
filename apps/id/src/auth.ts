@@ -10,6 +10,7 @@ import { admitSignup } from './gate';
 import { ADMISSION_HEADER } from './admission';
 import { oauthResourceOptions } from './oauth-resources';
 import { strictOAuthGrants } from './strict-oauth-grants';
+import { sessionSignInMethod } from './sign-in-method';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
   const url = new URL(uri);
@@ -110,6 +111,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         loginPage: '/sign-in',
         consentPage: '/consent',
         ...oauthResourceOptions,
+        extensions: [sessionSignInMethod(env.DB)],
         grantTypes: ['authorization_code', 'refresh_token'],
         allowDynamicClientRegistration: false,
         allowUnauthenticatedClientRegistration: false,

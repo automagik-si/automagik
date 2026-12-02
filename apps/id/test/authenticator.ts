@@ -51,10 +51,10 @@ export class SoftwareAuthenticator {
     };
   }
 
-  authenticate(options: { challenge: string; rpId: string }, origin: string) {
+  authenticate(options: { challenge: string; rpId: string }, origin: string, userVerified = true) {
     const count = Buffer.alloc(4);
     count.writeUInt32BE(++this.counter);
-    const authData = Buffer.concat([hash(options.rpId), Buffer.from([0x05]), count]);
+    const authData = Buffer.concat([hash(options.rpId), Buffer.from([userVerified ? 0x05 : 0x01]), count]);
     const clientData = Buffer.from(JSON.stringify({
       type: 'webauthn.get', challenge: options.challenge, origin, crossOrigin: false,
     }));

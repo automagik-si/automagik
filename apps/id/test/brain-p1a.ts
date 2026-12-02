@@ -140,7 +140,7 @@ export function p1aWorker() {
 
   const jwks = async () => createLocalJWKSet(await jsonOK(await request('/api/auth/jwks')));
   return { request, redirect, signup, authorize, code, exchange, jwks, isolate,
-    db: () => runtimes[0].getD1Database('DB'), inboundSecret: () => secret };
+    db: () => runtimes[0].getD1Database('DB'), inboundSecret: () => secret, mintTicket: () => ticket.mint() };
 }
 
 export async function jsonOK<T = unknown>(response: WorkerResponse): Promise<T> {
