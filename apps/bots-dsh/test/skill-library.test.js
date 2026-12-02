@@ -185,6 +185,105 @@ function reviewer(f, respond = () => CLEAN_REVIEW, describe = () => FIXTURE_DESC
   return calls
 }
 
+for (const source of ['text', 'file']) {
+  test(`an older ${source} create cannot restore a deleted skill`, async t => {
+    const f = fixture(t)
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    let descriptions = 0
+    reviewer(f, undefined, async () => {
+      if (++descriptions === 1) {
+        started.resolve(true)
+        await release.promise
+      }
+      return FIXTURE_DESCRIPTION
+    })
+    const input = source === 'file'
+      ? { source, fileName: 'notes.txt', fileBytes: Buffer.from(f.form.content).toString('base64') }
+      : { source }
+    const saving = f.save(input)
+    try {
+      assert.equal(await Promise.race([started.promise, saving.then(() => false)]), true)
+      assert.deepEqual(await f.save({ content: 'Write a different note.' }), { saved: true })
+      assert.deepEqual(await f.call('skill-library-delete', { name: f.form.name }), { saved: true })
+      release.resolve()
+      await assert.rejects(saving, /stored files are missing or changed/)
+      assert.deepEqual((await f.call('skill-library', {})).skills, [])
+    } finally {
+      release.resolve()
+      await saving.catch(() => {})
+    }
+  })
+}
+
+for (const source of ['archive', 'folder']) {
+  test(`a ${source} create token cannot restore a deleted skill`, { skip: source === 'folder' && process.platform !== 'linux' },
+    async t => {
+      const f = fixture(t)
+      const path = join(f.home, 'picked-folder')
+      const md = treeMd(f.form.name)
+      if (source === 'folder') {
+        mkdirSync(path)
+        writeFileSync(join(path, md.path), md.data)
+      }
+      const input = source === 'archive' ? archiveInput([md]) : { preview: true, source, path }
+      const prior = await f.call('skill-library-save', input)
+      assert.ok(prior.token)
+      assert.deepEqual(await f.save(), { saved: true })
+      assert.deepEqual(await f.call('skill-library-delete', { name: f.form.name }), { saved: true })
+      await assert.rejects(f.call('skill-library-save', { token: prior.token }), /changed since the preview/)
+      assert.deepEqual((await f.call('skill-library', {})).skills, [])
+      const fresh = await f.call('skill-library-save', input)
+      assert.deepEqual(await f.call('skill-library-save', { token: fresh.token }), { saved: true })
+    })
+}
+
+for (const source of ['file', 'archive']) {
+  test(`identical ${source} replacement confirms warnings again when its source changes`, async t => {
+    const f = fixture(t)
+    const md = treeMd(f.form.name, 'Explain sudo.')
+    const save = input => f.call('skill-library-save', input)
+    const input = fileName => source === 'archive' ? archiveInput([md], { fileName })
+      : { name: f.form.name, source, fileName, fileBytes: md.data.toString('base64') }
+    const extension = source === 'archive' ? '.zip' : '.md'
+    const submit = (form, preview, confirm) =>
+      save({ ...(source === 'archive' ? { token: preview.token } : form), confirm })
+    const original = input('original' + extension)
+    const preview = await save(original)
+    assert.match(preview.needsConfirm, /^[a-f0-9]{64}$/)
+    assert.deepEqual(await submit(original, preview, preview.needsConfirm), { saved: true })
+    const record = () => JSON.parse(readFileSync(f.path)).skills[f.form.name]
+    const prior = record()
+    assert.ok(prior.acceptanceSeal)
+
+    let descriptions = 0
+    const reviews = reviewer(f, undefined, () => { descriptions++; return DESCRIPTION_REFUSED })
+    const replacement = { ...input('replacement' + extension), edit: true, name: f.form.name }
+    const pending = await save(replacement)
+    assert.match(pending.needsConfirm, /^[a-f0-9]{64}$/)
+    assert.deepEqual(pending.review, prior.review)
+    assert.deepEqual(record(), prior)
+
+    const different = { ...replacement, fileName: 'different' + extension }
+    const other = await save(different)
+    assert.notEqual(other.needsConfirm, pending.needsConfirm)
+    const refused = await submit(different, other, pending.needsConfirm)
+    assert.equal(refused.needsConfirm, other.needsConfirm)
+    assert.deepEqual(record(), prior)
+
+    assert.deepEqual(await submit(replacement, pending, pending.needsConfirm), { saved: true })
+    const saved = record()
+    for (const field of ['hash', 'frontmatter', 'description', 'review', 'reviewSeal']) {
+      assert.deepEqual(saved[field], prior[field], field)
+    }
+    assert.deepEqual(saved.source, { kind: source, fileName: replacement.fileName })
+    assert.notEqual(saved.acceptanceSeal, prior.acceptanceSeal)
+    assert.equal((await f.call('skill-library-get', { name: f.form.name })).held, undefined)
+    assert.deepEqual(reviews, [])
+    assert.equal(descriptions, 0)
+  })
+}
+
 test('#2078 archives refuse before review and clean preview commits with only its token', async t => {
   const f = fixture(t)
   const calls = reviewer(f)

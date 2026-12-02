@@ -178,6 +178,8 @@ test('Skills v2 owner and Bot flow from checked creation to removal', { timeout:
   const [called] = await turn(explicit, 'Explicit skill applied.', 1)
   assert.deepEqual(texts(personRow(called.messages)), [explicit, skill.content])
   assert.deepEqual(catalogSections(called.messages), [], 'the default call-only assignment is absent from the catalog')
+  assert.ok(!called.messages.flatMap(texts).some(text => text.includes(skill.description)),
+    'the Manual description is absent across roles')
 
   assert.deepEqual(await owner('bot-skill-mode', { ...assignment, mode: 'automatic' }), { saved: true })
   assert.deepEqual((await owner('skill-library', {})).active[botId], [{ name: skill.name, mode: 'automatic' }])

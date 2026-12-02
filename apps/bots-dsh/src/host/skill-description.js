@@ -48,7 +48,8 @@ export function withDescription(bytes, value) {
 function descriptionReply(text, token) {
   const line = String(text ?? '').trim()
   if (line === DESCRIPTION_REFUSED) return { why: 'refused' }
-  if (!line || [...line].length > 200 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line) ||
+  // Older readers count UTF-16 units, which can outnumber code points.
+  if (!line || [...line].length > 200 || line.length > 200 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line) ||
       /[`*#|<>\[\]{}"“”«»!\\]/u.test(line) || /^['‘’]|['‘’]$/u.test(line) ||
       /^\s*[\p{L}\p{N} _-]{1,40}\s*:/u.test(line) || !/[.。]$/u.test(line) || line.endsWith('..') ||
       line.includes('://') || line.includes('www.') || line.includes('@') ||

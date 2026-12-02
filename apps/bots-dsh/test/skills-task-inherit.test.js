@@ -41,6 +41,13 @@ const childPrompt = 'Write the child report. Please use the skill manual-one.'
 const activity = agent => agent.session.snapshotEvents().filter(e => e.type === 'plugin:automagik/skill-activity').map(e => e.data.name)
 const textOf = row => row?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
 const sentText = request => request.messages.map(textOf).join('\n')
+function assertNativeCatalog(request) {
+  const system = request.messages.filter(row => row.role === 'system').map(textOf).join('\n')
+  assert.ok(system.includes(`Your skills (load with load_skill):\n${marker.name}`))
+  assert.ok(request.messages.some(row => row.role === 'user' && row.source?.kind === 'skill-catalog' &&
+    textOf(row) === catalogData))
+}
+
 const prompt = text => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
 
 async function until(observe, label) {
@@ -318,7 +325,7 @@ test('2083 task dispatch runs the checked skill and reports the final outcome to
   const bRequests = f.requests.filter(row => row.sessionId === b.id)
   await until(() => JSON.stringify(f.team.state.exchanges).includes(a.id) ||
     f.a.session.deriveMessages().some(row => row.source?.role === 'task-done'), 'task report delivered')
-  assert.ok(sentText(aRequests[0]).includes(catalogData), 'A task receives the checked catalog')
+  assertNativeCatalog(aRequests[0])
   assert.ok(aRequests[0].tools.includes('load_skill'), 'A task can call its skill')
   for (const name of ['list_bots', 'message_bot', 'attach_capability', 'list_capabilities']) {
     assert.ok(!aRequests[0].tools.includes(name), name)
@@ -358,7 +365,7 @@ test('2083 DSH child dispatch keeps delegated input Bot-authored and returns the
   const rows = f.requests.filter(row => row.sessionId === outcome.id)
   assert.equal(child.session.header.origin, 'subagent')
   assert.equal(child.session.header.parentSession, f.a.id)
-  assert.ok(sentText(rows[0]).includes(catalogData), 'actual child receives the checked catalog')
+  assertNativeCatalog(rows[0])
   assert.ok(rows[0].tools.includes('load_skill'))
   assert.ok(sentText(rows[0]).includes('Write the child report.'))
   assert.ok(rows.every(request => !sentText(request).includes(manual.content) &&
@@ -565,7 +572,7 @@ test('2083 native programmatic admission and the ACP bridge track child profile 
   const rows = f.requests.filter(request => request.sessionId === eligible.id)
   assert.ok(rows[0].tools.includes('run_code'))
   assert.ok(!rows[0].tools.includes('load_skill'))
-  assert.ok(sentText(rows[0]).includes(catalogData))
+  assertNativeCatalog(rows[0])
   assert.ok(rows.slice(1).some(request => sentText(request).includes(marker.content)))
   assert.deepEqual(activity(eligible), [marker.name])
   assert.deepEqual(offeredTools(f.root, eligible, { skillOnly: true }).map(tool => tool.name), ['load_skill'])

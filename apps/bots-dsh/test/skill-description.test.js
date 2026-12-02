@@ -123,9 +123,18 @@ for (const [label, why, answer] of [
   })
 }
 
-test('Save accepts 200 code points with an astral character', async t => {
+test('Save refuses 200 code points when they occupy 201 UTF-16 units', async t => {
   const astral = '𠮷' + 'a'.repeat(198) + '.'
   const f = fixture(t, () => astral)
+  assert.equal([...astral].length, 200)
+  assert.equal(astral.length, 201)
+  refused(f, await f.save(), 'invalid')
+})
+
+test('Save accepts an astral character within 200 UTF-16 units', async t => {
+  const astral = '𠮷' + 'a'.repeat(197) + '.'
+  const f = fixture(t, () => astral)
+  assert.equal(astral.length, 200)
   assert.deepEqual(await f.save(), { saved: true })
   const saved = await f.get()
   assert.equal(saved.description, astral)
@@ -199,6 +208,33 @@ function seedLegacy(f, description, findings) {
     reviews: { [legacy.hash]: { review: legacy.review, seal: legacy.reviewSeal } } }
   writeFileSync(join(f.root, 'library.json'), JSON.stringify(data), { mode: 0o600 })
   return legacy
+}
+
+for (const source of ['text', 'file', 'prior record']) {
+  test(`Save honors a durable canonical-document block for ${source}`, async t => {
+    const f = fixture(t)
+    const legacy = seedLegacy(f, 'Typed legacy description.', [])
+    const data = f.data()
+    const findings = [{ file: 'SKILL.md', line: 5, area: 'prompt-injection', severity: 'low',
+      reason: 'Synthetic classification for a fixture.' }]
+    const key = readFileSync(join(f.rt.home, 'skill-review.key'))
+    const digest = createHash('sha256').update(JSON.stringify(findings)).digest('hex')
+    const seal = createHmac('sha256', key).update(JSON.stringify(['injection-v1', legacy.hash, digest])).digest('hex')
+    data.reviewBlocks = { [legacy.hash]: { findings, seal } }
+    if (source !== 'prior record') delete data.skills[name]
+    writeFileSync(join(f.root, 'library.json'), JSON.stringify(data))
+
+    const input = source === 'file'
+      ? { name, source, fileName: 'notes.txt', fileBytes: Buffer.from(content).toString('base64') }
+      : form
+    const result = await f.save(source === 'prior record' ? { ...input, edit: true }
+      : { ...input, description: legacy.description })
+    assert.equal(result.refused, true)
+    assert.match(result.message, /prompt injection was found/)
+    assert.ok(result.findings.some(row => row.injection && row.reason === findings[0].reason))
+    assert.deepEqual(f.order, [])
+    assert.deepEqual(f.data(), data)
+  })
 }
 
 test('identical content retains generated and legacy descriptions until the content changes', async t => {
