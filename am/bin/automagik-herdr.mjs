@@ -1533,7 +1533,6 @@ async function linkedAttachOn(machine, core, project, { allowMissing = false } =
   };
   const botEntries = (id) => bindings.filter(({ binding }) => binding.bot === id && inProject(binding));
   const heldBot = async (id) => (await liveBindings(botEntries(id)))[0] ?? null;
-  const namesBot = (id) => botEntries(id).length > 0;
   const namesAnotherBot = (get, id) => bindings.some(({ binding }) => binding.bot !== id
     && sameLivePane(get, address(binding.terminal), binding.created_ms));
   const bindingAt = async (pane, get) => {
@@ -1542,7 +1541,7 @@ async function linkedAttachOn(machine, core, project, { allowMissing = false } =
     if (entry && inProject(entry.binding)) await liveBindings(botEntries(entry.binding.bot), get);
     return entry?.binding;
   };
-  return { core, address, heldBot, liveBindings, bindingAt, namesBot, namesAnotherBot };
+  return { core, address, heldBot, liveBindings, bindingAt, namesAnotherBot };
 }
 
 /** Appends rows, one O_APPEND write each, the file made 0600 when new (`flag` "ax": only when absent). */
@@ -2114,9 +2113,9 @@ async function linkedObservation(project, bot, returnTo = null, { targetLedger =
   const ledger = targetLedger ? await linkedAttachOn(machine, core, key, { allowMissing: true }) : null;
   const native = await ledger?.heldBot(bot.id);
   // Linked start and attach record the pane on the caller. An imported row mirrors
-  // the target, so only the target can confirm it.
+  // the target, so only the target can confirm it. Ended target panes release their bindings.
   const callerWroteBinding = callerBinding?.by === "start" || callerBinding?.by === "attach";
-  const needsTarget = ledger?.namesBot(bot.id) || (targetLedger && callerBinding
+  const needsTarget = Boolean(native) || (targetLedger && callerBinding
     && (callerBinding.by === "import" || (ledger && !callerWroteBinding)));
   const binding = native?.binding ?? callerBinding;
   if (!native && bindings.some((b) => b.bot === bot.id && b.project === key && b.machine === machine && b.core !== core)) {
@@ -2182,7 +2181,7 @@ async function linkedRestartHeld(project, bot, observation) {
   const candidate = observation.candidate;
   if (candidate?.targetLedgerMismatch) {
     const terminal = candidate.get.address;
-    throw new CliError(`${bot.name}'s pane ${terminal} does not match the target ledger. Inspect the pane and its attachment on ${project.machine} before restarting.`,
+    throw new CliError(`The attachment for ${bot.name}'s pane ${terminal} couldn't be confirmed. Inspect the pane on ${project.machine} and check its attachment before restarting.`,
       1, { refused: "target-ledger-mismatch", terminal });
   }
   if (candidate && !candidate.binding) throw new CliError(`${bot.name} already runs in ${candidate.get.address}, without a confirmed caller attachment. Inspect it, then use am attach ${bot.id} ${candidate.get.address} --machine ${project.machine} --project ${project.key} before restarting.`,
@@ -2219,6 +2218,7 @@ async function checkLinkedRestartPane(project, bot, old, opts) {
   if (!old.status && !opts.force) throw new CliError(`${old.address} doesn't tell hc whether ${bot.name}'s agent is busy or waiting for an approval, so a restart `
     + `could end it mid-turn. Nothing was restarted. Look at the pane first, then pass --force to restart anyway `
     + `(it sends the pane no keys: it starts a new pane, then ends this one).`, 1, { refused: "status-unknown", terminal: old.address });
+  if (!opts.force) linkedWait(bot, old, await readScreenText(old.address), opts);
   return observed;
 }
 
