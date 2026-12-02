@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -31,6 +31,33 @@ function scratch(t) {
   return dir;
 }
 const listing = (tgz) => execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).split("\n").filter(Boolean);
+
+function assertPackLayout(x) {
+  // Docking a mod and naming it in the layout used to show the sidebar twice.
+  for (const m of PACK_MODS) {
+    assert.equal(JSON.parse(readFileSync(join(x, m, "mod.json"), "utf8")).place, "none", m);
+  }
+  const layout = JSON.parse(readFileSync(join(x, "layouts", "automagik.json"), "utf8"));
+  const placed = [];
+  const walkBlocks = (node) => {
+    if (node?.content?.mod) placed.push(node.content.mod);
+    (node?.children ?? []).forEach(walkBlocks);
+  };
+  walkBlocks(layout);
+  assert.equal(placed.filter((m) => m === "am-status").length, 1);
+  assert.equal(placed.includes("workspace-status"), false);
+  const named = [];
+  const walk = (node) => {
+    if (node && typeof node === "object") {
+      if (typeof node.mod === "string") named.push(node.mod);
+      Object.values(node).forEach(walk);
+    }
+  };
+  walk(layout);
+  const stock = new Set(["changes", "files", "pane", "tabs", "workspace-chrome", "workspace-status", "spaces", "agents"]);
+  assert.ok(named.includes("am-sidebar"));
+  assert.deepEqual(named.filter((m) => !PACK_MODS.includes(m) && !stock.has(m)), []);
+}
 
 test("pack.mjs arguments: --out is needed; --ref and --worktree exclude each other", () => {
   assert.deepEqual(parseArgs(["--out", "x.tgz", "--repo", "/r"]), { ref: "HEAD", worktree: false, repo: "/r", out: "x.tgz" });
@@ -62,7 +89,16 @@ for (const worktree of [true, false]) {
       const part = JSON.parse(at(f));
       assert.equal(readFileSync(join(x, part.select, "part.json"), "utf8"), at(f), `${part.id}: ${part.select}part.json`);
     }
-    if (worktree) assert.deepEqual(validateParts({ files, read: at, packMods: PACK_MODS }).problems, []);
+    assertPackLayout(x);
+    if (worktree) {
+      assert.deepEqual(validateParts({ files, read: at, packMods: PACK_MODS }).problems, []);
+      // herdr.dev reads layouts only from the layout entry's layouts/, and skips mod entries with one.
+      assert.deepEqual(readdirSync(join(TOP, "herdr-layout", "layouts")), ["automagik.json"]);
+      assert.ok(!readdirSync(join(TOP, "herdr-layout")).includes("automagik.json"));
+      assert.equal(existsSync(join(ROOT, "layouts")), false);
+      assert.equal(existsSync(join(ROOT, "mods", "am-sidebar", "layouts")), false);
+      assert.deepEqual(readdirSync(join(ROOT, "mods")).filter((m) => m !== "pocket-link").sort(), [...PACK_MODS].sort());
+    }
   });
 }
 

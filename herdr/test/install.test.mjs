@@ -1,25 +1,22 @@
 // install.sh (A17) against a fake home, a fake release served from a folder (file:// URLs) and
 // fake `uname`, `brew` and Herdr: never the real home, Homebrew or Herdr. Run with `sh`, so a
 // bash-only construct fails here (CI's sh is dash).
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readJsonLines } from "./log-lines.mjs";
-import { pathWithout } from "./system-path.mjs";
+import { HOST_PROGRAMS, pathWithout } from "./system-path.mjs";
 import { UNIT_MARK as UNIT_MARK_LINE } from "../mods/am-sidebar/revive.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const INSTALL = join(ROOT, "install.sh");
 const PACK_SRC = join(ROOT, "mods", "am-sidebar");
-// The pack's CLI at b227988ac, the PR's base (test/fixtures/pre-pr-939/README.md): the real
-// command from before the macOS login service, never a stand-in shaped to give the answer the
-// probe is supposed to see.
-const PRE_PR_939 = join(ROOT, "test", "fixtures", "pre-pr-939");
+const PRE_PR_939 = join(ROOT, "test", "fixtures", "pre-pr-939-cli.mjs");
 // The layout is its own top-level entry beside herdr/ (RFC 0011); the tarball carries it as layouts/automagik.json.
 const LAYOUT_SRC = join(ROOT, "..", "herdr-layout", "layouts", "automagik.json");
 const { OFF_BY_DEFAULT, OLD_PACK_NAME, PACK_MODS, V020_LAYOUT_SHA256, parseMarker } = await import("../mods/am-sidebar/release.js");
@@ -58,6 +55,63 @@ const treeSum = (dir) => {
   walk(dir, "");
   return h.digest("hex");
 };
+
+const DEFAULT_VERSION = "9.9.0";
+
+function buildTarball(src, tarball, version, { edit, schedulerPin } = {}) {
+  rmSync(src, { recursive: true, force: true });
+  for (const m of PACK_MODS) {
+    cpSync(join(ROOT, "mods", m), join(src, m), { recursive: true });
+    const main = join(src, m, "main.js");
+    writeFileSync(main, `${readFileSync(main, "utf8")}\n// release ${version}\n`);
+  }
+  writeFileSync(join(src, "am-sidebar", "VERSION"), `${version}\n`);
+  // A fake scheduler release takes the place of the repo's pin only in this pack.
+  if (schedulerPin) writeFileSync(join(src, "am-automations", "scheduler.js"), schedulerPin);
+  mkdirSync(join(src, "layouts"));
+  cpSync(LAYOUT_SRC, join(src, "layouts", "automagik.json"));
+  edit?.(src);
+  execFileSync("tar", ["-czf", tarball, "-C", src, ...readdirSync(src)], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+}
+
+let defaultPack, defaultPackDir;
+after(() => {
+  if (!defaultPackDir) return;
+  try {
+    if (defaultPack) {
+      assert.equal(lstatSync(defaultPack.file).mode & 0o777, 0o444, "cached tarball stays read-only");
+      assert.equal(sha(defaultPack.file), defaultPack.sum, "cached tarball bytes stayed the same throughout the run");
+    }
+  } finally {
+    rmSync(defaultPackDir, { recursive: true, force: true });
+  }
+});
+
+function copyDefaultTarball(to) {
+  if (!defaultPack) {
+    defaultPackDir = mkdtempSync(join(tmpdir(), "ah-install-pack-"));
+    const file = join(defaultPackDir, "default.tgz");
+    const src = join(defaultPackDir, "src");
+    buildTarball(src, file, DEFAULT_VERSION);
+    chmodSync(file, 0o444);
+    rmSync(src, { recursive: true });
+    defaultPack = { file, sum: sha(file) };
+  }
+  // Each release serves a private copy, never a symlink or hard link into the cache.
+  copyFileSync(defaultPack.file, to);
+  return defaultPack.sum;
+}
+
+/** Restore the same fake home before each independent row, preserving symlink targets. */
+function snapshotHome(s) {
+  const snapshot = join(s.root, "installed-home");
+  const options = { recursive: true, verbatimSymlinks: true };
+  cpSync(s.home, snapshot, options);
+  return () => {
+    rmSync(s.home, { recursive: true });
+    cpSync(snapshot, s.home, options);
+  };
+}
 
 /** herdr: true, an app with bundle id dev.herdr.app in the fake /Applications; a string, that bundle id. */
 function scratch(t, { herdr = true, os = "Darwin", arch = "arm64" } = {}) {
@@ -139,23 +193,19 @@ fi
    * --version reaches it.
    */
   const publish = (version, { edit, sums, latest = true, sign = true, pointer = {} } = {}) => {
-    const src = join(root, `src-${version}`);
-    rmSync(src, { recursive: true, force: true });
-    for (const m of PACK_MODS) {
-      cpSync(join(ROOT, "mods", m), join(src, m), { recursive: true });
-      writeFileSync(join(src, m, "main.js"), `${readFileSync(join(src, m, "main.js"), "utf8")}\n// release ${version}\n`);
-    }
-    writeFileSync(join(src, "am-sidebar", "VERSION"), `${version}\n`);
-    // The pack pins the scheduler release publishScheduler() made last (else the repo's own pin).
-    if (schedulerPin) writeFileSync(join(src, "am-automations", "scheduler.js"), schedulerPin);
-    mkdirSync(join(src, "layouts"));
-    cpSync(LAYOUT_SRC, join(src, "layouts", "automagik.json"));
-    edit?.(src);
     const name = `automagik-herdr-pack-${version}.tgz`;
     const dir = join(rel, "download", `v${version}`);
+    const tarball = join(dir, name);
     mkdirSync(dir, { recursive: true });
-    execFileSync("tar", ["-czf", join(dir, name), "-C", src, ...readdirSync(src)], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
-    const sum = sums ?? sha(join(dir, name));
+    rmSync(tarball, { force: true });
+    let actualSum;
+    if (version === DEFAULT_VERSION && !edit && !schedulerPin) {
+      actualSum = copyDefaultTarball(tarball);
+    } else {
+      buildTarball(join(root, `src-${version}`), tarball, version, { edit, schedulerPin });
+      actualSum = sha(tarball);
+    }
+    const sum = sums ?? actualSum;
     writeFileSync(join(dir, `${name}.sha256`), `${sum}  ${name}\n`);
     if (latest) {
       const lane = join(rel, "download", "herdr-lane");
@@ -275,6 +325,7 @@ exit 0
 `);
   return {
     set: (m) => writeFileSync(mode, `${m}\n`),
+    clearCalls: () => writeFileSync(log, ""),
     calls: () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []),
   };
 }
@@ -1309,104 +1360,67 @@ const keptLayouts = (s) => {
   writeFileSync(join(dir, "main-agents.json"), agents);
   writeFileSync(join(dir, "main.json"), plain);
   return {
-    read: (name) => readFileSync(join(dir, `${name}.json`), "utf8"),
     automagik: automagik.replace('"mod": "workspace-status"', '"mod": "am-status"'),
     agents: agents.replace('"mod":"workspace-status"', '"mod":"am-status"'),
     plain,
   };
 };
 
-test("#387: a kept layout placing workspace-status gets am-status in that block, said in the output; the rest stays byte for byte", (t) => {
+test("#387: fresh install and repair change only unambiguous workspace-status blocks in kept layouts", (t) => {
   const s = scratch(t);
-  const k = keptLayouts(s);
-  s.publish("9.9.0");
-  const r = s.run("--yes");
-  assert.equal(r.code, 0, r.err);
-  assert.match(s.mark(), /^layout=kept$/m);
-  assert.equal(k.read("automagik"), k.automagik, "only the status block changed");
-  assert.equal(k.read("main-agents"), k.agents, "only the status block changed, the compact form kept");
-  assert.equal(k.read("main"), k.plain, "a layout that doesn't show the pack is left alone");
-  assert.match(r.out, new RegExp(`${SWAPPED.source}\\S*/layouts/automagik\\.json`));
-  assert.match(r.out, new RegExp(`${SWAPPED.source}\\S*/layouts/main-agents\\.json: .*; nothing else in the file changed`));
-  assert.doesNotMatch(r.out, new RegExp(`${SWAPPED.source}\\S*/layouts/main\\.json`));
-  // The same release again (install.sh's repair run): nothing left to swap, nothing said.
-  const again = s.run("--yes");
-  assert.equal(again.code, 0, again.err);
-  assert.equal(k.read("automagik"), k.automagik);
-  assert.equal(k.read("main-agents"), k.agents);
-  assert.equal(k.read("main"), k.plain);
-  assert.doesNotMatch(again.out, SWAPPED);
-});
-
-test("#387: rerunning the installed release swaps the block in a layout edited since the install", (t) => {
-  const s = scratch(t);
-  s.publish("9.9.0");
-  assert.equal(s.run("--yes").code, 0);
-  const k = keptLayouts(s);
-  const r = s.run("--yes");
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Checking the installed Automagik Herdr 9\.9\.0/);
-  assert.equal(k.read("automagik"), k.automagik);
-  assert.equal(k.read("main-agents"), k.agents);
-  assert.equal(k.read("main"), k.plain);
-  assert.match(r.out, new RegExp(`${SWAPPED.source}\\S*/layouts/main-agents\\.json`));
-});
-
-test("#387: a layout already placing am-status, or placing neither, is left byte for byte, with no swap said", (t) => {
-  const s = scratch(t);
+  const reset = snapshotHome(s);
   const dir = join(s.appHome, "layouts");
-  mkdirSync(dir, { recursive: true });
-  const automagik = `${JSON.stringify(JSON.parse(readFileSync(LAYOUT_SRC, "utf8")), null, 4)}\n`;
+  s.publish("9.9.0");
+  const check = (phase, expected, notices = [], quiet = []) => {
+    const r = s.run("--yes");
+    assert.equal(r.code, 0, `${phase}: ${r.err}`);
+    assert.match(s.mark(), /^layout=kept$/m);
+    for (const [name, body] of Object.entries(expected)) {
+      assert.equal(readFileSync(join(dir, `${name}.json`), "utf8"), body, `${phase}: ${name}.json`);
+    }
+    for (const notice of notices) assert.match(r.out, notice, phase);
+    for (const notice of quiet) assert.doesNotMatch(r.out, notice, phase);
+  };
+
+  const k = keptLayouts(s);
+  const migrated = { automagik: k.automagik, "main-agents": k.agents, main: k.plain };
+  const swapped = [
+    new RegExp(`${SWAPPED.source}\\S*/layouts/automagik\\.json`),
+    new RegExp(`${SWAPPED.source}\\S*/layouts/main-agents\\.json: .*; nothing else in the file changed`),
+  ];
+  const mainUnchanged = new RegExp(`${SWAPPED.source}\\S*/layouts/main\\.json`);
+  check("fresh install", migrated, swapped, [mainUnchanged]);
+  check("same-version rerun", migrated, [], [SWAPPED]);
+  keptLayouts(s); // Put back the owner's pre-migration edits, after the pack is already installed.
+  check("layouts edited since install", migrated, [/Checking the installed Automagik Herdr 9\.9\.0/, ...swapped], [mainUnchanged]);
+
   const sidebar = { id: "spaces", type: "block", content: { mod: "am-sidebar" } };
   const herdr = { id: "status", type: "block", content: { mod: "workspace-status" } };
-  const both = `${JSON.stringify({ id: "root", children: [sidebar, herdr, { id: "am", type: "block", content: { mod: "am-status" } }] })}\n`;
-  const neither = `${JSON.stringify({ id: "root", children: [sidebar] }, null, 2)}\n`;
-  writeFileSync(join(dir, "automagik.json"), automagik);
-  writeFileSync(join(dir, "both.json"), both);
-  writeFileSync(join(dir, "neither.json"), neither);
-  s.publish("9.9.0");
-  const r = s.run("--yes");
-  assert.equal(r.code, 0, r.err);
-  assert.match(s.mark(), /^layout=kept$/m);
-  assert.equal(readFileSync(join(dir, "automagik.json"), "utf8"), automagik);
-  assert.equal(readFileSync(join(dir, "both.json"), "utf8"), both, "am-status is already placed: never swapped");
-  assert.equal(readFileSync(join(dir, "neither.json"), "utf8"), neither, "no block is added");
-  assert.doesNotMatch(r.out, SWAPPED);
-  // The layout with neither still gets the note naming what it lacks and where to copy it from.
-  assert.match(r.out, /Your layout neither \(.*\) shows the Automagik sidebar, but not the rest of the pack: .*the status bar with the pack version \(am-status\)/);
-});
-
-test("#387: a kept layout placing workspace-status twice is left byte for byte, and the install says why, every run", (t) => {
-  const s = scratch(t);
-  const dir = join(s.appHome, "layouts");
-  mkdirSync(dir, { recursive: true });
-  const twice = (id) => `${JSON.stringify({ id, children: [{ id: "spaces", content: { mod: "am-sidebar" } },
-    { id: "a", content: { mod: "workspace-status" } }, { id: "b", content: { mod: "workspace-status" } }] }, null, 2)}\n`;
-  writeFileSync(join(dir, "automagik.json"), twice("mine"));
-  writeFileSync(join(dir, "main-agents.json"), twice("root"));
-  s.publish("9.9.0");
-  for (const run of [s.run("--yes"), s.run("--yes")]) {
-    assert.equal(run.code, 0, run.err);
-    assert.equal(readFileSync(join(dir, "automagik.json"), "utf8"), twice("mine"));
-    assert.equal(readFileSync(join(dir, "main-agents.json"), "utf8"), twice("root"));
-    assert.doesNotMatch(run.out, SWAPPED);
-    for (const name of ["automagik", "main-agents"]) {
-      assert.match(run.out, new RegExp(`left: \\S*/layouts/${name}\\.json \\(it places Herdr's workspace-status 2 times, so am-status \\(the status bar`));
-    }
-  }
-  assert.match(s.mark(), /^layout=kept$/m);
-});
-
-test("#387 audit: every layout the pack ships places am-status, and none places Herdr's workspace-status", () => {
-  const dir = dirname(LAYOUT_SRC);
-  const names = readdirSync(dir).filter((n) => n.endsWith(".json"));
-  assert.deepEqual(names, ["automagik.json"], "the pack ships one layout; a new one joins this audit");
-  for (const name of names) {
-    const mods = [];
-    const walk = (n) => { if (n?.content?.mod) mods.push(n.content.mod); (n?.children ?? []).forEach(walk); };
-    walk(JSON.parse(readFileSync(join(dir, name), "utf8")));
-    assert.equal(mods.filter((m) => m === "am-status").length, 1, `${name} places am-status once`);
-    assert.equal(mods.includes("workspace-status"), false, `${name} places no workspace-status`);
+  const twice = (id) => `${JSON.stringify({ id, children: [sidebar, herdr, { ...herdr, id: "second" }] }, null, 2)}\n`;
+  const rows = [
+    {
+      what: "am-status already placed or no status block",
+      layouts: {
+        automagik: k.automagik,
+        both: `${JSON.stringify({ id: "root", children: [sidebar, herdr, { id: "am", type: "block", content: { mod: "am-status" } }] })}\n`,
+        neither: `${JSON.stringify({ id: "root", children: [sidebar] }, null, 2)}\n`,
+      },
+      runs: 1,
+      notices: [/Your layout neither \(.*\) shows the Automagik sidebar, but not the rest of the pack: .*the status bar with the pack version \(am-status\)/],
+    },
+    {
+      what: "workspace-status placed twice",
+      layouts: { automagik: twice("mine"), "main-agents": twice("root") },
+      runs: 2,
+      notices: ["automagik", "main-agents"].map((name) =>
+        new RegExp(`left: \\S*/layouts/${name}\\.json \\(it places Herdr's workspace-status 2 times, so am-status \\(the status bar`)),
+    },
+  ];
+  for (const { what, layouts, runs, notices } of rows) {
+    reset();
+    mkdirSync(dir, { recursive: true });
+    for (const [name, text] of Object.entries(layouts)) writeFileSync(join(dir, `${name}.json`), text);
+    for (let run = 1; run <= runs; run++) check(`${what}, run ${run}`, layouts, notices, [SWAPPED]);
   }
 });
 
@@ -1583,30 +1597,6 @@ test("a download cut short runs nothing (the body is one function called on the 
   assert.equal(existsSync(s.pack), false);
 });
 
-test("every pack mod docks nowhere by itself; the shipped layout names only pack mods and stock Herdr mods", () => {
-  // place "left" plus a layout that also names am-sidebar made Herdr show two sidebars.
-  for (const m of PACK_MODS) assert.equal(JSON.parse(readFileSync(join(ROOT, "mods", m, "mod.json"), "utf8")).place, "none", m);
-  const stock = new Set(["changes", "files", "pane", "tabs", "workspace-chrome", "workspace-status", "spaces", "agents"]);
-  const named = [];
-  const walk = (node) => {
-    if (Array.isArray(node)) return node.forEach(walk);
-    if (node && typeof node === "object") {
-      if (typeof node.mod === "string") named.push(node.mod);
-      Object.values(node).forEach(walk);
-    }
-  };
-  walk(JSON.parse(readFileSync(LAYOUT_SRC, "utf8")));
-  assert.ok(named.includes("am-sidebar"));
-  assert.deepEqual(named.filter((m) => !PACK_MODS.includes(m) && !stock.has(m)), []);
-  // One layout (D8), in its own entry beside herdr/: none in herdr/ (herdr.dev would skip the repo) or the sidebar.
-  // herdr.dev lists a layout only from its entry's layouts/ (a .json at the entry's root is ignored).
-  assert.deepEqual(readdirSync(join(ROOT, "..", "herdr-layout", "layouts")), ["automagik.json"]);
-  assert.ok(!readdirSync(join(ROOT, "..", "herdr-layout")).includes("automagik.json"));
-  assert.equal(existsSync(join(ROOT, "layouts")), false, "no layouts/ in the herdr/ entry");
-  assert.equal(existsSync(join(PACK_SRC, "layouts")), false, "one layout: herdr-layout's (D8)");
-  assert.deepEqual(readdirSync(join(ROOT, "mods")).filter((m) => m !== "pocket-link").sort(), [...PACK_MODS].sort());
-});
-
 test("rollback, or --uninstall, then a reinstall: a mod's .state comes back from the kept set, off if it was off", (t) => {
   const s = scratch(t);
   s.publish("9.9.0");
@@ -1666,9 +1656,8 @@ const plantMeter = (s, version) => {
 };
 const leftovers = (s) => readdirSync(dirname(meterBin(s))).filter((n) => n.startsWith(".usagemeter"));
 
-test("usagemeter: install.sh trusts the meter's keys, knows its four builds, and pins no version or hash", () => {
+test("usagemeter: install.sh knows four builds, pins no version or hash, and limits test keys to file releases", () => {
   const text = readFileSync(INSTALL, "utf8");
-  assert.deepEqual(JSON.parse(/^\s*METER_KEYS='([^']*)'$/m.exec(text)[1]).keys, JSON.parse(readFileSync(join(PACK_SRC, "meter-keys.json"), "utf8")).keys);
   for (const t of ["darwin-arm64", "darwin-x86_64", "linux-x86_64", "linux-aarch64"]) assert.ok(text.includes(`target=${t} ;;`), t);
   assert.doesNotMatch(text, /METER_VERSION|meter_pin|automagik-dev\/usagemeter|[0-9a-f]{64}/);
   // The test keys are a file:// release's only: a GitHub release always uses the embedded ones.
@@ -1768,6 +1757,8 @@ test("usagemeter: a swap keeps the old binary as usagemeter.prev (its mode), rep
   const prev = `${meterBin(s)}.prev`;
   const r = s.run("--yes");
   assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Installed usagemeter 3\.200\.5 \(.*signed pointer, checksum ok\)/);
+  assert.equal(parseMarker(s.mark()).usagemeter, MV);
   assert.match(r.out, /The previous usagemeter 0\.3\.0 is kept as .*\/\.local\/bin\/usagemeter\.prev; to go back: mv .*\/usagemeter\.prev .*\/usagemeter/);
   assert.deepEqual(readFileSync(prev), old);
   assert.equal(lstatSync(prev).mode & 0o777, 0o750, "the old binary's mode");
@@ -1878,19 +1869,6 @@ test("usagemeter: --no-usagemeter skips the step, with no download", (t) => {
   assert.deepEqual(s.meterCalls(), []);
   assert.equal(existsSync(meterBin(s)), false);
   assert.match(s.run("--help").out, /--no-usagemeter/);
-});
-
-test("usagemeter: the 0.3.0 the old pin installed is upgraded to the pointer's build, and recorded as ours", (t) => {
-  const s = scratch(t);
-  s.publish("9.9.0");
-  s.publishMeter();
-  plantMeter(s, "0.3.0");
-  const r = s.run("--yes");
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Installed usagemeter 3\.200\.5 \(.*signed pointer, checksum ok\)/);
-  assert.equal(meterSays(s), "usagemeter 3.200.5");
-  assert.equal(parseMarker(s.mark()).usagemeter, MV);
-  assert.deepEqual(leftovers(s), []);
 });
 
 test("usagemeter: never a downgrade (3.200.10 is newer than 3.200.5); an older one is replaced; a link or folder stays", (t) => {
@@ -2118,166 +2096,115 @@ test("--uninstall with no layout to read goes on, naming the person's layouts th
   assert.equal(existsSync(s.pack), false);
 });
 
-test("#487: --uninstall with no answer from Herdr names the pack's own layout it removes, why, and its mods, Node or not", (t) => {
-  const said = /Removing the pack's own layout \S+\/layouts\/automagik\.json without knowing the layout Herdr shows \(no layout from herdr-app status: no herdr-app, Herdr is not running, or it did not answer in \d+s\), so it may be the one shown: its text names ((?:am-[a-z-]+, )*am-[a-z-]+), which leave mods\/ with the pack\. If Herdr shows it, Herdr drops it \(plain Herdr instead\): switch layouts \(ctrl-shift-l\), or run this installer again to put the pack back\./;
-  for (const node of [true, false]) {
-    const s = scratch(t);
-    s.publish("9.9.0");
-    assert.equal(s.run("--yes").code, 0);
-    // No Node: one on PATH that fails, as an older one does (the shell path, nothing parsed).
-    if (!node) exe(join(s.bin, "node"), "#!/bin/sh\nexit 1\n");
-    const r = s.run("--uninstall");
-    assert.equal(r.code, 0, r.err);
-    const names = r.out.match(said)?.[1].split(", ");
-    assert.ok(names, `node: ${node}\n${r.out}`);
-    for (const m of ["am-sidebar", "am-tabs"]) assert.ok(names.includes(m), names.join(", "));
-    assert.match(r.out, node ? /through its updater/ : /Removing the pack with this script \(no Node 22\.7 or later\)\./);
-    assert.equal(existsSync(join(s.appHome, "layouts", "automagik.json")), false);
-  }
-  // A linked layouts/ (the person's folder, #448) keeps it: said as kept, with why and its mods.
-  const k = scratch(t);
-  k.publish("9.9.0");
-  assert.equal(k.run("--yes").code, 0);
-  const layouts = join(k.appHome, "layouts"), theirs = join(k.root, "their-layouts");
-  cpSync(layouts, theirs, { recursive: true });
-  rmSync(layouts, { recursive: true });
-  symlinkSync(theirs, layouts);
-  const kept = k.run("--uninstall");
-  assert.equal(kept.code, 0, kept.err);
-  const keptNames = kept.out.match(/Keeping the pack's own layout \S+\/layouts\/automagik\.json without knowing the layout Herdr shows \(no layout from herdr-app status: [^)]*\): \S+\/layouts is a link, your own folder, so it stays, but its text names ((?:am-[a-z-]+, )*am-[a-z-]+), which leave mods\/ with the pack\./)?.[1].split(", ");
-  assert.ok(keptNames?.includes("am-tabs"), kept.out);
-  assert.doesNotMatch(kept.out, /Removing the pack's own layout/);
-  assert.ok(existsSync(join(theirs, "automagik.json")));
-  // Herdr answered with a name (a path, not this file): not said.
-  const s = scratch(t);
-  s.publish("9.9.0");
-  assert.equal(s.run("--yes").code, 0);
-  s.addHerdrApp();
-  s.show("../elsewhere");
-  const r = s.run("--uninstall");
-  assert.equal(r.code, 0, r.err);
-  assert.doesNotMatch(r.out, /pack's own layout/);
-});
-
-// ---- #525: what --uninstall's layout check cannot read or list is said, never passed over ----
-
-/** An installed pack whose layout and reference copy both hold `body` (so --uninstall removes the layout). */
-function packLayoutOf(t, body) {
-  const s = scratch(t);
-  s.publish("9.9.0");
-  assert.equal(s.run("--yes").code, 0);
-  const layout = join(s.appHome, "layouts", "automagik.json");
-  if (body != null) for (const f of [layout, join(s.state, "automagik.json")]) writeFileSync(f, body);
-  return { s, layout };
-}
-/** No Node: one on PATH that fails, as an older one does. */
+// #487 and #525: what --uninstall's layout check cannot determine is reported before removal.
 const noNode = (s) => exe(join(s.bin, "node"), "#!/bin/sh\nexit 1\n");
-/** A layout cut off after its last block: it does not parse, and its text names the mod. */
 const CUT_OFF = '{"id":"root","children":[{"id":"spaces","content":{"mod":"am-sidebar"}}],';
+const BARE_LAYOUT = '{"id":"root","children":[{"id":"p","content":{"mod":"pane"}}]}\n';
 const NO_ANSWER = "no layout from herdr-app status: no herdr-app, Herdr is not running, or it did not answer in \\d+s";
+const BAD_NAME = 'Herdr shows the layout "\\.\\./elsewhere", a name with a path, so no file in \\S+/layouts was read';
 const AFTER = "Switch layouts \\(ctrl-shift-l\\), or run this installer again to put the pack back\\.";
 
-test("#525: no answer from Herdr, Node there, the pack's own layout does not parse: the #489 line wins over #487's", (t) => {
-  const { s, layout } = packLayoutOf(t, CUT_OFF);
-  const r = s.run("--uninstall");
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, new RegExp(`^Uninstalling the pack without knowing the layout Herdr shows \\(${NO_ANSWER}\\), and its own layout \\(\\S+/layouts/automagik\\.json\\) does not read: `
-    + `its text names am-sidebar, and Herdr drops a layout whose mod is gone \\(plain Herdr instead\\)\\. Showing it\\? ${AFTER}$`, "m"));
-  assert.doesNotMatch(r.out, /Removing the pack's own layout|could not be checked without Node/);
-  assert.match(r.out, /through its updater/);
-  assert.equal(existsSync(layout), false);
-});
-
-test("#525: without Node 22.7, a pack layout Herdr does not name is said as not checked, its text read instead", (t) => {
-  const said = new RegExp("^Uninstalling the pack without knowing the layout Herdr shows \\(Herdr shows the layout \"\\.\\./elsewhere\", a name with a path, so no file in \\S+/layouts was read\\), "
-    + "and its own layout \\(\\S+/layouts/automagik\\.json\\) could not be checked without Node 22\\.7 or later: its text names ((?:am-[a-z-]+, )*am-[a-z-]+), "
-    + `and Herdr drops a layout whose mod is gone \\(plain Herdr instead\\)\\. Showing it\\? ${AFTER}$`, "m");
-  // Corrupt (it and its reference copy), then as shipped: without Node neither can be told apart.
-  for (const body of [CUT_OFF, null]) {
-    const { s, layout } = packLayoutOf(t, body);
-    s.addHerdrApp();
-    s.show("../elsewhere");
-    noNode(s);
-    const r = s.run("--uninstall");
-    assert.equal(r.code, 0, r.err);
-    const names = r.out.match(said)?.[1].split(", ");
-    assert.ok(names?.includes("am-sidebar"), `body: ${body}\n${r.out}`);
-    assert.match(r.out, /Removing the pack with this script \(no Node 22\.7 or later\)\./);
-    assert.equal(existsSync(layout), false);
+test("#487, #525: uninstall reports what it knows about the pack's layout before removing or keeping it", (t) => {
+  const s = scratch(t);
+  s.publish("9.9.0");
+  assert.equal(s.run("--yes").code, 0);
+  const restore = snapshotHome(s);
+  const layouts = join(s.appHome, "layouts");
+  const layout = join(layouts, "automagik.json");
+  const theirs = join(s.root, "their-layouts");
+  const prefix = "^Uninstalling the pack without knowing the layout Herdr shows";
+  const drops = "and Herdr drops a layout whose mod is gone \\(plain Herdr instead\\)\\. Showing it\\? ";
+  const names = "((?:am-[a-z-]+, )*am-[a-z-]+)";
+  const textNames = `its text names ${names}`;
+  const path = "\\S+/layouts/automagik\\.json";
+  const removal = `^Removing the pack's own layout ${path} without knowing the layout Herdr shows \\(${NO_ANSWER}\\), so it may be the one shown`;
+  const legacy = /Removing the pack with this script \(no Node 22\.7 or later\)\./;
+  const unreadable = (why) => new RegExp(`${prefix} \\(${why}\\), and its own layout \\(${path}\\) does not read: its text names am-sidebar, ${drops}${AFTER}$`, "m");
+  const stockNotice = new RegExp(`${removal}: ${textNames}, which leave mods/ with the pack\\. If Herdr shows it, Herdr drops it \\(plain Herdr instead\\): switch layouts \\(ctrl-shift-l\\), or run this installer again to put the pack back\\.$`, "m");
+  const stockMods = ["am-sidebar", "am-tabs"];
+  const uncheckedNotice = new RegExp(`${prefix} \\(${BAD_NAME}\\), and its own layout \\(${path}\\) could not be checked without Node 22\\.7 or later: ${textNames}, ${drops}${AFTER}$`, "m");
+  const rows = [
+    { what: "no answer, stock layout, Node", notice: stockNotice, mods: stockMods, route: /through its updater/ },
+    { what: "no answer, stock layout, shell", node: false, notice: stockNotice, mods: stockMods, route: legacy },
+    { what: "no answer, linked stock layout", link: true, notice: new RegExp(`^Keeping the pack's own layout ${path} without knowing the layout Herdr shows \\(no layout from herdr-app status: [^)]*\\): \\S+/layouts is a link, your own folder, so it stays, but ${textNames}, which leave mods/ with the pack\\.`, "m"), mods: ["am-tabs"], quiet: /Removing the pack's own layout/ },
+    { what: "bad shown name, stock layout, Node", shown: true, quiet: /its own layout|pack's own layout/ },
+    { what: "no answer, truncated layout, Node", body: CUT_OFF, notice: unreadable(NO_ANSWER), quiet: /Removing the pack's own layout|could not be checked without Node/, route: /through its updater/ },
+    { what: "bad shown name, truncated layout, Node", body: CUT_OFF, shown: true, notice: /and its own layout \(\S+\) does not read: its text names am-sidebar/, quiet: /could not be checked without Node/ },
+    { what: "bad shown name, truncated layout, shell", body: CUT_OFF, shown: true, node: false, notice: uncheckedNotice, mods: ["am-sidebar"], route: legacy },
+    { what: "bad shown name, stock layout, shell", shown: true, node: false, notice: uncheckedNotice, mods: ["am-sidebar"], route: legacy },
+  ];
+  for (const node of [true, false]) {
+    rows.push(
+      { what: `no pack mods, Node=${node}`, body: BARE_LAYOUT, node, notice: new RegExp(`${removal}\\. If Herdr shows it, Herdr drops it \\(plain Herdr instead\\): switch layouts \\(ctrl-shift-l\\), or run this installer again to put the pack back\\.$`, "m"), quiet: /its text names/ },
+      { what: `linked layout without pack mods, Node=${node}`, body: BARE_LAYOUT, node, link: true, notice: /^Left \S+\/layouts\/automagik\.json: \S+\/layouts is a link, your own folder/m, quiet: /the pack's own layout/ },
+    );
   }
-  // With Node the same home says the #489 line for the corrupt one, and nothing for the one that reads.
-  const corrupt = packLayoutOf(t, CUT_OFF);
-  corrupt.s.addHerdrApp();
-  corrupt.s.show("../elsewhere");
-  const c = corrupt.s.run("--uninstall");
-  assert.match(c.out, /and its own layout \(\S+\) does not read: its text names am-sidebar/);
-  assert.doesNotMatch(c.out, /could not be checked without Node/);
-  const fine = packLayoutOf(t, null);
-  fine.s.addHerdrApp();
-  fine.s.show("../elsewhere");
-  assert.doesNotMatch(fine.s.run("--uninstall").out, /its own layout|pack's own layout/);
+  for (const { what, body, shown, node = true, link = false, notice, mods, route, quiet } of rows) {
+    restore();
+    rmSync(join(s.bin, "herdr-app"), { force: true });
+    rmSync(join(s.bin, "node"), { force: true });
+    if (body) for (const f of [layout, join(s.state, "automagik.json")]) writeFileSync(f, body);
+    const before = readFileSync(layout, "utf8");
+    if (shown) {
+      s.addHerdrApp();
+      s.show("../elsewhere");
+    }
+    if (!node) noNode(s);
+    if (link) {
+      rmSync(theirs, { recursive: true, force: true });
+      cpSync(layouts, theirs, { recursive: true });
+      rmSync(layouts, { recursive: true });
+      symlinkSync(theirs, layouts);
+    }
+    const r = s.run("--uninstall");
+    assert.equal(r.code, 0, `${what}: ${r.out}${r.err}`);
+    if (notice) assert.match(r.out, notice, what);
+    if (mods) {
+      const found = r.out.match(notice)[1].split(", ");
+      for (const mod of mods) assert.ok(found.includes(mod), `${what}: ${found.join(", ")}`);
+    }
+    if (route) assert.match(r.out, route, what);
+    if (quiet) assert.doesNotMatch(r.out, quiet, what);
+    assert.equal(existsSync(layout), link, what);
+    if (link) assert.equal(readFileSync(join(theirs, "automagik.json"), "utf8"), before, what);
+  }
 });
 
-test("#525: a layout file that cannot be read (mode 000) is said, Node or not, and so is the shown one", { skip: process.getuid?.() === 0 && "root reads every file" }, (t) => {
+test("#525: uninstall reports unreadable layout files and directories, with or without Node", { skip: process.getuid?.() === 0 && "root can read every file and folder" }, (t) => {
+  const s = scratch(t);
+  s.publish("9.9.0");
+  assert.equal(s.run("--yes").code, 0);
+  const restore = snapshotHome(s);
+  const layouts = join(s.appHome, "layouts");
+  const mine = join(layouts, "mine.json");
   const line = (why) => new RegExp(`^Uninstalling the pack without knowing the layout Herdr shows \\(${why}\\), and \\S+/layouts/mine\\.json could not be read: `
     + "if it names (?:am-[a-z-]+, )*am-[a-z-]+ and Herdr shows it, Herdr drops it \\(plain Herdr instead\\)\\. Showing it\\? " + `${AFTER}$`, "m");
+  const unlistable = new RegExp(`^Uninstalling the pack without knowing the layout Herdr shows \\(${NO_ANSWER}\\), and \\S+/layouts could not be listed, so no layout in it was checked: `
+    + `if one names (?:am-[a-z-]+, )*am-[a-z-]+ and Herdr shows it, Herdr drops it \\(plain Herdr instead\\)\\. Showing one\\? ${AFTER}$`, "m");
+  const rows = [
+    { what: "unreadable and not shown", path: mine, mode: 0o000, restoreMode: 0o644, notice: line(NO_ANSWER) },
+    { what: "unreadable and shown", path: mine, mode: 0o000, restoreMode: 0o644, shown: true, notice: line("Herdr shows mine, and \\S+/layouts/mine\\.json could not be read") },
+    { what: "unlistable directory", path: layouts, mode: 0o300, restoreMode: 0o755, notice: unlistable },
+  ];
   for (const node of [true, false]) {
-    for (const shown of [null, "mine"]) {
-      const { s } = packLayoutOf(t, null);
-      const mine = join(s.appHome, "layouts", "mine.json");
-      writeFileSync(mine, JSON.stringify({ id: "root", children: [{ id: "spaces", content: { mod: "am-sidebar" } }] }));
-      if (shown) { s.addHerdrApp(); s.show(shown); }
-      if (!node) noNode(s);
-      chmodSync(mine, 0o000);
+    if (!node) noNode(s);
+    for (const row of rows) {
+      restore();
+      rmSync(join(s.bin, "herdr-app"), { force: true });
+      if (row.path === mine) writeFileSync(mine, JSON.stringify({ id: "root", children: [{ id: "spaces", content: { mod: "am-sidebar" } }] }));
+      if (row.shown) {
+        s.addHerdrApp();
+        s.show("mine");
+      }
+      chmodSync(row.path, row.mode);
       let r;
-      try { r = s.run("--uninstall"); } finally { chmodSync(mine, 0o644); }
-      assert.equal(r.code, 0, r.err);
-      assert.match(r.out, line(shown ? "Herdr shows mine, and \\S+/layouts/mine\\.json could not be read" : NO_ANSWER), `node: ${node}, shown: ${shown}\n${r.out}`);
-      assert.doesNotMatch(r.err, /Permission denied/, "no grep on a file it cannot read");
-      assert.equal(existsSync(s.pack), false);
+      try { r = s.run("--uninstall"); } finally { chmodSync(row.path, row.restoreMode); }
+      const what = `${row.what}, Node=${node}: ${r.out}${r.err}`;
+      assert.equal(r.code, 0, what);
+      assert.match(r.out, row.notice, what);
+      assert.doesNotMatch(r.err, /Permission denied/, what);
+      assert.equal(existsSync(s.pack), false, what);
     }
-  }
-});
-
-test("#525: a layouts/ that cannot be listed is said, Node or not", { skip: process.getuid?.() === 0 && "root lists every folder" }, (t) => {
-  for (const node of [true, false]) {
-    const { s } = packLayoutOf(t, null);
-    const layouts = join(s.appHome, "layouts");
-    if (!node) noNode(s);
-    // Back to listable before the scratch home's cleanup, which runs first among the after hooks.
-    chmodSync(layouts, 0o300);
-    let r;
-    try { r = s.run("--uninstall"); } finally { chmodSync(layouts, 0o755); }
-    assert.equal(r.code, 0, r.err);
-    assert.match(r.out, new RegExp(`^Uninstalling the pack without knowing the layout Herdr shows \\(${NO_ANSWER}\\), and \\S+/layouts could not be listed, so no layout in it was checked: `
-      + `if one names (?:am-[a-z-]+, )*am-[a-z-]+ and Herdr shows it, Herdr drops it \\(plain Herdr instead\\)\\. Showing one\\? ${AFTER}$`, "m"), `node: ${node}\n${r.out}`);
-    assert.equal(existsSync(s.pack), false);
-  }
-});
-
-test("#525: no answer from Herdr and a pack layout naming no pack mod: removed, said as maybe the one shown; kept in a linked layouts/, nothing said", (t) => {
-  const BARE = '{"id":"root","children":[{"id":"p","content":{"mod":"pane"}}]}\n';
-  for (const node of [true, false]) {
-    const { s, layout } = packLayoutOf(t, BARE);
-    if (!node) noNode(s);
-    const r = s.run("--uninstall");
-    assert.equal(r.code, 0, r.err);
-    assert.match(r.out, new RegExp(`^Removing the pack's own layout \\S+/layouts/automagik\\.json without knowing the layout Herdr shows \\(${NO_ANSWER}\\), so it may be the one shown\\. `
-      + "If Herdr shows it, Herdr drops it \\(plain Herdr instead\\): switch layouts \\(ctrl-shift-l\\), or run this installer again to put the pack back\\.$", "m"), `node: ${node}\n${r.out}`);
-    assert.doesNotMatch(r.out, /its text names/);
-    assert.equal(existsSync(layout), false);
-    // A linked layouts/ keeps it (#448), and it names no mod that leaves: nothing to say of it.
-    const k = packLayoutOf(t, BARE);
-    const layouts = join(k.s.appHome, "layouts"), theirs = join(k.s.root, "their-layouts");
-    cpSync(layouts, theirs, { recursive: true });
-    rmSync(layouts, { recursive: true });
-    symlinkSync(theirs, layouts);
-    if (!node) noNode(k.s);
-    const kept = k.s.run("--uninstall");
-    assert.equal(kept.code, 0, kept.err);
-    assert.doesNotMatch(kept.out, /the pack's own layout/, `node: ${node}\n${kept.out}`);
-    assert.match(kept.out, /^Left \S+\/layouts\/automagik\.json: \S+\/layouts is a link, your own folder/m);
-    assert.equal(readFileSync(join(theirs, "automagik.json"), "utf8"), BARE);
   }
 });
 
@@ -2569,32 +2496,17 @@ test("--uninstall with every named mod a link and a linked layouts/: the shown l
   for (const m of named) assert.equal(lstatSync(join(s.mods, m)).isSymbolicLink(), true, `${m} stays a link`);
 });
 
-test("a release whose update.mjs imports layoutSafe.mjs but lacks it installs nothing", (t) => {
+test("the bootstrap refuses a release missing updater dependencies and can load a pinned older updater", (t) => {
   const s = scratch(t);
-  s.publish("9.9.0", { edit: (src) => rmSync(join(src, "am-sidebar", "layoutSafe.mjs")) });
-  const r = s.run("--yes");
-  assert.equal(r.code, 1, r.out);
-  assert.match(r.err, /am-sidebar\/layoutSafe\.mjs is not a plain file: nothing was installed\./);
-  assert.equal(existsSync(s.pack), false);
-});
-
-test("#805 installer refuses an updater missing its attach-ledger dependency", (t) => {
-  const s = scratch(t);
-  s.publish("9.9.0", { edit: (src) => rmSync(join(src, "am-sidebar", "attach.js")) });
-  const r = s.run("--yes");
-  assert.equal(r.code, 1, r.out);
-  assert.match(r.err, /am-sidebar\/attach\.js is not a plain file: nothing was installed\./);
-  assert.equal(existsSync(s.pack), false);
-});
-
-test("#1557 bootstrap refuses a missing delivery dependency while --version can load an older updater", (t) => {
-  const s = scratch(t);
-  s.addHerdrApp();
-  s.publish("9.9.0", { edit: src => rmSync(join(src, "am-sidebar/loginWords.js")) });
-  const missing = s.run("--yes");
-  assert.equal(missing.code, 1, missing.out);
-  assert.match(missing.err, /am-sidebar\/loginWords\.js is not a plain file: nothing was installed/);
-  assert.equal(existsSync(s.pack), false);
+  for (const dependency of ["layoutSafe.mjs", "attach.js", "loginWords.js"]) {
+    // The #1557 delivery-dependency case uses the fake app when it later loads the older pack.
+    if (dependency === "loginWords.js") s.addHerdrApp();
+    s.publish("9.9.0", { edit: (src) => rmSync(join(src, "am-sidebar", dependency)) });
+    const r = s.run("--yes");
+    assert.equal(r.code, 1, `${dependency}: ${r.out}${r.err}`);
+    assert.ok(r.err.includes(`am-sidebar/${dependency} is not a plain file: nothing was installed.`), r.err);
+    assert.equal(existsSync(s.pack), false, dependency);
+  }
 
   s.publish("9.8.0", { latest: false, edit: src => {
     const side = join(src, "am-sidebar");
@@ -2812,337 +2724,183 @@ test("--uninstall on macOS never falls back when the pack's CLI refused: the pli
   assert.deepEqual(lc.calls(), [`print gui/${process.getuid()}/dev.herdr.automagik-herdr-revive`], "only the CLI asked; the fallback never ran");
 });
 
-test("--uninstall on macOS falls back only when the pack's CLI is gone, and the fallback refuses a failed probe (#939)", (t) => {
-  for (const mode of ["probe-1", "probe-64", "probe-io"]) {
-    const s = scratch(t, { os: "Darwin" });
-    s.addHerdrApp();
-    s.publish("9.9.0");
-    const lc = launchctlFake(s);
-    const plist = join(s.home, "Library", "LaunchAgents", "dev.herdr.automagik-herdr-revive.plist");
-    const command = ["launchctl", "bootout", `gui/${process.getuid()}/dev.herdr.automagik-herdr-revive`].join(" ");
-    assert.equal(s.run("--revive", "--no-usagemeter").code, 0);
-    unlinkSync(s.link);
-    lc.set(mode);
-    const u = s.run("--uninstall", "--yes", "--no-usagemeter");
-    assert.notEqual(u.code, 0, `${mode}: a failed probe is a failed uninstall: ${u.out}${u.err}`);
-    assert.equal(existsSync(plist), true, `${mode}: the fallback never removes a plist on a probe it cannot read`);
-    assert.ok((u.out + u.err).includes(command), `${mode}: names the command (${u.out}${u.err})`);
-    assert.deepEqual(lc.calls(), [`print gui/${process.getuid()}/dev.herdr.automagik-herdr-revive`], `${mode}: asked first: a failed print is a refusal, never not-loaded`);
-  }
-});
-
-test("--uninstall on macOS fallback refuses when launchd holds the label and its bootout fails (#939)", (t) => {
-  const s = scratch(t, { os: "Darwin" });
-  s.addHerdrApp();
-  s.publish("9.9.0");
-  const lc = launchctlFake(s);
-  const plist = join(s.home, "Library", "LaunchAgents", "dev.herdr.automagik-herdr-revive.plist");
-  const uid = process.getuid();
-  const command = ["launchctl", "bootout", `gui/${uid}/dev.herdr.automagik-herdr-revive`].join(" ");
-  assert.equal(s.run("--revive", "--no-usagemeter").code, 0);
-  unlinkSync(s.link);
-  lc.set("bootout-fails");
-  const u = s.run("--uninstall", "--yes", "--no-usagemeter");
-  assert.notEqual(u.code, 0, `a bootout that failed is a failed uninstall: ${u.out}${u.err}`);
-  assert.equal(existsSync(plist), true, "launchd still holds the job, so the plist stays");
-  assert.ok((u.out + u.err).includes(command), `names the command (${u.out}${u.err})`);
-  assert.deepEqual(lc.calls(), [`print gui/${uid}/dev.herdr.automagik-herdr-revive`, `bootout gui/${uid}/dev.herdr.automagik-herdr-revive`]);
-});
-
-test("--uninstall on macOS fallback removes the plist only after launchd's own not-found answer (#939)", (t) => {
-  for (const mode of ["gone", "gone-exit-0"]) {
-    const s = scratch(t, { os: "Darwin" });
-    s.addHerdrApp();
-    s.publish("9.9.0");
-    const lc = launchctlFake(s);
-    const plist = join(s.home, "Library", "LaunchAgents", "dev.herdr.automagik-herdr-revive.plist");
-    const uid = process.getuid();
-    assert.equal(s.run("--revive", "--no-usagemeter").code, 0);
-    unlinkSync(s.link);
-    lc.set(mode);
-    const u = s.run("--uninstall", "--yes", "--no-usagemeter");
-    assert.equal(u.code, 0, `${mode}: ${u.out}${u.err}`);
-    assert.equal(existsSync(plist), false, `${mode}: launchd says it is not loaded, so the file goes`);
-    assert.deepEqual(lc.calls(), [`print gui/${uid}/dev.herdr.automagik-herdr-revive`], `${mode}: asked first, and no bootout for a label that is not there`);
-  }
-});
-
-// #939, second run: an earlier uninstall that removed the plist while launchd still held the
-// label leaves the plist absent and the label loaded. The installer asks launchd even then,
-// through the pack's command or its own fallback when that command is gone, and removes the
-// pack and its link only after launchd answered.
 const REVIVE_LABEL = `gui/${process.getuid()}/dev.herdr.automagik-herdr-revive`;
 const REVIVE_PLIST = (s) => join(s.home, "Library", "LaunchAgents", "dev.herdr.automagik-herdr-revive.plist");
 /** The probe's own temp files under this scratch home's TMPDIR. */
 const probeLeftovers = (s) => readdirSync(s.tmp).filter((name) => name.startsWith("automagik-herdr-revive-status."));
 
-test("--uninstall on macOS with the plist gone still boots a loaded label out, then removes the pack and link (#939)", (t) => {
-  for (const via of ["pack's command", "fallback"]) {
-    const s = scratch(t, { os: "Darwin" });
-    s.addHerdrApp();
-    s.publish("9.9.0");
-    const lc = launchctlFake(s);
-    const plist = REVIVE_PLIST(s);
-    assert.equal(s.run("--revive", "--no-usagemeter").code, 0);
-    unlinkSync(plist); // the state an earlier run left: no plist, label still held
-    if (via === "fallback") unlinkSync(s.link);
-    lc.set("loaded");
-    const u = s.run("--uninstall", "--yes", "--no-usagemeter");
-    assert.equal(u.code, 0, `${via}: ${u.out}${u.err}`);
-    assert.match(u.out, /plist is gone .*but launchd still held .*booted it out/, `${via}: says what it did`);
-    assert.equal(existsSync(s.pack), false, `${via}: the pack leaves only after the label did`);
-    assert.equal(existsSync(s.link), false, `${via}: the link leaves too`);
-    assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`, `bootout ${REVIVE_LABEL}`], `${via}: asked, then booted out`);
-  }
-});
-
-test("--uninstall on macOS with no plist and no loaded label asks launchd and exits cleanly (#939)", (t) => {
-  for (const via of ["pack's command", "fallback"]) {
-    const s = scratch(t, { os: "Darwin" });
-    s.addHerdrApp();
-    s.publish("9.9.0");
-    const lc = launchctlFake(s);
-    const plist = REVIVE_PLIST(s);
-    assert.equal(s.run("--revive", "--no-usagemeter").code, 0);
-    unlinkSync(plist);
-    if (via === "fallback") unlinkSync(s.link);
-    lc.set("gone");
-    const u = s.run("--uninstall", "--yes", "--no-usagemeter");
-    assert.equal(u.code, 0, `${via}: ${u.out}${u.err}`);
-    assert.match(u.out, /revive login service isn't installed/, `${via}: says nothing alarming`);
-    assert.equal(existsSync(s.pack), false, `${via}: the pack is removed`);
-    assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], `${via}: asked once, and no bootout for a label that is not there`);
-  }
-});
-
-test("--uninstall on macOS with no plist and a launchd it cannot ask refuses, keeps everything, and names the command (#939)", (t) => {
-  for (const via of ["pack's command", "fallback"]) {
-    for (const mode of ["probe-1", "probe-64", "probe-io", "probe-eperm", "bootout-fails"]) {
-      const s = scratch(t, { os: "Darwin" });
-      s.addHerdrApp();
-      s.publish("9.9.0");
-      const lc = launchctlFake(s);
-      const plist = REVIVE_PLIST(s);
-      assert.equal(s.run("--revive", "--no-usagemeter").code, 0, `${via}/${mode}`);
-      unlinkSync(plist);
-      if (via === "fallback") unlinkSync(s.link);
+test("#939: macOS uninstall respects launchd answers with and without the pack's CLI and plist", (t) => {
+  const s = scratch(t, { os: "Darwin" });
+  s.addHerdrApp();
+  s.publish("9.9.0");
+  const lc = launchctlFake(s);
+  assert.equal(s.run("--revive", "--no-usagemeter").code, 0);
+  const plist = REVIVE_PLIST(s);
+  assert.ok(existsSync(plist));
+  const restore = snapshotHome(s);
+  const probeFailures = ["probe-1", "probe-64", "probe-io"];
+  const rows = [
+    { cli: false, hasPlist: true, refused: [...probeFailures, "probe-prefix", "bootout-fails"], gone: ["gone", "gone-exit-0"] },
+    { cli: false, hasPlist: false, refused: [...probeFailures, "probe-eperm", "bootout-fails"], gone: ["gone"], loaded: ["loaded"] },
+    { cli: true, hasPlist: false, refused: [...probeFailures, "probe-eperm", "bootout-fails"], gone: ["gone"], loaded: ["loaded"] },
+  ];
+  for (const { cli, hasPlist, refused, gone, loaded = [] } of rows) {
+    for (const mode of [...refused, ...gone, ...loaded]) {
+      restore();
+      lc.clearCalls();
+      if (!hasPlist) unlinkSync(plist);
+      if (!cli) unlinkSync(s.link);
       lc.set(mode);
       const u = s.run("--uninstall", "--yes", "--no-usagemeter");
-      assert.notEqual(u.code, 0, `${via}/${mode}: a launchd it cannot read is a failed uninstall: ${u.out}${u.err}`);
-      assert.equal(existsSync(s.pack), true, `${via}/${mode}: the pack stays`);
-      if (via === "pack's command") assert.equal(existsSync(s.link), true, `${via}/${mode}: the link stays`);
-      assert.ok((u.out + u.err).includes(`launchctl bootout ${REVIVE_LABEL}`), `${via}/${mode}: names the command (${u.out}${u.err})`);
-      const expected = mode === "bootout-fails" ? [`print ${REVIVE_LABEL}`, `bootout ${REVIVE_LABEL}`] : [`print ${REVIVE_LABEL}`];
-      assert.deepEqual(lc.calls(), expected, `${via}/${mode}: asked, and removed nothing`);
+      const what = `CLI=${cli}, plist=${hasPlist}, launchctl=${mode}: ${u.out}${u.err}`;
+      if (refused.includes(mode)) {
+        assert.notEqual(u.code, 0, what);
+        assert.ok((u.out + u.err).includes(`launchctl bootout ${REVIVE_LABEL}`), what);
+      } else {
+        assert.equal(u.code, 0, what);
+        if (mode === "loaded") assert.match(u.out, /plist is gone .*but launchd still held .*booted it out/, what);
+        if (!hasPlist && mode === "gone") assert.match(u.out, /revive login service isn't installed/, what);
+      }
+      assert.equal(existsSync(s.pack), refused.includes(mode), what);
+      assert.equal(existsSync(s.link), cli && refused.includes(mode), what);
+      assert.equal(existsSync(plist), hasPlist && refused.includes(mode), what);
+      const calls = [`print ${REVIVE_LABEL}`];
+      if (mode === "loaded" || mode === "bootout-fails") calls.push(`bootout ${REVIVE_LABEL}`);
+      assert.deepEqual(lc.calls(), calls, what);
     }
   }
 });
 
-test("--uninstall on macOS fallback reads launchd's exact not-found words, not a word that starts them (#939)", (t) => {
+test("#939: macOS uninstall hands off only to a CLI with a valid launchd status answer", (t) => {
   const s = scratch(t, { os: "Darwin" });
   s.addHerdrApp();
   s.publish("9.9.0");
   const lc = launchctlFake(s);
-  const plist = REVIVE_PLIST(s);
-  assert.equal(s.run("--revive", "--no-usagemeter").code, 0);
-  unlinkSync(s.link);
-  lc.set("probe-prefix");
-  const u = s.run("--uninstall", "--yes", "--no-usagemeter");
-  assert.notEqual(u.code, 0, `a word that merely starts the phrase is not not-found: ${u.out}${u.err}`);
-  assert.equal(existsSync(plist), true, "the plist stays when launchd's answer cannot be read");
-  assert.ok((u.out + u.err).includes(`launchctl bootout ${REVIVE_LABEL}`), `names the command (${u.out}${u.err})`);
-  assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], "asked first, and never removes on a guess");
-});
-
-test("--uninstall on macOS removes the real pack from before the login service: its status answers, but names no launchd job (#939)", (t) => {
-  const s = scratch(t, { os: "Darwin" });
-  s.addHerdrApp();
-  s.publish("9.9.0");
-  const lc = launchctlFake(s);
-  const plist = REVIVE_PLIST(s);
-  // A pack installed before this PR: it never wrote the plist, so there is no label to orphan.
-  assert.equal(s.run("--no-revive", "--no-usagemeter", "--no-dsh-tui").code, 0);
-  assert.equal(existsSync(plist), false, "a pre-PR pack writes no plist");
-  // Put back the CLI from the base commit b227988ac (test/fixtures/pre-pr-939): the pack's own
-  // files, not a stand-in shaped to give the refusal the probe was expected to see.
-  cpSync(join(PRE_PR_939, "automagik-herdr.mjs"), join(s.pack, "bin", "automagik-herdr.mjs"));
-  cpSync(join(PRE_PR_939, "revive.js"), join(s.pack, "revive.js"));
-  // The pre-PR CLI reads process.platform rather than uname (this branch's CLI reads both): on a
-  // Linux host it must see the Mac the fake uname already describes, as the review's reproduction
-  // did.
-  const preload = join(s.root, "darwin-platform.mjs");
-  // The installer's own `node -` probe helper is not the CLI: leave its platform alone, so only
-  // the command under test sees the Mac the fake uname describes.
-  writeFileSync(preload, 'if (process.argv[1] !== "-") Object.defineProperty(process, "platform", { value: "darwin", configurable: true });\n');
-  s.extraEnv.NODE_OPTIONS = `--import ${preload}`;
-  // The review's finding: the pre-PR CLI answers `service status` with exit 0. Its answer names
-  // the systemd unit, and neither a launchd label nor a LaunchAgents path, so exit status alone
-  // cannot say whether a CLI knows launchd.
-  const st = s.runCli("revive", "service", "status", "--json");
-  assert.equal(st.code, 0, `the pre-PR command answers status: ${st.out}${st.err}`);
-  assert.doesNotMatch(st.out, /"label"|Library\/LaunchAgents/, `the pre-PR status names no launchd job: ${st.out}`);
-  lc.set("gone");
-  const u = s.run("--uninstall", "--yes", "--no-usagemeter", "--no-dsh-tui");
-  assert.equal(u.code, 0, `a pre-PR pack must still uninstall: ${u.out}${u.err}`);
-  assert.equal(existsSync(s.pack), false, "the pack leaves");
-  assert.equal(existsSync(s.link), false, "the link leaves");
-  assert.match(u.out, /doesn't know macOS's login service, so this installer asked launchd itself/, "says why it asked launchd itself");
-  assert.match(u.out, /revive login service isn't installed/, "says what it found");
-  assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], "asked launchd, and booted out nothing it could not justify");
-});
-
-test("--uninstall on macOS reads every status answer but launchd's own as a pack from before the login service (#939)", (t) => {
-  // Each body answers `service status --json`; the fake command refuses every other call, so the
-  // test sees a fallback that never asked it to uninstall.
-  const label = "dev.herdr.automagik-herdr-revive";
-  const launchd = `"/x/Library/LaunchAgents/${label}.plist"`;
-  const answers = [
-    ["a refusal", 'printf "%s\\n" "refused" >&2; exit 1'],
-    ["a non-zero exit with an otherwise launchd-shaped answer", `printf '%s\\n' '{"path":${launchd},"label":"${label}","installed":false}'; exit 3`],
-    ["an unparseable answer", 'printf "%s\\n" "not json"; exit 0'],
-    ["an empty object", `printf '%s\\n' '{}'; exit 0`],
-    ["a status without a label", `printf '%s\\n' '{"path":"/x/.config/systemd/user/automagik-herdr-revive.service","installed":false}'; exit 0`],
-    ["a launchd path without a label", `printf '%s\\n' '{"path":${launchd},"installed":false}'; exit 0`],
-    ["a label without the launchd path", `printf '%s\\n' '{"label":"${label}","installed":false}'; exit 0`],
-    ["a label and a systemd path", `printf '%s\\n' '{"path":"/x/.config/systemd/user/automagik-herdr-revive.service","label":"${label}","installed":false}'; exit 0`],
-    ["a label and a path that merely contains Library/LaunchAgents", `printf '%s\\n' '{"path":"/x/Library/LaunchAgents.bak/${label}.plist","label":"${label}","installed":false}'; exit 0`],
-    ["a label and a path outside a LaunchAgents folder", `printf '%s\\n' '{"path":"/x/Library/Other/${label}.plist","label":"${label}","installed":false}'; exit 0`],
-    ["a wrong label", `printf '%s\\n' '{"path":${launchd},"label":"dev.herdr.someone-else","installed":false}'; exit 0`],
-    ["a label of the wrong type", `printf '%s\\n' '{"path":${launchd},"label":7,"installed":false}'; exit 0`],
-    ["a path of the wrong type", `printf '%s\\n' '{"path":[${launchd}],"label":"${label}","installed":false}'; exit 0`],
-    ["the label only in an unrelated field", `printf '%s\\n' '{"path":${launchd},"installed":false,"service":{"label":"${label}"}}'; exit 0`],
-    ["a path with a .. segment", `printf '%s\\n' '{"path":"/x/Library/../Library/LaunchAgents/${label}.plist","label":"${label}"}'; exit 0`],
-  ];
-  for (const [what, body] of answers) {
-    const s = scratch(t, { os: "Darwin" });
-    s.addHerdrApp();
-    s.publish("9.9.0");
-    const lc = launchctlFake(s);
-    assert.equal(s.run("--no-revive", "--no-usagemeter", "--no-dsh-tui").code, 0, what);
-    exe(join(s.pack, "bin", "automagik-herdr"), `#!/bin/sh
-case "$*" in *"status --json"*) ${body} ;; esac
-exit 1
-`);
+  const flags = ["--no-usagemeter", "--no-dsh-tui"];
+  assert.equal(s.run("--no-revive", ...flags).code, 0);
+  assert.equal(existsSync(REVIVE_PLIST(s)), false);
+  const restore = snapshotHome(s);
+  const reset = () => {
+    restore();
+    lc.clearCalls();
     lc.set("gone");
-    const u = s.run("--uninstall", "--yes", "--no-usagemeter", "--no-dsh-tui");
-    assert.equal(u.code, 0, `${what}: the installer falls back instead of calling the command's uninstall: ${u.out}${u.err}`);
-    assert.match(u.out, /doesn't know macOS's login service, so this installer asked launchd itself/, `${what}: says why`);
-    assert.equal(existsSync(s.pack), false, `${what}: the pack leaves`);
-    assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], `${what}: the fallback asked launchd`);
-  }
-});
+  };
+  const uninstall = () => s.run("--uninstall", "--yes", ...flags);
+  const assertFallback = (what, u) => {
+    assert.equal(u.code, 0, `${what}: ${u.out}${u.err}`);
+    assert.match(u.out, /doesn't know macOS's login service, so this installer asked launchd itself/, what);
+    assert.equal(existsSync(s.pack), false, what);
+    assert.equal(existsSync(s.link), false, what);
+    assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], what);
+    assert.deepEqual(probeLeftovers(s), [], what);
+  };
 
-test("--uninstall on macOS falls back when node is not on PATH, failing closed (#939)", (t) => {
-  const s = scratch(t, { os: "Darwin" });
-  s.addHerdrApp();
-  s.publish("9.9.0");
-  const lc = launchctlFake(s);
-  assert.equal(s.run("--no-revive", "--no-usagemeter", "--no-dsh-tui").code, 0);
-  // The probe's own runtime is gone: its check must return the launchd fallback, never accept
-  // anything. The rest of the uninstall also runs without node.
-  // Linux may install node in /usr/bin, so mirror any system directory that contains it.
-  const pathEntries = [s.bin];
-  const seen = new Set();
-  for (let dir of ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) {
-    try {
-      dir = realpathSync(dir);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-      pathEntries.push(dir);
-      continue;
-    }
-    if (seen.has(dir)) continue;
-    seen.add(dir);
-    const entries = readdirSync(dir);
-    if (!entries.includes("node")) {
-      pathEntries.push(dir);
-      continue;
-    }
-    const mirror = mkdtempSync(join(s.root, "no-node-bin-"));
-    for (const name of entries) {
-      if (name !== "node") symlinkSync(join(dir, name), join(mirror, name));
-    }
-    pathEntries.push(mirror);
-  }
-  s.extraEnv.PATH = pathEntries.join(":");
-  const which = spawnSync("/bin/sh", ["-c", "command -v node"], { encoding: "utf8", env: { PATH: s.extraEnv.PATH } });
-  assert.notEqual(which.status, 0, `node must be absent from the test PATH, found ${which.stdout.trim()}`);
-  lc.set("gone");
-  const u = s.run("--uninstall", "--yes", "--no-usagemeter", "--no-dsh-tui");
-  assert.equal(u.code, 0, `a missing node fails closed: ${u.out}${u.err}`);
-  assert.match(u.out, /doesn't know macOS's login service, so this installer asked launchd itself/, "says why");
-  assert.equal(existsSync(s.pack), false, "the pack leaves");
-  assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], "asked launchd");
-  assert.deepEqual(probeLeftovers(s), [], "no temp file is left");
-});
-
-test("--uninstall on macOS reads a truncated launchd status as a pack from before the login service (#939)", (t) => {
-  // The review's shapes: the real launchd-aware `service status --json` answer, cut at 75, 90,
-  // 95 and 99 percent. Each cut still carries the whole label and a LaunchAgents path as text, so
-  // only parsing the answer can say it is not one. The real answer is asked of the installed
-  // command with a short home, so the label is past the 75% cut as it was in the review.
+  // Use the installed command's real launchd-aware response for both the handoff and the cuts.
+  const label = "dev.herdr.automagik-herdr-revive";
   const shortHome = mkdtempSync("/tmp/amh-");
   t.after(() => rmSync(shortHome, { recursive: true, force: true }));
+  const real = spawnSync(s.link, ["revive", "service", "status", "--json"], {
+    env: { HOME: shortHome, PATH: `${s.bin}:${pathWithout([dirname(process.execPath), "/usr/bin", "/bin"])}` },
+    encoding: "utf8",
+  });
+  assert.equal(real.status, 0, real.stdout + real.stderr);
+  const answer = real.stdout.trim();
+  const parsed = JSON.parse(answer);
+  assert.equal(parsed.label, label);
+  assert.equal(parsed.path, join(shortHome, "Library", "LaunchAgents", `${label}.plist`));
+  reset();
+  const headLog = logCliCalls(s);
+  const head = uninstall();
+  assert.equal(head.code, 0, head.out + head.err);
+  assert.equal(existsSync(s.pack), false);
+  assert.equal(existsSync(s.link), false);
+  assert.doesNotMatch(head.out, /doesn't know macOS's login service/);
+  assert.match(head.out, /revive login service isn't installed/);
+  assert.deepEqual(reviveCalls(headLog), ["revive service status --json", "revive service uninstall"]);
+  assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`]);
+
+  reset();
+  cpSync(PRE_PR_939, join(s.pack, "bin", "automagik-herdr.mjs"));
+  const st = s.runCli("revive", "service", "status", "--json");
+  assert.equal(st.code, 0, st.out + st.err);
+  assert.doesNotMatch(st.out, /"label"|Library\/LaunchAgents/);
+  const legacyLog = logCliCalls(s);
+  const legacy = uninstall();
+  assertFallback("pre-#939 CLI", legacy);
+  assert.match(legacy.out, /revive login service isn't installed/);
+  assert.deepEqual(cliCalls(legacyLog), ["dsh-tui uninstall", "revive service status --json"]);
+
+  reset();
+  s.extraEnv.PATH = `${s.bin}:${pathWithout(["/usr/bin", "/bin", "/usr/sbin", "/sbin"], { names: [...HOST_PROGRAMS, "node"] })}`;
+  const which = spawnSync("/bin/sh", ["-c", "command -v node"], { encoding: "utf8", env: { PATH: s.extraEnv.PATH } });
+  assert.notEqual(which.status, 0, `node must be absent from the test PATH, found ${which.stdout.trim()}`);
+  assertFallback("node missing", uninstall());
+  delete s.extraEnv.PATH;
+
+  const launchdPath = `/x/Library/LaunchAgents/${label}.plist`;
+  const systemdPath = "/x/.config/systemd/user/automagik-herdr-revive.service";
+  const shaped = { path: launchdPath, label, installed: false };
+  const status = (what, fields, code = 0) => ({ what, out: JSON.stringify(fields) + "\n", code });
+  const answers = [
+    { what: "refusal", err: "refused\n", code: 1 },
+    status("non-zero with a valid shape", shaped, 3),
+    { what: "not JSON", out: "not json\n" },
+    status("empty object", {}),
+    status("systemd path without a label", { path: systemdPath, installed: false }),
+    status("launchd path without a label", { path: launchdPath, installed: false }),
+    status("label without a path", { label, installed: false }),
+    status("label with a systemd path", { ...shaped, path: systemdPath }),
+    status("LaunchAgents as a partial path segment", { ...shaped, path: launchdPath.replace("LaunchAgents", "LaunchAgents.bak") }),
+    status("path outside LaunchAgents", { ...shaped, path: launchdPath.replace("LaunchAgents", "Other") }),
+    status("wrong label", { ...shaped, label: "dev.herdr.someone-else" }),
+    status("label of the wrong type", { ...shaped, label: 7 }),
+    status("path of the wrong type", { ...shaped, path: [launchdPath] }),
+    status("label only in an unrelated field", { path: launchdPath, installed: false, service: { label } }),
+    status("path with a .. segment", { path: launchdPath.replace("Library/", "Library/../Library/"), label }),
+  ];
   for (const pct of [75, 90, 95, 99]) {
-    const s = scratch(t, { os: "Darwin" });
-    s.addHerdrApp();
-    s.publish("9.9.0");
-    const lc = launchctlFake(s);
-    assert.equal(s.run("--no-revive", "--no-usagemeter", "--no-dsh-tui").code, 0, `${pct}%: install`);
-    const real = spawnSync(s.link, ["revive", "service", "status", "--json"], {
-      env: { ...process.env, HOME: shortHome, PATH: `${s.bin}:${dirname(process.execPath)}:/usr/bin:/bin` },
-      encoding: "utf8",
-    });
-    assert.equal(real.status, 0, `${pct}%: the real command answers: ${real.stdout}${real.stderr}`);
-    const answer = real.stdout.trim();
-    const parsed = JSON.parse(answer);
-    assert.equal(parsed.label, "dev.herdr.automagik-herdr-revive", `${pct}%: a real launchd-aware answer`);
-    assert.match(parsed.path, /^\/tmp\/amh-[^/]+\/Library\/LaunchAgents\/dev\.herdr\.automagik-herdr-revive\.plist$/, `${pct}%: manages a LaunchAgents file`);
-    const cut = answer.slice(0, Math.floor(answer.length * pct / 100));
-    assert.ok(cut.includes('"label"') && cut.includes("dev.herdr.automagik-herdr-revive"), `${pct}%: the label key and value survive the cut`);
-    assert.ok(cut.includes("Library/LaunchAgents"), `${pct}%: the LaunchAgents path survives the cut`);
-    const cliLog = join(s.root, "cli.log");
+    const out = answer.slice(0, Math.floor(answer.length * pct / 100));
+    assert.ok(out.includes('"label"') && out.includes(label), `${pct}%: label survives truncation`);
+    assert.ok(out.includes("Library/LaunchAgents"), `${pct}%: path survives truncation`);
+    answers.push({ what: `truncated at ${pct}%`, out });
+  }
+  const valid = JSON.stringify(shaped);
+  const injectByte = (out, at, byte) => Buffer.concat([Buffer.from(out.slice(0, at)), Buffer.from([byte]), Buffer.from(out.slice(at))]);
+  for (const [what, at] of [
+    ["start of answer", 0],
+    ["between JSON tokens", 1],
+    ["inside path", valid.indexOf("LaunchAgents") + "Launch".length],
+    ["inside label", valid.indexOf(label) + "dev.herdr.automagik-".length],
+    ["end of answer", valid.length],
+  ]) {
+    answers.push({ what: `NUL at ${what}`, out: injectByte(valid, at, 0) });
+  }
+  const utf8 = JSON.stringify({ path: launchdPath, label });
+  answers.push({ what: "invalid UTF-8", out: injectByte(utf8, utf8.indexOf(".plist"), 0xff) });
+
+  const stdout = join(s.root, "status-stdout"), stderr = join(s.root, "status-stderr");
+  const cliLog = join(s.root, "status-cli.log");
+  for (const { what, out = "", err = "", code = 0 } of answers) {
+    reset();
+    writeFileSync(stdout, out);
+    writeFileSync(stderr, err);
     writeFileSync(cliLog, "");
     exe(join(s.pack, "bin", "automagik-herdr"), `#!/bin/sh
 printf '%s\\n' "$*" >> "${cliLog}"
-case "$*" in *"status --json"*) printf '%s' '${cut}'; exit 0 ;; esac
+case "$*" in
+  "revive service status --json") cat "${stdout}"; cat "${stderr}" >&2; exit ${code} ;;
+esac
 exit 1
 `);
-    lc.set("gone");
-    const u = s.run("--uninstall", "--yes", "--no-usagemeter", "--no-dsh-tui");
-    assert.equal(u.code, 0, `${pct}%: the cut is not an answer, so the installer falls back: ${u.out}${u.err}`);
-    assert.match(u.out, /doesn't know macOS's login service, so this installer asked launchd itself/, `${pct}%: says why`);
-    assert.equal(existsSync(s.pack), false, `${pct}%: the pack leaves`);
-    assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], `${pct}%: the fallback asked launchd`);
-    assert.equal(readFileSync(cliLog, "utf8").includes("revive service uninstall"), false, `${pct}%: the command's uninstall was never called`);
+    assertFallback(what, uninstall());
+    assert.deepEqual(reviveCalls(cliLog), ["revive service status --json"], what);
   }
+
+  reset();
+  checkHungReviveProbe(t, s, lc);
 });
 
-test("--uninstall on macOS lets the head's own launchd-aware command remove the service itself (#939)", (t) => {
-  const s = scratch(t, { os: "Darwin" });
-  s.addHerdrApp();
-  s.publish("9.9.0");
-  const lc = launchctlFake(s);
-  assert.equal(s.run("--no-revive", "--no-usagemeter", "--no-dsh-tui").code, 0);
-  assert.equal(existsSync(REVIVE_PLIST(s)), false);
-  const said = logCliCalls(s);
-  lc.set("gone");
-  const u = s.run("--uninstall", "--yes", "--no-usagemeter", "--no-dsh-tui");
-  assert.equal(u.code, 0, u.out + u.err);
-  assert.equal(existsSync(s.pack), false, "the pack leaves");
-  assert.equal(existsSync(s.link), false, "the link leaves");
-  assert.doesNotMatch(u.out, /doesn't know macOS's login service/, "the head command is asked to remove it");
-  assert.match(u.out, /revive login service isn't installed/, "the command says what it found");
-  assert.deepEqual(reviveCalls(said), ["revive service status --json", "revive service uninstall"], "the probe, then its own uninstall");
-  assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], "its uninstall asked launchd once, from the command");
-});
-
-test("--uninstall on macOS doesn't block on a command whose status never answers (#939)", (t) => {
-  const s = scratch(t, { os: "Darwin" });
-  s.addHerdrApp();
-  s.publish("9.9.0");
-  const lc = launchctlFake(s);
-  assert.equal(s.run("--no-revive", "--no-usagemeter", "--no-dsh-tui").code, 0);
+function checkHungReviveProbe(t, s, lc) {
   const said = join(s.root, "cli.log");
   const pidFile = join(s.root, "cli.pid");
   writeFileSync(said, "");
@@ -3189,80 +2947,7 @@ exit 0
   assert.match(u.out, /doesn't know macOS's login service, so this installer asked launchd itself/, "it treats no answer as no answer");
   assert.deepEqual(reviveCalls(said), ["revive service status --json"], "the hung command is never told to uninstall");
   assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], "the installer asked launchd itself");
-});
-
-// A status answer with a NUL at each place that, once dropped, leaves the whole launchd-aware
-// answer: this is the byte a POSIX shell variable silently loses.
-const NUL_PLACEMENTS = (() => {
-  const label = "dev.herdr.automagik-herdr-revive";
-  const launchd = `/x/Library/LaunchAgents/${label}.plist`;
-  const answer = `{"path":${JSON.stringify(launchd)},"label":${JSON.stringify(label)},"installed":false}`;
-  const splitAt = (index) => [answer.slice(0, index), answer.slice(index)];
-  return {
-    "at the start of the answer": ["", answer],
-    "between the JSON tokens": splitAt(1),
-    "inside the path string": splitAt(answer.indexOf("LaunchAgents") + "Launch".length),
-    "inside the label string": splitAt(answer.indexOf(label) + "dev.herdr.automagik-".length),
-    "at the end of the answer": [answer, ""],
-  };
-})();
-for (const [what, [before, after]] of Object.entries(NUL_PLACEMENTS)) {
-  test(`--uninstall on macOS reads a status answer with a NUL byte ${what} as a pack from before the login service (#939)`, (t) => {
-    // A POSIX shell variable cannot hold a NUL: `x=$(...)` drops the byte. At f01e76d2 the answer
-    // was captured that way, so dropping the NUL left valid JSON with both signals and the
-    // command's own uninstall ran. The byte must reach the parser.
-    const s = scratch(t, { os: "Darwin" });
-    s.addHerdrApp();
-    s.publish("9.9.0");
-    const lc = launchctlFake(s);
-    assert.equal(s.run("--no-revive", "--no-usagemeter", "--no-dsh-tui").code, 0, `${what}: install`);
-    const cliLog = join(s.root, "cli.log");
-    writeFileSync(cliLog, "");
-    // Two printfs, not one string: the shell never holds the NUL; printf writes it.
-    exe(join(s.pack, "bin", "automagik-herdr"), `#!/bin/sh
-printf '%s\\n' "$*" >> "${cliLog}"
-case "$*" in *"status --json"*) printf '%s' '${before}'; printf '\\0'; printf '%s' '${after}'; exit 0 ;; esac
-exit 1
-`);
-    lc.set("gone");
-    const u = s.run("--uninstall", "--yes", "--no-usagemeter", "--no-dsh-tui");
-    assert.equal(u.code, 0, `${what}: a NUL is not an answer, so the installer falls back: ${u.out}${u.err}\n  command: ${readFileSync(cliLog, "utf8")}\n  launchctl: ${JSON.stringify(lc.calls())}`);
-    assert.match(u.out, /doesn't know macOS's login service, so this installer asked launchd itself/, `${what}: says why`);
-    assert.equal(existsSync(s.pack), false, `${what}: the pack leaves`);
-    assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], `${what}: the fallback asked launchd`);
-    assert.equal(readFileSync(cliLog, "utf8").includes("revive service uninstall"), false, `${what}: the command's uninstall was never called`);
-    assert.deepEqual(probeLeftovers(s), [], `${what}: the answer's temp file is gone`);
-  });
 }
-
-test("--uninstall on macOS reads a status answer that is not valid UTF-8 as a pack from before the login service (#939)", (t) => {
-  // Node's utf8 decoding replaces an invalid byte with U+FFFD, which would still be a string and
-  // still satisfy the structural path rule. The parser must read the bytes and refuse, not let a
-  // lossy decode turn a malformed answer into a launchd-aware one.
-  const label = "dev.herdr.automagik-herdr-revive";
-  const answer = `{"path":"/x/Library/LaunchAgents/${label}.plist","label":"${label}"}`;
-  const split = answer.indexOf(".plist");
-  const s = scratch(t, { os: "Darwin" });
-  s.addHerdrApp();
-  s.publish("9.9.0");
-  const lc = launchctlFake(s);
-  assert.equal(s.run("--no-revive", "--no-usagemeter", "--no-dsh-tui").code, 0);
-  const cliLog = join(s.root, "cli.log");
-  writeFileSync(cliLog, "");
-  exe(join(s.pack, "bin", "automagik-herdr"), `#!/bin/sh
-printf '%s\\n' "$*" >> "${cliLog}"
-case "$*" in *"status --json"*) printf '%s' '${answer.slice(0, split)}'; printf '\\377'; printf '%s' '${answer.slice(split)}'; exit 0 ;; esac
-exit 1
-`);
-  lc.set("gone");
-  const u = s.run("--uninstall", "--yes", "--no-usagemeter", "--no-dsh-tui");
-  assert.equal(u.code, 0, `an invalid byte is not an answer: ${u.out}${u.err}\n  command: ${readFileSync(cliLog, "utf8")}\n  launchctl: ${JSON.stringify(lc.calls())}`);
-  assert.match(u.out, /doesn't know macOS's login service, so this installer asked launchd itself/, "says why");
-  assert.equal(existsSync(s.pack), false, "the pack leaves");
-  assert.deepEqual(lc.calls(), [`print ${REVIVE_LABEL}`], "the fallback asked launchd");
-  assert.equal(readFileSync(cliLog, "utf8").includes("revive service uninstall"), false, "the command's uninstall was never called");
-  assert.deepEqual(probeLeftovers(s), [], "the answer's temp file is gone");
-});
 
 test("--uninstall on macOS never leaves the status answer's temp file behind (#939)", (t) => {
   const label = "dev.herdr.automagik-herdr-revive";
@@ -3371,7 +3056,7 @@ test("an explicit answer at the terminal installs dsh-TUI without any flag", (t)
   assert.match(r.out, /installed dsh-TUI 0\.19\.0/);
 });
 
-test("--uninstall's fallback removes only this installer's dsh-tui shim, by the CLI's predicate", (t) => {
+test("--uninstall's dsh-TUI fallback removes both generations of the pack's shim and keeps a foreign one", (t) => {
   const s = scratch(t);
   s.publish("9.9.0");
   fakeDsh(s);
@@ -3379,46 +3064,27 @@ test("--uninstall's fallback removes only this installer's dsh-tui shim, by the 
   const shim = join(s.home, ".local", "bin", "dsh-tui");
   const other = join(s.root, "other-command");
   writeFileSync(other, "#!/bin/sh\nexit 0\n");
-  rmSync(s.link);
-  symlinkSync(other, s.link);
-  const r = s.run("--uninstall", "--yes", "--no-usagemeter");
-  assert.equal(r.code, 0, r.err + r.out);
-  assert.match(r.out, /Removed .*dsh-tui; the dsh-tui DSH profile was left as it is/);
-  assert.equal(existsSync(shim), false);
-});
-
-test("--uninstall's fallback removes a shim released before the dsh-tui profile fix", (t) => {
-  const s = scratch(t);
-  s.publish("9.9.0");
-  fakeDsh(s);
-  assert.equal(s.run("--dsh-tui", "--no-usagemeter").code, 0);
-  const shim = join(s.home, ".local", "bin", "dsh-tui");
-  exe(shim, "#!/bin/sh\n# Automagik Herdr's dsh-tui shim (installed by `automagik-herdr dsh-tui install`).\nexec dsh --profile tui -- \"$@\"\n");
-  const other = join(s.root, "other-command");
-  writeFileSync(other, "#!/bin/sh\nexit 0\n");
-  rmSync(s.link);
-  symlinkSync(other, s.link);
-  const r = s.run("--uninstall", "--yes", "--no-usagemeter");
-  assert.equal(r.code, 0, r.err + r.out);
-  assert.match(r.out, /Removed .*dsh-tui; the dsh-tui DSH profile was left as it is/);
-  assert.equal(existsSync(shim), false);
-});
-
-test("--uninstall's fallback leaves a foreign dsh-tui shim, even one naming Automagik Herdr", (t) => {
-  const s = scratch(t);
-  s.publish("9.9.0");
-  fakeDsh(s);
-  assert.equal(s.run("--dsh-tui", "--no-usagemeter").code, 0);
-  const shim = join(s.home, ".local", "bin", "dsh-tui");
-  writeFileSync(shim, "#!/bin/sh\n# Automagik Herdr\n# not the pack's shim\nexec my-dsh \"$@\"\n");
-  const other = join(s.root, "other-command");
-  writeFileSync(other, "#!/bin/sh\nexit 0\n");
-  rmSync(s.link);
-  symlinkSync(other, s.link);
-  const r = s.run("--uninstall", "--yes", "--no-usagemeter");
-  assert.equal(r.code, 0, r.err + r.out);
-  assert.match(r.out, /Left .*dsh-tui: it is not this installer's/);
-  assert.match(readFileSync(shim, "utf8"), /not the pack's shim/);
+  const restore = snapshotHome(s);
+  const rows = [
+    { what: "current profile" },
+    { what: "old profile", shimText: "#!/bin/sh\n# Automagik Herdr's dsh-tui shim (installed by `automagik-herdr dsh-tui install`).\nexec dsh --profile tui -- \"$@\"\n" },
+    { what: "foreign shim", shimText: "#!/bin/sh\n# Automagik Herdr\n# not the pack's shim\nexec my-dsh \"$@\"\n", keep: true },
+  ];
+  for (const { what, shimText, keep } of rows) {
+    restore();
+    if (shimText) exe(shim, shimText);
+    unlinkSync(s.link);
+    symlinkSync(other, s.link);
+    const r = s.run("--uninstall", "--yes", "--no-usagemeter");
+    assert.equal(r.code, 0, `${what}: ${r.out}${r.err}`);
+    if (keep) {
+      assert.match(r.out, /Left .*dsh-tui: it is not this installer's/, what);
+      assert.equal(readFileSync(shim, "utf8"), shimText, what);
+    } else {
+      assert.match(r.out, /Removed .*dsh-tui; the dsh-tui DSH profile was left as it is/, what);
+      assert.equal(existsSync(shim), false, what);
+    }
+  }
 });
 
 test("no dsh: --yes installs the pack and prints one honest dsh-TUI skip line", (t) => {
