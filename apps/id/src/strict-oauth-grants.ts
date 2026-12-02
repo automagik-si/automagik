@@ -10,6 +10,7 @@ import { epochSeconds, StrictGrantStore, type DraftToken, type Grant, type Store
 
 export const GRANT_STATUS = '/oauth2/grant-status';
 export const GRANT_INVALIDATIONS = '/oauth2/grant-invalidations';
+export const GRANT_RATE_LIMIT = { window: 60, max: 30 };
 const TOKEN = '/oauth2/token';
 const REVOKE = '/oauth2/revoke';
 const USERINFO = '/oauth2/userinfo';
@@ -162,6 +163,10 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
 
   return {
     id: 'automagik-strict-oauth-grants',
+    rateLimit: [{
+      pathMatcher: path => path === GRANT_STATUS || path === GRANT_INVALIDATIONS,
+      ...GRANT_RATE_LIMIT,
+    }],
     init(ctx) {
       extendOAuthProvider(ctx, {
         claims: {
