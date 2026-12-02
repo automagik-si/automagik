@@ -25,6 +25,11 @@ export const DEFAULT_PACKAGES = [
   '@automagik/bots-dsh', '@automagik/welcome-dsh', '@automagik/acp-dsh', '@automagik/multiuser-dsh',
   '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh',
 ]
+const OPTIONAL_PACKAGES = ['@automagik/vault-onepassword-dsh']
+
+export function packagesFor(pluginsJson) {
+  return [...DEFAULT_PACKAGES, ...OPTIONAL_PACKAGES.filter(name => Object.hasOwn(pluginsJson?.packages ?? {}, name))]
+}
 
 const DEFAULT_REPOSITORY = 'https://github.com/automagik-si/automagik'
 const PUBLIC_ROUTE = 'public release download'
@@ -189,7 +194,7 @@ export async function fetchPlugins({
   version,
   out,
   repository = DEFAULT_REPOSITORY,
-  packages = DEFAULT_PACKAGES,
+  packages,
   api,
   token = process.env.GITHUB_TOKEN ?? '',
   fetch: fetchImpl = globalThis.fetch,
@@ -213,7 +218,8 @@ export async function fetchPlugins({
   if (plugins.version !== version) throw new Error(`plugins.json is for ${plugins.version}, not ${version}`)
   mkdirSync(out, { recursive: true })
   const fetched = {}
-  for (const name of packages) {
+  const names = packages === undefined ? packagesFor(plugins) : packages
+  for (const name of names) {
     const entry = plugins.packages?.[name]
     if (!entry) throw new Error(`plugins.json lists no ${name}`)
     if (entry.version !== version) throw new Error(`${name} is ${entry.version}, not ${version}`)
@@ -234,7 +240,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       version: args.version,
       out: args.out,
       repository: args.repository,
-      packages: args.packages ? args.packages.split(',').map((name) => name.trim()).filter(Boolean) : DEFAULT_PACKAGES,
+      packages: args.packages ? args.packages.split(',').map((name) => name.trim()).filter(Boolean) : undefined,
     })
     for (const [name, entry] of Object.entries(fetched.plugins)) console.log(`${name} ${entry.version} ${entry.file} ${entry.size} bytes sha256=${entry.sha256}`)
   } catch (error) {

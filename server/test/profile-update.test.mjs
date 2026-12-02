@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { currentOf } from '../../apps/bots-dsh/src/host/supervisor/records.js'
 import { PROFILE, profileDirOf } from '../lib.mjs'
+import { markSeed, profileState } from '../profile-state.mjs'
 import { readStoreJson, signedUpdate, updateRecovery, updateStoreOf } from '../profile-update.mjs'
 import { installSignedProfile } from './fixtures/signed-profile.mjs'
 
@@ -148,6 +149,48 @@ test('signed ownership includes lane plugins added to an image-managed workspace
   delete current.entries[added[1]]
   delete current.base[added[1]]
   writeFileSync(path, JSON.stringify(current))
+  assert.equal(signedUpdate(profile, baseline, store), null)
+})
+
+test('a signed lane update owns the provider only with a matching record, archive and installed version', t => {
+  const { home, profile, store } = fixture(t), provider = '@automagik/vault-onepassword-dsh'
+  const source = join(home, 'image')
+  const baseline = JSON.parse(readFileSync(new URL('../profile/package.json', import.meta.url), 'utf8'))
+  const imageVersion = '3.180.2'
+  baseline.dependencies[provider] = `file:vendor/automagik-vault-onepassword-dsh-${imageVersion}.tgz`
+  const plugins = Object.fromEntries(Object.keys(baseline.dependencies).map(name => [name, imageVersion]))
+  const build = { automagik: imageVersion, plugins }
+  const manifest = JSON.stringify(baseline)
+  const installed = name => join(profile, 'node_modules', name, 'package.json')
+  mkdirSync(source)
+  for (const name of Object.keys(plugins)) {
+    mkdirSync(dirname(installed(name)), { recursive: true })
+    writeFileSync(installed(name), JSON.stringify({ name, version: imageVersion }))
+  }
+  writeFileSync(join(source, 'package.json'), manifest)
+  writeFileSync(join(profile, 'package.json'), manifest)
+  markSeed(profile, imageVersion)
+  const release = '3.181.0'
+  const { current, manifest: updated, path } = installSignedProfile(profile, release)
+  const state = () => profileState({ profile, source, build, dshHome: home })
+  assert.equal(signedUpdate(profile, baseline, store), null, 'provider is missing from the signed update record')
+  const archive = `vendor/automagik-update/${'a'.repeat(64)}.tgz`
+  current.base[provider] = baseline.dependencies[provider]
+  current.entries[provider] = updated.dependencies[provider] = 'file:' + archive
+  writeFileSync(join(profile, archive), 'fixture provider archive')
+  writeFileSync(join(profile, 'package.json'), JSON.stringify(updated))
+  writeFileSync(installed(provider), JSON.stringify({ name: provider, version: release }))
+  writeFileSync(path, JSON.stringify(current))
+  assert.equal(signedUpdate(profile, baseline, store), release)
+  assert.equal(state().reason, 'signed-update-ahead')
+  assert.equal(state().plugins[provider], release)
+  writeFileSync(installed(provider), JSON.stringify({ name: provider, version: '3.180.1' }))
+  assert.equal(signedUpdate(profile, baseline, store), null)
+  rmSync(installed(provider))
+  assert.equal(state().plugins[provider], null)
+  assert.equal(signedUpdate(profile, baseline, store), null)
+  writeFileSync(installed(provider), JSON.stringify({ name: provider, version: release }))
+  rmSync(join(profile, archive))
   assert.equal(signedUpdate(profile, baseline, store), null)
 })
 

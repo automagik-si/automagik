@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
+import { createRequire, registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import { initProfile } from '@deepseek-ai/dsh-app-boot'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import { apply } from '../index.js'
@@ -16,11 +18,14 @@ import { migrateRenamedRows } from '../../desktop/src/dsh.js'
 import { bwsReports } from '../../vault-bitwarden-secrets-dsh/test/fixtures/bws-reports.mjs'
 import { completed, fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
 import { fakeContext } from './fake-ctx.js'
-import { renderVaultSettings, text, visit } from './fixtures/vault-settings-render.mjs'
+import { text, visit } from './fixtures/vault-settings-render.mjs'
+import { cardPage } from './helpers/card-page.js'
 
 const vault = '@automagik/vault-dsh'
 const bitwarden = '@automagik/vault-bitwarden-dsh'
 const bws = '@automagik/vault-bitwarden-secrets-dsh'
+const onePassword = '@automagik/vault-onepassword-dsh'
+const onePasswordService = 'onepassword-service'
 const names = [vault, bitwarden, bws]
 const members = [
   { pkg: vault, row: 'vault-dsh', title: 'Vault' },
@@ -45,7 +50,7 @@ async function until(check, message) {
   assert.fail(message)
 }
 
-async function setup(t, { live = true, loginScenario = 'code', install = names } = {}) {
+async function setup(t, { live = true, loginScenario = 'code', install = names, nodeLinker = 'hoisted' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'provider-cards-'))
   const profileName = 'provider-cards'
   const home = join(root, 'dsh')
@@ -68,17 +73,32 @@ async function setup(t, { live = true, loginScenario = 'code', install = names }
   })
   const desktop = manifestOf(join(apps, 'desktop/profile/package.json'))
   initProfile(profile, [])
+  if (nodeLinker === 'isolated') {
+    const workspace = join(profile, 'pnpm-workspace.yaml')
+    const config = readFileSync(workspace, 'utf8')
+    assert.match(config, /^nodeLinker: hoisted$/m)
+    writeFileSync(workspace, config.replace(/^nodeLinker: hoisted$/m, 'nodeLinker: isolated'))
+  }
   const initial = manifestOf(packageFile)
   const archives = new Map()
   const vendor = join(profile, 'vendor')
   mkdirSync(vendor)
   const offline = { ...process.env, CI: '1', npm_config_offline: 'true', COREPACK_ENABLE_NETWORK: '0' }
   const pnpmEnvironment = { ...offline, npm_config_store_dir: join(root, 'pnpm-store') }
+  assert.equal(existsSync(pnpmEnvironment.npm_config_store_dir), false)
   const pack = pkg => {
     if (!archives.has(pkg)) {
       const cwd = join(apps, basename(pkg))
       const archive = join(vendor, basename(pkg) + '.tgz')
       assert.equal(manifestOf(join(cwd, 'package.json')).name, pkg)
+      if (pkg === onePassword) {
+        // The test stage and CI prepare this folder with bun install --frozen-lockfile.
+        const file = execFileSync('npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', vendor], {
+          cwd, env: offline, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
+        }).trim()
+        archives.set(pkg, join(vendor, file))
+        return archives.get(pkg)
+      }
       execFileSync('bun', ['pm', 'pack', '--ignore-scripts', '--filename', archive, '--quiet'], {
         cwd, env: offline, timeout: 30000, stdio: 'pipe',
       })
@@ -88,9 +108,9 @@ async function setup(t, { live = true, loginScenario = 'code', install = names }
   }
   json(packageFile, {
     ...initial,
-    dependencies: Object.fromEntries(names.filter(name => install.includes(name) && Object.hasOwn(desktop.dependencies, name))
+    dependencies: Object.fromEntries(install.filter(name => Object.hasOwn(desktop.dependencies, name))
       .map(name => [name, 'file:vendor/' + basename(pack(name))])),
-    dsh: { profile: { bundles: desktop.dsh.profile.bundles.filter(name => names.includes(name)) } },
+    dsh: { profile: { bundles: desktop.dsh.profile.bundles.filter(name => install.includes(name)) } },
   })
   const dshBin = join(harness, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
   execFileSync(process.execPath, [dshBin, 'plugin', '--profile', profileName, 'install', '--prod', '--ignore-scripts'],
@@ -99,11 +119,15 @@ async function setup(t, { live = true, loginScenario = 'code', install = names }
   for (const [pkg, archive] of archives) {
     assert.equal(manifestOf(join(packages, pkg, 'package.json')).name, pkg)
     assert.ok(lock.includes('file:vendor/' + basename(archive)))
-    assert.equal(realpathSync(join(packages, pkg)), join(packages, pkg))
+    const installed = realpathSync(join(packages, pkg))
+    if (nodeLinker === 'hoisted') assert.equal(installed, join(packages, pkg))
+    else assert.ok(installed.startsWith(join(packages, '.pnpm') + sep), installed)
   }
   const vaultManifest = join(vault, 'package.json')
-  assert.deepEqual(readdirSync(packages, { recursive: true }).filter(file => file.endsWith(vaultManifest)),
-    install.includes(vault) ? [vaultManifest] : [])
+  if (nodeLinker === 'hoisted') {
+    assert.deepEqual(readdirSync(packages, { recursive: true }).filter(file => file.endsWith(vaultManifest)),
+      install.includes(vault) ? [vaultManifest] : [])
+  }
   writeFileSync(join(profile, 'cordis.patch.yml'), `- insert:
     - id: timer
       name: '@deepseek-ai/cordis-plugin-timer'
@@ -129,6 +153,7 @@ ${live ? `    - id: hmr
     "process.exit(child.status ?? 1)",
   ].join('\n'))
   const providerLoads = []
+  const onePasswordLoads = []
   const scratchLoads = []
   const cliCalls = []
   const serverConfigs = []
@@ -254,11 +279,18 @@ ${live ? `    - id: hmr
   }
   globalThis[fixtureHook] = supplied
   const packagesUrl = pathToFileURL(packages).href + '/'
-  const coreEntry = installedUrl(profile, [vault, 'index.js'])
+  const vaultDir = join(packages, vault)
+  const coreEntry = existsSync(vaultDir)
+    ? pathToFileURL(join(realpathSync(vaultDir), 'index.js')).href
+    : installedUrl(profile, [vault, 'index.js'])
+  const onePasswordEntry = archives.has(onePassword)
+    ? pathToFileURL(join(realpathSync(join(packages, onePassword)), 'src', 'provider.js')).href
+    : undefined
   const providerUrls = Object.values(providerEntries).map(parts => installedUrl(profile, parts))
   hook = registerHooks({
     load(url, context, next) {
       const result = next(url, context)
+      if (url === onePasswordEntry) onePasswordLoads.push(url)
       if (url.startsWith(packagesUrl) && url.split(/[?#]/, 1)[0].endsWith('/src/scratch.js')) scratchLoads.push(url)
       if (url !== coreEntry && !providerUrls.includes(url)) return result
       if (providerUrls.includes(url)) providerLoads.push(url)
@@ -283,7 +315,7 @@ ${live ? `    - id: hmr
   }
   await boot()
   return {
-    root, profile, appHome, requests, downloads, providerLoads, scratchLoads, cliCalls, serverConfigs, password, items, bwsKeys,
+    root, profile, appHome, requests, downloads, providerLoads, onePasswordLoads, scratchLoads, cliCalls, serverConfigs, password, items, bwsKeys,
     packageCalls: () => existsSync(packageLog) ? readFileSync(packageLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
     selection: () => manifestOf(packageFile).dsh.profile.bundles,
     service: () => ctx.get('secretSources'),
@@ -378,24 +410,13 @@ async function storedCopy(t, h, { reuse = false } = {}) {
     }
     return result.value
   }
-  const page = async () => {
-    const roster = { byId: {}, bots: [], ...await call('state') }
+  const page = cardPage({ call, async beforeRender(roster) {
     if (provides(h, 'bitwarden')) {
       assert.ok(roster.secretSources.providers.includes('bitwarden'), 'the provider is in the Settings roster')
       const status = await call('vault-status', { provider: 'bitwarden' })
       assert.notEqual(status.state, 'unavailable', status.reason ?? 'Bitwarden status is unavailable')
     }
-    const settings = renderVaultSettings({ roster, call,
-      after: async operation => {
-        const result = await operation
-        Object.assign(roster, await call('state'))
-        return result
-      },
-      run: async operation => { try { await operation; return true } catch { return false } },
-    })
-    await settings.ready()
-    return settings
-  }
+  } })
   let bytes
   return { rt, name, value, page, call, close, failures, responses, bitwardenStatus: () => call('vault-status', { provider: 'bitwarden' }),
     remember: () => { bytes = readFileSync(join(home, STORE_FILE)) },
@@ -403,7 +424,49 @@ async function storedCopy(t, h, { reuse = false } = {}) {
 
 }
 
-test('desktop and server ship all three packages installed and OFF without starting provider I/O', async t => {
+for (const nodeLinker of ['hoisted', 'isolated']) test(`the packed 1Password provider installs offline and verifies its SDK with the ${nodeLinker} linker`, async t => {
+  const h = await setup(t, { install: [vault, onePassword], nodeLinker })
+  const providerDir = join(h.profile, 'node_modules', onePassword)
+  const pin = join(apps, 'vault-onepassword-dsh/scripts/sdk-pin.mjs')
+  execFileSync(process.execPath, [pin, '--check-tree', providerDir])
+  const card = (await h.bundles()).find(row => row.name === onePassword)
+  assert.equal(card?.installed, true)
+  assert.equal(card.enabled, false)
+  assert.equal(h.rows().includes('vault-onepassword-dsh'), false)
+  await h.set(onePassword, true)
+  assert.equal(h.service(), undefined)
+  assert.deepEqual(h.onePasswordLoads, [])
+  await h.set(vault, true)
+  await until(() => provides(h, onePasswordService), '1Password did not register when Vault became available')
+  assert.deepEqual(await h.service().status({ provider: onePasswordService }), { state: 'locked' })
+
+  // A NUL in the entry also prevents real SDK execution if the pin check ever regresses.
+  const sdk = '@1password/sdk'
+  const entry = createRequire(join(providerDir, 'package.json')).resolve(sdk)
+  const bytes = readFileSync(entry)
+  assert.notEqual(bytes[0], 0)
+  bytes[0] = 0
+  writeFileSync(entry, bytes)
+  const worker = new Worker(join(providerDir, 'src', 'worker.js'), {
+    env: {}, execArgv: [], stdout: true, stderr: true, workerData: { sdk },
+  })
+  worker.stdout.resume()
+  worker.stderr.setEncoding('utf8')
+  let stderr = ''
+  worker.stderr.on('data', chunk => { stderr += chunk })
+  const drained = once(worker.stderr, 'end')
+  try {
+    const reply = once(worker, 'message')
+    worker.postMessage({ id: 1, op: 'open', token: ['ops', 'synthetic', 'offline'].join('_') })
+    assert.deepEqual((await reply)[0], { id: 1, ok: false, code: 'unavailable' })
+  } finally {
+    await worker.terminate()
+    await drained
+  }
+  assert.equal(stderr.trim(), 'unavailable')
+})
+
+test('desktop and server ship the baseline vault packages installed and OFF without starting provider I/O', async t => {
   for (const path of ['desktop/profile/package.json', '../server/profile/package.json']) {
     const manifest = manifestOf(join(apps, path))
     for (const name of names) {

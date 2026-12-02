@@ -16,12 +16,12 @@
   "type": "module",
   "main": "src/main.js",
   "scripts": {
-    "prepare-runtime": "node scripts/prepare-runtime.mjs",
+    "prepare-runtime": "cd ../vault-onepassword-dsh && bun install --frozen-lockfile --ignore-scripts && node scripts/sdk-pin.mjs --check && cd ../desktop && node scripts/prepare-runtime.mjs",
     "start": "electron .",
     "test": "node --test --test-timeout=300000 \"test/*.test.js\"",
-    "dist:linux": "node scripts/prepare-runtime.mjs && electron-builder --linux AppImage deb",
-    "dist:mac": "node scripts/prepare-runtime.mjs && electron-builder --mac dmg zip",
-    "dist:win": "node scripts/prepare-runtime.mjs && electron-builder --win nsis --x64"
+    "dist:linux": "npm run prepare-runtime && electron-builder --linux AppImage deb",
+    "dist:mac": "npm run prepare-runtime && electron-builder --mac dmg zip",
+    "dist:win": "npm run prepare-runtime && electron-builder --win nsis --x64"
   },
   "devDependencies": {
     "electron": "44.5.0",

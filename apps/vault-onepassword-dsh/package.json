@@ -1,0 +1,55 @@
+{
+  "name": "@automagik/vault-onepassword-dsh",
+  "version": "3.182.4",
+  "description": "Connect a service account and import selected secrets.",
+  "icon": "./icon.svg",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src/",
+    "cordis.patch.yml",
+    "locale/",
+    "icon.svg",
+    "sdk-pin.json",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "test": "node --import ./test/harness-resolve.mjs --test \"test/*.test.js\"",
+    "lint": "node scripts/lint.mjs",
+    "harness": "bun install --cwd ../vault-dsh/dev/harness --frozen-lockfile --no-summary"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.2 <0.3.0-0",
+    "node": ">=24.9"
+  },
+  "dependencies": {
+    "@1password/sdk": "0.5.0",
+    "@1password/sdk-core": "0.5.0"
+  },
+  "peerDependencies": {
+    "@automagik/vault-dsh": ">=3.183.0 <4.0.0-0"
+  },
+  "peerDependenciesMeta": {
+    "@automagik/vault-dsh": {
+      "optional": true
+    }
+  },
+  "bundleDependencies": [
+    "@1password/sdk",
+    "@1password/sdk-core"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

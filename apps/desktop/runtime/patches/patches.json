@@ -106,7 +106,7 @@
   },
   {
     "patch": "password-vaults-group.json",
-    "about": "Plugin manager: group the three shipped password vaults last, use the live Vault service and current package inventory at enable time, and keep the grouped controls enable-only.",
+    "about": "Plugin manager: group the four shipped password vaults last, use the live Vault service and current package inventory at enable time, and keep the grouped controls enable-only.",
     "dsh": "0.2.2-rc.2",
     "files": [
       {
@@ -121,7 +121,7 @@
         "version": "0.2.2-rc.2",
         "file": "lib/client.js",
         "before": "9d994c53926f088f6a9612eabee69fbc10431a29bd64dc86157211dc40abd85b",
-        "after": "613db3142e606967900708c2391e2292b6603b3ba635becd3a0cf29839460306"
+        "after": "f86e67b44797f2b1eaed27eb2bef0fc1513ec2c031e696eb7b8a355b8c3787ef"
       }
     ]
   }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import childProcess, { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { afterEach } from 'node:test'
@@ -13,12 +14,13 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const owned = []
 afterEach(() => { for (const dir of owned.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'checkout-reader-test-')); owned.push(dir); return dir }
-function fixture() {
+const provider = '@automagik/vault-onepassword-dsh'
+function fixture(optional, version = '1.2.3') {
   const parent = temp(), dir = join(parent, 'checkout-input'); mkdirSync(dir)
-  const options = { kind: 'checkout', event: 'pull_request', revision: 'a'.repeat(40), version: '1.2.3', repository: CHECKOUT_REPOSITORY }
+  const options = { kind: 'checkout', event: 'pull_request', revision: 'a'.repeat(40), version, repository: CHECKOUT_REPOSITORY }
   const manifest = { repository: CHECKOUT_REPOSITORY, version: options.version, commit: options.revision, packages: {} }
   const assets = new Map()
-  for (const name of Object.keys(CHECKOUT_PACKAGES)) {
+  for (const name of [...Object.keys(CHECKOUT_PACKAGES), ...(optional ? [optional] : [])]) {
     const bytes = Buffer.from(`fixture ${name}`), file = checkoutFile(name, options.version)
     manifest.packages[name] = { version: options.version, file, size: bytes.length, integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}` }
     assets.set(file, bytes)
@@ -37,6 +39,97 @@ test('verifies all four identities and returns exactly the four profile packages
   const f = fixture(), got = verifyCheckoutDirectory(f.dir, f.options)
   assert.deepEqual(Object.keys(got.plugins).sort(), ['@automagik/acp-dsh', '@automagik/bots-dsh', '@automagik/multiuser-dsh', '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh', '@automagik/welcome-dsh'])
   assert.equal(got.plugins['@automagik/bots-dsh'].sha256, sha256(f.assets.get(checkoutFile('@automagik/bots-dsh', '1.2.3'))))
+})
+
+test('verifies a nine-package checkout and carries the optional provider into the fetched set', () => {
+  const f = fixture(provider), got = verifyCheckoutDirectory(f.dir, f.options)
+  const file = checkoutFile(provider, f.options.version)
+  assert.equal(Object.keys(got.plugins).length, 8)
+  assert.deepEqual(got.plugins[provider], { file, version: f.options.version,
+    size: f.assets.get(file).length, sha256: sha256(f.assets.get(file)) })
+  assert.equal(Object.hasOwn(got.plugins, '@automagik/locale-pt-br-dsh'), false)
+})
+
+test('refuses an unknown checkout identity even with its own archive and sums', () => {
+  const f = fixture('@automagik/unknown-dsh')
+  assert.throws(() => verifyCheckoutDirectory(f.dir, f.options), /checkout package identities mismatch/)
+})
+
+test('refuses a listed provider missing from the checkout sums', () => {
+  const f = fixture(provider), sums = join(f.dir, 'PLUGINS.SHA256SUMS')
+  const file = checkoutFile(provider, f.options.version)
+  writeFileSync(sums, readFileSync(sums, 'utf8').split('\n').filter(line => !line.endsWith(`  ${file}`)).join('\n'))
+  assert.throws(() => verifyCheckoutDirectory(f.dir, f.options), /checksum identities must be unique and complete/)
+})
+
+test('assembly records exactly the fetched profile packages in versions.json', async t => {
+  const root = temp(), server = join(root, 'server')
+  const version = '3.180.2'
+  const dsh = '0.2.2-rc.2', pnpm = '10.1.0'
+  const write = (path, contents) => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, contents)
+  }
+  mkdirSync(server)
+  for (const file of ['assemble.mjs', 'checkout-input.mjs', 'fetch-plugins.mjs', 'lib.mjs',
+    'offline-store.mjs', 'profile-state.mjs', 'profile-update.mjs', 'toolchain.mjs']) {
+    cpSync(join(ROOT, 'server', file), join(server, file))
+  }
+  cpSync(join(ROOT, 'server/profile'), join(server, 'profile'), { recursive: true })
+  write(join(server, 'fetch-am.mjs'), 'export const fetchAm = async ({ version }) => ({ version })\n')
+  const desktop = join(root, 'apps/desktop')
+  write(join(desktop, 'scripts/runtime-patches.mjs'), 'export const patchRuntime = () => []\n')
+  write(join(desktop, 'scripts/prune-runtime.mjs'), 'export const pruneNodeModules = () => ({ files: 0, bytes: 0 })\n')
+  write(join(desktop, 'src/profile-patch.mjs'), 'export const writeShippedProfilePatch = () => {}\n')
+  write(join(desktop, 'runtime/package.json'), JSON.stringify({ dependencies: { '@deepseek-ai/dsh': dsh, pnpm } }))
+  write(join(desktop, 'runtime/package-lock.json'), '{}')
+  let wrongProviderName = false
+  t.mock.method(childProcess, 'execFileSync', (command, args, { cwd, env }) => {
+    if (command === 'npm') {
+      assert.equal(args[0], 'ci')
+      write(join(cwd, 'node_modules/@deepseek-ai/dsh/package.json'), JSON.stringify({ version: dsh }))
+      write(join(cwd, 'node_modules/pnpm/package.json'), JSON.stringify({ version: pnpm }))
+      return
+    }
+    assert.equal(command, process.execPath)
+    assert.deepEqual(args.slice(1), ['plugin', '--profile', 'automagik-web', 'install', '--prod', '--ignore-scripts'])
+    const { dependencies } = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+    for (const [name, spec] of Object.entries(dependencies)) {
+      assert.equal(spec, `file:vendor/${checkoutFile(name, version)}`)
+      assert.ok(existsSync(join(cwd, spec.slice(5))))
+      const folder = join(cwd, 'node_modules', name)
+      const substituted = name === provider && wrongProviderName
+      const bundleDependencies = name === provider && !substituted ? ['@x/a'] : undefined
+      write(join(folder, 'package.json'), JSON.stringify({
+        name: substituted ? '@automagik/vault-dsh' : name, version, bundleDependencies,
+      }))
+      if (bundleDependencies) write(join(folder, 'node_modules/@x/a/package.json'), '{"name":"@x/a","version":"1.0.0"}')
+    }
+    mkdirSync(join(env.DSH_HOME, 'pnpm-store/v10/index'), { recursive: true })
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  const { assemble: assembleFixture } = await import(pathToFileURL(join(server, 'assemble.mjs')))
+  for (const optional of [undefined, provider]) {
+    const f = fixture(optional, version), out = join(root, 'out')
+    const expected = Object.fromEntries(
+      Object.keys(f.manifest.packages).filter(name => name !== '@automagik/locale-pt-br-dsh').map(name => [name, version]),
+    )
+    cpSync(f.dir, join(server, 'checkout-input'), { recursive: true })
+    await assembleFixture({ ...f.options, out, dsh })
+    assert.deepEqual(JSON.parse(readFileSync(join(out, 'versions.json'), 'utf8')).plugins, expected)
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(out, 'profile/package.json'), 'utf8')).dependencies).sort(), Object.keys(expected).sort())
+    assert.equal(existsSync(join(out, 'profile/vendor')), false)
+    assert.equal(existsSync(join(out, 'offline-store/v10/index')), false)
+  }
+  await t.test('rejects a provider install whose manifest names another plugin at the same version', async () => {
+    const f = fixture(provider, version), out = join(root, 'out')
+    wrongProviderName = true
+    await assert.rejects(assembleFixture({ ...f.options, out, dsh }), /installed with a different package name/)
+  })
 })
 
 for (const [field, value] of [['kind', 'other'], ['kind', 'release'], ['event', 'push'], ['event', 'unknown'], ['revision', 'b'.repeat(40)], ['revision', 'main'], ['manifest', 'b'.repeat(64)], ['manifest', ''], ['repository', 'https://example.invalid/fork'], ['version', '../1.2.3']]) {

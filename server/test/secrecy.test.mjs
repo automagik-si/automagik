@@ -101,6 +101,24 @@ test('the file digest hashes bytes, not a lossy string', () => {
   assert.notEqual(sha256Bytes(Buffer.from('a')), sha256Bytes(Buffer.from('b')))
 })
 
+test('the image secrecy gate rejects a 1Password service-account token with a fixed label', () => {
+  const dir = rootfs()
+  const inventory = temp()
+  const file = 'opt/leak/probe.txt'
+  const canary = 'ops' + '_' + 'eyJ' + 'A'.repeat(200)
+  write(dir, file, `fixture\n${canary}\n`)
+  const run = spawnSync(process.execPath, [join(HERE, '..', 'secrecy.mjs'), '--rootfs', dir, '--inventory', inventory], {
+    encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '' },
+  })
+  assert.equal(run.status, 1)
+  assert.ok(!`${run.stdout}${run.stderr}`.includes(canary), 'the CLI output must redact the canary')
+  assert.ok(run.stderr.split('\n').includes(`${file}:2: key: ops_***`), 'the CLI must report the redacted key finding')
+  const findings = readFileSync(join(inventory, 'secrecy-hits.json'), 'utf8')
+  assert.ok(!findings.includes(canary), 'the inventory must redact the canary')
+  assert.deepEqual(JSON.parse(findings).find(finding => finding.rule === 'key'),
+    { file, line: 2, rule: 'key', match: 'ops_***' })
+})
+
 test('a bare PEM label constant is not a key; a real body, short last line and header are', () => {
   const dir = rootfs()
   write(dir, 'opt/leak/label.txt', '-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n')

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { readProfileState, writeProfileState } from './gate-view.mjs'
 import { GATE_VIEW_MOUNT, PORT, gateViewDir, profileDirOf } from './lib.mjs'
 import {
-  installedPlugins, profileState, readJson, releaseVersion, validBuild,
+  installedPlugins, pluginsOf, profileState, readJson, releaseVersion, validBuild,
 } from './profile-state.mjs'
 import { withProfileStateLock } from './volume-lock.mjs'
 
@@ -69,7 +69,7 @@ export async function healthReport({
       let result
       try { result = profileState({ profile, source: join(root, 'profile'), build, dshHome: home }) }
       catch {
-        return { plugins: installedPlugins(profile), followsImage: false, ownerManaged: false,
+        return { plugins: installedPlugins(profile, pluginsOf(build)), followsImage: false, ownerManaged: false,
           reason: 'invalid-profile-state' }
       }
       // Startup publishes the refusal even when the follower cannot write its status file.

@@ -92,6 +92,7 @@ Automagik's plugins for [DeepSeek Harness](https://github.com/deepseek-ai/deepse
 | [`apps/vault-dsh`](apps/vault-dsh/README.md) | `@automagik/vault-dsh` | Bitwarden fields for approved Bot commands, with unlock and mapping in Settings › Secrets (RFC 0034). |
 | [`apps/vault-bitwarden-dsh`](apps/vault-bitwarden-dsh/README.md) | `@automagik/vault-bitwarden-dsh` | Bitwarden import into Vault. |
 | [`apps/vault-bitwarden-secrets-dsh`](apps/vault-bitwarden-secrets-dsh/README.md) | `@automagik/vault-bitwarden-secrets-dsh` | Bitwarden Secrets Manager import into Vault. |
+| [`apps/vault-onepassword-dsh`](apps/vault-onepassword-dsh/README.md) | `@automagik/vault-onepassword-dsh` | 1Password service account import into Vault. |
 | [`apps/desktop`](apps/desktop/README.md) | (the app) | The Automagik desktop app: DSH of its own with the Bot team, the welcome and Omni's channels and canvases. `omni desktop` opens it with Omni preloaded, `genie desktop` with Genie. |
 
 Omni's own plugins (its channels and canvases) live with Omni, in [automagik-si/omni](https://github.com/automagik-si/omni) (`apps/omni-channels-dsh`, `apps/omni-canvas-dsh`), and carry Omni's version.

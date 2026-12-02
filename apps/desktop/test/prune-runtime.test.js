@@ -102,6 +102,17 @@ test('dist-backed packages drop unexported TypeScript but preserve exported and 
   assert.equal(existsSync(join(root, 'exported/src/index.ts')), true)
 })
 
+test('prepare-runtime checks bundled pins on the installed profile and on the pruned copy', () => {
+  const script = readFileSync(new URL('../scripts/prepare-runtime.mjs', import.meta.url), 'utf8')
+  const install = script.indexOf("'install', '--prod', '--ignore-scripts'")
+  const checkInstall = script.indexOf('await checkBundledPins(installDir)')
+  const copy = script.indexOf('cpSync(installDir, profileDir,')
+  const prune = script.indexOf('const profilePruned = pruneNodeModules(')
+  const checkShipped = script.indexOf('await checkBundledPins(profileDir)')
+  assert.ok(install >= 0 && checkInstall > install && copy > checkInstall, 'check the installed tree before copying it')
+  assert.ok(prune > copy && checkShipped > prune, 'check the shipped tree after pruning it')
+})
+
 test('the runtime pins the zod DSH pins, so one copy ships instead of one per package', () => {
   const runtime = new URL('../runtime/', import.meta.url)
   const manifest = JSON.parse(readFileSync(new URL('package.json', runtime), 'utf8'))

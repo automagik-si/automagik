@@ -1,0 +1,3 @@
+- insert:
+    - id: vault-onepassword-dsh
+      name: '@automagik/vault-onepassword-dsh'

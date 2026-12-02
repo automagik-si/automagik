@@ -1,10 +1,12 @@
 # Vault for DeepSeek Harness
 
-Vault provides the encrypted store. Bitwarden and Bitwarden Secrets Manager are separate plugins that connect to it. In Automagik, turn on Vault before choosing a provider in Settings → Plugins.
+Vault provides the encrypted store. Bitwarden, Bitwarden Secrets Manager and 1Password are separate plugins that connect to it. In Automagik, turn on Vault before choosing a provider in Settings → Plugins.
 
 Bitwarden: see [its README](../vault-bitwarden-dsh/README.md).
 
 Bitwarden Secrets Manager: see [its README](../vault-bitwarden-secrets-dsh/README.md).
+
+1Password: see [its README](../vault-onepassword-dsh/README.md).
 
 1Password, HashiCorp Vault, Proton Pass, Secret Service (GNOME Keyring), macOS Keychain and Windows Credential Manager are
 not part of this package. Each can return as its own provider plugin. Mappings saved with them in an earlier version stay

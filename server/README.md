@@ -22,13 +22,17 @@ content version, and `org.opencontainers.image.revision` = the full workflow com
 against the release's `plugins.json` (sha512 integrity, size) and `PLUGINS.SHA256SUMS` (sha256)
 before DSH installs it. Every build needs content version 3.160.6 or later.
 
-Pull requests use a separate, nonpublishing checkout input. The runner installs only the
-frozen root tooling, then packs the four profile plugins, locale and vault with
-`bun pm pack --ignore-scripts`. Every
-packed file must match a regular file at the actual checkout HEAD (normally GitHub's merge
-commit); packable untracked/ignored files and dirty source fail. The fixed package set, normal
-`plugins.json`, size/SRI/SHA chain and independently passed checkout SHA and manifest digest
-are checked again before assembly. DSH installs the four profile plugins from those inputs.
+Teams holding 1Password copies need content ≥ v3.180.2 (the reader floor). An image takes the 1Password
+provider only when its content release lists it.
+
+Pull requests use a separate, nonpublishing checkout input. The runner packs the baseline
+packages, including locale, and any listed optional provider with `bun pm pack --ignore-scripts`.
+Packed source files must match regular files at the actual checkout HEAD (normally GitHub's
+merge commit). A package with bundled dependencies must verify their paths and bytes against
+its committed SDK pin. Packable untracked or ignored source files and dirty source fail.
+The package identities, normal `plugins.json`, size/SRI/SHA chain and independently passed
+checkout SHA and manifest digest are checked again before assembly. DSH installs the image's
+profile packages from those inputs.
 There is no release fallback, arbitrary source directory or URL in checkout mode.
 
 The PR tag and OCI version are `checkout-<full SHA>`; `versions.json.automagik` and plugin

@@ -2003,7 +2003,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [acp-dsh, bots-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, vault-bitwarden-dsh, vault-bitwarden-secrets-dsh, welcome-dsh]
+        app: [acp-dsh, bots-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, vault-bitwarden-dsh, vault-bitwarden-secrets-dsh, vault-onepassword-dsh, welcome-dsh]
+        include:
+          - app: vault-onepassword-dsh
+            harness: vault-dsh
     defaults:
       run:
         working-directory: apps/${{ matrix.app }}
@@ -2025,18 +2028,29 @@ jobs:
       - name: Cache the pinned DSH harness
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: apps/${{ matrix.app }}/dev/harness/node_modules
-          key: dsh-harness-bun-${{ matrix.app }}-${{ runner.os }}-${{ hashFiles(format('apps/{0}/dev/harness/package.json', matrix.app)) }}
+          path: apps/${{ matrix.harness || matrix.app }}/dev/harness/node_modules
+          key: dsh-harness-bun-${{ matrix.harness || matrix.app }}-${{ runner.os }}-${{ hashFiles(format('apps/{0}/dev/harness/package.json', matrix.harness || matrix.app)) }}
 
       - name: Install
+        env:
+          HARNESS_APP: ${{ matrix.harness || matrix.app }}
         run: |
           bun install --frozen-lockfile
-          [ -d dev/harness/node_modules ] || bun run harness
+          [ -d "../${HARNESS_APP}/dev/harness/node_modules" ] || bun run harness
+
+      - name: Check the 1Password SDK pin
+        if: matrix.app == 'vault-onepassword-dsh'
+        run: node scripts/sdk-pin.mjs --check
 
       - name: pnpm for the Bot team's provider cards test
         # provider-plugin-cards-e2e.test.js installs packed plugins offline through dsh plugin.
         if: matrix.app == 'bots-dsh'
         run: npm install --global --no-fund --no-audit pnpm@10.34.6
+
+      - name: Prepare the 1Password SDK for the provider cards test
+        if: matrix.app == 'bots-dsh'
+        working-directory: apps/vault-onepassword-dsh
+        run: bun install --frozen-lockfile --ignore-scripts && node scripts/sdk-pin.mjs --check
 
       - name: ACP plugin dependencies for the role identity test
         # role-runtime.test.js drives acp-dsh's adapter with the Bot team's identity reader.

@@ -914,7 +914,7 @@ test('an import deferred by a held start promotes its staged secrets on the next
   assert.equal(store.view(store.snapshot()).rows.get(name)?.value, value)
 })
 
-const unsupportedId = 'onepassword-service'
+const unsupportedId = 'acme-vault'
 const fixtureAccount = 'op1:' + 'a'.repeat(32)
 const smAccount = 'bws:https://api.bitwarden.com#00000000-0000-0000-0000-000000000001#1234567890abcdef'
 const fixtureItem = 'a'.repeat(26) + '/' + 'b'.repeat(26)
@@ -1341,6 +1341,93 @@ test('T8(b2) deleting the last unsupported copy by its row leaves the typed key 
   assertV3180TypedKey(fixture)
 })
 
+const onepasswordService = 'onepassword-service'
+
+async function saveOnePassword(t, { fields = ['password'], connection = fixtureAccount, item = fixtureItem } = {}) {
+  const home = homes(t)
+  const store = writable(home)
+  const source = { provider: onepasswordService, connection, updatedAt: 20 }
+  const sourceId = copySourceId(source)
+  const typedRow = typed(canary(), { name: 'K' })
+  const copies = fields.map((field, index) => typed(canary(), {
+    name: index === 0 ? 'C' : 'SECOND_COPY', source: sourceId, item, field, importedAt: 10,
+  }))
+  const base = await store.save(store.snapshot(), map([typedRow, ...copies]), { sources: { [sourceId]: source } })
+  return { home, store, sourceId, typedRow, copies, base }
+}
+
+async function writeOnePasswordConnection(store, base) {
+  const token = ['ops', 'synthetic', canary()].join('_')
+  const account = 'op1:' + createHash('sha256').update(token).digest('hex').slice(0, 32)
+  const record = { account, updatedAt: 1, value: { token } }
+  const next = await store.writeConnection(base, onepasswordService, record)
+  return { next, record }
+}
+
+test('1Password opens both supported copy fields and reads its encrypted connection', async t => {
+  const { store, base, copies, home } = await saveOnePassword(t, { fields: ['password', 'credential'] })
+  const { record } = await writeOnePasswordConnection(store, base)
+  const reader = writable(home)
+  const current = reader.snapshot()
+  assert.deepEqual(await reader.connection(current, onepasswordService), { provider: onepasswordService, ...record })
+  for (const copy of copies) {
+    const row = reader.view(current).rows.get(copy.name)
+    assert.equal(row.item, fixtureItem)
+    assert.equal(row.field, copy.field)
+    assert.equal(row.value === copy.value, true)
+  }
+})
+
+for (const [name, options] of [
+  ['an unsupported field', { fields: ['notes'] }],
+  ['an item without a vault id', { item: 'a'.repeat(26) }],
+  ['a short account id', { connection: 'op1:' + 'a'.repeat(31) }],
+]) {
+  test(`1Password refuses to save a copy with ${name}`, async t => {
+    await assert.rejects(saveOnePassword(t, options), /The encrypted secrets could not be read/)
+  })
+}
+
+for (const removal of ['source', 'copy']) {
+  test(`1Password connection removal and ${removal} deletion leave K readable on v3.180`, async t => {
+    const fixture = await saveOnePassword(t)
+    const { home, store, base, sourceId } = fixture
+    const { next } = await writeOnePasswordConnection(store, base)
+    await store.writeConnection(next, onepasswordService, undefined)
+    const { rt } = await runtimeForUnsupportedFixture(t, home, { providers: [onepasswordService] })
+    if (removal === 'source') {
+      assert.deepEqual(await callCopyEndpoint(rt, 'secret-import-remove', { sourceId }), { removed: 1 })
+    } else {
+      assert.equal(await rt.settingsSecretEndpoint('secret-delete', { name: 'C', store: rt.secretStoreView() }), true)
+    }
+    assert.equal(store.snapshot().doc.sources[sourceId], undefined)
+    assertV3180TypedKey(fixture)
+  })
+}
+
+test('1Password published team import recovers copies through maintain without importing credentials', async t => {
+  const { home, store, base, copies, typedRow } = await saveOnePassword(t)
+  await writeOnePasswordConnection(store, base)
+  const destination = homes(t)
+  fs.writeFileSync(join(home, 'state.json'), importRoster)
+  const stage = prepareSecretStoreImport(destination, home, importRoster)
+  assert.equal(stage.staged, true)
+  stage.check()
+  publishHostFile(join(destination, 'state.json'), importRoster)
+  stage.published()
+  const importer = writable(destination)
+  const recovered = await importer.maintain(importer.snapshot())
+  assert.equal(recovered.valid, true)
+  assert.equal(await importer.connection(recovered, onepasswordService), undefined)
+  assert.equal(recovered.doc.connections, undefined)
+  assert.equal(recovered.journal.signout, undefined)
+  assert.equal(fs.existsSync(join(destination, STORE_IMPORT)), false)
+  const rows = importer.view(recovered).rows
+  assert.equal(rows.get('C').value === copies[0].value, true)
+  assert.equal(rows.get('C').field, 'password')
+  assert.equal(rows.get('K').value === typedRow.value, true)
+})
+
 test('S1-05 replay of an interrupted last-copy deletion leaves K readable on v3.180', async t => {
   const home = homes(t)
   const fixture = unsupportedFixture(home, { credentials: false })
@@ -1511,7 +1598,7 @@ test('T9 Settings refuses to update the unsupported source before any provider r
 })
 
 test('S1-08 Settings typed writes to unsupported copies return the unavailable refusal', async t => {
-  for (const provider of [unsupportedId, 'acme-vault']) {
+  for (const provider of [unsupportedId, 'acme-vault-2']) {
     const home = homes(t)
     const fixture = unsupportedFixture(home, { credentials: false, sourceProvider: provider })
     const { rt, close } = await runtimeForUnsupportedFixture(t, home)
