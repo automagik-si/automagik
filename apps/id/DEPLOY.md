@@ -144,7 +144,7 @@ the reviewed list before taking traffic. Disabled product placeholders stay off.
 Only desktop and Cloud skip consent; a third-party entry must set it false. All
 entries receive `requirePKCE: true` and the supported grant/scope lists.
 
-## Admission keys: invite-only sign-up
+## Admission keys for sign-up and recovery
 
 Sign-up is invite only (RFC 0032, Decided 9). Invitations are Automagik Cloud
 records; this service stores no invitation and no invite code. It creates an
@@ -153,8 +153,9 @@ with Ed25519 (`alg: EdDSA`, a `kid` in its header) that Cloud issues after it
 redeems an invitation. The ticket's claims are `iss` (exactly `ADMISSION_ISSUER`),
 `aud` (exactly this service's origin, `BETTER_AUTH_URL`), a random `jti` of 16 to
 128 base64url characters, `iat` and `exp` with a life of at most 15 minutes
-(30 seconds of clock skew allowed), and `use: "signup"`. A sign-up ticket names
-no account (`sub` absent). Every other value is refused.
+(30 seconds of clock skew allowed). A sign-up ticket has `use: "signup"` and no
+`sub`. A staff recovery ticket has `use: "recover"` and the subject (`sub`) of an
+existing Automagik ID account. Both forms share the same one-time ticket IDs.
 
 Two Worker variables configure it, both public:
 
@@ -163,14 +164,17 @@ Two Worker variables configure it, both public:
   (`d`) refuses every ticket.
 - `ADMISSION_ISSUER`: the HTTPS issuer URL the tickets name.
 
-With either missing, no account can be created: passkey sign-in, WhatsApp
-sign-in of an existing number and OIDC keep working. Put both in the operator's
+With either missing, sign-up and recovery are unavailable. Passkey sign-in,
+WhatsApp sign-in of an existing number and OIDC keep working. Put both in the operator's
 private environment and rerun `bun scripts/configure.ts`, which validates them,
 keeps only the public fields of each key and writes them to `wrangler.local.toml`.
-Apply both `0003_admission.sql` and `0004_session_sign_in_method.sql` before
+Apply `0003_admission.sql`, `0004_session_sign_in_method.sql` and
+`0005_staff_recovery.sql` before
 deploying this Worker. Migration 0003 records reservations and installs the
 triggers that spend them with the credential or phone account insert. Migration
-0004 supplies the session method checked when an existing user adds a passkey. Existing users can
+0004 supplies the session method checked when an existing user adds a passkey.
+Migration 0005 spends each recovery ticket and revokes sessions and refresh tokens
+when its passkey is saved. Existing users can
 still sign in while deploying. Until the updated Worker is live, the new triggers
 can refuse registrations started by the previous Worker, including additional passkeys.
 
@@ -179,17 +183,17 @@ already stored. It preserves historical duplicate rows and their recorded owners
 If an existing database has duplicates, resolving their ownership is a separate
 account-recovery decision.
 
-D1 keeps each ticket's `jti` with the user row it reserved, its state and its
-ceremony count, so a ticket creates at most one account, and nothing else about
-the invitation. After the ticket's 30-second clock-skew allowance ends,
+D1 keeps each ticket's `jti`, account, purpose, state and ceremony count. Sign-up
+reserves the ticket when options are requested. Recovery records it when the new
+passkey is saved. After the ticket's 30-second clock-skew allowance ends,
 the service refuses it; the orphan cleanup removes the user row an abandoned
 ceremony left. To rotate keys, list the new key beside the old one, switch the
 signer, then remove the old key once its last tickets have expired.
 
-### The stand-in signer
+### Mint an invitation or recovery link
 
-Until Cloud mints tickets itself, an operator can, with `scripts/admission.ts`.
-It goes away when Cloud's own minting ships. Make the key once, to a file outside
+Staff use `scripts/admission.ts` for recovery and for invitations until Cloud
+mints its own sign-up tickets. Make the key once, to a file outside
 any git checkout (the script refuses a path inside one, and never overwrites):
 
 ```sh
@@ -210,6 +214,20 @@ It prints one ticket, good for 15 minutes and one account. Hand the person
 `https://<service name>/sign-in#ticket=<ticket>`, or a product's authorization
 URL with the same fragment. The ticket travels only in the fragment and the
 `X-Automagik-Admission` header, never in a query, so it stays out of request logs.
+
+For recovery, verify the person's identity out of band before minting. Use the
+verified Automagik ID subject of the existing account and run this command in
+the same signer environment.
+
+```sh
+bun scripts/admission.ts mint --recover '<sub>'
+```
+
+Send `https://id.automagik.si/sign-in#recover=<ticket>` directly to the verified
+person. The link is valid for 15 minutes and can be redeemed once. Treat the
+link and ticket as credentials and keep them out of shared logs or records.
+Saving a passkey signs the account out on all devices and ends its refresh
+tokens across products. The person can then sign in with their new passkey.
 
 ## Scheduled cleanup
 
@@ -244,7 +262,8 @@ store; it does not change later.
 Test a real passkey, desktop loopback sign-in with S256 and Cloud confidential
 sign-in on `https://id.automagik.si`. Confirm D1 migrations and seed records, secure cookies, correct
 issuer/audience/nonce checks in each client, and WhatsApp-disabled behavior. Apply every migration, including
-`0002_whatsapp.sql`, `0003_admission.sql` and `0004_session_sign_in_method.sql`, before enabling the new configuration.
+`0002_whatsapp.sql`, `0003_admission.sql`, `0004_session_sign_in_method.sql` and
+`0005_staff_recovery.sql`, before enabling the new configuration.
 Sessions issued before `0004` carry no sign-in method, so they can never add or delete a passkey;
 a new passkey sign-in can. Existing phone-account
 fields remain intact; the service does not migrate or link identities automatically. Never

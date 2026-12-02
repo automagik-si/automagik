@@ -228,6 +228,98 @@ const mutations = [
     test: 'revoking a refresh token makes it fail',
     edits: [[PLUGIN, 'set: { revoked: /* @__PURE__ */ new Date(iat * 1e3) }', 'set: {}']],
   },
+  {
+    name: 'ignore the signed ticket purpose',
+    test: 'signup and recovery tickets cannot cross purposes',
+    edits: [['src/admission.ts', 'if (payload.use !== use) throw invalid();', '']],
+  },
+  {
+    name: 'ignore ticket purpose when finishing signup',
+    test: 'signup and recovery tickets cannot cross purposes',
+    edits: [['src/index.ts', "} else if (path === '/passkey/verify-registration' && request.headers.has(ADMISSION_HEADER)) {",
+      '} else if (false) {']],
+  },
+  {
+    name: 'accept recovery for an absent subject',
+    test: 'recovery refuses missing, unknown and deleted subjects',
+    edits: [['src/gate.ts', 'FROM "user" WHERE id = ?2', 'FROM "user" WHERE ?2 IS NOT NULL']],
+  },
+  {
+    name: 'allow a different ticket to finish recovery',
+    test: 'recovery binds verification to the exact ticket and subject',
+    edits: [['src/index.ts', 'userId !== ticket.sub || ceremonyContext !== `${RECOVERY_CONTEXT_PREFIX}${ticket.jti}`',
+      'userId !== ticket.sub']],
+  },
+  {
+    name: 'allow a different subject to finish recovery',
+    test: 'recovery binds verification to the exact ticket and subject',
+    edits: [['src/index.ts', 'userId !== ticket.sub || ceremonyContext !== `${RECOVERY_CONTEXT_PREFIX}${ticket.jti}`',
+      'ceremonyContext !== `${RECOVERY_CONTEXT_PREFIX}${ticket.jti}`']],
+  },
+  {
+    name: 'trust a caller-supplied recovery ceremony tag',
+    test: 'registration purpose stays bound even if a caller renames the ceremony cookie',
+    edits: [['src/index.ts', "url.searchParams.getAll('context').some(value => value.startsWith(RECOVERY_CONTEXT_PREFIX))",
+      'false']],
+  },
+  {
+    name: 'allow a recovery ceremony to finish as signup',
+    test: 'registration purpose stays bound even if a caller renames the ceremony cookie',
+    edits: [['src/index.ts', "if (ceremonyContext?.startsWith(RECOVERY_CONTEXT_PREFIX)) throw refusal('INVITATION_INVALID');", '']],
+  },
+  {
+    name: 'start recovery on an already claimed ticket',
+    test: 'recovery accepts one concurrent redemption and refuses reuse',
+    edits: [['src/gate.ts', "user.claimed ? 'INVITATION_USED' : null", 'null']],
+  },
+  {
+    name: 'save a recovery credential after the ticket was claimed',
+    test: 'recovery credential insert refuses a ticket claimed after preflight',
+    edits: [['migrations/0005_staff_recovery.sql',
+      "SELECT RAISE(ABORT, 'passkey recovery refused') WHERE changes() <> 1",
+      "SELECT RAISE(ABORT, 'passkey recovery refused') WHERE 0"]],
+  },
+  {
+    name: 'save a recovery credential after ticket expiry',
+    test: 'recovery commit checks ticket expiry with 30 seconds of skew',
+    edits: [['migrations/0005_staff_recovery.sql', 'AND recoveryExpiresAt > (SELECT cutoff FROM admission_clock)', '']],
+  },
+  {
+    name: 'keep old sessions after recovery',
+    test: 'recovery enrolls for the named subject and ends all of its sessions',
+    edits: [['migrations/0005_staff_recovery.sql', 'DELETE FROM session WHERE userId = NEW.userId;', '']],
+  },
+  {
+    name: 'start a session during recovery',
+    test: 'recovery enrolls for the named subject and ends all of its sessions',
+    edits: [['src/index.ts', 'JSON.stringify({ response: credential })', 'JSON.stringify({ response: credential, createSession: true })']],
+  },
+  {
+    name: 'keep old refresh tokens after recovery',
+    test: 'recovery ends refresh tokens across clients',
+    edits: [['migrations/0005_staff_recovery.sql', 'DELETE FROM "oauthRefreshToken" WHERE userId = NEW.userId;', '']],
+  },
+  {
+    name: 'allow an in-flight sessionless refresh to restore a recovered grant',
+    test: 'recovery ends refresh tokens across clients',
+    edits: [['migrations/0005_staff_recovery.sql', 'WHEN NEW.sessionId IS NULL', 'WHEN 0']],
+  },
+  {
+    name: 'mint a signup ticket for account recovery',
+    test: 'mint --recover signs a recovery-only ticket',
+    edits: [['scripts/admission.ts', "sub ? { use: 'recover', sub }", "sub ? { use: 'signup', sub }"]],
+  },
+  {
+    name: 'leave the recovery ticket off verification',
+    test: 'each state says what it should',
+    pages: 'recovery-saved',
+    edits: [['pages/id.js', '        }, headers);\n        if (result?.status', '        });\n        if (result?.status']],
+  },
+  {
+    name: 'reuse the browser session when signing in after recovery',
+    test: 'a staff recovery link saves a passkey on a new device',
+    edits: [['pages/id.js', "if (recoveryLink) await call('/api/auth/sign-out', {});", '']],
+  },
 ];
 
 const selectedMutation = process.env.ID_MUTATION;
@@ -249,6 +341,7 @@ for (const [index, mutation] of mutations.entries()) {
     }
     const result = spawnSync('bun', ['run', 'test', '--', '-t', mutation.test], {
       encoding: 'utf8', timeout: 60000,
+      ...(mutation.pages ? { env: { ...process.env, ID_PAGES_ONLY: mutation.pages } } : {}),
     });
     const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
     await writeFile(`.wrangler/mutation-${index + 1}.log`, output);

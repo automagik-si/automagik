@@ -77,6 +77,11 @@ test('mint takes the key from the environment only and refuses anything else', a
   const env = { ADMISSION_ISSUER: issuer, ID_WORKER_ORIGIN: origin };
   for (const [args, extra] of [
     [['mint', secret.trim()], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--recover'], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--recover', ''], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--recover', ' account '], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--recover', '--other'], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--recover', 'account', 'extra'], { ...env, ADMISSION_PRIVATE_KEY: secret }],
     [['mint'], env],
     [['mint'], { ...env, ADMISSION_PRIVATE_KEY: made.stdout }],
     [['mint'], { ADMISSION_PRIVATE_KEY: secret, ID_WORKER_ORIGIN: origin }],
@@ -88,4 +93,24 @@ test('mint takes the key from the environment only and refuses anything else', a
     expect(refused.stdout, args.join(' ')).toBe('');
     expect(refused.stderr).not.toContain(JSON.parse(secret).d);
   }
+});
+
+test('mint --recover signs a recovery-only ticket for the supplied subject', async () => {
+  const path = join(outside, 'recover.jwk');
+  const made = run(['keygen', path]);
+  expect(made.status, made.stderr).toBe(0);
+  const key = await readFile(path, 'utf8');
+  const sub = 'example-account';
+  const minted = run(['mint', '--recover', sub], {
+    ADMISSION_PRIVATE_KEY: key, ADMISSION_ISSUER: issuer, ID_WORKER_ORIGIN: origin,
+  });
+  expect(minted.status, minted.stderr).toBe(0);
+  expect(minted.stdout + minted.stderr).not.toContain(JSON.parse(key).d);
+  const env = { BETTER_AUTH_URL: origin, ADMISSION_KEYS: made.stdout, ADMISSION_ISSUER: issuer };
+  const ticket = minted.stdout.trim();
+  await expect(verifyAdmission(env, ticket, 'recover')).resolves.toMatchObject({ sub });
+  const admission = await verifyAdmission(env, ticket, 'recover');
+  expect(admission.expiresAt - Date.now()).toBeGreaterThan(14 * 60_000);
+  expect(admission.expiresAt - Date.now()).toBeLessThanOrEqual(15 * 60_000);
+  await expect(verifyAdmission(env, ticket, 'signup')).rejects.toMatchObject({ code: 'INVITATION_INVALID' });
 });

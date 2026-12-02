@@ -209,11 +209,10 @@ Content-Security-Policy. Without the `PAGES` binding both routes answer 501.
 
 ### Residual risks
 
-- Account creation open to anyone, until delivery 2's invite gate and cleanup.
-- One passkey per account and no recovery, until delivery 2 adds a second passkey and the
-  staff recovery ticket; a staff ticket is only as strong as staff's check of the person.
-- No session list or revoke for the person; sign-out ends only the current session.
-- No security headers on API responses, no HSTS and no header CSP yet (delivery 2).
+- Staff recovery is only as strong as staff's out-of-band check of the person.
+  Existing passkeys can still sign in after recovery until the account owner removes them.
+  Self-service recovery codes are later work.
+- Previously issued JWT access tokens can still be used until their 15-minute expiry.
 - No signing-key rotation, and no written plan to rotate `BETTER_AUTH_SECRET`.
 - The free Workers plan, no named D1 region, no backup routine and no alerting.
 - Leaking `BETTER_AUTH_SECRET` with a D1 copy lets an attacker sign tokens for anyone.
@@ -247,7 +246,8 @@ real account; 3 and 4 after 2; 5 after 3.
    - security headers on every response (HSTS, header CSP, `nosniff`,
      `frame-ancestors 'none'`);
    - a second passkey on an existing account, behind a fresh sign-in;
-   - the staff recovery ticket (Decided 10);
+   - the one-time staff recovery link adds a passkey to the same `sub` and ends
+     every session and refresh token for that account (Decided 10, implemented);
    - a session list and revoke, for the person's own sessions;
    - refresh-token tests: rotation, reuse of an old token, revoke, expiry;
    - orphan cleanup: users with no passkey and no phone after a short window;
@@ -256,8 +256,8 @@ real account; 3 and 4 after 2; 5 after 3.
      alerting on errors and 429 spikes, and a written rotation plan for the signing
      keys, `BETTER_AUTH_SECRET` and `OMNI_INBOUND_TOKEN`.
    *Check:* tests for each item; a Time Travel restore drill on a copy; header tests
-   on API and page responses; a second passkey signs in to the same `sub`.
-   *Rollback:* revert the Worker; D1 migrations only add, so the old Worker still runs.
+   on API and page responses; an added or recovered passkey signs in to the same `sub`.
+   *Rollback:* revert the Worker. The D1 schema retains the fields used by the old Worker.
 3. **First client: Cloud web (confidential).** Cloud's real callback in
    `clients.json`; Cloud checks issuer, audience, nonce and PKCE and keys on
    `(iss, sub)`.

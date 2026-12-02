@@ -221,6 +221,13 @@ async function jsonOK(response: Awaited<ReturnType<typeof request>>) {
   try { return JSON.parse(text); } catch { throw new Error(`Invalid JSON response: ${text}`); }
 }
 
+async function expectError(response: Awaited<ReturnType<typeof request>>, status: number, code: string) {
+  const text = await response.text();
+  expect(response.status, text).toBe(status);
+  expect(JSON.parse(text).code).toBe(code);
+  return text;
+}
+
 /** The header that carries a fresh admission ticket: account creation is invite only. */
 async function admit(claims?: Record<string, unknown>) {
   return { [ADMISSION_HEADER]: await tickets.mint(claims) };
@@ -771,7 +778,7 @@ describe('Worker + D1 identity', () => {
     })).status).toBe(400);
   });
 
-  test('unsupported sign-in, sign-up, recovery, social and public registration routes are absent', async () => {
+  test('unsupported sign-in, sign-up, password reset, social and public registration routes are absent', async () => {
     for (const path of ['/sign-up/email', '/sign-in/email', '/sign-in/social', '/request-password-reset',
       '/oauth2/register', '/oauth2/create-client', '/sign-in/phone-number',
       '/organization/create', '/organization/accept-invitation', '/device/code', '/oauth2/introspect']) {
@@ -1085,13 +1092,6 @@ describe('passkeys on an existing account', () => {
   const sessionCookie = (jar: string) => jar.split('; ')
     .find(entry => entry.startsWith('__Secure-better-auth.session_token='))!.split('=').slice(1).join('=');
 
-  async function expectError(response: Awaited<ReturnType<typeof request>>, status: number, code: string) {
-    const text = await response.text();
-    expect(response.status, text).toBe(status);
-    expect(JSON.parse(text).code).toBe(code);
-    return text;
-  }
-
   test('a second passkey added after a fresh sign-in signs in to the same account and sub', async () => {
     const { authenticator: first, userId } = await signup();
     const before = await jsonOK(await request('/api/auth/get-session'));
@@ -1129,7 +1129,7 @@ describe('passkeys on an existing account', () => {
       await db.prepare(`INSERT INTO "${table}" (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`)
         .bind(...Object.values(record)).run();
     }
-    await migrate(db, ['0003_admission.sql']);
+    await migrate(db, ['0003_admission.sql', '0005_staff_recovery.sql']);
     await createQueryLog(db);
     expect((await signIn(authenticator)).user.id).toBe(userId);
     const { authenticator: second } = await addPasskey();
@@ -1166,7 +1166,7 @@ describe('passkeys on an existing account', () => {
     }
     const records = db.prepare('SELECT * FROM passkey ORDER BY id');
     const before = (await records.all()).results;
-    await migrate(db, ['0003_admission.sql']);
+    await migrate(db, ['0003_admission.sql', '0005_staff_recovery.sql']);
     expect(before).toHaveLength(2);
     expect((await records.all()).results).toEqual(before);
     await expect(insertRecord.bind('repeated-import', 'legacy-one').run()).rejects.toThrow('passkey registration refused');
@@ -1325,6 +1325,238 @@ describe('passkeys on an existing account', () => {
     const create = (headers: Record<string, string>) => hooks.user.create.before({}, { headers: new Headers(headers) });
     await expect(create({ [ADD_PASSKEY_HEADER]: '1' })).rejects.toThrow('Unauthorized');
     await expect(create({})).resolves.toBeUndefined();
+  });
+});
+
+describe('staff recovery', () => {
+  const signupOptions = '/api/auth/passkey/generate-register-options';
+  const signupVerify = '/api/auth/passkey/verify-registration';
+  const recoveryOptions = '/api/auth/passkey/recover/generate-register-options';
+  const recoveryVerify = '/api/auth/passkey/recover/verify-registration';
+
+  async function start(headers: Record<string, string>, browser = '') {
+    const response = await request(recoveryOptions, undefined, { headers, cookie: browser });
+    const jar = response.headers.getSetCookie().map(entry => entry.split(';')[0]).join('; ');
+    return { options: await jsonOK(response), jar };
+  }
+
+  function finish(ceremony: Awaited<ReturnType<typeof start>>, headers: Record<string, string>,
+    authenticator = new SoftwareAuthenticator()) {
+    return request(recoveryVerify, {
+      response: authenticator.register(ceremony.options, origin),
+      createSession: true, oauth_query: 'unsigned',
+    }, { headers, cookie: ceremony.jar });
+  }
+
+  async function signIn(authenticator: SoftwareAuthenticator) {
+    const options = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options', undefined, { cookie: '' }));
+    return jsonOK(await request('/api/auth/passkey/verify-authentication', {
+      response: authenticator.authenticate(options, origin),
+    }));
+  }
+
+  async function recoveryRows() {
+    const db = await runtime.getD1Database('DB');
+    const names = ['user', 'admission_ticket', 'verification', 'passkey', 'session',
+      'passkey_write_authorization', 'oauthRefreshToken', 'rateLimit'];
+    return Promise.all(names.map(name => db.prepare(`SELECT count(*) AS n FROM "${name}"`).first('n')));
+  }
+
+  test('recovery enrolls for the named subject and ends all of its sessions', async () => {
+    const owner = await signup();
+    const firstSession = cookie;
+    await signIn(owner.authenticator);
+    const secondSession = cookie;
+    cookie = '';
+    const other = await signup();
+    const otherSession = cookie;
+    const headers = await admit({ use: 'recover', sub: owner.userId });
+    const ceremony = await start(headers, otherSession);
+    expect(ceremony.options.authenticatorSelection).toMatchObject({
+      residentKey: 'required', userVerification: 'required',
+    });
+    expect(ceremony.options.excludeCredentials.map((item: { id: string }) => item.id))
+      .toEqual([owner.authenticator.id.toString('base64url')]);
+
+    const replacement = new SoftwareAuthenticator();
+    const result = await finish({ ...ceremony, jar: `${ceremony.jar}; ${otherSession}` }, headers, replacement);
+    expect(await jsonOK(result)).toEqual({ status: true });
+    expect(result.headers.getSetCookie().some(entry => entry.includes('session_token='))).toBe(false);
+    for (const browser of [firstSession, secondSession]) {
+      expect(await jsonOK(await request('/api/auth/get-session', undefined, { cookie: browser }))).toBeNull();
+    }
+    expect((await jsonOK(await request('/api/auth/get-session', undefined, { cookie: otherSession }))).user.id)
+      .toBe(other.userId);
+    const db = await runtime.getD1Database('DB');
+    expect(await db.prepare('SELECT count(*) AS n FROM "user"').first('n')).toBe(2);
+    expect(await db.prepare('SELECT count(*) AS n FROM passkey WHERE userId = ?').bind(owner.userId).first('n')).toBe(2);
+    expect(await db.prepare('SELECT count(*) AS n FROM session WHERE userId = ?').bind(owner.userId).first('n')).toBe(0);
+    expect((await signIn(replacement)).user.id).toBe(owner.userId);
+    const tokens = await jsonOK(await exchange(await code()));
+    const jwks = await jsonOK(await request('/api/auth/jwks'));
+    const id = await jwtVerify(tokens.id_token, createLocalJWKSet(jwks), {
+      issuer: `${origin}/api/auth`, audience: 'automagik-desktop',
+    });
+    expect(id.payload.sub).toBe(owner.userId);
+    expect((await signIn(owner.authenticator)).user.id).toBe(owner.userId);
+  });
+
+  test('recovery refuses missing, unknown and deleted subjects before any write', async () => {
+    const owner = await signup();
+    const headers = await admit({ use: 'recover', sub: owner.userId });
+    const ceremony = await start(headers);
+    const db = await runtime.getD1Database('DB');
+    await db.prepare('DELETE FROM "user" WHERE id = ?').bind(owner.userId).run();
+    await signup();
+    const before = await recoveryRows();
+    await expectError(await request(recoveryOptions), 403, 'RECOVERY_REQUIRED');
+    for (const sub of [undefined, null, '', 'unknown-account', owner.userId]) {
+      await expectError(await request(recoveryOptions, undefined, {
+        headers: await admit({ use: 'recover', sub }),
+      }), 403, 'RECOVERY_INVALID');
+    }
+    await expectError(await finish(ceremony, headers), 403, 'RECOVERY_INVALID');
+    expect(await recoveryRows()).toEqual(before);
+  });
+
+  test('recovery refuses expired tickets at start and finish', async () => {
+    const { userId: sub } = await signup();
+    const now = Math.floor(Date.now() / 1000);
+    const expired = await admit({ use: 'recover', sub, iat: now - 600, exp: now - 60 });
+    await expectError(await request(recoveryOptions, undefined, { headers: expired }), 403, 'RECOVERY_INVALID');
+    const ceremony = await start(await admit({ use: 'recover', sub }));
+    const before = await recoveryRows();
+    await expectError(await finish(ceremony, expired), 403, 'RECOVERY_INVALID');
+    expect(await recoveryRows()).toEqual(before);
+  });
+
+  test('signup and recovery tickets cannot cross purposes at either step', async () => {
+    const { userId: sub } = await signup();
+    const invitation = await admit();
+    const recovery = await admit({ use: 'recover', sub });
+    await expectError(await request(recoveryOptions, undefined, { headers: invitation }), 403, 'RECOVERY_INVALID');
+    await expectError(await request(signupOptions, undefined, { headers: recovery }), 403, 'INVITATION_INVALID');
+    await expectError(await request(recoveryOptions, undefined, { headers: await admit({ sub }) }), 403, 'RECOVERY_INVALID');
+    await expectError(await request(signupOptions, undefined, { headers: await admit({ use: 'recover' }) }),
+      403, 'INVITATION_INVALID');
+
+    const recoveryCeremony = await start(recovery);
+    await expectError(await finish(recoveryCeremony, invitation), 403, 'RECOVERY_INVALID');
+    const options = await jsonOK(await request(signupOptions, undefined, { headers: invitation }));
+    const body = { response: new SoftwareAuthenticator().register(options, origin) };
+    await expectError(await request(signupVerify, body, { headers: recovery }), 403, 'INVITATION_INVALID');
+    expect((await request(signupVerify, body)).status).toBe(200);
+  });
+
+  test('recovery binds verification to the exact ticket and subject', async () => {
+    const first = await signup();
+    cookie = '';
+    const second = await signup();
+    const jti = tickets.jti();
+    const headers = await admit({ use: 'recover', sub: first.userId, jti });
+    await expectError(await finish(await start(headers), await admit({ use: 'recover', sub: first.userId })),
+      403, 'RECOVERY_INVALID');
+    await expectError(await finish(await start(headers), await admit({ use: 'recover', sub: second.userId, jti })),
+      403, 'RECOVERY_INVALID');
+    expect(await jsonOK(await finish(await start(headers), headers))).toEqual({ status: true });
+  });
+
+  test('registration purpose stays bound even if a caller renames the ceremony cookie', async () => {
+    const jti = tickets.jti();
+    const invitation = await admit();
+    const ordinary = await request(`${signupOptions}?context=recovery:${jti}`, undefined,
+      { headers: invitation, cookie: '' });
+    const signupJar = ordinary.headers.getSetCookie()[0].split(';')[0];
+    const signupName = signupJar.split('=')[0];
+    const options = await jsonOK(ordinary);
+    const db = await runtime.getD1Database('DB');
+    const sub = await db.prepare('SELECT userId FROM admission_ticket').first<string>('userId');
+    const headers = await admit({ use: 'recover', sub, jti });
+    const recovery = await start(headers);
+    const recoveryName = recovery.jar.split('=')[0];
+    await expectError(await finish({ options, jar: signupJar.replace(signupName, recoveryName) }, headers),
+      403, 'RECOVERY_INVALID');
+    await expectError(await request(signupVerify, { response: new SoftwareAuthenticator().register(recovery.options, origin) },
+      { cookie: recovery.jar.replace(recoveryName, signupName) }), 403, 'INVITATION_INVALID');
+  });
+
+  test('recovery and signup share one ticket claim', async () => {
+    const { userId: sub } = await signup();
+    const jti = tickets.jti();
+    const headers = await admit({ use: 'recover', sub, jti });
+    const ceremony = await start(headers);
+    // The signup reservation arrives after recovery options were issued.
+    expect((await request(signupOptions, undefined, { headers: await admit({ jti }) })).status).toBe(200);
+    await expectError(await finish(ceremony, headers), 403, 'RECOVERY_USED');
+    const secondJti = tickets.jti();
+    const recovery = await admit({ use: 'recover', sub, jti: secondJti });
+    expect((await finish(await start(recovery), recovery)).status).toBe(200);
+    await expectError(await request(signupOptions, undefined, { headers: await admit({ jti: secondJti }) }),
+      403, 'INVITATION_USED');
+  });
+
+  test('recovery accepts one concurrent redemption and refuses reuse', async () => {
+    const { userId: sub } = await signup();
+    const headers = await admit({ use: 'recover', sub });
+    const first = await start(headers);
+    const second = await start(headers);
+    const results = await Promise.all([finish(first, headers), finish(second, headers)]);
+    expect(results.map(response => response.status).sort()).toEqual([200, 403]);
+    await expectError(results.find(response => response.status === 403)!, 403, 'RECOVERY_USED');
+    await expectError(await request(recoveryOptions, undefined, { headers }), 403, 'RECOVERY_USED');
+    const db = await runtime.getD1Database('DB');
+    expect(await db.prepare('SELECT count(*) AS n FROM passkey WHERE userId = ?').bind(sub).first('n')).toBe(2);
+    expect(await db.prepare("SELECT count(*) AS n FROM admission_ticket WHERE purpose = 'recover'").first('n')).toBe(1);
+  });
+
+  test('recovery credential insert refuses a ticket claimed after preflight', async () => {
+    const { userId: sub } = await signup();
+    const oldSession = cookie;
+    const headers = await admit({ use: 'recover', sub });
+    const ceremony = await start(headers);
+    const db = await runtime.getD1Database('DB');
+    await db.prepare(`CREATE TRIGGER claim_before_credential BEFORE INSERT ON passkey BEGIN
+      INSERT INTO admission_ticket (jti, userId, state, ceremonies, expiresAt, createdAt, purpose)
+        SELECT recoveryJti, userId, 'used', 0, recoveryExpiresAt, unixepoch() * 1000, 'recover'
+        FROM passkey_write_authorization WHERE purpose = 'recover';
+    END`).run();
+    expect((await finish(ceremony, headers)).ok).toBe(false);
+    expect((await jsonOK(await request('/api/auth/get-session', undefined, { cookie: oldSession }))).user.id).toBe(sub);
+    expect(await db.prepare('SELECT count(*) AS n FROM passkey WHERE userId = ?').bind(sub).first('n')).toBe(1);
+  });
+
+  test.each([[30, false], [15, true]])('recovery commit checks ticket expiry with %d seconds of skew',
+    async (seconds, accepted) => {
+      const { userId: sub } = await signup();
+      const headers = await admit({ use: 'recover', sub });
+      const ceremony = await start(headers);
+      const db = await runtime.getD1Database('DB');
+      await db.prepare(`CREATE TRIGGER age_recovery BEFORE INSERT ON passkey BEGIN
+        UPDATE passkey_write_authorization SET recoveryExpiresAt = (unixepoch() - ${seconds}) * 1000
+        WHERE purpose = 'recover';
+      END`).run();
+      const response = await finish(ceremony, headers);
+      expect(response.ok, await response.text()).toBe(accepted);
+      expect(await db.prepare('SELECT count(*) AS n FROM passkey WHERE userId = ?').bind(sub).first('n'))
+        .toBe(accepted ? 2 : 1);
+      expect(await db.prepare("SELECT count(*) AS n FROM admission_ticket WHERE purpose = 'recover'").first('n'))
+        .toBe(Number(accepted));
+    });
+
+  test('recovery rolls back the credential and ticket if revocation fails', async () => {
+    const { userId: sub } = await signup();
+    const oldSession = cookie;
+    const headers = await admit({ use: 'recover', sub });
+    const db = await runtime.getD1Database('DB');
+    await db.prepare(`CREATE TRIGGER fail_session_delete BEFORE DELETE ON session BEGIN
+      SELECT RAISE(ABORT, 'session delete failed');
+    END`).run();
+    expect((await finish(await start(headers), headers)).status).toBe(500);
+    expect((await jsonOK(await request('/api/auth/get-session', undefined, { cookie: oldSession }))).user.id).toBe(sub);
+    expect(await db.prepare("SELECT count(*) AS n FROM admission_ticket WHERE purpose = 'recover'").first('n')).toBe(0);
+    expect(await db.prepare('SELECT count(*) AS n FROM passkey WHERE userId = ?').bind(sub).first('n')).toBe(1);
+    await db.prepare('DROP TRIGGER fail_session_delete').run();
+    expect((await finish(await start(headers), headers)).status).toBe(200);
   });
 });
 
