@@ -16,7 +16,8 @@ import { migrateRenamedRows } from '../../desktop/src/dsh.js'
 import { bwsReports } from '../../vault-bitwarden-secrets-dsh/test/fixtures/bws-reports.mjs'
 import { completed, fakeToken, memoryKeychain } from '../../vault-dsh/test/fixtures/bws.mjs'
 import { fakeContext } from './fake-ctx.js'
-import { renderVaultSettings, text, visit } from './fixtures/vault-settings-render.mjs'
+import { text, visit } from './fixtures/vault-settings-render.mjs'
+import { cardPage } from './helpers/card-page.js'
 
 const vault = '@automagik/vault-dsh'
 const bitwarden = '@automagik/vault-bitwarden-dsh'
@@ -378,24 +379,13 @@ async function storedCopy(t, h, { reuse = false } = {}) {
     }
     return result.value
   }
-  const page = async () => {
-    const roster = { byId: {}, bots: [], ...await call('state') }
+  const page = cardPage({ call, async beforeRender(roster) {
     if (provides(h, 'bitwarden')) {
       assert.ok(roster.secretSources.providers.includes('bitwarden'), 'the provider is in the Settings roster')
       const status = await call('vault-status', { provider: 'bitwarden' })
       assert.notEqual(status.state, 'unavailable', status.reason ?? 'Bitwarden status is unavailable')
     }
-    const settings = renderVaultSettings({ roster, call,
-      after: async operation => {
-        const result = await operation
-        Object.assign(roster, await call('state'))
-        return result
-      },
-      run: async operation => { try { await operation; return true } catch { return false } },
-    })
-    await settings.ready()
-    return settings
-  }
+  } })
   let bytes
   return { rt, name, value, page, call, close, failures, responses, bitwardenStatus: () => call('vault-status', { provider: 'bitwarden' }),
     remember: () => { bytes = readFileSync(join(home, STORE_FILE)) },
