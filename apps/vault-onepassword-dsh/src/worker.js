@@ -1,8 +1,16 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { parentPort, workerData } from 'node:worker_threads'
 import { SDK, readPin, verifyTree } from './sdk-pin.js'
+
+// Worker stdio streams forward chunks to the parent before the parent can discard them.
+// Sink writes here, before importing any SDK code, so parent stream tracing never sees them.
+for (const stream of [process.stdout, process.stderr]) {
+  const sink = new Writable({ write(_chunk, _encoding, done) { done() } })
+  stream.write = sink.write.bind(sink)
+}
 
 process.on('uncaughtException', () => process.exit(70))
 process.on('unhandledRejection', () => process.exit(70))
@@ -53,6 +61,12 @@ function vaultsOf(vaults) {
   })
 }
 
+async function listVisibleVaults(current) {
+  const vaults = vaultsOf(await current.vaults.list())
+  if (vaults.length === 0) return { ok: false, code: 'no-project' }
+  return { ok: true, data: vaults }
+}
+
 function itemsOf(items) {
   return items.map(({ id, title, vaultId, category, state }) => {
     if (!validId(id) || !validId(vaultId) || [title, category, state].some(value => typeof value !== 'string')) {
@@ -70,10 +84,9 @@ async function open(token) {
   sdk = sdk.default ?? sdk
   const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const next = await sdk.createClient({ auth: token, integrationName: 'Automagik', integrationVersion: version })
-  const vaults = vaultsOf(await next.vaults.list())
-  if (vaults.length === 0) return { ok: false, code: 'no-project' }
-  client = next
-  return { ok: true, data: vaults }
+  const result = await listVisibleVaults(next)
+  if (result.ok) client = next
+  return result
 }
 
 async function resolveSecret(reference) {
@@ -99,7 +112,7 @@ async function handle(message) {
   if (!client) return unavailable
   switch (message.op) {
     case 'list-vaults':
-      return { ok: true, data: vaultsOf(await client.vaults.list()) }
+      return listVisibleVaults(client)
     case 'list-items': {
       if (!validId(message.vaultId)) return unavailable
       const items = await client.items.list(message.vaultId, { type: 'ByState', content: { active: true, archived: false } })

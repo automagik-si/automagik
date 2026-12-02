@@ -98,6 +98,17 @@ test('Lock settles an in-flight worker read and removes the activation', async t
   assert.deepEqual(await service.status({ provider }), { state: 'locked' })
 })
 
+test('losing the last visible vault returns and remembers a no-project refusal', async t => {
+  const { service } = await mount(t)
+  const active = await service.activate({ provider, token: token('resolve', 'hidden-vault'), saved: true })
+  assert.equal(active.ok, true)
+  assert.deepEqual(await service.status({ provider }), { state: 'unlocked' })
+  assert.deepEqual(await service.listItems({ provider, connection: active.identity }), fail('no-project'))
+  assert.equal(service.credentialRefusal({ provider }), 'no-project')
+  assert.equal(service.activationId({ provider }), undefined)
+  assert.deepEqual(await service.status({ provider }), { state: 'locked' })
+})
+
 for (const mode of ['hang', 'crash']) {
   test(`a worker ${mode === 'hang' ? 'timeout' : 'crash'} settles the read and locks the provider`, { timeout: 20000 }, async t => {
     const { service } = await mount(t)

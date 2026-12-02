@@ -60,12 +60,17 @@ function checkTree(dir) {
 }
 
 function checkTarball(path) {
+  const prePackPin = readFileSync(join(provider, 'sdk-pin.json'))
   const scratch = mkdtempSync(join(tmpdir(), 'onepassword-sdk-pin-'))
   try {
     execFileSync('tar', ['-xzf', resolve(path), '-C', scratch, '--no-same-owner', '--no-same-permissions'], { stdio: 'pipe' })
     const dir = join(scratch, 'package')
     if (!lstatSync(dir).isDirectory()) throw new Error('Expected a package directory in the tarball')
-    checkTree(dir)
+    const embeddedPin = join(dir, 'sdk-pin.json')
+    if (!lstatSync(embeddedPin).isFile() || !readFileSync(embeddedPin).equals(prePackPin)) {
+      throw new Error('Tarball sdk-pin.json differs from the pre-pack pin')
+    }
+    verifyTree(dir, JSON.parse(prePackPin.toString('utf8')))
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

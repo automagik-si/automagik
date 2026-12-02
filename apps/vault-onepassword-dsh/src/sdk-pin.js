@@ -8,6 +8,8 @@ export const CORE = '@1password/sdk-core'
 export const SDK_VERSION = '0.5.0'
 export const PRUNABLE = Object.freeze(['*.map', '*.d.ts', '*.d.cts', '*.d.mts', 'README.md', 'CHANGELOG.md', 'HISTORY.md'])
 export const registryURL = name => `https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${SDK_VERSION}.tgz`
+const names = [SDK, CORE]
+const sdkScope = '@1password'
 
 export function readPin(packageDir) {
   const file = join(packageDir, 'sdk-pin.json')
@@ -30,8 +32,12 @@ function directory(path) {
 export function sdkFolders(packageDir) {
   const root = realpathSync(packageDir)
   const nodeModules = directory(join(root, 'node_modules'))
-  const scope = directory(join(nodeModules, '@1password'))
-  return Object.fromEntries([SDK, CORE].map(name => [name, directory(join(scope, name.split('/')[1]))]))
+  const scope = directory(join(nodeModules, sdkScope))
+  if (readdirSync(nodeModules).some(name => name !== sdkScope) ||
+    readdirSync(scope).some(name => !names.includes(`${sdkScope}/${name}`))) {
+    throw new Error('Bundled folders differ from the SDK pin')
+  }
+  return Object.fromEntries(names.map(name => [name, directory(join(nodeModules, name))]))
 }
 
 // Include every regular file, irrespective of extension, and refuse links and devices.
@@ -88,7 +94,15 @@ function verifiedEntry(name, requireFrom, dir, files) {
 // Return the SDK entry verified for this provider, without loading either SDK package.
 export function verifyTree(packageDir, pin) {
   if (!Array.isArray(pin?.prunable) || JSON.stringify(pin.prunable) !== JSON.stringify(PRUNABLE) ||
-    Object.keys(pin.packages ?? {}).length !== 2) throw new Error('Invalid SDK pin')
+    Object.keys(pin.packages ?? {}).length !== names.length ||
+    !names.every(name => Object.hasOwn(pin.packages, name))) throw new Error('Invalid SDK pin')
+  const manifest = join(packageDir, 'package.json')
+  if (!lstatSync(manifest).isFile()) throw new Error('Expected a regular provider package.json')
+  const { bundleDependencies } = JSON.parse(readFileSync(manifest, 'utf8'))
+  if (!Array.isArray(bundleDependencies) || bundleDependencies.length !== names.length ||
+    !names.every(name => bundleDependencies.includes(name))) {
+    throw new Error('bundleDependencies differ from the SDK pin')
+  }
   const dirs = sdkFolders(packageDir)
   for (const [name, dir] of Object.entries(dirs)) verifyPackage(dir, name, pin.packages[name])
 

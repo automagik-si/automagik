@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -26,6 +27,12 @@ function fixture(t) {
     cpSync(join(root, path), destination, { recursive: true, verbatimSymlinks: true })
   }
   return dir
+}
+
+function pack(dir) {
+  const tarball = join(dirname(dir), 'fixture.tgz')
+  execFileSync('tar', ['-czf', tarball, '-C', dirname(dir), 'package'])
+  return tarball
 }
 
 function changeByte(file) {
@@ -75,6 +82,49 @@ test('the installed-tree command reports a mismatch with a nonzero exit', t => {
   assert.throws(() => checked('--check-tree', dir), { status: 1 })
 })
 
+test('the tarball cannot supply a new hash for a changed SDK file', t => {
+  const dir = fixture(t)
+  const recorded = pin()
+  const file = 'dist/types.js'
+  const path = join(dir, sdk, file)
+  changeByte(path)
+  recorded.packages['@1password/sdk'].files[file] = createHash('sha256').update(readFileSync(path)).digest('hex')
+  writeFileSync(join(dir, 'sdk-pin.json'), JSON.stringify(recorded))
+  assert.throws(() => checked('--check-tarball', pack(dir)), /Tarball sdk-pin\.json differs from the pre-pack pin/)
+})
+
+test('the tarball must carry the exact pre-pack pin bytes', t => {
+  const dir = fixture(t)
+  writeFileSync(join(dir, 'sdk-pin.json'), JSON.stringify(pin()))
+  assert.throws(() => checked('--check-tarball', pack(dir)), /Tarball sdk-pin\.json differs from the pre-pack pin/)
+})
+
+for (const [label, bundles, folder] of [
+  ['an extra declaration and folder', ['@1password/sdk', '@1password/sdk-core', 'extra'], 'extra'],
+  ['a missing declaration', ['@1password/sdk']],
+  ['a duplicate declaration', ['@1password/sdk', '@1password/sdk', '@1password/sdk-core']],
+  ['an undeclared unscoped folder', undefined, 'extra'],
+  ['an undeclared scoped folder', undefined, '@1password/extra'],
+]) {
+  test(`the bundle must match the pin in the tree and tarball with ${label}`, t => {
+    const dir = fixture(t)
+    if (bundles) {
+      const path = join(dir, 'package.json')
+      const manifest = JSON.parse(readFileSync(path, 'utf8'))
+      manifest.bundleDependencies = bundles
+      writeFileSync(path, JSON.stringify(manifest))
+    }
+    if (folder) {
+      const path = join(dir, 'node_modules', folder)
+      mkdirSync(path, { recursive: true })
+      writeFileSync(join(path, 'package.json'), JSON.stringify({ name: folder, version: '1.0.0' }))
+    }
+    const mismatch = /(?:bundleDependencies|Bundled folders) differ from the SDK pin/
+    assert.throws(() => checked('--check-tree', dir), mismatch)
+    assert.throws(() => checked('--check-tarball', pack(dir)), mismatch)
+  })
+}
+
 test('pruned types and docs are optional in the installed tree and provider tarball', t => {
   const dir = fixture(t)
   const recorded = pin()
@@ -87,7 +137,5 @@ test('pruned types and docs are optional in the installed tree and provider tarb
   }
   verifyTree(dir, recorded)
   checked('--check-tree', dir)
-  const tarball = join(dirname(dir), 'fixture.tgz')
-  execFileSync('tar', ['-czf', tarball, '-C', dirname(dir), 'package'])
-  checked('--check-tarball', tarball)
+  checked('--check-tarball', pack(dir))
 })

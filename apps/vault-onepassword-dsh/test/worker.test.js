@@ -42,7 +42,9 @@ function installedFixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, 'src'))
   for (const name of ['worker.js', 'sdk-pin.js']) cpSync(new URL('../src/' + name, import.meta.url), join(root, 'src', name))
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', version: '1.2.3' }))
+  writeFileSync(join(root, 'package.json'), JSON.stringify({
+    type: 'module', version: '1.2.3', bundleDependencies: ['@1password/sdk', '@1password/sdk-core'],
+  }))
   const marker = join(root, 'sdk-imported')
   const packages = {}
   for (const name of ['@1password/sdk', '@1password/sdk-core']) {

@@ -13,6 +13,12 @@ function act(mode) {
       console.warn(canary)
       console.error(canary)
       throw new Error(canary)
+    case 'stream-noise':
+      process.emitWarning(canary)
+      // Wait for both writes so worker termination cannot race their delivery.
+      return Promise.all([process.stdout, process.stderr].map(stream =>
+        new Promise(resolve => stream.write(canary, resolve)),
+      )).then(() => { throw new Error(canary) })
     case 'crash':
       // Exercise the parent's error event as well as the worker's guarded exit paths.
       process.removeAllListeners('uncaughtException')

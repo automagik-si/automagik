@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { test } from 'node:test'
 import { createLifecycle } from '@automagik/vault-dsh/lifecycle'
@@ -167,6 +169,18 @@ test('a worker uses an empty environment and discards fake SDK stdout, stderr, a
   assert.deepEqual(await worker.open(token('open', 'noise'), { verifyOnly: true }), unavailable)
   assert.deepEqual(await worker.closed[0], 1)
   assert.equal(captured.join('').includes(canary), false)
+})
+
+test('worker output never enters the parent streams with NODE_DEBUG=stream', () => {
+  const host = fileURLToPath(new URL('./fixtures/stream-debug-host.mjs', import.meta.url))
+  const { status, error, stdout, stderr } = spawnSync(process.execPath, [host], {
+    env: { NODE_DEBUG: 'stream' }, encoding: 'utf8', timeout: 10000,
+  })
+  assert.equal(error?.code, undefined)
+  assert.equal(status, 0)
+  assert.equal(stdout === JSON.stringify(unavailable), true)
+  const bytes = Array.from(Buffer.from(canary), byte => byte.toString(16)).join(' ')
+  assert.equal((stdout + stderr).includes(canary) || stderr.includes(bytes), false)
 })
 
 test('a verification worker is disposable and a listing sends only the projected SDK data', async t => {
