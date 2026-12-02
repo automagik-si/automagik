@@ -251,7 +251,7 @@ redeploy; the Worker's cron settings in the dashboard show the next run.
 Run the upload yourself, from an interactive terminal. Wrangler asks before it
 replaces a DNS record or another Worker's Custom Domain on the name only when it
 runs in a terminal; without one it replaces them silently. Answer no to either
-question: the name should have been free (step 1).
+question: the name should have been free (step 2).
 
 ```sh
 bun x --no-install wrangler deploy --config wrangler.local.toml
@@ -294,7 +294,8 @@ and token hints, and custom headers can carry admission tickets. Keep invocation
 logs, traces, live tail, Tail Workers and log exports off during real sign-ins.
 Better Auth's logger stays disabled. The Worker emits only a cleanup count or a
 fixed cleanup failure. Unexpected fetch errors return a generic 500 with
-security headers. Keep request bodies, URLs, tokens, cookies and secrets out of
+security headers and `Cache-Control: no-store` without writing to the console.
+Keep request bodies, URLs, tokens, cookies and secrets out of
 application logs. [Workers Logs defaults](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) ·
 [Cloudflare Tail event fields and redaction](https://developers.cloudflare.com/workers/runtime-apis/handlers/tail/).
 
