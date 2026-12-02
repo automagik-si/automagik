@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { bundleClient } from '../scripts/build-client.mjs'
 import { CONVERSATION_MARK } from '../src/client/stage.js'
 import { STORAGE } from '../src/client/storage.js'
 import { browserFixture, source } from './onboarding-gate.test.js'
@@ -13,19 +13,29 @@ const developer = (seq, kind, content, surfaceOp = 'append') => ({
   data: { turn: 1, step: 1, message: { id: `message-${seq}`, role: 'developer', source: { kind }, content } },
 })
 const events = [
-  { type: 'tool/call', seq: 1, time: 1, surfaceOp: 'append',
+  { type: 'assistant/message', seq: 1, time: 1, surfaceOp: 'append',
+    data: { turn: 1, step: 1, message: { role: 'assistant',
+      source: { kind: 'model', provider: 'acp-claude', bridge: true, synthetic: 'acp-bridge' },
+      content: [{ type: 'tool-call', id: callId, name: 'bash', arguments: '{"command":"printf fixture"}' }],
+    } } },
+  { type: 'tool/call', seq: 2, time: 2, surfaceOp: 'append',
     data: { turn: 1, step: 1, callId, name: 'bash', arguments: '{"command":"printf fixture"}' } },
-  developer(2, 'acp-bridge', [], { op: 'replace', startSeq: 0, endSeq: 0 }),
-  developer(3, 'acp-bridge', text('Real bridge context')),
-  developer(4, 'agent-instructions', text('Real agent context')),
-  developer(5, 'session-reference', []),
-  { type: 'tool/result', seq: 6, time: 6, surfaceOp: 'append',
+  { ...developer(3, 'acp-bridge', [], { op: 'replace', startSeq: 1, endSeq: 1 }), sourceEventSeqs: [1] },
+  developer(4, 'acp-bridge', text('Real bridge context')),
+  developer(5, 'agent-instructions', text('Real agent context')),
+  developer(6, 'skill-invocation', text('Real skill context')),
+  developer(7, 'session-reference', text('Real session reference')),
+  developer(8, 'session-reference', []),
+  { type: 'tool/result', seq: 9, time: 9, surfaceOp: 'append',
     data: { turn: 1, step: 1, message: { source: { kind: 'tool', callId }, content: text('fixture') } } },
 ]
 
 test('a plain ACP task omits only the empty bridge marker from native Chat', async t => {
   const browser = browserFixture(t)
   const { window, load, cleanups } = browser
+  if (window.document.readyState !== 'complete') {
+    await new Promise(resolve => window.addEventListener('load', resolve, { once: true }))
+  }
   const { ConversationEventRegistry, ConversationViewRegistry, ConversationGroupRegistry, ConversationNodeAssembler,
     inspectSystemPrompt } =
     load('@deepseek-ai/dsh-client-ui-conversation', [
@@ -51,14 +61,15 @@ test('a plain ACP task omits only the empty bridge marker from native Chat', asy
     }))
   }
   const stock = project(events)
-  assert.deepEqual(stock.filter(row => row.kind === 'context').map(row => row.anchorSeq), [2, 3, 4, 5])
+  const contextRows = rows => rows.filter(row => row.kind === 'context').map(row => row.anchorSeq)
+  assert.deepEqual(contextRows(stock), [3, 4, 5, 6, 7, 8])
   assert.deepEqual(stock.find(row => row.kind === 'tool-call')?.content, text('fixture'))
 
   let client
   window.__ModuleLoader__ = { load: ({ id, factory }) => {
     if (id === '@automagik/bots-dsh') client = factory(name => browser.seeds[name] ?? load(name))
   } }
-  browser.evaluate(await bundleClient())
+  browser.evaluate(readFileSync(new URL('../client.js', import.meta.url), 'utf8'))
   window.localStorage.setItem(STORAGE.agentSessions, JSON.stringify([task]))
   const sessions = source({ phase: 'ready', byId: { [task]: { id: task, retainedBy: { mainView: 1 } } } })
   client.apply({
@@ -77,8 +88,10 @@ test('a plain ACP task omits only the empty bridge marker from native Chat', asy
   const { actions, hooks } = client.omni.face()
   assert.equal(hooks.surface.getSnapshot().plain, true)
   assert.equal(window.document.documentElement.hasAttribute(CONVERSATION_MARK), false)
-  const expected = stock.filter(row => row.anchorSeq !== 2)
-  assert.deepEqual(project(events), expected)
+  const expected = stock.filter(row => !(row.kind === 'context' && row.anchorSeq === 3))
+  const fixed = project(events)
+  assert.deepEqual(fixed, expected)
+  t.diagnostic(`Native Chat context event sequences: before [${contextRows(stock)}], after [${contextRows(fixed)}]; Bash result preserved`)
   actions.setSurface('agent')
   assert.deepEqual(project(events), expected)
   actions.setSurface('bot')
