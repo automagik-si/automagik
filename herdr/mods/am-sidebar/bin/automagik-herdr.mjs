@@ -1533,13 +1533,16 @@ async function linkedAttachOn(machine, core, project, { allowMissing = false } =
   };
   const botEntries = (id) => bindings.filter(({ binding }) => binding.bot === id && inProject(binding));
   const heldBot = async (id) => (await liveBindings(botEntries(id)))[0] ?? null;
+  const namesBot = (id) => botEntries(id).length > 0;
+  const namesAnotherBot = (get, id) => bindings.some(({ binding }) => binding.bot !== id
+    && sameLivePane(get, address(binding.terminal), binding.created_ms));
   const bindingAt = async (pane, get) => {
     const entry = bindings.find(({ binding }) => address(binding.terminal) === pane
       && sameLivePane(get, pane, binding.created_ms));
     if (entry && inProject(entry.binding)) await liveBindings(botEntries(entry.binding.bot), get);
     return entry?.binding;
   };
-  return { core, address, heldBot, liveBindings, bindingAt };
+  return { core, address, heldBot, liveBindings, bindingAt, namesBot, namesAnotherBot };
 }
 
 /** Appends rows, one O_APPEND write each, the file made 0600 when new (`flag` "ax": only when absent). */
@@ -2110,9 +2113,11 @@ async function linkedObservation(project, bot, returnTo = null, { targetLedger =
   const callerBinding = bindings.find((b) => b.bot === bot.id && b.project === key && b.core === core && b.machine);
   const ledger = targetLedger ? await linkedAttachOn(machine, core, key, { allowMissing: true }) : null;
   const native = await ledger?.heldBot(bot.id);
-  // Linked starts and attaches from older callers can own a binding when there is no
-  // target ledger yet. Once the target has a ledger, a caller row is only an observation.
-  const needsTarget = targetLedger && (Boolean(ledger) || callerBinding?.by === "import");
+  // Linked start and attach record the pane on the caller. An imported row mirrors
+  // the target, so only the target can confirm it.
+  const callerWroteBinding = callerBinding?.by === "start" || callerBinding?.by === "attach";
+  const needsTarget = ledger?.namesBot(bot.id) || (targetLedger && callerBinding
+    && (callerBinding.by === "import" || (ledger && !callerWroteBinding)));
   const binding = native?.binding ?? callerBinding;
   if (!native && bindings.some((b) => b.bot === bot.id && b.project === key && b.machine === machine && b.core !== core)) {
     throw new CliError(`${machine}'s core changed since the attachment; inspect and attach the intended pane before restarting.`);
@@ -2149,15 +2154,18 @@ async function linkedObservation(project, bot, returnTo = null, { targetLedger =
       if (address === bound) throw new CliError(`${address}'s launch project differs from its attachment; nothing was started.`);
       continue;
     }
+    const targetBinding = address === bound ? native : null;
+    if ((!targetBinding && needsTarget) || ledger?.namesAnotherBot(get, bot.id)) {
+      return { core, machine, candidate: { get, targetLedgerMismatch: true } };
+    }
     if (targetLedger && get.labels[BOT_LABEL] && get.labels[BOT_LABEL] !== bot.id) {
       throw new CliError(`${address} plays another bot. Nothing was restarted.`);
     }
-    candidates.push({ get, row, binding: address === bound && (native || !needsTarget) ? binding : null,
-      targetHome: address === bound ? native?.home : undefined });
+    candidates.push({ get, row, binding: address === bound ? binding : null, targetHome: targetBinding?.home });
   }
   if (candidates.length > 1) throw new CliError(`${bot.name} has duplicate live labels in ${candidates.map((c) => c.get.address).join(", ")}; inspect those panes before starting or restarting.`,
     1, { refused: "duplicate", duplicate: true });
-  return { core, machine, candidate: candidates[0] ?? null, targetLedger: needsTarget };
+  return { core, machine, candidate: candidates[0] ?? null };
 }
 
 async function describeLinked(project, bot) {
@@ -2172,8 +2180,10 @@ async function describeLinked(project, bot) {
 
 async function linkedRestartHeld(project, bot, observation) {
   const candidate = observation.candidate;
-  if (candidate && !candidate.binding && observation.targetLedger) {
-    throw new CliError(`${bot.name}'s pane ${candidate.get.address} has no confirmed attachment in the target ledger. Nothing was restarted.`);
+  if (candidate?.targetLedgerMismatch) {
+    const terminal = candidate.get.address;
+    throw new CliError(`${bot.name}'s pane ${terminal} does not match the target ledger. Inspect the pane and its attachment on ${project.machine} before restarting.`,
+      1, { refused: "target-ledger-mismatch", terminal });
   }
   if (candidate && !candidate.binding) throw new CliError(`${bot.name} already runs in ${candidate.get.address}, without a confirmed caller attachment. Inspect it, then use am attach ${bot.id} ${candidate.get.address} --machine ${project.machine} --project ${project.key} before restarting.`,
     1, { refused: "attachment-unconfirmed", terminal: candidate.get.address });
@@ -10998,6 +11008,7 @@ async function shownLinkedObservation(project, bot, want) {
     if (error instanceof LedgerRefusal) throw error;
     throw refuse();
   }
+  if (observed.candidate?.targetLedgerMismatch) return observed;
   if (!matchesPane(observed.candidate?.binding, want, bot.id, project.key)
     || observed.candidate.get.labels[BOT_LABEL] !== bot.id) throw refuse();
   return observed;

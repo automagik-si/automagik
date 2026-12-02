@@ -822,6 +822,9 @@ export function restartAnswer(r) {
     case "attachment-unconfirmed":
       return { ...fallback, refused: "This bot is running in a pane this sidebar hasn't linked. Check the pane, then link it before restarting.",
         link: r?.out?.terminal ?? link?.[1] };
+    case "target-ledger-mismatch":
+      return { ...fallback, refused: "The attachment on the linked machine couldn't be confirmed. Inspect the pane on that machine before restarting.",
+        copyCommand: false };
     case "helpers":
       return { ...fallback, refused: "Its helpers would end with it. Choose whether to restart them or end them.", helpers: true };
     case "session-unknown":

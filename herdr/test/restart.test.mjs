@@ -153,6 +153,15 @@ test("a missing conversation offers a fresh restart, even when the diagnostic al
   }
 });
 
+test("Fable: a target ledger mismatch tells the reader to inspect the pane on the linked machine", () => {
+  const result = restartAnswer({ code: 1, out: { refused: "target-ledger-mismatch", terminal: "vm/t8",
+    error: "Unexpected wording mentioning --force, --fresh, and am attach." } });
+  assert.deepEqual(result, {
+    refused: "The attachment on the linked machine couldn't be confirmed. Inspect the pane on that machine before restarting.",
+    forceable: false, freshable: false, copyCommand: false,
+  });
+});
+
 test("session ids: only UUID-shaped ones resume; a flag-like value never reaches --resume; the ledger's last row for the terminal stands in", () => {
   assert.equal(sessionId(` ${SID} `), SID);
   for (const bad of ["-rf", "--dangerously-skip-permissions", "s-1", "", null, 7]) assert.equal(sessionId(bad), null, String(bad));

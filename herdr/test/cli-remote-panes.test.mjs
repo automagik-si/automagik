@@ -1929,20 +1929,88 @@ for (const [action, caller, status, flags, agent, mode] of [
     unlinkSync(s.targetLedger);
     const retry = s.cli(["restart", ATLAS, ...s.on, "--force", "--fresh", "--json"]);
     assert.equal(retry.code, 1, retry.err);
-    assert.match(retry.err, /no confirmed attachment in the target ledger/);
+    assert.equal(retry.json().refused, "target-ledger-mismatch");
+    assert.equal(retry.json().terminal, `vm/${out.terminal}`);
     assert.equal(s.rows().at(-1).terminal, out.terminal);
   }
   noLaunchOrKill(s);
 });
 
-test("native linked bot: a caller binding cannot override the target ledger", (t) => {
-  const s = nativeRestart(t, { confirmed: false, caller: "bound" });
+for (const conflict of ["bot attached elsewhere", "bot attached to a finished pane", "pane attached to another bot"]) test(
+  `Fable: a caller binding cannot override the target ledger (${conflict})`, (t) => {
+  const s = nativeRestart(t, { confirmed: false, caller: "bound", status: { state: "idle", app: "hermes" } });
+  const other = atlasPane({ address: "vm/t9", created_ms: 1700000000009,
+    state: conflict === "bot attached to a finished pane" ? "finished" : "live", labels: { bot: HEDGE } });
+  s.setState((state) => state.terminals.push(other));
+  const row = linkedRow(s, conflict === "pane attached to another bot" ? { bot: HEDGE, machine: null }
+    : { terminal: "t9", created_ms: other.created_ms, machine: null });
+  seedCallerLedger({ app: vmApp(s) }, [row]);
+  const before = s.hcState().terminals;
   const r = s.cli(["restart", ATLAS, ...s.on, "--force", "--fresh", "--json"]);
   assert.equal(r.code, 1, r.err);
-  assert.match(r.err, /attachment|ledger/);
-  assert.deepEqual(s.targetRows(), []);
+  assert.equal(r.json().refused, "target-ledger-mismatch");
+  assert.equal(r.json().terminal, "vm/t8");
+  assert.match(r.json().error, /inspect.*on vm/i);
+  assert.deepEqual(s.targetRows(), [row]);
   assert.equal(s.rows().at(-1).terminal, "t8");
+  assert.deepEqual(s.hcState().terminals, before);
   noLaunchOrKill(s);
+});
+
+for (const [ledger, pin] of [["empty", false], ["unrelated", false], ["empty", true]]) test(
+  `Fable: caller start then fresh restart with an ${ledger} target ledger${pin ? " and a pane pin" : ""}`, (t) => {
+  const s = scene(t);
+  const rows = ledger === "empty" ? [] : [linkedRow(s, { bot: HEDGE, terminal: "t77", machine: null })];
+  seedCallerLedger({ app: vmApp(s) }, rows);
+  const start = s.cli(["start", ATLAS, ...s.on, "--json"]);
+  assert.equal(start.code, 0, start.err);
+  const started = s.rows().at(-1);
+  assert.equal(started.by, "start");
+  const old = `vm/${started.terminal}`;
+  s.setState((state) => { state.terminals.find((p) => p.address === old).status = { state: "idle", app: "hermes" }; });
+  const shown = pin ? ["--expect-pane", `${CORE}/${started.terminal}/${started.created_ms}`] : [];
+  const r = s.cli(["restart", ATLAS, ...s.on, ...shown, "--fresh", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([r.json().machine, r.json().replaced, r.json().mode], ["vm", started.terminal, "fresh"]);
+  assert.deepEqual(s.hcState().terminals.filter((p) => p.state === "live").map((p) => p.address), [`vm/${r.json().terminal}`]);
+});
+
+test("Fable: caller-attached lead restarts with its helper when the target ledger exists", (t) => {
+  const s = nativeRestart(t, { confirmed: false, status: { state: "idle", app: "hermes" } });
+  const session = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  s.setState((state) => state.terminals.push(atlasPane({
+    address: "vm/t9", created_ms: 1700000000009, parent: "vm/t8", die_with_parent: true, cwd: s.project,
+    argv: ["claude"], foreground: { argv: ["claude"], name: "claude" }, status: { state: "idle" },
+    labels: { "agent.session": session },
+  })));
+  const attach = s.cli(["attach", ATLAS, "vm/t8", ...s.on, "--json"]);
+  assert.equal(attach.code, 0, attach.err);
+  assert.deepEqual(s.targetRows(), []);
+  const r = s.cli(["restart", ATLAS, ...s.on, "--tree", "--force", "--fresh", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const { terminal, replaced, machine } = r.json();
+  assert.deepEqual([replaced, machine], ["t8", "vm"]);
+  const live = s.hcState().terminals.filter((p) => p.state === "live");
+  assert.equal(live.length, 2);
+  assert.ok(live.every((p) => !["vm/t8", "vm/t9"].includes(p.address)));
+  assert.ok(live.some((p) => p.parent === `vm/${terminal}` && p.die_with_parent && p.argv.includes(session)));
+});
+
+for (const ledger of ["absent", "present"]) test(`Fable: attachment remedy works with a target ledger ${ledger}`, (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: ATLAS }, status: { state: "idle", app: "hermes" } })] });
+  if (ledger === "present") seedCallerLedger({ app: vmApp(s) });
+  const args = ["restart", ATLAS, ...s.on, "--fresh", "--json"];
+  const refused = s.cli(args);
+  assert.equal(refused.code, 1, refused.err);
+  assert.equal(refused.json().refused, "attachment-unconfirmed");
+  assert.equal(refused.json().terminal, "vm/t8");
+  noLaunchOrKill(s);
+  const attach = s.cli(["attach", ATLAS, refused.json().terminal, ...s.on, "--json"]);
+  assert.equal(attach.code, 0, attach.err);
+  const r = s.cli(args);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([r.json().machine, r.json().replaced], ["vm", "t8"]);
+  assert.deepEqual(s.hcState().terminals.filter((p) => p.state === "live").map((p) => p.address), [`vm/${r.json().terminal}`]);
 });
 
 test("native linked bot: the target ledger cannot authorize a pane playing another bot", (t) => {
@@ -2213,6 +2281,7 @@ for (const ledger of ["absent", "empty", "unrelated"]) test(`#1634 target-only w
     assert.equal(r.code, 1, r.err);
     assert.match(r.err, /without a confirmed caller attachment.*am attach/);
     assert.equal(JSON.parse(r.out || "{}").refused, "attachment-unconfirmed");
+    assert.equal(r.json().terminal, "vm/t8");
   }
   assert.deepEqual(linkedBytes(s), before);
   noLaunchOrKill(s);
