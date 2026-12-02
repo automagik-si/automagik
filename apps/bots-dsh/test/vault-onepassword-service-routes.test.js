@@ -57,6 +57,7 @@ function fakeAdapter(provider, onActivate) {
     async activate({ token, verifyOnly = false, saved = false, signal }) {
       calls.push({ verifyOnly, saved })
       if (saved) refused = undefined
+      if (provider === onepassword && verifyOnly) await adapter.retire()
       await onActivate?.({ token, verifyOnly, saved })
       if (signal?.aborted) return { ok: false, code: 'locked' }
       if (adapter.code !== undefined) {
@@ -247,6 +248,78 @@ test('1Password status and Connect show the Cloud refusal before activation', as
   assert.deepEqual(h.fake[onepassword].calls, [])
 })
 
+test('1Password restores its saved token after worker loss during a fresh read, unless locked', async t => {
+  const h = await mount(t, { saved: [manager], desktop: true })
+  await waitFor(() => h.vault.connectionOf(manager))
+  const managerProof = h.vault.connectionOf(manager)
+  const { adapter, calls } = h.fake[onepassword]
+  const token = h.tokens[onepassword]
+  assert.equal((await h.mutate('vault-token-set', onepassword, { token })).value, true)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  let reads = 0
+  adapter.read = async () => {
+    reads++
+    return { ok: false, code: 'unavailable', fresh: true }
+  }
+  const loseWorker = async () => {
+    // Transport settles the pending read before it joins the worker and invalidates activation.
+    const before = reads
+    const answer = await h.copyAction('secret-import', { items: [{ name: secretName, item: passwordItem, field: 'password' }] })
+    assert.equal(answer.ok, false)
+    assert.equal(reads, before + 1)
+    await adapter.retire()
+  }
+  await loseWorker()
+  now += 29_999
+  const waiting = await h.status(onepassword)
+  assert.deepEqual([waiting.state, waiting.connected, waiting.refused], ['locked', true, undefined])
+  assert.equal(calls.length, 2)
+  now++
+  await h.status(onepassword)
+  await waitFor(() => h.vault.connectionOf(onepassword)?.identity === h.accounts[onepassword])
+  assert.deepEqual(calls.at(-1), { verifyOnly: false, saved: true })
+  assert.equal(calls.length, 3)
+
+  await loseWorker()
+  assert.equal((await h.call('vault-lock', onepassword)).value, true)
+  now += 30_001
+  assert.equal((await h.status(onepassword)).state, 'locked')
+  await h.rt.secretEndpoint('secret-delete', { name: 'BARRIER_KEY' }).catch(() => {})
+  assert.equal(calls.length, 3)
+  assert.deepEqual(h.vault.connectionOf(manager), managerProof)
+  assert.equal(h.fake[manager].calls.length, 1)
+})
+
+test('1Password restores the previous saved token after a failed Replace preview', async t => {
+  const h = await mount(t, { saved: [manager] })
+  await waitFor(() => h.vault.connectionOf(manager))
+  const managerProof = h.vault.connectionOf(manager)
+  const { adapter, calls } = h.fake[onepassword]
+  const set = token => h.mutate('vault-token-set', onepassword, { token })
+  assert.equal((await set(h.tokens[onepassword])).value, true)
+  const before = await h.status(onepassword)
+  const record = await h.connection(onepassword)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  adapter.code = 'auth'
+  assert.equal((await set(onePasswordToken())).error?.message, 'Wrong token.')
+  adapter.code = undefined
+  assert.deepEqual(await h.connection(onepassword), record)
+  now += 29_999
+  const waiting = await h.status(onepassword)
+  assert.deepEqual([waiting.state, waiting.connected, waiting.refused, waiting.credentialRevision],
+    ['locked', true, undefined, before.credentialRevision])
+  assert.equal(calls.length, 3)
+  now++
+  await h.status(onepassword)
+  await waitFor(() => h.vault.connectionOf(onepassword)?.identity === before.identity)
+  assert.deepEqual(calls.at(-1), { verifyOnly: false, saved: true })
+  assert.equal(calls.length, 4)
+  assert.deepEqual(h.vault.connectionOf(manager), managerProof)
+  assert.equal(h.fake[manager].calls.length, 1)
+})
+
 test('startup restores both token providers with their own saved identity', async t => {
   const h = await mount(t, { saved: [manager, onepassword] })
   for (const provider of [manager, onepassword]) {
@@ -334,6 +407,32 @@ test('1Password registration resumes Secrets Manager migration after its Lock is
   assert.equal((await h.status(onepassword)).connection, h.accounts[onepassword])
   assert.equal(h.fake[manager].calls.length, 2)
   assert.equal(h.fake[onepassword].calls.length, 2)
+})
+
+test('1Password registration preserves the pending Secrets Manager saved-token retry deadline', async t => {
+  const h = await mount(t, { enabled: [manager], saved: [manager] })
+  await waitFor(() => h.vault.connectionOf(manager))
+  const { adapter, calls } = h.fake[manager]
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const settleMaintenance = () => h.rt.secretEndpoint('secret-delete', { name: 'BARRIER_KEY' }).catch(() => {})
+  await h.disable(manager)
+  adapter.code = 'unavailable'
+  h.enable(manager)
+  await waitFor(() => calls.length === 2)
+  await settleMaintenance()
+
+  now += 29_000
+  h.enable(onepassword)
+  await settleMaintenance()
+  assert.equal((await h.status(manager)).state, 'locked')
+  assert.equal(calls.length, 2)
+
+  now += 1_000
+  adapter.code = undefined
+  await h.status(manager)
+  await waitFor(() => h.vault.connectionOf(manager)?.identity === h.accounts[manager])
+  assert.equal(calls.length, 3)
 })
 
 test('either Sign out preserves the other connection; 1Password leaves the manager journal byte-equal', async t => {

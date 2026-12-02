@@ -16,7 +16,7 @@ const rate = "1Password's request limit was reached. Try again later."
 const disclosure = 'Only items with a password or a credential are listed.'
 const copyHint = 'This secret is a copy from 1Password. Change it there and press Update.'
 
-function fixture({ connected = true, items = [[login], [api]], saved = [], listingError } = {}) {
+function fixture({ connected = true, items = [[login], [api]], saved = [], listingError, lostImportReply = false } = {}) {
   const copies = []
   const tokens = []
   let itemCalls = 0
@@ -37,10 +37,12 @@ function fixture({ connected = true, items = [[login], [api]], saved = [], listi
         case 'vault-items':
           itemCalls++
           if (payload.project === undefined) return { ...proof, projects, items: [] }
+          if (lostImportReply && copies.length > 0) throw new Error(rate)
           if (listingError) throw new Error(listingError)
           return { ...proof, items: items[projects.findIndex(row => row.id === payload.project)], more: 0 }
         case 'secret-import':
           copies.push(structuredClone(payload))
+          if (lostImportReply) throw new Error('The import reply was lost.')
           return { copied: 1, refused: 0 }
         default:
           assert.fail('unexpected endpoint ' + endpoint)
@@ -123,6 +125,17 @@ test('1Password shows the listing rate limit and keeps the list open for retry',
   assert.equal(card.itemCalls(), 3)
   await card.click('Try again')
   assert.equal(card.itemCalls(), 4)
+})
+
+test('1Password shows the reread rate limit after a lost import reply and keeps the token connected', async () => {
+  const card = fixture({ lostImportReply: true })
+  await card.open()
+  await card.click('LOGIN', 'switch')
+  assert.equal(card.copies.length, 1)
+  assert.equal(card.itemCalls(), 4)
+  assert.equal(text(card.find(node => node.props.role === 'alert')), rate)
+  assert.ok(card.find(node => node.props.role === 'switch' && node.props['aria-label'] === 'API_CREDENTIAL'))
+  assert.ok(card.button('Lock'))
 })
 
 test('1Password rate-limit text is translated for host refusals', () => {

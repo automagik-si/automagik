@@ -894,10 +894,10 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
         return items
       } catch (error) {
         if (!live) return
-        const reason = refusedListing(error)
-        if (!quiet) setProject(id, { state: 'failed', reason: reason ?? listingRate(error) })
-        // A quiet read hands a credential refusal to the import that asked for it, so its row shows the reason.
-        else if (reason !== undefined) return { refused: error }
+        const reason = refusedListing(error) ?? listingRate(error)
+        if (!quiet) setProject(id, { state: 'failed', reason })
+        // The import row can show a credential refusal or rate limit without replacing the project list.
+        else if (reason !== undefined) return { error }
       }
     }
     const load = async () => {
@@ -917,8 +917,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
       setProject(id, { state: 'loading' })
       queue = queue.then(() => loadProject(id))
     }
-    // Read one project again without unmounting its rows; resolves to its items, { refused }
-    // for a credential refusal, or undefined.
+    // Read one project again without unmounting its rows, and pass any recognized listing error back to the import.
     rereadProject.current = id => (queue = queue.then(() => loadProject(id, true)))
     return () => { live = false; retryProject.current = null; rereadProject.current = null }
   }, [status.identity, status.registration, status.generation, reload])
@@ -987,7 +986,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
         // The store may have saved the copy and lost the reply: read the project's copies again before a retry.
         const reread = project === undefined ? undefined : await rereadProject.current?.(project)
         if (Array.isArray(reread) && reread.some(row => row.id === item.id && Array.isArray(row.copies) && row.copies.length > 0)) return
-        throw reread?.refused ?? error
+        throw reread?.error ?? error
       }
       if (mounted.current) setCopies(previous => ownCopies(previous, item.id, [name]))
     }, finish)

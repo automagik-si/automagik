@@ -10393,9 +10393,9 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
         return items;
       } catch (error) {
         if (!live) return;
-        const reason = refusedListing(error);
-        if (!quiet2) setProject(id, { state: "failed", reason: reason ?? listingRate(error) });
-        else if (reason !== void 0) return { refused: error };
+        const reason = refusedListing(error) ?? listingRate(error);
+        if (!quiet2) setProject(id, { state: "failed", reason });
+        else if (reason !== void 0) return { error };
       }
     };
     const load = async () => {
@@ -10498,7 +10498,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
       } catch (error) {
         const reread = project === void 0 ? void 0 : await rereadProject.current?.(project);
         if (Array.isArray(reread) && reread.some((row2) => row2.id === item.id && Array.isArray(row2.copies) && row2.copies.length > 0)) return;
-        throw reread?.refused ?? error;
+        throw reread?.error ?? error;
       }
       if (mounted.current) setCopies((previous) => ownCopies(previous, item.id, [name]));
     }, finish);

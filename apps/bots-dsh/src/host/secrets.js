@@ -1019,7 +1019,7 @@ export function install(rt) {
   const tokenState = new Map([...tokenProviders.keys()].map(provider => [provider, {
     entry: new AbortController(), restoreEntry: new AbortController(),
     revision: undefined, restoreWaiting: false, restoreAt: 0, maintenance: undefined,
-    heldLocked: false, failedAt: 0, failedWaits: false,
+    heldLocked: false, failedAt: 0, failedWaits: false, savedActivation: undefined,
   }]))
   const managerState = tokenState.get(secretsManager)
   // legacyCleanup retains the label and hash last seen in a trusted store, in case Sign out follows an
@@ -2090,7 +2090,9 @@ export function install(rt) {
     for (const { name, ref } of refs) {
       if (signal?.aborted || vault !== secretSources) throw secretsChanged()
       checkPrepared?.()
+      const activation = provider === onepasswordService ? tokenState.get(provider).savedActivation : undefined
       const answer = await (async () => vault.read(ref, { fresh: true, signal }))().catch(() => undefined)
+      observeOnePasswordRequest(activation, answer)
       if (signal?.aborted || vault !== secretSources) throw secretsChanged()
       const reason = !answer?.ok ? tokenReadReason(tokenProvider, answer?.code) : undefined
       if (reason !== undefined) throw refusal(reason)
@@ -2423,6 +2425,7 @@ export function install(rt) {
   let tokenRevision = 0
   function cancelTokenRestore(state) {
     state.restoreWaiting = false
+    state.savedActivation = undefined
     state.restoreEntry.abort()
     state.restoreEntry = new AbortController()
   }
@@ -2528,10 +2531,27 @@ export function install(rt) {
   })
   const transientTokenFailure = (provider, code) => code === 'unavailable' || (provider === onepasswordService && code === 'rate')
 
+  function observeOnePasswordRequest(activation, answer) {
+    if (activation === undefined) return
+    // A worker can settle a request before its exit invalidates the activation.
+    if (answer?.code === 'unavailable') activation.unavailableAt = Date.now()
+    else if (answer?.ok) activation.unavailableAt = undefined
+  }
+
+  function onePasswordActivationSucceeded(state) {
+    state.failedAt = 0
+    state.restoreWaiting = state.failedWaits = false
+    state.savedActivation = {}
+  }
+
+  function setOnePasswordRetry(state, waiting, at = Date.now()) {
+    state.restoreAt = state.failedAt = at
+    state.restoreWaiting = state.failedWaits = waiting
+  }
+
   function onePasswordActivationFailed(state, code) {
     logTokenFailure(onepasswordService, code)
-    state.restoreAt = state.failedAt = Date.now()
-    state.restoreWaiting = state.failedWaits = transientTokenFailure(onepasswordService, code)
+    setOnePasswordRetry(state, transientTokenFailure(onepasswordService, code))
   }
 
   async function setOnePasswordConnection(service, base, token, signal, options, state) {
@@ -2539,9 +2559,15 @@ export function install(rt) {
     const check = tokenFence(service, provider, signal)
     const setFailed = options.reasons.get('set')
     if (!service.checkToken?.({ provider, token })) throw refusal(setFailed)
+    const wasActive = service.connectionOf(provider) !== undefined
     const preview = await service.activate({ provider, token, verifyOnly: true, signal })
     const account = preview?.identity
     if (!preview?.ok || typeof account !== 'string' || !options.identityRe.test(account)) {
+      // Verify retires the live activation before it checks the replacement. The prior token is still saved.
+      if (wasActive && !signal.aborted && service === secretSources && base.doc?.connections?.[provider] !== undefined
+        && service.connectionOf(provider) === undefined && service.credentialRefusal?.({ provider }) === undefined) {
+        setOnePasswordRetry(state, true)
+      }
       logTokenFailure(provider, preview?.code)
       throw refusal(options.reasons.get(preview?.code) ?? setFailed)
     }
@@ -2562,12 +2588,11 @@ export function install(rt) {
       await service.lock({ provider })
       throw refusal(options.savedReason(active?.code) ?? options.reasons.get(active?.code) ?? setFailed)
     }
-    state.failedAt = 0
-    state.failedWaits = false
+    onePasswordActivationSucceeded(state)
     return true
   }
 
-  function queueProviderMaintenance(service, provider) {
+  function queueProviderMaintenance(service, provider, retry = false) {
     const manager = provider === secretsManager
     if (!supportsManagedProviders(service) || (!manager && !supportedProvider(service, provider))) return
     const state = tokenState.get(provider)
@@ -2578,8 +2603,9 @@ export function install(rt) {
       return
     }
     const maintenance = { restoreEntry: state.restoreEntry }
+    // A registration check can run legacy maintenance without postponing an existing saved-token retry.
+    if (!manager || retry || (state.maintenance === undefined && !state.restoreWaiting)) state.restoreAt = Date.now()
     state.maintenance = maintenance
-    state.restoreAt = Date.now()
     const attachment = vaultAttachment
     // Unlock cancels a saved-token restore. Startup migration still supplies the credential for the queued Unlock.
     const entrySignal = AbortSignal.any([attachment.signal, state.entry.signal])
@@ -2618,6 +2644,7 @@ export function install(rt) {
             return
           }
           state.failedAt = Date.now()
+          if (manager) state.restoreAt = state.failedAt
           state.failedWaits = false
           const activated = await activateSavedToken(service, provider, record.value, signal)
           if (activated?.ok) state.failedAt = 0
@@ -2625,6 +2652,8 @@ export function install(rt) {
           if (!activated?.ok) {
             logTokenFailure(provider, activated?.code)
             state.restoreWaiting = state.failedWaits = transientTokenFailure(provider, activated?.code)
+          } else if (!manager && activated.identity === record.account) {
+            onePasswordActivationSucceeded(state)
           }
           if (activated?.identity !== record.account) await service.lock({ provider })
         }
@@ -2656,7 +2685,7 @@ export function install(rt) {
     // Status and mapped reads share one retry, even if a keychain request is still pending at the next interval.
     const state = tokenState.get(provider)
     if (state.restoreWaiting && state.maintenance === undefined && Date.now() - state.restoreAt >= 30_000) {
-      queueProviderMaintenance(service, provider)
+      queueProviderMaintenance(service, provider, true)
     }
   }
 
@@ -2712,14 +2741,20 @@ export function install(rt) {
       const connected = proof !== undefined || storeState?.doc?.connections?.[provider] !== undefined
       let refused
       if (tokenProvider !== undefined && answer?.state === 'locked') {
-        retryManagerRestore(service, provider)
         if (connected) {
-          const savedReason = tokenProvider.savedReason(service.credentialRefusal?.({ provider }))
+          const refusalCode = service.credentialRefusal?.({ provider })
+          if (provider === onepasswordService && credential.savedActivation !== undefined && proof === undefined) {
+            const { unavailableAt } = credential.savedActivation
+            credential.savedActivation = undefined
+            if (!credential.heldLocked && refusalCode === undefined) setOnePasswordRetry(credential, true, unavailableAt)
+          }
+          const savedReason = tokenProvider.savedReason(refusalCode)
           if (savedReason !== undefined) {
             reason ??= savedReason
             refused = true
           }
         }
+        retryManagerRestore(service, provider)
       }
       return { present: true, provider, providers, state: answer?.state ?? 'unavailable',
         ...(reason === undefined ? {} : { reason }),
@@ -2732,7 +2767,9 @@ export function install(rt) {
     if (endpoint === 'vault-items') {
       const proof = service.connectionOf(provider)
       if (proof === undefined) throw refusal(vaultLocked)
+      const activation = provider === onepasswordService ? credential.savedActivation : undefined
       const result = await service.listItems({ provider, connection: proof.identity, search: body.search, project: body.project })
+      observeOnePasswordRequest(activation, result)
       if (secretSources !== service) throw refusal(vaultLocked)
       // An auth failure locks the adapter, invalidating the proof before the picker receives the failure.
       const reason = !result?.ok ? tokenReadReason(tokenProvider, result?.code) : undefined
@@ -2885,10 +2922,7 @@ export function install(rt) {
             const rate = answer?.code === 'rate' ? tokenProvider.reasons.get('rate') : undefined
             throw refusal(tokenProvider.savedReason(answer?.code) ?? rate ?? vaultLocked)
           }
-          if (provider === onepasswordService) {
-            credential.failedAt = 0
-            credential.failedWaits = false
-          }
+          if (provider === onepasswordService) onePasswordActivationSucceeded(credential)
           return true
         })
       }
