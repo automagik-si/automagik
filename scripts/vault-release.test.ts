@@ -12,6 +12,29 @@ const root = resolve(import.meta.dir, '..');
 const vault = '@automagik/vault-dsh';
 const revision = 'a'.repeat(40);
 
+test('the release verifies the installed bundles and the packed tarballs before writing checksums', () => {
+  const workflow = Bun.YAML.parse(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8')) as {
+    jobs: { cut: { steps: { name?: string; run?: string }[] } };
+  };
+  const run = workflow.jobs.cut.steps.find(step => step.name === 'Pack the plugins')?.run ?? '';
+  const commands = [
+    'pluginNames()',
+    '"bundleDependencies"',
+    'bun install --frozen-lockfile --ignore-scripts',
+    'node scripts/sdk-pin.mjs --check)',
+    'npm pack --silent --ignore-scripts',
+    'node scripts/sdk-pin.mjs --check-tarball "../../release/automagik-${app}-${VERSION}.tgz"',
+    'bun scripts/release-plugins.ts release',
+    'sha256sum -- * > PLUGINS.SHA256SUMS',
+  ];
+  let previous = -1;
+  for (const command of commands) {
+    const at = run.indexOf(command);
+    expect(at, command).toBeGreaterThan(previous);
+    previous = at;
+  }
+});
+
 test('Vault ships an archive, appears in the desktop lane and is installed OFF among the server defaults', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vault-release-'));
   try {

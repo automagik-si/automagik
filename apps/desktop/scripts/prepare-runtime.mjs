@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url'
 import { scrubBuildPaths } from '../src/dsh.js'
 import { hasSandboxAdapter, writeShippedProfilePatch } from '../src/profile-patch.mjs'
 import { prepareSharpWasm, pruneNodeModules } from './prune-runtime.mjs'
+import { checkBundledPins } from './bundled-pins.mjs'
 import { acceptsHarness } from './follow-dsh.mjs'
 import { patchRuntime } from './runtime-patches.mjs'
 import { devClientBundles } from './client-bundles.mjs'
@@ -219,6 +220,7 @@ rmSync(profileDir, { recursive: true, force: true })
 cpSync(installDir, profileDir, { recursive: true, verbatimSymlinks: true })
 // The plugins keep their typings and every .md: a plugin may read its own (a Changelog card).
 const profilePruned = pruneNodeModules(join(profileDir, 'node_modules'), { keepDocsOf: name => ownDocs(name) || Object.hasOwn(profileDeps, name), docs: false })
+await checkBundledPins(profileDir)
 say(`left out of the profile: ${profilePruned.files} files, ${mib(profilePruned.bytes)}`)
 rmSync(dshHome, { recursive: true, force: true })
 
