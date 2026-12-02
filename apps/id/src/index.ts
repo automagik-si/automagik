@@ -11,6 +11,7 @@ import { ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, freshPa
 import { cleanupOrphanUsers } from './cleanup';
 import { authorizeCredential, passkeyAdmissionFailure, refusal } from './gate';
 import { ADMISSION_MESSAGES } from './admission';
+import { GRANT_INVALIDATIONS, GRANT_STATUS } from './strict-oauth-grants';
 
 function publicData(value: unknown, hidden: readonly string[] = ['email', 'emailVerified']): unknown {
   if (Array.isArray(value)) return value.map(entry => publicData(entry, hidden));
@@ -141,7 +142,7 @@ const router = {
       '/passkey/generate-authenticate-options', '/passkey/verify-authentication',
       '/oauth2/authorize', '/oauth2/token', '/oauth2/userinfo', '/oauth2/revoke',
       '/oauth2/end-session', '/oauth2/end-session/confirm', '/oauth2/consent', '/oauth2/continue',
-      '/oauth2/public-client-prelogin',
+      '/oauth2/public-client-prelogin', GRANT_STATUS, GRANT_INVALIDATIONS,
       ...(whatsappOn ? ['/whatsapp/start', '/whatsapp/status'] : []),
       ...ADD_PASSKEY_ROUTES.keys(), ...PASSKEY_ACCOUNT_ROUTES,
     ]);

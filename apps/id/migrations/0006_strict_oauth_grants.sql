@@ -1,0 +1,21 @@
+-- Authorization-code families for seed clients with strict refresh and revocation.
+CREATE TABLE strictOAuthGrant (
+  id TEXT PRIMARY KEY NOT NULL,
+  clientId TEXT NOT NULL REFERENCES oauthClient (clientId) ON DELETE CASCADE,
+  userId TEXT NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  resource TEXT,
+  currentRefreshId TEXT,
+  idleExpiresAt INTEGER NOT NULL,
+  revokedAt INTEGER
+);
+CREATE INDEX strictOAuthGrant_client ON strictOAuthGrant (clientId);
+CREATE INDEX strictOAuthGrant_user ON strictOAuthGrant (userId);
+
+-- Receipts authenticate status lookups even for signed access tokens. No bearer is stored.
+CREATE TABLE strictOAuthAccess (
+  digest TEXT PRIMARY KEY NOT NULL,
+  grantId TEXT NOT NULL REFERENCES strictOAuthGrant (id) ON DELETE CASCADE,
+  expiresAt INTEGER NOT NULL
+);
+CREATE INDEX strictOAuthAccess_grant ON strictOAuthAccess (grantId);
+CREATE INDEX strictOAuthAccess_expiry ON strictOAuthAccess (expiresAt);

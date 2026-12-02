@@ -9,6 +9,7 @@ import { passkeyAccountPlugin } from './passkeys';
 import { admitSignup } from './gate';
 import { ADMISSION_HEADER } from './admission';
 import { oauthResourceOptions } from './oauth-resources';
+import { strictOAuthGrants } from './strict-oauth-grants';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
   const url = new URL(uri);
@@ -121,6 +122,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         refreshTokenExpiresIn: REFRESH_TOKEN_TTL,
         refreshTokenReuseInterval: REFRESH_TOKEN_REUSE_INTERVAL,
       }),
+      strictOAuthGrants(env.DB),
       ...(whatsappEnabled(env) ? [whatsappPlugin(env)] : []),
     ],
   });

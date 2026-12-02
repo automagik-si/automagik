@@ -1,0 +1,155 @@
+import type { Confirmation } from '@better-auth/oauth-provider';
+
+type DbValue = string | number | null;
+export type Grant = {
+  id: string;
+  clientId: string;
+  userId: string;
+  resource: string | null;
+  currentRefreshId: string | null;
+  idleExpiresAt: number;
+  revokedAt: number | null;
+};
+export type StoredRefresh = {
+  id: string;
+  token: string;
+  clientId: string;
+  clientRowId: string;
+  sessionId: string | null;
+  userId: string;
+  referenceId: string | null;
+  authorizationCodeId: string | null;
+  authTime: string | null;
+  scopes: string;
+  confirmation: string | null;
+  requestedUserInfoClaims: string | null;
+  createdAt: string;
+  expiresAt: string;
+};
+export type DraftToken = {
+  id: string;
+  token: string;
+  clientId: string;
+  userId: string;
+  sessionId?: string;
+  referenceId?: string;
+  scopes: string[];
+  resources?: string[];
+  confirmation?: Confirmation;
+  requestedUserInfoClaims?: string[];
+  refreshId?: string;
+  createdAt: Date;
+  expiresAt: Date;
+};
+
+export const epochSeconds = () => Math.floor(Date.now() / 1000);
+
+export class StrictGrantStore {
+  constructor(private readonly db: D1Database) {}
+
+  private sql(query: string, ...values: DbValue[]) {
+    return this.db.prepare(query).bind(...values);
+  }
+
+  refresh(digest: string) {
+    return this.sql(`SELECT t.*, c.id AS clientRowId FROM oauthRefreshToken t
+      JOIN oauthClient c ON c.clientId = t.clientId WHERE t.token = ?`, digest).first<StoredRefresh>();
+  }
+
+  grant(id: string) {
+    return this.sql('SELECT * FROM strictOAuthGrant WHERE id = ?', id).first<Grant>();
+  }
+
+  access(digest: string, now: number) {
+    return this.sql(`SELECT g.*,
+      (g.revokedAt IS NULL AND g.idleExpiresAt > ?2 AND ${clientAndResourceActive}
+        AND (g.currentRefreshId IS NULL OR EXISTS (
+          SELECT 1 FROM oauthRefreshToken t WHERE t.id = g.currentRefreshId AND t.revoked IS NULL
+        ))) AS active
+      FROM strictOAuthAccess a JOIN strictOAuthGrant g ON a.grantId = g.id
+      WHERE a.digest = ?1 AND a.expiresAt > ?2`, digest, now).first<Grant & { active: number }>();
+  }
+
+  async open(grant: Grant, accessDigest: string, accessExpiry: number) {
+    const { id, clientId, userId, resource, currentRefreshId, idleExpiresAt } = grant;
+    const [created] = await this.db.batch([
+      // The code replay cleanup can run after the provider's insert and before this batch.
+      this.sql(`INSERT INTO strictOAuthGrant (id, clientId, userId, resource, currentRefreshId, idleExpiresAt)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6
+        WHERE ?5 IS NULL OR EXISTS (
+          SELECT 1 FROM oauthRefreshToken WHERE id = ?5 AND authorizationCodeId = ?1
+            AND clientId = ?2 AND userId = ?3
+        )`, id, clientId, userId, resource, currentRefreshId, idleExpiresAt),
+      this.receipt(accessDigest, id, accessExpiry, currentRefreshId),
+    ]);
+    return created.meta.changes === 1;
+  }
+
+  private receipt(digest: string, grantId: string, expiresAt: number, refreshId: string | null) {
+    return this.sql(`INSERT INTO strictOAuthAccess (digest, grantId, expiresAt)
+      SELECT ?, id, ? FROM strictOAuthGrant WHERE id = ? AND currentRefreshId IS ? AND revokedAt IS NULL`,
+    digest, expiresAt, grantId, refreshId);
+  }
+
+  async rotate(grant: Grant, previous: StoredRefresh, next: DraftToken, access: DraftToken | undefined,
+    accessDigest: string, accessExpiry: number) {
+    const now = epochSeconds();
+    const guard = `id = ?2 AND clientId = ?3 AND userId = ?4
+      AND idleExpiresAt > ?1 AND revokedAt IS NULL AND ${clientAndResourceActive}`;
+    const owner = [now, grant.id, grant.clientId, grant.userId, previous.id] as const;
+    const [, rotated] = await this.db.batch([
+      this.sql(`UPDATE strictOAuthGrant AS g SET revokedAt = ?1 WHERE ${guard}
+        AND currentRefreshId <> ?5`, ...owner),
+      this.sql(`UPDATE strictOAuthGrant AS g SET currentRefreshId = ?6, idleExpiresAt = ?7
+        WHERE ${guard} AND currentRefreshId = ?5
+        AND EXISTS (SELECT 1 FROM oauthRefreshToken t WHERE t.id = ?5 AND t.revoked IS NULL)`,
+      ...owner, next.id, Math.floor(next.expiresAt.getTime() / 1000)),
+      this.sql(`UPDATE oauthRefreshToken SET revoked = ?1, rotatedAt = ?1 WHERE id = ?2 AND EXISTS (
+        SELECT 1 FROM strictOAuthGrant WHERE id = ?3 AND currentRefreshId = ?4 AND revokedAt IS NULL
+      )`, next.createdAt.toISOString(), previous.id, grant.id, next.id),
+      this.writeToken('oauthRefreshToken', grant.id, next, next.id, previous.authTime),
+      ...(access ? [this.writeToken('oauthAccessToken', grant.id, access, next.id, null)] : []),
+      this.receipt(accessDigest, grant.id, accessExpiry, next.id),
+      this.markTokensRevoked('oauthRefreshToken', grant.id, grant.clientId),
+      this.markTokensRevoked('oauthAccessToken', grant.id, grant.clientId),
+    ]);
+    return rotated.meta.changes === 1;
+  }
+
+  private writeToken(model: 'oauthRefreshToken' | 'oauthAccessToken', grantId: string, token: DraftToken,
+    refreshId: string, authTime: string | null) {
+    const extra = model === 'oauthRefreshToken' ? 'authTime' : 'refreshId';
+    return this.sql(`INSERT INTO ${model} (id, token, clientId, userId, sessionId, referenceId,
+        authorizationCodeId, scopes, resources, confirmation, requestedUserInfoClaims, createdAt, expiresAt, ${extra})
+      SELECT ?, ?, ?, ?, ?, ?, id, ?, ?, ?, ?, ?, ?, ? FROM strictOAuthGrant
+      WHERE id = ? AND currentRefreshId = ? AND revokedAt IS NULL`,
+    token.id, token.token, token.clientId, token.userId, token.sessionId ?? null, token.referenceId ?? null,
+    JSON.stringify(token.scopes), json(token.resources), json(token.confirmation), json(token.requestedUserInfoClaims),
+    token.createdAt.toISOString(), token.expiresAt.toISOString(), model === 'oauthRefreshToken' ? authTime : refreshId,
+    grantId, refreshId);
+  }
+
+  revoke(id: string, clientId: string) {
+    return this.db.batch([
+      this.sql('UPDATE strictOAuthGrant SET revokedAt = ? WHERE id = ? AND clientId = ? AND revokedAt IS NULL',
+        epochSeconds(), id, clientId),
+      this.markTokensRevoked('oauthRefreshToken', id, clientId),
+      this.markTokensRevoked('oauthAccessToken', id, clientId),
+    ]);
+  }
+
+  private markTokensRevoked(model: 'oauthRefreshToken' | 'oauthAccessToken', id: string, clientId: string) {
+    return this.sql(`UPDATE ${model} SET revoked = ? WHERE authorizationCodeId = ? AND clientId = ?
+      AND revoked IS NULL AND EXISTS (SELECT 1 FROM strictOAuthGrant WHERE id = ? AND revokedAt IS NOT NULL)`,
+    new Date().toISOString(), id, clientId, id);
+  }
+}
+
+const json = (value: unknown) => value === undefined ? null : JSON.stringify(value);
+
+const clientAndResourceActive = `EXISTS (SELECT 1 FROM oauthClient c
+    WHERE c.clientId = g.clientId AND c.id = 'seed:' || g.clientId AND COALESCE(c.disabled, 0) = 0) AND (
+    g.resource IS NULL OR EXISTS (SELECT 1 FROM oauthClientResource l
+      JOIN oauthResource r ON r.identifier = l.resourceId
+      WHERE l.clientId = g.clientId AND l.resourceId = g.resource AND COALESCE(r.disabled, 0) = 0)
+  )`;
