@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useRef, useState, useSyncExternalStore }
 import { ChevronLeftIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { lineDiff } from './learning-card-model.js'
+import { Segmented } from './motion.js'
 import { bootView, isRetired, mountedViewer } from './viewer.js'
 
 export const SKILLS_PANEL = 'automagik-skills'
@@ -21,13 +22,21 @@ const EMPTY = { skills: [], active: {} }
 export function useSkillLibrary(actions) {
   const [library, setLibrary] = useState(EMPTY)
   const [error, setError] = useState('')
+  const sequence = useRef(0)
   const refresh = async signal => {
+    const request = ++sequence.current
     try {
       const result = await actions.skillLibrary(signal)
-      if (!signal?.aborted && Array.isArray(result?.skills) && result.active) setLibrary(result)
+      if (!signal?.aborted && request === sequence.current && Array.isArray(result?.skills) && result.active) setLibrary(result)
     } catch (failure) {
-      if (!signal?.aborted) setError(hostText(failure.message))
+      if (!signal?.aborted && request === sequence.current) setError(hostText(failure.message))
     }
+  }
+  const drop = name => {
+    sequence.current++
+    const withoutSkill = skills => skills.filter(skill => skill.name !== name)
+    setLibrary(current => ({ ...current, skills: withoutSkill(current.skills),
+      active: Object.fromEntries(Object.entries(current.active).map(([id, skills]) => [id, withoutSkill(skills)])) }))
   }
   useEffect(() => {
     if (typeof actions?.skillLibrary !== 'function') return
@@ -35,7 +44,7 @@ export function useSkillLibrary(actions) {
     void refresh(controller.signal)
     return () => controller.abort()
   }, [actions])
-  return { library, error, setError, refresh }
+  return { library, error, setError, refresh, drop }
 }
 
 function Field({ label, value, onChange, disabled, maxLength, multiline }) {
@@ -135,15 +144,15 @@ function TreeDiff({ diff }) {
 
 function useTreePreview({ item, preview, actions, saved }) {
   const [view, setView] = useState(preview ?? null)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState(null)
   const [error, setError] = useState('')
   const [typing, setTyping] = useState(false)
   const [path, setPath] = useState('')
-  const run = async task => {
+  const run = async (task, stage = 'preview') => {
     setError('')
-    setBusy(true)
+    setPending(stage)
     try { await task() } catch (failure) { setError(hostText(failure.message)) }
-    finally { setBusy(false) }
+    finally { setPending(null) }
   }
   const request = async input => {
     const result = await actions.saveSkill({ ...input, preview: true, ...(item ? { edit: true, name: item.name } : {}) })
@@ -152,7 +161,7 @@ function useTreePreview({ item, preview, actions, saved }) {
     setTyping(false)
   }
   return {
-    view, busy, error, typing, path, setPath,
+    view, busy: pending !== null, saving: pending === 'save', error, typing, path, setPath,
     fromFile: file => run(async () => request({ source: 'archive', fileName: file.name, fileBytes: await skillArchiveBytes(file) })),
     fromFolder: () => run(async () => {
       const folders = await actions.folders()
@@ -167,14 +176,14 @@ function useTreePreview({ item, preview, actions, saved }) {
       if (result.expired) setError(expiredResult(result.kind))
       else if (result.refused || result.needsConfirm) setView(result)
       else await saved()
-    }),
+    }, 'save'),
     save: () => run(async () => {
       const result = await actions.saveSkill({ token: view.token, name: view.name,
         ...(view.needsConfirm ? { confirm: view.needsConfirm } : {}) })
       if (result.expired) { setError(expiredResult(result.kind)); return }
       if (result.refused || result.needsConfirm) setView({ ...view, ...result, ...(result.refused ? { token: undefined } : {}) })
       else await saved()
-    }),
+    }, 'save'),
   }
 }
 
@@ -189,7 +198,7 @@ function TreePreview({ tree, onClose, readOnly }) {
   const { view, busy, error } = tree
   return h('div', { className: 'bt-set-card bt-task-form' },
     h('div', { className: 'bt-set-row bt-bs-stack' },
-      h('strong', null, view.name), h('span', { className: 'bt-set-hint' }, view.description)),
+      h('strong', null, view.name)),
     view.source?.kind === 'link' ? h('p', { className: 'bt-set-hint' }, sourceLine(view.source)) : null,
     view.keyNames?.length ? h('p', { className: 'bt-set-hint' }, t('Declared key names'), ' · ', view.keyNames.join(', ')) : null,
     h(TreeDetails, { view }),
@@ -197,7 +206,7 @@ function TreePreview({ tree, onClose, readOnly }) {
     view.refused || view.findings?.length || fallbackReviewLabel(view.review) ? h(SkillReport, { report: view }) : null,
     error ? h('p', { className: 'bt-danger bt-set-hint', role: 'alert' }, error) : null,
     h('div', { className: 'bt-set-row bt-task-foot' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onClose }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: tree.saving, onClick: onClose }, t('Cancel')),
       view.token && !view.refused ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: readOnly || busy,
         onClick: tree.save }, t('Save')) : null))
 }
@@ -224,7 +233,7 @@ function LinkDetails({ item, report, actions, onClose, saved, readOnly }) {
     current ? h(SkillReport, { report: current }) : null,
     tree.error ? h('p', { className: 'bt-danger bt-set-hint', role: 'alert' }, tree.error) : null,
     h('div', { className: 'bt-set-row bt-task-foot' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onClose }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: tree.saving, onClick: onClose }, t('Cancel')),
       current?.needsConfirm && item.reviewHash ? h('button', { type: 'button', className: 'bt-send bt-soft-sm',
         disabled: readOnly || tree.busy, onClick: () => tree.confirmStored(current) }, t('Save')) : null))
 }
@@ -300,14 +309,14 @@ function TreeForm({ item, report, preview, actions, onClose, saved, readOnly }) 
     tree.busy ? h('p', { className: 'bt-set-hint', role: 'status' }, t('Checking the skill…')) : null,
     tree.error ? h('p', { className: 'bt-danger bt-set-hint', role: 'alert' }, tree.error) : null,
     h('div', { className: 'bt-set-row bt-task-foot' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onClose }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: tree.saving, onClick: onClose }, t('Cancel')),
       current?.needsConfirm && item.reviewHash ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled,
         onClick: () => tree.confirmStored(current) }, t('Save')) : null))
 }
 
 function SkillForm({ item, initial, actions, onClose, saved, readOnly, report }) {
   const [draft, setDraft] = useState(() => ({
-    name: item?.name ?? '', description: item?.description ?? '', content: item?.content ?? '',
+    name: item?.name ?? '', content: item?.content ?? '',
     source: item?.source?.kind ?? 'text', fileName: item?.source?.fileName,
     reviewHash: item?.reviewHash, ...initial,
   }))
@@ -364,20 +373,18 @@ function SkillForm({ item, initial, actions, onClose, saved, readOnly, report })
   return h('form', { className: 'bt-set-card bt-task-form', onSubmit: linking ? submitLink : submit },
     linking ? null : h(Field, { label: t('Name'), value: draft.name, disabled: disabled || !!item, maxLength: 32,
       onChange: value => set('name', value) }),
-    linking ? null : h(Field, { label: t('One-line description'), value: draft.description, disabled, maxLength: 200,
-      onChange: value => set('description', value) }),
-    h('div', { className: 'bt-set-row' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
-        'aria-pressed': draft.source === 'text', onClick: () => {
+    h('div', { className: 'bt-set-row bt-skill-source' },
+      h(Segmented, { value: linking ? 'link' : draft.source },
+        h('button', { type: 'button', disabled, 'aria-pressed': draft.source === 'text', onClick: () => {
           setDraft(current => ({ ...current, source: 'text', fileName: undefined, fileBytes: undefined, reviewHash: undefined }))
           setWarning(null)
         } }, t('From text')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
-        'aria-pressed': draft.source === 'file', onClick: () => fileInput.current?.click() }, t('From file')),
+        h('button', { type: 'button', disabled, 'aria-pressed': draft.source === 'file',
+          onClick: () => fileInput.current?.click() }, t('From file')),
+        !item ? h('button', { type: 'button', disabled, 'aria-pressed': linking,
+          onClick: () => set('source', 'link') }, t('From link')) : null),
       !item && viewerRole() === 'owner' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
         onClick: tree.fromFolder }, t('From folder')) : null,
-      !item ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
-        'aria-pressed': linking, onClick: () => set('source', 'link') }, t('From link')) : null,
       h('input', { ref: fileInput, type: 'file', accept: `.md,.markdown,.txt${item ? '' : ',' + archiveAccept}`, hidden: true, disabled, onChange: choose }),
       draft.source === 'file' ? h('span', { className: 'bt-set-hint' }, draft.fileName) : null),
     h(FolderPath, { tree, disabled }),
@@ -388,7 +395,7 @@ function SkillForm({ item, initial, actions, onClose, saved, readOnly, report })
     SkillReport({ report: warning }),
     error || tree.error ? h('p', { className: 'bt-danger bt-set-hint', role: 'alert' }, tree.error || error) : null,
     h('div', { className: 'bt-set-row bt-task-foot' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onClose }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: checking, onClick: onClose }, t('Cancel')),
       linking ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: disabled || !link.trim(),
         onClick: submitLink }, t('Preview'))
         : h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled }, item ? t('Save changes') : t('Save'))))
@@ -400,8 +407,10 @@ export function SkillsScreen({ actions, rosterSource, onBack }) {
 }
 
 function OwnerSkillsScreen({ actions, readOnly, onBack }) {
-  const { library, error, setError, refresh } = useSkillLibrary(actions)
+  const { library, error, setError, refresh, drop } = useSkillLibrary(actions)
   const [form, setForm] = useState(null)
+  const formId = useRef(0)
+  const openForm = value => setForm({ ...value, id: ++formId.current })
   const [confirmDelete, setConfirmDelete] = useState(null)
   const [busy, setBusy] = useState(false)
   const [rowReview, setRowReview] = useState(null)
@@ -465,7 +474,7 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
       if (item.reviewHash !== skill.reviewHash) { await refresh(); return }
       const result = await actions.saveSkill({ name: skill.name, edit: true, reviewHash: item.reviewHash })
       if (result.expired) setError(expiredResult(result.kind))
-      else if (result.needsConfirm) setForm({ item, report: result })
+      else if (result.needsConfirm) openForm({ item, report: result })
       else if (result.refused) {
         setRowReview({ name: skill.name, report: result })
         await refresh()
@@ -485,7 +494,7 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
       if (signal.aborted) return
       if (result.expired) setError(expiredResult(result.kind ?? 'check'))
       else if (result.upToDate) rememberCheck(skill.name, result)
-      else setForm({ update: result })
+      else openForm({ update: result })
       await refresh(signal)
     } catch (failure) {
       if (!signal.aborted) throw failure
@@ -497,41 +506,44 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
   const activeForm = form ?? recovered.find(entry => entry.initial || entry.preview || entry.update)
   const activeType = activeForm?.update ? LinkUpdate : activeForm?.item?.source?.kind === 'link' ? LinkDetails
     : activeForm?.preview || treeSkill(activeForm?.item) ? TreeForm : SkillForm
-  const closeForm = () => {
-    stopCheck()
-    if (form) setForm(null)
+  const dismissForm = () => {
+    if (form) setForm(current => current === activeForm ? null : current)
     else setRecovered(current => current.filter(entry => entry !== activeForm))
   }
-  return h('main', { className: 'bt-drawer-body' },
-    h('header', { className: 'bt-set-row' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-label': t('Back'), onClick: () => {
-        stopCheck()
-        onBack()
-      } }, h(ChevronLeftIcon)),
-      h('h1', { className: 'bt-section-title' }, t('Skills')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => setForm({}) }, t('New skill'))),
+  return h('main', { className: 'bt-drawer-body bt-skills' },
+    h('header', { className: 'bt-app-section-head' },
+      h('div', { className: 'bt-app-sub-head' },
+        h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: () => {
+          stopCheck()
+          onBack()
+        } }, h(ChevronLeftIcon)),
+        h('h1', null, t('Skills'))),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => openForm({}) }, t('New skill'))),
     error ? h('p', { className: 'bt-danger bt-set-hint', role: 'alert' }, error) : null,
-    recovered.filter(entry => entry.report && !entry.initial).map(({ report }, index) => h(SkillReport, { key: index, report })),
+    recovered.filter(entry => entry.report && !entry.initial).map(({ report }, index) =>
+      h('div', { key: index, className: 'bt-set-card' }, h(SkillReport, { report }))),
     activeForm ? h(activeType,
-      { key: activeForm.update?.token ?? activeForm.update?.hash ?? activeForm.preview?.token ??
+      { key: form ? `form-${form.id}` : activeForm.update?.token ?? activeForm.update?.hash ?? activeForm.preview?.token ??
         (activeForm.initial ? activeForm.report.needsConfirm : activeForm.item?.name ?? ''),
       item: activeForm.item, initial: activeForm.initial, report: activeForm.update ?? activeForm.report,
       preview: activeForm.preview, actions, readOnly,
-      onClose: closeForm, saved: async () => { closeForm(); await refresh() } }) : null,
-    library.skills.length ? h('div', { className: 'bt-set-card' }, library.skills.map(skill => {
+      onClose: () => { stopCheck(); dismissForm() }, saved: async () => { dismissForm(); await refresh() } }) : null,
+    h('div', { className: 'bt-set-card' }, library.skills.length ? library.skills.map(skill => {
       const result = skill.held ? hostText(skill.held) : skill.check?.verdict === 'warn' ? t('Warnings') : t('Verified')
       const checked = skill.check?.ranAt ? t('Checked {time}', { time: new Date(skill.check.ranAt).toLocaleString() }) : null
       const linked = skill.source?.kind === 'link'
       const checkedAt = Object.hasOwn(checkedLinks, skill.name) ? checkedLinks[skill.name] : undefined
-      return h('div', { key: skill.name, className: 'bt-connector bt-connector-head' },
+      return h('div', { key: skill.name, className: 'bt-connector bt-skill-row' },
         h('div', { className: 'bt-connector-text' },
           h('span', { className: 'bt-connector-name' }, skill.name),
-          h('span', { className: 'bt-connector-status' }, [skill.description, t({
+          skill.description ? h('span', { className: 'bt-connector-status' }, skill.description) : null,
+          h('span', { className: 'bt-set-hint' }, [t({
             folder: 'From folder', archive: 'From archive', file: 'From file', text: 'From text', link: 'From link',
           }[skill.source?.kind] ?? 'From text'), result,
             skill.scripts?.length ? t('Scripts: {count}', { count: skill.scripts.length }) : null,
             skill.references?.length ? t('References: {count}', { count: skill.references.length }) : null,
-            skill.review?.status === 'done' ? fallbackReviewLabel(skill.review) ?? t('Reviewed by a model') : null, checked].filter(Boolean).join(' · ')),
+            skill.review?.status === 'done' ? fallbackReviewLabel(skill.review) ?? t('Reviewed by a model') : null,
+            checked].filter(Boolean).join(' · ')),
           linked ? h('p', { className: 'bt-set-hint' }, sourceLine(skill.source), ' · ',
             t('Fetched {time}', { time: new Date(skill.source.fetchedAt).toLocaleString() })) : null,
           checkedAt !== undefined ? h('p', { className: 'bt-set-hint', role: 'status' },
@@ -539,21 +551,22 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
           skill.tree?.length > 1 ? h('p', { className: 'bt-set-hint' }, treeNote()) : null,
           rowReview?.name === skill.name ? (rowReview.report ? SkillReport({ report: rowReview.report })
             : h('span', { className: 'bt-set-hint', role: 'status' }, t('Checking the skill…'))) : null),
-        h('span', { className: 'bt-connector-actions' },
+        h('div', { className: 'bt-actions' },
           skill.reviewHash ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
             onClick: () => void reviewStored(skill) }, t('Review skill')) : null,
           skill.checkable ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
             onClick: () => checkLink(skill) }, t('Check for update')) : null,
           !linked || !skill.held ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
-            onClick: () => void change(async () => setForm({ item: await actions.getSkill(skill.name) })) }, t('Edit')) : null,
+            onClick: () => void change(async () => openForm({ item: await actions.getSkill(skill.name) })) }, t('Edit')) : null,
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => {
             if (confirmDelete !== skill.name) return setConfirmDelete(skill.name)
             void change(async () => {
               await actions.deleteSkill(skill.name)
+              drop(skill.name)
               setConfirmDelete(null)
               setCheckedLinks(current => ({ ...current, [skill.name]: undefined }))
-              await refresh()
+              void refresh()
             })
           } }, confirmDelete === skill.name ? t('Click again to delete.') : t('Delete'))))
-    })) : h('p', { className: 'bt-set-hint' }, t('No skills yet.')))
+    }) : h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No skills yet.')))))
 }

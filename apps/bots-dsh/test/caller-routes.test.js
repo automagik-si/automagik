@@ -269,7 +269,7 @@ test('the signed-in owner can manage Skills and members and guests get audited r
   const viewer = (await f.call('whoami', null, { headers })).value.viewer.id
   const options = { headers, viewer }
   const skill = { name: 'owner-skill', description: 'A private library description.', content: 'PRIVATE-LIBRARY-BODY' }
-  stubSkillReviewer(f.rt)
+  stubSkillReviewer(f.rt, { [skill.name]: skill.description })
   assert.equal((await f.call('skill-library-save', skill, options)).ok, true)
   assert.equal((await f.call('skill-library-get', { name: skill.name }, options)).value.content, skill.content)
   for (const principal of [member, guest]) {

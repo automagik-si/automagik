@@ -16,7 +16,7 @@ import { call as clientCall } from '../src/client/api.js'
 import { teamActions } from '../src/client/team-actions.js'
 import { SKILL_CHECK_HISTORY } from '../src/host/skill-check-version.js'
 import { skillHash, textSkillMd } from '../src/host/skill-library-rules.js'
-import { CLEAN_REVIEW } from './fixtures/skill-review-model.js'
+import { CLEAN_REVIEW, isDescriptionRequest } from './fixtures/skill-review-model.js'
 
 const botId = 'b-aaaaaaaaaa'
 const sessionId = 'fixture-review-chat'
@@ -54,7 +54,8 @@ async function setup(t, script) {
     async *stream(request) {
       const { provider, model, messages, tools, system, sessionId, purpose } = request
       let text = 'Fixture turn.'
-      if (system?.startsWith('Review the supplied skill')) {
+      if (isDescriptionRequest(request)) text = 'A fixture note.'
+      else if (system?.startsWith('Review the supplied skill')) {
         assert.deepEqual({ provider, model }, route)
         assert.deepEqual(tools, [])
         assert.equal(sessionId, undefined)

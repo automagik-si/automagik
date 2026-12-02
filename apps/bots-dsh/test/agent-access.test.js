@@ -875,7 +875,7 @@ test('an authenticated agent can rename a Solver', async t => {
 test('the MCP agent cannot read or activate Skills or set them through update_bot', async t => {
   const f = await fixture(t)
   const form = { name: 'fixture-skill', description: 'A checked description.', content: 'CHECKED-FIXTURE-BODY' }
-  stubSkillReviewer(f.rt)
+  stubSkillReviewer(f.rt, { [form.name]: form.description })
   assert.equal((await f.call('skill-library-save', form)).ok, true)
   const privateValue = 'private-untrusted-argument'
   for (const [name, args] of [

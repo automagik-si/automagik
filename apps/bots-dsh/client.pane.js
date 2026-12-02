@@ -9360,7 +9360,6 @@ var ZH2 = {
   "This result is no longer available. Save the skill again.": "此结果已不可用。请重新保存技能。",
   "Only a skill made from a link can check for updates.": "只有从链接创建的技能才能检查更新。",
   "A skill made from a link changes only through Check for update.": "从链接创建的技能只能通过检查更新进行修改。",
-  "The linked SKILL.md needs a one-line description of up to 200 characters.": "链接中的 SKILL.md 需要一行不超过 200 个字符的描述。",
   "Another link is being fetched. Wait for it to finish.": "正在获取另一个链接。请稍候。",
   "The skill changed while it was checked. Check for update again.": "检查更新时技能已更改。请重新检查。",
   "The skill changed since the check. Check for update again.": "自上次检查以来技能已更改。请重新检查更新。",
@@ -9432,10 +9431,8 @@ var ZH2 = {
   "The skill changed since the preview. Preview it again.": "技能在预览后发生了变化。请重新预览。",
   "Replace this skill from a folder or an archive.": "请使用文件夹或压缩包替换此技能。",
   "Only the owner of this computer can read a folder on it. Upload a .zip or .tar.gz instead.": "只有此计算机的所有者可以读取其文件夹。请上传 .zip 或 .tar.gz 文件。",
-  "SKILL.md needs a name and a one-line description in its frontmatter.": "SKILL.md 的前置元数据需要名称和单行描述。",
   "Not saved: {reason} ({path}, line {line}). Change the text and save again.": "未保存：{reason}（{path}，第 {line} 行）。请修改文本并重新保存。",
   "Not saved: {reason} ({path}, line {line}). Name the key in the skill and set its value in Apps or Secrets.": "未保存：{reason}（{path}，第 {line} 行）。请在技能中注明密钥名，并在应用或机密中设置其值。",
-  "One-line description": "一句话描述",
   "No skills yet.": "还没有技能。",
   "No skills are active on this Bot.": "这个 Bot 没有启用的技能。",
   "Not saved: every skill needs a model review, and no background model is available. Choose one in Settings, Background model, then try again.": "未保存：每个技能都需要模型审查，但没有可用的后台模型。请在“设置”的“后台模型”中选择一个，然后重试。",
@@ -9465,7 +9462,7 @@ var ZH2 = {
   "Use lowercase letters, digits and single hyphens, up to 32 characters, starting with a letter.": "请用小写字母、数字和单个连字符，最多 32 个字符，以字母开头。",
   "A skill named {name} already exists. Edit it, or choose another name.": "已有名为 {name} 的技能。请编辑它，或换一个名字。",
   "The name {name} is reserved for the /{name} command. Choose another name.": "名字 {name} 已用于 /{name} 命令。请换一个名字。",
-  "Write a one-line description of up to 200 characters.": "请写一句话描述，最多 200 个字符。",
+  "Not saved: the model could not write a valid one-line description for this skill. Make sure the skill clearly says what it does, then try again.": "未保存：模型无法为此技能写出有效的一句话描述。请确认技能清楚说明了它的用途，然后重试。",
   "The skill is over 64 KiB. Shorten it.": "技能超过 64 KiB，请缩短。",
   "Choose a .md, .markdown or .txt file in UTF-8.": "请选择 UTF-8 编码的 .md、.markdown 或 .txt 文件。",
   "{name} is held: {reason} Open it on the Skills screen and save it again.": "{name} 已暂停：{reason} 请在“技能”页面打开并重新保存。",
@@ -15007,6 +15004,7 @@ button.bt-set-row:hover{background:var(--bt-hover)}
 .bt-set-row:last-child{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
 .bt-set-copy{flex:1;display:flex;flex-direction:column;gap:2px;min-width:0}
 .bt-set-hint{font-size:12px;line-height:16px;color:color-mix(in srgb,var(--bt-ink-2) 50%,var(--bt-ink-3))}
+.bt-set-hint.bt-danger{color:var(--st-bad-strong,var(--bt-danger))}
 .bt-set-control{flex:none;display:flex;align-items:center;gap:6px}
 .bt-set-places .bt-set-control{flex:0 1 auto;max-width:50%;min-width:0}
 /* Shrinkable, so a long model name gets its ellipsis instead of pushing Reset out of the card. */
@@ -15102,6 +15100,20 @@ font:12px/17px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;overf
 .bt-mail-rules-title{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-mail-rule{display:flex;align-items:center;gap:12px;min-height:36px}
 .bt-mail-rule-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Settings > Skills (skills-screen.js). Copies: the Apps sub-page title (.bt-app-sub-head h3),
+   the Settings row padding (.bt-set-row) for the cards' plain lines, the Automations prompt
+   wrap (.bt-task-prompt[data-open]), the Settings wrap of long hints (.bt-set-places .bt-set-hint),
+   the content-sized one-line segments (.bt-gs-perm .bt-seg button) with the small button's
+   padding (.bt-soft-sm), and the Apps about text (13px, ink-2) for the description. */
+.bt-skills :is(p,pre){margin:0}
+.bt-skills .bt-app-sub-head h1{margin:0;font-size:14px;line-height:20px;font-weight:600}
+.bt-skills .bt-set-card>:is(p,strong,pre){padding:10px 12px}
+.bt-skills pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.bt-skills .bt-set-hint{overflow-wrap:anywhere}
+.bt-skill-source{flex-wrap:wrap}
+.bt-skill-source .bt-seg button{flex:auto;padding:0 12px;white-space:nowrap}
+.bt-skill-source>.bt-set-hint{min-width:0}
+.bt-skill-row .bt-connector-status{font-size:13px;line-height:18px;color:var(--bt-ink-2);white-space:normal;overflow-wrap:anywhere}
 
 /* Shell chrome reshaped for the team view. Selectors use stable data attributes where the
    shell offers them and CSS-module name suffixes elsewhere. */

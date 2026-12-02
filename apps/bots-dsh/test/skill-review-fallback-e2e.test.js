@@ -10,10 +10,12 @@ import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { asideWorld } from '../../acp-dsh/test/fixtures/aside-world.mjs'
 import { apply } from '../index.js'
 import { checkSkill } from '../src/host/skill-check.js'
+import { DESCRIPTION_FAILED, PENDING_DESCRIPTION } from '../src/host/skill-description.js'
 import { install as installLibrary } from '../src/host/skill-library.js'
 import { skillHash, textSkillMd } from '../src/host/skill-library-rules.js'
 import { REVIEW_PROMPT, reviewFrames } from '../src/host/skill-review.js'
 import { zip } from './fixtures/skill-archives.js'
+import { isDescriptionRequest } from './fixtures/skill-review-model.js'
 
 const botId = 'b-aaaaaaaaaa'
 const otherBotId = 'b-bbbbbbbbbb'
@@ -34,7 +36,7 @@ const noLead = /cannot run it in a separate session without tools/
 const injection = /prompt injection was found/
 const pathOf = frame => /^SKR\w+ chunk [^\n]* path=([^\n]+)$/m.exec(frame)?.[1]
 const identity = frame => /^SKR\w+ chunk .* (lines=[^ ]+) .* (path=.+)$/m.exec(frame)?.slice(1)
-const typedEntries = input => [{ path: 'SKILL.md', bytes: textSkillMd(input) }]
+const typedEntries = input => [{ path: 'SKILL.md', bytes: textSkillMd({ ...input, description: PENDING_DESCRIPTION }) }]
 const entriesOf = (input, refs = ['references/a.md']) => [
   ...typedEntries(input),
   ...refs.map(path => ({ path, bytes: Buffer.from('A fixture reference.\n') })),
@@ -64,14 +66,16 @@ async function heldBeforeSave(t, world, saving) {
 }
 
 async function setup(t, { provider = 'acp-codex', lead, worldOptions, backgroundStream, wrapService,
-  leadAnswer = () => clean } = {}) {
+  leadAnswer = () => clean, descriptionAnswer = () => skill('fixture').description,
+  backgroundDescriptionFailure = false, asideDescriptionFailure = false } = {}) {
   t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected external request') })
   const home = mkdtempSync(join(tmpdir(), 'skill-review-fallback-'))
   const root = new Context()
   t.after(async () => {
     try { await root.fiber.dispose() } finally { rmSync(home, { recursive: true, force: true }) }
   })
-  const world = provider && asideWorld(t, { provider, reply: { text: clean }, ...worldOptions })
+  const reply = worldOptions?.reply ?? { text: clean }
+  const world = provider && asideWorld(t, { provider, ...worldOptions, reply })
   await world?.ready?.()
   lead ??= provider ? provider + '/default' : ref(nativeLead)
   writeFileSync(join(home, 'state.json'), JSON.stringify({
@@ -86,6 +90,9 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
   }))
   const bg = []
   const leads = []
+  const descriptions = []
+  const descriptionFrames = []
+  const asideReviewFrames = new Set()
   const chatPrompts = []
   class FakeModel extends LlmAdapter {
     async listModels(providerId) {
@@ -96,6 +103,13 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
     }
     async *stream(request) {
       const { provider: providerId, model, system, messages, tools, purpose, sessionId: requestSession } = request
+      if (isDescriptionRequest(request)) {
+        descriptions.push({ provider: providerId, model, tools, purpose, sessionId: requestSession })
+        descriptionFrames.push(messages[0].content[0].text)
+        if (providerId === background.provider && backgroundDescriptionFailure) yield { type: 'finish', reason: quota }
+        else yield* [delta(descriptionAnswer(providerId)), stop]
+        return
+      }
       if (system !== REVIEW_PROMPT) {
         yield delta('Fixture foreground turn.')
         yield stop
@@ -115,7 +129,22 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
   await mountAgentLoopTestDependencies(root, { workingDirectory: true })
   root.llm.registerAdapter([background.provider, nativeLead.provider], new FakeModel())
   const harness = await mountAgentLoopTestHarness(root)
-  if (world) root.provide('acpAgents', wrapService ? wrapService(world) : world.service)
+  if (world) {
+    const service = wrapService ? wrapService(world) : world.service
+    root.provide('acpAgents', { ...service, async answerReview(request) {
+      const fields = request.readPrompt()
+      if (!isDescriptionRequest(fields)) {
+        asideReviewFrames.add(fields.text)
+        return service.answerReview(request)
+      }
+      const { provider: providerId, model, purpose } = request
+      descriptions.push({ provider: providerId, model, purpose })
+      if (asideDescriptionFailure) throw Object.assign(new Error('Fixture aside is unavailable'), { code: 'acp/aside-unavailable' })
+      world.setReply({ ...reply, text: descriptionAnswer(providerId) })
+      try { return await service.answerReview(request) }
+      finally { world.setReply(reply) }
+    } })
+  }
   const routes = new Map()
   root.provide('connection', { fetch: { register: route => { routes.set(route.path, route); return () => routes.delete(route.path) } } })
   root.provide('workspaceRegistry', { get: () => undefined, resolveByPath: async path => ({ id: 'fixture-workspace', path }) })
@@ -138,8 +167,9 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
   const store = join(home, 'skill-library', 'library.json')
   const data = () => existsSync(store) ? JSON.parse(readFileSync(store)) : {}
   const audits = () => readFileSync(join(home, 'skill-library', 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
-  const prompts = () => world.events().filter(event => event.event === 'prompt')
-  return { owner, world, rt, bg, leads, data, audits, prompts, chatPrompts,
+  const prompts = () => (world?.events() ?? []).filter(event => event.event === 'prompt' &&
+    asideReviewFrames.has(event.prompt.at(-1).text))
+  return { owner, world, rt, bg, leads, data, audits, prompts, chatPrompts, descriptions, descriptionFrames,
     save: payload => owner('skill-library-save', payload), reload: () => installLibrary(rt),
     createChat: () => harness.create(sessionId, background, { cwd: home }) }
 }
@@ -147,7 +177,8 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
 test('2160 archive restarts every frame on the Codex lead, saves and activates', async t => {
   const third = Promise.withResolvers()
   const progress = []
-  const f = await setup(t, { async *backgroundStream(path) {
+  const line = 'Writes archive notes for the next shift.'
+  const f = await setup(t, { descriptionAnswer: () => line, async *backgroundStream(path) {
     if (path === 'references/b.md') {
       progress.push('402')
       third.resolve()
@@ -183,10 +214,14 @@ test('2160 archive restarts every frame on the Codex lead, saves and activates',
   assert.equal(new Set(sessions.map(row => row.cwd)).size, 3)
   assert.equal(f.world.events().filter(row => row.event === 'close').length, 3)
   assert.ok(sessions.every(row => /\/automagik-review-/.test(row.cwd) && !existsSync(row.cwd)))
+  assert.deepEqual(f.descriptions, [])
   assert.deepEqual(await f.save({ token: preview.token }), { saved: true })
+  assert.equal(f.descriptions.length, 1)
+  assert.ok(f.data().skills[input.name].frontmatter.includes(`description: "${line}"`))
   assert.equal(f.audits().at(-1).reason, 'review-done:fallback:provider-error')
-  await f.owner('bot-skill-add', { id: botId, name: input.name })
-  assert.deepEqual(f.rt.skillLibrary.active(botId).map(row => row.name), [input.name])
+  await f.owner('bot-skill-add', { id: botId, name: input.name, mode: 'automatic' })
+  assert.deepEqual(f.rt.skillLibrary.active(botId).map(skill => skill.name), [input.name])
+  assert.equal(f.rt.skillLibrary.active(botId)[0].description, line)
   const { review, seal } = f.data().reviews[hash]
   assert.equal(review.model, 'acp-codex/gpt-6.2-sol')
   assert.equal(review.via, 'fallback')
@@ -194,7 +229,7 @@ test('2160 archive restarts every frame on the Codex lead, saves and activates',
   assert.match(seal, /^[a-f0-9]{64}$/)
   f.reload()
   const row = (await f.owner('skill-library')).skills.find(row => row.name === input.name)
-  assert.deepEqual(row.review, review)
+  assert.deepEqual(row.review, { ...review, hash: row.hash, reviewedHash: hash })
   assert.equal(row.held, undefined)
 })
 
@@ -688,3 +723,76 @@ test('2160 A4 interruption before a verified stop restarts the whole review', { 
     release.resolve()
   }
 })
+
+async function assertDescriptionSaved(f, input, line) {
+  assert.equal((await f.owner('skill-library-get', { name: input.name })).description, line)
+  await f.owner('bot-skill-add', { id: botId, name: input.name, mode: 'automatic' })
+  assert.equal(f.rt.skillLibrary.active(botId)[0].description, line)
+}
+
+test('without a background model the native lead writes the description', async t => {
+  const line = 'Summarizes a fixture note for a handoff.'
+  const f = await setup(t, { provider: null, descriptionAnswer: () => line })
+  t.mock.method(f.rt, 'skillReviewModel', () => undefined)
+  const input = skill('native-description')
+  assert.deepEqual(await f.save(input), { saved: true })
+  const { review } = f.data().skills[input.name]
+  assert.equal(review.via, 'fallback')
+  assert.equal(review.fallbackFrom, 'no-model')
+  assert.deepEqual(f.descriptions, [{ ...nativeLead, tools: [], purpose: 'compaction', sessionId: undefined }])
+  await assertDescriptionSaved(f, input, line)
+})
+
+test('a background description transport failure falls back to the native lead', async t => {
+  const line = 'Summarizes a fixture note for shift changes.'
+  const f = await setup(t, { provider: null, backgroundDescriptionFailure: true, descriptionAnswer: () => line,
+    async *backgroundStream() { yield* [delta(clean), stop] } })
+  const input = skill('fallback-description')
+  assert.deepEqual(await f.save(input), { saved: true })
+  assert.equal(f.bg.length, 1)
+  assert.equal(f.leads.length, 0)
+  assert.deepEqual(f.descriptions.map(ref), [ref(background), ref(nativeLead)])
+  const tokens = f.descriptionFrames.map(frame => /^token (SKR[0-9a-f]{32})$/m.exec(frame)?.[1])
+  assert.equal(tokens.length, 2)
+  assert.ok(tokens.every(Boolean))
+  assert.notEqual(tokens[0], tokens[1])
+  assert.equal(f.descriptionFrames[0].replaceAll(tokens[0], tokens[1]), f.descriptionFrames[1])
+  await assertDescriptionSaved(f, input, line)
+})
+
+test('a lead without a separate session cannot write a description', async t => {
+  const f = await setup(t, { lead: 'acp-hermes/default', backgroundDescriptionFailure: true,
+    async *backgroundStream() { yield* [delta(clean), stop] } })
+  const input = skill('unsupported-description')
+  const result = await f.save(input)
+  assert.equal(result.refused, true)
+  assert.equal(result.message, DESCRIPTION_FAILED)
+  assert.deepEqual(f.descriptions.map(ref), [ref(background)])
+  assert.equal(f.audits().at(-1).reason, 'description-failed:lead-unsupported')
+  assert.equal(f.data().skills[input.name], undefined)
+  assert.deepEqual(f.prompts(), [])
+})
+
+for (const unavailable of [false, true]) {
+  test(`the ACP lead description ${unavailable ? 'fails closed when unavailable' : 'runs in a separate review session'}`, async t => {
+    const line = 'Summarizes the results for a fixture handoff.'
+    const f = await setup(t, { asideDescriptionFailure: unavailable, descriptionAnswer: () => line })
+    t.mock.method(f.rt, 'skillReviewModel', () => undefined)
+    const input = skill('aside-description')
+    const result = await f.save(input)
+    assert.deepEqual(f.descriptions, [{ provider: 'acp-codex', model: 'default', purpose: 'review' }])
+    if (unavailable) {
+      assert.equal(result.refused, true)
+      assert.equal(result.message, DESCRIPTION_FAILED)
+      assert.equal(f.audits().at(-1).reason, 'description-failed:unavailable')
+      assert.equal(f.data().skills[input.name], undefined)
+    } else {
+      assert.deepEqual(result, { saved: true })
+      const prompts = f.world.events().filter(row => row.event === 'prompt')
+      assert.equal(prompts.length, 2)
+      assert.notEqual(prompts[0].pid, prompts[1].pid)
+      assert.match(prompts[1].prompt.at(-1).text, /SKILL DESCRIPTION FRAME 1/)
+      await assertDescriptionSaved(f, input, line)
+    }
+  })
+}

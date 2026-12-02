@@ -680,7 +680,6 @@ var ZH2 = {
   "This result is no longer available. Save the skill again.": "此结果已不可用。请重新保存技能。",
   "Only a skill made from a link can check for updates.": "只有从链接创建的技能才能检查更新。",
   "A skill made from a link changes only through Check for update.": "从链接创建的技能只能通过检查更新进行修改。",
-  "The linked SKILL.md needs a one-line description of up to 200 characters.": "链接中的 SKILL.md 需要一行不超过 200 个字符的描述。",
   "Another link is being fetched. Wait for it to finish.": "正在获取另一个链接。请稍候。",
   "The skill changed while it was checked. Check for update again.": "检查更新时技能已更改。请重新检查。",
   "The skill changed since the check. Check for update again.": "自上次检查以来技能已更改。请重新检查更新。",
@@ -752,10 +751,8 @@ var ZH2 = {
   "The skill changed since the preview. Preview it again.": "技能在预览后发生了变化。请重新预览。",
   "Replace this skill from a folder or an archive.": "请使用文件夹或压缩包替换此技能。",
   "Only the owner of this computer can read a folder on it. Upload a .zip or .tar.gz instead.": "只有此计算机的所有者可以读取其文件夹。请上传 .zip 或 .tar.gz 文件。",
-  "SKILL.md needs a name and a one-line description in its frontmatter.": "SKILL.md 的前置元数据需要名称和单行描述。",
   "Not saved: {reason} ({path}, line {line}). Change the text and save again.": "未保存：{reason}（{path}，第 {line} 行）。请修改文本并重新保存。",
   "Not saved: {reason} ({path}, line {line}). Name the key in the skill and set its value in Apps or Secrets.": "未保存：{reason}（{path}，第 {line} 行）。请在技能中注明密钥名，并在应用或机密中设置其值。",
-  "One-line description": "一句话描述",
   "No skills yet.": "还没有技能。",
   "No skills are active on this Bot.": "这个 Bot 没有启用的技能。",
   "Not saved: every skill needs a model review, and no background model is available. Choose one in Settings, Background model, then try again.": "未保存：每个技能都需要模型审查，但没有可用的后台模型。请在“设置”的“后台模型”中选择一个，然后重试。",
@@ -785,7 +782,7 @@ var ZH2 = {
   "Use lowercase letters, digits and single hyphens, up to 32 characters, starting with a letter.": "请用小写字母、数字和单个连字符，最多 32 个字符，以字母开头。",
   "A skill named {name} already exists. Edit it, or choose another name.": "已有名为 {name} 的技能。请编辑它，或换一个名字。",
   "The name {name} is reserved for the /{name} command. Choose another name.": "名字 {name} 已用于 /{name} 命令。请换一个名字。",
-  "Write a one-line description of up to 200 characters.": "请写一句话描述，最多 200 个字符。",
+  "Not saved: the model could not write a valid one-line description for this skill. Make sure the skill clearly says what it does, then try again.": "未保存：模型无法为此技能写出有效的一句话描述。请确认技能清楚说明了它的用途，然后重试。",
   "The skill is over 64 KiB. Shorten it.": "技能超过 64 KiB，请缩短。",
   "Choose a .md, .markdown or .txt file in UTF-8.": "请选择 UTF-8 编码的 .md、.markdown 或 .txt 文件。",
   "{name} is held: {reason} Open it on the Skills screen and save it again.": "{name} 已暂停：{reason} 请在“技能”页面打开并重新保存。",
@@ -4990,6 +4987,253 @@ function lineDiff(before, after) {
   return rows2;
 }
 
+// src/client/motion.js
+var import_react2 = require("react");
+var reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+var noHover = () => window.matchMedia?.("(hover: none)").matches === true;
+var viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
+function useViewport() {
+  const [tick, setTick] = (0, import_react2.useState)(0);
+  (0, import_react2.useEffect)(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return void 0;
+    const bump = () => setTick((value) => value + 1);
+    viewport.addEventListener("resize", bump);
+    viewport.addEventListener("scroll", bump);
+    return () => {
+      viewport.removeEventListener("resize", bump);
+      viewport.removeEventListener("scroll", bump);
+    };
+  }, []);
+  return tick;
+}
+function springEasing(stiffness, damping) {
+  const w0 = Math.sqrt(stiffness);
+  const zeta = damping / (2 * w0);
+  const at = (t2) => {
+    if (zeta >= 1) return 1 - (1 + w0 * t2) * Math.exp(-w0 * t2);
+    const wd = w0 * Math.sqrt(1 - zeta * zeta);
+    return 1 - Math.exp(-zeta * w0 * t2) * (Math.cos(wd * t2) + zeta * w0 / wd * Math.sin(wd * t2));
+  };
+  let end = 0.05;
+  while (end < 2 && Math.abs(1 - at(end)) > 1e-3) end += 0.01;
+  const points = Array.from({ length: 25 }, (_, index) => (index === 24 ? 1 : at(end * index / 24)).toFixed(4));
+  return { duration: Math.round(end * 1e3), easing: `linear(${points.join(",")})`, stiffness, damping };
+}
+var SPRING_SHAPE = springEasing(400, 31.2);
+var SPRING_TAP = springEasing(900, 48);
+var SPRING_LIST = springEasing(484, 35.2);
+var SPRING_STRETCH = springEasing(320, 20);
+var SPRING_POP = springEasing(500, 22);
+var SPRING_LEAD = springEasing(784, 48.2);
+var SPRING_TRAIL = springEasing(289, 29.2);
+var SPRING_GLIDE = springEasing(1e3, 63);
+var QUICK_EDGES = { lead: springEasing(900, 51), trail: springEasing(400, 34) };
+var spring = (curve, ...properties) => properties.map((property) => `${property} ${curve.duration}ms ${curve.easing}`).join(",");
+function liveSprings(apply2) {
+  const values = /* @__PURE__ */ new Map();
+  const current = {};
+  let frame = 0;
+  let last = 0;
+  const step2 = (now) => {
+    const dt = Math.min(0.5, Math.max(1e-3, (now - last) / 1e3));
+    last = now;
+    const steps = Math.ceil(dt * 240);
+    const h109 = dt / steps;
+    let moving = false;
+    for (const [key, value] of values) {
+      for (let index = 0; index < steps; index += 1) {
+        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h109;
+        value.x += value.v * h109;
+      }
+      if (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1) {
+        value.x = value.to;
+        value.v = 0;
+      } else moving = true;
+      current[key] = value.x;
+    }
+    apply2(current);
+    frame = moving ? requestAnimationFrame(step2) : 0;
+  };
+  return {
+    target: () => {
+      if (!values.size) return null;
+      const out = {};
+      for (const [key, value] of values) out[key] = value.to;
+      return out;
+    },
+    set(targets, curves, jump) {
+      for (const [key, to] of Object.entries(targets)) {
+        const value = values.get(key);
+        const { stiffness: k, damping: c } = curves[key];
+        if (!value || jump) {
+          values.set(key, { x: to, v: 0, to, k, c });
+          current[key] = to;
+        } else Object.assign(value, { to, k, c });
+      }
+      if (jump) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        apply2(current);
+        return;
+      }
+      if (!frame) {
+        last = performance.now();
+        frame = requestAnimationFrame(step2);
+      }
+    },
+    stop: () => cancelAnimationFrame(frame)
+  };
+}
+var CHOSEN = '[aria-pressed="true"],[aria-selected="true"],[aria-current="page"]';
+function useGlide(key, { axis = "x", selector = CHOSEN, lead = SPRING_LEAD, trail = SPRING_TRAIL, box: given } = {}) {
+  const ownBox = (0, import_react2.useRef)(null);
+  const box = given ?? ownBox;
+  const thumb = (0, import_react2.useRef)(null);
+  const own3 = (0, import_react2.useRef)(null);
+  if (own3.current === null) {
+    own3.current = {
+      key: void 0,
+      node: null,
+      observer: null,
+      springs: liveSprings(({ start: start2, end }) => {
+        const knob = thumb.current;
+        if (!knob) return;
+        knob.style.transform = axis === "x" ? `translateX(${start2}px)` : `translateY(${start2}px)`;
+        knob.style[axis === "x" ? "width" : "height"] = `${Math.max(0, end - start2)}px`;
+      })
+    };
+  }
+  const place = (jump) => {
+    const container = box.current;
+    const knob = thumb.current;
+    if (!container || !knob) return;
+    const chosen = container.querySelector(selector);
+    if (!chosen) {
+      knob.dataset.hidden = "";
+      return;
+    }
+    const start2 = axis === "x" ? chosen.offsetLeft : chosen.offsetTop;
+    const end = start2 + (axis === "x" ? chosen.offsetWidth : chosen.offsetHeight);
+    const { springs } = own3.current;
+    const before = springs.target();
+    const hidden = knob.dataset.hidden !== void 0;
+    if (jump && !hidden && before?.start === start2 && before?.end === end && container.dataset.glide !== void 0) return;
+    delete knob.dataset.hidden;
+    const forward = before === null || start2 >= before.start;
+    springs.set({ start: start2, end }, forward ? { start: trail, end: lead } : { start: lead, end: trail }, jump || hidden || before === null || reducedMotion());
+    container.dataset.glide = "";
+  };
+  (0, import_react2.useLayoutEffect)(() => {
+    const state2 = own3.current;
+    const node = box.current;
+    if (node === state2.node && key === state2.key) return;
+    const fresh = node !== state2.node;
+    state2.key = key;
+    if (fresh) {
+      state2.observer?.disconnect();
+      state2.node = node;
+      state2.observer = node && typeof ResizeObserver === "function" ? new ResizeObserver(() => place(true)) : null;
+      state2.observer?.observe(node);
+    }
+    place(fresh);
+  });
+  (0, import_react2.useEffect)(() => () => {
+    own3.current.observer?.disconnect();
+    own3.current.springs.stop();
+  }, []);
+  return { box, thumb };
+}
+function Segmented({ label, value, className, children }) {
+  const glide = useGlide(value);
+  return (0, import_react2.createElement)(
+    "div",
+    { ref: glide.box, className: className ? `bt-seg ${className}` : "bt-seg", role: "group", "aria-label": label },
+    (0, import_react2.createElement)("span", { ref: glide.thumb, className: "bt-thumb", "aria-hidden": true }),
+    children
+  );
+}
+function useFlip(list, key, selector, id = (node) => node.dataset.flip) {
+  const tops = (0, import_react2.useRef)(null);
+  (0, import_react2.useLayoutEffect)(() => {
+    const container = list.current;
+    if (!container) return;
+    const next = /* @__PURE__ */ new Map();
+    const moving = tops.current !== null && !reducedMotion();
+    for (const node of container.querySelectorAll(selector)) {
+      const name = id(node);
+      const top = node.offsetTop;
+      next.set(name, top);
+      if (!moving) continue;
+      const before = tops.current.get(name);
+      if (before === void 0) {
+        node.animate([{ opacity: 0, filter: "blur(4px)" }, { opacity: 1, filter: "blur(0)" }], { duration: 180, easing: "ease-out" });
+      } else if (Math.abs(before - top) > 0.5) {
+        node.animate([{ transform: `translateY(${before - top}px)` }, { transform: "none" }], { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing });
+      }
+    }
+    tops.current = next;
+  }, [key]);
+}
+function useMorph(box, key) {
+  const last = (0, import_react2.useRef)({ key, height: null, node: null, observer: null });
+  (0, import_react2.useLayoutEffect)(() => {
+    const node = box.current;
+    const state2 = last.current;
+    if (node !== state2.node) {
+      state2.observer?.disconnect();
+      Object.assign(state2, { key, height: null, node, observer: null });
+      if (!node || typeof ResizeObserver !== "function") return;
+      state2.observer = new ResizeObserver(([entry]) => {
+        if (node.dataset.morph === void 0) state2.height = entry.borderBoxSize?.[0]?.blockSize ?? node.offsetHeight;
+      });
+      state2.observer.observe(node);
+      return;
+    }
+    if (!node || key === state2.key) return;
+    const running2 = node.getAnimations().filter((animation2) => animation2.id === "bt-morph");
+    const from = running2.length ? node.offsetHeight : state2.height;
+    for (const animation2 of running2) animation2.cancel();
+    const to = node.offsetHeight;
+    Object.assign(state2, { key, height: to });
+    if (from === null || Math.abs(from - to) < 1 || reducedMotion()) return;
+    node.dataset.morph = "";
+    const animation = node.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: SPRING_SHAPE.duration, easing: SPRING_SHAPE.easing, id: "bt-morph" });
+    animation.onfinish = () => {
+      delete node.dataset.morph;
+    };
+    animation.oncancel = () => {
+      if (!node.getAnimations().some((other) => other.id === "bt-morph" && other !== animation)) delete node.dataset.morph;
+    };
+  });
+  (0, import_react2.useEffect)(() => () => last.current.observer?.disconnect(), []);
+}
+function useLinger(value, ms) {
+  const [kept, setKept] = (0, import_react2.useState)(value);
+  (0, import_react2.useEffect)(() => {
+    if (value) {
+      setKept(value);
+      return void 0;
+    }
+    const timer = setTimeout(() => setKept(value), reducedMotion() ? 0 : ms);
+    return () => clearTimeout(timer);
+  }, [value]);
+  return [value || kept, !value && Boolean(kept)];
+}
+function stepMenuFocus(menu, event, trigger) {
+  if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
+  const items = Array.from(menu.querySelectorAll('button[role^="menuitem"]:not(:disabled)'));
+  if (items.length === 0) return false;
+  const target = document.activeElement;
+  const current = items.indexOf(target);
+  if (current === -1 && target !== menu && target !== trigger) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current + 1) % items.length : current <= 0 ? items.length - 1 : current - 1;
+  items[next]?.focus();
+  return true;
+}
+
 // src/client/diagnostics.js
 var MAX = 30;
 var REPEAT_MS = 5 * 60 * 1e3;
@@ -5537,7 +5781,7 @@ async function startViewer(boot, signal, prepare, clearNativeDrafts) {
 }
 
 // src/client/skills-screen.js
-var import_react2 = require("react");
+var import_react3 = require("react");
 var SKILLS_PANEL = "automagik-skills";
 var archiveFile = (name) => /\.(?:zip|tar\.gz|tgz)$/i.test(name);
 var archiveAccept = ".zip,.tar.gz,.tgz";
@@ -5551,30 +5795,41 @@ function canManageSkills() {
 }
 var EMPTY = { skills: [], active: {} };
 function useSkillLibrary(actions) {
-  const [library, setLibrary] = (0, import_react2.useState)(EMPTY);
-  const [error, setError] = (0, import_react2.useState)("");
+  const [library, setLibrary] = (0, import_react3.useState)(EMPTY);
+  const [error, setError] = (0, import_react3.useState)("");
+  const sequence = (0, import_react3.useRef)(0);
   const refresh = async (signal) => {
+    const request = ++sequence.current;
     try {
       const result = await actions.skillLibrary(signal);
-      if (!signal?.aborted && Array.isArray(result?.skills) && result.active) setLibrary(result);
+      if (!signal?.aborted && request === sequence.current && Array.isArray(result?.skills) && result.active) setLibrary(result);
     } catch (failure) {
-      if (!signal?.aborted) setError(hostText(failure.message));
+      if (!signal?.aborted && request === sequence.current) setError(hostText(failure.message));
     }
   };
-  (0, import_react2.useEffect)(() => {
+  const drop = (name) => {
+    sequence.current++;
+    const withoutSkill = (skills) => skills.filter((skill) => skill.name !== name);
+    setLibrary((current) => ({
+      ...current,
+      skills: withoutSkill(current.skills),
+      active: Object.fromEntries(Object.entries(current.active).map(([id, skills]) => [id, withoutSkill(skills)]))
+    }));
+  };
+  (0, import_react3.useEffect)(() => {
     if (typeof actions?.skillLibrary !== "function") return;
     const controller = new window.AbortController();
     void refresh(controller.signal);
     return () => controller.abort();
   }, [actions]);
-  return { library, error, setError, refresh };
+  return { library, error, setError, refresh, drop };
 }
 function Field({ label, value, onChange, disabled, maxLength, multiline }) {
-  return (0, import_react2.createElement)(
+  return (0, import_react3.createElement)(
     "label",
     { className: "bt-set-row bt-bs-row bt-bs-stack" },
-    (0, import_react2.createElement)("span", { className: "bt-set-copy" }, (0, import_react2.createElement)("span", { className: "bt-bs-label" }, label)),
-    (0, import_react2.createElement)(multiline ? "textarea" : "input", {
+    (0, import_react3.createElement)("span", { className: "bt-set-copy" }, (0, import_react3.createElement)("span", { className: "bt-bs-label" }, label)),
+    (0, import_react3.createElement)(multiline ? "textarea" : "input", {
       className: multiline ? "bt-input bt-input-area" : "bt-input",
       value,
       disabled,
@@ -5609,19 +5864,19 @@ var fallbackReviewLabel = (review) => review?.status === "done" && review.via ==
 function SkillReport({ report, title }) {
   if (!report) return null;
   const label = fallbackReviewLabel(report.review);
-  return (0, import_react2.createElement)(
+  return (0, import_react3.createElement)(
     "div",
     { className: "bt-set-row bt-bs-stack", role: "status" },
-    report.refused ? (0, import_react2.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, hostText(report.message)) : title ?? (report.needsConfirm ? t("Review the warnings, then save again to confirm.") : label && !report.findings?.length ? null : t("Warnings")),
-    label ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, label) : null,
-    report.truncated ? (0, import_react2.createElement)(
+    report.refused ? (0, import_react3.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, hostText(report.message)) : title ?? (report.needsConfirm ? t("Review the warnings, then save again to confirm.") : label && !report.findings?.length ? null : t("Warnings")),
+    label ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, label) : null,
+    report.truncated ? (0, import_react3.createElement)(
       "p",
       { className: "bt-set-hint" },
       t("Only retained findings are shown. This review cannot be confirmed.")
     ) : null,
-    report.findings?.length ? (0, import_react2.createElement)("ul", null, report.findings.map(({ rule, line, reason, path: path2, file, severity, injection, detail }, index) => {
+    report.findings?.length ? (0, import_react3.createElement)("ul", null, report.findings.map(({ rule, line, reason, path: path2, file, severity, injection, detail }, index) => {
       const source = path2 ?? file;
-      return (0, import_react2.createElement)(
+      return (0, import_react3.createElement)(
         "li",
         { key: `${rule ?? file}:${index}` },
         [
@@ -5639,48 +5894,48 @@ function TreeDetails({ view }) {
   const { tree = [], scripts = [], references = [], skipped } = view;
   const interpreters = new Map(scripts.map((script) => [script.path, script.interpreter]));
   const referencePaths = new Set(references);
-  return (0, import_react2.createElement)(
+  return (0, import_react3.createElement)(
     "div",
     { className: "bt-set-row bt-bs-stack" },
-    tree.length ? (0, import_react2.createElement)("ul", null, tree.map(({ path: path2, size }) => {
+    tree.length ? (0, import_react3.createElement)("ul", null, tree.map(({ path: path2, size }) => {
       const interpreter = interpreters.get(path2);
-      return (0, import_react2.createElement)(
+      return (0, import_react3.createElement)(
         "li",
         { key: path2 },
-        (0, import_react2.createElement)("code", null, path2),
+        (0, import_react3.createElement)("code", null, path2),
         " · ",
         t("{size} bytes", { size }),
         interpreter ? ` · ${interpreter}` : null,
         referencePaths.has(path2) ? ` · ${t("Reference file")}` : null
       );
     })) : null,
-    skipped ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, t("Skipped files: {count}", { count: skipped })) : null,
-    tree.length > 1 ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, treeNote()) : null
+    skipped ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, t("Skipped files: {count}", { count: skipped })) : null,
+    tree.length > 1 ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, treeNote()) : null
   );
 }
 function TreeDiff({ diff }) {
   if (!diff) return null;
-  const fileGroup = (title, rows2, before, after) => rows2.length ? (0, import_react2.createElement)(
+  const fileGroup = (title, rows2, before, after) => rows2.length ? (0, import_react3.createElement)(
     "details",
     null,
-    (0, import_react2.createElement)("summary", null, `${title} · ${rows2.length}`),
+    (0, import_react3.createElement)("summary", null, `${title} · ${rows2.length}`),
     rows2.map((row2) => {
       const left = before(row2);
       const right = after(row2);
-      return (0, import_react2.createElement)(
+      return (0, import_react3.createElement)(
         "div",
         { key: row2.path },
-        (0, import_react2.createElement)("code", null, row2.path),
-        left === void 0 || right === void 0 ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, t("Too large to show line by line.")) : (0, import_react2.createElement)("pre", null, lineDiff(left, right).map(({ kind, line }) => `${kind === "added" ? "+" : kind === "removed" ? "-" : " "} ${line}`).join("\n"))
+        (0, import_react3.createElement)("code", null, row2.path),
+        left === void 0 || right === void 0 ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, t("Too large to show line by line.")) : (0, import_react3.createElement)("pre", null, lineDiff(left, right).map(({ kind, line }) => `${kind === "added" ? "+" : kind === "removed" ? "-" : " "} ${line}`).join("\n"))
       );
     })
   ) : null;
-  return (0, import_react2.createElement)(
+  return (0, import_react3.createElement)(
     "div",
     { className: "bt-set-row bt-bs-stack" },
-    diff.findings.new.length ? (0, import_react2.createElement)(SkillReport, { title: t("New findings"), report: { findings: diff.findings.new } }) : null,
-    diff.findings.gone.length ? (0, import_react2.createElement)(SkillReport, { title: t("Gone findings"), report: { findings: diff.findings.gone } }) : null,
-    diff.held ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, t("The saved version could not be verified; this replaces it.")) : null,
+    diff.findings.new.length ? (0, import_react3.createElement)(SkillReport, { title: t("New findings"), report: { findings: diff.findings.new } }) : null,
+    diff.findings.gone.length ? (0, import_react3.createElement)(SkillReport, { title: t("Gone findings"), report: { findings: diff.findings.gone } }) : null,
+    diff.held ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, t("The saved version could not be verified; this replaces it.")) : null,
     diff.files ? [
       fileGroup(t("Added files"), diff.files.added, () => "", (row2) => row2.text),
       fileGroup(t("Removed files"), diff.files.removed, (row2) => row2.text, () => ""),
@@ -5689,20 +5944,20 @@ function TreeDiff({ diff }) {
   );
 }
 function useTreePreview({ item, preview, actions, saved }) {
-  const [view, setView] = (0, import_react2.useState)(preview ?? null);
-  const [busy, setBusy] = (0, import_react2.useState)(false);
-  const [error, setError] = (0, import_react2.useState)("");
-  const [typing, setTyping] = (0, import_react2.useState)(false);
-  const [path2, setPath] = (0, import_react2.useState)("");
-  const run3 = async (task) => {
+  const [view, setView] = (0, import_react3.useState)(preview ?? null);
+  const [pending, setPending] = (0, import_react3.useState)(null);
+  const [error, setError] = (0, import_react3.useState)("");
+  const [typing, setTyping] = (0, import_react3.useState)(false);
+  const [path2, setPath] = (0, import_react3.useState)("");
+  const run3 = async (task, stage = "preview") => {
     setError("");
-    setBusy(true);
+    setPending(stage);
     try {
       await task();
     } catch (failure) {
       setError(hostText(failure.message));
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   };
   const request = async (input) => {
@@ -5716,7 +5971,8 @@ function useTreePreview({ item, preview, actions, saved }) {
   };
   return {
     view,
-    busy,
+    busy: pending !== null,
+    saving: pending === "save",
     error,
     typing,
     path: path2,
@@ -5738,7 +5994,7 @@ function useTreePreview({ item, preview, actions, saved }) {
       if (result.expired) setError(expiredResult(result.kind));
       else if (result.refused || result.needsConfirm) setView(result);
       else await saved();
-    }),
+    }, "save"),
     save: () => run3(async () => {
       const result = await actions.saveSkill({
         token: view.token,
@@ -5751,15 +6007,15 @@ function useTreePreview({ item, preview, actions, saved }) {
       }
       if (result.refused || result.needsConfirm) setView({ ...view, ...result, ...result.refused ? { token: void 0 } : {} });
       else await saved();
-    })
+    }, "save")
   };
 }
 function FolderPath({ tree, disabled }) {
-  return tree.typing ? (0, import_react2.createElement)(
+  return tree.typing ? (0, import_react3.createElement)(
     "div",
     { className: "bt-set-row" },
-    (0, import_react2.createElement)(Field, { label: t("Full path of a folder"), value: tree.path, disabled, onChange: tree.setPath }),
-    (0, import_react2.createElement)("button", {
+    (0, import_react3.createElement)(Field, { label: t("Full path of a folder"), value: tree.path, disabled, onChange: tree.setPath }),
+    (0, import_react3.createElement)("button", {
       type: "button",
       className: "bt-soft bt-soft-sm",
       disabled: disabled || !tree.path,
@@ -5769,26 +6025,25 @@ function FolderPath({ tree, disabled }) {
 }
 function TreePreview({ tree, onClose, readOnly }) {
   const { view, busy, error } = tree;
-  return (0, import_react2.createElement)(
+  return (0, import_react3.createElement)(
     "div",
     { className: "bt-set-card bt-task-form" },
-    (0, import_react2.createElement)(
+    (0, import_react3.createElement)(
       "div",
       { className: "bt-set-row bt-bs-stack" },
-      (0, import_react2.createElement)("strong", null, view.name),
-      (0, import_react2.createElement)("span", { className: "bt-set-hint" }, view.description)
+      (0, import_react3.createElement)("strong", null, view.name)
     ),
-    view.source?.kind === "link" ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, sourceLine(view.source)) : null,
-    view.keyNames?.length ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, t("Declared key names"), " · ", view.keyNames.join(", ")) : null,
-    (0, import_react2.createElement)(TreeDetails, { view }),
-    (0, import_react2.createElement)(TreeDiff, { diff: view.diff }),
-    view.refused || view.findings?.length || fallbackReviewLabel(view.review) ? (0, import_react2.createElement)(SkillReport, { report: view }) : null,
-    error ? (0, import_react2.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, error) : null,
-    (0, import_react2.createElement)(
+    view.source?.kind === "link" ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, sourceLine(view.source)) : null,
+    view.keyNames?.length ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, t("Declared key names"), " · ", view.keyNames.join(", ")) : null,
+    (0, import_react3.createElement)(TreeDetails, { view }),
+    (0, import_react3.createElement)(TreeDiff, { diff: view.diff }),
+    view.refused || view.findings?.length || fallbackReviewLabel(view.review) ? (0, import_react3.createElement)(SkillReport, { report: view }) : null,
+    error ? (0, import_react3.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, error) : null,
+    (0, import_react3.createElement)(
       "div",
       { className: "bt-set-row bt-task-foot" },
-      (0, import_react2.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onClose }, t("Cancel")),
-      view.token && !view.refused ? (0, import_react2.createElement)("button", {
+      (0, import_react3.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: tree.saving, onClick: onClose }, t("Cancel")),
+      view.token && !view.refused ? (0, import_react3.createElement)("button", {
         type: "button",
         className: "bt-send bt-soft-sm",
         disabled: readOnly || busy,
@@ -5806,20 +6061,20 @@ function sourceLine({ host, ref, revision }) {
 function LinkDetails({ item, report, actions, onClose, saved, readOnly }) {
   const tree = useTreePreview({ item, actions, saved });
   const current = tree.view ?? report;
-  return (0, import_react2.createElement)(
+  return (0, import_react3.createElement)(
     "div",
     { className: "bt-set-card bt-task-form" },
-    (0, import_react2.createElement)("strong", null, item.name),
-    (0, import_react2.createElement)("p", { className: "bt-set-hint" }, sourceLine(item.source)),
-    item.held ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, hostText(item.held)) : null,
-    !item.held && item.content ? (0, import_react2.createElement)("pre", { className: "bt-set-hint" }, item.content) : null,
-    current ? (0, import_react2.createElement)(SkillReport, { report: current }) : null,
-    tree.error ? (0, import_react2.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, tree.error) : null,
-    (0, import_react2.createElement)(
+    (0, import_react3.createElement)("strong", null, item.name),
+    (0, import_react3.createElement)("p", { className: "bt-set-hint" }, sourceLine(item.source)),
+    item.held ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, hostText(item.held)) : null,
+    !item.held && item.content ? (0, import_react3.createElement)("pre", { className: "bt-set-hint" }, item.content) : null,
+    current ? (0, import_react3.createElement)(SkillReport, { report: current }) : null,
+    tree.error ? (0, import_react3.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, tree.error) : null,
+    (0, import_react3.createElement)(
       "div",
       { className: "bt-set-row bt-task-foot" },
-      (0, import_react2.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onClose }, t("Cancel")),
-      current?.needsConfirm && item.reviewHash ? (0, import_react2.createElement)("button", {
+      (0, import_react3.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: tree.saving, onClick: onClose }, t("Cancel")),
+      current?.needsConfirm && item.reviewHash ? (0, import_react3.createElement)("button", {
         type: "button",
         className: "bt-send bt-soft-sm",
         disabled: readOnly || tree.busy,
@@ -5829,9 +6084,9 @@ function LinkDetails({ item, report, actions, onClose, saved, readOnly }) {
   );
 }
 function LinkUpdate({ report, actions, onClose, saved, readOnly }) {
-  const [view, setView] = (0, import_react2.useState)(report);
-  const [busy, setBusy] = (0, import_react2.useState)(false);
-  const [error, setError] = (0, import_react2.useState)("");
+  const [view, setView] = (0, import_react3.useState)(report);
+  const [busy, setBusy] = (0, import_react3.useState)(false);
+  const [error, setError] = (0, import_react3.useState)("");
   const apply2 = async () => {
     setBusy(true);
     setError("");
@@ -5853,12 +6108,12 @@ function LinkUpdate({ report, actions, onClose, saved, readOnly }) {
       setBusy(false);
     }
   };
-  const use = (label, rows2, show2) => rows2?.length ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, t(label), " · ", rows2.map(show2).join(", ")) : null;
-  return (0, import_react2.createElement)(
+  const use = (label, rows2, show2) => rows2?.length ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, t(label), " · ", rows2.map(show2).join(", ")) : null;
+  return (0, import_react3.createElement)(
     "div",
     { className: "bt-set-card bt-task-form" },
-    (0, import_react2.createElement)("strong", null, view.name),
-    view.previousSource && view.source ? (0, import_react2.createElement)(
+    (0, import_react3.createElement)("strong", null, view.name),
+    view.previousSource && view.source ? (0, import_react3.createElement)(
       "p",
       { className: "bt-set-hint" },
       sourceLine(view.previousSource),
@@ -5871,24 +6126,24 @@ function LinkUpdate({ report, actions, onClose, saved, readOnly }) {
     use("Removed scripts", view.scriptChanges?.gone, (entry) => entry.path),
     use("New key names", view.keyNames?.new, (key) => key),
     use("Removed key names", view.keyNames?.gone, (key) => key),
-    view.usedBy?.length ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, t("Used by: {bots}", { bots: view.usedBy.map((bot) => bot.name).join(", ") })) : null,
-    view.diff?.held ? (0, import_react2.createElement)(
+    view.usedBy?.length ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, t("Used by: {bots}", { bots: view.usedBy.map((bot) => bot.name).join(", ") })) : null,
+    view.diff?.held ? (0, import_react3.createElement)(
       "p",
       { className: "bt-set-hint" },
       t("The saved version could not be verified; Apply replaces it with the checked new content.")
     ) : null,
-    view.diff?.held ? (0, import_react2.createElement)(TreeDetails, { view }) : null,
-    (0, import_react2.createElement)(TreeDiff, { diff: view.diff?.held ? { ...view.diff, held: false } : view.diff }),
-    view.refused || view.findings?.length || fallbackReviewLabel(view.review) ? (0, import_react2.createElement)(SkillReport, {
+    view.diff?.held ? (0, import_react3.createElement)(TreeDetails, { view }) : null,
+    (0, import_react3.createElement)(TreeDiff, { diff: view.diff?.held ? { ...view.diff, held: false } : view.diff }),
+    view.refused || view.findings?.length || fallbackReviewLabel(view.review) ? (0, import_react3.createElement)(SkillReport, {
       report: view,
       title: view.needsConfirm ? t("Review the warnings, then apply again to confirm.") : void 0
     }) : null,
-    error ? (0, import_react2.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, error) : null,
-    (0, import_react2.createElement)(
+    error ? (0, import_react3.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, error) : null,
+    (0, import_react3.createElement)(
       "div",
       { className: "bt-set-row bt-task-foot" },
-      (0, import_react2.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")),
-      view.token && !view.refused ? (0, import_react2.createElement)("button", {
+      (0, import_react3.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")),
+      view.token && !view.refused ? (0, import_react3.createElement)("button", {
         type: "button",
         className: "bt-send bt-soft-sm",
         disabled: readOnly || busy,
@@ -5899,51 +6154,51 @@ function LinkUpdate({ report, actions, onClose, saved, readOnly }) {
 }
 function TreeForm({ item, report, preview, actions, onClose, saved, readOnly }) {
   const tree = useTreePreview({ item, preview, actions, saved });
-  const input = (0, import_react2.useRef)(null);
-  if (tree.view?.preview) return (0, import_react2.createElement)(TreePreview, { tree, onClose, readOnly });
+  const input = (0, import_react3.useRef)(null);
+  if (tree.view?.preview) return (0, import_react3.createElement)(TreePreview, { tree, onClose, readOnly });
   const disabled = readOnly || tree.busy;
   const current = tree.view ?? report;
-  return (0, import_react2.createElement)(
+  return (0, import_react3.createElement)(
     "div",
     { className: "bt-set-card bt-task-form" },
-    (0, import_react2.createElement)(
+    (0, import_react3.createElement)(
       "div",
       { className: "bt-set-row bt-bs-stack" },
-      (0, import_react2.createElement)("strong", null, item.name),
-      (0, import_react2.createElement)("span", { className: "bt-set-hint" }, item.description),
-      item.held ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, hostText(item.held)) : null
+      (0, import_react3.createElement)("strong", null, item.name),
+      (0, import_react3.createElement)("span", { className: "bt-set-hint" }, item.description),
+      item.held ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, hostText(item.held)) : null
     ),
-    (0, import_react2.createElement)(TreeDetails, { view: item }),
-    current ? (0, import_react2.createElement)(SkillReport, { report: current }) : null,
-    (0, import_react2.createElement)(
+    (0, import_react3.createElement)(TreeDetails, { view: item }),
+    current ? (0, import_react3.createElement)(SkillReport, { report: current }) : null,
+    (0, import_react3.createElement)(
       "div",
       { className: "bt-set-row" },
-      (0, import_react2.createElement)("button", {
+      (0, import_react3.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled,
         onClick: () => input.current?.click()
       }, t("Replace from file")),
-      viewerRole() === "owner" ? (0, import_react2.createElement)("button", {
+      viewerRole() === "owner" ? (0, import_react3.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled,
         onClick: tree.fromFolder
       }, t("Replace from folder")) : null,
-      (0, import_react2.createElement)("input", { ref: input, type: "file", accept: archiveAccept, hidden: true, disabled, onChange: (event) => {
+      (0, import_react3.createElement)("input", { ref: input, type: "file", accept: archiveAccept, hidden: true, disabled, onChange: (event) => {
         const file = event.target.files?.[0];
         event.target.value = "";
         if (file) return tree.fromFile(file);
       } })
     ),
-    (0, import_react2.createElement)(FolderPath, { tree, disabled }),
-    tree.busy ? (0, import_react2.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Checking the skill…")) : null,
-    tree.error ? (0, import_react2.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, tree.error) : null,
-    (0, import_react2.createElement)(
+    (0, import_react3.createElement)(FolderPath, { tree, disabled }),
+    tree.busy ? (0, import_react3.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Checking the skill…")) : null,
+    tree.error ? (0, import_react3.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, tree.error) : null,
+    (0, import_react3.createElement)(
       "div",
       { className: "bt-set-row bt-task-foot" },
-      (0, import_react2.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onClose }, t("Cancel")),
-      current?.needsConfirm && item.reviewHash ? (0, import_react2.createElement)("button", {
+      (0, import_react3.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: tree.saving, onClick: onClose }, t("Cancel")),
+      current?.needsConfirm && item.reviewHash ? (0, import_react3.createElement)("button", {
         type: "button",
         className: "bt-send bt-soft-sm",
         disabled,
@@ -5953,21 +6208,20 @@ function TreeForm({ item, report, preview, actions, onClose, saved, readOnly }) 
   );
 }
 function SkillForm({ item, initial, actions, onClose, saved, readOnly, report }) {
-  const [draft, setDraft] = (0, import_react2.useState)(() => ({
+  const [draft, setDraft] = (0, import_react3.useState)(() => ({
     name: item?.name ?? "",
-    description: item?.description ?? "",
     content: item?.content ?? "",
     source: item?.source?.kind ?? "text",
     fileName: item?.source?.fileName,
     reviewHash: item?.reviewHash,
     ...initial
   }));
-  const [busy, setBusy] = (0, import_react2.useState)(false);
-  const [checking, setChecking] = (0, import_react2.useState)(false);
-  const [warning, setWarning] = (0, import_react2.useState)(() => report ?? (item?.held && item.check?.verdict === "warn" ? item.check : null));
-  const [error, setError] = (0, import_react2.useState)("");
-  const [link, setLink] = (0, import_react2.useState)("");
-  const fileInput = (0, import_react2.useRef)(null);
+  const [busy, setBusy] = (0, import_react3.useState)(false);
+  const [checking, setChecking] = (0, import_react3.useState)(false);
+  const [warning, setWarning] = (0, import_react3.useState)(() => report ?? (item?.held && item.check?.verdict === "warn" ? item.check : null));
+  const [error, setError] = (0, import_react3.useState)("");
+  const [link, setLink] = (0, import_react3.useState)("");
+  const fileInput = (0, import_react3.useRef)(null);
   const tree = useTreePreview({ actions, saved });
   const set2 = (key, value) => {
     setDraft((current) => ({ ...current, [key]: value, reviewHash: void 0 }));
@@ -6015,108 +6269,99 @@ function SkillForm({ item, initial, actions, onClose, saved, readOnly, report })
       setChecking(false);
     }
   };
-  if (tree.view) return (0, import_react2.createElement)(TreePreview, { tree, onClose, readOnly });
+  if (tree.view) return (0, import_react3.createElement)(TreePreview, { tree, onClose, readOnly });
   const linking = !item && draft.source === "link";
   const submitLink = (event) => {
     event?.preventDefault();
     if (!disabled && link.trim()) return tree.fromLink(link.trim());
   };
-  return (0, import_react2.createElement)(
+  return (0, import_react3.createElement)(
     "form",
     { className: "bt-set-card bt-task-form", onSubmit: linking ? submitLink : submit },
-    linking ? null : (0, import_react2.createElement)(Field, {
+    linking ? null : (0, import_react3.createElement)(Field, {
       label: t("Name"),
       value: draft.name,
       disabled: disabled || !!item,
       maxLength: 32,
       onChange: (value) => set2("name", value)
     }),
-    linking ? null : (0, import_react2.createElement)(Field, {
-      label: t("One-line description"),
-      value: draft.description,
-      disabled,
-      maxLength: 200,
-      onChange: (value) => set2("description", value)
-    }),
-    (0, import_react2.createElement)(
+    (0, import_react3.createElement)(
       "div",
-      { className: "bt-set-row" },
-      (0, import_react2.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled,
-        "aria-pressed": draft.source === "text",
-        onClick: () => {
+      { className: "bt-set-row bt-skill-source" },
+      (0, import_react3.createElement)(
+        Segmented,
+        { value: linking ? "link" : draft.source },
+        (0, import_react3.createElement)("button", { type: "button", disabled, "aria-pressed": draft.source === "text", onClick: () => {
           setDraft((current) => ({ ...current, source: "text", fileName: void 0, fileBytes: void 0, reviewHash: void 0 }));
           setWarning(null);
-        }
-      }, t("From text")),
-      (0, import_react2.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled,
-        "aria-pressed": draft.source === "file",
-        onClick: () => fileInput.current?.click()
-      }, t("From file")),
-      !item && viewerRole() === "owner" ? (0, import_react2.createElement)("button", {
+        } }, t("From text")),
+        (0, import_react3.createElement)("button", {
+          type: "button",
+          disabled,
+          "aria-pressed": draft.source === "file",
+          onClick: () => fileInput.current?.click()
+        }, t("From file")),
+        !item ? (0, import_react3.createElement)("button", {
+          type: "button",
+          disabled,
+          "aria-pressed": linking,
+          onClick: () => set2("source", "link")
+        }, t("From link")) : null
+      ),
+      !item && viewerRole() === "owner" ? (0, import_react3.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled,
         onClick: tree.fromFolder
       }, t("From folder")) : null,
-      !item ? (0, import_react2.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled,
-        "aria-pressed": linking,
-        onClick: () => set2("source", "link")
-      }, t("From link")) : null,
-      (0, import_react2.createElement)("input", { ref: fileInput, type: "file", accept: `.md,.markdown,.txt${item ? "" : "," + archiveAccept}`, hidden: true, disabled, onChange: choose }),
-      draft.source === "file" ? (0, import_react2.createElement)("span", { className: "bt-set-hint" }, draft.fileName) : null
+      (0, import_react3.createElement)("input", { ref: fileInput, type: "file", accept: `.md,.markdown,.txt${item ? "" : "," + archiveAccept}`, hidden: true, disabled, onChange: choose }),
+      draft.source === "file" ? (0, import_react3.createElement)("span", { className: "bt-set-hint" }, draft.fileName) : null
     ),
-    (0, import_react2.createElement)(FolderPath, { tree, disabled }),
-    linking ? (0, import_react2.createElement)(Field, { label: t("Link"), value: link, disabled, maxLength: 2048, onChange: setLink }) : null,
-    !linking && draft.fileBytes === void 0 ? (0, import_react2.createElement)(Field, {
+    (0, import_react3.createElement)(FolderPath, { tree, disabled }),
+    linking ? (0, import_react3.createElement)(Field, { label: t("Link"), value: link, disabled, maxLength: 2048, onChange: setLink }) : null,
+    !linking && draft.fileBytes === void 0 ? (0, import_react3.createElement)(Field, {
       label: t("Skill instructions"),
       value: draft.content,
       disabled,
       multiline: true,
       onChange: (value) => set2("content", value)
     }) : null,
-    checking || tree.busy ? (0, import_react2.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Checking the skill…")) : null,
+    checking || tree.busy ? (0, import_react3.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Checking the skill…")) : null,
     SkillReport({ report: warning }),
-    error || tree.error ? (0, import_react2.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, tree.error || error) : null,
-    (0, import_react2.createElement)(
+    error || tree.error ? (0, import_react3.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, tree.error || error) : null,
+    (0, import_react3.createElement)(
       "div",
       { className: "bt-set-row bt-task-foot" },
-      (0, import_react2.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onClose }, t("Cancel")),
-      linking ? (0, import_react2.createElement)("button", {
+      (0, import_react3.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: checking, onClick: onClose }, t("Cancel")),
+      linking ? (0, import_react3.createElement)("button", {
         type: "button",
         className: "bt-send bt-soft-sm",
         disabled: disabled || !link.trim(),
         onClick: submitLink
-      }, t("Preview")) : (0, import_react2.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled }, item ? t("Save changes") : t("Save"))
+      }, t("Preview")) : (0, import_react3.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled }, item ? t("Save changes") : t("Save"))
     )
   );
 }
 function SkillsScreen({ actions, rosterSource, onBack }) {
-  const roster = (0, import_react2.useSyncExternalStore)(rosterSource.subscribe, rosterSource.getSnapshot);
-  return canManageSkills() ? (0, import_react2.createElement)(OwnerSkillsScreen, { actions, readOnly: !!roster.readOnly, onBack }) : null;
+  const roster = (0, import_react3.useSyncExternalStore)(rosterSource.subscribe, rosterSource.getSnapshot);
+  return canManageSkills() ? (0, import_react3.createElement)(OwnerSkillsScreen, { actions, readOnly: !!roster.readOnly, onBack }) : null;
 }
 function OwnerSkillsScreen({ actions, readOnly, onBack }) {
-  const { library, error, setError, refresh } = useSkillLibrary(actions);
-  const [form, setForm] = (0, import_react2.useState)(null);
-  const [confirmDelete, setConfirmDelete] = (0, import_react2.useState)(null);
-  const [busy, setBusy] = (0, import_react2.useState)(false);
-  const [rowReview, setRowReview] = (0, import_react2.useState)(null);
-  const [checkedLinks, setCheckedLinks] = (0, import_react2.useState)({});
-  const checkingLink = (0, import_react2.useRef)(null);
-  const [recovered, setRecovered] = (0, import_react2.useState)([]);
-  const [recovering, setRecovering] = (0, import_react2.useState)(() => Boolean(actions.resumeSkillSaves));
+  const { library, error, setError, refresh, drop } = useSkillLibrary(actions);
+  const [form, setForm] = (0, import_react3.useState)(null);
+  const formId = (0, import_react3.useRef)(0);
+  const openForm = (value) => setForm({ ...value, id: ++formId.current });
+  const [confirmDelete, setConfirmDelete] = (0, import_react3.useState)(null);
+  const [busy, setBusy] = (0, import_react3.useState)(false);
+  const [rowReview, setRowReview] = (0, import_react3.useState)(null);
+  const [checkedLinks, setCheckedLinks] = (0, import_react3.useState)({});
+  const checkingLink = (0, import_react3.useRef)(null);
+  const [recovered, setRecovered] = (0, import_react3.useState)([]);
+  const [recovering, setRecovering] = (0, import_react3.useState)(() => Boolean(actions.resumeSkillSaves));
   const stopCheck = () => checkingLink.current?.abort();
-  (0, import_react2.useEffect)(() => stopCheck, [actions]);
+  (0, import_react3.useEffect)(() => stopCheck, [actions]);
   const rememberCheck = (name, report) => setCheckedLinks((current) => ({ ...current, [name]: report.checkedAt }));
-  (0, import_react2.useEffect)(() => {
+  (0, import_react3.useEffect)(() => {
     if (!actions.resumeSkillSaves) return;
     const controller = new window.AbortController();
     const { signal } = controller;
@@ -6182,7 +6427,7 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
       }
       const result = await actions.saveSkill({ name: skill.name, edit: true, reviewHash: item.reviewHash });
       if (result.expired) setError(expiredResult(result.kind));
-      else if (result.needsConfirm) setForm({ item, report: result });
+      else if (result.needsConfirm) openForm({ item, report: result });
       else if (result.refused) {
         setRowReview({ name: skill.name, report: result });
         await refresh();
@@ -6201,7 +6446,7 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
       if (signal.aborted) return;
       if (result.expired) setError(expiredResult(result.kind ?? "check"));
       else if (result.upToDate) rememberCheck(skill.name, result);
-      else setForm({ update: result });
+      else openForm({ update: result });
       await refresh(signal);
     } catch (failure) {
       if (!signal.aborted) throw failure;
@@ -6212,57 +6457,63 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
   const disabled = readOnly || busy || recovering;
   const activeForm = form ?? recovered.find((entry) => entry.initial || entry.preview || entry.update);
   const activeType = activeForm?.update ? LinkUpdate : activeForm?.item?.source?.kind === "link" ? LinkDetails : activeForm?.preview || treeSkill(activeForm?.item) ? TreeForm : SkillForm;
-  const closeForm = () => {
-    stopCheck();
-    if (form) setForm(null);
+  const dismissForm = () => {
+    if (form) setForm((current) => current === activeForm ? null : current);
     else setRecovered((current) => current.filter((entry) => entry !== activeForm));
   };
-  return (0, import_react2.createElement)(
+  return (0, import_react3.createElement)(
     "main",
-    { className: "bt-drawer-body" },
-    (0, import_react2.createElement)(
+    { className: "bt-drawer-body bt-skills" },
+    (0, import_react3.createElement)(
       "header",
-      { className: "bt-set-row" },
-      (0, import_react2.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", "aria-label": t("Back"), onClick: () => {
-        stopCheck();
-        onBack();
-      } }, (0, import_react2.createElement)(ChevronLeftIcon)),
-      (0, import_react2.createElement)("h1", { className: "bt-section-title" }, t("Skills")),
-      (0, import_react2.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: () => setForm({}) }, t("New skill"))
+      { className: "bt-app-section-head" },
+      (0, import_react3.createElement)(
+        "div",
+        { className: "bt-app-sub-head" },
+        (0, import_react3.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: () => {
+          stopCheck();
+          onBack();
+        } }, (0, import_react3.createElement)(ChevronLeftIcon)),
+        (0, import_react3.createElement)("h1", null, t("Skills"))
+      ),
+      (0, import_react3.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: () => openForm({}) }, t("New skill"))
     ),
-    error ? (0, import_react2.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, error) : null,
-    recovered.filter((entry) => entry.report && !entry.initial).map(({ report }, index) => (0, import_react2.createElement)(SkillReport, { key: index, report })),
-    activeForm ? (0, import_react2.createElement)(
+    error ? (0, import_react3.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, error) : null,
+    recovered.filter((entry) => entry.report && !entry.initial).map(({ report }, index) => (0, import_react3.createElement)("div", { key: index, className: "bt-set-card" }, (0, import_react3.createElement)(SkillReport, { report }))),
+    activeForm ? (0, import_react3.createElement)(
       activeType,
       {
-        key: activeForm.update?.token ?? activeForm.update?.hash ?? activeForm.preview?.token ?? (activeForm.initial ? activeForm.report.needsConfirm : activeForm.item?.name ?? ""),
+        key: form ? `form-${form.id}` : activeForm.update?.token ?? activeForm.update?.hash ?? activeForm.preview?.token ?? (activeForm.initial ? activeForm.report.needsConfirm : activeForm.item?.name ?? ""),
         item: activeForm.item,
         initial: activeForm.initial,
         report: activeForm.update ?? activeForm.report,
         preview: activeForm.preview,
         actions,
         readOnly,
-        onClose: closeForm,
+        onClose: () => {
+          stopCheck();
+          dismissForm();
+        },
         saved: async () => {
-          closeForm();
+          dismissForm();
           await refresh();
         }
       }
     ) : null,
-    library.skills.length ? (0, import_react2.createElement)("div", { className: "bt-set-card" }, library.skills.map((skill) => {
+    (0, import_react3.createElement)("div", { className: "bt-set-card" }, library.skills.length ? library.skills.map((skill) => {
       const result = skill.held ? hostText(skill.held) : skill.check?.verdict === "warn" ? t("Warnings") : t("Verified");
       const checked = skill.check?.ranAt ? t("Checked {time}", { time: new Date(skill.check.ranAt).toLocaleString() }) : null;
       const linked = skill.source?.kind === "link";
       const checkedAt = Object.hasOwn(checkedLinks, skill.name) ? checkedLinks[skill.name] : void 0;
-      return (0, import_react2.createElement)(
+      return (0, import_react3.createElement)(
         "div",
-        { key: skill.name, className: "bt-connector bt-connector-head" },
-        (0, import_react2.createElement)(
+        { key: skill.name, className: "bt-connector bt-skill-row" },
+        (0, import_react3.createElement)(
           "div",
           { className: "bt-connector-text" },
-          (0, import_react2.createElement)("span", { className: "bt-connector-name" }, skill.name),
-          (0, import_react2.createElement)("span", { className: "bt-connector-status" }, [
-            skill.description,
+          (0, import_react3.createElement)("span", { className: "bt-connector-name" }, skill.name),
+          skill.description ? (0, import_react3.createElement)("span", { className: "bt-connector-status" }, skill.description) : null,
+          (0, import_react3.createElement)("span", { className: "bt-set-hint" }, [
             t({
               folder: "From folder",
               archive: "From archive",
@@ -6276,54 +6527,55 @@ function OwnerSkillsScreen({ actions, readOnly, onBack }) {
             skill.review?.status === "done" ? fallbackReviewLabel(skill.review) ?? t("Reviewed by a model") : null,
             checked
           ].filter(Boolean).join(" · ")),
-          linked ? (0, import_react2.createElement)(
+          linked ? (0, import_react3.createElement)(
             "p",
             { className: "bt-set-hint" },
             sourceLine(skill.source),
             " · ",
             t("Fetched {time}", { time: new Date(skill.source.fetchedAt).toLocaleString() })
           ) : null,
-          checkedAt !== void 0 ? (0, import_react2.createElement)(
+          checkedAt !== void 0 ? (0, import_react3.createElement)(
             "p",
             { className: "bt-set-hint", role: "status" },
             t("Up to date · checked {time}", { time: new Date(checkedAt).toLocaleString() })
           ) : null,
-          skill.tree?.length > 1 ? (0, import_react2.createElement)("p", { className: "bt-set-hint" }, treeNote()) : null,
-          rowReview?.name === skill.name ? rowReview.report ? SkillReport({ report: rowReview.report }) : (0, import_react2.createElement)("span", { className: "bt-set-hint", role: "status" }, t("Checking the skill…")) : null
+          skill.tree?.length > 1 ? (0, import_react3.createElement)("p", { className: "bt-set-hint" }, treeNote()) : null,
+          rowReview?.name === skill.name ? rowReview.report ? SkillReport({ report: rowReview.report }) : (0, import_react3.createElement)("span", { className: "bt-set-hint", role: "status" }, t("Checking the skill…")) : null
         ),
-        (0, import_react2.createElement)(
-          "span",
-          { className: "bt-connector-actions" },
-          skill.reviewHash ? (0, import_react2.createElement)("button", {
+        (0, import_react3.createElement)(
+          "div",
+          { className: "bt-actions" },
+          skill.reviewHash ? (0, import_react3.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
             disabled,
             onClick: () => void reviewStored(skill)
           }, t("Review skill")) : null,
-          skill.checkable ? (0, import_react2.createElement)("button", {
+          skill.checkable ? (0, import_react3.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
             disabled,
             onClick: () => checkLink(skill)
           }, t("Check for update")) : null,
-          !linked || !skill.held ? (0, import_react2.createElement)("button", {
+          !linked || !skill.held ? (0, import_react3.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
             disabled,
-            onClick: () => void change(async () => setForm({ item: await actions.getSkill(skill.name) }))
+            onClick: () => void change(async () => openForm({ item: await actions.getSkill(skill.name) }))
           }, t("Edit")) : null,
-          (0, import_react2.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: () => {
+          (0, import_react3.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: () => {
             if (confirmDelete !== skill.name) return setConfirmDelete(skill.name);
             void change(async () => {
               await actions.deleteSkill(skill.name);
+              drop(skill.name);
               setConfirmDelete(null);
               setCheckedLinks((current) => ({ ...current, [skill.name]: void 0 }));
-              await refresh();
+              void refresh();
             });
           } }, confirmDelete === skill.name ? t("Click again to delete.") : t("Delete"))
         )
       );
-    })) : (0, import_react2.createElement)("p", { className: "bt-set-hint" }, t("No skills yet."))
+    }) : (0, import_react3.createElement)("div", { className: "bt-set-row" }, (0, import_react3.createElement)("span", { className: "bt-set-hint" }, t("No skills yet."))))
   );
 }
 
@@ -6410,7 +6662,7 @@ function clayArtOf(bot, look) {
 }
 
 // src/client/logo.js
-var import_react3 = require("react");
+var import_react4 = require("react");
 var DARK = "data-ds-dark-theme";
 var isDark = () => document.body.hasAttribute(DARK);
 var watchDark = (changed) => {
@@ -6418,15 +6670,15 @@ var watchDark = (changed) => {
   watch.observe(document.body, { attributes: true, attributeFilter: [DARK] });
   return () => watch.disconnect();
 };
-var useLetters = () => (0, import_react3.useSyncExternalStore)(watchDark, isDark, () => false) ? "cream" : "ink";
+var useLetters = () => (0, import_react4.useSyncExternalStore)(watchDark, isDark, () => false) ? "cream" : "ink";
 function OmniMark({ size = 16 }) {
-  return (0, import_react3.createElement)("img", { className: "omni-logo omni-mark", src: markArt(size), width: size, height: size, alt: "", "aria-hidden": true, draggable: false });
+  return (0, import_react4.createElement)("img", { className: "omni-logo omni-mark", src: markArt(size), width: size, height: size, alt: "", "aria-hidden": true, draggable: false });
 }
 function Wordmark({ height = 24 }) {
-  return (0, import_react3.createElement)("img", { className: "omni-logo omni-wordmark", src: WORDMARK_ART[useLetters()], height, width: Math.round(height * WORDMARK_RATIO), alt: "Automagik", draggable: false });
+  return (0, import_react4.createElement)("img", { className: "omni-logo omni-wordmark", src: WORDMARK_ART[useLetters()], height, width: Math.round(height * WORDMARK_RATIO), alt: "Automagik", draggable: false });
 }
 function Lockup({ height = 32 }) {
-  return (0, import_react3.createElement)("img", { className: "omni-logo omni-lockup", src: LOCKUP_ART[useLetters()], height, width: Math.round(height * LOCKUP_RATIO), alt: "Automagik", draggable: false });
+  return (0, import_react4.createElement)("img", { className: "omni-logo omni-lockup", src: LOCKUP_ART[useLetters()], height, width: Math.round(height * LOCKUP_RATIO), alt: "Automagik", draggable: false });
 }
 var FAVICON = Object.freeze({ href: markArt(32), type: "image/svg+xml" });
 function installFavicon() {
@@ -6452,7 +6704,7 @@ function installFavicon() {
 }
 
 // src/client/canvas-slot.js
-var import_react4 = require("react");
+var import_react5 = require("react");
 var renderer = null;
 var setCanvasRenderer = (component) => {
   renderer = component;
@@ -6461,7 +6713,7 @@ var setCanvasRenderer = (component) => {
   };
 };
 function CanvasSlot(props) {
-  return renderer ? (0, import_react4.createElement)(renderer, props) : (0, import_react4.createElement)("pre", { className: "ou-source" }, props.program);
+  return renderer ? (0, import_react5.createElement)(renderer, props) : (0, import_react5.createElement)("pre", { className: "ou-source" }, props.program);
 }
 
 // src/client/sources.js
@@ -6524,7 +6776,7 @@ function countCards(state2, sessionId, callIds, delta) {
 }
 
 // src/client/extend.js
-var import_react5 = require("react");
+var import_react6 = require("react");
 function registry() {
   const source = createSource([]);
   return {
@@ -6536,7 +6788,7 @@ function registry() {
     }
   };
 }
-var useEntries = (list) => (0, import_react5.useSyncExternalStore)(list.source.subscribe, list.source.getSnapshot, list.source.getSnapshot);
+var useEntries = (list) => (0, import_react6.useSyncExternalStore)(list.source.subscribe, list.source.getSnapshot, list.source.getSnapshot);
 var cards = registry();
 var cardOf = (name) => cards.entries().findLast((entry) => entry.names.includes(name));
 var toolCards = {
@@ -7461,253 +7713,6 @@ function bakedPlacement(size) {
 // src/client/bot-look.js
 function botLookOf(bot) {
   return lookOf(bot);
-}
-
-// src/client/motion.js
-var import_react6 = require("react");
-var reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-var noHover = () => window.matchMedia?.("(hover: none)").matches === true;
-var viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
-function useViewport() {
-  const [tick, setTick] = (0, import_react6.useState)(0);
-  (0, import_react6.useEffect)(() => {
-    const viewport = window.visualViewport;
-    if (!viewport) return void 0;
-    const bump = () => setTick((value) => value + 1);
-    viewport.addEventListener("resize", bump);
-    viewport.addEventListener("scroll", bump);
-    return () => {
-      viewport.removeEventListener("resize", bump);
-      viewport.removeEventListener("scroll", bump);
-    };
-  }, []);
-  return tick;
-}
-function springEasing(stiffness, damping) {
-  const w0 = Math.sqrt(stiffness);
-  const zeta = damping / (2 * w0);
-  const at = (t2) => {
-    if (zeta >= 1) return 1 - (1 + w0 * t2) * Math.exp(-w0 * t2);
-    const wd = w0 * Math.sqrt(1 - zeta * zeta);
-    return 1 - Math.exp(-zeta * w0 * t2) * (Math.cos(wd * t2) + zeta * w0 / wd * Math.sin(wd * t2));
-  };
-  let end = 0.05;
-  while (end < 2 && Math.abs(1 - at(end)) > 1e-3) end += 0.01;
-  const points = Array.from({ length: 25 }, (_, index) => (index === 24 ? 1 : at(end * index / 24)).toFixed(4));
-  return { duration: Math.round(end * 1e3), easing: `linear(${points.join(",")})`, stiffness, damping };
-}
-var SPRING_SHAPE = springEasing(400, 31.2);
-var SPRING_TAP = springEasing(900, 48);
-var SPRING_LIST = springEasing(484, 35.2);
-var SPRING_STRETCH = springEasing(320, 20);
-var SPRING_POP = springEasing(500, 22);
-var SPRING_LEAD = springEasing(784, 48.2);
-var SPRING_TRAIL = springEasing(289, 29.2);
-var SPRING_GLIDE = springEasing(1e3, 63);
-var QUICK_EDGES = { lead: springEasing(900, 51), trail: springEasing(400, 34) };
-var spring = (curve, ...properties) => properties.map((property) => `${property} ${curve.duration}ms ${curve.easing}`).join(",");
-function liveSprings(apply2) {
-  const values = /* @__PURE__ */ new Map();
-  const current = {};
-  let frame = 0;
-  let last = 0;
-  const step2 = (now) => {
-    const dt = Math.min(0.5, Math.max(1e-3, (now - last) / 1e3));
-    last = now;
-    const steps = Math.ceil(dt * 240);
-    const h109 = dt / steps;
-    let moving = false;
-    for (const [key, value] of values) {
-      for (let index = 0; index < steps; index += 1) {
-        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h109;
-        value.x += value.v * h109;
-      }
-      if (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1) {
-        value.x = value.to;
-        value.v = 0;
-      } else moving = true;
-      current[key] = value.x;
-    }
-    apply2(current);
-    frame = moving ? requestAnimationFrame(step2) : 0;
-  };
-  return {
-    target: () => {
-      if (!values.size) return null;
-      const out = {};
-      for (const [key, value] of values) out[key] = value.to;
-      return out;
-    },
-    set(targets, curves, jump) {
-      for (const [key, to] of Object.entries(targets)) {
-        const value = values.get(key);
-        const { stiffness: k, damping: c } = curves[key];
-        if (!value || jump) {
-          values.set(key, { x: to, v: 0, to, k, c });
-          current[key] = to;
-        } else Object.assign(value, { to, k, c });
-      }
-      if (jump) {
-        cancelAnimationFrame(frame);
-        frame = 0;
-        apply2(current);
-        return;
-      }
-      if (!frame) {
-        last = performance.now();
-        frame = requestAnimationFrame(step2);
-      }
-    },
-    stop: () => cancelAnimationFrame(frame)
-  };
-}
-var CHOSEN = '[aria-pressed="true"],[aria-selected="true"],[aria-current="page"]';
-function useGlide(key, { axis = "x", selector = CHOSEN, lead = SPRING_LEAD, trail = SPRING_TRAIL, box: given } = {}) {
-  const ownBox = (0, import_react6.useRef)(null);
-  const box = given ?? ownBox;
-  const thumb = (0, import_react6.useRef)(null);
-  const own3 = (0, import_react6.useRef)(null);
-  if (own3.current === null) {
-    own3.current = {
-      key: void 0,
-      node: null,
-      observer: null,
-      springs: liveSprings(({ start: start2, end }) => {
-        const knob = thumb.current;
-        if (!knob) return;
-        knob.style.transform = axis === "x" ? `translateX(${start2}px)` : `translateY(${start2}px)`;
-        knob.style[axis === "x" ? "width" : "height"] = `${Math.max(0, end - start2)}px`;
-      })
-    };
-  }
-  const place = (jump) => {
-    const container = box.current;
-    const knob = thumb.current;
-    if (!container || !knob) return;
-    const chosen = container.querySelector(selector);
-    if (!chosen) {
-      knob.dataset.hidden = "";
-      return;
-    }
-    const start2 = axis === "x" ? chosen.offsetLeft : chosen.offsetTop;
-    const end = start2 + (axis === "x" ? chosen.offsetWidth : chosen.offsetHeight);
-    const { springs } = own3.current;
-    const before = springs.target();
-    const hidden = knob.dataset.hidden !== void 0;
-    if (jump && !hidden && before?.start === start2 && before?.end === end && container.dataset.glide !== void 0) return;
-    delete knob.dataset.hidden;
-    const forward = before === null || start2 >= before.start;
-    springs.set({ start: start2, end }, forward ? { start: trail, end: lead } : { start: lead, end: trail }, jump || hidden || before === null || reducedMotion());
-    container.dataset.glide = "";
-  };
-  (0, import_react6.useLayoutEffect)(() => {
-    const state2 = own3.current;
-    const node = box.current;
-    if (node === state2.node && key === state2.key) return;
-    const fresh = node !== state2.node;
-    state2.key = key;
-    if (fresh) {
-      state2.observer?.disconnect();
-      state2.node = node;
-      state2.observer = node && typeof ResizeObserver === "function" ? new ResizeObserver(() => place(true)) : null;
-      state2.observer?.observe(node);
-    }
-    place(fresh);
-  });
-  (0, import_react6.useEffect)(() => () => {
-    own3.current.observer?.disconnect();
-    own3.current.springs.stop();
-  }, []);
-  return { box, thumb };
-}
-function Segmented({ label, value, className, children }) {
-  const glide = useGlide(value);
-  return (0, import_react6.createElement)(
-    "div",
-    { ref: glide.box, className: className ? `bt-seg ${className}` : "bt-seg", role: "group", "aria-label": label },
-    (0, import_react6.createElement)("span", { ref: glide.thumb, className: "bt-thumb", "aria-hidden": true }),
-    children
-  );
-}
-function useFlip(list, key, selector, id = (node) => node.dataset.flip) {
-  const tops = (0, import_react6.useRef)(null);
-  (0, import_react6.useLayoutEffect)(() => {
-    const container = list.current;
-    if (!container) return;
-    const next = /* @__PURE__ */ new Map();
-    const moving = tops.current !== null && !reducedMotion();
-    for (const node of container.querySelectorAll(selector)) {
-      const name = id(node);
-      const top = node.offsetTop;
-      next.set(name, top);
-      if (!moving) continue;
-      const before = tops.current.get(name);
-      if (before === void 0) {
-        node.animate([{ opacity: 0, filter: "blur(4px)" }, { opacity: 1, filter: "blur(0)" }], { duration: 180, easing: "ease-out" });
-      } else if (Math.abs(before - top) > 0.5) {
-        node.animate([{ transform: `translateY(${before - top}px)` }, { transform: "none" }], { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing });
-      }
-    }
-    tops.current = next;
-  }, [key]);
-}
-function useMorph(box, key) {
-  const last = (0, import_react6.useRef)({ key, height: null, node: null, observer: null });
-  (0, import_react6.useLayoutEffect)(() => {
-    const node = box.current;
-    const state2 = last.current;
-    if (node !== state2.node) {
-      state2.observer?.disconnect();
-      Object.assign(state2, { key, height: null, node, observer: null });
-      if (!node || typeof ResizeObserver !== "function") return;
-      state2.observer = new ResizeObserver(([entry]) => {
-        if (node.dataset.morph === void 0) state2.height = entry.borderBoxSize?.[0]?.blockSize ?? node.offsetHeight;
-      });
-      state2.observer.observe(node);
-      return;
-    }
-    if (!node || key === state2.key) return;
-    const running2 = node.getAnimations().filter((animation2) => animation2.id === "bt-morph");
-    const from = running2.length ? node.offsetHeight : state2.height;
-    for (const animation2 of running2) animation2.cancel();
-    const to = node.offsetHeight;
-    Object.assign(state2, { key, height: to });
-    if (from === null || Math.abs(from - to) < 1 || reducedMotion()) return;
-    node.dataset.morph = "";
-    const animation = node.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: SPRING_SHAPE.duration, easing: SPRING_SHAPE.easing, id: "bt-morph" });
-    animation.onfinish = () => {
-      delete node.dataset.morph;
-    };
-    animation.oncancel = () => {
-      if (!node.getAnimations().some((other) => other.id === "bt-morph" && other !== animation)) delete node.dataset.morph;
-    };
-  });
-  (0, import_react6.useEffect)(() => () => last.current.observer?.disconnect(), []);
-}
-function useLinger(value, ms) {
-  const [kept, setKept] = (0, import_react6.useState)(value);
-  (0, import_react6.useEffect)(() => {
-    if (value) {
-      setKept(value);
-      return void 0;
-    }
-    const timer = setTimeout(() => setKept(value), reducedMotion() ? 0 : ms);
-    return () => clearTimeout(timer);
-  }, [value]);
-  return [value || kept, !value && Boolean(kept)];
-}
-function stepMenuFocus(menu, event, trigger) {
-  if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
-  const items = Array.from(menu.querySelectorAll('button[role^="menuitem"]:not(:disabled)'));
-  if (items.length === 0) return false;
-  const target = document.activeElement;
-  const current = items.indexOf(target);
-  if (current === -1 && target !== menu && target !== trigger) return false;
-  event.preventDefault();
-  event.stopPropagation();
-  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current + 1) % items.length : current <= 0 ? items.length - 1 : current - 1;
-  items[next]?.focus();
-  return true;
 }
 
 // src/client/pet.js
@@ -8712,7 +8717,12 @@ function teamActions({
     // The panel-scoped Check refreshes its own rows. Hand it the result before a team pull can delay delivery.
     saveSkill: (skill, signal) => signal ? saveSkill(skill, signal) : after(saveSkill(skill)),
     resumeSkillSaves,
-    deleteSkill: (name) => after(call2("skill-library-delete", { name })),
+    deleteSkill: (name) => {
+      const acknowledgement = call2("skill-library-delete", { name });
+      void after(acknowledgement).catch(() => {
+      });
+      return acknowledgement;
+    },
     setBotSkill: (id, name, attached, mode) => after(call2(attached ? "bot-skill-add" : "bot-skill-remove", { id, name, mode })),
     setBotSkillMode: (id, name, mode) => after(call2("bot-skill-mode", { id, name, mode })),
     saveCapability: (capability) => after(call2("capability-save", capability)),
@@ -27980,6 +27990,7 @@ button.bt-set-row:hover{background:var(--bt-hover)}
 .bt-set-row:last-child{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
 .bt-set-copy{flex:1;display:flex;flex-direction:column;gap:2px;min-width:0}
 .bt-set-hint{font-size:12px;line-height:16px;color:color-mix(in srgb,var(--bt-ink-2) 50%,var(--bt-ink-3))}
+.bt-set-hint.bt-danger{color:var(--st-bad-strong,var(--bt-danger))}
 .bt-set-control{flex:none;display:flex;align-items:center;gap:6px}
 .bt-set-places .bt-set-control{flex:0 1 auto;max-width:50%;min-width:0}
 /* Shrinkable, so a long model name gets its ellipsis instead of pushing Reset out of the card. */
@@ -28075,6 +28086,20 @@ font:12px/17px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;overf
 .bt-mail-rules-title{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-mail-rule{display:flex;align-items:center;gap:12px;min-height:36px}
 .bt-mail-rule-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Settings > Skills (skills-screen.js). Copies: the Apps sub-page title (.bt-app-sub-head h3),
+   the Settings row padding (.bt-set-row) for the cards' plain lines, the Automations prompt
+   wrap (.bt-task-prompt[data-open]), the Settings wrap of long hints (.bt-set-places .bt-set-hint),
+   the content-sized one-line segments (.bt-gs-perm .bt-seg button) with the small button's
+   padding (.bt-soft-sm), and the Apps about text (13px, ink-2) for the description. */
+.bt-skills :is(p,pre){margin:0}
+.bt-skills .bt-app-sub-head h1{margin:0;font-size:14px;line-height:20px;font-weight:600}
+.bt-skills .bt-set-card>:is(p,strong,pre){padding:10px 12px}
+.bt-skills pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.bt-skills .bt-set-hint{overflow-wrap:anywhere}
+.bt-skill-source{flex-wrap:wrap}
+.bt-skill-source .bt-seg button{flex:auto;padding:0 12px;white-space:nowrap}
+.bt-skill-source>.bt-set-hint{min-width:0}
+.bt-skill-row .bt-connector-status{font-size:13px;line-height:18px;color:var(--bt-ink-2);white-space:normal;overflow-wrap:anywhere}
 
 /* Shell chrome reshaped for the team view. Selectors use stable data attributes where the
    shell offers them and CSS-module name suffixes elsewhere. */

@@ -70,8 +70,10 @@ working) and gains a source, a content hash, a check result and a file list.
   Text, Folder, a rename in Edit, and a Bot's `save_capability`), with the reason, as the rule
   already refuses connector ids (`capabilities.js:24-32`). So no skill and no control command can
   share a name.
-- **Description.** Required, at most 1,024 characters (the standard's limit). The catalog shows
-  at most 300 of them.
+- **Description.** The model writes one line of at most 200 characters from the skill content on Save.
+  It uses the background model first and falls back to the main Bot's model in the same cases as review.
+  The generated line replaces any description supplied in the source. The catalog shows at most 300
+  characters. (owner request on #2076, 2026-11-26)
 - **Limits (decided).** `SKILL.md` at most 64 KiB; at most 256 files, 1 MiB per file and 5 MiB in
   total; relative paths of at most 200 bytes and 8 levels; regular files only; the catalog at most
   8,000 characters (under "Use").
@@ -93,17 +95,17 @@ source, check state and the Bots that use it. "New skill" offers four ways in, a
   with one (a private repository, a signed-in page) is refused with a pointer to File or Folder.
   Private links that need a token are not part of this RFC.
 - **File.** One `SKILL.md` or `.md` file, or one `.zip` / `.tar.gz` holding a skill folder.
-- **Text.** A field opens when Text is chosen; with name and description fields beside it, or
-  frontmatter parsed from the paste.
+- **Text.** A field opens when Text is chosen, with a name field beside it.
+  (owner request on #2076, 2026-11-26)
 - **Folder.** A folder picker; the files are sent to the host as one upload and rebuilt there.
 
 Every way ends in the same **preview** before anything is stored: the name (editable), the
-description, the full `SKILL.md`, the file tree, what the skill uses (below), the check's
+full `SKILL.md`, the file tree, what the skill uses (below), the check's
 findings, and the model review's findings or its state ("Review running", "Review did not
 finish", "No second model available") (below). The host keeps the received bytes in a staging
-folder (`<team home>/skills/.staging/<token>/`, removed after 30 minutes or at save); Save stores
-exactly those bytes and never fetches or reads the source again. Only the person saves through
-this page (owner-only endpoints).
+folder (`<team home>/skills/.staging/<token>/`, removed after 30 minutes or at save). Save writes
+the staged content with the generated description (owner request on #2076, 2026-11-26). Only the
+person saves through this page (owner-only endpoints).
 
 **What a skill uses** is shown on its row and in every preview, read by the check from the files:
 
@@ -144,8 +146,9 @@ shown, only its kind and place.
   checked hash. A skill is delivered only while its verdict is not block, except a Bot-created
   skill, which is report-only ("Bot-created skills", below).
 - **New content, new check.** An edit, a link update, a replaced file or folder makes a new hash,
-  and the new content is checked before it is stored. Renaming a skill or editing its description
-  changes `SKILL.md`, so it is checked too.
+  and the new content is checked before it is stored. A new description changes `SKILL.md`. The
+  host checks the stored document again and refuses the save if the line adds a finding.
+  (owner request on #2076, 2026-11-26)
 - **New checker, new check.** The result records the checker's version. When the version
   changes, the host checks every library skill again at start; one that now blocks is suspended
   (not delivered) and marked in the library and on each Bot that uses it. A Bot-created skill is

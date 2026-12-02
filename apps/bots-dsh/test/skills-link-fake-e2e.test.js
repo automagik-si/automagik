@@ -13,7 +13,7 @@ import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-dee
 import { apply } from '../index.js'
 import { directLink, fakeOpen, fakeRequest, folderLink, folderRoutes, publicResolver, response,
   revisionA, revisionB, skillMd } from './fixtures/skill-link-fixtures.js'
-import { CLEAN_REVIEW } from './fixtures/skill-review-model.js'
+import { CLEAN_REVIEW, FIXTURE_DESCRIPTION, isDescriptionRequest } from './fixtures/skill-review-model.js'
 
 const botId = 'b-aaaaaaaaaa'
 const sessionId = 'fixture-link-chat'
@@ -58,7 +58,8 @@ async function mount(t, initial, reviewer, native) {
     async *stream(request) {
       const { system, tools, messages } = request
       let text = 'Fixture turn.'
-      if (system?.startsWith('Review the supplied skill')) {
+      if (isDescriptionRequest(request)) text = FIXTURE_DESCRIPTION
+      else if (system?.startsWith('Review the supplied skill')) {
         assert.deepEqual(tools, [])
         assert.equal(request.sessionId, undefined)
         const frame = messages[0].content[0].text

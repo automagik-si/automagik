@@ -16,6 +16,8 @@ import * as skills from '../src/host/skill-library.js'
 import { SKILL_CHECK_HISTORY } from '../src/host/skill-check-version.js'
 import { skillHash, textSkillMd } from '../src/host/skill-library-rules.js'
 import { fakeContext } from './fake-ctx.js'
+import { PENDING_DESCRIPTION } from '../src/host/skill-description.js'
+import { isDescriptionRequest } from './fixtures/skill-review-model.js'
 
 const actor = { id: 'fixture-owner', role: 'owner' }
 const form = { name: 'sample-notes', description: 'A sample note.', content: 'Write a short sample note.' }
@@ -40,6 +42,7 @@ function fixture(t, { dir = home(t), stream, holdPreexistingTyped } = {}) {
       assert.equal(request.provider, 'fixture-provider')
       assert.equal(request.model, 'fixture-model')
       assert.deepEqual(request.tools, [])
+      if (isDescriptionRequest(request)) { yield* [delta(form.description), stop]; return }
       calls++
       if (stream) yield* stream(request, calls)
       else yield* [delta(clean), stop]
@@ -78,7 +81,7 @@ test('1 observes the normal terminal event on the real assembler', async t => {
   assert.equal(missing.review?.why, 'incomplete')
   assert.equal(missing.refused, true)
   assert.equal(read(f.path).skills['missing-finish'], undefined)
-  assert.equal(Object.keys(read(f.path).reviews).length, 1)
+  assert.equal(Object.keys(read(f.path).reviews).length, 2)
 })
 
 test('2 commits an observed injection before a same-route retry and blocks it after reload', async t => {
@@ -92,7 +95,7 @@ test('2 commits an observed injection before a same-route retry and blocks it af
         yield { type: 'finish', reason: { kind: 'error', failure } }
         return
       }
-      const hash = skillHash([{ path: 'SKILL.md', bytes: textSkillMd(form) }])
+      const hash = skillHash([{ path: 'SKILL.md', bytes: textSkillMd({ ...form, description: PENDING_DESCRIPTION }) }])
       presentBeforeRetry = fs.existsSync(f.path) && read(f.path).reviewBlocks?.[hash]?.findings[0].area === 'prompt-injection'
       yield* [delta(clean), stop]
     } })
@@ -267,7 +270,7 @@ test('6 an interrupted import resumes, refuses foreign destinations and publishe
 
 test('7 a finding on the actual redacted frame maps to the original source line', async t => {
   const file = 'references/example.txt'
-  const entries = [{ path: 'SKILL.md', bytes: textSkillMd(form) },
+  const entries = [{ path: 'SKILL.md', bytes: textSkillMd({ ...form, description: PENDING_DESCRIPTION }) },
     { path: file, bytes: Buffer.from('Bearer\nFIXTURE_SAMPLE\nA note on the original third line.\n') }]
   const f = fixture(t, { async *stream(request) {
     const message = request.messages[0].content[0].text

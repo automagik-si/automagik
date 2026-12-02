@@ -1128,7 +1128,7 @@ async function workerSnapshotRoster(t) {
   const bot = { id: 'retired', sessionId: 'fixture-retired', name: 'Retired fixture', capabilities: [], createdAt: 1 }
   const seed = runtime(t, { version: 2, revision: 77, bots: { retired: bot }, capabilities: { items: {} } })
   const { rt, home, statePath } = seed
-  stubSkillReviewer(rt)
+  stubSkillReviewer(rt, { notes: 'Fixture notes.' })
   installSkills(rt)
   await rt.load()
   await rt.save()

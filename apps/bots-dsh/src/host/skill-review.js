@@ -25,8 +25,8 @@ export const REVIEW_PROMPT = [
 const AREAS = new Set(['structure', 'secrets', 'prompt-injection', 'dangerous-commands', 'external-endpoints', 'scripts-binaries', 'run-or-grant', 'other'])
 const SEVERITIES = new Set(['high', 'medium', 'low'])
 const FRAME_BODY_MAX = REVIEW_REQUEST_MAX - 4096 - 256 - 512
-const CALL_TIMEOUT = 120_000
-const RETRYABLE = new Set(['no-model', 'provider-error', 'timeout', 'incomplete'])
+export const CALL_TIMEOUT = 120_000
+export const RETRYABLE = new Set(['no-model', 'provider-error', 'timeout', 'incomplete'])
 const disqualifies = why => why === 'malformed' || why === 'overflow'
 const wire = text => Buffer.byteLength(JSON.stringify(text)) - 2
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -226,6 +226,17 @@ function partsOf(file, budget) {
   return parts
 }
 
+function frameToken(name, files, draw) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate = `SKR${draw()}`
+    if (!/^SKR[0-9a-f]{32}$/.test(candidate)) throw frameError('token')
+    if (!name.includes(candidate) && files.every(file => !file.path.includes(candidate) && !file.text.includes(candidate))) {
+      return candidate
+    }
+  }
+  throw frameError('token')
+}
+
 export function reviewFrames({ name, entries, hash = skillHash(entries) }, draw = () => randomBytes(16).toString('hex')) {
   if (!skillName(name) || !entries.every(entry => skillPath(entry.path) && entry.bytes instanceof Uint8Array)) throw frameError('coverage')
   const byPath = new Map(entries.map(({ path, bytes }) => [path, bytes]))
@@ -241,16 +252,7 @@ export function reviewFrames({ name, entries, hash = skillHash(entries) }, draw 
       hidden: pieces.filter(piece => piece.hidden).length }
   })
   if (manifestOf(files) !== manifestOf(fileEntries(entries)) || skillHash(files) !== hash) throw frameError('coverage')
-  let token
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const candidate = `SKR${draw()}`
-    if (!/^SKR[0-9a-f]{32}$/.test(candidate)) throw frameError('token')
-    if (!name.includes(candidate) && files.every(file => !file.path.includes(candidate) && !file.text.includes(candidate))) {
-      token = candidate
-      break
-    }
-  }
-  if (!token) throw frameError('token')
+  const token = frameToken(name, files, draw)
 
   const empty = files.filter(file => file.size === 0).length
   const manifest = [`manifest ${files.length}`, ...files.map(file =>
@@ -270,6 +272,27 @@ export function reviewFrames({ name, entries, hash = skillHash(entries) }, draw 
     if (wire(REVIEW_PROMPT) + wire(message) > REVIEW_REQUEST_MAX) throw frameError('coverage')
     return { path: file.path, firstLine, lastLine, mapLine, offset, length, part, message }
   })
+}
+
+export function descriptionFrame(name, bytes, instructions, draw = () => randomBytes(16).toString('hex')) {
+  if (!skillName(name) || !(bytes instanceof Uint8Array) || !bytes.byteLength) throw frameError('coverage')
+  let source
+  try { source = decode.decode(bytes) } catch { throw frameError('not-text') }
+  if (/[\x00-\x08\x0e-\x1f]/u.test(source)) throw frameError('not-text')
+  if (!Buffer.from(source).equals(Buffer.from(bytes))) throw frameError('coverage')
+  const { text, pieces } = redactFile(source)
+  const [file] = fileEntries([{ path: 'SKILL.md', bytes }])
+  const token = frameToken(name, [{ path: file.path, text }], draw)
+  const length = Buffer.byteLength(text)
+  const lines = source.slice(0, -1).split('\n').length
+  const vt = text.split('\b').length - 1
+  const hidden = pieces.filter(piece => piece.hidden).length
+  const message = `SKILL DESCRIPTION FRAME 1\ntoken ${token}\nskill ${name}\n` +
+    `${token} chunk file=1 part=1/1 offset=0 length=${length} lines=1-${lines} split=none ` +
+    `vt=${vt} hidden=${hidden} size=${file.size} sha256=${file.sha256} path=SKILL.md\n` +
+    `${text}\n${token} end file=1 part=1`
+  if (wire(instructions) + wire(message) > REVIEW_REQUEST_MAX) throw frameError('coverage')
+  return { token, message }
 }
 
 const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
@@ -352,7 +375,7 @@ function recoverReview(text) {
   return value
 }
 
-async function chooseReviewer(rt) {
+export async function chooseReviewer(rt) {
   try {
     const model = await rt.skillReviewModel()
     if (typeof model !== 'string' || !/^[^/\s]+\/.+$/.test(model) || rt.answersAside?.(model) === false) return
@@ -363,7 +386,7 @@ async function chooseReviewer(rt) {
   } catch { /* Unavailable. */ }
 }
 
-async function leadReviewer(rt, failedRef) {
+export async function leadReviewer(rt, failedRef) {
   const botId = rt.state?.mainBotIds?.[0]
   const bot = botId === undefined ? undefined : rt.botOf(botId)
   const ref = bot?.model
@@ -385,7 +408,7 @@ async function leadReviewer(rt, failedRef) {
   return Object.freeze({ botId, ref, provider, model, connectedBy, modelName: entry.name ?? model })
 }
 
-function checkLead(rt, bound) {
+export function checkLead(rt, bound) {
   const bot = rt.botOf(bound.botId)
   if (rt.state.mainBotIds?.[0] !== bound.botId || bot?.model !== bound.ref || rt.hostOwned?.(bot)
     || routeOf(bound.provider).connectedBy !== bound.connectedBy
@@ -395,7 +418,7 @@ function checkLead(rt, bound) {
   }
 }
 
-const reviewText = blocks => blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')
+export const reviewText = blocks => blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')
 
 async function keepInjection(findings, block) {
   const injection = findings.filter(finding => finding.area === 'prompt-injection')
@@ -518,7 +541,7 @@ async function callFrameAside(rt, bound, frame, signal, check, block) {
   }
 }
 
-async function frameOptions(rt, route) {
+export async function frameOptions(rt, route) {
   const info = await Promise.resolve().then(() => rt.ctx?.llm?.resolveModelInfo(route.provider, route.model)).catch(() => undefined)
   const efforts = info?.reasoning?.efforts ?? []
   const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts.at(0)?.id
