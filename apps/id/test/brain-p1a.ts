@@ -19,7 +19,7 @@ export const digest = (value: string) => createHash('sha256').update(value).dige
 export const verifier = randomBytes(48).toString('base64url');
 export type WorkerResponse = Awaited<ReturnType<Miniflare['dispatchFetch']>>;
 
-export function p1aWorker() {
+export function p1aWorker({ provisionCli = false } = {}) {
   let root: string;
   let ticket: Admissions;
   let secret: string;
@@ -67,6 +67,7 @@ export function p1aWorker() {
     await migrate(db);
     const seed = clientSeedSQL(digest(secret)).split(';').filter(sql => sql.trim());
     await db.batch(seed.map(sql => db.prepare(sql)));
+    if (provisionCli) await enableCli();
   });
   afterEach(async () => { await Promise.all(runtimes.map(runtime => runtime.dispose())); });
   afterAll(async () => { await rm(root, { recursive: true, force: true }); });
@@ -138,9 +139,13 @@ export function p1aWorker() {
     } });
   }
 
+  const db = () => runtimes[0].getD1Database('DB');
+  async function enableCli() {
+    await (await db()).prepare('UPDATE oauthClient SET disabled = 0 WHERE clientId = ?').bind(cli.client_id).run();
+  }
   const jwks = async () => createLocalJWKSet(await jsonOK(await request('/api/auth/jwks')));
   return { request, redirect, signup, authorize, code, exchange, jwks, isolate,
-    db: () => runtimes[0].getD1Database('DB'), inboundSecret: () => secret, mintTicket: () => ticket.mint() };
+    db, enableCli, inboundSecret: () => secret, mintTicket: () => ticket.mint() };
 }
 
 export async function jsonOK<T = unknown>(response: WorkerResponse): Promise<T> {

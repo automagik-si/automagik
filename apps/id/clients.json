@@ -67,6 +67,6 @@
     "redirectUris": ["http://127.0.0.1:49152/callback"],
     "scopes": ["openid", "profile", "offline_access", "brain:interactive", "brain:admin", "brain:diagnostics"],
     "skipConsent": false,
-    "disabled": false
+    "disabled": true
   }
 ]

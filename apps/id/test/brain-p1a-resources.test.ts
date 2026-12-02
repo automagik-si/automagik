@@ -17,7 +17,14 @@ test('seed installs the two local-device resources, both native links, and a clo
   expect(studio).toEqual({ tokenEndpointAuthMethod: 'private_key_jwt', disabled: 1 });
 });
 
+test('the reviewed CLI seed remains disabled until provisioning', async () => {
+  const db = await id.db();
+  expect(await db.prepare("SELECT disabled FROM oauthClient WHERE clientId = 'brain-cli'").first())
+    .toEqual({ disabled: 1 });
+});
+
 test.each(localDeviceResources)('CLI gets a five-minute token for $identifier only', async ({ identifier: resource }) => {
+  await id.enableCli();
   await id.signup();
   const code = await id.code({ resource });
   const tokens = await jsonOK<Tokens>(await id.exchange(code, { resource }));
@@ -29,10 +36,11 @@ test.each(localDeviceResources)('CLI gets a five-minute token for $identifier on
 
 test('unlinked Desktop and an unknown resource are refused', async () => {
   await id.signup();
-  const unlinked = await id.redirect(await id.authorize({
-    ...desktop, scope: 'openid profile', resource: localDeviceResources[0].identifier,
-  }));
-  expect(unlinked.searchParams.get('error')).toBe('invalid_target');
+  for (const { identifier: resource } of localDeviceResources) {
+    const unlinked = await id.redirect(await id.authorize({ ...desktop, scope: 'openid profile', resource }));
+    expect(unlinked.searchParams.get('error'), resource).toBe('invalid_target');
+  }
+  await id.enableCli();
   const unknown = await id.redirect(await id.authorize({ resource: 'urn:automagik:brain:unknown:local-device' }));
   expect(unknown.searchParams.get('error')).toBe('invalid_target');
 });

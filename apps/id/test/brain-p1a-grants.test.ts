@@ -4,7 +4,7 @@ import { localDeviceResources } from '../src/oauth-resources';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from '../src/strict-oauth-grants';
 import { cli, desktop, issuer, jsonOK, p1aWorker, verifier, type Tokens, type WorkerResponse } from './brain-p1a';
 
-const id = p1aWorker();
+const id = p1aWorker({ provisionCli: true });
 const resource = localDeviceResources[0].identifier;
 type GrantTokens = Tokens & { refresh_token: string; grant_id: string };
 

@@ -3,7 +3,7 @@ import { localDeviceResources } from '../src/oauth-resources';
 import { GRANT_INVALIDATIONS, GRANT_RATE_LIMIT, GRANT_STATUS } from '../src/strict-oauth-grants';
 import { jsonOK, p1aWorker, type Tokens } from './brain-p1a';
 
-const id = p1aWorker();
+const id = p1aWorker({ provisionCli: true });
 const resource = localDeviceResources[0].identifier;
 
 test('grant route quotas are atomic, share D1 across isolates, and separate IPs and routes', async () => {

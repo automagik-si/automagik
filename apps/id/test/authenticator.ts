@@ -25,7 +25,7 @@ export class SoftwareAuthenticator {
   private counter = 0;
   private userHandle = '';
 
-  register(options: { challenge: string; rp: { id: string }; user: { id: string } }, origin: string) {
+  register(options: { challenge: string; rp: { id: string }; user: { id: string } }, origin: string, userVerified = true) {
     this.userHandle = options.user.id;
     const jwk = this.keys.publicKey.export({ format: 'jwk' });
     const publicKey = cbor(new Map<unknown, unknown>([
@@ -33,7 +33,7 @@ export class SoftwareAuthenticator {
       [-2, Buffer.from(jwk.x!, 'base64url')], [-3, Buffer.from(jwk.y!, 'base64url')],
     ]));
     const authData = Buffer.concat([
-      hash(options.rp.id), Buffer.from([0x45]), Buffer.alloc(4), // UP, UV, attested credential
+      hash(options.rp.id), Buffer.from([userVerified ? 0x45 : 0x41]), Buffer.alloc(4), // UP, optional UV, attested credential
       Buffer.alloc(16), Buffer.from([0, this.id.length]), this.id, publicKey,
     ]);
     return {

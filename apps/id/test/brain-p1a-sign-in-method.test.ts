@@ -3,9 +3,10 @@ import { exportJWK, generateKeyPair, SignJWT, jwtVerify } from 'jose';
 import { localDeviceResources } from '../src/oauth-resources';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 import { ADMISSION_HEADER } from './admission';
+import { SoftwareAuthenticator } from './authenticator';
 import { cli, issuer, jsonOK, origin, p1aWorker, type Tokens } from './brain-p1a';
 
-const id = p1aWorker();
+const id = p1aWorker({ provisionCli: true });
 const resource = localDeviceResources[0].identifier;
 const assertionType = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 
@@ -49,6 +50,19 @@ test('Studio private_key_jwt code exchange signs the authorizing session method 
   const target = await id.redirect(await id.authorize(requested));
   expect(target.pathname).toBe('/sign-in');
   expect(target.searchParams.has('code')).toBe(false);
+});
+
+test('passkey registration without user verification creates neither a passkey nor a session', async () => {
+  const authenticator = new SoftwareAuthenticator();
+  const options = await jsonOK<Parameters<SoftwareAuthenticator['register']>[0]>(
+    await id.request('/api/auth/passkey/generate-register-options', { headers: { [ADMISSION_HEADER]: await id.mintTicket() } }));
+  const response = await id.request('/api/auth/passkey/verify-registration', {
+    json: { response: authenticator.register(options, origin, false), createSession: true },
+  });
+  expect(response.status).toBe(400);
+  const db = await id.db();
+  expect(await db.prepare('SELECT count(*) AS n FROM passkey').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM session').first()).toEqual({ n: 0 });
 });
 
 test.each([false, true])('foreground CLI step-up starts a verified passkey session with skipConsent=%s', async skipConsent => {
