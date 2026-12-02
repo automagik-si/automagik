@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | In delivery. Delivery 1 merged (#1094, #1118, #1377). Delivery 2's sign-up and session controls, security headers, cleanup, token lifetimes and refresh tests are in place. The operations guide and Workers Logs configuration are ready for the owner to validate. Staff recovery and the owner's first deployment remain open, followed by deliveries 3–5. Questions (a)–(d) are decided and (e)–(g) remain open. Replaces RFC 0024's identity-provider choice. |
+| Status | In delivery. Delivery 1 merged (#1094, #1118, #1377). Delivery 2's sign-up and session controls, security headers, cleanup, token lifetimes, refresh tests and staff recovery are in place. The operations guide and Workers Logs configuration are ready for the owner to validate. The owner's first deployment remains open, followed by deliveries 3–5. Questions (a)–(d) are decided and (e)–(g) remain open. Replaces RFC 0024's identity-provider choice. |
 | Milestone | none (independent Worker deployment) |
 | Lanes | none: `apps/id/` deploys on its own and no release carries it |
 | Created | 2026-11-11 |
