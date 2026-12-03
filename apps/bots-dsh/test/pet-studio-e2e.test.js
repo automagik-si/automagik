@@ -187,6 +187,7 @@ function mount(t, host, { quiet = false } = {}) {
     URL: urlApi, URLSearchParams, Blob, Image, AbortController, atob, btoa,
     CSS: { escape: key => key.replace(/:/g, '\\:') },
     HTMLInputElement: window.HTMLInputElement, HTMLSelectElement: window.HTMLSelectElement,
+    getComputedStyle: window.getComputedStyle.bind(window),
     requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
     setTimeout, clearTimeout, setInterval, clearInterval, console, performance,
   })
@@ -342,8 +343,9 @@ test('the studio traps focus and keys, returns focus, and leaves both parent vie
   const ui = mount(t, f)
   ui.choose()
   const trigger = ui.open()
-  const last = [...ui.studio().querySelectorAll('button:not(:disabled), textarea, select:not(:disabled)')]
-    .filter(node => !node.hidden).at(-1)
+  // Filter after querying because jsdom groups these selectors by type when using :not().
+  const last = [...ui.studio().querySelectorAll('button, textarea, select')]
+    .filter(node => !node.hidden && !node.matches(':disabled')).at(-1)
   const first = ui.button('Close')
   first.focus()
   assert.equal(ui.press('Tab', { shiftKey: true }).defaultPrevented, true)
