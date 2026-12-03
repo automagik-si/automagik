@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -10,28 +10,32 @@ const [traceFile, replyFile, version, mode, startModel, systemCapability, provid
   process.argv.slice(2)
 const trace = (event, fields = {}) => appendFileSync(traceFile,
   JSON.stringify({ event, pid: process.pid, ...fields }) + '\n')
+const controls = () => JSON.parse(readFileSync(replyFile, 'utf8'))
 const modelOption = () => [{ id: 'model', name: 'Model', type: 'select', category: 'model',
   currentValue: model, options: choices ?? [...new Set(['gpt-6.2-sol', 'gpt-5.5', model])].map(value => ({ value, name: value })) }]
 let model = startModel
 let choices
 let finish
+const profileArg = args.indexOf('--cli_dir_name')
 trace('start', { cwd: process.cwd(), args })
 const wire = serveAgent({
   async initialize() {
     return { protocolVersion: PROTOCOL_VERSION, agentInfo: { name: 'Fixture', version },
-      agentCapabilities: systemCapability === 'on'
-        ? { sessionCapabilities: { systemPrompt: {} } } : {},
+      agentCapabilities: {
+        ...(systemCapability === 'on' ? { sessionCapabilities: { systemPrompt: {} } } : {}),
+        ...(controls().canReadImages ? { promptCapabilities: { image: true } } : {}),
+      },
     }
   },
   async newSession({ cwd, mcpServers, systemPrompt, _meta }) {
     trace('new', { cwd, mcpServers, systemPrompt, meta: _meta })
-    const reply = JSON.parse(readFileSync(replyFile, 'utf8'))
+    const reply = controls()
+    if (reply.needsSignIn) throw RequestError.authRequired()
     if (reply.reportModel) model = reply.reportModel
     choices = reply.modelChoices
     const codex = provider === 'acp-codex'
     // codex-acp 2.12.0 uses ModelId strings in models and bare slugs in configOptions.
     const modelId = slug => codex ? slug + '[high]' : slug
-    const profileArg = args.indexOf('--cli_dir_name')
     if (profileArg >= 0) {
       const { agentFile, settingsFile, logDir } = agyOffPaths(process.env.HOME, args[profileArg + 1])
       trace('agy-off', {
@@ -52,6 +56,7 @@ const wire = serveAgent({
         availableModes: ['other', mode].map(id => ({ id, name: id })) },
     }
   },
+  async authenticate() { trace('authenticate') },
   async setSessionMode({ modeId }) { trace('mode', { modeId }) },
   async setSessionConfigOption({ value }) {
     model = value
@@ -63,7 +68,7 @@ const wire = serveAgent({
   async prompt({ sessionId, prompt }) {
     trace('prompt', { prompt, model })
     const update = update => wire.sessionUpdate({ sessionId, update })
-    const config = JSON.parse(readFileSync(replyFile, 'utf8'))
+    const config = controls()
     const path = /^SKR\w+ chunk [^\n]* path=([^\n]+)$/m.exec(prompt.at(-1)?.text ?? '')?.[1]
     const reply = { ...config, ...config.byPath?.[path] }
     if (reply.quota) {
@@ -72,9 +77,13 @@ const wire = serveAgent({
     }
     if (reply.hang) await new Promise(resolve => { finish = resolve })
     if (reply.ask) {
+      const toolCall = reply.ask === 'image'
+        ? { toolCallId: 'image', title: 'Generating image', name: 'generate_image' }
+        : { toolCallId: 'fake', title: 'Make a fixture change', kind: 'execute' }
+      if (reply.ask === 'image') await update({ sessionUpdate: 'tool_call', ...toolCall, status: 'pending' })
       const answer = await wire.requestPermission({
         sessionId,
-        toolCall: { toolCallId: 'fake', title: 'Make a fixture change', kind: 'execute' },
+        toolCall,
         options: [{ kind: 'allow_once', optionId: 'yes', name: 'Allow' },
           { kind: 'reject_once', optionId: 'no', name: 'Reject' }],
       })
@@ -84,6 +93,21 @@ const wire = serveAgent({
     if (reply.drift) await update({
       sessionUpdate: 'tool_call', toolCallId: 'drift', status: 'pending', title: 'Fixture tool',
     })
+    if (reply.inspectInput) {
+      const text = prompt.at(-1)?.text ?? ''
+      const file = /\bImagePaths[^\n]*?\b(input\.(?:png|jpg|webp))\b/.exec(text)?.[1]
+      if (file) trace('input', { file, mode: statSync(file).mode & 0o777, bytes: readFileSync(file).toString('base64') })
+    }
+    for (const frame of reply.imageUpdates ?? []) {
+      await wire.sessionUpdate({ sessionId: frame.sessionId ?? sessionId, update: frame.update })
+    }
+    if (reply.artifact) {
+      const path = join(process.cwd(), 'PRIVATE-FIXTURE-ARTIFACT.png')
+      writeFileSync(path, Buffer.from(reply.artifact, 'base64'))
+      await update({ sessionUpdate: 'tool_call_update', toolCallId: 'image', status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: `Generated image is saved at ${path}.` } }],
+        rawOutput: { savedPath: path } })
+    }
     for (const text of reply.chunks ?? [reply.text ?? 'Fixture response.']) {
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
     }

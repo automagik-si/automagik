@@ -307,3 +307,44 @@ test('2160 review binding refuses account-ID drift with the same generation', as
   assert.equal(await reviewOutcome(world, request), 'acp/aside-signed-out')
   assert.equal(world.events().filter(row => row.event === 'prompt').length, 1)
 })
+
+const asideImages = [
+  { mimeType: 'image/png', base64: Buffer.from('89504e470d0a1a0a', 'hex').toString('base64') },
+  { mimeType: 'image/jpeg', base64: Buffer.from('ffd8ff00', 'hex').toString('base64') },
+  { mimeType: 'image/webp', base64: Buffer.from('RIFF\x04\0\0\0WEBP').toString('base64') },
+]
+const readImages = images => () => ({ system: 'Fixture instructions.', text: 'Describe the pictures.', images })
+
+test('asides and reviews send PNG, JPEG and WebP blocks when image prompts are advertised', async t => {
+  const world = asideWorld(t, { provider: 'acp-omp', reply: { canReadImages: true } })
+  const request = { readPrompt: readImages(asideImages) }
+  await installed(world, request)
+  await review(world, request)
+  const blocks = world.events().filter(row => row.event === 'prompt').map(row => row.prompt)
+  const expected = [{ type: 'text', text: 'Fixture instructions.' }, { type: 'text', text: 'Describe the pictures.' },
+    ...asideImages.map(({ mimeType, base64 }) => ({ type: 'image', mimeType, data: base64 }))]
+  assert.deepEqual(blocks, [expected, expected])
+})
+
+test('an aside with images refuses before prompting when images are unadvertised', async t => {
+  const world = asideWorld(t, { provider: 'acp-omp' })
+  await assert.rejects(installed(world, { readPrompt: readImages(asideImages) }), { code: 'acp/aside-unavailable' })
+  noPrompt(world)
+})
+
+test('aside images accept four and a 4 MiB PNG, and refuse larger or malformed attachments', async t => {
+  const world = asideWorld(t, { provider: 'acp-omp', reply: { canReadImages: true } })
+  const bytes = Buffer.alloc(4 * 1024 * 1024 + 1)
+  Buffer.from(asideImages[0].base64, 'base64').copy(bytes)
+  const max = { mimeType: 'image/png', base64: bytes.subarray(0, -1).toString('base64') }
+  await installed(world, { readPrompt: readImages([...asideImages, max]) })
+  const [sent] = world.events().filter(row => row.event === 'prompt')
+  assert.equal(sent.prompt.filter(block => block.type === 'image').length, 4)
+  assert.ok(sent.prompt.at(-1).data === max.base64)
+  for (const invalid of [[...asideImages, ...asideImages],
+    [{ ...max, base64: bytes.toString('base64') }], [null], [{ ...max, mimeType: 'image/gif' }],
+    [{ ...asideImages[0], base64: '!!!' }], [{ ...asideImages[0], mimeType: 'image/jpeg' }], {}]) {
+    await assert.rejects(installed(world, { readPrompt: readImages(invalid) }), { code: 'acp/aside-unavailable' })
+  }
+  assert.equal(world.events().filter(row => row.event === 'prompt').length, 1)
+})

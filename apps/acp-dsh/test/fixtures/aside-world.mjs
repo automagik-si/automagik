@@ -13,7 +13,7 @@ const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 export function asideWorld(t, options = {}) {
   const { provider = 'acp-codex', start = CHECKED[0],
     version = provider === 'acp-codex' ? '2.12.0' : AGY_OFF_CHECKED,
-    system = false, transform, onEvent, reply = {}, permissionMode, confirm = true } = options
+    system = false, transform, onEvent, reply = {}, permissionMode, confirm = true, managedVersion } = options
   const dir = mkdtempSync(join(tmpdir(), 'acp-test-aside-'))
   const traceFile = join(dir, 'trace.ndjson')
   const replyFile = join(dir, 'reply.json')
@@ -48,18 +48,22 @@ export function asideWorld(t, options = {}) {
     effect: fn => handles.push(fn()),
     provide: (name, value) => { if (name === SERVICE) service = value },
     agents: { get: id => { lookups.push(id) }, list: () => [] },
-    logger: { info: (...args) => log.push(args.join(' ')), warn: () => {} },
+    logger: { info: (...args) => log.push(args.join(' ')), warn: (...args) => log.push(args.join(' ')) },
   }
   const providers = { 'acp-antigravity': 'agy', 'acp-omp': 'omp', 'acp-hermes': 'hermes',
     'acp-codex': 'codex', 'acp-claude': 'claude' }
   const config = { codex: false, claude: false,
-    ...(providers[provider] === undefined ? {} : { [provider.slice(4)]: true }) }
+    ...(providers[provider] === undefined ? {} : { [provider.slice(4)]: provider !== 'acp-antigravity' || confirm }) }
   let signedIn = true
   let accountId = 'fictitious-account'
   const cliHome = join(dir, 'homes')
   apply(ctx, config, {
     catalogHome: join(dir, 'catalog'), cliHome, installation: dir,
     find: name => name === providers[provider] ? fakeCli : undefined,
+    ...(managedVersion === undefined ? {} : { cliStore: {
+      find: spec => spec.cli === 'agy' ? { path: fakeCli, version: managedVersion, managed: true } : undefined,
+      ensure: async () => {},
+    } }),
     store: { binOf: () => ({ path: connector, version: 'test' }), stateOf: () => ({ version: 'test' }),
       busy: () => false, update: async () => {}, settle: () => {} },
     signedIn: async () => signedIn,
