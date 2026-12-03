@@ -14,14 +14,11 @@ import { ACP_READERS, cleanBrief, createStudioReader, orderReaders } from './rea
 
 const DRAFT_ID = /^d-[a-z0-9]{16}$/
 const DRAFT_AGE = 7 * 24 * 60 * 60 * 1000
-const JOB_TIMEOUT = 180_000
-const COMPOSE_TIMEOUT = 60_000
 const REF_LIMIT = 4
 const LIMIT_MESSAGE = 'This draft has reached its 64 MiB storage limit.'
 const REF_MESSAGE = 'Use a PNG reference up to 4 MiB, 2048 pixels per side and 4 megapixels.'
 const WINDOW_CHANGED = 'This draft belongs to another window.'
 const CANCELLED = 'The drawing was stopped.'
-const TIMED_OUT = 'The drawing timed out. Try again.'
 const STOPPED_JOB = 'The drawing job stopped. Start it again.'
 const ASSEMBLY_FAILED = 'The pet images could not be assembled. Try again.'
 const SOURCES_UNAVAILABLE = 'The drawing sources could not be read. Try again.'
@@ -46,8 +43,6 @@ function abortable(work, signal) {
 
 export async function composeInWorker(input, { signal, onPhase = () => {} } = {}) {
   signal?.throwIfAborted()
-  const stop = AbortSignal.timeout(COMPOSE_TIMEOUT)
-  const combined = signal ? AbortSignal.any([signal, stop]) : stop
   const worker = new Worker(new URL('./compose-worker.js', import.meta.url), {
     resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 64 },
   })
@@ -62,10 +57,9 @@ export async function composeInWorker(input, { signal, onPhase = () => {} } = {}
       worker.once('exit', () => reject(refuse(ASSEMBLY_FAILED)))
       worker.postMessage(input)
     })
-    return await abortable(work, combined)
+    return await (signal ? abortable(work, signal) : work)
   } catch (error) {
     if (signal?.aborted) throw signal.reason
-    if (stop.aborted) throw refuse('Assembling the pet timed out. Try again.')
     throw currentError(error, ASSEMBLY_FAILED)
   } finally {
     await worker.terminate()
@@ -135,6 +129,8 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   const sources = createStudioSources({ rt, platform, within })
   const reader = createStudioReader(rt, within)
   const live = new Map()
+  const reading = new Map()
+  let disposed = false
   let operations = Promise.resolve()
   let queue = Promise.resolve()
 
@@ -169,6 +165,11 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   }
 
   async function forget(dir, id) {
+    const read = reading.get(id)
+    if (read?.dir === dir) {
+      read.controller.abort(new DOMException(CANCELLED, 'AbortError'))
+      reading.delete(id)
+    }
     for (const [jobId, job] of live) {
       if (job.dir !== dir || job.draftId !== id) continue
       job.controller.abort(new DOMException(CANCELLED, 'AbortError'))
@@ -235,7 +236,31 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     })
   }
 
-  function start(_payload, caller) {
+  async function resumeDraft(caller, keep, view) {
+    const owner = ownerOf(caller)
+    const root = rootOf(), generation = rt.teamGeneration()
+    return operation(async () => {
+      assertTeam(generation, root)
+      let newest
+      for (const entry of await entries(root)) {
+        if (!entry.isDirectory() || !DRAFT_ID.test(entry.name)) continue
+        const dir = join(root, entry.name)
+        const draft = await loadJson(draftFile(dir)).catch(() => undefined)
+        if (draft?.owner !== owner || !rt.sameTeam(draft.generation) || !keep(draft, reading.get(entry.name))) continue
+        if (!newest || draft.created > newest.draft.created) newest = { dir, draft, draftId: entry.name }
+      }
+      const result = newest ? await view(newest) : {}
+      assertTeam(generation, root)
+      return result
+    })
+  }
+
+  function start(payload, caller) {
+    if (payload?.resume === true) {
+      return resumeDraft(caller, (draft, read) => draft.brief || read, ({ draftId, draft }) => ({
+        draftId, limits: DRAFT_LIMITS, brief: draft.brief, readChoice: draft.readChoice,
+      }))
+    }
     return openStudio(caller)
   }
 
@@ -244,16 +269,35 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     return openStudio(caller, id)
   }
 
-  async function read({ draftId, source }, caller, signal) {
-    const { refs, check } = await operation(async () => {
+  async function read({ draftId, source, effort }, caller) {
+    const active = await operation(async () => {
       const { dir, draft, check } = await openDraft(draftId, caller)
+      if (disposed || reading.has(draftId)) throw refuse(STOPPED_JOB)
       const refs = await Promise.all(draft.refs.map(ref => readFile(refFile(dir, ref.id))))
       check()
-      return { refs, check }
+      if (disposed) throw refuse(STOPPED_JOB)
+      const entry = { dir, refs, check, source, effort, controller: new AbortController() }
+      reading.set(draftId, entry)
+      return entry
     })
-    const answer = await reader.read(source, refs, check, signal)
-    await operation(() => openDraft(draftId, caller))
-    return answer
+    const signal = active.controller.signal
+    try {
+      const answer = await reader.read(source, effort, active.refs, active.check, signal)
+      return await operation(async () => {
+        const { dir, draft, check } = await openDraft(draftId, caller)
+        signal.throwIfAborted()
+        check()
+        draft.brief = answer.brief
+        draft.readChoice = { ref: source, effort }
+        await writeDraft(dir, draft)
+        return answer
+      })
+    } catch (error) {
+      if (signal.aborted) throw refuse(signal.reason.message)
+      throw error
+    } finally {
+      if (reading.get(draftId) === active) reading.delete(draftId)
+    }
   }
 
   async function refsView(dir, refs) {
@@ -294,8 +338,8 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     })
   }
 
-  function jobRecord({ id, step, source, phase, started, error, results }) {
-    return { id, step, source, phase, started, error, results }
+  function jobRecord({ id, step, source, model, effort, phase, started, error, results }) {
+    return { id, step, source, model, effort, phase, started, error, results }
   }
 
   function requireJob(draft, id) {
@@ -423,8 +467,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
 
   async function runDraw(job) {
     if (job.controller.signal.aborted) return
-    const timeout = timeoutSignal(JOB_TIMEOUT)
-    const signal = AbortSignal.any([job.controller.signal, timeout])
+    const signal = job.controller.signal
     job.started = now()
     job.phase = 'drawing'
     const work = Promise.resolve().then(() => {
@@ -437,8 +480,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       await settleJob(job, 'done')
     } catch (error) {
       const cancelled = job.controller.signal.aborted
-      const message = cancelled ? CANCELLED : timeout.aborted ? TIMED_OUT
-        : currentError(error, DRAWING_UNAVAILABLE).message
+      const message = cancelled ? CANCELLED : currentError(error, DRAWING_UNAVAILABLE).message
       await settleJob(job, cancelled ? 'cancelled' : 'failed', message)
     } finally {
       // An aborted call keeps its turn until the provider settles.
@@ -447,22 +489,23 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   }
 
   async function draw(payload, caller) {
-    const { draftId, step, source, from } = payload
+    const { draftId, step, source, model, effort, from } = payload
     if (!['concepts', 'refine', 'sheet'].includes(step)) throw refuse('Choose which part of the pet to draw.')
     const count = step === 'concepts' ? payload.count ?? 2 : 1
     if (!Number.isInteger(count) || count < 1 || count > 3) throw refuse('Choose one to three concepts.')
     const brief = step === 'concepts' && payload.brief !== undefined ? cleanBrief(payload.brief) : undefined
     const prompt = step === 'sheet' ? undefined : brief ? JSON.stringify(brief) : drawingPrompt(payload.prompt)
     await operation(() => openDraft(draftId, caller))
-    const bound = await sources.bind(source).catch(error => { throw currentError(error, DRAWING_UNAVAILABLE) })
+    const bound = await sources.bind(source, { model, effort }).catch(error => { throw currentError(error, DRAWING_UNAVAILABLE) })
     return operation(async () => {
       const { dir, draft, check } = await openDraft(draftId, caller)
+      if (disposed) throw refuse(STOPPED_JOB)
       const selected = draft.concepts.find(concept => concept.id === from)
       if (step !== 'concepts' && !selected) throw refuse('Choose a concept first.')
       const style = (brief?.style ?? payload.style ?? selected?.style ?? draft.style) === 'clay' ? 'clay' : 'freeform'
       const description = step === 'concepts' ? prompt : [selected.description, prompt].filter(Boolean).join(' ')
       const id = 'job-' + randomUUID()
-      const job = { id, dir, draftId, caller, check, step, source, bound, from, style, count, prompt, description, brief: !!brief,
+      const job = { id, dir, draftId, caller, check, step, source, model, effort, bound, from, style, count, prompt, description, brief: !!brief,
         refs: step === 'concepts' ? draft.refs.map(ref => ref.id) : [],
         phase: 'queued', results: [], partials: [], partialBytes: 0, controller: new AbortController() }
       if (step === 'concepts') {
@@ -471,6 +514,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       }
       draft.jobs.push(jobRecord(job))
       await writeDraft(dir, draft)
+      if (disposed) throw refuse(STOPPED_JOB)
       live.set(id, job)
       void enqueue(() => runDraw(job)).catch(() => undefined)
       return { jobId: id }
@@ -498,6 +542,10 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   function cancel({ draftId, jobId }, caller) {
     return operation(async () => {
       const { dir, draft } = await openDraft(draftId, caller)
+      if (jobId === undefined) {
+        reading.get(draftId)?.controller.abort(new DOMException(CANCELLED, 'AbortError'))
+        return {}
+      }
       requireJob(draft, jobId)
       const job = live.get(jobId)
       if (job) {
@@ -518,6 +566,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         if (sha256(sheet) !== draft.sheet.sha256) throw refuse('Draw the poses before assembling the pet.')
         const job = { ...requireJob(draft, draft.sheet.jobId), dir, draftId, caller, phase: 'cutting-out',
           started: now(), controller: new AbortController() }
+        if (disposed) throw refuse(STOPPED_JOB)
         live.set(job.id, job)
         return { base, sheet, baseKey: chosen.key, sheetKey: draft.sheet.key, job, check }
       })
@@ -700,5 +749,13 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       return view
     },
     start, edit, read, reference, draw, progress, cancel, compose: assemble, save, discard,
+    dispose() {
+      disposed = true
+      const reason = new DOMException(STOPPED_JOB, 'AbortError')
+      for (const job of live.values()) job.controller.abort(reason)
+      for (const read of reading.values()) read.controller.abort(reason)
+      live.clear()
+      reading.clear()
+    },
   }
 }

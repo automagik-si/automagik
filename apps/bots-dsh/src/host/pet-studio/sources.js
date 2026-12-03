@@ -1,3 +1,4 @@
+import { connected } from './reader.js'
 import { ENV_KEY_NOTE, GEMINI_IMAGE_MODEL, OPENAI_IMAGE_MODEL } from '../imagegen.js'
 import { DRAWING_UNAVAILABLE, refuse } from './references.js'
 
@@ -153,13 +154,24 @@ export function createStudioSources({ rt, platform = process.platform, within })
     return { service, accountGeneration: access.accountGeneration }
   }
 
-  async function bind(id) {
+  async function bind(id, { model, effort } = {}) {
     if (id === CODEX || id === AGY) {
+      if (model !== undefined) {
+        if (typeof model !== 'string') throw refuse(DRAWING_UNAVAILABLE)
+        const held = rt.cachedCatalog?.()
+        const models = held?.length ? held : await rt.catalog()
+        const ref = id + '/' + model
+        if (!models.some(row => row.provider === id && row.id === model && connected(row)) ||
+            (effort !== undefined && !(await rt.reasoningOf?.(ref))?.efforts?.some(level => level.id === effort))) {
+          throw refuse(DRAWING_UNAVAILABLE)
+        }
+      } else if (effort !== undefined) throw refuse(DRAWING_UNAVAILABLE)
       const { accountGeneration } = await (id === CODEX ? codexReady() : agyReady())
       const held = await rt.machineReservations?.imageGate?.(id)
       if (held) throw heldRefusal(id, held)
-      return { id, kind: id === CODEX ? 'codex' : 'antigravity', accountGeneration, nativeAlpha: false }
+      return { id, kind: id === CODEX ? 'codex' : 'antigravity', accountGeneration, model, effort, nativeAlpha: false }
     }
+    if (model !== undefined || effort !== undefined) throw refuse(DRAWING_UNAVAILABLE)
     if (id === OPENAI) {
       const { openai, environmentKey } = await rt.images.studioSources({ kind: 'openai' })
       if (!openai) throw refuse('The OpenAI key is not configured.' + (environmentKey ? ' ' + ENV_KEY_NOTE + '.' : ''))
@@ -191,6 +203,8 @@ export function createStudioSources({ rt, platform = process.platform, within })
   }
 
   async function draw(bound, options) {
+    const { model, effort } = bound
+    const selection = { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
     try {
       if (bound.id === AGY) {
         const { prompt, size, input, signal, check } = options
@@ -200,12 +214,12 @@ export function createStudioSources({ rt, platform = process.platform, within })
         if (held) throw heldRefusal(AGY, held)
         check()
         return await (input
-          ? service.agyEditImage({ prompt, size, signal, accountGeneration,
+          ? service.agyEditImage({ prompt, size, signal, accountGeneration, ...selection,
               image: { base64: input.data.toString('base64'), mimeType: input.mediaType } })
-          : service.agyGenerateImage({ prompt, size, signal, accountGeneration }))
+          : service.agyGenerateImage({ prompt, size, signal, accountGeneration, ...selection }))
       }
       return await rt.images.drawOn(bound.kind, {
-        ...options,
+        ...options, ...selection,
         ...(bound.id === CODEX ? { accountGeneration: bound.accountGeneration, admitted: true }
           : { binding: bound.binding, ...(bound.nativeAlpha ? { background: 'transparent' } : {}) }),
       })

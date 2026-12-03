@@ -414,7 +414,7 @@ export function createImageGen({
   async function drawOn(kind, options) {
     if (kind === 'google') return drawWithGoogle(options)
     const { prompt, size = 'auto', quality = 'auto', background = 'auto', input, signal,
-      accountGeneration, binding, onPartial, check, admitted = false } = options
+      accountGeneration, model, effort, binding, onPartial, check, admitted = false } = options
     const text = String(prompt ?? '').trim().slice(0, PROMPT_MAX)
     if (!text) throw studioRefusal('Say what to draw.')
     const fields = { text, size, quality, background, input, signal }
@@ -433,7 +433,7 @@ export function createImageGen({
         }
         check?.()
         signal?.throwIfAborted()
-        return await drawWithCodex(service, { ...fields, accountGeneration, sink: capture, studio: true })
+        return await drawWithCodex(service, { ...fields, accountGeneration, model, effort, sink: capture, studio: true })
       } finally { done?.() }
     }
     if (kind !== 'openai') throw studioRefusal('Choose a drawing source that can draw and edit.')
@@ -554,7 +554,7 @@ export function createImageGen({
   // Codex draws in one piece: the card shows its drawing frame until the image is kept, with no
   // partial images. Its refusals (signed out, usage limit, timeout) are shown as they are.
   async function drawWithCodex(service, {
-    text, size, quality, background, callId, signal, input, accountGeneration, sink = keep, studio = false,
+    text, size, quality, background, callId, signal, input, accountGeneration, model, effort, sink = keep, studio = false,
   }) {
     try {
       const late = reservation()?.held?.('acp-codex')
@@ -569,6 +569,8 @@ export function createImageGen({
         background: BACKGROUNDS.includes(background) ? background : 'auto',
         signal,
         ...(accountGeneration === undefined ? {} : { accountGeneration }),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
       }
       const made = await (input
         ? service.editImage({ ...fields, image: { base64: Buffer.from(input.data).toString('base64'), mimeType: input.mediaType } })
@@ -644,7 +646,7 @@ export function install(rt) {
   else if (ctx.get?.('acpAgents') !== undefined) attachKeeper({ acpAgents: ctx.get('acpAgents'), effect: (execute, label) => ctx.effect(execute, label) })
   rt.teamTools.push(defineTool({
     name: 'generate_image',
-    description: 'Draw a new image from a description, with the image service the user connected (Codex on their ChatGPT plan). The user watches it being drawn in the chat, and the finished image is saved in the team workspace (its path comes back). Write the prompt as a full visual brief: the subject, the composition, the style or medium, the colors and the light; put any words that must appear in the image in quotes. One image per call; it takes up to two minutes. It also edits a picture you were given in this chat (one the user attached, or one another Bot sent you): pass its name, sha256 or saved path as image and say the change in prompt; the result is a new image and the original stays as it was. Each such picture is also saved as a read-only file of yours; its path is shown beside it. Edit the user\'s pictures yourself here; do not send them to another Bot unless the user asks.',
+    description: 'Draw a new image from a description, with the image service the user connected (Codex on their ChatGPT plan). The user watches it being drawn in the chat, and the finished image is saved in the team workspace (its path comes back). Write the prompt as a full visual brief: the subject, the composition, the style or medium, the colors and the light; put any words that must appear in the image in quotes. One image per call; it can take several minutes. It also edits a picture you were given in this chat (one the user attached, or one another Bot sent you): pass its name, sha256 or saved path as image and say the change in prompt; the result is a new image and the original stays as it was. Each such picture is also saved as a read-only file of yours; its path is shown beside it. Edit the user\'s pictures yourself here; do not send them to another Bot unless the user asks.',
     parameters: {
       image: { type: 'string', description: 'To edit a picture the user attached in this chat: its name as the chat shows it, its sha256, or its saved path. Leave out to draw a new image.' },
       prompt: { type: 'string', required: true, description: 'What to draw, as a full visual brief' },
@@ -653,7 +655,6 @@ export function install(rt) {
       background: { type: 'string', enum: BACKGROUNDS, description: 'transparent for a cut-out (a logo, a sticker, an icon); auto otherwise' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
-    timeoutMs: 180_000,
     async execute(args, exec) {
       let input
       try {

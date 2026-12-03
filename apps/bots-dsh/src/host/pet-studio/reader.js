@@ -41,7 +41,7 @@ function parseBrief(text) {
   return cleanBrief(value)
 }
 
-const connected = model => !model.needsKey && !model.needsSignIn && !model.needsAccount && !model.covered
+export const connected = model => !model.needsKey && !model.needsSignIn && !model.needsAccount && !model.covered
   && model.route?.connectedBy !== 'hermes-remote'
 
 const readerRank = row => row.reads ? 0 : row.pending ? 1 : 2
@@ -95,19 +95,19 @@ export function createStudioReader(rt, within) {
     return orderReaders(rows.filter(Boolean))
   }
 
-  async function read(source, savedReferences, check, requestSignal) {
+  async function read(source, effort, savedReferences, check, requestSignal) {
     const references = savedReferences.map(data => data.length <= REFERENCE_BYTES ? data
       : referenceBoard([readReference(data)], REFERENCE_BYTES).data)
     if (!references.length) throw refuse('Add a reference image before reading.')
-    const deadline = AbortSignal.timeout(120_000)
-    const signal = requestSignal ? AbortSignal.any([deadline, requestSignal]) : deadline
+    const signal = requestSignal ?? new AbortController().signal
     const live = () => { signal.throwIfAborted(); check() }
     let result
     try {
       live()
       const models = await rt.catalog({ fresh: true })
       const route = models.find(model => model.ref === source && connected(model))
-      if (!route) throw refuse(NO_READER)
+      if (!route || (effort !== undefined &&
+          !(await rt.reasoningOf?.(source))?.efforts?.some(level => level.id === effort))) throw refuse(NO_READER)
       const { provider, id: model } = route
       const purpose = ACP_READERS.get(provider)
       if (purpose) {
@@ -124,7 +124,7 @@ export function createStudioReader(rt, within) {
         const release = rt.machineReservations?.workStarted?.(provider)
         try {
           result = (await answer.call(service, {
-            provider, model, purpose, accountGeneration: generation, signal, check: dispatch,
+            provider, model, purpose, effort, untimed: true, accountGeneration: generation, signal, check: dispatch,
             admit: async () => { if (await gate(provider)) throw refuse(NO_READER); dispatch() },
             readPrompt: () => {
               dispatch()
@@ -146,7 +146,7 @@ export function createStudioReader(rt, within) {
           content.push({ type: 'image', attachment })
         }
         const request = { provider, model, system: SYSTEM, messages: [{ role: 'user', content }],
-          tools: [], maxTokens: 2048, signal }
+          tools: [], maxTokens: 2048, signal, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
         let dispatched = false
         const dispatch = () => {
           live()

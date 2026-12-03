@@ -1741,7 +1741,7 @@ export function install(rt) {
         case 'pet-studio-reference':
           return ok(await petStudio().reference(body, caller))
         case 'pet-studio-read':
-          return ok(await petStudio().read(body, caller, signal))
+          return ok(await petStudio().read(body, caller))
         case 'pet-studio-edit':
           return ok(await petStudio().edit(body, caller))
         case 'pet-studio-draw':
@@ -2248,6 +2248,6 @@ export function install(rt) {
     // Registered last, so this disposer runs before the state lock is released.
     // In-flight side questions abort here; their entries stay answering for the
     // next owner.
-    return () => Promise.all([rt.btwDispose?.(), rt.sideDispose?.()])
+    return () => Promise.all([rt.btwDispose?.(), rt.sideDispose?.(), studio?.dispose()])
   }, 'omni-ui: load state')
 }
