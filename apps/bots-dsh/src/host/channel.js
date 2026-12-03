@@ -16,6 +16,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { install as installBtw } from './btw.js'
 import { createPrivacy } from './privacy.js'
 import { createPets } from './pets.js'
+import { createPetStudio } from './pet-studio/studio.js'
 import { CODE_REFUSED } from './cli-login.js'
 import { install as installSide } from './side.js'
 import { handoffReply, questionReply, viewReply } from './parts.js'
@@ -762,11 +763,20 @@ export function install(rt) {
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
   const privacy = createPrivacy()
-  const pets = createPets({ home: () => rt.home, warn: (...args) => rt.warn?.(...args) })
+  let pets
+  const teamPets = () => pets ??= createPets({ home: () => rt.home, codexHome: rt.codexHome, warn: (...args) => rt.warn?.(...args) })
+  let studio
+  const petStudio = () => studio ??= createPetStudio({ rt, pets: teamPets() })
+  const PET_STUDIO = new Set([
+    'pet-studio-sources', 'pet-studio-start', 'pet-studio-reference', 'pet-studio-draw', 'pet-studio-progress',
+    'pet-studio-cancel', 'pet-studio-compose', 'pet-studio-save', 'pet-studio-discard',
+  ])
   const READS = new Set(['people-seen', 'people-share', 'privacy', 'pets', 'pets-browse', 'image-access', 'image-progress', 'state', 'models', 'efforts', 'speed', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'context-status', 'usage-stats', 'memory-review-status', 'room-progress', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'diagnostics-permissions', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'agent-presets', 'avatar-library', 'model-state', 'cli-login-current', 'cli-login-status', 'cli-login-connections', 'cli-login-accounts', 'cli-login-noticed', 'group-rows', 'computer-system-status', 'computer-shot', 'browser-frame', 'secret-source-detail'])
   READS.add('role-catalog')
   READS.add('skill-library')
   READS.add('skill-library-get')
+  READS.add('pet-studio-sources')
+  READS.add('pet-studio-progress')
   // Sign-in (cli-login.js): its replies are never cached by the browser.
   const CLI_LOGIN = new Set([
     'cli-login-start', 'cli-login-current', 'cli-login-status', 'cli-login-answer',
@@ -778,12 +788,13 @@ export function install(rt) {
   const VAULT = new Set(['vault-status', 'vault-lock', 'vault-items', 'vault-fields', ...VAULT_LOCAL])
   // The endpoints whose text reaches a Bot or a model: one that carries a Claude sign-in state
   // acp-dsh showed is refused before anything is queued (cli-login.js, loginTextMatches).
-  const CODE_GUARDED = new Set(['send', 'side-ask', 'answer-question', 'view-reply', 'memory-ask'])
+  const CODE_GUARDED = new Set(['send', 'side-ask', 'answer-question', 'view-reply', 'memory-ask',
+    'pet-studio-draw', 'pet-studio-reference', 'pet-studio-save'])
   // Every string of the payload, at any depth and width, its keys included (#871): the walk
   // stops at nothing, so no nesting hides a text. The payload is the parsed JSON body of one
   // buffered request, so the walk is linear in a size DSH already bounds, and has no cycle
-  // (`seen` only keeps another caller's object from looping). None of these endpoints takes a
-  // file: an attachment reaches a Bot through DSH's own composer, never through this route.
+  // (`seen` only keeps another caller's object from looping). Studio references carry PNG
+  // bytes and a file name here. Bot attachments use DSH's own composer.
   const textsOf = (payload) => {
     const out = []
     const seen = new Set()
@@ -1029,6 +1040,7 @@ export function install(rt) {
       const added = rt.extended.endpointOf(endpoint)
       if (readOnly !== undefined && !READS.has(endpoint) && !AGENT_TOOLS.some(tool => tool.read
         && tool.endpoint === endpoint) && added?.read !== true) {
+        if (PET_STUDIO.has(endpoint)) return fail('This host can only read the team.', 'bot/read-only')
         // A window endpoint's refusal never carries the reason itself: it names the team's files and host.
         const fixed = { 'accounts-claude-use': 'This host can only read accounts.', 'accounts-claude-add': 'This host can only read accounts.',
           'accounts-claude-remove': 'This host can only read accounts.', 'code-start': 'This host can only read the team.',
@@ -1683,15 +1695,33 @@ export function install(rt) {
           return ok(rt.images.progress(String(body.callId ?? ''), body.seen))
         // Pets (pets.js): the Codex-format avatars on this computer, and codex-pets.net's.
         case 'pets':
-          return ok(await pets.list())
+          return ok(await teamPets().list())
+        case 'pet-studio-sources':
+          return ok(await petStudio().sources(body, caller))
+        case 'pet-studio-start':
+          return ok(await petStudio().start(body, caller))
+        case 'pet-studio-reference':
+          return ok(await petStudio().reference(body, caller))
+        case 'pet-studio-draw':
+          return ok(await petStudio().draw(body, caller))
+        case 'pet-studio-progress':
+          return ok(await petStudio().progress(body, caller))
+        case 'pet-studio-cancel':
+          return ok(await petStudio().cancel(body, caller))
+        case 'pet-studio-compose':
+          return ok(await petStudio().compose(body, caller))
+        case 'pet-studio-save':
+          return ok(await petStudio().save(body, caller))
+        case 'pet-studio-discard':
+          return ok(await petStudio().discard(body, caller))
         case 'pets-browse':
-          return ok(await pets.browse({ query: body.query, page: body.page, sort: body.sort }))
+          return ok(await teamPets().browse({ query: body.query, page: body.page, sort: body.sort }))
         case 'pet-use': {
           await rt.load()
           const bot = rt.botOf(body.botId)
           if (!bot) return fail('Unknown Bot', 'bot/not-found')
           if (isSolverLooks(bot)) throw refusal(SOLVER_WEARS)
-          const pet = await pets.adopt(String(body.source ?? ''), String(body.id ?? ''))
+          const pet = await teamPets().adopt(String(body.source ?? ''), String(body.id ?? ''))
           return okBot(await rt.updateBot(bot.id, { avatar: { ...bot.avatar, image: undefined, pet: { source: pet.source, id: pet.id, version: pet.version, ...(pet.sleep ? { sleep: true } : {}) } } }))
         }
         case 'privacy':
@@ -1914,6 +1944,7 @@ export function install(rt) {
       // provider's, carrying its request or endpoint text, or a file system's, carrying
       // a path: neither the log nor the reply says its message, only its kind.
       if (code !== 'bot/internal' && exposition(error) !== undefined) return fail(error.message, code, error.reason, endpoint)
+      if (PET_STUDIO.has(endpoint)) return fail('The pet studio could not complete this action. Try again.', 'bot/refused')
       if (VAULT.has(endpoint)) return fail('The vault did not answer.', 'bot/internal')
       const kind = errorKind(error)
       rt.noteFailure({ source: 'api', text: `${endpoint}: ${kind}`, code: kind, stack: error?.stack })
@@ -1946,7 +1977,7 @@ export function install(rt) {
     fetch: async (request) => {
       const url = new URL(request.url)
       try {
-        const bytes = await pets.file(url.searchParams.get('source') ?? '', url.searchParams.get('id') ?? '', url.searchParams.get('part') === 'sleep' ? 'sleep' : 'sheet')
+        const bytes = await teamPets().file(url.searchParams.get('source') ?? '', url.searchParams.get('id') ?? '', url.searchParams.get('part') === 'sleep' ? 'sleep' : 'sheet')
         if (!bytes) return new Response('Not found', { status: 404 })
         return new Response(bytes, { status: 200, headers: { 'content-type': 'image/webp', 'cache-control': 'private, max-age=3600' } })
       } catch (error) {
@@ -1982,7 +2013,7 @@ export function install(rt) {
       const id = url.searchParams.get('id') ?? ''
       try {
         const bytes = Buffer.from(await request.arrayBuffer())
-        return Response.json(await pets.toCodex(id, { name: url.searchParams.get('name') ?? id, description: url.searchParams.get('description') ?? '', bytes, part: url.searchParams.get('part') === 'sleep' ? 'sleep' : 'sheet' }))
+        return Response.json(await teamPets().toCodex(id, { name: url.searchParams.get('name') ?? id, description: url.searchParams.get('description') ?? '', bytes, part: url.searchParams.get('part') === 'sleep' ? 'sleep' : 'sheet' }))
       } catch (error) {
         return petFailure('pet to Codex route', error)
       }
@@ -2131,7 +2162,7 @@ export function install(rt) {
         desk.voidTicket(ticket)
         revokeWindowProof(proof)
       }
-      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || VOICE_ACTIONS.has(endpoint)
+      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || VOICE_ACTIONS.has(endpoint) || PET_STUDIO.has(endpoint)
         || endpoint === 'secret-source-set' && body?.payload?.confirm === true
         || ['automations-entry', 'accounts-codex'].includes(endpoint)
         || ['secret-source-detail', 'secret-import', 'secret-import-update', 'secret-import-remove'].includes(endpoint)

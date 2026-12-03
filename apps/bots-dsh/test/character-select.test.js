@@ -208,7 +208,7 @@ const focusTile = (nodes, shape) => tileOf(nodes, shape).props.onFocus({ current
 
 test('a regular Bot\'s chooser draws the shared catalogue in its Automagik section', () => {
   const nodes = chooser({ id: 'b', name: 'W', role: 'Writer', avatar: { shape: 'moon' }, color: 'red' }).draw()
-  assert.deepEqual(headings(nodes), ['Automagik', 'codex-pets.net'])
+  assert.deepEqual(headings(nodes), ['Automagik', 'Your pets', 'codex-pets.net'])
   assert.deepEqual(keysOf(nodes), ['pet:builtin:genie-clay', 'omni', 'pet:builtin:automagik', 'pet:builtin:wisp', ...SHAPE_KEYS])
   assert.deepEqual(tiles(nodes).filter(tile => tile.props['aria-pressed']).map(tile => tile.props['data-key']), ['shape:moon'])
   assert.equal(stageName(nodes), 'Moon')
@@ -251,7 +251,7 @@ test('a Solver choosing the octopus previews and saves a catalogue color instead
 test('a regular Bot that wears a shared character has its tile pressed', () => {
   const nodes = chooser({ id: 'b', name: 'W', role: 'Writer', avatar: { shape: 'cactus' }, color: 'red' }).draw()
   assert.deepEqual(tiles(nodes).filter(tile => tile.props['aria-pressed'] === true).map(tile => tile.props['data-key']), ['shape:cactus'])
-  assert.deepEqual(headings(nodes), ['Automagik', 'codex-pets.net'])
+  assert.deepEqual(headings(nodes), ['Automagik', 'Your pets', 'codex-pets.net'])
   assert.deepEqual(keysOf(nodes).filter(key => SOLVER_KEYS.includes(key)), SOLVER_KEYS)
 })
 
@@ -319,7 +319,7 @@ test('a Solver wearing a photo gets only catalogue tiles and Default look replac
 
 test('Description Solver by itself gives the ordinary chooser', () => {
   const nodes = chooser({ ...solverBot, instructions: '', avatar: { shape: 'moon' } }).draw()
-  assert.deepEqual(headings(nodes), ['Automagik', 'codex-pets.net'])
+  assert.deepEqual(headings(nodes), ['Automagik', 'Your pets', 'codex-pets.net'])
   assert.deepEqual(keysOf(nodes).filter(key => SOLVER_KEYS.includes(key)), SOLVER_KEYS)
 })
 
