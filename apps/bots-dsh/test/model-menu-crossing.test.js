@@ -533,3 +533,27 @@ test('C13b: the settings picker gets level: true from the level step\'s Default,
     assert.deepEqual(calls.updated, [])
   }
 })
+
+test('bounds keep a menu inside its card', () => {
+  EFFECTS = true
+  SLOTS = []
+  const rect = { top: 493, bottom: 539, left: 680, right: 770, width: 90 }
+  const card = { top: 16, bottom: 750, left: 225, right: 775, width: 550 }
+  const bounds = () => ({ getBoundingClientRect: () => card })
+  drawRoot = () => module.exports.useAnchoredMenu({ minWidth: 600, clamp: true, bounds })
+  try {
+    draw()
+    rootTree.button.current = { getBoundingClientRect: () => rect }
+    runEffects()
+    rootTree.open()
+    runEffects()
+    assert.deepEqual(JSON.parse(JSON.stringify(rootTree.shownPlace)), {
+      left: 233, width: 534, bottom: 311, maxHeight: 461, '--bt-origin': 'bottom right',
+    })
+  } finally {
+    EFFECTS = false
+    drawRoot = undefined
+    SLOTS = []
+    listeners.clear()
+  }
+})
