@@ -2341,7 +2341,8 @@ export function apply(ctx, config = {}, {
 
   const asideAccountGeneration = provider => authVersions.get(provider) ?? 0
   const reviewAccounts = new WeakMap()
-  const answerVia = (purpose, supports) => request => {
+  const asideImages = new Map()
+  const answerVia = (purpose, supports, initializeOnly = false) => async request => {
     const { provider } = request
     if (!supports(provider)) {
       throw asideFailure('unavailable', `A tools-off ${purpose} session is unavailable.`)
@@ -2350,9 +2351,18 @@ export function apply(ctx, config = {}, {
     const generation = request.accountGeneration ?? asideAccountGeneration(provider)
     let agent
     let accountId
+    const cacheSlot = provider + '/' + purpose
+    let cacheKey
+    const imageKey = () => {
+      const cli = cliDetails.get(provider)
+      const bin = isNative(spec) ? undefined : store.binOf(spec.adapter, spec.bin)
+      return JSON.stringify([generation, accountId, cli?.version, cli?.path, cli && cliStamp(cli.path),
+        bin?.version, bin?.path, bin && cliStamp(bin.path)])
+    }
     const check = () => {
       if (disposed || restarting || asideAccountGeneration(provider) !== generation
         || accountChanges.has(provider) || loginLocks.has(provider)
+        || (initializeOnly && nativeSignIns.has(provider))
         || (homed(spec) && (homes.paused(spec.key) || homes.changing(spec.key)))
         || signIns.get(provider) === false || consentStates.get(provider) === 'needed'
         || (agent && (agents.get(provider) !== agent || accountsSeen.get(provider)?.id !== accountId))) {
@@ -2360,9 +2370,15 @@ export function apply(ctx, config = {}, {
       }
       request.check?.()
     }
-    return answerAside({
+    const answer = await answerAside({
       name: spec.defaultName,
       check,
+      ...(initializeOnly ? {
+        cachedImageSupport: () => {
+          const old = asideImages.get(cacheSlot)
+          return old?.key === cacheKey ? old.value : undefined
+        },
+      } : {}),
       spawn: async (context) => {
         check()
         await request.admit?.()
@@ -2396,10 +2412,22 @@ export function apply(ctx, config = {}, {
         }
         agent = selected
         check()
+        if (initializeOnly) cacheKey = imageKey()
         return selected.spawn(context)
       },
     }, { ...request, purpose, signal: request.signal
       ? AbortSignal.any([request.signal, asideLifetime.signal]) : asideLifetime.signal })
+    if (initializeOnly) {
+      check()
+      if (imageKey() !== cacheKey) return undefined
+      asideImages.set(cacheSlot, { key: cacheKey, value: answer })
+    }
+    return answer
+  }
+  const asideImageSupport = async (provider, purpose = 'memory') => {
+    const supports = purpose === 'memory' ? supportsAside : purpose === 'review' ? supportsReview : undefined
+    if (!supports?.(provider)) return undefined
+    try { return await answerVia(purpose, supports, true)({ provider, timeoutMs: 8000 }) } catch { return undefined }
   }
   const editImage = (request = {}) => {
     const image = request.image
@@ -2622,6 +2650,14 @@ export function apply(ctx, config = {}, {
     generateImage,
     /** Bind a queued tools-off response to the account present before the wait. */
     asideAccountGeneration,
+    /**
+     * Initializes the tools-off memory or review agent without opening a session.
+     * Reports its image capability, or undefined when that launch is unavailable.
+     * @param {string} provider
+     * @param {'memory' | 'review'} [purpose]
+     * @returns {Promise<boolean | undefined>}
+     */
+    asideImageSupport,
     /** One tools-off ACP response beside the chat, with the prompt read after admission. */
     answerAside: answerVia('memory', supportsAside),
     supportsAside,

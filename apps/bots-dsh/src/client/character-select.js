@@ -6,11 +6,12 @@ import { BotMark, catalogueLookOf, GENIE_PET, lookOf, petOf, servedPet, UNFOLD_P
 import { PetSprite } from './pet.js'
 import { bakeBlobs, canBake } from './pet-bake.js'
 import { CloseIcon } from './icons.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
 import { importPhotos, loadLibrary } from './avatar-library.js'
-import { checkViewer, requestViewer, viewerChanged, viewerRefused, viewerResponse } from './viewer.js'
+import { bootView, checkViewer, mountedViewer, requestViewer, viewerChanged, viewerRefused, viewerResponse } from './viewer.js'
 import { isSolverLooks, solverDefaultShape } from './solver-looks.js'
 import { PET_STUDIO_CSS, PetStudio } from './pet-studio.js'
+import { petLibrary } from './pet-studio-api.js'
 
 // -------------------------------------------------------------------------
 // The character select: where a Bot's look is chosen, as a fighting game's select screen. The
@@ -169,6 +170,7 @@ function useMarket(actions, open) {
 
 export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const solver = isSolverLooks(bot)
+  const canManage = !solver && (mountedViewer()?.role ?? bootView()?.role ?? 'owner') === 'owner'
   const look = lookOf(bot)
   const stored = catalogueLookOf(bot)
   const [swatch, setSwatch] = useState(null)
@@ -185,6 +187,11 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const [picking, setPicking] = useState(false)
   const [note, setNote] = useState('')
   const [studioTrigger, setStudioTrigger] = useState(null)
+  const [editPet, setEditPet] = useState(undefined)
+  const [libraryChange, setLibraryChange] = useState(null)
+  const [petName, setPetName] = useState('')
+  const [libraryBusy, setLibraryBusy] = useState(false)
+  const [libraryError, setLibraryError] = useState('')
   const hatchedTile = useRef(null)
   const listVersion = useRef(0)
   // The photos imported once (the avatar library), any of which a Bot can wear.
@@ -253,6 +260,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     hatchedTile.current = key
     if (exportError) setNote(exportError)
     setStudioTrigger(null)
+    setEditPet(undefined)
   }
   const pick = (entry) => {
     if (picking || !entry) return
@@ -299,6 +307,15 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
 
   // The cursor moves through the tiles in their grid: across a row, and a row up or down.
   const onKeyDown = (event) => {
+    if (event.target?.closest?.('[data-pet-library]')) {
+      if (event.key === 'Escape' && libraryChange) {
+        event.preventDefault()
+        event.stopPropagation()
+        setLibraryChange(null)
+        setLibraryError('')
+      }
+      return
+    }
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return }
     // Ordinary rosters start with pets. Go directly back to the colors so those
     // tiles do not take over the stage and remove the swatches along the way.
@@ -347,6 +364,39 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   }, [studioTrigger, focused])
 
   const openStudio = event => setStudioTrigger(event.currentTarget)
+  const edit = event => {
+    setEditPet(item.pet.id)
+    setStudioTrigger(event.currentTarget)
+  }
+  const askLibrary = action => {
+    setLibraryChange({ action, id: item.pet.id })
+    setPetName(item.pet.name)
+    setLibraryError('')
+  }
+  const changeLibrary = async event => {
+    event.preventDefault()
+    if (libraryBusy || !libraryChange) return
+    const { action, id } = libraryChange
+    const chooser = ordinaryChooser.current
+    setLibraryBusy(true)
+    setLibraryError('')
+    try {
+      const renamed = await petLibrary(action, { id, ...(action === 'rename' ? { name: petName } : {}) })
+      if (ordinaryChooser.current !== chooser) return
+      listVersion.current++
+      setLocal(list => list.flatMap(pet => pet.source !== 'team' || pet.id !== id ? [pet] : action === 'rename' ? [renamed] : []))
+      if (action === 'delete') {
+        const key = `pet:team:${id}`
+        setFocus(focus => focus === key ? null : focus)
+        setChosen(chosen => chosen?.key === key ? null : chosen)
+      }
+      setLibraryChange(null)
+    } catch (error) {
+      if (ordinaryChooser.current === chooser) setLibraryError(hostText(error.message))
+    } finally {
+      if (ordinaryChooser.current === chooser) setLibraryBusy(false)
+    }
+  }
   const tile = entry => h('button', {
     key: entry.key, type: 'button', className: 'bt-cs-tile', 'data-key': entry.key,
     'aria-pressed': entry.key === pressed, 'data-focus': entry.key === focused || undefined,
@@ -382,6 +432,10 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
         h('div', { className: 'bt-cs-links' },
           solver ? null : h('button', { type: 'button', className: 'bt-cs-link', onClick: () => fileRef.current?.click() }, t('Add photos')),
           solver ? null : h('button', { type: 'button', className: 'bt-cs-link', 'data-studio-trigger': true, onClick: openStudio }, t('Create with AI')),
+          canManage && item.pet?.source === 'team' && item.pet.made && !libraryChange ? h(Fragment, null,
+            h('button', { type: 'button', className: 'bt-cs-link', 'data-pet-library': true, onClick: edit }, t('Edit')),
+            h('button', { type: 'button', className: 'bt-cs-link', 'data-pet-library': true, onClick: () => askLibrary('rename') }, t('Rename')),
+            h('button', { type: 'button', className: 'bt-cs-link', 'data-pet-library': true, onClick: () => askLibrary('delete') }, t('Delete'))) : null,
           canBake() ? h('button', { type: 'button', className: 'bt-cs-link', onClick: () => { setNote('…'); toCodex(bot, look).then(id => setNote(t('In Codex as {id}. Pick it in Codex\'s pet menu.', { id })), error => setNote(error?.message ?? String(error))) } }, t('Use in Codex')) : null,
           h('button', { type: 'button', className: 'bt-cs-link', onClick: () => run(actions.updateBot(bot.id, solver
             ? { avatar: { shape: solverDefaultShape(bot.id) } }
@@ -399,6 +453,20 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
           section('Automagik', solver ? solvers : ours),
           solver ? null : h('section', { className: 'bt-cs-sec' },
             h('h3', { className: 'bt-cs-label' }, t('Your pets')),
+            canManage && libraryChange ? h('form', { 'data-pet-library': true, onSubmit: changeLibrary },
+              libraryChange.action === 'rename' ? h('label', { className: 'bt-field' },
+                h('span', { className: 'bt-field-label' }, t('Name')),
+                h('input', { className: 'bt-input', 'aria-label': t('Name'), maxLength: 60, value: petName, autoFocus: true,
+                  onChange: event => setPetName(event.target.value) }))
+                : h('p', { className: 'bt-note' }, t('Delete this pet?')),
+              libraryError ? h('p', { className: 'bt-error', role: 'alert' }, libraryError) : null,
+              h('div', { className: 'bt-actions' },
+                h('button', { type: 'submit', className: 'bt-soft bt-soft-sm',
+                  disabled: libraryBusy || (libraryChange.action === 'rename' && !petName.trim()) },
+                t(libraryChange.action === 'rename' ? 'Save' : 'Delete')),
+                h('button', { type: 'button', className: 'bt-soft bt-soft-sm', autoFocus: libraryChange.action === 'delete',
+                  disabled: libraryBusy, onClick: () => { setLibraryChange(null); setLibraryError('') } },
+                t(libraryChange.action === 'rename' ? 'Cancel' : 'Keep')))) : null,
             h('div', { className: 'bt-cs-grid' }, yours.map(tile),
               h('button', { type: 'button', className: 'bt-cs-tile bt-cs-new', 'data-studio-trigger': true,
                 'aria-label': t('Create a character'), title: t('Create a character'), onClick: openStudio },
@@ -417,7 +485,10 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
                     : h('div', { className: 'bt-cs-grid' }, theirs.map(tile)),
                   market.market.state === 'ready' && theirs.length === 0 ? h('p', { className: 'bt-cs-note' }, t('No pets match.')) : null,
                   market.market.state === 'ready' && market.market.page < market.market.pages ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-cs-more', onClick: market.more }, t('More pets')) : null))))),
-    studioTrigger && !solver ? h(PetStudio, { trigger: studioTrigger, onClose: () => setStudioTrigger(null), onHatch: hatch }) : null), document.body)
+    studioTrigger && !solver ? h(PetStudio, { trigger: studioTrigger, petId: editPet, onClose: () => {
+      setStudioTrigger(null)
+      setEditPet(undefined)
+    }, onHatch: hatch }) : null), document.body)
 }
 
 export const CHARACTER_SELECT_CSS = `

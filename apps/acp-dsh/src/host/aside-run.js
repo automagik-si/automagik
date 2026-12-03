@@ -141,7 +141,7 @@ async function duringSetup(work, signal) {
   }
 }
 
-export async function answerAside({ spawn, check, name }, request) {
+export async function answerAside({ spawn, check, name, cachedImageSupport }, request) {
   const { provider, model, effort, timeoutMs = 120_000 } = request
   const review = request.purpose === 'review'
   const noSession = () => review ? asideFailure('unavailable', 'A tools-off review session is unavailable.') : unavailable()
@@ -196,6 +196,9 @@ export async function answerAside({ spawn, check, name }, request) {
       return request.readPrompt()
     }
     dispatch()
+    const initializeOnly = cachedImageSupport !== undefined
+    const cached = cachedImageSupport?.()
+    if (cached !== undefined) return cached
     const Run = review ? ReviewRun : AsideRun
     run = new Run({
       ...launch, provider, name, cwd, mcpServers: [], refuseTools: true,
@@ -216,7 +219,12 @@ export async function answerAside({ spawn, check, name }, request) {
       },
       onReady: launch.agyReady,
     })
-    await run.start({ signal })
+    await run.start({ signal, initializeOnly })
+    if (initializeOnly) {
+      dispatch()
+      if (agy && run.init?.agentInfo?.version !== AGY_OFF_CHECKED) throw noSession()
+      return run.init?.agentCapabilities?.promptCapabilities?.image === true
+    }
     const pin = claudeReview ? pinOf(model) : undefined
     const modelAlias = pin && model === pin.alias ? model : undefined
     const expectedModel = pin?.id ?? model

@@ -300,7 +300,8 @@ export function install(rt) {
     // A pet (pets.js) the team keeps or ships; a photo, set after it, wins.
     const pet = input.pet
     if (avatar.image === undefined && pet !== null && typeof pet === 'object' && ['builtin', 'team'].includes(pet.source) && cleanPetId(pet.id) && [1, 2].includes(pet.version)) {
-      avatar.pet = shippedPet({ source: pet.source, id: pet.id, version: pet.version, ...(pet.sleep === true ? { sleep: true } : {}) })
+      avatar.pet = shippedPet({ source: pet.source, id: pet.id, version: pet.version, ...(pet.sleep === true ? { sleep: true } : {}),
+        ...(pet.source === 'team' && typeof pet.rev === 'string' && /^[a-f0-9]{16}$/.test(pet.rev) ? { rev: pet.rev } : {}) })
     }
     return Object.keys(avatar).length > 0 ? avatar : undefined
   }

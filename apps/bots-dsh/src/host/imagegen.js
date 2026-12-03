@@ -48,6 +48,9 @@ export const OPENAI_IMAGES = 'https://api.openai.com/v1/images/generations'
 export const OPENAI_IMAGE_MODEL = 'gpt-image-1'
 export const OPENAI_EDITS = 'https://api.openai.com/v1/images/edits'
 export const OPENAI_EDIT_MODEL = 'gpt-image-2.5-sunburst'
+export const GEMINI_IMAGE_MODEL = 'gemini-2.5-flash-image'
+const GOOGLE_RECORD = 'llm-pi-ai/google'
+const GEMINI_IMAGES = 'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_IMAGE_MODEL + ':generateContent'
 // The sign-in's own token endpoint and client (pi-ai's openai-codex OAuth).
 const TOKEN_URL = 'https://auth.openai.com/oauth/token'
 const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
@@ -221,6 +224,55 @@ export function createImageGen({
 
   const keyFingerprint = key => createHash('sha256').update(JSON.stringify([key.from, key.layer, key.token])).digest('hex')
 
+  async function googleForStudio() {
+    const record = await credentialsOf()?.readRecord?.(GOOGLE_RECORD).catch(() => undefined)
+    if (record?.kind === 'api-key' && typeof record.key === 'string' && record.key !== '') {
+      return { from: 'record', layer: GOOGLE_RECORD, token: record.key }
+    }
+  }
+
+  async function studioGoogle() {
+    const key = await googleForStudio()
+    if (!key) return undefined
+    const binding = { from: key.from }
+    studioKeys.set(binding, keyFingerprint(key))
+    return binding
+  }
+
+  async function drawWithGoogle({ prompt, input, signal, check, binding }) {
+    const key = await googleForStudio()
+    if (!key || studioKeys.get(binding) !== keyFingerprint(key)) {
+      throw studioRefusal('The Google key changed. Start the image again.')
+    }
+    const parts = [{ text: prompt }]
+    if (input) parts.push({ inlineData: { mimeType: input.mediaType, data: input.data.toString('base64') } })
+    check?.()
+    signal?.throwIfAborted()
+    const response = await fetch(GEMINI_IMAGES, {
+      method: 'POST', signal, redirect: 'error',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key.token },
+      body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseModalities: ['IMAGE'] } }),
+    })
+    if (response.status === 401 || response.status === 403) throw studioRefusal('The Google key was refused.')
+    if (response.status === 429) throw studioRefusal('The Google key reached its usage limit. Try again later.')
+    const body = await response.json().catch(() => undefined)
+    const candidates = Array.isArray(body?.candidates) ? body.candidates : []
+    const safety = ['SAFETY', 'IMAGE_SAFETY']
+    const blocked = [...safety, 'BLOCKLIST', 'PROHIBITED_CONTENT', 'IMAGE_PROHIBITED_CONTENT']
+    const details = Array.isArray(body?.error?.details) ? body.error.details : []
+    if (candidates.some(candidate => safety.includes(candidate?.finishReason)) ||
+        (response.status === 400 && (blocked.includes(body?.promptFeedback?.blockReason) ||
+          details.some(detail => blocked.includes(detail?.reason))))) {
+      throw studioRefusal('The drawing service refused this description. Change it and try again.')
+    }
+    if (response.ok) {
+      const image = candidates.flatMap(candidate => Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [])
+        .map(part => part?.inlineData).find(part => ['image/png', 'image/jpeg'].includes(part?.mimeType) && typeof part.data === 'string')
+      if (image) return { base64: image.data, mimeType: image.mimeType, via: 'google' }
+    }
+    throw studioRefusal('The drawing service could not draw this. Try again.')
+  }
+
   async function codexForStudio() {
     const service = codexService()
     const access = await service?.imageAccess().catch(() => undefined)
@@ -360,6 +412,7 @@ export function createImageGen({
   }
 
   async function drawOn(kind, options) {
+    if (kind === 'google') return drawWithGoogle(options)
     const { prompt, size = 'auto', quality = 'auto', background = 'auto', input, signal,
       accountGeneration, binding, onPartial, check, admitted = false } = options
     const text = String(prompt ?? '').trim().slice(0, PROMPT_MAX)
@@ -565,7 +618,7 @@ export function createImageGen({
     return readFile(join(dir, 'images', `${id}.png`)).catch(() => undefined)
   }
 
-  return { access, accessDetail, generate, progress: progressOf, imageFile, source, agentImages, studioSources, drawOn }
+  return { access, accessDetail, generate, progress: progressOf, imageFile, source, agentImages, studioSources, studioGoogle, drawOn }
 }
 
 // The generate_image tool, for every Bot (Genie and Omni among them), and `rt.images` for the

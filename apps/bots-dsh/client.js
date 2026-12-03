@@ -633,6 +633,38 @@ function avatarProblem(identity, avatar, color, solver = isSolverLooks(identity)
 // src/client/i18n.js
 var NAMESPACE = "omni-ui";
 var ZH2 = {
+  "Read with": "读图来源",
+  "Read images": "读取图片",
+  "Reads images": "可读取图片",
+  "Can't read images here": "无法在此读取图片",
+  "Colors": "颜色",
+  "Features": "特征",
+  "Delete this pet?": "删除这只宠物吗？",
+  "Google key · gemini-2.5-flash-image": "Google 密钥 · gemini-2.5-flash-image",
+  "The Google key is not configured.": "尚未配置 Google 密钥。",
+  "The Google key changed. Start the image again.": "Google 密钥已更改。请重新开始绘图。",
+  "The Google key was refused.": "Google 密钥被拒绝。",
+  "The Google key reached its usage limit. Try again later.": "Google 密钥已达到用量上限。请稍后重试。",
+  "The selected reader is unavailable. Choose a reader and try again.": "所选读图模型不可用。请选择读图模型并重试。",
+  "The model did not return a usable character brief. Try again.": "模型未返回可用的角色简述。请重试。",
+  "Add a reference image before reading.": "请先添加参考图。",
+  "Sign in from a Bot’s chat, then try again.": "请在 Bot 的聊天中登录，然后重试。",
+  "Only pets you made can be changed here.": "此处只能修改你创建的宠物。",
+  "This pet changed. Open it again to edit it.": "宠物已更改。请重新打开再编辑。",
+  "The pet changed. Try again.": "宠物已更改。请重试。",
+  "The Antigravity account changed. Start the image again.": "Antigravity 账户已更改。请重新开始绘图。",
+  "Antigravity cannot draw here: {reason}": "Antigravity 无法在此绘图：{reason}",
+  "Enable Antigravity in Settings, then try again.": "请在设置中启用 Antigravity，然后重试。",
+  "This version of Antigravity has not been checked for drawing. Try again after an update.": "尚未验证此版本的 Antigravity 能否绘图。请更新后重试。",
+  "Sign in to Antigravity in Settings, then try again.": "请在设置中登录 Antigravity，然后重试。",
+  "Sign in to Antigravity from a Bot’s chat, then try again.": "请在 Bot 的聊天中登录 Antigravity，然后重试。",
+  "Antigravity is unavailable for drawing. Check its installation and sign-in in Settings.": "Antigravity 无法绘图。请在设置中检查安装和登录状态。",
+  "Antigravity could not start drawing. Try again.": "Antigravity 无法开始绘图。请重试。",
+  "Antigravity used a tool outside the image profile or asked for permission. The image stopped.": "Antigravity 使用了绘图配置以外的工具或请求了权限，绘图已停止。",
+  "Antigravity returned an invalid image or one larger than 12 MiB. Try again.": "Antigravity 返回的图片无效或大于 12 MiB。请重试。",
+  "Antigravity reached its usage limit. Try again when it resets.": "Antigravity 已达到用量上限。请在额度重置后重试。",
+  "Antigravity ended without an inline image. Try again.": "Antigravity 已结束，但未直接返回图片。请重试。",
+  "Antigravity did not finish the image in time. Try again.": "Antigravity 未能及时完成图片。请重试。",
   "Create with AI": "用 AI 创建",
   "Create a character": "创建角色",
   "Hatch": "孵化",
@@ -4960,6 +4992,7 @@ function t(key, params) {
 var HOST_TEMPLATES = [
   "Codex already has a pet named {id}; it was left as it is.",
   { template: "Codex cannot draw here: {reason}", host: ["reason"] },
+  { template: "Antigravity cannot draw here: {reason}", host: ["reason"] },
   { template: "Codex cannot edit the picture here: {reason}", host: ["reason"] },
   "Codex did not finish the image within {seconds} seconds. Try again.",
   "1Password's request limit was reached. Try again later.",
@@ -9028,7 +9061,13 @@ function useGaze(ref, enabled2) {
 var FIDGETS = ["hop", "sway", "stretch", "look"];
 var GENIE_PET = Object.freeze({ source: "builtin", id: "genie-clay", version: 2, sleep: true });
 var UNFOLD_PET = Object.freeze({ source: "builtin", id: "unfold", version: 2, sleep: true });
-var petUrl = (pet, part) => `api/omni-ui/pet?${new URLSearchParams({ source: pet.source, id: pet.id, ...part ? { part } : {}, ...pet.version ? { v: pet.version } : {} })}`;
+var petUrl = (pet, part) => `api/omni-ui/pet?${new URLSearchParams({
+  source: pet.source,
+  id: pet.id,
+  ...part ? { part } : {},
+  ...pet.version ? { v: pet.version } : {},
+  ...pet.rev ? { r: pet.rev } : {}
+})}`;
 var shipped = (pet) => pet.source === GENIE_PET.source && pet.id === GENIE_PET.id ? GENIE_PET : pet;
 var servedPet = (pet) => {
   const worn = shipped(pet);
@@ -19238,6 +19277,7 @@ var avatarProblem2 = (bot, avatar, color) => avatarProblem(bot, avatar, color, i
 
 // src/client/pet-studio-api.js
 var petStudio = (action, payload, signal) => call("pet-studio-" + action, payload, signal);
+var petLibrary = (action, payload) => call("pet-" + action, payload);
 var REFERENCE_TYPES = "image/png,image/jpeg,image/webp,image/gif,image/svg+xml";
 var types = new Set(REFERENCE_TYPES.split(","));
 var REFERENCE_SIDE = 1536;
@@ -19879,9 +19919,12 @@ function sourceOption(row2) {
     [t(row2.name), ...row2.tags.map((tag) => t(tag))].join(" · ")
   );
 }
-function PetStudio({ trigger, theme, onClose, onHatch }) {
+function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
   const [sources, setSources] = (0, import_react34.useState)([]);
   const [source, setSource] = (0, import_react34.useState)("");
+  const [readers, setReaders] = (0, import_react34.useState)([]);
+  const [reader, setReader] = (0, import_react34.useState)("");
+  const [brief, setBrief] = (0, import_react34.useState)(null);
   const [prompt, setPrompt] = (0, import_react34.useState)("");
   const [style, setStyle] = (0, import_react34.useState)("freeform");
   const [count, setCount] = (0, import_react34.useState)(2);
@@ -19889,7 +19932,7 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
   const [concepts, setConcepts] = (0, import_react34.useState)([]);
   const [chosen, setChosen] = (0, import_react34.useState)(null);
   const [change, setChange] = (0, import_react34.useState)("");
-  const [busy, setBusy] = (0, import_react34.useState)(false);
+  const [busy, setBusy] = (0, import_react34.useState)(petId !== void 0);
   const [job, setJob] = (0, import_react34.useState)(null);
   const [error, setError] = (0, import_react34.useState)("");
   const [askDiscard, setAskDiscard] = (0, import_react34.useState)(false);
@@ -19909,6 +19952,8 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
   const unsaved = (0, import_react34.useRef)(false);
   const saved = (0, import_react34.useRef)(false);
   const alive = (0, import_react34.useRef)(true);
+  const readRequest = (0, import_react34.useRef)(null);
+  const savedSheetConcept = (0, import_react34.useRef)(null);
   (0, import_react34.useLayoutEffect)(() => {
     closeButton.current?.focus();
     return () => {
@@ -19921,10 +19966,11 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
   (0, import_react34.useEffect)(() => {
     alive.current = true;
     const controller = new AbortController();
-    petStudio("sources", void 0, controller.signal).then(({ sources: sources2 }) => {
+    petStudio("sources", void 0, controller.signal).then(({ sources: sources2, readers: readers2 = [] }) => {
       if (controller.signal.aborted) return;
       const last = remembered(SOURCE_KEY);
       setSources(sources2);
+      setReaders(readers2);
       setSource(sources2.find((row2) => row2.draws && row2.id === last)?.id ?? sources2.find((row2) => row2.draws)?.id ?? "");
     }, (error2) => {
       if (!controller.signal.aborted) setError(error2.message);
@@ -19932,6 +19978,7 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
     return () => {
       alive.current = false;
       controller.abort();
+      readRequest.current?.abort();
       if (!saved.current) void draft.current?.then(({ draftId }) => petStudio("discard", { draftId })).catch(() => {
       });
     };
@@ -19946,7 +19993,7 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
   const drawers = sources.filter((row2) => row2.draws);
   const disabledSources = sources.filter((row2) => !row2.draws);
   const windows = drawers.length === 0 && disabledSources.some((row2) => row2.state === WINDOWS);
-  const draftOf2 = () => draft.current ??= petStudio("start").catch((error2) => {
+  const draftOf2 = () => draft.current ??= (petId === void 0 ? petStudio("start") : petStudio("edit", { id: petId })).catch((error2) => {
     draft.current = null;
     throw error2;
   });
@@ -19964,6 +20011,20 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
       if (alive.current) setBusy(false);
     }
   };
+  (0, import_react34.useEffect)(() => {
+    if (petId === void 0) return;
+    void perform(async () => {
+      const { pet, concept, prompt: prompt2, style: style2 } = await draftOf2();
+      if (!alive.current) return;
+      setConcepts([concept]);
+      setChosen(concept.id);
+      savedSheetConcept.current = concept.id;
+      setName(pet.name);
+      setDescription(pet.description);
+      setPrompt(prompt2);
+      setStyle(style2 ?? "freeform");
+    });
+  }, [petId]);
   const close = () => {
     if (saved.current) return;
     if (unsaved.current) setAskDiscard(true);
@@ -20018,6 +20079,23 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
     const reply = await petStudio("reference", { draftId, remove: id });
     if (alive.current) setRefs(reply.refs);
   });
+  const read = () => perform(async () => {
+    const { draftId } = await draftOf2();
+    if (!alive.current) return;
+    const controller = new AbortController();
+    readRequest.current = controller;
+    try {
+      const { brief: brief2 } = await petStudio("read", { draftId, source: reader }, controller.signal);
+      if (!alive.current) return;
+      setName(brief2.name);
+      setDescription(brief2.description);
+      setStyle(brief2.style);
+      setBrief({ colors: brief2.colors.join(", "), features: brief2.features.join("\n") });
+      unsaved.current = true;
+    } finally {
+      readRequest.current = null;
+    }
+  });
   const stop3 = async () => {
     if (!job?.jobId) return;
     try {
@@ -20026,14 +20104,38 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
       if (alive.current) setError(error2.message);
     }
   };
+  const showPreview = ({ preview: preview2, report }) => {
+    setPreview({ pet: studioPreview(preview2), report });
+    setPose("Idle");
+    setFlash(!reducedMotion() && document.body.dataset.btMotion !== "quiet");
+  };
+  const useSavedPoses = () => perform(async () => {
+    const { draftId } = await draftOf2();
+    if (!alive.current) return;
+    unsaved.current = true;
+    setJob({ draftId, step: "sheet", phase: "cutting-out" });
+    try {
+      const result = await petStudio("compose", { draftId });
+      if (alive.current) showPreview(result);
+    } finally {
+      if (alive.current) setJob(null);
+    }
+  });
   const draw = (step2) => perform(async () => {
     const { draftId } = await draftOf2();
     if (!alive.current) return;
     unsaved.current = true;
-    const fields = step2 === "concepts" ? { prompt, style, count } : step2 === "refine" ? { prompt: change, from: chosen } : { from: chosen };
+    const fields = step2 === "concepts" ? { prompt, style, count, ...brief ? { brief: {
+      name,
+      description,
+      style,
+      colors: brief.colors.split(/[\s,]+/).filter(Boolean),
+      features: brief.features.split("\n").map((value) => value.trim()).filter(Boolean)
+    } } : {} } : step2 === "refine" ? { prompt: change, from: chosen } : { from: chosen };
     if (step2 === "sheet") {
       setPreview(null);
       setFlash(false);
+      savedSheetConcept.current = null;
     }
     setJob({ draftId, step: step2, phase: "queued", started: Date.now() });
     try {
@@ -20071,10 +20173,7 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
         if (!alive.current) return;
         if (result) {
           if (result.error) throw result.error;
-          const pet = studioPreview(result.value.preview);
-          setPreview({ pet, report: result.value.report });
-          setPose("Idle");
-          setFlash(!reducedMotion() && document.body.dataset.btMotion !== "quiet");
+          showPreview(result.value);
           return;
         }
         const view = await progress2();
@@ -20095,7 +20194,7 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
   const elapsed = t("{seconds} s", { seconds: Math.max(0, Math.floor(job?.elapsed ?? 0)) });
   const stopLink = job?.jobId ? (0, import_react34.createElement)("button", { type: "button", className: "bt-cs-link", onClick: () => void stop3() }, t("Stop")) : null;
   const canDraw = !!source && !busy;
-  const canDescribe = !!prompt.trim() && canDraw;
+  const canDescribe = (brief ? !!name.trim() && !!description.trim() : !!prompt.trim()) && canDraw;
   const showGaze = pose2 === "Idle" || pose2 === "Look";
   const spriteState = POSES2.find(([label]) => label === pose2)[1];
   const conceptTile = (concept) => (0, import_react34.createElement)(
@@ -20147,10 +20246,34 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
       (0, import_react34.createElement)("button", { type: "button", className: "bt-icon-btn", disabled: busy, "aria-label": t("Remove reference"), onClick: () => void removeRef(ref.id) }, (0, import_react34.createElement)(CloseIcon))
     ))) : null
   );
+  const briefField = (label, control2, fields) => (0, import_react34.createElement)(
+    "label",
+    { className: "bt-field" },
+    (0, import_react34.createElement)("span", { className: "bt-field-label" }, t(label)),
+    (0, import_react34.createElement)(control2, { className: "bt-input", "aria-label": t(label), disabled: busy, ...fields })
+  );
+  const translatedRead = t("Read images");
+  const readLabel = translatedRead === "Read images" ? "Read" : translatedRead;
   const describe = (0, import_react34.createElement)(
     "section",
     { className: "bt-cs-sec" },
-    (0, import_react34.createElement)(
+    brief ? (0, import_react34.createElement)(
+      import_react34.Fragment,
+      null,
+      briefField("Name", "input", { maxLength: 60, value: name, onChange: (event) => setName(event.target.value) }),
+      briefField("Description", "textarea", { maxLength: 240, rows: 3, value: description, onChange: (event) => setDescription(event.target.value) }),
+      briefField("Colors", "input", {
+        maxLength: 72,
+        value: brief.colors,
+        onChange: (event) => setBrief({ ...brief, colors: event.target.value })
+      }),
+      briefField("Features", "textarea", {
+        maxLength: 647,
+        rows: 3,
+        value: brief.features,
+        onChange: (event) => setBrief({ ...brief, features: event.target.value })
+      })
+    ) : (0, import_react34.createElement)(
       "label",
       { className: "bt-field" },
       (0, import_react34.createElement)("span", { className: "bt-field-label" }, t("Describe your character")),
@@ -20164,6 +20287,33 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
     ),
     segments("Style", style, [["freeform", "Freeform"], ["clay", "Automagik clay"]], setStyle, busy),
     references,
+    (0, import_react34.createElement)(
+      "label",
+      { className: "bt-field" },
+      (0, import_react34.createElement)("span", { className: "bt-field-label" }, t("Read with")),
+      (0, import_react34.createElement)(
+        "select",
+        {
+          className: "bt-input",
+          "aria-label": t("Read with"),
+          value: reader,
+          disabled: busy,
+          onChange: (event) => setReader(event.target.value)
+        },
+        (0, import_react34.createElement)("option", { value: "", disabled: true }, ""),
+        readers.map((row2) => (0, import_react34.createElement)(
+          "option",
+          { key: row2.id, value: row2.id, disabled: !row2.reads },
+          [row2.name, t(row2.state)].join(" · ")
+        ))
+      )
+    ),
+    (0, import_react34.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busy || !refs.length || !readers.some((row2) => row2.id === reader && row2.reads),
+      onClick: () => void read()
+    }, readLabel),
     (0, import_react34.createElement)("div", { className: "bt-cs-label" }, t("Concepts")),
     segments("Concepts", count, [[1, "1"], [2, "2"], [3, "3"]], setCount, busy)
   );
@@ -20254,7 +20404,12 @@ function PetStudio({ trigger, theme, onClose, onHatch }) {
     )
   );
   const picking = concepts.length > 0 || !!job;
-  const primary = preview ? { label: "Hatch", enabled: !busy && !!name.trim(), act: hatch } : concepts.length ? { label: "Bring it to life", enabled: canDraw && !!chosen, act: () => draw("sheet") } : { label: "Draw", enabled: canDescribe, act: () => draw("concepts") };
+  const hasSavedPoses = !!chosen && chosen === savedSheetConcept.current;
+  const primary = preview ? { label: "Hatch", enabled: !busy && !!name.trim(), act: hatch } : concepts.length ? {
+    label: "Bring it to life",
+    enabled: !busy && (hasSavedPoses || canDraw && !!chosen),
+    act: hasSavedPoses ? useSavedPoses : () => draw("sheet")
+  } : { label: "Draw", enabled: canDescribe, act: () => draw("concepts") };
   return (0, import_react_dom5.createPortal)((0, import_react34.createElement)(
     "div",
     { className: "bt-cs-layer bt-cs-studio", ref: layer, onKeyDown },
@@ -20477,6 +20632,7 @@ function useMarket(actions, open) {
 }
 function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatarImage2 }) {
   const solver = isSolverLooks2(bot);
+  const canManage = !solver && (mountedViewer()?.role ?? bootView()?.role ?? "owner") === "owner";
   const look = botLookOf(bot);
   const stored = lookOf(bot);
   const [swatch, setSwatch] = (0, import_react35.useState)(null);
@@ -20492,6 +20648,11 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
   const [picking, setPicking] = (0, import_react35.useState)(false);
   const [note, setNote] = (0, import_react35.useState)("");
   const [studioTrigger, setStudioTrigger] = (0, import_react35.useState)(null);
+  const [editPet, setEditPet] = (0, import_react35.useState)(void 0);
+  const [libraryChange, setLibraryChange] = (0, import_react35.useState)(null);
+  const [petName, setPetName] = (0, import_react35.useState)("");
+  const [libraryBusy, setLibraryBusy] = (0, import_react35.useState)(false);
+  const [libraryError, setLibraryError] = (0, import_react35.useState)("");
   const hatchedTile = (0, import_react35.useRef)(null);
   const listVersion = (0, import_react35.useRef)(0);
   const [library, setLibrary] = (0, import_react35.useState)([]);
@@ -20563,6 +20724,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
     hatchedTile.current = key;
     if (exportError) setNote(exportError);
     setStudioTrigger(null);
+    setEditPet(void 0);
   };
   const pick4 = (entry) => {
     if (picking || !entry) return;
@@ -20613,6 +20775,15 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
     ].filter(Boolean).join(" "));
   };
   const onKeyDown = (event) => {
+    if (event.target?.closest?.("[data-pet-library]")) {
+      if (event.key === "Escape" && libraryChange) {
+        event.preventDefault();
+        event.stopPropagation();
+        setLibraryChange(null);
+        setLibraryError("");
+      }
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -20669,6 +20840,39 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
     node?.focus();
   }, [studioTrigger, focused]);
   const openStudio = (event) => setStudioTrigger(event.currentTarget);
+  const edit = (event) => {
+    setEditPet(item.pet.id);
+    setStudioTrigger(event.currentTarget);
+  };
+  const askLibrary = (action) => {
+    setLibraryChange({ action, id: item.pet.id });
+    setPetName(item.pet.name);
+    setLibraryError("");
+  };
+  const changeLibrary = async (event) => {
+    event.preventDefault();
+    if (libraryBusy || !libraryChange) return;
+    const { action, id } = libraryChange;
+    const chooser = ordinaryChooser.current;
+    setLibraryBusy(true);
+    setLibraryError("");
+    try {
+      const renamed = await petLibrary(action, { id, ...action === "rename" ? { name: petName } : {} });
+      if (ordinaryChooser.current !== chooser) return;
+      listVersion.current++;
+      setLocal((list) => list.flatMap((pet) => pet.source !== "team" || pet.id !== id ? [pet] : action === "rename" ? [renamed] : []));
+      if (action === "delete") {
+        const key = `pet:team:${id}`;
+        setFocus((focus2) => focus2 === key ? null : focus2);
+        setChosen((chosen2) => chosen2?.key === key ? null : chosen2);
+      }
+      setLibraryChange(null);
+    } catch (error) {
+      if (ordinaryChooser.current === chooser) setLibraryError(hostText(error.message));
+    } finally {
+      if (ordinaryChooser.current === chooser) setLibraryBusy(false);
+    }
+  };
   const tile = (entry) => (0, import_react35.createElement)(
     "button",
     {
@@ -20737,6 +20941,13 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
           { className: "bt-cs-links" },
           solver ? null : (0, import_react35.createElement)("button", { type: "button", className: "bt-cs-link", onClick: () => fileRef.current?.click() }, t("Add photos")),
           solver ? null : (0, import_react35.createElement)("button", { type: "button", className: "bt-cs-link", "data-studio-trigger": true, onClick: openStudio }, t("Create with AI")),
+          canManage && item.pet?.source === "team" && item.pet.made && !libraryChange ? (0, import_react35.createElement)(
+            import_react35.Fragment,
+            null,
+            (0, import_react35.createElement)("button", { type: "button", className: "bt-cs-link", "data-pet-library": true, onClick: edit }, t("Edit")),
+            (0, import_react35.createElement)("button", { type: "button", className: "bt-cs-link", "data-pet-library": true, onClick: () => askLibrary("rename") }, t("Rename")),
+            (0, import_react35.createElement)("button", { type: "button", className: "bt-cs-link", "data-pet-library": true, onClick: () => askLibrary("delete") }, t("Delete"))
+          ) : null,
           canBake() ? (0, import_react35.createElement)("button", { type: "button", className: "bt-cs-link", onClick: () => {
             setNote("…");
             toCodex(bot, look).then((id) => setNote(t("In Codex as {id}. Pick it in Codex's pet menu.", { id })), (error) => setNote(error?.message ?? String(error)));
@@ -20773,6 +20984,51 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
             "section",
             { className: "bt-cs-sec" },
             (0, import_react35.createElement)("h3", { className: "bt-cs-label" }, t("Your pets")),
+            canManage && libraryChange ? (0, import_react35.createElement)(
+              "form",
+              { "data-pet-library": true, onSubmit: changeLibrary },
+              libraryChange.action === "rename" ? (0, import_react35.createElement)(
+                "label",
+                { className: "bt-field" },
+                (0, import_react35.createElement)("span", { className: "bt-field-label" }, t("Name")),
+                (0, import_react35.createElement)("input", {
+                  className: "bt-input",
+                  "aria-label": t("Name"),
+                  maxLength: 60,
+                  value: petName,
+                  autoFocus: true,
+                  onChange: (event) => setPetName(event.target.value)
+                })
+              ) : (0, import_react35.createElement)("p", { className: "bt-note" }, t("Delete this pet?")),
+              libraryError ? (0, import_react35.createElement)("p", { className: "bt-error", role: "alert" }, libraryError) : null,
+              (0, import_react35.createElement)(
+                "div",
+                { className: "bt-actions" },
+                (0, import_react35.createElement)(
+                  "button",
+                  {
+                    type: "submit",
+                    className: "bt-soft bt-soft-sm",
+                    disabled: libraryBusy || libraryChange.action === "rename" && !petName.trim()
+                  },
+                  t(libraryChange.action === "rename" ? "Save" : "Delete")
+                ),
+                (0, import_react35.createElement)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "bt-soft bt-soft-sm",
+                    autoFocus: libraryChange.action === "delete",
+                    disabled: libraryBusy,
+                    onClick: () => {
+                      setLibraryChange(null);
+                      setLibraryError("");
+                    }
+                  },
+                  t(libraryChange.action === "rename" ? "Cancel" : "Keep")
+                )
+              )
+            ) : null,
             (0, import_react35.createElement)(
               "div",
               { className: "bt-cs-grid" },
@@ -20821,7 +21077,10 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
         )
       )
     ),
-    studioTrigger && !solver ? (0, import_react35.createElement)(PetStudio, { trigger: studioTrigger, onClose: () => setStudioTrigger(null), onHatch: hatch }) : null
+    studioTrigger && !solver ? (0, import_react35.createElement)(PetStudio, { trigger: studioTrigger, petId: editPet, onClose: () => {
+      setStudioTrigger(null);
+      setEditPet(void 0);
+    }, onHatch: hatch }) : null
   ), document.body);
 }
 var CHARACTER_SELECT_CSS = `

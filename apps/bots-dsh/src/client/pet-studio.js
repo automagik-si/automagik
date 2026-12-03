@@ -42,9 +42,12 @@ function sourceOption(row) {
     [t(row.name), ...row.tags.map(tag => t(tag))].join(' · '))
 }
 
-export function PetStudio({ trigger, theme, onClose, onHatch }) {
+export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
   const [sources, setSources] = useState([])
   const [source, setSource] = useState('')
+  const [readers, setReaders] = useState([])
+  const [reader, setReader] = useState('')
+  const [brief, setBrief] = useState(null)
   const [prompt, setPrompt] = useState('')
   const [style, setStyle] = useState('freeform')
   const [count, setCount] = useState(2)
@@ -52,7 +55,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
   const [concepts, setConcepts] = useState([])
   const [chosen, setChosen] = useState(null)
   const [change, setChange] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState(petId !== undefined)
   const [job, setJob] = useState(null)
   const [error, setError] = useState('')
   const [askDiscard, setAskDiscard] = useState(false)
@@ -72,6 +75,8 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
   const unsaved = useRef(false)
   const saved = useRef(false)
   const alive = useRef(true)
+  const readRequest = useRef(null)
+  const savedSheetConcept = useRef(null)
 
   useLayoutEffect(() => {
     closeButton.current?.focus()
@@ -82,15 +87,17 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
   useEffect(() => {
     alive.current = true
     const controller = new AbortController()
-    petStudio('sources', undefined, controller.signal).then(({ sources }) => {
+    petStudio('sources', undefined, controller.signal).then(({ sources, readers = [] }) => {
       if (controller.signal.aborted) return
       const last = remembered(SOURCE_KEY)
       setSources(sources)
+      setReaders(readers)
       setSource(sources.find(row => row.draws && row.id === last)?.id ?? sources.find(row => row.draws)?.id ?? '')
     }, error => { if (!controller.signal.aborted) setError(error.message) })
     return () => {
       alive.current = false
       controller.abort()
+      readRequest.current?.abort()
       if (!saved.current) void draft.current?.then(({ draftId }) => petStudio('discard', { draftId })).catch(() => {})
     }
   }, [])
@@ -106,7 +113,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
   const disabledSources = sources.filter(row => !row.draws)
   const windows = drawers.length === 0 && disabledSources.some(row => row.state === WINDOWS)
 
-  const draftOf = () => draft.current ??= petStudio('start').catch(error => {
+  const draftOf = () => draft.current ??= (petId === undefined ? petStudio('start') : petStudio('edit', { id: petId })).catch(error => {
     draft.current = null
     throw error
   })
@@ -122,6 +129,20 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
       if (alive.current) setBusy(false)
     }
   }
+  useEffect(() => {
+    if (petId === undefined) return
+    void perform(async () => {
+      const { pet, concept, prompt, style } = await draftOf()
+      if (!alive.current) return
+      setConcepts([concept])
+      setChosen(concept.id)
+      savedSheetConcept.current = concept.id
+      setName(pet.name)
+      setDescription(pet.description)
+      setPrompt(prompt)
+      setStyle(style ?? 'freeform')
+    })
+  }, [petId])
   const close = () => {
     if (saved.current) return
     if (unsaved.current) setAskDiscard(true)
@@ -180,6 +201,22 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
     if (alive.current) setRefs(reply.refs)
   })
 
+  const read = () => perform(async () => {
+    const { draftId } = await draftOf()
+    if (!alive.current) return
+    const controller = new AbortController()
+    readRequest.current = controller
+    try {
+      const { brief } = await petStudio('read', { draftId, source: reader }, controller.signal)
+      if (!alive.current) return
+      setName(brief.name)
+      setDescription(brief.description)
+      setStyle(brief.style)
+      setBrief({ colors: brief.colors.join(', '), features: brief.features.join('\n') })
+      unsaved.current = true
+    } finally { readRequest.current = null }
+  })
+
   const stop = async () => {
     if (!job?.jobId) return
     try {
@@ -187,15 +224,38 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
     } catch (error) { if (alive.current) setError(error.message) }
   }
 
+  const showPreview = ({ preview, report }) => {
+    setPreview({ pet: studioPreview(preview), report })
+    setPose('Idle')
+    setFlash(!reducedMotion() && document.body.dataset.btMotion !== 'quiet')
+  }
+
+  const useSavedPoses = () => perform(async () => {
+    const { draftId } = await draftOf()
+    if (!alive.current) return
+    unsaved.current = true
+    setJob({ draftId, step: 'sheet', phase: 'cutting-out' })
+    try {
+      const result = await petStudio('compose', { draftId })
+      if (alive.current) showPreview(result)
+    } finally {
+      if (alive.current) setJob(null)
+    }
+  })
+
   const draw = step => perform(async () => {
     const { draftId } = await draftOf()
     if (!alive.current) return
     unsaved.current = true
-    const fields = step === 'concepts' ? { prompt, style, count }
+    const fields = step === 'concepts' ? { prompt, style, count, ...(brief ? { brief: {
+      name, description, style, colors: brief.colors.split(/[\s,]+/).filter(Boolean),
+      features: brief.features.split('\n').map(value => value.trim()).filter(Boolean),
+    } } : {}) }
       : step === 'refine' ? { prompt: change, from: chosen } : { from: chosen }
     if (step === 'sheet') {
       setPreview(null)
       setFlash(false)
+      savedSheetConcept.current = null
     }
     setJob({ draftId, step, phase: 'queued', started: Date.now() })
     try {
@@ -230,10 +290,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
         if (!alive.current) return
         if (result) {
           if (result.error) throw result.error
-          const pet = studioPreview(result.value.preview)
-          setPreview({ pet, report: result.value.report })
-          setPose('Idle')
-          setFlash(!reducedMotion() && document.body.dataset.btMotion !== 'quiet')
+          showPreview(result.value)
           return
         }
         const view = await progress()
@@ -253,7 +310,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
   const elapsed = t('{seconds} s', { seconds: Math.max(0, Math.floor(job?.elapsed ?? 0)) })
   const stopLink = job?.jobId ? h('button', { type: 'button', className: 'bt-cs-link', onClick: () => void stop() }, t('Stop')) : null
   const canDraw = !!source && !busy
-  const canDescribe = !!prompt.trim() && canDraw
+  const canDescribe = (brief ? !!name.trim() && !!description.trim() : !!prompt.trim()) && canDraw
   const showGaze = pose === 'Idle' || pose === 'Look'
   const spriteState = POSES.find(([label]) => label === pose)[1]
   const conceptTile = concept => h('button', {
@@ -276,13 +333,35 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
     refs.length ? h('div', { className: 'bt-cs-grid' }, refs.map(ref => h('div', { className: 'bt-cs-tile', key: ref.id },
       h('span', { className: 'bt-cs-face' }, h('img', { className: 'bt-cs-poster', src: ref.thumb, alt: t('Reference image') })),
       h('button', { type: 'button', className: 'bt-icon-btn', disabled: busy, 'aria-label': t('Remove reference'), onClick: () => void removeRef(ref.id) }, h(CloseIcon))))) : null)
+  const briefField = (label, control, fields) => h('label', { className: 'bt-field' },
+    h('span', { className: 'bt-field-label' }, t(label)),
+    h(control, { className: 'bt-input', 'aria-label': t(label), disabled: busy, ...fields }))
+  const translatedRead = t('Read images')
+  const readLabel = translatedRead === 'Read images' ? 'Read' : translatedRead
   const describe = h('section', { className: 'bt-cs-sec' },
-    h('label', { className: 'bt-field' },
+    brief ? h(Fragment, null,
+      briefField('Name', 'input', { maxLength: 60, value: name, onChange: event => setName(event.target.value) }),
+      briefField('Description', 'textarea', { maxLength: 240, rows: 3, value: description, onChange: event => setDescription(event.target.value) }),
+      briefField('Colors', 'input', { maxLength: 72, value: brief.colors,
+        onChange: event => setBrief({ ...brief, colors: event.target.value }) }),
+      briefField('Features', 'textarea', { maxLength: 647, rows: 3, value: brief.features,
+        onChange: event => setBrief({ ...brief, features: event.target.value }) }))
+    : h('label', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Describe your character')),
       h('textarea', { className: 'bt-input', 'aria-label': t('Describe your character'), rows: 3, value: prompt,
         onChange: event => setPrompt(event.target.value) })),
     segments('Style', style, [['freeform', 'Freeform'], ['clay', 'Automagik clay']], setStyle, busy),
     references,
+    h('label', { className: 'bt-field' },
+      h('span', { className: 'bt-field-label' }, t('Read with')),
+      h('select', { className: 'bt-input', 'aria-label': t('Read with'), value: reader, disabled: busy,
+        onChange: event => setReader(event.target.value) },
+      h('option', { value: '', disabled: true }, ''),
+      readers.map(row => h('option', { key: row.id, value: row.id, disabled: !row.reads },
+        [row.name, t(row.state)].join(' · '))))),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
+      disabled: busy || !refs.length || !readers.some(row => row.id === reader && row.reads),
+      onClick: () => void read() }, readLabel),
     h('div', { className: 'bt-cs-label' }, t('Concepts')),
     segments('Concepts', count, [[1, '1'], [2, '2'], [3, '3']], setCount, busy))
 
@@ -326,10 +405,12 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
       t("Also add to Codex's pets")))
 
   const picking = concepts.length > 0 || !!job
+  const hasSavedPoses = !!chosen && chosen === savedSheetConcept.current
   const primary = preview
     ? { label: 'Hatch', enabled: !busy && !!name.trim(), act: hatch }
     : concepts.length
-      ? { label: 'Bring it to life', enabled: canDraw && !!chosen, act: () => draw('sheet') }
+      ? { label: 'Bring it to life', enabled: !busy && (hasSavedPoses || (canDraw && !!chosen)),
+          act: hasSavedPoses ? useSavedPoses : () => draw('sheet') }
       : { label: 'Draw', enabled: canDescribe, act: () => draw('concepts') }
   return createPortal(h('div', { className: 'bt-cs-layer bt-cs-studio', ref: layer, onKeyDown },
     h('div', { className: 'bt-scrim', onMouseDown: close }),
