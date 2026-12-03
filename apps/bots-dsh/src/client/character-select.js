@@ -10,6 +10,7 @@ import { t } from './i18n.js'
 import { importPhotos, loadLibrary } from './avatar-library.js'
 import { checkViewer, requestViewer, viewerChanged, viewerRefused, viewerResponse } from './viewer.js'
 import { isSolverLooks, solverDefaultShape } from './solver-looks.js'
+import { PET_STUDIO_CSS, PetStudio } from './pet-studio.js'
 
 // -------------------------------------------------------------------------
 // The character select: where a Bot's look is chosen, as a fighting game's select screen. The
@@ -24,6 +25,11 @@ const sourceLine = { builtin: 'Automagik', team: 'Kept by this team', codex: 'Fr
 const capitalize = word => word[0].toUpperCase() + word.slice(1)
 const slug = text => String(text ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'bot'
 const PICK_MS = 900
+
+export const yoursOf = pets => pets.filter(pet => pet.source !== 'builtin').map(pet => ({
+  key: `pet:${pet.source}:${pet.id}`, kind: 'pet', pet, name: pet.name,
+  line: pet.made ? 'Made by you' : sourceLine[pet.source] ?? pet.source,
+}))
 
 const shapeEntry = shape => ({ key: `shape:${shape}`, kind: 'shape', shape, name: shapeOf(shape).label, line: 'Automagik character' })
 
@@ -116,7 +122,7 @@ export async function toCodex(bot, look) {
 }
 
 // A roster entry's small portrait: still, as every portrait on a select screen is until chosen.
-function Portrait({ item, color }) {
+export function Portrait({ item, color }) {
   if (item.image) return h('img', { className: 'bt-cs-poster', src: item.image, alt: '', draggable: false })
   if (item.kind === 'market') return item.pet.poster ? h('img', { className: 'bt-cs-poster', src: item.pet.poster, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', draggable: false }) : h('span', { className: 'bt-cs-poster' })
   if (item.kind === 'pet') return h(PetSprite, { pet: servedPet(item.pet), size: 58 })
@@ -178,6 +184,9 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const [stage, setStage] = useState('idle')
   const [picking, setPicking] = useState(false)
   const [note, setNote] = useState('')
+  const [studioTrigger, setStudioTrigger] = useState(null)
+  const hatchedTile = useRef(null)
+  const listVersion = useRef(0)
   // The photos imported once (the avatar library), any of which a Bot can wear.
   const [library, setLibrary] = useState([])
   const fileRef = useRef(null)
@@ -196,17 +205,19 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   })
   useEffect(() => {
     if (solver) return
+    const version = listVersion.current
     void actions.pets().then((list) => {
+      if (version !== listVersion.current) return
       setLocal(list.filter(pet => pet.source !== 'builtin'))
       setUnfold(list.some(pet => pet.source === 'builtin' && pet.id === 'unfold'))
-    }, () => setLocal([]))
+    }, () => { if (version === listVersion.current) setLocal([]) })
   }, [solver])
   const loadPhotos = () => loadLibrary(actions).then(page => setLibrary(page.items), () => setLibrary([]))
   useEffect(() => { if (!solver) void loadPhotos() }, [solver])
 
   const ours = useMemo(() => automagikRoster({ unfold }), [unfold])
   const solvers = solver ? solverTiles() : []
-  const yours = local.map(pet => ({ key: `pet:${pet.source}:${pet.id}`, kind: 'pet', pet, name: pet.name, line: sourceLine[pet.source] ?? pet.source }))
+  const yours = yoursOf(local)
   const theirs = market.market.pets.map(pet => ({ key: `market:${pet.id}`, kind: 'market', pet, name: pet.name, line: pet.by ? t('by {name}', { name: pet.by }) : 'codex-pets.net' }))
   const photo = look.image ? [{ key: 'photo', kind: 'photo', image: look.image, name: t('Photo'), line: t('Uploaded') }] : []
   const photos = library.filter(entry => entry.image !== look.image).map(entry => ({ key: `library:${entry.id}`, kind: 'library', image: entry.image, name: entry.name || t('Photo'), line: t('Your photos') }))
@@ -229,6 +240,19 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     setFocus(key)
     if (key !== focused) setStage('poked')
     setChosen({ key, solver })
+  }
+  const hatch = async (pet, exportError) => {
+    const chooser = ordinaryChooser.current
+    listVersion.current++
+    const list = await actions.pets().catch(() => [...local.filter(item => item.source !== pet.source || item.id !== pet.id), pet])
+    if (ordinaryChooser.current !== chooser) return
+    const key = `pet:team:${pet.id}`
+    setLocal(list.filter(item => item.source !== 'builtin'))
+    choose(key)
+    setStage('done')
+    hatchedTile.current = key
+    if (exportError) setNote(exportError)
+    setStudioTrigger(null)
   }
   const pick = (entry) => {
     if (picking || !entry) return
@@ -283,6 +307,12 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
       if (lastSwatch) { event.preventDefault(); lastSwatch.focus(); return }
     }
     if (event.key === 'Enter' || event.key === ' ') {
+      const trigger = event.target?.closest?.('[data-studio-trigger]')
+      if (trigger) {
+        event.preventDefault()
+        setStudioTrigger(trigger)
+        return
+      }
       const entry = all.find(item => item.key === event.target?.dataset?.key)
       if (event.key === 'Enter') {
         event.preventDefault()
@@ -295,7 +325,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
       return
     }
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
-    const tiles = [...(gridRef.current?.querySelectorAll('.bt-cs-tile') ?? [])]
+    const tiles = [...(gridRef.current?.querySelectorAll('.bt-cs-tile:not(.bt-cs-new)') ?? [])]
     const at = tiles.findIndex(tile => tile.dataset.key === focused)
     const across = { ArrowRight: 1, ArrowLeft: -1 }[event.key]
     const down = { ArrowDown: 1, ArrowUp: -1 }[event.key]
@@ -308,7 +338,15 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     if (next && next !== tiles[at]) { choose(next.dataset.key); next.focus() }
   }
   useLayoutEffect(() => { gridRef.current?.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: false }) }, [])
+  useLayoutEffect(() => {
+    if (studioTrigger || hatchedTile.current !== focused) return
+    const node = gridRef.current?.querySelector(`[data-key="${CSS.escape(focused)}"]`)
+    hatchedTile.current = null
+    node?.scrollIntoView?.({ block: 'nearest' })
+    node?.focus()
+  }, [studioTrigger, focused])
 
+  const openStudio = event => setStudioTrigger(event.currentTarget)
   const tile = entry => h('button', {
     key: entry.key, type: 'button', className: 'bt-cs-tile', 'data-key': entry.key,
     'aria-pressed': entry.key === pressed, 'data-focus': entry.key === focused || undefined,
@@ -319,6 +357,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   },
   h('span', { className: 'bt-cs-face' }, h(Portrait, { item: entry, color: colorFor(entry) })),
   h('span', { className: 'bt-cs-tile-name' }, entry.name),
+  entry.pet?.made ? h('span', { className: 'bt-cs-note' }, t(entry.line)) : null,
   entry.key === focused ? h('span', { className: 'bt-cs-p1', 'aria-hidden': true }, 'P1') : null)
   const section = (label, entries, extra) => h('section', { className: 'bt-cs-sec' },
     h('h3', { className: 'bt-cs-label' }, label, extra ?? null),
@@ -342,6 +381,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
         h('button', { type: 'button', className: 'bt-cs-go', disabled: picking, onClick: commit }, picking ? t('Chosen!') : t('Choose')),
         h('div', { className: 'bt-cs-links' },
           solver ? null : h('button', { type: 'button', className: 'bt-cs-link', onClick: () => fileRef.current?.click() }, t('Add photos')),
+          solver ? null : h('button', { type: 'button', className: 'bt-cs-link', 'data-studio-trigger': true, onClick: openStudio }, t('Create with AI')),
           canBake() ? h('button', { type: 'button', className: 'bt-cs-link', onClick: () => { setNote('…'); toCodex(bot, look).then(id => setNote(t('In Codex as {id}. Pick it in Codex\'s pet menu.', { id })), error => setNote(error?.message ?? String(error))) } }, t('Use in Codex')) : null,
           h('button', { type: 'button', className: 'bt-cs-link', onClick: () => run(actions.updateBot(bot.id, solver
             ? { avatar: { shape: solverDefaultShape(bot.id) } }
@@ -357,7 +397,12 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
         h('div', { ref: gridRef, className: 'bt-cs-scroll' },
           !solver && photo.length + photos.length > 0 ? section(t('Yours'), [...photo, ...photos]) : null,
           section('Automagik', solver ? solvers : ours),
-          !solver && yours.length > 0 ? section(t('Your pets'), yours) : null,
+          solver ? null : h('section', { className: 'bt-cs-sec' },
+            h('h3', { className: 'bt-cs-label' }, t('Your pets')),
+            h('div', { className: 'bt-cs-grid' }, yours.map(tile),
+              h('button', { type: 'button', className: 'bt-cs-tile bt-cs-new', 'data-studio-trigger': true,
+                'aria-label': t('Create a character'), title: t('Create a character'), onClick: openStudio },
+              h('span', { className: 'bt-cs-face', 'aria-hidden': true }, '+')))),
           solver ? null : h('section', { className: 'bt-cs-sec' },
             h('h3', { className: 'bt-cs-label' }, 'codex-pets.net',
               browse ? h('select', { className: 'bt-input bt-cs-sort', value: market.sort, 'aria-label': t('Order'), onChange: event => market.setSort(event.target.value) },
@@ -371,7 +416,8 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
                   market.market.state === 'offline' && theirs.length === 0 ? h('p', { className: 'bt-cs-note' }, t('codex-pets.net could not be reached.'))
                     : h('div', { className: 'bt-cs-grid' }, theirs.map(tile)),
                   market.market.state === 'ready' && theirs.length === 0 ? h('p', { className: 'bt-cs-note' }, t('No pets match.')) : null,
-                  market.market.state === 'ready' && market.market.page < market.market.pages ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-cs-more', onClick: market.more }, t('More pets')) : null)))))), document.body)
+                  market.market.state === 'ready' && market.market.page < market.market.pages ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-cs-more', onClick: market.more }, t('More pets')) : null))))),
+    studioTrigger && !solver ? h(PetStudio, { trigger: studioTrigger, onClose: () => setStudioTrigger(null), onHatch: hatch }) : null), document.body)
 }
 
 export const CHARACTER_SELECT_CSS = `
@@ -429,4 +475,5 @@ export const CHARACTER_SELECT_CSS = `
 @media (max-width:760px){.bt-cs{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);height:94vh}.bt-cs-stage{padding:14px}.bt-cs-fighter{height:150px;margin-top:0}.bt-cs-floor{top:150px}}
 @media (prefers-reduced-motion:reduce){.bt-cs,.bt-cs-spot,.bt-cs-tile[data-focus]{animation:none}.bt-cs-stage[data-picking]:after{display:none}}
 body[data-bt-motion=quiet] :is(.bt-cs-spot,.bt-cs-tile[data-focus]){animation:none}
+${PET_STUDIO_CSS}
 `

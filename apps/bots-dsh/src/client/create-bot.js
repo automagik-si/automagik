@@ -12,6 +12,8 @@ import { ROLE_MAX } from '../shared/bot-profile.js'
 import { presetName, remoteOfBot } from './permission-picker.js'
 import { FOLDER_ACCESS_NOTE } from '../shared/folder-access.js'
 import { nameProblem } from '../shared/mentions.js'
+import { Portrait, yoursOf } from './character-select.js'
+import { PetStudio } from './pet-studio.js'
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
 const randomLook = (avoid = {}) => {
@@ -26,6 +28,10 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [look, setLook] = useState(() => randomLook())
   const [image, setImage] = useState(null)
   const [library, setLibrary] = useState(false)
+  const [pet, setPet] = useState(null)
+  const [pets, setPets] = useState([])
+  const [showPets, setShowPets] = useState(false)
+  const [studioTrigger, setStudioTrigger] = useState(null)
   const [name, setName] = useState(start?.name ?? '')
   const [role, setRole] = useState('')
   const [instructions, setInstructions] = useState('')
@@ -40,9 +46,20 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   }, [actions.folderProbe])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [note, setNote] = useState('')
   const fileRef = useRef(null)
+  const photoRequest = useRef(0)
+  const petListVersion = useRef(0)
   const frame = useRef(null)
   useEscape(onBack)
+  useEffect(() => {
+    let active = true
+    const version = petListVersion.current
+    actions.pets?.().then(list => {
+      if (active && version === petListVersion.current) setPets(list.filter(pet => pet.source === 'team'))
+    }, () => {})
+    return () => { active = false }
+  }, [actions.pets])
   // Inside Settings the form opens below other sections, so it scrolls itself into view.
   useEffect(() => { if (inline) frame.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }) }, [])
   const fallbackName = freshBotName(roster, t('New Bot'))
@@ -57,6 +74,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     try {
       const bot = await actions.createBot(createPayload({
         name: finalName, look, image, model, effort, brief, role, instructions, sectionId: start?.sectionId,
+        avatar: pet ? { shape: look.shape, pet } : undefined,
       }))
       onCreated(bot)
     } catch (failure) {
@@ -66,31 +84,63 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   }
   const upload = (file) => {
     if (!file) return
+    const request = ++photoRequest.current
     setError('')
-    avatarImage(file).then(setImage, failure => setError(failure?.message ?? String(failure)))
+    setPet(null)
+    avatarImage(file).then(
+      image => { if (request === photoRequest.current) setImage(image) },
+      failure => { if (request === photoRequest.current) setError(failure?.message ?? String(failure)) },
+    )
   }
-  const previewLook = image ? { ...look, image } : look
+  const clearPhoto = () => {
+    photoRequest.current++
+    setImage(null)
+  }
+  const wear = pet => {
+    setPet(pet)
+    clearPhoto()
+    setLibrary(false)
+    setShowPets(false)
+  }
+  const hatch = (pet, exportError) => {
+    petListVersion.current++
+    setPets(list => [...list.filter(item => item.id !== pet.id), pet])
+    wear(pet)
+    if (exportError) setNote(exportError)
+    setStudioTrigger(null)
+  }
+  const previewLook = image ? { ...look, image } : pet ? { ...look, pet } : look
   const card = h('div', { className: 'bt-create-card' },
     h('div', { className: 'bt-create-preview' },
       // The key remounts the mark, so every new pick plays the pop.
-      h('span', { key: `${look.shape}:${look.color}:${image ? 'photo' : ''}`, className: 'bt-create-pop' },
+      h('span', { key: `${look.shape}:${look.color}:${image ? 'photo' : pet?.id ?? ''}`, className: 'bt-create-pop' },
         h(BotMark, { look: previewLook, bot: { id: 'new-bot' }, size: 88, fit: true, live: true, gaze: true, pokeable: true })),
       h('span', { className: 'bt-create-name' }, finalName)),
     h('div', { className: 'bt-create-step' }, t('Look')),
     h('div', { className: 'bt-create-looks' },
       h(CharacterGrid, {
-        look, hasPhoto: Boolean(image),
-        onShape: (shape) => { setImage(null); setLook(current => ({ ...current, shape })) },
-        onColor: (color) => { setImage(null); setLook(current => ({ ...current, color })) },
+        look, hasPhoto: Boolean(image || pet),
+        onShape: (shape) => { clearPhoto(); setPet(null); setLook(current => ({ ...current, shape })) },
+        onColor: (color) => { clearPhoto(); setPet(null); setLook(current => ({ ...current, color })) },
       }),
       h('div', { className: 'bt-actions bt-create-lookbar' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setImage(null); setLook(current => randomLook(current)) } }, t('Shuffle')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { clearPhoto(); setPet(null); setLook(current => randomLook(current)) } }, t('Shuffle')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => fileRef.current?.click() }, image ? t('Replace photo') : t('Upload photo')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': library, onClick: () => setLibrary(value => !value) }, t('Library')),
-        image ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setImage(null) }, t('Remove photo')) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': library,
+          onClick: () => { setPet(null); setShowPets(false); setLibrary(value => !value) } }, t('Library')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: event => setStudioTrigger(event.currentTarget) }, t('Create with AI')),
+        pets.length ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': showPets,
+          onClick: () => { setLibrary(false); setShowPets(value => !value) } }, t('Your pets')) : null,
+        image ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: clearPhoto }, t('Remove photo')) : null,
         h('input', { ref: fileRef, type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, onChange: (event) => { const file = event.target.files?.[0]; event.target.value = ''; upload(file) } }))),
     // The library is a block of its own under the look, not a part of the button row.
-    library ? h(AvatarLibraryPanel, { actions, onPick: entry => { setImage(entry.image); setLibrary(false) } }) : null,
+    library ? h(AvatarLibraryPanel, { actions, onPick: entry => { photoRequest.current++; setImage(entry.image); setPet(null); setLibrary(false) } }) : null,
+    showPets ? h('div', { className: 'bt-cs-grid' }, yoursOf(pets).map(item => h('button', {
+      key: item.key, type: 'button', className: 'bt-cs-tile', 'aria-label': item.name,
+      'aria-pressed': pet?.id === item.pet.id, onClick: () => wear(item.pet),
+    }, h('span', { className: 'bt-cs-face' }, h(Portrait, { item })),
+    h('span', { className: 'bt-cs-tile-name' }, item.name)))) : null,
+    note ? h('div', { className: 'bt-note', role: 'status' }, note) : null,
     h('label', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Name')),
       h('input', {
@@ -141,11 +191,13 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     h('div', { className: 'bt-create-foot' },
       h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, canGoBack ? t('Back') : t('Cancel')),
       h('button', { type: 'button', className: 'bt-send bt-create-go', disabled: busy || clash || Boolean(problem), onClick: () => void create() }, busy ? t('Creating…') : t('Create'))))
-  if (inline) return h('div', { ref: frame, className: 'bt-create-inline', role: 'group', 'aria-label': t('Create Bot') }, card)
+  const studio = studioTrigger ? h(PetStudio, { trigger: studioTrigger, theme: roster.prefs?.theme,
+    onClose: () => setStudioTrigger(null), onHatch: hatch }) : null
+  if (inline) return h('div', { ref: frame, className: 'bt-create-inline', role: 'group', 'aria-label': t('Create Bot') }, card, studio)
   return h('div', { className: 'bt-create', role: 'dialog', 'aria-label': t('Create Bot') },
     h('div', { className: 'bt-create-head' },
       canGoBack ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to new chat'), onClick: onBack }, h(ChevronLeftIcon)) : h('span', { className: 'bt-create-gap' }),
       h('span', { className: 'bt-create-title' }, t('Create Bot')),
       h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: () => actions.closeOverlay() }, h(CloseIcon))),
-    h('div', { className: 'bt-create-body' }, card))
+    h('div', { className: 'bt-create-body' }, card), studio)
 }
