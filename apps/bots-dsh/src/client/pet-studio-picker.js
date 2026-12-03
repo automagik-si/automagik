@@ -8,7 +8,7 @@ import { askEfforts, Caret, DOCK_WIDTH, knownEfforts, levelRows, useAnchoredMenu
 import { adjacentModelPickerProvider, FAVORITES, matchesModelSearch, moveBetweenRows } from './model-picker-t3.js'
 
 const NATIVE = 'native'
-const pickable = row => row.draws || row.reads
+const pickable = row => row.draws
 const rowProvider = row => row.provider ?? row.id
 const providerName = row => row.providerName ?? row.name.split(' · ')[0]
 const rowTab = row => rowProvider(row).startsWith('acp-') ? rowProvider(row) : NATIVE
@@ -24,7 +24,7 @@ export function studioModels(sources, readers) {
   const grouped = new Set(readers.map(row => row.provider))
   const models = readers.map(row => {
     const source = drawers.get(row.provider)
-    const drawer = source && !keyRoute(source) ? source : undefined
+    const drawer = source && !keyRoute(source) && row.drawEligible !== false ? source : undefined
     return {
       ...row, ref: row.id, source: row.provider, draws: drawer?.draws === true, drawState: drawer?.state ?? CANNOT_DRAW,
       drawPending: drawer?.pending, drawRetry: drawer?.retry, note: drawer?.note,
@@ -37,7 +37,7 @@ export function studioModels(sources, readers) {
       drawState: drawer.state, drawPending: drawer.pending, drawRetry: drawer.retry })
   }
   const order = new Map(sources.map((row, index) => [row.id, index]))
-  return models.sort((a, b) => (order.get(a.source) ?? sources.length) - (order.get(b.source) ?? sources.length))
+  return models.filter(row => row.draws || row.drawPending || row.drawRetry).sort((a, b) => (order.get(a.source) ?? sources.length) - (order.get(b.source) ?? sources.length))
 }
 
 const effortActions = { efforts: ref => call('efforts', { ref }) }
@@ -96,7 +96,7 @@ const mark = (tab, size) => tab?.id === NATIVE
   ? h(DshMarkIcon, { size })
   : h(AgentMark, { id: tab?.id, name: tab?.name, size })
 
-export function StudioPicker({ rows, value, reasoning, loading, error, errorPart, onPick, onRetry, layer, disabled }) {
+export function StudioPicker({ rows, value, reasoning, loading, error, errorPart, emptyReason, onPick, onRetry, layer, disabled }) {
   const field = t('Model')
   const id = useId()
   const { isOpen, shownPlace, button, menu, open, close } = useAnchoredMenu({
@@ -184,6 +184,7 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
     if (isOpen) search.current?.focus()
     else openPicker()
   }
+  const retryButtons = () => Array.from(menu.current?.querySelectorAll('[data-studio-retry]') ?? [])
   const onMenuKey = event => {
     const { key, target, shiftKey } = event
     if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
@@ -215,10 +216,14 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
         focusLevels()
       } else if ((key === 'ArrowLeft' && !shiftKey && !query) || (key === 'Tab' && shiftKey)) {
         handle()
-        rail.current?.querySelector('[aria-pressed="true"]')?.focus()
+        const activeTab = rail.current?.querySelector('[aria-pressed="true"]')
+        if (activeTab) activeTab.focus()
+        else if (key === 'Tab') closeAndFocus()
       } else if (key === 'Tab') {
         handle()
-        closeAndFocus()
+        const [retry] = retryButtons()
+        if (retry) retry.focus()
+        else closeAndFocus()
       }
     } else if (rail.current?.contains(target)) {
       if (move) {
@@ -233,14 +238,19 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
       }
     } else if (key === 'Tab') {
       handle()
-      closeAndFocus()
+      const buttons = retryButtons()
+      const current = buttons.indexOf(target)
+      const next = current < 0 ? undefined : buttons[current + (shiftKey ? -1 : 1)]
+      if (next) next.focus()
+      else if (shiftKey && current === 0) search.current?.focus()
+      else closeAndFocus()
     }
   }
 
   const showChecking = loading || rows.some(row => row.pending)
   const effortLabel = levelRows(reasoning).find(level => level.effort === value?.effort)?.label
-  const status = [selected ? t(providerName(selected)) : showChecking && t('Codex'), effortLabel,
-    (selected?.pending || loading) && t(CHECKING)].filter(Boolean).join(' · ')
+  const status = [selected && t(providerName(selected)), effortLabel,
+    (selected?.pending || (!selected && showChecking)) && t(CHECKING)].filter(Boolean).join(' · ')
   const renderRow = (row, entry) => {
     const unavailable = !pickable(row)
     const name = rowName(row), state = rowHint(row)
@@ -255,12 +265,12 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
     h('span', { className: 'bt-mp-row-name' }, name),
     row.id === value?.id ? h('span', { className: 'bt-mp-row-check', 'aria-hidden': true }, h(CheckIcon)) : null,
     h('span', { className: 'bt-mp-row-hint' }, state,
-      row.drawRetry || row.readRetry ? h('button', { type: 'button', className: 'bt-cs-link', tabIndex: -1,
+      row.drawRetry || row.readRetry ? h('button', { type: 'button', className: 'bt-cs-link', 'data-studio-retry': '',
         onClick: event => {
           event.stopPropagation()
           search.current?.focus()
           if (row.drawRetry) onRetry('draw', row.source)
-          if (row.readRetry) onRetry('read', row.provider)
+          if (row.readRetry && !(row.drawRetry && row.provider === 'acp-claude')) onRetry('read', row.provider)
         } }, t('Try again')) : null))
   }
 
@@ -273,7 +283,7 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
       onClick: isOpen ? closeAndFocus : openPicker, onKeyDown: onTriggerKey, disabled,
     },
     h('span', { className: 'bt-model-copy' },
-      h('span', { id: id + '-value', className: 'bt-model-name' }, selected ? rowName(selected) : t(showChecking ? 'Codex' : 'Choose a model')),
+      h('span', { id: id + '-value', className: 'bt-model-name' }, selected ? rowName(selected) : t('Choose a model')),
       status ? h('span', { className: 'bt-model-provider' }, status) : null),
     h(Caret)),
     isOpen && layer.current ? createPortal(h('div', { ref: menu, style: shownPlace,
@@ -303,7 +313,8 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
           : null,
         h('div', { id: listId, className: 'bt-mp-list', role: 'listbox', 'aria-label': field },
           loading ? h('div', { className: 'bt-mp-empty', role: 'status' }, t(CHECKING))
-            : !error && !groups.length ? h('div', { className: 'bt-mp-empty' }, t('No models match your search.')) : null,
+            : !error && !groups.length && (query.trim() || emptyReason)
+              ? h('div', { className: 'bt-mp-empty' }, query.trim() ? t('No models match your search.') : emptyReason) : null,
           groups.flatMap(group => [
             group.tab.id === NATIVE || query.trim() ? h('div', { key: 'heading-' + group.id, className: 'bt-mp-heading', role: 'presentation' }, group.name) : null,
             ...group.rows.map(row => renderRow(row, group.tab)),

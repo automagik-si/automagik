@@ -19343,7 +19343,7 @@ function studioPreview({ sheet, sleep: sleep2 }) {
 var import_react34 = require("react");
 var import_react_dom5 = require("react-dom");
 var NATIVE = "native";
-var pickable = (row2) => row2.draws || row2.reads;
+var pickable = (row2) => row2.draws;
 var rowProvider = (row2) => row2.provider ?? row2.id;
 var providerName = (row2) => row2.providerName ?? row2.name.split(" · ")[0];
 var rowTab = (row2) => rowProvider(row2).startsWith("acp-") ? rowProvider(row2) : NATIVE;
@@ -19357,7 +19357,7 @@ function studioModels(sources, readers) {
   const grouped3 = new Set(readers.map((row2) => row2.provider));
   const models = readers.map((row2) => {
     const source = drawers.get(row2.provider);
-    const drawer = source && !keyRoute(source) ? source : void 0;
+    const drawer = source && !keyRoute(source) && row2.drawEligible !== false ? source : void 0;
     return {
       ...row2,
       ref: row2.id,
@@ -19386,7 +19386,7 @@ function studioModels(sources, readers) {
     });
   }
   const order = new Map(sources.map((row2, index) => [row2.id, index]));
-  return models.sort((a, b) => (order.get(a.source) ?? sources.length) - (order.get(b.source) ?? sources.length));
+  return models.filter((row2) => row2.draws || row2.drawPending || row2.drawRetry).sort((a, b) => (order.get(a.source) ?? sources.length) - (order.get(b.source) ?? sources.length));
 }
 var effortActions = { efforts: (ref) => call("efforts", { ref }) };
 function useStudioReasoning(row2) {
@@ -19439,7 +19439,7 @@ function rowGroups(tabs, tab, query) {
   return [...groups.values()];
 }
 var mark = (tab, size) => tab?.id === NATIVE ? (0, import_react34.createElement)(DshMarkIcon, { size }) : (0, import_react34.createElement)(AgentMark, { id: tab?.id, name: tab?.name, size });
-function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart, onPick, onRetry, layer, disabled }) {
+function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart, emptyReason, onPick, onRetry, layer, disabled }) {
   const field = t("Model");
   const id = (0, import_react34.useId)();
   const { isOpen, shownPlace, button: button2, menu, open, close } = useAnchoredMenu({
@@ -19531,6 +19531,7 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
     if (isOpen) search.current?.focus();
     else openPicker();
   };
+  const retryButtons = () => Array.from(menu.current?.querySelectorAll("[data-studio-retry]") ?? []);
   const onMenuKey = (event) => {
     const { key, target, shiftKey } = event;
     if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
@@ -19564,10 +19565,14 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
         focusLevels();
       } else if (key === "ArrowLeft" && !shiftKey && !query || key === "Tab" && shiftKey) {
         handle();
-        rail.current?.querySelector('[aria-pressed="true"]')?.focus();
+        const activeTab = rail.current?.querySelector('[aria-pressed="true"]');
+        if (activeTab) activeTab.focus();
+        else if (key === "Tab") closeAndFocus();
       } else if (key === "Tab") {
         handle();
-        closeAndFocus();
+        const [retry] = retryButtons();
+        if (retry) retry.focus();
+        else closeAndFocus();
       }
     } else if (rail.current?.contains(target)) {
       if (move2) {
@@ -19582,15 +19587,20 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
       }
     } else if (key === "Tab") {
       handle();
-      closeAndFocus();
+      const buttons = retryButtons();
+      const current = buttons.indexOf(target);
+      const next = current < 0 ? void 0 : buttons[current + (shiftKey ? -1 : 1)];
+      if (next) next.focus();
+      else if (shiftKey && current === 0) search.current?.focus();
+      else closeAndFocus();
     }
   };
   const showChecking = loading || rows2.some((row2) => row2.pending);
   const effortLabel = levelRows(reasoning).find((level) => level.effort === value?.effort)?.label;
   const status = [
-    selected ? t(providerName(selected)) : showChecking && t("Codex"),
+    selected && t(providerName(selected)),
     effortLabel,
-    (selected?.pending || loading) && t(CHECKING)
+    (selected?.pending || !selected && showChecking) && t(CHECKING)
   ].filter(Boolean).join(" · ");
   const renderRow = (row2, entry) => {
     const unavailable2 = !pickable(row2);
@@ -19624,12 +19634,12 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
         row2.drawRetry || row2.readRetry ? (0, import_react34.createElement)("button", {
           type: "button",
           className: "bt-cs-link",
-          tabIndex: -1,
+          "data-studio-retry": "",
           onClick: (event) => {
             event.stopPropagation();
             search.current?.focus();
             if (row2.drawRetry) onRetry("draw", row2.source);
-            if (row2.readRetry) onRetry("read", row2.provider);
+            if (row2.readRetry && !(row2.drawRetry && row2.provider === "acp-claude")) onRetry("read", row2.provider);
           }
         }, t("Try again")) : null
       )
@@ -19657,7 +19667,7 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
       (0, import_react34.createElement)(
         "span",
         { className: "bt-model-copy" },
-        (0, import_react34.createElement)("span", { id: id + "-value", className: "bt-model-name" }, selected ? rowName(selected) : t(showChecking ? "Codex" : "Choose a model")),
+        (0, import_react34.createElement)("span", { id: id + "-value", className: "bt-model-name" }, selected ? rowName(selected) : t("Choose a model")),
         status ? (0, import_react34.createElement)("span", { className: "bt-model-provider" }, status) : null
       ),
       (0, import_react34.createElement)(Caret)
@@ -19732,7 +19742,7 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
           (0, import_react34.createElement)(
             "div",
             { id: listId, className: "bt-mp-list", role: "listbox", "aria-label": field },
-            loading ? (0, import_react34.createElement)("div", { className: "bt-mp-empty", role: "status" }, t(CHECKING)) : !error && !groups.length ? (0, import_react34.createElement)("div", { className: "bt-mp-empty" }, t("No models match your search.")) : null,
+            loading ? (0, import_react34.createElement)("div", { className: "bt-mp-empty", role: "status" }, t(CHECKING)) : !error && !groups.length && (query.trim() || emptyReason) ? (0, import_react34.createElement)("div", { className: "bt-mp-empty" }, query.trim() ? t("No models match your search.") : emptyReason) : null,
             groups.flatMap((group) => [
               group.tab.id === NATIVE || query.trim() ? (0, import_react34.createElement)("div", { key: "heading-" + group.id, className: "bt-mp-heading", role: "presentation" }, group.name) : null,
               ...group.rows.map((row2) => renderRow(row2, group.tab))
@@ -20378,9 +20388,9 @@ function rememberChoice(choice) {
   }
 }
 function defaultChoice(rows2, remembered2) {
-  const prior = rows2.find((row2) => row2.id === remembered2.ref && (row2.reads || row2.draws || row2.pending));
+  const prior = rows2.find((row2) => row2.id === remembered2.ref && (row2.draws || row2.drawPending));
   if (prior) return { id: prior.id, effort: remembered2.effort };
-  const available = rows2.find((row2) => row2.draws) ?? rows2.find((row2) => row2.drawPending) ?? rows2.find((row2) => row2.reads);
+  const available = rows2.find((row2) => row2.draws) ?? rows2.find((row2) => row2.drawPending);
   return { id: available?.id };
 }
 var backgroundRun = null;
@@ -20550,9 +20560,12 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
   const { sources, readers, loading, error: listsError, errorPart, retry } = useStudioLists();
   const [lastChoice, setLastChoice] = (0, import_react35.useState)(rememberedChoice);
   const [picked, setPicked] = (0, import_react35.useState)(null);
-  const touched = (0, import_react35.useRef)(false);
   const models = studioModels(sources, readers);
-  const choice = touched.current ? picked : defaultChoice(models, lastChoice);
+  const pickedValid = models.some((row2) => row2.id === picked?.id && (row2.draws || row2.drawPending));
+  const choice = pickedValid ? picked : defaultChoice(models, lastChoice);
+  (0, import_react35.useEffect)(() => {
+    if (picked && !pickedValid && !loading) setPicked(null);
+  }, [picked, pickedValid, loading]);
   const selected = models.find((row2) => row2.id === choice?.id);
   const reasoning = useStudioReasoning(selected);
   const effort = reasoning?.efforts?.some((level) => level.id === choice?.effort) ? choice.effort : void 0;
@@ -20960,11 +20973,14 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
   const elapsed = t("{seconds} s", { seconds: Math.max(0, Math.floor(job?.elapsed ?? 0)) });
   const stopLink = job?.jobId || reading2 ? (0, import_react35.createElement)("button", { type: "button", className: "bt-cs-link", onClick: () => void stop3() }, t("Cancel")) : null;
   const resolvingEffort = choice?.effort !== void 0 && reasoning === void 0;
-  const canRead = !!refs.length && selected?.reads && !busy && !resolvingEffort;
+  const canRead = refs.length > 0 && selected?.draws && selected.reads && !busy && !resolvingEffort;
   const canDraw = selected?.draws && !busy && !resolvingEffort;
-  const readReason = refs.length > 0 && selected && !selected.reads ? t(selected.readState) : void 0;
+  const readReason = !refs.length ? t("Add a reference image before reading.") : selected && !selected.reads ? t(selected.readState) : void 0;
   const drawReason = selected && !selected.draws ? t(selected.drawState) : void 0;
-  const canDescribe = (brief ? !!name.trim() && !!description.trim() : !!prompt.trim()) && canDraw;
+  const missingDescription = brief ? !name.trim() || !description.trim() : !prompt.trim();
+  const canDescribe = !missingDescription && canDraw;
+  const descriptionHint = missingDescription && selected?.draws ? t("Describe your character") : void 0;
+  const emptyReason = !models.length && !loading && !listsError ? t(sources.find((row2) => /^(?:Sign in|Confirm|Update)/.test(row2.state))?.state ?? "Choose a drawing source that can draw and edit.") : void 0;
   const showGaze = pose2 === "Idle" || pose2 === "Look";
   const spriteState = POSES2.find(([label]) => label === pose2)[1];
   const conceptTile = (concept) => (0, import_react35.createElement)(
@@ -21064,7 +21080,7 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
       title: readReason,
       onClick: () => void read()
     }, readLabel),
-    readReason ? (0, import_react35.createElement)("p", { className: "bt-cs-note" }, readReason) : null,
+    refs.length > 0 && readReason ? (0, import_react35.createElement)("p", { className: "bt-cs-note" }, readReason) : null,
     (0, import_react35.createElement)("div", { className: "bt-cs-label" }, t("Concepts")),
     segments("Concepts", count, [[1, "1"], [2, "2"], [3, "3"]], setCount, busy)
   );
@@ -21189,7 +21205,8 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
           (0, import_react35.createElement)("p", { className: "bt-cs-note", role: "status", "aria-live": "polite" }, t(PHASES[job.phase]), " ", elapsed),
           stopLink
         ) : null,
-        (0, import_react35.createElement)("button", { type: "button", className: "bt-cs-go", disabled: !primary.enabled || askDiscard, title: !preview && !hasSavedPoses ? drawReason : void 0, onClick: () => void primary.act() }, t(primary.label))
+        (0, import_react35.createElement)("button", { type: "button", className: "bt-cs-go", disabled: !primary.enabled || askDiscard, title: primary.label === "Draw" && descriptionHint ? descriptionHint : !preview && !hasSavedPoses ? drawReason : void 0, onClick: () => void primary.act() }, t(primary.label)),
+        primary.label === "Draw" && descriptionHint ? (0, import_react35.createElement)("p", { className: "bt-cs-note" }, descriptionHint) : null
       ),
       (0, import_react35.createElement)(
         "div",
@@ -21222,13 +21239,12 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
             loading,
             error: listsError,
             errorPart,
+            emptyReason,
             layer,
-            onPick: (next) => {
-              touched.current = true;
-              setPicked(next);
-            },
+            onPick: setPicked,
             onRetry: retry
           }),
+          emptyReason ? (0, import_react35.createElement)("p", { className: "bt-cs-note" }, emptyReason) : null,
           drawReason && !windows ? (0, import_react35.createElement)("p", { className: "bt-cs-note" }, drawReason) : null,
           windows ? (0, import_react35.createElement)("p", { className: "bt-note" }, t(WINDOWS)) : null,
           sources.filter((row2) => row2.note).map((row2) => (0, import_react35.createElement)("p", { key: row2.id, className: "bt-note" }, t(row2.note))),

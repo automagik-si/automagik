@@ -72,7 +72,8 @@ export function createStudioReader(rt, within) {
           (selectedProvider !== undefined && provider !== selectedProvider)) return undefined
       const purpose = ACP_READERS.get(provider)
       const label = providerName && providerName !== name ? providerName + ' · ' + name : name
-      const fields = { id: ref, name: label, provider, providerName: providerName || provider, model: name }
+      const fields = { id: ref, name: label, provider, providerName: providerName || provider, model: name,
+        ...(purpose && { drawEligible: connected(model) }) }
       if (purpose) {
         if (typeof service?.asideImageSupport !== 'function') return undefined
         if (connected(model)) {

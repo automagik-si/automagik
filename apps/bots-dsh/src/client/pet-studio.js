@@ -53,9 +53,9 @@ function rememberChoice(choice) {
 }
 
 function defaultChoice(rows, remembered) {
-  const prior = rows.find(row => row.id === remembered.ref && (row.reads || row.draws || row.pending))
+  const prior = rows.find(row => row.id === remembered.ref && (row.draws || row.drawPending))
   if (prior) return { id: prior.id, effort: remembered.effort }
-  const available = rows.find(row => row.draws) ?? rows.find(row => row.drawPending) ?? rows.find(row => row.reads)
+  const available = rows.find(row => row.draws) ?? rows.find(row => row.drawPending)
   return { id: available?.id }
 }
 
@@ -221,9 +221,12 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
   const { sources, readers, loading, error: listsError, errorPart, retry } = useStudioLists()
   const [lastChoice, setLastChoice] = useState(rememberedChoice)
   const [picked, setPicked] = useState(null)
-  const touched = useRef(false)
   const models = studioModels(sources, readers)
-  const choice = touched.current ? picked : defaultChoice(models, lastChoice)
+  const pickedValid = models.some(row => row.id === picked?.id && (row.draws || row.drawPending))
+  const choice = pickedValid ? picked : defaultChoice(models, lastChoice)
+  useEffect(() => {
+    if (picked && !pickedValid && !loading) setPicked(null)
+  }, [picked, pickedValid, loading])
   const selected = models.find(row => row.id === choice?.id)
   const reasoning = useStudioReasoning(selected)
   const effort = reasoning?.efforts?.some(level => level.id === choice?.effort) ? choice.effort : undefined
@@ -619,11 +622,17 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
   const elapsed = t('{seconds} s', { seconds: Math.max(0, Math.floor(job?.elapsed ?? 0)) })
   const stopLink = job?.jobId || reading ? h('button', { type: 'button', className: 'bt-cs-link', onClick: () => void stop() }, t('Cancel')) : null
   const resolvingEffort = choice?.effort !== undefined && reasoning === undefined
-  const canRead = !!refs.length && selected?.reads && !busy && !resolvingEffort
+  const canRead = refs.length > 0 && selected?.draws && selected.reads && !busy && !resolvingEffort
   const canDraw = selected?.draws && !busy && !resolvingEffort
-  const readReason = refs.length > 0 && selected && !selected.reads ? t(selected.readState) : undefined
+  const readReason = !refs.length ? t('Add a reference image before reading.')
+    : selected && !selected.reads ? t(selected.readState) : undefined
   const drawReason = selected && !selected.draws ? t(selected.drawState) : undefined
-  const canDescribe = (brief ? !!name.trim() && !!description.trim() : !!prompt.trim()) && canDraw
+  const missingDescription = brief ? !name.trim() || !description.trim() : !prompt.trim()
+  const canDescribe = !missingDescription && canDraw
+  const descriptionHint = missingDescription && selected?.draws ? t('Describe your character') : undefined
+  const emptyReason = !models.length && !loading && !listsError
+    ? t(sources.find(row => /^(?:Sign in|Confirm|Update)/.test(row.state))?.state
+      ?? 'Choose a drawing source that can draw and edit.') : undefined
   const showGaze = pose === 'Idle' || pose === 'Look'
   const spriteState = POSES.find(([label]) => label === pose)[1]
   const conceptTile = concept => h('button', {
@@ -669,7 +678,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
     references,
     reading ? stopLink : h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
       disabled: !canRead, title: readReason, onClick: () => void read() }, readLabel),
-    readReason ? h('p', { className: 'bt-cs-note' }, readReason) : null,
+    refs.length > 0 && readReason ? h('p', { className: 'bt-cs-note' }, readReason) : null,
     h('div', { className: 'bt-cs-label' }, t('Concepts')),
     segments('Concepts', count, [[1, '1'], [2, '2'], [3, '3']], setCount, busy))
 
@@ -734,7 +743,9 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
         h('div', { className: 'bt-cs-plate' }, name.trim() ? h('div', { className: 'bt-cs-name' }, name.trim()) : null),
         job?.step === 'sheet' ? h(Fragment, null,
           h('p', { className: 'bt-cs-note', role: 'status', 'aria-live': 'polite' }, t(PHASES[job.phase]), ' ', elapsed), stopLink) : null,
-        h('button', { type: 'button', className: 'bt-cs-go', disabled: !primary.enabled || askDiscard, title: !preview && !hasSavedPoses ? drawReason : undefined, onClick: () => void primary.act() }, t(primary.label))),
+        h('button', { type: 'button', className: 'bt-cs-go', disabled: !primary.enabled || askDiscard, title: primary.label === 'Draw' && descriptionHint ? descriptionHint
+          : !preview && !hasSavedPoses ? drawReason : undefined, onClick: () => void primary.act() }, t(primary.label)),
+        primary.label === 'Draw' && descriptionHint ? h('p', { className: 'bt-cs-note' }, descriptionHint) : null),
       h('div', { className: 'bt-cs-roster' },
         h('div', { className: 'bt-cs-head' },
           h('h2', { className: 'bt-cs-title' }, t('Customized')),
@@ -747,10 +758,11 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
               h('button', { ref: keepEditing, type: 'button', className: 'bt-soft bt-soft-sm', onClick: resume }, t('Keep editing')))) : null,
           error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
           h(StudioPicker, {
-            rows: models, value, reasoning, loading, error: listsError, errorPart, layer,
-            onPick: next => { touched.current = true; setPicked(next) },
+            rows: models, value, reasoning, loading, error: listsError, errorPart, emptyReason, layer,
+            onPick: setPicked,
             onRetry: retry,
           }),
+          emptyReason ? h('p', { className: 'bt-cs-note' }, emptyReason) : null,
           drawReason && !windows ? h('p', { className: 'bt-cs-note' }, drawReason) : null,
           windows ? h('p', { className: 'bt-note' }, t(WINDOWS)) : null,
           sources.filter(row => row.note).map(row => h('p', { key: row.id, className: 'bt-note' }, t(row.note))),

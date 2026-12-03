@@ -119,7 +119,7 @@ test('quick readers place available rows ahead of pending and unavailable rows',
   assert.equal(probe.mock.callCount(), 0)
   assert.deepEqual(sources.value.readers[1], {
     id: codex, name: codex, reads: false, state: 'Checking…', pending: true,
-    provider: 'acp-codex', providerName: 'acp-codex', model: codex,
+    provider: 'acp-codex', providerName: 'acp-codex', model: codex, drawEligible: true,
   })
   assert.equal(sources.value.readers.at(-1).state, 'Sign in from a Bot’s chat, then try again.')
 })
@@ -131,7 +131,7 @@ test('a reader check probes only its provider with the studio bound', async t =>
   assert.deepEqual(probe.mock.calls.map(call => call.arguments), [['acp-codex', 'memory', { timeoutMs: 60_000 }]])
   assert.deepEqual(sources.value?.readers, [{
     id: codex, name: codex, reads: true, state: 'Reads images',
-    provider: 'acp-codex', providerName: 'acp-codex', model: codex,
+    provider: 'acp-codex', providerName: 'acp-codex', model: codex, drawEligible: true,
   }])
 })
 
