@@ -20,6 +20,7 @@ const profileArg = args.indexOf('--cli_dir_name')
 trace('start', { cwd: process.cwd(), args })
 const wire = serveAgent({
   async initialize() {
+    if (controls().traceInitialize) trace('initialize')
     return { protocolVersion: PROTOCOL_VERSION, agentInfo: { name: 'Fixture', version },
       agentCapabilities: {
         ...(systemCapability === 'on' ? { sessionCapabilities: { systemPrompt: {} } } : {}),
