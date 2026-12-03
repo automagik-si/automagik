@@ -2115,6 +2115,50 @@ test('pet-use refuses a Solver before any fetch, then installs the same pet for 
   assert.deepEqual(host.state().bots.m1.avatar.pet, { source: 'team', id, version: 1 })
 })
 
+test('both Solver identities may wear a complete studio pet and reset when a shared pet is deleted', async t => {
+  const { createPets } = await import('../src/host/pets.js')
+  const { solverDefaultShape } = await import('../src/shared/solver-looks.js')
+  const pin = { id: 'solver', version: '1.0.0', attachedAt: 'fixture', grants: [] }
+  const host = lookRoster(t, { ...OLD_TEAM, bots: { ...OLD_TEAM.bots,
+    w2: { ...OLD_TEAM.bots.w2, roles: [pin], avatar: { shape: 'frog' }, color: 'red' } } })
+  await rt.load()
+  await rt.save()
+  const webp = (width, height) => {
+    const bytes = Buffer.alloc(40)
+    bytes.write('RIFF', 0, 'latin1')
+    bytes.write('WEBP', 8, 'latin1')
+    bytes.write('VP8X', 12, 'latin1')
+    bytes.writeUIntLE(width - 1, 24, 3)
+    bytes.writeUIntLE(height - 1, 27, 3)
+    return bytes
+  }
+  const sheet = webp(1536, 2288), sleep = webp(1152, 208)
+  const studio = { draft: 'd-0000000000000000', base: Buffer.from('base'), sheet: Buffer.from('poses') }
+  const pets = createPets({ home: host.home, codexHome: join(host.home, 'fixture-library') })
+  const { id } = await pets.create('Fixture creature', { description: 'A round figure', sheet, sleep, studio })
+  assert.equal((await pets.adopt('team', id)).made, true)
+  for (const botId of ['w2', 'm1']) {
+    const worn = await host.call('pet-use', { botId, source: 'team', id })
+    assert.equal(worn.ok, true, worn.error?.message)
+    assert.equal(worn.value.avatar.pet.id, id)
+  }
+  const created = await host.call('create-bot', { name: 'Candidate', ...solverProfile(),
+    avatar: { pet: { source: 'team', id, version: 1 } }, color: 'blue' })
+  assert.equal(created.ok, true, created.error?.message)
+  assert.equal(created.value.avatar.pet.version, 2)
+  const updated = await host.call('update-bot', { id: created.value.id,
+    avatar: { pet: { source: 'team', id, version: 1 } } })
+  assert.equal(updated.ok, true, updated.error?.message)
+  assert.equal(updated.value.avatar.pet.sleep, true)
+  const deleted = await host.call('pet-delete', { id })
+  assert.equal(deleted.ok, true, deleted.error?.message)
+  for (const [idOfBot, color] of [['w2', 'red'], [created.value.id, 'blue']]) {
+    assert.deepEqual(host.state().bots[idOfBot].avatar, { shape: solverDefaultShape(idOfBot) })
+    assert.equal(host.state().bots[idOfBot].color, color)
+  }
+  assert.equal(host.state().bots.m1.avatar, undefined)
+})
+
 test('the host lets Bots and Solvers create and update through the shared character catalogue', async t => {
   const host = lookRoster(t)
   const shapes = Object.keys(CHARACTERS)
@@ -2132,13 +2176,13 @@ test('the host lets Bots and Solvers create and update through the shared charac
   }
 })
 
-test('the host still refuses Solver photos, pets and the Omni look', async t => {
+test('the host still refuses Solver photos, unverified pets and the reserved look', async t => {
   const host = lookRoster(t)
   const result = await host.call('create-bot', { name: 'Candidate', ...solverProfile(), avatar: { shape: 'frog' }, color: 'red' })
   assert.equal(result.ok, true, result.error?.message)
   for (const [avatar, color] of [
     [{ shape: 'frog', image: PNG_DATA_URL }, 'red'],
-    [{ shape: 'frog', pet: { source: 'team', id: 'fixture', version: 1 } }, 'red'],
+    [{ shape: 'frog', pet: { source: 'team', id: 'fixture', version: 1, made: true } }, 'red'],
     [{ shape: 'octopus' }, 'deepseek'],
   ]) {
     const before = botSnapshot(host)

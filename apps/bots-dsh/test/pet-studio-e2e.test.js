@@ -662,9 +662,14 @@ test('a Solver has no studio, and reduced motion keeps the preview on one frame'
   ui.click(ui.button('Discard'))
   await until(() => !ui.studio(), 'Discard did not close the studio')
   ui.choose({ ...f.rt.botOf('a'), role: SOLVER_DESCRIPTION, instructions: solverInstructions() })
-  assert.equal(ui.button('Customized'), undefined)
-  assert.equal(ui.button('Customized'), undefined)
-  assert.ok(![...ui.document.querySelectorAll('h3')].some(node => node.textContent === 'Your pets'))
+  const sections = [...ui.document.querySelectorAll('.bt-cs-scroll h3')].map(node => node.textContent)
+  assert.deepEqual(sections, ['Your pets', 'Automagik'])
+  const tile = ui.document.querySelector('.bt-cs-new[aria-label="Customized"]')
+  assert.ok(tile)
+  assert.equal(ui.button('Add photos'), undefined)
+  tile.focus()
+  ui.press('Enter')
+  await until(() => ui.studio(), 'the Solver could not open the studio from the library')
 })
 
 test('The Model picker binds the selected fake and private text stays out of client diagnostics', async t => {
