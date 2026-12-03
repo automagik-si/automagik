@@ -83,6 +83,8 @@ export class StrictGrantStore {
               AND clientId = ?2 AND userId = ?3
           ))`, id, clientId, userId, resource, currentRefreshId, idleExpiresAt),
       this.receipt(accessDigest, id, accessExpiry, currentRefreshId),
+      this.sql(`DELETE FROM strictOAuthCode WHERE id = ?1
+        AND EXISTS (SELECT 1 FROM strictOAuthGrant WHERE id = ?1)`, id),
     ]);
     return created.meta.changes === 1;
   }
@@ -138,11 +140,28 @@ export class StrictGrantStore {
     grantId, refreshId);
   }
 
+  recordStrictCode(id: string, clientId: string, clientRowId: string) {
+    const now = epochSeconds();
+    return this.db.batch([
+      this.sql(`INSERT OR IGNORE INTO strictOAuthCode (id, at)
+        SELECT ?1, ?2 FROM oauthClient WHERE clientId = ?3 AND id = ?4`, id, now, clientId, clientRowId),
+    ]);
+  }
+
+  async isStrictCode(id: string) {
+    const row = await this.sql(`SELECT 1 AS strict FROM strictOAuthCode WHERE id = ?1
+      UNION ALL SELECT 1 AS strict FROM strictOAuthGrant WHERE id = ?1 LIMIT 1`, id).first<{ strict: number }>();
+    return row !== null;
+  }
+
   recordCodeReplay(id: string) {
     const now = epochSeconds();
     const iso = new Date().toISOString();
     return this.db.batch([
-      this.sql('INSERT OR IGNORE INTO strictOAuthReplay (id, at) VALUES (?, ?)', id, now),
+      this.sql(`INSERT OR IGNORE INTO strictOAuthReplay (id, at)
+        SELECT ?1, ?2
+        WHERE EXISTS (SELECT 1 FROM strictOAuthCode WHERE id = ?1)
+           OR EXISTS (SELECT 1 FROM strictOAuthGrant WHERE id = ?1)`, id, now),
       this.sql('UPDATE strictOAuthGrant SET revokedAt = ? WHERE id = ? AND revokedAt IS NULL', now, id),
       this.sql(`UPDATE oauthRefreshToken SET revoked = ? WHERE authorizationCodeId = ? AND revoked IS NULL
         AND EXISTS (SELECT 1 FROM strictOAuthGrant g WHERE g.id = ? AND g.clientId = oauthRefreshToken.clientId

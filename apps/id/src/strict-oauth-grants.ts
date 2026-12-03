@@ -6,7 +6,7 @@ import {
   type Confirmation, type OAuthOptions, type OAuthTokenResponse, type SchemaClient,
 } from '@better-auth/oauth-provider';
 import { decodeJwt } from 'jose';
-import { refreshRevocationPolicy } from './client-policy';
+import { refreshRevocationPolicy, seedClientId } from './client-policy';
 import { epochSeconds, StrictGrantStore, type DraftToken, type Grant, type StoredRefresh } from './strict-grant-store';
 
 export const GRANT_STATUS = '/oauth2/grant-status';
@@ -197,6 +197,28 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
           },
         },
       });
+      return {
+        options: {
+          databaseHooks: {
+            verification: {
+              delete: {
+                before: async verification => {
+                  if (typeof verification.identifier !== 'string' || !verification.identifier) return;
+                  const expiresAt = new Date(verification.expiresAt).getTime();
+                  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
+                  let parsed: { type?: unknown; query?: { client_id?: unknown } };
+                  try { parsed = JSON.parse(verification.value); } catch { return; }
+                  const clientId = parsed.type === 'authorization_code' && typeof parsed.query?.client_id === 'string'
+                    ? parsed.query.client_id : undefined;
+                  if (!clientId || !strict({ id: seedClientId(clientId), clientId })) return;
+                  await store.recordStrictCode(verification.identifier, clientId, seedClientId(clientId))
+                    .catch(() => { throw unavailable(); });
+                },
+              },
+            },
+          },
+        },
+      };
     },
     endpoints: {
       strictGrantStatus: createAuthEndpoint(GRANT_STATUS, { method: 'GET', metadata: noStore }, async ctx => {
@@ -289,6 +311,7 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
             if (returned.statusCode !== 400 || returned.body?.error !== 'invalid_grant' ||
                 returned.body.error_description !== 'invalid code') return;
             const grantId = await provider.hashToken(ctx.body.code, 'authorization_code');
+            if (!await store.isStrictCode(grantId)) return;
             await store.recordCodeReplay(grantId).catch(() => { throw unavailable(); });
             return;
           }

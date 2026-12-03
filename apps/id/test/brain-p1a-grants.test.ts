@@ -372,3 +372,84 @@ test('a client disabled during code issuance leaves neither provider token row',
   expect(await db.prepare('SELECT count(*) AS n FROM oauthAccessToken').first()).toEqual({ n: 0 });
   expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken').first()).toEqual({ n: 0 });
 });
+
+test('ordinary client unknown and replayed codes write zero strict rows even when strict writes fail', async () => {
+  await id.signup();
+  const db = await id.db();
+  const unknown = await id.exchange('unknown-desktop-code', desktop);
+  expect(unknown.status).toBe(400);
+  expect(await unknown.json()).toMatchObject({ error: 'invalid_grant', error_description: 'invalid code' });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthCode').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthReplay').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthGrant').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthAccess').first()).toEqual({ n: 0 });
+
+  await db.prepare(`CREATE TRIGGER fail_code_insert BEFORE INSERT ON strictOAuthCode
+    BEGIN SELECT RAISE(ABORT, 'strict code write blocked'); END`).run();
+  await db.prepare(`CREATE TRIGGER fail_replay_insert BEFORE INSERT ON strictOAuthReplay
+    BEGIN SELECT RAISE(ABORT, 'strict replay write blocked'); END`).run();
+  await db.prepare(`CREATE TRIGGER fail_replay_update BEFORE UPDATE ON strictOAuthReplay
+    BEGIN SELECT RAISE(ABORT, 'strict replay update blocked'); END`).run();
+  await db.prepare(`CREATE TRIGGER fail_replay_delete BEFORE DELETE ON strictOAuthReplay
+    BEGIN SELECT RAISE(ABORT, 'strict replay delete blocked'); END`).run();
+  await db.prepare(`CREATE TRIGGER fail_grant_update BEFORE UPDATE ON strictOAuthGrant
+    BEGIN SELECT RAISE(ABORT, 'strict grant update blocked'); END`).run();
+
+  const unknownWithTrigger = await id.exchange('unknown-desktop-code-blocked', desktop);
+  expect(unknownWithTrigger.status).toBe(400);
+  expect(await unknownWithTrigger.json()).toMatchObject({ error: 'invalid_grant', error_description: 'invalid code' });
+
+  const desktopCode = await id.code({ ...desktop, scope: 'openid offline_access' });
+  expect((await id.exchange(desktopCode, desktop)).status).toBe(200);
+  const desktopReplay = await id.exchange(desktopCode, desktop);
+  expect(desktopReplay.status).toBe(400);
+  expect(await desktopReplay.json()).toMatchObject({ error: 'invalid_grant', error_description: 'invalid code' });
+
+  await db.prepare('DROP TRIGGER fail_code_insert').run();
+  await db.prepare('DROP TRIGGER fail_replay_insert').run();
+  await db.prepare('DROP TRIGGER fail_replay_update').run();
+  await db.prepare('DROP TRIGGER fail_replay_delete').run();
+  await db.prepare('DROP TRIGGER fail_grant_update').run();
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthCode').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthReplay').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthGrant').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthAccess').first()).toEqual({ n: 0 });
+});
+
+test('a strict code replayed by another client still revokes or blocks its grant', async () => {
+  await id.signup();
+  const openedCode = await id.code({ scope: 'openid brain:interactive offline_access', resource });
+  const tokens = await jsonOK<GrantTokens>(await id.exchange(openedCode, { resource }));
+  expect(await jsonOK(await readGrant(tokens))).toMatchObject({ active: true, revision: 0 });
+  await error(await id.exchange(openedCode, desktop), 400, 'invalid_grant');
+  expect(await jsonOK(await readGrant(tokens))).toMatchObject({ active: false, revision: 1 });
+  await error(await userInfo(tokens.access_token, false), 401, 'invalid_token');
+  await error(await userInfo(tokens.access_token, true), 401, 'invalid_token');
+  await error(await refresh(tokens.refresh_token), 400, 'invalid_grant');
+
+  for (const stage of ['after-consume', 'before-open'] as const satisfies readonly RaceHoldStage[]) {
+    const code = await id.code({ scope: 'openid brain:interactive', resource });
+    let reached!: () => void;
+    let release!: () => void;
+    const atBarrier = new Promise<void>(resolve => { reached = resolve; });
+    const allowContinue = new Promise<void>(resolve => { release = resolve; });
+    const heldRuntime = await id.raceIsolate(async heldStage => {
+      expect(heldStage).toBe(stage);
+      reached();
+      await allowContinue;
+    });
+    const winnerPromise = id.request('/api/auth/oauth2/token', {
+      runtime: heldRuntime,
+      session: false,
+      headers: { [RACE_HOLD_HEADER]: stage },
+      form: { grant_type: 'authorization_code', ...cli, code, code_verifier: verifier, resource },
+    });
+    await atBarrier;
+    const replay = await id.exchange(code, desktop);
+    release();
+    const winner = await winnerPromise;
+    await assertReplayResult(code, [winner, replay], false);
+    expect(winner.status).toBe(400);
+    expect(replay.status).toBe(400);
+  }
+});
