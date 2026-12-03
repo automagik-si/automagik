@@ -858,6 +858,7 @@ test('a draw carries the chosen model and effort to Codex and Antigravity', asyn
   drawingModels(host)
   host.service.agyImageAccess = async () => ({ ready: true, signedIn: true })
   host.service.agyGenerateImage = async fields => { host.calls.push(['agy', 'draw', fields]); return { base64 } }
+  host.service.agyEditImage = deniedNetwork
   const draftId = await start(host)
   for (const [source, model] of [['acp-codex', 'gpt-test'], ['acp-antigravity', 'gemini-test']]) {
     const { jobId } = await draw(host, draftId, source, { model, effort: 'high' })

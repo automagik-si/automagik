@@ -349,9 +349,10 @@ const pickerName = (ui) => picker(ui).querySelector('.bt-model-name').textConten
 const readyAccess = { ready: true, signedIn: true, accountGeneration: 7 }
 
 test('the Model picker shows its default as individual checks fill in', async t => {
-  const quick = deferred(), draw = deferred(), read = deferred()
+  const quick = deferred(), draw = deferred(), agy = deferred(), read = deferred()
   const f = await host(t, { more: true, nativeReaders: true, catalogReader: false, configureService: service => {
     service.imageAccess = () => draw.promise
+    service.agyImageAccess = () => agy.promise
     service.asideImageSupport = () => read.promise
   } })
   const ui = mount(t, f, { route: async (path, init) => {
@@ -369,6 +370,8 @@ test('the Model picker shows its default as individual checks fill in', async t 
   assert.match((await until(() => rowOf(ui, flashReader), 'the quick reader was not listed')).textContent, /Reads images/)
   ui.press('Escape')
   assert.equal(selectedStudioRow(ui), 'acp-codex')
+  agy.resolve(readyAccess)
+  await until(() => pickerName(ui) === 'Antigravity', 'the first drawable row did not become the default')
   await pickStudio(ui, flashReader)
   ui.upload()
   await until(() => !ui.button('Read').disabled, 'the quick reader could not be used with a reference')
@@ -446,7 +449,7 @@ test('the picker searches across tabs and keeps keyboard focus inside the studio
   const ui = mount(t, f)
   ui.choose()
   ui.open()
-  await until(() => pickerName(ui) === 'Codex', 'Codex did not become the default')
+  await until(() => picker(ui).querySelector('.bt-model-provider')?.textContent === 'Codex', 'Codex did not become the default')
   const trigger = drawer(ui)
   trigger.focus()
   assert.equal(ui.press('Enter').defaultPrevented, true)
@@ -497,6 +500,7 @@ test('a remembered reader is selected and a later check leaves a manual pick alo
   await until(() => pickerName(ui) === 'DeepSeek Pro', 'the remembered reader was not selected')
   assert.equal(selectedStudioRow(ui), proReader)
   await pickStudio(ui, flashReader)
+  await until(() => !pickerMenu(ui), 'the picker did not close for a model without effort levels')
   await pickStudio(ui, 'openai')
   read.resolve(true)
   draw.resolve(readyAccess)
@@ -853,6 +857,7 @@ test('an action the chosen model cannot do is disabled with the reason', async t
   assert.equal(ui.button('Draw').disabled, true)
   assert.equal(ui.button('Draw').title, "Can't draw")
   assert.ok(ui.studio().textContent.includes("Can't draw"))
+  await until(() => !pickerMenu(ui), 'the picker did not close for a model without effort levels')
   await pickStudio(ui, 'openai')
   assert.equal(ui.button('Read').disabled, true)
   assert.equal(ui.button('Read').title, "Can't read images here")
@@ -861,7 +866,8 @@ test('an action the chosen model cannot do is disabled with the reason', async t
 
 test('the choice is remembered only after an action finishes', async t => {
   const f = await host(t, { key: true, refuse: true, more: true, nativeReaders: true })
-  f.rt.reasoningOf = async ref => ref === f.reader ? reasoning : undefined
+  const levels = deferred()
+  f.rt.reasoningOf = async ref => ref === f.reader ? levels.promise : undefined
   const ui = mount(t, f, { storage: { 'bt-pet-studio-reader': flashReader } })
   ui.choose()
   ui.open()
@@ -873,7 +879,9 @@ test('the choice is remembered only after an action finishes', async t => {
   await until(() => ui.studio().textContent.includes('The OpenAI key was refused.'), 'the refusal did not appear')
   assert.equal(ui.storage.getItem(modelKey), null)
   await pickStudio(ui, f.reader)
-  ui.click(ui.button('High', pickerMenu(ui)))
+  assert.match(pickerMenu(ui).querySelector('.bt-mp-effort-rows').textContent, /Checking…/)
+  levels.resolve(reasoning)
+  ui.click(await until(() => pickerMenu(ui) && ui.button('High', pickerMenu(ui)), 'the model levels were not offered'))
   assert.equal(ui.storage.getItem(modelKey), null)
   ui.click(ui.button('Draw'))
   await drawn(ui, 1)

@@ -137,7 +137,8 @@ test('returns the image a completed call saved in its own folder', async t => {
   const world = worldOf(t, { reply: { imageUpdates: frames(opening), artifact: PNG } })
   assert.deepEqual(await generate(world), { base64: PNG, mimeType: 'image/png' })
   assert.equal(prompts(world).length, 1)
-  assert.equal(existsSync(world.events().find(row => row.event === 'new').cwd), false)
+  const [{ pid }] = prompts(world)
+  assert.equal(existsSync(world.events().find(row => row.pid === pid && row.event === 'new').cwd), false)
   assert.ok(!world.log.join('\n').includes('PRIVATE-FIXTURE-ARTIFACT.png'))
 })
 
@@ -191,6 +192,8 @@ async function until(predicate, ms = 5000) {
 
 test('an Antigravity draw arms no timer of 100 s or more', async t => {
   const world = worldOf(t)
+  // The catalog has its own bounded startup and sign-in probe before drawing can begin.
+  assert.equal((await access(world))?.ready, true)
   const deadline = t.mock.method(AbortSignal, 'timeout')
   const timer = t.mock.method(globalThis, 'setTimeout')
   await generate(world)
@@ -231,7 +234,8 @@ for (const stopped of [true, false]) {
 test('an Antigravity draw runs on the chosen model and effort', async t => {
   const world = worldOf(t, { start: 'default', reply: { models: ['default', 'gemini-test'] } })
   assert.deepEqual(await generate(world, { model: 'gemini-test', effort: 'high' }), { base64: PNG, mimeType: 'image/png' })
-  assert.deepEqual(world.events().filter(row => ['config', 'prompt'].includes(row.event))
+  const [{ pid }] = prompts(world)
+  assert.deepEqual(world.events().filter(row => row.pid === pid && ['config', 'prompt'].includes(row.event))
     .map(({ event, configId, value }) => [event, configId, value]), [
     ['config', 'model', 'gemini-test'], ['config', 'thought_level', 'high'], ['prompt', undefined, undefined],
   ])
@@ -241,7 +245,9 @@ test('Antigravity refuses a model it does not offer before the prompt', async t 
   const world = worldOf(t, { start: 'default', reply: { models: ['default', 'gemini-test'] } })
   await assert.rejects(generate(world, { model: 'gemini-missing' }), { code: 'acp/image-unavailable' })
   assert.deepEqual(prompts(world), [])
-  const session = world.events().find(row => row.event === 'new')
+  const trace = world.events()
+  const { pid } = trace.find(row => row.event === 'agy-off')
+  const session = trace.find(row => row.pid === pid && row.event === 'new')
   assert.equal(existsSync(session.cwd), false)
 })
 

@@ -118,7 +118,8 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
   const activeRow = choices.find(row => row.id === highlight)
   const shown = activeRow ?? selected
   const shownReasoning = useStudioReasoning(isOpen ? shown : undefined)
-  const levels = levelRows(shown?.id === selected?.id ? reasoning : shownReasoning)
+  const currentReasoning = shown?.id === selected?.id ? reasoning : shownReasoning
+  const levels = levelRows(currentReasoning)
   const checked = levels.findIndex(level => level.effort === (shown?.id === value?.id ? value.effort : undefined))
   const focusLevels = () => (column.current?.querySelector('[aria-checked="true"]') ??
     column.current?.querySelector('[data-effort-row]'))?.focus()
@@ -149,6 +150,7 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
     open()
   }
   const changeTab = next => {
+    focusAfterPick.current = false
     setTab(next)
     setQuery('')
     setHighlight(undefined)
@@ -290,7 +292,11 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
             'aria-controls': listId, 'aria-activedescendant': activeRow ? optionId(activeRow) : undefined,
             'aria-label': t('Search models'), placeholder: t('Search models...'),
             value: query, spellCheck: false, autoComplete: 'off',
-            onChange: event => { setQuery(event.target.value); setHighlight(undefined) },
+            onChange: event => {
+              focusAfterPick.current = false
+              setQuery(event.target.value)
+              setHighlight(undefined)
+            },
           })),
         error ? h('div', { className: 'bt-mp-empty', role: 'alert' }, error, ' ',
           h('button', { type: 'button', className: 'bt-cs-link', onClick: () => { search.current?.focus(); onRetry(errorPart) } }, t('Try again')))
@@ -306,7 +312,8 @@ export function StudioPicker({ rows, value, reasoning, loading, error, errorPart
         h('div', { className: 'bt-mp-effort-head' }, h('span', null, t('Reasoning')),
           h('span', { className: 'bt-mp-effort-model' }, shown ? rowName(shown) : '')),
         h('div', { className: 'bt-mp-effort-rows', role: 'radiogroup', 'aria-label': t('Reasoning') },
-          levels.length === 0 ? h('div', { className: 'bt-mp-effort-none' }, t('No effort levels'))
+          levels.length === 0 ? h('div', { className: 'bt-mp-effort-none' },
+            t(shown?.ref && currentReasoning === undefined ? CHECKING : 'No effort levels'))
             : levels.map((level, index) => h('button', {
               key: level.id ?? 'default', type: 'button', role: 'radio', className: 'bt-mp-level',
               'aria-checked': checked === index, 'data-effort-row': '', 'data-effort-level': level.label,

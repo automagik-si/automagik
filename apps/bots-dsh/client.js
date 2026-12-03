@@ -19463,7 +19463,8 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
   const activeRow = choices.find((row2) => row2.id === highlight);
   const shown2 = activeRow ?? selected;
   const shownReasoning = useStudioReasoning(isOpen ? shown2 : void 0);
-  const levels = levelRows(shown2?.id === selected?.id ? reasoning : shownReasoning);
+  const currentReasoning = shown2?.id === selected?.id ? reasoning : shownReasoning;
+  const levels = levelRows(currentReasoning);
   const checked = levels.findIndex((level) => level.effort === (shown2?.id === value?.id ? value.effort : void 0));
   const focusLevels = () => (column.current?.querySelector('[aria-checked="true"]') ?? column.current?.querySelector("[data-effort-row]"))?.focus();
   const optionId = (row2) => id + "-option-" + row2.id;
@@ -19497,6 +19498,7 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
     open();
   };
   const changeTab = (next) => {
+    focusAfterPick.current = false;
     setTab(next);
     setQuery("");
     setHighlight(void 0);
@@ -19711,6 +19713,7 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
               spellCheck: false,
               autoComplete: "off",
               onChange: (event) => {
+                focusAfterPick.current = false;
                 setQuery(event.target.value);
                 setHighlight(void 0);
               }
@@ -19748,7 +19751,11 @@ function StudioPicker({ rows: rows2, value, reasoning, loading, error, errorPart
           (0, import_react34.createElement)(
             "div",
             { className: "bt-mp-effort-rows", role: "radiogroup", "aria-label": t("Reasoning") },
-            levels.length === 0 ? (0, import_react34.createElement)("div", { className: "bt-mp-effort-none" }, t("No effort levels")) : levels.map((level, index) => (0, import_react34.createElement)(
+            levels.length === 0 ? (0, import_react34.createElement)(
+              "div",
+              { className: "bt-mp-effort-none" },
+              t(shown2?.ref && currentReasoning === void 0 ? CHECKING : "No effort levels")
+            ) : levels.map((level, index) => (0, import_react34.createElement)(
               "button",
               {
                 key: level.id ?? "default",
