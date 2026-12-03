@@ -1296,6 +1296,142 @@ const duplicateStartError = "pi-bot has duplicate live labels in vm/t5, vm/t6; i
 const startTimeoutError = "hc run on vm didn't answer within 15 s; vm/t8 may be a worker still starting on a chosen agent home (its launch in automagik-herdr/workers.jsonl is unresolved); it can't be a Bot's seat. It was left as it is."; // 6693–6699, 15877
 const treeTurnError = "hc get t7 failed (offline): --tree can't tell whether it is mid-turn. Nothing was started."; // 8365, 8388
 
+for (const action of ["stop", "delete"]) {
+  test(`#2300 menu ${action} keeps the unreachable machine and its cause`, async () => {
+    seed([MAIN, OMP]);
+    // remoteKeyOf's CliError and fake-hc's execUnanswered message.
+    const error = "vm can't be reached: vm stopped answering";
+    const calls = fakeCli({ refused: "machine-unreachable", error }, 1, `am: ${error}\n`);
+    const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: stopPin });
+    draw();
+    await click(`menu-${action}`);
+    if (action === "delete") {
+      draw();
+      await click("delete-stop");
+    }
+    assert.ok(textOf(draw()).includes("Herdr couldn't reach vm (vm stopped answering). Check the connection and try again."));
+    assert.equal(nodes.has("bot-copy-recovery"), false);
+    assert.equal(calls().length, 1);
+  });
+}
+
+test("#2301 Stop omits empty parentheses when the linked machine's cause cleans to nothing", async () => {
+  seed([MAIN, OMP]);
+  // unreachable at automagik-herdr.mjs:882, with a punctuation-only hc message.
+  const error = "vm can't be reached: .";
+  fakeCli({ refused: "machine-unreachable", error }, 1, `am: ${error}\n`);
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: stopPin });
+  draw();
+  await click("menu-stop");
+  const text = textOf(draw());
+  assert.ok(text.includes("Herdr couldn't reach vm. Check the connection and try again."), text);
+});
+
+for (const save of [false, true]) {
+  test(`#2301 ${save ? "Save & start" : "Start"} offers the CLI's deadline recovery command`, async (t) => {
+    seed([MAIN, OMP]);
+    state.agentsOn = { vm: [AGENTS[0]] };
+    state.timeoutProbe = "honours";
+    t.after(() => { delete state.timeoutProbe; });
+    t.mock.method(console, "error", () => {});
+    fakeCli({ models: [], accepted: [] });
+    const { cx, draw, click } = await menu({ machine: "vm", agent: OMP.agent });
+    draw();
+    if (save) {
+      await click("menu-restart-on");
+      draw();
+      await click("menu-switch-agent-claude");
+      draw();
+    }
+    // tooLate at automagik-herdr.mjs:6100–6106 and cmdEdit's wrapper at 4105.
+    const prefix = save ? "Saved, but couldn't start: " : "";
+    const space = save ? " (the space it opened, sp-new1, stays, with only its shell)" : "";
+    const error = `${prefix}Only 0 s of this Herdr's 30 s limit for the sidebar's programs was left, and starting ${OMP.name} `
+      + `on vm needs ${save ? 16 : 20} s to finish once its pane starts, so nothing was started${space}. `
+      + `Start it from a terminal: am start ${OMP.id} --project ${project} --machine vm`;
+    fakeCli({ refused: "start-deadline", error, ...(save ? { saved: true } : {}) }, 1, `am: ${error}\n`);
+    await click(save ? "menu-switch-start" : "menu-start");
+    const text = textOf(draw());
+    assert.equal(textOf(nodes.get("bot-copy-recovery")), "Copy command");
+    assert.ok(text.includes(`${prefix}Herdr ran out of time before it could start the bot.`), text);
+    assert.equal(text.includes("The space Herdr opened stays open with only its shell."), save, text);
+    assert.doesNotMatch(text, /--project|--machine|b-ompaaaaaaa|sp-new1/);
+    assert.ok(!text.includes(project), text);
+    await click("bot-copy-recovery");
+    assert.equal(cx.clip, error.split("Start it from a terminal: ")[1]);
+  });
+}
+
+test("#2300 Delete describes a second pane whose launch folder can't be confirmed", async () => {
+  seed([MAIN, OMP]);
+  // linkedPaneProject in automagik-herdr.mjs.
+  const error = "vm/t9's launch folder cannot be confirmed.";
+  fakeCli({ refused: "launch-folder-unverified", error }, 1, `am: ${error}\n`);
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: stopPin });
+  draw();
+  await click("menu-delete");
+  draw();
+  await click("delete-stop");
+  assert.ok(textOf(draw()).includes("Herdr couldn't confirm where pane vm/t9 was started. Check the pane before trying again."));
+  assert.equal(nodes.has("bot-copy-recovery"), false);
+});
+
+for (const [action, error, expected] of [
+  // cmdAttach's created_ms refusal in automagik-herdr.mjs.
+  ["attach", () => "hc get t3 gave no created_ms; nothing was attached.",
+    "Herdr couldn't confirm pane t3's identity because its creation time is missing. Check the pane before retrying."],
+  ["start", partialStartError,
+    "The bot is running in pane vm/t8, but its link couldn't be saved (disk full). Check the running pane, then use Copy link command to link it."],
+]) {
+  test(`#2300 ${action} reads the last uncoded CLI error after a warning`, async (t) => {
+    seed([MAIN, OMP]);
+    state.terminals = [{ address: "t3", state: "live", program: { agent: true } }];
+    t.mock.method(console, "error", () => {});
+    // lockRetry in automagik-herdr.mjs.
+    const lock = join(project, ".herdr/bots.json.lock");
+    const warning = `am: waiting for ${lock} (${lock}), held by another am; up to 3 s in all.`;
+    fakeCli(null, 1, `${warning}\nam: ${error(project)}\n`);
+    const { draw, click, cx } = await menu(action === "attach" ? { terminal: "t3" } : { machine: "vm" });
+    draw();
+    await click(`menu-${action}`);
+    const text = textOf(draw());
+    assert.ok(text.includes(expected), text);
+    assert.doesNotMatch(text, /waiting for|--machine|b-ompaaaaaaa/);
+    if (action === "start") {
+      await click("bot-copy-recovery");
+      assert.equal(cx.clip, `am attach ${OMP.id} vm/t8 --project ${project} --machine vm`);
+    } else assert.equal(nodes.has("bot-copy-recovery"), false);
+  });
+}
+
+test("#2300 the first briefing hook toast points to the Restart row", async () => {
+  seed([MAIN, OMP]);
+  state.terminals = [{ address: "t3", state: "live", program: { agent: true } }];
+  // cmdAttach's hook.written warning in automagik-herdr.mjs.
+  const warning = `${OMP.name}'s briefing hook was added while its Claude session was running. If its next prompt brings no briefing, restart the bot: am restart ${OMP.id} (or the bot row's Restart).`;
+  fakeCli({ hookWritten: true, warnings: [warning] }, 0, `am: ${warning}\n`);
+  const { draw, click } = await menu({ terminal: "t3" });
+  draw();
+  await click("menu-attach");
+  assert.deepEqual(state.notes.map(({ body }) => body), [
+    "The briefing hook was added while the pane was running. If the next prompt brings no briefing, choose Restart from the bot's menu.",
+  ]);
+});
+
+test("#2301 Link completes when Attach exits successfully with non-JSON stdout", async () => {
+  seed([MAIN, OMP]);
+  state.terminals = [{ address: "t3", state: "live", program: { agent: true } }];
+  const calls = fakeCli(null);
+  writeFileSync(join(state.appHome, "mods/am-sidebar/bin/answer.json"), "non-JSON stdout\n");
+  const { form, draw, click } = await menu({ terminal: "t3" });
+  draw();
+  await click("menu-attach");
+  assert.deepEqual(calls(), [`attach ${OMP.id} t3 --project ${project} --json`]);
+  assert.deepEqual(state.closed, ["o9"]);
+  assert.equal(form.busy, false);
+  assert.deepEqual(state.notes, []);
+});
+
 for (const [name, action, refused, error, expected] of [
   // 11102, 11160
   ["app home", "restart", "app-home",

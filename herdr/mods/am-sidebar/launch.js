@@ -10,14 +10,16 @@ import { spareTab } from "./launchArgs.js";
 import { configPaths } from "./models.js";
 import { MODEL_PROBE, parseModelProbe } from "./modelsRemote.js";
 import { PACK_NAME } from "./release.js";
-import { actionError } from "./actionError.js";
+import { actionError, cliStderrError } from "./actionError.js";
+import { linkWarnings } from "./menuCopy.js";
 
 const local = (address) => typeof address === "string" && !address.includes("/");
 const cliPath = (dir) => `${dir.replace(/\/+$/, "")}/mods/${PACK_NAME}/bin/automagik-herdr.mjs`;
 
 /**
  * Runs `automagik-herdr <args> --json` with this app home: { code, out (its JSON, or null),
- * err (stderr, the `automagik-herdr: ` prefixes dropped) }; `thrown: true` when exec itself
+ * err (stderr, with the CLI prefixes dropped), diagnostic (the JSON error or last error in stderr) };
+ * `thrown: true` when exec itself
  * failed (Herdr ended the CLI at its limit, say). Never rejects. `timeout`: exec's, in ms;
  * `env`: more KEY=value words for the CLI.
  */
@@ -34,7 +36,9 @@ export async function runCli(args, { timeout, env = [] } = {}) {
   let out = null;
   try { out = JSON.parse(r.stdout); } catch { out = null; }
   const interrupted = out === null && (r.code === 137 || r.code === 143); // SIGKILL or SIGTERM
-  return { code: r.code, out, err: String(r.stderr ?? "").replace(/^(?:am|automagik-herdr): /gm, "").trim(), interrupted };
+  const stderr = String(r.stderr ?? "");
+  return { code: r.code, out, err: stderr.replace(/^(?:am|automagik-herdr): /gm, "").trim(),
+    diagnostic: out?.error ?? cliStderrError(stderr), interrupted };
 }
 
 // ---- Start and Restart on a linked machine (#444): Herdr's exec limit ----
@@ -112,9 +116,10 @@ export async function machineCli(args, what) {
 
 const refusedBy = (r, what) => {
   const detail = typeof r.out?.refused === "string" ? { refusalCode: r.out.refused } : {};
-  if (what !== "start") return { ...detail, refused: actionError(r.out?.error || r.err || `am ${what} failed (exit ${r.code}).`, "Attach") };
+  const error = r.diagnostic ?? r.err;
+  if (what !== "start") return { ...detail, refused: actionError(error || `am ${what} failed (exit ${r.code}).`, "Attach") };
   console.error(`am ${what}: ${r.err || `exit ${r.code}`}`);
-  return { ...detail, refused: actionError(r.out?.error ?? r.err, "Start"), ...(r.interrupted ? { interrupted: true } : {}) };
+  return { ...detail, refused: actionError(error, "Start"), ...(r.interrupted ? { interrupted: true } : {}) };
 };
 const warn = (bodies) => { for (const body of bodies ?? []) notify({ title: "Bots", body, level: "warning", timeout: 15000 }); };
 
@@ -474,7 +479,7 @@ export async function attachBot(projectKey, botId, terminal, machine = null) {
   }
   const r = await runCli(["attach", botId, terminal, "--project", projectKey, ...(machine ? ["--machine", machine] : [])]);
   if (r.code !== 0) return refusedBy(r, "attach");
-  warn(r.out?.warnings);
+  warn(linkWarnings(r.out ?? undefined));
   rememberProject(projectKey, machine);
   return { ok: true };
 }

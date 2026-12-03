@@ -1,3 +1,12 @@
+const CLI_PREFIX = /^(?:am|automagik-herdr): /;
+
+// Keep continuation lines from the last diagnostic, after any warnings from the CLI.
+export function cliStderrError(stderr) {
+  const lines = stderr.split(/\r?\n/);
+  const at = lines.findLastIndex((line) => CLI_PREFIX.test(line));
+  return at < 0 ? stderr.trim() : lines.slice(at).join("\n").replace(CLI_PREFIX, "").trim();
+}
+
 // Strip program prefixes and stack frames while keeping the diagnostic and its recovery hints.
 // Pure, shared by the CLI and sidebar. Apache-2.0.
 export function actionError(error, action = "Start") {
