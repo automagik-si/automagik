@@ -645,6 +645,19 @@ test('generated row with reviewed strict public ID stays ordinary and skips stri
     .toEqual({ n: 1 });
 });
 
+test('verification delete hook checks stored client row policy before touching strict code tables', async () => {
+  await id.signup();
+  const db = await id.db();
+  await db.prepare("UPDATE oauthClient SET id = 'generated-brain-cli' WHERE clientId = ?").bind(cli.client_id).run();
+  await db.prepare('ALTER TABLE strictOAuthCode RENAME TO strictOAuthCodeAway').run();
+  const tokens = await jsonOK<Tokens & { grant_id?: string }>(
+    await id.exchange(await id.code({ scope: 'openid offline_access' })),
+  );
+  expect(tokens.access_token).toBeTruthy();
+  expect(tokens.refresh_token).toBeTruthy();
+  expect(tokens.grant_id).toBeUndefined();
+});
+
 test('malformed JSON-null verification value keeps Desktop 400 invalid_grant response', async () => {
   await id.signup();
   const db = await id.db();
