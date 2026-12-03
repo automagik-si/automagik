@@ -187,7 +187,11 @@ test('idle uses the asleep drawing, look cells differ, and running-left leans le
   const idle = result && cell(result.sheet, 0, 0)
   const asleep = result && cell(result.sheet, 0, 3)
   assert.ok(idle && asleep && !idle.data.equals(asleep.data) && masksIoU(idle, asleep) >= 0.80)
-  assert.ok(asleep.data.includes(219))
+  // Recolor only the asleep drawing's eye to match the base and compare the rendered frames.
+  rectangle(poses, 302, 262, 9, 3, [250, 230, 174, 255])
+  const openEyes = compose.composeFrames(base, poses).sheet
+  assert.deepEqual(cell(openEyes, 0, 0).data, idle.data)
+  assert.deepEqual(cell(openEyes, 0, 3).data, idle.data)
   const looks = Array.from({ length: 16 }, (_, d) => cell(result.sheet, 9 + Math.floor(d / 8), d % 8))
   const extents = looks.map(bounds)
   assert.equal(extents[0].top, Math.min(...extents.map(box => box.top)))

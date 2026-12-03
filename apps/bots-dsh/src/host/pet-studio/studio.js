@@ -24,7 +24,6 @@ const TIMED_OUT = 'The drawing timed out. Try again.'
 const STOPPED_JOB = 'The drawing job stopped. Start it again.'
 const ASSEMBLY_FAILED = 'The pet images could not be assembled. Try again.'
 const JOB_PHASES = new Set(['queued', 'drawing', 'cutting-out', 'animating', 'checking'])
-const TERMINAL_JOBS = new Set(['done', 'failed', 'cancelled'])
 export const DRAFT_LIMITS = Object.freeze({ drafts: 5, bytes: 64 * 1024 * 1024, references: REF_LIMIT, referenceBytes: REFERENCE_BYTES })
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -257,6 +256,29 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     return record
   }
 
+  async function finishJob(dir, draft, job, phase, error) {
+    try {
+      Object.assign(requireJob(draft, job.id), jobRecord({ ...job, phase, error }))
+      await writeDraft(dir, draft)
+    } finally {
+      // Progress reads the terminal record only after all of the job's writes finish.
+      live.delete(job.id)
+    }
+  }
+
+  function settleJob(job, phase, error) {
+    return operation(async () => {
+      if (live.get(job.id) !== job) return
+      try {
+        const { dir, draft } = await openDraft(job.draftId, job.caller)
+        await finishJob(dir, draft, job, phase, error)
+      } catch {
+        // A discarded, inaccessible or unwritable draft cannot keep a live job.
+        live.delete(job.id)
+      }
+    })
+  }
+
   function snapshotForJob(job) {
     return operation(async () => {
       const { dir, draft, check } = await openDraft(job.draftId, job.caller)
@@ -344,6 +366,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   }
 
   async function runDraw(job) {
+    if (job.controller.signal.aborted) return
     const timeout = timeoutSignal(JOB_TIMEOUT)
     const signal = AbortSignal.any([job.controller.signal, timeout])
     job.started = now()
@@ -355,20 +378,15 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     })
     try {
       await abortable(work, signal)
-      job.phase = 'done'
+      await settleJob(job, 'done')
     } catch (error) {
-      job.phase = job.controller.signal.aborted ? 'cancelled' : 'failed'
-      job.error = job.controller.signal.aborted ? CANCELLED : timeout.aborted ? TIMED_OUT
+      const cancelled = job.controller.signal.aborted
+      const message = cancelled ? CANCELLED : timeout.aborted ? TIMED_OUT
         : currentError(error, DRAWING_UNAVAILABLE).message
+      await settleJob(job, cancelled ? 'cancelled' : 'failed', message)
     } finally {
       // An aborted call keeps its turn until the provider settles.
       await work.catch(() => undefined)
-      await operation(async () => {
-        const { dir, draft } = await openDraft(job.draftId, job.caller)
-        Object.assign(requireJob(draft, job.id), jobRecord(job))
-        await writeDraft(dir, draft)
-      }).catch(() => undefined)
-      live.delete(job.id)
     }
   }
 
@@ -422,13 +440,12 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
 
   function cancel({ draftId, jobId }, caller) {
     return operation(async () => {
-      const { draft } = await openDraft(draftId, caller)
+      const { dir, draft } = await openDraft(draftId, caller)
       requireJob(draft, jobId)
       const job = live.get(jobId)
-      if (job && !TERMINAL_JOBS.has(job.phase)) {
+      if (job) {
         job.controller.abort(new DOMException(CANCELLED, 'AbortError'))
-        job.phase = 'cancelled'
-        job.error = CANCELLED
+        await finishJob(dir, draft, job, 'cancelled', CANCELLED)
       }
       return {}
     })
@@ -442,7 +459,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         if (!chosen || !draft.sheet || live.has(draft.sheet.jobId)) throw refuse('Draw the poses before assembling the pet.')
         const [base, sheet] = await Promise.all([readFile(conceptFile(dir, chosen.id)), readFile(join(dir, 'sheet.png'))])
         if (sha256(sheet) !== draft.sheet.sha256) throw refuse('Draw the poses before assembling the pet.')
-        const job = { ...requireJob(draft, draft.sheet.jobId), dir, draftId, phase: 'cutting-out',
+        const job = { ...requireJob(draft, draft.sheet.jobId), dir, draftId, caller, phase: 'cutting-out',
           started: now(), controller: new AbortController() }
         live.set(job.id, job)
         return { base, sheet, baseKey: chosen.key, sheetKey: draft.sheet.key, job, check }
@@ -464,27 +481,19 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
           try {
             await writeDraftFile(dir, files.strip, sleep)
             draft.composed = { sheetSha256: sha256(sheet), sleepSha256: sha256(sleep), report }
-            await writeDraft(dir, draft)
+            await finishJob(dir, draft, job, 'done')
           } catch (error) {
             await rm(files.atlas, { force: true })
             await rm(files.strip, { force: true })
             throw error
           }
           check()
-          job.phase = 'done'
           return { report, preview: { sheet: sheet.toString('base64'), sleep: sleep.toString('base64') } }
         })
       } catch (error) {
-        job.phase = signal.aborted ? 'cancelled' : 'failed'
-        job.error = signal.aborted ? CANCELLED : currentError(error, ASSEMBLY_FAILED).message
-        throw refuse(job.error)
-      } finally {
-        await operation(async () => {
-          const { dir, draft } = await openDraft(draftId, caller)
-          Object.assign(requireJob(draft, job.id), jobRecord(job))
-          await writeDraft(dir, draft)
-        }).catch(() => undefined)
-        live.delete(job.id)
+        const message = signal.aborted ? CANCELLED : currentError(error, ASSEMBLY_FAILED).message
+        await settleJob(job, signal.aborted ? 'cancelled' : 'failed', message)
+        throw refuse(message)
       }
     })
   }

@@ -590,7 +590,11 @@ function cleanTransparent({ data }) {
 }
 
 const sized = (image, [w, h]) => image?.width === w && image?.height === h && image.data?.length === w * h * 4
-const samePixels = (a, b) => sized(b, [a.width, a.height]) && Buffer.compare(a.data, b.data) === 0
+function samePixels(a, b) {
+  if (!sized(b, [a.width, a.height])) return false
+  const { buffer, byteOffset, byteLength } = b.data
+  return Buffer.compare(a.data, Buffer.from(buffer, byteOffset, byteLength)) === 0
+}
 const reportLine = (id, ok, text) => ({ id, ok, text })
 
 export function validateComposition(frames, { sheetBytes, sleepBytes, decodedSheet, decodedSleep, manifest, petId }) {
