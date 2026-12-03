@@ -51965,6 +51965,19 @@ function apply(ctx) {
   });
 }
 function applyOwner(ctx, { gated = false } = {}) {
+  ctx.uiConversation?.events?.register?.({
+    kind: "omni-acp-tool-marker",
+    target: "chat",
+    match: {
+      "developer/message": ({ data, seq }) => {
+        const message = data?.message;
+        return message?.source?.kind === "acp-bridge" && Array.isArray(message.content) && message.content.length === 0 ? { id: String(seq), role: "start", exclusive: true } : null;
+      }
+    },
+    start: () => null,
+    update: ({ state: state2 }) => state2,
+    buildViewNode: () => null
+  });
   if (!gated) ctx.effect(() => installLocale(ctx.get("locale")), "ds-bot: interface copy");
   const hostHolds = createSource({});
   migrateStorage();

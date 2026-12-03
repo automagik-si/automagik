@@ -256,6 +256,23 @@ export function apply(ctx) {
 }
 
 function applyOwner(ctx, { gated = false } = {}) {
+  // ACP replaces its synthetic tool-call announcement with an empty developer
+  // message. Claim it before Chat projects it as context, including plain tasks and Advanced Bots.
+  ctx.uiConversation?.events?.register?.({
+    kind: 'omni-acp-tool-marker',
+    target: 'chat',
+    match: {
+      'developer/message': ({ data, seq }) => {
+        const message = data?.message
+        return message?.source?.kind === 'acp-bridge' && Array.isArray(message.content) && message.content.length === 0
+          ? { id: String(seq), role: 'start', exclusive: true }
+          : null
+      },
+    },
+    start: () => null,
+    update: ({ state }) => state,
+    buildViewNode: () => null,
+  })
   if (!gated) ctx.effect(() => installLocale(ctx.get('locale')), 'ds-bot: interface copy')
   // A Bot's own browser hold, from the team view, where no browser bridge reports holds.
   const hostHolds = createSource({})
