@@ -23,7 +23,7 @@ import { cachedMachineModels } from "./modelsRemote.js";
 import { INKS, characterSvg, characterFile, inkOf, isDark } from "./characters.js";
 import { UI_ICONS, uiIconFile, NEW_CATEGORY, MAX_WAVE, commandOf, countTone, editChanged, entryOf, formFrom, launchChanged, leadOptions, modelInfo, modelLine, modelOptions, omniLook, placeOf, problemOf, rowLineOf, thousands } from "./formModel.js";
 import { restartAnswer, restartArgs } from "./restart.js";
-import { menuError, restartWarning, unlinkedStart } from "./menuCopy.js";
+import { interruptedCommand, menuError, restartWarning, unlinkedStart } from "./menuCopy.js";
 import { changesIn, discoverProjects, editFolderOf, folderExists, keyOf, ownKeyOf, projectOfFolder, writeBots } from "./bots.js";
 import { attachBot, startBot, machineCli, runCli, sleepOf, terminalCommand } from "./launch.js";
 import { botDeletePlan, botHistory, historyLines, menuItems } from "./inspect.js";
@@ -633,7 +633,10 @@ export class BotForm {
     cx.spawn(async (cx) => {
       const r = await startBot(project.key, bot.id, { sleep: sleepOf(cx) }, project.machine ?? null);
       this.busy = false;
-      if (r.refused) {
+      if (r.interrupted) {
+        this.error = interruptedCommand("Start");
+        this.offerCommand(["start", bot.id, ...botTarget(project)]);
+      } else if (r.refused) {
         this.startError(r.refused, "Start", r.refusalCode, project, bot);
       }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
@@ -642,8 +645,11 @@ export class BotForm {
   }
 
   startError(error, action, code, project, bot) {
-    const link = !code && unlinkedStart(error);
-    this.error = link ? link.message : menuError(error, action, code);
+    const saved = "Saved, but couldn't start: ";
+    const prefix = error?.startsWith(saved) ? saved : "";
+    const cause = prefix ? error.slice(prefix.length) : error;
+    const link = !code && unlinkedStart(cause);
+    this.error = prefix + (link ? link.message : menuError(cause, action, code));
     if (link) {
       this.offerCommand(["attach", bot.id, link.terminal, ...botTarget(project)], "Copy link command");
       run("am-sidebar.refresh");
@@ -822,7 +828,7 @@ export class BotForm {
       const r = restartAnswer(result);
       this.busy = false;
       if (r.refused) {
-        this.error = restartError(r, result);
+        this.error = result.interrupted ? interruptedCommand("Restart") : restartError(r, result);
         const retry = (id, label, overrides) => ({ id, label,
           act: (cx) => this.restart(project, bot, cx, { ...options, ...overrides }) });
         const choices = [];
@@ -839,7 +845,7 @@ export class BotForm {
         } });
         if (choices.length) this.recovery = choices;
         else if (r.link) this.offerCommand(["attach", bot.id, r.link, ...botTarget(project)], "Copy link command");
-        else if (result.asIs && result.err.startsWith("This Herdr ends the sidebar's programs")) this.offerCommand(args);
+        else if (!save && (result.interrupted || result.asIs)) this.offerCommand(args);
       } else {
         notifyRestart(r.warnings);
         if (save && !r.queued && result.out?.saved !== true) {
@@ -1015,6 +1021,7 @@ export class BotForm {
       if (r.code !== 0) {
         this.error = menuError(r.out?.error || r.err, "Cancel queued restart", r.out?.refused);
       } else {
+        if (r.out?.canceled === false) notify({ title: "Bots", level: "info", body: "No restart was queued." });
         this.restartQueued = false;
         run("am-sidebar.refresh");
         closeOverlay(this.p.overlay);
@@ -1071,7 +1078,10 @@ export class BotForm {
       const args = ["detach", this.p.bot, ...botTarget({ key: this.p.project, machine: this.machine })];
       const r = await runCli(args);
       this.busy = false;
-      if (r.code !== 0) {
+      if (r.interrupted) {
+        this.error = interruptedCommand("Unlink pane");
+        this.offerCommand(args);
+      } else if (r.code !== 0) {
         this.error = menuError(r.out?.error || r.err, "Unlink pane", r.out?.refused);
       }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
