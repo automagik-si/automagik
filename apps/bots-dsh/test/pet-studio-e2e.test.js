@@ -341,7 +341,6 @@ const deferred = () => {
   return { promise, resolve }
 }
 const flashReader = 'deepseek-official/deepseek-flash'
-const proReader = 'deepseek-official/deepseek-pro'
 const readyToDraw = ui => until(() => !ui.button('Draw').disabled, 'Draw did not become available')
 const preview = ui => until(() => ui.button('Hatch'), 'the checked preview did not appear', 65_000)
 const pet = id => ({ source: 'team', id, version: 2, sleep: true })
@@ -362,19 +361,20 @@ test('the Model picker shows its default as individual checks fill in', async t 
   ui.choose()
   ui.open()
   assert.equal(ui.studio().querySelector('h2').textContent, 'Customized')
-  assert.equal(pickerName(ui), 'Codex')
+  assert.equal(pickerName(ui), 'Choose a model')
   assert.match(picker(ui).querySelector('.bt-model-provider').textContent, /Checking…/)
   quick.resolve()
   await until(() => !ui.button('Add images').disabled, 'the studio did not open')
   openSearch(ui, 'deepseek-flash')
-  assert.match((await until(() => rowOf(ui, flashReader), 'the quick reader was not listed')).textContent, /Reads images/)
+  assert.equal(rowOf(ui, flashReader), undefined)
+  assert.match(pickerMenu(ui).textContent, /No models match your search\./)
   ui.press('Escape')
   assert.equal(selectedStudioRow(ui), 'acp-codex')
   agy.resolve(readyAccess)
   await until(() => pickerName(ui) === 'Antigravity', 'the first drawable row did not become the default')
-  await pickStudio(ui, flashReader)
   ui.upload()
-  await until(() => !ui.button('Read').disabled, 'the quick reader could not be used with a reference')
+  await until(() => ui.studio().querySelector('img[alt="Reference image"]'), 'the reference did not upload')
+  assert.equal(ui.button('Read').disabled, true)
   ui.describe('A test character')
   openSearch(ui, 'Codex')
   const codex = () => rowOf(ui, 'acp-codex')
@@ -488,19 +488,17 @@ test('the picker searches across tabs and keeps keyboard focus inside the studio
   await until(() => !ui.studio(), 'the second Escape did not close the studio')
 })
 
-test('a remembered reader is selected and a later check leaves a manual pick alone', async t => {
+test('a remembered reader-only model is skipped and a later check leaves a manual pick alone', async t => {
   const read = deferred(), draw = deferred()
   const f = await host(t, { more: true, key: true, nativeReaders: true, configureService: service => {
     service.imageAccess = () => draw.promise
     service.asideImageSupport = () => read.promise
   } })
-  const ui = mount(t, f, { storage: { 'bt-pet-studio-reader': proReader } })
+  const ui = mount(t, f, { storage: { 'bt-pet-studio-reader': flashReader } })
   ui.choose()
   ui.open()
-  await until(() => pickerName(ui) === 'DeepSeek Pro', 'the remembered reader was not selected')
-  assert.equal(selectedStudioRow(ui), proReader)
-  await pickStudio(ui, flashReader)
-  await until(() => !pickerMenu(ui), 'the picker did not close for a model without effort levels')
+  await until(() => pickerName(ui) === 'Antigravity', 'the first drawer was not selected')
+  assert.equal(selectedStudioRow(ui), 'acp-antigravity')
   await pickStudio(ui, 'openai')
   read.resolve(true)
   draw.resolve(readyAccess)
@@ -524,7 +522,7 @@ test('Flow A draws from one reference, checks and hatches the chosen concept, th
   await readyToDraw(ui)
   assert.equal(selectedStudioRow(ui), 'acp-codex')
   openSearch(ui, 'acp-claude')
-  assert.match(pickerMenu(ui).querySelector('[data-row-id="acp-claude"][aria-disabled="true"]').textContent, /Claude Code.*Can't draw/)
+  assert.equal(rowOf(ui, 'acp-claude'), undefined)
   ui.input(searchBox(ui), 'acp-antigravity')
   const unchecked = await until(() => {
     const row = rowOf(ui, 'acp-antigravity')
@@ -833,11 +831,12 @@ test('one Model picker lists capabilities and Reasoning levels and shows the mod
   openSearch(ui, 'Codex')
   assert.match((await until(() => rowOf(ui, f.reader), 'Codex was not listed')).textContent, /Reads images · Draws and edits/)
   ui.input(searchBox(ui), 'deepseek')
-  assert.match(rowOf(ui, flashReader).textContent, /Reads images/)
+  assert.equal(rowOf(ui, flashReader), undefined)
+  assert.match(pickerMenu(ui).textContent, /No models match your search\./)
   ui.input(searchBox(ui), 'antigravity')
   assert.match(rowOf(ui, 'acp-antigravity').textContent, /Draws and edits/)
   ui.input(searchBox(ui), 'claude')
-  assert.match(rowOf(ui, 'acp-claude').textContent, /Can't draw/)
+  assert.equal(rowOf(ui, 'acp-claude'), undefined)
   ui.press('Escape')
   await chooseHigh(ui)
   assert.equal(pickerName(ui), 'Test Reader')
@@ -845,19 +844,21 @@ test('one Model picker lists capabilities and Reasoning levels and shows the mod
   assert.match(pickerMenu(ui).querySelector('[data-effort-level="Low"]').textContent, /Default/)
 })
 
-test('an action the chosen model cannot do is disabled with the reason', async t => {
+test('missing fields and unsupported reads disable actions with their respective hints', async t => {
   const f = await host(t, { key: true, nativeReaders: true })
   const ui = mount(t, f)
   ui.choose()
   ui.open()
+  await until(() => pickerName(ui) === 'Codex', 'the drawing source did not load')
+  assert.equal(ui.button('Draw').disabled, true)
+  assert.equal(ui.button('Draw').title, 'Describe your character')
+  assert.equal(ui.button('Read').title, 'Add a reference image before reading.')
+  assert.equal(ui.studio().querySelector('.bt-cs-go + .bt-cs-note').textContent, 'Describe your character')
+  ui.describe('A test pet')
+  await readyToDraw(ui)
+  assert.equal(ui.button('Draw').title, '')
   ui.upload()
   await until(() => ui.studio().querySelector('img[alt="Reference image"]'), 'the reference did not upload')
-  ui.describe('A test pet')
-  await pickStudio(ui, flashReader)
-  assert.equal(ui.button('Draw').disabled, true)
-  assert.equal(ui.button('Draw').title, "Can't draw")
-  assert.ok(ui.studio().textContent.includes("Can't draw"))
-  await until(() => !pickerMenu(ui), 'the picker did not close for a model without effort levels')
   await pickStudio(ui, 'openai')
   assert.equal(ui.button('Read').disabled, true)
   assert.equal(ui.button('Read').title, "Can't read images here")
@@ -871,7 +872,7 @@ test('the choice is remembered only after an action finishes', async t => {
   const ui = mount(t, f, { storage: { 'bt-pet-studio-reader': flashReader } })
   ui.choose()
   ui.open()
-  await until(() => pickerName(ui) === 'DeepSeek-V4.1-Flash', 'the legacy reader preference was not restored')
+  await until(() => pickerName(ui) === 'Test Reader', 'the reader-only preference did not fall back')
   ui.describe('A test pet')
   ui.click(ui.button('1'))
   await pickStudio(ui, 'openai')
@@ -1075,3 +1076,57 @@ test('Whole flow: one model and effort read, draw in the background, Bring it to
     assert.equal(f.network.mock.callCount(), 0)
     assert.doesNotMatch(JSON.stringify([ui.clientErrors(), f.warnings]), /A small paper pet/)
   })
+
+
+test('only connected siblings inherit drawing access and a retry-only model is reachable by Tab', async t => {
+  const f = await host(t, { more: true })
+  const offline = { ref: 'acp-codex/offline', provider: 'acp-codex', providerName: 'Codex',
+    id: 'offline', name: 'Offline', needsSignIn: true }
+  f.rt.cachedCatalog().push(offline)
+  const ui = mount(t, f, { route: async (path, init) => {
+    const { payload, endpoint } = JSON.parse(init.body)
+    if (endpoint === 'pet-studio-sources' && payload?.check === 'draw') throw new Error('Fixture check failed')
+    return f.fetch(path, init)
+  } })
+  ui.choose()
+  ui.open()
+  await until(() => !ui.button('Add images').disabled, 'studio did not open')
+  openSearch(ui, 'offline')
+  assert.equal(rowOf(ui, offline.ref), undefined)
+  ui.input(searchBox(ui), 'codex')
+  const retry = await until(() => rowOf(ui, f.reader)?.querySelector('button'), 'retry did not appear')
+  ui.press('Tab')
+  assert.equal(ui.document.activeElement, retry)
+  assert.equal(retry.tabIndex, 0)
+})
+
+test('Antigravity and Claude read through their selected concrete model and effort', async t => {
+  const f = await host(t, { more: true })
+  const providers = ['acp-antigravity', 'acp-claude']
+  for (const provider of providers) f.rt.cachedCatalog().push({
+    provider, providerName: provider, id: 'vision-test', ref: provider + '/vision-test', name: 'Vision ' + provider,
+  })
+  f.rt.reasoningOf = async () => reasoning
+  const probe = f.acp.asideImageSupport
+  const checked = []
+  f.acp.asideImageSupport = async (provider, purpose, options) => {
+    checked.push([provider, purpose])
+    return providers.includes(provider) || probe(provider, purpose, options)
+  }
+  f.acp.answerReview = f.acp.answerAside
+  const ui = mount(t, f)
+  ui.choose()
+  ui.open()
+  ui.upload()
+  await until(() => ui.studio().querySelector('img[alt="Reference image"]'), 'the reference did not upload')
+  for (const [index, provider] of providers.entries()) {
+    await pickStudio(ui, provider + '/vision-test')
+    ui.click(await until(() => pickerMenu(ui) && ui.button('High', pickerMenu(ui)), 'the model levels were not offered'))
+    ui.click(await until(() => ui.button('Read') && !ui.button('Read').disabled && ui.button('Read'), 'Read was disabled'))
+    await until(() => f.reads.length === index + 1 && !ui.button('Read')?.disabled, 'the read did not finish')
+    assert.equal(f.reads[index].model, 'vision-test')
+    assert.equal(f.reads[index].effort, 'high')
+  }
+  assert.deepEqual(checked.filter(([provider]) => provider === 'acp-claude'),
+    [['acp-claude', 'review'], ['acp-claude', 'review']])
+})
