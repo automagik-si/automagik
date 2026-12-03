@@ -1134,6 +1134,7 @@ for (const [name, props, expected] of [
   ["linked-stopped", { machine: "vm", terminal: "vm/t3" }, ["Start", switchAgent, "Link focused pane", ...editAndHistory, "Delete…"]],
   ["linked-offline", { machine: "vm", stale: true }, ["History ▸"]],
   ["paired Hermes", { live: "t5", hermes: { profile: "default" } }, ["Open pane", "Restart", ...editAndHistory, "Unlink pane", "Delete…"]],
+  ["stopped paired Hermes", { terminal: "t3", hermes: { profile: "default" } }, ["Start", "Link focused pane", ...editAndHistory, "Delete…"]],
 ]) {
   test(`PR 5 ordered menu rows for a ${name} bot`, async () => {
     state.terminals = [{ address: props.terminal, state: "live", program: { agent: true } }];
@@ -1184,18 +1185,163 @@ test("PR 5 menu actions retain their single CLI invocation and cancellation uses
   }
 });
 
-test("PR 5 cancel is offered only for a matching local queued restart", async () => {
-  const matching = { botId: OMP.id, project };
-  seedQueue({ ...matching, botId: MAIN.id }, { ...matching, project: "/another/project" });
-  const row = { live: "t5" };
-  (await menu(row)).draw();
-  assert.ok(!nodes.has("menu-cancel-restart"));
-  seedQueue(matching);
-  (await menu({ machine: "vm", live: "vm/t5" })).draw();
-  assert.ok(!nodes.has("menu-cancel-restart"));
-  (await menu(row)).draw();
-  assert.equal(textOf(nodes.get("menu-cancel-restart")), "Cancel queued restart");
-});
+for (const [name, props, patch, shown] of [
+  ["another bot", {}, { botId: MAIN.id }, false],
+  ["another project", {}, { project: "/another/project" }, false],
+  ["linked", { machine: "vm", live: "vm/t5" }, {}, false],
+  ["planned", { planned: true }, {}, false],
+  ["stopped", { live: null }, {}, false],
+  ["another pane", {}, { terminal: "t6" }, false],
+  ["another pane generation", {}, { created_ms: 101 }, false],
+  ["unknown pane generation", { liveCreated: null }, {}, false],
+  ["launching", {}, { launch: { at: 1 } }, false],
+  ["replaced", {}, { replacement: { terminal: "t6" } }, false],
+  ["matching", {}, {}, true],
+  ["matching label-only", { live: null, focus: "t5", focusCreated: 100 }, {}, true],
+  ["legacy", {}, { terminal: undefined, created_ms: undefined }, true],
+]) {
+  test(`PR 5 repair Cancel queued restart with queue or bot state: ${name}`, async () => {
+    seedQueue({ botId: OMP.id, project, terminal: "t5", created_ms: 100, ...patch });
+    (await menu({ live: "t5", liveCreated: 100, ...props })).draw();
+    assert.equal(nodes.has("menu-cancel-restart"), shown);
+  });
+}
+
+for (const [name, action, refused, error, expected] of [
+  ["app home", "restart", "app-home",
+    "t5 belongs to a different HERDR_APP_HOME than the one selected; nothing was started.",
+    "This pane was started under another app home. Open Herdr with that app home and restart the bot there."],
+  ["two app homes", "restart", "app-home",
+    "pi-bot has bindings in two app homes (/a/attach.jsonl, /b/attach.jsonl); inspect both ledgers before restarting, and set HERDR_APP_HOME to the home that owns it.",
+    "This bot is linked in two app homes. Check both and use the app home that owns the bot before retrying."],
+  ["two live panes under an app-home refusal", "restart", "app-home",
+    "pi-bot has two live panes: t5 in the selected app home, and t7 carrying its label. Inspect both, then attach the pane it should run in (or detach the other) before restarting.",
+    "More than one live pane is marked as this bot. Inspect those panes before starting or restarting the bot."],
+  ["binding in a different live pane", "restart", "app-home",
+    "pi-bot is attached to the live pane t7 in /project/attach.jsonl, not t5; nothing was started.",
+    "This bot is already linked to a different live pane. Check both panes and use the one linked to the bot."],
+  ["login", "restart", "login",
+    "t5: its launch runs on a different Claude login from /a's selection, and this restart can't keep it. Nothing was started. Set HERDR_APP_HOME to the app home that selects its login, or attach it there before restarting.",
+    "This pane uses a different Claude login and the restart can't keep it. Open the app home that uses the pane's login and link the pane there before restarting."],
+  ["unknown login", "restart", "login",
+    "t5: its launch proves no Claude login, and the adopted app home selects another. Nothing was started. Set HERDR_APP_HOME to the home its session belongs to, or attach it there before restarting.",
+    "The pane's original Claude login can't be confirmed. Open the app home that owns the conversation and link the pane there before restarting."],
+  ["unusable login", "restart", "login",
+    "t5: its launch names a Claude login this restart can't reuse. Nothing was started. Set HERDR_APP_HOME to the home its session belongs to, or attach it there before restarting.",
+    "The restart can't reuse the pane's Claude login. Open the app home that owns the conversation and link the pane there before restarting."],
+  ["duplicate", "start", "duplicate", "Two live labels in t5 and t6.",
+    "More than one live pane is marked as this bot. Inspect those panes before starting or restarting the bot."],
+  ["chosen home", "restart", "chosen-home",
+    "t7 is a worker on a chosen agent home that would end with its parent (under t5). Nothing was started or ended, --force included: end it with am worker kill t7 first.",
+    "A helper uses a separate login and would end with the bot's pane. Let the helper finish or stop it before restarting."],
+  ["chosen home whose lifetime is unknown", "restart", "chosen-home",
+    "hc doesn't say whether t7, a worker on a chosen agent home, ends with its parent (under t5). Nothing was started or ended, --force included: end it with am worker kill t7 first.",
+    "Herdr couldn't confirm that a helper using a separate login would stay open. Check the helper before restarting."],
+  ["chosen home still starting", "restart", "chosen-home",
+    "t7 may be a worker still starting on a chosen agent home (under t5), so it can't be shown to outlive t5. Nothing was started or ended, --force included: check it with hc get t7.",
+    "A helper may still be starting with a separate login, and Herdr couldn't confirm that it would stay open. Check the helper before restarting."],
+  ["chosen home focused worker", "attach", null,
+    "t3 is a worker on a chosen agent home; it can't be a Bot's seat. Nothing was attached or started.",
+    "This pane is a worker using a separate login. Open the bot's own pane or start it separately."],
+  ["nested helpers", "restart", null,
+    "--tree restarts t5's helpers, not theirs: t8 (under t7) would end with its parent and not run again. Nothing was started. Let it finish first, or pass --force to end it.",
+    "Some helpers have helpers of their own that would stop and stay stopped. Let them finish before restarting the bot and its helpers."],
+  ["unreadable helpers", "restart", null,
+    "hc get t7 failed (offline): --tree can't check t5's helper. Nothing was started.",
+    "Herdr couldn't check one or more helpers. Check the helper panes before restarting the bot and its helpers."],
+  ["failed pane lookup", "restart", null, "hc get t5 failed: connection lost",
+    "Herdr couldn't read the pane (connection lost). Check that the pane is still open and reachable before retrying."],
+  ["missing pane creation time", "restart", null, "hc get gave no created_ms for t5",
+    "Herdr couldn't confirm the pane's identity because its creation time is missing. Check the pane before retrying."],
+  ["started pane closed because creation time was missing", "linked-start", null,
+    "vm/t8 started, but hc get gave no created_ms, so it could have no attach row; it was ended.",
+    "Herdr started the pane but closed it because its creation time was missing. Check the linked machine before starting the bot again."],
+  ["started pane left open because cleanup failed", "linked-start", null,
+    "vm/t8 started, but hc get gave no created_ms, so it could have no attach row; it couldn't be ended: end it with hc kill vm/t8.",
+    "Herdr couldn't confirm the new pane's identity or close it. Check for the new pane and close it before starting the bot again."],
+  ["unlisted pinned model", "start", null, "pi-bot is pinned to kimi-k3, which omp doesn't list; pass --model or --no-model.",
+    "The bot's agent doesn't list the saved model kimi-k3. Choose another model or use the default in Edit bot."],
+  ["linked start without link", "linked-start", null,
+    `vm/t8 runs, but its attach row wasn't written (disk full): attach it with am attach ${OMP.id} vm/t8 --machine vm --project /project`,
+    "The bot is running, but its link couldn't be saved (disk full). Check the running pane, then use Copy link command to link it."],
+  ["unreadable focused pane", "attach", null, "Can't read where t3's Claude session runs (hc get t3); nothing was attached.",
+    "Herdr couldn't read the focused Claude pane's session folder. Focus a pane in this bot's project and try linking it again."],
+  ["missing creation time while linking", "attach", null, "hc get t3 gave no created_ms; nothing was attached.",
+    "Herdr couldn't confirm the pane's identity because its creation time is missing. Check the pane before retrying."],
+  ["unmapped diagnostic", "restart", null, "The pane stopped while reading --profile. Try am restart pi-bot --machine vm.",
+    "The pane stopped while reading --profile."],
+  ["unmapped command only", "restart", null, "Pass --machine to retry.",
+    "Pass --machine to retry."],
+]) {
+  test(`PR 5 repair refusal for ${name} keeps the diagnostic and recovery`, async (t) => {
+    seed([MAIN, OMP]);
+    state.spaces = [{ id: "s1", folder: project }];
+    state.terminals = [{ address: "t3", state: "live", program: { agent: true } }];
+    state.timeoutProbe = "honours";
+    t.after(() => { delete state.timeoutProbe; });
+    t.mock.method(console, "error", () => {});
+    const calls = fakeCli(refused ? { refused, error } : null, 1, `am: ${error}`);
+    const props = action === "restart" ? { live: "t5" }
+      : action === "attach" ? { terminal: "t3" } : action === "linked-start" ? { machine: "vm" } : {};
+    const { cx, draw, click } = await menu(props);
+    draw();
+    await click(`menu-${action === "linked-start" ? "start" : action}`);
+    assert.ok(textOf(draw()).includes(expected), textOf(draw()));
+    if (!name.startsWith("unmapped")) assert.doesNotMatch(textOf(draw()), /--[a-z]|HERDR_APP_HOME|\bhc get\b/);
+    if (name === "linked start without link") {
+      assert.equal(textOf(nodes.get("bot-copy-recovery")), "Copy link command");
+      await click("bot-copy-recovery");
+      assert.equal(cx.clip, `am attach ${OMP.id} vm/t8 --project ${project} --machine vm`);
+    } else {
+      assert.equal(nodes.has("bot-copy-recovery"), false);
+    }
+    assert.equal(calls().length, 1);
+  });
+}
+
+for (const action of ["menu Restart", "Edit Save & restart"]) {
+  test(`PR 5 repair ${action} reports success with the Oh My Pi resume warning`, async () => {
+    seed([MAIN, OMP]);
+    fakeCli({ terminal: "t100", replaced: "t5", warnings: [
+      `No Oh My Pi session id was known for t5, so t100 resumes the latest conversation in ${project} (--continue). No other bot's Oh My Pi runs there; if it isn't ${OMP.name}'s, restart again with --fresh.`,
+      "--force: t8 (under t7) ends with its parent and isn't run again.",
+      "A separate warning mentions --something.",
+    ] });
+    const edit = action.startsWith("Edit");
+    const view = edit ? await open({ form: "edit", bot: OMP.id }) : await menu({ live: "t5" });
+    if (edit) view.form.instructions.type("Updated instructions", view.cx);
+    view.draw();
+    await view.click(edit ? "bot-save-restart" : "menu-restart");
+    const body = state.notes.find((note) => note.level === "warning")?.body;
+    assert.equal(body, [
+      "Restarted. Herdr couldn't identify this bot's Oh My Pi conversation. Oh My Pi resumes the latest conversation in that folder. If it isn't this bot's, use New conversation.",
+      "Helpers of the bot's helpers stopped with their parents. Start them again if they're still needed.",
+      "A separate warning mentions --something.",
+    ].join("\n"));
+    assert.deepEqual(state.closed, ["o9"]);
+  });
+}
+
+for (const [refused, error, expected] of [
+  ["model-unavailable", "The saved model isn't listed.", "The saved model is unavailable. Choose a different model or use the default in Edit bot."],
+  ["app-home", "t5 belongs to a different HERDR_APP_HOME than the one selected; nothing was started.",
+    "This pane was started under another app home. Open Herdr with that app home and restart the bot there."],
+]) {
+  test(`PR 5 repair Edit Save & restart shows the ${refused} refusal in plain words`, async () => {
+    seed([MAIN, OMP]);
+    fakeCli({ terminal: "t5" });
+    const { form, cx, draw, click } = await open({ form: "edit", bot: OMP.id });
+    form.instructions.type("Updated instructions", cx);
+    draw();
+    assert.ok(nodes.has("bot-save-restart"));
+    fakeCli({ refused, error }, 1);
+    await click("bot-save-restart");
+    assert.ok(textOf(draw()).includes(`Saved. ${expected}`), form.error);
+    assert.doesNotMatch(textOf(draw()), /Configure/);
+    assert.equal(nodes.has("bot-copy"), false);
+    assert.equal(stored().bots.find((b) => b.id === OMP.id).instructions, "Updated instructions");
+  });
+}
 
 test("PR 5 displayed menu, history and Edit copy is free of CLI flags", async () => {
   const agy = { ...OMP, agent: "antigravity", model: undefined };
@@ -1520,6 +1666,46 @@ test("Create from a focused space on a linked machine: that machine's project, c
 // indentation, and a new file is two spaces, as before.
 const indented = (file, indent) => `${JSON.stringify(file, null, indent)}\n`;
 const botsText = () => readFileSync(join(project, ".herdr/bots.json"), "utf8");
+
+test("PR 5 repair #230: Create and Edit Save keep tabs, and Create uses two spaces for a new file", async () => {
+  writeFileSync(join(project, ".herdr/bots.json"), indented({ version: 1, categories: [], bots: [MAIN, OMP] }, "\t"));
+  const made = await open({ form: "create" });
+  made.form.inputs.name.type("qa", made.cx);
+  made.draw();
+  await made.click("bot-save");
+  assert.equal(made.form.error, null);
+  assert.deepEqual(stored().bots.map((b) => b.name), ["orch", "pi-bot", "qa"]);
+  assert.equal(botsText(), indented(stored(), "\t"));
+
+  const edit = await open({ form: "edit", bot: OMP.id });
+  edit.form.instructions.type("new words", edit.cx);
+  edit.draw();
+  await edit.click("bot-save");
+  assert.equal(edit.form.error, null);
+  assert.equal(stored().bots.find((b) => b.id === OMP.id).instructions, "new words");
+  assert.equal(botsText(), indented(stored(), "\t"));
+
+  rmSync(join(project, ".herdr/bots.json"));
+  const fresh = await open({ form: "create" });
+  fresh.form.inputs.name.type("orch", fresh.cx);
+  fresh.draw();
+  await fresh.click("bot-save");
+  assert.equal(fresh.form.error, null);
+  assert.equal(botsText(), indented(stored(), 2));
+});
+
+test("PR 5 repair #1208: Edit Save keeps worker.agentHome when instructions change", async () => {
+  const worker = { agent: "codex", agentHome: "/homes/codex-b" };
+  seed([MAIN, { ...OMP, instructions: "old words", worker }]);
+  const { form, cx, draw, click } = await open({ form: "edit", bot: OMP.id });
+  form.instructions.type("new words", cx);
+  draw();
+  await click("bot-save");
+  const saved = stored().bots.find((b) => b.id === OMP.id);
+  assert.equal(saved.instructions, "new words");
+  assert.deepEqual(saved.worker, worker);
+});
+
 test("menu Restart queued: the click shows the bot's name and when it will restart", async () => {
   seed([MAIN, OMP]);
   fakeCli({ queued: true, terminal: "t5", reason: "blocked", dialog: { question: "Do you want to proceed?", who: "the owner" } });
@@ -1532,7 +1718,7 @@ test("menu Restart queued: the click shows the bot's name and when it will resta
 });
 
 for (const machine of [null, "vm"]) for (const action of ["start", "restart", "restart-on"]) for (const failure of ["throw", "exit"]) {
-  test(`menu ${action} ${machine ?? "local"} ${failure}: a failed command shows its cause and offers a command to copy`, async (t) => {
+  test(`PR 5 repair menu ${action} ${machine ?? "local"} ${failure}: a failed command shows its cause without offering the same command`, async (t) => {
     seed([MAIN, OMP]);
     fakeCli({});
     const { form, cx, draw, click } = await menu({ machine });
@@ -1555,8 +1741,7 @@ for (const machine of [null, "vm"]) for (const action of ["start", "restart", "r
     assert.doesNotMatch(form.error, /\n|Error:|at launchRun|models\.js/);
     assert.match(form.error, /launch failed|Check the panes/);
     draw();
-    await click("bot-copy-recovery");
-    assert.match(cx.clip, action === "start" ? /^am start / : /^am restart /);
+    assert.equal(nodes.has("bot-copy-recovery"), false);
     assert.ok(logs.some((line) => line.includes("at launchRun")), logs.join("\n"));
     assert.equal(state.closed.length, 0);
   });

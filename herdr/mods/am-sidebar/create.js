@@ -23,7 +23,7 @@ import { cachedMachineModels } from "./modelsRemote.js";
 import { INKS, characterSvg, characterFile, inkOf, isDark } from "./characters.js";
 import { UI_ICONS, uiIconFile, NEW_CATEGORY, MAX_WAVE, commandOf, countTone, editChanged, entryOf, formFrom, launchChanged, leadOptions, modelInfo, modelLine, modelOptions, omniLook, placeOf, problemOf, rowLineOf, thousands } from "./formModel.js";
 import { restartAnswer, restartArgs } from "./restart.js";
-import { actionError } from "./actionError.js";
+import { menuError, restartWarning, unlinkedStart } from "./menuCopy.js";
 import { changesIn, discoverProjects, editFolderOf, folderExists, keyOf, ownKeyOf, projectOfFolder, writeBots } from "./bots.js";
 import { attachBot, startBot, machineCli, runCli, sleepOf, terminalCommand } from "./launch.js";
 import { botDeletePlan, botHistory, historyLines, menuItems } from "./inspect.js";
@@ -69,13 +69,16 @@ const CHANGED_DELETE = "The bot's pane changed. Close this confirmation and open
 // A linked machine's write whose answer was lost says "State unknown:" itself (remoteFile.js).
 const notSaved = (why) => (/^(Not saved|State unknown):/.test(String(why)) ? String(why) : `Not saved: ${why}`);
 
-// Keep the human-readable cause. Recovery commands belong behind a Copy button.
-function menuError(error, action) {
-  return actionError(error, action).split(/(?<=[.!?])\s+|\n/)
-    .filter((line) => !/(?:--[\w-]+|\b(?:am|hc) (?:attach|detach|restart|start|get|label)\b|\bHERDR_APP_HOME\b)/.test(line))
-    .join(" ")
-    .replace(/ \(b-[a-z2-7]{10}\)/g, "")
-    .trim() || `${action} failed.`;
+function restartError(reply, result) {
+  if (reply.running) return "The bot is already running. Open its pane to see it.";
+  if (reply.link) return "This bot is running in a pane that is not linked to it here. Check the pane, then link it before restarting.";
+  if (result.code === 0) return "Herdr couldn't confirm the restart. Check the bot's pane.";
+  return menuError(reply.refused, "Restart", result.out?.refused);
+}
+
+function notifyRestart(warnings) {
+  const body = restartWarning(warnings);
+  if (body) notify({ title: "Bots", level: "warning", timeout: 15000, body });
 }
 
 // The form's text fields, read into the plain state formModel works on.
@@ -93,12 +96,16 @@ export class BotForm {
       // A paired Hermes bot cannot switch agents or open a new conversation.
       this.paired = Boolean(this.p.hermes && typeof this.p.hermes === "object");
       this.history = null;
-      if (!this.machine) cx.spawn(async (cx) => {
+      const terminal = p.live || p.focus;
+      const created = p.live ? p.liveCreated : p.focusCreated;
+      if (!this.machine && !p.planned && terminal) cx.spawn(async (cx) => {
         try {
           // The CLI's queue listing also sweeps old entries. Opening a menu only reads.
           const rows = JSON.parse(await readTextFile(`${appHome()}/automagik-herdr/queued-restarts.json`));
           this.restartQueued = Array.isArray(rows) && rows.some((row) =>
-            row?.project === p.project && row.botId === p.bot && !row.launch && !row.replacement);
+            row?.project === p.project && row.botId === p.bot && !row.launch && !row.replacement
+            && (row.terminal == null || row.terminal === terminal)
+            && (row.created_ms == null || row.created_ms === created));
         } catch { this.restartQueued = false; }
         if (this.restartQueued) cx.notify();
       });
@@ -556,13 +563,13 @@ export class BotForm {
         const result = await this.runRestart(args, target);
         const reply = restartAnswer(result);
         if (reply.refused || reply.queued) {
-          this.error = reply.refused ? `Saved. ${menuError(reply.refused, "Restart")}` : "Saved. The restart is waiting for the bot to finish.";
+          this.error = reply.refused ? `Saved. ${restartError(reply, result)}` : "Saved. The restart is waiting for the bot to finish.";
           this.saved = true;
           this.busy = false;
           cx.notify();
           return;
         }
-        if (reply.warnings.length) notify({ title: "Bots", level: "warning", timeout: 15000, body: reply.warnings.join("\n") });
+        notifyRestart(reply.warnings);
         run("am-sidebar.refresh");
       }
       if (action === "start") {
@@ -598,9 +605,8 @@ export class BotForm {
         } else if (r.refused.startsWith("Not attached: this Claude session runs in ")) {
           this.error = "The focused Claude pane belongs to another project. Open a pane in this bot’s project or start the bot there.";
         } else {
-          this.error = menuError(r.refused, "Link pane");
+          this.error = menuError(r.refused, "Link pane", r.refusalCode);
         }
-        this.offerCommand(["attach", bot.id, this.p.terminal, ...botTarget(project)]);
       }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
       cx.notify();
@@ -628,12 +634,20 @@ export class BotForm {
       const r = await startBot(project.key, bot.id, { sleep: sleepOf(cx) }, project.machine ?? null);
       this.busy = false;
       if (r.refused) {
-        this.error = menuError(r.refused, "Start");
-        this.offerCommand(["start", bot.id, ...botTarget(project)]);
+        this.startError(r.refused, "Start", r.refusalCode, project, bot);
       }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
       cx.notify();
     });
+  }
+
+  startError(error, action, code, project, bot) {
+    const link = !code && unlinkedStart(error);
+    this.error = link ? link.message : menuError(error, action, code);
+    if (link) {
+      this.offerCommand(["attach", bot.id, link.terminal, ...botTarget(project)], "Copy link command");
+      run("am-sidebar.refresh");
+    }
   }
 
   openDelete(cx) {
@@ -808,10 +822,7 @@ export class BotForm {
       const r = restartAnswer(result);
       this.busy = false;
       if (r.refused) {
-        this.error = r.configure ? "The saved model is unavailable. Choose a different model or use the default in Edit bot."
-          : r.running ? "The bot is already running. Open its pane to see it."
-          : r.link ? "This bot is running in a pane that is not linked to it here. Check the pane, then link it before restarting."
-          : menuError(r.refused, "Restart");
+        this.error = restartError(r, result);
         const retry = (id, label, overrides) => ({ id, label,
           act: (cx) => this.restart(project, bot, cx, { ...options, ...overrides }) });
         const choices = [];
@@ -828,8 +839,9 @@ export class BotForm {
         } });
         if (choices.length) this.recovery = choices;
         else if (r.link) this.offerCommand(["attach", bot.id, r.link, ...botTarget(project)], "Copy link command");
-        else if (!save && r.copyCommand !== false) this.offerCommand(args);
+        else if (result.asIs && result.err.startsWith("This Herdr ends the sidebar's programs")) this.offerCommand(args);
       } else {
+        notifyRestart(r.warnings);
         if (save && !r.queued && result.out?.saved !== true) {
           this.error = "The bot restarted, but its new settings could not be confirmed as saved.";
           run("am-sidebar.refresh");
@@ -841,7 +853,6 @@ export class BotForm {
             body: r.dialog?.question ? `${bot.name} will restart when you answer its prompt.`
               : `${bot.name} will restart when it finishes its current turn.` });
         }
-        if (r.warnings.length) notify({ title: "Bots", level: "warning", timeout: 15000, body: r.warnings.map((warning) => menuError(warning, "Restart")).join("\n") });
         run("am-sidebar.refresh");
         closeOverlay(this.p.overlay);
       }
@@ -903,7 +914,11 @@ export class BotForm {
         notify({ title: "Bots", level: "warning", timeout: 15000, body: r.out.warnings.join("\n") });
       }
       if (r.code !== 0 || !r.out) {
-        this.error = menuError(r.out?.error ?? r.err, start ? "Save & start" : "Save");
+        const action = start ? "Save & start" : "Save";
+        const error = r.out?.error ?? r.err;
+        if (r.code === 0) this.error = "Herdr didn't confirm that the choice was saved. Check the bot's settings.";
+        else if (start) this.startError(error, action, r.out?.refused, project, bot);
+        else this.error = menuError(error, action, r.out?.refused);
         if (r.out?.saved) run("am-sidebar.refresh");
       } else {
         run("am-sidebar.refresh");
@@ -978,7 +993,8 @@ export class BotForm {
           } catch { this.history = { error: "Could not load history." }; }
         } else {
           const r = await runCli(["history", this.p.bot, ...botTarget({ key: this.p.project, machine: this.machine })]);
-          this.history = r.code === 0 && r.out ? r.out : { error: menuError(r.out?.error || r.err, "Load history") };
+          this.history = r.code === 0 ? r.out ?? { error: "Herdr returned no history." }
+            : { error: menuError(r.out?.error || r.err, "Load history", r.out?.refused) };
         }
         this.historyLoading = false;
         cx.notify();
@@ -997,7 +1013,7 @@ export class BotForm {
       const r = await runCli(args);
       this.busy = false;
       if (r.code !== 0) {
-        this.error = menuError(r.out?.error || r.err, "Cancel queued restart");
+        this.error = menuError(r.out?.error || r.err, "Cancel queued restart", r.out?.refused);
       } else {
         this.restartQueued = false;
         run("am-sidebar.refresh");
@@ -1056,8 +1072,7 @@ export class BotForm {
       const r = await runCli(args);
       this.busy = false;
       if (r.code !== 0) {
-        this.error = menuError(r.out?.error || r.err, "Unlink pane");
-        this.offerCommand(args);
+        this.error = menuError(r.out?.error || r.err, "Unlink pane", r.out?.refused);
       }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
       cx.notify();
@@ -1161,7 +1176,7 @@ export class BotForm {
     const box = v_flex().id("menu-history").px(4).pb(6).gap(2).text_size(12);
     if (this.machine) box.child(note("Events recorded on this computer."));
     if (!this.history) return box.child(note("Loading history…"));
-    if (this.history.error) return box.child(div().px(10).text_size(12).text_color(t.ansi1).child(menuError(this.history.error, "Load history")));
+    if (this.history.error) return box.child(div().px(10).text_size(12).text_color(t.ansi1).child(this.history.error));
     const { timeline, workers, transcript } = historyLines(this.history, { forMenu: true });
     const line = (id, s) => div().id(id).px(10).min_w(0).truncate().text_color(t.foreground).child(s);
     return box
@@ -1593,7 +1608,7 @@ export class BotForm {
       .child(h_flex().gap(12).items_center()
         .when(!creating && Boolean(this.initial) && !this.loadError && !this.p.stale, (el) => el.child(
           btn("bot-delete", "Delete bot…", this.deleteReady ? (cx) => this.openDelete(cx) : null, "ghost").text_color(t.ansi1)))
-        .child(h_flex().flex_1().min_w(0).gap(8).py(6).pl(10).pr(6).items_center().rounded(8).border_1().border_color(t.border).bg(t.background)
+        .when(!done || creating, (el) => el.child(h_flex().flex_1().min_w(0).gap(8).py(6).pl(10).pr(6).items_center().rounded(8).border_1().border_color(t.border).bg(t.background)
           .when(creating, (el) => el
             .child(div().flex_none().font_family(v.mono).text_size(11).text_color(t.muted).child("$"))
             .child(div().flex_1().min_w(0).truncate().font_family(v.mono).text_size(11).text_color(t.foreground).tooltip(cli).child(cli)))
@@ -1604,7 +1619,7 @@ export class BotForm {
               .on_click((_e, cx) => { cx.write_to_clipboard(cli); this.copied = true; cx.notify(); }))
             .when(Boolean(refusal), (el) => el.opacity(0.5).cursor_not_allowed().tooltip(`Not copied: ${refusal}`)
               .on_click((_e, cx) => { this.error = `Not copied: ${refusal}`; cx.notify(); }))
-            .child(this.glyph("copy", 12, t.foreground)).child(this.copied ? "Copied" : creating ? "Copy" : "Copy command")))
+            .child(this.glyph("copy", 12, t.foreground)).child(this.copied ? "Copied" : creating ? "Copy" : "Copy command"))))
         .child(btn("bot-cancel", done ? "Close" : "Cancel", () => closeOverlay(this.p.overlay), "ghost"))
         .when(!done, (el) => el.child(btn("bot-save", this.busy ? "Saving…" : save, (cx) => this.save(cx), "raised")))
         .when(!done && creating && !state.planned && !worktree, (el) => el.child(btn("bot-save-start", this.busy ? "Starting…" : "Create & start", (cx) => this.save(cx, "start"), "solid")))

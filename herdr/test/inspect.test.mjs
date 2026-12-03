@@ -81,3 +81,46 @@ test("historyLines: one timeline newest first, the workers newest first, the tra
     "2026-11-03 10:01 Started",
   ]);
 });
+
+test("PR 5 repair History shows one Started for rows written a few milliseconds apart and one Restarted", () => {
+  const h = botHistory({
+    botId: A,
+    attachRows: [
+      attach("attach", A, "t5", 1),
+      attach("detach", A, "t5", 2, { by: "start", reason: "moved" }),
+      attach("attach", A, "t6", 2, { at: at(2).replace(".000Z", ".002Z") }),
+    ],
+    ledgerRows: [{ ...seat(A, "t5", 1), at: at(1).replace(".000Z", ".003Z"), model: "sonnet" },
+      { ...seat(A, "t6", 2), at: at(2).replace(".000Z", ".005Z") },
+      session("t6", 3, "11111111-aaaa")],
+  });
+  assert.deepEqual(historyLines(h, { forMenu: true }).timeline.map((r) => r.text), [
+    "2026-11-03 10:03 Session",
+    "2026-11-03 10:02 Restarted",
+    "2026-11-03 10:01 Started · sonnet",
+  ]);
+});
+
+test("PR 5 repair History keeps starts for separate bots, panes and times", () => {
+  const h = {
+    attach: [attach("attach", A, "t5", 1)],
+    starts: [seat(B, "t5", 1), seat(A, "t6", 1), seat(A, "t5", 2)],
+  };
+  assert.equal(historyLines(h, { forMenu: true }).timeline.length, 4);
+});
+
+test("PR 5 repair History shows one Restarted when adoption writes the replacement before closing a stale binding", () => {
+  const h = botHistory({
+    botId: A,
+    attachRows: [
+      attach("attach", A, "t5", 1),
+      attach("attach", A, "t6", 2),
+      attach("detach", A, "t5", 2, { by: "start", reason: "moved", at: at(2).replace(".000Z", ".002Z") }),
+    ],
+    ledgerRows: [{ ...seat(A, "t6", 2), at: at(2).replace(".000Z", ".005Z") }],
+  });
+  assert.deepEqual(historyLines(h, { forMenu: true }).timeline.map((r) => r.text), [
+    "2026-11-03 10:02 Restarted",
+    "2026-11-03 10:01 Started",
+  ]);
+});

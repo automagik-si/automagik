@@ -63,6 +63,40 @@ export function botHistory({ attachRows = [], ledgerRows = [], botId, limit = HI
 const when = (at) => (typeof at === "string" && at.length >= 16 ? `${at.slice(0, 10)} ${at.slice(11, 16)}` : "?");
 const joined = (...parts) => parts.filter(Boolean).join(" · ");
 const movedByRestart = (r) => r?.event === "detach" && r.by === "start" && r.reason === "moved";
+const START_PAIR_MS = 1000;
+const timeBetween = (a, b) => Math.abs(Date.parse(a.at) - Date.parse(b.at));
+
+function restartBindings(attach) {
+  const bindings = new Set();
+  for (const [i, move] of attach.entries()) {
+    if (!movedByRestart(move)) continue;
+    // A restart writes the detach and new binding together. Adoption writes them in reverse.
+    const adjacent = [attach[i + 1], attach[i - 1]].filter((row) => row?.event === "attach" && row.by === "start"
+      && row.bot === move.bot && row.core === move.core && row.project === move.project && !bindings.has(row)
+      && (row.terminal !== move.terminal || row.created_ms !== move.created_ms) && timeBetween(row, move) <= START_PAIR_MS);
+    adjacent.sort((a, b) => timeBetween(a, move) - timeBetween(b, move));
+    if (adjacent.length) bindings.add(adjacent[0]);
+  }
+  return bindings;
+}
+
+function matchingSeat(binding, starts, paired, restarted) {
+  let match = null, closest = Infinity;
+  for (const seat of starts) {
+    if (paired.has(seat) || seat.botId !== binding.bot || seat.terminal !== binding.terminal) continue;
+    if (seat.core && binding.core && seat.core !== binding.core) continue;
+    if (seat.created_ms != null && seat.created_ms !== binding.created_ms) continue;
+    const distance = timeBetween(binding, seat);
+    // Some restarts wait for helpers after writing the binding. The pane generation
+    // still identifies the seat when its row comes later.
+    const sameGeneration = restarted && seat.core === binding.core && seat.created_ms != null;
+    if (distance < closest && (distance <= START_PAIR_MS || sameGeneration)) {
+      match = seat;
+      closest = distance;
+    }
+  }
+  return match;
+}
 
 function menuAttachLabel(row) {
   if (movedByRestart(row)) return "Restarted";
@@ -78,16 +112,24 @@ function menuAttachLabel(row) {
 export function historyLines(h, { forMenu = false } = {}) {
   const attach = h?.attach ?? [];
   const starts = h?.starts ?? [];
-  const displayed = forMenu ? attach.filter((r, i) => {
+  const paired = new Set();
+  const restartedSeats = new Set();
+  const moves = forMenu ? restartBindings(attach) : new Set();
+  const displayed = forMenu ? attach.filter((r) => {
     if (r.event !== "attach" || r.by !== "start") return true;
-    // A restart writes the move and then the new binding. Show the move once.
-    if (movedByRestart(attach[i - 1])) return false;
-    return !starts.some((start) => start.at === r.at && start.terminal === r.terminal);
+    const restarted = moves.has(r);
+    const seat = matchingSeat(r, starts, paired, restarted);
+    if (seat) {
+      paired.add(seat);
+      if (restarted) restartedSeats.add(seat);
+    }
+    return !restarted && !seat;
   }) : attach;
   const events = [
     ...displayed.map((r) => ({ at: stamp(r.at), text: forMenu ? menuAttachLabel(r) : joined(`${r.event === "attach" ? "attached to" : r.event === "detach" ? "detached from" : "ended in"} ${r.terminal}`,
       r.by && `by ${r.by}`, r.reason) })),
-    ...starts.map((r) => ({ at: stamp(r.at), text: forMenu ? joined("Started", r.model) : joined(`started in ${r.terminal}`, r.agent, r.model) })),
+    ...starts.filter((r) => !restartedSeats.has(r))
+      .map((r) => ({ at: stamp(r.at), text: forMenu ? joined("Started", r.model) : joined(`started in ${r.terminal}`, r.agent, r.model) })),
     ...(h?.sessions ?? []).map((r) => ({ at: stamp(r.at), text: forMenu ? "Session" : `session ${String(r.session ?? "?").slice(0, 8)} in ${r.terminal}` })),
   ].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   const workers = [...(h?.workers ?? [])].reverse().map((r) => forMenu
@@ -110,8 +152,8 @@ export function menuItems({ planned = false, live = null, focus = live, pane = n
       ...(live && !paired ? ["restart-fresh"] : []),
       ...(!paired ? ["restart-on"] : []),
       ...(!running && pane ? ["attach"] : []),
+      ...(running && queued ? ["cancel-restart"] : []),
     ]),
-    ...(queued ? ["cancel-restart"] : []),
     "configure", "inspect",
     ...(!planned && live ? ["detach"] : []),
     "delete",

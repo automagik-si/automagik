@@ -109,9 +109,10 @@ export async function machineCli(args, what) {
 }
 
 const refusedBy = (r, what) => {
-  if (what !== "start") return { refused: actionError(r.out?.error || r.err || `am ${what} failed (exit ${r.code}).`, "Attach") };
+  const detail = typeof r.out?.refused === "string" ? { refusalCode: r.out.refused } : {};
+  if (what !== "start") return { ...detail, refused: actionError(r.out?.error || r.err || `am ${what} failed (exit ${r.code}).`, "Attach") };
   console.error(`am ${what}: ${r.err || `exit ${r.code}`}`);
-  return { refused: actionError(r.out?.error ?? r.err, "Start") };
+  return { ...detail, refused: actionError(r.out?.error ?? r.err, "Start") };
 };
 const warn = (bodies) => { for (const body of bodies ?? []) notify({ title: "Bots", body, level: "warning", timeout: 15000 }); };
 
