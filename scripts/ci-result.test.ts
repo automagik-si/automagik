@@ -59,6 +59,16 @@ describe('the CI workflow', () => {
     });
   });
 
+  test('runs each Bots DSH shard once without an unsharded matrix entry', () => {
+    const { app, include } = ci.jobs.plugin.strategy.matrix;
+    const entries = include as { app: string; shard?: string }[];
+    const shards = entries.filter((entry) => entry.app === 'bots-dsh').map((entry) => entry.shard);
+    expect(app).not.toContain('bots-dsh');
+    expect(shards.length).toBeGreaterThan(1);
+    const expected = Array.from({ length: shards.length }, (_, i) => `${i + 1}/${shards.length}`);
+    expect(new Set(shards)).toEqual(new Set(expected));
+  });
+
   test('uses the default Pocket debug key on merge groups', () => {
     const debugKey = ci.jobs.pocket.steps.find((step: any) => step.id === 'debug_key');
     expect(debugKey.name).toBe('Materialize the shared debug keystore');
@@ -144,12 +154,12 @@ describe('the CI result job', () => {
   });
 
   for (const status of ['failure', 'cancelled', 'unknown']) {
-    test(`fails and names a job with result ${status}`, () => {
-      const result = runResult('pull_request', { boot: { result: status } });
+    test(`fails and names the plugin matrix with result ${status}`, () => {
+      const result = runResult('pull_request', { plugin: { result: status } });
       expect(result.status).toBe(1);
       expect(result.stdout).toContain('::error::');
-      expect(result.stdout).toContain(`boot (${status})`);
-      expect(result.summary).toContain(`| boot | ${status} |`);
+      expect(result.stdout).toContain(`plugin (${status})`);
+      expect(result.summary).toContain(`| plugin | ${status} |`);
     });
   }
 

@@ -1997,16 +1997,25 @@ jobs:
   plugin:
     # The Bot team and the welcome run on Node, as DSH does: Bun installs each and the DSH
     # release it pins in dev/harness/package.json, which its tests run against.
-    name: ${{ matrix.app }} (plugin tests)
+    name: ${{ matrix.app }} (plugin tests)${{ matrix.shard && format(' [{0}]', matrix.shard) || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        app: [acp-dsh, bots-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, vault-bitwarden-dsh, vault-bitwarden-secrets-dsh, vault-onepassword-dsh, welcome-dsh]
+        app: [acp-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, vault-bitwarden-dsh, vault-bitwarden-secrets-dsh, vault-onepassword-dsh, welcome-dsh]
         include:
           - app: vault-onepassword-dsh
             harness: vault-dsh
+          # Each shard is required through the plugin matrix result in ci-result.
+          - app: bots-dsh
+            shard: '1/4'
+          - app: bots-dsh
+            shard: '2/4'
+          - app: bots-dsh
+            shard: '3/4'
+          - app: bots-dsh
+            shard: '4/4'
     defaults:
       run:
         working-directory: apps/${{ matrix.app }}
@@ -2158,14 +2167,24 @@ jobs:
             "$root" "${root}/reservations" amres-a amres-b >> "$GITHUB_ENV"
 
       - name: Generated files are current
+        if: ${{ !matrix.shard || matrix.shard == '1/4' }}
         # A package with no browser half has no client to build.
         run: '[ ! -f scripts/build-client.mjs ] || node scripts/build-client.mjs --check'
 
       - name: Lint
+        if: ${{ !matrix.shard || matrix.shard == '1/4' }}
         run: bun run lint
 
       - name: Test
+        if: ${{ !matrix.shard }}
         run: bun run test
+
+      - name: Test shard
+        if: matrix.shard
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
+        # Use the same preload, timeout and file glob as bots-dsh's local test script.
+        run: node ../../scripts/test-guard.mjs --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-shard="${TEST_SHARD}" "test/*.test.js"
 
       - name: Integration groups (optional here, not claimed as coverage)
         if: ${{ matrix.app == 'acp-dsh' && !cancelled() }}
