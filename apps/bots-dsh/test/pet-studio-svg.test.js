@@ -69,13 +69,16 @@ test('the pruned production dependency profile renders the SVG offline from scra
   await writeFile(join(profile, 'package.json'), JSON.stringify({ type: 'module' }))
   await writeFile(join(profile, 'drawing.svg'), clay)
   pruneNodeModules(modules, { docs: false })
-  const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', `
+  await writeFile(join(profile, 'render.mjs'), `
     import { readFileSync } from 'node:fs';
     import { PNG } from 'pngjs';
     import { validateSvg, rasterizeSvg } from './src/host/pet-studio/svg-draw.js';
     globalThis.fetch = () => { throw new Error('Unexpected network access') };
     const png = PNG.sync.read(await rasterizeSvg(validateSvg(readFileSync('drawing.svg', 'utf8'))));
     console.log(JSON.stringify([png.width, png.height, png.data[3]]));
-  `], { cwd: profile, env: { ...process.env, NODE_PATH: '', NODE_OPTIONS: '' } })
+  `)
+  const { stdout } = await execute(process.execPath, ['render.mjs'], {
+    cwd: profile, env: { ...process.env, NODE_PATH: '', NODE_OPTIONS: '' },
+  })
   assert.deepEqual(JSON.parse(stdout), [1024, 1024, 0])
 })

@@ -1,10 +1,14 @@
-import { connected } from './reader.js'
+import { abortable } from '../attachment-text.js'
+import { connected, READ_CHECK_MS } from './reader.js'
 import { ENV_KEY_NOTE, GEMINI_IMAGE_MODEL, OPENAI_IMAGE_MODEL } from '../imagegen.js'
 import { DRAWING_UNAVAILABLE, refuse } from './references.js'
+import { drawSvg } from './svg-draw.js'
 
 const CODEX = 'acp-codex'
 const OPENAI = 'openai'
 const AGY = 'acp-antigravity'
+export const CLAUDE = 'acp-claude'
+const CLAUDE_NAME = 'Claude Code'
 const GOOGLE = 'llm-pi-ai/google'
 const CAN_DRAW = 'Draws and edits'
 const SIGN_IN = 'Sign in to Codex from a Bot’s chat, then try again.'
@@ -15,10 +19,10 @@ const CODEX_CHANGED = 'The Codex account changed. Start the image again.'
 const AGY_CHANGED = 'The Antigravity account changed. Start the image again.'
 const UNCHECKED = 'Not checked here yet'
 const CHECKING = 'Checking…'
-export const DRAW_CHECK_PROVIDERS = new Set([CODEX, AGY])
+export const DRAW_CHECK_PROVIDERS = new Set([CODEX, AGY, CLAUDE])
 const ACP = [
   [AGY, 'Antigravity', UNCHECKED],
-  ['acp-claude', 'Claude Code', "Can't draw"],
+  [CLAUDE, CLAUDE_NAME, "Can't draw"],
   ['acp-omp', 'omp', "Can't draw here"],
   ['acp-hermes', 'Hermes', "Can't draw or read here"],
 ]
@@ -27,7 +31,18 @@ const row = (id, name, state, draws = false) => ({ id, name, tags: [state], draw
 const unchecked = (id, name) => ({ ...row(id, name, UNCHECKED), retry: true })
 const inCatalog = (models, provider) => models.some(model => model.provider === provider && !model.needsSignIn && !model.needsAccount)
 const signedIn = (status, provider) => status?.agents?.some(agent => agent.id === provider && agent.signedIn === true)
-const heldRefusal = (id, held) => refuse((id === AGY ? 'Antigravity' : 'Codex') + ' cannot draw here: ' + held)
+const heldRefusal = (id, held) => refuse((id === CLAUDE ? CLAUDE_NAME : id === AGY ? 'Antigravity' : 'Codex')
+  + ' cannot draw here: ' + held)
+
+const claudeSupport = service => typeof service?.answerReview === 'function' && typeof service?.asideImageSupport === 'function'
+
+export function claudeDrawer(readers, service) {
+  if (!claudeSupport(service)) return row(CLAUDE, CLAUDE_NAME, "Can't draw")
+  if (readers.some(reader => reader.reads)) return row(CLAUDE, CLAUDE_NAME, CAN_DRAW, true)
+  if (readers.some(reader => reader.pending)) return { ...row(CLAUDE, CLAUDE_NAME, CHECKING), pending: true }
+  if (readers.some(reader => reader.retry)) return unchecked(CLAUDE, CLAUDE_NAME)
+  return row(CLAUDE, CLAUDE_NAME, "Can't draw")
+}
 
 function codexState(access, platform) {
   if (platform === 'win32') return WINDOWS
@@ -88,7 +103,10 @@ export function createStudioSources({ rt, platform = process.platform, within })
     if (openai.source) rows.push(openai.source)
     if (google) rows.push(google)
     for (const [id, name, tag] of ACP) {
-      if (id !== AGY && (signedIn(status, id) || inCatalog(models, id))) rows.push(row(id, name, tag))
+      if (id !== AGY && (signedIn(status, id) || inCatalog(models, id))) {
+        rows.push(id === CLAUDE && claudeSupport(service)
+          ? { ...row(id, name, CHECKING), pending: true } : row(id, name, tag))
+      }
     }
     const seen = new Set(rows.map(source => source.id))
     for (const model of models) {
@@ -122,7 +140,7 @@ export function createStudioSources({ rt, platform = process.platform, within })
   }
 
   async function list(models, service, initial = quick(models, service)) {
-    const providers = [...DRAW_CHECK_PROVIDERS]
+    const providers = [CODEX, AGY]
     const [first, ...checks] = await Promise.allSettled([initial, ...providers.map(provider => check(provider, models, service))])
     if (first.status === 'rejected') throw first.reason
     const rows = new Map(providers.map(id => [id, undefined]))
@@ -155,6 +173,12 @@ export function createStudioSources({ rt, platform = process.platform, within })
   }
 
   async function bind(id, { model, effort } = {}) {
+    if (id === CLAUDE) {
+      const service = acpService()
+      if (!claudeSupport(service) || typeof model !== 'string') throw refuse(DRAWING_UNAVAILABLE)
+      return { id, service, accountGeneration: service.asideAccountGeneration?.(id),
+        model, effort, nativeAlpha: true, reviewBinding: {} }
+    }
     if (id === CODEX || id === AGY) {
       if (model !== undefined) {
         if (typeof model !== 'string') throw refuse(DRAWING_UNAVAILABLE)
@@ -185,15 +209,42 @@ export function createStudioSources({ rt, platform = process.platform, within })
     throw refuse('Choose a drawing source that can draw and edit.')
   }
 
-  async function run(bound, check, action) {
+  function checkClaude(bound, check) {
+    check()
+    const service = acpService()
+    if (service !== bound.service || service.asideAccountGeneration?.(CLAUDE) !== bound.accountGeneration) {
+      throw refuse(DRAWING_UNAVAILABLE)
+    }
+    const held = rt.machineReservations?.held?.(CLAUDE)
+    if (held) throw heldRefusal(CLAUDE, held)
+  }
+
+  async function run(bound, check, action, signal) {
     const { id } = bound
-    if (id !== CODEX && id !== AGY) return action()
+    if (id !== CODEX && id !== AGY && id !== CLAUDE) return action()
     const reservations = rt.machineReservations
     const done = reservations?.workStarted?.(id)
     try {
-      const held = await reservations?.imageGate?.(id)
+      const held = id === CLAUDE
+        ? await abortable(() => reservations?.imageGate?.(id, { signal }), signal)
+        : await reservations?.imageGate?.(id)
       if (held) throw heldRefusal(id, held)
       check()
+      if (id === CLAUDE) {
+        checkClaude(bound, check)
+        const models = await abortable(() => rt.catalog({ fresh: true }), signal)
+        if (!models.some(row => row.provider === id && row.id === bound.model && connected(row)) ||
+            (bound.effort !== undefined &&
+              !(await abortable(() => rt.reasoningOf?.(id + '/' + bound.model), signal))?.efforts?.some(level => level.id === bound.effort))) {
+          throw refuse(DRAWING_UNAVAILABLE)
+        }
+        checkClaude(bound, check)
+        if (await bound.service.asideImageSupport(id, 'review', { timeoutMs: READ_CHECK_MS, signal }) !== true) {
+          throw refuse(DRAWING_UNAVAILABLE)
+        }
+        checkClaude(bound, check)
+        return await action()
+      }
       const { accountGeneration } = await (id === CODEX ? codexReady() : agyReady())
       if (accountGeneration !== bound.accountGeneration) throw refuse(id === CODEX ? CODEX_CHANGED : AGY_CHANGED)
       return await action()
@@ -206,6 +257,18 @@ export function createStudioSources({ rt, platform = process.platform, within })
     const { model, effort } = bound
     const selection = { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
     try {
+      if (bound.id === CLAUDE) {
+        const check = () => checkClaude(bound, options.check)
+        check()
+        return await drawSvg({ ...options, ...selection, service: bound.service, accountGeneration: bound.accountGeneration,
+          binding: bound.reviewBinding, check,
+          admit: async () => {
+            const held = await abortable(() => rt.machineReservations?.imageGate?.(CLAUDE, { signal: options.signal }), options.signal)
+            if (held) throw heldRefusal(CLAUDE, held)
+            check()
+          },
+        })
+      }
       if (bound.id === AGY) {
         const { prompt, size, input, signal, check } = options
         const { service, accountGeneration } = await agyReady()

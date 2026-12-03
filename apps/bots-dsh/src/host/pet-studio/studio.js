@@ -10,7 +10,7 @@ import {
   BOARD_BYTES, DRAWING_BYTES, DRAWING_UNAVAILABLE, REFERENCE_BYTES, cleanReference, decodeDrawing,
   encodePng, fromBase64, readReference, referenceBoard, referenceThumbnail, refuse,
 } from './references.js'
-import { createStudioSources, DRAW_CHECK_PROVIDERS } from './sources.js'
+import { CLAUDE, claudeDrawer, createStudioSources, DRAW_CHECK_PROVIDERS } from './sources.js'
 import { ACP_READERS, READ_CHECK_MS, cleanBrief, connected, createStudioReader, orderReaders } from './reader.js'
 
 const DRAFT_ID = /^d-[a-z0-9]{16}$/
@@ -120,6 +120,10 @@ const draftFile = dir => join(dir, 'draft.json')
 const writeDraft = (dir, draft) => writeDraftFile(dir, draftFile(dir), json(draft))
 const refFile = (dir, id) => join(dir, 'refs', id + '.png')
 const conceptFile = (dir, id) => join(dir, 'concepts', id)
+const svgFile = (dir, id) => conceptFile(dir, id) + '.svg'
+const optionalFile = path => readFile(path).catch(error => {
+  if (error.code !== 'ENOENT') throw error
+})
 const previewFile = (dir, id) => conceptFile(dir, id) + '.preview.png'
 const composeFiles = dir => ({
   atlas: join(dir, 'compose', 'spritesheet.webp'), strip: join(dir, 'compose', 'sleep.webp'),
@@ -222,7 +226,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         for (const child of ['refs', 'concepts', 'compose']) await mkdir(join(dir, child), { mode: 0o700 })
         const draft = { owner, generation, created: now(), refs: [], concepts: [], jobs: [] }
         if (prior) {
-          const { pet, base, sheet, meta } = prior
+          const { pet, base, sheet, meta, svgSource } = prior
           decodeDrawing(base)
           decodeDrawing(sheet)
           const chosen = 'c-' + randomUUID()
@@ -234,6 +238,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
             concepts: [{ id: chosen, key: baseKey, mediaType: 'image/png', description: prompt, style }],
             jobs: [{ id: jobId, step: 'sheet', phase: 'done', results: [] }] })
           await writeDraftFile(dir, conceptFile(dir, chosen), base)
+          if (svgSource) await writeDraftFile(dir, svgFile(dir, chosen), svgSource)
           await writeDraftFile(dir, join(dir, 'sheet.png'), sheet)
         }
         assertTeam(generation, root)
@@ -292,9 +297,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     const { id, key, mediaType, previewError } = concept
     if (!key) return { id, image: dataUrl(mediaType, await readFile(conceptFile(dir, id))) }
     if (previewError) return { id, previewError }
-    const preview = await readFile(previewFile(dir, id)).catch(error => {
-      if (error.code !== 'ENOENT') throw error
-    })
+    const preview = await optionalFile(previewFile(dir, id))
     if (preview) return { id, image: dataUrl('image/png', preview) }
     return derive ? derive() : { id, previewError: BAD_BACKGROUND }
   }
@@ -482,8 +485,9 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       const refs = await Promise.all(job.refs.map(async id => readReference(await readFile(refFile(dir, id)))))
       if (job.step !== 'concepts' && !from) throw refuse('Choose a concept first.')
       const chosen = from && decodeDrawing(await readFile(conceptFile(dir, from.id)))
+      const svgSource = from && job.source === CLAUDE && await optionalFile(svgFile(dir, from.id))
       check()
-      return { board: referenceBoard(refs), chosen, from }
+      return { board: referenceBoard(refs), chosen, from, svgSource: svgSource?.toString('utf8') }
     })
   }
 
@@ -528,6 +532,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         check()
         try {
           await writeDraftFile(dir, path, drawing.data)
+          if (drawing.svgSource) await writeDraftFile(dir, svgFile(dir, id), Buffer.from(drawing.svgSource))
           if (preview) await writeDraftFile(dir, previewFile(dir, id), preview)
           signal.throwIfAborted()
           check()
@@ -537,7 +542,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
           await writeDraft(dir, draft)
           job.results.push(id)
         } catch (error) {
-          await Promise.all([path, previewFile(dir, id)].map(file => rm(file, { force: true })))
+          await Promise.all([path, previewFile(dir, id), svgFile(dir, id)].map(file => rm(file, { force: true })))
           throw error
         }
         return
@@ -552,9 +557,14 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       job.check()
     }
     return sources.run(job.bound, callCheck, async () => {
-      const { board, chosen, from } = await snapshotForJob(job)
+      const { board, chosen, from, svgSource } = await snapshotForJob(job)
       callCheck()
-      const input = job.step === 'concepts' ? board : chosen
+      let input = job.step === 'concepts' ? board : chosen
+      if (chosen && from?.key && job.source === CLAUDE && !svgSource) {
+        input = decodeDrawing(await matteInWorker(chosen.data, from.key, {
+          signal, maxSide: 4096, byteLimit: REFERENCE_BYTES,
+        }))
+      }
       const key = job.bound.nativeAlpha ? undefined : chooseChroma(job.description, input?.pixels, from?.key)
       const prompt = job.step === 'concepts'
         ? fitPrompt(text => conceptPrompt(text, job.style, key, !!board, job.brief), job.prompt)
@@ -562,15 +572,16 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       for (let i = 0; i < job.count; i++) {
         callCheck()
         const result = await sources.draw(job.bound, {
-          prompt, size: '1024x1024', input, signal, check: callCheck,
+          prompt, size: '1024x1024', input, signal, check: callCheck, svgSource, step: job.step, style: job.style,
           onPartial: job.bound.nativeAlpha ? base64 => acceptPartial(job, signal, base64) : undefined,
         })
         callCheck()
         const drawing = decodeDrawing(fromBase64(result.base64, DRAWING_BYTES, DRAWING_UNAVAILABLE))
         if (result.mimeType !== undefined && result.mimeType !== drawing.mediaType) throw refuse(DRAWING_UNAVAILABLE)
-        await saveDrawing(job, drawing, key, signal)
+        const svg = job.source === CLAUDE ? result.svgSource : undefined
+        await saveDrawing(job, { ...drawing, svgSource: svg }, key, signal)
       }
-    })
+    }, signal)
   }
 
   async function runDraw(job) {
@@ -770,8 +781,9 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       const validated = draft.composed
       if (!validated || validated.report.some(line => !line.ok)) throw refuse('Assemble and check the pet before saving it.')
       const files = composeFiles(dir)
-      const [sheet, sleep, base, poses] = await Promise.all([
+      const [sheet, sleep, base, poses, svgSource] = await Promise.all([
         readFile(files.atlas), readFile(files.strip), readFile(conceptFile(dir, draft.chosen)), readFile(join(dir, 'sheet.png')),
+        optionalFile(svgFile(dir, draft.chosen)),
       ])
       if (sha256(sheet) !== validated.sheetSha256 || sha256(sleep) !== validated.sleepSha256 || sha256(poses) !== draft.sheet?.sha256) {
         throw refuse('Assemble and check the pet before saving it.')
@@ -780,7 +792,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       const basePng = baseDrawing.mediaType === 'image/png' ? base : encodePng(baseDrawing.pixels)
       check()
       const pet = await pets.create(displayName, { description, sheet, sleep, replacing: draft.replacing, studio: {
-        draft: draftId, base: basePng, sheet: poses, check,
+        draft: draftId, base: basePng, sheet: poses, svgSource, check,
         meta: { owner: draft.owner, generation: draft.generation, style: draft.style, replacing: !!draft.replacing,
           baseKey: draft.concepts.find(value => value.id === draft.chosen)?.key,
           sheetKey: draft.sheet.key, exportToCodex: exportToCodex === true },
@@ -839,6 +851,10 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       const readCheck = check === 'read' && typeof provider === 'string'
       if (!drawCheck && !readCheck) throw refuse(SOURCES_UNAVAILABLE)
       const models = held.length ? held : await within(CATALOG_CHECK_MS, warmCatalog)
+      if (provider === CLAUDE) {
+        const readers = await reader.list(models, [], service, { provider, timeoutMs: READ_CHECK_MS, keepPending: true })
+        return { sources: [claudeDrawer(readers, service)], readers }
+      }
       if (drawCheck) return sources.check(provider, models, service)
       if (!ACP_READERS.has(provider) && !models.some(model => model.provider === provider && connected(model))) {
         throw refuse(SOURCES_UNAVAILABLE)
@@ -868,9 +884,12 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         }
       }
     }
+    const checkedReaders = orderReaders(models.map(model => byId.get(model.ref)).filter(Boolean))
+    const checkedSources = drawers.status === 'fulfilled' ? drawers.value.sources : rows
     return {
-      sources: drawers.status === 'fulfilled' ? drawers.value.sources : rows,
-      readers: orderReaders(models.map(model => byId.get(model.ref)).filter(Boolean)),
+      sources: checkedSources.map(row => row.id === CLAUDE
+        ? claudeDrawer(checkedReaders.filter(reader => reader.provider === CLAUDE), service) : row),
+      readers: checkedReaders,
     }
   }
 

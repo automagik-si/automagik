@@ -20462,6 +20462,20 @@ function useStudioLists() {
     } : row2)
   }));
   const checkProvider = (check, provider) => {
+    if (provider === "acp-claude") {
+      const isDrawer = (row2) => row2.id === provider;
+      const isReader = (row2) => row2.provider === provider;
+      setProviderState("sources", isDrawer, true);
+      setProviderState("readers", isReader, true);
+      void request("draw/" + provider, { check: "draw", provider }, (view) => {
+        setProvider("sources", isDrawer, view.sources);
+        if (view.readers) setProvider("readers", isReader, view.readers);
+      }, () => {
+        setProviderState("sources", isDrawer, false);
+        setProviderState("readers", isReader, false);
+      });
+      return;
+    }
     const list = check === "draw" ? "sources" : "readers";
     const belongs = (row2) => provider === (check === "draw" ? row2.id : row2.provider);
     setProviderState(list, belongs, true);
@@ -20477,7 +20491,10 @@ function useStudioLists() {
       if (!seenDrawers.current.has(row2.id) && row2.pending) checkProvider("draw", row2.id);
       seenDrawers.current.add(row2.id);
     }
-    for (const provider of new Set(readers.filter((row2) => row2.pending).map((row2) => row2.provider))) checkProvider("read", provider);
+    for (const provider of new Set(readers.filter((row2) => row2.pending).map((row2) => row2.provider))) {
+      if (provider === "acp-claude" && seenDrawers.current.has(provider)) continue;
+      checkProvider("read", provider);
+    }
   };
   const loadCatalog = () => {
     setLists((current) => ({ ...current, error: "", loading: true }));
@@ -20487,7 +20504,7 @@ function useStudioLists() {
         return {
           ...current,
           sources: [...current.sources, ...sources.filter((row2) => !known2.has(row2.id))],
-          readers,
+          readers: readers.map((row2) => current.readers.find((old) => old.id === row2.id && old.provider === "acp-claude" && !old.pending) ?? row2),
           error: "",
           loading: false
         };

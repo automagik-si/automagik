@@ -347,6 +347,7 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
       await privateFile(join(stage, 'spritesheet.webp'), sheet)
       await privateFile(join(stage, 'sleep.webp'), sleep)
       await privateFile(join(artDir, 'base.png'), studio.base)
+      if (studio.svgSource) await privateFile(join(artDir, 'base.svg'), studio.svgSource)
       await privateFile(join(artDir, 'sheet.png'), studio.sheet)
       await privateFile(join(artDir, 'meta.json'), pretty({ ...studio.meta, made }))
       return await publish(stage)
@@ -444,11 +445,12 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
     return mutate(async teamDir => {
       const pet = await requireMade(teamDir, id, await recovered(teamDir))
       const studio = join(pet.dir, 'studio')
-      const [base, sheet, meta] = await Promise.all([
+      const [base, sheet, meta, svgSource] = await Promise.all([
         readFile(join(studio, 'base.png')), readFile(join(studio, 'sheet.png')),
         readFile(join(studio, 'meta.json'), 'utf8').then(JSON.parse),
+        readFile(join(studio, 'base.svg')).catch(error => { if (error.code !== 'ENOENT') throw error }),
       ])
-      return { pet: view(pet), base, sheet, meta }
+      return { pet: view(pet), base, sheet, meta, svgSource }
     })
   }
 

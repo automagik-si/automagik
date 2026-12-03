@@ -371,8 +371,8 @@ test('an untimed aside arms no 120 s deadline and still ends on its signal', asy
 
 test('an image review accepts a bounded larger reply in sweepable scratch', async t => {
   const text = 'v'.repeat(80 * 1024)
-  const world = asideWorld(t, { provider: 'acp-claude', reply: { text } })
-  await world.ready()
+  const world = asideWorld(t, { provider: 'acp-claude', start: 'claude-sonnet-5-5', reply: { text } })
+  await world.service.accountConfirm(world.provider)
   await assert.rejects(review(world, { image: true, maxBytes: 5 }), { code: 'acp/aside-cut-off' })
   const reply = await review(world, { image: true, maxBytes: 96 * 1024 })
   assert.equal(reply.text.length, text.length)

@@ -138,6 +138,20 @@ function useStudioLists() {
   }))
 
   const checkProvider = (check, provider) => {
+    if (provider === 'acp-claude') {
+      const isDrawer = row => row.id === provider
+      const isReader = row => row.provider === provider
+      setProviderState('sources', isDrawer, true)
+      setProviderState('readers', isReader, true)
+      void request('draw/' + provider, { check: 'draw', provider }, view => {
+        setProvider('sources', isDrawer, view.sources)
+        if (view.readers) setProvider('readers', isReader, view.readers)
+      }, () => {
+        setProviderState('sources', isDrawer, false)
+        setProviderState('readers', isReader, false)
+      })
+      return
+    }
     const list = check === 'draw' ? 'sources' : 'readers'
     const belongs = row => provider === (check === 'draw' ? row.id : row.provider)
     setProviderState(list, belongs, true)
@@ -150,7 +164,10 @@ function useStudioLists() {
       if (!seenDrawers.current.has(row.id) && row.pending) checkProvider('draw', row.id)
       seenDrawers.current.add(row.id)
     }
-    for (const provider of new Set(readers.filter(row => row.pending).map(row => row.provider))) checkProvider('read', provider)
+    for (const provider of new Set(readers.filter(row => row.pending).map(row => row.provider))) {
+      if (provider === 'acp-claude' && seenDrawers.current.has(provider)) continue
+      checkProvider('read', provider)
+    }
   }
 
   const loadCatalog = () => {
@@ -159,7 +176,8 @@ function useStudioLists() {
       setLists(current => {
         const known = new Set(current.sources.map(row => row.id))
         return { ...current, sources: [...current.sources, ...sources.filter(row => !known.has(row.id))],
-          readers, error: '', loading: false }
+          readers: readers.map(row => current.readers.find(old => old.id === row.id &&
+            old.provider === 'acp-claude' && !old.pending) ?? row), error: '', loading: false }
       })
       checks(sources, readers)
     }, error => setLists(current => ({ ...current, loading: false, error: error.message, errorPart: 'catalog' })))
