@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PNG } from 'pngjs'
+import { BODY, FLOOR, POSES, ROWS } from '../src/client/pet-poses.js'
 
 async function optionalModule(path) {
   const url = new URL(path, import.meta.url)
@@ -23,6 +24,15 @@ const rgba = (w, h) => ({ width: w, height: h, data: Buffer.alloc(w * h * 4) })
 function rectangle(image, x, y, w, h, color = ink) {
   for (let row = y; row < y + h; row++) {
     for (let col = x; col < x + w; col++) image.data.set(color, (row * image.width + col) * 4)
+  }
+}
+
+function ellipse(image, cx, cy, rx, ry) {
+  for (let y = cy - ry; y < cy + ry; y++) {
+    const halfWidth = rx * Math.sqrt(1 - ((y + 0.5 - cy) / ry) ** 2)
+    const left = Math.ceil(cx - halfWidth - 0.5)
+    const right = Math.ceil(cx + halfWidth - 0.5)
+    rectangle(image, left, y, right - left, 1)
   }
 }
 
@@ -215,6 +225,40 @@ function webpHeader(w, h) {
 }
 
 const manifest = { id: 'test-pal', displayName: 'Test Pal', description: '', spriteVersionNumber: 2, spritesheetPath: 'spritesheet.webp' }
+
+test('rounded feet in the failed row keep the atlas near its registered body height', async () => {
+  const poses = rgba(400, 400)
+  const base = rgba(200, 200)
+  const draw = (image, x, y) => {
+    ellipse(image, x + 100, y + 93, 42, 60)
+    ellipse(image, x + 82, y + 146, 13, 21)
+    ellipse(image, x + 118, y + 146, 13, 21)
+  }
+  draw(base, 0, 0)
+  for (const [x, y] of [[0, 0], [200, 0], [0, 200], [200, 200]]) draw(poses, x, y)
+
+  const frames = compose.composeFrames(base, poses)
+  const idle = bounds(cell(frames.sheet, ROWS.idle.row, 0))
+  const idleHeight = idle.bottom - idle.top + 1
+  const minimumHeight = Math.ceil(0.85 * BODY)
+  assert.ok(idleHeight >= minimumHeight, `idle height ${idleHeight}px, expected at least ${minimumHeight}px`)
+  assert.equal(idle.bottom + 1, FLOOR)
+  const jump = bounds(cell(frames.sheet, ROWS.jumping.row, 2))
+  assert.equal(jump.bottom + 1, FLOOR + POSES.jumping(2).dy)
+  const failed = bounds(cell(frames.sheet, ROWS.failed.row, 6))
+  assert.ok(failed.bottom > idle.bottom && failed.bottom < height - 1)
+  assert.ok(failed.bottom - failed.top + 1 >= minimumHeight * POSES.failed(6).sy)
+
+  const encoded = await studio.composeInWorker({ base: PNG.sync.write(base), sheet: PNG.sync.write(poses) })
+  const checks = compose.validateComposition(frames, {
+    sheetBytes: Buffer.from(encoded.sheet), sleepBytes: Buffer.from(encoded.sleep),
+    decodedSheet: frames.sheet, decodedSleep: frames.sleep, manifest, petId: manifest.id,
+  })
+  assert.deepEqual(checks.map(({ id, ok }) => [id, ok]),
+    Object.keys(broken).map(id => [id, true]))
+  assert.deepEqual(encoded.report, checks.filter(({ id }) => id !== 'V8'))
+})
+
 const broken = {
   V1: frames => { frames.sheet.width-- },
   V2: frames => { cellOffset(frames.sheet, 0, 6, 3, 255) },

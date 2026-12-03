@@ -10,6 +10,9 @@ const CENTER = CELL_WIDTH / 2
 const MIN_ALPHA = 8
 const BODY_ALPHA = 16
 const BORDER = 4
+const FILTER_SUPPORT = 2
+const CELL_MARGIN = 1 + FILTER_SUPPORT
+const MIN_FIT = 0.85
 const POSES_TOUCH = 'The poses touch each other. Draw the poses again.'
 const POSES_MISSING = 'Draw the poses again with one full body in each quarter.'
 const POSES_SCALE = 'The poses came out at different sizes.'
@@ -380,26 +383,74 @@ function matrix(pose, motion, factor) {
     FLOOR + motion.dy - b * pose.anchorX - d * pose.anchorY]
 }
 
-function extent(pose, [a, b, c, d, e, f]) {
+function cropExtent(pose, [a, b, c, d, e, f]) {
   const corners = [[0, 0], [pose.width, 0], [0, pose.height], [pose.width, pose.height]]
   const xs = corners.map(([x, y]) => a * x + c * y + e)
   const ys = corners.map(([x, y]) => b * x + d * y + f)
   return { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) }
 }
 
-function fit(poses) {
-  let factor = 1
-  for (const { part, motion } of [...SHEET_FRAMES, ...SLEEP_FRAMES]) {
-    const pose = poses[part]
-    const { left, top, right, bottom } = extent(pose, matrix(pose, motion, 1))
-    const x = CENTER + motion.dx, y = FLOOR + motion.dy
-    const margin = 3
-    if (left < margin) factor = Math.min(factor, (x - margin) / (x - left))
-    if (right > CELL_WIDTH - margin) factor = Math.min(factor, (CELL_WIDTH - margin - x) / (right - x))
-    if (top < margin) factor = Math.min(factor, (y - margin) / (y - top))
-    if (bottom > CELL_HEIGHT - margin) factor = Math.min(factor, (CELL_HEIGHT - margin - y) / (bottom - y))
+function alphaRows({ width, height, data }) {
+  const rows = []
+  for (let y = 0; y < height; y++) {
+    const start = y * width * 4 + 3
+    let left = 0, right = width - 1
+    while (left < width && !data[start + left * 4]) left++
+    if (left === width) continue
+    while (!data[start + right * 4]) right--
+    rows.push([left + 0.5, right + 0.5, y + 0.5])
   }
-  return factor
+  return rows
+}
+
+function drawnExtent(rows, [a, b, c, d, e, f]) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+  // Along a source row, the two outermost alpha samples give both affine extrema.
+  for (const [x0, x1, y] of rows) {
+    const xOffset = c * y + e, yOffset = d * y + f
+    left = Math.min(left, a * x0 + xOffset, a * x1 + xOffset)
+    right = Math.max(right, a * x0 + xOffset, a * x1 + xOffset)
+    top = Math.min(top, b * x0 + yOffset, b * x1 + yOffset)
+    bottom = Math.max(bottom, b * x0 + yOffset, b * x1 + yOffset)
+  }
+  // Project each half-pixel footprint. Under strong magnification, also include any
+  // bilinear reach beyond the 2 px of output space already reserved for filtering.
+  const reachX = Math.abs(a) + Math.abs(c), reachY = Math.abs(b) + Math.abs(d)
+  const padX = Math.max(reachX / 2, reachX - FILTER_SUPPORT)
+  const padY = Math.max(reachY / 2, reachY - FILTER_SUPPORT)
+  return { left: left - padX, right: right + padX, top: top - padY, bottom: bottom + padY }
+}
+
+function fit(poses) {
+  const rows = Object.fromEntries(Object.entries(poses).map(([part, pose]) => [part, alphaRows(pose)]))
+  const rightLimit = CELL_WIDTH - CELL_MARGIN, bottomLimit = CELL_HEIGHT - CELL_MARGIN
+  const failedBottoms = new Map()
+  let factor = 1
+  for (const frame of [...SHEET_FRAMES, ...SLEEP_FRAMES]) {
+    const { part, motion } = frame
+    const { left, top, right, bottom } = drawnExtent(rows[part], matrix(poses[part], motion, 1))
+    const x = CENTER + motion.dx, y = FLOOR + motion.dy
+    if (left < CELL_MARGIN) factor = Math.min(factor, (x - CELL_MARGIN) / (x - left))
+    if (right > rightLimit) factor = Math.min(factor, (rightLimit - x) / (right - x))
+    if (top < CELL_MARGIN) factor = Math.min(factor, (y - CELL_MARGIN) / (y - top))
+    // The failed pose can give up some of its downward travel to keep its tilt and the shared scale.
+    const lowestOffset = bottom - y
+    const minY = part === 'failed' ? FLOOR : y
+    if (minY + lowestOffset > bottomLimit) factor = Math.min(factor, (bottomLimit - minY) / lowestOffset)
+    if (part === 'failed') {
+      // Moving the foot anchor up must still leave room for the entire silhouette above it.
+      factor = Math.min(factor, (bottomLimit - CELL_MARGIN) / (bottom - top))
+      failedBottoms.set(frame, lowestOffset)
+    }
+  }
+  if (factor < MIN_FIT) throw refuse('The poses are too large to fit together. Draw the poses again.')
+  const sheetFrames = SHEET_FRAMES.map(frame => {
+    const lowestOffset = failedBottoms.get(frame)
+    if (lowestOffset === undefined) return frame
+    const dy = Math.min(frame.motion.dy, bottomLimit - FLOOR - factor * lowestOffset)
+    return { ...frame, motion: { ...frame.motion, dy } }
+  })
+  return { factor, sheetFrames }
 }
 
 export function registerPoses(base, [waving, jumping, failed, asleep]) {
@@ -421,7 +472,7 @@ export function resample(source, width, height, transform) {
   const [ix, iy, jx, jy] = inverse
   const { width: sw, height: sh, data } = source
   const output = makeImage(width, height)
-  const { left, right, top, bottom } = extent(source, transform)
+  const { left, right, top, bottom } = cropExtent(source, transform)
   const x0 = Math.max(0, Math.floor(left)), x1 = Math.min(width, Math.ceil(right))
   const y0 = Math.max(0, Math.floor(top)), y1 = Math.min(height, Math.ceil(bottom))
   for (let y = y0; y < y1; y++) {
@@ -470,12 +521,18 @@ function polygonContains(polygon, x, y) {
   return inside
 }
 
-function drawZ(image, { x, y, size, fill }) {
+function drawZ(image, glyph, pose, motion, factor) {
+  const { size, fill } = glyph
+  const heightRatio = pose.bodyHeight * pose.scale * factor * motion.sy / BODY
+  const anchorY = FLOOR + motion.dy
+  const glyphHeight = size * 0.71
+  const x = clamp(Math.round(CENTER + (glyph.x - CENTER) * heightRatio), 1, image.width - size - 1)
+  const y = clamp(anchorY + (glyph.y - anchorY) * heightRatio, Math.ceil(glyphHeight) + 1, image.height - 1)
   const [r, g, b, opacity] = fill.match(/[\d.]+/g).map(Number)
   const polygon = [[0, 0], [0.65, 0], [0.65, 0.14], [0.20, 0.55], [0.65, 0.55],
     [0.65, 0.71], [0, 0.71], [0, 0.57], [0.45, 0.16], [0, 0.16]]
   const mask = new Uint8Array(image.width * image.height)
-  for (let py = Math.floor(y - size); py < y; py++) {
+  for (let py = Math.floor(y - glyphHeight); py < y; py++) {
     for (let px = x; px < x + size; px++) {
       let covered = 0
       for (let sy = 0; sy < 4; sy++) {
@@ -514,7 +571,7 @@ function placeFrames(target, frames, poses, factor) {
   return frames.map(({ row, col, part, motion, glyph }) => {
     const pose = poses[part]
     const image = render(pose, motion, factor)
-    const mask = glyph ? drawZ(image, glyph) : undefined
+    const mask = glyph ? drawZ(image, glyph, pose, motion, factor) : undefined
     pasteCell(target, image, row, col)
     return { row, col, image, mask, mode: pose.mode, key: pose.key }
   })
@@ -533,11 +590,11 @@ function silhouetteIoU(a, b) {
 export function composeFrames(base, sheet, { baseKey, sheetKey, onPhase = () => {} } = {}) {
   onPhase('cutting-out')
   const poses = registerPoses(extractPose(matteImage(base, baseKey)), splitSheet(matteImage(sheet, sheetKey)))
-  const factor = fit(poses)
+  const { factor, sheetFrames: fittedSheetFrames } = fit(poses)
   onPhase('animating')
   const atlas = makeImage(...SHEET_SIZE), sleep = makeImage(...SLEEP_SIZE)
   const blink = silhouetteIoU(render(poses.base, rest, factor), render(poses.asleep, rest, factor))
-  const sheetFrames = placeFrames(atlas, SHEET_FRAMES, poses, factor)
+  const sheetFrames = placeFrames(atlas, fittedSheetFrames, poses, factor)
   const sleepFrames = placeFrames(sleep, SLEEP_FRAMES, poses, factor)
   const sleepBodyPixels = sleepFrames.map(frame => inspectCell(sleep, frame.row, frame.col, frame).body)
   return { sheet: atlas, sleep, sheetFrames, sleepFrames, sleepBodyPixels, blink }
