@@ -28,11 +28,13 @@ export async function runCli(args, { timeout, env = [] } = {}) {
     r = await exec("env", [`HERDR_APP_HOME=${dir}`, ...env, "sh", runnerPath(dir), cliPath(dir), ...args, "--json"], ...(timeout ? [{ timeout }] : []));
   } catch (e) {
     console.error(e?.stack ?? e);
-    return { code: 127, out: null, err: String(e?.message ?? e), thrown: true };
+    const err = String(e?.message ?? e);
+    return { code: 127, out: null, err, thrown: true, interrupted: /took longer than .+ and was stopped\b/.test(err) };
   }
   let out = null;
   try { out = JSON.parse(r.stdout); } catch { out = null; }
-  return { code: r.code, out, err: String(r.stderr ?? "").replace(/^(?:am|automagik-herdr): /gm, "").trim() };
+  const interrupted = out === null && (r.code === 137 || r.code === 143); // SIGKILL or SIGTERM
+  return { code: r.code, out, err: String(r.stderr ?? "").replace(/^(?:am|automagik-herdr): /gm, "").trim(), interrupted };
 }
 
 // ---- Start and Restart on a linked machine (#444): Herdr's exec limit ----
@@ -103,15 +105,16 @@ export async function machineCli(args, what) {
   const check = what === "restart"
     ? `its old pane and a new one may both run it: check ${machine}'s panes (hc ls) and end the one am whois --bot ${bot}${project}${onMachine} doesn't name with hc kill`
     : `a pane may run it with no attach row: check with am whois --bot ${bot}${project}${onMachine} and ${machine}'s panes (hc ls), and end a pane of it the attach ledger doesn't name with hc kill`;
-  return { code: 1, out: null, asIs: true,
+  return { code: 1, out: null, asIs: true, interrupted: true,
     err: `Herdr ended am ${what} on ${machine} (${r.err}), and it may have stopped part-way: ${check}. `
       + `Then ${what} it from a terminal if it isn't running: ${command}` };
 }
 
 const refusedBy = (r, what) => {
-  if (what !== "start") return { refused: actionError(r.out?.error || r.err || `am ${what} failed (exit ${r.code}).`, "Attach") };
+  const detail = typeof r.out?.refused === "string" ? { refusalCode: r.out.refused } : {};
+  if (what !== "start") return { ...detail, refused: actionError(r.out?.error || r.err || `am ${what} failed (exit ${r.code}).`, "Attach") };
   console.error(`am ${what}: ${r.err || `exit ${r.code}`}`);
-  return { refused: actionError(r.out?.error ?? r.err, "Start") };
+  return { ...detail, refused: actionError(r.out?.error ?? r.err, "Start"), ...(r.interrupted ? { interrupted: true } : {}) };
 };
 const warn = (bodies) => { for (const body of bodies ?? []) notify({ title: "Bots", body, level: "warning", timeout: 15000 }); };
 

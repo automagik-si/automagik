@@ -940,11 +940,8 @@ export default class Spaces extends View {
           if (a) run(a.command, a.args);
         }
         : r.foldable ? (cx) => this.toggle(r.id, r.open, cx) : null;
-    // live: its own pane, or the terminal it holds before an agent shows (Focus goes where the
-    // row's click goes; Detach); worker: what the row's own click opens (Focus, as openWorker);
-    // terminal: the pane focused at the click (Attach). The Run section follows the ledger, not
-    // a label (#1875): a label-only live pane is Focus (the card's click) plus Start, never
-    // Detach or a fresh restart. With no ledger answer, the labels own it, as before.
+    // Open pane follows the row's click, including a label-only pane (#1875).
+    // Unlink follows the ledger when available. A label-only live pane also hides Start.
     const auth = this.ledger == null ? live : liveOf(this.bound, project, b.id);
     const authHeld = this.ledger == null ? held
       : this.heldTerminal(b.id, project, { labels: false });
@@ -955,12 +952,16 @@ export default class Spaces extends View {
     const deleteBinding = this.ledger?.find((row) => row.state === "live" && row.bot === b.id
       && row.project === project.key && row.address === attached && row.created_ms === attachedCreated);
     const deletePin = deleteBinding ? `${deleteBinding.core}/${deleteBinding.terminal}/${deleteBinding.created_ms}` : null;
-    const onMenu = () => openBotForm({ form: "menu", bot: b.id, name: b.name, planned: planned, project: project.key,
-      machine: project.machine, stale: Boolean(tree.stale), hermes: b.hermes ?? null, agent: b.agent ?? null, model: b.model ?? null,
-      agyMode: b.agyMode ?? null,
-      terminal: focused()?.terminal ?? null, live: attached, liveCreated: attachedCreated, deletePin,
-      focus, focusCreated, worker: rowWorker(r),
-      helpers: (n.helpers ?? []).map((h) => ({ terminal: h.terminal, name: h.name ?? null })) }, "popup");
+    const onMenu = () => {
+      const terminal = focused()?.terminal ?? null;
+      openBotForm({ form: "menu", bot: b.id, name: b.name, planned: planned, project: project.key,
+        machine: project.machine, stale: Boolean(tree.stale), hermes: b.hermes ?? null, agent: b.agent ?? null, model: b.model ?? null,
+        agyMode: b.agyMode ?? null,
+        terminal, focusedPaneBound: this.ledger?.some((row) => row.state === "live" && row.address === terminal),
+        live: attached, liveCreated: attachedCreated, deletePin,
+        focus, focusCreated, worker: rowWorker(r),
+        helpers: (n.helpers ?? []).map((h) => ({ terminal: h.terminal, name: h.name ?? null })) }, "popup");
+    };
     const size = main ? 30 : 26;
     let row = h_flex().flex_1().min_w(0).gap(8).items_center()
       .when(!planned, (el) => el.child(this.arrow(r, t)))

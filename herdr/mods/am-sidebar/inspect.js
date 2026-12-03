@@ -1,4 +1,4 @@
-// A bot's right-click menu (create.js menuBody) and its "What happened" view, as plain data:
+// A bot's right-click menu (create.js menuBody) and its History view, as plain data:
 // which items the menu shows, and what the two ledgers say a bot did (`automagik-herdr
 // history`). Pure: no `herdr`, no `node:` import, so the CLI, the form and the tests share
 // it. It reads the ledgers' rows as they are and changes neither row shape. Apache-2.0.
@@ -62,36 +62,100 @@ export function botHistory({ attachRows = [], ledgerRows = [], botId, limit = HI
 
 const when = (at) => (typeof at === "string" && at.length >= 16 ? `${at.slice(0, 10)} ${at.slice(11, 16)}` : "?");
 const joined = (...parts) => parts.filter(Boolean).join(" · ");
+const movedByRestart = (r) => r?.event === "detach" && r.by === "start" && r.reason === "moved";
+const START_PAIR_MS = 1000;
+const timeBetween = (a, b) => Math.abs(Date.parse(a.at) - Date.parse(b.at));
+
+function restartBindings(attach) {
+  const bindings = new Set();
+  for (const [i, move] of attach.entries()) {
+    if (!movedByRestart(move)) continue;
+    // A restart writes the detach and new binding together. Adoption writes them in reverse.
+    const adjacent = [attach[i + 1], attach[i - 1]].filter((row) => row?.event === "attach" && row.by === "start"
+      && row.bot === move.bot && row.core === move.core && row.project === move.project && !bindings.has(row)
+      && (row.terminal !== move.terminal || row.created_ms !== move.created_ms) && timeBetween(row, move) <= START_PAIR_MS);
+    adjacent.sort((a, b) => timeBetween(a, move) - timeBetween(b, move));
+    if (adjacent.length) bindings.add(adjacent[0]);
+  }
+  return bindings;
+}
+
+function matchingSeat(binding, starts, paired, restarted) {
+  let match = null, closest = Infinity;
+  for (const seat of starts) {
+    if (paired.has(seat) || seat.botId !== binding.bot || seat.terminal !== binding.terminal) continue;
+    if (seat.core && binding.core && seat.core !== binding.core) continue;
+    if (seat.created_ms != null && seat.created_ms !== binding.created_ms) continue;
+    const distance = timeBetween(binding, seat);
+    // Some restarts wait for helpers after writing the binding. The pane generation
+    // still identifies the seat when its row comes later.
+    const sameGeneration = restarted && seat.core === binding.core && seat.created_ms != null;
+    if (distance < closest && (distance <= START_PAIR_MS || sameGeneration)) {
+      match = seat;
+      closest = distance;
+    }
+  }
+  return match;
+}
+
+function menuAttachLabel(row) {
+  if (movedByRestart(row)) return "Restarted";
+  if (row.event === "end") return "Stopped";
+  if (row.event === "detach") return "Pane unlinked";
+  return row.by === "start" ? "Started" : "Pane linked";
+}
 
 /**
  * The history as lines to show, newest first: { timeline: [{ at, text }], workers: [text],
  * transcript }. Attach, detach, end and start rows share the timeline.
  */
-export function historyLines(h) {
+export function historyLines(h, { forMenu = false } = {}) {
+  const attach = h?.attach ?? [];
+  const starts = h?.starts ?? [];
+  const paired = new Set();
+  const restartedSeats = new Set();
+  const moves = forMenu ? restartBindings(attach) : new Set();
+  const displayed = forMenu ? attach.filter((r) => {
+    if (r.event !== "attach" || r.by !== "start") return true;
+    const restarted = moves.has(r);
+    const seat = matchingSeat(r, starts, paired, restarted);
+    if (seat) {
+      paired.add(seat);
+      if (restarted) restartedSeats.add(seat);
+    }
+    return !restarted && !seat;
+  }) : attach;
   const events = [
-    ...(h?.attach ?? []).map((r) => ({ at: stamp(r.at), text: joined(`${r.event === "attach" ? "attached to" : r.event === "detach" ? "detached from" : "ended in"} ${r.terminal}`,
+    ...displayed.map((r) => ({ at: stamp(r.at), text: forMenu ? menuAttachLabel(r) : joined(`${r.event === "attach" ? "attached to" : r.event === "detach" ? "detached from" : "ended in"} ${r.terminal}`,
       r.by && `by ${r.by}`, r.reason) })),
-    ...(h?.starts ?? []).map((r) => ({ at: stamp(r.at), text: joined(`started in ${r.terminal}`, r.agent, r.model) })),
-    ...(h?.sessions ?? []).map((r) => ({ at: stamp(r.at), text: `session ${String(r.session ?? "?").slice(0, 8)} in ${r.terminal}` })),
+    ...starts.filter((r) => !restartedSeats.has(r))
+      .map((r) => ({ at: stamp(r.at), text: forMenu ? joined("Started", r.model) : joined(`started in ${r.terminal}`, r.agent, r.model) })),
+    ...(h?.sessions ?? []).map((r) => ({ at: stamp(r.at), text: forMenu ? "Session" : `session ${String(r.session ?? "?").slice(0, 8)} in ${r.terminal}` })),
   ].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
-  const workers = [...(h?.workers ?? [])].reverse().map((r) => joined(`${when(r.at)} ${r.branch || r.task || r.terminal}`,
-    r.role, r.template || r.agent, r.terminal));
+  const workers = [...(h?.workers ?? [])].reverse().map((r) => forMenu
+    ? `${when(r.at)} ${r.branch || r.task || "Worker started"}`
+    : joined(`${when(r.at)} ${r.branch || r.task || r.terminal}`, r.role, r.template || r.agent, r.terminal));
   return { timeline: events.map((e) => ({ at: e.at, text: `${when(e.at)} ${e.text}` })), workers, transcript: h?.transcript ?? null };
 }
 
 /**
- * The bot menu's items, in order, by section: "configure" and "prompt" for every bot; for a
- * bot that isn't planned, Run: "focus" (a pane to focus, label-derived included) and/or
- * "start" (no ledger-confirmed pane), "restart", "restart-fresh" (a ledger-confirmed pane),
- * "restart-on", "attach" (a focused pane that isn't its confirmed one) and "detach" (a
- * confirmed pane); then "inspect". `live`: the bot's own ledger-confirmed pane, `focus`: the
- * pane its Focus opens (defaults to `live`; a label-only live pane is Focus but not `live`),
- * `pane`: the pane focused at the right-click (a local terminal), both or null.
+ * Menu items in display order. A label-only pane counts as running. Fresh restart and
+ * unlink still require a confirmed binding. `pane` is the eligible focused agent pane.
  */
-export function menuItems({ planned = false, live = null, focus = live, pane = null } = {}) {
-  const run = planned ? [] : [
-    ...(focus ? ["focus"] : []), ...(live ? [] : ["start"]), "restart", ...(live ? ["restart-fresh"] : []), "restart-on",
-    ...(pane && pane !== live ? ["attach"] : []), ...(live ? ["detach"] : []),
+export function menuItems({ planned = false, live = null, focus = live, pane = null, offline = false, paired = false, queued = false } = {}) {
+  if (offline) return ["inspect"];
+  const running = Boolean(live || focus);
+  return [
+    ...(planned ? [] : [
+      ...(focus ? ["focus"] : []),
+      running ? "restart" : "start",
+      ...(live && !paired ? ["restart-fresh"] : []),
+      ...(!paired ? ["restart-on"] : []),
+      ...(!running && pane ? ["attach"] : []),
+      ...(running && queued ? ["cancel-restart"] : []),
+    ]),
+    "configure", "inspect",
+    ...(!planned && live ? ["detach"] : []),
+    "delete",
   ];
-  return ["configure", "prompt", ...run, "inspect"];
 }

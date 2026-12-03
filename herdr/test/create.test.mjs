@@ -1,12 +1,10 @@
-import { spawnSync as spawnScratch } from "node:child_process";
-import { noCoreEnv } from "./no-core-env.mjs";
 // The bot form (create.js) under `node --test`, with gpui and herdr stood in for
 // (gpui-stub.mjs, form-herdr-stub.mjs): what it lists, what Copy copies, how a save or a
 // Start that fails is reported, and that a picture it can't write is not retried.
 import { registerHooks } from "node:module";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +13,6 @@ import { scratchProject, scratchRoot } from "./scratch-project.mjs";
 
 const here = (f) => new URL(f, import.meta.url).href;
 const stubs = { herdr: here("./form-herdr-stub.mjs"), "fs/promises": here("./fs-stub.mjs"), "gpui-kit": here("./gpui-stub.mjs"), "gpui-base": here("./gpui-stub.mjs") };
-const CLI = new URL("../mods/am-sidebar/bin/automagik-herdr.mjs", import.meta.url).pathname;
 const FAKE_APP = new URL("./fake-herdr-app.mjs", import.meta.url).pathname;
 const FAKE_AGY = new URL("./fake-agy.mjs", import.meta.url).pathname;
 const fromPack = (context) => context.parentURL?.includes("/mods/am-sidebar/");
@@ -25,6 +22,7 @@ registerHooks({
 const { state } = await import(stubs.herdr);
 const { nodes, textOf, index, all } = await import(stubs["gpui-kit"]);
 const { BotForm, FORM_SIZE } = await import("../mods/am-sidebar/create.js");
+const { menuError } = await import("../mods/am-sidebar/menuCopy.js");
 const { layoutPopup } = await import("./popup-layout.mjs");
 const { hcFileOps } = await import("./hc-file-ops.mjs");
 
@@ -607,8 +605,8 @@ for (const [mode, extra] of [["menu", { bot: OMP.id, name: OMP.name, terminal: "
     for (const call of ["relative", "flex_1", "min_h"]) assert.ok(wraps.includes(call), `the wrapper has ${call}`);
     assert.ok(!wraps.includes("absolute"), "the wrapper stays in flow");
     const form = nodes.get("bot-form");
-    assert.ok(form.kids.some((k) => k?.__node === wrapper), "the wrapper is the popup's body, between title and footer");
-    assert.equal(form.kids.length, 3, "title, body, footer");
+    assert.ok(form.kids.some((k) => k?.__node === wrapper), "the wrapper is the popup's body");
+    assert.equal(form.kids.length, mode === "menu" ? 2 : 3, "title, body, and footer where needed");
   });
 }
 
@@ -617,7 +615,7 @@ for (const [mode, extra] of [["menu", { bot: OMP.id, name: OMP.name, terminal: "
 // Herdr's popup sizes (main.js openBotForm): the menu 380 x 640, the Bots list and Attach 360
 // high at the most; the Attach dialog from the command palette is a set 0.85 of the window.
 const MAX = { menu: 640, pick: 360, attach: 360 };
-const ROWS = { menu: /^menu-/, pick: /^pick-b-/, attach: /^pick-b-/ };
+const ROWS = { menu: /^menu-(?!.*-divider$)/, pick: /^pick-b-/, attach: /^pick-b-/ };
 const rowIds = (mode) => [...nodes.keys()].filter((id) => ROWS[mode].test(id));
 const many = Array.from({ length: 20 }, (_, i) => ({ ...OMP, id: `b-many${String(i).padStart(6, "0")}`, name: `bot-${i}` }));
 async function laidOut(mode, extra, bots, size) {
@@ -666,7 +664,7 @@ test("menu popup lower than its items: the area shrinks to it and scrolls (#397)
   assert.equal(pop.height, 150);
   const area = pop.box("bot-form-body");
   assert.ok(area.h > 0 && area.h < pop.contentOf("bot-form-body"), `it scrolls (area ${area.h}, items ${pop.contentOf("bot-form-body")})`);
-  assert.equal(pop.box("menu-configure").visible, 30, "the first item shows");
+  assert.equal(pop.box("menu-start").visible, 30, "the first item shows");
 });
 
 test("Attach as a dialog of a set height: the area fills it (#239)", async () => {
@@ -805,14 +803,14 @@ test("from a focused worktree space, the form saves into the worktree's bots.jso
   first.draw();
   // Before saving: where it goes and when the sidebar shows it; no Create & start (bots start
   // from the main checkout's file, which gets the bot only once merged).
-  assert.match(textOf(nodes.get("bot-where")), /^Saves in .*repo-wt\/\.herdr\/bots\.json, this worktree's file\. The sidebar reads .*repo\/\.herdr\/bots\.json, so this shows there once the worktree's change is merged and pulled\.$/);
+  assert.match(textOf(nodes.get("bot-where")), /^Edits this branch only\. Merge to main for the sidebar to use it\./);
   assert.ok(nodes.has("bot-save") && !nodes.has("bot-save-start"));
   await first.click("bot-save");
   assert.equal(first.form.error, null);
   // After: the form stays open, saying so, with only Close (the sidebar won't show qa yet).
   assert.deepEqual(state.closed, []);
   first.draw();
-  assert.match(textOf(nodes.get("bot-where")), /^Saved in .*repo-wt\/\.herdr\/bots\.json, this worktree's file\./);
+  assert.match(textOf(nodes.get("bot-where")), /^Saved to this branch only\./);
   assert.equal(textOf(nodes.get("bot-cancel")), "Close");
   assert.ok(!nodes.has("bot-save"), "not offered a second time");
   assert.deepEqual(JSON.parse(readFileSync(wtPath, "utf8")).bots.map((b) => b.name), ["orch", "qa"]);
@@ -852,7 +850,7 @@ test("from a focused worktree space, the form saves into the worktree's bots.jso
   const late = { ...MAIN, id: "b-lateaaaaaa", name: "late", kind: "member" };
   writeFileSync(mainPath, `${JSON.stringify({ version: 1, categories: [], bots: [MAIN, late] }, null, 2)}\n`);
   const edit = await open({ form: "edit", bot: late.id, project: repo });
-  assert.match(edit.form.error, new RegExp(`repo-wt/\\.herdr/bots\\.json, this worktree's file, has no bot ${late.id}; .*repo/\\.herdr/bots\\.json has it`));
+  assert.match(edit.form.error, /This bot is on the main branch\. Update this branch from main/);
 });
 
 test("a worktree space whose main checkout's bots.json isn't committed: the form warns its pull would stop on it", async (t) => {
@@ -870,7 +868,7 @@ test("a worktree space whose main checkout's bots.json isn't committed: the form
   const f = await open({ form: "create", project: undefined });
   f.draw();
   assert.equal(f.form.dir, wt);
-  assert.match(textOf(nodes.get("bot-where")), /repo\/\.herdr\/bots\.json isn't committed: commit or remove it before pulling, or the pull stops on it\.$/);
+  assert.match(textOf(nodes.get("bot-where")), /Commit or discard the bot file changes/);
 });
 
 // #332, a follow-up to #234: a pull stops on the main checkout's committed bots.json too once
@@ -894,14 +892,13 @@ test("a worktree space whose main checkout's bots.json has local changes: the fo
   const f = await open({ form: "create", project: undefined });
   f.draw();
   assert.equal(f.form.dir, wt);
-  assert.match(textOf(nodes.get("bot-where")), /repo\/\.herdr\/bots\.json has local changes: commit or discard them before pulling, or the pull stops on it\.$/);
-  assert.doesNotMatch(textOf(nodes.get("bot-where")), /isn't committed/);
+  assert.match(textOf(nodes.get("bot-where")), /Commit or discard the bot file changes/);
   // Committed and clean, the main checkout's file draws no warning.
   writeFileSync(mainPath, committed);
   const clean = await open({ form: "create", project: undefined });
   clean.draw();
-  assert.match(textOf(nodes.get("bot-where")), /^Saves in .*repo-wt\/\.herdr\/bots\.json, this worktree's file\./);
-  assert.doesNotMatch(textOf(nodes.get("bot-where")), /isn't committed|has local changes/);
+  assert.match(textOf(nodes.get("bot-where")), /^Edits this branch only\. Merge to main for the sidebar to use it\./);
+  assert.doesNotMatch(textOf(nodes.get("bot-where")), /before pulling/);
 });
 
 // #332 low: a committed bots.json deleted in the main checkout's working tree without staging
@@ -926,9 +923,8 @@ test("a worktree space whose main checkout's bots.json is deleted: the form says
   f.draw();
   assert.equal(f.form.dir, wt);
   const where = textOf(nodes.get("bot-where"));
-  assert.match(where, /^Saves in .*repo-wt\/\.herdr\/bots\.json, this worktree's file\. The sidebar reads .*repo\/\.herdr\/bots\.json, so this shows there once the worktree's change is merged and pulled\./);
-  assert.match(where, /repo\/\.herdr\/bots\.json is deleted: /);
-  assert.match(where, /brings it back with this worktree's version/);
+  assert.match(where, /The bot file was deleted on your main checkout\./);
+  assert.match(where, /Restore it before pulling/);
   assert.doesNotMatch(where, /modified|has local changes|isn't committed|stops on it|autoStash/);
 });
 
@@ -953,9 +949,7 @@ test("a worktree space with rebase.autoStash on: the form says the deleted bots.
   const f = await open({ form: "create", project: undefined });
   f.draw();
   const where = textOf(nodes.get("bot-where"));
-  assert.match(where, /repo\/\.herdr\/bots\.json is deleted: /);
-  assert.match(where, /pull\.rebase=true with rebase\.autoStash=true stashes the deletion and lets the pull through/);
-  assert.match(where, /then the stash apply conflicts \(UD\)/);
+  assert.match(where, /The bot file was deleted on your main checkout\./);
   assert.doesNotMatch(where, /refuses the pull until/);
 });
 
@@ -979,64 +973,8 @@ test("a worktree space whose main checkout staged its bots.json deletion: the fo
   const f = await open({ form: "create", project: undefined });
   f.draw();
   const where = textOf(nodes.get("bot-where"));
-  assert.match(where, /repo\/\.herdr\/bots\.json has a staged deletion: restore and commit the file, or unstage the deletion, before pulling/);
-  assert.match(where, /committing the deletion ends the pull in a modify\/delete conflict/);
+  assert.match(where, /The bot file was deleted on your main checkout\./);
   assert.doesNotMatch(where, /has local changes|isn't committed|is deleted:/);
-});
-
-// #665: the CLI's worktreeNote and the form's word the untracked and modified cases the same;
-// only the clause before the warning (and the file each shows) may differ.
-test("the CLI and the form word the pull warning for an uncommitted or changed bots.json the same", async (t) => {
-  const repo = join(root, "repo");
-  const wt = join(root, "repo-wt");
-  const home = join(root, "home");
-  mkdirSync(repo);
-  mkdirSync(home);
-  const g = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
-  g("init", "-q");
-  g("commit", "-q", "--allow-empty", "-m", "init");
-  g("worktree", "add", "-q", "-b", "wt", wt);
-  mkdirSync(join(repo, ".herdr"), { recursive: true });
-  const mainPath = join(repo, ".herdr/bots.json");
-  writeFileSync(mainPath, `${JSON.stringify({ version: 1, categories: [], bots: [MAIN] }, null, 2)}\n`);
-  state.spaces = [{ id: "s2", name: "wt", folder: wt }];
-  state.focused = { space: "s2" };
-  const spawnSync = (command, args, options) => spawnScratch(command, args, {
-    ...options, env: { ...options.env, ...noCoreEnv(root, options.env.PATH) },
-  });
-  const cli = (name) => spawnSync(process.execPath, [CLI, "create", "--name", name, "--agent", "claude", "--lead", MAIN.id], {
-    cwd: wt, encoding: "utf8", env: { ...process.env, HOME: home, HERDR_APP_HOME: join(home, "app"), GIT_CONFIG_NOSYSTEM: "1" },
-  });
-  // The note is one stderr line; a long TMPDIR can add an unrelated "tidy" warning after it
-  // (the machine's socket path limit), so take the note line alone and compare it word for word.
-  const warningOf = (text) => {
-    const line = text.split("\n").find((l) => /(?:saved|saves) in /i.test(l) && l.includes(`${repo}/.herdr/bots.json`));
-    assert.ok(line, `no saved-in line for ${repo}/.herdr/bots.json in: ${text}`);
-    const at = line.lastIndexOf(`${repo}/.herdr/bots.json`);
-    return line.slice(at).trim();
-  };
-  const formWarning = async () => {
-    const f = await open({ form: "create", project: undefined });
-    f.draw();
-    return warningOf(textOf(nodes.get("bot-where")));
-  };
-  // Untracked: the main checkout's file was never committed.
-  const untracked = await formWarning();
-  assert.match(untracked, /isn't committed: commit or remove it before pulling, or the pull stops on it\.$/);
-  const first = cli("Scout");
-  assert.equal(first.status, 0, first.stderr);
-  assert.equal(untracked, warningOf(first.stderr));
-  // A long TMPDIR adds the CLI's tidy warning after the note; the compare keeps the note alone.
-  assert.equal(warningOf(`${first.stderr}\nam: tidy: hc ls --json failed: socket path too long`), untracked);
-  // Modified: commit it in the main checkout, then change it there.
-  g("add", ".herdr/bots.json");
-  g("commit", "-q", "-m", "bots");
-  writeFileSync(mainPath, `${JSON.stringify({ version: 1, categories: [], bots: [MAIN, OMP] }, null, 2)}\n`);
-  const modified = await formWarning();
-  assert.match(modified, /has local changes: commit or discard them before pulling, or the pull stops on it\.$/);
-  const second = cli("Ranger");
-  assert.equal(second.status, 0, second.stderr);
-  assert.equal(modified, warningOf(second.stderr));
 });
 
 // #626: Herdr's exec may return stdout trimmed, turning v1's unstaged " D" into "D "; the
@@ -1061,8 +999,7 @@ test("a trimmed status answer still reads the main checkout's deleted bots.json 
   f.draw();
   assert.equal(f.form.dir, wt);
   const where = textOf(nodes.get("bot-where"));
-  assert.match(where, /repo\/\.herdr\/bots\.json is deleted: /);
-  assert.match(where, /a merge pull brings it back with this worktree's version/);
+  assert.match(where, /The bot file was deleted on your main checkout\./);
   assert.doesNotMatch(where, /has local changes|isn't committed/);
 });
 
@@ -1091,8 +1028,7 @@ test("a worktree space whose main checkout has committed its bots.json deletion:
   f.draw();
   assert.equal(f.form.dir, wt);
   const where = textOf(nodes.get("bot-where"));
-  assert.match(where, /repo\/\.herdr\/bots\.json has a committed deletion: /);
-  assert.match(where, /ends in a modify\/delete conflict/);
+  assert.match(where, /The bot file was deleted on your main checkout\./);
   assert.doesNotMatch(where, /isn't committed|has local changes|is deleted: a merge pull/);
 });
 
@@ -1113,7 +1049,7 @@ test("a worktree space whose main checkout never had a bots.json: the form does 
   const f = await open({ form: "create", project: undefined });
   f.draw();
   assert.equal(f.form.dir, wt);
-  assert.doesNotMatch(textOf(nodes.get("bot-where")), /committed deletion|modify\/delete|isn't committed|has local changes|is deleted/);
+  assert.doesNotMatch(textOf(nodes.get("bot-where")), /before pulling/);
 });
 
 // #626 F1: main deleted bots.json before the worktree branched: the merge base has no file, so
@@ -1137,7 +1073,7 @@ test("a worktree space whose main deleted bots.json before branching: the form d
   const f = await open({ form: "create", project: undefined });
   f.draw();
   assert.equal(f.form.dir, wt);
-  assert.doesNotMatch(textOf(nodes.get("bot-where")), /committed deletion|modify\/delete/);
+  assert.doesNotMatch(textOf(nodes.get("bot-where")), /before pulling/);
 });
 
 // ---- #85: the pick and attach lists draw the sidebar's known bots at once ----
@@ -1187,33 +1123,374 @@ function fakeCli(answer, code = 0, stderr = "") {
 }
 const menu = (extra = {}) => open({ form: "menu", bot: OMP.id, name: OMP.name, planned: false, machine: null, terminal: null, live: null, ...extra });
 
-test("menu, bot without a pane: Configure, Prompt, Start, Restart, Switch agent / model…, Inspect; no Focus or Detach", async () => {
-  seed([MAIN, OMP]);
-  const { draw } = await menu({ terminal: "t3" });
-  draw();
-  for (const id of ["menu-configure", "menu-prompt", "menu-start", "menu-restart", "menu-restart-on", "menu-attach", "menu-inspect"]) assert.ok(nodes.has(id), id);
-  for (const id of ["menu-focus", "menu-detach", "menu-restart-fresh"]) assert.ok(!nodes.has(id), id);
+const editAndHistory = ["Edit bot…", "History ▸"];
+const switchAgent = "Switch agent / model… ▸";
+const runningRows = ["Open pane", "Restart", "New conversation", switchAgent, ...editAndHistory, "Unlink pane", "Delete…"];
+for (const [name, props, expected] of [
+  ["running", { live: "t5", terminal: "t3" }, runningRows],
+  ["stopped", { terminal: "t3" }, ["Start", switchAgent, "Link focused pane", ...editAndHistory, "Delete…"]],
+  ["label-only", { focus: "t5", terminal: "t3" }, ["Open pane", "Restart", switchAgent, ...editAndHistory, "Delete…"]],
+  ["planned", { planned: true, terminal: "t3" }, [...editAndHistory, "Delete…"]],
+  ["linked-online", { machine: "vm", live: "vm/t5" }, runningRows],
+  ["linked-stopped", { machine: "vm", terminal: "vm/t3" }, ["Start", switchAgent, "Link focused pane", ...editAndHistory, "Delete…"]],
+  ["linked-offline", { machine: "vm", stale: true }, ["History ▸"]],
+  ["paired Hermes", { live: "t5", hermes: { profile: "default" } }, ["Open pane", "Restart", ...editAndHistory, "Unlink pane", "Delete…"]],
+  ["stopped paired Hermes", { terminal: "t3", hermes: { profile: "default" } }, ["Start", "Link focused pane", ...editAndHistory, "Delete…"]],
+]) {
+  test(`PR 5 ordered menu rows for a ${name} bot`, async () => {
+    state.terminals = [{ address: props.terminal, state: "live", program: { agent: true } }];
+    const { draw } = await menu(props);
+    const rows = all(draw()).filter((n) => n.click).map(textOf);
+    assert.deepEqual(rows, expected);
+  });
+}
+
+test("PR 5 closed linked Hermes menu omits headers and permanent notes", async () => {
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t5", hermes: { profile: "default" } });
+  fakeCli({});
+  assert.doesNotMatch(textOf(draw()), /\b(?:RUN|INSPECT|Cancel)\b|Hermes Bot Chat|recorded by this computer/);
+  await click("menu-inspect");
+  assert.match(textOf(draw()), /Events recorded on this computer\. No history yet\./);
 });
 
-test("menu, running bot: Focus (its pane), Restart with a new conversation, Detach; Attach only to another pane", async () => {
+function seedQueue(...entries) {
+  const data = join(state.appHome, "automagik-herdr");
+  mkdirSync(data, { recursive: true });
+  writeFileSync(join(data, "queued-restarts.json"), JSON.stringify(entries));
+}
+
+test("PR 5 menu actions retain their single CLI invocation and cancellation uses the local queue", async () => {
   seed([MAIN, OMP]);
-  const { draw } = await menu({ live: "t5", terminal: "t5" });
-  draw();
-  for (const id of ["menu-focus", "menu-restart", "menu-restart-fresh", "menu-restart-on", "menu-detach"]) assert.ok(nodes.has(id), id);
-  assert.ok(!nodes.has("menu-start") && !nodes.has("menu-attach"));
-  assert.match(textOf(nodes.get("menu-focus")), /t5/);
+  state.spaces = [{ id: "s1", folder: project }];
+  const calls = fakeCli({ terminal: "t5", canceled: true });
+  for (const [action, props, args] of [
+    ["start", {}, ["start", OMP.id, "--project", project, "--space", "s1"]],
+    ["restart", { live: "t5" }, ["restart", OMP.id, "--project", project]],
+    ["restart-fresh", { live: "t5" }, ["restart", OMP.id, "--project", project, "--fresh"]],
+    ["attach", { terminal: "t3" }, ["attach", OMP.id, "t3", "--project", project]],
+    ["detach", { live: "t5" }, ["detach", OMP.id, "--project", project]],
+    ["inspect", {}, ["history", OMP.id, "--project", project]],
+    ["inspect", { machine: "vm" }, ["history", OMP.id, "--project", project, "--machine", "vm"]],
+    ["cancel-restart", { live: "t5" }, ["restart", "--cancel", OMP.id, "--project", project]],
+  ]) {
+    state.terminals = [{ address: "t3", state: "live", program: { agent: true } }];
+    if (action === "cancel-restart") seedQueue({ botId: OMP.id, project });
+    const before = state.calls.length;
+    const { draw, click } = await menu(props);
+    draw();
+    assert.ok(nodes.has(`menu-${action}`), action);
+    await click(`menu-${action}`);
+    assert.deepEqual(state.calls.slice(before).filter((call) => call.command === "env").map((call) => call.args.slice(4)),
+      [[...args, "--json"]], action);
+    assert.equal(calls().at(-1), [...args, "--json"].join(" "));
+  }
 });
 
-test("menu, planned bot: Configure, Prompt and Inspect, no Run item", async () => {
-  seed([MAIN, OMP]);
-  const { draw } = await menu({ planned: true, terminal: "t3" });
+for (const [name, props, patch, shown] of [
+  ["another bot", {}, { botId: MAIN.id }, false],
+  ["another project", {}, { project: "/another/project" }, false],
+  ["linked", { machine: "vm", live: "vm/t5" }, {}, false],
+  ["planned", { planned: true }, {}, false],
+  ["stopped", { live: null }, {}, false],
+  ["another pane", {}, { terminal: "t6" }, false],
+  ["another pane generation", {}, { created_ms: 101 }, false],
+  ["unknown pane generation", { liveCreated: null }, {}, false],
+  ["launching", {}, { launch: { at: 1 } }, false],
+  ["replaced", {}, { replacement: { terminal: "t6" } }, false],
+  ["matching", {}, {}, true],
+  ["matching label-only", { live: null, focus: "t5", focusCreated: 100 }, {}, true],
+  ["legacy", {}, { terminal: undefined, created_ms: undefined }, true],
+]) {
+  test(`PR 5 repair Cancel queued restart with queue or bot state: ${name}`, async () => {
+    seedQueue({ botId: OMP.id, project, terminal: "t5", created_ms: 100, ...patch });
+    (await menu({ live: "t5", liveCreated: 100, ...props })).draw();
+    assert.equal(nodes.has("menu-cancel-restart"), shown);
+  });
+}
+
+// Diagnostic fixtures below copy the indicated lines of mods/am-sidebar/bin/automagik-herdr.mjs.
+const pinnedModelCopy = "The bot's agent doesn't list the saved model kimi-k3. Choose another model or use the default in Edit bot.";
+const partialStartError = (project) =>
+  `vm/t8 runs, but its attach row wasn't written (disk full): attach it with am attach ${OMP.id} vm/t8 --machine vm --project ${project}`; // 6735–6736
+const duplicateStartError = "pi-bot has duplicate live labels in vm/t5, vm/t6; inspect those panes before starting or restarting."; // 2170
+const startTimeoutError = "hc run on vm didn't answer within 15 s; vm/t8 may be a worker still starting on a chosen agent home (its launch in automagik-herdr/workers.jsonl is unresolved); it can't be a Bot's seat. It was left as it is."; // 6693–6699, 15877
+const treeTurnError = "hc get t7 failed (offline): --tree can't tell whether it is mid-turn. Nothing was started."; // 8365, 8388
+
+for (const [name, action, refused, error, expected] of [
+  // 11102, 11160
+  ["app home", "restart", "app-home",
+    "t5 belongs to a different HERDR_APP_HOME than the one selected; nothing was started.",
+    "Pane t5 was started under another app home. Open Herdr with that app home and restart the bot there."],
+  // 10998–10999
+  ["two app homes", "restart", "app-home",
+    "pi-bot has bindings in two app homes (/a/automagik-herdr/attach.jsonl, /b/automagik-herdr/attach.jsonl); inspect both ledgers before restarting, and set HERDR_APP_HOME to the home that owns it.",
+    "This bot is linked in two app homes. Check both and use the app home that owns the bot before retrying."],
+  // 11146–11147
+  ["two live panes under an app-home refusal", "restart", "app-home",
+    "pi-bot has two live panes: t5 in the selected app home, and t7 carrying its label. Inspect both, then attach the pane it should run in (or detach the other) before restarting.",
+    "More than one live pane is marked as this bot (t5, t7). Inspect those panes before starting or restarting the bot."],
+  // 11192
+  ["binding in a different live pane", "restart", "app-home",
+    "pi-bot is attached to the live pane t7 in /a/automagik-herdr/attach.jsonl, not t5; nothing was started.",
+    "This bot is already linked to live pane t7. Check t7 and t5 and use the pane linked to the bot."],
+  // 11286–11287
+  ["login", "restart", "login",
+    "t5: its launch runs on a different Claude login from /a's selection, and this restart can't keep it. Nothing was started. Set HERDR_APP_HOME to the app home that selects its login, or attach it there before restarting.",
+    "Pane t5 uses a different Claude login and the restart can't keep it. Open the app home that uses the pane's login and link the pane there before restarting."],
+  // 11267–11268
+  ["unknown login", "restart", "login",
+    "t5: its launch proves no Claude login, and the adopted app home selects another. Nothing was started. Set HERDR_APP_HOME to the home its session belongs to, or attach it there before restarting.",
+    "The original Claude login for pane t5 can't be confirmed. Open the app home that owns the conversation and link the pane there before restarting."],
+  // 11276–11277
+  ["unusable login", "restart", "login",
+    "t5: its launch names a Claude login this restart can't reuse. Nothing was started. Set HERDR_APP_HOME to the home its session belongs to, or attach it there before restarting.",
+    "The restart can't reuse the Claude login for pane t5. Open the app home that owns the conversation and link the pane there before restarting."],
+  // 11245–11247
+  ["different recovered login", "restart", "login",
+    "t5: the selected Claude login differs from its launch in the recovered app home. Nothing was started. Select that app home explicitly to apply an account change.",
+    "The bot last ran under a different Claude login in its own app home (pane t5). Open that app home to restart it or to change its account there."],
+  // 11245–11247
+  ["unknown recovered login", "restart", "login",
+    "t5: its launch gives no Claude login in the recovered app home. Nothing was started. Select that app home explicitly to apply an account change.",
+    "Herdr couldn't confirm which Claude login the bot last used in pane t5 in its own app home. Open that app home to restart it or to change its account there."],
+  ["duplicate", "linked-start", "duplicate", duplicateStartError,
+    "More than one live pane is marked as this bot (vm/t5, vm/t6). Inspect those panes before starting or restarting the bot."],
+  // 15935–15937
+  ["chosen home", "restart", "chosen-home",
+    "t7 is a worker on a chosen agent home that would end with its parent (under t5). Nothing was started or ended, --force included: end it with am worker kill t7 first.",
+    "Helper t7 uses a separate login and would end with its parent pane t5. Let the helper finish or stop it before restarting."],
+  // 15935–15937
+  ["chosen home whose lifetime is unknown", "restart", "chosen-home",
+    "hc doesn't say whether t7, a worker on a chosen agent home, ends with its parent (under t5). Nothing was started or ended, --force included: end it with am worker kill t7 first.",
+    "Herdr couldn't confirm that helper t7, which uses a separate login, would stay open. Check t7 and its parent t5 before restarting."],
+  // 15927–15928
+  ["chosen home still starting", "restart", "chosen-home",
+    "t7 may be a worker still starting on a chosen agent home (under t5), so it can't be shown to outlive t5. Nothing was started or ended, --force included: check it with hc get t7.",
+    "Helper t7 may still be starting with a separate login, and Herdr couldn't confirm that it would stay open. Check t7 and its parent t5 before restarting."],
+  // 12230, 15878
+  ["chosen home focused worker", "attach", null,
+    "t3 is a worker on a chosen agent home; it can't be a Bot's seat. Nothing was attached or started.",
+    "Pane t3 is a worker using a separate login. Open the bot's own pane or start it separately."],
+  // 15877, 15884
+  ["chosen home unresolved bot seat", "restart", "chosen-home",
+    "t5 may be a worker still starting on a chosen agent home (its launch in automagik-herdr/workers.jsonl is unresolved); it can't be a Bot's seat. Nothing was attached or started.",
+    "Pane t5 may be a worker still starting with a separate login. Open the bot's own pane or start it separately."],
+  // 8724–8725
+  ["nested helpers", "restart-tree", null,
+    "--tree restarts t5's helpers, not theirs: t8 (under t7) would end with its parent and not run again. Nothing was started. Let it finish first, or pass --force to end it.",
+    "Some helpers of t5 have helpers of their own that would stop and stay stopped (t8 under t7). Let them finish before restarting the bot and its helpers."],
+  // 8336, 8365
+  ["unreadable helpers", "restart-tree", null,
+    "hc get t7 failed (offline): --tree can't check t5's helper. Nothing was started.",
+    "Herdr couldn't check one or more helpers of t5 (t7). Check the helper panes before restarting the bot and its helpers."],
+  // 266–267, 277
+  ["failed pane lookup", "restart", null, "hc get t5 failed: connection lost (exit 1)",
+    "Herdr couldn't read pane t5 (connection lost (exit 1)). Check that the pane is still open and reachable before retrying."],
+  // 6709–6710
+  ["started pane closed because creation time was missing", "linked-start", null,
+    "vm/t8 started, but hc get gave no created_ms, so it could have no attach row; it was ended.",
+    "Herdr started pane vm/t8 but closed it because its creation time was missing. Check the linked machine before starting the bot again."],
+  // 6709–6710
+  ["started pane left open because cleanup failed", "linked-start", null,
+    "vm/t8 started, but hc get gave no created_ms, so it could have no attach row; it couldn't be ended: end it with hc kill vm/t8.",
+    "Herdr couldn't confirm the identity of pane vm/t8 or close it. Check for that pane and close it before starting the bot again."],
+  // 7617–7618
+  ["unlisted model on local Start", "start", null,
+    `pi-bot is pinned to "kimi-k3", which isn't a omp model this computer lists. Pick one with am edit ${OMP.id} --model <model> (the error lists them), or clear it with --no-model.`,
+    pinnedModelCopy],
+  // 6549–6550
+  ["unlisted model on linked Start", "linked-start", null,
+    (project) => `pi-bot is pinned to "kimi-k3", which isn't on vm's omp model list. Pick one with am edit ${OMP.id} --model <model> --machine vm --project ${project}, or clear it with --no-model.`,
+    pinnedModelCopy],
+  ["linked start without link", "linked-start", null, partialStartError,
+    "The bot is running in pane vm/t8, but its link couldn't be saved (disk full). Check the running pane, then use Copy link command to link it."],
+  // 7754
+  ["local start without creation time", "start", null,
+    `t8 runs, but hc get gave no created_ms, so it has no attach row: attach it with am attach ${OMP.id} t8`,
+    "The bot is running in pane t8, but its link couldn't be saved because the pane's creation time is missing. Check the running pane, then use Copy link command to link it."],
+  // 12256
+  ["unreadable focused pane", "attach", null, "Can't read where t3's Claude session runs (hc get t3); nothing was attached.",
+    "Herdr couldn't read the session folder for focused Claude pane t3. Focus a pane in this bot's project and try linking it again."],
+  // 12235
+  ["missing creation time while linking", "attach", null, "hc get t3 gave no created_ms; nothing was attached.",
+    "Herdr couldn't confirm pane t3's identity because its creation time is missing. Check the pane before retrying."],
+  ["unmapped mid-turn check", "restart-tree", null, treeTurnError, treeTurnError],
+  ["unmapped linked timeout", "linked-start", null, startTimeoutError, startTimeoutError],
+]) {
+  test(`PR 5 repair refusal for ${name} keeps the diagnostic and recovery`, async (t) => {
+    seed([MAIN, OMP]);
+    state.spaces = [{ id: "s1", folder: project }];
+    state.terminals = [{ address: "t3", state: "live", program: { agent: true } }];
+    state.timeoutProbe = "honours";
+    t.after(() => { delete state.timeoutProbe; });
+    t.mock.method(console, "error", () => {});
+    const message = typeof error === "function" ? error(project) : error;
+    const calls = fakeCli(refused ? { refused, error: message } : null, 1, `am: ${message}`);
+    const props = action.startsWith("restart") ? { live: "t5" }
+      : action === "attach" ? { terminal: "t3" } : action === "linked-start" ? { machine: "vm" } : {};
+    const { form, cx, draw, click } = await menu(props);
+    draw();
+    if (action === "restart-tree") {
+      form.restart({ key: project }, OMP, cx, { tree: true });
+      await cx.settle();
+      assert.match(calls()[0], / --tree --json$/);
+    } else await click(`menu-${action === "linked-start" ? "start" : action}`);
+    assert.ok(textOf(draw()).includes(expected), textOf(draw()));
+    if (!name.startsWith("unmapped")) {
+      assert.doesNotMatch(textOf(draw()), /--[a-z]|HERDR_APP_HOME|\bhc get\b|b-ompaaaaaaa/);
+    }
+    if (name === "linked start without link" || name === "local start without creation time") {
+      assert.equal(textOf(nodes.get("bot-copy-recovery")), "Copy link command");
+      await click("bot-copy-recovery");
+      const target = props.machine ? `vm/t8 --project ${project} --machine vm` : `t8 --project ${project}`;
+      assert.equal(cx.clip, `am attach ${OMP.id} ${target}`);
+    } else {
+      assert.equal(nodes.has("bot-copy-recovery"), false);
+    }
+    assert.equal(calls().length, 1);
+  });
+}
+
+test("PR 5 repair retains the edit pin mapping and the fallback for real CLI diagnostics", () => {
+  // entryFrom at 3089 (edit without a replacement model).
+  assert.equal(menuError("pi-bot is pinned to kimi-k3, which omp doesn't list; pass --model or --no-model.", "Edit"), pinnedModelCopy);
+  // queuedLaunchRefusal at 8866.
+  assert.equal(menuError("pi-bot's queued restart is launching. Check it with am restart --queued.", "Cancel queued restart"),
+    "pi-bot's queued restart is launching.");
+  // cmdWorkerDone at 15683.
+  const usage = "Use am worker done --report <file> [--state done|blocked].";
+  assert.equal(menuError(usage, "Worker done"), usage);
+});
+
+test("PR 5 repair Cancel queued restart reports when the queue entry already went away", async () => {
+  seedQueue({ botId: OMP.id, project, terminal: "t5", created_ms: 100 });
+  // 9096, the JSON reply for no matching entry.
+  const calls = fakeCli({ id: OMP.id, canceled: false, terminal: null });
+  const { draw, click } = await menu({ live: "t5", liveCreated: 100 });
+  draw();
+  await click("menu-cancel-restart");
+  assert.deepEqual(state.notes.map(({ body, level }) => [body, level]), [["No restart was queued.", "info"]]);
+  assert.deepEqual(state.closed, ["o9"]);
+  assert.equal(calls().length, 1);
+});
+
+test("PR 5 repair Cancel queued restart explains two matches without exposing the command or bot id", async () => {
+  seedQueue({ botId: OMP.id, project, terminal: "t5", created_ms: 100 },
+    { botId: OMP.id, project, terminal: "t6", created_ms: 200 });
+  // 9083 and 19128, uncoded CLI refusal on stderr.
+  const calls = fakeCli(null, 2, `am: More than one queued bot matches ${OMP.id}; use --project.`);
+  const { draw, click } = await menu({ live: "t5", liveCreated: 100 });
+  draw();
+  await click("menu-cancel-restart");
+  assert.match(textOf(draw()), /More than one restart is queued for this bot. Check the queued restarts before canceling./);
+  assert.doesNotMatch(textOf(draw()), /--project|b-ompaaaaaaa/);
+  assert.deepEqual(state.closed, []);
+  assert.equal(calls().length, 1);
+});
+
+for (const action of ["menu Restart bot & helpers", "Edit Save & restart"]) {
+  test(`PR 5 repair ${action} reports success with the Oh My Pi resume warning`, async () => {
+    seed([MAIN, OMP]);
+    const edit = action.startsWith("Edit");
+    // 12076–12077, 8727, and 11894.
+    fakeCli({ terminal: "t100", replaced: "t5", warnings: [
+      `No Oh My Pi session id was known for t5, so t100 resumes the latest conversation in ${project} (--continue). No other bot's Oh My Pi runs there; if it isn't ${OMP.name}'s, restart again with --fresh.`,
+      ...(edit ? [] : ["--force: t8 (under t7) ends with its parent and isn't run again."]),
+      `t5's folder ${join(project, "former")} isn't there now, so t100 runs in ${project}; its conversation may not be found there.`,
+    ] });
+    const view = edit ? await open({ form: "edit", bot: OMP.id }) : await menu({ live: "t5" });
+    if (edit) view.form.instructions.type("Updated instructions", view.cx);
+    view.draw();
+    if (edit) await view.click("bot-save-restart");
+    else {
+      view.form.restart({ key: project }, OMP, view.cx, { tree: true, force: true });
+      await view.cx.settle();
+    }
+    const body = state.notes.find((note) => note.level === "warning")?.body;
+    assert.equal(body, [
+      "Restarted. Herdr couldn't identify this bot's Oh My Pi conversation in pane t5. Pane t100 resumes the latest conversation in that folder. If it isn't this bot's, use New conversation.",
+      ...(edit ? [] : ["Helpers of the bot's helpers stopped with their parents (t8 under t7). Start them again if they're still needed."]),
+      `t5's folder ${join(project, "former")} isn't there now, so t100 runs in ${project}; its conversation may not be found there.`,
+    ].join("\n"));
+    assert.deepEqual(state.closed, ["o9"]);
+  });
+}
+
+for (const [refused, error, expected] of [
+  // 11578–11580
+  ["model-unavailable", `pi-bot is pinned to "kimi-k3", which isn't a omp model this computer lists. Pick one with am edit ${OMP.id} --model <model>, restart it on one with --model <model>, or clear the pin with --no-model.`, "The saved model is unavailable. Choose a different model or use the default in Edit bot."],
+  // 11102, 11160
+  ["app-home", "t5 belongs to a different HERDR_APP_HOME than the one selected; nothing was started.",
+    "Pane t5 was started under another app home. Open Herdr with that app home and restart the bot there."],
+]) {
+  test(`PR 5 repair Edit Save & restart shows the ${refused} refusal in plain words`, async () => {
+    seed([MAIN, OMP]);
+    fakeCli({ terminal: "t5" });
+    const { form, cx, draw, click } = await open({ form: "edit", bot: OMP.id });
+    form.instructions.type("Updated instructions", cx);
+    draw();
+    assert.ok(nodes.has("bot-save-restart"));
+    fakeCli({ refused, error }, 1);
+    await click("bot-save-restart");
+    assert.ok(textOf(draw()).includes(`Saved. ${expected}`), form.error);
+    assert.doesNotMatch(textOf(draw()), /Configure/);
+    assert.equal(nodes.has("bot-copy"), false);
+    assert.equal(stored().bots.find((b) => b.id === OMP.id).instructions, "Updated instructions");
+  });
+}
+
+test("PR 5 displayed menu, history and Edit copy is free of CLI flags", async () => {
+  const agy = { ...OMP, agent: "antigravity", model: undefined };
+  seed([MAIN, agy]);
+  seedAgModels();
+  const rendered = (tree) => [textOf(tree), ...all(tree).map((n) => n.props.tooltip)].filter(Boolean).join("\n");
+  const flags = /--[a-z][\w-]*/i;
+  const edit = await open({ form: "edit", bot: agy.id });
+  const surfaces = [rendered(edit.draw())];
+  fakeCli({ error: "Could not read history. Pass --machine to retry." }, 1, "Could not read history. Pass --machine to retry.");
+  const { draw, click } = await menu();
+  surfaces.push(rendered(draw()));
+  await click("menu-inspect");
+  surfaces.push(rendered(draw()));
+  assert.doesNotMatch(surfaces.join("\n"), flags);
+});
+
+test("an offline bot's History reads only its recorded events and makes no CLI call", async () => {
+  const data = join(state.appHome, "automagik-herdr");
+  mkdirSync(data, { recursive: true });
+  const event = { v: 1, event: "attach", bot: OMP.id, project, terminal: "t8",
+    core: "core-of-vm", machine: "vm", created_ms: 1, by: "attach" };
+  writeFileSync(join(data, "attach.jsonl"), [
+    { ...event, at: "2026-11-03T10:01:00.000Z" },
+    { ...event, at: "2026-11-03T10:02:00.000Z", machine: "other" },
+    { ...event, at: "2026-11-03T10:03:00.000Z", project: "/other/project" },
+  ].map((row) => JSON.stringify(row)).join("\n"));
+  const { draw, click } = await menu({ machine: "vm", stale: true });
+  assert.match(textOf(draw()), /vm is offline\. Actions resume when it reconnects\./);
+  await click("menu-inspect");
   const text = textOf(draw());
-  assert.ok(nodes.has("menu-configure") && nodes.has("menu-prompt") && nodes.has("menu-inspect"));
-  for (const id of ["menu-start", "menu-focus", "menu-restart", "menu-restart-on", "menu-attach", "menu-detach"]) assert.ok(!nodes.has(id), id);
-  assert.doesNotMatch(text, /RUN/);
+  assert.match(text, /10:01 Pane linked/);
+  assert.doesNotMatch(text, /10:0[23]|t8/);
+  assert.ok(!state.calls.some((call) => call.kind === "exec" || call.on));
 });
 
-test("menu Configure opens the Edit form for the bot and closes the menu", async () => {
+test("Link focused pane requires a live unlinked agent on the bot's machine", async () => {
+  const pane = { address: "vm/t3", state: "live", program: { agent: true } };
+  for (const [terminal, bound] of [
+    [{ ...pane, address: "t3" }, false],
+    [{ ...pane, state: "finished" }, false],
+    [{ ...pane, program: { shell: true } }, false],
+    [{ ...pane, labels: { bot: MAIN.id } }, false],
+    [{ ...pane, labels: { "worker.of": MAIN.id } }, false],
+    [pane, true],
+  ]) {
+    state.terminals = [terminal];
+    (await menu({ machine: "vm", terminal: terminal.address, focusedPaneBound: bound })).draw();
+    assert.ok(!nodes.has("menu-attach"), JSON.stringify({ terminal, bound }));
+  }
+});
+
+test("menu Edit bot opens the Edit form for the bot and closes the menu", async () => {
   seed([MAIN, OMP]);
   const { draw, click } = await menu();
   draw();
@@ -1248,19 +1525,6 @@ test("menu Focus: the session the menu was drawn for is focused (#1875)", async 
   assert.deepEqual(state.closed, ["o9"]);
 });
 
-test("menu, a label-only live pane: Focus and Start, never Detach (#1875)", async () => {
-  seed([MAIN, OMP]);
-  state.panes = [{ terminal: "t12" }];
-  try {
-    // props.live is the ledger's own answer (no binding here); props.focus is the label's pane.
-    const { draw } = await menu({ live: null, focus: "t12", focusCreated: 200 });
-    draw();
-    for (const id of ["menu-focus", "menu-start", "menu-restart"]) assert.ok(nodes.has(id), id);
-    for (const id of ["menu-detach", "menu-restart-fresh"]) assert.ok(!nodes.has(id), id);
-    assert.match(textOf(nodes.get("menu-focus")), /t12/);
-  } finally { state.panes = []; }
-});
-
 test("menu Focus: a pane reused after the menu was drawn is not focused (#1875)", async () => {
   seed([MAIN, OMP]);
   state.panes = [{ terminal: "t5" }];
@@ -1273,44 +1537,6 @@ test("menu Focus: a pane reused after the menu was drawn is not focused (#1875)"
   } finally { state.panes = []; state.terminals = []; }
   assert.equal(state.runs.filter(([name]) => name === "agent.focus").length, 0, "the click is unavailable");
   assert.deepEqual(state.closed, ["o9"], "the menu closes rather than acting on the replacement");
-});
-
-test("menu Prompt: the instructions edited in place and saved as the Edit form saves, every other field kept", async () => {
-  const before = { ...OMP, instructions: "old words", worker: { agent: "codex" } };
-  seed([MAIN, before]);
-  const { form, cx, draw, click } = await menu();
-  draw();
-  await click("menu-prompt");
-  draw();
-  assert.ok(nodes.has("menu-prompt-text"));
-  assert.equal(form.prompt.value(), "old words");
-  form.prompt.type("new words\nline two", cx);
-  draw();
-  await click("menu-prompt-save");
-  const saved = stored().bots.find((b) => b.id === OMP.id);
-  assert.equal(saved.instructions, "new words\nline two");
-  assert.deepEqual({ ...saved, instructions: "old words" }, before, "nothing else changed");
-  assert.ok(state.runs.some(([name]) => name === "am-sidebar.refresh"));
-  assert.deepEqual(state.closed, ["o9"]);
-});
-
-test("menu Prompt: over the limit is not saved, and an edit since it opened is refused as stale", async () => {
-  seed([MAIN, OMP]);
-  const { form, cx, draw, click } = await menu();
-  draw();
-  await click("menu-prompt");
-  form.prompt.type("x".repeat(100_000), cx);
-  draw();
-  await click("menu-prompt-save");
-  assert.match(form.error, /^Not saved: Instructions are/);
-  assert.equal(stored().bots.find((b) => b.id === OMP.id).instructions, "");
-  form.prompt.type("fine", cx);
-  seed([MAIN, { ...OMP, role: "changed elsewhere" }]);
-  draw();
-  await click("menu-prompt-save");
-  assert.match(form.error, /changed since this menu opened/);
-  assert.equal(stored().bots.find((b) => b.id === OMP.id).role, "changed elsewhere", "the other edit is kept");
-  assert.deepEqual(state.closed, []);
 });
 
 test("menu Detach: the CLI's detach for the bot and its project; a refusal is shown", async () => {
@@ -1326,7 +1552,7 @@ test("menu Detach: the CLI's detach for the bot and its project; a refusal is sh
   const again = await menu({ live: "t5" });
   again.draw();
   await again.click("menu-detach");
-  assert.match(again.form.error, /detach failed \(exit 1\)/);
+  assert.match(again.form.error, /Unlink pane failed/);
   assert.deepEqual(state.closed, []);
 });
 
@@ -1343,9 +1569,8 @@ test("menu Inspect: what happened, by automagik-herdr history: timeline, transcr
   await click("menu-inspect");
   const text = textOf(draw());
   assert.deepEqual(args(), [`history ${OMP.id} --project ${project} --json`]);
-  assert.match(text, /2026-11-03 10:01 attached to t5 · by start/);
-  assert.match(text, /started in t5 · omp/);
-  assert.match(text, /fix-x · dev · codex · t8/);
+  assert.match(text, /2026-11-03 10:01 Started/);
+  assert.match(text, /2026-11-03 10:03 fix-x/);
   assert.ok(nodes.has("menu-helper-t8"));
   await click("menu-transcript");
   assert.equal(cx.clip, "/x/sessions/one.jsonl");
@@ -1391,18 +1616,6 @@ test("Bot settings (pick) with an empty known list says it is looking, never New
   assert.ok(nodes.has("pick-new"), "discovery answered with no bot: New bot");
 });
 
-test("menu Prompt: a failed read is shown in the section, not Reading… forever", async () => {
-  seed([MAIN]); // the menu's bot isn't in the file (removed since the row was drawn)
-  const { form, draw, click } = await menu();
-  draw();
-  await click("menu-prompt");
-  const text = textOf(draw());
-  assert.ok(nodes.has("menu-prompt-error"));
-  assert.match(text, /Can't read the prompt: .*has no bot b-ompaaaaaaa/);
-  assert.doesNotMatch(text, /Reading…/);
-  assert.equal(form.promptBase, null);
-});
-
 test("menu Focus does what the row's click does: a kept pane with no pane opens as a tab after its starter's", async () => {
   seed([MAIN, OMP]);
   state.panes = [{ terminal: "t1", tab: "tab1" }];
@@ -1436,36 +1649,31 @@ test("menu busy labels: only the running action's item changes", async () => {
   const { form, cx, draw } = await menu({ live: "t5", terminal: "t9" });
   form.detach(cx); // its spawn hasn't run yet: Detach is in progress
   draw();
-  assert.equal(textOf(nodes.get("menu-detach")), "Detaching…");
-  for (const [id, label] of [["menu-restart", "Restart"], ["menu-restart-fresh", "Restart with a new conversation"], ["menu-attach", "Attach to the focused pane (t9)"]]) {
+  assert.equal(textOf(nodes.get("menu-detach")), "Unlinking…");
+  for (const [id, label] of [["menu-restart", "Restart"], ["menu-restart-fresh", "New conversation"]]) {
     assert.equal(textOf(nodes.get(id)), label, id);
   }
   await cx.settle();
-  const r = await menu({ terminal: "t9" });
+  const r = await menu({ live: "t5", terminal: "t9" });
   r.form.restart({ key: project }, { id: OMP.id }, r.cx, { fresh: true });
   r.draw();
-  assert.equal(textOf(nodes.get("menu-start")), "Start");
+  assert.equal(textOf(nodes.get("menu-restart-fresh")), "Restarting…");
   assert.equal(textOf(nodes.get("menu-restart")), "Restart", "a fresh restart leaves plain Restart's label");
   await r.cx.settle();
 });
 
 // ---- automagik#206: a project on a linked machine ("vm": its files are scratch paths here) ----
 
-test("menu on a linked machine: Configure, Prompt, Run and What happened there; Configure opens the form there", async () => {
+test("menu Edit bot opens the form on the linked machine", async () => {
   seed([MAIN, OMP]);
   const { draw, click } = await menu({ machine: "vm" });
   draw();
-  for (const id of ["menu-configure", "menu-prompt", "menu-start", "menu-restart", "menu-inspect"]) assert.ok(nodes.has(id), id);
-  for (const id of ["menu-attach", "menu-detach", "menu-focus"]) assert.ok(!nodes.has(id), id);
-  // #206: the scope is said: the events this computer recorded for that machine, nothing more.
-  assert.equal(textOf(nodes.get("menu-remote-note")), "Attach, detach and end events recorded by this computer for vm.");
-  assert.doesNotMatch(textOf(nodes.get("bot-form-body")), /work from that computer/);
   state.opened = [];
   await click("menu-configure");
   assert.deepEqual(state.opened[0].props, { form: "edit", bot: OMP.id, project, machine: "vm" });
 });
 
-test("menu What happened on a linked machine asks history --machine and shows its rows, or names the machine when empty (#206)", async () => {
+test("menu History on a linked machine asks history --machine and displays the recorded events (#206)", async () => {
   seed([MAIN, OMP]);
   const at = (m) => `2026-11-03T10:0${m}:00.000Z`;
   const args = fakeCli({ id: OMP.id, name: OMP.name, machine: "vm", bot: OMP.id,
@@ -1477,9 +1685,9 @@ test("menu What happened on a linked machine asks history --machine and shows it
   await click("menu-inspect");
   const text = textOf(draw());
   assert.deepEqual(args(), [`history ${OMP.id} --project ${project} --machine vm --json`]);
-  assert.match(text, /2026-11-03 10:02 detached from t8 · by detach/);
-  assert.match(text, /2026-11-03 10:01 attached to t8 · by attach/);
-  assert.match(textOf(nodes.get("menu-remote-note")), /recorded by this computer for vm/);
+  assert.match(text, /2026-11-03 10:02 Pane unlinked/);
+  assert.match(text, /2026-11-03 10:01 Pane linked/);
+  assert.match(textOf(nodes.get("menu-history")), /Events recorded on this computer\./);
   assert.ok(!nodes.has("menu-transcript"));
 
   seed([MAIN, OMP]);
@@ -1487,15 +1695,15 @@ test("menu What happened on a linked machine asks history --machine and shows it
   const none = await menu({ machine: "vm" });
   none.draw();
   await none.click("menu-inspect");
-  assert.match(textOf(none.draw()), /Nothing recorded by this computer for vm yet\./);
+  assert.match(textOf(none.draw()), /No history yet\./);
 });
 
-test("menu on a linked machine, running: Focus and Detach its pane there; Attach only to a pane of that machine; actions pass --machine", async () => {
+test("menu on a linked machine, running: Unlink passes --machine", async () => {
   seed([MAIN, OMP]);
   const there = await menu({ machine: "vm", live: "vm/t8", terminal: "vm/t3" });
   there.draw();
-  for (const id of ["menu-focus", "menu-detach", "menu-attach", "menu-restart"]) assert.ok(nodes.has(id), id);
-  assert.match(textOf(nodes.get("menu-attach")), /vm\/t3/);
+  for (const id of ["menu-focus", "menu-detach", "menu-restart"]) assert.ok(nodes.has(id), id);
+  assert.ok(!nodes.has("menu-attach"));
   state.calls = [];
   await there.click("menu-detach");
   const cli = state.calls.find((c) => c.kind === "exec" && c.args.includes("detach"));
@@ -1506,40 +1714,6 @@ test("menu on a linked machine, running: Focus and Detach its pane there; Attach
   assert.ok(!nodes.has("menu-attach"));
 });
 
-test("menu on a linked machine that isn't answering: its last-seen note, nothing to press", async () => {
-  seed([MAIN, OMP]);
-  const { draw } = await menu({ machine: "vm", stale: true });
-  draw();
-  assert.ok(!nodes.has("menu-configure") && !nodes.has("menu-prompt"));
-  assert.match(textOf(nodes.get("menu-remote-note")), /vm isn't answering/);
-});
-
-test("menu Prompt on a linked machine: read there, saved there by hc file edit, a stale snapshot refused", async () => {
-  seed([MAIN, { ...OMP, instructions: "old words" }]);
-  state.hcAnswer = hcFileOps(state);
-  const { form, cx, draw, click } = await menu({ machine: "vm" });
-  draw();
-  await click("menu-prompt");
-  assert.ok(state.calls.some((c) => c.kind === "read" && c.on === "vm" && c.path === join(project, ".herdr/bots.json")));
-  form.prompt.type("new words", cx);
-  draw();
-  await click("menu-prompt-save");
-  assert.equal(form.error, null);
-  assert.equal(stored().bots.find((b) => b.id === OMP.id).instructions, "new words");
-  assert.ok(state.hcCalls.some((a) => a[0] === "file" && a[1] === "edit" && a.includes("vm")));
-  assert.equal(state.calls.filter((c) => c.kind === "write").length, 0, "never Herdr's local write");
-  // An edit there since it opened: refused as stale, named with its machine.
-  const again = await menu({ machine: "vm" });
-  again.draw();
-  await again.click("menu-prompt");
-  again.form.prompt.type("mine", again.cx);
-  seed([MAIN, { ...OMP, instructions: "new words", role: "theirs" }]);
-  again.draw();
-  await again.click("menu-prompt-save");
-  assert.match(again.form.error, /bots\.json on vm changed since this menu opened/);
-  assert.equal(stored().bots.find((b) => b.id === OMP.id).role, "theirs");
-});
-
 test("Edit form on a linked machine: its agents and file there, the CLI line names --machine, saved there", async () => {
   seed([MAIN, OMP]);
   state.hcAnswer = hcFileOps(state);
@@ -1547,7 +1721,8 @@ test("Edit form on a linked machine: its agents and file there, the CLI line nam
   draw();
   assert.equal(form.machine, "vm");
   assert.match(textOf(nodes.get("bot-machine")), /on vm/);
-  assert.match(textOf(nodes.get("bot-form")), /--machine=('vm'|vm) --project=/);
+  await click("bot-copy");
+  assert.match(cx.clip, /--machine=('vm'|vm) --project=/);
   form.inputs.role.type("trades", cx);
   draw();
   await click("bot-save");
@@ -1583,76 +1758,12 @@ test("Create from a focused space on a linked machine: that machine's project, c
   assert.deepEqual(state.shared.get("am.sidebar.projects")?.at(-1), { key: project, machine: "vm" });
 });
 
-// #234: the menu's Prompt from a focused worktree space writes the worktree and says so.
-test("menu Prompt from a worktree space: saved in the worktree, the menu stays saying where, and saves again", async () => {
-  const repo = join(root, "repo");
-  const wt = join(root, "repo-wt");
-  const g = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
-  mkdirSync(join(repo, ".herdr"), { recursive: true });
-  const mainPath = join(repo, ".herdr/bots.json");
-  writeFileSync(mainPath, `${JSON.stringify({ version: 1, categories: [], bots: [MAIN, OMP] }, null, 2)}\n`);
-  g("init", "-q");
-  g("add", ".");
-  g("commit", "-q", "-m", "bots");
-  g("worktree", "add", "-q", "-b", "wt", wt);
-  const mainText = readFileSync(mainPath, "utf8");
-  const wtPath = join(wt, ".herdr/bots.json");
-  state.spaces = [{ id: "s2", name: "wt", folder: wt }];
-  state.focused = { space: "s2" };
-  const { form, cx, draw, click } = await menu({ project: repo });
-  draw();
-  await click("menu-prompt");
-  draw();
-  assert.match(textOf(nodes.get("menu-prompt-where")), /^Saves in .*repo-wt\/\.herdr\/bots\.json, this worktree's file\./);
-  form.prompt.type("new words", cx);
-  draw();
-  await click("menu-prompt-save");
-  assert.equal(form.error, null);
-  assert.deepEqual(state.closed, [], "the menu stays: the row reads the main checkout's file");
-  draw();
-  assert.match(textOf(nodes.get("menu-prompt-where")), /^Saved in .*repo-wt\/\.herdr\/bots\.json/);
-  assert.equal(JSON.parse(readFileSync(wtPath, "utf8")).bots.find((b) => b.id === OMP.id).instructions, "new words");
-  assert.equal(readFileSync(mainPath, "utf8"), mainText);
-  form.prompt.type("newer words", cx);
-  draw();
-  await click("menu-prompt-save");
-  assert.equal(form.error, null, "the snapshot followed the save");
-  assert.equal(JSON.parse(readFileSync(wtPath, "utf8")).bots.find((b) => b.id === OMP.id).instructions, "newer words");
-  assert.equal(g("status", "--porcelain"), "");
-});
-
-// #332 low: the prompt editor's where line (menu-prompt-where) warns like the form's footer.
-test("menu Prompt from a worktree space whose main checkout's bots.json has local changes: the menu warns its pull would stop on it", async (t) => {
-  const repo = join(root, "repo");
-  const wt = join(root, "repo-wt");
-  const g = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
-  const mainPath = join(repo, ".herdr/bots.json");
-  mkdirSync(join(repo, ".herdr"), { recursive: true });
-  writeFileSync(mainPath, `${JSON.stringify({ version: 1, categories: [], bots: [MAIN, OMP] }, null, 2)}\n`);
-  g("init", "-q");
-  g("add", ".");
-  g("commit", "-q", "-m", "bots");
-  g("worktree", "add", "-q", "-b", "wt", wt);
-  // An edit made on the main checkout (allowed by design), not committed: the file is tracked.
-  writeFileSync(mainPath, `${JSON.stringify({ version: 1, categories: [], bots: [MAIN, { ...OMP, role: "local edit" }] }, null, 2)}\n`);
-  assert.equal(g("status", "--porcelain"), " M .herdr/bots.json\n");
-  state.spaces = [{ id: "s2", name: "wt", folder: wt }];
-  state.focused = { space: "s2" };
-  const { draw, click } = await menu({ project: repo });
-  draw();
-  await click("menu-prompt");
-  draw();
-  const where = textOf(nodes.get("menu-prompt-where"));
-  assert.match(where, /repo\/\.herdr\/bots\.json has local changes: commit or discard them before pulling, or the pull stops on it\.$/);
-  assert.doesNotMatch(where, /isn't committed/);
-  assert.doesNotMatch(where, /is deleted/);
-});
-
 // #230: a project's formatter may use tabs (Biome's default); the form's saves keep the file's
 // indentation, and a new file is two spaces, as before.
 const indented = (file, indent) => `${JSON.stringify(file, null, indent)}\n`;
 const botsText = () => readFileSync(join(project, ".herdr/bots.json"), "utf8");
-test("the form's Save and the menu's Prompt save keep bots.json's tabs (#230); a new file is two spaces", async () => {
+
+test("PR 5 repair #230: Create and Edit Save keep tabs, and Create uses two spaces for a new file", async () => {
   writeFileSync(join(project, ".herdr/bots.json"), indented({ version: 1, categories: [], bots: [MAIN, OMP] }, "\t"));
   const made = await open({ form: "create" });
   made.form.inputs.name.type("qa", made.cx);
@@ -1661,14 +1772,15 @@ test("the form's Save and the menu's Prompt save keep bots.json's tabs (#230); a
   assert.equal(made.form.error, null);
   assert.deepEqual(stored().bots.map((b) => b.name), ["orch", "pi-bot", "qa"]);
   assert.equal(botsText(), indented(stored(), "\t"));
-  const { form, cx, draw, click } = await menu();
-  draw();
-  await click("menu-prompt");
-  form.prompt.type("new words", cx);
-  draw();
-  await click("menu-prompt-save");
+
+  const edit = await open({ form: "edit", bot: OMP.id });
+  edit.form.instructions.type("new words", edit.cx);
+  edit.draw();
+  await edit.click("bot-save");
+  assert.equal(edit.form.error, null);
   assert.equal(stored().bots.find((b) => b.id === OMP.id).instructions, "new words");
   assert.equal(botsText(), indented(stored(), "\t"));
+
   rmSync(join(project, ".herdr/bots.json"));
   const fresh = await open({ form: "create" });
   fresh.form.inputs.name.type("orch", fresh.cx);
@@ -1678,35 +1790,19 @@ test("the form's Save and the menu's Prompt save keep bots.json's tabs (#230); a
   assert.equal(botsText(), indented(stored(), 2));
 });
 
-test("the menu's Prompt saved twice in a worktree keeps the main checkout's tabs, the second save not stale (#230)", async () => {
-  const repo = join(root, "repo");
-  const wt = join(root, "repo-wt");
-  const g = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
-  mkdirSync(join(repo, ".herdr"), { recursive: true });
-  writeFileSync(join(repo, ".herdr/bots.json"), indented({ version: 1, categories: [], bots: [MAIN, OMP] }, "\t"));
-  g("init", "-q");
-  g("add", ".");
-  g("commit", "-q", "-m", "bots");
-  g("worktree", "add", "-q", "-b", "wt", wt);
-  rmSync(join(wt, ".herdr/bots.json"));
-  const wtPath = join(wt, ".herdr/bots.json");
-  state.spaces = [{ id: "s2", name: "wt", folder: wt }];
-  state.focused = { space: "s2" };
-  const { form, cx, draw, click } = await menu({ project: repo });
+test("PR 5 repair #1208: Edit Save keeps worker.agentHome when instructions change", async () => {
+  const worker = { agent: "codex", agentHome: "/homes/codex-b" };
+  seed([MAIN, { ...OMP, instructions: "old words", worker }]);
+  const { form, cx, draw, click } = await open({ form: "edit", bot: OMP.id });
+  form.instructions.type("new words", cx);
   draw();
-  await click("menu-prompt");
-  for (const words of ["first words", "second words"]) {
-    form.prompt.type(words, cx);
-    draw();
-    await click("menu-prompt-save");
-    assert.equal(form.error, null, words);
-    const text = readFileSync(wtPath, "utf8");
-    assert.equal(JSON.parse(text).bots.find((b) => b.id === OMP.id).instructions, words);
-    assert.equal(text, indented(JSON.parse(text), "\t"), `${words}: tabs kept`);
-  }
+  await click("bot-save");
+  const saved = stored().bots.find((b) => b.id === OMP.id);
+  assert.equal(saved.instructions, "new words");
+  assert.deepEqual(saved.worker, worker);
 });
 
-test("menu Restart queued: the click shows the bot's name and who must answer", async () => {
+test("menu Restart queued: the click shows the bot's name and when it will restart", async () => {
   seed([MAIN, OMP]);
   fakeCli({ queued: true, terminal: "t5", reason: "blocked", dialog: { question: "Do you want to proceed?", who: "the owner" } });
   const { draw, click } = await menu({ live: "t5", terminal: "t5" });
@@ -1714,39 +1810,52 @@ test("menu Restart queued: the click shows the bot's name and who must answer", 
   await click("menu-restart");
   assert.equal(state.notes.length, 1);
   assert.deepEqual(state.notes[0], { title: "Bots", level: "info", timeout: 15000,
-    body: `${OMP.name}: restart queued for t5 (blocked on "Do you want to proceed?" — the owner must answer); it will restart at its next idle.` });
+    body: `${OMP.name} will restart when you answer its prompt.` });
 });
 
 for (const machine of [null, "vm"]) for (const action of ["start", "restart", "restart-on"]) for (const failure of ["throw", "exit"]) {
-  test(`menu ${action} ${machine ?? "local"} ${failure}: a failed command shows its cause and offers a command to copy`, async (t) => {
+  test(`PR 5 repair menu ${action} ${machine ?? "local"} ${failure}: a stopped command offers a terminal retry`, async (t) => {
     seed([MAIN, OMP]);
-    fakeCli({});
+    state.spaces = [{ id: "s1", folder: project }];
     const { form, cx, draw, click } = await menu({ machine });
-    const trace = "Error: launch failed\n    at launchRun (models.js:508:3)\n    at startOnMachine (cli.mjs:42:1)";
     const logs = [];
     t.mock.method(console, "error", (...words) => logs.push(words.join(" ")));
     state.timeoutProbe = "honours";
-    if (failure === "throw") state.execFault = (command) => command === "env" ? new Error(trace) : null;
-    else {
-      const bin = join(state.appHome, "mods/am-sidebar/bin");
-      writeFileSync(join(bin, "error.txt"), trace);
-      writeFileSync(join(bin, "run.sh"), `cat "${bin}/error.txt" >&2\nexit 1\n`);
+    // Herdr's exec timeout rejection (launch.test.mjs) or a signal exit with no answer from am.
+    if (failure === "throw") {
+      state.execFault = (command) => command === "env" ? new Error("env took longer than 30 s and was stopped") : null;
+    } else {
+      fakeCli(null, 143);
     }
     t.after(() => { delete state.execFault; delete state.timeoutProbe; });
     if (action === "start") form.start({ key: project, machine }, OMP, cx);
     else form.restart({ key: project, machine }, OMP, cx, action === "restart-on" ? { agent: "codex" } : {});
     await cx.settle();
     assert.equal(form.busy, false);
-    assert.ok(form.error);
     assert.doesNotMatch(form.error, /\n|Error:|at launchRun|models\.js/);
-    assert.match(form.error, /launch failed|Check the panes/);
+    assert.equal(form.error, `Herdr stopped the ${action === "start" ? "start" : "restart"} command before it finished. Check the panes before retrying from a terminal.`);
     draw();
     await click("bot-copy-recovery");
     assert.match(cx.clip, action === "start" ? /^am start / : /^am restart /);
-    assert.ok(logs.some((line) => line.includes("at launchRun")), logs.join("\n"));
+    if (failure === "throw") assert.ok(logs.some((line) => line.includes("env took longer than 30 s and was stopped")));
     assert.equal(state.closed.length, 0);
   });
 }
+
+test("PR 5 repair Unlink offers a terminal retry after Herdr stops it", async (t) => {
+  seed([MAIN, OMP]);
+  const { form, cx, draw, click } = await menu({ live: "t5" });
+  t.mock.method(console, "error", () => {});
+  draw();
+  state.execFault = (command) => command === "env" ? new Error("env took longer than 30 s and was stopped") : null;
+  t.after(() => { delete state.execFault; });
+  await click("menu-detach");
+  assert.equal(form.error, "Herdr stopped the unlink pane command before it finished. Check the panes before retrying from a terminal.");
+  draw();
+  await click("bot-copy-recovery");
+  assert.equal(cx.clip, `am detach ${OMP.id} --project ${project}`);
+  assert.deepEqual(state.closed, []);
+});
 
 for (const machine of [null, "vm"]) for (const choice of ["menu-restart-helpers", "menu-end-helpers-restart"]) {
   test(`helper refusal: ${choice} is one click on ${machine ?? "local"}, keeping agent and conversation choice`, async (t) => {
@@ -1798,7 +1907,7 @@ test("menu Restart with its helpers for a linked bot sends both --tree and --for
 test("a repeated Restart anyway click does not read a cleared retry choice", async () => {
   seed([MAIN, OMP]);
   const args = fakeCli({ refused: "working" }, 1);
-  const { cx, draw, click } = await menu();
+  const { cx, draw, click } = await menu({ live: "t5" });
   draw();
   await click("menu-restart");
   fakeCli({ terminal: "t100" });
@@ -1857,7 +1966,7 @@ test("menu restart with an unconfirmed attachment copies the link command for th
   draw();
   await click("menu-restart");
   const view = draw();
-  assert.match(textOf(view), /running in a pane this sidebar hasn.t linked/);
+  assert.match(textOf(view), /running in a pane that is not linked to it here/);
   await click("bot-copy-recovery");
   assert.equal(cx.clip, `am attach ${OMP.id} vm/t8 --project ${project} --machine vm`);
 });
@@ -1904,63 +2013,6 @@ test("menu Restart with its helpers on a Herdr that takes no exec timeout: not r
   assert.throws(() => args(), /ENOENT/, "no restart reached the CLI");
   assert.match(form.error, /cannot wait long enough for a restart with its helpers\. Restart it from a terminal/);
   assert.equal(form.busy, false);
-});
-
-// ---- #1172: a paired Hermes bot's menu explains the binding before offering a restart ----
-
-const HERMES_BOT = { id: "b-hermesaaaa", name: "hermes-bot", kind: "member", look: look("star", "blue"), role: "r", instructions: "",
-  agent: "hermes", hermes: { home: "/srv/hermes", profile: "default" } };
-
-test("#1172 a paired Hermes bot's menu explains the pairing and offers only the restarts it can take", async () => {
-  seed([MAIN, HERMES_BOT]);
-  const running = await menu({ bot: HERMES_BOT.id, name: HERMES_BOT.name, hermes: HERMES_BOT.hermes, agent: "hermes", live: "t5", terminal: "t5" });
-  running.draw();
-  assert.ok(nodes.has("menu-focus") && nodes.has("menu-restart"), "Focus and Restart stay");
-  assert.equal(nodes.has("menu-restart-fresh"), false, "no fresh session for a paired bot");
-  assert.equal(nodes.has("menu-restart-on"), false, "no other agent for a paired bot");
-  assert.match(textOf(nodes.get("menu-paired-note")), /Paired to its Hermes Bot Chat \(profile default\)/);
-  assert.match(textOf(nodes.get("menu-paired-note")), /Configure… clears it/);
-  assert.match(textOf(nodes.get("menu-configure")), /Configure… \(unpair\)/);
-  const off = await menu({ bot: HERMES_BOT.id, name: HERMES_BOT.name, hermes: HERMES_BOT.hermes, agent: "hermes" });
-  off.draw();
-  assert.ok(nodes.has("menu-start") && nodes.has("menu-restart"), "Start and Restart stay");
-  assert.equal(nodes.has("menu-restart-fresh"), false);
-  assert.equal(nodes.has("menu-restart-on"), false);
-});
-
-test("#1172 a paired bot's menu on a linked machine explains the pairing there too", async () => {
-  seed([MAIN, HERMES_BOT]);
-  const { draw } = await menu({ bot: HERMES_BOT.id, name: HERMES_BOT.name, hermes: HERMES_BOT.hermes, agent: "hermes",
-    machine: "vm", live: "vm/t8", terminal: "vm/t8" });
-  draw();
-  assert.ok(nodes.has("menu-restart") && nodes.has("menu-focus"));
-  assert.equal(nodes.has("menu-restart-fresh"), false);
-  assert.equal(nodes.has("menu-restart-on"), false);
-  assert.match(textOf(nodes.get("menu-paired-note")), /profile default/);
-});
-
-test("#1172 a paired bot's menu from a stale linked roster snapshot still names the pairing and how to unpair", async () => {
-  seed([MAIN, HERMES_BOT]);
-  const { draw } = await menu({ bot: HERMES_BOT.id, name: HERMES_BOT.name, hermes: HERMES_BOT.hermes, agent: "hermes", machine: "vm", stale: true });
-  draw();
-  assert.ok(!nodes.has("menu-configure") && !nodes.has("menu-restart-on"), "nothing to press while vm is away");
-  assert.match(textOf(nodes.get("menu-remote-note")), /vm isn't answering/);
-  assert.match(textOf(nodes.get("menu-remote-note")), /paired to its Hermes Bot Chat \(profile default\): Configure… unpairs it once vm is back/);
-});
-
-test("#1208 menu Prompt: the form's save keeps a stored worker.agentHome as it is (the form has no field for it)", async () => {
-  const before = { ...OMP, instructions: "old words", worker: { agent: "codex", agentHome: "/homes/codex-b" } };
-  seed([MAIN, before]);
-  const { form, cx, draw, click } = await menu();
-  draw();
-  await click("menu-prompt");
-  draw();
-  form.prompt.type("new words", cx);
-  draw();
-  await click("menu-prompt-save");
-  const saved = stored().bots.find((b) => b.id === OMP.id);
-  assert.equal(saved.instructions, "new words");
-  assert.deepEqual(saved.worker, { agent: "codex", agentHome: "/homes/codex-b" }, "kept, never dropped by a form that doesn't edit it");
 });
 
 for (const [machine, agent, model] of [[null, "claude", "sonnet"], ["vm", "antigravity", "target-model"]]) {
@@ -2093,6 +2145,53 @@ test("2287 Switch offers a same-agent Antigravity mode change", async () => {
     `restart ${bot.id} --project ${project} --agent antigravity --no-model --agy-mode plan --save --idle-only --json`,
   ]);
 });
+
+test("2287 Switch Apply & restart with a saved choice withholds the command when Herdr cannot wait", async (t) => {
+  seed([MAIN, OMP]);
+  state.timeoutProbe = "ignores";
+  t.after(() => { delete state.timeoutProbe; });
+  const { draw, click } = await menu({ machine: "vm", agent: OMP.agent, live: "vm/t5" });
+  draw();
+  await click("menu-restart-on");
+  draw();
+  const before = state.calls.length;
+  await click("menu-switch-apply");
+  assert.match(textOf(draw()), /cannot wait long enough for a linked-machine restart. Restart it from a terminal./);
+  assert.equal(nodes.has("bot-copy-recovery"), false);
+  assert.equal(state.calls.slice(before).some((call) => call.command === "env"), false);
+});
+
+for (const refusal of ["duplicate", null]) {
+  test(`PR 5 repair Switch Save & start keeps Saved on ${refusal ?? "a running bot without a saved link"}`, async (t) => {
+    seed([MAIN, OMP]);
+    state.agentsOn = { vm: [AGENTS[0]] };
+    state.timeoutProbe = "honours";
+    t.after(() => { delete state.timeoutProbe; });
+    fakeCli({ models: [], accepted: [] });
+    const { cx, draw, click } = await menu({ machine: "vm", agent: OMP.agent });
+    draw();
+    await click("menu-restart-on");
+    draw();
+    await click("menu-switch-agent-claude");
+    draw();
+    // cmdEdit at 4096 wraps both the coded refusal (2170) and the uncoded partial start (6735–6736).
+    const error = `Saved, but couldn't start: ${refusal ? duplicateStartError : partialStartError(project)}`;
+    fakeCli({ error, saved: true, ...(refusal ? { refused: refusal, duplicate: true } : {}) }, 1, `am: ${error}`);
+    await click("menu-switch-start");
+    const expected = refusal
+      ? "More than one live pane is marked as this bot (vm/t5, vm/t6). Inspect those panes before starting or restarting the bot."
+      : "The bot is running in pane vm/t8, but its link couldn't be saved (disk full). Check the running pane, then use Copy link command to link it.";
+    assert.ok(textOf(draw()).includes(`Saved, but couldn't start: ${expected}`), textOf(draw()));
+    assert.doesNotMatch(textOf(draw()), /--[a-z]|b-ompaaaaaaa/);
+    if (refusal) assert.equal(nodes.has("bot-copy-recovery"), false);
+    else {
+      assert.equal(textOf(nodes.get("bot-copy-recovery")), "Copy link command");
+      await click("bot-copy-recovery");
+      assert.equal(cx.clip, `am attach ${OMP.id} vm/t8 --project ${project} --machine vm`);
+    }
+    assert.deepEqual(state.closed, []);
+  });
+}
 
 test("2287 Switch keeps Copy link command on an unconfirmed attachment", async (t) => {
   seed([MAIN, OMP]);

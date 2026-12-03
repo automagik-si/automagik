@@ -494,22 +494,24 @@ focused from its label. A replaced pane (a new session at the same address) neve
 the old card's status or click; its own `bot=` label may draw it as the bot whose label it
 carries. A planned bot's card stays planned, and a pane labelled with a planned bot is drawn
 as a plain agent row.
-Right-click a bot for its menu: Configure opens the edit form (name, agent, model, role,
-category, lead, worker defaults); Prompt edits its instructions in place and saves them
-as the form does; Run starts it, or focuses its pane when it has one, restarts it (Restart
-runs `am restart`), attaches it to the focused pane or detaches it. **Switch agent / model…**
-shows the agents and models on the bot's machine, plus the execution mode for Antigravity.
-**Apply & restart** saves the selection and restarts an idle bot. A model or mode change on
-the same agent resumes its conversation. Changing the agent starts a new conversation.
-For a stopped bot, choose **Save** or **Save & start**. What
-happened shows `am history` for it (its panes, starts, sessions, the newest transcript, which a
-click copies, its workers) and the helpers its pane runs now. A planned bot's menu has no Run
-items. A queued restart waits for its next idle. A busy-pane refusal offers "Restart anyway".
-With helpers, choose "Restart with its helpers" to restart immediately and resume
-those conversations, or "End helpers and restart" to end them. On a linked machine, the first choice
-runs the installed CLI's local `--tree --force` restart on the machine holding the panes, then updates
-this sidebar's attachment. Saved configuration changes use these same choices when you restart to apply
-them. Pack updates reload mods and do not restart bot panes. The Bots list and the Attach picker open
+Right-click a running bot to open its pane, restart it, or start a new conversation. A stopped
+bot can start or link to the focused agent pane on the same machine. **Unlink pane** keeps the
+pane running. **Edit bot…** opens the form, including the bot’s instructions. For a paired Hermes
+bot, clear its pairing fields in Edit bot before switching agents or starting a new conversation.
+
+**Switch agent / model…** shows the agents and models on the bot’s machine, plus the approval
+mode for Antigravity. **Apply & restart** saves the selection and restarts an idle bot. A model
+or mode change on the same agent resumes its conversation. Changing the agent starts a new
+conversation. For a stopped bot, choose **Save** or **Save & start**. A planned bot offers
+**Edit bot…**, **History**, and **Delete…**.
+
+**History** shows starts, pane changes, sessions, workers and running helpers. Choose
+**Copy transcript path** to copy the latest transcript location. On this computer, a queued
+restart waits for the current turn or prompt. **Cancel queued restart** removes it.
+A busy-pane refusal can offer **Restart now**, which interrupts current work. If helpers would
+stop too, choose **Restart bot & helpers** to restart their conversations, or **Stop helpers &
+restart** to end them. On a linked machine, the first choice can interrupt busy helpers.
+Pack updates reload mods and keep bot panes running. The Bots list and the Attach picker open
 on the bots the sidebar already knows and refresh behind.
 
 **Restart at a context threshold.** A running Claude Code seat's `context_tokens` is the newest
@@ -611,9 +613,8 @@ screen scan or a herdr-core status word for it. The chip also clears when
 the pane exits or leaves the snapshot, and once the label is past the pack's stale window (a day,
 the same rule as `am tidy`'s `stale-needs-owner`), so a label left behind never keeps asking.
 
-A project on a linked machine (`hc machine ls`) is managed from here too. Its bots' menu has
-Configure, Prompt and Run (Start, Focus, Restart, Attach to a focused pane of that machine,
-Detach). The Bots list names the project with its machine, and New bot on a focused space of
+A project on a linked machine (`hc machine ls`) is managed from here too. The Bots list names
+the project with its machine, and New bot on a focused space of
 that machine creates the bot in that machine's project. The file is read and written on that
 machine through herdr-core (`hc file edit` with the text read, an exclusive create for a new
 file), so an edit made there since the form opened is refused, never overwritten. Its panes run
@@ -627,9 +628,8 @@ bot gets the briefing as text. A start never creates an app home on another mach
 shared: when that app home isn't a folder there, a Claude bot starts with one warning and no
 briefing file or hook. Codex and Hermes bots start there without it, since their own
 config, which may hold a prompt the briefing would replace, is only read on this computer.
-**What happened** shows the attach, detach and end events this computer recorded for the bot on
-that machine and project. A machine that isn't answering shows its bots as last seen, dimmed,
-and its menu says so.
+**History** shows the events this computer recorded for the bot on that machine and project.
+When the machine is offline, its bots are dimmed and recorded history is still available.
 
 A project there can carry a pane-env file, `<project>/.herdr/pane-env` on that machine, for its
 bots' panes only: other panes there never read it. It takes two keys, one per line:
