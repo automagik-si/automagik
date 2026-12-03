@@ -131,7 +131,7 @@ export function p1aWorker({ provisionCli = false } = {}) {
       }
       cookie = [...jar.values()].join('; ');
     }
-    const empty = [101, 103, 204, 205, 304].includes(response.status);
+    const empty = [204, 205, 304].includes(response.status);
     if (empty) await response.body?.cancel();
     return new Response(empty ? null : await response.arrayBuffer(), {
       status: response.status, statusText: response.statusText, headers: response.headers,
