@@ -5,15 +5,11 @@ import { dirname, join } from 'node:path'
 import { AgentRun } from './acp.js'
 import { decodeImage } from './agent-image.js'
 import { AGY_OFF_SETTINGS, agyExtensionRefusal, agyOffPaths, readAgyLog } from './agy-off.js'
-import { agyVersion } from './agy-source.js'
 import { assertGeneration } from './cli-generations.js'
 import { HOME_ENV } from './cli-homes.js'
 import { FAILED, IMAGE_TIMEOUT_MS, MAX_IMAGE_BYTES, REFUSED, SIGNED_OUT, STOPPED, TIMED_OUT, UNAVAILABLE, USAGE_LIMIT } from './image.js'
 import { isAuthRequired } from './names.js'
 
-// The app's installed agy version for #2289. The owner's draw and edit on that installed app
-// are the live proof of the tool profile and inline results (PLAN-FINAL.md §3.11).
-export const AGY_IMAGE_CHECKED = new Set(['1.5.15'])
 const TOOL = 'generate_image'
 const SUBAGENT = 'image-generator'
 const EXTENSIONS = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp']])
@@ -31,14 +27,6 @@ const unavailable = () => new AgyImageFailure(UNAVAILABLE, 'Antigravity could no
 const refused = () => new AgyImageFailure(REFUSED, 'Antigravity used a tool outside the image profile or asked for permission. The image stopped.')
 /** Refuse work queued for a different Bot account generation. */
 export const agyAccountChanged = () => new AgyImageFailure(SIGNED_OUT, 'The Bot account changed. Start the image again.')
-
-/** Read the version of an unmanaged agy with the existing isolated, version-only probe. */
-export async function agyImageVersion(command, platform) {
-  const scratch = await mkdtemp(join(tmpdir(), 'automagik-agy-version-'))
-  try { return (await agyVersion(command, { scratch, platform })).version } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
-}
 
 const agentProfile = profile => `---
 name: ${profile}
@@ -187,10 +175,7 @@ export async function drawAgyImage({ launch, check, prompt, size, input, signal:
         env: { ...launch.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
         provider: 'acp-antigravity', name: 'Antigravity', cwd, mcpServers: [],
         refuse: error => denied.abort(error),
-        beforeSession(current) {
-          dispatch()
-          if (!AGY_IMAGE_CHECKED.has(current.init?.agentInfo?.version)) throw unavailable()
-        },
+        beforeSession: dispatch,
       })
       await run.start({ signal })
       await run.setMode('default', { signal })

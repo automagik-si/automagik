@@ -43,7 +43,7 @@ import { CliLogins } from './src/host/login.js'
 import { CREDENTIAL_ENV, URL_ENV } from './src/host/names.js'
 import { writeOmpOverlay } from './src/host/omp-overlay.js'
 import { AGY_OFF_CHECKED, AGY_OFF_SKILLS_NAME, agyExtensions, agyExtensionRefusal, agyOffCheck, agySkillsProofReader, writeAgyOff } from './src/host/agy-off.js'
-import { AGY_IMAGE_CHECKED, AgyImageFailure, agyAccountChanged, agyImageVersion, drawAgyImage } from './src/host/agy-image.js'
+import { AgyImageFailure, agyAccountChanged, drawAgyImage } from './src/host/agy-image.js'
 import { PermissionDiagnostics } from './src/host/permission-diagnostics.js'
 import { retiredLine } from './src/host/retired-home.js'
 import { callbackOf, checkCallback, deliverCallback } from './src/host/sign-in-callback.js'
@@ -2279,10 +2279,7 @@ export function apply(ctx, config = {}, {
       const stamp = cliStamp(detail.path)
       const changed = () => agyAccountChanging() || agyGeneration() !== generation ||
         agents.get(AGY_IMAGE_AGENT) !== agent || cliStamp(detail.path) !== stamp
-      const version = detail.version ?? await agyImageVersion(detail.path, platform)
       if (changed()) return { ready: false, signedIn: false }
-      if (!version) return { ready: false, reason: 'unsupported' }
-      if (!AGY_IMAGE_CHECKED.has(version)) return { ready: false, reason: 'unchecked', version }
       if (signIns.get(AGY_IMAGE_AGENT) === undefined) await probe(AGY_IMAGE_AGENT).catch(() => {})
       if (changed()) return { ready: false, signedIn: false }
       const signedIn = signIns.get(AGY_IMAGE_AGENT)
@@ -2316,7 +2313,6 @@ export function apply(ctx, config = {}, {
       const access = await agyImageAccess()
       check()
       if (access.reason === 'account') throw new AgyImageFailure(UNAVAILABLE, 'Enable Antigravity in Settings, then try again.')
-      if (access.reason === 'unchecked') throw new AgyImageFailure(UNAVAILABLE, 'This version of Antigravity has not been checked for drawing. Try again after an update.')
       if (access.signedIn === false) throw new AgyImageFailure(SIGNED_OUT, 'Sign in to Antigravity in Settings, then try again.')
       if (!access.ready) throw new AgyImageFailure(UNAVAILABLE, 'Antigravity is unavailable for drawing. Check its installation and sign-in in Settings.')
       agent = agents.get(AGY_IMAGE_AGENT)
@@ -2671,7 +2667,7 @@ export function apply(ctx, config = {}, {
     editImage,
     /**
      * Whether the Bot's Antigravity can draw and edit now: { ready, signedIn?, reason?,
-     * version?, accountGeneration? }. `reason` can be `account`, `unchecked` or `unsupported`.
+     * accountGeneration? }. `reason` can be `account` or `unsupported`.
      * Never starts sign-in. Pass accountGeneration to a queued draw or edit to bind the account.
      */
     agyImageAccess,

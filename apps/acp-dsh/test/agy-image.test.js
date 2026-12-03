@@ -66,20 +66,19 @@ test('edits a 0400 copy in the scratch cwd with its name passed to ImagePaths', 
   assert.equal(existsSync(cwd), false)
 })
 
-test('unchecked installed versions report their version and cannot be prompted', async t => {
-  const world = worldOf(t, { managedVersion: '1.99.0', version: '1.99.0' })
-  const result = await access(world)
-  assert.equal(result?.ready, false)
-  assert.equal(result.reason, 'unchecked')
-  assert.equal(result.version, '1.99.0')
-  await assert.rejects(generate(world), { code: 'acp/image-unavailable' })
-  assert.deepEqual(prompts(world), [])
+test('a new installed version is ready and draws', async t => {
+  const world = worldOf(t, { managedVersion: '9.9.9', version: '9.9.9' })
+  const gate = await access(world)
+  assert.deepEqual(gate, { ready: true, signedIn: true, accountGeneration: 0 })
+  assert.deepEqual(await generate(world, { accountGeneration: gate.accountGeneration }),
+    { base64: PNG, mimeType: 'image/png' })
+  assert.equal(prompts(world).length, 1)
 })
 
-test('the running binary must report a checked version before a prompt', async t => {
+test('draws when the running binary reports a different version from the installed one', async t => {
   const world = worldOf(t, { version: '1.99.0' })
-  await assert.rejects(generate(world), { code: 'acp/image-unavailable' })
-  assert.deepEqual(prompts(world), [])
+  assert.deepEqual(await generate(world), { base64: PNG, mimeType: 'image/png' })
+  assert.equal(prompts(world).length, 1)
 })
 
 test('a queued draw refuses after the Bot account changes', async t => {
