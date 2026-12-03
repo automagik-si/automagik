@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from 'jose';
 import { localDeviceResources } from '../src/oauth-resources';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from '../src/strict-oauth-grants';
-import { REPLAY_SWEEP_AGE_SECONDS, REPLAY_SWEEP_BATCH_LIMIT, StrictGrantStore } from '../src/strict-grant-store';
+import { StrictGrantStore } from '../src/strict-grant-store';
 import {
   cli, digest, desktop, issuer, jsonOK, p1aWorker, RACE_HOLD_HEADER, verifier,
   type RaceHoldStage, type Tokens, type WorkerResponse,
@@ -462,9 +462,9 @@ test('strict replay tombstones and code ownership rows are swept in bounded batc
   await jsonOK(await id.exchange(code, { resource }));
 
   const now = Math.floor(Date.now() / 1000);
-  const aged = now - REPLAY_SWEEP_AGE_SECONDS - 60;
-  const fresh = now - 60;
-  const totalAged = REPLAY_SWEEP_BATCH_LIMIT + 5;
+  const aged = now - 3660;
+  const fresh = now - 3540;
+  const totalAged = 25;
   await db.batch([
     ...Array.from({ length: totalAged }, (_, i) =>
       db.prepare('INSERT INTO strictOAuthReplay (id, at) VALUES (?, ?)').bind(`aged-replay-${i}`, aged)),
@@ -662,4 +662,52 @@ test('malformed JSON-null verification value keeps Desktop 400 invalid_grant res
   expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthReplay').first()).toEqual({ n: 0 });
   expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthGrant').first()).toEqual({ n: 0 });
   expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthAccess').first()).toEqual({ n: 0 });
+});
+
+test('UserInfo refuses a receipt-less grant_id-less JWT via stored-row azp fallback only for strict seeds', async () => {
+  await id.signup();
+  const db = await id.db();
+  const user = await db.prepare('SELECT id FROM user LIMIT 1').first<{ id: string }>();
+  expect(user).toBeTruthy();
+
+  const { privateKey, publicKey } = await generateKeyPair('ES256');
+  const kid = 'test-userinfo-fallback-key';
+  await db.prepare(
+    'INSERT INTO jwks (id, publicKey, privateKey, createdAt, alg, crv) VALUES (?, ?, ?, ?, ?, ?)',
+  ).bind(kid, JSON.stringify(await exportJWK(publicKey)), 'unused', new Date().toISOString(), 'ES256', 'P-256').run();
+
+  const azpOnlyJwt = await new SignJWT({
+    sub: user!.id,
+    aud: [resource, issuer + '/oauth2/userinfo'],
+    azp: cli.client_id,
+    scope: 'openid',
+  })
+    .setProtectedHeader({ alg: 'ES256', kid, typ: 'at+jwt' })
+    .setIssuer(issuer)
+    .setIssuedAt()
+    .setExpirationTime('300s')
+    .sign(privateKey);
+
+  // Strict seed row: refused on both header and form transports without grant_id.
+  await error(await userInfo(azpOnlyJwt, false), 401, 'invalid_token');
+  await error(await userInfo(azpOnlyJwt, true), 401, 'invalid_token');
+
+  // Replace the strict seed row with an enabled generated row under the same public client ID:
+  // policy resolves against the stored row, so the exact same JWT delegates and succeeds.
+  const original = await db.prepare(
+    'SELECT redirectUris, scopes, tokenEndpointAuthMethod, applicationType, grantTypes, responseTypes FROM oauthClient WHERE clientId = ?',
+  ).bind(cli.client_id).first<{
+    redirectUris: string; scopes: string | null; tokenEndpointAuthMethod: string | null;
+    applicationType: string | null; grantTypes: string | null; responseTypes: string | null;
+  }>();
+  expect(original).toBeTruthy();
+  await db.prepare('DELETE FROM oauthClient WHERE clientId = ?').bind(cli.client_id).run();
+  await db.prepare(`INSERT INTO oauthClient
+    (id, clientId, disabled, skipConsent, redirectUris, scopes, tokenEndpointAuthMethod, applicationType, grantTypes, responseTypes)
+    VALUES (?, ?, 0, 1, ?, ?, ?, ?, ?, ?)`)
+    .bind('generated-brain-cli', cli.client_id, original!.redirectUris, original!.scopes,
+      original!.tokenEndpointAuthMethod, original!.applicationType, original!.grantTypes, original!.responseTypes).run();
+
+  expect(await jsonOK(await userInfo(azpOnlyJwt, false))).toMatchObject({ sub: user!.id });
+  expect(await jsonOK(await userInfo(azpOnlyJwt, true))).toMatchObject({ sub: user!.id });
 });
