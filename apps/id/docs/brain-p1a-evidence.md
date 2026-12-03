@@ -3,14 +3,15 @@
 The Worker and tests use Better Auth 1.7.21, workerd through Miniflare and
 local D1. The tests generate disposable keys and keep outbound HTTP in the
 local harness. Migration `0006_strict_oauth_grants.sql` adds durable grant, access-token
-receipt, and code-replay tombstone state. Arca delivery 2 owns migration 0005.
+receipt, strict authorization-code ownership, and code-replay tombstone state.
+Arca delivery 2 owns migration 0005.
 [Brain RFC 0106](https://git.labs.khal.ai/khal/brain/-/blob/6dcbeced2711ffc092c7cf2df379b74614274d4e/docs/rfcs/0106-automagik-id-login.md) · [Automagik RFC 0032](../../../docs/rfcs/0032-automagik-id.md)
 
 | Item | Local evidence |
 | --- | --- |
 | 1. Reviewed client policy | Per-client flags replace RFC 0106's Brain client-ID allowlist. The Worker reads `refreshRevocationPolicy` from the reviewed seed file and checks that the resolved client is a seed row. Omission selects RFC 0032. D1 rows with arbitrary policy metadata, unlisted IDs and generated row IDs cannot opt in. The unchanged Desktop and Cloud refresh regression exercises RFC 0032 replay cleanup. [Policy test](../test/client-policy.test.ts) · [RFC 0032 refresh tests](../test/refresh.test.ts) |
 | 2. Clients and resources | The native CLI uses the RFC 8252 loopback callback. D1 seeds `urn:automagik:brain:personal:local-device` and `urn:automagik:brain:khal:local-device`, linked individually to `brain-cli` and `brain-device`. Code exchange issues a signed five-minute resource token and refuses unknown resources and Desktop access to either local resource. The Studio test provisions its callback and a generated public JWKS in local D1. [Seed](../clients.json) · [Resource tests](../test/brain-p1a-resources.test.ts) |
-| 3. Per-grant rotation and revoke | D1 commits the current refresh pointer, spent marker, successor and access receipt as one batch. Concurrent redemption produces 200/400 and invalidates the winner. Replaying a spent token with a mismatched resource or scope invalidates the successor before request validation or token issuance. Lost-response retry, cross-client refresh and revoke, spent-token logout, and logout racing refresh preserve sibling grants. A failed receipt insert rolls back rotation, including an opaque token write, and retry succeeds. Rejected initial grants publish no tokens and delete provider rows by code digest, including after a receipt write failure, multiple requested resources, a client disabled during issuance, or a concurrent code replay that commits its tombstone before `store.open`. Deterministic barrier tests (across `after-consume`, `before-open` and `after-open` via a test-only wrapper never bundled into runtime) and 10-iteration concurrent exchange-and-replay tests prove both access-only and `offline_access` grants end either never opened or inactive with tokens refused by grant status and UserInfo. A second isolate reads committed grant state from the same D1. [Grant tests](../test/brain-p1a-grants.test.ts) |
+| 3. Per-grant rotation and revoke | D1 commits the current refresh pointer, spent marker, successor and access receipt as one batch. Concurrent redemption produces 200/400 and invalidates the winner. Replaying a spent token with a mismatched resource or scope invalidates the successor before request validation or token issuance. Lost-response retry, cross-client refresh and revoke, spent-token logout, and logout racing refresh preserve sibling grants. A failed receipt insert rolls back rotation, including an opaque token write, and retry succeeds. Rejected initial grants publish no tokens and delete provider rows by code digest, including after a receipt write failure, multiple requested resources, a client disabled during issuance, or a concurrent code replay that commits its tombstone before `store.open`. Deterministic barrier tests (across `after-consume`, `before-open` and `after-open` via a test-only wrapper never bundled into runtime) and 10-iteration concurrent exchange-and-replay tests prove both access-only and `offline_access` grants behave safely across D1 orderings: a refused open releases no token, and an opened-then-replayed grant reports `active: false` at grant status while UserInfo refuses its token (and offline refresh fails). Replay state is recorded only for issuer-tracked strict codes: Desktop unknown and spent codes write zero strict rows and preserve their base 400 response even when strict writes fail, a strict code replayed by another client still revokes or blocks its grant, and aged `strictOAuthReplay` and `strictOAuthCode` rows are swept in bounded 20-row batches. UserInfo refuses missing-receipt strict JWTs (including after replacing the seed row with an ordinary row under the same client ID) and missing-receipt opaque strict tokens on both header and form transports, while keeping legitimate Desktop tokens at 200. A second isolate reads committed grant state from the same D1. [Grant tests](../test/brain-p1a-grants.test.ts) |
 | 4. Signed method and original auth time | The 1.7.21 OAuth-provider ID-token contributor reads the authorizing session by `sessionId` and subject. It signs `https://id.automagik.si/sign_in_method` for a recognized code-exchange ceremony. Tests prove that passkey registration without user verification creates neither a passkey nor a session, and that authentication without user verification creates no new session. They also verify the Studio assertion flow and original `auth_time`, fresh CLI step-up with both stored and skipped consent, authorization-code single use, the WhatsApp method, and absence of the sign-in method and nonce from a refresh ID token. [Method tests](../test/brain-p1a-sign-in-method.test.ts) |
 | 5. Durable rate limits | Each new route permits 30 requests in the existing 60-second database limiter window. The test races 35 calls in one isolate, observes 30 successes and five 429s, then checks the limit in a peer isolate sharing D1. A different IP and the second route have independent buckets. [Rate test](../test/brain-p1a-rate.test.ts) |
 
@@ -31,13 +32,25 @@ revision 1. Polling with `after=1` returns an empty list. Responses are marked
 
 In Better Auth 1.7.21, the provider consumes the authorization code before
 signing tokens or writing refresh rows, while `openCodeGrant` opens the strict
-grant later in the `after` hook. To make replay detection independent of
-request interleaving, `store.recordCodeReplay` (in the `after` hook on the
-provider's `400 invalid_grant` `"invalid code"` error) and `store.open` each
-run as a single atomic `D1Database.batch` transaction serialized by D1:
+grant later in the `after` hook. Before the provider deletes a non-expired
+authorization-code `verification` row, the `verification.delete.before`
+database hook records its digest in `strictOAuthCode` only when the code's
+bound `client_id` resolves to a reviewed strict seed row. Ordinary-client and
+unknown codes never write to `strictOAuthCode`; on a `400 invalid_grant`
+`"invalid code"` error, the `after` hook checks read-only whether the digest
+exists in `strictOAuthCode` or `strictOAuthGrant` before running
+`store.recordCodeReplay`, so ordinary clients write zero strict rows and never
+turn a provider 400 into a 503. Because ownership is bound to the issued code
+rather than the presenting client, a strict code replayed by another client
+still triggers `store.recordCodeReplay`.
+
+To make replay detection independent of request interleaving,
+`store.recordCodeReplay` and `store.open` each run as a single atomic
+`D1Database.batch` transaction serialized by D1:
 
 1. **Replay commits before `store.open`:** `recordCodeReplay` inserts the
-   code digest into `strictOAuthReplay` (`INSERT OR IGNORE`) and updates zero
+   code digest into `strictOAuthReplay` (`INSERT OR IGNORE`, guarded by
+   existence in `strictOAuthCode` or `strictOAuthGrant`) and updates zero
    grants. When the winning exchange subsequently executes `store.open`, its
    `INSERT INTO strictOAuthGrant` checks
    `NOT EXISTS (SELECT 1 FROM strictOAuthReplay WHERE id = ?1)` and inserts
@@ -46,17 +59,22 @@ run as a single atomic `D1Database.batch` transaction serialized by D1:
    that code digest and answers `400 invalid_grant`, so no grant is opened and
    no tokens are released.
 2. **`store.open` commits before replay:** `store.open` inserts the strict
-   grant and its access receipt. When the replay executes `recordCodeReplay`,
-   the same batch inserts the tombstone, stamps `revokedAt` on the existing
-   grant (`WHERE revokedAt IS NULL`, keeping one terminal invalidation at
-   revision 1 across repeated replays), and marks matching provider token rows
-   revoked. The winner's grant reports `active: false, revision: 1`,
+   grant and its access receipt and clears the corresponding `strictOAuthCode`
+   row in the same batch. When the replay executes `recordCodeReplay`, the same
+   batch inserts the tombstone, stamps `revokedAt` on the existing grant
+   (`WHERE revokedAt IS NULL`, keeping one terminal invalidation at revision 1
+   across repeated replays), and marks matching provider token rows revoked.
+   The winner's grant reports `active: false, revision: 1` at `grant-status`,
    `grant-invalidations` reports revision 1, `UserInfo` refuses the access
    token on both Authorization header and POST form body, and refresh returns
    `invalid_grant`.
 
-A client-authentication error fails before code consumption, never reaches the
-`invalid code` replay path, and leaves the grant active.
+Both `recordStrictCode` and `recordCodeReplay` sweep `strictOAuthReplay` and
+`strictOAuthCode` rows older than one hour (Better Auth's 600s code lifetime
+plus a 50-minute margin) in bounded 20-row batches (`DELETE ... WHERE rowid IN
+(SELECT rowid FROM ... WHERE at < ? LIMIT 20)`). A client-authentication error
+fails before code consumption, never reaches the `invalid code` replay path,
+and leaves the grant active.
 
 `POST /api/auth/oauth2/revoke` resolves the claimed client's policy and
 authenticates once on the selected path, including for `private_key_jwt`.
@@ -66,9 +84,14 @@ returns the RFC 7009 `{}` response. A strict client presenting a spent
 Desktop token leaves both of its own grants refreshable.
 
 Invalidation is authoritative in D1. UserInfo checks the strict grant for
-access tokens in the Authorization header and POST form body, and fails closed
-for any strict-client JWT lacking an active receipt. Resource servers need the
-online status check to stop accepting still-unexpired JWTs.
+access tokens in the Authorization header and POST form body. On a missing
+receipt, JWTs carrying the issuer-reserved `grant_id` claim (or resolving to a
+strict seed client) are refused with `401 invalid_token` even if the original
+seed row was replaced by an ordinary row under the same client ID, and opaque
+tokens resolve their `oauthAccessToken` owner by digest to refuse strict-owned
+tokens while preserving provider delegation for ordinary clients such as
+Desktop. Resource servers need the online status check to stop accepting
+still-unexpired JWTs.
 
 ## Provisioning and pinned behavior
 
@@ -92,4 +115,5 @@ online status check to stop accepting still-unexpired JWTs.
   invalidations. Brain-side nonce consumption, protected-socket approval,
   membership and resource-server admission, push delivery, hosted
   provisioning, staging and rollout belong to the coordinated phases.
-  Persistent grant history still needs an issuer retention policy.
+  Sweeping expired `strictOAuthAccess` rows and defining a retention policy for
+  persistent grant history are left for a follow-up.
