@@ -32,12 +32,13 @@ import { startProxy } from "../mods/am-sidebar/hcProxy.mjs";
 import { OWNER_QUESTION_LABEL } from "../mods/am-sidebar/hcGuard.mjs";
 import { NEEDS_OWNER_LABEL } from "../mods/am-sidebar/tidy.js";
 import { OWNER_QUESTION_LINE } from "../mods/am-sidebar/briefingText.mjs";
+import { inProcessCommand } from "./in-process-command.mjs";
 import { startFakeCore } from "./fake-hc-core.mjs";
 import { fixturePaneEdit } from "./fixture-pane-edit.mjs";
 import { readJsonLines } from "./log-lines.mjs";
 import { chosenHomeWords } from "../mods/am-sidebar/agentHome.js";
 import { envWords } from "../mods/am-sidebar/logins.js";
-import { workerCallerProven } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
+import { main, workerCallerProven } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { assertScratchProject, scratchProject, scratchRoot, shortSocketDir }
   from "./scratch-project.mjs";
 const createHashOf = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
@@ -187,6 +188,13 @@ function scene(t, { file = team(), branch = "main", briefing = true, templates =
     const r = spawnSync(process.execPath, [CLI, ...args], { cwd, env: { ...env, ...extra, ...(from ? { HC_TERMINAL_ID: from } : {}) }, encoding: "utf8" });
     return { code: r.status, out: r.stdout, err: r.stderr, json: () => JSON.parse(r.stdout) };
   };
+  const dispatch = async (args, { from = "t1", cwd = project, env: extra = {}, coreEnv = extra } = {}) => {
+    core.control({ ...env, ...coreEnv });
+    preflight(extra, cwd);
+    const { code, stdout: out, stderr: err } = await inProcessCommand(() => main(args),
+      { cwd, env: { ...env, ...extra, ...(from ? { HC_TERMINAL_ID: from } : {}) } });
+    return { code, out, err, json: () => JSON.parse(out) };
+  };
   const cliAsync = (args, { from = "t1", env: extra = {} } = {}) => new Promise((resolve) => {
     core.control({ ...env, ...extra });
     preflight(extra);
@@ -217,7 +225,7 @@ function scene(t, { file = team(), branch = "main", briefing = true, templates =
     writeFileSync(statePath, JSON.stringify(st));
   };
   const approve = () => approveProject({ project, env, approvedBy: "tester" });
-  return { root, project, app, approve, env, path: env.PATH, cli, cliAsync, spawnCli, calls, runs, hcState, ledger, bots, finish, setWindow, windowNow, appDos };
+  return { root, project, app, approve, env, path: env.PATH, cli, dispatch, cliAsync, spawnCli, calls, runs, hcState, ledger, bots, finish, setWindow, windowNow, appDos };
 }
 /** hc's templates in the scenes: one Codex seat with its own provider, one hc can't place. */
 const TEMPLATES = [
@@ -413,21 +421,23 @@ test("#1509 reader refusals stop the worker before any launch", (t) => {
   assert.deepEqual(s.ledger(), []);
 });
 
-for (const command of ["claude", "codex --no-daemon", "bash -lc 'exec claude'",
-  "CLAUDE_CONFIG_DIR=/other claude", "export CLAUDE_SECURESTORAGE_CONFIG_DIR=/other; exec claude",
-  "env CODEX_HOME=/other codex --no-daemon", "my-unknown-wrapper", "claude;", "codex --no-daemon;"]) {
-  test(`#1509 refuses shell-form worker template ${command}`, (t) => {
-    const s = scene(t, { templates: [{ name: "login-test", command }] });
-    const root = join(s.root, "acp", "cli-homes");
-    loginFixture(t, root, "codex");
-    const login = loginFixture(t, root, "claude");
-    const r = s.cli(["worker", "task", "--template", "login-test", "--branch", "feat/login-template"], { env: login.env });
-    assert.equal(r.code, 2, r.err);
-    assert.equal(r.err.trim(), "am: Under the Bot login policy only a direct Claude or Codex command can start; run the agent directly. (launch-not-direct)");
-    assert.deepEqual(s.runs(), []);
-    assert.deepEqual(s.ledger(), []);
-  });
-}
+test("#1509 refuses shell-form worker templates before launching or writing a ledger", async (t) => {
+  const s = scene(t);
+  const root = join(s.root, "acp", "cli-homes");
+  loginFixture(t, root, "codex");
+  const login = loginFixture(t, root, "claude");
+  for (const command of ["claude", "codex --no-daemon", "bash -lc 'exec claude'",
+    "CLAUDE_CONFIG_DIR=/other claude", "export CLAUDE_SECURESTORAGE_CONFIG_DIR=/other; exec claude",
+    "env CODEX_HOME=/other codex --no-daemon", "my-unknown-wrapper", "claude;", "codex --no-daemon;"]) {
+    hcStateExtra(s, { templates: [{ name: "login-test", command }] });
+    const run = ["claude", "codex --no-daemon", "my-unknown-wrapper"].includes(command) ? s.cli : s.dispatch;
+    const r = await run(["worker", "task", "--template", "login-test", "--branch", "feat/login-template"], { env: login.env });
+    assert.equal(r.code, 2, `${command}: ${r.err}`);
+    assert.equal(r.err.trim(), "am: Under the Bot login policy only a direct Claude or Codex command can start; run the agent directly. (launch-not-direct)", command);
+    assert.deepEqual(s.runs(), [], command);
+    assert.deepEqual(s.ledger(), [], command);
+  }
+});
 
 test("#1509 a worker alias picks the vendor its programs.json command runs", (t) => {
   const s = scene(t);
@@ -2467,40 +2477,26 @@ test("worker done strips terminal controls and bidi characters from the wake fie
     text: `[am] worker ${s.name} done · retirement pending · branch fix/report · report ${path} · # Report ready` }]);
 });
 
-for (const summary of ["# A result", undefined]) {
-  test(`worker done skips blank lines in the summary (${summary ?? "empty"})`, (t) => {
+test("worker done uses only the first column-zero H1 outside fences in its summary and wake", async (t) => {
+  const rows = [
+    ["blank lines before a heading", "\n \r\n\u2069\nDraft note\n# A result\n", "# A result", true],
+    ["no heading", "\n \r\n\u2069\nDraft note\n\n", undefined, true],
+    ["inside fences, indented, or not H1", [
+      "\t# Code", "  # Indented", "Prose\u2028# Same line", "~~~", "# Tilde fence", "~~~",
+      "```md", "# Backtick fence", "```", "## Subheading", "# Real heading", "# Later heading",
+    ].join("\n"), "# Real heading", false],
+    ["Setext headings", "Hyphen heading\n---\n\nEquals heading\n===\n", undefined, false],
+  ];
+  for (const [name, body, summary, subprocess] of rows) {
     const s = doneScene(t);
-    writeFileSync(s.input, `\n \r\n\u2069\nDraft note\n${summary ?? ""}\n`);
-    const r = s.done();
-    assert.equal(r.code, 0, r.err);
-    assert.equal(r.json().summary, summary);
+    writeFileSync(s.input, body);
+    const r = subprocess ? s.done() : await s.dispatch(["worker", "done", "--report", s.input, "--json"],
+      { from: s.terminal, cwd: s.worktree, coreEnv: {} });
+    assert.equal(r.code, 0, `${name}: ${r.err}`);
+    assert.equal(r.json().summary, summary, name);
     const line = `[am] worker ${s.name} done · retirement pending · branch ${s.branch} · report ${s.report}`;
-    assert.deepEqual(s.hcState().sent, [{ to: "t1",
-      text: summary ? `${line} · ${summary}` : line,
-    }]);
-  });
-}
-
-test("worker report summary selects only a column-zero H1 outside fences", (t) => {
-  const s = doneScene(t);
-  writeFileSync(s.input, [
-    "\t# Code", "  # Indented", "Prose\u2028# Same line", "~~~", "# Tilde fence", "~~~",
-    "```md", "# Backtick fence", "```", "## Subheading", "# Real heading", "# Later heading",
-  ].join("\n"));
-  const r = s.done();
-  assert.equal(r.code, 0, r.err);
-  assert.equal(r.json().summary, "# Real heading");
-  assert.match(s.hcState().sent[0].text, / · # Real heading$/);
-});
-
-test("worker report summary omits both kinds of Setext heading", (t) => {
-  const s = doneScene(t);
-  writeFileSync(s.input, "Hyphen heading\n---\n\nEquals heading\n===\n");
-  const r = s.done();
-  assert.equal(r.code, 0, r.err);
-  assert.equal(r.json().summary, undefined);
-  assert.equal(s.hcState().sent[0].text,
-    `[am] worker ${s.name} done · retirement pending · branch ${s.branch} · report ${s.report}`);
+    assert.deepEqual(s.hcState().sent, [{ to: "t1", text: summary ? `${line} · ${summary}` : line }], name);
+  }
 });
 
 for (const fullPathFits of [true, false]) {
@@ -5436,22 +5432,23 @@ test("worker #2057: every agent's worker task carries the SAME tail", async (t) 
     return file;
   };
   /** An hc run started by the CLI: its words, and the sends hc saw (none for an argv route). */
-  const started = (s, args, { env = {} } = {}) => {
-    const r = s.cli(["worker", TASK, ...args, "--json"], { env });
+  const started = async (s, args, { env = {}, real = false } = {}) => {
+    const run = real ? s.cli : s.dispatch;
+    const r = await run(["worker", TASK, ...args, "--json"], { env });
     assert.equal(r.code, 0, r.err);
     return { words: s.runs().at(-1), sends: (s.hcState().sent ?? []).map((m) => m.text) };
   };
   // One table: every route that hands a task to an agent. `before` is the word the prompt
   // follows on its route; `hermes` rows carry the done line only (#1747, ruling Q-1).
   const ROUTES = [
-    { row: "1a plain claude, fresh with --session-id", run: (s) => started(s, ["--branch", "r/1a", "--agent", "claude"]) },
+    { row: "1a plain claude, fresh with --session-id", run: (s) => started(s, ["--branch", "r/1a", "--agent", "claude"], { real: true }) },
     { row: "1b plain codex, with grants", run: (s) => started(s, ["--branch", "r/1b", "--agent", "codex"]) },
     { row: "1c plain omp", run: (s) => { stub(s, "omp"); return started(s, ["--branch", "r/1c", "--agent", "omp"]); } },
     { row: "1d plain hermes", hermes: true,
       run: (s) => { stub(s, "hermes"); return started(s, ["--branch", "r/1d", "--agent", "hermes"]); } },
     { row: "1e template form, a template running hermes in a shell", hermes: true, templateForm: true,
       templates: [...TEMPLATES, { name: "herm", command: "bash -lc 'hermes'" }],
-      run: (s) => started(s, ["--branch", "r/1e", "--template", "herm"]) },
+      run: (s) => started(s, ["--branch", "r/1e", "--template", "herm"], { real: true }) },
     { row: "1f plain, a programs.json agent running hermes", hermes: true,
       run: (s) => {
         stub(s, "hermes");
@@ -5478,29 +5475,29 @@ test("worker #2057: every agent's worker task carries the SAME tail", async (t) 
       run: (s) => started(s, ["--branch", "r/1k", "--template", "herm-tick"]) },
     { row: "2 plain antigravity", before: "-i", run: (s) => started(s, ["--branch", "r/2", "--agent", "antigravity"]) },
     { row: "3 plain dsh-tui", before: "--",
-      run: (s) => { stub(s, "dsh-tui"); return started(s, ["--branch", "r/3", "--agent", "dsh-tui"]); } },
+      run: (s) => { stub(s, "dsh-tui"); return started(s, ["--branch", "r/3", "--agent", "dsh-tui"], { real: true }); } },
     { row: "4 dsh-tui, proxy off (paneArgs)", before: "--", file: withWorker(null, { agent: "dsh-tui", hcProxy: false }),
       run: (s) => {
         stub(s, "dsh-tui");
         return started(s, ["--branch", "r/4"], { env: { PATH: `${s.root}/bin:/usr/bin:/bin`, AM_HC_PROXY: "1" } });
       } },
-    { row: "5 template form, a codex template", templateForm: true, run: (s) => started(s, ["--branch", "r/5", "--template", "dev-sol"]) },
+    { row: "5 template form, a codex template", templateForm: true, run: (s) => started(s, ["--branch", "r/5", "--template", "dev-sol"], { real: true }) },
     { row: "5b template form, a template whose agent can't be told", templateForm: true,
       templates: [...TEMPLATES, { name: "shell-codex", command: "bash -lc 'codex'" }],
       run: (s) => started(s, ["--branch", "r/5b", "--template", "shell-codex"]) },
     { row: "6 template form, an agy template that can't take words", templateForm: true,
       file: withWorker({ template: "agy-stuck" }), templates: [...TEMPLATES, { name: "agy-stuck", command: "agy --mode auto; # no words" }],
       run: (s) => started(s, ["--branch", "r/6"]) },
-    { row: "7 Claude template", before: "sh", run: (s) => started(s, ["--branch", "r/7", "--template", "opus-rev"]) },
+    { row: "7 Claude template", before: "sh", run: (s) => started(s, ["--branch", "r/7", "--template", "opus-rev"], { real: true }) },
     { row: "8 agy template, after its --settings", file: withWorker({ template: "agy-work" }),
       templates: [...TEMPLATES, { name: "agy-work", command: "agy --mode auto" }],
-      run: (s) => {
-        const got = started(s, ["--branch", "r/8"]);
+      run: async (s) => {
+        const got = await started(s, ["--branch", "r/8"]);
         assert.equal(got.words.at(-3), "--settings", "the task follows the permission list");
         return got;
       } },
     { row: "9 plain kimi, its first message", send: true,
-      run: (s) => { stub(s, "kimi"); return started(s, ["--branch", "r/9", "--agent", "kimi"]); } },
+      run: (s) => { stub(s, "kimi"); return started(s, ["--branch", "r/9", "--agent", "kimi"], { real: true }); } },
     { row: "10 proxied kimi, its first message through the proxy", send: true, proxied: true,
       run: async (t2) => {
         const { s, env, fake, proxy, closeAll } = await proxyWorkerCli(t2, { file: withWorker({ agent: "kimi" }) });
@@ -5531,7 +5528,7 @@ test("worker #2057: every agent's worker task carries the SAME tail", async (t) 
   // One subtest per route: each scene's fake core ends with its row, and every row reports.
   for (const route of ROUTES) await t.test(route.row, async (t2) => {
     const got = route.proxied ? await route.run(t2)
-      : route.run(scene(t2, { ...(route.file ? { file: route.file } : {}), ...(route.templates ? { templates: route.templates } : {}) }));
+      : await route.run(scene(t2, { ...(route.file ? { file: route.file } : {}), ...(route.templates ? { templates: route.templates } : {}) }));
     const { words, sends } = got;
     let text;
     if (route.send) {

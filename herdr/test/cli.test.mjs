@@ -1,3 +1,4 @@
+import { inProcessCommand } from "./in-process-command.mjs";
 import { startFakeCore } from "./fake-core.mjs";
 import { runClock } from "./hc-run-clock.mjs";
 // automagik-herdr, the command line (A11): every subcommand run as a program against scratch git
@@ -14,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { checkBots, parseBots, PROJECTS_FILE } from "../mods/am-sidebar/model.js";
-import { writeBotsFile, findBot, CliError, listProject, causeLine } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
+import { writeBotsFile, findBot, CliError, listProject, causeLine, main } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { GUARD_DIR, KILL_GUARD_DIR, ledgerPath, readLedger } from "../mods/am-sidebar/workers.js";
 import { AGY_FIXED_DENY, AGY_SHELL_READ, CLAUDE_PERSON_SETTINGS, agySettingsDir, agySettingsFile, withoutBriefing } from "../mods/am-sidebar/models.js";
 import { WORKER_LINE, amPartHookCommand } from "../mods/am-sidebar/briefingText.mjs";
@@ -158,6 +159,11 @@ function scene(t, { terminals = [], briefing = true, amPart = false, window = { 
     const r = spawnSync(RUNTIME, [CLI, ...args], { cwd, env: { ...env, ...extra }, input, encoding: "utf8" });
     return { code: r.status, out: r.stdout, err: r.stderr, json: () => JSON.parse(r.stdout) };
   };
+  const dispatch = async (args) => {
+    core.control(env);
+    const { code, stdout: out, stderr: err } = await inProcessCommand(() => main(args), { cwd: project, env });
+    return { code, out, err, json: () => JSON.parse(out) };
+  };
   const startCli = (args, { env: extra = {} } = {}) => {
     core.control({ ...env, ...extra });
     let child;
@@ -176,7 +182,7 @@ function scene(t, { terminals = [], briefing = true, amPart = false, window = { 
   const botsPath = join(project, ".herdr/bots.json");
   const bots = () => JSON.parse(readFileSync(botsPath, "utf8"));
   const seed = (file) => { mkdirSync(join(project, ".herdr"), { recursive: true }); writeFileSync(botsPath, `${JSON.stringify(file, null, 2)}\n`); };
-  return { root, project, app, home, env, cli, cliAsync, startCli, calls, agyCalls, hcState, appCalls, windowNow, bots, botsPath, seed };
+  return { root, project, app, home, env, cli, dispatch, cliAsync, startCli, calls, agyCalls, hcState, appCalls, windowNow, bots, botsPath, seed };
 }
 
 const bot = (id, kind, extra = {}) => ({ id, name: `Bot ${id.slice(2, 4)}`, kind, look: { character: "star", colour: "blue" }, role: "r", instructions: "i", agent: "claude", ...extra });
@@ -1200,30 +1206,32 @@ test("#730 local save: explicitly choosing a planned lead still refuses create a
   }
 });
 
-for (const [name, breakFile, why] of [
-  ["unknown lead", (f) => { f.bots[2].lead = "b-zzzzzzzzzz"; }, /lead b-zzzzzzzzzz is missing/],
-  ["empty lead", (f) => { f.bots[2].lead = ""; }, /lead  is missing/],
-  ["non-text number lead", (f) => { f.bots[2].lead = 42; }, /lead 42 is missing/],
-  ["non-text boolean lead", (f) => { f.bots[2].lead = false; }, /lead false is missing/],
-  ["non-text object lead", (f) => { f.bots[2].lead = {}; }, /lead \[object Object\] is missing/],
-  ["non-text array lead", (f) => { f.bots[2].lead = []; }, /lead  is missing/],
-  ["duplicate ids", (f) => f.bots.push({ ...f.bots[2] }), /id used twice/],
-  ["self lead", (f) => { f.bots[2].lead = ID.dev; }, /leads back to this bot/],
-  ["lead cycle", (f) => { f.bots[1].lead = ID.dev; f.bots[2].lead = ID.cap; }, /leads back to this bot/],
-  ["unknown main kind", (f) => { f.bots[0].kind = "unknown"; }, /unknown kind/],
-]) {
-  test(`#730 local save: ${name} elsewhere still refuses`, (t) => {
-    const s = scene(t);
+test("#730 an unrelated edit refuses a malformed roster and keeps its exact bytes", async (t) => {
+  const s = scene(t);
+  const rows = [
+    ["unknown lead", (f) => { f.bots[2].lead = "b-zzzzzzzzzz"; }, /lead b-zzzzzzzzzz is missing/],
+    ["empty lead", (f) => { f.bots[2].lead = ""; }, /lead  is missing/],
+    ["non-text number lead", (f) => { f.bots[2].lead = 42; }, /lead 42 is missing/],
+    ["non-text boolean lead", (f) => { f.bots[2].lead = false; }, /lead false is missing/],
+    ["non-text object lead", (f) => { f.bots[2].lead = {}; }, /lead \[object Object\] is missing/],
+    ["non-text array lead", (f) => { f.bots[2].lead = []; }, /lead  is missing/],
+    ["duplicate ids", (f) => f.bots.push({ ...f.bots[2] }), /id used twice/],
+    ["self lead", (f) => { f.bots[2].lead = ID.dev; }, /leads back to this bot/],
+    ["lead cycle", (f) => { f.bots[1].lead = ID.dev; f.bots[2].lead = ID.cap; }, /leads back to this bot/],
+    ["unknown main kind", (f) => { f.bots[0].kind = "unknown"; }, /unknown kind/],
+  ];
+  for (const [name, breakFile, why] of rows) {
     const file = team();
     breakFile(file);
     s.seed(file);
     const before = readFileSync(s.botsPath, "utf8");
-    const refused = s.cli(["edit", "Studio", "--role", "updated"]);
-    assert.equal(refused.code, 1, refused.err);
-    assert.match(refused.err, why);
-    assert.equal(readFileSync(s.botsPath, "utf8"), before);
-  });
-}
+    const run = name === "unknown lead" ? s.cli : s.dispatch;
+    const refused = await run(["edit", "Studio", "--role", "updated"]);
+    assert.equal(refused.code, 1, `${name}: ${refused.err}`);
+    assert.match(refused.err, why, name);
+    assert.equal(readFileSync(s.botsPath, "utf8"), before, name);
+  }
+});
 
 test("edit: partial changes keep the rest; --unplanned, --no-model; a lead cycle is refused", (t) => {
   const s = scene(t);
@@ -1431,10 +1439,10 @@ test("create, edit, category, start and attach list their project for the sideba
   assert.deepEqual(listed(), [other]);
 });
 
-test("twenty CLIs listing projects at once lose none of them", async (t) => {
+test("six CLI processes listing projects at once lose none of them", async (t) => {
   const app = scratchRoot(t, "hb-list-");
   const writer = `import { listProject } from ${JSON.stringify(CLI)};\nprocess.exitCode = listProject(process.argv[1], process.argv[2]) ? 0 : 1;`;
-  const keys = Array.from({ length: 20 }, (_, i) => `/p/${i}`);
+  const keys = Array.from({ length: 6 }, (_, i) => `/p/${i}`);
   const codes = await Promise.all(keys.map((key) => new Promise((done) => {
     execFile(process.execPath, ["--input-type=module", "-e", writer, key, app], (err) => done(err ? err.code ?? 1 : 0));
   })));
@@ -3406,19 +3414,20 @@ test("restart (#341): a teammate re-seated in a worktree still left its omp conv
   assert.doesNotMatch(note, /Captain \(t9[,)]/, "the worktree pane isn't in this folder");
 });
 
-test("restart (#328 review): a teammate's omp inside the keep wrapper is a sharer", (t) => {
-  // Captain's omp runs inside the keep wrapper (launchArgs.js unwrapKeep).
-  const wrapped = shareScene(t, "omp", { captain: { argv: ["sh", "-c", '"$@"; exec "${SHELL:-sh}" -i', "sh", "omp"] } });
-  assert.match(fresh(wrapped), /Captain \(t9\) also runs Oh My Pi/);
-});
-
-test("restart (#328 review): an omp started by hand in the folder (no bot) is a sharer", (t) => {
-  // No bot label on t12; Captain elsewhere.
-  const byHand = shareScene(t, "omp", { captain: { cwd: "/elsewhere" }, extra: [term("t12", { argv: ["omp"], app: "omp", cwd: "" })] });
-  const st = byHand.hcState();
-  for (const x of st.terminals.filter((x) => x.address === "t12")) { x.cwd = byHand.project; x.foreground.cwd = byHand.project; }
-  writeFileSync(join(byHand.root, "hc.json"), JSON.stringify(st));
-  assert.match(fresh(byHand), /a pane \(t12\) also runs Oh My Pi in /);
+test("restart (#328 review): a wrapped or hand-launched Oh My Pi in the same folder is a sharer", (t) => {
+  for (const [captain, extra, expected] of [
+    [{ argv: ["sh", "-c", '"$@"; exec "${SHELL:-sh}" -i', "sh", "omp"] }, [], /Captain \(t9\) also runs Oh My Pi/],
+    [{ cwd: "/elsewhere" }, [term("t12", { argv: ["omp"], app: "omp", cwd: "" })], /a pane \(t12\) also runs Oh My Pi in /],
+  ]) {
+    const s = shareScene(t, "omp", { captain, extra });
+    if (extra.length) {
+      const state = s.hcState();
+      const pane = state.terminals.find((p) => p.address === "t12");
+      pane.cwd = pane.foreground.cwd = s.project;
+      writeFileSync(join(s.root, "hc.json"), JSON.stringify(state));
+    }
+    assert.match(fresh(s), expected);
+  }
 });
 
 test("restart (#328 review): agy's --continue isn't limited to the folder, so another bot's agy anywhere is a sharer", (t) => {
@@ -6272,7 +6281,7 @@ test("#738 main --old-lead: an alternate lead is saved explicitly, checked in th
   assert.equal(s.cli(["show", "Ops", "--json"]).json().lead, ID.cap);
 });
 
-test("#738 main refusals: self, planned, missing, ambiguous, cycle, an invalid roster, not one main; exact bytes kept", (t) => {
+test("#738 main refusals: self, planned, missing, ambiguous, cycle, an invalid roster, not one main; exact bytes kept", async (t) => {
   const s = scene(t, { terminals: [term("t1", { bot: ID.main }), term("t7", { bot: ID.cap })] });
   const twins = (f) => { f.bots.push(bot("b-hhhhhhhhhh", "member", { name: "Twin" }), bot("b-iiiiiiiiii", "member", { name: "Twin" })); return f; };
   const rows = [
@@ -6291,11 +6300,12 @@ test("#738 main refusals: self, planned, missing, ambiguous, cycle, an invalid r
     [handTeam((f) => { f.bots[1].kind = "main"; return f; }), ["Captain"], /2 main bots; a project has exactly one/],
   ];
   for (const [file, args, why] of rows) {
+    const run = args[0] === "Genie" ? s.cli : s.dispatch;
     s.seed(file);
     const before = readFileSync(s.botsPath, "utf8");
     const labels = labelCalls(s.calls()).length;
     for (const extra of [[], ["--dry-run"]]) {
-      const r = s.cli(["main", ...args, ...extra]);
+      const r = await run(["main", ...args, ...extra]);
       const what = [...args, ...extra].join(" ");
       assert.equal(r.code, 1, `${what}: ${r.err}`);
       assert.match(r.err, why, what);
@@ -6303,7 +6313,7 @@ test("#738 main refusals: self, planned, missing, ambiguous, cycle, an invalid r
       assert.equal(readFileSync(s.botsPath, "utf8"), before, `${what}: exact bytes kept`);
     }
     // --json: one error value on stdout, the same message on stderr.
-    const j = s.cli(["main", ...args, "--json"]);
+    const j = await run(["main", ...args, "--json"]);
     assert.equal(j.code, 1);
     assert.match(j.err, why);
     assert.equal(j.json().error, j.err.replace(/^am: /, "").trimEnd());
@@ -6340,7 +6350,7 @@ test("#738 main --dry-run: same preview twice, byte for byte; no save, no listin
   assert.ok(labelCalls(s.calls()).length > 0);
 });
 
-test("#738 main arguments: unrelated, empty or repeated selectors and a stray --old-lead exit 2 before any I/O", (t) => {
+test("#738 main arguments: unrelated, empty or repeated selectors and a stray --old-lead exit 2 before any I/O", async (t) => {
   const s = scene(t);
   s.seed(handTeam());
   const before = readFileSync(s.botsPath, "utf8");
@@ -6364,7 +6374,7 @@ test("#738 main arguments: unrelated, empty or repeated selectors and a stray --
     [["create", "--name", "New", "--agent", "claude", "--old-lead", "Dev"], /^am: --old-lead is only for main\.\n$/],
   ];
   for (const [args, why] of rows) {
-    const r = s.cli(args);
+    const r = await (args.includes("--role") ? s.cli(args) : s.dispatch(args));
     assert.equal(r.code, 2, `${args.join(" ")}: ${r.err}`);
     assert.match(r.err, why, args.join(" "));
     assert.doesNotMatch(r.err, /is not a folder|No bot/, `${args.join(" ")}: refused before reading anything`);

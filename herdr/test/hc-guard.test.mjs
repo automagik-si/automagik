@@ -7,7 +7,9 @@
 // socket, `hc connect`) is tested here: the guard is a guardrail, not a boundary.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { inProcessCommand } from "./in-process-command.mjs";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,7 +17,7 @@ import { pathToFileURL } from "node:url";
 
 import { GUARD_DIR, KILL_GUARD_DIR, guardPath, guardPathWith, paneGuardOf, stableRootOf, workerArgs } from "../mods/am-sidebar/workers.js";
 import { startArgs } from "../mods/am-sidebar/launchArgs.js";
-import { hcVerbOf, launchHomeOf, sharedSendAllowed } from "../mods/am-sidebar/hcGuard.mjs";
+import { hcVerbOf, launchHomeOf, runKillGuard, sharedSendAllowed } from "../mods/am-sidebar/hcGuard.mjs";
 import { STABLE_FILES, STABLE_FOLDERS, stableFilesCurrent, stableRunnerText } from "../mods/am-sidebar/dshTui.mjs";
 import { observe } from "../mods/am-sidebar/agyScan.js";
 import { SYNTHETIC, trustScreen, fileScreen, capture } from "./agy-prompt-fixture.mjs";
@@ -44,39 +46,43 @@ const team = () => ({
 // The stub: logs every call, answers hc ls/get/read from the state file, and for any other
 // verb prints the pass-through markers and exits HC_STUB_CODE. A pane's `screen` is what a
 // `read` returns; a pane's `readFail` makes that read fail as a transport error would.
-const STUB = `#!/usr/bin/env node
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-const args = process.argv.slice(2);
-appendFileSync(process.env.HC_STUB_LOG, JSON.stringify({ argv: args, marker: process.env.AM_HC_GUARD_REENTRY ?? null }) + "\\n");
-const state = JSON.parse(readFileSync(process.env.HC_STUB_STATE, "utf8"));
-const found = (at) => state.get[at] ?? Object.values(state.get).find((g) => g.name === at);
-if (args[0] === "ls") { process.stdout.write(JSON.stringify({ terminals: state.terminals }) + "\\n"); process.exit(0); }
-if (args[0] === "get") {
-  const at = args[1];
-  const hit = found(at);
-  if (!hit) { process.stderr.write(JSON.stringify({ error: { kind: "not_found" } }) + "\\n"); process.exit(3); }
-  process.stdout.write(JSON.stringify(hit) + "\\n"); process.exit(0);
-}
-if (args[0] === "read") {
-  // The target is the first positional; #628 reads may name their options before it
-  // (read --lines 5 t102), so skip a value-taking option and its word.
-  const optionValue = new Set(["--lines"]);
-  let at = null;
-  for (let i = 1; i < args.length; i += 1) {
-    const word = args[i];
-    if (optionValue.has(word)) { i += 1; continue; }
-    if (word.startsWith("-")) continue;
-    at = word;
-    break;
+function stubCall(args, env) {
+  appendFileSync(env.HC_STUB_LOG, JSON.stringify({ argv: args, marker: env.AM_HC_GUARD_REENTRY ?? null }) + "\n");
+  const state = JSON.parse(readFileSync(env.HC_STUB_STATE, "utf8"));
+  const found = (at) => state.get[at] ?? Object.values(state.get).find((g) => g.name === at);
+  const json = (value) => ({ status: 0, stdout: JSON.stringify(value) + "\n", stderr: "" });
+  const notFound = () => ({ status: 3, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found" } }) + "\n" });
+  if (args[0] === "ls") return json({ terminals: state.terminals });
+  if (args[0] === "get") {
+    const hit = found(args[1]);
+    return hit ? json(hit) : notFound();
   }
-  const hit = found(at);
-  if (!hit) { process.stderr.write(JSON.stringify({ error: { kind: "not_found" } }) + "\\n"); process.exit(3); }
-  if (hit.readFail) { process.stderr.write("the screen could not be read\\n"); process.exit(1); }
-  process.stdout.write(JSON.stringify({ text: hit.screen ?? "", complete: true, how: "screen", why: null }) + "\\n"); process.exit(0);
+  if (args[0] === "read") {
+    // #628 reads may name --lines before the target.
+    let at = null;
+    for (let i = 1; i < args.length; i += 1) {
+      const word = args[i];
+      if (word === "--lines") { i += 1; continue; }
+      if (word.startsWith("-")) continue;
+      at = word;
+      break;
+    }
+    const hit = found(at);
+    if (!hit) return notFound();
+    if (hit.readFail) return { status: 1, stdout: "", stderr: "the screen could not be read\n" };
+    return json({ text: hit.screen ?? "", complete: true, how: "screen", why: null });
+  }
+  return { status: Number(env.HC_STUB_CODE ?? 0), stdout: "stub-out " + JSON.stringify(args) + "\n",
+    stderr: "stub-err " + args[0] + "\n" };
 }
-process.stdout.write("stub-out " + JSON.stringify(args) + "\\n");
-process.stderr.write("stub-err " + args[0] + "\\n");
-process.exit(Number(process.env.HC_STUB_CODE ?? 0));
+
+const STUB = `#!/usr/bin/env node
+import { appendFileSync, readFileSync } from "node:fs";
+${stubCall}
+const { status, stdout, stderr } = stubCall(process.argv.slice(2), process.env);
+process.stdout.write(stdout);
+process.stderr.write(stderr);
+process.exit(status);
 `;
 
 const launchArgv = (app) => ["/usr/bin/env", `HERDR_APP_HOME=${app}`, "dsh-tui"];
@@ -587,8 +593,31 @@ test("hc kill (#955): a flag before the command is refused for everyone, the mai
 
 const KILL_SHIM = join(KILL_GUARD_DIR, "hc");
 /** The shim as a Claude, Codex or Antigravity pane runs it: its folder first on PATH, then the real hc's. */
+const shimEnv = (s, extra) => envFor(s, { PATH: `${KILL_GUARD_DIR}:${s.bin}:${dirname(process.execPath)}`, ...extra });
 const shimRun = (s, args, extra = {}) => spawnSync(process.execPath, [KILL_SHIM, ...args],
-  { env: envFor(s, { PATH: `${KILL_GUARD_DIR}:${s.bin}:${dirname(process.execPath)}`, ...extra }), encoding: "utf8" });
+  { env: shimEnv(s, extra), encoding: "utf8" });
+
+async function shimDispatch(t, s, args, extra) {
+  // Substitute only the already checked fake executable. Run the same stub for both entry points.
+  const stub = t.mock.method(childProcess, "spawnSync", (program, args, { env, stdio }) => {
+    assert.equal(program, join(s.bin, "hc"));
+    const result = stubCall(args, env);
+    if (stdio === "inherit") {
+      process.stdout.write(result.stdout);
+      process.stderr.write(result.stderr);
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  try {
+    const env = shimEnv(s, extra);
+    const { code: status, stdout, stderr } = await inProcessCommand(() => runKillGuard(args, env), { env });
+    return { status, stdout, stderr };
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
 function assertShimRefused(r, why) {
   assert.equal(r.status, 2, `a refusal exits 2: ${r.stderr}`);
   assert.equal(r.stderr.trim().split("\n").length, 1, `exactly one stderr line: ${JSON.stringify(r.stderr)}`);
@@ -611,7 +640,7 @@ test("the kill shim's entry is an executable file beside hcGuard.mjs, and names 
   assert.equal(hcVerbOf(["--version"]), "");
 });
 
-test("kill shim (#955): per agent kind and per bot kind, hc kill in every flag order is the main bot's seat only", (t) => {
+test("kill shim (#955): per agent kind and per bot kind, hc kill in every flag order is the main bot's seat only", async (t) => {
   // The roster's kind decides, never the agent: Claude Code, Codex and Antigravity panes get the shim;
   // a dsh-tui roster gives the same answers (its panes run the full guard, which uses the same rule).
   for (const agent of ["claude", "codex", "antigravity", "dsh-tui"]) {
@@ -622,18 +651,20 @@ test("kill shim (#955): per agent kind and per bot kind, hc kill in every flag o
     for (const args of KILL_ORDERS) {
       const said = `${agent}: hc ${args.join(" ")}`;
       writeFileSync(s.logPath, "");
-      const main = shimRun(s, args, { HC_TERMINAL_ID: "t103" });
+      const run = (terminal, real) => real ? shimRun(s, args, { HC_TERMINAL_ID: terminal })
+        : shimDispatch(t, s, args, { HC_TERMINAL_ID: terminal });
+      const main = await run("t103", agent === "claude" || args === KILL_ORDERS[0]);
       assert.equal(main.status, 0, `${said} from the main bot's seat: ${main.stderr}`);
       assert.deepEqual(killsSeen(s), [args], `${said}: the main bot's kill arrives word for word`);
       for (const [who, terminal] of [["a member lead's seat", "t101"], ["a member's seat", "t100"], ["a member's seat with a lead that is no main bot", "t102"]]) {
         writeFileSync(s.logPath, "");
-        assertShimRefused(shimRun(s, args, { HC_TERMINAL_ID: terminal }),
+        assertShimRefused(await run(terminal, agent === "claude" && (terminal === "t101" || args === KILL_ORDERS[0])),
           /hc kill is for a project's main bot only; end a worker you started with am worker kill <pane>/);
         assert.deepEqual(killsSeen(s), [], `${said} from ${who}: no kill reached hc`);
       }
       // A worker never kills: a member's and the main bot's own alike.
       writeFileSync(s.logPath, "");
-      assertShimRefused(shimRun(s, args, { HC_TERMINAL_ID: "t105" }), /hc kill is for a project's main bot only, never a worker/);
+      assertShimRefused(await run("t105", agent === "claude" && args === KILL_ORDERS[0]), /hc kill is for a project's main bot only, never a worker/);
       assert.deepEqual(killsSeen(s), [], `${said} from a worker: no kill reached hc`);
     }
   }
@@ -651,7 +682,7 @@ test("kill shim (#955): a main bot's own worker is a worker; a seat on a roster 
   assert.deepEqual(killsSeen(s), []);
 });
 
-test("kill shim (#955): every other hc call goes to the real hc untouched; a send is read first (#1414)", (t) => {
+test("kill shim (#955): every other hc call goes to the real hc untouched; a send is read first (#1414)", async (t) => {
   const s = killScene(t);
   const others = [["send", "t105", "status?"], ["send", "t105", "kill"], ["--json", "send", "t105", "kill"], ["exec", "--", "sh", "-c", "echo kill"],
     ["run", "--bg", "claude"], ["keys", "t105", "enter"], ["interrupt", "t105"], ["rm", "t105"], ["read", "t105"], ["label", "t105", "a=b"],
@@ -663,7 +694,8 @@ test("kill shim (#955): every other hc call goes to the real hc untouched; a sen
   for (const terminal of ["t103", "t101", "t100", "t105", "t121"]) {
     for (const args of others) {
       writeFileSync(s.logPath, "");
-      const r = shimRun(s, args, { HC_TERMINAL_ID: terminal, HC_STUB_CODE: "7" });
+      const env = { HC_TERMINAL_ID: terminal, HC_STUB_CODE: "7" };
+      const r = terminal === "t103" ? shimRun(s, args, env) : await shimDispatch(t, s, args, env);
       // The stub answers ls, get and read itself (exit 0); everything else exits with the code it was given.
       const stubAnswers = ["ls", "get", "read"].includes(args[0]);
       assert.equal(r.status, stubAnswers ? 0 : 7, `hc ${args.join(" ")} from ${terminal}: the real hc's exit code (${r.stderr})`);

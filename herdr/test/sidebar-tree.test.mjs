@@ -98,3 +98,37 @@ test("sidebar row Start logs unexpected failures and shows an actionable sentenc
   assert.equal(state.notes[0].body, "launch failed.");
   assert.ok(logs.some((line) => line.includes("at launchRun")));
 });
+
+// The tree's bot node by id, wherever it nests.
+function nodeOf(tree, id) {
+  let found = null;
+  const walk = (n) => { if (!n || found) return; if (n.bot.id === id) found = n; for (const m of n.members ?? []) walk(m); };
+  walk(tree.main);
+  for (const c of tree.categories) for (const n of c.bots) walk(n);
+  for (const n of tree.uncategorised) walk(n);
+  return found;
+}
+
+test("sidebar #223 maps labelled and unlabelled panes with and without the attach ledger", async () => {
+  const Spaces = await load();
+  const snap = cases()[2][1];
+  const main = "b-bot0aaaa", member = "b-bot0bbbb", project = "/work/s0";
+  const labelled = snap.terminals.find((t) => t.state === "live" && t.labels?.bot === main).address;
+  const unlabelled = "t6";
+  const binding = (bot, terminal) => ({ bot, terminal, address: terminal, project, machine: null, state: "live" });
+  const ledger = [binding(main, unlabelled), binding(member, labelled)];
+  for (const [bindings, labelledBot, unlabelledBot, mainPane] of [
+    [ledger, member, main, unlabelled],
+    [undefined, main, undefined, labelled],
+  ]) {
+    setSnapshot(snap);
+    const s = sidebar(Spaces, snap);
+    if (bindings) s.ledger = bindings;
+    s.render({ notify() {} });
+    assert.equal(s.botOf.get(labelled), labelledBot);
+    assert.equal(s.botOf.get(unlabelled), unlabelledBot);
+    const tree = s.trees.find((t) => t.key === project);
+    assert.equal(nodeOf(tree, main).live?.terminal, mainPane);
+    if (bindings) assert.equal(nodeOf(tree, member).live?.terminal, labelled);
+  }
+});
