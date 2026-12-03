@@ -10,7 +10,7 @@ import { hostText, t } from './i18n.js'
 import { importPhotos, loadLibrary } from './avatar-library.js'
 import { bootView, checkViewer, mountedViewer, requestViewer, viewerChanged, viewerRefused, viewerResponse } from './viewer.js'
 import { isSolverLooks, solverDefaultShape } from './solver-looks.js'
-import { PET_STUDIO_CSS, PetStudio } from './pet-studio.js'
+import { PET_STUDIO_CSS, PetStudio, useBackgroundStudioDraw } from './pet-studio.js'
 import { petLibrary } from './pet-studio-api.js'
 
 // -------------------------------------------------------------------------
@@ -187,6 +187,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const [picking, setPicking] = useState(false)
   const [note, setNote] = useState('')
   const [studioTrigger, setStudioTrigger] = useState(null)
+  const drawing = useBackgroundStudioDraw()
   const [editPet, setEditPet] = useState(undefined)
   const [libraryChange, setLibraryChange] = useState(null)
   const [petName, setPetName] = useState('')
@@ -469,8 +470,10 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
                 t(libraryChange.action === 'rename' ? 'Cancel' : 'Keep')))) : null,
             h('div', { className: 'bt-cs-grid' }, yours.map(tile),
               h('button', { type: 'button', className: 'bt-cs-tile bt-cs-new', 'data-studio-trigger': true,
-                'aria-label': t('Customized'), title: t('Customized'), onClick: openStudio },
-              h('span', { className: 'bt-cs-face', 'aria-hidden': true }, '+')))),
+                'aria-label': t('Customized'), 'aria-busy': drawing || undefined, title: t(drawing ? 'Drawing…' : 'Customized'),
+                onClick: openStudio },
+              h('span', { className: 'bt-cs-face', 'aria-hidden': true }, '+'),
+              drawing ? h('span', { className: 'bt-cs-tile-name', role: 'status' }, t('Drawing…')) : null))),
           solver ? null : h('section', { className: 'bt-cs-sec' },
             h('h3', { className: 'bt-cs-label' }, 'codex-pets.net',
               browse ? h('select', { className: 'bt-input bt-cs-sort', value: market.sort, 'aria-label': t('Order'), onChange: event => market.setSort(event.target.value) },

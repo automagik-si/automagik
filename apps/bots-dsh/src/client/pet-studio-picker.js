@@ -1,17 +1,71 @@
-import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { call } from './api.js'
 import { CheckIcon, SearchIcon } from './icons.js'
 import { t } from './i18n.js'
 import { AgentMark, DshMarkIcon } from './marks.js'
-import { Caret, useAnchoredMenu } from './model-menu.js'
-import { adjacentModelPickerProvider, FAVORITES, matchesModelSearch } from './model-picker-t3.js'
+import { askEfforts, Caret, DOCK_WIDTH, knownEfforts, levelRows, useAnchoredMenu } from './model-menu.js'
+import { adjacentModelPickerProvider, FAVORITES, matchesModelSearch, moveBetweenRows } from './model-picker-t3.js'
 
 const NATIVE = 'native'
-const pickable = row => !row.pending && (row.draws || row.reads)
+const pickable = row => row.draws || row.reads
 const rowProvider = row => row.provider ?? row.id
 const providerName = row => row.providerName ?? row.name.split(' · ')[0]
 const rowTab = row => rowProvider(row).startsWith('acp-') ? rowProvider(row) : NATIVE
 const rowName = row => t(row.model ?? row.name)
+
+const CHECKING = 'Checking…'
+const CANNOT_DRAW = "Can't draw"
+const CANNOT_READ = "Can't read images here"
+const keyRoute = row => row.id === 'openai' || (row.id === 'llm-pi-ai/google' && row.name.startsWith('Google key · '))
+
+export function studioModels(sources, readers) {
+  const drawers = new Map(sources.map(row => [row.id, row]))
+  const grouped = new Set(readers.map(row => row.provider))
+  const models = readers.map(row => {
+    const source = drawers.get(row.provider)
+    const drawer = source && !keyRoute(source) ? source : undefined
+    return {
+      ...row, ref: row.id, source: row.provider, draws: drawer?.draws === true, drawState: drawer?.state ?? CANNOT_DRAW,
+      drawPending: drawer?.pending, drawRetry: drawer?.retry, note: drawer?.note,
+      readState: row.state, readPending: row.pending, readRetry: row.retry, pending: row.pending || drawer?.pending,
+    }
+  })
+  for (const drawer of sources) {
+    if (grouped.has(drawer.id) && !keyRoute(drawer)) continue
+    models.push({ ...drawer, source: drawer.id, reads: false, readState: CANNOT_READ,
+      drawState: drawer.state, drawPending: drawer.pending, drawRetry: drawer.retry })
+  }
+  const order = new Map(sources.map((row, index) => [row.id, index]))
+  return models.sort((a, b) => (order.get(a.source) ?? sources.length) - (order.get(b.source) ?? sources.length))
+}
+
+const effortActions = { efforts: ref => call('efforts', { ref }) }
+export function useStudioReasoning(row) {
+  const ref = row?.ref
+  const known = knownEfforts(row)
+  const [fetched, setFetched] = useState(null)
+  useEffect(() => {
+    if (ref === undefined || known !== undefined) return
+    let active = true
+    void askEfforts(ref, effortActions).then(reasoning => {
+      if (active) setFetched({ ref, reasoning })
+    })
+    return () => { active = false }
+  }, [ref, known])
+  if (ref === undefined) return null
+  if (known !== undefined) return known
+  return fetched?.ref === ref ? fetched.reasoning : undefined
+}
+
+function rowHint(row) {
+  const capabilities = [row.reads && t('Reads images'), row.draws && t('Draws and edits')].filter(Boolean)
+  if (row.pending) capabilities.push(t(CHECKING))
+  if (row.readRetry && row.draws) capabilities.push(t(row.readState))
+  if (row.drawRetry && row.reads) capabilities.push(t(row.drawState))
+  if (capabilities.length) return capabilities.join(' · ')
+  return t(row.drawState === CANNOT_DRAW && row.readRetry ? row.readState : row.drawState)
+}
 
 function providerTabs(rows) {
   const tabs = new Map()
@@ -42,22 +96,32 @@ const mark = (tab, size) => tab?.id === NATIVE
   ? h(DshMarkIcon, { size })
   : h(AgentMark, { id: tab?.id, name: tab?.name, size })
 
-export function StudioPicker({ label, rows, value, loading, error, onPick, onRetry, layer, disabled }) {
-  const field = t(label)
+export function StudioPicker({ rows, value, reasoning, loading, error, errorPart, onPick, onRetry, layer, disabled }) {
+  const field = t('Model')
   const id = useId()
-  const { isOpen, shownPlace, button, menu, open, close } = useAnchoredMenu({ minWidth: 360, clamp: true })
+  const { isOpen, shownPlace, button, menu, open, close } = useAnchoredMenu({
+    minWidth: DOCK_WIDTH, clamp: true, bounds: () => button.current?.closest('.bt-cs'),
+  })
   const search = useRef(null)
   const rail = useRef(null)
+  const column = useRef(null)
+  const focusAfterPick = useRef(false)
   const [tabId, setTab] = useState()
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState()
   const tabs = providerTabs(rows)
-  const selected = rows.find(row => row.id === value)
+  const selected = rows.find(row => row.id === value?.id)
   const selectedTab = selected && rowTab(selected)
   const tab = tabs.some(entry => entry.id === tabId) ? tabId : selectedTab ?? tabs[0]?.id
   const groups = rowGroups(tabs, tab, query.trim())
   const choices = groups.flatMap(group => group.rows.filter(pickable))
   const activeRow = choices.find(row => row.id === highlight)
+  const shown = activeRow ?? selected
+  const shownReasoning = useStudioReasoning(isOpen ? shown : undefined)
+  const levels = levelRows(shown?.id === selected?.id ? reasoning : shownReasoning)
+  const checked = levels.findIndex(level => level.effort === (shown?.id === value?.id ? value.effort : undefined))
+  const focusLevels = () => (column.current?.querySelector('[aria-checked="true"]') ??
+    column.current?.querySelector('[data-effort-row]'))?.focus()
   const optionId = row => id + '-option-' + row.id
   const listId = id + '-list'
 
@@ -66,7 +130,18 @@ export function StudioPicker({ label, rows, value, loading, error, onPick, onRet
     if (isOpen && activeRow) document.getElementById(optionId(activeRow))?.scrollIntoView?.({ block: 'nearest' })
   }, [isOpen, activeRow?.id])
 
-  const closeAndFocus = () => { close(); button.current?.focus() }
+  const closeAndFocus = () => { focusAfterPick.current = false; close(); button.current?.focus() }
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      focusAfterPick.current = false
+      return
+    }
+    if (!focusAfterPick.current || !shown || shown.id !== value?.id) return
+    if (shown.ref && reasoning === undefined) return
+    focusAfterPick.current = false
+    if (levels.length) focusLevels()
+    else closeAndFocus()
+  }, [isOpen, shown?.id, value?.id, reasoning, levels.length])
   const openPicker = () => {
     setTab(selectedTab)
     setQuery('')
@@ -80,7 +155,24 @@ export function StudioPicker({ label, rows, value, loading, error, onPick, onRet
   }
   const pick = row => {
     if (!pickable(row)) return
-    onPick(row.id)
+    if (!row.ref) {
+      onPick({ id: row.id })
+      closeAndFocus()
+      return
+    }
+    focusAfterPick.current = true
+    setHighlight(row.id)
+    onPick({ id: row.id })
+    // A click on the already selected default row does not change the effect's inputs.
+    const known = knownEfforts(row)
+    if (shown?.id === row.id && selected?.id === row.id && known !== undefined) {
+      focusAfterPick.current = false
+      if (levels.length) focusLevels()
+      else closeAndFocus()
+    }
+  }
+  const pickLevel = (row, effort) => {
+    if (row && pickable(row)) onPick({ id: row.id, effort })
     closeAndFocus()
   }
   const onTriggerKey = event => {
@@ -95,7 +187,18 @@ export function StudioPicker({ label, rows, value, loading, error, onPick, onRet
     if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
     const move = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
     const handle = () => { event.preventDefault(); event.stopPropagation() }
-    if (target === search.current) {
+    if (column.current?.contains(target)) {
+      if (key === 'ArrowLeft') {
+        handle()
+        search.current?.focus()
+      } else if ((key === 'Enter' || key === ' ') && target.matches('[data-effort-row]')) {
+        handle()
+        target.click()
+      } else if (key === 'Tab') {
+        handle()
+        closeAndFocus()
+      } else moveBetweenRows(event, column.current)
+    } else if (target === search.current) {
       if (move) {
         handle()
         const current = choices.indexOf(activeRow)
@@ -105,6 +208,9 @@ export function StudioPicker({ label, rows, value, loading, error, onPick, onRet
       } else if (key === 'Enter') {
         handle()
         if (activeRow) pick(activeRow)
+      } else if (key === 'ArrowRight' && !shiftKey && target.selectionStart === query.length && levels.length) {
+        handle()
+        focusLevels()
       } else if ((key === 'ArrowLeft' && !shiftKey && !query) || (key === 'Tab' && shiftKey)) {
         handle()
         rail.current?.querySelector('[aria-pressed="true"]')?.focus()
@@ -130,35 +236,42 @@ export function StudioPicker({ label, rows, value, loading, error, onPick, onRet
   }
 
   const showChecking = loading || rows.some(row => row.pending)
-  const status = selected && [selected.model && t(providerName(selected)), t(selected.state)].filter(Boolean).join(' · ')
+  const effortLabel = levelRows(reasoning).find(level => level.effort === value?.effort)?.label
+  const status = [selected ? t(providerName(selected)) : showChecking && t('Codex'), effortLabel,
+    (selected?.pending || loading) && t(CHECKING)].filter(Boolean).join(' · ')
   const renderRow = (row, entry) => {
     const unavailable = !pickable(row)
-    const name = rowName(row), state = t(row.state)
+    const name = rowName(row), state = rowHint(row)
     return h('div', {
       key: row.id, id: optionId(row), className: 'bt-mp-row', role: 'option', 'data-row-id': row.id,
-      'aria-selected': row.id === value, 'aria-disabled': unavailable || undefined, 'aria-busy': row.pending || undefined,
+      'aria-selected': row.id === value?.id, 'aria-disabled': unavailable || undefined, 'aria-busy': row.pending || undefined,
       'aria-label': unavailable ? name + ' · ' + state : undefined, 'data-unavailable': unavailable ? '' : undefined,
       'data-highlighted': row.id === activeRow?.id ? '' : undefined,
       onMouseMove: () => { if (!unavailable) setHighlight(row.id) }, onClick: () => pick(row),
     },
     h('span', { className: 'bt-mp-row-mark' }, mark(entry, 16)),
     h('span', { className: 'bt-mp-row-name' }, name),
-    row.id === value ? h('span', { className: 'bt-mp-row-check', 'aria-hidden': true }, h(CheckIcon)) : null,
+    row.id === value?.id ? h('span', { className: 'bt-mp-row-check', 'aria-hidden': true }, h(CheckIcon)) : null,
     h('span', { className: 'bt-mp-row-hint' }, state,
-      row.retry ? h('button', { type: 'button', className: 'bt-cs-link', tabIndex: -1,
-        onClick: event => { event.stopPropagation(); search.current?.focus(); onRetry(rowProvider(row)) } }, t('Try again')) : null))
+      row.drawRetry || row.readRetry ? h('button', { type: 'button', className: 'bt-cs-link', tabIndex: -1,
+        onClick: event => {
+          event.stopPropagation()
+          search.current?.focus()
+          if (row.drawRetry) onRetry('draw', row.source)
+          if (row.readRetry) onRetry('read', row.provider)
+        } }, t('Try again')) : null))
   }
 
   return h('div', { className: 'bt-field' },
     h('span', { id: id + '-label', className: 'bt-field-label' }, field),
     h('button', {
       ref: button, type: 'button', className: 'bt-model-trigger', 'data-wide': '',
-      'data-studio-picker': label === 'Draw with' ? 'draw' : 'read',
+      'data-studio-picker': 'model',
       'aria-haspopup': 'dialog', 'aria-expanded': isOpen, 'aria-labelledby': id + '-label ' + id + '-value',
       onClick: isOpen ? closeAndFocus : openPicker, onKeyDown: onTriggerKey, disabled,
     },
     h('span', { className: 'bt-model-copy' },
-      h('span', { id: id + '-value', className: 'bt-model-name' }, selected ? rowName(selected) : t(showChecking ? 'Checking…' : 'Choose a model')),
+      h('span', { id: id + '-value', className: 'bt-model-name' }, selected ? rowName(selected) : t(showChecking ? 'Codex' : 'Choose a model')),
       status ? h('span', { className: 'bt-model-provider' }, status) : null),
     h(Caret)),
     isOpen && layer.current ? createPortal(h('div', { ref: menu, style: shownPlace,
@@ -180,12 +293,27 @@ export function StudioPicker({ label, rows, value, loading, error, onPick, onRet
             onChange: event => { setQuery(event.target.value); setHighlight(undefined) },
           })),
         error ? h('div', { className: 'bt-mp-empty', role: 'alert' }, error, ' ',
-          h('button', { type: 'button', className: 'bt-cs-link', onClick: () => { search.current?.focus(); onRetry() } }, t('Try again')))
+          h('button', { type: 'button', className: 'bt-cs-link', onClick: () => { search.current?.focus(); onRetry(errorPart) } }, t('Try again')))
           : null,
         h('div', { id: listId, className: 'bt-mp-list', role: 'listbox', 'aria-label': field },
-          !error && !groups.length ? h('div', { className: 'bt-mp-empty' }, t(loading ? 'Checking…' : 'No models match your search.')) : null,
+          loading ? h('div', { className: 'bt-mp-empty', role: 'status' }, t(CHECKING))
+            : !error && !groups.length ? h('div', { className: 'bt-mp-empty' }, t('No models match your search.')) : null,
           groups.flatMap(group => [
             group.tab.id === NATIVE || query.trim() ? h('div', { key: 'heading-' + group.id, className: 'bt-mp-heading', role: 'presentation' }, group.name) : null,
             ...group.rows.map(row => renderRow(row, group.tab)),
-          ]))))))), layer.current) : null)
+          ]))),
+      h('div', { className: 'bt-mp-effort', ref: column, 'data-model-picker-effort': '' },
+        h('div', { className: 'bt-mp-effort-head' }, h('span', null, t('Reasoning')),
+          h('span', { className: 'bt-mp-effort-model' }, shown ? rowName(shown) : '')),
+        h('div', { className: 'bt-mp-effort-rows', role: 'radiogroup', 'aria-label': t('Reasoning') },
+          levels.length === 0 ? h('div', { className: 'bt-mp-effort-none' }, t('No effort levels'))
+            : levels.map((level, index) => h('button', {
+              key: level.id ?? 'default', type: 'button', role: 'radio', className: 'bt-mp-level',
+              'aria-checked': checked === index, 'data-effort-row': '', 'data-effort-level': level.label,
+              tabIndex: (checked < 0 ? index === 0 : checked === index) ? 0 : -1,
+              onClick: () => pickLevel(shown, level.effort),
+            }, h('span', { className: 'bt-mp-level-name' }, level.label),
+            level.isDefault && level.id !== undefined ? h('span', { className: 'bt-mp-level-default' }, t('Default')) : null,
+            checked === index ? h('span', { className: 'bt-mp-level-check', 'aria-hidden': true }, h(CheckIcon)) : null)))))))),
+    layer.current) : null)
 }
