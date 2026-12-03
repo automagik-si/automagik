@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentRun, optionOf, valuesOf, withModels } from './acp.js'
 import { choose } from './adapter.js'
+import { decodeImage } from './agent-image.js'
 import { AGY_OFF_CHECKED } from './agy-off.js'
 import { assertGeneration } from './cli-generations.js'
 import { chatProfileModes } from './codex-chat-profiles.js'
@@ -13,6 +14,8 @@ import { isAuthRequired } from './names.js'
 import { usageLimitOf } from './usage-limit.js'
 
 const MAX_BYTES = 64 * 1024
+const MAX_IMAGES = 4
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
 // Claude Code Bots use background for memory until a hook-free subscription launch exists.
 export const supportsAside = provider => ['acp-codex', 'acp-antigravity', 'acp-omp'].includes(provider)
@@ -25,6 +28,22 @@ const unavailable = () => asideFailure('unavailable', 'A tools-off memory sessio
 const toolRefused = () => asideFailure('tool-refused', 'The memory session tried to use a tool.')
 const cutOff = () => asideFailure('cut-off', 'The memory answer was cut off.')
 const quota = () => asideFailure('quota', 'The account reached its usage limit.')
+
+function imageBlocks(images, run) {
+  if (images === undefined || (Array.isArray(images) && images.length === 0)) return []
+  if (!Array.isArray(images) || images.length > MAX_IMAGES) {
+    throw asideFailure('unavailable', 'An aside can read up to four images.')
+  }
+  if (run.init?.agentCapabilities?.promptCapabilities?.image !== true) {
+    throw asideFailure('unavailable', 'This agent did not offer image input.')
+  }
+  return Array.from(images, image => {
+    if (!image || !decodeImage(image, MAX_IMAGE_BYTES)) {
+      throw asideFailure('unavailable', 'An aside image must be a PNG, JPEG or WebP of at most 4 MiB.')
+    }
+    return { type: 'image', mimeType: image.mimeType, data: image.base64 }
+  })
+}
 
 const real = path => {
   try { return realpathSync(path) } catch { return undefined }
@@ -219,10 +238,11 @@ export async function answerAside({ spawn, check, name }, request) {
       || run.conflictingModels
       || (!review && run.reportedModel?.currentValue !== selected)
       || !modes.includes(run.modes?.currentModeId))) throw noSession()
-    const { system, text } = readPrompt()
+    const { system, text, images } = readPrompt()
+    const blocks = imageBlocks(images, run)
     if (run.identityDelivery !== 'systemPrompt' && system) run.identityPreamble = system
     if (review) run.promptModel = run.reviewModel
-    void run.prompt([{ type: 'text', text }])
+    void run.prompt([{ type: 'text', text }, ...blocks])
     let reply = ''
     let bytes = 0
     for (;;) {

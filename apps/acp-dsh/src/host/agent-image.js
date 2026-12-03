@@ -16,6 +16,24 @@
 //   the stored reply, the chat and any later replay carry none.
 import { IMAGE_TITLE, isPng } from './image.js'
 
+const IMAGE_HEADERS = new Map([
+  ['image/png', Buffer.from('89504e470d0a1a0a', 'hex')],
+  ['image/jpeg', Buffer.from('ffd8ff', 'hex')],
+  ['image/webp', Buffer.from('RIFF')],
+])
+const WEBP = Buffer.from('WEBP')
+
+/** Decode a bounded, canonical base64 PNG, JPEG or WebP with the declared file signature. */
+export function decodeImage({ mimeType, base64 } = {}, maxBytes) {
+  const header = IMAGE_HEADERS.get(mimeType)
+  if (!header || typeof base64 !== 'string' || base64.length > 4 * Math.ceil(maxBytes / 3)) return
+  const data = Buffer.from(base64, 'base64')
+  if (data.length > maxBytes || !data.subarray(0, header.length).equals(header) ||
+      (mimeType === 'image/webp' && !data.subarray(8, 12).equals(WEBP)) ||
+      data.toString('base64') !== base64) return
+  return data
+}
+
 /** The result text of a kept image: the Bot team's card finds the image id after it. */
 export const KEPT_TEXT = 'Image generated and saved as'
 
