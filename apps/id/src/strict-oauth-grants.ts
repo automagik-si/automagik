@@ -206,10 +206,12 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
                   if (typeof verification.identifier !== 'string' || !verification.identifier) return;
                   const expiresAt = new Date(verification.expiresAt).getTime();
                   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
-                  let parsed: { type?: unknown; query?: { client_id?: unknown } };
+                  let parsed: unknown;
                   try { parsed = JSON.parse(verification.value); } catch { return; }
-                  const clientId = parsed.type === 'authorization_code' && typeof parsed.query?.client_id === 'string'
-                    ? parsed.query.client_id : undefined;
+                  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+                  const record = parsed as { type?: unknown; query?: { client_id?: unknown } | null };
+                  const clientId = record.type === 'authorization_code' && typeof record.query?.client_id === 'string'
+                    ? record.query.client_id : undefined;
                   if (!clientId) return;
                   const client = await store.client(clientId);
                   if (!client || !strict(client)) return;

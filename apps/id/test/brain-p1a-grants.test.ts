@@ -644,3 +644,22 @@ test('generated row with reviewed strict public ID stays ordinary and skips stri
   expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthReplay WHERE id = 'unrelated-aged-replay'").first())
     .toEqual({ n: 1 });
 });
+
+test('malformed JSON-null verification value keeps Desktop 400 invalid_grant response', async () => {
+  await id.signup();
+  const db = await id.db();
+  const code = await id.code({ ...desktop, scope: 'openid offline_access' });
+  const updated = await db.prepare("UPDATE verification SET value = 'null' WHERE identifier = ?").bind(digest(code)).run();
+  expect(updated.meta.changes).toBe(1);
+
+  const response = await id.exchange(code, desktop);
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({
+    error: 'invalid_grant',
+    error_description: 'malformed verification value',
+  });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthCode').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthReplay').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthGrant').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthAccess').first()).toEqual({ n: 0 });
+});
