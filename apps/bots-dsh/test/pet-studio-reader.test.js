@@ -186,3 +186,41 @@ test('a read outlives a disconnected window, persists its brief, and still cance
   assert.equal(cancelled.aborted, true)
   await stopped
 })
+
+test('the Codex action gives admission and probing the Studio bound and stops at either stage', async t => {
+  const { createStudioReader } = await optionalModule('../src/host/pet-studio/reader.js')
+  for (const stage of ['admission', 'probe']) {
+    const waiting = Promise.withResolvers()
+    const stopped = new AbortController()
+    const service = {
+      asideImageSupport: t.mock.fn(async (provider, purpose, options) => {
+        assert.equal(provider, 'acp-codex')
+        assert.equal(purpose, 'memory')
+        assert.equal(options?.timeoutMs, 60_000)
+        if (stage === 'probe') waiting.resolve(options.signal)
+        return true
+      }),
+      answerAside: t.mock.fn(() => assert.fail('read dispatched after cancellation')),
+    }
+    const admission = Promise.withResolvers()
+    const rt = {
+      catalog: async () => [model(codex)],
+      machineReservations: { imageGate: async (_provider, options) => {
+        if (stage === 'admission') {
+          waiting.resolve(options?.signal)
+          await admission.promise
+        }
+      } },
+      ctx: { get: () => service },
+    }
+    const reader = createStudioReader(rt)
+    const result = assert.rejects(reader.read(codex, undefined, [png], () => {}, stopped.signal))
+    const signal = await waiting.promise
+    stopped.abort()
+    admission.resolve()
+    assert.equal(signal?.aborted, true)
+    await result
+    assert.equal(service.asideImageSupport.mock.callCount(), stage === 'admission' ? 0 : 1)
+    assert.equal(service.answerAside.mock.callCount(), 0)
+  }
+})

@@ -77,3 +77,23 @@ test('switching accounts drops the previous capability even when its generation 
   assert.equal(await check(world), false)
   assert.deepEqual(wire(world), ['start', 'initialize', 'start', 'initialize'])
 })
+
+test('image support forwards cancellation into a pending launch and skips a pre-aborted launch', async t => {
+  const world = asideWorld(t)
+  await world.ready()
+  const entered = Promise.withResolvers()
+  const launch = t.mock.method(world.cli, 'spawn', ({ signal }) => {
+    entered.resolve(signal)
+    return new Promise(() => {})
+  })
+  const controller = new AbortController()
+  const checking = world.service.asideImageSupport(world.provider, 'memory', {
+    timeoutMs: 60_000, signal: controller.signal,
+  })
+  const signal = await entered.promise
+  controller.abort()
+  assert.equal(signal.aborted, true)
+  assert.equal(await checking, undefined)
+  assert.equal(await world.service.asideImageSupport(world.provider, 'memory', { signal: controller.signal }), undefined)
+  assert.equal(launch.mock.callCount(), 1)
+})
