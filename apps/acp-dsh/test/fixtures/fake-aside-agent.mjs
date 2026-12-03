@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -122,8 +122,11 @@ const wire = serveAgent({
       if (file) trace('input', { file, mode: statSync(file).mode & 0o777, bytes: readFileSync(file).toString('base64') })
     }
     if (reply.echoInput) {
+      const input = join(process.cwd(), 'input.png')
+      const savedPath = reply.echoInput === 'alias' ? join(process.cwd(), 'copy.png') : input
+      if (reply.echoInput === 'alias') linkSync(input, savedPath)
       await update({ sessionUpdate: 'tool_call', toolCallId: 'image', title: 'Generating image', status: 'completed',
-        rawOutput: { savedPath: join(process.cwd(), 'input.png') } })
+        rawOutput: { savedPath } })
     }
     for (const frame of reply.imageUpdates ?? []) {
       await wire.sessionUpdate({ sessionId: frame.sessionId ?? sessionId, update: frame.update })

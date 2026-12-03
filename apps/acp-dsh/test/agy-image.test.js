@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { KILL_AFTER_MS } from '../src/host/acp.js'
@@ -354,4 +354,18 @@ test('a completed edit cannot echo its own input and multiple discovered files a
   const ambiguous = worldOf(t, { reply: { imageUpdates: frames(opening), artifact: PNG,
     artifactAt: 'profile', artifactChannel: 'ambiguous' } })
   await assert.rejects(generate(ambiguous), { code: 'acp/image-failed' })
+})
+
+
+test('an edit refuses an alias of its input and leaves a pre-existing brain folder untouched', async t => {
+  const echo = worldOf(t, { reply: { imageUpdates: [], echoInput: 'alias' } })
+  await assert.rejects(edit(echo, { base64: PNG, mimeType: 'image/png' }), { code: 'acp/image-failed' })
+  const world = artifactWorld(t, 'brain')
+  const brain = join(world.dir, 'homes', 'agy', '.gemini', 'antigravity-cli', 'brain', 'aside-fixture')
+  mkdirSync(brain, { recursive: true })
+  const marker = join(brain, 'preserve')
+  writeFileSync(marker, 'existing data')
+  await assert.rejects(generate(world), { code: 'acp/image-failed' })
+  assert.equal(readFileSync(marker, 'utf8'), 'existing data')
+  assert.equal(world.events().find(row => row.event === 'artifact').sessionFolder, brain)
 })

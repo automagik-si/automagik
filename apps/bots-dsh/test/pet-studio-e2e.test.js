@@ -740,6 +740,11 @@ test('Flow C reads a reference, hatches with Antigravity, then renames, replaces
   await until(() => f.saved().bots.a.avatar?.pet?.id === 'test-pal', 'the Bot did not wear the pet')
   await until(() => ui.chooserCloses() === 1, 'Choose did not finish')
   const before = ui.servedPet(f.rt.botOf('a').avatar.pet)
+  f.rt.state.bots['solver-fixture'] = { ...f.rt.botOf('a'), id: 'solver-fixture', color: 'red',
+    role: SOLVER_DESCRIPTION, instructions: solverInstructions(), avatar: { shape: 'frog' } }
+  await f.rt.save()
+  const response = await f.postOwner('pet-use', { botId: 'solver-fixture', id: 'test-pal', source: 'team' })
+  assert.equal((await response.json()).ok, true)
   ui.choose()
   const named = await until(() => ui.button('Rename', ui.document), 'Rename did not appear')
   ui.click(named)
@@ -759,6 +764,7 @@ test('Flow C reads a reference, hatches with Antigravity, then renames, replaces
   ui.click(ui.button('Hatch'))
   const revised = await until(() => f.saved().bots.a.avatar.pet.rev, 'Hatch did not revise the worn pet')
   assert.equal(f.saved().bots.a.avatar.pet.id, 'test-pal')
+  assert.equal(f.saved().bots['solver-fixture'].avatar.pet.rev, revised)
   const after = ui.servedPet(f.rt.botOf('a').avatar.pet)
   assert.notEqual(after.sheet, before.sheet)
   assert.notEqual(after.sleep, before.sleep)
@@ -770,6 +776,8 @@ test('Flow C reads a reference, hatches with Antigravity, then renames, replaces
   ui.click(ui.button('Delete', ui.document))
   await until(() => !tile(), 'Delete did not update the library')
   assert.notEqual(f.saved().bots.a.avatar?.pet?.id, 'test-pal')
+  assert.equal(f.saved().bots['solver-fixture'].avatar.pet, undefined)
+  assert.equal(f.saved().bots['solver-fixture'].color, 'red')
   await assert.rejects(stat(join(f.rt.home, 'pets', 'test-pal')), { code: 'ENOENT' })
   const made = JSON.parse(await readFile(join(f.rt.home, 'pet-studio', 'made.json'), 'utf8'))
   assert.equal(Object.hasOwn(made, 'test-pal'), false)
@@ -1137,4 +1145,69 @@ test('Antigravity and Claude read through their selected concrete model and effo
   }
   assert.deepEqual(checked.filter(([provider]) => provider === 'acp-claude'),
     [['acp-claude', 'review'], ['acp-claude', 'review']])
+})
+
+test('an empty drawer list offers the same sign-in help in the picker and the Studio', async t => {
+  const f = await host(t, { configureService: service => {
+    service.imageAccess = async () => ({ ready: false, signedIn: false })
+    service.status = async () => ({ agents: [] })
+  } })
+  const ui = mount(t, f)
+  ui.choose()
+  ui.open()
+  const hint = 'Sign in to Codex from a Bot’s chat, then try again.'
+  await until(() => ui.studio().textContent.includes(hint), 'the Studio did not show the source sign-in action')
+  ui.click(picker(ui))
+  assert.match(pickerMenu(ui).textContent, /Sign in to Codex/)
+  assert.doesNotMatch(pickerMenu(ui).textContent, /No models match your search/)
+  ui.input(searchBox(ui), 'missing')
+  assert.match(pickerMenu(ui).textContent, /No models match your search/)
+})
+
+test('a concrete pick that vanishes when its probe settles falls back to a drawable row', async t => {
+  const f = await host(t, { more: true, key: true })
+  const late = Promise.withResolvers()
+  let readChecks = 0
+  const ui = mount(t, f, { route: (path, init) => {
+    const { endpoint, payload } = JSON.parse(init.body)
+    if (endpoint === 'pet-studio-sources' && payload?.check === 'read' && payload.provider === 'acp-codex') {
+      if (++readChecks === 1) throw new Error('Fixture check failed')
+      return late.promise
+    }
+    return f.fetch(path, init)
+  } })
+  ui.choose()
+  ui.open()
+  await until(() => pickerName(ui) === 'Test Reader', 'the concrete drawer did not appear')
+  await pickStudio(ui, f.reader)
+  if (pickerMenu(ui)) ui.press('Escape')
+  openSearch(ui, 'Test Reader')
+  ui.click(await until(() => rowOf(ui, f.reader)?.querySelector('button'), 'the failed probe did not offer retry'))
+  late.resolve(Response.json({ ok: true, value: { readers: [] } }))
+  await until(() => pickerName(ui) === 'Codex', 'the disappeared model did not reconcile')
+  assert.equal(rowOf(ui, f.reader), undefined)
+})
+
+test('opening a Solver chooser preserves scroll and shows the studio library before the catalogue', async t => {
+  const f = await host(t)
+  const ui = mount(t, f, { route: (path, init) => JSON.parse(init.body).endpoint === 'pets'
+    ? Promise.resolve(Response.json({ ok: true, value: [
+      { id: 'verified', source: 'team', version: 2, name: 'Fixture creature', made: true },
+      { id: 'unverified', source: 'team', version: 1, name: 'External fixture' },
+    ] })) : f.fetch(path, init) })
+  const element = ui.document.defaultView.HTMLElement.prototype
+  const focus = element.focus
+  const initial = []
+  t.mock.method(element, 'focus', function (options) {
+    if (this.dataset.key) initial.push(options)
+    return focus.call(this, options)
+  })
+  ui.choose({ ...f.rt.botOf('a'), role: SOLVER_DESCRIPTION, instructions: solverInstructions() })
+  const tile = await until(() => ui.document.querySelector('[data-key="pet:team:verified"]'), 'the studio pet did not load')
+  assert.ok(initial.some(options => options?.preventScroll === true))
+  assert.equal(ui.document.querySelector('[data-key="pet:team:unverified"]'), null)
+  const headings = [...ui.document.querySelectorAll('.bt-cs-scroll h3')].map(heading => heading.textContent)
+  assert.deepEqual(headings, ['Your pets', 'Automagik'])
+  ui.click(tile)
+  for (const action of ['Rename', 'Edit', 'Delete']) assert.ok(ui.button(action))
 })

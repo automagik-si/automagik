@@ -382,3 +382,26 @@ test('an image review accepts a bounded larger reply in sweepable scratch', asyn
   world.setReply({ chunks: Array.from({ length: 18 }, () => 'v'.repeat(64 * 1024)) })
   await assert.rejects(review(world, { image: true, maxBytes: 2 * 1024 * 1024 }), { code: 'acp/aside-cut-off' })
 })
+
+test('cancelling an image review waits for its process tree and clears scratch', async t => {
+  const world = asideWorld(t, { provider: 'acp-claude', start: 'claude-sonnet-5-5', reply: { child: true, hang: true } })
+  await world.service.accountConfirm(world.provider)
+  const stop = new AbortController()
+  const drawing = assert.rejects(review(world, { image: true, untimed: true, signal: stop.signal }),
+    { code: 'acp/aside-stopped' })
+  const deadline = Date.now() + 5_000
+  try {
+    while (world.events().filter(event => event.event === 'child').length < 2) {
+      assert.ok(Date.now() < deadline, 'the fixture did not start both workers')
+      await delay(10)
+    }
+  } finally { stop.abort() }
+  await drawing
+  const rows = world.events()
+  const prompt = rows.find(row => row.event === 'prompt')
+  const start = rows.find(row => row.event === 'start' && row.pid === prompt.pid)
+  assert.equal(existsSync(start.cwd), false)
+  for (const pid of [start.pid, ...rows.filter(row => row.event === 'child').map(row => row.pid)]) {
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  }
+})
