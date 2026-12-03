@@ -217,7 +217,7 @@ function useStudioLists() {
   return { ...lists, retry }
 }
 
-export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
+export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = false }) {
   const { sources, readers, loading, error: listsError, errorPart, retry } = useStudioLists()
   const [lastChoice, setLastChoice] = useState(rememberedChoice)
   const [picked, setPicked] = useState(null)
@@ -268,8 +268,8 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
 
   useLayoutEffect(() => {
     closeButton.current?.focus()
-    return () => { trigger?.focus() }
-  }, [trigger])
+    return () => { if (!focusHatched || !saved.current) trigger?.focus() }
+  }, [trigger, focusHatched])
   useLayoutEffect(() => { if (askDiscard) keepEditing.current?.focus() }, [askDiscard])
 
   useEffect(() => {

@@ -4494,6 +4494,9 @@ function hostTemplate(message) {
 
 // A message from the host, in the interface language.
 export function hostText(message) {
+  if (typeof message === 'string' && message.startsWith('Claude Code · ')) {
+    return t('Claude Code') + ' · ' + hostText(message.slice('Claude Code · '.length))
+  }
   if (message === 'desktop-only') return t('Terminals show in the Automagik desktop app.')
   if (typeof message === 'string' && (bound || language().startsWith('zh'))) {
     const worded = hostTemplate(message)

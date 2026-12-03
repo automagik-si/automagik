@@ -132,7 +132,7 @@ function outputFields(output) {
   return candidates
 }
 
-async function readSavedImage(path, roots, brainRoot, inputStat) {
+async function readSavedImage(path, roots, brainRoot, inputStat, sniff = false) {
   let file
   try {
     const stat = await lstat(path)
@@ -152,6 +152,7 @@ async function readSavedImage(path, roots, brainRoot, inputStat) {
       : header.bytesRead >= 3 && magic[0] === 0xff && magic[1] === 0xd8 && magic[2] === 0xff ? 'image/jpeg' : undefined
     if (!mimeType) return { saved: 'not an image' }
     if (opened.size > MAX_IMAGE_BYTES) return { saved: 'too large', candidate: true }
+    if (sniff) return { saved: match[0], candidate: true }
     const bytes = Buffer.alloc(opened.size + 1)
     let length = 0
     while (length < bytes.length) {
@@ -199,19 +200,21 @@ async function recoverImage(run, roots, baseline, brainRoot, inputStat, signal, 
     if (result?.image) trace.found = result.channel
     return result?.image
   }
-  let result
+  let candidate
   let candidates = 0
   for (const [kind, root] of roots) {
     for (const path of await scanEntries(root, signal)) {
       if (baseline.has(path)) continue
-      const found = await readSavedImage(path, roots, brainRoot, inputStat)
+      const found = await readSavedImage(path, roots, brainRoot, inputStat, true)
       if (!found.candidate) continue
       trace.files[kind]++
       candidates++
-      result = found
+      candidate = path
     }
   }
-  if (candidates !== 1 || !result?.image) return undefined
+  if (candidates !== 1) return undefined
+  const result = await readSavedImage(candidate, roots, brainRoot, inputStat)
+  if (!result.image) return undefined
   trace.saved = result.saved
   trace.found = 'scan:' + result.saved
   return result.image
@@ -253,7 +256,9 @@ class AgyImageRun extends AgentRun {
       this.spec.trace.messages++
       const saved = this.messages.get(sessionId) ?? ''
       const bytes = Buffer.from(saved + update.content.text.slice(0, 16_384))
-      this.messages.set(sessionId, bytes.subarray(0, 16_384).toString())
+      let end = Math.min(bytes.length, 16_384)
+      while (end < bytes.length && end > 0 && (bytes[end] & 0xc0) === 0x80) end--
+      this.messages.set(sessionId, bytes.toString('utf8', 0, end))
       return
     }
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return
@@ -351,12 +356,19 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
   let result
   let brainRoot
   let brainBeforeLaunch
+  let brainIdentity
   let brainBeforePrompt
   const ownedBrain = new Map()
   async function findOwnedBrain() {
     if (!brainBeforeLaunch) return
     const existing = await brainEntries(brainRoot)
-    if (!existing) return
+    const identity = await lstat(brainRoot).catch(() => undefined)
+    if (!existing || (brainIdentity && !sameFile(identity, brainIdentity))) {
+      ownedBrain.clear()
+      return
+    }
+    if (!identity?.isDirectory()) return
+    brainIdentity = identity
     for (const id of [run?.sessionId, ...(run?.children ?? [])]) {
       if (!sessionIdOk(id) || !existing.has(id) || brainBeforeLaunch.has(id) ||
           (id !== run.sessionId && brainBeforePrompt?.has(id))) continue
@@ -411,6 +423,7 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
       const inputStat = inputPath && await lstat(inputPath)
       brainRoot = join(await realpath(home), '.gemini', 'antigravity-cli', 'brain')
       brainBeforeLaunch = await brainEntries(brainRoot)
+      brainIdentity = await lstat(brainRoot).catch(() => undefined)
       const spawnedAt = trace.spawned = Date.now()
       run = new AgyImageRun({
         command: launch.command, args: [...launch.args, '--agent', profile, '--cli_dir_name', profile, '--disable-telemetry'],
@@ -435,6 +448,10 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
         ...await scanEntries(cwdRoot, signal), ...await scanEntries(profileRoot, signal),
       ])
       brainBeforePrompt = await brainEntries(brainRoot)
+      await findOwnedBrain()
+      for (const dir of ownedBrain.keys()) {
+        for (const path of await scanEntries(dir, signal)) baseline.add(path)
+      }
       dispatch()
       trace.prompted = Date.now()
       void run.prompt([{ type: 'text', text }])
@@ -459,7 +476,8 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
       await run?.stop().catch(partial)
       await findOwnedBrain().catch(partial)
       for (const [path, stat] of ownedBrain) {
-        if (sameFile(stat, await lstat(path).catch(() => undefined))) {
+        if (sameFile(brainIdentity, await lstat(brainRoot).catch(() => undefined)) &&
+            sameFile(stat, await lstat(path).catch(() => undefined))) {
           await rm(path, { recursive: true, force: true }).catch(partial)
         }
       }

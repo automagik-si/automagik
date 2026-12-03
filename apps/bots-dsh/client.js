@@ -5094,6 +5094,9 @@ function hostTemplate(message) {
   return t(template, Object.fromEntries(names.map((name, index) => [name, host.includes(name) ? hostText(found[index + 1]) : found[index + 1]])));
 }
 function hostText(message) {
+  if (typeof message === "string" && message.startsWith("Claude Code · ")) {
+    return t("Claude Code") + " · " + hostText(message.slice("Claude Code · ".length));
+  }
   if (message === "desktop-only") return t("Terminals show in the Automagik desktop app.");
   if (typeof message === "string" && (bound || language().startsWith("zh"))) {
     const worded = hostTemplate(message);
@@ -20556,7 +20559,7 @@ function useStudioLists() {
   };
   return { ...lists, retry };
 }
-function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
+function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = false }) {
   const { sources, readers, loading, error: listsError, errorPart, retry } = useStudioLists();
   const [lastChoice, setLastChoice] = (0, import_react35.useState)(rememberedChoice);
   const [picked, setPicked] = (0, import_react35.useState)(null);
@@ -20607,9 +20610,9 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
   (0, import_react35.useLayoutEffect)(() => {
     closeButton.current?.focus();
     return () => {
-      trigger?.focus();
+      if (!focusHatched || !saved.current) trigger?.focus();
     };
-  }, [trigger]);
+  }, [trigger, focusHatched]);
   (0, import_react35.useLayoutEffect)(() => {
     if (askDiscard) keepEditing.current?.focus();
   }, [askDiscard]);
@@ -21856,7 +21859,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
         )
       )
     ),
-    studioTrigger && canManage ? (0, import_react36.createElement)(PetStudio, { trigger: studioTrigger, petId: editPet, onClose: () => {
+    studioTrigger && canManage ? (0, import_react36.createElement)(PetStudio, { trigger: studioTrigger, petId: editPet, focusHatched: true, onClose: () => {
       setStudioTrigger(null);
       setEditPet(void 0);
     }, onHatch: hatch }) : null

@@ -124,6 +124,7 @@ export function validateSvg(text) {
 export async function rasterizeSvg(svgSource, signal) {
   signal?.throwIfAborted()
   const deadline = AbortSignal.timeout(15_000)
+  if (deadline.aborted) throw INVALID()
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline
   const worker = new Worker(new URL('./svg-raster-worker.js', import.meta.url), {
     workerData: svgSource, resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 32 },
@@ -131,11 +132,13 @@ export async function rasterizeSvg(svgSource, signal) {
   const abort = () => { void worker.terminate() }
   stop.addEventListener('abort', abort, { once: true })
   try {
-    return await new Promise((resolve, reject) => {
+    const png = await new Promise((resolve, reject) => {
       worker.once('message', bytes => resolve(Buffer.from(bytes)))
       worker.once('error', () => reject(INVALID()))
       worker.once('exit', () => reject(signal?.aborted ? signal.reason : INVALID()))
     })
+    if (deadline.aborted) throw INVALID()
+    return png
   } finally {
     stop.removeEventListener('abort', abort)
     await worker.terminate()

@@ -499,7 +499,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
                     : h('div', { className: 'bt-cs-grid' }, theirs.map(tile)),
                   market.market.state === 'ready' && theirs.length === 0 ? h('p', { className: 'bt-cs-note' }, t('No pets match.')) : null,
                   market.market.state === 'ready' && market.market.page < market.market.pages ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-cs-more', onClick: market.more }, t('More pets')) : null))))),
-    studioTrigger && canManage ? h(PetStudio, { trigger: studioTrigger, petId: editPet, onClose: () => {
+    studioTrigger && canManage ? h(PetStudio, { trigger: studioTrigger, petId: editPet, focusHatched: true, onClose: () => {
       setStudioTrigger(null)
       setEditPet(undefined)
     }, onHatch: hatch }) : null), document.body)

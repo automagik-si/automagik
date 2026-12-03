@@ -13774,6 +13774,9 @@ function hostTemplate(message) {
   return t(template, Object.fromEntries(names.map((name, index) => [name, host.includes(name) ? hostText(found[index + 1]) : found[index + 1]])));
 }
 function hostText(message) {
+  if (typeof message === "string" && message.startsWith("Claude Code · ")) {
+    return t("Claude Code") + " · " + hostText(message.slice("Claude Code · ".length));
+  }
   if (message === "desktop-only") return t("Terminals show in the Automagik desktop app.");
   if (typeof message === "string" && (bound || language().startsWith("zh"))) {
     const worded = hostTemplate(message);

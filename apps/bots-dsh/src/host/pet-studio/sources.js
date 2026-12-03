@@ -31,8 +31,8 @@ const row = (id, name, state, draws = false) => ({ id, name, tags: [state], draw
 const unchecked = (id, name) => ({ ...row(id, name, UNCHECKED), retry: true })
 const inCatalog = (models, provider) => models.some(model => model.provider === provider && !model.needsSignIn && !model.needsAccount)
 const signedIn = (status, provider) => status?.agents?.some(agent => agent.id === provider && agent.signedIn === true)
-const heldRefusal = (id, held) => refuse((id === CLAUDE ? CLAUDE_NAME : id === AGY ? 'Antigravity' : 'Codex')
-  + ' cannot draw here: ' + held)
+const heldRefusal = (id, held) => refuse(id === CLAUDE ? CLAUDE_NAME + ' · ' + held
+  : (id === AGY ? 'Antigravity' : 'Codex') + ' cannot draw here: ' + held)
 
 const claudeSupport = service => typeof service?.answerReview === 'function' && typeof service?.asideImageSupport === 'function'
 
