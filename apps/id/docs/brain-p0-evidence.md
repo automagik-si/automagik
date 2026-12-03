@@ -129,6 +129,8 @@ Hosted ingress behavior and contention measurements remain pending.
 ## Re-running the comparison
 
 The normal ID suite tests the libraries from the committed lockfile.
+The 1.7.29 comparison was a focused run of 139 tests. It did not run
+`pages.test.ts`.
 For the candidate comparison, use a scratch archive of this commit,
 change the three Better Auth versions in its ID manifest to 1.7.29 and
 install there. The stock fixture generates an isolated plugin schema in a

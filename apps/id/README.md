@@ -128,12 +128,20 @@ These are the contract Desktop and Cloud sessions build on, set as named constan
 A refresh token is issued only when the authorization asked for `offline_access`.
 It is bound to the client it was issued to, and a confidential client must
 authenticate to use it. Every use rotates it: the response carries a new refresh
-token and the old one fails. There is no reuse grace window. Presenting a rotated
-refresh token again is treated as replay: the provider deletes every refresh token
+token and the old one fails. There is no reuse grace window. Under the default
+RFC 0032 policy, replay of a rotated refresh token deletes every refresh token
 that person holds for that client, with the access tokens issued from them, so every
 sign-in of that client must start over. Tokens of other clients survive. Revoking a
 refresh token at `/oauth2/revoke` ends it; another client's revocation request has
 no effect. Each refresh starts a fresh 30-day lifetime for the new token.
+
+The reviewed seed's `refreshRevocationPolicy` flag selects `strict-per-grant`
+for Brain Studio (`brain`), the foreground CLI (`brain-cli`) and device login
+(`brain-device`). Omitting the flag selects RFC 0032. Strict refresh replay
+and revocation invalidate one grant. Brain's two RFC 8707 local-device
+resources issue 300-second access tokens. The CLI stays disabled until the
+provisioning stop, Studio requires its reviewed callback and public JWKS,
+and device login awaits its separate grant delivery. [Local P1a evidence](docs/brain-p1a-evidence.md)
 
 The sign-in and consent pages live in `pages/` and follow [PAGES-CONTRACT.md](PAGES-CONTRACT.md):
 `sign-in.html`, `consent.html`, one stylesheet (`id.css`), one script (`id.js`) and

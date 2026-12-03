@@ -9,6 +9,9 @@ import { passkeyAccountPlugin } from './passkeys';
 import { admitSignup } from './gate';
 import { ADMISSION_HEADER } from './admission';
 import type { checkRecovery } from './gate';
+import { oauthResourceOptions } from './oauth-resources';
+import { strictOAuthGrants } from './strict-oauth-grants';
+import { sessionSignInMethod } from './sign-in-method';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
   const url = new URL(uri);
@@ -113,7 +116,8 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
       oauthProvider({
         loginPage: '/sign-in',
         consentPage: '/consent',
-        scopes: ['openid', 'profile', 'offline_access'],
+        ...oauthResourceOptions,
+        extensions: [sessionSignInMethod(env.DB)],
         grantTypes: ['authorization_code', 'refresh_token'],
         allowDynamicClientRegistration: false,
         allowUnauthenticatedClientRegistration: false,
@@ -126,6 +130,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         refreshTokenExpiresIn: REFRESH_TOKEN_TTL,
         refreshTokenReuseInterval: REFRESH_TOKEN_REUSE_INTERVAL,
       }),
+      strictOAuthGrants(env.DB),
       ...(whatsappEnabled(env) ? [whatsappPlugin(env)] : []),
     ],
   });
