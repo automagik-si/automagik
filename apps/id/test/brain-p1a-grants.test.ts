@@ -507,3 +507,75 @@ test('strict replay tombstones and code ownership rows are swept in bounded batc
   expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthCode WHERE id = 'fresh-code'").first())
     .toEqual({ n: 1 });
 });
+
+test('UserInfo refuses a strict JWT when its receipt is missing or its seed row is replaced', async () => {
+  await id.signup();
+  const db = await id.db();
+
+  const missingReceipt = await grant({ scope: 'openid brain:interactive offline_access', resource });
+  expect(missingReceipt.access_token.includes('.')).toBe(true);
+  expect((await userInfo(missingReceipt.access_token, false)).status).toBe(200);
+  expect((await userInfo(missingReceipt.access_token, true)).status).toBe(200);
+  await db.prepare('DELETE FROM strictOAuthAccess WHERE grantId = ?').bind(missingReceipt.grant_id).run();
+  await error(await userInfo(missingReceipt.access_token, false), 401, 'invalid_token');
+  await error(await userInfo(missingReceipt.access_token, true), 401, 'invalid_token');
+
+  const replacedSeed = await grant({ scope: 'openid brain:interactive', resource });
+  expect(replacedSeed.access_token.includes('.')).toBe(true);
+  expect((await userInfo(replacedSeed.access_token, false)).status).toBe(200);
+  expect((await userInfo(replacedSeed.access_token, true)).status).toBe(200);
+
+  const original = await db.prepare(
+    'SELECT redirectUris, scopes, tokenEndpointAuthMethod, applicationType, grantTypes, responseTypes FROM oauthClient WHERE clientId = ?',
+  ).bind(cli.client_id).first<{
+    redirectUris: string; scopes: string | null; tokenEndpointAuthMethod: string | null;
+    applicationType: string | null; grantTypes: string | null; responseTypes: string | null;
+  }>();
+  expect(original).toBeTruthy();
+  await db.prepare('DELETE FROM oauthClient WHERE clientId = ?').bind(cli.client_id).run();
+  await db.prepare(`INSERT INTO oauthClient
+    (id, clientId, disabled, skipConsent, redirectUris, scopes, tokenEndpointAuthMethod, applicationType, grantTypes, responseTypes)
+    VALUES (?, ?, 0, 1, ?, ?, ?, ?, ?, ?)`)
+    .bind('generated-brain-cli', cli.client_id, original!.redirectUris, original!.scopes,
+      original!.tokenEndpointAuthMethod, original!.applicationType, original!.grantTypes, original!.responseTypes).run();
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthGrant WHERE id = ?').bind(replacedSeed.grant_id).first())
+    .toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthAccess WHERE grantId = ?').bind(replacedSeed.grant_id).first())
+    .toEqual({ n: 0 });
+  await error(await userInfo(replacedSeed.access_token, false), 401, 'invalid_token');
+  await error(await userInfo(replacedSeed.access_token, true), 401, 'invalid_token');
+});
+
+test('UserInfo refuses an opaque strict token when its receipt is missing while Desktop tokens succeed', async () => {
+  await id.signup();
+  const db = await id.db();
+
+  const opaqueStrict = await grant({ scope: 'openid offline_access' });
+  expect(opaqueStrict.access_token.includes('.')).toBe(false);
+  expect((await userInfo(opaqueStrict.access_token, false)).status).toBe(200);
+  expect((await userInfo(opaqueStrict.access_token, true)).status).toBe(200);
+  await db.prepare('DELETE FROM strictOAuthAccess WHERE grantId = ?').bind(opaqueStrict.grant_id).run();
+  expect(await db.prepare('SELECT count(*) AS n FROM oauthAccessToken WHERE authorizationCodeId = ?')
+    .bind(opaqueStrict.grant_id).first()).toEqual({ n: 1 });
+  await error(await userInfo(opaqueStrict.access_token, false), 401, 'invalid_token');
+  await error(await userInfo(opaqueStrict.access_token, true), 401, 'invalid_token');
+
+  const desktopOpaqueCode = await id.code({ ...desktop, scope: 'openid offline_access' });
+  const desktopOpaque = await jsonOK<Tokens>(await id.exchange(desktopOpaqueCode, desktop));
+  expect(desktopOpaque.access_token.includes('.')).toBe(false);
+  expect((await userInfo(desktopOpaque.access_token, false)).status).toBe(200);
+  expect((await userInfo(desktopOpaque.access_token, true)).status).toBe(200);
+
+  const desktopResource = 'urn:automagik:test:desktop-userinfo';
+  await db.batch([
+    db.prepare(`INSERT INTO oauthResource (id, identifier, name, accessTokenTtl, allowedScopes, disabled)
+      VALUES (?, ?, ?, 300, ?, 0)`).bind('test:desktop-userinfo', desktopResource, 'Desktop test resource', JSON.stringify(['openid'])),
+    db.prepare(`INSERT INTO oauthClientResource (id, clientId, resourceId) VALUES (?, ?, ?)`)
+      .bind('test:desktop-userinfo-link', desktop.client_id, desktopResource),
+  ]);
+  const desktopJwtCode = await id.code({ ...desktop, scope: 'openid', resource: desktopResource });
+  const desktopJwt = await jsonOK<Tokens>(await id.exchange(desktopJwtCode, { ...desktop, resource: desktopResource }));
+  expect(desktopJwt.access_token.includes('.')).toBe(true);
+  expect((await userInfo(desktopJwt.access_token, false)).status).toBe(200);
+  expect((await userInfo(desktopJwt.access_token, true)).status).toBe(200);
+});

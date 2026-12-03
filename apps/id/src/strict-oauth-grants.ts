@@ -291,12 +291,21 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
             return;
           }
           if (token.includes('.')) {
-            let clientId: unknown;
-            try { clientId = decodeJwt(token).client_id; } catch { return; }
-            if (typeof clientId === 'string') {
+            let claims: { grant_id?: unknown; azp?: unknown; client_id?: unknown };
+            try { claims = decodeJwt(token); } catch { return; }
+            if (typeof claims.grant_id === 'string' && claims.grant_id) throw invalidToken();
+            const clientId = typeof claims.azp === 'string' ? claims.azp :
+              typeof claims.client_id === 'string' ? claims.client_id : undefined;
+            if (clientId) {
               const client = await provider.getClient(clientId);
               if (client && strict(client)) throw invalidToken();
             }
+            return;
+          }
+          const owner = await store.opaqueAccessOwner(digest);
+          if (owner && (owner.strictGrant === 1 ||
+              (owner.clientRowId !== null && strict({ id: owner.clientRowId, clientId: owner.clientId })))) {
+            throw invalidToken();
           }
         }),
       }],

@@ -74,6 +74,13 @@ export class StrictGrantStore {
       WHERE a.digest = ?1 AND a.expiresAt > ?2`, digest, now).first<Grant & { active: number }>();
   }
 
+  opaqueAccessOwner(digest: string) {
+    return this.sql(`SELECT t.clientId, c.id AS clientRowId,
+        EXISTS (SELECT 1 FROM strictOAuthGrant g WHERE g.id = t.authorizationCodeId) AS strictGrant
+      FROM oauthAccessToken t LEFT JOIN oauthClient c ON c.clientId = t.clientId
+      WHERE t.token = ?`, digest).first<{ clientId: string; clientRowId: string | null; strictGrant: number }>();
+  }
+
   async open(grant: Grant, accessDigest: string, accessExpiry: number) {
     const { id, clientId, userId, resource, currentRefreshId, idleExpiresAt } = grant;
     const [created] = await this.db.batch([
