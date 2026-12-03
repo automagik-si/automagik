@@ -91,7 +91,7 @@ function art() {
   return Object.fromEntries(Object.entries({ first, second, sheet, ref }).map(([id, image]) => [id, PNG.sync.write(image)]))
 }
 
-async function host(t, { references = false, key = false, refuse = false, more = false, googleKey = false } = {}) {
+async function host(t, { references = false, key = false, refuse = false, more = false, googleKey = false, nativeReaders = false, configureService } = {}) {
   const png = art()
   const calls = [], openai = [], requests = [], warnings = [], agy = [], google = [], reads = []
   const network = t.mock.method(globalThis, 'fetch', denyFetch)
@@ -139,6 +139,7 @@ async function host(t, { references = false, key = false, refuse = false, more =
       return { ...answer(result), mimeType: 'image/png' }
     },
   })
+  configureService?.(service)
   const f = fixture(t, {
     seed: team => {
       team.bots.a.name = 'Test Bot'
@@ -150,9 +151,16 @@ async function host(t, { references = false, key = false, refuse = false, more =
   await Promise.all([mkdir(workspace), mkdir(f.rt.codexHome)])
   const get = f.ctx.get
   f.ctx.get = name => name === 'acpAgents' ? service : get.call(f.ctx, name)
-  f.rt.catalog = async () => more ? [{
-    ref: reader, provider: 'acp-codex', id: 'gpt-test', name: 'Test Reader', input: ['text', 'image'],
-  }] : []
+  const native = [
+    { provider: 'deepseek-official', providerName: 'DeepSeek', id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' },
+    { provider: 'deepseek-official', providerName: 'DeepSeek', id: 'deepseek-pro', name: 'DeepSeek Pro' },
+  ].map(model => ({ ...model, ref: model.provider + '/' + model.id }))
+  f.rt.catalog = async () => [
+    ...(more ? [{ ref: reader, provider: 'acp-codex', providerName: 'Codex', id: 'gpt-test',
+      name: 'Test Reader', input: ['text', 'image'] }] : []),
+    ...(nativeReaders ? native : []),
+  ]
+  if (nativeReaders) f.rt.readsImagesStrict = async provider => provider === 'deepseek-official'
   f.rt.images = createImageGen({
     codex: () => service, credentials: () => key || googleKey ? {
       readRecord: async id => {
@@ -185,10 +193,11 @@ async function host(t, { references = false, key = false, refuse = false, more =
   return { ...f, calls, openai, agy, google, reads, reader, png, fetch, network, requests, warnings, workspace }
 }
 
-function mount(t, host, { quiet = false } = {}) {
+function mount(t, host, { quiet = false, storage = {}, route = host.fetch } = {}) {
   const dom = new JSDOM('<!doctype html><body><div id="mount"></div></body>', { url: 'http://localhost', pretendToBeVisual: true })
   const { window } = dom
   const { document } = window
+  for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value)
   window.matchMedia = () => ({ matches: quiet, addEventListener() {}, removeEventListener() {} })
   window.HTMLElement.prototype.scrollIntoView = () => {}
   // jsdom has no image decoder or canvas surface. Keep the real intake code and provide
@@ -222,7 +231,7 @@ function mount(t, host, { quiet = false } = {}) {
   }
   const module = { exports: {} }
   runInNewContext(outputFiles[0].text, {
-    module, exports: module.exports, fetch: host.fetch,
+    module, exports: module.exports, fetch: route,
     require: name => name === '@deepseek-ai/dsh-client-ui-primitives' ? { MarkdownText: () => null } : nativeRequire(name),
     window, document, navigator: window.navigator, localStorage: window.localStorage, matchMedia: window.matchMedia,
     URL: urlApi, URLSearchParams, Blob, Image, AbortController, atob, btoa,
@@ -251,7 +260,7 @@ function mount(t, host, { quiet = false } = {}) {
     key: name, actions, roster: { bots: Object.values(host.rt.state.bots), rooms: [], prefs: {} },
     start: { name }, onBack: () => { botCloses++ }, onCreated: bot => created.push(bot),
   })))
-  const studio = () => document.querySelector('[role="dialog"][aria-label="Create a character"]')
+  const studio = () => document.querySelector('[role="dialog"][aria-label="Customized"]')
   const button = (label, node = studio() ?? document) => [...node.querySelectorAll('button')]
     .find(item => item.textContent.trim() === label || item.getAttribute('aria-label') === label)
   const click = node => {
@@ -274,15 +283,15 @@ function mount(t, host, { quiet = false } = {}) {
     flushSync(() => field.dispatchEvent(new window.Event('change', { bubbles: true })))
   }
   const open = () => {
-    const trigger = button('Create with AI', document)
-    assert.ok(trigger, 'Create with AI opens the studio from the mounted view')
+    const trigger = button('Customized', document)
+    assert.ok(trigger, 'Customized opens the studio from the mounted view')
     trigger.focus()
     click(trigger)
     assert.ok(studio())
     return trigger
   }
   const describe = value => input(studio().querySelector('[aria-label="Describe your character"]'), value)
-  return { document, choose, create, studio, button, click, input, press, upload, open, describe,
+  return { document, choose, create, studio, button, click, input, press, upload, open, describe, storage: window.localStorage,
     created, clientErrors, servedPet, urls, chooserCloses: () => chooserCloses, botCloses: () => botCloses }
 }
 
@@ -299,10 +308,199 @@ const drawn = (ui, count) => until(() => {
   const tiles = [...ui.studio().querySelectorAll('.bt-cs-tile[aria-pressed]')]
   return tiles.length === count && !ui.button('Stop') && tiles
 }, 'the concept tiles did not appear')
-const drawer = ui => ui.studio().querySelector('select[aria-label="Draw with"]')
+const picker = (ui, kind) => ui.studio().querySelector(`button[data-studio-picker="${kind}"]`)
+const drawer = ui => picker(ui, 'draw')
+const pickerMenu = (ui, kind) => ui.document.querySelector(`.bt-model-menu[role="dialog"][aria-label="${kind === 'draw' ? 'Draw with' : 'Read with'}"]`)
+const searchBox = (ui, kind) => pickerMenu(ui, kind).querySelector('[role="combobox"]')
+const rowOf = (ui, kind, id) => [...(pickerMenu(ui, kind)?.querySelectorAll('[data-row-id]') ?? [])]
+  .find(row => row.dataset.rowId === id)
+const openSearch = (ui, kind, query) => {
+  ui.click(picker(ui, kind))
+  ui.input(searchBox(ui, kind), query)
+}
+const pickStudio = async (ui, kind, id) => {
+  openSearch(ui, kind, id)
+  ui.click(await until(() => {
+    const row = rowOf(ui, kind, id)
+    return row?.getAttribute('aria-disabled') !== 'true' && row
+  }, 'the picker did not offer ' + id))
+}
+const selectedStudioRow = (ui, kind) => {
+  const trigger = picker(ui, kind)
+  ui.click(trigger)
+  const selected = pickerMenu(ui, kind).querySelector('[aria-selected="true"]')?.dataset.rowId
+  ui.press('Escape')
+  return selected
+}
+const deferred = () => {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
+}
+const flashReader = 'deepseek-official/deepseek-flash'
+const proReader = 'deepseek-official/deepseek-pro'
 const readyToDraw = ui => until(() => !ui.button('Draw').disabled, 'Draw did not become available')
 const preview = ui => until(() => ui.button('Hatch'), 'the checked preview did not appear', 65_000)
 const pet = id => ({ source: 'team', id, version: 2, sleep: true })
+const pickerName = (ui, kind) => picker(ui, kind).querySelector('.bt-model-name').textContent
+const readyAccess = { ready: true, signedIn: true, accountGeneration: 7 }
+
+test('the pickers show defaults as individual checks fill in', async t => {
+  const quick = deferred(), draw = deferred(), read = deferred()
+  const f = await host(t, { more: true, nativeReaders: true, configureService: service => {
+    service.imageAccess = () => draw.promise
+    service.asideImageSupport = () => read.promise
+  } })
+  const ui = mount(t, f, { route: async (path, init) => {
+    if (JSON.parse(init.body).payload?.quick) await quick.promise
+    return f.fetch(path, init)
+  } })
+  ui.choose()
+  ui.open()
+  assert.equal(ui.studio().querySelector('h2').textContent, 'Customized')
+  assert.equal(pickerName(ui, 'draw'), 'Checking…')
+  quick.resolve()
+  await until(() => pickerName(ui, 'read') === 'DeepSeek-V4.1-Flash', 'Read with did not get the quick default')
+  assert.equal(selectedStudioRow(ui, 'read'), flashReader)
+  ui.upload()
+  await until(() => !ui.button('Read').disabled, 'the quick reader could not be used with a reference')
+  ui.describe('A test character')
+  openSearch(ui, 'draw', 'Codex')
+  const codex = () => rowOf(ui, 'draw', 'acp-codex')
+  assert.equal(codex().getAttribute('aria-busy'), 'true')
+  assert.match(codex().textContent, /Checking…/)
+  draw.resolve(readyAccess)
+  await until(() => codex()?.textContent.includes('Draws and edits'), 'the pending Codex row did not fill in')
+  assert.equal(codex().getAttribute('aria-selected'), 'true')
+  assert.equal(pickerName(ui, 'draw'), 'Codex')
+  await readyToDraw(ui)
+  read.resolve(true)
+})
+
+test('a hanging draw check and a rejected read check leave every other provider usable', async t => {
+  const f = await host(t, { more: true, nativeReaders: true })
+  const checks = []
+  let rejected = false
+  const ui = mount(t, f, { route: (path, init) => {
+    const { endpoint, payload } = JSON.parse(init.body)
+    if (endpoint === 'pet-studio-sources' && payload?.check) {
+      checks.push(payload)
+      if (payload.check === 'draw' && payload.provider === 'acp-antigravity') return new Promise(() => {})
+      if (payload.check === 'read' && !rejected) {
+        rejected = true
+        return Promise.reject(new Error('fixture failed the reader check'))
+      }
+    }
+    return f.fetch(path, init)
+  } })
+  ui.choose()
+  ui.open()
+  ui.describe('A test character')
+  await readyToDraw(ui)
+  assert.equal(pickerName(ui, 'draw'), 'Codex')
+  assert.equal(pickerName(ui, 'read'), 'DeepSeek-V4.1-Flash')
+  openSearch(ui, 'draw', 'Antigravity')
+  assert.equal(rowOf(ui, 'draw', 'acp-antigravity').getAttribute('aria-busy'), 'true')
+  ui.press('Escape')
+  openSearch(ui, 'read', 'Codex')
+  const codex = () => rowOf(ui, 'read', f.reader)
+  const retry = await until(() => codex()?.querySelector('button'), 'the rejected provider did not offer retry')
+  assert.match(codex().textContent, /Not checked here yet/)
+  assert.equal(retry.textContent, 'Try again')
+  assert.equal(ui.studio().querySelector('.bt-error'), null)
+  const before = checks.length
+  ui.click(retry)
+  await until(() => codex()?.textContent.includes('Reads images'), 'retry did not restore the reader')
+  assert.deepEqual(checks.slice(before), [{ check: 'read', provider: 'acp-codex' }])
+})
+
+test('a failed quick list can be retried inside the picker', async t => {
+  const f = await host(t, { nativeReaders: true })
+  let quick = 0
+  const ui = mount(t, f, { route: (path, init) => {
+    if (JSON.parse(init.body).payload?.quick && ++quick === 1) {
+      return Promise.reject(new Error('fixture failed the quick list'))
+    }
+    return f.fetch(path, init)
+  } })
+  ui.choose()
+  ui.open()
+  ui.click(drawer(ui))
+  const retry = await until(() => ui.button('Try again', pickerMenu(ui, 'draw')), 'the picker did not show the quick-list error')
+  assert.equal(ui.studio().querySelector('.bt-error'), null)
+  ui.click(retry)
+  await until(() => pickerName(ui, 'read') === 'DeepSeek-V4.1-Flash', 'retry did not reload the lists')
+  assert.equal(quick, 2)
+})
+
+test('the picker searches across tabs and keeps keyboard focus inside the studio', async t => {
+  const f = await host(t, { key: true })
+  const ui = mount(t, f)
+  ui.choose()
+  ui.open()
+  await until(() => pickerName(ui, 'draw') === 'Codex', 'Codex did not become the default')
+  const trigger = drawer(ui)
+  trigger.focus()
+  assert.equal(ui.press('Enter').defaultPrevented, true)
+  const menu = pickerMenu(ui, 'draw'), search = searchBox(ui, 'draw')
+  assert.ok(ui.studio().closest('.bt-cs-layer').contains(menu))
+  assert.equal(ui.document.activeElement, search)
+  assert.equal(menu.querySelector('.bt-mp-tab[aria-pressed="true"]').getAttribute('aria-label'), 'Codex')
+  ui.press('Tab', { shiftKey: true })
+  assert.equal(ui.document.activeElement.getAttribute('aria-label'), 'Codex')
+  ui.press('ArrowDown')
+  assert.notEqual(ui.document.activeElement.getAttribute('aria-label'), 'Codex')
+  ui.press('ArrowRight')
+  assert.equal(ui.document.activeElement, search)
+  ui.input(search, 'Claude')
+  ui.press('ArrowDown')
+  ui.press('Enter')
+  assert.equal(search.hasAttribute('aria-activedescendant'), false)
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+  ui.input(search, 'openai')
+  ui.press('ArrowDown')
+  assert.equal(ui.document.getElementById(search.getAttribute('aria-activedescendant')).dataset.rowId, 'openai')
+  ui.press('Enter')
+  assert.equal(selectedStudioRow(ui, 'draw'), 'openai')
+  assert.equal(ui.document.activeElement, trigger)
+  assert.ok(ui.studio())
+  ui.press('ArrowDown')
+  assert.equal(ui.document.activeElement, searchBox(ui, 'draw'))
+  assert.equal(ui.press('Tab').defaultPrevented, true)
+  assert.equal(ui.document.activeElement, trigger)
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  ui.press(' ')
+  ui.press('Escape')
+  assert.equal(ui.document.activeElement, trigger)
+  assert.ok(ui.studio())
+  ui.press('Escape')
+  await until(() => !ui.studio(), 'the second Escape did not close the studio')
+})
+
+test('a remembered reader is selected and a later check leaves a manual pick alone', async t => {
+  const read = deferred(), draw = deferred()
+  const f = await host(t, { more: true, key: true, nativeReaders: true, configureService: service => {
+    service.imageAccess = () => draw.promise
+    service.asideImageSupport = () => read.promise
+  } })
+  const ui = mount(t, f, { storage: { 'bt-pet-studio-reader': proReader } })
+  ui.choose()
+  ui.open()
+  await until(() => pickerName(ui, 'read') === 'DeepSeek Pro', 'the remembered reader was not selected')
+  assert.equal(selectedStudioRow(ui, 'read'), proReader)
+  await pickStudio(ui, 'read', flashReader)
+  await pickStudio(ui, 'draw', 'openai')
+  read.resolve(true)
+  draw.resolve(readyAccess)
+  openSearch(ui, 'read', 'Codex')
+  await until(() => rowOf(ui, 'read', f.reader)?.textContent.includes('Reads images'), 'the late reader did not fill in')
+  ui.press('Escape')
+  assert.equal(selectedStudioRow(ui, 'read'), flashReader)
+  openSearch(ui, 'draw', 'Codex')
+  await until(() => rowOf(ui, 'draw', 'acp-codex')?.textContent.includes('Draws and edits'), 'the late drawer did not fill in')
+  ui.press('Escape')
+  assert.equal(selectedStudioRow(ui, 'draw'), 'openai')
+})
 
 test('Flow A draws from one reference, checks and hatches the chosen concept, then wears it', { timeout: 75_000 }, async t => {
   const f = await host(t, { references: true })
@@ -313,9 +511,16 @@ test('Flow A draws from one reference, checks and hatches the chosen concept, th
   ui.upload()
   await until(() => ui.studio().querySelector('img[alt="Reference image"]'), 'the reference did not upload')
   await readyToDraw(ui)
-  assert.equal(drawer(ui).value, 'acp-codex')
-  assert.match(drawer(ui).querySelector('option[value="acp-claude"]:disabled').textContent, /Claude Code.*Can't draw/)
-  assert.match(drawer(ui).querySelector('option[value="acp-antigravity"]:disabled').textContent, /Not checked here yet/)
+  assert.equal(selectedStudioRow(ui, 'draw'), 'acp-codex')
+  openSearch(ui, 'draw', 'acp-claude')
+  assert.match(pickerMenu(ui, 'draw').querySelector('[data-row-id="acp-claude"][aria-disabled="true"]').textContent, /Claude Code.*Can't draw/)
+  ui.input(searchBox(ui, 'draw'), 'acp-antigravity')
+  const unchecked = await until(() => {
+    const row = rowOf(ui, 'draw', 'acp-antigravity')
+    return row?.getAttribute('aria-disabled') === 'true' && !row.hasAttribute('aria-busy') && row
+  }, 'Antigravity did not finish checking')
+  assert.match(unchecked.textContent, /Not checked here yet/)
+  ui.press('Escape')
   ui.click(ui.button('Draw'))
   const concepts = await drawn(ui, 2)
   ui.click(concepts[1])
@@ -371,7 +576,9 @@ test('Flow B hatches from Create Bot and a second new Bot can wear the saved pet
   const first = await until(() => ui.created[0], 'the first Bot was not created')
   assert.deepEqual(f.saved().bots[first.id].avatar.pet, pet('test-friend'))
   ui.create('Test Bot Three')
-  ui.click(await until(() => ui.button('Your pets'), 'Your pets did not open from the look bar'))
+  await until(() => ui.button('Test Friend'), 'the saved pet is not listed in Create Bot')
+  assert.equal(ui.button('Your pets'), undefined)
+  assert.ok([...ui.document.querySelectorAll('.bt-create-step')].some(node => node.textContent === 'Your pets'))
   ui.click(ui.button('Test Friend'))
   assert.ok(wearing())
   ui.click(ui.button('Create'))
@@ -403,7 +610,8 @@ test('the studio traps focus and keys, returns focus, and leaves both parent vie
   await until(() => !ui.studio(), 'Escape did not close the studio')
   assert.equal(ui.document.activeElement, trigger)
   assert.equal(ui.chooserCloses(), 0)
-  const add = ui.button('Create a character', ui.document)
+  const add = ui.document.querySelector('button.bt-cs-new[aria-label="Customized"]')
+  assert.equal(add.title, 'Customized')
   add.focus()
   ui.press('Enter')
   assert.ok(ui.studio())
@@ -445,8 +653,8 @@ test('a Solver has no studio, and reduced motion keeps the preview on one frame'
   ui.click(ui.button('Discard'))
   await until(() => !ui.studio(), 'Discard did not close the studio')
   ui.choose({ ...f.rt.botOf('a'), role: SOLVER_DESCRIPTION, instructions: solverInstructions() })
-  assert.equal(ui.button('Create with AI'), undefined)
-  assert.equal(ui.button('Create a character'), undefined)
+  assert.equal(ui.button('Customized'), undefined)
+  assert.equal(ui.button('Customized'), undefined)
   assert.ok(![...ui.document.querySelectorAll('h3')].some(node => node.textContent === 'Your pets'))
 })
 
@@ -457,8 +665,9 @@ test('Draw with binds the selected fake and private text stays out of client dia
   ui.open()
   ui.describe('A small ' + canary + ' character')
   await readyToDraw(ui)
-  assert.equal(drawer(ui).value, 'acp-codex')
-  ui.input(drawer(ui), 'openai')
+  await until(() => drawer(ui).querySelector('.bt-model-name')?.textContent === 'Codex', 'Codex did not become the default')
+  assert.equal(selectedStudioRow(ui, 'draw'), 'acp-codex')
+  await pickStudio(ui, 'draw', 'openai')
   ui.click(ui.button('1'))
   ui.click(ui.button('Draw'))
   await until(() => ui.studio().textContent.includes('The OpenAI key was refused.'), 'the source refusal did not appear')
@@ -468,7 +677,7 @@ test('Draw with binds the selected fake and private text stays out of client dia
   ui.upload(canary + '.png')
   await until(() => ui.studio().querySelector('img[alt="Reference image"]'), 'the canary reference did not upload')
   assert.ok(f.requests.some(request => request.endpoint === 'pet-studio-reference' && request.payload.name.includes(canary)))
-  ui.input(drawer(ui), 'acp-codex')
+  await pickStudio(ui, 'draw', 'acp-codex')
   ui.click(ui.button('Draw'))
   await drawn(ui, 1)
   assert.equal(f.openai.length, 1)
@@ -483,18 +692,21 @@ test('Flow C reads a reference, hatches with Antigravity, then renames, replaces
   const ui = mount(t, f)
   ui.choose()
   ui.open()
-  const readWith = ui.studio().querySelector('select[aria-label="Read with"]')
+  const readWith = picker(ui, 'read')
   assert.ok(readWith, 'Read with is available in the mounted studio')
   ui.upload()
-  await until(() => [...readWith.options].some(option => option.value === f.reader), 'the reader was not listed')
-  ui.input(readWith, f.reader)
+  await until(() => ui.button('Read') && !ui.button('Read').disabled, 'the reference and default reader were not ready')
+  openSearch(ui, 'read', f.reader)
+  const reader = await until(() => rowOf(ui, 'read', f.reader), 'the reader was not listed')
+  ui.click(reader)
   ui.click(await until(() => ui.button('Read') && !ui.button('Read').disabled && ui.button('Read'), 'Read was not ready'))
   const description = await until(() => ui.studio().querySelector('[aria-label="Description"]'), 'the brief did not appear')
   assert.equal(description.value, 'A small paper pet')
+  assert.equal(ui.storage.getItem('bt-pet-studio-reader'), f.reader)
   ui.input(description, 'A small fabric pet')
   assert.equal(f.reads.length, 1)
   assert.equal(f.reads[0].images.length, 1)
-  ui.input(drawer(ui), 'acp-antigravity')
+  await pickStudio(ui, 'draw', 'acp-antigravity')
   ui.click(ui.button('1'))
   await readyToDraw(ui)
   ui.click(ui.button('Draw'))
@@ -520,7 +732,7 @@ test('Flow C reads a reference, hatches with Antigravity, then renames, replaces
 
   ui.click(ui.button('Edit', ui.document))
   await until(() => ui.button('Redraw'), 'Edit did not restore the saved concept')
-  ui.input(drawer(ui), 'acp-antigravity')
+  await pickStudio(ui, 'draw', 'acp-antigravity')
   ui.input([...ui.studio().querySelectorAll('label')].find(label => label.textContent === 'Change it').querySelector('textarea'), 'A slightly brighter coat')
   ui.click(ui.button('Redraw'))
   const concepts = await drawn(ui, 2)
@@ -554,8 +766,10 @@ test('Flow D draws and redraws only through the selected Google key', async t =>
   const ui = mount(t, f)
   ui.choose()
   ui.open()
-  const option = await until(() => [...drawer(ui).options].find(item => item.textContent.startsWith('Google key · ')), 'Google key was not listed')
-  ui.input(drawer(ui), option.value)
+  openSearch(ui, 'draw', 'Google key')
+  const option = await until(() => [...pickerMenu(ui, 'draw').querySelectorAll('[data-row-id]')]
+    .find(item => item.querySelector('.bt-mp-row-name').textContent.startsWith('Google key · ')), 'Google key was not listed')
+  ui.click(option)
   ui.describe('A small test pet')
   ui.click(ui.button('1'))
   await readyToDraw(ui)

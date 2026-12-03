@@ -139,7 +139,7 @@ test('omp uses native-off arguments and sends negotiated session creation instru
   assert.equal(events.filter(row => row.event === 'close').length, 2)
 })
 
-test('Antigravity uses the checked executable version and OFF launch', async t => {
+test('Antigravity uses the OFF launch on different executable versions', async t => {
   const good = asideWorld(t, { provider: 'acp-antigravity' })
   await installed(good)
   const events = good.events()
@@ -149,10 +149,11 @@ test('Antigravity uses the checked executable version and OFF launch', async t =
   assert.match(off.agent, /commandExecutionPolicy: "off"/)
   assert.match(JSON.stringify(off.settings), /mcp\(\*\)/)
   assert.equal(events.filter(row => row.event === 'prompt').length, 1)
-  const wrong = asideWorld(t, { provider: 'acp-antigravity', version: '1.5.17' })
-  await assert.rejects(installed(wrong, { readPrompt: () => assert.fail('opened private text') }),
-    { code: 'acp/aside-unavailable' })
-  assert.deepEqual(wrong.events().map(row => row.event), ['start'])
+  const other = asideWorld(t, { provider: 'acp-antigravity', version: '1.5.17' })
+  await installed(other)
+  assert.ok(other.events().some(row => row.event === 'agy-off'))
+  assert.equal(other.events().filter(row => row.event === 'prompt').length, 1)
+  assert.equal(other.log.filter(line => line.includes('Antigravity 1.5.17 runs with native tools off')).length, 1)
   const refused = asideWorld(t, { provider: 'acp-antigravity', reply: { agySettingsFailed: true } })
   await assert.rejects(installed(refused, { readPrompt: () => assert.fail('opened private text') }),
     { code: 'acp/aside-unavailable' })

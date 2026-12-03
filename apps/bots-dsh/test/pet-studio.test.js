@@ -92,7 +92,7 @@ async function fakeHost(t, options = {}) {
   const studio = createPetStudio?.({
     rt, pets, now: () => state.at, platform: options.platform || 'linux', timeoutSignal: options.timeoutSignal,
   })
-  return { state, studio, images, pets, service, home, workspace, codexHome, calls, warned }
+  return { state, studio, images, pets, service, rt, home, workspace, codexHome, calls, warned }
 }
 
 function deferred() {
@@ -116,6 +116,125 @@ const draw = (host, draftId, source = 'acp-codex', options = {}) =>
 const response = () => Response.json({ data: [{ b64_json: base64 }] })
 const fakeKey = key => ({ kind: 'api-key', key })
 const absent = async path => stat(path).then(() => false, error => error.code === 'ENOENT')
+
+const ownerSources = JSON.parse(await readFile(new URL('./fixtures/pet-studio-owner-sources.json', import.meta.url)))
+const drawCheck = provider => ({ check: 'draw', provider })
+const ownerCatalog = () => ownerSources.models.map(model => ({
+  ...model, ref: model.provider + '/' + model.id,
+  providerName: ownerSources.drawers.find(row => row.id === model.provider).name,
+}))
+
+async function ownerHost(t) {
+  const host = await fakeHost(t)
+  host.rt.catalog = async () => ownerCatalog()
+  host.rt.readsImagesStrict = async (provider, id) => provider === 'deepseek-official' && id === 'deepseek-flash'
+  Object.assign(host.service, {
+    status: async () => ({ agents: ownerSources.drawers.filter(row => row.id.startsWith('acp-'))
+      .map(row => ({ id: row.id, signedIn: true })) }),
+    agyImageAccess: async () => ({ ready: true, signedIn: true }),
+    agyGenerateImage: deniedNetwork, agyEditImage: deniedNetwork,
+    answerAside: deniedNetwork, answerReview: deniedNetwork,
+    asideImageSupport: async provider => ownerSources.asideImageSupport[provider] ?? undefined,
+  })
+  return host
+}
+
+test('quick sources answer without waiting for any CLI checks', { timeout: 1_000 }, async t => {
+  const host = await ownerHost(t)
+  const never = () => new Promise(() => {})
+  const probes = ['imageAccess', 'agyImageAccess', 'asideImageSupport'].map(name => t.mock.method(host.service, name, never))
+  const started = performance.now()
+  const view = await host.studio.sources({ quick: true }, local)
+  assert.ok(performance.now() - started < 500)
+  assert.deepEqual(probes.map(probe => probe.mock.callCount()), [0, 0, 0])
+  assert.deepEqual(view.sources.filter(row => row.pending).map(row => row.id), ['acp-codex', 'acp-antigravity'])
+  assert.deepEqual(view.readers.filter(row => row.reads).map(row => row.id), ['deepseek-official/deepseek-flash'])
+  assert.equal(view.readers.filter(row => row.pending).length, 35)
+})
+
+test('drawing checks isolate thrown source lookups from the other rows', async t => {
+  const host = await fakeHost(t)
+  host.state.record = fakeKey('fake-record')
+  host.state.google = fakeKey('fake-google-key')
+  const studioSources = host.images.studioSources
+  t.mock.method(host.images, 'studioSources', options => {
+    if (options?.kind !== 'openai') throw new Error('fixture Codex failure')
+    return studioSources(options)
+  })
+  const byId = view => Object.fromEntries(view.sources.map(row => [row.id, row]))
+  const first = byId(await host.studio.sources({}, local))
+  assert.equal(first['acp-codex'].state, 'Not checked here yet')
+  assert.equal(first['acp-codex'].retry, true)
+  assert.equal(first.openai.draws, true)
+  assert.equal(first['llm-pi-ai/google'].draws, true)
+  assert.equal(first['acp-claude'].state, "Can't draw")
+
+  t.mock.method(host.images, 'studioGoogle', async () => { throw new Error('fixture Google failure') })
+  const second = byId(await host.studio.sources({}, local))
+  assert.equal(second['llm-pi-ai/google'].state, 'Not checked here yet')
+  assert.equal(second['llm-pi-ai/google'].retry, true)
+  assert.deepEqual(second.openai, first.openai)
+  assert.deepEqual(second['acp-claude'], first['acp-claude'])
+
+  const failingKey = await fakeHost(t)
+  const workingSources = failingKey.images.studioSources
+  t.mock.method(failingKey.images, 'studioSources', options => {
+    if (options?.kind === 'openai') throw new Error('fixture OpenAI failure')
+    return workingSources(options)
+  })
+  const third = byId(await failingKey.studio.sources({}, local))
+  assert.equal(third.openai.state, 'Not checked here yet')
+  assert.equal(third.openai.retry, true)
+  assert.equal(third['acp-codex'].draws, true)
+})
+
+test('a draw check returns only its provider, applies its deadline and rejects unknown checks', { timeout: 1_000 }, async t => {
+  const bounds = []
+  const deadline = new AbortController()
+  const host = await fakeHost(t, { timeoutSignal: ms => {
+    bounds.push(ms)
+    return deadline.signal
+  } })
+  const payload = drawCheck('acp-codex')
+  const ready = await host.studio.sources(payload, local)
+  assert.deepEqual(ready.sources.map(({ id, state, draws }) => ({ id, state, draws })),
+    [{ id: 'acp-codex', state: 'Draws and edits', draws: true }])
+
+  const entered = deferred()
+  host.service.imageAccess = () => {
+    entered.resolve()
+    return new Promise(() => {})
+  }
+  const slow = host.studio.sources(payload, local)
+  await entered.promise
+  deadline.abort()
+  const [unchecked] = (await slow).sources
+  assert.deepEqual(bounds, [45_000, 45_000])
+  assert.equal(unchecked.state, 'Not checked here yet')
+  assert.equal(unchecked.retry, true)
+  for (const invalid of [drawCheck('acp-claude'), { check: 'image', provider: 'acp-codex' }, { check: 'read', provider: 'openai' }]) {
+    await assert.rejects(host.studio.sources(invalid, local),
+      { code: 'bot/refused', message: 'The drawing sources could not be read. Try again.' })
+  }
+})
+
+test('the owner catalog shows quick and checked rows with the observed capability answers', async t => {
+  const host = await ownerHost(t)
+  for (const quick of [true, false]) {
+    const view = await host.studio.sources(quick ? { quick: true } : null, local)
+    assert.deepEqual(view.sources, ownerSources.drawers.map(row => {
+      const state = row.draws ? quick ? 'Checking…' : 'Draws and edits' : "Can't draw"
+      return { ...row, state, tags: [state], draws: !quick && row.draws, ...(quick && row.draws ? { pending: true } : {}) }
+    }))
+    assert.deepEqual(view.readers, ownerCatalog().map(({ ref, name, provider, providerName }) => {
+      const acp = provider.startsWith('acp-')
+      const reads = !acp || (!quick && ownerSources.asideImageSupport[provider] === true)
+      const state = reads ? 'Reads images' : quick ? 'Checking…' : 'Not checked here yet'
+      return { id: ref, name: name === providerName ? name : providerName + ' · ' + name,
+        provider, providerName, model: name, state, reads, ...(!reads ? quick ? { pending: true } : { retry: true } : {}) }
+    }))
+  }
+})
 
 test('the list shows Codex readiness, connected ACPs and one row per configured chat provider', async t => {
   const host = await fakeHost(t)

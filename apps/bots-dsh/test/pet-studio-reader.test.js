@@ -22,7 +22,7 @@ const model = (ref, input = ['text', 'image']) => {
   return { ref, provider: ref.slice(0, at), id: ref.slice(at + 1), name: ref, input }
 }
 
-async function setup(t) {
+async function setup(t, { unavailable = [] } = {}) {
   t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected network access') })
   const f = fixture(t, { beforeLoad: rt => { rt.codexHome = join(rt.home, 'codex') } })
   const calls = []
@@ -48,7 +48,7 @@ async function setup(t) {
   }
   const get = f.ctx.get
   f.ctx.get = name => name === 'acpAgents' ? service : name === 'attachments' ? attachments : name === 'credentials' ? undefined : get.call(f.ctx, name)
-  f.rt.catalog = async () => [model(codex), model(claude), model(google), model('acp-omp/default'),
+  f.rt.catalog = async () => [...unavailable, model(codex), model(claude), model(google), model('acp-omp/default'),
     model('acp-antigravity/default'),
     model('llm-pi-ai/google/text-only', ['text']), { ...model('openai/no-key'), needsKey: true }]
   f.rt.readsImagesStrict = async (provider, id) => provider === 'llm-pi-ai/google' && id === 'gemini-test'
@@ -105,4 +105,30 @@ test('an older ACP service leaves only DSH readers in the list', async t => {
   delete f.service.asideImageSupport
   const sources = await f.call('pet-studio-sources')
   assert.deepEqual(sources.value?.readers?.map(row => row.id), [google])
+})
+
+test('quick readers place available rows ahead of pending and unavailable rows', async t => {
+  const offline = 'acp-claude/offline'
+  const f = await setup(t, { unavailable: [{ ...model(offline), needsSignIn: true }] })
+  const probe = t.mock.method(f.service, 'asideImageSupport', async () => assert.fail('quick probed an agent'))
+  const sources = await f.call('pet-studio-sources', { quick: true })
+  assert.deepEqual(sources.value?.readers.map(row => row.id),
+    [google, codex, claude, 'acp-omp/default', 'acp-antigravity/default', offline])
+  assert.equal(probe.mock.callCount(), 0)
+  assert.deepEqual(sources.value.readers[1], {
+    id: codex, name: codex, reads: false, state: 'Checking…', pending: true,
+    provider: 'acp-codex', providerName: 'acp-codex', model: codex,
+  })
+  assert.equal(sources.value.readers.at(-1).state, 'Sign in from a Bot’s chat, then try again.')
+})
+
+test('a reader check probes only its provider with the studio bound', async t => {
+  const f = await setup(t)
+  const probe = t.mock.method(f.service, 'asideImageSupport', async () => true)
+  const sources = await f.call('pet-studio-sources', { check: 'read', provider: 'acp-codex' })
+  assert.deepEqual(probe.mock.calls.map(call => call.arguments), [['acp-codex', 'memory', { timeoutMs: 60_000 }]])
+  assert.deepEqual(sources.value?.readers, [{
+    id: codex, name: codex, reads: true, state: 'Reads images',
+    provider: 'acp-codex', providerName: 'acp-codex', model: codex,
+  }])
 })

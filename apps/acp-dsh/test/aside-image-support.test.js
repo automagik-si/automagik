@@ -31,14 +31,41 @@ test('the Claude review launch reports false and the memory launch is unavailabl
   assert.deepEqual(wire(world), ['start', 'initialize'])
 })
 
-test('an unconfirmed account and an unchecked Antigravity version are unavailable', async t => {
+test('an unconfirmed account is unavailable and Antigravity checks the OFF load on other versions', async t => {
   const unconfirmed = asideWorld(t, { confirm: false })
   assert.equal(await check(unconfirmed), undefined)
   assert.deepEqual(wire(unconfirmed), [])
   const agy = asideWorld(t, { provider: 'acp-antigravity', version: '0.0.0',
     reply: { canReadImages: true, traceInitialize: true } })
-  assert.equal(await check(agy), undefined)
-  assert.deepEqual(wire(agy), ['start', 'initialize'])
+  assert.equal(await check(agy), true)
+  assert.deepEqual(wire(agy).slice(0, 4), ['start', 'initialize', 'new', 'agy-off'])
+  assert.equal(wire(agy).includes('prompt'), false)
+  const refused = asideWorld(t, { provider: 'acp-antigravity', version: '0.0.0',
+    reply: { canReadImages: true, agySettingsFailed: true } })
+  assert.equal(await check(refused), undefined)
+  assert.ok(wire(refused).includes('agy-off'))
+  assert.equal(wire(refused).includes('prompt'), false)
+})
+
+test('image support uses the default, honors custom deadlines and clamps both ends', async t => {
+  const world = asideWorld(t)
+  await world.ready()
+  const actualTimeout = AbortSignal.timeout
+  const deadline = t.mock.method(AbortSignal, 'timeout', ms => actualTimeout(Math.min(ms, 20)))
+  const spawn = t.mock.method(world.cli, 'spawn', () => new Promise(() => {}))
+  const keep = setTimeout(() => {}, 1_000)
+  try {
+    for (const [options, bound] of [
+      [undefined, 8_000], [{ timeoutMs: 12_345 }, 12_345], [{ timeoutMs: 1 }, 1_000],
+      [{ timeoutMs: 70_000 }, 60_000], [{ timeoutMs: '12000' }, 8_000],
+    ]) {
+      deadline.mock.resetCalls()
+      assert.equal(await world.service.asideImageSupport(world.provider, 'memory', options), undefined)
+      assert.equal(deadline.mock.calls[0].arguments[0], bound)
+    }
+    assert.equal(spawn.mock.callCount(), 5)
+    assert.deepEqual(wire(world), [])
+  } finally { clearTimeout(keep) }
 })
 
 test('switching accounts drops the previous capability even when its generation is unchanged', async t => {
