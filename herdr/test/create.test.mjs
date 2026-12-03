@@ -1125,16 +1125,19 @@ const menu = (extra = {}) => open({ form: "menu", bot: OMP.id, name: OMP.name, p
 
 const editAndHistory = ["Edit bot…", "History ▸"];
 const switchAgent = "Switch agent / model… ▸";
-const runningRows = ["Open pane", "Restart", "New conversation", switchAgent, ...editAndHistory, "Unlink pane", "Delete…"];
+const runningRows = ["Open pane", "Restart", "New conversation", switchAgent, "Stop", ...editAndHistory, "Unlink pane", "Delete…"];
+const stopPin = "fakecore/t5/1";
 for (const [name, props, expected] of [
-  ["running", { live: "t5", terminal: "t3" }, runningRows],
+  ["running", { live: "t5", deletePin: stopPin, terminal: "t3" }, runningRows],
   ["stopped", { terminal: "t3" }, ["Start", switchAgent, "Link focused pane", ...editAndHistory, "Delete…"]],
   ["label-only", { focus: "t5", terminal: "t3" }, ["Open pane", "Restart", switchAgent, ...editAndHistory, "Delete…"]],
-  ["planned", { planned: true, terminal: "t3" }, [...editAndHistory, "Delete…"]],
-  ["linked-online", { machine: "vm", live: "vm/t5" }, runningRows],
+  ["no attachment evidence yet", { live: "t5" }, runningRows.filter((row) => row !== "Stop")],
+  ["planned", { planned: true, live: "t5", deletePin: stopPin }, [...editAndHistory, "Delete…"]],
+  ["linked-online", { machine: "vm", live: "vm/t5", deletePin: stopPin }, runningRows],
+  ["linked label-only", { machine: "vm", focus: "vm/t5" }, ["Open pane", "Restart", switchAgent, ...editAndHistory, "Delete…"]],
   ["linked-stopped", { machine: "vm", terminal: "vm/t3" }, ["Start", switchAgent, "Link focused pane", ...editAndHistory, "Delete…"]],
-  ["linked-offline", { machine: "vm", stale: true }, ["History ▸"]],
-  ["paired Hermes", { live: "t5", hermes: { profile: "default" } }, ["Open pane", "Restart", ...editAndHistory, "Unlink pane", "Delete…"]],
+  ["linked-offline", { machine: "vm", stale: true, live: "vm/t5", deletePin: stopPin }, ["History ▸"]],
+  ["paired Hermes", { live: "t5", deletePin: stopPin, hermes: { profile: "default" } }, ["Open pane", "Restart", "Stop", ...editAndHistory, "Unlink pane", "Delete…"]],
   ["stopped paired Hermes", { terminal: "t3", hermes: { profile: "default" } }, ["Start", "Link focused pane", ...editAndHistory, "Delete…"]],
 ]) {
   test(`PR 5 ordered menu rows for a ${name} bot`, async () => {
@@ -1144,6 +1147,83 @@ for (const [name, props, expected] of [
     assert.deepEqual(rows, expected);
   });
 }
+
+for (const machine of [null, "vm"]) {
+  test(`menu Stop on ${machine ?? "this computer"} calls the CLI once and refreshes`, async () => {
+    const terminal = machine ? "vm/t5" : "t5";
+    const stopped = !machine;
+    const args = fakeCli({ id: OMP.id, stopped, ...(stopped ? { terminal } : { running: false }) });
+    const { draw, click } = await menu({ machine, live: terminal, deletePin: stopPin });
+    draw();
+    await click("menu-stop");
+    const on = machine ? " --machine vm" : "";
+    assert.deepEqual(args(), [`stop ${OMP.id} --project ${project}${on} --expect-pane ${stopPin} --json`]);
+    assert.deepEqual(state.runs, [["am-sidebar.refresh", undefined]]);
+    assert.deepEqual(state.closed, ["o9"]);
+    assert.equal(state.notes.at(-1)?.body, stopped ? `Stopped ${OMP.name}.` : `${OMP.name} isn't running.`);
+  });
+}
+
+test("menu Stop retries separately for work and helpers, retaining the pane pin", async () => {
+  // checkRmIdle and checkRmStop in automagik-herdr.mjs, with the test bot's name and helper count.
+  const working = `${OMP.name} is working. Wait for an idle pane or pass --force to stop it now.`;
+  const helpers = "2 helper panes will also stop. Pass --confirm-helpers to confirm.";
+  const args = fakeCli({ refused: "working", error: working }, 1, `am: ${working}`);
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: stopPin });
+  draw();
+  await click("menu-stop");
+  assert.match(textOf(draw()), /The bot is working\. Stopping it now will interrupt its work\./);
+  assert.equal(textOf(nodes.get("menu-stop-force")), "Stop anyway");
+  assert.equal(nodes.has("bot-copy-recovery"), false);
+  fakeCli({ refused: "helpers", helpers: 2, error: helpers }, 1, `am: ${helpers}`);
+  await click("menu-stop-force");
+  const body = textOf(draw());
+  assert.match(body, /2 helper panes will also stop\./);
+  assert.doesNotMatch(body, /--|b-ompaaaaaaa|\/proj/);
+  assert.equal(textOf(nodes.get("menu-stop-helpers")), "Stop with its helpers");
+  assert.equal(nodes.has("bot-copy-recovery"), false);
+  fakeCli({ id: OMP.id, stopped: true, terminal: "vm/t5" });
+  await click("menu-stop-helpers");
+  const command = `stop ${OMP.id} --project ${project} --machine vm --expect-pane ${stopPin}`;
+  assert.deepEqual(args(), [
+    `${command} --json`, `${command} --force --json`, `${command} --force --confirm-helpers --expect-helpers 2 --json`,
+  ]);
+});
+
+for (const [refused, error, copy] of [
+  // rmPaneChanged in automagik-herdr.mjs.
+  ["pane-changed", "The bot's pane changed. Check the bot and try again.", "The bot's pane changed. Reopen its menu to try again."],
+  // assertOwner in actOnBotAttachment in automagik-herdr.mjs.
+  ["pane-owner", "The pane may belong to another bot. Nothing was changed.", "This pane or one of its helpers may belong to another bot. Check the panes before stopping."],
+  // assertNoUnboundRmPane in automagik-herdr.mjs, with the stop-only suffix.
+  ["unbound-pane", "The pane is running without an attachment record, so it cannot be stopped from here. Stop it in its own terminal.",
+    "This pane isn't linked to the bot. Stop it in its own terminal."],
+  // pane action error after appendLinkedDetach fails in automagik-herdr.mjs.
+  ["detach-failed", "The pane was stopped, but its attachment couldn't be closed. Couldn't detach the pane on its machine. Check its attachment and try again.",
+    "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again."],
+]) {
+  test(`menu Stop maps ${refused} to plain copy without offering the failed command`, async () => {
+    fakeCli({ refused, error, ...(refused === "detach-failed" ? { paneAction: "stopped" } : {}) }, 1, `am: ${error}`);
+    const { form, draw, click } = await menu({ live: "t5", deletePin: stopPin });
+    draw();
+    await click("menu-stop");
+    assert.equal(form.error, copy);
+    assert.doesNotMatch(textOf(draw()), /--|b-ompaaaaaaa|\/proj/);
+    for (const id of ["menu-stop-force", "menu-stop-helpers", "bot-copy-recovery"]) assert.equal(nodes.has(id), false, id);
+  });
+}
+
+test("menu Stop interrupted by Herdr offers a pinned terminal retry", async () => {
+  fakeCli(null, 143);
+  const { cx, form, draw, click } = await menu({ live: "t5", deletePin: stopPin });
+  draw();
+  await click("menu-stop");
+  assert.equal(form.error, "Herdr stopped the stop command before it finished. Check the panes before retrying from a terminal.");
+  draw();
+  assert.equal(textOf(nodes.get("bot-copy-recovery")), "Copy command");
+  await click("bot-copy-recovery");
+  assert.equal(cx.clip, `am stop ${OMP.id} --project ${project} --expect-pane ${stopPin}`);
+});
 
 test("PR 5 closed linked Hermes menu omits headers and permanent notes", async () => {
   const { draw, click } = await menu({ machine: "vm", live: "vm/t5", hermes: { profile: "default" } });

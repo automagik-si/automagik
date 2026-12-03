@@ -139,10 +139,11 @@ export function historyLines(h, { forMenu = false } = {}) {
 }
 
 /**
- * Menu items in display order. A label-only pane counts as running. Fresh restart and
- * unlink still require a confirmed binding. `pane` is the eligible focused agent pane.
+ * Menu items in display order. A label-only pane counts as running. Stop needs a pane pin.
+ * Fresh restart and unlink use the live binding when available. `pane` is the eligible focused agent pane.
  */
-export function menuItems({ planned = false, live = null, focus = live, pane = null, offline = false, paired = false, queued = false } = {}) {
+export function menuItems({ planned = false, live = null, focus = live, pane = null, offline = false, paired = false,
+  queued = false, canStop = false } = {}) {
   if (offline) return ["inspect"];
   const running = Boolean(live || focus);
   return [
@@ -153,6 +154,7 @@ export function menuItems({ planned = false, live = null, focus = live, pane = n
       ...(!paired ? ["restart-on"] : []),
       ...(!running && pane ? ["attach"] : []),
       ...(running && queued ? ["cancel-restart"] : []),
+      ...(live && canStop ? ["stop"] : []),
     ]),
     "configure", "inspect",
     ...(!planned && live ? ["detach"] : []),

@@ -4087,6 +4087,66 @@ test("PR 3 models reads the linked project's Antigravity cache and its machine's
   noLaunchOrKill(s);
 });
 
+test("am stop on a linked machine closes both ledgers and preserves the roster and wake", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE }, status: { state: "idle" } })] });
+  const path = join(s.project, ".herdr/bots.json");
+  const roster = JSON.parse(readFileSync(path, "utf8"));
+  roster.bots.find((b) => b.id === HEDGE).wake = "daily@09:30";
+  const before = JSON.stringify(roster, null, 2) + "\n";
+  writeFileSync(path, before);
+  const row = linkedRow(s, { bot: HEDGE });
+  const target = attachPath(vmApp(s));
+  seedCallerLedger(s, [row]);
+  seedCallerLedger({ app: vmApp(s) }, [{ ...row, machine: null }]);
+  exe(join(s.root, "vm-bin", "node"), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`);
+  const scheduler = join(s.root, "scheduler.log");
+  exe(join(s.root, "vm-bin", "herdr-automations"), `#!/bin/sh
+printf '%s\\n' "$*" >> "${scheduler}"
+exit 1
+`);
+  const r = s.cli(["stop", HEDGE, ...s.on, "--expect-pane", `${CORE}/t8/${row.created_ms}`, "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json(), { id: HEDGE, project: s.project, machine: "vm", stopped: true, terminal: "vm/t8" });
+  assert.equal(s.rows().at(-1).event, "detach");
+  assert.equal(readAttach(readFileSync(target, "utf8")).rows.at(-1).event, "detach");
+  assert.deepEqual(s.calls().filter(([cmd]) => cmd === "kill").map(([, pane]) => pane), ["vm/t8"]);
+  assert.ok(!s.hcState().terminals.some((p) => p.state === "live"));
+  assert.equal(readFileSync(path, "utf8"), before);
+  assert.equal(existsSync(scheduler), false);
+});
+
+test("am stop on a linked machine succeeds without a live attachment", (t) => {
+  const s = scene(t);
+  const r = s.cli(["stop", HEDGE, ...s.on, "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json(), { id: HEDGE, project: s.project, machine: "vm", stopped: false, running: false });
+  noLaunchOrKill(s);
+});
+
+test("am stop reports a linked ledger change after stopping and can finish with the same pin", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE }, status: { state: "idle" } })] });
+  const app = vmApp(s), path = attachPath(app);
+  const row = linkedRow(s, { bot: HEDGE, machine: null });
+  seedCallerLedger({ app }, [row]);
+  exe(join(s.root, "vm-bin", "node"), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`);
+  const snapshot = readFileSync(path, "utf8") + attachLine(linkedRow(s, { terminal: "t9", machine: null }));
+  s.setState((state) => { state.onKillWrite = { terminal: "vm/t8", path, text: snapshot }; });
+  const args = ["stop", HEDGE, ...s.on, "--expect-pane", `${CORE}/t8/${row.created_ms}`, "--json"];
+  const r = s.cli(args);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "detach-failed");
+  assert.equal(r.json().paneAction, "stopped");
+  assert.equal(readFileSync(path, "utf8"), snapshot);
+  const beforeRetry = s.calls().length;
+  const retry = s.cli(args);
+  assert.equal(retry.code, 0, retry.err);
+  assert.equal(retry.json().running, false);
+  noLaunchOrKill(s, beforeRetry);
+  const rows = readAttach(readFileSync(path, "utf8")).rows;
+  assert.equal(rows.at(-1).event, "detach");
+  assert.equal(rows.at(-1).terminal, "t8");
+});
+
 test("PR 4 linked rm removes a stopped bot with no target attach ledger", (t) => {
   const s = scene(t);
   const r = s.cli(["rm", HEDGE, ...s.on, "--json"]);
