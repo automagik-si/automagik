@@ -361,7 +361,7 @@ test('an edit refuses an alias of its input and leaves a pre-existing brain fold
   const echo = worldOf(t, { reply: { imageUpdates: [], echoInput: 'alias' } })
   await assert.rejects(edit(echo, { base64: PNG, mimeType: 'image/png' }), { code: 'acp/image-failed' })
   const world = artifactWorld(t, 'brain')
-  const brain = join(world.dir, 'homes', 'agy', '.gemini', 'antigravity-cli', 'brain', 'aside-fixture')
+  const brain = join(world.dir, 'homes', 'antigravity', '.gemini', 'antigravity-cli', 'brain', 'aside-fixture')
   mkdirSync(brain, { recursive: true })
   const marker = join(brain, 'preserve')
   writeFileSync(marker, 'existing data')

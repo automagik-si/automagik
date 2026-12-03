@@ -764,7 +764,8 @@ test('Flow C reads a reference, hatches with Antigravity, then renames, replaces
   ui.click(ui.button('Hatch'))
   const revised = await until(() => f.saved().bots.a.avatar.pet.rev, 'Hatch did not revise the worn pet')
   assert.equal(f.saved().bots.a.avatar.pet.id, 'test-pal')
-  assert.equal(f.saved().bots['solver-fixture'].avatar.pet.rev, revised)
+  await until(() => f.saved().bots['solver-fixture'].avatar.pet.rev === revised,
+    'the Solver wearer did not receive the new revision')
   const after = ui.servedPet(f.rt.botOf('a').avatar.pet)
   assert.notEqual(after.sheet, before.sheet)
   assert.notEqual(after.sleep, before.sleep)
@@ -921,6 +922,7 @@ test('closing during a run keeps it and reopening shows it running and then its 
   ui.click(ui.button('1'))
   ui.click(ui.button('Draw'))
   await until(() => ui.button('Cancel'), 'the running draw did not offer Cancel')
+  assert.equal(ui.studio().querySelector('.bt-cs-go').title, '')
   const { draftId } = f.requests.find(request => request.endpoint === 'pet-studio-draw').payload
   ui.click(ui.button('Close'))
   assert.equal(ui.studio(), null)

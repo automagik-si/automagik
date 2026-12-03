@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readdirSync } from 'node:fs'
-import { mkdtemp, mkdir, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import fs, { mkdtemp, mkdir, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate, setTimeout as delay } from 'node:timers/promises'
@@ -1284,4 +1285,56 @@ test('an account change between Claude concepts refuses the next call and keeps 
   assert.equal(calls, 1)
   assert.equal(done.phase, 'failed')
   assert.equal(done.results.length, 1)
+})
+
+test('a preview write failure removes the new raw image without removing completed concepts', async t => {
+  const host = await fakeHost(t)
+  const draftId = await start(host)
+  host.service.generateImage = async () => ({ base64: petDrawing(200, false).toString('base64') })
+  const first = await draw(host, draftId)
+  const prior = (await progress(host, draftId, first.jobId)).results[0].id
+  const rename = fs.rename
+  let calls = 0
+  const mock = t.mock.method(fs, 'rename', (from, to) => {
+    if (to.endsWith('.preview.png')) {
+      calls++
+      throw Object.assign(new Error('Fixture write failure'), { code: 'EIO' })
+    }
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    const second = await draw(host, draftId)
+    assert.equal((await progress(host, draftId, second.jobId)).phase, 'failed')
+    assert.equal(calls, 1)
+    assert.deepEqual((await readdir(join(host.home, 'pet-studio', draftId, 'concepts'))).sort(),
+      [prior, prior + '.preview.png'])
+  } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('native alpha partials and the completed PNG retain their transparent pixels', async t => {
+  const host = await fakeHost(t)
+  host.state.record = fakeKey('fixture-key')
+  const partial = petDrawing(200, false)
+  const entered = Promise.withResolvers(), proceed = Promise.withResolvers()
+  t.after(proceed.resolve)
+  host.rt.images.drawOn = async (_kind, fields) => {
+    fields.onPartial(partial.toString('base64'))
+    entered.resolve()
+    await proceed.promise
+    return { base64: partial.toString('base64') }
+  }
+  const draftId = await start(host)
+  const { jobId } = await draw(host, draftId, 'openai')
+  await entered.promise
+  const active = await host.studio.progress({ draftId, jobId }, local)
+  assert.equal(active.partials.length, 1)
+  assert.equal(pngFromView(active.partials[0]).data[3], 0)
+  proceed.resolve()
+  const done = await progress(host, draftId, jobId)
+  assert.equal(pngFromView(done.results[0]).data[3], 0)
+  assert.deepEqual(await readdir(join(host.home, 'pet-studio', draftId, 'concepts')), [done.results[0].id])
 })
