@@ -131,7 +131,11 @@ export function p1aWorker({ provisionCli = false } = {}) {
       }
       cookie = [...jar.values()].join('; ');
     }
-    return response;
+    const empty = [101, 103, 204, 205, 304].includes(response.status);
+    if (empty) await response.body?.cancel();
+    return new Response(empty ? null : await response.arrayBuffer(), {
+      status: response.status, statusText: response.statusText, headers: response.headers,
+    }) as unknown as WorkerResponse;
   }
 
   async function redirect(response: WorkerResponse) {
