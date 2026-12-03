@@ -12,7 +12,8 @@ import { pinOf, pinWire } from './model-identity.js'
 import { isAuthRequired } from './names.js'
 import { usageLimitOf } from './usage-limit.js'
 
-const MAX_BYTES = 64 * 1024
+const DEFAULT_BYTES = 64 * 1024
+const MAX_BYTES = 1024 * 1024
 const MAX_IMAGES = 4
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
@@ -142,6 +143,9 @@ async function duringSetup(work, signal) {
 
 export async function answerAside({ spawn, check, name, cachedImageSupport }, request) {
   const { provider, model, effort, timeoutMs = 120_000 } = request
+  const maxBytes = Number.isFinite(request.maxBytes)
+    ? Math.trunc(Math.max(DEFAULT_BYTES, Math.min(MAX_BYTES, request.maxBytes))) : DEFAULT_BYTES
+  const image = request.image === true
   const review = request.purpose === 'review'
   const noSession = () => review ? asideFailure('unavailable', 'A tools-off review session is unavailable.') : unavailable()
   const refuseTool = () => review ? asideFailure('tool-refused', 'The review session tried to use a tool.') : toolRefused()
@@ -159,7 +163,7 @@ export async function answerAside({ spawn, check, name, cachedImageSupport }, re
   const capture = text => {
     if (clipped) return
     const bytes = Buffer.byteLength(text)
-    const remaining = MAX_BYTES - receivedBytes
+    const remaining = maxBytes - receivedBytes
     if (bytes <= remaining) {
       received += text
       receivedBytes += bytes
@@ -174,7 +178,8 @@ export async function answerAside({ spawn, check, name, cachedImageSupport }, re
   }
   try {
     signal.throwIfAborted()
-    cwd = await mkdtemp(join(tmpdir(), review ? 'automagik-review-' : 'automagik-memory-'))
+    const prefix = image ? `automagik-image-${process.pid}-` : review ? 'automagik-review-' : 'automagik-memory-'
+    cwd = await mkdtemp(join(tmpdir(), prefix))
     const launch = await duringSetup(() => spawn({ cwd, nativeOff: true, signal }), signal)
     const codex = provider === 'acp-codex'
     const agy = provider === 'acp-antigravity'
@@ -262,7 +267,7 @@ export async function answerAside({ spawn, check, name, cachedImageSupport }, re
           if (clipped) throw cutoff()
         } else {
           bytes += Buffer.byteLength(event.text)
-          if (bytes > MAX_BYTES) throw cutOff()
+          if (bytes > maxBytes) throw cutOff()
           reply += event.text
         }
       }
@@ -303,7 +308,11 @@ export async function answerAside({ spawn, check, name, cachedImageSupport }, re
     if (run?.alive && run.sessionId !== undefined && typeof run.conn.closeSession === 'function') {
       await run.held(() => run.conn.closeSession({ sessionId: run.sessionId }), { ms: 500 }).catch(() => {})
     }
-    run?.dispose()
-    if (cwd !== undefined) await rm(cwd, { recursive: true, force: true })
+    try {
+      if (image) await run?.stop()
+      else run?.dispose()
+    } finally {
+      if (cwd !== undefined) await rm(cwd, { recursive: true, force: true })
+    }
   }
 }
