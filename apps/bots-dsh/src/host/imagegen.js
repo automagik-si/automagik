@@ -19,7 +19,7 @@
 // API key does; Codex and the ChatGPT backend answer in one piece), and the card in the chat
 // (image-cell.js) polls them through `progress`. Images are kept in the team workspace's images
 // folder, named by an id the card loads them by.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -59,7 +59,7 @@ const QUALITIES = Object.freeze(['auto', 'low', 'medium', 'high'])
 const BACKGROUNDS = Object.freeze(['auto', 'opaque', 'transparent'])
 const PARTIAL_IMAGES = 2
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024
-const PROMPT_MAX = 4000
+export const PROMPT_MAX = 4000
 // A finished generation's progress is kept a while for a card that polls late.
 const KEEP_MS = 5 * 60_000
 export const IMAGE_ID = /^img-[a-z0-9-]{8,64}$/
@@ -83,7 +83,7 @@ const codexEditDetail = (codex) => {
 }
 // #869 delivery B: why an inherited key did not draw, and where the person's own key goes.
 // Codex stays the first remedy; nothing here suggests getting a key.
-const ENV_KEY_NOTE = 'an OPENAI_API_KEY inherited from the environment Automagik was started in is not used for images; to use that key, save it in Settings → Models'
+export const ENV_KEY_NOTE = 'an OPENAI_API_KEY inherited from the environment Automagik was started in is not used for images; to use that key, save it in Settings → Models'
 const ENV_KEY_REFUSAL = 'No image service is connected: an OPENAI_API_KEY inherited from the environment Automagik was started in is not used for images. Ask the user to sign in to Codex (from a Bot\'s chat or Connect AI), or to save that key in Settings → Models; then generate_image can draw.'
 // A Codex-specific refusal keeps its own text first; the inherited-key note follows it.
 const withEnvKeyNote = (environmentKey, text) => environmentKey ? `${text} Also, ${ENV_KEY_NOTE}.` : text
@@ -142,6 +142,9 @@ export function createImageGen({
   reservation = () => undefined, fetch = globalThis.fetch, now = () => Date.now(), warn = () => {},
 }) {
   const progress = new Map()
+  // The public source carries no credential or digest. Only the studio's original view can
+  // bind a queued job to the key that was present at admission.
+  const studioKeys = new WeakMap()
   // Whether the ChatGPT backend took a streamed request; it is asked once per run.
   let chatgptStreams = true
 
@@ -203,6 +206,44 @@ export function createImageGen({
       if (live) return { found: { kind: 'chatgpt', token: live.access, accountId: live.accountId ?? accountIdOf(live.access), access }, environmentKey }
     }
     return { found: undefined, environmentKey }
+  }
+
+  async function openaiForStudio() {
+    const credentials = credentialsOf()
+    const record = await credentials?.readRecord?.(OPENAI_RECORD).catch(() => undefined)
+    if (record?.kind === 'api-key' && typeof record.key === 'string' && record.key !== '') {
+      return { from: 'record', layer: OPENAI_RECORD, token: record.key }
+    }
+    const env = await credentials?.resolve?.(OPENAI_ENV).catch(() => undefined)
+    if (givenKey(env)) return { from: 'given', layer: env.source, token: env.value }
+    return { environmentKey: inheritedKey(env) }
+  }
+
+  const keyFingerprint = key => createHash('sha256').update(JSON.stringify([key.from, key.layer, key.token])).digest('hex')
+
+  async function codexForStudio() {
+    const service = codexService()
+    const access = await service?.imageAccess().catch(() => undefined)
+    return { service, access, edits: typeof service?.editImage === 'function' }
+  }
+
+  async function studioSources({ kind } = {}) {
+    const [{ access, edits }, key] = await Promise.all([
+      kind === 'openai' ? {} : codexForStudio(),
+      kind === 'codex' ? {} : openaiForStudio(),
+    ])
+    const openai = key.from ? { from: key.from } : undefined
+    if (openai) studioKeys.set(openai, keyFingerprint(key))
+    return {
+      codex: {
+        ready: access?.ready === true, edits: edits === true,
+        ...(typeof access?.signedIn === 'boolean' ? { signedIn: access.signedIn } : {}),
+        ...(typeof access?.reason === 'string' ? { reason: access.reason } : {}),
+        ...(access?.unsupported === true ? { unsupported: true } : {}),
+        ...(Number.isSafeInteger(access?.accountGeneration) ? { accountGeneration: access.accountGeneration } : {}),
+      },
+      openai, environmentKey: key.environmentKey === true,
+    }
   }
 
   /**
@@ -271,21 +312,24 @@ export function createImageGen({
   }
 
   // The final image of a response: streamed (partials on the way) or in one JSON answer.
-  async function imageOf(response, onPartial) {
+  async function imageOf(response, onPartial, studio = false) {
     if ((response.headers.get('content-type') ?? '').includes('text/event-stream')) {
       for await (const { event, data } of sseEvents(response.body)) {
         const type = typeof data === 'object' && data !== null && typeof data.type === 'string' ? data.type : event
         if (type.endsWith('partial_image') && typeof data.b64_json === 'string') onPartial(data.b64_json, Number(data.partial_image_index) || 0)
         else if (type.endsWith('partial_image') && typeof data.partial_image_b64 === 'string') onPartial(data.partial_image_b64, Number(data.partial_image_index) || 0)
         else if (type.endsWith('.completed') && typeof data.b64_json === 'string') return { base64: data.b64_json, size: data.size }
-        else if (type === 'error' || type.endsWith('.failed')) throw refused(`The image was not made: ${String(data?.error?.message ?? data?.message ?? 'the service stopped').slice(0, 240)}`)
+        else if (type === 'error' || type.endsWith('.failed')) {
+          if (studio) throw studioOpenaiFailure(0, data?.error?.code ?? data?.code ?? data?.response?.error?.code)
+          throw refused(`The image was not made: ${String(data?.error?.message ?? data?.message ?? 'the service stopped').slice(0, 240)}`)
+        }
       }
       throw refused('The image service stopped before the image was finished. Try again.')
     }
     const body = await response.json().catch(() => ({}))
     const item = Array.isArray(body?.data) ? body.data[0] : undefined
     if (typeof item?.b64_json === 'string') return { base64: item.b64_json, size: body.size }
-    if (typeof item?.url === 'string' && item.url.startsWith('https://')) {
+    if (!studio && typeof item?.url === 'string' && item.url.startsWith('https://')) {
       const fetched = await fetch(item.url).catch(() => undefined)
       if (fetched?.ok) return { base64: Buffer.from(await fetched.arrayBuffer()).toString('base64'), size: body.size }
     }
@@ -304,6 +348,51 @@ export function createImageGen({
   const reservationRefusal = (input, held) => refused(
     `Codex cannot ${input ? 'edit the picture' : 'draw'} here: ${held}`,
   )
+
+  const studioRefusal = (message, reason) => Object.assign(new Error(message), { code: 'bot/refused', reason })
+  const studioOpenaiFailure = (status, code) => {
+    if (status === 401 || status === 403) return studioRefusal('The OpenAI key was refused.')
+    if (status === 429) return studioRefusal('The OpenAI key reached its usage limit. Try again later.')
+    if (['content_policy_violation', 'moderation_blocked', 'safety_violation'].includes(code)) {
+      return studioRefusal('The drawing service refused this description. Change it and try again.')
+    }
+    return studioRefusal('The drawing service could not draw this. Try again.')
+  }
+
+  async function drawOn(kind, options) {
+    const { prompt, size = 'auto', quality = 'auto', background = 'auto', input, signal,
+      accountGeneration, binding, onPartial, check, admitted = false } = options
+    const text = String(prompt ?? '').trim().slice(0, PROMPT_MAX)
+    if (!text) throw studioRefusal('Say what to draw.')
+    const fields = { text, size, quality, background, input, signal }
+    const capture = (base64, { via }) => ({ base64, via })
+    if (kind === 'codex') {
+      const gate = reservation()
+      const done = admitted ? undefined : gate?.workStarted?.('acp-codex')
+      try {
+        const held = admitted ? undefined : await gate?.imageGate?.('acp-codex')
+        if (held) throw studioRefusal(reservationRefusal(input, held).message)
+        const { service, access, edits } = await codexForStudio()
+        if (access?.ready !== true) throw studioRefusal('Codex is not ready to draw here.', 'codex-access')
+        if (!edits) throw studioRefusal('Update Automagik to draw and edit with Codex.')
+        if (access.accountGeneration !== accountGeneration) {
+          throw studioRefusal('The Codex account changed. Start the image again.')
+        }
+        check?.()
+        signal?.throwIfAborted()
+        return await drawWithCodex(service, { ...fields, accountGeneration, sink: capture, studio: true })
+      } finally { done?.() }
+    }
+    if (kind !== 'openai') throw studioRefusal('Choose a drawing source that can draw and edit.')
+    const key = await openaiForStudio()
+    if (!key.from || (binding && studioKeys.get(binding) !== keyFingerprint(key))) {
+      throw studioRefusal('The OpenAI key changed. Start the image again.')
+    }
+    check?.()
+    signal?.throwIfAborted()
+    return drawWithApi({ kind, token: key.token }, { ...fields, sink: capture, studio: true,
+      onPartial: onPartial ?? (() => {}) })
+  }
 
   async function generateHeld({
     prompt, size = 'auto', quality = 'auto', background = 'auto', callId, signal, input,
@@ -343,6 +432,20 @@ export function createImageGen({
       text, size, quality, background, callId, signal, input,
       accountGeneration: found.accountGeneration,
     })
+    const onPartial = (base64, index) => {
+      const entry = progress.get(callId)
+      if (!entry || Buffer.byteLength(base64, 'base64') > MAX_IMAGE_BYTES) return
+      const partials = [...entry.partials]
+      partials[Math.min(index, partials.length)] = base64
+      note(callId, { partials })
+    }
+    return drawWithApi(found, { text, size, quality, background, input, signal, callId, onPartial })
+  }
+
+  async function drawWithApi(found, {
+    text, size, quality, background, input, signal, callId, onPartial, sink = keep, studio = false,
+  }) {
+    const chatgpt = found.kind === 'chatgpt'
     const base = {
       model: chatgpt ? CODEX_IMAGE_MODEL : OPENAI_IMAGE_MODEL,
       prompt: text,
@@ -352,13 +455,6 @@ export function createImageGen({
       ...(chatgpt ? {} : { n: 1 }),
     }
     const streamed = { ...base, stream: true, partial_images: PARTIAL_IMAGES }
-    const onPartial = (base64, index) => {
-      const entry = progress.get(callId)
-      if (!entry || Buffer.byteLength(base64, 'base64') > MAX_IMAGE_BYTES) return
-      const partials = [...entry.partials]
-      partials[Math.min(index, partials.length)] = base64
-      note(callId, { partials })
-    }
     try {
       const late = chatgpt && reservation()?.held?.('acp-codex')
       if (late) throw reservationRefusal(input, late)
@@ -372,10 +468,15 @@ export function createImageGen({
           response = await request(found, base, signal)
         }
       }
-      if (!response.ok) throw await failure(response)
-      const image = await imageOf(response, onPartial)
-      return await keep(image.base64, { callId, via: found.kind, size: image.size ?? base.size })
+      if (!response.ok) {
+        if (!studio) throw await failure(response)
+        const body = await response.json().catch(() => undefined)
+        throw studioOpenaiFailure(response.status, body?.error?.code)
+      }
+      const image = await imageOf(response, onPartial, studio)
+      return await sink(image.base64, { callId, via: found.kind, size: image.size ?? base.size })
     } catch (error) {
+      if (studio) throw (signal?.aborted || error?.code === 'bot/refused') ? error : studioOpenaiFailure()
       note(callId, { phase: 'failed', error: String(error?.message ?? error).slice(0, 300) })
       if (signal?.aborted) warn('ds-bot: an image generation was stopped')
       throw error
@@ -400,11 +501,11 @@ export function createImageGen({
   // Codex draws in one piece: the card shows its drawing frame until the image is kept, with no
   // partial images. Its refusals (signed out, usage limit, timeout) are shown as they are.
   async function drawWithCodex(service, {
-    text, size, quality, background, callId, signal, input, accountGeneration,
+    text, size, quality, background, callId, signal, input, accountGeneration, sink = keep, studio = false,
   }) {
     try {
       const late = reservation()?.held?.('acp-codex')
-      if (late) throw reservationRefusal(input, late)
+      if (late) throw studio ? studioRefusal(reservationRefusal(input, late).message) : reservationRefusal(input, late)
       if (input && typeof service.editImage !== 'function') {
         throw editWithoutLockedRun('this Automagik\'s Codex service cannot edit pictures', 'Editing a picture with Codex needs a newer Automagik. Ask the user to update.')
       }
@@ -419,10 +520,16 @@ export function createImageGen({
       const made = await (input
         ? service.editImage({ ...fields, image: { base64: Buffer.from(input.data).toString('base64'), mimeType: input.mediaType } })
         : service.generateImage(fields))
-        .catch((error) => { throw signal?.aborted ? error : Object.assign(refused(String(error?.message ?? error).slice(0, 300)), typeof error?.reason === 'string' ? { reason: error.reason } : {}) })
-      if (typeof made?.base64 !== 'string' || made.base64 === '') throw refused('Codex answered without an image. Try again.')
-      return await keep(made.base64, { callId, via: 'codex', size: SIZES.includes(size) ? size : 'auto' })
+        .catch((error) => {
+          if (signal?.aborted || studio) throw error
+          throw Object.assign(refused(String(error?.message ?? error).slice(0, 300)), typeof error?.reason === 'string' ? { reason: error.reason } : {})
+        })
+      if (typeof made?.base64 !== 'string' || made.base64 === '') {
+        throw (studio ? studioRefusal : refused)('Codex answered without an image. Try again.')
+      }
+      return await sink(made.base64, { callId, via: 'codex', size: SIZES.includes(size) ? size : 'auto' })
     } catch (error) {
+      if (studio) throw error
       note(callId, { phase: 'failed', error: String(error?.message ?? error).slice(0, 300) })
       if (signal?.aborted) warn('ds-bot: an image generation was stopped')
       throw error
@@ -458,7 +565,7 @@ export function createImageGen({
     return readFile(join(dir, 'images', `${id}.png`)).catch(() => undefined)
   }
 
-  return { access, accessDetail, generate, progress: progressOf, imageFile, source, agentImages }
+  return { access, accessDetail, generate, progress: progressOf, imageFile, source, agentImages, studioSources, drawOn }
 }
 
 // The generate_image tool, for every Bot (Genie and Omni among them), and `rt.images` for the

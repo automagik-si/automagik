@@ -5,12 +5,14 @@
 // them: the pets this plugin ships (Genie first), the team's own (<home>/pets: installed from
 // codex-pets.net, or copied from Codex's folder when picked), and Codex's folder, read only.
 // Nothing reaches codex-pets.net until the person opens the Pets tab or picks a pet there.
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inUnfoldInstance } from './constants.js'
+import { isWindowsReservedName } from '../shared/windows-names.js'
 
 export const MARKET = 'https://codex-pets.net'
 const MARKET_ASSETS = `${MARKET}/assets/`
@@ -62,7 +64,77 @@ export function sheetVersion(bytes) {
   const found = Object.entries(ATLAS).find(([, [width, height]]) => size[0] === width && size[1] === height)
   return found ? Number(found[0]) : undefined
 }
-const isSleepStrip = (bytes) => { const size = webpSize(bytes); return size?.[0] === SLEEP[0] && size?.[1] === SLEEP[1] }
+export const isSleepStrip = (bytes) => { const size = webpSize(bytes); return size?.[0] === SLEEP[0] && size?.[1] === SLEEP[1] }
+
+const refused = message => fail(message, 'bot/refused')
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+const ADOPT_MADE = 'A pet you made already uses this name.'
+const EXISTS = new Set(['EEXIST', 'ENOTEMPTY'])
+const DRAFT_ID = /^d-[a-z0-9]{16}$/
+const STAGE_AGE = 24 * 60 * 60 * 1000
+
+export function validStudioManifest(raw, id) {
+  return !!cleanPetId(id) && raw?.id === id && typeof raw.displayName === 'string' &&
+    raw.displayName === raw.displayName.trim() && raw.displayName.length >= 1 && raw.displayName.length <= 60 &&
+    !/\p{Cc}/u.test(raw.displayName) && typeof raw.description === 'string' && raw.description.length <= 240 &&
+    raw.spriteVersionNumber === 2 && raw.spritesheetPath === 'spritesheet.webp'
+}
+
+function studioSlug(name) {
+  const ascii = name.normalize('NFKD').replace(/\p{Mark}/gu, '').toLowerCase()
+  const slug = ascii.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'custom-pet'
+  return (isWindowsReservedName(slug) ? 'pet-' + slug : slug).slice(0, 40).replace(/-+$/, '')
+}
+
+async function directoryNames(dir, options) {
+  try { return await readdir(dir, options) } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+    return []
+  }
+}
+
+async function pathExists(file) {
+  try { await lstat(file); return true } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+    return false
+  }
+}
+
+const madeFile = teamDir => join(dirname(teamDir), 'pet-studio', 'made.json')
+async function madeOf(teamDir) {
+  let raw
+  try { raw = JSON.parse(await readFile(madeFile(teamDir), 'utf8')) } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+    return Object.create(null)
+  }
+  if (!raw || Array.isArray(raw) || typeof raw !== 'object') throw refused('The pet library could not be read.')
+  return Object.assign(Object.create(null), raw)
+}
+
+const privateFile = (file, contents) => writeFile(file, contents, { mode: 0o600, flag: 'wx' })
+const pretty = value => JSON.stringify(value, null, 2) + '\n'
+
+async function writeMade(teamDir, made) {
+  const file = madeFile(teamDir)
+  const stage = join(dirname(file), '.made.' + randomUUID() + '.tmp')
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  try {
+    await privateFile(stage, pretty(made))
+    await rename(stage, file)
+  } finally {
+    await rm(stage, { force: true })
+  }
+}
+
+async function sweepStaging(dir) {
+  const cutoff = Date.now() - STAGE_AGE
+  for (const entry of await directoryNames(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^\..+\.tmp$/.test(entry.name)) continue
+    const path = join(dir, entry.name)
+    const info = await lstat(path).catch(() => undefined)
+    if (info?.isDirectory() && info.mtimeMs < cutoff) await rm(path, { recursive: true, force: true })
+  }
+}
 
 // A pet.json, kept to what the team shows; its sheet must be a file beside it.
 function manifestOf(raw, fallbackId) {
@@ -77,9 +149,16 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
   // The team's home may be settled after the channel is made, so it is read on use.
   const teamDirOf = () => join(typeof home === 'function' ? home() : home, 'pets')
   const dirOf = source => (source === 'builtin' ? builtinDir : source === 'team' ? teamDirOf() : join(codexHome, 'pets'))
+  let mutations = Promise.resolve()
+  function mutate(action) {
+    const teamDir = teamDirOf()
+    const next = mutations.then(() => action(teamDir))
+    mutations = next.catch(() => undefined)
+    return next
+  }
 
-  async function readPet(source, id) {
-    const dir = join(dirOf(source), id)
+  async function readPet(source, id, root = dirOf(source), made) {
+    const dir = join(root, id)
     let raw
     try { raw = JSON.parse(await readFile(join(dir, 'pet.json'), 'utf8')) } catch { return undefined }
     const manifest = manifestOf(raw, id)
@@ -93,13 +172,14 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
     if (version === undefined) return undefined
     let sleep = false
     try { sleep = isSleepStrip(await readFile(join(dir, 'sleep.webp'))) } catch { sleep = false }
-    return { ...manifest, source, version, sleep, dir }
+    return { ...manifest, source, version, sleep, dir,
+      ...(typeof made?.sheetSha256 === 'string' && sha256(bytes) === made.sheetSha256 ? { made: true } : {}) }
   }
 
-  async function listIn(source) {
+  async function listIn(source, root = dirOf(source), made) {
     let names = []
-    try { names = (await readdir(dirOf(source), { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name) } catch { return [] }
-    const pets = await Promise.all(names.filter(name => cleanPetId(name)).map(name => readPet(source, name)))
+    try { names = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name) } catch { return [] }
+    const pets = await Promise.all(names.filter(name => cleanPetId(name)).map(name => readPet(source, name, root, made?.[name])))
     return pets.filter(Boolean)
   }
 
@@ -107,7 +187,10 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
 
   /** The pets on this computer: the plugin's own, the team's, then Codex's not copied yet. */
   async function list() {
-    const [builtin, team, codex] = await Promise.all(SOURCES.map(listIn))
+    const teamDir = teamDirOf()
+    const [builtin, team, codex] = await Promise.all([
+      listIn('builtin'), madeOf(teamDir).catch(() => undefined).then(made => listIn('team', teamDir, made)), listIn('codex'),
+    ])
     const kept = new Set(team.map(pet => pet.id))
     // Unfold's pet is listed only in Unfold's own instance; the character select follows this list.
     const ours = unfold() ? builtin : builtin.filter(pet => pet.id !== 'unfold')
@@ -154,20 +237,142 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
   }
 
   // A pet is written beside the others under a temporary name and moved in whole.
-  async function keep(id, manifest, sheet, sleep) {
-    const teamDir = teamDirOf()
-    await mkdir(teamDir, { recursive: true })
-    const next = join(teamDir, `.${id}.${process.pid}.tmp`)
-    await rm(next, { recursive: true, force: true })
-    await mkdir(next)
-    await writeFile(join(next, 'pet.json'), `${JSON.stringify({ id, displayName: manifest.name, description: manifest.description, spriteVersionNumber: sheetVersion(sheet), spritesheetPath: 'spritesheet.webp', ...(manifest.from ? { from: manifest.from } : {}) }, null, 2)}\n`)
-    await writeFile(join(next, 'spritesheet.webp'), sheet)
-    if (sleep) await writeFile(join(next, 'sleep.webp'), sleep)
-    await rm(join(teamDir, id), { recursive: true, force: true })
-    await rename(next, join(teamDir, id))
-    const pet = await readPet('team', id)
-    if (!pet) throw fail('That pet could not be kept')
-    return view(pet)
+  function keep(id, manifest, sheet, sleep) {
+    return mutate(async teamDir => {
+      const made = await madeOf(teamDir)
+      if (Object.keys(made).some(name => name.toLowerCase() === id.toLowerCase())) throw refused(ADOPT_MADE)
+      await mkdir(teamDir, { recursive: true })
+      await sweepStaging(teamDir)
+      const next = join(teamDir, `.${id}.${process.pid}.${randomUUID()}.tmp`)
+      await mkdir(next)
+      try {
+        await writeFile(join(next, 'pet.json'), pretty({ id, displayName: manifest.name, description: manifest.description,
+          spriteVersionNumber: sheetVersion(sheet), spritesheetPath: 'spritesheet.webp', ...(manifest.from ? { from: manifest.from } : {}) }))
+        await writeFile(join(next, 'spritesheet.webp'), sheet)
+        if (sleep) await writeFile(join(next, 'sleep.webp'), sleep)
+        await rm(join(teamDir, id), { recursive: true, force: true })
+        await rename(next, join(teamDir, id))
+      } finally {
+        await rm(next, { recursive: true, force: true })
+      }
+      const pet = await readPet('team', id, teamDir)
+      if (!pet) throw fail('That pet could not be kept')
+      return view(pet)
+    })
+  }
+
+  function sameCreation(record, expected) {
+    return record?.draft === expected.draft && record.sheetSha256 === expected.sheetSha256 &&
+      record.sleepSha256 === expected.sleepSha256
+  }
+
+  async function previousCreation(teamDir, teamNames, made, expected) {
+    for (const id of teamNames.filter(cleanPetId)) {
+      let record = made[id]
+      if (!record) {
+        // A crash after the directory rename can leave the discovery record unwritten.
+        try { record = JSON.parse(await readFile(join(teamDir, id, 'studio', 'meta.json'), 'utf8')).made } catch { continue }
+      }
+      if (!sameCreation(record, expected)) continue
+      const pet = await readPet('team', id, teamDir, record)
+      if (pet?.made && pet.version === 2 && pet.sleep && sha256(await readFile(join(pet.dir, 'sleep.webp'))) === record.sleepSha256) {
+        if (!made[id]) {
+          made[id] = record
+          await writeMade(teamDir, made)
+        }
+        return view(pet)
+      }
+    }
+  }
+
+  async function stageCreation(teamDir, id, manifest, sheet, sleep, studio, made) {
+    const stage = join(teamDir, `.${id}.${process.pid}.${randomUUID()}.tmp`)
+    const target = join(teamDir, id)
+    const artDir = join(stage, 'studio')
+    await mkdir(stage, { mode: 0o700 })
+    try {
+      await mkdir(artDir, { mode: 0o700 })
+      await privateFile(join(stage, 'pet.json'), pretty(manifest))
+      await privateFile(join(stage, 'spritesheet.webp'), sheet)
+      await privateFile(join(stage, 'sleep.webp'), sleep)
+      await privateFile(join(artDir, 'base.png'), studio.base)
+      await privateFile(join(artDir, 'sheet.png'), studio.sheet)
+      await privateFile(join(artDir, 'meta.json'), pretty({ ...studio.meta, made }))
+      if ((await directoryNames(teamDir)).some(name => name.toLowerCase() === id)) return false
+      studio.check?.()
+      try { await rename(stage, target) } catch (error) {
+        if (EXISTS.has(error?.code)) return false
+        throw error
+      }
+      return true
+    } finally {
+      await rm(stage, { recursive: true, force: true })
+    }
+  }
+
+  function create(name, { description = '', sheet, sleep, studio } = {}) {
+    return mutate(async teamDir => {
+      const displayName = typeof name === 'string' ? name.trim() : ''
+      const slug = studioSlug(displayName)
+      const manifest = { id: slug, displayName, description, spriteVersionNumber: 2, spritesheetPath: 'spritesheet.webp' }
+      if (!validStudioManifest(manifest, slug)) throw refused('Use a name of 1 to 60 characters and a description up to 240 characters.')
+      if (!Buffer.isBuffer(sheet) || sheet.length > MAX_SHEET || sheetVersion(sheet) !== 2 ||
+          !Buffer.isBuffer(sleep) || sleep.length > MAX_SHEET || !isSleepStrip(sleep) ||
+          !DRAFT_ID.test(studio?.draft ?? '') || !Buffer.isBuffer(studio.base) || !Buffer.isBuffer(studio.sheet)) {
+        throw refused('The pet images are incomplete. Assemble the pet again.')
+      }
+      studio.check?.()
+      const made = await madeOf(teamDir)
+      await mkdir(teamDir, { recursive: true })
+      await sweepStaging(teamDir)
+      const record = { draft: studio.draft, sheetSha256: sha256(sheet), sleepSha256: sha256(sleep), at: Date.now() }
+      const teamNames = await directoryNames(teamDir)
+      const previous = await previousCreation(teamDir, teamNames, made, record)
+      if (previous) return previous
+      const taken = new Set([...teamNames, ...await directoryNames(builtinDir), ...await directoryNames(dirOf('codex')),
+        ...Object.keys(made)].map(id => id.toLowerCase()))
+      for (let index = 1; ; index++) {
+        const suffix = index === 1 ? '' : `-${index}`
+        const id = slug.slice(0, 40 - suffix.length).replace(/-+$/, '') + suffix
+        if (taken.has(id) || !await stageCreation(teamDir, id, { ...manifest, id }, sheet, sleep, studio, record)) continue
+        const pet = await readPet('team', id, teamDir, record)
+        if (pet?.version !== 2 || !pet.sleep) throw refused('The saved pet could not be read. Try again.')
+        made[id] = record
+        await writeMade(teamDir, made)
+        return view(pet)
+      }
+    })
+  }
+
+  function exportToCodex(id) {
+    return mutate(async teamDir => {
+      if (!cleanPetId(id)) throw refused('Unknown pet')
+      const pet = await readPet('team', id, teamDir)
+      if (pet?.version !== 2 || !pet.sleep) throw refused('The team pet is missing its atlas or sleep strip.')
+      const dir = dirOf('codex')
+      const target = join(dir, id)
+      const occupied = () => refused(`Codex already has a pet named ${id}; it was left as it is.`)
+      await mkdir(dir, { recursive: true })
+      await sweepStaging(dir)
+      const exists = async () => await pathExists(target) ||
+        (await directoryNames(dir)).some(name => name.toLowerCase() === id.toLowerCase())
+      if (await exists()) throw occupied()
+      const stage = join(dir, `.${id}.${randomUUID()}.tmp`)
+      await mkdir(stage, { mode: 0o700 })
+      try {
+        await privateFile(join(stage, 'pet.json'), await readFile(join(pet.dir, 'pet.json')))
+        await privateFile(join(stage, 'spritesheet.webp'), await readFile(join(pet.dir, pet.sheet)))
+        await privateFile(join(stage, 'sleep.webp'), await readFile(join(pet.dir, 'sleep.webp')))
+        if (await exists()) throw occupied()
+        try { await rename(stage, target) } catch (error) {
+          if (EXISTS.has(error?.code)) throw occupied()
+          throw error
+        }
+        return { id }
+      } finally {
+        await rm(stage, { recursive: true, force: true })
+      }
+    })
   }
 
   async function download(url) {
@@ -234,5 +439,5 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
     return { id: clean, dir }
   }
 
-  return { list, file, browse, adopt, toCodex }
+  return { list, file, browse, adopt, toCodex, create, exportToCodex }
 }
