@@ -4046,6 +4046,8 @@ test("PR 3 a linked saved switch runs at the target and the next plain restart k
   assert.equal(r.code, 0, r.err);
   const out = r.json();
   assert.deepEqual([out.agent, out.model, out.saved, out.replaced], ["claude", "target-only-model", true, "t8"]);
+  assert.equal(out.mode, "swap");
+  assert.equal(out.session, null);
   assert.equal(s.targetRows().at(-1).terminal, out.terminal);
   assert.equal(s.rows().at(-1).by, "import");
   const file = join(s.project, ".herdr/bots.json");
@@ -4055,6 +4057,49 @@ test("PR 3 a linked saved switch runs at the target and the next plain restart k
   const later = s.cli(["restart", ATLAS, ...s.on, "--json"]);
   assert.equal(later.code, 0, later.err);
   assert.deepEqual([later.json().agent, later.json().model], ["claude", "target-only-model"]);
+});
+
+for (const native of [true, false]) {
+  for (const [agent, app, program, flags, words, saved] of [
+    ["claude", "claude-code", "claude", ["--model", "opus"], ["--resume", "--model", "opus"], { model: "opus" }],
+    ["antigravity", "antigravity", "agy", ["--agy-mode", "plan"], ["--conversation", "--mode", "plan"], { agyMode: "plan" }],
+  ]) {
+    test(`2287 a linked saved ${agent} switch keeps its session (${native ? "target" : "caller"} attachment)`, (t) => {
+      const s = nativeRestart(t, { status: { state: "idle", app }, confirmed: native, caller: native ? "absent" : "bound" });
+      const session = "aabbccdd-1234-4abc-8abc-123456789abc";
+      const path = join(s.project, ".herdr/bots.json");
+      const roster = JSON.parse(readFileSync(path));
+      roster.bots[0].agent = agent;
+      writeFileSync(path, JSON.stringify(roster));
+      if (agent === "antigravity") exe(join(s.root, "vm-bin", program), "#!/bin/sh\nexit 0\n");
+      s.setState((state) => {
+        const pane = state.terminals[0];
+        pane.foreground = { argv: [program], cwd: s.project };
+        pane.labels["agent.session"] = session;
+      });
+      const r = s.cli(["restart", ATLAS, ...s.on, "--agent", agent, ...flags, "--save", "--idle-only", "--json"]);
+      assert.equal(r.code, 0, r.err);
+      const out = r.json();
+      assert.deepEqual([out.mode, out.session, out.saved], ["resume", "***", true]);
+      const pane = s.hcState().terminals.find((p) => p.address === `vm/${out.terminal}`);
+      assert.equal(pane.labels["agent.session"], session);
+      const [resume, flag, value] = words;
+      const argv = out.argv;
+      assert.equal(argv[argv.indexOf(resume) + 1], "***");
+      assert.equal(argv[argv.indexOf(flag) + 1], value);
+      const bot = JSON.parse(readFileSync(path)).bots[0];
+      for (const [field, value] of Object.entries(saved)) assert.equal(bot[field], value);
+    });
+  }
+}
+
+test("2287 a missing agent at the linked target is described as missing there", (t) => {
+  const s = nativeRestart(t, { status: { state: "idle", app: "hermes" } });
+  writeFileSync(join(vmApp(s), "programs.json"), JSON.stringify({ programs: { claude: { run: ["uninstalled-2287-fixture"] } } }));
+  const r = s.cli(["restart", ATLAS, ...s.on, "--agent", "claude", "--save", "--idle-only", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /isn't installed on that machine/i);
+  noLaunchOrKill(s);
 });
 
 for (const status of ["working", "blocked"]) {

@@ -15,7 +15,10 @@ export const state = {
 
 export const terminals = () => state.terminals;
 export const focused = () => state.focused;
-export const knownAgents = async ({ on } = {}) => state.agentsOn?.[on] ?? state.agents;
+export const knownAgents = async ({ on } = {}) => {
+  if (on && state.offline.has(on)) throw new Error("Connection failed");
+  return state.agentsOn?.[on] ?? state.agents;
+};
 // state.runFault(name, args): an error to throw for that call (theme.js's app.theme), or nothing.
 export function run(name, args) {
   state.runs.push([name, args]);

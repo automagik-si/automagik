@@ -10426,6 +10426,26 @@ test("PR 3 restart on the same agent can save Default by clearing its model pin"
   assert.equal(s.bots().bots[0].model, undefined);
 });
 
+test("2287 a local saved model switch resumes the same session on the new model", (t) => {
+  const s = restartScene(t);
+  const r = s.cli(["restart", "Genie", "--agent", "claude", "--model", "opus", "--save", "--idle-only", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([r.json().mode, r.json().model, r.json().saved], ["resume", "opus", true]);
+  assert.deepEqual(plain(agentWords(runCall(s.calls()))), ["claude", "--permission-mode", "auto", "--resume", SID, "--model", "opus"]);
+  assert.equal(s.bots().bots[0].model, "opus");
+});
+
+test("2287 a local saved Antigravity mode switch resumes the same conversation", (t) => {
+  const session = "aabbccdd-1234-4abc-8abc-123456789abc";
+  const s = shareScene(t, "antigravity", { labels: [session], captain: null });
+  const r = s.cli(["restart", "Genie", "--agent", "antigravity", "--no-model", "--agy-mode", "plan", "--save", "--idle-only", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([r.json().mode, r.json().saved], ["resume", true]);
+  assert.deepEqual(ownWords(runCall(s.calls())), ["agy", "--settings", agySettingsPath(s, ID.main), "--dangerously-skip-permissions",
+    "--mode", "plan", "--conversation", session]);
+  assert.equal(s.bots().bots[0].agyMode, "plan");
+});
+
 test("PR 3 local edit can save and start a stopped bot", (t) => {
   const s = scene(t);
   s.seed(team());

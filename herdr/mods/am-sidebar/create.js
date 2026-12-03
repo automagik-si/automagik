@@ -18,7 +18,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Bu
 import { theme, readTextFile, pickFolder, knownAgents, openOverlay, closeOverlay, spaces, panes, terminals, focused, run, home, appHome, settings, hc, notify, exec } from "herdr";
 import * as fs from "fs/promises";
 import { BOTS_PATH, CHARACTERS, MAX_INSTRUCTIONS, RANKS, botsText, parseBots, newBotId, applyBotEdit } from "./model.js";
-import { AGENTS, LEGACY_AGENTS, agModelsPath, configPaths, detectModel } from "./models.js";
+import { AGENTS, LEGACY_AGENTS, agModelsPath, agyModeOf, configPaths, detectModel } from "./models.js";
 import { refreshAgModels } from "./modelCache.js";
 import { cachedMachineModels } from "./modelsRemote.js";
 import { INKS, characterSvg, characterFile, inkOf, isDark } from "./characters.js";
@@ -44,6 +44,7 @@ const MACHINE_MODELS = new Map();
 // The one pack agent the form adds to Herdr's list (#793): every other agent the form offers
 // is exactly what knowAgents reports, and an existing bot's own agent still shows as it did.
 const PACK_FORM_AGENTS = new Set(["antigravity"]);
+const AGY_MODE_CHOICES = [["auto", "Auto"], ["accept-edits", "Accept edits"], ["plan", "Plan"]];
 const COLOUR_ORDER = Object.keys(INKS); // the mockup's swatch order
 const CLEAR = "#00000000";
 
@@ -87,6 +88,7 @@ export class BotForm {
       this.history = null;
       this.swapAgent = this.p.agent ?? "";
       this.swapModel = this.p.model ?? "";
+      this.swapAgyMode = agyModeOf(this.p.agyMode);
       return;
     }
     if (this.mode === "attach" || this.mode === "pick") {
@@ -151,7 +153,8 @@ export class BotForm {
       this.agents.sort((a, b) => Number(b.installed) - Number(a.installed));
     } catch (e) {
       this.agents = [];
-      this.agentsError = `Herdr couldn't list ${machine ? `${machine}'s` : "its"} coding agents (${e?.message ?? e}).`;
+      this.agentsError = machine ? "The linked machine could not be reached to list its coding agents."
+        : `Herdr couldn't list its coding agents (${e?.message ?? e}).`;
     }
   }
 
@@ -533,10 +536,10 @@ export class BotForm {
         return;
       }
       if (action === "restart") {
-        const changedSelection = ["agent", "pin", "agyMode"].some((key) => state[key] !== this.initial[key]);
+        const changedAgent = state.agent !== this.initial.agent;
         const target = { key: this.key, machine: this.machine };
         const args = restartArgs({ botId: entry.id, projectKey: target.key, machine: target.machine, idleOnly: true,
-          ...(changedSelection ? { agent: state.agent, model: state.pin } : {}) });
+          ...(changedAgent ? { agent: state.agent, model: state.pin } : {}) });
         const result = await this.runRestart(args, target);
         const reply = restartAnswer(result);
         if (reply.refused || reply.queued) {
@@ -653,9 +656,8 @@ export class BotForm {
           closeOverlay(this.p.overlay);
         } });
         if (choices.length) this.recovery = choices;
-        else if (save) return cx.notify();
         else if (r.link) this.offerCommand(["attach", bot.id, r.link, ...botTarget(project)], "Copy link command");
-        else if (r.copyCommand !== false) this.offerCommand(args);
+        else if (!save && r.copyCommand !== false) this.offerCommand(args);
       } else {
         if (save && !r.queued && result.out?.saved !== true) {
           this.error = "The bot restarted, but its new settings could not be confirmed as saved.";
@@ -684,9 +686,9 @@ export class BotForm {
       this.swapLoading = true;
       cx.spawn(async (cx) => {
         await this.loadAgents(this.machine);
-        this.swapAgents = this.agents.filter((a) => a.installed === true && !LEGACY_AGENTS[a.key]);
+        if (!this.agentsError) this.swapAgents = this.agents.filter((a) => a.installed === true && !LEGACY_AGENTS[a.key]);
         this.swapLoading = false;
-        if (this.swapAgents.some((a) => a.key === this.swapAgent)) this.loadSwitchModels(cx);
+        if (this.swapAgents?.some((a) => a.key === this.swapAgent)) this.loadSwitchModels(cx);
         cx.notify();
       });
     }
@@ -711,36 +713,47 @@ export class BotForm {
     });
   }
 
+  switchMode() {
+    return this.swapAgent === "antigravity" && this.swapAgyMode !== agyModeOf(this.p.agyMode) ? this.swapAgyMode : null;
+  }
+
   saveSwitch(project, bot, cx, start = false) {
     if (this.busy) return;
     const { swapAgent: agent, swapModel: model } = this;
+    const agyMode = this.switchMode();
     const args = ["edit", bot.id, ...botTarget(project), "--agent", agent,
-      ...(model ? ["--model", model] : ["--no-model"]), ...(start ? ["--start"] : [])];
+      ...(model ? ["--model", model] : ["--no-model"]), ...(agyMode ? ["--agy-mode", agyMode] : []), ...(start ? ["--start"] : [])];
     this.busy = "restart-on";
     this.error = null;
     this.recovery = null;
     cx.spawn(async (cx) => {
       const r = await (start ? machineCli(args, "start") : runCli(args));
       this.busy = false;
+      if (Array.isArray(r.out?.warnings) && r.out.warnings.length) {
+        notify({ title: "Bots", level: "warning", timeout: 15000, body: r.out.warnings.join("\n") });
+      }
       if (r.code !== 0 || !r.out) {
         this.error = actionError(r.out?.error ?? r.err, start ? "Save & start" : "Save");
         if (r.out?.saved) run("am-sidebar.refresh");
       } else {
         run("am-sidebar.refresh");
-        closeOverlay(this.p.overlay);
+        if (start && r.out.running) {
+          this.switchRunning = true;
+          this.error = "Choice saved. The bot is still running with its previous settings until you restart it.";
+        } else closeOverlay(this.p.overlay);
       }
       cx.notify();
     });
   }
 
   switchView(project, bot, running, t, item, note) {
-    if (!this.swapAgents) return note("Finding agents…");
+    if (!this.swapAgents) return note(this.swapLoading ? "Finding agents…" : this.agentsError ?? "Finding agents…");
     if (!this.swapAgents.length) return note("No installed agents found.");
     const { swapAgent: agent, swapModel: model, swapInfo: info } = this;
     const selected = this.swapAgents.some((a) => a.key === agent);
     const options = info ? modelOptions(info) : [];
     const canApply = Boolean(info) && (!model || info.models.includes(model));
-    const apply = (cx) => this.restart(project, bot, cx, { agent, model, save: true, idleOnly: true });
+    const apply = (cx) => this.restart(project, bot, cx, { agent, model, agyMode: this.switchMode(), save: true, idleOnly: true });
     const choose = (id, label, on, act) => item(id, label, (cx) => { if (!this.busy) act(cx); })
       .accessibility_label(label).bg(on ? t.selected : CLEAR);
     const actions = () => {
@@ -760,6 +773,7 @@ export class BotForm {
         this.loadSwitchModels(cx);
         cx.notify();
       })))
+      .when(Boolean(agent) && !selected, (el) => el.child(note(`The bot's agent isn't installed on ${this.machine ? "that machine" : "this computer"}.`)))
       .when(selected, (el) => el.child(note("Model"))
         .when(!info, (el) => el.child(note("Finding models…")))
         .children(options.map((o) => choose(`menu-switch-model-${o.id}`, o.id ? o.label : "Default", model === o.id, (cx) => {
@@ -768,7 +782,16 @@ export class BotForm {
           this.recovery = null;
           cx.notify();
         })))
+        .when(agent === "antigravity", (el) => el.child(note("Antigravity mode"))
+          .children(AGY_MODE_CHOICES.map(([value, label]) => choose(`menu-switch-mode-${value}`, label, this.swapAgyMode === value, (cx) => {
+            this.swapAgyMode = value;
+            this.error = null;
+            this.recovery = null;
+            cx.notify();
+          }))))
         .when(Boolean(info) && !canApply, (el) => el.child(note("Pick a model to replace the unavailable pin.")))
+        .when(canApply && running && Boolean(this.p.agent) && agent !== this.p.agent,
+          (el) => el.child(note("Changing the agent starts a new conversation.")))
         .when(canApply, (el) => el.child(actions())));
   }
 
@@ -992,7 +1015,7 @@ export class BotForm {
       .when(Boolean(fresh), (el) => el.child(item("menu-restart-fresh", this.busy === "restart-fresh" ? "Restarting…" : "Restart with a new conversation",
         (cx) => this.restart(project, bot, cx, { fresh: true }))))
       .when(items.has("restart-on"), (el) => el.child(item("menu-restart-on", this.busy === "restart-on" ? "Applying…" : `Switch agent / model… ${this.swapOpen ? "▾" : "▸"}`, (cx) => this.toggleSwap(cx))))
-      .when(items.has("restart-on") && this.swapOpen, (el) => el.child(this.switchView(project, bot, Boolean(live || focus), t, item, note)))
+      .when(items.has("restart-on") && this.swapOpen, (el) => el.child(this.switchView(project, bot, Boolean(live || focus || this.switchRunning), t, item, note)))
       .when(items.has("attach"), (el) => el.child(item("menu-attach", this.busy === "attach" ? "Attaching…" : `Attach to the focused pane (${pane})`, (cx) => this.attach(project, bot, cx))))
       .when(items.has("detach"), (el) => el.child(item("menu-detach", this.busy === "detach" ? "Detaching…" : `Detach from ${live}`, (cx) => this.detach(cx))))
       .child(label("INSPECT"))
@@ -1250,7 +1273,7 @@ export class BotForm {
         .opacity(a.installed ? 1 : 0.45)
         .when(can, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.pop = null; this.set({ agent: a.key, pin: "" }, cx); }))
-        .when(!can, (el) => el.cursor_not_allowed().tooltip(`${a.name} isn't installed on this computer`))
+        .when(!can, (el) => el.cursor_not_allowed().tooltip(`${a.name} isn't installed on ${this.machine ? "that machine" : "this computer"}`))
         .child(icon(a, 18, t.foreground) ?? image("icons/shell.svg").size(18).flex_none())
         .child(div().max_w_full().truncate().text_size(11).font_medium().text_color(t.foreground).child(a.installed ? a.name : `${a.name} · not installed`));
     });
@@ -1292,7 +1315,7 @@ export class BotForm {
         .child(this.field(t, "bot-hermes-profile", this.inputs.hermesProfile))
         .child(div().text_size(11).text_color(t.muted).child("Start and restart open this profile's existing Bot Chat on the selected machine. Leave both empty for an unpaired session. Pairing keeps Hermes's own instructions and model."))))
       .child(v_flex().gap(6).children(rows.length ? rows : [div().text_size(12).text_color(this.agentsError ? t.ansi1 : t.muted)
-        .child(this.agentsError ?? (this.agents.length ? "No coding agent is installed on this computer." : "Finding Herdr's coding agents…"))]))
+        .child(this.agentsError ?? (this.agents.length ? `No coding agent is installed on ${this.machine ? "that machine" : "this computer"}.` : "Finding Herdr's coding agents…"))]))
       .child(h_flex().gap(10).px(12).py(10).items_center().rounded(10).border_1().border_color(t.border).bg(t.surface ?? t.background)
         .child(this.glyph("clock", 16, t.accent))
         .child(v_flex().flex_1().min_w(0).gap(2)
@@ -1304,9 +1327,7 @@ export class BotForm {
         .child(this.label(t, "Antigravity mode"))
         .child(h_flex().items_center().gap(10)
           .child(h_flex().p(3).rounded(9).bg(t.surface ?? t.background).border_1().border_color(t.border)
-            .child(modeChoice("auto", "Auto"))
-            .child(modeChoice("accept-edits", "Accept edits"))
-            .child(modeChoice("plan", "Plan")))
+            .children(AGY_MODE_CHOICES.map(([value, label]) => modeChoice(value, label))))
           .child(div().flex_1().min_w(0).text_size(11).text_color(t.muted)
             .child("Passed to agy as --mode at this bot's start and restart (auto is the default). agy's own settings are never written.")))));
   }
@@ -1462,6 +1483,8 @@ export class BotForm {
       .child(text);
     return v_flex().flex_none().gap(8).px(20).py(14).border_t(1).border_color(t.border).bg(t.chrome ?? t.surface ?? t.background)
       .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.ansi1).child(this.error)))
+      .when(!done && Boolean(canRestart) && state.agent !== this.initial?.agent,
+        (el) => el.child(div().text_size(12).text_color(t.muted).child("Changing the agent starts a new conversation.")))
       .when(worktree, (el) => el.child(div().id("bot-where").text_size(12).text_color(t.muted)
         .child(this.notice ?? this.worktreeNote(this.dir, this.key, this.changes))))
       .child(h_flex().gap(12).items_center()

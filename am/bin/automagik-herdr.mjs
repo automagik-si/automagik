@@ -2514,6 +2514,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 prints the plan and touches nothing; --all covers this CLI's
                                 remembered projects. A timer or the login service runs the pass.
   restart <bot> [--fresh] [--agent A] [--model M | --no-model] [--save] [--idle-only] [--tree [--fresh-shared]] [--force] [--cwd DIR]
+    [--agy-mode accept-edits|auto|plan --save]
     [--machine M --expect-pane CORE/TERMINAL/CREATED_MS]
                                 With --expect-pane, restart only the linked pane shown.
                                 the bot's agent again in its pane's place (same space and tab,
@@ -2532,8 +2533,10 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 --resume <session>; with no id, the folder's latest (codex
                                 resume --last, --continue for the rest), unless another bot
                                 on that agent runs there: then a new one, and why;
-                                --fresh: a new one; --agent/--model: a swap (always new;
-                                --no-model: clear its pin; --save: also into ${BOTS_PATH}).
+                                --fresh starts a new conversation, as does changing the agent
+                                or selecting a model for one run. --no-model clears the pin.
+                                --save keeps the choice in ${BOTS_PATH}; on the same agent,
+                                the restart uses the saved model or mode and resumes as usual.
                                 Queues a working or blocked bot until its next idle, unless
                                 --idle-only was given; the owner answers dialogs.
                                 Helpers that would end with it still refuse, unless --force
@@ -5447,7 +5450,8 @@ function restartOnHolder(opts, project, bot, held) {
   }
   const words = [];
   for (const [flag, value] of [["--tree", opts.tree], ["--force", opts.force], ["--fresh", opts.fresh], ["--save", opts.save],
-    ["--fresh-shared", opts["fresh-shared"]], ["--idle-only", opts["idle-only"]], ["--no-model", opts["no-model"]], ["--agent", opts.agent], ["--model", opts.model]]) {
+    ["--fresh-shared", opts["fresh-shared"]], ["--idle-only", opts["idle-only"]], ["--no-model", opts["no-model"]],
+    ["--agent", opts.agent], ["--model", opts.model], ["--agy-mode", opts["agy-mode"]]]) {
     if (value === undefined || value === false) continue;
     words.push(flag);
     if (value !== true) words.push(value);
@@ -6824,7 +6828,7 @@ async function restartAtTarget(opts, project, bot, observed, held) {
   const targetHome = held?.targetHome;
   if (targetHome) args.push("--linked-pane", `${core}/${held.binding.terminal}/${held.binding.created_ms}`);
   for (const flag of ["force", "fresh", "fresh-shared", "save", "idle-only", "no-model"]) if (opts[flag]) args.push(`--${flag}`);
-  for (const flag of ["agent", "model"]) if (opts[flag] !== undefined) args.push(`--${flag}`, opts[flag]);
+  for (const flag of ["agent", "model", "agy-mode"]) if (opts[flag] !== undefined) args.push(`--${flag}`, opts[flag]);
   const script = `
 if [ -n "$1" ]; then HERDR_APP_HOME=$1; export HERDR_APP_HOME; fi
 PATH="$HOME/.local/bin:$PATH"
@@ -6946,11 +6950,12 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
   for (const k of ["agent.session", "revive.session"]) holdId(old?.labels?.[k]);
   // The old pane's launch, only to say when it differs from what the source launches now (#597).
   const oldLaunch = old ? paneCommand(old) : null;
+  const selected = opts["agy-mode"] === undefined ? bot : { ...bot, agyMode: entry.agyMode };
   const planned = {
     // #1142: its Codex --add-dir words are weighed there (codexOn): only that machine resolves them.
-    bot, run: launchRun(agentKey, run, bot, codexWhereThere()),
+    bot: selected, run: launchRun(agentKey, run, bot, codexWhereThere()),
     runningAgent: old ? agentKeyOfArgv(unwrapKeep(old.foreground?.argv), agentTable()) : null, session: label,
-    fresh: opts.fresh || (!old && !bot.hermes), agent: entry ? entry.agent : undefined, model: entry ? (entry.model ?? "") : undefined,
+    fresh: opts.fresh || (!old && !bot.hermes), agent: entry?.agent, model: entry ? (entry.model ?? "") : undefined, save: opts.save,
     // A new conversation there starts on an id chosen here too (RFC 0026 (e)), as cmdRestart's does.
     newSession: newSessionId(),
   };
@@ -6986,7 +6991,7 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
     const refusal = continueRefusal({ name: bot.name, old, cwd, sharers, agent: agentTable()[plan.agent]?.name ?? plan.agent });
     if (refusal) throw new CliError(refusal, 1, { refused: "session-unknown", terminal: old.address });
   }
-  let seat = await seatOnMachine(project, bot, { agent: plan.agent, argv: plan.argv, cwd, place: old ? placementFrom([old]) : undefined,
+  let seat = await seatOnMachine(project, selected, { agent: plan.agent, argv: plan.argv, cwd, place: old ? placementFrom([old]) : undefined,
     carry: { ...carriedLabels(old), ...(session ?? plan.sessionId ? { [SESSION_LABEL]: session ?? plan.sessionId } : {}) }, replacing: Boolean(old), recheck });
   if (seat.running) return linkedRunning(opts, project, bot, seat.running);
   const warnings = [...(turnNote ? [turnNote] : []), ...seat.warnings];
@@ -7105,7 +7110,10 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
   if (opts.save) {
     const now = await loadRemoteProject(key, machine);
     const stored = now.raw.bots.find((b) => b?.id === bot.id);
-    if (stored) { await saveProject(now, applyBotEdit(now.raw, { ...stored, agent: entry.agent, ...(entry.model ? { model: entry.model } : { model: undefined }), effort: entry.effort, tier: entry.tier })); saved = true; }
+    if (stored) {
+      await saveProject(now, applyBotEdit(now.raw, savedRestartEntry(opts, stored, entry)));
+      saved = true;
+    }
   }
   if (!opts.json) report([`${bot.name}: ${old ? `${seat.address} replaces ${old.address}, ${restartText(plan, session)}` : `${bot.name} wasn't running; started in ${seat.address}`}${saved ? `; ${BOTS_PATH} now says ${plan.agent}` : ""}.`]);
   return opts.json ? { ...seatOnJson(bot, seat), warnings, replaced: old ? held.binding.terminal : null, mode: old ? plan.mode : "start",
@@ -7302,14 +7310,14 @@ const chainOf = (p) => {
 };
 
 /** The agent a bot starts on, from Herdr's table: refused when it isn't one, or isn't installed. */
-function startableAgent(bot, agentKey = bot.agent) {
+function startableAgent(bot, agentKey = bot.agent, linked = false) {
   const agent = agentTable()[agentKey];
   if (!agent?.run?.length) throw new CliError(`${bot.name}'s coding agent "${agentKey}" isn't one Herdr can start.`);
   if (loginPolicyActive(process.env)) {
     const problem = loginLaunchProblem(agent.run, agentKey, AGENTS[agentKey]?.run);
     if (problem) throw loginRefusal(problem);
   }
-  if (!onPath(agent.run[0])) throw new CliError(`${agent.name} (${agent.run[0]}) isn't installed on this computer.`);
+  if (!onPath(agent.run[0])) throw new CliError(`${agent.name} (${agent.run[0]}) isn't installed on ${linked ? "that machine" : "this computer"}.`);
   return agent;
 }
 
@@ -9668,6 +9676,7 @@ async function queueRestart({ bot, key, old, screen, opts, wanted, plan, recover
     }
     const options = { fresh: Boolean(opts.fresh), agent: opts.agent ?? null,
       model: opts.model ?? null, ...(opts["no-model"] ? { "no-model": true } : {}), save: Boolean(opts.save),
+      ...(opts["agy-mode"] !== undefined ? { "agy-mode": opts["agy-mode"] } : {}),
       tree: Boolean(opts.tree), freshShared: Boolean(opts["fresh-shared"]),
       cwd: wanted ?? null, space: opts.space ?? null, tab: opts.tab ?? null, force: Boolean(opts.force),
       ...(opts.handoff ? { handoff: true, contextTokens: opts.contextTokens ?? null, restartAt: opts.restartAt ?? null } : {}),
@@ -11154,8 +11163,10 @@ async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
   if (opts["run-queued"]) { repairCliLinks?.(); return runQueuedRestart(opts); }
   if (opts.queued || opts.cancel) { repairCliLinks?.(); return queuedRestarts(opts, ref); }
   if (opts.tab && !opts.space) throw new CliError("--tab needs --space (the space that tab is in).", 2);
-  const swap = opts.agent !== undefined || opts.model !== undefined || opts["no-model"];
-  if (opts.save && !swap) throw new CliError("--save keeps a swap in the bot's definition; give an agent, a model, or --no-model.", 2);
+  const modeChange = opts["agy-mode"] !== undefined;
+  const swap = opts.agent !== undefined || opts.model !== undefined || opts["no-model"] || modeChange;
+  if (opts.save && !swap) throw new CliError("--save keeps a swap in the bot's definition; give an agent, a model, --no-model, or --agy-mode.", 2);
+  if (modeChange && !opts.save) throw new CliError("--agy-mode on restart needs --save.", 2);
   if (opts.model !== undefined && opts["no-model"]) throw new CliError("Give --model or --no-model, not both.", 2);
   if (opts["fresh-shared"] && !opts.tree) throw new CliError("--fresh-shared picks how --tree restarts helpers; it goes with --tree.", 2);
   // --cwd DIR: the folder the new pane starts in (a real path, as Claude Code and hc see it).
@@ -11271,6 +11282,11 @@ function refuseBusyRestart(bot, get, screen, opts) {
   }
 }
 
+function savedRestartEntry(opts, stored, entry) {
+  return { ...stored, agent: entry.agent, model: entry.model || undefined, effort: entry.effort, tier: entry.tier,
+    ...(opts["agy-mode"] !== undefined ? { agyMode: entry.agyMode } : {}) };
+}
+
 async function restartResolved(opts, project, bot, wanted, swap, target, recovered, queueDirs, grant) {
   const { file, key } = project;
   // A swap's agent and model are checked as an edit checks them (entryFrom); a new agent
@@ -11279,7 +11295,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   if (swap) {
     const stored = project.raw.bots.find((b) => b?.id === bot.id);
     const target = opts.agent !== undefined ? resolveAgent(opts.agent, agentTable()) : bot.agent;
-    const edit = { agent: opts.agent, model: opts.model };
+    const edit = { agent: opts.agent, model: opts.model, "agy-mode": opts["agy-mode"] };
     if (opts["no-model"] || (opts.model === undefined && target !== bot.agent)) edit["no-model"] = true;
     // #1173: a swap on a linked machine weighs its pin against that machine's list, when it has
     // one; a list that can't be read leaves the pin to the launch there.
@@ -11410,15 +11426,16 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   // permission file (#884) trusts this folder, not the project, and a symlinked one by realpath.
   const oldCwd = old?.foreground?.cwd ?? old?.cwd ?? ghost?.cwd ?? null;
   const cwd = wanted ?? (oldCwd && isDir(oldCwd) ? (realDir(oldCwd) ?? oldCwd) : key);
-  const sourceRun = startableAgent(bot, entry?.agent ?? bot.agent).run;
+  const sourceRun = startableAgent(bot, entry?.agent ?? bot.agent, linked).run;
   // #1125: the folders a Codex seat in `cwd` may write, for a template plan's words (launchSeat
   // adds them to an agent row's, and says what it withheld then).
   const codexPlan = (entry?.agent ?? bot.agent) === "codex" ? await localCodexGrantPlan(cwd) : null;
   const planned = {
-    bot, run: launchRun(entry?.agent ?? bot.agent, sourceRun, bot, localWhere()), where: localWhere(),
+    bot: opts["agy-mode"] === undefined ? bot : { ...bot, agyMode: entry.agyMode },
+    run: launchRun(entry?.agent ?? bot.agent, sourceRun, bot, localWhere()), where: localWhere(),
     runningAgent, session: known?.session ?? null,
     grants: codexPlan?.dirs ?? [],
-    fresh: opts.fresh || (!was && !bot.hermes), agent: entry ? entry.agent : undefined, model: entry ? (entry.model ?? "") : undefined,
+    fresh: opts.fresh || (!was && !bot.hermes), agent: entry?.agent, model: entry ? (entry.model ?? "") : undefined, save: opts.save,
     template: oldTemplate?.command ? { name: oldTemplate.name, command: oldTemplate.command } : null,
     agy: { appHomeDir: appHome(), folder: cwd, realpath: realDir, homeDir: home() },
     // A new conversation on Claude runs on an id chosen here (RFC 0021 (f) 2); a resume keeps its own.
@@ -11801,7 +11818,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     const now = loadProject(key, await writeDirOf(opts, key));
     const stored = now.raw.bots.find((b) => b?.id === bot.id);
     if (stored) {
-      await saveProject(now, applyBotEdit(now.raw, { ...stored, agent: entry.agent, ...(entry.model ? { model: entry.model } : { model: undefined }), effort: entry.effort, tier: entry.tier }), { list: false });
+      await saveProject(now, applyBotEdit(now.raw, savedRestartEntry(opts, stored, entry)), { list: false });
       saved = true;
     } else {
       // A worktree branched before the bot was added: its file has no entry to change.
