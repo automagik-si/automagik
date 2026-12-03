@@ -2141,8 +2141,7 @@ test("rm --machine refuses a live binding in the target ledger until detach", (t
   seedCallerLedger({ app }, [row]);
   const refused = s.cli(["rm", HEDGE, ...s.on]);
   assert.equal(refused.code, 1, refused.err);
-  assert.match(refused.err, /still attached to vm\/t8; detach it first/);
-  assert.ok(refused.err.includes(`On vm, run: HERDR_APP_HOME='${app}' am detach ${HEDGE} --project `), refused.err);
+  assert.match(refused.err, /still attached to vm\/t8.*--stop.*--detach/);
   assert.equal(readFileSync(path, "utf8"), before);
   seedCallerLedger({ app }, [row, closingRow(row, "detach", "detach")]);
   const removed = s.cli(["rm", HEDGE, ...s.on, "--json"]);
@@ -2179,7 +2178,9 @@ test("whois and rm --machine fail closed on an unreadable ledger or unverifiable
     }
     assert.equal(readFileSync(path, "utf8"), before);
   };
-  refuse(/Can't read the attach ledger on vm: .* is missing/);
+  for (const command of commands.slice(0, -1)) {
+    assert.match(s.cli([...command, ...s.on]).err, /Can't read the attach ledger on vm: .* is missing/);
+  }
   seedCallerLedger({ app: vmApp(s) }, [linkedRow(s, { bot: HEDGE, machine: null })]);
   const ledger = attachPath(vmApp(s));
   chmodSync(ledger, 0o622);
@@ -2213,7 +2214,7 @@ test("#2207 linked whois and rm check the project app home and refuse two live p
   const refused = rm();
   assert.equal(refused.code, 1, refused.err);
   assert.match(refused.err, /still attached to vm\/t8/);
-  assert.ok(refused.err.includes(`HERDR_APP_HOME=${app} am detach ${HEDGE} --project `), refused.err);
+  assert.match(refused.err, /--stop.*--detach/);
 
   seedCallerLedger({ app: defaults }, [row]);
   const samePane = s.cli(["whois", "--all", ...s.on, "--json"]);
@@ -2221,7 +2222,7 @@ test("#2207 linked whois and rm check the project app home and refuse two live p
   assert.deepEqual(samePane.json().bindings.map((b) => b.terminal), ["t8"]);
   const defaultRefused = rm();
   assert.equal(defaultRefused.code, 1, defaultRefused.err);
-  assert.ok(defaultRefused.err.includes(`HERDR_APP_HOME=${defaults} am detach ${HEDGE} --project `), defaultRefused.err);
+  assert.match(defaultRefused.err, /--stop.*--detach/);
   seedCallerLedger({ app: defaults }, [{ ...row, terminal: "t9", created_ms: 9 }]);
   for (const args of [["--bot", HEDGE], ["t9"], ["--all"]]) {
     const twin = s.cli(["whois", ...args, ...s.on]);
@@ -4080,4 +4081,44 @@ test("PR 3 models reads the linked project's Antigravity cache and its machine's
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.json(), { def: "target-default", models: ["target-only"], accepted: ["target-only"] });
   noLaunchOrKill(s);
+});
+
+test("PR 4 linked rm removes a stopped bot with no target attach ledger", (t) => {
+  const s = scene(t);
+  const r = s.cli(["rm", HEDGE, ...s.on, "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().removed, HEDGE);
+  assert.equal(existsSync(attachPath(vmApp(s))), false);
+});
+
+for (const mode of ["stop", "detach"]) {
+  test(`PR 4 linked rm --${mode} closes both ledgers and removes only the target bot`, (t) => {
+    const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE }, status: { state: "idle", app: "hermes" } })] });
+    const row = linkedRow(s, { bot: HEDGE });
+    exe(join(s.root, "vm-bin", "node"), `#!/bin/sh
+exec "${process.execPath}" "$@"
+`);
+    seedCallerLedger(s, [row]);
+    seedCallerLedger({ app: vmApp(s) }, [{ ...row, machine: null }]);
+    const r = s.cli(["rm", HEDGE, ...s.on, `--${mode}`, "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json().removed, HEDGE);
+    assert.equal(s.rows().at(-1).event, "detach");
+    const targetRows = readAttach(readFileSync(attachPath(vmApp(s)), "utf8")).rows;
+    assert.equal(targetRows.at(-1).event, "detach");
+    assert.deepEqual(s.calls().filter((c) => c[0] === "kill").map((c) => c[1]), mode === "stop" ? ["vm/t8"] : []);
+    if (mode === "detach") assert.deepEqual(s.hcState().terminals[0].labels, {});
+  });
+}
+
+test("PR 4 linked rm --stop never ends a pane rebound to another generation", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ created_ms: 99, labels: { bot: HEDGE } })] });
+  const row = linkedRow(s, { bot: HEDGE });
+  seedCallerLedger(s, [row]);
+  seedCallerLedger({ app: vmApp(s) }, [{ ...row, machine: null }]);
+  const r = s.cli(["rm", HEDGE, ...s.on, "--stop", "--force", "--expect-pane", `${CORE}/t8/${row.created_ms}`, "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "pane-changed");
+  assert.equal(s.calls().some((c) => c[0] === "kill"), false);
+  assert.equal(s.rows().at(-1).event, "attach");
 });

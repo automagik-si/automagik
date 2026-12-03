@@ -639,6 +639,7 @@ for (const [mode, extra] of MODES) {
     assert.equal(area.h, pop.contentOf("bot-form-body"), "the area is as tall as its items: nothing scrolls");
     assert.ok(pop.height < MAX[mode], `the popup is as tall as its content, under ${MAX[mode]} (got ${pop.height})`);
     for (const id of ids) assert.equal(pop.box(id).visible, 30, `${id} shows its 30 px`);
+    if (mode === "menu") assert.equal(pop.box("delete-divider").visible, 1, "the Delete divider shows");
   });
 }
 
@@ -2140,4 +2141,89 @@ test("2287 Switch identifies an unreachable linked machine", async () => {
   draw();
   await click("menu-restart-on");
   assert.match(textOf(draw()), /could not be reached/i);
+});
+
+for (const mode of ["menu", "edit"]) for (const scenario of ["running", "stopped", "planned", "leading", "main", "offline"]) {
+  test(`PR 4 ${mode} Delete confirms ${scenario} bots inline`, async () => {
+    const bot = scenario === "main" ? MAIN : scenario === "planned" ? { ...OMP, planned: { wave: 2 } } : OMP;
+    const running = scenario === "running";
+    const machine = scenario === "offline" ? "vm" : null;
+    seed([MAIN, bot.id === MAIN.id ? OMP : bot, ...(scenario === "leading" ? [{ ...KIMI, lead: OMP.id }] : [])]);
+    if (running) {
+      state.hcAnswer = ([verb]) => ({ code: 0, stdout: JSON.stringify(verb === "ls"
+        ? { terminals: [{ address: "t5", labels: { bot: bot.id }, cwd: project, state: "live" }] }
+        : { address: "t5", labels: { bot: bot.id }, cwd: project, state: "live", foreground: { argv: ["omp"] } }), stderr: "" });
+    }
+    if (machine) state.offline.add(machine);
+    const args = fakeCli(running && mode === "edit" ? { terminal: "t5" } : { removed: bot.id });
+    const { draw, click } = await open({ form: mode, bot: bot.id, name: bot.name, machine, stale: Boolean(machine),
+      planned: Boolean(bot.planned), live: running ? "t5" : null, helpers: running ? [{ terminal: "t7" }] : [] });
+    draw();
+    const trigger = mode === "menu" ? "menu-delete" : "bot-delete";
+    if (machine) {
+      assert.equal(nodes.has(trigger), false);
+      state.offline.delete(machine);
+      const online = await open({ form: mode, bot: bot.id, name: bot.name, machine });
+      online.draw();
+      assert.ok(nodes.has(trigger), "the same linked bot can be deleted when online");
+      return;
+    }
+    assert.equal(textOf(nodes.get(trigger)), mode === "menu" ? "Delete…" : "Delete bot…");
+    if (mode === "menu") assert.ok(nodes.has("delete-divider"));
+    await click(trigger);
+    const confirmation = textOf(draw());
+    assert.ok(confirmation.includes(`Delete ${bot.name}?`), confirmation);
+    assert.match(confirmation, /Conversations and worktrees are kept/);
+    assert.doesNotMatch(confirmation, /--(?:stop|detach|reassign)/);
+    assert.ok(nodes.has("delete-cancel"));
+    if (scenario === "main") {
+      assert.match(confirmation, /Promote another bot to main first/);
+      assert.equal(nodes.has("delete-confirm"), false);
+      assert.equal(nodes.has("delete-reassign"), false);
+      return;
+    }
+    let action = "delete-confirm", flags = "";
+    if (running) {
+      assert.match(confirmation, /1 helper pane.*will also stop/);
+      assert.equal(textOf(nodes.get("delete-stop")), "Stop running pane and delete");
+      assert.equal(textOf(nodes.get("delete-detach")), "Keep pane running, delete bot");
+      action = "delete-detach";
+      flags = " --detach";
+    }
+    if (scenario === "leading") {
+      assert.match(confirmation, /leads kimi-bot.*Reassign them to orch/);
+      assert.equal(textOf(nodes.get("delete-reassign")), "Reassign & delete");
+      action = "delete-reassign";
+      flags = " --reassign-to-main";
+    }
+    await click("delete-cancel");
+    draw();
+    assert.ok(nodes.has(trigger));
+    await click(trigger);
+    draw();
+    if (running && mode === "edit") fakeCli({ removed: bot.id });
+    await click(action);
+    assert.deepEqual(args().filter((line) => line.startsWith("rm ")),
+      [`rm ${bot.id} --project ${project}${flags} --json`]);
+    assert.equal(state.notes.at(-1)?.body, `Deleted ${bot.name}.`);
+    assert.deepEqual(state.closed, ["o9"]);
+  });
+}
+
+test("PR 4 linked Delete keeps the confirmation open when helpers appear and confirms them explicitly", async () => {
+  seed([MAIN, OMP]);
+  const args = fakeCli({ refused: "helpers", helpers: 2 }, 1);
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t5" });
+  draw();
+  await click("menu-delete");
+  draw();
+  await click("delete-stop");
+  assert.match(textOf(draw()), /2 helper panes.*will also stop/);
+  assert.equal(textOf(nodes.get("delete-stop")), "Stop running pane and delete");
+  fakeCli({ removed: OMP.id });
+  await click("delete-stop");
+  assert.deepEqual(args(), [
+    `rm ${OMP.id} --project ${project} --machine vm --stop --json`,
+    `rm ${OMP.id} --project ${project} --machine vm --stop --confirm-helpers --expect-helpers 2 --json`,
+  ]);
 });

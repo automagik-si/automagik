@@ -952,10 +952,13 @@ export default class Spaces extends View {
     const attachedCreated = auth?.created_ms ?? (authHeld ? (this.byAddress.get(authHeld)?.created_ms ?? null) : null);
     const focus = live?.terminal ?? held ?? null;
     const focusCreated = live?.created_ms ?? heldCreated ?? null;
+    const deleteBinding = this.ledger?.find((row) => row.state === "live" && row.bot === b.id
+      && row.project === project.key && row.address === attached && row.created_ms === attachedCreated);
+    const deletePin = deleteBinding ? `${deleteBinding.core}/${deleteBinding.terminal}/${deleteBinding.created_ms}` : null;
     const onMenu = () => openBotForm({ form: "menu", bot: b.id, name: b.name, planned: planned, project: project.key,
       machine: project.machine, stale: Boolean(tree.stale), hermes: b.hermes ?? null, agent: b.agent ?? null, model: b.model ?? null,
       agyMode: b.agyMode ?? null,
-      terminal: focused()?.terminal ?? null, live: attached, liveCreated: attachedCreated,
+      terminal: focused()?.terminal ?? null, live: attached, liveCreated: attachedCreated, deletePin,
       focus, focusCreated, worker: rowWorker(r),
       helpers: (n.helpers ?? []).map((h) => ({ terminal: h.terminal, name: h.name ?? null })) }, "popup");
     const size = main ? 30 : 26;

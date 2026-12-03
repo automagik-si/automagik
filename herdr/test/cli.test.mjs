@@ -2234,9 +2234,8 @@ test("ls over more bots than the eight-process cap completes, each live pane fou
 test("detach takes a removed bot's label off by its bare id; an unknown name is still refused", (t) => {
   const s = scene(t, { terminals: [term("t1", { bot: ID.dev }), term("t2", { bot: ID.dev, argv: ["zsh"], app: "zsh" })] });
   s.seed(team());
-  const rm = s.cli(["rm", "Dev"]);
-  assert.equal(rm.code, 0, rm.err);
-  assert.match(rm.err, new RegExp(`t1 is still attached to it; detach it with: am detach ${ID.dev}`));
+  assert.equal(s.cli(["whois", "--bot", ID.dev]).code, 0);
+  s.seed(team({ bots: team().bots.filter((b) => b.id !== ID.dev) }));
   const r = s.cli(["detach", ID.dev, "--json"]);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.json(), { id: ID.dev, defined: false, detached: ["t1"], labelsCleared: ["t1", "t2"] });
@@ -10465,4 +10464,101 @@ test("PR 3 local edit can save and start a stopped bot", (t) => {
   assert.equal(r.json().terminal, "t100");
   assert.equal(s.bots().bots[0].agent, "codex");
   assert.equal(s.calls().filter(([cmd]) => cmd === "run").length, 1);
+});
+
+// PR 4: removal keeps the roster and attachment intact until the chosen action is safe.
+function removalScene(t, { status = "idle", helpers = [], chosen = false, owner = ID.dev } = {}) {
+  const s = scene(t);
+  s.seed(team());
+  const pane = term("t5", { bot: owner, cwd: s.project, status,
+    argv: chosen ? chosenPaneArgv("claude") : ["claude"] });
+  pane.argv = pane.foreground.argv;
+  writeFileSync(join(s.root, "hc.json"), JSON.stringify({ terminals: [pane, ...helpers], next: 100 }));
+  const ledger = attachFile(s.app);
+  mkdirSync(dirname(ledger), { recursive: true });
+  writeFileSync(ledger, JSON.stringify({ v: 1, event: "attach", bot: ID.dev, project: s.project,
+    terminal: "t5", core: "fakecore0000", created_ms: 1, at: new Date().toISOString(), by: "attach" }) + "\n", { mode: 0o600 });
+  return s;
+}
+
+for (const mode of ["stop", "detach"]) {
+  test(`PR 4 local rm --${mode} closes the binding and removes the bot`, (t) => {
+    const s = removalScene(t);
+    const plain = s.cli(["rm", "Dev"]);
+    assert.equal(plain.code, 1, plain.err);
+    assert.match(plain.err, /--stop.*--detach/);
+    const r = s.cli(["rm", "Dev", `--${mode}`, "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json().removed, ID.dev);
+    assert.equal(s.bots().bots.some((b) => b.id === ID.dev), false);
+    assert.equal(attachOf(s).at(-1).event, "detach");
+    assert.equal(s.calls().filter((c) => c[0] === "kill").length, mode === "stop" ? 1 : 0);
+    if (mode === "detach") assert.deepEqual(s.hcState().terminals[0].labels, {});
+  });
+}
+
+for (const status of ["working", "blocked"]) {
+  test(`PR 4 local rm --stop refuses a ${status} pane until forced`, (t) => {
+    const s = removalScene(t, { status });
+    const before = s.bots();
+    const r = s.cli(["rm", "Dev", "--stop", "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, status);
+    assert.deepEqual(s.bots(), before);
+    assert.equal(attachOf(s).at(-1).event, "attach");
+    assert.equal(at(s.calls(), "kill"), -1);
+    assert.equal(s.cli(["rm", "Dev", "--stop", "--force"]).code, 0);
+    assert.ok(at(s.calls(), "kill", "t5") >= 0);
+  });
+}
+
+for (const [kind, options, reason] of [
+  ["a chosen-home worker", { chosen: true }, "chosen-home"],
+  ["another bot's pane", { owner: ID.cap }, "pane-owner"],
+  ["another bot's helper pane", { helpers: [{ ...term("t7", { bot: ID.cap, parent: "t5" }), die_with_parent: true }] }, "pane-owner"],
+  ["a chosen-home descendant", { helpers: [chosenWorker("t7", { die: true })] }, "chosen-home"],
+]) {
+  test(`PR 4 local rm --stop never ends ${kind}`, (t) => {
+    const s = removalScene(t, options);
+    const r = s.cli(["rm", "Dev", "--stop", "--force", "--confirm-helpers", "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, reason);
+    assert.equal(at(s.calls(), "kill"), -1);
+    assert.ok(s.bots().bots.some((b) => b.id === ID.dev));
+    assert.equal(attachOf(s).at(-1).event, "attach");
+  });
+}
+
+test("PR 4 local rm --stop requires separate confirmation for helpers", (t) => {
+  const helper = { ...term("t7", { parent: "t5" }), die_with_parent: true };
+  const s = removalScene(t, { helpers: [helper] });
+  const r = s.cli(["rm", "Dev", "--stop", "--force", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "helpers");
+  assert.equal(r.json().helpers, 1);
+  assert.equal(at(s.calls(), "kill"), -1);
+  const changed = s.cli(["rm", "Dev", "--stop", "--confirm-helpers", "--expect-helpers", "2", "--json"]);
+  assert.equal(changed.json().refused, "helpers");
+  assert.equal(at(s.calls(), "kill"), -1);
+  const confirmed = s.cli(["rm", "Dev", "--stop", "--confirm-helpers", "--expect-helpers", "1"]);
+  assert.equal(confirmed.code, 0, confirmed.err);
+  assert.ok(!s.hcState().terminals.some((p) => p.state === "live"));
+});
+
+test("PR 4 rm reassigns direct members to main in the same edit and keeps the main guard", (t) => {
+  const s = scene(t);
+  const before = JSON.parse(JSON.stringify(team()));
+  before.bots.at(-1).lead = ID.dev;
+  s.seed(before);
+  const main = s.cli(["rm", "Genie", "--reassign-to-main", "--stop", "--json"]);
+  assert.equal(main.code, 1, main.err);
+  assert.equal(main.json().refused, "main");
+  assert.deepEqual(s.bots(), before);
+  const lead = s.cli(["rm", "Captain", "--json"]);
+  assert.equal(lead.code, 1, lead.err);
+  assert.equal(lead.json().refused, "lead");
+  assert.deepEqual(s.bots(), before);
+  const r = s.cli(["rm", "Captain", "--reassign-to-main", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(s.bots(), { ...before, bots: [before.bots[0], { ...before.bots[2], lead: ID.main }, before.bots[3]] });
 });

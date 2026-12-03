@@ -151,6 +151,8 @@ export const ALLOWLIST = [
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "renameSync(lock, aside)", 1, "the CLI's own files: .herdr/bots.json in a project, its lock and temp files beside them"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(aside)", 1, "the CLI's own files: .herdr/bots.json in a project, its lock and temp files beside them"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(lock)", 1, "the CLI's own files: .herdr/bots.json in a project, its lock and temp files beside them"],
+  ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(ledgerLock)", 1,
+    "a linked detach removes its own attach.jsonl.lock under automagik-herdr/ after checking the holder token"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(source)", 1,
     "a copied, untracked worker report in its worktree, outside Herdr's mods/ and layouts/"],
   ["herdr/mods/am-sidebar/bin/automagik-herdr.mjs", "unlinkSync(workerReportReceiptPath(lock))", 1,
