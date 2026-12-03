@@ -507,7 +507,12 @@ fn branch_prefix_filters_bot_and_task_rows() {
 #[test]
 fn branch_prefix_refuses_nonterminal_or_repeated_asterisks() {
     let fx = plain_store();
-    for branch in ["review/*-risk", "review/**", "*risk"] {
+    for (branch, message) in [
+        ("review/*-risk", "single '*'"),
+        ("review/**", "single '*'"),
+        ("*risk", "single '*'"),
+        ("*", "prefix before '*'"),
+    ] {
         let (code, answer) = fx.query(&args(&[branch]));
         assert_eq!(code, query::exit::USAGE, "{branch}: {answer}");
         assert_eq!(answer["error"]["code"], "usage");
@@ -515,9 +520,75 @@ fn branch_prefix_refuses_nonterminal_or_repeated_asterisks() {
             answer["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("single '*'")
+                .contains(message)
         );
     }
+}
+
+#[test]
+fn branch_prefix_refuses_an_empty_prefix_from_a_script() {
+    let fx = plain_store();
+    let prefix = "";
+    let selector = format!("{prefix}*");
+    let mut a = vec!["query"];
+    let qa = args(&[&selector]);
+    a.extend(owned(&qa));
+    a.extend(["--by", "bot"]);
+    let out = bin(&fx, &a);
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{answer}");
+    assert_eq!(answer["status"], "usage");
+    assert_eq!(answer["error"]["code"], "usage");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("prefix before '*'")
+    );
+    assert!(answer["query"].is_null());
+    check_refusal_nulls("empty prefix", &answer);
+}
+
+#[test]
+fn branch_prefix_excludes_malformed_stored_names() {
+    let fx = branch_prefix_store();
+    let c = Connection::open(fx.db()).unwrap();
+    let hour = t("2026-11-08T10:00:00Z");
+    for (i, suffix) in [" space", "\t", "\\", "\u{0001}", "\u{007f}", "\u{feff}"]
+        .into_iter()
+        .enumerate()
+    {
+        let branch = format!("review/2287-bad{suffix}");
+        c.execute(
+            "INSERT INTO usage (id, hour_ms, harness, model, machine, repo, branch, input_uncached,
+                                precision, updated_ms)
+             VALUES (?1, ?2, 'claude-code', ?3, ?4, ?5, ?6, 10, 'exact', ?2)",
+            params![
+                format!("bad-branch-{i}"),
+                hour,
+                CLAUDE_MODEL,
+                MACHINE,
+                REPO,
+                branch
+            ],
+        )
+        .unwrap();
+    }
+    drop(c);
+
+    let (code, answer) = fx.query(&args(&["review/2287-*", "review/2287-bad*"]));
+    assert_eq!(code, 0, "{answer}");
+    assert_eq!(
+        answer["query"]["branches"],
+        json!([
+            "review/2287-code",
+            "review/2287-old",
+            "review/2287-risk",
+            "review/2287-bad*"
+        ])
+    );
+    assert_eq!(rows_of(&answer).len(), 4);
+    assert!(schema().valid(&answer));
 }
 
 #[test]

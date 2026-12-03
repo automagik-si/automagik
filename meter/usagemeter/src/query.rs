@@ -1020,12 +1020,14 @@ fn parse(args: &[String]) -> Result<Request, Box<Refusal>> {
     }
     if let Some(i) = branches
         .iter()
-        .position(|b| b.strip_suffix('*').unwrap_or(b).contains('*'))
+        .position(|b| b == "*" || b.strip_suffix('*').unwrap_or(b).contains('*'))
     {
-        return Err(Box::new(Refusal::usage(format!(
-            "branch {} may use a single '*' only as its last character",
-            i + 1
-        ))));
+        let rule = if branches[i] == "*" {
+            "requires a prefix before '*'"
+        } else {
+            "may use a single '*' only as its last character"
+        };
+        return Err(Box::new(Refusal::usage(format!("branch {} {rule}", i + 1))));
     }
     if window.is_some() && (since.is_some() || until.is_some()) {
         return Err(Box::new(Refusal::usage(
