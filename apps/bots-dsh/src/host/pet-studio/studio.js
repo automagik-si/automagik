@@ -10,7 +10,7 @@ import {
   encodePng, fromBase64, readReference, referenceBoard, referenceThumbnail, refuse,
 } from './references.js'
 import { createStudioSources, DRAW_CHECK_PROVIDERS } from './sources.js'
-import { ACP_READERS, cleanBrief, createStudioReader, orderReaders } from './reader.js'
+import { ACP_READERS, cleanBrief, connected, createStudioReader, orderReaders } from './reader.js'
 
 const DRAFT_ID = /^d-[a-z0-9]{16}$/
 const DRAFT_AGE = 7 * 24 * 60 * 60 * 1000
@@ -23,6 +23,8 @@ const STOPPED_JOB = 'The drawing job stopped. Start it again.'
 const ASSEMBLY_FAILED = 'The pet images could not be assembled. Try again.'
 const SOURCES_UNAVAILABLE = 'The drawing sources could not be read. Try again.'
 const READ_CHECK_MS = 60_000
+const CATALOG_CHECK_MS = 20_000
+const QUICK_PART_MS = 750
 const JOB_PHASES = new Set(['queued', 'drawing', 'cutting-out', 'animating', 'checking'])
 export const DRAFT_LIMITS = Object.freeze({ drafts: 5, bytes: 64 * 1024 * 1024, references: REF_LIMIT, referenceBytes: REFERENCE_BYTES })
 
@@ -131,6 +133,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   const live = new Map()
   const reading = new Map()
   let disposed = false
+  let catalogWarm
   let operations = Promise.resolve()
   let queue = Promise.resolve()
 
@@ -255,11 +258,40 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     })
   }
 
+  function jobState(record) {
+    const current = live.get(record.id)
+    const job = current ?? record
+    const phase = !current && JOB_PHASES.has(job.phase) ? 'failed' : job.phase
+    const error = !current && phase !== job.phase ? STOPPED_JOB : job.error
+    return { job, phase, error }
+  }
+
+  async function draftView({ dir, draft, draftId }) {
+    let brief = draft.brief
+    if (brief === undefined && draft.prompt?.startsWith('{')) {
+      try { brief = cleanBrief(JSON.parse(draft.prompt)) } catch { /* Older drafts can contain an ordinary prompt. */ }
+    }
+    const concepts = await Promise.all(draft.concepts.map(async ({ id, mediaType }) => ({
+      id, image: dataUrl(mediaType, await readFile(conceptFile(dir, id))),
+    })))
+    const record = draft.jobs.at(-1)
+    const state = record && jobState(record)
+    const activeRead = reading.get(draftId)
+    return {
+      draftId, limits: DRAFT_LIMITS, ...await refsView(dir, draft.refs), concepts,
+      prompt: draft.prompt, style: draft.style, brief, chosen: draft.chosen, sheet: !!draft.sheet,
+      pet: draft.replacing && { id: draft.replacing.id, name: draft.replacing.name },
+      readChoice: draft.readChoice, reading: !!activeRead, readError: draft.readError,
+      job: state && {
+        jobId: record.id, step: record.step, source: record.source, model: record.model, effort: record.effort,
+        started: state.job.started, phase: state.phase, error: state.error,
+      },
+    }
+  }
+
   function start(payload, caller) {
     if (payload?.resume === true) {
-      return resumeDraft(caller, (draft, read) => draft.brief || read, ({ draftId, draft }) => ({
-        draftId, limits: DRAFT_LIMITS, brief: draft.brief, readChoice: draft.readChoice,
-      }))
+      return resumeDraft(caller, (draft, read) => draft.refs.length || draft.concepts.length || draft.jobs.length || read, draftView)
     }
     return openStudio(caller)
   }
@@ -289,12 +321,20 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         check()
         draft.brief = answer.brief
         draft.readChoice = { ref: source, effort }
+        delete draft.readError
         await writeDraft(dir, draft)
         return answer
       })
     } catch (error) {
-      if (signal.aborted) throw refuse(signal.reason.message)
-      throw error
+      const failure = signal.aborted ? refuse(signal.reason.message) : error
+      await operation(async () => {
+        if (reading.get(draftId) !== active) return
+        const { dir, draft, check } = await openDraft(draftId, caller)
+        check()
+        draft.readError = failure.message
+        await writeDraft(dir, draft)
+      }).catch(() => {})
+      throw failure
     } finally {
       if (reading.get(draftId) === active) reading.delete(draftId)
     }
@@ -511,6 +551,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       if (step === 'concepts') {
         draft.prompt = prompt
         draft.style = style
+        draft.brief = brief
       }
       draft.jobs.push(jobRecord(job))
       await writeDraft(dir, draft)
@@ -525,10 +566,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     return operation(async () => {
       const { dir, draft, check } = await openDraft(draftId, caller)
       const record = requireJob(draft, jobId)
-      const current = live.get(jobId)
-      const job = current ?? record
-      const phase = !current && JOB_PHASES.has(job.phase) ? 'failed' : job.phase
-      const error = !current && phase !== job.phase ? STOPPED_JOB : job.error
+      const { job, phase, error } = jobState(record)
       const offset = Number.isSafeInteger(seen) ? Math.max(0, seen) : 0
       const results = await Promise.all(job.results.map(async id => {
         const concept = draft.concepts.find(value => value.id === id)
@@ -699,25 +737,54 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     })
   }
 
-  async function sourceView(payload) {
-    const { quick, check, provider } = payload ?? {}
-    const service = rt.ctx?.get?.('acpAgents')
-    if (check !== undefined || provider !== undefined) {
-      if (quick === true || !(check === 'draw' && DRAW_CHECK_PROVIDERS.has(provider)
-          || check === 'read' && ACP_READERS.has(provider))) throw refuse(SOURCES_UNAVAILABLE)
-      const models = await rt.catalog()
-      if (check === 'draw') return sources.check(provider, models, service)
-      return { readers: await reader.list(models, [], service, { provider, timeoutMs: READ_CHECK_MS }) }
+  function warmCatalog() {
+    if (catalogWarm === undefined) {
+      catalogWarm = Promise.resolve().then(() => rt.catalog()).finally(() => { catalogWarm = undefined })
+      catalogWarm.catch(() => {})
     }
-    const models = await (quick === true ? rt.catalog() : rt.catalog({ fresh: true }))
-    const initial = sources.quick(models, service)
+    return catalogWarm
+  }
+
+  async function quickView(models, service, { fast = true } = {}) {
+    const partMs = fast ? QUICK_PART_MS : 2_000
+    const initial = sources.quick(models, service, partMs)
     const initialRows = initial.then(view => view.sources)
     const [rows, readers] = await Promise.all([
       initialRows,
-      reader.list(models, initialRows, service, { quick: true }),
+      reader.list(models, initialRows, service, { quick: true, partMs, keepPending: fast }),
     ])
-    if (quick === true) return { sources: rows, readers }
+    return { initial, rows, readers }
+  }
 
+  async function sourceView(payload) {
+    const { quick, check, provider } = payload ?? {}
+    const service = rt.ctx?.get?.('acpAgents')
+    const held = rt.cachedCatalog?.() ?? []
+    if (check !== undefined || provider !== undefined) {
+      if (quick === true) throw refuse(SOURCES_UNAVAILABLE)
+      if (check === 'catalog' && provider === undefined) {
+        const models = await within(CATALOG_CHECK_MS, warmCatalog)
+        const { rows, readers } = await quickView(models, service)
+        return { sources: rows, readers }
+      }
+      const drawCheck = check === 'draw' && DRAW_CHECK_PROVIDERS.has(provider)
+      const readCheck = check === 'read' && typeof provider === 'string'
+      if (!drawCheck && !readCheck) throw refuse(SOURCES_UNAVAILABLE)
+      const models = held.length ? held : await within(CATALOG_CHECK_MS, warmCatalog)
+      if (drawCheck) return sources.check(provider, models, service)
+      if (!ACP_READERS.has(provider) && !models.some(model => model.provider === provider && connected(model))) {
+        throw refuse(SOURCES_UNAVAILABLE)
+      }
+      return { readers: await reader.list(models, [], service, { provider, timeoutMs: READ_CHECK_MS, keepPending: true }) }
+    }
+    if (quick === true) {
+      void warmCatalog()
+      const { rows, readers } = await quickView(held, service)
+      return { sources: rows, readers, ...(!held.length && { listing: true }) }
+    }
+
+    const models = await rt.catalog({ fresh: true })
+    const { initial, rows, readers } = await quickView(models, service, { fast: false })
     const providers = [...new Set(readers.filter(row => row.pending).map(row => row.provider))]
     const [drawers, ...checks] = await Promise.allSettled([
       sources.list(models, service, initial),

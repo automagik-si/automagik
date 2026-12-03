@@ -62,19 +62,19 @@ export function createStudioSources({ rt, platform = process.platform, within })
   }
 
   const agyAccess = service => Promise.resolve().then(() => service?.agyImageAccess?.()).catch(() => undefined)
-  const agentStatus = service => within(2_000, () => service?.status?.()).catch(() => undefined)
+  const agentStatus = (service, ms = 2_000) => within(ms, () => service?.status?.()).catch(() => undefined)
 
-  async function quick(models, service) {
+  async function quick(models, service, partMs = 2_000) {
     const [openai, status, google] = await Promise.all([
-      within(2_000, async () => {
+      within(partMs, async () => {
         const access = await rt.images.studioSources({ kind: 'openai' })
         return {
           source: access.openai ? row(OPENAI, 'OpenAI key · ' + OPENAI_IMAGE_MODEL, CAN_DRAW, true) : undefined,
           note: access.environmentKey ? ENV_KEY_NOTE : undefined,
         }
       }).catch(() => ({ source: unchecked(OPENAI, 'OpenAI key · ' + OPENAI_IMAGE_MODEL) })),
-      agentStatus(service),
-      within(2_000, async () => await rt.images.studioGoogle?.()
+      agentStatus(service, partMs),
+      within(partMs, async () => await rt.images.studioGoogle?.()
         ? row(GOOGLE, 'Google key · ' + GEMINI_IMAGE_MODEL, CAN_DRAW, true) : undefined)
         .catch(() => unchecked(GOOGLE, 'Google key · ' + GEMINI_IMAGE_MODEL)),
     ])

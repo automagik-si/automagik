@@ -61,7 +61,7 @@ export function createStudioReader(rt, within) {
     } catch { return undefined }
   }
 
-  async function list(models, sources, service, { quick, provider: selectedProvider, timeoutMs } = {}) {
+  async function list(models, sources, service, { quick, provider: selectedProvider, timeoutMs, partMs = 2_000, keepPending } = {}) {
     const byProvider = new Map()
     const rows = await Promise.all(models.map(async model => {
       const { provider, id, ref, name, providerName } = model
@@ -88,7 +88,11 @@ export function createStudioReader(rt, within) {
         return { ...fields, reads: false, state }
       }
       if (provider.startsWith('acp-') || !connected(model)) return undefined
-      const reads = await within(2_000, () => rt.readsImagesStrict?.(provider, id)).catch(() => false)
+      const reads = await within(partMs, () => rt.readsImagesStrict?.(provider, id)).catch(() => null)
+      if (reads === null && keepPending) {
+        return quick ? { ...fields, reads: false, state: 'Checking…', pending: true }
+          : { ...fields, reads: false, state: UNCHECKED, retry: true }
+      }
       if (!reads) return undefined
       return { ...fields, reads: true, state: READS_IMAGES }
     }))
