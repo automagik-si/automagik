@@ -33,3 +33,13 @@ CREATE TABLE strictOAuthReplay (
   at INTEGER NOT NULL
 );
 CREATE INDEX strictOAuthReplay_at ON strictOAuthReplay (at);
+
+-- Staff recovery revokes every still-active strict grant for the recovered subject
+-- in the same transaction as 0005's admission_on_recovery trigger.
+CREATE TRIGGER strict_grant_on_recovery AFTER INSERT ON admission_ticket
+WHEN NEW.purpose = 'recover'
+BEGIN
+  UPDATE strictOAuthGrant
+  SET revokedAt = unixepoch()
+  WHERE userId = NEW.userId AND revokedAt IS NULL;
+END;

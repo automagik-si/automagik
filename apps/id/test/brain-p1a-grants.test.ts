@@ -711,3 +711,58 @@ test('UserInfo refuses a receipt-less grant_id-less JWT via stored-row azp fallb
   expect(await jsonOK(await userInfo(azpOnlyJwt, false))).toMatchObject({ sub: user!.id });
   expect(await jsonOK(await userInfo(azpOnlyJwt, true))).toMatchObject({ sub: user!.id });
 });
+
+test.each([
+  ['access-only', 'openid brain:interactive', false],
+  ['offline_access', 'openid brain:interactive offline_access', true],
+] as const)('staff recovery revokes %s strict grants while preserving earlier revocations and other accounts', async (_label, scope, offline) => {
+  await id.signup();
+  const owner = await jsonOK<{ user: { id: string } }>(await id.request('/api/auth/get-session'));
+  const active = await grant({ scope, resource });
+  expect(Boolean(active.refresh_token)).toBe(offline);
+  expect(await jsonOK(await readGrant(active))).toMatchObject({ grant_id: active.grant_id, active: true, revision: 0 });
+  expect(await jsonOK(await readGrant(active, GRANT_INVALIDATIONS, active.grant_id, { after: '0' })))
+    .toEqual({ invalidations: [] });
+  expect((await userInfo(active.access_token, false)).status).toBe(200);
+  expect((await userInfo(active.access_token, true)).status).toBe(200);
+
+  const prior = await grant({ scope, resource });
+  expect((await revoke(prior.access_token)).status).toBe(200);
+  const db = await id.db();
+  const earlierRevokedAt = Math.floor(Date.now() / 1000) - 120;
+  await db.prepare('UPDATE strictOAuthGrant SET revokedAt = ? WHERE id = ?').bind(earlierRevokedAt, prior.grant_id).run();
+
+  await id.signup();
+  const other = await jsonOK<{ user: { id: string } }>(await id.request('/api/auth/get-session'));
+  expect(other.user.id).not.toBe(owner.user.id);
+  const otherGrant = await grant({ scope, resource });
+  expect(await jsonOK(await readGrant(otherGrant))).toMatchObject({ grant_id: otherGrant.grant_id, active: true, revision: 0 });
+
+  await id.recover(owner.user.id);
+  expect(await db.prepare("SELECT count(*) AS n FROM admission_ticket WHERE userId = ? AND purpose = 'recover' AND state = 'used'")
+    .bind(owner.user.id).first()).toEqual({ n: 1 });
+  expect(await db.prepare('SELECT count(*) AS n FROM session WHERE userId = ?').bind(owner.user.id).first()).toEqual({ n: 0 });
+
+  expect(await jsonOK(await readGrant(active))).toMatchObject({ grant_id: active.grant_id, active: false, revision: 1 });
+  expect(await jsonOK(await readGrant(active, GRANT_INVALIDATIONS, active.grant_id, { after: '0' }))).toEqual({
+    invalidations: [{ grant_id: active.grant_id, revision: 1, revoked_at: expect.any(Number) }],
+  });
+  expect(await jsonOK(await readGrant(active, GRANT_INVALIDATIONS, active.grant_id, { after: '1' })))
+    .toEqual({ invalidations: [] });
+  await error(await userInfo(active.access_token, false), 401, 'invalid_token');
+  await error(await userInfo(active.access_token, true), 401, 'invalid_token');
+  if (offline) await error(await refresh(active.refresh_token), 400, 'invalid_grant');
+
+  expect(await db.prepare('SELECT revokedAt FROM strictOAuthGrant WHERE id = ?').bind(prior.grant_id).first())
+    .toEqual({ revokedAt: earlierRevokedAt });
+  expect(await jsonOK(await readGrant(prior, GRANT_INVALIDATIONS, prior.grant_id, { after: '0' }))).toEqual({
+    invalidations: [{ grant_id: prior.grant_id, revision: 1, revoked_at: earlierRevokedAt }],
+  });
+
+  expect(await jsonOK(await readGrant(otherGrant))).toMatchObject({ grant_id: otherGrant.grant_id, active: true, revision: 0 });
+  expect(await jsonOK(await readGrant(otherGrant, GRANT_INVALIDATIONS, otherGrant.grant_id, { after: '0' })))
+    .toEqual({ invalidations: [] });
+  expect((await userInfo(otherGrant.access_token, false)).status).toBe(200);
+  expect((await userInfo(otherGrant.access_token, true)).status).toBe(200);
+  if (offline) expect((await refresh(otherGrant.refresh_token)).status).toBe(200);
+});

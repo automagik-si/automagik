@@ -153,6 +153,21 @@ export function p1aWorker({ provisionCli = false } = {}) {
     return authenticator;
   }
 
+  async function recover(userId: string) {
+    const headers = { [ADMISSION_HEADER]: await ticket.mint({ use: 'recover', sub: userId }) };
+    const started = await request('/api/auth/passkey/recover/generate-register-options', { session: false, headers });
+    const jar = started.headers.getSetCookie().map(entry => entry.split(';')[0]).join('; ');
+    const options = await jsonOK<Parameters<SoftwareAuthenticator['register']>[0]>(started);
+    const replacement = new SoftwareAuthenticator();
+    const finished = await request('/api/auth/passkey/recover/verify-registration', {
+      session: false,
+      headers: { ...headers, cookie: jar },
+      json: { response: replacement.register(options, origin) },
+    });
+    expect(await jsonOK(finished)).toEqual({ status: true });
+    return replacement;
+  }
+
   async function authorize(params: Record<string, string> = {}) {
     return request('/api/auth/oauth2/authorize?' + new URLSearchParams({
       ...cli, response_type: 'code', scope: 'brain:interactive offline_access', state: 'test-state',
@@ -183,8 +198,8 @@ export function p1aWorker({ provisionCli = false } = {}) {
     await (await db()).prepare('UPDATE oauthClient SET disabled = 0 WHERE clientId = ?').bind(cli.client_id).run();
   }
   const jwks = async () => createLocalJWKSet(await jsonOK(await request('/api/auth/jwks')));
-  return { request, redirect, signup, authorize, code, exchange, jwks, isolate, raceIsolate,
-    db, enableCli, inboundSecret: () => secret, mintTicket: () => ticket.mint() };
+  return { request, redirect, signup, recover, authorize, code, exchange, jwks, isolate, raceIsolate,
+    db, enableCli, inboundSecret: () => secret, mintTicket: (claims?: Record<string, unknown>) => ticket.mint(claims) };
 }
 
 export async function jsonOK<T = unknown>(response: WorkerResponse): Promise<T> {
