@@ -48,9 +48,11 @@ async function setup(t, { unavailable = [] } = {}) {
   }
   const get = f.ctx.get
   f.ctx.get = name => name === 'acpAgents' ? service : name === 'attachments' ? attachments : name === 'credentials' ? undefined : get.call(f.ctx, name)
-  f.rt.catalog = async () => [...unavailable, model(codex), model(claude), model(google), model('acp-omp/default'),
+  const catalog = [...unavailable, model(codex), model(claude), model(google), model('acp-omp/default'),
     model('acp-antigravity/default'),
     model('llm-pi-ai/google/text-only', ['text']), { ...model('openai/no-key'), needsKey: true }]
+  f.rt.catalog = async () => catalog
+  f.rt.cachedCatalog = () => catalog
   f.rt.readsImagesStrict = async (provider, id) => provider === 'llm-pi-ai/google' && id === 'gemini-test'
   f.rt.assembleLlm = async request => {
     calls.push(['dsh', request])

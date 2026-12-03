@@ -76,14 +76,15 @@ async function fakeHost(t, options = {}) {
     fetch: get || deniedNetwork, warn,
   })
   const pets = createPets({ home, codexHome, builtinDir, fetch: deniedNetwork, warn })
-  const rt = {
-    home, images, ctx: { get: name => name === 'acpAgents' ? service : undefined }, machineReservations: reservation,
-    catalog: async () => [
+  const catalog = [
       { provider: 'llm-pi-ai/google', providerName: 'Google', via: 'key' },
       { provider: 'llm-pi-ai/google', providerName: 'Google', via: 'key' },
       { provider: 'llm-pi-ai/deepseek', providerName: 'DeepSeek', needsKey: true },
       { provider: 'llm-pi-ai/openai-codex', providerName: 'ChatGPT', via: 'sign-in' },
-    ],
+  ]
+  const rt = {
+    home, images, ctx: { get: name => name === 'acpAgents' ? service : undefined }, machineReservations: reservation,
+    catalog: async () => catalog, cachedCatalog: () => catalog,
     teamGeneration: () => state.generation,
     sameTeam: generation => generation === state.generation,
     readOnly: () => undefined,
@@ -124,9 +125,10 @@ const ownerCatalog = () => ownerSources.models.map(model => ({
   providerName: ownerSources.drawers.find(row => row.id === model.provider).name,
 }))
 
-async function ownerHost(t) {
-  const host = await fakeHost(t)
+async function ownerHost(t, options) {
+  const host = await fakeHost(t, options)
   host.rt.catalog = async () => ownerCatalog()
+  host.rt.cachedCatalog = ownerCatalog
   host.rt.readsImagesStrict = async (provider, id) => provider === 'deepseek-official' && id === 'deepseek-flash'
   Object.assign(host.service, {
     status: async () => ({ agents: ownerSources.drawers.filter(row => row.id.startsWith('acp-'))
@@ -917,4 +919,138 @@ test('plugin dispose reaches the studio', async t => {
   const signal = await entered.promise
   await f.ctx.dispose()
   assert.equal(signal.aborted, true)
+})
+
+test('quick never waits on the catalog', { timeout: 1000 }, async t => {
+  const host = await ownerHost(t)
+  const catalog = t.mock.method(host.rt, 'catalog', () => new Promise(() => {}))
+  const started = performance.now()
+  const view = await host.studio.sources({ quick: true }, local)
+  assert.ok(performance.now() - started < 500)
+  assert.deepEqual(view.sources.map(row => row.id), ownerSources.drawers.map(row => row.id))
+  assert.ok(view.readers.length > 0)
+  assert.equal(catalog.mock.callCount(), 1)
+  await host.studio.sources({ quick: true }, local)
+  assert.equal(catalog.mock.callCount(), 1)
+})
+
+test('quick with no snapshot answers before the bounded catalog check', { timeout: 1000 }, async t => {
+  const bounds = []
+  const host = await ownerHost(t, { timeoutSignal: ms => {
+    const control = new AbortController()
+    bounds.push({ ms, control })
+    return control.signal
+  } })
+  const listing = deferred()
+  host.rt.cachedCatalog = () => []
+  const catalog = t.mock.method(host.rt, 'catalog', () => listing.promise)
+  const started = performance.now()
+  const quick = await host.studio.sources({ quick: true }, local)
+  assert.ok(performance.now() - started < 500)
+  assert.equal(quick.listing, true)
+  assert.deepEqual(quick.readers, [])
+  assert.equal(quick.sources[0].state, 'Checking…')
+  const checked = host.studio.sources({ check: 'catalog' }, local)
+  listing.resolve(ownerCatalog())
+  assert.equal((await checked).readers.length, ownerCatalog().length)
+  assert.equal(catalog.mock.callCount(), 1)
+
+  catalog.mock.mockImplementation(() => new Promise(() => {}))
+  const delayed = assert.rejects(host.studio.sources({ check: 'catalog' }, local),
+    { message: 'The drawing sources could not be read. Try again.' })
+  await setImmediate()
+  assert.equal(bounds.at(-1).ms, 20_000)
+  bounds.at(-1).control.abort()
+  await delayed
+})
+
+test('quick parts share one budget and a slow native reader stays pending', async t => {
+  const timers = []
+  const host = await ownerHost(t, { timeoutSignal: ms => {
+    const controller = new AbortController()
+    timers.push({ ms, controller })
+    return controller.signal
+  } })
+  const never = () => new Promise(() => {})
+  host.service.status = never
+  host.images.studioSources = never
+  host.images.studioGoogle = never
+  host.rt.readsImagesStrict = never
+  const listing = host.studio.sources({ quick: true }, local)
+  await setImmediate()
+  assert.ok(timers.length >= 4)
+  assert.ok(timers.every(timer => timer.ms === 750))
+  for (const timer of timers) timer.controller.abort()
+  const { sources, readers } = await listing
+  for (const id of ['openai', 'llm-pi-ai/google']) {
+    const row = sources.find(row => row.id === id)
+    assert.equal(row.state, 'Not checked here yet')
+    assert.equal(row.retry, true)
+  }
+  const flash = readers.find(row => row.id === 'deepseek-official/deepseek-flash')
+  assert.equal(flash.pending, true)
+  assert.equal(flash.state, 'Checking…')
+  host.rt.readsImagesStrict = async (_provider, id) => id === 'deepseek-flash'
+  const checked = await host.studio.sources({ check: 'read', provider: 'deepseek-official' }, local)
+  assert.equal(checked.readers.find(row => row.id === flash.id).state, 'Reads images')
+})
+
+test('draw and read checks reuse the held snapshot', async t => {
+  const host = await ownerHost(t)
+  const catalog = t.mock.method(host.rt, 'catalog', async () => assert.fail('a check listed models again'))
+  await host.studio.sources({ check: 'draw', provider: 'acp-codex' }, local)
+  await host.studio.sources({ check: 'read', provider: 'acp-claude' }, local)
+  assert.equal(catalog.mock.callCount(), 0)
+})
+
+test('start with resume answers the owner’s newest draft and running job, and nothing to another owner', async t => {
+  const host = await ownerHost(t)
+  const entered = deferred()
+  const held = deferred()
+  host.service.editImage = async () => { entered.resolve(); await held.promise; return { base64 } }
+  const older = await start(host)
+  await host.studio.reference({ draftId: older, mimeType: 'image/png', base64 }, local)
+  host.state.at++
+  const draftId = await start(host)
+  await host.studio.reference({ draftId, mimeType: 'image/png', base64 }, local)
+  const { jobId } = await draw(host, draftId, 'acp-codex', { count: 2 })
+  await entered.promise
+  const first = await host.studio.start({ resume: true }, local)
+  assert.equal(first.draftId, draftId)
+  assert.equal(first.refs.length, 1)
+  assert.equal(first.job.jobId, jobId)
+  assert.equal(first.job.step, 'concepts')
+  assert.equal(first.job.phase, 'drawing')
+  assert.deepEqual(first.concepts, [])
+  assert.deepEqual(await host.studio.start({ resume: true }, { ...local, id: 'other-owner' }), {})
+  held.resolve()
+  await progress(host, draftId, jobId)
+  const done = await host.studio.start({ resume: true }, local)
+  assert.equal(done.job.phase, 'done')
+  assert.equal(done.concepts.length, 2)
+  assert.ok(done.concepts.every(concept => concept.image.startsWith('data:image/png;base64,')))
+})
+
+test('resume creates nothing when there is no draft, and a hatched draft is not resumed', async t => {
+  const host = await fakeHost(t)
+  const root = join(host.home, 'pet-studio')
+  const folders = async () => (await readdir(root).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return []
+  })).filter(name => name.startsWith('d-'))
+  assert.deepEqual(await host.studio.start({ resume: true }, local), {})
+  assert.deepEqual(await folders(), [])
+  const draftId = await start(host)
+  const concept = petDrawing(200, false).toString('base64')
+  const sheet = petDrawing(400, true).toString('base64')
+  host.service.generateImage = async () => ({ base64: concept })
+  host.service.editImage = async () => ({ base64: sheet })
+  const drawn = await draw(host, draftId)
+  const { id: from } = (await progress(host, draftId, drawn.jobId)).results[0]
+  const poses = await draw(host, draftId, 'acp-codex', { step: 'sheet', from })
+  await progress(host, draftId, poses.jobId)
+  await host.studio.compose({ draftId }, local)
+  await host.studio.save({ draftId, name: 'Fixture Pet', description: 'A test pet' }, local)
+  assert.deepEqual(await host.studio.start({ resume: true }, local), {})
+  assert.deepEqual(await folders(), [])
 })
