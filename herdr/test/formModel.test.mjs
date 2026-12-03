@@ -118,21 +118,23 @@ test("Antigravity (#793): the settings label is the Default, the pin list is agy
   assert.deepEqual(opts.slice(1).map((o) => o.id), parseAgModelsOutput(readFileSync(new URL("./fixtures/agy/models-1.5.3.txt", import.meta.url), "utf8")).map((m) => m.id));
   assert.ok(opts.some((o) => o.id === "gemini-4-argon-high") && opts.some((o) => o.id === "claude-opus-5-5-high"));
   assert.ok(!opts.some((o) => o.id === "Gemini 4 Argon (High)"), "the label is never offered as a pin");
-  // No cache and no settings label: the line says where the list would come from.
+  // No cache and no settings label: the model list is unavailable.
   const bare = modelLine({ agentName: "Antigravity", agentKey: "antigravity", pin: "", info: modelInfo("antigravity", {}) });
   assert.equal(bare.shown, "its own default");
-  assert.match(bare.note, /models come from `agy models`/);
-  assert.doesNotMatch(bare.note, /doesn't list its models/);
+  assert.equal(bare.note, "Antigravity’s model list is unavailable.");
 });
 
 test("modelLine: the mockup's three notes, and a live pane's model", () => {
   const info = modelInfo("codex", CODEX);
-  assert.deepEqual(modelLine({ agentName: "Codex", pin: "", info }), { shown: "gpt-6.1-sol", note: "Codex's default, from your Codex config. Read from the running pane once started.", source: "default" });
-  assert.equal(modelLine({ agentName: "Codex", pin: "gpt-6.1-terra", info }).note, "Pinned. Start runs Codex with this model; the sidebar shows what the pane really runs.");
+  assert.deepEqual(modelLine({ agentName: "Codex", pin: "", info }), { shown: "gpt-6.1-sol", note: "Codex’s default model.", source: "default" });
+  assert.equal(modelLine({ agentName: "Codex", pin: "gpt-6.1-terra", info }).note, "This model will be used when the bot starts.");
   assert.equal(modelLine({ agentName: "Oh My Pi", pin: "", info: modelInfo("omp", {}) }).shown, "its own default");
   const live = modelLine({ agentName: "Codex", pin: "", info, detected: "gpt-6.1-terra", terminal: "t12" });
   assert.equal(live.shown, "gpt-6.1-terra");
   assert.equal(live.source, "detected");
+  assert.equal(live.note, "Running gpt-6.1-terra.");
+  assert.equal(modelLine({ agentName: "Codex", pin: "gpt-6.1-sol", info, detected: live.shown }).note,
+    "Running gpt-6.1-terra. Save & restart to switch.");
 });
 
 test("rowLineOf: as the sidebar draws a stopped or planned bot", () => {

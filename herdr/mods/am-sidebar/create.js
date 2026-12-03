@@ -1,23 +1,22 @@
-// The Create / Edit form, the Attach picker, the bot list and a bot row's menu (Configure, its
-// Prompt edited in place, Run: Start or Focus, Restart, Switch agent / model…, Attach, Detach; Inspect:
-// what happened, by `automagik-herdr history`): the pack opened as a Herdr dialog or popup
+// The Create / Edit form, the Attach picker, the bot list and a bot row's menu.
+// The pack opens them as Herdr dialogs or popups.
 // (props.form "create" | "edit" | "attach" | "pick" | "menu"). The Create / Edit form is
 // drawn to the owner-approved mockup (A13, mockup/create-form.dc.html): a live character
 // preview, look, name and sidebar preview on the left; role, instructions, coding agent and
 // model, place in the team and planned on the right; the matching `automagik-herdr` line in the
-// footer. Its rules live in formModel.js. Text fields are Herdr's Input and Textarea; the two
+// footer of New bot. Its rules live in formModel.js. Text fields are Herdr's Input and Textarea; the two
 // lists are Herdr's Popover. The form reads the project's .herdr/bots.json itself and writes
 // back its raw copy with the text it read as the snapshot, so an entry it can't show, or
 // someone's edit since, is never lost. A project on a linked machine (props.machine, or the
 // focused space's) is read there and written there through herdr-core (bots.js writeBots),
 // by the same rule, and its bots start, restart, attach and detach there (the CLI's --machine);
-// What happened shows the events this computer recorded for the bot (automagik#206). Apache-2.0.
+// History shows the events this computer recorded for the bot (automagik#206). Apache-2.0.
 
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Button, Scrollbar } from "gpui-base";
 import { theme, readTextFile, pickFolder, knownAgents, openOverlay, closeOverlay, spaces, panes, terminals, focused, run, home, appHome, settings, hc, notify, exec } from "herdr";
 import * as fs from "fs/promises";
-import { BOTS_PATH, CHARACTERS, MAX_INSTRUCTIONS, RANKS, botsText, parseBots, newBotId, applyBotEdit } from "./model.js";
+import { BOT_LABEL, BOTS_PATH, CHARACTERS, MAX_INSTRUCTIONS, RANKS, parseBots, newBotId, applyBotEdit } from "./model.js";
 import { AGENTS, LEGACY_AGENTS, agModelsPath, agyModeOf, configPaths, detectModel } from "./models.js";
 import { refreshAgModels } from "./modelCache.js";
 import { cachedMachineModels } from "./modelsRemote.js";
@@ -27,7 +26,9 @@ import { restartAnswer, restartArgs } from "./restart.js";
 import { actionError } from "./actionError.js";
 import { changesIn, discoverProjects, editFolderOf, folderExists, keyOf, ownKeyOf, projectOfFolder, writeBots } from "./bots.js";
 import { attachBot, startBot, machineCli, runCli, sleepOf, terminalCommand } from "./launch.js";
-import { botDeletePlan, historyLines, menuItems } from "./inspect.js";
+import { botDeletePlan, botHistory, historyLines, menuItems } from "./inspect.js";
+import { attachPath, readAttach } from "./attach.js";
+import { WORKER_OF_LABEL } from "./workers.js";
 import { clickActionOf } from "./rows.js";
 import { openWorkerTab, workerClick } from "./workerTab.js";
 import { coreOkay, TERMINAL } from "./accountsRows.js";
@@ -68,6 +69,15 @@ const CHANGED_DELETE = "The bot's pane changed. Close this confirmation and open
 // A linked machine's write whose answer was lost says "State unknown:" itself (remoteFile.js).
 const notSaved = (why) => (/^(Not saved|State unknown):/.test(String(why)) ? String(why) : `Not saved: ${why}`);
 
+// Keep the human-readable cause. Recovery commands belong behind a Copy button.
+function menuError(error, action) {
+  return actionError(error, action).split(/(?<=[.!?])\s+|\n/)
+    .filter((line) => !/(?:--[\w-]+|\b(?:am|hc) (?:attach|detach|restart|start|get|label)\b|\bHERDR_APP_HOME\b)/.test(line))
+    .join(" ")
+    .replace(/ \(b-[a-z2-7]{10}\)/g, "")
+    .trim() || `${action} failed.`;
+}
+
 // The form's text fields, read into the plain state formModel works on.
 const TEXT = ["name", "role", "note", "catTitle", "catSub", "hermesHome", "hermesProfile"];
 
@@ -80,18 +90,18 @@ export class BotForm {
     this.error = null; // why it can't be saved, shown above the buttons
     this.busy = false;
     if (this.mode === "menu") {
-      // The sections opened in place ("prompt", "inspect"), the prompt as read (its file's
-      // text is the save's snapshot) and the history as the CLI answered it.
-      // #1172: the stored pairing, from the sidebar's roster snapshot (a linked machine's may be
-      // stale): a paired Hermes bot has no fresh-session or swap restart to offer, only Configure.
+      // A paired Hermes bot cannot switch agents or open a new conversation.
       this.paired = Boolean(this.p.hermes && typeof this.p.hermes === "object");
-      this.hermesProfile = this.paired && typeof this.p.hermes.profile === "string" ? this.p.hermes.profile : null;
-      this.shown = new Set();
-      this.prompt = TextareaState.new({ placeholder: "What it does, how it works, whom it reports to" });
-      this.prompt.set_auto_grow(4, 10);
-      this.prompt.on("change", (_e, cx) => cx.notify()); // the count under it
-      this.promptBase = null;
       this.history = null;
+      if (!this.machine) cx.spawn(async (cx) => {
+        try {
+          // The CLI's queue listing also sweeps old entries. Opening a menu only reads.
+          const rows = JSON.parse(await readTextFile(`${appHome()}/automagik-herdr/queued-restarts.json`));
+          this.restartQueued = Array.isArray(rows) && rows.some((row) =>
+            row?.project === p.project && row.botId === p.bot && !row.launch && !row.replacement);
+        } catch { this.restartQueued = false; }
+        if (this.restartQueued) cx.notify();
+      });
       this.swapAgent = this.p.agent ?? "";
       this.swapModel = this.p.model ?? "";
       this.swapAgyMode = agyModeOf(this.p.agyMode);
@@ -283,7 +293,7 @@ export class BotForm {
     let machine = this.machine;
     if (this.mode === "edit" && !key) {
       const hit = (await discoverProjects()).find((q) => q.file.bots.some((b) => b.id === this.p.bot));
-      if (!hit) throw new Error(`No project has bot ${this.p.bot}.`);
+      if (!hit) throw new Error("Couldn't find this bot. Refresh the sidebar and try again.");
       key = hit.key;
       machine = hit.machine ?? null;
     }
@@ -321,32 +331,24 @@ export class BotForm {
     return { dir, text, expected, readFrom, changes: dir !== key ? await changesIn(key, dir) : null };
   }
 
-  // A worktree edit (dir isn't the key): where it is saved, and when the sidebar shows it. The
-  // warning sentences are the CLI's worktreeNote's, word for word (#665): only the file shown
-  // may differ.
-  worktreeNote(dir, key, changes, saved = false) {
-    const where = `${saved ? "Saved" : "Saves"} in ${this.fileName(dir)}, this worktree's file. The sidebar reads `
-      + `${this.fileName(key)}, so this shows there once the worktree's change is merged and pulled.`;
-    const file = this.fileName(key);
-    if (changes === "untracked") return `${where} ${file} isn't committed: commit or remove it before pulling, or the pull stops on it.`;
-    if (changes === "modified") return `${where} ${file} has local changes: commit or discard them before pulling, or the pull stops on it.`;
-    if (changes === "deleted") return `${where} ${file} is deleted: a merge pull brings it back with this worktree's version (a committed deletion would be a modify/delete conflict instead); pull.rebase=true refuses the pull until the deletion is committed or discarded.`;
-    if (changes === "deleted-autostash") return `${where} ${file} is deleted: a merge pull brings it back with this worktree's version (a committed deletion would be a modify/delete conflict instead); pull.rebase=true with rebase.autoStash=true stashes the deletion and lets the pull through, then the stash apply conflicts (UD).`;
-    if (changes === "staged-deletion") return `${where} ${file} has a staged deletion: restore and commit the file, or unstage the deletion, before pulling; committing the deletion ends the pull in a modify/delete conflict.`;
-    if (changes === "committed-deletion") return `${where} ${file} has a committed deletion: a pull that brings this worktree's version ends in a modify/delete conflict; restore and commit the file before pulling, or resolve the conflict after.`;
+  worktreeNote(changes, saved = false) {
+    const where = `${saved ? "Saved to" : "Edits"} this branch only. Merge to main for the sidebar to use it.`;
+    if (changes === "untracked" || changes === "modified") {
+      return `${where} Commit or discard the bot file changes on your main checkout before pulling.`;
+    }
+    if (changes) return `${where} The bot file was deleted on your main checkout. Restore it before pulling to avoid a conflict.`;
     return where;
   }
 
-  // An edit's bot missing from the file read: named with the other file when that one has it.
+  // Help the person find a bot that exists on main and is missing from the current branch.
   async noBot(id, dir, key, readFrom) {
-    const plain = `${this.fileName(readFrom)} has no bot ${id}.`;
+    const plain = "Couldn't find this bot. Refresh the sidebar and try again.";
     if (dir === key || readFrom !== dir) return plain;
     let text = null;
     try { text = await readTextFile(`${key}/${BOTS_PATH}`); } catch { return plain; }
     let has = false;
     try { has = text !== null && parseBots(text).file.bots.some((b) => b.id === id); } catch { return plain; }
-    return has ? `${this.fileName(dir)}, this worktree's file, has no bot ${id}; ${this.fileName(key)} has it. `
-      + `Update this worktree from the main checkout's branch first, or edit it from there.` : plain;
+    return has ? "This bot is on the main branch. Update this branch from main, or edit the bot on main." : plain;
   }
 
   async load(key, machine = null, from = undefined) {
@@ -540,7 +542,7 @@ export class BotForm {
       run("am-sidebar.refresh");
       if (this.dir !== this.key) {
         // The sidebar reads the main checkout (Q16): closing would look like nothing was saved.
-        this.notice = this.worktreeNote(this.dir, this.key, this.changes, true);
+        this.notice = this.worktreeNote(this.changes, true);
         this.saved = true;
         this.busy = false;
         cx.notify();
@@ -554,7 +556,7 @@ export class BotForm {
         const result = await this.runRestart(args, target);
         const reply = restartAnswer(result);
         if (reply.refused || reply.queued) {
-          this.error = reply.refused ? `Saved. ${reply.refused}` : "Saved. The restart is waiting for the bot to finish.";
+          this.error = reply.refused ? `Saved. ${menuError(reply.refused, "Restart")}` : "Saved. The restart is waiting for the bot to finish.";
           this.saved = true;
           this.busy = false;
           cx.notify();
@@ -591,7 +593,13 @@ export class BotForm {
       const r = await attachBot(project.key, bot.id, this.p.terminal, project.machine ?? null);
       this.busy = false;
       if (r.refused) {
-        this.error = r.refused;
+        if (r.refused.includes("Detach that bot first:")) {
+          this.error = "The focused pane is already linked to another bot. Unlink that bot first.";
+        } else if (r.refused.startsWith("Not attached: this Claude session runs in ")) {
+          this.error = "The focused Claude pane belongs to another project. Open a pane in this bot’s project or start the bot there.";
+        } else {
+          this.error = menuError(r.refused, "Link pane");
+        }
         this.offerCommand(["attach", bot.id, this.p.terminal, ...botTarget(project)]);
       }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
@@ -620,7 +628,7 @@ export class BotForm {
       const r = await startBot(project.key, bot.id, { sleep: sleepOf(cx) }, project.machine ?? null);
       this.busy = false;
       if (r.refused) {
-        this.error = r.refused;
+        this.error = menuError(r.refused, "Start");
         this.offerCommand(["start", bot.id, ...botTarget(project)]);
       }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
@@ -800,16 +808,19 @@ export class BotForm {
       const r = restartAnswer(result);
       this.busy = false;
       if (r.refused) {
-        this.error = r.refused;
+        this.error = r.configure ? "The saved model is unavailable. Choose a different model or use the default in Edit bot."
+          : r.running ? "The bot is already running. Open its pane to see it."
+          : r.link ? "This bot is running in a pane that is not linked to it here. Check the pane, then link it before restarting."
+          : menuError(r.refused, "Restart");
         const retry = (id, label, overrides) => ({ id, label,
           act: (cx) => this.restart(project, bot, cx, { ...options, ...overrides }) });
         const choices = [];
-        if (r.forceable && !force) choices.push(retry("menu-restart-force", "Restart anyway (ends what it is doing)", { force: true }));
-        if (r.freshable && !fresh) choices.push(retry("menu-restart-fresh", "Restart with a new conversation", { fresh: true }));
+        if (r.forceable && !force) choices.push({ ...retry("menu-restart-force", "Restart now", { force: true }), note: "Interrupts current work." });
+        if (r.freshable && !fresh) choices.push(retry("menu-restart-fresh", "New conversation", { fresh: true }));
         if (r.helpers) choices.push(
-          retry("menu-restart-helpers", "Restart with its helpers", { tree: true, force: Boolean(project.machine) }),
-          retry("menu-end-helpers-restart", "End helpers and restart", { tree: false, force: true }));
-        if (r.configure) choices.push({ id: "bot-configure-recovery", label: "Configure…", act: () => this.edit(project, bot) });
+          retry("menu-restart-helpers", "Restart bot & helpers", { tree: true, force: Boolean(project.machine) }),
+          retry("menu-end-helpers-restart", "Stop helpers & restart", { tree: false, force: true }));
+        if (r.configure) choices.push({ id: "bot-configure-recovery", label: "Edit bot…", act: () => this.edit(project, bot) });
         if (r.running) choices.push({ id: "bot-open-recovery", label: "Open pane", act: () => {
           const terminal = project.machine && !r.running.includes("/") ? `${project.machine}/${r.running}` : r.running;
           run("agent.focus", { terminal });
@@ -827,11 +838,10 @@ export class BotForm {
         }
         if (r.queued) {
           notify({ title: "Bots", level: "info", timeout: 15000,
-            body: `${bot.name}: restart queued for ${r.terminal} (${r.dialog?.question
-              ? `blocked on "${r.dialog.question}" — ${r.dialog.who ?? "the owner"} must answer`
-              : `${bot.name} is working`}); it will restart at its next idle.` });
+            body: r.dialog?.question ? `${bot.name} will restart when you answer its prompt.`
+              : `${bot.name} will restart when it finishes its current turn.` });
         }
-        if (r.warnings.length) notify({ title: "Bots", level: "warning", timeout: 15000, body: r.warnings.join("\n") });
+        if (r.warnings.length) notify({ title: "Bots", level: "warning", timeout: 15000, body: r.warnings.map((warning) => menuError(warning, "Restart")).join("\n") });
         run("am-sidebar.refresh");
         closeOverlay(this.p.overlay);
       }
@@ -893,7 +903,7 @@ export class BotForm {
         notify({ title: "Bots", level: "warning", timeout: 15000, body: r.out.warnings.join("\n") });
       }
       if (r.code !== 0 || !r.out) {
-        this.error = actionError(r.out?.error ?? r.err, start ? "Save & start" : "Save");
+        this.error = menuError(r.out?.error ?? r.err, start ? "Save & start" : "Save");
         if (r.out?.saved) run("am-sidebar.refresh");
       } else {
         run("am-sidebar.refresh");
@@ -907,7 +917,7 @@ export class BotForm {
   }
 
   switchView(project, bot, running, t, item, note) {
-    if (!this.swapAgents) return note(this.swapLoading ? "Finding agents…" : this.agentsError ?? "Finding agents…");
+    if (!this.swapAgents) return note(this.swapLoading ? "Loading agents…" : this.agentsError ?? "Loading agents…");
     if (!this.swapAgents.length) return note("No installed agents found.");
     const { swapAgent: agent, swapModel: model, swapInfo: info } = this;
     const selected = this.swapAgents.some((a) => a.key === agent);
@@ -955,82 +965,44 @@ export class BotForm {
         .when(canApply, (el) => el.child(actions())));
   }
 
-  // ---- the bot menu's Prompt, Inspect, Focus and Detach ----
-
-  /** Opens or closes a menu section in place; the first open reads what it shows. */
-  toggle(section, cx) {
-    if (this.shown.has(section)) { this.shown.delete(section); cx.notify(); return; }
-    this.shown.add(section);
-    if (section === "prompt" && !this.promptBase && !this.promptReading) {
+  toggleHistory(cx) {
+    this.historyOpen = !this.historyOpen;
+    if (this.historyOpen && !this.history && !this.historyLoading) {
+      this.historyLoading = true;
       cx.spawn(async (cx) => {
-        this.promptError = null;
-        this.promptReading = true;
-        try { await this.loadPrompt(); } catch (e) { this.promptError = String(e?.message ?? e); }
-        this.promptReading = false;
-        cx.notify();
-      });
-    }
-    if (section === "inspect" && !this.history) {
-      cx.spawn(async (cx) => {
-        const r = await runCli(["history", this.p.bot, "--project", this.p.project, ...(this.machine ? ["--machine", this.machine] : [])]);
-        this.history = r.code === 0 && r.out ? r.out : { error: r.err || `am history failed (exit ${r.code}).` };
+        if (this.machine && this.p.stale) {
+          try {
+            const { rows } = readAttach(await readTextFile(attachPath(appHome())));
+            const attachRows = rows.filter((row) => row.machine === this.machine && row.project === this.p.project);
+            this.history = botHistory({ botId: this.p.bot, attachRows });
+          } catch { this.history = { error: "Could not load history." }; }
+        } else {
+          const r = await runCli(["history", this.p.bot, ...botTarget({ key: this.p.project, machine: this.machine })]);
+          this.history = r.code === 0 && r.out ? r.out : { error: menuError(r.out?.error || r.err, "Load history") };
+        }
+        this.historyLoading = false;
         cx.notify();
       });
     }
     cx.notify();
   }
 
-  // The bot as its project's file holds it now, as the Edit form opens it (load): the text
-  // read is the save's snapshot, the raw entry what the save edits.
-  async loadPrompt() {
-    const key = this.p.project;
-    const { dir, text, expected, readFrom, changes } = await this.target(key, this.machine ?? null);
-    if (text === null) throw new Error(`${this.fileName(readFrom)} is gone.`);
-    const { file, raw } = parseBots(text);
-    const b = raw?.bots?.find((x) => x?.id === this.p.bot) ?? file.bots.find((x) => x.id === this.p.bot);
-    if (!b) throw new Error(await this.noBot(this.p.bot, dir, key, readFrom));
-    this.promptBase = { dir, text, expected, changes, raw, file, state: formFrom({ mode: "edit", bot: b }) };
-    this.prompt.set_value(this.promptBase.state.instructions ?? "");
-  }
-
-  // The Edit form's save (save()) with only the instructions changed: the same rules
-  // (problemOf), entry (entryOf) and stale-snapshot write.
-  savePrompt(cx) {
-    if (this.busy || !this.promptBase) return;
-    this.recovery = null;
-    const { dir, text, expected, changes, raw, file, state: initial } = this.promptBase;
-    const key = this.p.project;
-    const state = { ...initial, instructions: this.prompt.value() };
-    const why = problemOf(state, { key, file });
-    if (why) { this.error = notSaved(why); cx.notify(); return; }
-    if (!editChanged(state, initial)) { closeOverlay(this.p.overlay); return; }
-    const { entry, newCategory } = entryOf(state, file);
-    this.busy = "prompt";
+  cancelQueuedRestart(cx) {
+    if (this.busy || !this.restartQueued) return;
+    this.busy = "cancel-restart";
     this.error = null;
+    this.recovery = null;
     cx.spawn(async (cx) => {
-      try {
-        await writeBots(key, applyBotEdit(raw, entry, newCategory), expected, this.machine, { dir, before: text });
-      } catch (e) {
-        const msg = String(e?.message ?? e);
-        this.error = notSaved(/stale/i.test(msg) ? `${this.fileName(dir)} changed since this menu opened; close it and open it again.` : msg);
-        this.busy = false;
-        cx.notify();
-        return;
-      }
-      run("am-sidebar.refresh");
-      if (dir !== key) {
-        // The row shows the main checkout's file (Q16): the menu stays, saying where it went.
-        // Its snapshot is now the text written, so another Save works.
-        const saved = applyBotEdit(raw, entry, newCategory);
-        const now = botsText(saved, expected ?? text); // the text writeBots wrote
-        this.promptBase = { ...this.promptBase, text: now, expected: now, raw: saved, file: parseBots(now).file, state };
-        this.promptNotice = this.worktreeNote(dir, key, changes, true);
-        this.busy = false;
-        cx.notify();
-        return;
-      }
-      closeOverlay(this.p.overlay);
+      const args = ["restart", "--cancel", this.p.bot, "--project", this.p.project];
+      const r = await runCli(args);
       this.busy = false;
+      if (r.code !== 0) {
+        this.error = menuError(r.out?.error || r.err, "Cancel queued restart");
+      } else {
+        this.restartQueued = false;
+        run("am-sidebar.refresh");
+        closeOverlay(this.p.overlay);
+      }
       cx.notify();
     });
   }
@@ -1084,7 +1056,7 @@ export class BotForm {
       const r = await runCli(args);
       this.busy = false;
       if (r.code !== 0) {
-        this.error = actionError(r.out?.error || r.err || `am detach failed (exit ${r.code}).`, "Detach");
+        this.error = menuError(r.out?.error || r.err, "Unlink pane");
         this.offerCommand(args);
       }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
@@ -1113,7 +1085,7 @@ export class BotForm {
   render(cx) {
     const t = theme();
     if (this.mode === "create" || this.mode === "edit") return this.formView(t, cx);
-    const list = this.mode === "attach" || this.mode === "pick" || this.mode === "menu";
+    const list = this.mode === "attach" || this.mode === "pick";
     const title = { attach: `Attach ${this.p.terminal} as a bot`, pick: "Bots", menu: this.p.name }[this.mode] ?? "Bots";
     const body = this.mode === "menu" ? this.menuBody(t) : this.listBody(t);
     const recovery = this.error ? this.recovery : null;
@@ -1131,112 +1103,77 @@ export class BotForm {
       .child(v_flex().relative().flex_1().min_h(0)
         .child(div().id("bot-form-body").flex_1().min_h(0).overflow_y_scroll().child(body))
         .child(Scrollbar.vertical("bot-form-body").absolute().inset_0()))
-      .when(!this.deleteState, (el) => el.child(v_flex().flex_none().px(14).py(10).gap(8).border_t(1).border_color(t.border)
+      .when(!this.deleteState && (list || Boolean(this.error)), (el) => el.child(v_flex().flex_none().px(14).py(10).gap(8).border_t(1).border_color(t.border)
         .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.ansi1).child(this.error)))
-        .when(Boolean(recovery?.length), (el) => el.children(recovery.map(({ id, label, act }) =>
-          this.button(id, label, t, (cx) => {
+        .when(Boolean(recovery?.length), (el) => el.children(recovery.map(({ id, label, act, note }) =>
+          v_flex().gap(4).child(this.button(id, label, t, (cx) => {
             if (!this.busy && this.error && this.recovery === recovery) act(cx);
-          }))))
+          })).when(Boolean(note), (el) => el.child(div().text_size(12).text_color(t.muted).child(note))))))
         .child(h_flex().gap(8).justify_end()
           .when(list, (el) => el.child(this.button("bot-cancel", "Cancel", t, () => closeOverlay(this.p.overlay)))))));
   }
 
-  // A bot row's right-click (A10, #85): Configure (the Edit form), its Prompt edited in
-  // place, Run (inspect.js menuItems: Start or Focus, Restart, Restart with a new
-  // conversation, Switch agent / model…, Attach to the pane focused at the click, Detach; none for a
-  // planned bot) and Inspect, what happened. A bot defined on a linked machine: Configure and
-  // its Prompt, written there (remoteMenu).
+  // The bot row's context menu. The Switch and Delete views keep their own controls.
   menuBody(t) {
-    if (this.machine && this.p.stale) return this.remoteMenu(t);
     if (this.deleteState) return this.deleteView(t);
     const project = { key: this.p.project, machine: this.machine };
-    const bot = { id: this.p.bot, name: this.p.name ?? this.p.bot };
-    // The panes this bot can play: its project machine's (this computer's: a bare tN).
+    const bot = { id: this.p.bot, name: this.p.name || "The bot" };
+    const offline = Boolean(this.machine && this.p.stale);
     const local = (x) => (typeof x === "string" && x && (this.machine ? x.startsWith(`${this.machine}/`) : !x.includes("/")) ? x : null);
-    const pane = local(this.p.terminal), live = local(this.p.live), focus = local(this.p.focus ?? this.p.live);
-    const items = new Set(menuItems({ planned: Boolean(this.p.planned), live, focus, pane }));
-    // #1172: both contradict an explicit Bot Chat binding; the CLI would only refuse them.
-    if (this.paired) { items.delete("restart-fresh"); items.delete("restart-on"); }
+    const live = local(this.p.live), focus = local(this.p.focus ?? this.p.live);
+    const pane = (terminals() ?? []).find((row) => row?.address === local(this.p.terminal));
+    const canLink = pane?.state === "live" && pane.program?.agent
+      && !pane.labels?.[BOT_LABEL] && !pane.labels?.[WORKER_OF_LABEL] && !this.p.focusedPaneBound;
+    const items = new Set(menuItems({ planned: Boolean(this.p.planned), live, focus, pane: canLink ? pane.address : null,
+      offline, paired: this.paired, queued: this.restartQueued }));
     const item = (id, label, onClick) => h_flex().id(id).h(30).px(10).items_center().rounded(7).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)).child(label);
-    const label = (s) => div().px(10).pt(8).pb(2).text_size(10).font_semibold().text_color(t.dim).child(s);
-    const fold = (section) => (this.shown.has(section) ? "▾" : "▸");
+    const divider = (id) => div().id(id).h(1).mx(10).my(4).bg(t.border);
     const note = (s) => div().px(10).text_size(12).text_color(t.muted).child(s);
     const fresh = items.has("restart-fresh") && !(this.error && this.recovery?.some(({ id }) => id === "menu-restart-fresh"));
+    const history = item("menu-inspect", `History ${this.historyOpen ? "▾" : "▸"}`, (cx) => this.toggleHistory(cx));
     return v_flex().p(6).gap(2)
-      .child(item("menu-configure", this.paired ? "Configure… (unpair)" : "Configure…", () => this.edit(project, bot)))
-      .when(this.paired, (el) => el.child(div().id("menu-paired-note").px(10).pt(4).pb(6).text_size(12).text_color(t.muted)
-        .child(`Paired to its Hermes Bot Chat${this.hermesProfile ? ` (profile ${this.hermesProfile})` : ""}. `
-          + "A new conversation or another agent needs that pairing cleared first: Configure… clears it.")))
-      .child(item("menu-prompt", `Prompt ${fold("prompt")}`, (cx) => this.toggle("prompt", cx)))
-      .when(this.shown.has("prompt"), (el) => el.child(this.promptView(t)))
-      .when(items.has("start") || items.has("focus"), (el) => el.child(label("RUN")))
-      .when(items.has("focus"), (el) => el.child(item("menu-focus", this.busy === "focus" ? "Opening…" : `Focus (${focus})`, (cx) => this.focusPane(cx))))
+      .when(offline, (el) => el.child(note(`${this.machine} is offline. Actions resume when it reconnects.`).id("menu-remote-note")))
+      .when(items.has("focus"), (el) => el.child(item("menu-focus", this.busy === "focus" ? "Opening…" : "Open pane", (cx) => this.focusPane(cx))))
+      .when(items.has("focus"), (el) => el.child(divider("menu-pane-divider")))
       .when(items.has("start"), (el) => el.child(item("menu-start", this.busy === "start" ? "Starting…" : "Start", (cx) => this.start(project, bot, cx))))
       .when(items.has("restart"), (el) => el.child(item("menu-restart", this.busy === "restart" ? "Restarting…" : "Restart", (cx) => this.restart(project, bot, cx))))
-      .when(Boolean(fresh), (el) => el.child(item("menu-restart-fresh", this.busy === "restart-fresh" ? "Restarting…" : "Restart with a new conversation",
+      .when(Boolean(fresh), (el) => el.child(item("menu-restart-fresh", this.busy === "restart-fresh" ? "Restarting…" : "New conversation",
         (cx) => this.restart(project, bot, cx, { fresh: true }))))
       .when(items.has("restart-on"), (el) => el.child(item("menu-restart-on", this.busy === "restart-on" ? "Applying…" : `Switch agent / model… ${this.swapOpen ? "▾" : "▸"}`, (cx) => this.toggleSwap(cx))))
       .when(items.has("restart-on") && this.swapOpen, (el) => el.child(this.switchView(project, bot, Boolean(live || focus || this.switchRunning), t, item, note)))
-      .when(items.has("attach"), (el) => el.child(item("menu-attach", this.busy === "attach" ? "Attaching…" : `Attach to the focused pane (${pane})`, (cx) => this.attach(project, bot, cx))))
-      .when(items.has("detach"), (el) => el.child(item("menu-detach", this.busy === "detach" ? "Detaching…" : `Detach from ${live}`, (cx) => this.detach(cx))))
-      .child(label("INSPECT"))
-      .child(item("menu-inspect", `What happened ${fold("inspect")}`, (cx) => this.toggle("inspect", cx)))
-      .when(Boolean(this.machine), (el) => el.child(note(`Attach, detach and end events recorded by this computer for ${this.machine}.`)
-        .id("menu-remote-note").pt(6).pb(4)))
-      .when(this.shown.has("inspect"), (el) => el.child(this.historyView(t, note)))
-      .child(div().id("delete-divider").h(1).mx(10).my(4).bg(t.border))
-      .child(item("menu-delete", "Delete…", (cx) => this.openDelete(cx)).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.ansi1)));
+      .when(items.has("attach"), (el) => el.child(item("menu-attach", this.busy === "attach" ? "Linking…" : "Link focused pane", (cx) => this.attach(project, bot, cx))))
+      .when(items.has("cancel-restart"), (el) => el.child(item("menu-cancel-restart", this.busy === "cancel-restart" ? "Canceling restart…" : "Cancel queued restart", (cx) => this.cancelQueuedRestart(cx))))
+      .when(items.has("start") || items.has("restart") || items.has("cancel-restart"), (el) => el.child(divider("menu-edit-divider")))
+      .when(items.has("configure"), (el) => el.child(item("menu-configure", "Edit bot…", () => this.edit(project, bot))))
+      .child(history)
+      .when(this.historyOpen, (el) => el.child(this.historyView(t, note)))
+      .when(items.has("delete"), (el) => el.child(divider("delete-divider")))
+      .when(items.has("detach"), (el) => el.child(item("menu-detach", this.busy === "detach" ? "Unlinking…" : "Unlink pane", (cx) => this.detach(cx)).tooltip("Keeps the pane running.")))
+      .when(items.has("delete"), (el) => el.child(item("menu-delete", "Delete…", (cx) => this.openDelete(cx)).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.ansi1))));
   }
 
-  // A linked machine that isn't answering (its rows drawn from the last run of Herdr,
-  // props.stale): nothing to press until it is back.
-  remoteMenu(t) {
-    const paired = this.paired
-      ? ` It is paired to its Hermes Bot Chat${this.hermesProfile ? ` (profile ${this.hermesProfile})` : ""}: Configure… unpairs it once ${this.machine} is back.`
-      : "";
-    return v_flex().p(6).child(div().id("menu-remote-note").px(10).pt(6).pb(4).text_size(12).text_color(t.muted)
-      .child(`${this.machine} isn't answering, so ${this.p.name} shows as last seen. Its menu works once it is back.${paired}`));
-  }
-
-  // The prompt in place: the bot's instructions, Save writes them as the Edit form would.
-  promptView(t) {
-    if (this.promptError) return div().id("menu-prompt-error").px(10).text_size(12).text_color(t.ansi1).child(`Can't read the prompt: ${this.promptError}`);
-    if (!this.promptBase) return div().px(10).h(26).text_size(12).text_color(t.muted).child("Reading…");
-    const n = this.prompt.value().length;
-    return v_flex().id("menu-prompt-box").px(6).pb(4).gap(6)
-      .child(div().id("menu-prompt-text").p(8).rounded(8).border_1().border_color(t.input).bg(t.surface ?? t.background)
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(Textarea.new(this.prompt).w_full().text_size(12)))
-      .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(11).text_color(n > MAX_INSTRUCTIONS ? t.ansi1 : t.dim).child(`${thousands(n)} / ${thousands(MAX_INSTRUCTIONS)}`))
-        .child(this.button("menu-prompt-save", this.busy === "prompt" ? "Saving…" : "Save", t, (cx) => this.savePrompt(cx), { h: 24, solid: true })))
-      .when(this.promptBase.dir !== this.p.project, (el) => el.child(div().id("menu-prompt-where").text_size(11).text_color(t.muted)
-        .child(this.promptNotice ?? this.worktreeNote(this.promptBase.dir, this.p.project, this.promptBase.changes))));
-  }
-
-  // What happened (`automagik-herdr history`): its panes, starts and sessions newest first,
+  // History (`automagik-herdr history`): its panes, starts and sessions newest first,
   // the newest transcript (a click copies its path), its workers, and the helpers its pane
   // runs now (props.helpers, from the sidebar's row).
   historyView(t, note) {
-    const helpers = Array.isArray(this.p.helpers) ? this.p.helpers.filter((h) => typeof h?.terminal === "string") : [];
+    const helpers = !this.p.stale && Array.isArray(this.p.helpers) ? this.p.helpers.filter((h) => typeof h?.terminal === "string") : [];
     const box = v_flex().id("menu-history").px(4).pb(6).gap(2).text_size(12);
-    if (!this.history) return box.child(note("Reading the ledgers…"));
-    if (this.history.error) return box.child(div().px(10).text_size(12).text_color(t.ansi1).child(this.history.error));
-    const { timeline, workers, transcript } = historyLines(this.history);
+    if (this.machine) box.child(note("Events recorded on this computer."));
+    if (!this.history) return box.child(note("Loading history…"));
+    if (this.history.error) return box.child(div().px(10).text_size(12).text_color(t.ansi1).child(menuError(this.history.error, "Load history")));
+    const { timeline, workers, transcript } = historyLines(this.history, { forMenu: true });
     const line = (id, s) => div().id(id).px(10).min_w(0).truncate().text_color(t.foreground).child(s);
-    const empty = this.machine ? `Nothing recorded by this computer for ${this.machine} yet.` : "Nothing recorded on this computer yet.";
     return box
-      .children(timeline.length ? timeline.map((e, i) => line(`menu-history-${i}`, e.text)) : [note(empty)])
+      .children(timeline.length ? timeline.map((e, i) => line(`menu-history-${i}`, e.text)) : workers.length || transcript || helpers.length ? [] : [note("No history yet.")])
       .when(Boolean(transcript), (el) => el.child(h_flex().id("menu-transcript").px(10).gap(6).items_center().rounded(6).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).tooltip(transcript)
+        .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { cx.write_to_clipboard(transcript); this.copiedTranscript = true; cx.notify(); })
-        .child(div().flex_none().text_color(t.muted).child(this.copiedTranscript ? "Copied:" : "Transcript:"))
-        .child(div().flex_1().min_w(0).truncate().child(transcript))))
-      .when(workers.length > 0, (el) => el.child(div().px(10).pt(4).text_size(10).font_semibold().text_color(t.dim).child("WORKERS"))
+        .child(div().flex_none().text_color(t.muted).child(this.copiedTranscript ? "Transcript path copied" : "Copy transcript path"))))
+      .when(workers.length > 0, (el) => el.child(div().px(10).pt(4).text_size(10).font_semibold().text_color(t.dim).child("Workers"))
         .children(workers.map((w, i) => line(`menu-worker-${i}`, w))))
-      .when(helpers.length > 0, (el) => el.child(div().px(10).pt(4).text_size(10).font_semibold().text_color(t.dim).child("HELPERS NOW"))
-        .children(helpers.map((h) => line(`menu-helper-${h.terminal}`, [h.name, h.terminal].filter(Boolean).join(" · ")))));
+      .when(helpers.length > 0, (el) => el.child(div().px(10).pt(4).text_size(10).font_semibold().text_color(t.dim).child("Running helpers"))
+        .children(helpers.map((h) => line(`menu-helper-${h.terminal}`, h.name || "Helper"))));
   }
 
   // The bots by project: click one to attach the pane (attach: this computer's), or Edit /
@@ -1278,7 +1215,7 @@ export class BotForm {
     const agent = this.agents.find((a) => a.key === state.agent) ?? null;
     const info = this.modelInfo(state.agent);
     const live = this.live && this.live.model ? this.live : null;
-    const model = modelLine({ agentName: agent?.name ?? state.agent, agentKey: state.agent, pin: state.pin, info, detected: live?.model ?? null, terminal: live?.terminal ?? null });
+    const model = modelLine({ agentName: agent?.name ?? state.agent, agentKey: state.agent, pin: state.pin, info, detected: live?.model ?? null });
     const place = placeOf(state, file);
     const cli = commandOf(state, { key: this.dir ?? this.key, file, initial: this.initial, machine: this.machine });
     const pinKept = this.initial && state.pin === this.initial.pin && state.agent === this.initial.agent;
@@ -1477,7 +1414,7 @@ export class BotForm {
         .child(this.label(t, "Pair an existing Hermes Bot"))
         .child(this.field(t, "bot-hermes-home", this.inputs.hermesHome))
         .child(this.field(t, "bot-hermes-profile", this.inputs.hermesProfile))
-        .child(div().text_size(11).text_color(t.muted).child("Start and restart open this profile's existing Bot Chat on the selected machine. Leave both empty for an unpaired session. Pairing keeps Hermes's own instructions and model."))))
+        .child(div().text_size(11).text_color(t.muted).child("Pairing keeps the Hermes Bot Chat’s instructions and model. Clear both fields to unpair before switching agents or starting a new conversation."))))
       .child(v_flex().gap(6).children(rows.length ? rows : [div().text_size(12).text_color(this.agentsError ? t.ansi1 : t.muted)
         .child(this.agentsError ?? (this.agents.length ? `No coding agent is installed on ${this.machine ? "that machine" : "this computer"}.` : "Finding Herdr's coding agents…"))]))
       .child(h_flex().gap(10).px(12).py(10).items_center().rounded(10).border_1().border_color(t.border).bg(t.surface ?? t.background)
@@ -1493,7 +1430,7 @@ export class BotForm {
           .child(h_flex().p(3).rounded(9).bg(t.surface ?? t.background).border_1().border_color(t.border)
             .children(AGY_MODE_CHOICES.map(([value, label]) => modeChoice(value, label))))
           .child(div().flex_1().min_w(0).text_size(11).text_color(t.muted)
-            .child("Passed to agy as --mode at this bot's start and restart (auto is the default). agy's own settings are never written.")))));
+            .child("Controls how Antigravity asks for approval.")))));
   }
 
   // "Place in the team": kind, lead, category (A1, A2) and planned (A3).
@@ -1583,7 +1520,7 @@ export class BotForm {
           .child(this.chip(t, "bot-rank-none", "None", pick(""), { on: !state.rank }))
           .children(RANKS.map((r) => this.chip(t, `bot-rank-${r}`, r, pick(r), { on: state.rank === r }))))
         .child(div().text_size(11).text_color(t.muted)
-          .child("Optional; the pane's role= label. The main bot is role=main, and a bot others report to is captain, automatically.")));
+          .child("Optional team role. Main bots and leads are set automatically.")));
   }
 
   booleanToggle(t, id, on, label, field) {
@@ -1652,13 +1589,14 @@ export class BotForm {
       .when(!done && Boolean(canRestart) && state.agent !== this.initial?.agent,
         (el) => el.child(div().text_size(12).text_color(t.muted).child("Changing the agent starts a new conversation.")))
       .when(worktree, (el) => el.child(div().id("bot-where").text_size(12).text_color(t.muted)
-        .child(this.notice ?? this.worktreeNote(this.dir, this.key, this.changes))))
+        .child(this.notice ?? this.worktreeNote(this.changes))))
       .child(h_flex().gap(12).items_center()
         .when(!creating && Boolean(this.initial) && !this.loadError && !this.p.stale, (el) => el.child(
           btn("bot-delete", "Delete bot…", this.deleteReady ? (cx) => this.openDelete(cx) : null, "ghost").text_color(t.ansi1)))
         .child(h_flex().flex_1().min_w(0).gap(8).py(6).pl(10).pr(6).items_center().rounded(8).border_1().border_color(t.border).bg(t.background)
-          .child(div().flex_none().font_family(v.mono).text_size(11).text_color(t.muted).child("$"))
-          .child(div().flex_1().min_w(0).truncate().font_family(v.mono).text_size(11).text_color(t.foreground).tooltip(cli).child(cli))
+          .when(creating, (el) => el
+            .child(div().flex_none().font_family(v.mono).text_size(11).text_color(t.muted).child("$"))
+            .child(div().flex_1().min_w(0).truncate().font_family(v.mono).text_size(11).text_color(t.foreground).tooltip(cli).child(cli)))
           .child(h_flex().id("bot-copy").flex_none().gap(5).px(8).py(4).items_center().rounded(6).bg(t.raised).text_size(11)
             .text_color(t.foreground).accessibility_label("Copy the command")
             // A line the form would refuse to save is never copied: the refusal shows instead.
@@ -1666,7 +1604,7 @@ export class BotForm {
               .on_click((_e, cx) => { cx.write_to_clipboard(cli); this.copied = true; cx.notify(); }))
             .when(Boolean(refusal), (el) => el.opacity(0.5).cursor_not_allowed().tooltip(`Not copied: ${refusal}`)
               .on_click((_e, cx) => { this.error = `Not copied: ${refusal}`; cx.notify(); }))
-            .child(this.glyph("copy", 12, t.foreground)).child(this.copied ? "Copied" : "Copy")))
+            .child(this.glyph("copy", 12, t.foreground)).child(this.copied ? "Copied" : creating ? "Copy" : "Copy command")))
         .child(btn("bot-cancel", done ? "Close" : "Cancel", () => closeOverlay(this.p.overlay), "ghost"))
         .when(!done, (el) => el.child(btn("bot-save", this.busy ? "Saving…" : save, (cx) => this.save(cx), "raised")))
         .when(!done && creating && !state.planned && !worktree, (el) => el.child(btn("bot-save-start", this.busy ? "Starting…" : "Create & start", (cx) => this.save(cx, "start"), "solid")))

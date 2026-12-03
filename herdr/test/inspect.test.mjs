@@ -13,19 +13,14 @@ const seat = (botId, terminal, minute) => ({ event: "start", kind: "seat", termi
 const worker = (botId, terminal, minute, branch) => ({ event: "start", kind: "worker", terminal, botId, branch, role: "dev", agent: "codex", at: at(minute) });
 const session = (terminal, minute, id, transcript = null) => ({ event: "session", terminal, session: id, transcript, at: at(minute) });
 
-test("menuItems: every bot gets Configure, Prompt and Inspect; a planned one nothing that needs a pane", () => {
-  assert.deepEqual(menuItems({ planned: true, live: null, pane: "t3" }), ["configure", "prompt", "inspect"]);
-});
-
-test("menuItems: a bot without a pane: Start, Restart, Restart on…, Attach to the focused pane; no Focus, Detach or fresh", () => {
-  assert.deepEqual(menuItems({ live: null, pane: "t3" }), ["configure", "prompt", "start", "restart", "restart-on", "attach", "inspect"]);
-  assert.deepEqual(menuItems({ live: null, pane: null }), ["configure", "prompt", "start", "restart", "restart-on", "inspect"]);
-});
-
-test("menuItems: a running bot: Focus instead of Start, Restart with a new conversation, Detach; no Attach to its own pane", () => {
-  assert.deepEqual(menuItems({ live: "t5", pane: "t5" }),
-    ["configure", "prompt", "focus", "restart", "restart-fresh", "restart-on", "detach", "inspect"]);
-  assert.ok(menuItems({ live: "t5", pane: "t9" }).includes("attach"), "another focused pane can still take it");
+test("menuItems uses the live pane, the confirmed binding and the eligible focused pane", () => {
+  assert.deepEqual(menuItems({ planned: true, pane: "t3" }), ["configure", "inspect", "delete"]);
+  assert.deepEqual(menuItems({ pane: "t3" }), ["start", "restart-on", "attach", "configure", "inspect", "delete"]);
+  assert.deepEqual(menuItems({ live: "t5", pane: "t9" }),
+    ["focus", "restart", "restart-fresh", "restart-on", "configure", "inspect", "detach", "delete"]);
+  assert.deepEqual(menuItems({ focus: "t5", pane: "t9" }),
+    ["focus", "restart", "restart-on", "configure", "inspect", "delete"]);
+  assert.deepEqual(menuItems({ offline: true }), ["inspect"]);
 });
 
 test("botHistory: the bot's attach rows, seat starts and workers; another bot's rows are left out", () => {
@@ -80,4 +75,9 @@ test("historyLines: one timeline newest first, the workers newest first, the tra
   ]);
   assert.deepEqual(workers, ["2026-11-03 10:04 fix-y · dev · codex · t9", "2026-11-03 10:03 fix-x · dev · codex · t8"]);
   assert.equal(transcript, "/x/one.jsonl");
+  assert.deepEqual(historyLines(h, { forMenu: true }).timeline.map((e) => e.text), [
+    "2026-11-03 10:09 Stopped",
+    "2026-11-03 10:02 Session",
+    "2026-11-03 10:01 Started",
+  ]);
 });

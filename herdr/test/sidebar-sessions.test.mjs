@@ -95,11 +95,14 @@ test("#1875: an empty ledger answer falls back to the label for a live pane it d
   assert.deepEqual(card(draw({ ledger: [] })), running("t12"));
 });
 
-test("#1875: a label-only live pane is Focus, not an attachment: Start stays available", () => {
+test("#1875: the bot menu receives the label-only pane separately from its binding", () => {
   const drawn = draw({ ledger: [] });
   assert.equal(drawn.terminal, "t12");
   assert.deepEqual(drawn.bound, {}, "the ledger alone names no pane");
   assert.equal(drawn.boundTerminal, null);
+  const menu = drawn.menu();
+  assert.equal(menu.focus, "t12");
+  assert.equal(menu.live, null);
   assert.equal(drawn.startable, BOT, "the spaceless project can still Start it");
   assert.deepEqual(drawn.click(), focus("t12"), "the card's click still focuses the current pane");
 });

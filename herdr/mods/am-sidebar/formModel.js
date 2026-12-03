@@ -176,26 +176,23 @@ export function modelOptions(info, pin = "") {
 }
 
 /**
- * The model line: what the bot runs and why. `detected`: the model read from the bot's
- * running pane (edit of a live bot), with `terminal` its address. `agentKey`: the agent, so a
- * pinless Antigravity says where its list would come from (`agy models`) instead of a bare
- * "doesn't list its models".
+ * The model line explains the running model, the chosen model or the agent's default.
  */
-export function modelLine({ agentName, agentKey = null, pin, info, detected = null, terminal = null }) {
+export function modelLine({ agentName, agentKey = null, pin, info, detected = null }) {
   const name = agentName || "The agent";
   if (detected) {
     const shown = pin || detected;
     const note = pin && pin !== detected
-      ? `Pinned. ${terminal ?? "Its pane"} runs ${detected} now; the pin applies at the next Start.`
-      : `Running in ${terminal ?? "its pane"}, read from the pane.${pin ? " Pinned." : ""}`;
+      ? `Running ${detected}. Save & restart to switch.`
+      : `Running ${detected}.`;
     return { shown, note, source: pin ? "pinned" : "detected" };
   }
-  if (pin) return { shown: pin, note: `Pinned. Start runs ${name} with this model; the sidebar shows what the pane really runs.`, source: "pinned" };
-  if (info.def) return { shown: info.def, note: `${name}'s default, from ${info.from}. Read from the running pane once started.`, source: "default" };
+  if (pin) return { shown: pin, note: "This model will be used when the bot starts.", source: "pinned" };
+  if (info.def) return { shown: info.def, note: `${name}’s default model.`, source: "default" };
   if (agentKey === "antigravity") {
-    return { shown: "its own default", note: "Antigravity's models come from `agy models`; none are cached here yet (agy may not be installed). Read from the running pane once started.", source: null };
+    return { shown: "its own default", note: "Antigravity’s model list is unavailable.", source: null };
   }
-  return { shown: "its own default", note: `${name} doesn't list its models. Read from the running pane once started.`, source: null };
+  return { shown: "its own default", note: `${name} chooses its default model.`, source: null };
 }
 
 /** The sidebar preview's second line, as the row draws a stopped or planned bot. */

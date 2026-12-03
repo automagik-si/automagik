@@ -1,4 +1,4 @@
-// Drive the Edit and Prompt saves through the same Herdr and gpui stubs as create.test.mjs.
+// Drive Edit saves through the same Herdr and gpui stubs as create.test.mjs.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -58,7 +58,7 @@ async function open({ project, machine }, form) {
 
 for (const machine of [null, "vm"]) {
   for (const [kind, wake] of [["valid", "daily@09:30"], ["malformed", " daily@9:30 "], ["null", null], ["empty", ""]]) {
-    test(`sidebar Edit and Prompt preserve the ${kind} wake on ${machine ?? "this computer"}`, async (t) => {
+    test(`sidebar role and instruction edits preserve the ${kind} wake on ${machine ?? "this computer"}`, async (t) => {
       const s = scene(t, machine, wake);
       const wakeLine = (text) => text.split("\n").find((line) => line.includes('"wake":'));
       const before = wakeLine(s.read());
@@ -71,11 +71,10 @@ for (const machine of [null, "vm"]) {
       assert.equal(JSON.parse(s.read()).bots[0].role, "new role");
       assert.equal(wakeLine(s.read()), before);
 
-      const menu = await open(s, "menu");
-      await menu.click("menu-prompt");
-      menu.popup.prompt.type("new words\nline two", menu.cx);
-      await menu.click("menu-prompt-save");
-      assert.equal(menu.popup.error, null);
+      const instructions = await open(s, "edit");
+      instructions.popup.instructions.type("new words\nline two", instructions.cx);
+      await instructions.click("bot-save");
+      assert.equal(instructions.popup.error, null);
       assert.equal(JSON.parse(s.read()).bots[0].instructions, "new words\nline two");
       assert.equal(wakeLine(s.read()), before);
       if (machine) {
