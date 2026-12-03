@@ -20961,7 +20961,7 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
       "aria-pressed": concept.id === chosen,
       onClick: () => setChosen(concept.id)
     },
-    (0, import_react35.createElement)("span", { className: "bt-cs-face" }, (0, import_react35.createElement)("img", { className: "bt-cs-poster", src: concept.image, alt: t("Concept {number}", { number: concepts.indexOf(concept) + 1 }) })),
+    (0, import_react35.createElement)("span", { className: "bt-cs-face" }, concept.image ? (0, import_react35.createElement)("img", { className: "bt-cs-poster", src: concept.image, alt: t("Concept {number}", { number: concepts.indexOf(concept) + 1 }) }) : (0, import_react35.createElement)("span", { className: "bt-cs-note" }, hostText(concept.previewError))),
     concept.id === chosen ? (0, import_react35.createElement)("span", { className: "bt-cs-p1", "aria-hidden": true }, "P1") : null
   );
   const references = (0, import_react35.createElement)(
@@ -21164,7 +21164,7 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
           live: true,
           gaze: !flash && showGaze,
           onOnce: flash ? () => setFlash(false) : void 0
-        }) : activeConcept || job?.partial ? (0, import_react35.createElement)("img", { src: activeConcept?.image ?? job.partial, alt: t("Character concept") }) : null),
+        }) : activeConcept?.image || job?.partial ? (0, import_react35.createElement)("img", { src: activeConcept?.image ?? job.partial, alt: t("Character concept") }) : activeConcept?.previewError ? (0, import_react35.createElement)("p", { className: "bt-cs-note", role: "status" }, hostText(activeConcept.previewError)) : null),
         (0, import_react35.createElement)("div", { className: "bt-cs-plate" }, name.trim() ? (0, import_react35.createElement)("div", { className: "bt-cs-name" }, name.trim()) : null),
         job?.step === "sheet" ? (0, import_react35.createElement)(
           import_react35.Fragment,

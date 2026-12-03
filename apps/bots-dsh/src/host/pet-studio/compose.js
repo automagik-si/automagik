@@ -17,7 +17,7 @@ const POSES_TOUCH = 'The poses touch each other. Draw the poses again.'
 const POSES_MISSING = 'Draw the poses again with one full body in each quarter.'
 const POSES_SCALE = 'The poses came out at different sizes.'
 const BLINK_REFUSAL = "The sleeping pose doesn't line up for a blink. Draw the poses again."
-const BAD_BACKGROUND = 'The background is not flat. Draw it again.'
+export const BAD_BACKGROUND = 'The background is not flat. Draw it again.'
 const makeImage = (width, height) => ({ width, height, data: Buffer.alloc(width * height * 4) })
 const median = values => {
   const sorted = values.toSorted((a, b) => a - b)

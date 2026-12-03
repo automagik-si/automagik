@@ -613,7 +613,9 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
     'data-focus': concept.id === chosen || undefined, 'aria-pressed': concept.id === chosen,
     onClick: () => setChosen(concept.id),
   },
-  h('span', { className: 'bt-cs-face' }, h('img', { className: 'bt-cs-poster', src: concept.image, alt: t('Concept {number}', { number: concepts.indexOf(concept) + 1 }) })),
+  h('span', { className: 'bt-cs-face' }, concept.image
+    ? h('img', { className: 'bt-cs-poster', src: concept.image, alt: t('Concept {number}', { number: concepts.indexOf(concept) + 1 }) })
+    : h('span', { className: 'bt-cs-note' }, hostText(concept.previewError))),
   concept.id === chosen ? h('span', { className: 'bt-cs-p1', 'aria-hidden': true }, 'P1') : null)
 
   const references = h('section', { className: 'bt-cs-sec' },
@@ -709,7 +711,8 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId }) {
         h('div', { className: 'bt-cs-fighter' }, preview
           ? h(PetSprite, { key: flash ? 'hatch' : pose, pet: preview.pet, size: 256, state: flash ? 'done' : spriteState,
             live: true, gaze: !flash && showGaze, onOnce: flash ? () => setFlash(false) : undefined })
-          : activeConcept || job?.partial ? h('img', { src: activeConcept?.image ?? job.partial, alt: t('Character concept') }) : null),
+          : activeConcept?.image || job?.partial ? h('img', { src: activeConcept?.image ?? job.partial, alt: t('Character concept') })
+            : activeConcept?.previewError ? h('p', { className: 'bt-cs-note', role: 'status' }, hostText(activeConcept.previewError)) : null),
         h('div', { className: 'bt-cs-plate' }, name.trim() ? h('div', { className: 'bt-cs-name' }, name.trim()) : null),
         job?.step === 'sheet' ? h(Fragment, null,
           h('p', { className: 'bt-cs-note', role: 'status', 'aria-live': 'polite' }, t(PHASES[job.phase]), ' ', elapsed), stopLink) : null,

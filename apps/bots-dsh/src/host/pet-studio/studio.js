@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { PROMPT_MAX } from '../imagegen.js'
 import { validStudioManifest } from '../pets.js'
+import { BAD_BACKGROUND } from './compose.js'
 import { chooseChroma, conceptPrompt, refinePrompt, sheetPrompt } from './prompts.js'
 import {
   BOARD_BYTES, DRAWING_BYTES, DRAWING_UNAVAILABLE, REFERENCE_BYTES, cleanReference, decodeDrawing,
@@ -42,7 +43,7 @@ function abortable(work, signal) {
   })
 }
 
-export async function composeInWorker(input, { signal, onPhase = () => {} } = {}) {
+async function imageWorker(input, { signal, onPhase = () => {} }) {
   signal?.throwIfAborted()
   const worker = new Worker(new URL('./compose-worker.js', import.meta.url), {
     resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 64 },
@@ -52,7 +53,7 @@ export async function composeInWorker(input, { signal, onPhase = () => {} } = {}
       worker.on('message', message => {
         if (message.phase) onPhase(message.phase)
         else if (message.error) reject(refuse(message.error))
-        else resolve({ sheet: Buffer.from(message.sheet), sleep: Buffer.from(message.sleep), report: message.report })
+        else resolve(message)
       })
       worker.once('error', reject)
       worker.once('exit', () => reject(refuse(ASSEMBLY_FAILED)))
@@ -65,6 +66,16 @@ export async function composeInWorker(input, { signal, onPhase = () => {} } = {}
   } finally {
     await worker.terminate()
   }
+}
+
+export async function composeInWorker(input, options = {}) {
+  const { sheet, sleep, report } = await imageWorker(input, options)
+  return { sheet: Buffer.from(sheet), sleep: Buffer.from(sleep), report }
+}
+
+async function matteInWorker(base, baseKey, { signal, maxSide = 512, byteLimit = BOARD_BYTES } = {}) {
+  const { png } = await imageWorker({ mode: 'matte', base, baseKey, maxSide, byteLimit }, { signal })
+  return Buffer.from(png)
 }
 
 async function entries(path) {
@@ -109,6 +120,7 @@ const draftFile = dir => join(dir, 'draft.json')
 const writeDraft = (dir, draft) => writeDraftFile(dir, draftFile(dir), json(draft))
 const refFile = (dir, id) => join(dir, 'refs', id + '.png')
 const conceptFile = (dir, id) => join(dir, 'concepts', id)
+const previewFile = (dir, id) => conceptFile(dir, id) + '.preview.png'
 const composeFiles = dir => ({
   atlas: join(dir, 'compose', 'spritesheet.webp'), strip: join(dir, 'compose', 'sleep.webp'),
 })
@@ -193,9 +205,9 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     return drafts
   }
 
-  function openStudio(caller, id) {
+  async function openStudio(caller, id) {
     const owner = ownerOf(caller)
-    return operation(async () => {
+    const opened = await operation(async () => {
       const generation = rt.teamGeneration()
       const root = rootOf()
       assertTeam(generation, root)
@@ -228,7 +240,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         await writeDraft(dir, draft)
         if (prior) {
           return { draftId, limits: DRAFT_LIMITS, pet: prior.pet, style: draft.style, prompt: draft.prompt,
-            concept: { id: draft.chosen, image: dataUrl('image/png', prior.base) } }
+            sheetJobId: draft.sheet.jobId, dir, chosen: draft.concepts[0] }
         }
       } catch (error) {
         await forget(dir, draftId)
@@ -236,12 +248,22 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       }
       return { draftId, limits: DRAFT_LIMITS }
     })
+    if (!opened.chosen) return opened
+    const { chosen, dir, ...view } = opened
+    try {
+      const concept = await conceptView(dir, chosen, () => cachePreview(view.draftId, caller, chosen))
+      await openDraft(view.draftId, caller)
+      return { ...view, concept }
+    } catch (error) {
+      await operation(() => forget(dir, view.draftId))
+      throw error
+    }
   }
 
   async function resumeDraft(caller, keep, view) {
     const owner = ownerOf(caller)
     const root = rootOf(), generation = rt.teamGeneration()
-    return operation(async () => {
+    const newest = await operation(async () => {
       assertTeam(generation, root)
       let newest
       for (const entry of await entries(root)) {
@@ -251,10 +273,11 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         if (draft?.owner !== owner || !rt.sameTeam(draft.generation) || !keep(draft, reading.get(entry.name))) continue
         if (!newest || draft.created > newest.draft.created) newest = { dir, draft, draftId: entry.name }
       }
-      const result = newest ? await view(newest) : {}
-      assertTeam(generation, root)
-      return result
+      return newest
     })
+    const result = newest ? await view({ ...newest, caller }) : {}
+    assertTeam(generation, root)
+    return result
   }
 
   function jobState(record) {
@@ -265,14 +288,44 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     return { job, phase, error }
   }
 
-  async function draftView({ dir, draft, draftId }) {
+  async function conceptView(dir, concept, derive) {
+    const { id, key, mediaType, previewError } = concept
+    if (!key) return { id, image: dataUrl(mediaType, await readFile(conceptFile(dir, id))) }
+    if (previewError) return { id, previewError }
+    const preview = await readFile(previewFile(dir, id)).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (preview) return { id, image: dataUrl('image/png', preview) }
+    return derive ? derive() : { id, previewError: BAD_BACKGROUND }
+  }
+
+  async function cachePreview(draftId, caller, { id, key }) {
+    const { dir } = await openDraft(draftId, caller)
+    let preview
+    try { preview = await matteInWorker(await readFile(conceptFile(dir, id)), key) }
+    catch (error) {
+      if (error.message === BAD_BACKGROUND) return { id, previewError: BAD_BACKGROUND }
+      throw error
+    }
+    await operation(async () => {
+      const current = await openDraft(draftId, caller)
+      if (current.dir !== dir || !current.draft.concepts.some(concept => concept.id === id)) throw refuse(WINDOW_CHANGED)
+      current.check()
+      // Older drafts may already be at quota. The transient preview is still usable.
+      await writeDraftFile(dir, previewFile(dir, id), preview).catch(error => {
+        if (error.message !== LIMIT_MESSAGE) throw error
+      })
+    })
+    return { id, image: dataUrl('image/png', preview) }
+  }
+
+  async function draftView({ dir, draft, draftId, caller }) {
     let brief = draft.brief
     if (brief === undefined && draft.prompt?.startsWith('{')) {
       try { brief = cleanBrief(JSON.parse(draft.prompt)) } catch { /* Older drafts can contain an ordinary prompt. */ }
     }
-    const concepts = await Promise.all(draft.concepts.map(async ({ id, mediaType }) => ({
-      id, image: dataUrl(mediaType, await readFile(conceptFile(dir, id))),
-    })))
+    const concepts = await Promise.all(draft.concepts.map(concept =>
+      conceptView(dir, concept, () => cachePreview(draftId, caller, concept))))
     const record = draft.jobs.at(-1)
     const state = record && jobState(record)
     const activeRead = reading.get(draftId)
@@ -445,9 +498,19 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   }
 
   async function saveDrawing(job, drawing, key, signal) {
+    let preview
+    let previewError
+    if (job.step !== 'sheet' && key) {
+      try { preview = await matteInWorker(drawing.data, key, { signal }) }
+      catch (error) {
+        if (error.message !== BAD_BACKGROUND) throw error
+        previewError = BAD_BACKGROUND
+      }
+    }
     await operation(async () => {
       const { dir, draft, check } = await openDraft(job.draftId, job.caller)
       signal.throwIfAborted()
+      if (live.get(job.id) !== job || dir !== job.dir) throw refuse(STOPPED_JOB)
       if (job.step === 'sheet') {
         const canonical = drawing.mediaType === 'image/png' ? drawing.data : encodePng(drawing.pixels)
         if (canonical.length > DRAWING_BYTES) throw refuse(DRAWING_UNAVAILABLE)
@@ -463,14 +526,18 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         const id = 'c-' + randomUUID()
         const path = conceptFile(dir, id)
         check()
-        await writeDraftFile(dir, path, drawing.data)
-        draft.concepts.push({ id, key, mediaType: drawing.mediaType, description: job.description, style: job.style })
-        draft.key = key
-        job.results.push(id)
-        requireJob(draft, job.id).results = [...job.results]
-        try { await writeDraft(dir, draft) } catch (error) {
-          job.results.pop()
-          await rm(path, { force: true })
+        try {
+          await writeDraftFile(dir, path, drawing.data)
+          if (preview) await writeDraftFile(dir, previewFile(dir, id), preview)
+          signal.throwIfAborted()
+          check()
+          draft.concepts.push({ id, key, mediaType: drawing.mediaType, description: job.description, style: job.style, previewError })
+          draft.key = key
+          requireJob(draft, job.id).results = [...job.results, id]
+          await writeDraft(dir, draft)
+          job.results.push(id)
+        } catch (error) {
+          await Promise.all([path, previewFile(dir, id)].map(file => rm(file, { force: true })))
           throw error
         }
         return
@@ -496,18 +563,11 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         callCheck()
         const result = await sources.draw(job.bound, {
           prompt, size: '1024x1024', input, signal, check: callCheck,
-          onPartial: base64 => acceptPartial(job, signal, base64),
+          onPartial: job.bound.nativeAlpha ? base64 => acceptPartial(job, signal, base64) : undefined,
         })
         callCheck()
-        let drawing = decodeDrawing(fromBase64(result.base64, DRAWING_BYTES, DRAWING_UNAVAILABLE))
-        if (result.mimeType !== undefined) {
-          if (result.mimeType !== drawing.mediaType) throw refuse(DRAWING_UNAVAILABLE)
-          if (drawing.mediaType === 'image/jpeg') {
-            const data = encodePng(drawing.pixels)
-            if (data.length > DRAWING_BYTES) throw refuse(DRAWING_UNAVAILABLE)
-            drawing = { ...drawing, data, mediaType: 'image/png' }
-          }
-        }
+        const drawing = decodeDrawing(fromBase64(result.base64, DRAWING_BYTES, DRAWING_UNAVAILABLE))
+        if (result.mimeType !== undefined && result.mimeType !== drawing.mediaType) throw refuse(DRAWING_UNAVAILABLE)
         await saveDrawing(job, drawing, key, signal)
       }
     })
@@ -578,7 +638,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       const offset = Number.isSafeInteger(seen) ? Math.max(0, seen) : 0
       const results = await Promise.all(job.results.map(async id => {
         const concept = draft.concepts.find(value => value.id === id)
-        return { id, image: dataUrl(concept.mediaType, await readFile(conceptFile(dir, id))) }
+        return conceptView(dir, concept)
       }))
       check()
       return { phase, started: job.started, partials: job.partials?.slice(offset) ?? [], results, ...(error ? { error } : {}) }

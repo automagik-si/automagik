@@ -103,7 +103,8 @@ function deferred() {
 }
 
 async function progress(host, draftId, jobId) {
-  for (let attempts = 0; attempts < 300; attempts++) {
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
     const result = await host.studio.progress({ draftId, jobId }, local)
     if (['done', 'failed', 'cancelled'].includes(result.phase)) return result
     await setImmediate()
@@ -1059,7 +1060,11 @@ test('resume creates nothing when there is no draft, and a hatched draft is not 
 test('a keyed concept keeps its exact raw bytes and serves transparent live and reopened previews', async t => {
   const host = await fakeHost(t)
   const draftId = await start(host)
-  const raw = petDrawing(200, false)
+  const keyed = PNG.sync.read(petDrawing(200, false))
+  for (let i = 0; i < keyed.data.length; i += 4) {
+    if (keyed.data[i + 3] === 0) keyed.data.set([255, 0, 255, 255], i)
+  }
+  const raw = PNG.sync.write(keyed)
   host.service.generateImage = async () => ({ base64: raw.toString('base64'), mimeType: 'image/png' })
   const { jobId } = await draw(host, draftId)
   const live = (await progress(host, draftId, jobId)).results[0]
