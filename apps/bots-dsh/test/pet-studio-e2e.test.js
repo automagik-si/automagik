@@ -296,7 +296,7 @@ test('Flow A draws from one reference, checks and hatches the chosen concept, th
   assert.match(tile.textContent, /Test Pal.*Made by you/)
   assert.equal(ui.document.activeElement, tile)
   assert.equal(tile.getAttribute('data-focus'), 'true')
-  assert.equal(ui.urls.size, 0)
+  await until(() => ui.urls.size === 0, 'the preview kept object URLs after Hatch')
   ui.click(ui.button('Choose'))
   await until(() => f.saved().bots.a.avatar?.pet, 'Choose did not wear the pet')
   assert.deepEqual(f.saved().bots.a.avatar.pet, pet('test-pal'))
