@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { File } from 'node:buffer'
+import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -61,6 +62,7 @@ const { outputFiles } = await build({
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
 
+const digest = data => createHash('sha256').update(data).digest('hex')
 const canary = 'CANARY-PRIVATE-7741'
 const ink = [48, 35, 25, 255]
 function rectangle(image, x, y, width, height, color = ink) {
@@ -109,7 +111,7 @@ async function host(t, { references = false, key = false, refuse = false, more =
       calls.push(['edit', input])
       if (references && calls.length === 1) return answer(png.first)
       if (references && calls.length === 2) return answer(png.second)
-      assert.deepEqual(Buffer.from(input.image.base64, 'base64'), png.second)
+      assert.equal(digest(Buffer.from(input.image.base64, 'base64')), digest(png.second))
       return answer(png.sheet)
     },
   }
@@ -455,14 +457,14 @@ test('the picker searches across tabs and keeps keyboard focus inside the studio
   assert.equal(ui.press('Enter').defaultPrevented, true)
   const menu = pickerMenu(ui), search = searchBox(ui)
   assert.ok(ui.studio().closest('.bt-cs-layer').contains(menu))
-  assert.equal(ui.document.activeElement, search)
+  assert.ok(ui.document.activeElement === search, 'unexpected keyboard focus')
   assert.equal(menu.querySelector('.bt-mp-tab[aria-pressed="true"]').getAttribute('aria-label'), 'Codex')
   ui.press('Tab', { shiftKey: true })
   assert.equal(ui.document.activeElement.getAttribute('aria-label'), 'Codex')
   ui.press('ArrowDown')
   assert.notEqual(ui.document.activeElement.getAttribute('aria-label'), 'Codex')
   ui.press('ArrowRight')
-  assert.equal(ui.document.activeElement, search)
+  assert.ok(ui.document.activeElement === search, 'unexpected keyboard focus')
   ui.input(search, 'Claude')
   ui.press('ArrowDown')
   ui.press('Enter')
@@ -473,16 +475,16 @@ test('the picker searches across tabs and keeps keyboard focus inside the studio
   assert.equal(ui.document.getElementById(search.getAttribute('aria-activedescendant')).dataset.rowId, 'openai')
   ui.press('Enter')
   assert.equal(selectedStudioRow(ui), 'openai')
-  assert.equal(ui.document.activeElement, trigger)
+  assert.ok(ui.document.activeElement === trigger, 'unexpected keyboard focus')
   assert.ok(ui.studio())
   ui.press('ArrowDown')
-  assert.equal(ui.document.activeElement, searchBox(ui))
+  assert.ok(ui.document.activeElement === searchBox(ui, 'unexpected keyboard focus'))
   assert.equal(ui.press('Tab').defaultPrevented, true)
-  assert.equal(ui.document.activeElement, trigger)
+  assert.ok(ui.document.activeElement === trigger, 'unexpected keyboard focus')
   assert.equal(trigger.getAttribute('aria-expanded'), 'false')
   ui.press(' ')
   ui.press('Escape')
-  assert.equal(ui.document.activeElement, trigger)
+  assert.ok(ui.document.activeElement === trigger, 'unexpected keyboard focus')
   assert.ok(ui.studio())
   ui.press('Escape')
   await until(() => !ui.studio(), 'the second Escape did not close the studio')
@@ -537,9 +539,10 @@ test('Flow A draws from one reference, checks and hatches the chosen concept, th
   await preview(ui)
   assert.deepEqual(f.calls.map(([kind]) => kind), ['edit', 'edit', 'edit'])
   assert.equal(f.calls[0][1].accountGeneration, 7)
-  assert.deepEqual(PNG.sync.read(Buffer.from(f.calls[0][1].image.base64, 'base64')).data, PNG.sync.read(f.png.ref).data)
-  assert.equal(f.calls[0][1].image.base64, f.calls[1][1].image.base64)
-  assert.deepEqual(Buffer.from(f.calls[2][1].image.base64, 'base64'), f.png.second)
+  assert.equal(digest(PNG.sync.read(Buffer.from(f.calls[0][1].image.base64, 'base64')).data),
+    digest(PNG.sync.read(f.png.ref).data))
+  assert.equal(digest(f.calls[0][1].image.base64), digest(f.calls[1][1].image.base64))
+  assert.equal(digest(Buffer.from(f.calls[2][1].image.base64, 'base64')), digest(f.png.second))
   for (const label of ['On light', 'On dark']) {
     const card = [...ui.studio().querySelectorAll('h3')].find(node => node.textContent === label).parentElement
     assert.deepEqual([...card.querySelectorAll('.bt-pet')].map(sprite => sprite.style.height), ['48px', '256px'])
@@ -549,7 +552,7 @@ test('Flow A draws from one reference, checks and hatches the chosen concept, th
   ui.click(ui.button('Hatch'))
   const tile = await until(() => ui.document.querySelector('[data-key="pet:team:test-pal"]'), 'the saved pet did not appear')
   assert.match(tile.textContent, /Test Pal.*Made by you/)
-  assert.equal(ui.document.activeElement, tile)
+  await until(() => ui.document.activeElement === tile, 'focus did not move to the hatched tile')
   assert.equal(tile.getAttribute('data-focus'), 'true')
   await until(() => ui.urls.size === 0, 'the preview kept object URLs after Hatch')
   ui.click(ui.button('Choose'))
@@ -576,7 +579,7 @@ test('Flow B hatches from Create Bot and a second new Bot can wear the saved pet
   await preview(ui)
   assert.deepEqual(f.calls.map(([kind]) => kind), ['draw', 'edit'])
   assert.equal(f.calls[0][1].image, undefined)
-  assert.deepEqual(Buffer.from(f.calls[1][1].image.base64, 'base64'), f.png.second)
+  assert.equal(digest(Buffer.from(f.calls[1][1].image.base64, 'base64')), digest(f.png.second))
   ui.input(ui.studio().querySelector('input[aria-label="Name"]'), 'Test Friend')
   ui.click(ui.button('Hatch'))
   const wearing = () => ui.document.querySelector('.bt-create-preview .bt-pet-cell')?.style.backgroundImage.includes('test-friend')
@@ -606,18 +609,18 @@ test('the studio traps focus and keys, returns focus, and leaves both parent vie
   const first = ui.button('Close')
   first.focus()
   assert.equal(ui.press('Tab', { shiftKey: true }).defaultPrevented, true)
-  assert.equal(ui.document.activeElement, last)
+  assert.ok(ui.document.activeElement === last, 'unexpected keyboard focus')
   assert.equal(ui.press('Tab').defaultPrevented, true)
-  assert.equal(ui.document.activeElement, first)
+  assert.ok(ui.document.activeElement === first, 'unexpected keyboard focus')
   const current = ui.document.querySelector('.bt-cs-tile[data-focus="true"]')
   const field = ui.studio().querySelector('textarea')
   field.focus()
   assert.equal(ui.press('Enter').defaultPrevented, false)
   ui.press('ArrowRight')
-  assert.equal(ui.document.querySelector('.bt-cs-tile[data-focus="true"]'), current)
+  assert.ok(ui.document.querySelector('.bt-cs-tile[data-focus="true"]') === current, 'the stage tile changed')
   ui.press('Escape')
   await until(() => !ui.studio(), 'Escape did not close the studio')
-  assert.equal(ui.document.activeElement, trigger)
+  assert.ok(ui.document.activeElement === trigger, 'unexpected keyboard focus')
   assert.equal(ui.chooserCloses(), 0)
   const add = ui.document.querySelector('button.bt-cs-new[aria-label="Customized"]')
   assert.equal(add.title, 'Customized')
@@ -630,7 +633,7 @@ test('the studio traps focus and keys, returns focus, and leaves both parent vie
   const createTrigger = ui.open()
   ui.press('Escape')
   await until(() => !ui.studio(), 'Escape did not close the studio in Create Bot')
-  assert.equal(ui.document.activeElement, createTrigger)
+  assert.ok(ui.document.activeElement === createTrigger, 'unexpected keyboard focus')
   assert.equal(ui.botCloses(), 0)
   assert.ok(ui.document.querySelector('[aria-label="Create Bot"]'))
 })
@@ -799,7 +802,7 @@ test('Flow D draws and redraws only through the selected Google key', async t =>
   const [prompt, image] = f.google[1].contents[0].parts
   assert.match(prompt.text, /A brighter coat/)
   assert.equal(image.inlineData.mimeType, 'image/png')
-  assert.deepEqual(Buffer.from(image.inlineData.data, 'base64'), f.png.second)
+  assert.equal(digest(Buffer.from(image.inlineData.data, 'base64')), digest(f.png.second))
   assert.deepEqual(f.calls, [])
   assert.deepEqual(f.agy, [])
   assert.deepEqual(f.openai, [])
@@ -1101,7 +1104,7 @@ test('only connected siblings inherit drawing access and a retry-only model is r
   ui.input(searchBox(ui), 'codex')
   const retry = await until(() => rowOf(ui, f.reader)?.querySelector('button'), 'retry did not appear')
   ui.press('Tab')
-  assert.equal(ui.document.activeElement, retry)
+  assert.ok(ui.document.activeElement === retry, 'unexpected keyboard focus')
   assert.equal(retry.tabIndex, 0)
 })
 
