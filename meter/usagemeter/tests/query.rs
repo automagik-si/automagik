@@ -379,6 +379,206 @@ fn plain_store() -> Fx {
     fx
 }
 
+fn branch_prefix_store() -> Fx {
+    let mut fx = Fx::new(SYNCED);
+    healthy(&fx);
+    let hour = t("2026-11-08T10:00:00Z");
+    for (branch, input) in [
+        ("review/2287-risk", 300),
+        ("review/22870-risk", 900),
+        ("review/2287-code", 200),
+        ("feat/x", 100),
+        ("feat/w?[]-literal", 400),
+    ] {
+        fx.claude(branch, CLAUDE_MODEL, hour, [input, 0, 0, 0, 50, 0]);
+    }
+    // Kept in the store but outside the query's 30-day window.
+    fx.claude(
+        "review/2287-old",
+        CLAUDE_MODEL,
+        t("2026-10-01T10:00:00Z"),
+        [123, 0, 0, 0, 50, 0],
+    );
+    fx.sync(SYNCED, 60);
+    let c = Connection::open(fx.db()).unwrap();
+    c.execute(
+        "INSERT INTO usage (id, hour_ms, harness, model, machine, repo, branch, input_uncached,
+                            precision, updated_ms)
+         VALUES ('other-repo', ?1, 'claude-code', ?2, ?3, 'example.com/acme/other',
+                 'review/2287-other', 10, 'exact', ?1)",
+        params![hour, CLAUDE_MODEL, MACHINE],
+    )
+    .unwrap();
+    fx
+}
+
+fn branch_request_hash(lines: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(format!("{REPO}\nd30\n{lines}")))
+}
+
+#[test]
+fn branch_prefix_expands_only_matching_names_in_the_repo() {
+    let fx = branch_prefix_store();
+    let names = ["review/2287-code", "review/2287-old", "review/2287-risk"];
+    let (code, exact) = fx.query(&args(&names));
+    assert_eq!(code, 0, "{exact}");
+    assert_eq!(exact["rows"][0]["tokens"]["total"], 250);
+    assert_eq!(exact["rows"][2]["tokens"]["total"], 350);
+    let (code, expanded) = fx.query(&args(&["review/2287-*"]));
+    assert_eq!(code, 0, "{expanded}");
+    assert_eq!(expanded["query"]["branches"], json!(names));
+    assert_eq!(expanded["query"]["branch_count"], 3);
+    assert_eq!(expanded["query"]["branches_complete"], true);
+    assert_eq!(expanded["rows"], exact["rows"]);
+    assert_eq!(
+        expanded["query"]["request_sha256"],
+        branch_request_hash("review/2287-*\n")
+    );
+    assert!(
+        schema().valid(&expanded),
+        "{:#?}",
+        schema().errors(&expanded)
+    );
+}
+
+#[test]
+fn branch_prefix_leaves_exact_answer_and_hash_byte_identical() {
+    use sha2::{Digest, Sha256};
+
+    let fx = branch_prefix_store();
+    let (code, exact) = fx.query_raw(&args(&["feat/w?[]-literal"]));
+    assert_eq!(code, 0, "{exact}");
+    // Digest of stdout, including the final line feed, from the pre-pattern query.
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&exact)),
+        "50a61447847bb8640170e533ea8d4d000a4fc1b1db9386fedd93156385395b78"
+    );
+    let exact_hash = branch_request_hash("feat/w?[]-literal\n");
+    assert!(exact.contains(&exact_hash));
+    let (code, expanded) = fx.query_raw(&args(&["feat/w?[]-*"]));
+    assert_eq!(code, 0, "{expanded}");
+    assert_eq!(
+        expanded,
+        exact.replace(&exact_hash, &branch_request_hash("feat/w?[]-*\n"))
+    );
+}
+
+#[test]
+fn branch_prefix_no_match_uses_the_unknown_exact_branch_answer() {
+    let fx = branch_prefix_store();
+    let (code, exact) = fx.query(&args(&["absent-branch", "feat/x"]));
+    assert_eq!(code, 0, "{exact}");
+    let (code, expanded) = fx.query(&args(&["absent-*", "feat/x*"]));
+    assert_eq!(code, 0, "{expanded}");
+    assert_eq!(expanded["query"]["branches"], json!(["absent-*", "feat/x"]));
+    let mut rows = exact["rows"].clone();
+    rows[0]["branch"] = json!("absent-*");
+    assert_eq!(expanded["rows"], rows);
+    let (_, unmatched) = fx.query(&args(&["absent-*"]));
+    assert_eq!(unmatched["rows"], json!([rows[0]]));
+    assert!(
+        schema().valid(&unmatched),
+        "{:#?}",
+        schema().errors(&unmatched)
+    );
+}
+
+#[test]
+fn branch_prefix_filters_bot_and_task_rows() {
+    let s = scenes::tasks();
+    for by in ["bot", "task"] {
+        let ask = |branch| {
+            let mut a = args(&[branch]);
+            a.extend(["--by".into(), by.into()]);
+            let (code, raw) = s.query(&a);
+            assert_eq!(code, 0, "{raw}");
+            serde_json::from_str::<Value>(&raw).unwrap()
+        };
+        let exact = ask("feat/gn-41-pager");
+        assert!(!rows_of(&exact).is_empty());
+        let expanded = ask("feat/gn-41-*");
+        assert_eq!(expanded["rows"], exact["rows"]);
+        assert_eq!(expanded["query"]["branches"], json!(["feat/gn-41-pager"]));
+        assert!(rows_of(&ask("absent-*")).is_empty());
+    }
+}
+
+#[test]
+fn branch_prefix_refuses_nonterminal_or_repeated_asterisks() {
+    let fx = plain_store();
+    for branch in ["review/*-risk", "review/**", "*risk"] {
+        let (code, answer) = fx.query(&args(&[branch]));
+        assert_eq!(code, query::exit::USAGE, "{branch}: {answer}");
+        assert_eq!(answer["error"]["code"], "usage");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("single '*'")
+        );
+    }
+}
+
+#[test]
+fn branch_prefix_and_exact_names_are_deduplicated_in_request_order() {
+    let fx = branch_prefix_store();
+    let (code, expanded) = fx.query(&args(&[
+        "review/2287-risk",
+        "review/2287-*",
+        "feat/x",
+        "review/2287-c*",
+        "feat/x",
+    ]));
+    assert_eq!(code, 0, "{expanded}");
+    let names = [
+        "review/2287-risk",
+        "review/2287-code",
+        "review/2287-old",
+        "feat/x",
+    ];
+    assert_eq!(expanded["query"]["branches"], json!(names));
+    assert_eq!(expanded["query"]["branch_count"], 4);
+    let (_, exact) = fx.query(&args(&names));
+    assert_eq!(expanded["rows"], exact["rows"]);
+}
+
+#[test]
+fn branch_prefix_cap_counts_the_expansion_and_cuts_the_refusal_echo() {
+    let mut fx = Fx::new(SYNCED);
+    healthy(&fx);
+    let mut names: Vec<_> = (0..200)
+        .map(|n| format!("review/2287-judge-{n:03}"))
+        .collect();
+    names.push("review/2287-risk".into());
+    for name in &names {
+        fx.claude(
+            name,
+            CLAUDE_MODEL,
+            t("2026-11-08T10:00:00Z"),
+            [100, 0, 0, 0, 50, 0],
+        );
+    }
+    fx.sync(SYNCED, 60);
+    let (code, at_cap) = fx.query(&args(&["review/2287-judge-*", &names[0]]));
+    assert_eq!(code, 0, "{at_cap}");
+    let (code, over) = fx.query(&args(&["review/2287-*"]));
+    assert_eq!(code, query::exit::USAGE, "{over}");
+    assert_eq!(over["error"]["code"], "too_many_branches");
+    assert_eq!(over["query"]["branch_count"], 201);
+    assert_eq!(over["query"]["branches_complete"], false);
+    let kept = over["query"]["branches"].as_array().unwrap().len();
+    assert_eq!(kept, query::REFUSAL_ECHO_BYTES / (names[0].len() + 3));
+    assert_eq!(over["query"]["branches"], json!(&names[..kept]));
+    assert_eq!(
+        over["query"]["request_sha256"],
+        branch_request_hash("review/2287-*\n")
+    );
+    assert_eq!(at_cap["query"]["branches"], json!(&names[..200]));
+    assert_eq!(at_cap["rows"].as_array().unwrap().len(), 200);
+    assert!(schema().valid(&over), "{:#?}", schema().errors(&over));
+}
+
 /// Builds the example's store and returns the query's answer as the meter wrote it.
 fn scenario_raw(name: &str) -> (u8, String) {
     let d = 60;

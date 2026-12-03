@@ -50,6 +50,9 @@ status    Print the store's state as JSON. It never writes the store: the databa
 query     Usage and estimated cost per branch of one repo, as the contract 1 envelope (RFC 0018,
           meter/schema/query/v1/) on stdout, for every exit below. It opens the store as status
           does; only sync refreshes the store. Capability meter.usage@1.
+  --branch B      Repeat for more branches. Quote a prefix such as 'review/2287-*' to match
+                  stored branches beginning with that prefix. A single '*' is allowed at the
+                  end. Requests using a pattern may resolve to at most 200 distinct names.
   --repo-alias <host/owner/repo>
                   Include a previous repo name; repeat for more aliases (at most 16).
                   Coverage and outcomes require a single --repo when aliases are given.
