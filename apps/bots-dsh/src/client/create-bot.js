@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
@@ -30,7 +30,6 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [library, setLibrary] = useState(false)
   const [pet, setPet] = useState(null)
   const [pets, setPets] = useState([])
-  const [showPets, setShowPets] = useState(false)
   const [studioTrigger, setStudioTrigger] = useState(null)
   const [name, setName] = useState(start?.name ?? '')
   const [role, setRole] = useState('')
@@ -100,7 +99,6 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setPet(pet)
     clearPhoto()
     setLibrary(false)
-    setShowPets(false)
   }
   const hatch = (pet, exportError) => {
     petListVersion.current++
@@ -127,19 +125,19 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { clearPhoto(); setPet(null); setLook(current => randomLook(current)) } }, t('Shuffle')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => fileRef.current?.click() }, image ? t('Replace photo') : t('Upload photo')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': library,
-          onClick: () => { setPet(null); setShowPets(false); setLibrary(value => !value) } }, t('Library')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: event => setStudioTrigger(event.currentTarget) }, t('Create with AI')),
-        pets.length ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': showPets,
-          onClick: () => { setLibrary(false); setShowPets(value => !value) } }, t('Your pets')) : null,
+          onClick: () => { setPet(null); setLibrary(value => !value) } }, t('Library')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: event => setStudioTrigger(event.currentTarget) }, t('Customized')),
         image ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: clearPhoto }, t('Remove photo')) : null,
         h('input', { ref: fileRef, type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, onChange: (event) => { const file = event.target.files?.[0]; event.target.value = ''; upload(file) } }))),
     // The library is a block of its own under the look, not a part of the button row.
     library ? h(AvatarLibraryPanel, { actions, onPick: entry => { photoRequest.current++; setImage(entry.image); setPet(null); setLibrary(false) } }) : null,
-    showPets ? h('div', { className: 'bt-cs-grid' }, yoursOf(pets).map(item => h('button', {
-      key: item.key, type: 'button', className: 'bt-cs-tile', 'aria-label': item.name,
-      'aria-pressed': pet?.id === item.pet.id, onClick: () => wear(item.pet),
-    }, h('span', { className: 'bt-cs-face' }, h(Portrait, { item })),
-    h('span', { className: 'bt-cs-tile-name' }, item.name)))) : null,
+    pets.length ? h(Fragment, null,
+      h('div', { className: 'bt-create-step' }, t('Your pets')),
+      h('div', { className: 'bt-cs-grid' }, yoursOf(pets).map(item => h('button', {
+        key: item.key, type: 'button', className: 'bt-cs-tile', 'aria-label': item.name,
+        'aria-pressed': pet?.id === item.pet.id, onClick: () => wear(item.pet),
+      }, h('span', { className: 'bt-cs-face' }, h(Portrait, { item })),
+      h('span', { className: 'bt-cs-tile-name' }, item.name))))) : null,
     note ? h('div', { className: 'bt-note', role: 'status' }, note) : null,
     h('label', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Name')),

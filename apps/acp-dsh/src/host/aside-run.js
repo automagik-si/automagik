@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { AgentRun, optionOf, valuesOf, withModels } from './acp.js'
 import { choose } from './adapter.js'
 import { decodeImage } from './agent-image.js'
-import { AGY_OFF_CHECKED } from './agy-off.js'
 import { assertGeneration } from './cli-generations.js'
 import { chatProfileModes } from './codex-chat-profiles.js'
 import { modelPart } from './codex-native.js'
@@ -207,7 +206,6 @@ export async function answerAside({ spawn, check, name, cachedImageSupport }, re
       } : {}),
       onForbiddenTool: () => refused.abort(refuseTool()),
       beforeSession: async (current) => {
-        if (agy && current.init?.agentInfo?.version !== AGY_OFF_CHECKED) throw noSession()
         // omp's launch arguments already disabled tools. Codex and agy need a
         // post-session check, so their private instructions go in the first prompt.
         if (!codex && !agy && current.init?.agentCapabilities?.sessionCapabilities?.systemPrompt != null) {
@@ -219,10 +217,12 @@ export async function answerAside({ spawn, check, name, cachedImageSupport }, re
       },
       onReady: launch.agyReady,
     })
-    await run.start({ signal, initializeOnly })
+    // Antigravity reports its OFF settings load after session/new. Check that
+    // session without sending a prompt before offering it as a reader.
+    await run.start({ signal, initializeOnly: initializeOnly && !agy })
     if (initializeOnly) {
       dispatch()
-      if (agy && run.init?.agentInfo?.version !== AGY_OFF_CHECKED) throw noSession()
+      if (agy) launch.offRecheck(run)
       return run.init?.agentCapabilities?.promptCapabilities?.image === true
     }
     const pin = claudeReview ? pinOf(model) : undefined

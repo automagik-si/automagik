@@ -13,6 +13,8 @@ const WINDOWS = "Codex drawing isn't available on Windows yet."
 const CODEX_CHANGED = 'The Codex account changed. Start the image again.'
 const AGY_CHANGED = 'The Antigravity account changed. Start the image again.'
 const UNCHECKED = 'Not checked here yet'
+const CHECKING = 'Checking…'
+export const DRAW_CHECK_PROVIDERS = new Set([CODEX, AGY])
 const ACP = [
   [AGY, 'Antigravity', UNCHECKED],
   ['acp-claude', 'Claude Code', "Can't draw"],
@@ -21,6 +23,9 @@ const ACP = [
 ]
 const LEGACY = new Set(['llm-pi-ai/openai-codex', 'openai-codex'])
 const row = (id, name, state, draws = false) => ({ id, name, tags: [state], draws, state })
+const unchecked = (id, name) => ({ ...row(id, name, UNCHECKED), retry: true })
+const inCatalog = (models, provider) => models.some(model => model.provider === provider && !model.needsSignIn && !model.needsAccount)
+const signedIn = (status, provider) => status?.agents?.some(agent => agent.id === provider && agent.signedIn === true)
 const heldRefusal = (id, held) => refuse((id === AGY ? 'Antigravity' : 'Codex') + ' cannot draw here: ' + held)
 
 function codexState(access, platform) {
@@ -50,33 +55,39 @@ function agyState(service, access) {
   return access.signedIn === false ? 'Sign in to Antigravity from a Bot’s chat, then try again.' : UNCHECKED
 }
 
-export function createStudioSources({ rt, platform = process.platform }) {
+export function createStudioSources({ rt, platform = process.platform, within }) {
   function acpService() {
     try { return rt.ctx?.get?.('acpAgents') } catch { return undefined }
   }
 
   const agyAccess = service => Promise.resolve().then(() => service?.agyImageAccess?.()).catch(() => undefined)
+  const agentStatus = service => within(2_000, () => service?.status?.()).catch(() => undefined)
 
-  async function list(models, service) {
-    const [access, status, agy, google] = await Promise.all([
-      rt.images.studioSources(platform === 'win32' ? { kind: 'openai' } : undefined),
-      Promise.resolve().then(() => service?.status?.()).catch(() => undefined),
-      agyAccess(service),
-      rt.images.studioGoogle?.(),
+  async function quick(models, service) {
+    const [openai, status, google] = await Promise.all([
+      within(2_000, async () => {
+        const access = await rt.images.studioSources({ kind: 'openai' })
+        return {
+          source: access.openai ? row(OPENAI, 'OpenAI key · ' + OPENAI_IMAGE_MODEL, CAN_DRAW, true) : undefined,
+          note: access.environmentKey ? ENV_KEY_NOTE : undefined,
+        }
+      }).catch(() => ({ source: unchecked(OPENAI, 'OpenAI key · ' + OPENAI_IMAGE_MODEL) })),
+      agentStatus(service),
+      within(2_000, async () => await rt.images.studioGoogle?.()
+        ? row(GOOGLE, 'Google key · ' + GEMINI_IMAGE_MODEL, CAN_DRAW, true) : undefined)
+        .catch(() => unchecked(GOOGLE, 'Google key · ' + GEMINI_IMAGE_MODEL)),
     ])
-    const state = codexState(access.codex, platform)
-    const codex = row(CODEX, 'Codex', state, state === CAN_DRAW)
-    if (access.environmentKey) codex.note = ENV_KEY_NOTE
+    const codex = platform === 'win32' ? row(CODEX, 'Codex', WINDOWS)
+      : { ...row(CODEX, 'Codex', CHECKING), pending: true }
+    if (openai.note) codex.note = openai.note
     const rows = [codex]
-    if (access.openai) rows.push(row(OPENAI, 'OpenAI key · ' + OPENAI_IMAGE_MODEL, CAN_DRAW, true))
-    if (google) rows.push(row(GOOGLE, 'Google key · ' + GEMINI_IMAGE_MODEL, CAN_DRAW, true))
+    if (signedIn(status, AGY) || inCatalog(models, AGY)) {
+      rows.push({ ...row(AGY, 'Antigravity', CHECKING), pending: true })
+    }
+    if (openai.source) rows.push(openai.source)
+    if (google) rows.push(google)
     for (const [id, name, tag] of ACP) {
-      if ((id === AGY && (agy?.ready || agy?.signedIn)) ||
-          status?.agents?.some(agent => agent.id === id && agent.signedIn === true) ||
-          models.some(model => model.provider === id && !model.needsSignIn && !model.needsAccount)) {
-        const state = id === AGY ? agyState(service, agy) : tag
-        rows.push(row(id, name, state, state === CAN_DRAW))
-      }
+      if (id !== AGY && (signedIn(status, id) || inCatalog(models, id))) rows.push(row(id, name, tag))
     }
     const seen = new Set(rows.map(source => source.id))
     for (const model of models) {
@@ -86,7 +97,44 @@ export function createStudioSources({ rt, platform = process.platform }) {
       seen.add(id)
       rows.push(row(id, model.providerName ?? id, "Can't draw"))
     }
-    return { sources: [...rows.filter(source => source.draws), ...rows.filter(source => !source.draws)] }
+    return { sources: rows }
+  }
+
+  async function check(provider, models, service) {
+    if (provider === CODEX) {
+      if (platform === 'win32') return { sources: [row(CODEX, 'Codex', WINDOWS)] }
+      const codex = await within(45_000, async () => {
+        const { codex } = await rt.images.studioSources({ kind: 'codex' })
+        const state = codexState(codex, platform)
+        return row(CODEX, 'Codex', state, state === CAN_DRAW)
+      }).catch(() => unchecked(CODEX, 'Codex'))
+      return { sources: [codex] }
+    }
+    const agy = await within(20_000, async () => {
+      const access = await service?.agyImageAccess?.()
+      if (!access?.ready && !access?.signedIn && !inCatalog(models, AGY) &&
+          (access?.signedIn === false || !signedIn(await agentStatus(service), AGY))) return undefined
+      const state = agyState(service, access)
+      return state === UNCHECKED ? unchecked(AGY, 'Antigravity') : row(AGY, 'Antigravity', state, state === CAN_DRAW)
+    }).catch(() => unchecked(AGY, 'Antigravity'))
+    return { sources: agy ? [agy] : [] }
+  }
+
+  async function list(models, service, initial = quick(models, service)) {
+    const providers = [...DRAW_CHECK_PROVIDERS]
+    const [first, ...checks] = await Promise.allSettled([initial, ...providers.map(provider => check(provider, models, service))])
+    if (first.status === 'rejected') throw first.reason
+    const rows = new Map(providers.map(id => [id, undefined]))
+    for (const row of first.value.sources) rows.set(row.id, row)
+    for (const [index, id] of providers.entries()) {
+      const result = checks[index]
+      if (result.status === 'rejected') continue
+      const [source] = result.value.sources
+      const note = rows.get(id)?.note
+      if (source) rows.set(id, { ...source, ...(note ? { note } : {}) })
+      else rows.delete(id)
+    }
+    return { sources: [...rows.values()].filter(Boolean).sort((a, b) => Number(b.draws) - Number(a.draws)) }
   }
 
   async function codexReady() {
@@ -172,5 +220,5 @@ export function createStudioSources({ rt, platform = process.platform }) {
     }
   }
 
-  return { list, bind, run, draw }
+  return { quick, check, list, bind, run, draw }
 }

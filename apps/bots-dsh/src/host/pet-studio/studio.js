@@ -9,8 +9,8 @@ import {
   BOARD_BYTES, DRAWING_BYTES, DRAWING_UNAVAILABLE, REFERENCE_BYTES, cleanReference, decodeDrawing,
   encodePng, fromBase64, readReference, referenceBoard, referenceThumbnail, refuse,
 } from './references.js'
-import { createStudioSources } from './sources.js'
-import { cleanBrief, createStudioReader } from './reader.js'
+import { createStudioSources, DRAW_CHECK_PROVIDERS } from './sources.js'
+import { ACP_READERS, cleanBrief, createStudioReader, orderReaders } from './reader.js'
 
 const DRAFT_ID = /^d-[a-z0-9]{16}$/
 const DRAFT_AGE = 7 * 24 * 60 * 60 * 1000
@@ -24,6 +24,8 @@ const CANCELLED = 'The drawing was stopped.'
 const TIMED_OUT = 'The drawing timed out. Try again.'
 const STOPPED_JOB = 'The drawing job stopped. Start it again.'
 const ASSEMBLY_FAILED = 'The pet images could not be assembled. Try again.'
+const SOURCES_UNAVAILABLE = 'The drawing sources could not be read. Try again.'
+const READ_CHECK_MS = 60_000
 const JOB_PHASES = new Set(['queued', 'drawing', 'cutting-out', 'animating', 'checking'])
 export const DRAFT_LIMITS = Object.freeze({ drafts: 5, bytes: 64 * 1024 * 1024, references: REF_LIMIT, referenceBytes: REFERENCE_BYTES })
 
@@ -129,8 +131,9 @@ function drawingPrompt(value) {
 const fitPrompt = (template, text) => template(text.slice(0, PROMPT_MAX - template('').length))
 
 export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSignal = AbortSignal.timeout, syncWearers }) {
-  const sources = createStudioSources({ rt, platform })
-  const reader = createStudioReader(rt)
+  const within = (ms, work) => abortable(Promise.resolve().then(work), timeoutSignal(ms))
+  const sources = createStudioSources({ rt, platform, within })
+  const reader = createStudioReader(rt, within)
   const live = new Map()
   let operations = Promise.resolve()
   let queue = Promise.resolve()
@@ -647,17 +650,52 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     })
   }
 
+  async function sourceView(payload) {
+    const { quick, check, provider } = payload ?? {}
+    const service = rt.ctx?.get?.('acpAgents')
+    if (check !== undefined || provider !== undefined) {
+      if (quick === true || !(check === 'draw' && DRAW_CHECK_PROVIDERS.has(provider)
+          || check === 'read' && ACP_READERS.has(provider))) throw refuse(SOURCES_UNAVAILABLE)
+      const models = await rt.catalog()
+      if (check === 'draw') return sources.check(provider, models, service)
+      return { readers: await reader.list(models, [], service, { provider, timeoutMs: READ_CHECK_MS }) }
+    }
+    const models = await (quick === true ? rt.catalog() : rt.catalog({ fresh: true }))
+    const initial = sources.quick(models, service)
+    const initialRows = initial.then(view => view.sources)
+    const [rows, readers] = await Promise.all([
+      initialRows,
+      reader.list(models, initialRows, service, { quick: true }),
+    ])
+    if (quick === true) return { sources: rows, readers }
+
+    const providers = [...new Set(readers.filter(row => row.pending).map(row => row.provider))]
+    const [drawers, ...checks] = await Promise.allSettled([
+      sources.list(models, service, initial),
+      ...providers.map(provider => reader.list(models, rows, service, { provider, timeoutMs: READ_CHECK_MS })),
+    ])
+    const byId = new Map(readers.map(row => [row.id, row]))
+    for (const [index, result] of checks.entries()) {
+      if (result.status === 'fulfilled') {
+        for (const row of result.value) byId.set(row.id, row)
+      } else {
+        for (const { pending, ...row } of readers.filter(row => row.provider === providers[index] && row.pending)) {
+          byId.set(row.id, { ...row, state: 'Not checked here yet', retry: true })
+        }
+      }
+    }
+    return {
+      sources: drawers.status === 'fulfilled' ? drawers.value.sources : rows,
+      readers: orderReaders(models.map(model => byId.get(model.ref)).filter(Boolean)),
+    }
+  }
+
   return {
-    sources: async (_payload, caller) => {
+    sources: async (payload, caller) => {
       ownerOf(caller)
       const root = rootOf(), generation = rt.teamGeneration()
       assertTeam(generation, root)
-      const view = await (async () => {
-        const service = rt.ctx?.get?.('acpAgents')
-        const models = await rt.catalog({ fresh: true })
-        const { sources: rows } = await sources.list(models, service)
-        return { sources: rows, readers: await reader.list(models, rows, service) }
-      })().catch(error => { throw currentError(error, 'The drawing sources could not be read. Try again.') })
+      const view = await sourceView(payload).catch(error => { throw currentError(error, SOURCES_UNAVAILABLE) })
       assertTeam(generation, root)
       return view
     },

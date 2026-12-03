@@ -2420,10 +2420,11 @@ export function apply(ctx, config = {}, {
     }
     return answer
   }
-  const asideImageSupport = async (provider, purpose = 'memory') => {
+  const asideImageSupport = async (provider, purpose = 'memory', { timeoutMs } = {}) => {
     const supports = purpose === 'memory' ? supportsAside : purpose === 'review' ? supportsReview : undefined
     if (!supports?.(provider)) return undefined
-    try { return await answerVia(purpose, supports, true)({ provider, timeoutMs: 8000 }) } catch { return undefined }
+    const bound = Number.isFinite(timeoutMs) ? Math.trunc(Math.max(1_000, Math.min(60_000, timeoutMs))) : 8_000
+    try { return await answerVia(purpose, supports, true)({ provider, timeoutMs: bound }) } catch { return undefined }
   }
   const editImage = (request = {}) => {
     const image = request.image
