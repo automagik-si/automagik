@@ -1,5 +1,5 @@
 // The Create / Edit form, the Attach picker, the bot list and a bot row's menu (Configure, its
-// Prompt edited in place, Run: Start or Focus, Restart, Restart on…, Attach, Detach; Inspect:
+// Prompt edited in place, Run: Start or Focus, Restart, Switch agent / model…, Attach, Detach; Inspect:
 // what happened, by `automagik-herdr history`): the pack opened as a Herdr dialog or popup
 // (props.form "create" | "edit" | "attach" | "pick" | "menu"). The Create / Edit form is
 // drawn to the owner-approved mockup (A13, mockup/create-form.dc.html): a live character
@@ -18,10 +18,11 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Bu
 import { theme, readTextFile, pickFolder, knownAgents, openOverlay, closeOverlay, spaces, panes, terminals, focused, run, home, appHome, settings, hc, notify, exec } from "herdr";
 import * as fs from "fs/promises";
 import { BOTS_PATH, CHARACTERS, MAX_INSTRUCTIONS, RANKS, botsText, parseBots, newBotId, applyBotEdit } from "./model.js";
-import { AGENTS, LEGACY_AGENTS, agModelsPath, configPaths, detectModel } from "./models.js";
+import { AGENTS, LEGACY_AGENTS, agModelsPath, agyModeOf, configPaths, detectModel } from "./models.js";
 import { refreshAgModels } from "./modelCache.js";
+import { cachedMachineModels } from "./modelsRemote.js";
 import { INKS, characterSvg, characterFile, inkOf, isDark } from "./characters.js";
-import { UI_ICONS, uiIconFile, NEW_CATEGORY, MAX_WAVE, commandOf, countTone, editChanged, entryOf, formFrom, leadOptions, modelInfo, modelLine, modelOptions, omniLook, placeOf, problemOf, rowLineOf, thousands } from "./formModel.js";
+import { UI_ICONS, uiIconFile, NEW_CATEGORY, MAX_WAVE, commandOf, countTone, editChanged, entryOf, formFrom, launchChanged, leadOptions, modelInfo, modelLine, modelOptions, omniLook, placeOf, problemOf, rowLineOf, thousands } from "./formModel.js";
 import { restartAnswer, restartArgs } from "./restart.js";
 import { actionError } from "./actionError.js";
 import { changesIn, discoverProjects, editFolderOf, folderExists, keyOf, ownKeyOf, projectOfFolder, writeBots } from "./bots.js";
@@ -39,9 +40,11 @@ const PETS = "am-sidebar-pets";
 // The app homes whose Antigravity model cache was looked at this Herdr session: `agy models`
 // runs at most once per session (modelCache.js), never on a render or per opened form.
 const MODELS_LOOKED = new Set();
+const MACHINE_MODELS = new Map();
 // The one pack agent the form adds to Herdr's list (#793): every other agent the form offers
 // is exactly what knowAgents reports, and an existing bot's own agent still shows as it did.
 const PACK_FORM_AGENTS = new Set(["antigravity"]);
+const AGY_MODE_CHOICES = [["auto", "Auto"], ["accept-edits", "Accept edits"], ["plan", "Plan"]];
 const COLOUR_ORDER = Object.keys(INKS); // the mockup's swatch order
 const CLEAR = "#00000000";
 
@@ -83,6 +86,9 @@ export class BotForm {
       this.prompt.on("change", (_e, cx) => cx.notify()); // the count under it
       this.promptBase = null;
       this.history = null;
+      this.swapAgent = this.p.agent ?? "";
+      this.swapModel = this.p.model ?? "";
+      this.swapAgyMode = agyModeOf(this.p.agyMode);
       return;
     }
     if (this.mode === "attach" || this.mode === "pick") {
@@ -129,14 +135,6 @@ export class BotForm {
     this.dark = isDark(theme().background);
     cx.spawn(async (cx) => {
       await this.loadAgents(this.machine);
-      for (const [name, path] of Object.entries(configPaths(home()))) {
-        try { this.texts[name] = await readTextFile(path); } catch { this.texts[name] = null; }
-      }
-      // The pack's Antigravity model cache (modelCache.js): read here, refreshed once a session
-      // when Antigravity is the bot's agent and the cache is missing or old (load, set), so the
-      // pin list is a local file on every render after that.
-      try { this.texts.antigravityModels = await readTextFile(agModelsPath(appHome())); } catch { this.texts.antigravityModels = null; }
-      this.models.clear();
       try { await this.open(cx); } catch (e) { this.error = String(e?.message ?? e); }
       this.ensurePets(cx);
       cx.notify();
@@ -145,31 +143,58 @@ export class BotForm {
 
   // The coding agents Herdr can start on `machine` (null: this computer), installed first.
   // Herdr's own table may not list an agent the pack knows (Antigravity's agy, #793): the
-  // pack's AGENTS fills those in, installed by whether their program is on this PATH.
+  // pack's AGENTS fills those in after checking the machine's executable search path.
   async loadAgents(machine) {
     this.agentsOn = machine;
     this.agentsError = null;
     try {
       const listed = await knownAgents({ on: machine });
-      this.agents = machine ? listed : await this.withPackAgents(listed);
+      this.agents = await this.withPackAgents(listed, machine);
       this.agents.sort((a, b) => Number(b.installed) - Number(a.installed));
     } catch (e) {
       this.agents = [];
-      this.agentsError = `Herdr couldn't list ${machine ? `${machine}'s` : "its"} coding agents (${e?.message ?? e}).`;
+      this.agentsError = machine ? "The linked machine could not be reached to list its coding agents."
+        : `Herdr couldn't list its coding agents (${e?.message ?? e}).`;
     }
   }
 
   // `listed` (knownAgents) with Antigravity added when Herdr doesn't list it (#793), its
-  // installed flag read from this computer's PATH and `~/.local/bin` (where agy installs), as
-  // knownAgents does. No other pack agent is added: their picker entries stay Herdr's.
-  async withPackAgents(listed) {
+  // installed flag checked on the machine running the bot, including agy's usual bin folder.
+  async withPackAgents(listed, machine = null) {
     const out = (Array.isArray(listed) ? listed : []).map((a) => ({ ...a }));
-    const have = new Set(out.map((a) => a.key));
     for (const [key, a] of Object.entries(AGENTS)) {
-      if (have.has(key) || !PACK_FORM_AGENTS.has(key)) continue;
-      out.push({ key, name: a.name, installed: (await this.programFile(a.run?.[0])) !== null, icon: null, tint: false });
+      if (!PACK_FORM_AGENTS.has(key)) continue;
+      const existing = out.find((row) => row.key === key);
+      if (existing && (!machine || existing.installed === true)) continue;
+      const installed = await this.programInstalled(a.run[0], machine);
+      if (existing) existing.installed = installed;
+      else out.push({ key, name: a.name, installed, icon: null, tint: false });
     }
     return out;
+  }
+
+  async programInstalled(program, machine) {
+    if (!machine) return (await this.programFile(program)) !== null;
+    try {
+      const r = await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH"; command -v "$1" >/dev/null', "sh", program], { on: machine });
+      return r.code === 0;
+    } catch { return false; }
+  }
+
+  async localModelTexts() {
+    const paths = { ...configPaths(home()), antigravityModels: agModelsPath(appHome()) };
+    for (const [name, path] of Object.entries(paths)) {
+      try { this.texts[name] = await readTextFile(path); } catch { this.texts[name] = null; }
+    }
+  }
+
+  async machineModelInfo(agent, project, machine) {
+    if (!agent) return modelInfo(null);
+    return cachedMachineModels(MACHINE_MODELS, { machine, project, agent, read: async () => {
+      const r = await runCli(["models", "--agent", agent, ...botTarget({ key: project, machine })], { timeout: 60_000 });
+      if (r.code !== 0 || !Array.isArray(r.out?.models) || !Array.isArray(r.out.accepted)) return null;
+      return { ...r.out, from: r.out.def ? "the bot’s machine" : null };
+    } });
   }
 
   // Where this computer runs `program` from, as the CLI's programPath finds it: PATH, the
@@ -205,8 +230,8 @@ export class BotForm {
   // The Antigravity model cache, refreshed once this session when the bot's agent is Antigravity
   // and the cache is missing or older than modelCache's day: `agy models` at most once, then a
   // local file. A failed refresh keeps the last list and records why for the model line.
-  async refreshModels() {
-    if (this.s?.agent !== "antigravity") return;
+  async refreshModels(agent = this.s?.agent) {
+    if (this.machine || agent !== "antigravity") return;
     const app = appHome();
     if (MODELS_LOOKED.has(app)) return;
     MODELS_LOOKED.add(app);
@@ -268,6 +293,7 @@ export class BotForm {
       }
     }
     if (key) await this.load(key, machine);
+    else if (!this.machine) await this.localModelTexts();
     cx.notify();
   }
 
@@ -322,6 +348,8 @@ export class BotForm {
     this.machine = machine;
     this.choice = null;
     this.loadError = null;
+    if (!machine) await this.localModelTexts();
+    this.models.clear();
     if (this.agentsOn !== machine) await this.loadAgents(machine);
     ({ dir: this.dir, text: this.text, expected: this.expected, readFrom: this.readFrom, changes: this.changes } = await this.target(key, machine, from));
     let file = { version: 1, categories: [], bots: [] };
@@ -345,8 +373,7 @@ export class BotForm {
       // Snapshot before the model refresh (a slow `agy models`): a field typed while it runs
       // must still differ from the opened state, or the save would look like no change.
       this.initial = this.snapshot();
-      await this.refreshModels();
-      this.models.clear(); // the refreshed list, not one read before it
+      await this.loadModelInfo(this.s.agent);
       // The model a running pane shows, read from its pane where it runs (machine/tN there).
       this.live = null;
       await this.detect(b, machine);
@@ -354,8 +381,7 @@ export class BotForm {
       const agent = this.s.agent || (this.agents.find((a) => a.installed)?.key ?? "");
       const fresh = formFrom({ mode: "create", file, id: this.s.id, agent });
       this.s = { ...this.s, kind: fresh.kind, agent, lead: "", category: "" };
-      await this.refreshModels();
-      this.models.clear();
+      await this.loadModelInfo(this.s.agent);
     }
   }
 
@@ -376,7 +402,7 @@ export class BotForm {
   async detect(bot, machine = null) {
     this.live = null;
     try {
-      const live = await liveTerminalOf(bot.id, machine);
+      const live = await liveTerminalOf(bot.id, machine, this.key);
       if (!live) return;
       const r = await hc(["get", live.terminal, "--json"]);
       const argv = r.code === 0 ? JSON.parse(r.stdout)?.foreground?.argv : null;
@@ -384,8 +410,19 @@ export class BotForm {
     } catch { this.live = null; }
   }
 
-  // An agent's default model and pin list, read once from the config texts (formModel).
+  async loadModelInfo(agent) {
+    if (this.machine) {
+      const { key, machine } = this;
+      const info = await this.machineModelInfo(agent, key, machine);
+      if (key === this.key && machine === this.machine) this.models.set(agent, info ?? modelInfo(null));
+    } else if (agent === "antigravity") {
+      await this.refreshModels();
+      this.models.delete(agent);
+    }
+  }
+
   modelInfo(agent) {
+    if (this.machine) return this.models.get(agent) ?? modelInfo(null);
     if (!this.models.has(agent)) this.models.set(agent, modelInfo(agent, this.texts));
     return this.models.get(agent);
   }
@@ -459,13 +496,15 @@ export class BotForm {
     if ("character" in patch || "colour" in patch) this.ensurePets(cx);
     // Antigravity picked for the first time this session: its model list is fetched once now,
     // after the picker draws (modelCache.js), never on a render.
-    if (patch.agent === "antigravity") cx.spawn(async (cx) => { await this.refreshModels(); this.models.clear(); cx.notify(); });
+    if (patch.agent && (this.machine || patch.agent === "antigravity")) {
+      cx.spawn(async (cx) => { await this.loadModelInfo(patch.agent); cx.notify(); });
+    }
     cx.notify();
   }
 
   // ---- saving ----
 
-  save(cx, andStart = false) {
+  save(cx, action = null) {
     if (this.busy) return;
     const state = this.snapshot();
     const info = this.modelInfo(state.agent);
@@ -496,7 +535,24 @@ export class BotForm {
         cx.notify();
         return;
       }
-      if (andStart) {
+      if (action === "restart") {
+        const changedAgent = state.agent !== this.initial.agent;
+        const target = { key: this.key, machine: this.machine };
+        const args = restartArgs({ botId: entry.id, projectKey: target.key, machine: target.machine, idleOnly: true,
+          ...(changedAgent ? { agent: state.agent, model: state.pin } : {}) });
+        const result = await this.runRestart(args, target);
+        const reply = restartAnswer(result);
+        if (reply.refused || reply.queued) {
+          this.error = reply.refused ? `Saved. ${reply.refused}` : "Saved. The restart is waiting for the bot to finish.";
+          this.saved = true;
+          this.busy = false;
+          cx.notify();
+          return;
+        }
+        if (reply.warnings.length) notify({ title: "Bots", level: "warning", timeout: 15000, body: reply.warnings.join("\n") });
+        run("am-sidebar.refresh");
+      }
+      if (action === "start") {
         // Saved either way from here: a refused or failed Start says so, and the form
         // stops offering to create the bot a second time.
         let refused = null;
@@ -561,30 +617,32 @@ export class BotForm {
     });
   }
 
-  // Restart (the CLI's `restart`, through runCli): the bot's agent again in its pane's
-  // place, the old pane ended once the new one is up; `agent` swaps it (Restart on…). A
-  // refusal --force overrides (a turn in progress) is offered once more as "Restart anyway".
-  restart(project, bot, cx, { agent = null, force = false, fresh = false, tree = false } = {}) {
+  async runRestart(args, project, tree = false) {
+    // A linked restart or one with helpers can outlast Herdr's short exec limit.
+    try { return await (project.machine || tree ? machineCli(args, "restart") : runCli(args)); }
+    catch (e) {
+      console.error(e?.stack ?? e);
+      return { code: 1, err: String(e?.message ?? e) };
+    }
+  }
+
+  // The CLI keeps the existing pane until its replacement is ready. Retries keep the selection.
+  restart(project, bot, cx, options = {}) {
     if (this.busy) return;
+    const { agent, save, force, fresh, tree } = options;
     this.busy = restartKey({ agent, force, fresh });
     this.error = null;
     this.recovery = null;
     cx.spawn(async (cx) => {
-      // On a linked machine: past Herdr's 30 s exec limit, or refused where Herdr has only that (#444).
-      const args = restartArgs({ botId: bot.id, projectKey: project.key, agent, force, fresh, tree, machine: project.machine ?? null });
-      let result;
-      try { result = await (project.machine || tree ? machineCli(args, "restart") : runCli(args)); }
-      catch (e) {
-        console.error(e?.stack ?? e);
-        result = { code: 1, err: String(e?.message ?? e) };
-      }
+      const args = restartArgs({ botId: bot.id, projectKey: project.key, machine: project.machine ?? null, ...options });
+      const result = await this.runRestart(args, project, tree);
       if (result.code !== 0) console.error(`am restart: ${result.err}`);
       const r = restartAnswer(result);
       this.busy = false;
       if (r.refused) {
         this.error = r.refused;
         const retry = (id, label, overrides) => ({ id, label,
-          act: (cx) => this.restart(project, bot, cx, { agent, force, fresh, tree, ...overrides }) });
+          act: (cx) => this.restart(project, bot, cx, { ...options, ...overrides }) });
         const choices = [];
         if (r.forceable && !force) choices.push(retry("menu-restart-force", "Restart anyway (ends what it is doing)", { force: true }));
         if (r.freshable && !fresh) choices.push(retry("menu-restart-fresh", "Restart with a new conversation", { fresh: true }));
@@ -599,8 +657,14 @@ export class BotForm {
         } });
         if (choices.length) this.recovery = choices;
         else if (r.link) this.offerCommand(["attach", bot.id, r.link, ...botTarget(project)], "Copy link command");
-        else if (r.copyCommand !== false) this.offerCommand(args);
+        else if (!save && r.copyCommand !== false) this.offerCommand(args);
       } else {
+        if (save && !r.queued && result.out?.saved !== true) {
+          this.error = "The bot restarted, but its new settings could not be confirmed as saved.";
+          run("am-sidebar.refresh");
+          cx.notify();
+          return;
+        }
         if (r.queued) {
           notify({ title: "Bots", level: "info", timeout: 15000,
             body: `${bot.name}: restart queued for ${r.terminal} (${r.dialog?.question
@@ -615,17 +679,120 @@ export class BotForm {
     });
   }
 
-  /** Restart on…: the installed agents, loaded once when the submenu opens. */
   toggleSwap(cx) {
+    if (this.busy) return;
     this.swapOpen = !this.swapOpen;
-    if (this.swapOpen && !this.swapAgents) {
+    if (this.swapOpen && !this.swapAgents && !this.swapLoading) {
+      this.swapLoading = true;
       cx.spawn(async (cx) => {
-        try { this.swapAgents = (await this.withPackAgents(await knownAgents())).filter((a) => a.installed !== false && !LEGACY_AGENTS[a.key]); }
-        catch { this.swapAgents = []; }
+        await this.loadAgents(this.machine);
+        if (!this.agentsError) this.swapAgents = this.agents.filter((a) => a.installed === true && !LEGACY_AGENTS[a.key]);
+        this.swapLoading = false;
+        if (this.swapAgents?.some((a) => a.key === this.swapAgent)) this.loadSwitchModels(cx);
         cx.notify();
       });
     }
     cx.notify();
+  }
+
+  loadSwitchModels(cx) {
+    const agent = this.swapAgent;
+    this.swapInfo = null;
+    cx.spawn(async (cx) => {
+      let info;
+      if (this.machine) {
+        info = await this.machineModelInfo(agent, this.p.project, this.machine);
+      } else {
+        this.texts = {};
+        await this.localModelTexts();
+        if (agent === "antigravity") await this.refreshModels(agent);
+        info = modelInfo(agent, this.texts);
+      }
+      if (this.swapAgent === agent) this.swapInfo = info ?? modelInfo(null);
+      cx.notify();
+    });
+  }
+
+  switchMode() {
+    return this.swapAgent === "antigravity" && this.swapAgyMode !== agyModeOf(this.p.agyMode) ? this.swapAgyMode : null;
+  }
+
+  saveSwitch(project, bot, cx, start = false) {
+    if (this.busy) return;
+    const { swapAgent: agent, swapModel: model } = this;
+    const agyMode = this.switchMode();
+    const args = ["edit", bot.id, ...botTarget(project), "--agent", agent,
+      ...(model ? ["--model", model] : ["--no-model"]), ...(agyMode ? ["--agy-mode", agyMode] : []), ...(start ? ["--start"] : [])];
+    this.busy = "restart-on";
+    this.error = null;
+    this.recovery = null;
+    cx.spawn(async (cx) => {
+      const r = await (start ? machineCli(args, "start") : runCli(args));
+      this.busy = false;
+      if (Array.isArray(r.out?.warnings) && r.out.warnings.length) {
+        notify({ title: "Bots", level: "warning", timeout: 15000, body: r.out.warnings.join("\n") });
+      }
+      if (r.code !== 0 || !r.out) {
+        this.error = actionError(r.out?.error ?? r.err, start ? "Save & start" : "Save");
+        if (r.out?.saved) run("am-sidebar.refresh");
+      } else {
+        run("am-sidebar.refresh");
+        if (start && r.out.running) {
+          this.switchRunning = true;
+          this.error = "Choice saved. The bot is still running with its previous settings until you restart it.";
+        } else closeOverlay(this.p.overlay);
+      }
+      cx.notify();
+    });
+  }
+
+  switchView(project, bot, running, t, item, note) {
+    if (!this.swapAgents) return note(this.swapLoading ? "Finding agents…" : this.agentsError ?? "Finding agents…");
+    if (!this.swapAgents.length) return note("No installed agents found.");
+    const { swapAgent: agent, swapModel: model, swapInfo: info } = this;
+    const selected = this.swapAgents.some((a) => a.key === agent);
+    const options = info ? modelOptions(info) : [];
+    const canApply = Boolean(info) && (!model || info.models.includes(model));
+    const apply = (cx) => this.restart(project, bot, cx, { agent, model, agyMode: this.switchMode(), save: true, idleOnly: true });
+    const choose = (id, label, on, act) => item(id, label, (cx) => { if (!this.busy) act(cx); })
+      .accessibility_label(label).bg(on ? t.selected : CLEAR);
+    const actions = () => {
+      const row = h_flex().gap(6).p(4);
+      if (running) return row.child(this.button("menu-switch-apply", "Apply & restart", t, apply, { solid: true }));
+      return row.child(this.button("menu-switch-save", "Save", t, (cx) => this.saveSwitch(project, bot, cx)))
+        .child(this.button("menu-switch-start", "Save & start", t, (cx) => this.saveSwitch(project, bot, cx, true), { solid: true }));
+    };
+    return v_flex().gap(2).pl(12)
+      .child(note("Agent"))
+      .children(this.swapAgents.map((a) => choose(`menu-switch-agent-${a.key}`, a.name ?? a.key, agent === a.key, (cx) => {
+        if (agent === a.key) return;
+        this.swapAgent = a.key;
+        this.swapModel = "";
+        this.error = null;
+        this.recovery = null;
+        this.loadSwitchModels(cx);
+        cx.notify();
+      })))
+      .when(Boolean(agent) && !selected, (el) => el.child(note(`The bot's agent isn't installed on ${this.machine ? "that machine" : "this computer"}.`)))
+      .when(selected, (el) => el.child(note("Model"))
+        .when(!info, (el) => el.child(note("Finding models…")))
+        .children(options.map((o) => choose(`menu-switch-model-${o.id}`, o.id ? o.label : "Default", model === o.id, (cx) => {
+          this.swapModel = o.id;
+          this.error = null;
+          this.recovery = null;
+          cx.notify();
+        })))
+        .when(agent === "antigravity", (el) => el.child(note("Antigravity mode"))
+          .children(AGY_MODE_CHOICES.map(([value, label]) => choose(`menu-switch-mode-${value}`, label, this.swapAgyMode === value, (cx) => {
+            this.swapAgyMode = value;
+            this.error = null;
+            this.recovery = null;
+            cx.notify();
+          }))))
+        .when(Boolean(info) && !canApply, (el) => el.child(note("Pick a model to replace the unavailable pin.")))
+        .when(canApply && running && Boolean(this.p.agent) && agent !== this.p.agent,
+          (el) => el.child(note("Changing the agent starts a new conversation.")))
+        .when(canApply, (el) => el.child(actions())));
   }
 
   // ---- the bot menu's Prompt, Inspect, Focus and Detach ----
@@ -815,7 +982,7 @@ export class BotForm {
 
   // A bot row's right-click (A10, #85): Configure (the Edit form), its Prompt edited in
   // place, Run (inspect.js menuItems: Start or Focus, Restart, Restart with a new
-  // conversation, Restart on…, Attach to the pane focused at the click, Detach; none for a
+  // conversation, Switch agent / model…, Attach to the pane focused at the click, Detach; none for a
   // planned bot) and Inspect, what happened. A bot defined on a linked machine: Configure and
   // its Prompt, written there (remoteMenu).
   menuBody(t) {
@@ -847,9 +1014,8 @@ export class BotForm {
       .when(items.has("restart"), (el) => el.child(item("menu-restart", this.busy === "restart" ? "Restarting…" : "Restart", (cx) => this.restart(project, bot, cx))))
       .when(Boolean(fresh), (el) => el.child(item("menu-restart-fresh", this.busy === "restart-fresh" ? "Restarting…" : "Restart with a new conversation",
         (cx) => this.restart(project, bot, cx, { fresh: true }))))
-      .when(items.has("restart-on"), (el) => el.child(item("menu-restart-on", this.busy === "restart-on" ? "Restarting…" : `Restart on… ${this.swapOpen ? "▾" : "▸"}`, (cx) => this.toggleSwap(cx))))
-      .when(items.has("restart-on") && this.swapOpen, (el) => el.children(!this.swapAgents ? [div().px(22).h(26).text_size(12).text_color(t.muted).child("Finding agents…")]
-        : this.swapAgents.map((a) => item(`menu-restart-on-${a.key}`, `    ${a.name ?? a.key}`, (cx) => this.restart(project, bot, cx, { agent: a.key })))))
+      .when(items.has("restart-on"), (el) => el.child(item("menu-restart-on", this.busy === "restart-on" ? "Applying…" : `Switch agent / model… ${this.swapOpen ? "▾" : "▸"}`, (cx) => this.toggleSwap(cx))))
+      .when(items.has("restart-on") && this.swapOpen, (el) => el.child(this.switchView(project, bot, Boolean(live || focus || this.switchRunning), t, item, note)))
       .when(items.has("attach"), (el) => el.child(item("menu-attach", this.busy === "attach" ? "Attaching…" : `Attach to the focused pane (${pane})`, (cx) => this.attach(project, bot, cx))))
       .when(items.has("detach"), (el) => el.child(item("menu-detach", this.busy === "detach" ? "Detaching…" : `Detach from ${live}`, (cx) => this.detach(cx))))
       .child(label("INSPECT"))
@@ -1107,7 +1273,7 @@ export class BotForm {
         .opacity(a.installed ? 1 : 0.45)
         .when(can, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.pop = null; this.set({ agent: a.key, pin: "" }, cx); }))
-        .when(!can, (el) => el.cursor_not_allowed().tooltip(`${a.name} isn't installed on this computer`))
+        .when(!can, (el) => el.cursor_not_allowed().tooltip(`${a.name} isn't installed on ${this.machine ? "that machine" : "this computer"}`))
         .child(icon(a, 18, t.foreground) ?? image("icons/shell.svg").size(18).flex_none())
         .child(div().max_w_full().truncate().text_size(11).font_medium().text_color(t.foreground).child(a.installed ? a.name : `${a.name} · not installed`));
     });
@@ -1149,7 +1315,7 @@ export class BotForm {
         .child(this.field(t, "bot-hermes-profile", this.inputs.hermesProfile))
         .child(div().text_size(11).text_color(t.muted).child("Start and restart open this profile's existing Bot Chat on the selected machine. Leave both empty for an unpaired session. Pairing keeps Hermes's own instructions and model."))))
       .child(v_flex().gap(6).children(rows.length ? rows : [div().text_size(12).text_color(this.agentsError ? t.ansi1 : t.muted)
-        .child(this.agentsError ?? (this.agents.length ? "No coding agent is installed on this computer." : "Finding Herdr's coding agents…"))]))
+        .child(this.agentsError ?? (this.agents.length ? `No coding agent is installed on ${this.machine ? "that machine" : "this computer"}.` : "Finding Herdr's coding agents…"))]))
       .child(h_flex().gap(10).px(12).py(10).items_center().rounded(10).border_1().border_color(t.border).bg(t.surface ?? t.background)
         .child(this.glyph("clock", 16, t.accent))
         .child(v_flex().flex_1().min_w(0).gap(2)
@@ -1161,9 +1327,7 @@ export class BotForm {
         .child(this.label(t, "Antigravity mode"))
         .child(h_flex().items_center().gap(10)
           .child(h_flex().p(3).rounded(9).bg(t.surface ?? t.background).border_1().border_color(t.border)
-            .child(modeChoice("auto", "Auto"))
-            .child(modeChoice("accept-edits", "Accept edits"))
-            .child(modeChoice("plan", "Plan")))
+            .children(AGY_MODE_CHOICES.map(([value, label]) => modeChoice(value, label))))
           .child(div().flex_1().min_w(0).text_size(11).text_color(t.muted)
             .child("Passed to agy as --mode at this bot's start and restart (auto is the default). agy's own settings are never written.")))));
   }
@@ -1309,6 +1473,7 @@ export class BotForm {
     const done = this.saved === true; // created, Start refused (or saved in a worktree): nothing left to create
     // Saved in a worktree (RFC 0014 Q16): bots start from the main checkout's file, so no Create & start.
     const worktree = Boolean(this.key && this.dir && this.dir !== this.key);
+    const canRestart = !creating && !worktree && this.live && !state.planned && launchChanged(state, this.initial);
     const save = creating ? (state.planned ? "Create planned bot" : "Create") : "Save";
     const btn = (id, text, onClick, kind) => h_flex().id(id).h(38).px(16).flex_none().items_center().rounded(8).text_size(13)
       .cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => onClick(cx))
@@ -1318,6 +1483,8 @@ export class BotForm {
       .child(text);
     return v_flex().flex_none().gap(8).px(20).py(14).border_t(1).border_color(t.border).bg(t.chrome ?? t.surface ?? t.background)
       .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.ansi1).child(this.error)))
+      .when(!done && Boolean(canRestart) && state.agent !== this.initial?.agent,
+        (el) => el.child(div().text_size(12).text_color(t.muted).child("Changing the agent starts a new conversation.")))
       .when(worktree, (el) => el.child(div().id("bot-where").text_size(12).text_color(t.muted)
         .child(this.notice ?? this.worktreeNote(this.dir, this.key, this.changes))))
       .child(h_flex().gap(12).items_center()
@@ -1334,6 +1501,7 @@ export class BotForm {
             .child(this.glyph("copy", 12, t.foreground)).child(this.copied ? "Copied" : "Copy")))
         .child(btn("bot-cancel", done ? "Close" : "Cancel", () => closeOverlay(this.p.overlay), "ghost"))
         .when(!done, (el) => el.child(btn("bot-save", this.busy ? "Saving…" : save, (cx) => this.save(cx), "raised")))
-        .when(!done && creating && !state.planned && !worktree, (el) => el.child(btn("bot-save-start", this.busy ? "Starting…" : "Create & start", (cx) => this.save(cx, true), "solid"))));
+        .when(!done && creating && !state.planned && !worktree, (el) => el.child(btn("bot-save-start", this.busy ? "Starting…" : "Create & start", (cx) => this.save(cx, "start"), "solid")))
+        .when(!done && Boolean(canRestart), (el) => el.child(btn("bot-save-restart", this.busy ? "Applying…" : "Save & restart", (cx) => this.save(cx, "restart"), "solid"))));
   }
 }

@@ -175,7 +175,7 @@ export function withoutPrompt(args) {
  * agent row, and `templateNote` names it and its flags (never a value). Else `templateNote` is
  * null and `granted` false (the caller adds the grants to the agent row's mode words).
  */
-export function restartPlan({ bot, run, runningAgent = null, session = null, fresh = false, agent, model, template = null,
+export function restartPlan({ bot, run, runningAgent = null, session = null, fresh = false, agent, model, save = false, template = null,
   agy = null, newSession = null, grants = [], where = null }) {
   if (bot.agent === "hermes" && bot.hermes !== undefined) {
     if (fresh || (agent !== undefined && agent !== "hermes") || model || template) throw new Error("This Hermes bot is paired; unpair it before a fresh session, agent/model swap or template launch.");
@@ -249,7 +249,9 @@ export function restartPlan({ bot, run, runningAgent = null, session = null, fre
     const takes = words.length && !ownsSession(tpl ? tpl.command : source) && (!tpl || commandArgv({ shell: tpl.command }, words));
     return takes ? { ...plan(mode, words, note), resume: [], sessionId: newSession } : { ...plan(mode, [], note), sessionId: null };
   };
-  if (swap) return started("swap");
+  // A saved selection on the same agent can use the existing conversation. An explicit
+  // one-off swap and a change of agent both start a new one.
+  if (swap && (!save || key !== (runningAgent ?? bot.agent))) return started("swap");
   if (runningAgent && runningAgent !== key) return started("fresh", `its pane runs ${runningAgent}, not ${key}, and a conversation doesn't cross agents`);
   if (fresh) return started("fresh");
   if (!canResume(key)) return started("fresh", `${key} has no resume this pack knows`);
@@ -779,12 +781,16 @@ export function planText(plan, session) {
 
 /**
  * The CLI arguments the sidebar's Restart passes to launch.js runCli (which adds --json and
- * this app home): `agent`: Restart on… (a swap); `force`: past a working pane or its helpers;
+ * this app home): `agent` and `model` select the launch, with an empty model clearing its pin;
+ * `save` keeps that choice and `idleOnly` refuses a busy pane instead of queuing it;
  * `fresh`: a new conversation.
  */
-export function restartArgs({ botId, projectKey, agent = null, force = false, fresh = false, tree = false, machine = null }) {
+export function restartArgs({ botId, projectKey, agent = null, model = null, agyMode = null, save = false, idleOnly = false,
+  force = false, fresh = false, tree = false, machine = null }) {
   return ["restart", botId, "--project", projectKey, ...(machine ? ["--machine", machine] : []),
-    ...(agent ? ["--agent", agent] : []), ...(force ? ["--force"] : []), ...(fresh ? ["--fresh"] : []), ...(tree ? ["--tree"] : [])];
+    ...(agent ? ["--agent", agent] : []), ...(model === null ? [] : model ? ["--model", model] : ["--no-model"]),
+    ...(agyMode === null ? [] : ["--agy-mode", agyMode]),
+    ...(save ? ["--save"] : []), ...(idleOnly ? ["--idle-only"] : []), ...(force ? ["--force"] : []), ...(fresh ? ["--fresh"] : []), ...(tree ? ["--tree"] : [])];
 }
 
 /**

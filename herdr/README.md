@@ -497,8 +497,11 @@ as a plain agent row.
 Right-click a bot for its menu: Configure opens the edit form (name, agent, model, role,
 category, lead, worker defaults); Prompt edits its instructions in place and saves them
 as the form does; Run starts it, or focuses its pane when it has one, restarts it (Restart
-runs `am restart`; Restart on… restarts it on another installed agent, a new conversation, the
-bot's definition keeping its agent), attaches it to the focused pane or detaches it; What
+runs `am restart`), attaches it to the focused pane or detaches it. **Switch agent / model…**
+shows the agents and models on the bot's machine, plus the execution mode for Antigravity.
+**Apply & restart** saves the selection and restarts an idle bot. A model or mode change on
+the same agent resumes its conversation. Changing the agent starts a new conversation.
+For a stopped bot, choose **Save** or **Save & start**. What
 happened shows `am history` for it (its panes, starts, sessions, the newest transcript, which a
 click copies, its workers) and the helpers its pane runs now. A planned bot's menu has no Run
 items. A queued restart waits for its next idle. A busy-pane refusal offers "Restart anyway".

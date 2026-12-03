@@ -119,3 +119,24 @@ test("dueRemoteProbes: a machine is read when it joins, then once a minute, not 
   for (let now = 0; now < 3_600_000; now += 15_000) for (const m of dueRemoteProbes(new Set(["linux"]), t, now)) { reads++; t.set(m, now); }
   assert.equal(reads, 60);
 });
+
+test("PR 3 the picker cache coalesces requests by machine, project and agent and expires", async () => {
+  const { cachedMachineModels } = await import("../mods/am-sidebar/modelsRemote.js");
+  assert.equal(typeof cachedMachineModels, "function");
+  let at = 100;
+  let calls = 0;
+  const cache = new Map();
+  const get = (overrides = {}) => cachedMachineModels(cache, {
+    machine: "vm", project: "/project", agent: "codex", now: () => at, read: async () => ++calls, ...overrides,
+  });
+  assert.deepEqual(await Promise.all([get(), get()]), [1, 1]);
+  assert.equal(await get({ machine: "other" }), 2);
+  assert.equal(await get({ project: "/another" }), 3);
+  assert.equal(await get({ agent: "antigravity" }), 4);
+  at += REMOTE_MODEL_EVERY_MS - 1;
+  assert.equal(await get(), 1);
+  at++;
+  assert.equal(await get(), 5);
+  assert.equal(await get({ agent: "claude", read: async () => { throw new Error("unreachable"); } }), null);
+  assert.equal(await get({ agent: "claude" }), 6);
+});

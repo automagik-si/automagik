@@ -953,7 +953,8 @@ export default class Spaces extends View {
     const focus = live?.terminal ?? held ?? null;
     const focusCreated = live?.created_ms ?? heldCreated ?? null;
     const onMenu = () => openBotForm({ form: "menu", bot: b.id, name: b.name, planned: planned, project: project.key,
-      machine: project.machine, stale: Boolean(tree.stale), hermes: b.hermes ?? null, agent: b.agent ?? null,
+      machine: project.machine, stale: Boolean(tree.stale), hermes: b.hermes ?? null, agent: b.agent ?? null, model: b.model ?? null,
+      agyMode: b.agyMode ?? null,
       terminal: focused()?.terminal ?? null, live: attached, liveCreated: attachedCreated,
       focus, focusCreated, worker: rowWorker(r),
       helpers: (n.helpers ?? []).map((h) => ({ terminal: h.terminal, name: h.name ?? null })) }, "popup");

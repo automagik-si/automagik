@@ -10393,3 +10393,76 @@ test("#628 r3 C14 a late edit and an approved attach preserve an opposite grant"
   assert.equal(labelsIn(d).t8.role, "fixer");
   assert.deepEqual(grantWrites(d), []);
 });
+
+test("PR 3 a local saved switch starts on the selected model and stays selected on a plain restart", (t) => {
+  const s = restartScene(t);
+  mkdirSync(join(s.home, ".codex"), { recursive: true });
+  writeFileSync(join(s.home, ".codex/models_cache.json"), JSON.stringify({ models: [{ slug: "switch-model" }] }));
+  const r = s.cli(["restart", "Genie", "--agent", "codex", "--model", "switch-model", "--save", "--idle-only", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([r.json().agent, r.json().model, r.json().saved], ["codex", "switch-model", true]);
+  assert.equal(s.bots().bots[0].agent, "codex");
+  assert.equal(s.bots().bots[0].model, "switch-model");
+  const state = s.hcState();
+  state.terminals.find((p) => p.address === r.json().terminal).status = { state: "idle", app: "codex" };
+  writeFileSync(join(s.root, "hc.json"), JSON.stringify(state));
+  const later = s.cli(["restart", "Genie", "--json"]);
+  assert.equal(later.code, 0, later.err);
+  assert.deepEqual([later.json().agent, later.json().model], ["codex", "switch-model"]);
+});
+
+for (const status of ["working", "blocked"]) {
+  test(`PR 3 local saved switch refuses a ${status} pane without queuing or stopping it`, (t) => {
+    const s = restartScene(t, { status });
+    const before = readFileSync(s.botsPath, "utf8");
+    const since = s.calls().length;
+    const r = s.cli(["restart", "Genie", "--agent", "codex", "--save", "--idle-only", "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "working");
+    assert.equal(readFileSync(s.botsPath, "utf8"), before);
+    assert.equal(s.calls().slice(since).some(([cmd]) => ["run", "kill", "rm"].includes(cmd)), false);
+  });
+}
+
+test("PR 3 restart on the same agent can save Default by clearing its model pin", (t) => {
+  const s = restartScene(t);
+  const file = team();
+  file.bots[0].model = "sonnet";
+  s.seed(file);
+  const r = s.cli(["restart", "Genie", "--agent", "claude", "--no-model", "--save", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().model, null);
+  assert.equal(r.json().saved, true);
+  assert.equal(s.bots().bots[0].model, undefined);
+});
+
+test("2287 a local saved model switch resumes the same session on the new model", (t) => {
+  const s = restartScene(t);
+  const r = s.cli(["restart", "Genie", "--agent", "claude", "--model", "opus", "--save", "--idle-only", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([r.json().mode, r.json().model, r.json().saved], ["resume", "opus", true]);
+  assert.deepEqual(plain(agentWords(runCall(s.calls()))), ["claude", "--permission-mode", "auto", "--resume", SID, "--model", "opus"]);
+  assert.equal(s.bots().bots[0].model, "opus");
+});
+
+test("2287 a local saved Antigravity mode switch resumes the same conversation", (t) => {
+  const session = "aabbccdd-1234-4abc-8abc-123456789abc";
+  const s = shareScene(t, "antigravity", { labels: [session], captain: null });
+  const r = s.cli(["restart", "Genie", "--agent", "antigravity", "--no-model", "--agy-mode", "plan", "--save", "--idle-only", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([r.json().mode, r.json().saved], ["resume", true]);
+  assert.deepEqual(ownWords(runCall(s.calls())), ["agy", "--settings", agySettingsPath(s, ID.main), "--dangerously-skip-permissions",
+    "--mode", "plan", "--conversation", session]);
+  assert.equal(s.bots().bots[0].agyMode, "plan");
+});
+
+test("PR 3 local edit can save and start a stopped bot", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const r = s.cli(["edit", "Genie", "--agent", "codex", "--no-model", "--start", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().saved, true);
+  assert.equal(r.json().terminal, "t100");
+  assert.equal(s.bots().bots[0].agent, "codex");
+  assert.equal(s.calls().filter(([cmd]) => cmd === "run").length, 1);
+});

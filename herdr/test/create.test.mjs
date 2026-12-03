@@ -67,6 +67,8 @@ beforeEach((t) => {
   state.pickFolder = null;
   state.terminals = [];
   state.agents = AGENTS;
+  delete state.agentsOn;
+  delete state.execAnswer;
   state.hcAnswer = () => ({ code: 0, stdout: "{}", stderr: "" });
   state.offline = new Set();
   state.calls = [];
@@ -1184,7 +1186,7 @@ function fakeCli(answer, code = 0, stderr = "") {
 }
 const menu = (extra = {}) => open({ form: "menu", bot: OMP.id, name: OMP.name, planned: false, machine: null, terminal: null, live: null, ...extra });
 
-test("menu, bot without a pane: Configure, Prompt, Start, Restart, Restart on…, Inspect; no Focus or Detach", async () => {
+test("menu, bot without a pane: Configure, Prompt, Start, Restart, Switch agent / model…, Inspect; no Focus or Detach", async () => {
   seed([MAIN, OMP]);
   const { draw } = await menu({ terminal: "t3" });
   draw();
@@ -1958,4 +1960,184 @@ test("#1208 menu Prompt: the form's save keeps a stored worker.agentHome as it i
   const saved = stored().bots.find((b) => b.id === OMP.id);
   assert.equal(saved.instructions, "new words");
   assert.deepEqual(saved.worker, { agent: "codex", agentHome: "/homes/codex-b" }, "kept, never dropped by a form that doesn't edit it");
+});
+
+for (const [machine, agent, model] of [[null, "claude", "sonnet"], ["vm", "antigravity", "target-model"]]) {
+  test(`PR 3 Switch applies agent and model in one command (${machine ? "linked" : "local"})`, async () => {
+    seed([MAIN, OMP]);
+    seedAgModels([{ id: "local-only", label: "Local only" }]);
+    state.agents = AGENTS.filter((a) => a.key !== "antigravity");
+    if (machine) {
+      state.agentsOn = { vm: [AGENTS[1]] };
+      state.execAnswer = (cmd, args, on) => on === "vm" && cmd === "sh"
+        ? { code: 0, stdout: "", stderr: "" }
+        : null;
+    }
+    const args = fakeCli({ terminal: "t100", replaced: "t5", saved: true, models: ["target-model"], accepted: ["target-model"] });
+    const { draw, click } = await menu({ machine, agent: OMP.agent, live: machine ? "vm/t5" : "t5" });
+    draw();
+    assert.match(textOf(nodes.get("menu-restart-on")), /Switch agent \/ model/);
+    await click("menu-restart-on");
+    draw();
+    assert.ok(nodes.has(`menu-switch-agent-${agent}`));
+    if (machine) assert.equal(nodes.has("menu-switch-agent-claude"), false, "only the target's agents");
+    await click(`menu-switch-agent-${agent}`);
+    draw();
+    assert.equal(textOf(nodes.get("menu-switch-model-")), "Default");
+    if (machine) assert.equal(nodes.has("menu-switch-model-local-only"), false);
+    await click(`menu-switch-model-${model}`);
+    const view = draw();
+    assert.equal(textOf(nodes.get("menu-switch-apply")), "Apply & restart");
+    assert.match(textOf(view), /starts a new conversation/i);
+    await click("menu-switch-apply");
+    assert.deepEqual(args().filter((line) => line.startsWith("restart ")), [
+      `restart ${OMP.id} --project ${project}${machine ? " --machine vm" : ""} --agent ${agent} --model ${model} --save --idle-only --json`,
+    ]);
+    assert.deepEqual(state.closed, ["o9"]);
+  });
+}
+
+for (const andStart of [false, true]) {
+  test(`PR 3 a stopped bot offers ${andStart ? "Save & start" : "Save"} in one command`, async () => {
+    seed([MAIN, OMP]);
+    const args = fakeCli({ terminal: andStart ? "t100" : null, saved: true });
+    const { draw, click } = await menu({ agent: OMP.agent, model: OMP.model });
+    draw();
+    await click("menu-restart-on");
+    draw();
+    await click("menu-switch-agent-claude");
+    draw();
+    assert.equal(textOf(nodes.get("menu-switch-save")), "Save");
+    assert.equal(textOf(nodes.get("menu-switch-start")), "Save & start");
+    assert.equal(nodes.has("menu-switch-apply"), false);
+    await click(andStart ? "menu-switch-start" : "menu-switch-save");
+    assert.deepEqual(args(), [
+      `edit ${OMP.id} --project ${project} --agent claude --no-model${andStart ? " --start" : ""} --json`,
+    ]);
+  });
+}
+
+test("PR 3 Edit on a linked machine shows the machine's models and installed Antigravity", async () => {
+  seed([MAIN, OMP]);
+  seedAgModels([{ id: "local-only", label: "Local only" }]);
+  state.agentsOn = { vm: [AGENTS[1]] };
+  state.execAnswer = (cmd, args, on) => on === "vm" && cmd === "sh"
+    ? { code: 0, stdout: "", stderr: "" }
+    : null;
+  fakeCli({ models: ["linked-only"], accepted: ["linked-only"], def: "linked-default" });
+  const { form, draw, click } = await open({ form: "edit", bot: OMP.id, machine: "vm" });
+  draw();
+  assert.ok(nodes.has("bot-agent-antigravity"), "the target has agy even though Herdr omits it");
+  await click("bot-agent-antigravity");
+  form.pop = "models";
+  draw();
+  assert.match(textOf(nodes.get("bot-pin-0")), /Default \(linked-default\)/);
+  assert.match(textOf(nodes.get("bot-pin-1")), /linked-only/);
+  assert.equal(nodes.has("bot-pin-2"), false);
+});
+
+for (const machine of [null, "vm"]) for (const [field, patch] of [
+  ["agent", { agent: "claude", pin: "" }],
+  ["model", { pin: "" }],
+  ["Antigravity mode", { agyMode: "plan" }],
+  ["instructions", null],
+]) {
+  test(`2287 running Edit restarts after changing ${field} (${machine ? "linked" : "local"})`, async (t) => {
+    const bot = field === "Antigravity mode" ? { ...OMP, agent: "antigravity", model: undefined } : OMP;
+    seed([MAIN, bot]);
+    seedAgModels();
+    if (machine) {
+      state.hcAnswer = hcFileOps(state);
+      state.timeoutProbe = "honours";
+      t.after(() => { delete state.timeoutProbe; });
+    }
+    const args = fakeCli({ terminal: "t5", replaced: "t4" });
+    const { form, cx, draw, click } = await open({ form: "edit", bot: bot.id, machine });
+    draw();
+    assert.equal(nodes.has("bot-save-restart"), false);
+    if (patch) form.set(patch, cx); else form.instructions.type("Updated instructions", cx);
+    const view = draw();
+    assert.equal(textOf(nodes.get("bot-save-restart")), "Save & restart");
+    assert.ok(nodes.has("bot-save"));
+    if (field === "agent") assert.match(textOf(view), /starts a new conversation/i);
+    else assert.doesNotMatch(textOf(view), /starts a new conversation/i);
+    await click("bot-save-restart");
+    const selection = field === "agent" ? " --agent claude --no-model" : "";
+    assert.deepEqual(args().filter((line) => line.startsWith("restart ")), [
+      `restart ${bot.id} --project ${project}${machine ? " --machine vm" : ""}${selection} --idle-only --json`,
+    ]);
+    const entry = stored().bots.find((b) => b.id === bot.id);
+    if (patch && "agent" in patch) assert.equal(entry.agent, patch.agent);
+    if (patch && "pin" in patch) assert.equal(entry.model, undefined);
+    if (field === "Antigravity mode") assert.equal(entry.agyMode, patch.agyMode);
+    if (!patch) assert.equal(entry.instructions, "Updated instructions");
+  });
+}
+
+test("2287 Switch offers a same-agent Antigravity mode change", async () => {
+  const bot = { ...OMP, agent: "antigravity", model: undefined };
+  seed([MAIN, bot]);
+  seedAgModels();
+  state.agents = withAntigravity(true);
+  const args = fakeCli({ terminal: "t100", replaced: "t5", saved: true });
+  const { draw, click } = await menu({ agent: bot.agent, live: "t5" });
+  draw();
+  await click("menu-restart-on");
+  draw();
+  assert.ok(nodes.has("menu-switch-mode-plan"));
+  await click("menu-switch-mode-plan");
+  assert.doesNotMatch(textOf(draw()), /starts a new conversation/i);
+  await click("menu-switch-apply");
+  assert.deepEqual(args(), [
+    `restart ${bot.id} --project ${project} --agent antigravity --no-model --agy-mode plan --save --idle-only --json`,
+  ]);
+});
+
+test("2287 Switch keeps Copy link command on an unconfirmed attachment", async (t) => {
+  seed([MAIN, OMP]);
+  state.timeoutProbe = "honours";
+  t.after(() => { delete state.timeoutProbe; });
+  fakeCli({ models: [], accepted: [] });
+  const { cx, draw, click } = await menu({ machine: "vm", agent: OMP.agent, live: "vm/t8" });
+  draw();
+  await click("menu-restart-on");
+  draw();
+  fakeCli({ refused: "attachment-unconfirmed", terminal: "vm/t8", error: "Unexpected wording." }, 1);
+  await click("menu-switch-apply");
+  draw();
+  assert.equal(textOf(nodes.get("bot-copy-recovery")), "Copy link command");
+  await click("bot-copy-recovery");
+  assert.equal(cx.clip, `am attach ${OMP.id} vm/t8 --project ${project} --machine vm`);
+  assert.deepEqual(state.closed, []);
+});
+
+test("2287 Save & start reports an already running bot and offers Apply & restart", async () => {
+  seed([MAIN, OMP]);
+  const args = fakeCli({ running: "t5", saved: true, warnings: ["A start warning."] });
+  const { draw, click } = await menu({ agent: OMP.agent });
+  draw();
+  await click("menu-restart-on");
+  draw();
+  await click("menu-switch-agent-claude");
+  draw();
+  await click("menu-switch-start");
+  assert.match(textOf(draw()), /saved.*still running.*until.*restart/i);
+  assert.deepEqual(state.closed, []);
+  assert.ok(state.notes.some(({ body }) => body === "A start warning."));
+  assert.equal(textOf(nodes.get("menu-switch-apply")), "Apply & restart");
+  fakeCli({ terminal: "t100", replaced: "t5", saved: true });
+  await click("menu-switch-apply");
+  assert.deepEqual(args(), [
+    `edit ${OMP.id} --project ${project} --agent claude --no-model --start --json`,
+    `restart ${OMP.id} --project ${project} --agent claude --no-model --save --idle-only --json`,
+  ]);
+});
+
+test("2287 Switch identifies an unreachable linked machine", async () => {
+  seed([MAIN, OMP]);
+  state.offline.add("vm");
+  const { draw, click } = await menu({ machine: "vm", agent: OMP.agent });
+  draw();
+  await click("menu-restart-on");
+  assert.match(textOf(draw()), /could not be reached/i);
 });

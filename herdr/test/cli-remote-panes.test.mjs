@@ -3965,3 +3965,119 @@ test("linked Start and Attach diagnose the target's own ledger by core, pane bir
     }
   });
 });
+
+test("PR 3 a linked saved switch runs at the target and the next plain restart keeps its agent and model", (t) => {
+  const s = nativeRestart(t, { status: { state: "idle", app: "hermes" } });
+  seedClaudeModel(s.home, "caller-only-model");
+  seedClaudeModel(join(s.root, "vm"), "target-only-model");
+  const r = s.cli(["restart", ATLAS, ...s.on, "--agent", "claude", "--model", "target-only-model", "--save", "--idle-only", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const out = r.json();
+  assert.deepEqual([out.agent, out.model, out.saved, out.replaced], ["claude", "target-only-model", true, "t8"]);
+  assert.equal(out.mode, "swap");
+  assert.equal(out.session, null);
+  assert.equal(s.targetRows().at(-1).terminal, out.terminal);
+  assert.equal(s.rows().at(-1).by, "import");
+  const file = join(s.project, ".herdr/bots.json");
+  const bot = JSON.parse(readFileSync(file, "utf8")).bots.find((b) => b.id === ATLAS);
+  assert.deepEqual([bot.agent, bot.model], ["claude", "target-only-model"]);
+  s.setState((state) => { state.terminals.find((p) => p.address === `vm/${out.terminal}`).status = { state: "idle", app: "claude-code" }; });
+  const later = s.cli(["restart", ATLAS, ...s.on, "--json"]);
+  assert.equal(later.code, 0, later.err);
+  assert.deepEqual([later.json().agent, later.json().model], ["claude", "target-only-model"]);
+});
+
+for (const native of [true, false]) {
+  for (const [agent, app, program, flags, words, saved] of [
+    ["claude", "claude-code", "claude", ["--model", "opus"], ["--resume", "--model", "opus"], { model: "opus" }],
+    ["antigravity", "antigravity", "agy", ["--agy-mode", "plan"], ["--conversation", "--mode", "plan"], { agyMode: "plan" }],
+  ]) {
+    test(`2287 a linked saved ${agent} switch keeps its session (${native ? "target" : "caller"} attachment)`, (t) => {
+      const s = nativeRestart(t, { status: { state: "idle", app }, confirmed: native, caller: native ? "absent" : "bound" });
+      const session = "aabbccdd-1234-4abc-8abc-123456789abc";
+      const path = join(s.project, ".herdr/bots.json");
+      const roster = JSON.parse(readFileSync(path));
+      roster.bots[0].agent = agent;
+      writeFileSync(path, JSON.stringify(roster));
+      if (agent === "antigravity") exe(join(s.root, "vm-bin", program), "#!/bin/sh\nexit 0\n");
+      s.setState((state) => {
+        const pane = state.terminals[0];
+        pane.foreground = { argv: [program], cwd: s.project };
+        pane.labels["agent.session"] = session;
+      });
+      const r = s.cli(["restart", ATLAS, ...s.on, "--agent", agent, ...flags, "--save", "--idle-only", "--json"]);
+      assert.equal(r.code, 0, r.err);
+      const out = r.json();
+      assert.deepEqual([out.mode, out.session, out.saved], ["resume", "***", true]);
+      const pane = s.hcState().terminals.find((p) => p.address === `vm/${out.terminal}`);
+      assert.equal(pane.labels["agent.session"], session);
+      const [resume, flag, value] = words;
+      const argv = out.argv;
+      assert.equal(argv[argv.indexOf(resume) + 1], "***");
+      assert.equal(argv[argv.indexOf(flag) + 1], value);
+      const bot = JSON.parse(readFileSync(path)).bots[0];
+      for (const [field, value] of Object.entries(saved)) assert.equal(bot[field], value);
+    });
+  }
+}
+
+test("2287 a missing agent at the linked target is described as missing there", (t) => {
+  const s = nativeRestart(t, { status: { state: "idle", app: "hermes" } });
+  writeFileSync(join(vmApp(s), "programs.json"), JSON.stringify({ programs: { claude: { run: ["uninstalled-2287-fixture"] } } }));
+  const r = s.cli(["restart", ATLAS, ...s.on, "--agent", "claude", "--save", "--idle-only", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /isn't installed on that machine/i);
+  noLaunchOrKill(s);
+});
+
+for (const status of ["working", "blocked"]) {
+  test(`PR 3 linked saved switch refuses a ${status} pane before changing the roster or either ledger`, (t) => {
+    const s = nativeRestart(t, { status: { state: status, app: "hermes" } });
+    const before = s.targetRows();
+    const file = join(s.project, ".herdr/bots.json");
+    const roster = readFileSync(file, "utf8");
+    const r = s.cli(["restart", ATLAS, ...s.on, "--agent", "claude", "--save", "--idle-only", "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "working");
+    assert.equal(readFileSync(file, "utf8"), roster);
+    assert.deepEqual(s.targetRows(), before);
+    assert.deepEqual(s.rows(), []);
+    noLaunchOrKill(s);
+  });
+}
+
+for (const start of [false, true]) {
+  test(`PR 3 stopped linked edit ${start ? "saves and starts" : "saves"} a pin found only on that machine`, (t) => {
+    const s = scene(t);
+    seedCodexModels(s.home, ["caller-only"]);
+    seedCodexModels(join(s.root, "vm"), ["target-only"]);
+    exe(join(s.root, "vm-bin", "codex"), "#!/bin/sh\nexit 0\n");
+    const r = s.cli(["edit", ATLAS, ...s.on, "--agent", "codex", "--model", "target-only", ...(start ? ["--start"] : []), "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json().bot.model, "target-only");
+    const runs = s.calls().filter(([cmd]) => cmd === "run");
+    assert.equal(runs.length, start ? 1 : 0);
+    if (start) assert.ok(codexRunWords(s).includes("target-only"));
+  });
+}
+
+test("PR 3 models reads the linked project's Antigravity cache and its machine's default", (t) => {
+  const s = scene(t);
+  const farHome = join(s.root, "vm");
+  const app = join(farHome, "project-app");
+  writeFileSync(join(s.project, ".herdr/pane-env"), `HERDR_APP_HOME=${app}\n`);
+  const settings = join(farHome, ".gemini", "antigravity-cli");
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({ model: "target-default" }));
+  for (const [home, id] of [[s.app, "caller-only"], [app, "target-only"]]) {
+    const folder = join(home, "automagik-herdr");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "antigravity-models.json"), JSON.stringify({
+      version: 1, source: "agy models", at: new Date().toISOString(), models: [{ id, label: id }],
+    }));
+  }
+  const r = s.cli(["models", ...s.on, "--agent", "antigravity", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json(), { def: "target-default", models: ["target-only"], accepted: ["target-only"] });
+  noLaunchOrKill(s);
+});

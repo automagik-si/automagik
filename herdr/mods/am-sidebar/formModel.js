@@ -370,6 +370,11 @@ export function editChanged(state, initial) {
     "catTitle", "catSub", "rank", "planned", "wave", "note", "hermesHome", "hermesProfile"].some((k) => state[k] !== initial[k]);
 }
 
+/** Changes that need a new process to take effect. */
+export function launchChanged(state, initial) {
+  return Boolean(initial && ["agent", "pin", "agyMode", "instructions"].some((key) => state[key] !== initial[key]));
+}
+
 // The mockup's six interface icons (mockup/create-form.dc.html), as whole SVG documents in a
 // 24-unit box, stroked in currentColor like Herdr's own lucide icons (icons/agent.svg): svg() draws them in the text colour, so
 // the form tints them as the sidebar tints Herdr's own icons.
