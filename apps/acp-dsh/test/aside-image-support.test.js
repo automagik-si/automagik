@@ -22,6 +22,9 @@ test('a tools-off check initializes only, caches true, and refreshes for a chang
 
 test('the Claude review launch reports false and the memory launch is unavailable', async t => {
   const world = asideWorld(t, { provider: 'acp-claude', reply: { traceInitialize: true } })
+  // Keep the model catalog's own session out of the capability probe trace.
+  t.mock.method(world.cli.catalog, 'refresh', async () => {})
+  await world.service.accountConfirm(world.provider)
   assert.equal(await check(world), undefined)
   assert.equal(await check(world, 'review'), false)
   assert.equal(await check(world, 'review'), false)

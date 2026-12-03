@@ -196,7 +196,7 @@ export async function drawAgyImage({ launch, check, prompt, size, input, signal:
       await run.setMode('default', { signal })
       await verify()
       if (readAgyLog(home, run.child.pid, spawnedAt, { profile }) !== 'clean') throw unavailable()
-      const task = file ? `Edit the reference by passing ./${file} in ImagePaths.` : 'Draw the image described below.'
+      const task = file ? `Edit the reference with ImagePaths set to ["./${file}"].` : 'Draw the image described below.'
       const shape = SIZES.get(size)
       const text = [`Use only generate_image. ${task} Return one inline image.`,
         ...(shape ? [`Aspect ratio: ${shape}.`] : []), '', prompt].join('\n')
