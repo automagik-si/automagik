@@ -63,6 +63,7 @@ export function botHistory({ attachRows = [], ledgerRows = [], botId, limit = HI
 const when = (at) => (typeof at === "string" && at.length >= 16 ? `${at.slice(0, 10)} ${at.slice(11, 16)}` : "?");
 const joined = (...parts) => parts.filter(Boolean).join(" · ");
 const movedByRestart = (r) => r?.event === "detach" && r.by === "start" && r.reason === "moved";
+const stoppedByCommand = (r) => r.event === "detach" && r.reason === "finished";
 const START_PAIR_MS = 1000;
 const timeBetween = (a, b) => Math.abs(Date.parse(a.at) - Date.parse(b.at));
 
@@ -100,9 +101,15 @@ function matchingSeat(binding, starts, paired, restarted) {
 
 function menuAttachLabel(row) {
   if (movedByRestart(row)) return "Restarted";
-  if (row.event === "end") return "Stopped";
+  if (row.event === "end" || stoppedByCommand(row)) return "Stopped";
   if (row.event === "detach") return "Pane unlinked";
   return row.by === "start" ? "Started" : "Pane linked";
+}
+
+function cliAttachLabel(row) {
+  if (stoppedByCommand(row)) return `stopped in ${row.terminal}`;
+  const action = row.event === "attach" ? "attached to" : row.event === "detach" ? "detached from" : "ended in";
+  return joined(`${action} ${row.terminal}`, row.by && `by ${row.by}`, row.reason);
 }
 
 /**
@@ -126,8 +133,7 @@ export function historyLines(h, { forMenu = false } = {}) {
     return !restarted && !seat;
   }) : attach;
   const events = [
-    ...displayed.map((r) => ({ at: stamp(r.at), text: forMenu ? menuAttachLabel(r) : joined(`${r.event === "attach" ? "attached to" : r.event === "detach" ? "detached from" : "ended in"} ${r.terminal}`,
-      r.by && `by ${r.by}`, r.reason) })),
+    ...displayed.map((r) => ({ at: stamp(r.at), text: forMenu ? menuAttachLabel(r) : cliAttachLabel(r) })),
     ...starts.filter((r) => !restartedSeats.has(r))
       .map((r) => ({ at: stamp(r.at), text: forMenu ? joined("Started", r.model) : joined(`started in ${r.terminal}`, r.agent, r.model) })),
     ...(h?.sessions ?? []).map((r) => ({ at: stamp(r.at), text: forMenu ? "Session" : `session ${String(r.session ?? "?").slice(0, 8)} in ${r.terminal}` })),

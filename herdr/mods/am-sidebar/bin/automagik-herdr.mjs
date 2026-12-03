@@ -2381,7 +2381,7 @@ export const USAGE = `am: Automagik Herdr's bots and updates from the command li
 
 Usage: am <command> [options]                   (every command takes --json and --project <folder>)
        am <command> --machine M --project <folder there> ...
-                                                 ls, show, models, create, edit, main, rm, category, start,
+                                                 ls, show, models, create, edit, main, rm, stop, category, start,
                                                  restart, attach, detach, whois and history on a linked
                                                  machine (hc machine ls), through hc
        am --version                              the installed pack's version
@@ -4407,7 +4407,7 @@ async function actOnBotAttachment(project, bot, opts, core, paths, save) {
     }
     if (opts.stop || opts.detach) {
       for (const { binding, path, remotePath } of entries) {
-        const row = closingRow(binding, "detach", "detach");
+        const row = closingRow(binding, "detach", "detach", !removing && opts.stop ? "finished" : undefined);
         try {
           if (remotePath) await appendLinkedDetach(machine, runtime, remotePath, snapshots.get(remotePath), row);
           else appendAttach(path, [row]);
@@ -19036,7 +19036,7 @@ async function dispatch(argv, io) {
     parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true, tokens: true });
   } catch (e) {
     const attempted = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: false });
-    if (argv[at] === "stop" || attempted.positionals[0] === "stop") {
+    if (attempted.positionals[0] === "stop") {
       return reportStopError(new CliError(`${escapeForTerminal(e.message)}\n${STOP_USAGE}`, 2), attempted.values.json === true);
     }
     process.stderr.write(`am: ${escapeForTerminal(e.message)}\n\n${USAGE}\n`);
@@ -19155,7 +19155,7 @@ async function dispatch(argv, io) {
       throw new CliError(`${command} needs a bot (its id or name).`, 2);
     }
     if (opts.machine !== undefined && !ON_MACHINE.has(command)) {
-      throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, models, create, edit, main, rm, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
+      throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, models, create, edit, main, rm, stop, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
     }
     exitAfter.code = 0;
     // Tidy is this computer's window and labels: never after a command on a linked machine.

@@ -10498,8 +10498,21 @@ exit 1
   assert.deepEqual(s.calls().filter(([cmd]) => cmd === "kill").map(([, pane]) => pane), ["t5"]);
   assert.ok(!s.hcState().terminals.some((p) => p.state === "live"));
   assert.equal(attachOf(s).at(-1).event, "detach");
+  assert.equal(attachOf(s).at(-1).reason, "finished");
   assert.equal(readFileSync(s.botsPath, "utf8"), before);
   assert.equal(existsSync(scheduler), false);
+});
+
+test("am history distinguishes a Stop from an Unlink", (t) => {
+  const stopped = removalScene(t);
+  const stop = stopped.cli(["stop", "Dev"]);
+  assert.equal(stop.code, 0, stop.err);
+  const unlinked = removalScene(t);
+  const unlink = unlinked.cli(["detach", "Dev"]);
+  assert.equal(unlink.code, 0, unlink.err);
+  assert.ok(unlinked.hcState().terminals.some((p) => p.state === "live"));
+  assert.match(unlinked.cli(["history", "Dev"]).out, / detached from t5 · by detach\n/);
+  assert.match(stopped.cli(["history", "Dev"]).out, / stopped in t5\n/);
 });
 
 for (const [refused, options, flags] of [
@@ -10580,6 +10593,42 @@ test("am stop reports usage errors with a code", (t) => {
     assert.equal(r.json().refused, "usage");
   }
   assert.equal(at(s.calls(), "kill"), -1);
+});
+
+test("am parse errors treat stop as a command only in the command position", (t) => {
+  const s = scene(t);
+  const stop = s.cli(["--project", s.project, "stop", "Dev", "--unknown", "--json"]);
+  assert.equal(stop.code, 2, stop.err);
+  assert.equal(stop.json().refused, "usage");
+  const rm = s.cli(["--project", "stop", "rm", "Dev", "--unknown", "--json"]);
+  assert.equal(rm.code, 2, rm.err);
+  assert.equal(rm.out, "");
+  assert.match(rm.err, /^am: Unknown option '[^']+'[^\n]*\n\nam: Automagik Herdr's bots and updates/);
+});
+
+test("am help lists stop in the --machine header", (t) => {
+  const s = scene(t);
+  const help = s.cli(["--help"]);
+  assert.equal(help.code, 0, help.err);
+  assert.match(help.out, /--machine M --project <folder there> \.\.\.\n +[^\n]*\brm, stop, category, start,/);
+});
+
+test("am unsupported --machine hint lists stop", (t) => {
+  const s = scene(t);
+  const r = s.cli(["brief", "Dev", "--machine", "vm"]);
+  assert.equal(r.code, 2, r.err);
+  assert.match(r.err, /--machine goes with [^\n]*\brm, stop, category, start,/);
+});
+
+test("am rm --stop writes the same closing row as dev", (t) => {
+  const s = removalScene(t);
+  const path = attachFile(s.app);
+  const before = readFileSync(path, "utf8");
+  const r = s.cli(["rm", "Dev", "--stop", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const { at } = attachOf(s).at(-1);
+  assert.equal(readFileSync(path, "utf8"), before + JSON.stringify({ v: 1, event: "detach", bot: ID.dev,
+    project: s.project, terminal: "t5", core: "fakecore0000", created_ms: 1, machine: null, at, by: "detach" }) + "\n");
 });
 
 for (const mode of ["stop", "detach"]) {

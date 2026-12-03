@@ -52,7 +52,7 @@ const STOP_REFUSALS = {
   "pane-owner": "This pane or one of its helpers may belong to another bot. Check the panes before stopping.",
   "roster-changed": "The bot list changed. Reopen the bot's menu to try again.",
   "runtime-missing": "Install Node 22.7 or later or Bun on the bot's machine, then try again.",
-  "unbound-pane": "This pane isn't linked to the bot. Stop it in its own terminal.",
+  "unbound-pane": "Another pane carries this bot's name but isn't linked to it. Stop that pane in its own terminal.",
 };
 
 export function stopRefusal({ refused, helpers, helper, paneAction } = {}) {

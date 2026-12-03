@@ -1197,7 +1197,7 @@ for (const [refused, error, copy] of [
   ["pane-owner", "The pane may belong to another bot. Nothing was changed.", "This pane or one of its helpers may belong to another bot. Check the panes before stopping."],
   // assertNoUnboundRmPane in automagik-herdr.mjs, with the stop-only suffix.
   ["unbound-pane", "The pane is running without an attachment record, so it cannot be stopped from here. Stop it in its own terminal.",
-    "This pane isn't linked to the bot. Stop it in its own terminal."],
+    "Another pane carries this bot's name but isn't linked to it. Stop that pane in its own terminal."],
   // pane action error after appendLinkedDetach fails in automagik-herdr.mjs.
   ["detach-failed", "The pane was stopped, but its attachment couldn't be closed. Couldn't detach the pane on its machine. Check its attachment and try again.",
     "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again."],
@@ -1218,7 +1218,7 @@ test("menu Stop interrupted by Herdr offers a pinned terminal retry", async () =
   const { cx, form, draw, click } = await menu({ live: "t5", deletePin: stopPin });
   draw();
   await click("menu-stop");
-  assert.equal(form.error, "Herdr stopped the stop command before it finished. Check the panes before retrying from a terminal.");
+  assert.equal(form.error, `Herdr was interrupted while stopping ${OMP.name}. Check the panes before retrying from a terminal.`);
   draw();
   assert.equal(textOf(nodes.get("bot-copy-recovery")), "Copy command");
   await click("bot-copy-recovery");
@@ -1758,7 +1758,9 @@ test("menu History on a linked machine asks history --machine and displays the r
   const at = (m) => `2026-11-03T10:0${m}:00.000Z`;
   const args = fakeCli({ id: OMP.id, name: OMP.name, machine: "vm", bot: OMP.id,
     attach: [{ v: 1, event: "attach", bot: OMP.id, terminal: "t8", core: "core-of-vm", machine: "vm", by: "attach", at: at(1) },
-      { v: 1, event: "detach", bot: OMP.id, terminal: "t8", core: "core-of-vm", machine: "vm", by: "detach", at: at(2) }],
+      { v: 1, event: "detach", bot: OMP.id, terminal: "t8", core: "core-of-vm", machine: "vm", by: "detach", at: at(2) },
+      { v: 1, event: "attach", bot: OMP.id, terminal: "t9", core: "core-of-vm", machine: "vm", by: "start", at: at(3) },
+      { v: 1, event: "detach", bot: OMP.id, terminal: "t9", core: "core-of-vm", machine: "vm", by: "detach", reason: "finished", at: at(4) }],
     starts: [], workers: [], sessions: [], transcript: null });
   const { draw, click } = await menu({ machine: "vm" });
   draw();
@@ -1767,6 +1769,7 @@ test("menu History on a linked machine asks history --machine and displays the r
   assert.deepEqual(args(), [`history ${OMP.id} --project ${project} --machine vm --json`]);
   assert.match(text, /2026-11-03 10:02 Pane unlinked/);
   assert.match(text, /2026-11-03 10:01 Pane linked/);
+  assert.match(text, /2026-11-03 10:04 Stopped/);
   assert.match(textOf(nodes.get("menu-history")), /Events recorded on this computer\./);
   assert.ok(!nodes.has("menu-transcript"));
 

@@ -673,7 +673,7 @@ export class BotForm {
         run("am-sidebar.refresh");
         closeOverlay(this.p.overlay);
       } else if (interrupted) {
-        this.error = interruptedCommand("Stop");
+        this.error = `Herdr was interrupted while stopping ${bot.name}. Check the panes before retrying from a terminal.`;
         this.offerCommand(args);
       } else {
         this.error = stopRefusal(out ?? undefined);

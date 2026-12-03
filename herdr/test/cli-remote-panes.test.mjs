@@ -4108,7 +4108,9 @@ exit 1
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.json(), { id: HEDGE, project: s.project, machine: "vm", stopped: true, terminal: "vm/t8" });
   assert.equal(s.rows().at(-1).event, "detach");
+  assert.equal(s.rows().at(-1).reason, "finished");
   assert.equal(readAttach(readFileSync(target, "utf8")).rows.at(-1).event, "detach");
+  assert.equal(readAttach(readFileSync(target, "utf8")).rows.at(-1).reason, "finished");
   assert.deepEqual(s.calls().filter(([cmd]) => cmd === "kill").map(([, pane]) => pane), ["vm/t8"]);
   assert.ok(!s.hcState().terminals.some((p) => p.state === "live"));
   assert.equal(readFileSync(path, "utf8"), before);
@@ -4145,6 +4147,7 @@ test("am stop reports a linked ledger change after stopping and can finish with 
   const rows = readAttach(readFileSync(path, "utf8")).rows;
   assert.equal(rows.at(-1).event, "detach");
   assert.equal(rows.at(-1).terminal, "t8");
+  assert.equal(rows.at(-1).reason, "finished");
 });
 
 test("PR 4 linked rm removes a stopped bot with no target attach ledger", (t) => {
