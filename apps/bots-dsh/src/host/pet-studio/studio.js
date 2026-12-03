@@ -10,7 +10,7 @@ import {
   encodePng, fromBase64, readReference, referenceBoard, referenceThumbnail, refuse,
 } from './references.js'
 import { createStudioSources, DRAW_CHECK_PROVIDERS } from './sources.js'
-import { ACP_READERS, cleanBrief, connected, createStudioReader, orderReaders } from './reader.js'
+import { ACP_READERS, READ_CHECK_MS, cleanBrief, connected, createStudioReader, orderReaders } from './reader.js'
 
 const DRAFT_ID = /^d-[a-z0-9]{16}$/
 const DRAFT_AGE = 7 * 24 * 60 * 60 * 1000
@@ -22,7 +22,6 @@ const CANCELLED = 'The drawing was stopped.'
 const STOPPED_JOB = 'The drawing job stopped. Start it again.'
 const ASSEMBLY_FAILED = 'The pet images could not be assembled. Try again.'
 const SOURCES_UNAVAILABLE = 'The drawing sources could not be read. Try again.'
-const READ_CHECK_MS = 60_000
 const CATALOG_CHECK_MS = 20_000
 const QUICK_PART_MS = 750
 const JOB_PHASES = new Set(['queued', 'drawing', 'cutting-out', 'animating', 'checking'])
@@ -313,9 +312,11 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       return entry
     })
     const signal = active.controller.signal
+    const trace = { model: 'unknown', effort: 'default', step: 'catalog' }
+    let outcome = 'refused'
     try {
-      const answer = await reader.read(source, effort, active.refs, active.check, signal)
-      return await operation(async () => {
+      const answer = await reader.read(source, effort, active.refs, active.check, signal, trace)
+      const saved = await operation(async () => {
         const { dir, draft, check } = await openDraft(draftId, caller)
         signal.throwIfAborted()
         check()
@@ -325,10 +326,12 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         await writeDraft(dir, draft)
         return answer
       })
+      outcome = 'done'
+      return saved
     } catch (error) {
       const failure = signal.aborted ? refuse(signal.reason.message) : error
       await operation(async () => {
-        if (reading.get(draftId) !== active) return
+        if (signal.aborted || reading.get(draftId) !== active) return
         const { dir, draft, check } = await openDraft(draftId, caller)
         check()
         draft.readError = failure.message
@@ -337,6 +340,11 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       throw failure
     } finally {
       if (reading.get(draftId) === active) reading.delete(draftId)
+      const end = Date.now()
+      const seconds = (start, finish) => start === undefined ? 0 : Math.round((finish - start) / 1000)
+      rt.ctx?.logger?.info?.(`Pet studio read: ${outcome}; model ${trace.model}, effort ${trace.effort}; step ${trace.step}`
+        + `; check ${seconds(trace.checkStarted, trace.answerStarted ?? end)} s`
+        + `, answer ${seconds(trace.answerStarted, trace.answerEnded ?? end)} s`)
     }
   }
 

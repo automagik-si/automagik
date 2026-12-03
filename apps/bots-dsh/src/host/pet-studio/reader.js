@@ -1,6 +1,8 @@
+import { abortable } from '../attachment-text.js'
 import { assembleLlmStream } from '../models.js'
 import { REFERENCE_BYTES, readReference, referenceBoard, refuse } from './references.js'
 
+export const READ_CHECK_MS = 60_000
 const NO_READER = 'The selected reader is unavailable. Choose a reader and try again.'
 const BAD_BRIEF = 'The model did not return a usable character brief. Try again.'
 const READS_IMAGES = 'Reads images'
@@ -50,14 +52,15 @@ export const orderReaders = rows => rows.sort((a, b) => readerRank(a) - readerRa
 export function createStudioReader(rt, within) {
   const serviceOf = () => rt.ctx?.get?.('acpAgents')
   const answerOf = (service, purpose) => purpose === 'review' ? service?.answerReview : service?.answerAside
-  const gate = provider => rt.machineReservations?.imageGate?.(provider)
+  const gate = (provider, options) => rt.machineReservations?.imageGate?.(provider, options)
 
-  async function support(service, provider, purpose, timeoutMs) {
+  async function support(service, provider, purpose, timeoutMs, signal) {
     if (typeof service?.asideImageSupport !== 'function' || typeof answerOf(service, purpose) !== 'function') return undefined
     try {
-      if (await gate(provider)) return undefined
-      return await (timeoutMs === undefined ? service.asideImageSupport(provider, purpose)
-        : service.asideImageSupport(provider, purpose, { timeoutMs }))
+      const options = { timeoutMs, ...(signal && { signal }) }
+      if (await abortable(() => gate(provider, options), signal)) return undefined
+      signal?.throwIfAborted()
+      return await service.asideImageSupport(provider, purpose, options)
     } catch { return undefined }
   }
 
@@ -99,7 +102,7 @@ export function createStudioReader(rt, within) {
     return orderReaders(rows.filter(Boolean))
   }
 
-  async function read(source, effort, savedReferences, check, requestSignal) {
+  async function read(source, effort, savedReferences, check, requestSignal, trace = {}) {
     const references = savedReferences.map(data => data.length <= REFERENCE_BYTES ? data
       : referenceBoard([readReference(data)], REFERENCE_BYTES).data)
     if (!references.length) throw refuse('Add a reference image before reading.')
@@ -110,8 +113,15 @@ export function createStudioReader(rt, within) {
       live()
       const models = await rt.catalog({ fresh: true })
       const route = models.find(model => model.ref === source && connected(model))
-      if (!route || (effort !== undefined &&
-          !(await rt.reasoningOf?.(source))?.efforts?.some(level => level.id === effort))) throw refuse(NO_READER)
+      if (!route) throw refuse(NO_READER)
+      if (/^[\w./:+-]{1,160}$/.test(route.ref)) trace.model = route.ref
+      trace.step = 'effort'
+      if (effort !== undefined &&
+          !(await rt.reasoningOf?.(source))?.efforts?.some(level => level.id === effort)) throw refuse(NO_READER)
+      if (typeof effort === 'string' && /^[\w.-]{1,32}$/.test(effort)) trace.effort = effort
+      live()
+      trace.step = 'check'
+      trace.checkStarted = Date.now()
       const { provider, id: model } = route
       const purpose = ACP_READERS.get(provider)
       if (purpose) {
@@ -123,13 +133,16 @@ export function createStudioReader(rt, within) {
           if (service !== serviceOf() || generation !== service.asideAccountGeneration?.(provider) ||
               rt.machineReservations?.held?.(provider)) throw refuse(NO_READER)
         }
-        if (await support(service, provider, purpose) !== true) throw refuse(NO_READER)
+        const checking = AbortSignal.any([signal, AbortSignal.timeout(READ_CHECK_MS)])
+        if (await support(service, provider, purpose, READ_CHECK_MS, checking) !== true) throw refuse(NO_READER)
         dispatch()
+        trace.step = 'answer'
+        trace.answerStarted = Date.now()
         const release = rt.machineReservations?.workStarted?.(provider)
         try {
           result = (await answer.call(service, {
             provider, model, purpose, effort, untimed: true, accountGeneration: generation, signal, check: dispatch,
-            admit: async () => { if (await gate(provider)) throw refuse(NO_READER); dispatch() },
+            admit: async () => { if (await abortable(() => gate(provider, { signal }), signal)) throw refuse(NO_READER); dispatch() },
             readPrompt: () => {
               dispatch()
               return { system: SYSTEM, text: PROMPT, images: references.map(data => ({
@@ -140,6 +153,8 @@ export function createStudioReader(rt, within) {
         } finally { release?.() }
       } else {
         if (provider.startsWith('acp-') || !await rt.readsImagesStrict?.(provider, model)) throw refuse(NO_READER)
+        trace.step = 'answer'
+        trace.answerStarted = Date.now()
         const store = rt.ctx?.get?.('attachments')
         if (typeof store?.saveImage !== 'function') throw refuse(NO_READER)
         live()
@@ -167,6 +182,8 @@ export function createStudioReader(rt, within) {
       throw refuse(NO_READER)
     }
     live()
+    trace.answerEnded = Date.now()
+    trace.step = 'brief'
     const brief = parseBrief(result)
     if (rt.loginTextMatches?.(JSON.stringify(brief))) throw refuse(BAD_BRIEF)
     return { brief }
