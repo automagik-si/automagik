@@ -10481,6 +10481,156 @@ function removalScene(t, { status = "idle", helpers = [], chosen = false, owner 
   return s;
 }
 
+test("am stop ends a local attachment and preserves the roster and wake", (t) => {
+  const s = removalScene(t);
+  const roster = s.bots();
+  roster.bots.find((b) => b.id === ID.dev).wake = "daily@09:30";
+  s.seed(roster);
+  const before = readFileSync(s.botsPath, "utf8");
+  const scheduler = join(s.root, "scheduler.log");
+  exe(join(s.root, "bin", "herdr-automations"), `#!/bin/sh
+printf '%s\\n' "$*" >> "${scheduler}"
+exit 1
+`);
+  const r = s.cli(["stop", "Dev", "--expect-pane", "fakecore0000/t5/1", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json(), { id: ID.dev, project: s.project, stopped: true, terminal: "t5" });
+  assert.deepEqual(s.calls().filter(([cmd]) => cmd === "kill").map(([, pane]) => pane), ["t5"]);
+  assert.ok(!s.hcState().terminals.some((p) => p.state === "live"));
+  assert.equal(attachOf(s).at(-1).event, "detach");
+  assert.equal(attachOf(s).at(-1).reason, "finished");
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  assert.equal(existsSync(scheduler), false);
+});
+
+test("am history distinguishes a Stop from an Unlink", (t) => {
+  const stopped = removalScene(t);
+  const stop = stopped.cli(["stop", "Dev"]);
+  assert.equal(stop.code, 0, stop.err);
+  const unlinked = removalScene(t);
+  const unlink = unlinked.cli(["detach", "Dev"]);
+  assert.equal(unlink.code, 0, unlink.err);
+  assert.ok(unlinked.hcState().terminals.some((p) => p.state === "live"));
+  assert.match(unlinked.cli(["history", "Dev"]).out, / detached from t5 · by detach\n/);
+  assert.match(stopped.cli(["history", "Dev"]).out, / stopped in t5\n/);
+});
+
+for (const [refused, options, flags] of [
+  ["pane-changed", {}, ["--expect-pane", "fakecore0000/t5/99"]],
+  ["pane-owner", { owner: ID.cap }, ["--force"]],
+  ["working", { status: "working" }, []],
+  ["blocked", { status: "blocked" }, []],
+  ["status-unknown", { status: "unknown" }, []],
+  ["chosen-home", { chosen: true }, ["--force", "--confirm-helpers"]],
+  ["unbound-pane", {}, []],
+]) {
+  test(`am stop refuses ${refused} with its code and leaves the pane, ledger and roster alone`, (t) => {
+    const s = removalScene(t, options);
+    const roster = readFileSync(s.botsPath, "utf8");
+    const path = attachFile(s.app);
+    if (refused === "unbound-pane") unlinkSync(path);
+    const before = existsSync(path) ? readFileSync(path, "utf8") : null;
+    const r = s.cli(["stop", "Dev", ...flags, "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, refused);
+    assert.equal(at(s.calls(), "kill"), -1);
+    assert.equal(s.hcState().terminals[0].state, "live");
+    assert.equal(existsSync(path) ? readFileSync(path, "utf8") : null, before);
+    assert.equal(readFileSync(s.botsPath, "utf8"), roster);
+    if (refused === "working") assert.equal(s.cli(["stop", "Dev", "--force"]).code, 0);
+  });
+}
+
+test("am stop requires a matching helper count with explicit confirmation", (t) => {
+  const s = removalScene(t, { helpers: [{ ...term("t7", { parent: "t5" }), die_with_parent: true }] });
+  const roster = readFileSync(s.botsPath, "utf8");
+  const args = ["stop", "Dev", "--force", "--json"];
+  for (const flags of [[], ["--confirm-helpers", "--expect-helpers", "2"]]) {
+    const r = s.cli([...args, ...flags]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "helpers");
+    assert.equal(r.json().helpers, 1);
+    assert.equal(at(s.calls(), "kill"), -1);
+  }
+  const confirmed = s.cli([...args, "--confirm-helpers", "--expect-helpers", "1"]);
+  assert.equal(confirmed.code, 0, confirmed.err);
+  assert.ok(!s.hcState().terminals.some((p) => p.state === "live"));
+  assert.equal(readFileSync(s.botsPath, "utf8"), roster);
+});
+
+test("am stop re-reads the roster and refuses a change before killing", (t) => {
+  const s = removalScene(t);
+  changeRemovalScene(s, (state) => {
+    state.onRead = { terminal: "t5", nth: 1, write: { path: s.botsPath, text: JSON.stringify(team()) + "\n\n" } };
+  });
+  const r = s.cli(["stop", "Dev", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "roster-changed");
+  assert.equal(at(s.calls(), "kill"), -1);
+  assert.equal(attachOf(s).at(-1).event, "attach");
+});
+
+test("am stop succeeds when the bot is not running, including after its pinned pane ends", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const roster = readFileSync(s.botsPath, "utf8");
+  const plain = s.cli(["stop", "Dev"]);
+  assert.equal(plain.code, 0, plain.err);
+  assert.equal(plain.out, "Dev isn't running.\n");
+  const json = s.cli(["stop", "Dev", "--expect-pane", "fakecore0000/t5/1", "--json"]);
+  assert.equal(json.code, 0, json.err);
+  assert.deepEqual(json.json(), { id: ID.dev, project: s.project, stopped: false, running: false });
+  assert.equal(at(s.calls(), "kill"), -1);
+  assert.equal(readFileSync(s.botsPath, "utf8"), roster);
+});
+
+test("am stop reports usage errors with a code", (t) => {
+  const s = removalScene(t);
+  for (const args of [[], ["Dev", "--detach"], ["Dev", "--unknown"], ["Dev", "--expect-pane", "t5"],
+    ["Dev", "--expect-helpers", "1"], ["Dev", "--project", ""], ["Dev", "Captain"]]) {
+    const r = s.cli(["stop", ...args, "--json"]);
+    assert.equal(r.code, 2, r.err);
+    assert.equal(r.json().refused, "usage");
+  }
+  assert.equal(at(s.calls(), "kill"), -1);
+});
+
+test("am parse errors treat stop as a command only in the command position", (t) => {
+  const s = scene(t);
+  const stop = s.cli(["--project", s.project, "stop", "Dev", "--unknown", "--json"]);
+  assert.equal(stop.code, 2, stop.err);
+  assert.equal(stop.json().refused, "usage");
+  const rm = s.cli(["--project", "stop", "rm", "Dev", "--unknown", "--json"]);
+  assert.equal(rm.code, 2, rm.err);
+  assert.equal(rm.out, "");
+  assert.match(rm.err, /^am: Unknown option '[^']+'[^\n]*\n\nam: Automagik Herdr's bots and updates/);
+});
+
+test("am help lists stop in the --machine header", (t) => {
+  const s = scene(t);
+  const help = s.cli(["--help"]);
+  assert.equal(help.code, 0, help.err);
+  assert.match(help.out, /--machine M --project <folder there> \.\.\.\n +[^\n]*\brm, stop, category, start,/);
+});
+
+test("am unsupported --machine hint lists stop", (t) => {
+  const s = scene(t);
+  const r = s.cli(["brief", "Dev", "--machine", "vm"]);
+  assert.equal(r.code, 2, r.err);
+  assert.match(r.err, /--machine goes with [^\n]*\brm, stop, category, start,/);
+});
+
+test("am rm --stop writes the same closing row as dev", (t) => {
+  const s = removalScene(t);
+  const path = attachFile(s.app);
+  const before = readFileSync(path, "utf8");
+  const r = s.cli(["rm", "Dev", "--stop", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const { at } = attachOf(s).at(-1);
+  assert.equal(readFileSync(path, "utf8"), before + JSON.stringify({ v: 1, event: "detach", bot: ID.dev,
+    project: s.project, terminal: "t5", core: "fakecore0000", created_ms: 1, machine: null, at, by: "detach" }) + "\n");
+});
+
 for (const mode of ["stop", "detach"]) {
   test(`PR 4 local rm --${mode} closes the binding and removes the bot`, (t) => {
     const s = removalScene(t);

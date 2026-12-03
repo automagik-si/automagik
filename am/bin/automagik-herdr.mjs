@@ -2381,7 +2381,7 @@ export const USAGE = `am: Automagik Herdr's bots and updates from the command li
 
 Usage: am <command> [options]                   (every command takes --json and --project <folder>)
        am <command> --machine M --project <folder there> ...
-                                                 ls, show, models, create, edit, main, rm, category, start,
+                                                 ls, show, models, create, edit, main, rm, stop, category, start,
                                                  restart, attach, detach, whois and history on a linked
                                                  machine (hc machine ls), through hc
        am --version                              the installed pack's version
@@ -2465,6 +2465,9 @@ Usage: am <command> [options]                   (every command takes --json and 
   rm <bot> [--stop | --detach] [--reassign-to-main]
                                 delete a bot definition; --stop ends its pane, --detach keeps it running
                                 --stop takes --force for busy panes and --confirm-helpers for helpers
+  stop <bot> [--force] [--confirm-helpers] [--machine M]
+                                end the bot's attached pane and keep its definition and wake
+                                --expect-pane pins the pane; --expect-helpers pins the confirmed count
   category ls | add --title T [--sub S] [--id ID] | edit <id> [--title T] [--sub S]
            | rm <id> | order <id>...
   start <bot> [--space ID] [--tab ID] [--holder NAME]
@@ -3444,7 +3447,7 @@ async function editProjectFor(opts) {
   return loadProject(key, await writeDirOf(opts, key));
 }
 // The commands that take --machine (the definitions ones, and meter's own --machine).
-const ON_MACHINE = new Set(["ls", "show", "models", "create", "edit", "main", "rm", "category", "start", "restart", "attach", "detach", "whois", "history", "meter", "doc", "machines", "rate-limit"]);
+const ON_MACHINE = new Set(["ls", "show", "models", "create", "edit", "main", "rm", "stop", "category", "start", "restart", "attach", "detach", "whois", "history", "meter", "doc", "machines", "rate-limit"]);
 // A project's place in --json answers: `machine` only for a linked machine's.
 const placeOf = (project) => ({ project: project.key, ...(project.machine ? { machine: project.machine } : {}) });
 
@@ -4214,7 +4217,7 @@ try {
 
 const rmPaneChanged = () => new CliError("The bot's pane changed. Check the bot and try again.", 1, { refused: "pane-changed" });
 
-async function rmAttachments(project, bot, core, paths) {
+async function rmAttachments(project, bot, core, paths, removing) {
   const { machine, key } = project;
   const snapshots = new Map();
   const target = machine ? await linkedAttachOn(machine, core, key, { allowMissing: true, snapshots }) : null;
@@ -4241,20 +4244,20 @@ async function rmAttachments(project, bot, core, paths) {
       if (owner !== key) throw new CliError("The pane's attachment doesn't identify this project.", 1, { refused: "pane-owner" });
     }
     if (!remotePath && target?.namesAnotherBot(get, bot.id, { sameProject: true })) {
-      throw new CliError("The two machines disagree about the pane. Check its attachment on both machines before deleting.",
+      throw new CliError(`The two machines disagree about the pane. Check its attachment on both machines before ${removing ? "deleting" : "stopping"}.`,
         1, { refused: "ledger-disagreement" });
     }
     live.set(attachKey(binding), { binding, get, home: dirname(dirname(path ?? remotePath)) });
   }
-  if (live.size > 1) throw appHomeConflict(bot, [...live.values()].map((r) => r.home), "deleting it");
+  if (live.size > 1) throw appHomeConflict(bot, [...live.values()].map((r) => r.home), removing ? "deleting it" : "stopping it");
   const held = live.values().next().value ?? null;
   return { held, entries, foreign, snapshots };
 }
 
-async function assertNoUnboundRmPane(project, bot, held) {
+async function assertNoUnboundRmPane(project, bot, held, removing) {
   const panes = await labelledPanes(project, bot, held?.get.address, undefined, null, { strict: true });
   if (panes.some((pane) => !sameLivePane(pane, held?.get.address, held?.binding.created_ms))) {
-    throw new CliError("The pane is running without an attachment record, so it cannot be stopped from here. Stop it in its own terminal, then delete.",
+    throw new CliError(`The pane is running without an attachment record, so it cannot be stopped from here. Stop it in its own terminal${removing ? ", then delete" : ""}.`,
       1, { refused: "unbound-pane" });
   }
 }
@@ -4339,15 +4342,21 @@ printf '%s\\n' "$node" "$bun"
     1, { refused: "runtime-missing" });
 }
 
-async function removeBotAttachment(project, bot, opts, core, paths, save) {
+async function actOnBotAttachment(project, bot, opts, core, paths, save) {
   const { machine, key } = project;
+  const removing = Boolean(save);
   const want = opts["expect-pane"] === undefined ? null : expectedPane(opts["expect-pane"]);
-  const read = () => rmAttachments(project, bot, core, paths);
+  const read = () => rmAttachments(project, bot, core, paths, removing);
   let { held, entries, foreign, snapshots } = await read();
   const terminal = held?.get.address;
-  if (want && (!held || want.core !== core || want.terminal !== held.binding.terminal
-      || want.created_ms !== held.binding.created_ms)) throw rmPaneChanged();
-  await assertNoUnboundRmPane(project, bot, held);
+  if (want) {
+    if (held ? want.core !== core || want.terminal !== held.binding.terminal || want.created_ms !== held.binding.created_ms
+      : removing || want.core !== core
+        || await checkedPane(machine ? `${machine}/${want.terminal}` : want.terminal, { strictNotFound: true })) {
+      throw rmPaneChanged();
+    }
+  }
+  await assertNoUnboundRmPane(project, bot, held, removing);
   if (held && !opts.stop && !opts.detach) {
     const { terminal: id, created_ms } = held.binding;
     throw new CliError(`${bot.name} is still attached to ${terminal}. Use --stop to end the pane or --detach to keep it running.`,
@@ -4369,11 +4378,14 @@ async function removeBotAttachment(project, bot, opts, core, paths, save) {
       if (opts.stop && !opts.force) await checkRmIdle(bot, held.get);
       // Re-read the roster, both ledgers and core identity before the irreversible pane action.
       const current = machine ? (await loadRemoteProject(key, machine)).text : readText(fileName(project));
-      if (current !== project.expected) throw new CliError("The bot list changed. Open it again before deleting the bot.");
+      if (current !== project.expected) {
+        if (removing) throw new CliError("The bot list changed. Open it again before deleting the bot.");
+        throw new CliError("The bot list changed. Open it again before stopping the bot.", 1, { refused: "roster-changed" });
+      }
       if (await freshCoreFor(machine) !== core) throw rmPaneChanged();
       ({ held, entries, foreign, snapshots } = await read());
       if (!held || attachKey(held.binding) !== pin || (!runtime && entries.some((entry) => entry.remotePath))) throw rmPaneChanged();
-      await assertNoUnboundRmPane(project, bot, held);
+      await assertNoUnboundRmPane(project, bot, held, removing);
       assertOwner(held.get);
       const ownsPane = entries.some(({ binding, remotePath }) => attachKey(binding) === attachKey(held.binding)
         && (!machine || remotePath || binding.by === "start" || binding.by === "attach"));
@@ -4388,15 +4400,22 @@ async function removeBotAttachment(project, bot, opts, core, paths, save) {
         if (!opts.force && get.status?.state !== status) throw rmPaneChanged();
         const killed = await hcKill(terminal, { before: get, core, kind: "seat",
           children: retirementChildren(terminal, helpers), reason: "finished" });
-        if (killed.code !== 0) throw new CliError("Couldn't stop the bot's pane. Check the pane before trying again.");
+        if (killed.code !== 0) throw new CliError("Couldn't stop the bot's pane. Check the pane before trying again.",
+          1, removing ? undefined : { refused: "kill-failed" });
         paneAction = "stopped";
       }
     }
     if (opts.stop || opts.detach) {
       for (const { binding, path, remotePath } of entries) {
-        const row = closingRow(binding, "detach", "detach");
-        if (remotePath) await appendLinkedDetach(machine, runtime, remotePath, snapshots.get(remotePath), row);
-        else appendAttach(path, [row]);
+        const row = closingRow(binding, "detach", "detach", !removing && opts.stop ? "finished" : undefined);
+        try {
+          if (remotePath) await appendLinkedDetach(machine, runtime, remotePath, snapshots.get(remotePath), row);
+          else appendAttach(path, [row]);
+        } catch (e) {
+          if (removing) throw e;
+          const error = asCliError(e);
+          throw new CliError(error.message, error.code, { ...error.detail, refused: "detach-failed" });
+        }
       }
       if (held && opts.detach) paneAction = "detached";
       if (machine && await freshCoreFor(machine) !== core) throw rmPaneChanged();
@@ -4411,15 +4430,72 @@ async function removeBotAttachment(project, bot, opts, core, paths, save) {
           }
         }
       }
-      await assertNoUnboundRmPane(project, bot, null);
+      await assertNoUnboundRmPane(project, bot, null, removing);
     }
-    await save();
+    if (save) await save();
+    return paneAction === "stopped" ? terminal : null;
   } catch (e) {
     if (!paneAction) throw e;
     const error = asCliError(e);
     const prefix = paneAction === "stopped" ? "The pane was stopped, but " : "The pane was detached and still runs, but ";
-    throw new CliError(`${prefix}deletion couldn't finish. ${error.message}`, error.code, { ...error.detail, paneAction });
+    const outcome = removing ? "deletion couldn't finish" : error.detail?.refused === "detach-failed"
+      ? "its attachment couldn't be closed" : "its attachment couldn't be confirmed closed";
+    throw new CliError(`${prefix}${outcome}. ${error.message}`, error.code, { ...error.detail, paneAction });
   }
+}
+
+async function withBotAttachmentLocks(project, bot, opts, target, save) {
+  const home = appHome(), own = projectAppHomeOf(project.key);
+  const paths = [attachPath(home)];
+  if (!project.machine && !sameHome(home, own) && existsSync(attachPath(own))) paths.push(attachPath(own));
+  // CLI-only projects can have no local core or attach ledger. Any recorded attachment
+  // still needs a core answer, and an explicit pane action always needs the check.
+  const pin = await pinIdentityCore().then(() => true, (e) => {
+    if (target || opts.stop || opts.detach || paths.some((p) => foldAttach(readAttachFile(p) ?? []).byBot.has(bot.id))) throw e;
+    return false;
+  });
+  if (!pin) return save();
+  // The caller and local attach writers use the same lock, including during a roster write.
+  // The target's append uses its own lock and rejects a changed snapshot.
+  const core = target?.id ?? await coreId();
+  paths.sort();
+  const lock = (i) => i === paths.length ? actOnBotAttachment(project, bot, opts, core, paths, save)
+    : withLockAsync(ledgerLock(paths[i]), () => lock(i + 1));
+  return lock(0);
+}
+
+const STOP_USAGE = "usage: am stop <bot> [--project DIR] [--machine M] [--expect-pane CORE/TERMINAL/CREATED_MS]"
+  + " [--force] [--confirm-helpers [--expect-helpers N]] [--json]";
+const STOP_OPTIONS = new Set(["project", "machine", "expect-pane", "force", "confirm-helpers", "expect-helpers", "json", "help"]);
+
+function reportStopError(e, json) {
+  const error = asCliError(e);
+  const refused = error.detail?.refused ?? (error.code === 2 ? "usage" : "stop-failed");
+  const message = unprinted(error.message);
+  process.stderr.write(`am: ${message}\n`);
+  if (json) process.stdout.write(`${JSON.stringify({ error: message, ...error.detail, refused }, null, 2)}\n`);
+  return error.code;
+}
+
+function stopUsageError(opts, rest, tokens) {
+  const invalid = tokens.find((t) => t.kind === "option" && (!STOP_OPTIONS.has(t.name)
+    || (t.value !== undefined && !t.value.trim())));
+  if (invalid) return `Check --${invalid.name}. ${STOP_USAGE}`;
+  if (!opts.help && (rest.length !== 1 || !rest[0].trim())) return STOP_USAGE;
+  if (opts["expect-helpers"] !== undefined && (!opts["confirm-helpers"] || !/^\d+$/.test(opts["expect-helpers"]))) {
+    return "--expect-helpers takes a helper count with --confirm-helpers.";
+  }
+  return null;
+}
+
+async function cmdStop(opts, [ref]) {
+  const project = await projectFor(opts);
+  const bot = await botIn(project, ref, opts);
+  const target = project.machine ? await connectedMachine(project.machine) : null;
+  const terminal = await withBotAttachmentLocks(project, bot, { ...opts, stop: true }, target);
+  if (opts.json) return { id: bot.id, ...placeOf(project), stopped: Boolean(terminal),
+    ...(terminal ? { terminal } : { running: false }) };
+  return terminal ? `${bot.name} stopped in ${terminal}.` : `${bot.name} isn't running.`;
 }
 
 async function cmdRm(opts, [ref]) {
@@ -4455,25 +4531,7 @@ async function cmdRm(opts, [ref]) {
   if (raw) checkBotsForSave(raw, project.text);
   const save = () => saveProject(project, raw, { list: false, confirmUnchanged: true });
   const target = machine ? await connectedMachine(machine) : null;
-  const home = appHome(), own = projectAppHomeOf(project.key);
-  const path = attachPath(home);
-  const paths = [path];
-  if (!machine && !sameHome(home, own) && existsSync(attachPath(own))) paths.push(attachPath(own));
-  // CLI-only projects can have no local core or attach ledger. Any recorded attachment
-  // still needs a core answer, and an explicit pane action always needs the check.
-  const pin = await pinIdentityCore().then(() => true, (e) => {
-    if (target || opts.stop || opts.detach || paths.some((p) => foldAttach(readAttachFile(p) ?? []).byBot.has(bot.id))) throw e;
-    return false;
-  });
-  if (pin) {
-    // The caller and local attach writers use the same lock, including during the roster write.
-    // The target's append uses its own lock and rejects a changed snapshot.
-    const core = target?.id ?? await coreId();
-    paths.sort();
-    const lock = (i) => i === paths.length ? removeBotAttachment(project, bot, opts, core, paths, save)
-      : withLockAsync(ledgerLock(paths[i]), () => lock(i + 1));
-    await lock(0);
-  } else await save();
+  await withBotAttachmentLocks(project, bot, opts, target, save);
   await removeBotWake(project, bot.id);
   if (!last) await relabelAfter(file, raw, undefined, target ? {
     rows: async (id) => {
@@ -18936,7 +18994,7 @@ function cmdLoginEnv(opts, rest) {
   return PRINTED;
 }
 
-const COMMANDS = { ls: cmdLs, show: cmdShow, models: cmdModels, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, category: cmdCategory,
+const COMMANDS = { ls: cmdLs, show: cmdShow, models: cmdModels, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, stop: cmdStop, category: cmdCategory,
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
   tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, watch: cmdWatch, skill: cmdSkill,
   reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
@@ -18977,16 +19035,26 @@ async function dispatch(argv, io) {
   try {
     parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true, tokens: true });
   } catch (e) {
+    const attempted = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: false });
+    if (attempted.positionals[0] === "stop") {
+      return reportStopError(new CliError(`${escapeForTerminal(e.message)}\n${STOP_USAGE}`, 2), attempted.values.json === true);
+    }
     process.stderr.write(`am: ${escapeForTerminal(e.message)}\n\n${USAGE}\n`);
     return 2;
   }
   const { values: opts, positionals, tokens } = parsed;
   const [command, ...rest] = positionals;
+  if (command === "stop") {
+    const invalid = stopUsageError(opts, rest, tokens);
+    if (invalid) return reportStopError(new CliError(invalid, 2), opts.json);
+    if (opts.help) { process.stdout.write(`${STOP_USAGE}\n`); return 0; }
+  }
   if ((opts.start && command !== "edit") || (opts["idle-only"] && command !== "restart")) {
     report(["--start goes with edit; --idle-only goes with restart."]);
     return 2;
   }
-  if (command !== "rm" && [opts.stop, opts.detach, opts["confirm-helpers"], opts["expect-helpers"], opts["reassign-to-main"]].some(Boolean)) {
+  if (command !== "rm" && command !== "stop"
+      && [opts.stop, opts.detach, opts["confirm-helpers"], opts["expect-helpers"], opts["reassign-to-main"]].some(Boolean)) {
     report(["Pane and lead removal options go with am rm only."]);
     return 2;
   }
@@ -19059,7 +19127,7 @@ async function dispatch(argv, io) {
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
     if (!preview && !callerAction && !endingWorker
-        && !["accounts", "models", "proxy", "watch"].includes(command)
+        && !["accounts", "models", "proxy", "stop", "watch"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
   }
@@ -19087,7 +19155,7 @@ async function dispatch(argv, io) {
       throw new CliError(`${command} needs a bot (its id or name).`, 2);
     }
     if (opts.machine !== undefined && !ON_MACHINE.has(command)) {
-      throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, models, create, edit, main, rm, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
+      throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, models, create, edit, main, rm, stop, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
     }
     exitAfter.code = 0;
     // Tidy is this computer's window and labels: never after a command on a linked machine.
@@ -19115,6 +19183,7 @@ async function dispatch(argv, io) {
     }
     return exitAfter.code;
   } catch (e) {
+    if (command === "stop") return reportStopError(e, opts.json);
     const botAction = command === "start" || command === "restart";
     if (botAction && !preview && e?.detail?.refused !== "linked-return-route") {
       try {

@@ -23,9 +23,9 @@ import { cachedMachineModels } from "./modelsRemote.js";
 import { INKS, characterSvg, characterFile, inkOf, isDark } from "./characters.js";
 import { UI_ICONS, uiIconFile, NEW_CATEGORY, MAX_WAVE, commandOf, countTone, editChanged, entryOf, formFrom, launchChanged, leadOptions, modelInfo, modelLine, modelOptions, omniLook, placeOf, problemOf, rowLineOf, thousands } from "./formModel.js";
 import { restartAnswer, restartArgs } from "./restart.js";
-import { interruptedCommand, menuError, restartWarning, unlinkedStart } from "./menuCopy.js";
+import { interruptedCommand, menuError, restartWarning, stopRefusal, unlinkedStart } from "./menuCopy.js";
 import { changesIn, discoverProjects, editFolderOf, folderExists, keyOf, ownKeyOf, projectOfFolder, writeBots } from "./bots.js";
-import { attachBot, startBot, machineCli, runCli, sleepOf, terminalCommand } from "./launch.js";
+import { attachBot, startBot, machineCli, MACHINE_EXEC_MS, runCli, sleepOf, terminalCommand } from "./launch.js";
 import { botDeletePlan, botHistory, historyLines, menuItems } from "./inspect.js";
 import { attachPath, readAttach } from "./attach.js";
 import { WORKER_OF_LABEL } from "./workers.js";
@@ -656,6 +656,39 @@ export class BotForm {
     }
   }
 
+  stop(project, bot, pin, cx, options = {}) {
+    if (this.busy || this.p.stale || !pin) return;
+    const { force, helpers } = options;
+    const args = ["stop", bot.id, ...botTarget(project), "--expect-pane", pin];
+    if (force) args.push("--force");
+    if (helpers) args.push("--confirm-helpers", "--expect-helpers", String(helpers));
+    this.busy = "stop";
+    this.error = null;
+    this.recovery = null;
+    cx.spawn(async (cx) => {
+      const { code, out, interrupted } = await runCli(args, { timeout: MACHINE_EXEC_MS });
+      this.busy = false;
+      if (code === 0 && out?.id === bot.id && (out.stopped === true || out.running === false)) {
+        notify({ title: "Bots", level: "info", body: out.stopped ? `Stopped ${bot.name}.` : `${bot.name} isn't running.` });
+        run("am-sidebar.refresh");
+        closeOverlay(this.p.overlay);
+      } else if (interrupted) {
+        this.error = `Herdr was interrupted while stopping ${bot.name}. Check the panes before retrying from a terminal.`;
+        this.offerCommand(args);
+      } else {
+        this.error = stopRefusal(out ?? undefined);
+        const retry = (id, label, next) => [{ id, label, act: (cx) => this.stop(project, bot, pin, cx, { ...options, ...next }) }];
+        if (out?.paneAction === "stopped") run("am-sidebar.refresh");
+        else if (!force && ["working", "blocked", "status-unknown"].includes(out?.refused)) {
+          this.recovery = retry("menu-stop-force", "Stop anyway", { force: true });
+        } else if (out?.refused === "helpers" && Number.isSafeInteger(out.helpers) && out.helpers > 0) {
+          this.recovery = retry("menu-stop-helpers", "Stop with its helpers", { helpers: out.helpers });
+        }
+      }
+      cx.notify();
+    });
+  }
+
   openDelete(cx) {
     if (this.busy || this.p.stale || (this.mode === "edit" && !this.deleteReady)) return;
     this.error = null;
@@ -1150,7 +1183,7 @@ export class BotForm {
     const canLink = pane?.state === "live" && pane.program?.agent
       && !pane.labels?.[BOT_LABEL] && !pane.labels?.[WORKER_OF_LABEL] && !this.p.focusedPaneBound;
     const items = new Set(menuItems({ planned: Boolean(this.p.planned), live, focus, pane: canLink ? pane.address : null,
-      offline, paired: this.paired, queued: this.restartQueued }));
+      offline, paired: this.paired, queued: this.restartQueued, canStop: Boolean(this.p.deletePin) }));
     const item = (id, label, onClick) => h_flex().id(id).h(30).px(10).items_center().rounded(7).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)).child(label);
     const divider = (id) => div().id(id).h(1).mx(10).my(4).bg(t.border);
@@ -1169,6 +1202,8 @@ export class BotForm {
       .when(items.has("restart-on") && this.swapOpen, (el) => el.child(this.switchView(project, bot, Boolean(live || focus || this.switchRunning), t, item, note)))
       .when(items.has("attach"), (el) => el.child(item("menu-attach", this.busy === "attach" ? "Linking…" : "Link focused pane", (cx) => this.attach(project, bot, cx))))
       .when(items.has("cancel-restart"), (el) => el.child(item("menu-cancel-restart", this.busy === "cancel-restart" ? "Canceling restart…" : "Cancel queued restart", (cx) => this.cancelQueuedRestart(cx))))
+      .when(items.has("stop"), (el) => el.child(item("menu-stop", this.busy === "stop" ? "Stopping…" : "Stop",
+        (cx) => this.stop(project, bot, this.p.deletePin, cx))))
       .when(items.has("start") || items.has("restart") || items.has("cancel-restart"), (el) => el.child(divider("menu-edit-divider")))
       .when(items.has("configure"), (el) => el.child(item("menu-configure", "Edit bot…", () => this.edit(project, bot))))
       .child(history)

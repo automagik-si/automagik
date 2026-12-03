@@ -41,6 +41,36 @@ export function interruptedCommand(action) {
   return `Herdr stopped the ${action.toLowerCase()} command before it finished. Check the panes before retrying from a terminal.`;
 }
 
+const STOP_REFUSALS = {
+  "app-home": "This bot is linked in two app homes. Check both before stopping it.",
+  "chosen-home": "A worker in this pane or under it uses a separate login. Let the worker finish before stopping the bot.",
+  "helpers-unverified": "Couldn't verify the bot's helpers. Check the panes before trying again.",
+  "kill-failed": "Couldn't stop the bot's pane. Check it before trying again.",
+  "ledger-disagreement": "The two machines disagree about the pane's link. Check it on both machines before stopping.",
+  "own-pane": "Stop the bot from a pane that will stay open.",
+  "pane-changed": "The bot's pane changed. Reopen its menu to try again.",
+  "pane-owner": "This pane or one of its helpers may belong to another bot. Check the panes before stopping.",
+  "roster-changed": "The bot list changed. Reopen the bot's menu to try again.",
+  "runtime-missing": "Install Node 22.7 or later or Bun on the bot's machine, then try again.",
+  "unbound-pane": "Another pane carries this bot's name but isn't linked to it. Stop that pane in its own terminal.",
+};
+
+export function stopRefusal({ refused, helpers, helper, paneAction } = {}) {
+  if (paneAction === "stopped") return "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again.";
+  const subject = typeof helper === "string" && /^(?:[\w.-]+\/)?t\d+$/.test(helper) ? `Helper ${helper}` : "The bot";
+  switch (refused) {
+    case "working": return `${subject} is working. Stopping it now will interrupt its work.`;
+    case "blocked": return `${subject} is waiting for an answer. Stopping it now will interrupt its work.`;
+    case "status-unknown": return `${subject} may still be working. Check its pane before stopping.`;
+    case "helpers":
+      if (Number.isSafeInteger(helpers) && helpers > 0) return `${helpers} helper pane${helpers === 1 ? "" : "s"} will also stop.`;
+      break;
+    case "detach-failed": return "Couldn't clear the bot's link. Check its pane before trying again.";
+  }
+  return Object.hasOwn(STOP_REFUSALS, refused) ? STOP_REFUSALS[refused]
+    : "Couldn't confirm the stop. Check the bot and its pane before trying again.";
+}
+
 // A trailing instruction that consists of a command or flag can go. Keep the preceding
 // diagnostic verbatim, including any flags it mentions, and keep a hint if it is all we have.
 const COMMAND_HINT = /(?:^|(?<=[.!?])\s+|\n)(?:(?:Try|Run|Use|Copy|Check it with) (?:am|hc) [\w-]+\b|(?:Pass|Use|Add|Retry with) --[\w-]+\b)(?:(?![.!?]\s)[^\n])*$/i;
