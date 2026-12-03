@@ -3061,7 +3061,8 @@ function agyImageDrawLine(outcome, model, effort, trace) {
   const calls = `calls: ${trace.calls} "Generating image" (completed ${trace.completed}, failed ${trace.failed}, kinds ${kinds})`
   const content = `content: text×${trace.text} image×${trace.images}`
   imageDrawLine(`Antigravity image draw: ${outcome}; ${imageDrawChoice(model, effort)}; ${calls}; ${content}; ` +
-    `saved file: ${trace.saved}; denied: ${trace.denied ? 'yes' : 'no'}; ${imageDrawTiming(trace)}; cleanup: ${trace.cleanup}`)
+    `saved file: ${trace.saved}; rawOutput: ${trace.rawOutput}; messages: text×${trace.messages}; found: ${trace.found}; ` +
+    `files: brain ${trace.files.brain}, profile ${trace.files.profile}, cwd ${trace.files.cwd}; denied: ${trace.denied ? 'yes' : 'no'}; ${imageDrawTiming(trace)}; cleanup: ${trace.cleanup}`)
 }
 
 function info(ctx, message) {

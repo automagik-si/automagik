@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { AgentRun } from './acp.js'
 import { choose } from './adapter.js'
 import { decodeImage } from './agent-image.js'
@@ -58,43 +59,99 @@ const inside = (path, root) => {
   return part !== '' && part !== '..' && !part.startsWith('..' + sep) && !isAbsolute(part)
 }
 
-async function sessionBrain(home, sessionId) {
-  if (!home || typeof sessionId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(sessionId) ||
-      sessionId === '.' || sessionId === '..') return undefined
-  const root = join(home, '.gemini', 'antigravity-cli', 'brain')
+const sessionIdOk = id => typeof id === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(id) && id !== '.' && id !== '..'
+const pngMagic = Buffer.from('89504e470d0a1a0a', 'hex')
+const sameFile = (a, b) => a && b && a.dev === b.dev && a.ino === b.ino
+
+async function brainEntries(root) {
   for (const dir of [dirname(dirname(root)), dirname(root), root]) {
-    if (!(await lstat(dir).catch(() => undefined))?.isDirectory()) return undefined
+    const stat = await lstat(dir).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (!stat) return new Set()
+    if (!stat.isDirectory()) return undefined
   }
-  const path = join(root, sessionId)
-  if (!(await lstat(path).catch(() => undefined))?.isDirectory()) return undefined
-  const [real, parent] = await Promise.all([realpath(path), realpath(root)])
-  if (inside(real, parent)) return path
+  return new Set(await readdir(root))
 }
 
-async function readSavedImage(path, roots, trace, brainRoot) {
+async function scanEntries(root, signal) {
+  const files = new Set()
+  let entries = 0
+  async function walk(dir, depth) {
+    signal.throwIfAborted()
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (++entries > 4096 || depth > 8) throw unavailable()
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) await walk(path, depth + 1)
+      else files.add(path)
+    }
+  }
+  await walk(root, 0)
+  return files
+}
+
+function pathValue(value) {
+  if (typeof value !== 'string' || value.length > 4096) return undefined
+  try { if (value.startsWith('file://')) value = fileURLToPath(value) } catch { return undefined }
+  return savedCandidate(value) ? value : undefined
+}
+
+function pathsInText(text) {
+  const candidates = []
+  for (const match of text.matchAll(/Generated image is saved at ([^\r\n]+?)\.?[ \t]*$/gm)) {
+    const value = pathValue(match[1])
+    if (value) candidates.push(value)
+  }
+  if (!candidates.length) {
+    for (const match of text.matchAll(/file:\/\/[^\s<>"'`]+/g)) {
+      const value = pathValue(match[0])
+      if (value) candidates.push(value)
+    }
+  }
+  return candidates.slice(0, 16)
+}
+
+function outputFields(output) {
+  const candidates = []
+  let count = 0
+  let chars = 0
+  function visit(value, depth) {
+    for (const key in value) {
+      if (++count > 16) return
+      const item = value[key]
+      chars += key.length + (typeof item === 'string' ? item.length : 0)
+      if (chars > 4096) return
+      if (item && typeof item === 'object' && depth < 2) visit(item, depth + 1)
+      if (['savedPath', 'imageUri', 'ImageUri', 'path', 'uri'].includes(key)) {
+        const path = pathValue(item)
+        if (path) candidates.push(path)
+      }
+    }
+  }
+  visit(output, 0)
+  return candidates
+}
+
+async function readSavedImage(path, roots, brainRoot, inputStat) {
   let file
   try {
-    const real = await realpath(path)
     const stat = await lstat(path)
-    if (stat.isSymbolicLink()) {
-      trace.saved = 'link'
-      return
-    }
+    if (stat.isSymbolicLink()) return { saved: 'link' }
+    const real = await realpath(path)
     const match = roots.find(([, dir]) => inside(real, dir))
-    if (!match) {
-      const brain = brainRoot && await realpath(brainRoot).catch(() => undefined)
-      trace.saved = inside(real, brain) ? 'other session' : 'outside'
-      return
-    }
-    trace.saved = 'not an image'
-    if (!stat.isFile()) return
+    if (!match) return { saved: inside(real, brainRoot) ? 'other session' : 'outside' }
+    if (real !== path) return { saved: 'link' }
+    if (!stat.isFile()) return { saved: 'not an image' }
     file = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
     const opened = await file.stat()
-    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) return
-    if (opened.size > MAX_IMAGE_BYTES) {
-      trace.saved = 'too large'
-      return
-    }
+    if (!opened.isFile() || !sameFile(opened, stat)) return { saved: 'not an image' }
+    if (sameFile(inputStat, opened)) return { saved: 'input' }
+    const magic = Buffer.alloc(8)
+    const header = await file.read(magic, 0, magic.length, 0)
+    const mimeType = header.bytesRead === 8 && magic.equals(pngMagic) ? 'image/png'
+      : header.bytesRead >= 3 && magic[0] === 0xff && magic[1] === 0xd8 && magic[2] === 0xff ? 'image/jpeg' : undefined
+    if (!mimeType) return { saved: 'not an image' }
+    if (opened.size > MAX_IMAGE_BYTES) return { saved: 'too large', candidate: true }
     const bytes = Buffer.alloc(opened.size + 1)
     let length = 0
     while (length < bytes.length) {
@@ -102,23 +159,62 @@ async function readSavedImage(path, roots, trace, brainRoot) {
       if (bytesRead === 0) break
       length += bytesRead
     }
-    if (length > MAX_IMAGE_BYTES) {
-      trace.saved = 'too large'
-      return
-    }
-    const base64 = bytes.subarray(0, length).toString('base64')
-    for (const mimeType of ['image/png', 'image/jpeg']) {
-      const image = { base64, mimeType }
-      if (decodeImage(image, MAX_IMAGE_BYTES)) {
-        trace.saved = match[0]
-        return image
-      }
-    }
+    if (length > MAX_IMAGE_BYTES) return { saved: 'too large', candidate: true }
+    const image = { base64: bytes.subarray(0, length).toString('base64'), mimeType }
+    return decodeImage(image, MAX_IMAGE_BYTES) ? { image, saved: match[0], candidate: true }
+      : { saved: 'not an image', candidate: true }
   } catch {
-    if (trace.saved === 'none') trace.saved = 'not an image'
+    return { saved: 'not an image' }
   } finally {
     await file?.close().catch(() => {})
   }
+}
+
+async function recoverImage(run, roots, baseline, brainRoot, inputStat, signal, trace) {
+  const completed = [...run.calls.values()].filter(call => call.status === 'completed')
+  if (!completed.length || trace.denied) return undefined
+  const inline = completed.find(call => call.image)?.image
+  if (inline) {
+    trace.found = 'inline'
+    return inline
+  }
+  const messages = [...run.messages.values()].flatMap(pathsInText)
+  const explicit = [
+    ...completed.flatMap(call => call.fields.map(path => ['field', path])),
+    ...completed.flatMap(call => call.paths.map(path => ['message', path])),
+    ...messages.map(path => ['message', path]),
+  ]
+  if (explicit.length) {
+    let result
+    for (const [channel, path] of explicit) {
+      signal.throwIfAborted()
+      const found = await readSavedImage(path, roots, brainRoot, inputStat)
+      if (['outside', 'other session', 'link', 'input'].includes(found.saved)) {
+        trace.saved = found.saved
+        return undefined
+      }
+      if (!result || (!result.image && found.image)) result = { ...found, channel }
+    }
+    if (result) trace.saved = result.saved
+    if (result?.image) trace.found = result.channel
+    return result?.image
+  }
+  let result
+  let candidates = 0
+  for (const [kind, root] of roots) {
+    for (const path of await scanEntries(root, signal)) {
+      if (baseline.has(path)) continue
+      const found = await readSavedImage(path, roots, brainRoot, inputStat)
+      if (!found.candidate) continue
+      trace.files[kind]++
+      candidates++
+      result = found
+    }
+  }
+  if (candidates !== 1 || !result?.image) return undefined
+  trace.saved = result.saved
+  trace.found = 'scan:' + result.saved
+  return result.image
 }
 
 // ACP has no separate tool listing on initialize. The profile limits the offer to the model.
@@ -126,6 +222,7 @@ async function readSavedImage(path, roots, trace, brainRoot) {
 class AgyImageRun extends AgentRun {
   calls = new Map()
   children = new Set()
+  messages = new Map()
 
   onPermission({ options } = {}) {
     this.spec.trace.denied = true
@@ -142,12 +239,21 @@ class AgyImageRun extends AgentRun {
   onUpdate(update, sessionId) {
     if (update.sessionUpdate === 'subagent_update') {
       const child = update.sessionId
-      if (sessionId !== this.sessionId || child === this.sessionId ||
+      if (sessionId !== this.sessionId || child === this.sessionId || !sessionIdOk(child) ||
           (update.title === undefined ? !this.children.has(child) : update.title !== SUBAGENT)) {
         this.spec.refuse(refused())
       } else {
         this.children.add(child)
       }
+      return
+    }
+    if (update.sessionUpdate === 'agent_message_chunk' && this.busy &&
+        (sessionId === this.sessionId || this.children.has(sessionId)) &&
+        update.content?.type === 'text' && typeof update.content.text === 'string') {
+      this.spec.trace.messages++
+      const saved = this.messages.get(sessionId) ?? ''
+      const bytes = Buffer.from(saved + update.content.text.slice(0, 16_384))
+      this.messages.set(sessionId, bytes.subarray(0, 16_384).toString())
       return
     }
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return
@@ -168,17 +274,24 @@ class AgyImageRun extends AgentRun {
     }
     const status = update.status ?? call?.status
     let image = call?.image
-    let saved = call?.saved
+    const fields = call?.fields ?? []
+    const paths = call?.paths ?? []
     let textBlocks = 0
     let imageBlocks = 0
-    const texts = typeof update.rawOutput === 'string' ? [update.rawOutput] : []
+    const texts = []
+    if (typeof update.rawOutput === 'string') {
+      if (this.spec.trace.rawOutput === 'none') this.spec.trace.rawOutput = 'text'
+      texts.push(update.rawOutput.slice(0, 16_384))
+    } else if (update.rawOutput && typeof update.rawOutput === 'object') {
+      this.spec.trace.rawOutput = 'object'
+      fields.push(...outputFields(update.rawOutput))
+    }
     if (Array.isArray(update.content)) {
-      image = undefined
       for (const item of update.content) {
         const block = item?.type === 'content' ? item.content : item
         if (block?.type === 'text' && typeof block.text === 'string') {
           textBlocks++
-          texts.push(block.text)
+          texts.push(block.text.slice(0, 16_384))
         }
         if (block?.type !== 'image') continue
         imageBlocks++
@@ -192,28 +305,17 @@ class AgyImageRun extends AgentRun {
       }
     }
     for (const text of texts) {
-      for (const match of text.matchAll(/Generated image is saved at (.+?)\.?\s*$/gm)) {
-        if (savedCandidate(match[1])) saved = match[1]
-      }
+      paths.push(...pathsInText(text))
       if (status === 'failed' && /denied|not allowed|permission/i.test(text)) this.spec.trace.denied = true
     }
     if (Array.isArray(update.locations)) {
-      for (const location of update.locations) {
-        if (savedCandidate(location?.path)) saved = location.path
+      for (const location of update.locations.slice(0, 16)) {
+        const path = pathValue(location?.path)
+        if (path) fields.push(path)
       }
     }
-    this.calls.set(key, { name, title, kind, status, image, saved,
+    this.calls.set(key, { name, title, kind, status, image, fields: fields.slice(0, 16), paths: paths.slice(0, 16),
       textBlocks: (call?.textBlocks ?? 0) + textBlocks, imageBlocks: (call?.imageBlocks ?? 0) + imageBlocks })
-  }
-
-  result() {
-    let saved
-    for (const call of this.calls.values()) {
-      if (call.status !== 'completed') continue
-      if (call.image) return call.image
-      if (call.saved) saved = call.saved
-    }
-    if (saved) return { saved }
   }
 
   summarize(trace) {
@@ -232,7 +334,8 @@ class AgyImageRun extends AgentRun {
 
 export const agyImageTrace = () => ({
   calls: 0, completed: 0, failed: 0, kinds: new Map(), text: 0, images: 0,
-  saved: 'none', denied: false, cleanup: 'ok',
+  saved: 'none', found: 'none', rawOutput: 'none', messages: 0, files: { brain: 0, profile: 0, cwd: 0 },
+  denied: false, cleanup: 'ok',
 })
 
 /** Draw or edit one image with a fresh image-only agy session in the selected Bot CLI home. */
@@ -246,6 +349,22 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
   let agentFile
   let run
   let result
+  let brainRoot
+  let brainBeforeLaunch
+  let brainBeforePrompt
+  const ownedBrain = new Map()
+  async function findOwnedBrain() {
+    if (!brainBeforeLaunch) return
+    const existing = await brainEntries(brainRoot)
+    if (!existing) return
+    for (const id of [run?.sessionId, ...(run?.children ?? [])]) {
+      if (!sessionIdOk(id) || !existing.has(id) || brainBeforeLaunch.has(id) ||
+          (id !== run.sessionId && brainBeforePrompt?.has(id))) continue
+      const path = join(brainRoot, id)
+      const stat = await lstat(path).catch(() => undefined)
+      if (stat?.isDirectory() && await realpath(path) === path && !ownedBrain.has(path)) ownedBrain.set(path, stat)
+    }
+  }
   const dispatch = () => {
     signal.throwIfAborted()
     check()
@@ -258,8 +377,9 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
       if (typeof home !== 'string' || launch.env.HOME !== home || agyExtensionRefusal(home)) throw unavailable()
       cwd = await mkdtemp(join(tmpdir(), `automagik-agy-image-${process.pid}-`))
       const file = input ? `input.${EXTENSIONS.get(input.mimeType)}` : undefined
-      if (file) {
-        const path = join(cwd, file)
+      const inputPath = file && join(cwd, file)
+      if (inputPath) {
+        const path = inputPath
         await writeFile(path, input.data, { flag: 'wx', mode: 0o400 })
         await chmod(path, 0o400)
       }
@@ -288,6 +408,9 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
       // Capture the directories before the connector starts. A replaced directory cannot
       // turn an unrelated location into an allowed root.
       const [cwdRoot, profileRoot] = await Promise.all([realpath(cwd), realpath(settingsDir)])
+      const inputStat = inputPath && await lstat(inputPath)
+      brainRoot = join(await realpath(home), '.gemini', 'antigravity-cli', 'brain')
+      brainBeforeLaunch = await brainEntries(brainRoot)
       const spawnedAt = trace.spawned = Date.now()
       run = new AgyImageRun({
         command: launch.command, args: [...launch.args, '--agent', profile, '--cli_dir_name', profile, '--disable-telemetry'],
@@ -308,6 +431,10 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
       const shape = SIZES.get(size)
       const text = [`Use only generate_image. ${task}`,
         ...(shape ? [`Aspect ratio: ${shape}.`] : []), '', prompt].join('\n')
+      const baseline = new Set([
+        ...await scanEntries(cwdRoot, signal), ...await scanEntries(profileRoot, signal),
+      ])
+      brainBeforePrompt = await brainEntries(brainRoot)
       dispatch()
       trace.prompted = Date.now()
       void run.prompt([{ type: 'text', text }])
@@ -315,12 +442,10 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
       dispatch()
       if (isAuthRequired(end)) throw end
       if (end.usageLimit) throw new AgyImageFailure(USAGE_LIMIT, 'Antigravity reached its usage limit. Try again when it resets.')
-      result = end.type === 'end' && end.stopReason === 'end_turn' ? run.result() : undefined
-      if (result?.saved) {
-        const brain = await sessionBrain(home, run.sessionId)
-        const brainRoot = brain && await realpath(brain)
-        result = await readSavedImage(result.saved, [['cwd', cwdRoot], ['profile', profileRoot], ['brain', brainRoot]],
-          trace, join(home, '.gemini', 'antigravity-cli', 'brain'))
+      if (end.type === 'end' && end.stopReason === 'end_turn') {
+        await findOwnedBrain()
+        result = await recoverImage(run, [['cwd', cwdRoot], ['profile', profileRoot],
+          ...[...ownedBrain.keys()].map(dir => ['brain', dir])], baseline, brainRoot, inputStat, signal, trace)
       }
       if (!result) throw new AgyImageFailure(FAILED, 'Antigravity ended without an inline image. Try again.')
     } finally {
@@ -332,8 +457,12 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
         await run.held(() => run.conn.closeSession({ sessionId: run.sessionId }), { ms: 500 }).catch(() => {})
       }
       await run?.stop().catch(partial)
-      const brain = await sessionBrain(home, run?.sessionId).catch(partial)
-      if (brain) await rm(brain, { recursive: true, force: true }).catch(partial)
+      await findOwnedBrain().catch(partial)
+      for (const [path, stat] of ownedBrain) {
+        if (sameFile(stat, await lstat(path).catch(() => undefined))) {
+          await rm(path, { recursive: true, force: true }).catch(partial)
+        }
+      }
       if (agentFile) await rm(agentFile, { force: true }).catch(partial)
       if (settingsDir) await rm(settingsDir, { recursive: true, force: true }).catch(partial)
       if (cwd) await rm(cwd, { recursive: true, force: true }).catch(partial)

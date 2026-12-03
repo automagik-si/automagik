@@ -295,7 +295,7 @@ test('a saved-file draw writes one trace line with counts and no private text', 
   await generate(world)
   assert.equal(lines().length, 1)
   const [line] = lines()
-  assert.match(line, /^Antigravity image draw: done; model default, effort default; calls: 1 "Generating image" \(completed 1, failed 0, kinds other×1\); content: text×1 image×0; saved file: cwd; denied: no; spawn→prompt [\d.]+ s, prompt→end [\d.]+ s; cleanup: ok$/)
+  assert.match(line, /^Antigravity image draw: done; model default, effort default; calls: 1 "Generating image" \(completed 1, failed 0, kinds other×1\); content: text×1 image×0; saved file: cwd; rawOutput: object; messages: text×1; found: field; files: brain 0, profile 0, cwd 0; denied: no; spawn→prompt [\d.]+ s, prompt→end [\d.]+ s; cleanup: ok$/)
   for (const secret of [PROMPT, 'Generated image is saved at', 'PRIVATE-FIXTURE-ARTIFACT.png', world.dir, PNG]) {
     assert.ok(!line.includes(secret))
   }
