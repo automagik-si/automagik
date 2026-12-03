@@ -38,6 +38,7 @@ env:
   # Automagik ID installs from its own lockfile inside apps/id. Its tests and mutations also read
   # this workflow's ID_PAGES_BROWSER line, and the job runs the apt mirror script.
   ID_CHANGED_PATHS: '^(apps/id/|\.github/workflows/ci\.yml$|\.github/scripts/apt-canonical-sources\.sh$)'
+  DOCTOR_CHANGED_PATHS: '^(apps/doctor-router/|apps/bots-dsh/src/host/doctor-([^/]+\.js|copy\.json)$|apps/bots-dsh/test/doctor-cloud\.test\.js$|server/doctor-replica\.mjs$|apps/locale-pt-br-dsh/locale/cloud-doctor\.json$|\.github/(workflows/ci\.yml|node-versions\.json)$)'
   # The brand font rebuild reads only its tool (scripts/brand-font, its own lockfile) and the
   # committed font with its README in docs/brand/fonts.
   BRAND_FONT_CHANGED_PATHS: '^(scripts/brand-font/|docs/brand/fonts/|\.github/workflows/ci\.yml$)'
@@ -74,6 +75,7 @@ jobs:
       sandbox: ${{ steps.paths.outputs.sandbox }}
       runnervm: ${{ steps.paths.outputs.runnervm }}
       id: ${{ steps.paths.outputs.id }}
+      doctor: ${{ steps.paths.outputs.doctor }}
       font: ${{ steps.paths.outputs.font }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -90,7 +92,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          areas=(herdr scheduler am pocket meter usagemeter sandbox runnervm link id font)
+          areas=(herdr scheduler am pocket meter usagemeter sandbox runnervm link id doctor font)
           report="${RUNNER_TEMP}/areas.md"
           printf '| area | changed |\n| --- | --- |\n' > "${report}"
           # Every area is written, changed or not: each job-level `if` reads one output.
@@ -151,6 +153,7 @@ jobs:
             grep_area usagemeter "${USAGEMETER_CHANGED_PATHS}" "${names}"
             grep_area sandbox "${SANDBOX_CHANGED_PATHS}" "${names}"
             grep_area id "${ID_CHANGED_PATHS}" "${names}"
+            grep_area doctor "${DOCTOR_CHANGED_PATHS}" "${link_names}"
             grep_area font "${BRAND_FONT_CHANGED_PATHS}" "${names}"
             grep_area link "${POCKET_LINK_CHANGED_PATHS}" "${link_names}"
             # The runner VM's rule reads both sides of a rename too: moving the VM script away
@@ -685,6 +688,80 @@ jobs:
           done
           if [[ -n "${missing}" ]]; then
             echo "::error::apps/id/ changed but these steps did not succeed:${missing}"
+            exit 1
+          fi
+          echo "ran: ${OUTCOMES}"
+
+  doctor-router:
+    name: Cloud Doctor router and replica
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.doctor != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: apps/doctor-router
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: node
+        working-directory: .
+        run: echo "version=$(jq -er '.release' .github/node-versions.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - id: check
+        run: bun run check
+      - id: test
+        run: bun run test
+      - id: node_test
+        working-directory: .
+        run: node --test apps/bots-dsh/test/doctor-cloud.test.js
+
+      # The change check and this assertion read the same diff in two independent steps: a skip
+      # in the first one cannot hide a change from the second (#895, as usagemeter's).
+      - name: Assert the steps ran
+        if: always()
+        working-directory: .
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          OUTCOMES: check=${{ steps.check.outcome }} test=${{ steps.test.outcome }} node_test=${{ steps.node_test.outcome }}
+        run: |
+          set -euo pipefail
+          changed=false
+          if [[ "${GITHUB_EVENT_NAME}" != pull_request || -z "${BASE}" || "${BASE}" =~ ^0+$ ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            changed=true
+          else
+            diff_file="${RUNNER_TEMP}/doctor-assert.txt"
+            if ! git diff --no-renames --name-only "${BASE}...${HEAD_SHA}" > "${diff_file}"; then
+              echo "::error::git diff ${BASE}...${HEAD_SHA} failed"
+              exit 1
+            fi
+            grep_status=0
+            grep -E "${DOCTOR_CHANGED_PATHS}" "${diff_file}" > /dev/null || grep_status=$?
+            case "${grep_status}" in
+              0) changed=true ;;
+              1) ;;
+              *) echo "::error::grep over the changed paths failed (${grep_status})"; exit 1 ;;
+            esac
+          fi
+          if [[ "${changed}" != true ]]; then
+            echo "Cloud Doctor unchanged: no steps expected"
+            exit 0
+          fi
+          missing=''
+          for outcome in ${OUTCOMES}; do
+            [[ "${outcome#*=}" == success ]] || missing="${missing} ${outcome%%=*}"
+          done
+          if [[ -n "${missing}" ]]; then
+            echo "::error::Cloud Doctor changed but these steps did not succeed:${missing}"
             exit 1
           fi
           echo "ran: ${OUTCOMES}"
@@ -2535,7 +2612,7 @@ jobs:
     # other job, so add new jobs here too (scripts/ci-result.test.ts fails until they are listed).
     # A pull request can skip an unchanged area. On every other event, a skip fails the check.
     name: CI result
-    needs: [changes, nodes, repo, landing, brand-font, id, privacy, herdr, scheduler, am, am-linked-native, herdr-macos-doctor,
+    needs: [changes, nodes, repo, landing, brand-font, id, doctor-router, privacy, herdr, scheduler, am, am-linked-native, herdr-macos-doctor,
             runner-vm, pocket, pocket-link, pocket-link-required, meter, usagemeter, dsh-sandbox,
             plugin, reservations-macos, acp-image-read, pets, desktop, acp-windows, vault-keychain-macos, acp-macos, boot]
     if: always()
@@ -2569,6 +2646,7 @@ jobs:
             [usagemeter]=usagemeter
             [dsh-sandbox]=sandbox
             [id]=id
+            [doctor-router]=doctor
             [brand-font]=font
           )
           report="${RUNNER_TEMP}/ci-result.md"

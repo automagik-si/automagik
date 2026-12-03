@@ -31,6 +31,7 @@ const GATED: Record<string, string> = {
   'dsh-sandbox': 'sandbox',
   'runner-vm': 'runnervm',
   id: 'id',
+  'doctor-router': 'doctor',
   'brand-font': 'font',
 };
 const AREAS = Object.values(GATED);
@@ -50,6 +51,7 @@ const RULES: Record<string, [string, string, string]> = {
   sandbox: ['SANDBOX_CHANGED_PATHS', 'apps/dsh-sandbox/x', 'apps/x'],
   runnervm: ['RUNNER_VM_CHANGED_PATHS', 'am/runner/spawn.mjs', 'am/bin/am'],
   id: ['ID_CHANGED_PATHS', 'apps/id/x', 'apps/landing/x'],
+  doctor: ['DOCTOR_CHANGED_PATHS', 'apps/doctor-router/profile/role.mjs', 'apps/id/x'],
   font: ['BRAND_FONT_CHANGED_PATHS', 'scripts/brand-font/rebuild.mjs', 'docs/brand/tokens/tokens.json'],
 };
 
@@ -78,6 +80,15 @@ const CROSS = [
   ['RUNNER_VM_CHANGED_PATHS', '.github/node-versions.json'],
   ['ID_CHANGED_PATHS', '.github/workflows/ci.yml'],
   ['ID_CHANGED_PATHS', '.github/scripts/apt-canonical-sources.sh'],
+  ['DOCTOR_CHANGED_PATHS', 'apps/bots-dsh/src/host/doctor-cloud.js'],
+  ['DOCTOR_CHANGED_PATHS', 'apps/bots-dsh/src/host/doctor-tools.js'],
+  ['DOCTOR_CHANGED_PATHS', 'apps/bots-dsh/src/host/doctor-failover.js'],
+  ['DOCTOR_CHANGED_PATHS', 'apps/bots-dsh/src/host/doctor-copy.json'],
+  ['DOCTOR_CHANGED_PATHS', 'apps/bots-dsh/test/doctor-cloud.test.js'],
+  ['DOCTOR_CHANGED_PATHS', 'server/doctor-replica.mjs'],
+  ['DOCTOR_CHANGED_PATHS', 'apps/locale-pt-br-dsh/locale/cloud-doctor.json'],
+  ['DOCTOR_CHANGED_PATHS', '.github/workflows/ci.yml'],
+  ['DOCTOR_CHANGED_PATHS', '.github/node-versions.json'],
   ['BRAND_FONT_CHANGED_PATHS', 'docs/brand/fonts/fredoka-latin.woff2'],
   ['BRAND_FONT_CHANGED_PATHS', 'docs/brand/fonts/README.md'],
   ['BRAND_FONT_CHANGED_PATHS', '.github/workflows/ci.yml'],
@@ -217,6 +228,29 @@ describe('the changes job', () => {
     for (const id of ['check', 'test', 'mutations']) {
       expect(steps.some((step: any) => step.id === id)).toBe(true);
       expect(assert.env.OUTCOMES).toContain(`${id}=\${{ steps.${id}.outcome }}`);
+    }
+  });
+
+  test('a Doctor host change runs the router check, Bun tests and replica Node tests', () => {
+    const { dir, commits: [base, head] } = scratchRepo([
+      { 'README.md': 'first\n' },
+      { 'apps/bots-dsh/src/host/doctor-cloud.js': 'export {};\n' },
+    ]);
+    try {
+      const { outputs } = decide({ base, head, cwd: dir });
+      for (const area of AREAS) expect(outputs[area]).toBe(area === 'doctor' ? 'true' : 'false');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const steps = ci.jobs['doctor-router'].steps;
+    expect(steps.find((step: any) => step.id === 'check').run).toBe('bun run check');
+    expect(steps.find((step: any) => step.id === 'test').run).toBe('bun run test');
+    expect(steps.find((step: any) => step.id === 'node_test').run).toContain('node --test apps/bots-dsh/test/doctor-cloud.test.js');
+    const assert = steps.find((step: any) => step.name === 'Assert the steps ran');
+    expect(assert.if).toBe('always()');
+    expect(assert.run).toContain('grep -E "${DOCTOR_CHANGED_PATHS}"');
+    for (const id of ['check', 'test', 'node_test']) {
+      expect(assert.env.OUTCOMES).toContain(id + '=${{ steps.' + id + '.outcome }}');
     }
   });
 

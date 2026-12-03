@@ -1,0 +1,68 @@
+# Cloud Doctor DSH fleet profile.
+#
+# Seed a dedicated DSH_HOME per replica with a cloud-doctor profile whose
+# package.json has dsh.profile.bundles: ["@deepseek-ai/dsh-base"].
+# From this checkout, run
+#   bun install --cwd apps/doctor-router/profile --frozen-lockfile
+#   dsh plugin --profile cloud-doctor add "link:$REPO/apps/doctor-router/profile" --ignore-scripts
+# Configure a model in DSH and launch "dsh --profile cloud-doctor" on each
+# replica. The profile bundle mounts the HTTP listener in the fleet profile.
+#
+# Replica environment
+#   DOCTOR_PROVIDER and DOCTOR_MODEL select a configured DSH inference route.
+#   DOCTOR_ISSUER matches the verified Automagik ID issuer the proxy forwards.
+#   DOCTOR_ARCA_ORIGIN and DOCTOR_ROUTER_ORIGIN take HTTPS origins without a trailing slash.
+#   DOCTOR_DEPLOY_IDLE_MS bounds the wait for an Arca deploy stream chunk (default 30000).
+#   DOCTOR_REPLICA_ID identifies a single fleet origin, including standby replicas.
+#   DOCTOR_HOST and DOCTOR_PORT set the bind address. The default is 127.0.0.1:8788.
+#     Put a TLS ingress in front of it and restrict access to the fleet router.
+#   DOCTOR_NATS_SERVERS lists comma-separated NATS URLs for the same JetStream cluster.
+#   DOCTOR_NATS_CREDS points to the replica's scoped NATS credentials file.
+#   DOCTOR_NATS_BUCKET identifies a pre-provisioned shared file-backed KV bucket.
+#     The default is CLOUD_DOCTOR. Use three JetStream replicas and grant
+#     credentials read and write access to the keys and read access to stream
+#     info. Set the bucket lifetime to cover the invite journey. All Doctor
+#     replicas can access the conversations in the bucket.
+#   DOCTOR_FLEET_TOKEN is a secret shared with the router. Use a different
+#     DOCTOR_PROXY_TOKEN on the router and the trusted Arca Cloud proxy.
+#
+# Router environment
+#   DOCTOR_REPLICAS is a Worker JSON binding of replica IDs to HTTPS origins.
+#     {"a":"https://replica-a.example.com","b":"https://replica-b.example.com"}
+#   DOCTOR_FLEET_TOKEN and DOCTOR_PROXY_TOKEN are Worker secret bindings.
+#   Each healthy replica heartbeats every second; the voter expires it after
+#     five seconds or switches on a connection failure. GET /health takes the
+#     fleet token and reports whether the replica can read shared state.
+#
+# Arca Cloud proxy contract
+#   Verify the Automagik ID session (or an opaque, invite-bound guest session)
+#     and invitation entitlement on every request. Strip client-supplied
+#     x-doctor-* headers. Forward the verified x-doctor-issuer, x-doctor-subject
+#     and x-doctor-invite. Optionally forward x-doctor-name as a percent-encoded
+#     display name and x-doctor-session as the bound Arca session cookie value.
+#     Guests can chat; Arca authorizes writes against the signed-in session.
+#   The browser sends {inviteCode, message?} to the Arca proxy. The proxy assigns a
+#     turnId and forwards {turnId, message?} to Doctor, which returns {turnId}.
+#     The proxy must reuse the same turnId when retrying a submission.
+#     For explicit authorized UI actions send {turnId, action} with install,
+#     retry or notify. Include product (genie, omni or mykes) for notify.
+#   GET /v1/doctor/stream?turn=<turnId> emits text, card and done events.
+#     Reconnect on interruption using the same turnId and Last-Event-ID.
+#     The SSE cursor starts at 1 per turn and only committed events receive IDs.
+#     Deploy turns also emit deployment, ready and failed metadata. The ready
+#     event carries the HTTPS workspace URL from Arca's authorized deployment
+#     stream. The proxy and UI use that destination only on an explicit user click.
+#     On failed, chargedCredits is present only after Arca confirms zero.
+#   GET /v1/doctor/history returns the caller's submitted turns and saved events.
+#     Each invite thread supports 24 chat turns and 8 action turns. It accepts
+#     one unfinished turn at a time. An unfinished turn expires after 30 minutes.
+#   For installs the replica uses the Arca invitee contract. GET /v1/welcome can
+#     supply an existing {deployment:{projectId,deployId}} to rejoin. Arca must
+#     enforce project consent and idempotency on project/deploy POSTs, including
+#     when the same operation is sent by both replicas. The deploy's /stream
+#     starts with the current progress, ready or failed event. Arca verifies the
+#     destination in the ready event's {url, card} payload and keeps credentials
+#     out of the URL. Only confirmed zero-charge deployments may be restarted.
+- insert:
+    - id: cloud-doctor-replica
+      name: '@automagik/cloud-doctor-profile'

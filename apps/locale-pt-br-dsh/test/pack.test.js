@@ -3,11 +3,28 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { bundleClient } from '../scripts/build-client.mjs'
 import { loadDictionaries } from '../scripts/dictionaries.mjs'
+import { RULES } from '../scripts/copy-check.mjs'
+import { doctorCopy } from '../../bots-dsh/src/host/doctor-tools.js'
 import { fakeCtx, fakeLocale } from './fake-locale.js'
 import { loadClient } from './load-client.js'
 
 const dictionaries = loadDictionaries()
 const { id, exports, requested } = loadClient()
+
+test('Cloud Doctor publishes Brazilian Portuguese copy for its prompts, steps and recovery cards', () => {
+  const source = readFileSync(new URL('../locale/cloud-doctor.json', import.meta.url), 'utf8')
+  assert.equal(readFileSync(new URL('../../bots-dsh/src/host/doctor-copy.json', import.meta.url), 'utf8'), source)
+  const published = JSON.parse(source)
+  assert.deepEqual(doctorCopy, published)
+  for (const [key, text] of Object.entries(published)) {
+    assert.ok(text.trim(), key)
+    for (const [rule, pattern] of RULES) assert.doesNotMatch(text, pattern, `${key} ${rule}`)
+  }
+  assert.match(published.greeting, /\{name\}/)
+  assert.match(published.notified, /\{product\}/)
+  assert.match(published.errorFailed, /não gerou cobrança/)
+  assert.equal(published.openLabel, 'Abrir Automagik')
+})
 
 // A durable preference scope, as DSH hands the locale runtime (configForms' `locale`).
 function fakeHost(preference) {

@@ -634,6 +634,17 @@ describe('the plugin lane', () => {
     expect(kindOf([...id, 'apps/desktop/src/main.js'], none)).toBe('full');
   });
 
+  test('the Doctor Worker and profile are deployed independently of release assets', () => {
+    const none = () => false;
+    const doctor = ['apps/doctor-router/src/index.ts', 'apps/doctor-router/bun.lock',
+      'apps/doctor-router/profile/profile.patch.yml', 'apps/doctor-router/profile/bun.lock'];
+    for (const path of doctor) {
+      expect(ships([path], none)).toBe(false);
+      expect(kindOf([path], none)).toBe('plugins');
+    }
+    expect(kindOf([...doctor, 'apps/bots-dsh/src/host/doctor-cloud.js'], none)).toBe('plugins');
+  });
+
   test('no Unfold folder ships: the removal\'s deleted folders, or one that came back, cut no release', () => {
     const none = () => false;
     // The paths the removal (RFC 0020) deletes count as changed since the last release.

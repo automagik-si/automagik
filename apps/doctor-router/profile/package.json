@@ -1,0 +1,15 @@
+{
+  "name": "@automagik/cloud-doctor-profile",
+  "private": true,
+  "type": "module",
+  "main": "./role.mjs",
+  "dependencies": {
+    "@nats-io/kv": "3.5.0",
+    "@nats-io/transport-node": "3.5.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./profile.patch.yml"
+    }
+  }
+}

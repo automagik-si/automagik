@@ -133,6 +133,8 @@ const INSTALL_FIELDS = ['name', 'dependencies', 'peerDependencies', 'optionalDep
 // The landing page (apps/landing: the page, its styles, assets and checks; #177) is static and
 // ships from the site, never from a release: no app build and no plugin reads it (#370).
 // Automagik ID (apps/id/) is an independently deployed Worker with D1, never a release asset.
+// apps/doctor-router/ holds the independently deployed Cloudflare Worker and Cloud Doctor profile.
+// Neither is a desktop or plugin release asset.
 // The server image (server/: the automagik-web Dockerfile, its build, smoke, scan and
 // entrypoint) is built, scanned and published to ghcr.io by its own workflow
 // (.github/workflows/server-image.yml); no release carries it as an asset (that workflow only
@@ -166,7 +168,7 @@ const NEVER_SHIPPED = [/^am\/[^/]+\.md$/, /^\.github\//, /^scripts\//, /^plugin-
   /^herdr-layout\/(RECIPE\.md|preview\.png)$/,
   /^apps\/pocket\/[^/]+\.md$/, /^apps\/pocket\/(docs|android\/scripts|android\/app\/src\/testGithub)\//, /^apps\/desktop\/wslc\//,
   /^meter\/(statusline|schema)\//, /^meter\/usagemeter\/[^/]+\.md$/, /^meter\/usagemeter\/tests\//,
-  /^apps\/landing\//, /^apps\/id\//, /^server\//, /^apps\/dsh-sandbox\//, /^\.genie\//, /^\.claude\//,
+  /^apps\/landing\//, /^apps\/id\//, /^apps\/doctor-router\//, /^server\//, /^apps\/dsh-sandbox\//, /^\.genie\//, /^\.claude\//,
   /^skills\//];
 /**
  * The herdr part: everything under herdr/ (the pack's mods, installer and tooling) and its layout's

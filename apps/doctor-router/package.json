@@ -1,0 +1,13 @@
+{
+  "name": "@automagik/doctor-router",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution Bundler --lib ES2022 --types @cloudflare/workers-types src/index.ts",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20251118.0",
+    "typescript": "5.9.3"
+  }
+}
