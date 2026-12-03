@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from 'jose';
 import { localDeviceResources } from '../src/oauth-resources';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from '../src/strict-oauth-grants';
-import { REPLAY_SWEEP_AGE_SECONDS, REPLAY_SWEEP_BATCH_LIMIT } from '../src/strict-grant-store';
+import { REPLAY_SWEEP_AGE_SECONDS, REPLAY_SWEEP_BATCH_LIMIT, StrictGrantStore } from '../src/strict-grant-store';
 import {
   cli, digest, desktop, issuer, jsonOK, p1aWorker, RACE_HOLD_HEADER, verifier,
   type RaceHoldStage, type Tokens, type WorkerResponse,
@@ -578,4 +578,69 @@ test('UserInfo refuses an opaque strict token when its receipt is missing while 
   expect(desktopJwt.access_token.includes('.')).toBe(true);
   expect((await userInfo(desktopJwt.access_token, false)).status).toBe(200);
   expect((await userInfo(desktopJwt.access_token, true)).status).toBe(200);
+});
+
+test('generated row with reviewed strict public ID stays ordinary and skips strict sweeps even when deletes fail', async () => {
+  await id.signup();
+  const db = await id.db();
+  const original = await db.prepare(
+    'SELECT redirectUris, scopes, tokenEndpointAuthMethod, applicationType, grantTypes, responseTypes FROM oauthClient WHERE clientId = ?',
+  ).bind(cli.client_id).first<{
+    redirectUris: string; scopes: string | null; tokenEndpointAuthMethod: string | null;
+    applicationType: string | null; grantTypes: string | null; responseTypes: string | null;
+  }>();
+  expect(original).toBeTruthy();
+  await db.prepare('DELETE FROM oauthClient WHERE clientId = ?').bind(cli.client_id).run();
+  await db.prepare(`INSERT INTO oauthClient
+    (id, clientId, disabled, skipConsent, redirectUris, scopes, tokenEndpointAuthMethod, applicationType, grantTypes, responseTypes)
+    VALUES (?, ?, 0, 1, ?, ?, ?, ?, ?, ?)`)
+    .bind('generated-brain-cli', cli.client_id, original!.redirectUris, original!.scopes,
+      original!.tokenEndpointAuthMethod, original!.applicationType, original!.grantTypes, original!.responseTypes).run();
+
+  const aged = Math.floor(Date.now() / 1000) - 7200;
+  await db.batch([
+    db.prepare('INSERT INTO strictOAuthCode (id, at) VALUES (?, ?)').bind('unrelated-aged-code', aged),
+    db.prepare('INSERT INTO strictOAuthReplay (id, at) VALUES (?, ?)').bind('unrelated-aged-replay', aged),
+  ]);
+  await db.prepare(`CREATE TRIGGER fail_strict_code_delete BEFORE DELETE ON strictOAuthCode
+    BEGIN SELECT RAISE(ABORT, 'strict code delete blocked'); END`).run();
+  await db.prepare(`CREATE TRIGGER fail_strict_replay_delete BEFORE DELETE ON strictOAuthReplay
+    BEGIN SELECT RAISE(ABORT, 'strict replay delete blocked'); END`).run();
+
+  const code = await id.code({ scope: 'openid offline_access' });
+  const response = await id.exchange(code);
+  const tokens = await jsonOK<Tokens & { grant_id?: string }>(response);
+  expect(tokens.access_token).toBeTruthy();
+  expect(tokens.refresh_token).toBeTruthy();
+  expect(tokens.grant_id).toBeUndefined();
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthCode WHERE id = 'unrelated-aged-code'").first())
+    .toEqual({ n: 1 });
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthReplay WHERE id = 'unrelated-aged-replay'").first())
+    .toEqual({ n: 1 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthCode').first()).toEqual({ n: 1 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthReplay').first()).toEqual({ n: 1 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthGrant').first()).toEqual({ n: 0 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthAccess').first()).toEqual({ n: 0 });
+
+  // Direct store check: even if the row changed between policy lookup and batch execution,
+  // the SQL ownership predicate guards both sweeps and the insert.
+  await new StrictGrantStore(db).recordStrictCode('raced-code-id', cli.client_id, `seed:${cli.client_id}`);
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthCode WHERE id = 'unrelated-aged-code'").first())
+    .toEqual({ n: 1 });
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthReplay WHERE id = 'unrelated-aged-replay'").first())
+    .toEqual({ n: 1 });
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthCode WHERE id = 'raced-code-id'").first())
+    .toEqual({ n: 0 });
+
+  await db.prepare('DROP TRIGGER fail_strict_code_delete').run();
+  await db.prepare('DROP TRIGGER fail_strict_replay_delete').run();
+
+  // Without delete triggers, an ordinary exchange still leaves unrelated cleanup rows untouched.
+  const secondCode = await id.code({ scope: 'openid offline_access' });
+  const secondTokens = await jsonOK<Tokens & { grant_id?: string }>(await id.exchange(secondCode));
+  expect(secondTokens.grant_id).toBeUndefined();
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthCode WHERE id = 'unrelated-aged-code'").first())
+    .toEqual({ n: 1 });
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthReplay WHERE id = 'unrelated-aged-replay'").first())
+    .toEqual({ n: 1 });
 });

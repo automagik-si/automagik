@@ -55,6 +55,11 @@ export class StrictGrantStore {
     return this.db.prepare(query).bind(...values);
   }
 
+  client(clientId: string) {
+    return this.sql('SELECT id, clientId FROM oauthClient WHERE clientId = ?', clientId)
+      .first<{ id: string; clientId: string }>();
+  }
+
   refresh(digest: string) {
     return this.sql(`SELECT t.*, c.id AS clientRowId FROM oauthRefreshToken t
       JOIN oauthClient c ON c.clientId = t.clientId WHERE t.token = ?`, digest).first<StoredRefresh>();
@@ -151,17 +156,19 @@ export class StrictGrantStore {
     grantId, refreshId);
   }
 
-  private sweep(table: 'strictOAuthReplay' | 'strictOAuthCode', cutoff: number) {
-    return this.sql(`DELETE FROM ${table} WHERE rowid IN
-      (SELECT rowid FROM ${table} WHERE at < ? LIMIT ?)`, cutoff, REPLAY_SWEEP_BATCH_LIMIT);
+  private sweep(table: 'strictOAuthReplay' | 'strictOAuthCode', cutoff: number, guard: string, ...guardValues: DbValue[]) {
+    return this.sql(`DELETE FROM ${table}
+      WHERE (${guard}) AND rowid IN (SELECT rowid FROM ${table} WHERE at < ? LIMIT ?)`,
+    ...guardValues, cutoff, REPLAY_SWEEP_BATCH_LIMIT);
   }
 
   recordStrictCode(id: string, clientId: string, clientRowId: string) {
     const now = epochSeconds();
     const cutoff = now - REPLAY_SWEEP_AGE_SECONDS;
+    const owned = 'EXISTS (SELECT 1 FROM oauthClient WHERE clientId = ? AND id = ?)';
     return this.db.batch([
-      this.sweep('strictOAuthCode', cutoff),
-      this.sweep('strictOAuthReplay', cutoff),
+      this.sweep('strictOAuthCode', cutoff, owned, clientId, clientRowId),
+      this.sweep('strictOAuthReplay', cutoff, owned, clientId, clientRowId),
       this.sql(`INSERT OR IGNORE INTO strictOAuthCode (id, at)
         SELECT ?1, ?2 FROM oauthClient WHERE clientId = ?3 AND id = ?4`, id, now, clientId, clientRowId),
     ]);
@@ -177,9 +184,10 @@ export class StrictGrantStore {
     const now = epochSeconds();
     const cutoff = now - REPLAY_SWEEP_AGE_SECONDS;
     const iso = new Date().toISOString();
+    const strictCode = 'EXISTS (SELECT 1 FROM strictOAuthCode WHERE id = ?) OR EXISTS (SELECT 1 FROM strictOAuthGrant WHERE id = ?)';
     return this.db.batch([
-      this.sweep('strictOAuthReplay', cutoff),
-      this.sweep('strictOAuthCode', cutoff),
+      this.sweep('strictOAuthReplay', cutoff, strictCode, id, id),
+      this.sweep('strictOAuthCode', cutoff, strictCode, id, id),
       this.sql(`INSERT OR IGNORE INTO strictOAuthReplay (id, at)
         SELECT ?1, ?2
         WHERE EXISTS (SELECT 1 FROM strictOAuthCode WHERE id = ?1)

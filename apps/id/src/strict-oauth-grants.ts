@@ -6,7 +6,7 @@ import {
   type Confirmation, type OAuthOptions, type OAuthTokenResponse, type SchemaClient,
 } from '@better-auth/oauth-provider';
 import { decodeJwt } from 'jose';
-import { refreshRevocationPolicy, seedClientId } from './client-policy';
+import { refreshRevocationPolicy } from './client-policy';
 import { epochSeconds, StrictGrantStore, type DraftToken, type Grant, type StoredRefresh } from './strict-grant-store';
 
 export const GRANT_STATUS = '/oauth2/grant-status';
@@ -210,8 +210,10 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
                   try { parsed = JSON.parse(verification.value); } catch { return; }
                   const clientId = parsed.type === 'authorization_code' && typeof parsed.query?.client_id === 'string'
                     ? parsed.query.client_id : undefined;
-                  if (!clientId || !strict({ id: seedClientId(clientId), clientId })) return;
-                  await store.recordStrictCode(verification.identifier, clientId, seedClientId(clientId))
+                  if (!clientId) return;
+                  const client = await store.client(clientId);
+                  if (!client || !strict(client)) return;
+                  await store.recordStrictCode(verification.identifier, client.clientId, client.id)
                     .catch(() => { throw unavailable(); });
                 },
               },
