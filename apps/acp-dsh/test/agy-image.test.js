@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { KILL_AFTER_MS } from '../src/host/acp.js'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { asideWorld } from './fixtures/aside-world.mjs'
 
 const CHECKED = '1.5.15'
@@ -133,12 +133,11 @@ test('refuses an ACP permission request and sends a reject response to the agent
   assert.equal(world.events().some(event => event.event === 'tool-ran'), false)
 })
 
-test('refuses a completed image call without inline bytes even when its artifact exists', async t => {
+test('returns the image a completed call saved in its own folder', async t => {
   const world = worldOf(t, { reply: { imageUpdates: frames(opening), artifact: PNG } })
-  await assert.rejects(generate(world), {
-    code: 'acp/image-failed', message: 'Antigravity ended without an inline image. Try again.',
-  })
+  assert.deepEqual(await generate(world), { base64: PNG, mimeType: 'image/png' })
   assert.equal(prompts(world).length, 1)
+  assert.equal(existsSync(world.events().find(row => row.event === 'new').cwd), false)
   assert.ok(!world.log.join('\n').includes('PRIVATE-FIXTURE-ARTIFACT.png'))
 })
 
@@ -244,4 +243,86 @@ test('Antigravity refuses a model it does not offer before the prompt', async t 
   assert.deepEqual(prompts(world), [])
   const session = world.events().find(row => row.event === 'new')
   assert.equal(existsSync(session.cwd), false)
+})
+
+function artifactWorld(t, artifactAt) {
+  const world = worldOf(t)
+  world.setReply({ imageUpdates: frames(opening), artifact: PNG, artifactAt, outside: world.dir })
+  return world
+}
+
+function assertArtifactCleanup(world) {
+  const [{ pid }] = prompts(world)
+  const trace = world.events().filter(row => row.pid === pid)
+  const { agentFile, settingsFile } = trace.find(row => row.event === 'agy-off')
+  const { cwd } = trace.find(row => row.event === 'new')
+  const { sessionFolder } = trace.find(row => row.event === 'artifact')
+  for (const path of [agentFile, dirname(settingsFile), cwd, sessionFolder]) assert.equal(existsSync(path), false, path)
+}
+
+test('returns the image Antigravity saved in this run’s profile or session folder, then removes both', async t => {
+  for (const placement of ['profile', 'brain']) {
+    const world = artifactWorld(t, placement)
+    assert.deepEqual(await generate(world), { base64: PNG, mimeType: 'image/png' })
+    assertArtifactCleanup(world)
+  }
+})
+
+test('refuses a saved file outside the run, a link, another session’s folder, a non-image or an oversized file', async t => {
+  for (const placement of ['outside', 'link', 'other-session', 'text', 'large']) {
+    if (placement === 'link' && process.platform === 'win32') continue
+    const world = artifactWorld(t, placement)
+    await assert.rejects(generate(world), { code: 'acp/image-failed' })
+    assertArtifactCleanup(world)
+    const artifact = world.events().find(row => row.event === 'artifact')
+    if (placement === 'outside' || placement === 'other-session' || placement === 'link') {
+      const untouched = placement === 'link' ? join(world.dir, 'PRIVATE-FIXTURE-TARGET.png') : artifact.path
+      assert.equal(readFileSync(untouched).toString('base64'), PNG)
+    }
+  }
+})
+
+test('a saved-file draw writes one trace line with counts and no private text', async t => {
+  const stderr = t.mock.method(console, 'error', () => {})
+  const lines = () => stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.startsWith('Antigravity image draw:'))
+  const world = artifactWorld(t, 'cwd')
+  await generate(world)
+  assert.equal(lines().length, 1)
+  const [line] = lines()
+  assert.match(line, /^Antigravity image draw: done; model default, effort default; calls: 1 "Generating image" \(completed 1, failed 0, kinds other×1\); content: text×1 image×0; saved file: cwd; denied: no; spawn→prompt [\d.]+ s, prompt→end [\d.]+ s; cleanup: ok$/)
+  for (const secret of [PROMPT, 'Generated image is saved at', 'PRIVATE-FIXTURE-ARTIFACT.png', world.dir, PNG]) {
+    assert.ok(!line.includes(secret))
+  }
+  const outside = artifactWorld(t, 'outside')
+  await assert.rejects(generate(outside), { code: 'acp/image-failed' })
+  assert.equal(lines().length, 2)
+  assert.match(lines()[1], /^Antigravity image draw: failed; .*saved file: outside;/)
+
+  const cancelled = worldOf(t, { reply: { hang: true } })
+  const controller = new AbortController()
+  const drawing = generate(cancelled, { signal: controller.signal })
+  const stopped = assert.rejects(drawing, { code: 'acp/image-stopped' })
+  try { await until(() => prompts(cancelled).length) } finally { controller.abort() }
+  await stopped
+  assert.equal(lines().length, 3)
+  assert.match(lines()[2], /^Antigravity image draw: stopped;/)
+})
+
+test('a failed generate_image call with a permission text is traced as denied', async t => {
+  const stderr = t.mock.method(console, 'error', () => {})
+  const world = worldOf(t, { reply: { imageUpdates: frames(opening, {
+    sessionUpdate: 'tool_call_update', toolCallId: 'image', status: 'failed', rawOutput: 'Permission denied on PRIVATE-PATH',
+  }) } })
+  await assert.rejects(generate(world), { code: 'acp/image-failed' })
+  const lines = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.startsWith('Antigravity image draw:'))
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /failed 1, .*denied: yes;/)
+  assert.doesNotMatch(lines[0], /PRIVATE-PATH/)
+})
+
+test('the profile and the prompt no longer ask for an inline image', async t => {
+  const world = worldOf(t)
+  await generate(world)
+  assert.doesNotMatch(world.events().find(row => row.event === 'agy-off').agent, /inline/)
+  assert.doesNotMatch(prompts(world)[0].prompt[0].text, /inline/)
 })

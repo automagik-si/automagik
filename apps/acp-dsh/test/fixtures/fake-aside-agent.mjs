@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -48,7 +48,7 @@ const wire = serveAgent({
     if (profileArg >= 0) {
       const { agentFile, settingsFile, logDir } = agyOffPaths(process.env.HOME, args[profileArg + 1])
       trace('agy-off', {
-        ...(reply.child ? { agentFile, settingsFile } : {}),
+        ...(reply.child || reply.artifactAt ? { agentFile, settingsFile } : {}),
         agent: readFileSync(agentFile, 'utf8'),
         settings: JSON.parse(readFileSync(settingsFile, 'utf8')),
       })
@@ -125,10 +125,31 @@ const wire = serveAgent({
       await wire.sessionUpdate({ sessionId: frame.sessionId ?? sessionId, update: frame.update })
     }
     if (reply.artifact) {
-      const path = join(process.cwd(), 'PRIVATE-FIXTURE-ARTIFACT.png')
-      writeFileSync(path, Buffer.from(reply.artifact, 'base64'))
+      const placement = reply.artifactAt ?? 'cwd'
+      const profile = profileArg < 0 ? undefined : agyOffPaths(process.env.HOME, args[profileArg + 1])
+      const brain = join(process.env.HOME, '.gemini', 'antigravity-cli', 'brain')
+      const folder = ({
+        profile: profile?.settingsDir,
+        brain: join(brain, sessionId),
+        'other-session': join(brain, 'different-session'),
+        outside: reply.outside,
+      })[placement] ?? process.cwd()
+      mkdirSync(folder, { recursive: true })
+      const path = join(folder, 'PRIVATE-FIXTURE-ARTIFACT.png')
+      if (placement === 'link') {
+        const target = join(reply.outside, 'PRIVATE-FIXTURE-TARGET.png')
+        writeFileSync(target, Buffer.from(reply.artifact, 'base64'))
+        symlinkSync(target, path)
+      } else {
+        const png = Buffer.from(reply.artifact, 'base64')
+        const data = placement === 'text' ? Buffer.from('fixture is not an image')
+          : placement === 'large' ? Buffer.concat([png, Buffer.alloc(12 * 1024 * 1024)]) : png
+        writeFileSync(path, data)
+      }
+      trace('artifact', { path, sessionFolder: join(brain, sessionId) })
       await update({ sessionUpdate: 'tool_call_update', toolCallId: 'image', status: 'completed',
         content: [{ type: 'content', content: { type: 'text', text: `Generated image is saved at ${path}.` } }],
+        ...(placement === 'profile' ? { locations: [{ path }] } : {}),
         rawOutput: { savedPath: path } })
     }
     for (const text of reply.chunks ?? [reply.text ?? 'Fixture response.']) {
