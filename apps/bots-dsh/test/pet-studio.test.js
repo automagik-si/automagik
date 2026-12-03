@@ -519,3 +519,84 @@ test('strict studio drawing stays in memory while the existing generate entry po
   assert.equal(old.file.startsWith(join(host.workspace, 'images')), true)
   assert.deepEqual(await readFile(old.file), image)
 })
+
+const { fixture: callerFixture, member, guest } = await optionalModule('./caller-fixture.js')
+const studioEndpoints = ['sources', 'start', 'reference', 'draw', 'progress', 'cancel', 'compose', 'save', 'discard']
+  .map(action => 'pet-studio-' + action)
+const gateHeaders = subject => ({
+  'x-automagik-principal': Buffer.from(JSON.stringify({ issuer: 'https://fixture.invalid', subject, roles: ['owner'] })).toString('base64url'),
+})
+
+async function studioRoute(t) {
+  t.mock.method(globalThis, 'fetch', deniedNetwork)
+  const rtFixture = callerFixture(t, { beforeLoad: rt => { rt.codexHome = join(rt.home, 'codex') } })
+  await rtFixture.start()
+  const asOwner = (subject, endpoint, payload, overrideViewer) => {
+    const headers = gateHeaders(subject)
+    const viewer = rtFixture.rt.ownerViewer(new Request('http://localhost', { headers }))
+    return rtFixture.postOwner(endpoint, payload, { headers, viewer: overrideViewer ?? viewer.id })
+  }
+  return { ...rtFixture, asOwner }
+}
+
+test('studio routes accept the current owner and refuse stale viewers, members and guests', async t => {
+  const f = await studioRoute(t)
+  const start = await f.asOwner('owner-a', 'pet-studio-start')
+  assert.match((await start.json()).value?.draftId ?? '', /^d-[a-z0-9]{16}$/)
+  const caller = f.ctx.get('automagikCallerRoutes').match('/api/omni-ui', 'POST')
+  for (const endpoint of studioEndpoints) {
+    const stale = await f.asOwner('owner-a', endpoint, {}, 'another-window')
+    assert.equal((await stale.json()).error.code, 'bot/viewer-changed', endpoint)
+    for (const principal of [member, guest]) {
+      const viewer = f.rt.viewerOf(principal).id
+      const request = new Request('http://localhost/api/omni-ui', {
+        method: 'POST', body: JSON.stringify({ endpoint, viewer }),
+      })
+      const response = await caller(request, principal)
+      assert.equal((await response.json()).error.reason, 'owner-only', endpoint)
+    }
+  }
+})
+
+test('studio routes send no-store for every action and check writable host and draft identity', async t => {
+  const f = await studioRoute(t)
+  const start = await f.asOwner('owner-a', 'pet-studio-start')
+  assert.equal(start.headers.get('cache-control'), 'no-store')
+  const { draftId } = (await start.json()).value
+  const other = await f.asOwner('owner-b', 'pet-studio-progress', { draftId, jobId: 'test-job' })
+  assert.equal((await other.json()).error.message, 'This draft belongs to another window.')
+  for (const endpoint of studioEndpoints) {
+    const reply = await f.asOwner('owner-a', endpoint, {})
+    assert.equal(reply.headers.get('cache-control'), 'no-store', endpoint)
+    await reply.json()
+  }
+  const readOnly = t.mock.method(f.rt, 'readOnly', () => 'The team is read-only.')
+  const blocked = await f.asOwner('owner-a', 'pet-studio-start')
+  assert.equal((await blocked.json()).error.code, 'bot/read-only')
+  const progress = await f.asOwner('owner-a', 'pet-studio-progress', { draftId, jobId: 'test-job' })
+  assert.equal((await progress.json()).error.message, 'This draft belongs to another window.')
+  readOnly.mock.restore()
+  const generation = f.rt.teamGeneration()
+  const next = { ...generation, epoch: generation.epoch + 1 }
+  t.mock.method(f.rt, 'teamGeneration', () => next)
+  t.mock.method(f.rt, 'sameTeam', gen => gen.epoch === next.epoch && gen.term === next.term)
+  const changed = await f.asOwner('owner-a', 'pet-studio-reference', { draftId, mimeType: 'image/png', base64 })
+  assert.equal((await changed.json()).error.message, 'This draft belongs to another window.')
+})
+
+test('studio routes guard prompt, change, file name, display name and description before queuing', async t => {
+  const f = await studioRoute(t)
+  const started = await f.asOwner('owner-a', 'pet-studio-start')
+  assert.match((await started.json()).value?.draftId ?? '', /^d-[a-z0-9]{16}$/)
+  t.mock.method(f.rt, 'loginTextMatches', text => text.includes(canary))
+  const refusal = (await optionalModule('../src/host/cli-login.js')).CODE_REFUSED
+  for (const [action, field, fields] of [
+    ['draw', 'prompt', { step: 'concepts' }], ['draw', 'prompt', { step: 'refine' }],
+    ['reference', 'name', {}], ['save', 'name', {}], ['save', 'description', {}],
+  ]) {
+    // A missing draft would give a different refusal if the request reached studio dispatch.
+    const response = await f.asOwner('owner-a', 'pet-studio-' + action, { ...fields, [field]: canary })
+    assert.deepEqual((await response.json()).error, { code: 'bot/refused', message: refusal, details: {} })
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+  }
+})
