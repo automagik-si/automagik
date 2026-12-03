@@ -61,7 +61,7 @@ async function setup(t, { unavailable = [] } = {}) {
   const start = await call('pet-studio-start')
   const draftId = start.value?.draftId
   if (draftId) await call('pet-studio-reference', { draftId, mimeType: 'image/png', base64: png.toString('base64') })
-  return { call, calls, service, draftId, reply: value => { reply = value } }
+  return { call, calls, service, draftId, rt: f.rt, reply: value => { reply = value } }
 }
 
 test('the studio offers connected vision readers and sends the clean image only to the chosen reader', async t => {
@@ -131,4 +131,56 @@ test('a reader check probes only its provider with the studio bound', async t =>
     id: codex, name: codex, reads: true, state: 'Reads images',
     provider: 'acp-codex', providerName: 'acp-codex', model: codex,
   }])
+})
+
+test('a read carries the chosen effort, has no time cap, and refuses an effort the model lacks', async t => {
+  const f = await setup(t)
+  f.rt.reasoningOf = async () => ({ efforts: [{ id: 'high' }] })
+  const timeout = t.mock.method(AbortSignal, 'timeout')
+  for (const source of [codex, google]) {
+    const result = await f.call('pet-studio-read', { draftId: f.draftId, source, effort: 'high' })
+    assert.deepEqual(result.value?.brief, brief)
+  }
+  assert.equal(f.calls[0][1].effort, 'high')
+  assert.equal(f.calls[0][1].untimed, true)
+  assert.equal(f.calls[1][1].reasoningEffort, 'high')
+  assert.ok(timeout.mock.calls.every(call => call.arguments[0] !== 120_000))
+  const refused = await f.call('pet-studio-read', { draftId: f.draftId, source: codex, effort: 'max' })
+  assert.equal(refused.error?.code, 'bot/refused')
+  assert.match(refused.error.message, /reader/i)
+  assert.equal(f.calls.length, 2)
+})
+
+test('a read outlives a disconnected window, persists its brief, and still cancels', async t => {
+  const f = await setup(t)
+  const { createPetStudio } = await optionalModule('../src/host/pet-studio/studio.js')
+  const studio = createPetStudio({ rt: f.rt })
+  const caller = { id: 'fake-owner', role: 'owner' }
+  const { draftId } = await studio.start({}, caller)
+  await studio.reference({ draftId, mimeType: 'image/png', base64: png.toString('base64') }, caller)
+  const close = new AbortController()
+  const started = Promise.withResolvers()
+  const reply = Promise.withResolvers()
+  f.service.answerAside = ({ signal }) => {
+    started.resolve(signal)
+    return reply.promise
+  }
+  const reading = studio.read({ draftId, source: codex }, caller, close.signal)
+  const signal = await started.promise
+  close.abort()
+  assert.equal(signal.aborted, false)
+  reply.resolve({ text: JSON.stringify(brief) })
+  assert.deepEqual((await reading).brief, brief)
+  assert.deepEqual((await studio.start({ resume: true }, caller)).brief, brief)
+
+  const entered = Promise.withResolvers()
+  f.service.answerAside = ({ signal }) => {
+    entered.resolve(signal)
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  }
+  const stopped = assert.rejects(studio.read({ draftId, source: codex }, caller), { message: 'The drawing was stopped.' })
+  const cancelled = await entered.promise
+  await studio.cancel({ draftId }, caller)
+  assert.equal(cancelled.aborted, true)
+  await stopped
 })

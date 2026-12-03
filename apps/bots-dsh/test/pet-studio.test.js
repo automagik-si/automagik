@@ -16,7 +16,7 @@ async function optionalModule(path) {
 
 const { createImageGen, OPENAI_RECORD, OPENAI_IMAGES, OPENAI_EDITS } = await optionalModule('../src/host/imagegen.js')
 const { createPets } = await optionalModule('../src/host/pets.js')
-const { createPetStudio, DRAFT_LIMITS } = await optionalModule('../src/host/pet-studio/studio.js')
+const { createPetStudio, composeInWorker, DRAFT_LIMITS } = await optionalModule('../src/host/pet-studio/studio.js')
 const references = await optionalModule('../src/host/pet-studio/references.js')
 
 const DAY = 24 * 60 * 60 * 1000
@@ -368,7 +368,7 @@ test('admission requires edit support before drawing the first concept', async t
   assert.deepEqual(host.calls, [])
 })
 
-test('jobs are FIFO and exclusive, an active job cancels, and dispatch carries a 180 s timeout', async t => {
+test('jobs are FIFO and exclusive, an active job cancels, and dispatch carries no time limit', async t => {
   const timers = []
   const host = await fakeHost(t, { timeoutSignal: ms => {
     const controller = new AbortController()
@@ -393,9 +393,9 @@ test('jobs are FIFO and exclusive, an active job cancels, and dispatch carries a
   await host.studio.cancel({ draftId, jobId: first.jobId }, local)
   assert.equal((await progress(host, draftId, first.jobId)).phase, 'cancelled')
   await entered[1].promise
-  assert.deepEqual(timers.map(timer => timer.ms), [180_000, 180_000])
-  timers[1].controller.abort(new DOMException('Elapsed', 'TimeoutError'))
-  assert.match((await progress(host, draftId, next.jobId)).error, /timed out/i)
+  assert.deepEqual(timers.filter(timer => timer.ms >= 100_000), [])
+  running[1].resolve({ base64 })
+  assert.equal((await progress(host, draftId, next.jobId)).phase, 'done')
   await entered[2].promise
   running[2].resolve({ base64 })
   assert.equal((await progress(host, draftId, last.jobId)).phase, 'done')
@@ -811,4 +811,110 @@ test('the new text routes reject active login codes before dispatch', async t =>
     assert.deepEqual((await response.json()).error, { code: 'bot/refused', message: refusal, details: {} })
     assert.equal(response.headers.get('cache-control'), 'no-store')
   }
+})
+
+test('a job running past the old cap still finishes', async t => {
+  const timers = []
+  const host = await fakeHost(t, { timeoutSignal: ms => {
+    const controller = new AbortController()
+    timers.push({ ms, controller })
+    return controller.signal
+  } })
+  const entered = deferred()
+  const image = deferred()
+  host.service.generateImage = () => { entered.resolve(); return image.promise }
+  const draftId = await start(host)
+  const { jobId } = await draw(host, draftId)
+  await entered.promise
+  for (const { ms, controller } of timers) {
+    if (ms >= 100_000) controller.abort(new DOMException('Fixture elapsed', 'TimeoutError'))
+  }
+  image.resolve({ base64 })
+  const result = await progress(host, draftId, jobId)
+  assert.equal(result.phase, 'done')
+  assert.equal(result.results.length, 1)
+})
+
+test("Bring it to life's assembly has no time cap", async t => {
+  const timeout = t.mock.method(AbortSignal, 'timeout')
+  const signal = new AbortController().signal
+  await assert.rejects(composeInWorker({ base: Buffer.alloc(0), sheet: Buffer.alloc(0) }, { signal }))
+  assert.ok(timeout.mock.calls.every(call => call.arguments[0] < 60_000))
+})
+
+function drawingModels(host) {
+  const models = [
+    { provider: 'acp-codex', id: 'gpt-test', ref: 'acp-codex/gpt-test' },
+    { provider: 'acp-antigravity', id: 'gemini-test', ref: 'acp-antigravity/gemini-test' },
+  ]
+  host.rt.cachedCatalog = () => models
+  host.rt.reasoningOf = async () => ({ efforts: [{ id: 'low' }, { id: 'high' }] })
+}
+
+test('a draw carries the chosen model and effort to Codex and Antigravity', async t => {
+  const host = await fakeHost(t)
+  drawingModels(host)
+  host.service.agyImageAccess = async () => ({ ready: true, signedIn: true })
+  host.service.agyGenerateImage = async fields => { host.calls.push(['agy', 'draw', fields]); return { base64 } }
+  const draftId = await start(host)
+  for (const [source, model] of [['acp-codex', 'gpt-test'], ['acp-antigravity', 'gemini-test']]) {
+    const { jobId } = await draw(host, draftId, source, { model, effort: 'high' })
+    assert.equal((await progress(host, draftId, jobId)).phase, 'done')
+    assert.equal(host.calls.at(-1)[2].model, model)
+    assert.equal(host.calls.at(-1)[2].effort, 'high')
+  }
+})
+
+test('an unknown model or effort, or a model on a key route, is refused before any call', async t => {
+  const host = await fakeHost(t)
+  drawingModels(host)
+  host.state.record = fakeKey('fixture-key')
+  const draftId = await start(host)
+  for (const [source, model, effort] of [
+    ['acp-codex', 'missing', undefined], ['acp-codex', 'gpt-test', 'max'], ['openai', 'gpt-test', undefined],
+  ]) {
+    await assert.rejects(draw(host, draftId, source, { model, effort }),
+      { code: 'bot/refused', message: references.DRAWING_UNAVAILABLE })
+  }
+  assert.deepEqual(host.calls, [])
+})
+
+test('dispose stops the live job and a new studio reports it stopped', async t => {
+  const host = await fakeHost(t)
+  const entered = deferred()
+  host.service.generateImage = ({ signal }) => {
+    entered.resolve(signal)
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  }
+  const draftId = await start(host)
+  const { jobId } = await draw(host, draftId)
+  const signal = await entered.promise
+  await host.studio.dispose()
+  assert.equal(signal.aborted, true)
+  const restarted = createPetStudio(host)
+  const result = await restarted.progress({ draftId, jobId }, local)
+  assert.equal(result.phase, 'failed')
+  assert.equal(result.error, 'The drawing job stopped. Start it again.')
+})
+
+test('plugin dispose reaches the studio', async t => {
+  const f = await studioRoute(t)
+  const entered = deferred()
+  const acp = {
+    imageAccess: async () => ({ ready: true, signedIn: true }),
+    generateImage: ({ signal }) => {
+      entered.resolve(signal)
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    },
+    editImage: deniedNetwork,
+  }
+  const get = f.ctx.get.bind(f.ctx)
+  t.mock.method(f.ctx, 'get', name => name === 'acpAgents' ? acp : get(name))
+  const { value: { draftId } } = await (await f.asOwner('owner-a', 'pet-studio-start')).json()
+  const result = await (await f.asOwner('owner-a', 'pet-studio-draw',
+    { draftId, source: 'acp-codex', step: 'concepts', count: 1, prompt: 'Fixture character' })).json()
+  assert.ok(result.value?.jobId)
+  const signal = await entered.promise
+  await f.ctx.dispose()
+  assert.equal(signal.aborted, true)
 })
