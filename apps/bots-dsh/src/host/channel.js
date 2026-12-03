@@ -40,7 +40,7 @@ import { peopleOf } from './people.js'
 import { claimGrant } from './approvals.js'
 import { bindTicketDesk, createTicketDesk } from './grant-ticket.js'
 import { isSolverLooks } from '../shared/solver-look-policy.js'
-import { SOLVER_WEARS } from '../shared/solver-looks.js'
+import { SOLVER_WEARS, solverDefaultShape } from '../shared/solver-looks.js'
 import { isGuardGroupRefusal, refusal } from './refusal.js'
 import { tokenProviders } from './secrets.js'
 
@@ -766,6 +766,7 @@ export function install(rt) {
   let pets
   const teamPets = () => pets ??= createPets({ home: () => rt.home, codexHome: rt.codexHome,
     canRecover: () => rt.readOnly() === undefined, warn: (...args) => rt.warn?.(...args) })
+  rt.studioPetOf = (source, id) => teamPets().verifiedStudioPet(source, id)
   let petChanges = Promise.resolve()
   function changePet(action) {
     const generation = rt.teamGeneration()
@@ -786,14 +787,18 @@ export function install(rt) {
     const wearsPet = bot => bot?.avatar?.pet?.source === 'team' && bot.avatar.pet.id === id
     for (const idOfBot of Object.keys(state.bots)) {
       check()
-      const bot = rt.botOf(idOfBot)
-      if (!wearsPet(bot) || (revised && bot.avatar.pet.rev === revised.rev)) continue
-      const patch = revised ? { avatar: { ...bot.avatar, pet: { ...bot.avatar.pet, rev: revised.rev } } }
-        : { avatar: null, color: null }
-      await rt.updateBot(bot.id, patch, undefined, undefined, { admit: ({ bot: live }) => {
+      if (!wearsPet(rt.botOf(idOfBot))) continue
+      await rt.withLookHold(idOfBot, async () => {
         check()
-        if (!wearsPet(live)) throw refusal('The pet changed. Try again.')
-      } })
+        const bot = rt.botOf(idOfBot)
+        if (!wearsPet(bot) || (revised && bot.avatar.pet.rev === revised.rev)) return
+        const patch = revised ? { avatar: { ...bot.avatar, pet: { ...bot.avatar.pet, rev: revised.rev } } }
+          : isSolverLooks(bot) ? { avatar: { shape: solverDefaultShape(bot.id) } } : { avatar: null, color: null }
+        await rt.updateBot(bot.id, patch, undefined, undefined, { admit: ({ bot: live }) => {
+          check()
+          if (!wearsPet(live)) throw refusal('The pet changed. Try again.')
+        } })
+      })
     }
   }
   let studio
@@ -1772,13 +1777,25 @@ export function install(rt) {
           return await changePet(async check => {
             const bot = rt.botOf(body.botId)
             if (!bot) return fail('Unknown Bot', 'bot/not-found')
-            if (isSolverLooks(bot)) throw refusal(SOLVER_WEARS)
-            const pet = await teamPets().adopt(String(body.source ?? ''), String(body.id ?? ''))
+            const source = String(body.source ?? ''), id = String(body.id ?? '')
+            if (isSolverLooks(bot) && (source !== 'team' || !await rt.studioPetOf(source, id))) {
+              throw refusal(SOLVER_WEARS)
+            }
+            const pet = await teamPets().adopt(source, id)
             check()
-            const worn = { source: pet.source, id: pet.id, version: pet.version, ...(pet.sleep ? { sleep: true } : {}),
-              ...(pet.rev ? { rev: pet.rev } : {}) }
-            return okBot(await rt.updateBot(bot.id, { avatar: { ...bot.avatar, image: undefined, pet: worn } },
-              undefined, undefined, { admit: check }))
+            return rt.withLookHold(bot.id, async () => {
+              const admit = ({ bot: current }) => {
+                check()
+                if (isSolverLooks(current) && (source !== 'team' || pet.made !== true)) throw refusal(SOLVER_WEARS)
+              }
+              const current = rt.botOf(bot.id)
+              if (!current) throw refusal('Unknown Bot')
+              admit({ bot: current })
+              const worn = { source: pet.source, id: pet.id, version: pet.version, ...(pet.sleep ? { sleep: true } : {}),
+                ...(pet.rev ? { rev: pet.rev } : {}) }
+              return okBot(await rt.updateBot(bot.id, { avatar: { ...current.avatar, image: undefined, pet: worn } },
+                undefined, undefined, { admit }))
+            })
           })
         }
         case 'privacy':

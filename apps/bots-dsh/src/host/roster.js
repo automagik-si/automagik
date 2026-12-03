@@ -432,9 +432,26 @@ export function install(rt) {
     if (copyOf !== undefined || !Object.hasOwn(rest, 'avatar') || rest.avatar === undefined) return { next }
     const avatar = cleanAvatar(rest.avatar)
     if (avatar === undefined) throw refusal(isSolverLooks(next) ? SOLVER_WEARS : LOOK_INVALID)
-    const problem = avatarProblem(next, avatar, storedColor(rest.color, undefined))
+    const color = storedColor(rest.color, undefined)
+    const problem = avatarProblem(next, catalogueAvatar(next, avatar, rest.avatar), color)
     if (problem) throw refusal(problem)
     return { next, avatar }
+  }
+
+  // The shared catalogue checks shapes and photos. A Solver pet candidate must also
+  // pass the independent host registry and asset check before it can be written.
+  function catalogueAvatar(bot, avatar, requested) {
+    if (!isSolverLooks(bot) || requested?.pet === undefined) return avatar
+    if (avatar?.pet?.source !== 'team' || avatar.image !== undefined) throw refusal(SOLVER_WEARS)
+    return { shape: avatar.shape ?? solverDefaultShape(bot.id) }
+  }
+
+  async function verifySolverAvatar(bot, avatar) {
+    if (!isSolverLooks(bot) || !avatar?.pet) return avatar
+    const pet = await rt.studioPetOf?.(avatar.pet.source, avatar.pet.id)
+    if (pet?.made !== true) throw refusal(SOLVER_WEARS)
+    return { ...avatar, pet: { source: pet.source, id: pet.id, version: pet.version, sleep: true,
+      ...(pet.rev ? { rev: pet.rev } : {}) } }
   }
 
   function assertCaller(createdBy) {
@@ -461,7 +478,8 @@ export function install(rt) {
   // The first request can create the Main Bot before it creates the requested Bot.
   // Resolve a Solver's model before either allocation and carry that choice through.
   async function prepareCreate(options) {
-    const { next } = createLook(options)
+    const { next, avatar } = createLook(options)
+    await verifySolverAvatar(next, avatar)
     if (state.mainBotIds.some(id => rt.botOf(id))) return undefined
     if (!waitsForSolver(next, options.waitingRole) && !hasSolverSetup(next)) return undefined
     const preparedModel = await resolveCreateModel(next, options)
@@ -474,7 +492,8 @@ export function install(rt) {
     if (existingSessionId !== undefined && (createdBy !== undefined || reviewerId !== undefined || reviewGuard !== undefined)) {
       throw refusal('An adopted Session takes no creator or reviewer.')
     }
-    const { next } = createLook(options)
+    const { next, avatar: startingAvatar } = createLook(options)
+    await verifySolverAvatar(next, startingAvatar)
     const { kind } = next
     const waitForSolver = waitsForSolver(next, waitingRole)
     const solverCreate = waitForSolver || hasSolverSetup(next)
@@ -585,8 +604,8 @@ export function install(rt) {
       if (strictChoice) await rt.checkSolverModel(modelRef, linkedReviewer)
       checkSolverAgent()
       const { next, avatar: checkedAvatar } = createLook(options, id)
-      const savedAvatar = copyOf !== undefined ? copyAvatar
-        : checkedAvatar ?? (isSolverLooks(next) ? { shape: solverDefaultShape(id) } : undefined)
+      const savedAvatar = await verifySolverAvatar(next, copyOf !== undefined ? copyAvatar
+        : checkedAvatar ?? (isSolverLooks(next) ? { shape: solverDefaultShape(id) } : undefined))
       resolvedSecId = !main ? resolveSectionInput({ section, sectionId }) : undefined
       const savedColor = storedColor(color, undefined)
       bot = {
@@ -945,7 +964,7 @@ export function install(rt) {
     }
   }
 
-  function checkUpdateLook(id, patch, actorId) {
+  async function checkUpdateLook(id, patch, actorId) {
     const bot = rt.botOf(id)
     if (bot === undefined) return
     const next = { ...bot, role: patch.role === undefined ? bot.role : cleanRole(patch.role),
@@ -953,11 +972,13 @@ export function install(rt) {
     if ((actorId !== undefined || rt.agentCaller?.()) && !isSolverLooks(bot) && isSolverLooks(next)) {
       throw refusal(SOLVER_BY_PERSON)
     }
-    if (patch.avatar === undefined && patch.color === undefined) return
-    const avatar = patch.avatar === undefined ? bot.avatar : cleanAvatar(patch.avatar)
-    const problem = avatarProblem(next, avatar, storedColor(patch.color, bot.color))
+    const becomesSolverWithPet = !isSolverLooks(bot) && isSolverLooks(next) && bot.avatar?.pet
+    if (patch.avatar === undefined && patch.color === undefined && !becomesSolverWithPet) return
+    const requested = patch.avatar === undefined ? bot.avatar : patch.avatar
+    const avatar = patch.avatar === undefined ? bot.avatar : cleanAvatar(requested)
+    const problem = avatarProblem(next, catalogueAvatar(next, avatar, requested), storedColor(patch.color, bot.color))
     if (problem) throw refusal(problem)
-    return { avatar }
+    return { avatar: await verifySolverAvatar(next, avatar) }
   }
 
   async function updateBot(id, patch, actorId, fromSessionId, options) {
@@ -985,7 +1006,7 @@ export function install(rt) {
       if (speed && patch.model === undefined && rt.botOf(id)?.model !== speedModel) throw refusal('The Bot changed during model selection.')
       return updateBotRecord(id, patch, actorId, fromSessionId, { ...options, checkedAvatar })
     }
-    const run = identity ? () => withLookHold(id, () => record(checkUpdateLook(id, patch, actorId))) : () => record()
+    const run = identity ? () => withLookHold(id, async () => record(await checkUpdateLook(id, patch, actorId))) : () => record()
     return model || setup ? withModelChange(id, run, speed || setup || options?.admit !== undefined) : run()
   }
 

@@ -21398,7 +21398,7 @@ function useMarket(actions, open) {
 }
 function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatarImage2 }) {
   const solver = isSolverLooks2(bot);
-  const canManage = !solver && (mountedViewer()?.role ?? bootView()?.role ?? "owner") === "owner";
+  const canManage = (mountedViewer()?.role ?? bootView()?.role ?? "owner") === "owner";
   const look = botLookOf(bot);
   const stored = lookOf(bot);
   const [swatch, setSwatch] = (0, import_react36.useState)(null);
@@ -21427,6 +21427,18 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
   const gridRef = (0, import_react36.useRef)(null);
   const colorsRef = (0, import_react36.useRef)(null);
   const ordinaryChooser = (0, import_react36.useRef)(null);
+  const chooserSession = (0, import_react36.useRef)(null);
+  (0, import_react36.useLayoutEffect)(() => {
+    chooserSession.current = {};
+    setLibraryChange(null);
+    setLibraryError("");
+    setLibraryBusy(false);
+    setStudioTrigger(null);
+    setEditPet(void 0);
+    return () => {
+      chooserSession.current = null;
+    };
+  }, [bot.id, solver]);
   (0, import_react36.useLayoutEffect)(() => {
     if (solver) return void 0;
     ordinaryChooser.current = {};
@@ -21438,27 +21450,28 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
     if (ordinaryChooser.current) ordinaryChooser.current.avatar = bot.avatar;
   });
   (0, import_react36.useEffect)(() => {
-    if (solver) return;
+    const chooser = chooserSession.current;
     const version = listVersion.current;
+    const current = () => chooserSession.current === chooser && version === listVersion.current;
     void actions.pets().then((list) => {
-      if (version !== listVersion.current) return;
+      if (!current()) return;
       setLocal(list.filter((pet) => pet.source !== "builtin"));
       setUnfold(list.some((pet) => pet.source === "builtin" && pet.id === "unfold"));
     }, () => {
-      if (version === listVersion.current) setLocal([]);
+      if (current()) setLocal([]);
     });
-  }, [solver]);
+  }, [bot.id, solver]);
   const loadPhotos = () => loadLibrary(actions).then((page) => setLibrary(page.items), () => setLibrary([]));
   (0, import_react36.useEffect)(() => {
     if (!solver) void loadPhotos();
   }, [solver]);
   const ours = (0, import_react36.useMemo)(() => automagikRoster({ unfold }), [unfold]);
   const solvers = solver ? solverTiles() : [];
-  const yours = yoursOf(local);
+  const yours = yoursOf(solver ? local.filter((pet) => pet.made === true && pet.source === "team") : local);
   const theirs = market.market.pets.map((pet) => ({ key: `market:${pet.id}`, kind: "market", pet, name: pet.name, line: pet.by ? t("by {name}", { name: pet.by }) : "codex-pets.net" }));
   const photo = look.image ? [{ key: "photo", kind: "photo", image: look.image, name: t("Photo"), line: t("Uploaded") }] : [];
   const photos = library.filter((entry) => entry.image !== look.image).map((entry) => ({ key: `library:${entry.id}`, kind: "library", image: entry.image, name: entry.name || t("Photo"), line: t("Your photos") }));
-  const all = solver ? solvers : [...photo, ...photos, ...ours, ...yours, ...theirs];
+  const all = solver ? [...yours, ...solvers] : [...photo, ...photos, ...yours, ...ours, ...theirs];
   const pressed2 = currentKey(bot, stored);
   const worn = currentKey(bot, look);
   const wornShape = worn === `shape:${look.shape}` && hasShape(look.shape) ? shapeEntry(look.shape) : null;
@@ -21480,10 +21493,10 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
     setChosen({ key, solver });
   };
   const hatch = async (pet, exportError) => {
-    const chooser = ordinaryChooser.current;
+    const chooser = chooserSession.current;
     listVersion.current++;
     const list = await actions.pets().catch(() => [...local.filter((item2) => item2.source !== pet.source || item2.id !== pet.id), pet]);
-    if (ordinaryChooser.current !== chooser) return;
+    if (chooserSession.current !== chooser) return;
     const key = `pet:team:${pet.id}`;
     setLocal(list.filter((item2) => item2.source !== "builtin"));
     choose(key);
@@ -21557,13 +21570,10 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
       onClose();
       return;
     }
-    if (!solver && event.key === "Tab" && event.shiftKey && event.target?.dataset?.key === focused) {
-      const lastSwatch = colorsRef.current?.lastElementChild;
-      if (lastSwatch) {
-        event.preventDefault();
-        lastSwatch.focus();
-        return;
-      }
+    if (event.key === "Tab" && event.shiftKey && event.target === gridRef.current?.querySelector(".bt-cs-tile") && colorsRef.current?.lastElementChild) {
+      event.preventDefault();
+      colorsRef.current.lastElementChild.focus();
+      return;
     }
     if (event.key === "Enter" || event.key === " ") {
       const trigger = event.target?.closest?.("[data-studio-trigger]");
@@ -21597,7 +21607,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
     }
   };
   (0, import_react36.useLayoutEffect)(() => {
-    gridRef.current?.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: false });
+    gridRef.current?.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }, []);
   (0, import_react36.useLayoutEffect)(() => {
     if (studioTrigger || hatchedTile.current !== focused) return;
@@ -21620,12 +21630,12 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
     event.preventDefault();
     if (libraryBusy || !libraryChange) return;
     const { action, id } = libraryChange;
-    const chooser = ordinaryChooser.current;
+    const chooser = chooserSession.current;
     setLibraryBusy(true);
     setLibraryError("");
     try {
       const renamed = await petLibrary(action, { id, ...action === "rename" ? { name: petName } : {} });
-      if (ordinaryChooser.current !== chooser) return;
+      if (chooserSession.current !== chooser) return;
       listVersion.current++;
       setLocal((list) => list.flatMap((pet) => pet.source !== "team" || pet.id !== id ? [pet] : action === "rename" ? [renamed] : []));
       if (action === "delete") {
@@ -21635,9 +21645,9 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
       }
       setLibraryChange(null);
     } catch (error) {
-      if (ordinaryChooser.current === chooser) setLibraryError(hostText(error.message));
+      if (chooserSession.current === chooser) setLibraryError(hostText(error.message));
     } finally {
-      if (ordinaryChooser.current === chooser) setLibraryBusy(false);
+      if (chooserSession.current === chooser) setLibraryBusy(false);
     }
   };
   const tile = (entry) => (0, import_react36.createElement)(
@@ -21707,7 +21717,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
           "div",
           { className: "bt-cs-links" },
           solver ? null : (0, import_react36.createElement)("button", { type: "button", className: "bt-cs-link", onClick: () => fileRef.current?.click() }, t("Add photos")),
-          solver ? null : (0, import_react36.createElement)("button", { type: "button", className: "bt-cs-link", "data-studio-trigger": true, onClick: openStudio }, t("Customized")),
+          canManage ? (0, import_react36.createElement)("button", { type: "button", className: "bt-cs-link", "data-studio-trigger": true, onClick: openStudio }, t("Customized")) : null,
           canManage && item.pet?.source === "team" && item.pet.made && !libraryChange ? (0, import_react36.createElement)(
             import_react36.Fragment,
             null,
@@ -21746,8 +21756,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
           "div",
           { ref: gridRef, className: "bt-cs-scroll" },
           !solver && photo.length + photos.length > 0 ? section(t("Yours"), [...photo, ...photos]) : null,
-          section("Automagik", solver ? solvers : ours),
-          solver ? null : (0, import_react36.createElement)(
+          (0, import_react36.createElement)(
             "section",
             { className: "bt-cs-sec" },
             (0, import_react36.createElement)("h3", { className: "bt-cs-label" }, t("Your pets")),
@@ -21800,7 +21809,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
               "div",
               { className: "bt-cs-grid" },
               yours.map(tile),
-              (0, import_react36.createElement)(
+              canManage ? (0, import_react36.createElement)(
                 "button",
                 {
                   type: "button",
@@ -21813,9 +21822,10 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
                 },
                 (0, import_react36.createElement)("span", { className: "bt-cs-face", "aria-hidden": true }, "+"),
                 drawing ? (0, import_react36.createElement)("span", { className: "bt-cs-tile-name", role: "status" }, t("Drawing…")) : null
-              )
+              ) : null
             )
           ),
+          section("Automagik", solver ? solvers : ours),
           solver ? null : (0, import_react36.createElement)(
             "section",
             { className: "bt-cs-sec" },
@@ -21846,7 +21856,7 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
         )
       )
     ),
-    studioTrigger && !solver ? (0, import_react36.createElement)(PetStudio, { trigger: studioTrigger, petId: editPet, onClose: () => {
+    studioTrigger && canManage ? (0, import_react36.createElement)(PetStudio, { trigger: studioTrigger, petId: editPet, onClose: () => {
       setStudioTrigger(null);
       setEditPet(void 0);
     }, onHatch: hatch }) : null

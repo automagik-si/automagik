@@ -635,7 +635,7 @@ test('the studio traps focus and keys, returns focus, and leaves both parent vie
   assert.ok(ui.document.querySelector('[aria-label="Create Bot"]'))
 })
 
-test('a Solver has no studio, and reduced motion keeps the preview on one frame', { timeout: 75_000 }, async t => {
+test('Solvers can open Customized and reduced motion keeps the preview on one frame', { timeout: 75_000 }, async t => {
   const f = await host(t)
   const ui = mount(t, f, { quiet: true })
   ui.create()

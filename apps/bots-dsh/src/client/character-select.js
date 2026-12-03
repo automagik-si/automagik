@@ -170,7 +170,7 @@ function useMarket(actions, open) {
 
 export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const solver = isSolverLooks(bot)
-  const canManage = !solver && (mountedViewer()?.role ?? bootView()?.role ?? 'owner') === 'owner'
+  const canManage = (mountedViewer()?.role ?? bootView()?.role ?? 'owner') === 'owner'
   const look = lookOf(bot)
   const stored = catalogueLookOf(bot)
   const [swatch, setSwatch] = useState(null)
@@ -201,6 +201,16 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const gridRef = useRef(null)
   const colorsRef = useRef(null)
   const ordinaryChooser = useRef(null)
+  const chooserSession = useRef(null)
+  useLayoutEffect(() => {
+    chooserSession.current = {}
+    setLibraryChange(null)
+    setLibraryError('')
+    setLibraryBusy(false)
+    setStudioTrigger(null)
+    setEditPet(undefined)
+    return () => { chooserSession.current = null }
+  }, [bot.id, solver])
   // An upload belongs to this opening for this ordinary Bot. Keep the avatar fresh
   // without carrying an upload across unmounts, Bot changes or identity changes.
   useLayoutEffect(() => {
@@ -212,24 +222,25 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     if (ordinaryChooser.current) ordinaryChooser.current.avatar = bot.avatar
   })
   useEffect(() => {
-    if (solver) return
+    const chooser = chooserSession.current
     const version = listVersion.current
+    const current = () => chooserSession.current === chooser && version === listVersion.current
     void actions.pets().then((list) => {
-      if (version !== listVersion.current) return
+      if (!current()) return
       setLocal(list.filter(pet => pet.source !== 'builtin'))
       setUnfold(list.some(pet => pet.source === 'builtin' && pet.id === 'unfold'))
-    }, () => { if (version === listVersion.current) setLocal([]) })
-  }, [solver])
+    }, () => { if (current()) setLocal([]) })
+  }, [bot.id, solver])
   const loadPhotos = () => loadLibrary(actions).then(page => setLibrary(page.items), () => setLibrary([]))
   useEffect(() => { if (!solver) void loadPhotos() }, [solver])
 
   const ours = useMemo(() => automagikRoster({ unfold }), [unfold])
   const solvers = solver ? solverTiles() : []
-  const yours = yoursOf(local)
+  const yours = yoursOf(solver ? local.filter(pet => pet.made === true && pet.source === 'team') : local)
   const theirs = market.market.pets.map(pet => ({ key: `market:${pet.id}`, kind: 'market', pet, name: pet.name, line: pet.by ? t('by {name}', { name: pet.by }) : 'codex-pets.net' }))
   const photo = look.image ? [{ key: 'photo', kind: 'photo', image: look.image, name: t('Photo'), line: t('Uploaded') }] : []
   const photos = library.filter(entry => entry.image !== look.image).map(entry => ({ key: `library:${entry.id}`, kind: 'library', image: entry.image, name: entry.name || t('Photo'), line: t('Your photos') }))
-  const all = solver ? solvers : [...photo, ...photos, ...ours, ...yours, ...theirs]
+  const all = solver ? [...yours, ...solvers] : [...photo, ...photos, ...yours, ...ours, ...theirs]
   const pressed = currentKey(bot, stored)
   const worn = currentKey(bot, look)
   // An eligible worn character can still preview without a tile, such as a recolored octopus.
@@ -250,10 +261,10 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     setChosen({ key, solver })
   }
   const hatch = async (pet, exportError) => {
-    const chooser = ordinaryChooser.current
+    const chooser = chooserSession.current
     listVersion.current++
     const list = await actions.pets().catch(() => [...local.filter(item => item.source !== pet.source || item.id !== pet.id), pet])
-    if (ordinaryChooser.current !== chooser) return
+    if (chooserSession.current !== chooser) return
     const key = `pet:team:${pet.id}`
     setLocal(list.filter(item => item.source !== 'builtin'))
     choose(key)
@@ -318,11 +329,11 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
       return
     }
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return }
-    // Ordinary rosters start with pets. Go directly back to the colors so those
-    // tiles do not take over the stage and remove the swatches along the way.
-    if (!solver && event.key === 'Tab' && event.shiftKey && event.target?.dataset?.key === focused) {
-      const lastSwatch = colorsRef.current?.lastElementChild
-      if (lastSwatch) { event.preventDefault(); lastSwatch.focus(); return }
+    if (event.key === 'Tab' && event.shiftKey &&
+        event.target === gridRef.current?.querySelector('.bt-cs-tile') && colorsRef.current?.lastElementChild) {
+      event.preventDefault()
+      colorsRef.current.lastElementChild.focus()
+      return
     }
     if (event.key === 'Enter' || event.key === ' ') {
       const trigger = event.target?.closest?.('[data-studio-trigger]')
@@ -355,7 +366,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
       : tiles[tileBeyond(tiles.map(tile => ({ top: tile.offsetTop, left: tile.offsetLeft })), at, down)]
     if (next && next !== tiles[at]) { choose(next.dataset.key); next.focus() }
   }
-  useLayoutEffect(() => { gridRef.current?.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: false }) }, [])
+  useLayoutEffect(() => { gridRef.current?.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true }) }, [])
   useLayoutEffect(() => {
     if (studioTrigger || hatchedTile.current !== focused) return
     const node = gridRef.current?.querySelector(`[data-key="${CSS.escape(focused)}"]`)
@@ -378,12 +389,12 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     event.preventDefault()
     if (libraryBusy || !libraryChange) return
     const { action, id } = libraryChange
-    const chooser = ordinaryChooser.current
+    const chooser = chooserSession.current
     setLibraryBusy(true)
     setLibraryError('')
     try {
       const renamed = await petLibrary(action, { id, ...(action === 'rename' ? { name: petName } : {}) })
-      if (ordinaryChooser.current !== chooser) return
+      if (chooserSession.current !== chooser) return
       listVersion.current++
       setLocal(list => list.flatMap(pet => pet.source !== 'team' || pet.id !== id ? [pet] : action === 'rename' ? [renamed] : []))
       if (action === 'delete') {
@@ -393,9 +404,9 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
       }
       setLibraryChange(null)
     } catch (error) {
-      if (ordinaryChooser.current === chooser) setLibraryError(hostText(error.message))
+      if (chooserSession.current === chooser) setLibraryError(hostText(error.message))
     } finally {
-      if (ordinaryChooser.current === chooser) setLibraryBusy(false)
+      if (chooserSession.current === chooser) setLibraryBusy(false)
     }
   }
   const tile = entry => h('button', {
@@ -432,7 +443,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
         h('button', { type: 'button', className: 'bt-cs-go', disabled: picking, onClick: commit }, picking ? t('Chosen!') : t('Choose')),
         h('div', { className: 'bt-cs-links' },
           solver ? null : h('button', { type: 'button', className: 'bt-cs-link', onClick: () => fileRef.current?.click() }, t('Add photos')),
-          solver ? null : h('button', { type: 'button', className: 'bt-cs-link', 'data-studio-trigger': true, onClick: openStudio }, t('Customized')),
+          canManage ? h('button', { type: 'button', className: 'bt-cs-link', 'data-studio-trigger': true, onClick: openStudio }, t('Customized')) : null,
           canManage && item.pet?.source === 'team' && item.pet.made && !libraryChange ? h(Fragment, null,
             h('button', { type: 'button', className: 'bt-cs-link', 'data-pet-library': true, onClick: edit }, t('Edit')),
             h('button', { type: 'button', className: 'bt-cs-link', 'data-pet-library': true, onClick: () => askLibrary('rename') }, t('Rename')),
@@ -451,8 +462,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
           h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: onClose }, h(CloseIcon))),
         h('div', { ref: gridRef, className: 'bt-cs-scroll' },
           !solver && photo.length + photos.length > 0 ? section(t('Yours'), [...photo, ...photos]) : null,
-          section('Automagik', solver ? solvers : ours),
-          solver ? null : h('section', { className: 'bt-cs-sec' },
+          h('section', { className: 'bt-cs-sec' },
             h('h3', { className: 'bt-cs-label' }, t('Your pets')),
             canManage && libraryChange ? h('form', { 'data-pet-library': true, onSubmit: changeLibrary },
               libraryChange.action === 'rename' ? h('label', { className: 'bt-field' },
@@ -469,11 +479,12 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
                   disabled: libraryBusy, onClick: () => { setLibraryChange(null); setLibraryError('') } },
                 t(libraryChange.action === 'rename' ? 'Cancel' : 'Keep')))) : null,
             h('div', { className: 'bt-cs-grid' }, yours.map(tile),
-              h('button', { type: 'button', className: 'bt-cs-tile bt-cs-new', 'data-studio-trigger': true,
+              canManage ? h('button', { type: 'button', className: 'bt-cs-tile bt-cs-new', 'data-studio-trigger': true,
                 'aria-label': t('Customized'), 'aria-busy': drawing || undefined, title: t(drawing ? 'Drawing…' : 'Customized'),
                 onClick: openStudio },
               h('span', { className: 'bt-cs-face', 'aria-hidden': true }, '+'),
-              drawing ? h('span', { className: 'bt-cs-tile-name', role: 'status' }, t('Drawing…')) : null))),
+              drawing ? h('span', { className: 'bt-cs-tile-name', role: 'status' }, t('Drawing…')) : null) : null)),
+          section('Automagik', solver ? solvers : ours),
           solver ? null : h('section', { className: 'bt-cs-sec' },
             h('h3', { className: 'bt-cs-label' }, 'codex-pets.net',
               browse ? h('select', { className: 'bt-input bt-cs-sort', value: market.sort, 'aria-label': t('Order'), onChange: event => market.setSort(event.target.value) },
@@ -488,7 +499,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
                     : h('div', { className: 'bt-cs-grid' }, theirs.map(tile)),
                   market.market.state === 'ready' && theirs.length === 0 ? h('p', { className: 'bt-cs-note' }, t('No pets match.')) : null,
                   market.market.state === 'ready' && market.market.page < market.market.pages ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-cs-more', onClick: market.more }, t('More pets')) : null))))),
-    studioTrigger && !solver ? h(PetStudio, { trigger: studioTrigger, petId: editPet, onClose: () => {
+    studioTrigger && canManage ? h(PetStudio, { trigger: studioTrigger, petId: editPet, onClose: () => {
       setStudioTrigger(null)
       setEditPet(undefined)
     }, onHatch: hatch }) : null), document.body)

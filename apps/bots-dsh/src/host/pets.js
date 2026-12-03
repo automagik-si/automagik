@@ -151,6 +151,7 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
   const teamDirOf = () => join(typeof home === 'function' ? home() : home, 'pets')
   const dirOf = source => (source === 'builtin' ? builtinDir : source === 'team' ? teamDirOf() : join(codexHome, 'pets'))
   let mutations = Promise.resolve()
+  const removing = new Set()
   function mutate(action) {
     const teamDir = teamDirOf()
     const next = mutations.then(() => action(teamDir))
@@ -223,7 +224,10 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
   async function listIn(source, root = dirOf(source), made) {
     let names = []
     try { names = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name) } catch { return [] }
-    const pets = await Promise.all(names.filter(name => cleanPetId(name)).map(name => readPet(source, name, root, made?.[name])))
+    const pets = await Promise.all(names.filter(cleanPetId).map(async name => {
+      const verified = made?.[name] && await completePet(root, name, made[name])
+      return verified || readPet(source, name, root)
+    }))
     return pets.filter(Boolean)
   }
 
@@ -479,11 +483,17 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
       if (cleanPetId(id) && !Object.hasOwn(made, id) && !await pathExists(join(teamDir, id))) return
       await requireMade(teamDir, id, made)
       check()
-      await releaseWearers()
-      await withBackup(teamDir, id, check, async () => {
-        delete made[id]
-        await writeMade(teamDir, made)
-      })
+      const key = join(teamDir, id)
+      removing.add(key)
+      try {
+        await releaseWearers()
+        await withBackup(teamDir, id, check, async () => {
+          delete made[id]
+          await writeMade(teamDir, made)
+        })
+      } finally {
+        removing.delete(key)
+      }
     })
   }
 
@@ -533,13 +543,25 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
    * folder: from codex-pets.net (`market`), or copied from Codex's own (`codex`). The plugin's
    * own pets are used where they are.
    */
+  async function verifiedStudioPet(source, id) {
+    if (source !== 'team' || !cleanPetId(id)) return undefined
+    const teamDir = teamDirOf()
+    const key = join(teamDir, id)
+    if (removing.has(key)) return undefined
+    // Roster admission may hold a wearer lock while removal holds the mutation queue.
+    const pet = await completePet(teamDir, id, (await madeOf(teamDir))[id])
+    if (pet && teamDirOf() === teamDir && !removing.has(key)) return view(pet)
+  }
+
   async function adopt(source, id) {
     const clean = cleanPetId(id)
     if (!clean) throw fail('Unknown pet')
     if (source === 'builtin' || source === 'team') {
       const pet = source === 'builtin' ? await readPet(source, clean) : await mutate(async teamDir => {
         const record = (await recovered(teamDir).catch(() => undefined))?.[clean]
-        return readPet(source, clean, teamDir, record?.replaced ? record : undefined)
+        const made = await completePet(teamDir, clean, record)
+        if (!made) return readPet(source, clean, teamDir)
+        return record.replaced ? made : { ...made, rev: undefined }
       })
       if (!pet) throw fail('That pet is gone', 'bot/not-found')
       return view(pet)
@@ -586,5 +608,5 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
     return { id: clean, dir }
   }
 
-  return { list, file, browse, adopt, toCodex, create, exportToCodex, studioOf, rename: renamePet, remove }
+  return { list, file, browse, adopt, verifiedStudioPet, toCodex, create, exportToCodex, studioOf, rename: renamePet, remove }
 }
