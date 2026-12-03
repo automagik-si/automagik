@@ -28,6 +28,7 @@ import { loginsPath } from "../mods/am-sidebar/logins.js";
 import { DEADLINE_CALL_MS, DEADLINE_MARGIN_MS, DEADLINE_PLACE_MS, main } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { readJsonLines } from "./log-lines.mjs";
 import { scratchProject, scratchRoot } from "./scratch-project.mjs";
+import { HOST_PROGRAMS, pathWithout } from "./system-path.mjs";
 import { chosenHomeWords } from "../mods/am-sidebar/agentHome.js";
 import { envWords } from "../mods/am-sidebar/logins.js";
 import { signedRelease } from "../../am/test/signed-release.mjs";
@@ -2179,7 +2180,10 @@ test("whois and rm --machine fail closed on an unreadable ledger or unverifiable
     assert.equal(readFileSync(path, "utf8"), before);
   };
   for (const command of commands.slice(0, -1)) {
-    assert.match(s.cli([...command, ...s.on]).err, /Can't read the attach ledger on vm: .* is missing/);
+    const r = s.cli([...command, ...s.on]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.out, "");
+    assert.match(r.err, /Can't read the attach ledger on vm: .* is missing/);
   }
   seedCallerLedger({ app: vmApp(s) }, [linkedRow(s, { bot: HEDGE, machine: null })]);
   const ledger = attachPath(vmApp(s));
@@ -2188,7 +2192,7 @@ test("whois and rm --machine fail closed on an unreadable ledger or unverifiable
   chmodSync(ledger, 0o600);
   s.setState((st) => { st.failGet = ["vm/t8"]; });
   refuse(/hc get vm\/t8 failed/);
-  s.setState((st) => { st.failGet = []; st.terminals[0].created_ms += 1; });
+  s.setState((st) => { st.failGet = []; st.terminals[0].created_ms += 1; st.terminals[0].labels = {}; });
   const unbound = s.cli(["whois", "--bot", HEDGE, ...s.on, "--json"]);
   assert.equal(unbound.json().terminal, null, "a reused pane id does not hold the bot");
   assert.equal(s.cli(["rm", HEDGE, ...s.on]).code, 0, "a stale binding does not block removal");
@@ -4121,4 +4125,178 @@ test("PR 4 linked rm --stop never ends a pane rebound to another generation", (t
   assert.equal(r.json().refused, "pane-changed");
   assert.equal(s.calls().some((c) => c[0] === "kill"), false);
   assert.equal(s.rows().at(-1).event, "attach");
+});
+
+test("rm refuses a linked label-only pane in all modes without changing either machine", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE } })] });
+  const file = join(s.project, ".herdr/bots.json");
+  const before = readFileSync(file, "utf8");
+  for (const action of [[], ["--stop"], ["--detach"]]) {
+    const r = s.cli(["rm", HEDGE, ...s.on, ...action, "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "unbound-pane");
+    assert.equal(readFileSync(file, "utf8"), before);
+    assert.equal(existsSync(attachPath(vmApp(s))), false);
+    assert.deepEqual(s.rows(), []);
+    noLaunchOrKill(s);
+  }
+});
+
+test("rm M3 ignores a caller binding for the linked machine's old core", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: {} })] });
+  seedCallerLedger(s, [linkedRow(s, { bot: HEDGE, core: "oldcore00000" })]);
+  const r = s.cli(["rm", HEDGE, ...s.on, "--stop", "--force", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().removed, HEDGE);
+  noLaunchOrKill(s);
+});
+
+function removeSystemRuntimes(s) {
+  const bin = join(s.root, "vm-bin");
+  const execPath = pathWithout([bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"], {
+    names: [...HOST_PROGRAMS, "node", "bun"], root: s.root,
+  });
+  s.setState((state) => {
+    state.machines[0].execPath = execPath;
+    state.machines[0].env = { NVM_DIR: join(s.root, "vm", ".nvm") };
+    state.machines[0].paths = Object.fromEntries(
+      ["/opt/homebrew/bin", "/usr/local/bin"].map((dir) => [dir, join(s.root, "no-runtime")]),
+    );
+  });
+}
+
+for (const mode of ["stop", "detach"]) {
+  test(`rm M4 refuses an unconfirmed linked import with --${mode}`, (t) => {
+    const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE } })] });
+    seedCallerLedger(s, [linkedRow(s, { bot: HEDGE, by: "import" })]);
+    const r = s.cli(["rm", HEDGE, ...s.on, `--${mode}`, ...(mode === "stop" ? ["--force"] : []), "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "pane-changed");
+    assert.equal(s.rows().at(-1).event, "attach");
+    assert.deepEqual(s.hcState().terminals[0].labels, { bot: HEDGE });
+    noLaunchOrKill(s);
+  });
+  test(`rm finds Node under nvm for linked --${mode}`, (t) => {
+    const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE }, status: { state: "idle" } })] });
+    const target = vmApp(s);
+    seedCallerLedger({ app: target }, [linkedRow(s, { bot: HEDGE, machine: null })]);
+    removeSystemRuntimes(s);
+    const bin = join(s.root, "vm", ".nvm", "versions", "node", "v24.9.0", "bin");
+    mkdirSync(bin, { recursive: true });
+    exe(join(bin, "node"), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`);
+    const r = s.cli(["rm", HEDGE, ...s.on, `--${mode}`, "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json().removed, HEDGE);
+    assert.equal(readAttach(readFileSync(attachPath(target), "utf8")).rows.at(-1).event, "detach");
+  });
+}
+
+test("rm gives a coded refusal when the linked ledger needs a runtime", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE } })] });
+  seedCallerLedger({ app: vmApp(s) }, [linkedRow(s, { bot: HEDGE, machine: null })]);
+  removeSystemRuntimes(s);
+  const r = s.cli(["rm", HEDGE, ...s.on, "--detach", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "runtime-missing");
+  noLaunchOrKill(s);
+});
+
+test("rm reports disagreement between the caller and target ledgers in every mode", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: {} })] });
+  seedCallerLedger(s, [linkedRow(s, { bot: HEDGE })]);
+  seedCallerLedger({ app: vmApp(s) }, [linkedRow(s, { bot: ATLAS, machine: null })]);
+  for (const action of [[], ["--stop"], ["--detach"]]) {
+    const r = s.cli(["rm", HEDGE, ...s.on, ...action, "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "ledger-disagreement");
+    assert.match(r.err, /The two machines disagree about the pane/);
+    assert.equal(s.rows().at(-1).event, "attach");
+    noLaunchOrKill(s);
+  }
+});
+
+test("rm waits for the target ledger lock to become free", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE } })] });
+  const target = vmApp(s);
+  const path = attachPath(target);
+  const row = linkedRow(s, { bot: HEDGE, machine: null });
+  seedCallerLedger({ app: target }, [row]);
+  exe(join(s.root, "vm-bin", "node"), `#!/bin/sh
+case "$2" in *'const ledgerLock'*)
+  printf '%s\\n' holder > "$3.lock"
+  ( /bin/sleep 0.75; /bin/rm "$3.lock" ) &
+  ;;
+esac
+exec "${process.execPath}" "$@"
+`);
+  const r = s.cli(["rm", HEDGE, ...s.on, "--detach", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readAttach(readFileSync(path, "utf8")).rows.at(-1).event, "detach");
+  assert.equal(existsSync(`${path}.lock`), false);
+});
+
+test("rm reports a stopped pane and preserves a changed target ledger snapshot", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE } })] });
+  const target = vmApp(s);
+  const path = attachPath(target);
+  const row = linkedRow(s, { bot: HEDGE, machine: null });
+  seedCallerLedger({ app: target }, [row]);
+  exe(join(s.root, "vm-bin", "node"), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`);
+  const snapshot = readFileSync(path, "utf8") + JSON.stringify(linkedRow(s, { terminal: "t9", machine: null })) + "\n";
+  s.setState((state) => { state.onKillWrite = { terminal: "vm/t8", path, text: snapshot }; });
+  const r = s.cli(["rm", HEDGE, ...s.on, "--stop", "--force", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /The pane was stopped, but .*detach/);
+  assert.equal(r.json().paneAction, "stopped");
+  assert.equal(readFileSync(path, "utf8"), snapshot);
+  assert.equal(s.cli(["rm", HEDGE, ...s.on, "--json"]).code, 0);
+});
+
+test("rm reports a detached and running pane when the linked roster write fails", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE } })] });
+  const target = vmApp(s);
+  seedCallerLedger({ app: target }, [linkedRow(s, { bot: HEDGE, machine: null })]);
+  exe(join(s.root, "vm-bin", "node"), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`);
+  const path = join(s.project, ".herdr/bots.json");
+  const changed = readFileSync(path, "utf8").replace('"Hedge"', '"Hedge 2"');
+  s.setState((state) => { state.editRace = changed; });
+  const r = s.cli(["rm", HEDGE, ...s.on, "--detach", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /The pane was detached and still runs, but /);
+  assert.equal(r.json().paneAction, "detached");
+  assert.deepEqual(s.hcState().terminals[0].labels, {});
+  assert.equal(readFileSync(path, "utf8"), changed);
+  assert.equal(s.cli(["rm", HEDGE, ...s.on, "--json"]).code, 0);
+});
+
+test("rm scopes a linked pane label to its launch project, including subfolders", (t) => {
+  const s = scene(t, { terminals: [atlasPane({ labels: { bot: HEDGE } })] });
+  const dir = join(s.project, "nested");
+  mkdirSync(dir);
+  s.setState((state) => { state.terminals[0].cwd = dir; });
+  const r = s.cli(["rm", HEDGE, ...s.on, "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "unbound-pane");
+  const other = scratchProject(join(s.root, "vm"), "another-project", { isGit: true });
+  mkdirSync(join(other, ".herdr"), { recursive: true });
+  writeFileSync(join(other, ".herdr/bots.json"), readFileSync(join(s.project, ".herdr/bots.json")));
+  s.setState((state) => { state.terminals[0].cwd = other; });
+  const removed = s.cli(["rm", HEDGE, ...s.on, "--json"]);
+  assert.equal(removed.code, 0, removed.err);
+  assert.equal(removed.json().removed, HEDGE);
+  assert.equal(s.hcState().terminals[0].state, "live");
+  noLaunchOrKill(s);
+});
+
+test("rm checks a working helper of a linked bot before stopping", (t) => {
+  const s = scene(t, { terminals: [
+    atlasPane({ labels: { bot: HEDGE }, status: { state: "idle" } }),
+    atlasPane({ address: "vm/t9", created_ms: 9, parent: "vm/t8", die_with_parent: true, status: { state: "working" } }),
+  ] });
+  seedCallerLedger(s, [linkedRow(s, { bot: HEDGE })]);
+  const r = s.cli(["rm", HEDGE, ...s.on, "--stop", "--confirm-helpers", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "working");
+  assert.equal(r.json().helper, "vm/t9");
+  noLaunchOrKill(s);
 });

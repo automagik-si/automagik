@@ -10562,3 +10562,96 @@ test("PR 4 rm reassigns direct members to main in the same edit and keeps the ma
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(s.bots(), { ...before, bots: [before.bots[0], { ...before.bots[2], lead: ID.main }, before.bots[3]] });
 });
+
+test("rm refuses a local label-only pane in all modes before writing an attachment or roster", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  hcEdit(s, (panes) => { panes.push(term("t5", { bot: ID.dev, cwd: s.project })); });
+  for (const action of [[], ["--stop"], ["--detach"]]) {
+    const r = s.cli(["rm", "Dev", ...action, "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "unbound-pane");
+    assert.equal(existsSync(attachFile(s.app)), false);
+    assert.deepEqual(s.bots(), JSON.parse(JSON.stringify(team())));
+    assert.equal(at(s.calls(), "kill"), -1);
+  }
+});
+
+for (const [kind, status, screen, refusal] of [
+  ["working", "working", "", "working"],
+  ["blocked", "blocked", "", "blocked"],
+  ["approval", "idle", "Do you want to proceed?\n> 1. Yes\n2. No", "blocked"],
+  ["rate limit", "idle", rateDialog(), "blocked"],
+  ["unknown agent status", null, "", "status-unknown"],
+]) {
+  test(`rm checks a doomed grandchild with ${kind} before stopping`, (t) => {
+    const helpers = [
+      { ...term("t7", { parent: "t5" }), die_with_parent: true },
+      { ...term("t8", { parent: "t7", status }), screen, die_with_parent: true },
+    ];
+    if (status === null) helpers[1].status = null;
+    const s = removalScene(t, { helpers });
+    const args = ["rm", "Dev", "--stop", "--confirm-helpers", "--expect-helpers", "2", "--json"];
+    const r = s.cli(args);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, refusal);
+    assert.equal(r.json().helper, "t8");
+    assert.equal(at(s.calls(), "kill"), -1);
+    assert.equal(attachOf(s).at(-1).event, "attach");
+    assert.deepEqual(s.bots(), JSON.parse(JSON.stringify(team())));
+    assert.equal(s.cli([...args, "--force"]).code, 0);
+  });
+}
+
+function changeRemovalScene(s, change) {
+  const state = s.hcState();
+  change(state);
+  writeFileSync(join(s.root, "hc.json"), JSON.stringify(state));
+}
+
+test("rm M1 refuses a pane whose status changed at the last screen read", (t) => {
+  const s = removalScene(t);
+  changeRemovalScene(s, (state) => { state.onRead = { terminal: "t5", nth: 1, status: "working" }; });
+  const r = s.cli(["rm", "Dev", "--stop", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "pane-changed");
+  assert.equal(at(s.calls(), "kill"), -1);
+});
+
+test("rm M2 refuses to stop its own pane with force and allows detach", (t) => {
+  const s = removalScene(t);
+  const opts = { env: { HC_TERMINAL_ID: "t5" } };
+  const r = s.cli(["rm", "Dev", "--stop", "--force", "--json"], opts);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "own-pane");
+  assert.equal(at(s.calls(), "kill"), -1);
+  assert.equal(s.cli(["rm", "Dev", "--detach"], opts).code, 0);
+});
+
+test("rm M8 refuses a fresh binding for a replacement generation during confirmation", (t) => {
+  const s = removalScene(t);
+  const path = attachFile(s.app);
+  const row = { ...attachOf(s)[0], created_ms: 99 };
+  changeRemovalScene(s, (state) => {
+    state.onRead = { terminal: "t5", nth: 1, created_ms: 99, write: { path, text: JSON.stringify(row) + "\n" } };
+  });
+  const r = s.cli(["rm", "Dev", "--stop", "--expect-pane", "fakecore0000/t5/1", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "pane-changed");
+  assert.equal(at(s.calls(), "kill"), -1);
+  assert.equal(s.hcState().terminals[0].created_ms, 99);
+  assert.deepEqual(s.bots(), JSON.parse(JSON.stringify(team())));
+});
+
+test("rm reports when the roster changes after a confirmed stop", (t) => {
+  const s = removalScene(t);
+  changeRemovalScene(s, (state) => {
+    state.onKillWrite = { terminal: "t5", path: s.botsPath, text: JSON.stringify(team()) + "\n\n" };
+  });
+  const r = s.cli(["rm", "Dev", "--stop", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /The pane was stopped, but /);
+  assert.equal(r.json().paneAction, "stopped");
+  assert.equal(attachOf(s).at(-1).event, "detach");
+  assert.deepEqual(s.bots(), JSON.parse(JSON.stringify(team())));
+});

@@ -73,7 +73,7 @@ import { DEFAULT_HOLDER_LIMIT, HOLDERS_FILE, HOLDER_NAME, LOCAL_HOLDER, MAX_HOLD
   parseProcStatus, sameLoss } from "../holderSpread.mjs";
 import { readMeterLane } from "../meterLane.mjs";
 import { LOCK_FILE as MACHINES_LOCK, SET_AUTO, STATE_FILE as MACHINES_STATE, entryLine, installLine, linkedUpdate, meterResults, parseState, probeOn, stateAfter, stateLines, updateOn } from "../machineUpdates.js";
-import { appHomeOn as createLinkedAppHome, installOn as installLinkedAm, selectMachine as selectInstallMachine } from "../machineInstall.js";
+import { appHomeOn as createLinkedAppHome, installOn as installLinkedAm, LINKED_RUNTIME_DIRS, LINKED_RUNTIME_PROBE_SH, selectMachine as selectInstallMachine } from "../machineInstall.js";
 import { SHARED_RENAMES, renamedFrom } from "../migrate.js";
 import { transcriptShape } from "../transcriptFolder.mjs";
 import { REMOTE_TEXT_MAX, RemoteFileError, StaleSnapshot, readRemoteText, removeRemoteText, utf8Length, writeRemoteText } from "../remoteFile.js";
@@ -2090,6 +2090,13 @@ async function viewOrError({ readOnly = false } = {}) {
   }
 }
 
+async function linkedPaneProject(target, get) {
+  if (typeof get.cwd !== "string" || !get.cwd.startsWith("/") || (await remoteIo.exec("test", ["-d", get.cwd], target)).code !== 0) {
+    throw new CliError(`${get.address}'s launch folder cannot be confirmed.`);
+  }
+  return remoteProjectOf(target, get.cwd);
+}
+
 /** Read the target, never import or sweep the caller's ledger to discover linked panes.
  * A label is observation only; only an existing, confirmed binding permits replacement.
  * Each call refreshes machine identity and launch-folder ownership on the target.
@@ -2144,10 +2151,7 @@ async function linkedObservation(project, bot, returnTo = null, { targetLedger =
     if (!get.labels || typeof get.labels !== "object" || Array.isArray(get.labels)) throw new CliError(`hc get ${address} gave no label map; nothing was started.`);
     if (address === bound && get.created_ms !== binding.created_ms) throw new CliError(`${address} is another terminal now (its created_ms changed); inspect and attach the intended pane.`);
     if (address !== bound && get.labels[BOT_LABEL] !== bot.id) throw new CliError(`${address} changed its bot label during observation; nothing was started.`);
-    if (typeof get.cwd !== "string" || !get.cwd.startsWith("/") || (await remoteIo.exec("test", ["-d", get.cwd], target)).code !== 0) {
-      throw new CliError(`${address}'s launch folder cannot be confirmed; nothing was started.`);
-    }
-    const owner = await remoteProjectOf(target, get.cwd);
+    const owner = await linkedPaneProject(target, get);
     const roster = await loadRemoteProject(owner.key, target);
     if (!roster.file.bots.some((b) => b.id === bot.id)) throw new CliError(`${address}'s project ownership cannot be confirmed; nothing was started.`);
     if (owner.key !== key) {
@@ -4180,7 +4184,17 @@ const { createHash } = require("node:crypto");
 const [path, expected, line] = process.argv.slice(-3);
 const ledgerLock = path + ".lock";
 const token = process.pid + " rm";
-fs.writeFileSync(ledgerLock, token, { flag: "wx", mode: 0o600 });
+const until = Date.now() + ${LOCK_WAIT};
+const pause = new Int32Array(new SharedArrayBuffer(4));
+for (;;) {
+  try {
+    fs.writeFileSync(ledgerLock, token, { flag: "wx", mode: 0o600 });
+    break;
+  } catch (e) {
+    if (e.code !== "EEXIST" || Date.now() >= until) throw e;
+    Atomics.wait(pause, 0, 0, 20);
+  }
+}
 try {
   const c = fs.constants;
   const fd = fs.openSync(path, c.O_RDWR | c.O_APPEND | c.O_NOFOLLOW | c.O_NONBLOCK);
@@ -4226,11 +4240,23 @@ async function rmAttachments(project, bot, core, paths) {
       const owner = get.cwd && await (machine ? remoteProjectOf(machine, get.cwd).then((p) => p.key) : keyOf(get.cwd));
       if (owner !== key) throw new CliError("The pane's attachment doesn't identify this project.", 1, { refused: "pane-owner" });
     }
+    if (!remotePath && target?.namesAnotherBot(get, bot.id, { sameProject: true })) {
+      throw new CliError("The two machines disagree about the pane. Check its attachment on both machines before deleting.",
+        1, { refused: "ledger-disagreement" });
+    }
     live.set(attachKey(binding), { binding, get, home: dirname(dirname(path ?? remotePath)) });
   }
   if (live.size > 1) throw appHomeConflict(bot, [...live.values()].map((r) => r.home), "deleting it");
   const held = live.values().next().value ?? null;
   return { held, entries, foreign, snapshots };
+}
+
+async function assertNoUnboundRmPane(project, bot, held) {
+  const panes = await labelledPanes(project, bot, held?.get.address, undefined, null, { strict: true });
+  if (panes.some((pane) => !sameLivePane(pane, held?.get.address, held?.binding.created_ms))) {
+    throw new CliError("The pane is running without an attachment record, so it cannot be stopped from here. Stop it in its own terminal, then delete.",
+      1, { refused: "unbound-pane" });
+  }
 }
 
 async function rmPaneHelpers(project, bot, get, foreign) {
@@ -4260,6 +4286,20 @@ async function rmPaneHelpers(project, bot, get, foreign) {
   return helpers;
 }
 
+async function checkRmIdle(bot, get, helper = false) {
+  const status = get.status?.state;
+  const screen = await readScreenText(get.address);
+  const blocked = status === "blocked" || pendingDialog(screen) || rateLimitDialog(screen);
+  const idle = isPaneIdle(get, screen) || (helper && status == null
+    && !agentKeyOfArgv(unwrapKeep(get.foreground?.argv), agentTable()));
+  if (blocked || status === "working" || !idle) {
+    const refused = blocked ? "blocked" : status === "working" ? "working" : "status-unknown";
+    const why = blocked ? "is waiting for an answer" : status === "working" ? "is working" : "couldn't be confirmed idle";
+    throw new CliError(`${helper ? `Helper ${get.address}` : bot.name} ${why}. Wait for an idle pane or pass --force to stop it now.`,
+      1, { refused, ...(helper ? { helper: get.address } : {}) });
+  }
+}
+
 async function checkRmStop(project, bot, get, foreign, opts) {
   const proof = await paneProof({ get, project });
   if (protectsChosenHome(proof)) {
@@ -4271,21 +4311,32 @@ async function checkRmStop(project, bot, get, foreign, opts) {
     throw new CliError(`${helpers.length} helper pane${helpers.length === 1 ? "" : "s"} will also stop. Pass --confirm-helpers to confirm.`,
       1, { refused: "helpers", helpers: helpers.length });
   }
-  if (!opts.force) {
-    const status = get.status?.state;
-    const screen = await readScreenText(get.address);
-    const blocked = status === "blocked" || pendingDialog(screen) || rateLimitDialog(screen);
-    if (blocked || status === "working" || !isPaneIdle(get, screen)) {
-      const refused = blocked ? "blocked" : status === "working" ? "working" : "status-unknown";
-      const why = blocked ? "is waiting for an answer" : status === "working" ? "is working" : "couldn't be confirmed idle";
-      throw new CliError(`${bot.name} ${why}. Wait for an idle pane or pass --force to stop it now.`, 1, { refused });
-    }
-  }
   const self = process.env.HC_TERMINAL_ID;
   if ([get, ...helpers].some((p) => p.address === self)) {
     throw new CliError("Run this from a pane that will stay open.", 1, { refused: "own-pane" });
   }
+  if (!opts.force) {
+    for (const helper of helpers) {
+      await checkRmIdle(bot, helper, true);
+      const fresh = await checkedPane(helper.address, { strictNotFound: true });
+      if (!sameLivePane(fresh, helper.address, helper.created_ms)) throw rmPaneChanged();
+      if (fresh.status?.state !== helper.status?.state) await checkRmIdle(bot, fresh, true);
+    }
+  }
   return helpers;
+}
+
+async function linkedRmRuntime(machine) {
+  const probe = await remoteIo.exec("sh", ["-c", `${LINKED_RUNTIME_PROBE_SH}
+printf '%s\\n' "$node" "$bun"
+`, "sh", LINKED_RUNTIME_DIRS], machine, { timeout: AGENT_WAIT_S });
+  const [node, bun, extra] = probe.stdout.trimEnd().split("\n");
+  if (probe.code === 0 && extra === undefined) {
+    if (node?.startsWith("/")) return [node];
+    if (bun?.startsWith("/")) return [bun, "--no-env-file"];
+  }
+  throw new CliError("Couldn't find Node 22.7 or later or Bun on the bot's machine. Install one there and try again.",
+    1, { refused: "runtime-missing" });
 }
 
 async function removeBotAttachment(project, bot, opts, core, paths, save) {
@@ -4296,6 +4347,7 @@ async function removeBotAttachment(project, bot, opts, core, paths, save) {
   const terminal = held?.get.address;
   if (want && (!held || want.core !== core || want.terminal !== held.binding.terminal
       || want.created_ms !== held.binding.created_ms)) throw rmPaneChanged();
+  await assertNoUnboundRmPane(project, bot, held);
   if (held && !opts.stop && !opts.detach) {
     const { terminal: id, created_ms } = held.binding;
     throw new CliError(`${bot.name} is still attached to ${terminal}. Use --stop to end the pane or --detach to keep it running.`,
@@ -4307,61 +4359,67 @@ async function removeBotAttachment(project, bot, opts, core, paths, save) {
     }
   };
   if (held) assertOwner(held.get);
-  let runtime = null;
-  if ((opts.stop || opts.detach) && entries.some((entry) => entry.remotePath)) {
-    const exec = (command, args, opts) => remoteIo.exec(command, args, machine, opts);
-    const node = await agentOnMachine(exec, "node");
-    if (node.state === "found") runtime = [node.file];
-    else {
-      const bun = await agentOnMachine(exec, "bun");
-      if (bun.state === "found") runtime = [bun.file, "--no-env-file"];
-    }
-    if (!runtime) throw new CliError("Couldn't find Node or Bun on the bot's machine to detach its pane.");
-  }
-  if (held) {
-    const pin = attachKey(held.binding);
-    const helpers = opts.stop ? await checkRmStop(project, bot, held.get, foreign, opts) : [];
-    const status = held.get.status?.state;
-    // Re-read the roster, both ledgers and core identity before the irreversible pane action.
-    const current = machine ? (await loadRemoteProject(key, machine)).text : readText(fileName(project));
-    if (current !== project.expected) throw new CliError("The bot list changed. Open it again before deleting the bot.");
-    if (await freshCoreFor(machine) !== core) throw rmPaneChanged();
-    ({ held, entries, foreign, snapshots } = await read());
-    if (!held || attachKey(held.binding) !== pin || (!runtime && entries.some((entry) => entry.remotePath))) throw rmPaneChanged();
-    assertOwner(held.get);
-    if (opts.stop) {
-      const ownsPane = entries.some(({ binding, remotePath }) => attachKey(binding) === pin
+  const runtime = (opts.stop || opts.detach) && entries.some((entry) => entry.remotePath)
+    ? await linkedRmRuntime(machine) : null;
+  let paneAction = null;
+  try {
+    if (held) {
+      const pin = attachKey(held.binding);
+      const status = held.get.status?.state;
+      if (opts.stop && !opts.force) await checkRmIdle(bot, held.get);
+      // Re-read the roster, both ledgers and core identity before the irreversible pane action.
+      const current = machine ? (await loadRemoteProject(key, machine)).text : readText(fileName(project));
+      if (current !== project.expected) throw new CliError("The bot list changed. Open it again before deleting the bot.");
+      if (await freshCoreFor(machine) !== core) throw rmPaneChanged();
+      ({ held, entries, foreign, snapshots } = await read());
+      if (!held || attachKey(held.binding) !== pin || (!runtime && entries.some((entry) => entry.remotePath))) throw rmPaneChanged();
+      await assertNoUnboundRmPane(project, bot, held);
+      assertOwner(held.get);
+      const ownsPane = entries.some(({ binding, remotePath }) => attachKey(binding) === attachKey(held.binding)
         && (!machine || remotePath || binding.by === "start" || binding.by === "attach"));
       if (!ownsPane) throw new CliError("The bot's attachment couldn't be confirmed on its machine.", 1, { refused: "pane-changed" });
-      for (const helper of helpers) assertOwner(helper);
-      const get = await checkedPane(terminal, { strictNotFound: true });
-      if (!sameLivePane(get, terminal, held.binding.created_ms)) throw rmPaneChanged();
-      assertOwner(get);
-      if (!opts.force && get.status?.state !== status) throw rmPaneChanged();
-      const killed = await hcKill(terminal, { before: get, core, kind: "seat",
-        children: retirementChildren(terminal, helpers), reason: "finished" });
-      if (killed.code !== 0) throw new CliError("Couldn't stop the bot's pane. Check the pane before trying again.");
-    }
-  }
-  if (opts.stop || opts.detach) {
-    for (const { binding, path, remotePath } of entries) {
-      const row = closingRow(binding, "detach", "detach");
-      if (remotePath) await appendLinkedDetach(machine, runtime, remotePath, snapshots.get(remotePath), row);
-      else appendAttach(path, [row]);
-    }
-    if (machine && await freshCoreFor(machine) !== core) throw rmPaneChanged();
-    const remaining = await read();
-    if (remaining.held) throw rmPaneChanged();
-    if (held && opts.detach) {
-      const get = await checkedPane(terminal, { strictNotFound: true });
-      if (sameLivePane(get, terminal, held.binding.created_ms) && get.labels?.[BOT_LABEL] === bot.id
-          && await freshCoreFor(machine) === core && !remaining.foreign(get)
-          && !await labelIo.label(terminal, detachWords(get.labels))) {
-        report([`${bot.name}'s pane was detached, but its labels couldn't be cleared.`]);
+      if (opts.stop) {
+        const helpers = await checkRmStop(project, bot, held.get, foreign, opts);
+        for (const helper of helpers) assertOwner(helper);
+        if (await freshCoreFor(machine) !== core) throw rmPaneChanged();
+        const get = await checkedPane(terminal, { strictNotFound: true });
+        if (!sameLivePane(get, terminal, held.binding.created_ms)) throw rmPaneChanged();
+        assertOwner(get);
+        if (!opts.force && get.status?.state !== status) throw rmPaneChanged();
+        const killed = await hcKill(terminal, { before: get, core, kind: "seat",
+          children: retirementChildren(terminal, helpers), reason: "finished" });
+        if (killed.code !== 0) throw new CliError("Couldn't stop the bot's pane. Check the pane before trying again.");
+        paneAction = "stopped";
       }
     }
+    if (opts.stop || opts.detach) {
+      for (const { binding, path, remotePath } of entries) {
+        const row = closingRow(binding, "detach", "detach");
+        if (remotePath) await appendLinkedDetach(machine, runtime, remotePath, snapshots.get(remotePath), row);
+        else appendAttach(path, [row]);
+      }
+      if (held && opts.detach) paneAction = "detached";
+      if (machine && await freshCoreFor(machine) !== core) throw rmPaneChanged();
+      const remaining = await read();
+      if (remaining.held) throw rmPaneChanged();
+      if (held && opts.detach) {
+        const get = await checkedPane(terminal, { strictNotFound: true });
+        if (sameLivePane(get, terminal, held.binding.created_ms) && get.labels?.[BOT_LABEL] === bot.id) {
+          if (await freshCoreFor(machine) !== core || remaining.foreign(get)) throw rmPaneChanged();
+          if (!await labelIo.label(terminal, detachWords(get.labels))) {
+            throw new CliError("Its bot label couldn't be cleared. Stop it in its own terminal, then delete.");
+          }
+        }
+      }
+      await assertNoUnboundRmPane(project, bot, null);
+    }
+    await save();
+  } catch (e) {
+    if (!paneAction) throw e;
+    const error = asCliError(e);
+    const prefix = paneAction === "stopped" ? "The pane was stopped, but " : "The pane was detached and still runs, but ";
+    throw new CliError(`${prefix}deletion couldn't finish. ${error.message}`, error.code, { ...error.detail, paneAction });
   }
-  await save();
 }
 
 async function cmdRm(opts, [ref]) {
@@ -4408,7 +4466,6 @@ async function cmdRm(opts, [ref]) {
     return false;
   });
   if (pin) {
-    if (!machine && !bot.planned) await ledgerRows(path, false, true);
     // The caller and local attach writers use the same lock, including during the roster write.
     // The target's append uses its own lock and rejects a changed snapshot.
     const core = target?.id ?? await coreId();
@@ -10702,7 +10759,7 @@ async function checkedPane(address, { expectedAddress = address, ...options } = 
   return get.state === "live" ? get : null;
 }
 
-async function labelledPanes(project, bot, bound, carriedBinding = () => null, listed = null) {
+async function labelledPanes(project, bot, bound, carriedBinding = () => null, listed = null, { strict = false } = {}) {
   const reply = await hcJson(["ls", "--label", `${BOT_LABEL}=${bot.id}`]);
   if (!Array.isArray(reply) && !Array.isArray(reply?.terminals)) {
     throw new CliError(`hc ls gave no pane list for ${bot.name}; nothing was started.`);
@@ -10717,7 +10774,7 @@ async function labelledPanes(project, bot, bound, carriedBinding = () => null, l
       listed?.set(row.address, row);
     }
   }
-  const gets = await Promise.all([...addresses].map((address) => checkedPane(address)));
+  const gets = await Promise.all([...addresses].map((address) => checkedPane(address, { strictNotFound: strict })));
   const scoped = await Promise.all(gets.map(async (get) => {
     if (!get) return null;
     if (!get.labels || typeof get.labels !== "object" || Array.isArray(get.labels)) {
@@ -10725,6 +10782,9 @@ async function labelledPanes(project, bot, bound, carriedBinding = () => null, l
     }
     if (get.labels[BOT_LABEL] !== bot.id) return null;
     if (get.address === bound || !get.cwd) return get;
+    if (strict && project.machine) {
+      return (await linkedPaneProject(project.machine, get)).key === project.key ? get : null;
+    }
     const recordedProject = carriedBinding(get)?.project;
     if (recordedProject != null) return recordedProject === project.key ? get : null;
     // The launch folder scopes a label. The foreground process can cd without moving its pane.

@@ -61,7 +61,8 @@ console.log(JSON.stringify({ uid: process.getuid(), home, amHome, appHome, uname
   bun: Boolean(bun), curl: Boolean(curl), tar: Boolean(tar), sha: Boolean(sha), auto, busy, ...state }));
 `;
 
-export const PROBE_SH = `
+export const LINKED_RUNTIME_DIRS = "/opt/homebrew/bin:/usr/local/bin";
+export const LINKED_RUNTIME_PROBE_SH = `
 node_ok() {
   [ -x "$1" ] || return 1
   v=$("$1" --version </dev/null 2>/dev/null) || return 1
@@ -94,11 +95,15 @@ bun=
 for c in "$(command -v bun)" "$HOME/.bun/bin/bun"; do
   if [ -n "$c" ] && [ -x "$c" ] && "$c" --version </dev/null >/dev/null 2>&1; then bun=$c; break; fi
 done
+case $node in ""|/*) ;; *) node=$PWD/$node ;; esac
+case $bun in ""|/*) ;; *) bun=$PWD/$bun ;; esac
+`;
+
+export const PROBE_SH = `${LINKED_RUNTIME_PROBE_SH}
 if [ -z "$node" ]; then
   if [ -n "$bun" ]; then echo '{"refuse":"bun-only"}'; else echo '{"refuse":"no-node"}'; fi
   exit 0
 fi
-case $node in /*) ;; *) node=$PWD/$node ;; esac
 uname=$(uname -sm) || exit 1
 exec "$node" -e "$2" "$uname" "$node" "$bun" "$(command -v curl)" "$(command -v tar)" "$(command -v sha256sum || command -v shasum)"
 `;
@@ -231,7 +236,7 @@ async function probe(run, machine, runtimeDirs) {
 const supported = new Set(["Linux x86_64", "Linux aarch64", "Darwin arm64"]);
 const readKeys = () => readFileSync(new URL("./am-keys.json", import.meta.url), "utf8");
 
-export async function installOn(run, machine, result, { recheck, check, runtimeDirs = "/opt/homebrew/bin:/usr/local/bin" }) {
+export async function installOn(run, machine, result, { recheck, check, runtimeDirs = LINKED_RUNTIME_DIRS }) {
   const p = await probe(run, machine, runtimeDirs);
   result.user = { uid: p.uid, home: p.home };
   const before = classify(p);
