@@ -16,7 +16,7 @@ import { sessionFileConfig } from './src/host/session-files.js'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { delimiter, dirname, join, posix, sep } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import z from '@deepseek-ai/schemastery'
 import { accountEvidenceOf, accountOf, accountView } from './src/host/account.js'
@@ -39,6 +39,7 @@ import { installationCliHome, installationIdentity } from './src/host/installati
 import { handshake } from './src/host/handshake.js'
 import { createIdentityReaders, IDENTITY_PROVIDERS } from './src/host/identity.js'
 import { drawImage, imageRefusal, imageSupport, MAX_IMAGE_BYTES, SIGNED_OUT, UNAVAILABLE, unsupported } from './src/host/image.js'
+import { sweepImageLeftovers } from './src/host/image-leftovers.js'
 import { CliLogins } from './src/host/login.js'
 import { CREDENTIAL_ENV, URL_ENV } from './src/host/names.js'
 import { writeOmpOverlay } from './src/host/omp-overlay.js'
@@ -2217,7 +2218,8 @@ export function apply(ctx, config = {}, {
           ...(support.reason === 'unsupported' ? { unsupported: true } : {}) }
       : { ready: true, signedIn, ...(homes ? { accountGeneration: version } : {}) }
   }
-  const makeImage = async ({ prompt, size, quality, background, signal, timeoutMs,
+  const asideLifetime = new AbortController()
+  const makeImage = async ({ prompt, size, quality, background, signal,
     accountGeneration } = {}, input) => {
     const version = authVersions.get(IMAGE_AGENT) ?? 0
     if (disposed || (accountGeneration !== undefined && accountGeneration !== version)) {
@@ -2246,8 +2248,8 @@ export function apply(ctx, config = {}, {
       return await drawImage({ spawn: () => {
         checkAccount()
         return agents.get(IMAGE_AGENT).spawn()
-      }, prompt, size, quality, background, signal, ...(input ? { input } : {}),
-      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      }, prompt, size, quality, background, ...(input ? { input } : {}),
+      signal: signal ? AbortSignal.any([signal, asideLifetime.signal]) : asideLifetime.signal,
       name: AGENTS[IMAGE_AGENT].defaultName, log: line => imageWarn(ctx, line) })
     } catch (error) {
       // A run refused as signed out says the CLI's sign-in ended: the next check asks again.
@@ -2257,7 +2259,6 @@ export function apply(ctx, config = {}, {
   }
 
   const generateImage = request => makeImage(request)
-  const asideLifetime = new AbortController()
   const AGY_IMAGE_AGENT = 'acp-antigravity'
   const agySpec = AGENTS[AGY_IMAGE_AGENT]
   const agyGeneration = () => authVersions.get(AGY_IMAGE_AGENT) ?? 0
@@ -2291,7 +2292,12 @@ export function apply(ctx, config = {}, {
     }
   }
 
-  const makeAgyImage = async (kind, { prompt, size, signal, timeoutMs, image, accountGeneration } = {}) => {
+  void Promise.resolve().then(() => {
+    const agyHomes = homedNative(agySpec) ? [homes.home(agySpec.key)] : []
+    return sweepImageLeftovers({ tmp: tmpdir(), agyHomes })
+  }).catch(() => {})
+
+  const makeAgyImage = async (kind, { prompt, size, signal, image, accountGeneration } = {}) => {
     const generation = agyGeneration()
     let agent
     let outcome = 'success'
@@ -2318,7 +2324,7 @@ export function apply(ctx, config = {}, {
       agent = agents.get(AGY_IMAGE_AGENT)
       check()
       return await drawAgyImage({
-        launch: agent.spawn(), check, prompt, size, timeoutMs, input,
+        launch: agent.spawn(), check, prompt, size, input,
         signal: signal ? AbortSignal.any([signal, asideLifetime.signal]) : asideLifetime.signal,
       })
     } catch (error) {
@@ -2641,7 +2647,7 @@ export function apply(ctx, config = {}, {
     imageAccess,
     /**
      * Draws one image with the Codex CLI (image.js): { prompt, size?, quality?, background?,
-     * signal?, timeoutMs? } -> { base64, mimeType }. Refusals carry an `acp/image-*` code and a
+     * signal? } -> { base64, mimeType }. Refusals carry an `acp/image-*` code and a
      * message to show as it is.
      */
     generateImage,
@@ -2673,7 +2679,7 @@ export function apply(ctx, config = {}, {
      */
     agyImageAccess,
     /**
-     * Draws one inline PNG or JPEG with Antigravity: { prompt, size?, signal?, timeoutMs?,
+     * Draws one inline PNG or JPEG with Antigravity: { prompt, size?, signal?,
      * accountGeneration? } -> { base64, mimeType }. A refusal has an `acp/image-*` code and
      * a fixed display message.
      */

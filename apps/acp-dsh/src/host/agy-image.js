@@ -7,7 +7,7 @@ import { decodeImage } from './agent-image.js'
 import { AGY_OFF_SETTINGS, agyExtensionRefusal, agyOffPaths, readAgyLog } from './agy-off.js'
 import { assertGeneration } from './cli-generations.js'
 import { HOME_ENV } from './cli-homes.js'
-import { FAILED, IMAGE_TIMEOUT_MS, MAX_IMAGE_BYTES, REFUSED, SIGNED_OUT, STOPPED, TIMED_OUT, UNAVAILABLE, USAGE_LIMIT } from './image.js'
+import { FAILED, MAX_IMAGE_BYTES, REFUSED, SIGNED_OUT, STOPPED, UNAVAILABLE, USAGE_LIMIT } from './image.js'
 import { isAuthRequired } from './names.js'
 
 const TOOL = 'generate_image'
@@ -120,11 +120,10 @@ class AgyImageRun extends AgentRun {
 }
 
 /** Draw or edit one image with a fresh image-only agy session in the selected Bot CLI home. */
-export async function drawAgyImage({ launch, check, prompt, size, input, signal: stop, timeoutMs = IMAGE_TIMEOUT_MS }) {
-  if (typeof prompt !== 'string' || !Number.isFinite(timeoutMs) || timeoutMs < 0) throw unavailable()
-  const timeout = AbortSignal.timeout(Math.min(IMAGE_TIMEOUT_MS, Math.ceil(timeoutMs)))
+export async function drawAgyImage({ launch, check, prompt, size, input, signal: stop }) {
+  if (typeof prompt !== 'string') throw unavailable()
   const denied = new AbortController()
-  const signal = AbortSignal.any([timeout, denied.signal, ...(stop ? [stop] : [])])
+  const signal = AbortSignal.any([denied.signal, ...(stop ? [stop] : [])])
   let cwd
   let settingsDir
   let agentFile
@@ -140,7 +139,7 @@ export async function drawAgyImage({ launch, check, prompt, size, input, signal:
       dispatch()
       const home = launch.env?.[HOME_ENV]
       if (typeof home !== 'string' || launch.env.HOME !== home || agyExtensionRefusal(home)) throw unavailable()
-      cwd = await mkdtemp(join(tmpdir(), 'automagik-agy-image-'))
+      cwd = await mkdtemp(join(tmpdir(), `automagik-agy-image-${process.pid}-`))
       const file = input ? `input.${EXTENSIONS.get(input.mimeType)}` : undefined
       if (file) {
         const path = join(cwd, file)
@@ -151,7 +150,7 @@ export async function drawAgyImage({ launch, check, prompt, size, input, signal:
       const settingsRoot = dirname(defaults.settingsDir)
       await profileDirectory(dirname(settingsRoot))
       await profileDirectory(settingsRoot)
-      const profile = `automagik-image-${randomUUID()}`
+      const profile = `automagik-image-${process.pid}-${randomUUID()}`
       const paths = agyOffPaths(home, profile)
       await mkdir(paths.settingsDir, { mode: 0o700 })
       settingsDir = paths.settingsDir
@@ -209,7 +208,6 @@ export async function drawAgyImage({ launch, check, prompt, size, input, signal:
     if (denied.signal.aborted) throw denied.signal.reason
     check()
     if (stop?.aborted) throw new AgyImageFailure(STOPPED, 'The image was stopped before it was finished.')
-    if (timeout.aborted) throw new AgyImageFailure(TIMED_OUT, 'Antigravity did not finish the image in time. Try again.')
     if (error instanceof AgyImageFailure) throw error
     if (isAuthRequired(error)) throw new AgyImageFailure(SIGNED_OUT, 'Sign in to Antigravity in Settings, then try again.')
     throw unavailable()

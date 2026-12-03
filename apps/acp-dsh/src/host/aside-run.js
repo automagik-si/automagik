@@ -148,9 +148,9 @@ export async function answerAside({ spawn, check, name, cachedImageSupport }, re
   const cutoff = () => review ? asideFailure('cut-off', 'The review answer was cut off.') : cutOff()
   const unproved = () => asideFailure('reviewer-model', 'The review session could not prove its model.')
   if (!(review ? supportsReview : supportsAside)(provider)) throw noSession()
-  const timeout = AbortSignal.timeout(timeoutMs)
+  const timeout = request.untimed === true ? undefined : AbortSignal.timeout(timeoutMs)
   const refused = new AbortController()
-  const signal = AbortSignal.any([timeout, refused.signal, ...(request.signal ? [request.signal] : [])])
+  const signal = AbortSignal.any([refused.signal, ...(timeout ? [timeout] : []), ...(request.signal ? [request.signal] : [])])
   let cwd
   let run
   let received = ''
@@ -293,7 +293,7 @@ export async function answerAside({ spawn, check, name, cachedImageSupport }, re
     }
     if (refused.signal.aborted) throw refused.signal.reason
     if (request.signal?.aborted) throw asideFailure('stopped', review ? 'The review session stopped.' : 'The memory session stopped.')
-    if (timeout.aborted) throw asideFailure('timeout', review ? 'The review session timed out.' : 'The memory session timed out.')
+    if (timeout?.aborted) throw asideFailure('timeout', review ? 'The review session timed out.' : 'The memory session timed out.')
     if (error?.code?.startsWith?.('acp/aside-') || error?.code?.startsWith?.('bot/')) throw error
     if (usageLimitOf(provider, error)) throw quota()
     if (isAuthRequired(error)) throw asideFailure('signed-out', 'The account signed out.')
