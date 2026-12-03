@@ -332,3 +332,26 @@ test('the profile and the prompt no longer ask for an inline image', async t => 
   assert.doesNotMatch(world.events().find(row => row.event === 'agy-off').agent, /inline/)
   assert.doesNotMatch(prompts(world)[0].prompt[0].text, /inline/)
 })
+
+test('an empty completion update preserves an earlier inline image', async t => {
+  const world = worldOf(t, { reply: { imageUpdates: frames(opening, { ...output(), status: 'in_progress' },
+    { ...output(), content: [] }) } })
+  assert.deepEqual(await generate(world), { base64: PNG, mimeType: 'image/png' })
+})
+
+test('a completed call can return a field URI, a split message, or one new file', async t => {
+  for (const channel of ['field', 'message', 'scan']) {
+    const world = worldOf(t, { reply: { imageUpdates: frames(opening), artifact: PNG,
+      artifactAt: 'profile', artifactChannel: channel, chunks: [] } })
+    const result = await generate(world)
+    assert.deepEqual(result, { base64: PNG, mimeType: 'image/png' })
+  }
+})
+
+test('a completed edit cannot echo its own input and multiple discovered files are refused', async t => {
+  const echo = worldOf(t, { reply: { imageUpdates: [], echoInput: true } })
+  await assert.rejects(edit(echo, { base64: PNG, mimeType: 'image/png' }), { code: 'acp/image-failed' })
+  const ambiguous = worldOf(t, { reply: { imageUpdates: frames(opening), artifact: PNG,
+    artifactAt: 'profile', artifactChannel: 'ambiguous' } })
+  await assert.rejects(generate(ambiguous), { code: 'acp/image-failed' })
+})

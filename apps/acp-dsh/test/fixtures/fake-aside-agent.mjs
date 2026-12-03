@@ -121,6 +121,10 @@ const wire = serveAgent({
       const file = /\bImagePaths[^\n]*?\b(input\.(?:png|jpg|webp))\b/.exec(text)?.[1]
       if (file) trace('input', { file, mode: statSync(file).mode & 0o777, bytes: readFileSync(file).toString('base64') })
     }
+    if (reply.echoInput) {
+      await update({ sessionUpdate: 'tool_call', toolCallId: 'image', title: 'Generating image', status: 'completed',
+        rawOutput: { savedPath: join(process.cwd(), 'input.png') } })
+    }
     for (const frame of reply.imageUpdates ?? []) {
       await wire.sessionUpdate({ sessionId: frame.sessionId ?? sessionId, update: frame.update })
     }
@@ -147,10 +151,26 @@ const wire = serveAgent({
         writeFileSync(path, data)
       }
       trace('artifact', { path, sessionFolder: join(brain, sessionId) })
-      await update({ sessionUpdate: 'tool_call_update', toolCallId: 'image', status: 'completed',
-        content: [{ type: 'content', content: { type: 'text', text: `Generated image is saved at ${path}.` } }],
-        ...(placement === 'profile' ? { locations: [{ path }] } : {}),
-        rawOutput: { savedPath: path } })
+      const completion = { sessionUpdate: 'tool_call_update', toolCallId: 'image', status: 'completed' }
+      if (reply.artifactChannel === 'field') {
+        await update({ ...completion, rawOutput: { result: { imageUri: new URL('file://' + path).href } } })
+      } else if (reply.artifactChannel === 'message') {
+        await update(completion)
+        for (const text of ['Generated image is ', 'saved at ', path]) {
+          await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+        }
+      } else if (reply.artifactChannel === 'scan') {
+        writeFileSync(join(folder, 'fixture.log'), 'not an image')
+        await update(completion)
+      } else if (reply.artifactChannel === 'ambiguous') {
+        writeFileSync(join(folder, 'second.png'), Buffer.from(reply.artifact, 'base64'))
+        await update(completion)
+      } else {
+        await update({ ...completion,
+          content: [{ type: 'content', content: { type: 'text', text: `Generated image is saved at ${path}.` } }],
+          ...(placement === 'profile' ? { locations: [{ path }] } : {}),
+          rawOutput: { savedPath: path } })
+      }
     }
     for (const text of reply.chunks ?? [reply.text ?? 'Fixture response.']) {
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
