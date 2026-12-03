@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from 'jose';
 import { localDeviceResources } from '../src/oauth-resources';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from '../src/strict-oauth-grants';
+import { REPLAY_SWEEP_AGE_SECONDS, REPLAY_SWEEP_BATCH_LIMIT } from '../src/strict-grant-store';
 import {
   cli, digest, desktop, issuer, jsonOK, p1aWorker, RACE_HOLD_HEADER, verifier,
   type RaceHoldStage, type Tokens, type WorkerResponse,
@@ -452,4 +453,57 @@ test('a strict code replayed by another client still revokes or blocks its grant
     expect(winner.status).toBe(400);
     expect(replay.status).toBe(400);
   }
+});
+
+test('strict replay tombstones and code ownership rows are swept in bounded batches by age', async () => {
+  await id.signup();
+  const db = await id.db();
+  const code = await id.code({ scope: 'openid brain:interactive', resource });
+  await jsonOK(await id.exchange(code, { resource }));
+
+  const now = Math.floor(Date.now() / 1000);
+  const aged = now - REPLAY_SWEEP_AGE_SECONDS - 60;
+  const fresh = now - 60;
+  const totalAged = REPLAY_SWEEP_BATCH_LIMIT + 5;
+  await db.batch([
+    ...Array.from({ length: totalAged }, (_, i) =>
+      db.prepare('INSERT INTO strictOAuthReplay (id, at) VALUES (?, ?)').bind(`aged-replay-${i}`, aged)),
+    db.prepare('INSERT INTO strictOAuthReplay (id, at) VALUES (?, ?)').bind('fresh-replay', fresh),
+  ]);
+
+  await error(await id.exchange(code, { resource }), 400, 'invalid_grant');
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthReplay WHERE id LIKE 'aged-replay-%'").first())
+    .toEqual({ n: 5 });
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthReplay WHERE id = 'fresh-replay'").first())
+    .toEqual({ n: 1 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthReplay WHERE id = ?').bind(digest(code)).first())
+    .toEqual({ n: 1 });
+
+  await error(await id.exchange(code, { resource }), 400, 'invalid_grant');
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthReplay WHERE id LIKE 'aged-replay-%'").first())
+    .toEqual({ n: 0 });
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthReplay WHERE id = 'fresh-replay'").first())
+    .toEqual({ n: 1 });
+
+  await db.batch([
+    ...Array.from({ length: totalAged }, (_, i) =>
+      db.prepare('INSERT INTO strictOAuthCode (id, at) VALUES (?, ?)').bind(`aged-code-${i}`, aged)),
+    db.prepare('INSERT INTO strictOAuthCode (id, at) VALUES (?, ?)').bind('fresh-code', fresh),
+  ]);
+
+  const nextCode = await id.code({ scope: 'openid brain:interactive', resource });
+  await jsonOK(await id.exchange(nextCode, { resource }));
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthCode WHERE id LIKE 'aged-code-%'").first())
+    .toEqual({ n: 5 });
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthCode WHERE id = 'fresh-code'").first())
+    .toEqual({ n: 1 });
+  expect(await db.prepare('SELECT count(*) AS n FROM strictOAuthCode WHERE id = ?').bind(digest(nextCode)).first())
+    .toEqual({ n: 0 });
+
+  const thirdCode = await id.code({ scope: 'openid brain:interactive', resource });
+  await jsonOK(await id.exchange(thirdCode, { resource }));
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthCode WHERE id LIKE 'aged-code-%'").first())
+    .toEqual({ n: 0 });
+  expect(await db.prepare("SELECT count(*) AS n FROM strictOAuthCode WHERE id = 'fresh-code'").first())
+    .toEqual({ n: 1 });
 });

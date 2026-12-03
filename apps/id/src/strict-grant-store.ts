@@ -42,6 +42,10 @@ export type DraftToken = {
   expiresAt: Date;
 };
 
+// Better Auth 1.7.21 authorization codes live for 600s; retain replay tracking for 1h (code lifetime + 50m margin).
+export const REPLAY_SWEEP_AGE_SECONDS = 60 * 60;
+export const REPLAY_SWEEP_BATCH_LIMIT = 20;
+
 export const epochSeconds = () => Math.floor(Date.now() / 1000);
 
 export class StrictGrantStore {
@@ -140,9 +144,17 @@ export class StrictGrantStore {
     grantId, refreshId);
   }
 
+  private sweep(table: 'strictOAuthReplay' | 'strictOAuthCode', cutoff: number) {
+    return this.sql(`DELETE FROM ${table} WHERE rowid IN
+      (SELECT rowid FROM ${table} WHERE at < ? LIMIT ?)`, cutoff, REPLAY_SWEEP_BATCH_LIMIT);
+  }
+
   recordStrictCode(id: string, clientId: string, clientRowId: string) {
     const now = epochSeconds();
+    const cutoff = now - REPLAY_SWEEP_AGE_SECONDS;
     return this.db.batch([
+      this.sweep('strictOAuthCode', cutoff),
+      this.sweep('strictOAuthReplay', cutoff),
       this.sql(`INSERT OR IGNORE INTO strictOAuthCode (id, at)
         SELECT ?1, ?2 FROM oauthClient WHERE clientId = ?3 AND id = ?4`, id, now, clientId, clientRowId),
     ]);
@@ -156,8 +168,11 @@ export class StrictGrantStore {
 
   recordCodeReplay(id: string) {
     const now = epochSeconds();
+    const cutoff = now - REPLAY_SWEEP_AGE_SECONDS;
     const iso = new Date().toISOString();
     return this.db.batch([
+      this.sweep('strictOAuthReplay', cutoff),
+      this.sweep('strictOAuthCode', cutoff),
       this.sql(`INSERT OR IGNORE INTO strictOAuthReplay (id, at)
         SELECT ?1, ?2
         WHERE EXISTS (SELECT 1 FROM strictOAuthCode WHERE id = ?1)
