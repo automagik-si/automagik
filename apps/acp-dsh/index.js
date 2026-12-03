@@ -44,7 +44,7 @@ import { CliLogins } from './src/host/login.js'
 import { CREDENTIAL_ENV, URL_ENV } from './src/host/names.js'
 import { writeOmpOverlay } from './src/host/omp-overlay.js'
 import { AGY_OFF_CHECKED, AGY_OFF_SKILLS_NAME, agyExtensions, agyExtensionRefusal, agyOffCheck, agySkillsProofReader, writeAgyOff } from './src/host/agy-off.js'
-import { AgyImageFailure, agyAccountChanged, drawAgyImage } from './src/host/agy-image.js'
+import { AgyImageFailure, agyAccountChanged, agyImageTrace, drawAgyImage } from './src/host/agy-image.js'
 import { PermissionDiagnostics } from './src/host/permission-diagnostics.js'
 import { retiredLine } from './src/host/retired-home.js'
 import { callbackOf, checkCallback, deliverCallback } from './src/host/sign-in-callback.js'
@@ -2309,7 +2309,8 @@ export function apply(ctx, config = {}, {
   const makeAgyImage = async (kind, { prompt, size, signal, image, accountGeneration, model, effort } = {}) => {
     const generation = agyGeneration()
     let agent
-    let outcome = 'success'
+    const trace = agyImageTrace()
+    let outcome = 'done'
     const check = () => {
       if ((accountGeneration !== undefined && accountGeneration !== generation) || agyGeneration() !== generation ||
         agyAccountChanging()) throw agyAccountChanged()
@@ -2333,7 +2334,7 @@ export function apply(ctx, config = {}, {
       agent = agents.get(AGY_IMAGE_AGENT)
       check()
       return await drawAgyImage({
-        launch: agent.spawn(), check, prompt, size, input, model, effort,
+        launch: agent.spawn(), check, prompt, size, input, model, effort, trace,
         signal: signal ? AbortSignal.any([signal, asideLifetime.signal]) : asideLifetime.signal,
       })
     } catch (error) {
@@ -2343,10 +2344,10 @@ export function apply(ctx, config = {}, {
         signInChecks.delete(AGY_IMAGE_AGENT)
         agent.catalog.signedOut()
       }
-      outcome = failure.code
+      outcome = imageOutcome(failure)
       throw failure
     } finally {
-      info(ctx, `Antigravity image ${kind}: ${outcome}`)
+      agyImageDrawLine(outcome, model, effort, trace)
     }
   }
 
@@ -2688,7 +2689,7 @@ export function apply(ctx, config = {}, {
      */
     agyImageAccess,
     /**
-     * Draws one inline PNG or JPEG with Antigravity: { prompt, size?, signal?, model?, effort?,
+     * Draws one PNG or JPEG with Antigravity: { prompt, size?, signal?, model?, effort?,
      * accountGeneration? } -> { base64, mimeType }. A refusal has an `acp/image-*` code and
      * a fixed display message.
      */
@@ -3053,6 +3054,14 @@ function imageDrawTiming({ spawned, prompted, ended }) {
 
 function imageDrawLine(line) {
   try { console.error(line) } catch {}
+}
+
+function agyImageDrawLine(outcome, model, effort, trace) {
+  const kinds = [...trace.kinds].map(([kind, count]) => `${kind}×${count}`).join(' ') || 'other×0'
+  const calls = `calls: ${trace.calls} "Generating image" (completed ${trace.completed}, failed ${trace.failed}, kinds ${kinds})`
+  const content = `content: text×${trace.text} image×${trace.images}`
+  imageDrawLine(`Antigravity image draw: ${outcome}; ${imageDrawChoice(model, effort)}; ${calls}; ${content}; ` +
+    `saved file: ${trace.saved}; denied: ${trace.denied ? 'yes' : 'no'}; ${imageDrawTiming(trace)}; cleanup: ${trace.cleanup}`)
 }
 
 function info(ctx, message) {
