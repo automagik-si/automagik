@@ -20,7 +20,7 @@ import { homedir, tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import z from '@deepseek-ai/schemastery'
 import { accountEvidenceOf, accountOf, accountView } from './src/host/account.js'
-import { AcpAdapter, aside, BRIDGE_PATH, POLICY_UNAVAILABLE_TEXT, SIDE_MODEL } from './src/host/adapter.js'
+import { AcpAdapter, aside, BRIDGE_PATH, choose, POLICY_UNAVAILABLE_TEXT, SIDE_MODEL } from './src/host/adapter.js'
 import { AgentRun, isUnanswered } from './src/host/acp.js'
 import { decodeImage } from './src/host/agent-image.js'
 import { AGENTS, cliIdOf, findCommand, isNative, isolatedSignInHintOf, isSignInUrl, launchOf, signedInOf, signInHintOf } from './src/host/agents.js'
@@ -2219,7 +2219,7 @@ export function apply(ctx, config = {}, {
       : { ready: true, signedIn, ...(homes ? { accountGeneration: version } : {}) }
   }
   const asideLifetime = new AbortController()
-  const makeImage = async ({ prompt, size, quality, background, signal,
+  const makeImage = async ({ prompt, size, quality, background, signal, model, effort,
     accountGeneration } = {}, input) => {
     const version = authVersions.get(IMAGE_AGENT) ?? 0
     if (disposed || (accountGeneration !== undefined && accountGeneration !== version)) {
@@ -2244,17 +2244,26 @@ export function apply(ctx, config = {}, {
       if (access.unsupported === true) throw editFallback(unsupported())
       throw editFallback(imageRefusal(UNAVAILABLE, 'Codex cannot draw images here yet: it is off, not installed, or its sign-in could not be checked.'))
     }
+    const timing = {}
+    const selecting = model !== undefined || effort !== undefined
+    let outcome = 'done'
     try {
       return await drawImage({ spawn: () => {
         checkAccount()
         return agents.get(IMAGE_AGENT).spawn()
-      }, prompt, size, quality, background, ...(input ? { input } : {}),
+      }, prompt, size, quality, background, timing, ...(input ? { input } : {}),
+      ...(selecting ? { model, select: (run, signal) => choose(run, model ?? 'default', effort, undefined, { signal }) } : {}),
       signal: signal ? AbortSignal.any([signal, asideLifetime.signal]) : asideLifetime.signal,
       name: AGENTS[IMAGE_AGENT].defaultName, log: line => imageWarn(ctx, line) })
     } catch (error) {
+      outcome = imageOutcome(error)
       // A run refused as signed out says the CLI's sign-in ended: the next check asks again.
       if (error?.code === SIGNED_OUT) { signIns.delete(IMAGE_AGENT); signInChecks.delete(IMAGE_AGENT) }
       throw error
+    } finally {
+      if (selecting || timing.prompted !== undefined) {
+        imageDrawLine(`Codex image draw: ${outcome}; ${imageDrawChoice(model, effort)}; ${imageDrawTiming(timing)}`)
+      }
     }
   }
 
@@ -2297,7 +2306,7 @@ export function apply(ctx, config = {}, {
     return sweepImageLeftovers({ tmp: tmpdir(), agyHomes })
   }).catch(() => {})
 
-  const makeAgyImage = async (kind, { prompt, size, signal, image, accountGeneration } = {}) => {
+  const makeAgyImage = async (kind, { prompt, size, signal, image, accountGeneration, model, effort } = {}) => {
     const generation = agyGeneration()
     let agent
     let outcome = 'success'
@@ -2324,7 +2333,7 @@ export function apply(ctx, config = {}, {
       agent = agents.get(AGY_IMAGE_AGENT)
       check()
       return await drawAgyImage({
-        launch: agent.spawn(), check, prompt, size, input,
+        launch: agent.spawn(), check, prompt, size, input, model, effort,
         signal: signal ? AbortSignal.any([signal, asideLifetime.signal]) : asideLifetime.signal,
       })
     } catch (error) {
@@ -2647,7 +2656,7 @@ export function apply(ctx, config = {}, {
     imageAccess,
     /**
      * Draws one image with the Codex CLI (image.js): { prompt, size?, quality?, background?,
-     * signal? } -> { base64, mimeType }. Refusals carry an `acp/image-*` code and a
+     * signal?, model?, effort? } -> { base64, mimeType }. Refusals carry an `acp/image-*` code and a
      * message to show as it is.
      */
     generateImage,
@@ -2679,7 +2688,7 @@ export function apply(ctx, config = {}, {
      */
     agyImageAccess,
     /**
-     * Draws one inline PNG or JPEG with Antigravity: { prompt, size?, signal?,
+     * Draws one inline PNG or JPEG with Antigravity: { prompt, size?, signal?, model?, effort?,
      * accountGeneration? } -> { base64, mimeType }. A refusal has an `acp/image-*` code and
      * a fixed display message.
      */
@@ -3024,6 +3033,26 @@ function imageWarn(ctx, line) {
 function signInNote(ctx, line) {
   warn(ctx, line)
   try { console.error(`[acp-dsh] ${line}`) } catch {}
+}
+
+function imageOutcome(error) {
+  if (error?.code === 'acp/image-stopped') return 'stopped'
+  if (error?.code === 'acp/image-failed' || error?.code === 'acp/image-timeout') return 'failed'
+  return 'refused'
+}
+
+function imageDrawChoice(model, effort) {
+  const label = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_.:-]{0,127}$/i.test(value) ? value : 'default'
+  return `model ${label(model)}, effort ${label(effort)}`
+}
+
+function imageDrawTiming({ spawned, prompted, ended }) {
+  const seconds = (start, end) => start === undefined || end === undefined ? '0.0' : (Math.max(0, end - start) / 1000).toFixed(1)
+  return `spawn→prompt ${seconds(spawned, prompted)} s, prompt→end ${seconds(prompted, ended)} s`
+}
+
+function imageDrawLine(line) {
+  try { console.error(line) } catch {}
 }
 
 function info(ctx, message) {

@@ -3,6 +3,7 @@ import { chmod, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { AgentRun } from './acp.js'
+import { choose } from './adapter.js'
 import { decodeImage } from './agent-image.js'
 import { AGY_OFF_SETTINGS, agyExtensionRefusal, agyOffPaths, readAgyLog } from './agy-off.js'
 import { assertGeneration } from './cli-generations.js'
@@ -120,7 +121,7 @@ class AgyImageRun extends AgentRun {
 }
 
 /** Draw or edit one image with a fresh image-only agy session in the selected Bot CLI home. */
-export async function drawAgyImage({ launch, check, prompt, size, input, signal: stop }) {
+export async function drawAgyImage({ launch, check, prompt, size, input, model, effort, signal: stop }) {
   if (typeof prompt !== 'string') throw unavailable()
   const denied = new AbortController()
   const signal = AbortSignal.any([denied.signal, ...(stop ? [stop] : [])])
@@ -177,6 +178,10 @@ export async function drawAgyImage({ launch, check, prompt, size, input, signal:
         beforeSession: dispatch,
       })
       await run.start({ signal })
+      if (model !== undefined || effort !== undefined) {
+        await choose(run, model ?? 'default', effort, undefined, { signal })
+        if (model !== undefined && model !== 'default' && run.option('model')?.currentValue !== model) throw unavailable()
+      }
       await run.setMode('default', { signal })
       await verify()
       if (readAgyLog(home, run.child.pid, spawnedAt, { profile }) !== 'clean') throw unavailable()
