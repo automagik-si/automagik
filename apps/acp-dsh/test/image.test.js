@@ -921,3 +921,42 @@ test('scratch carries the process id', async t => {
   const { cwd } = run.trace().find(row => row.event === 'new-session')
   assert.match(cwd.split(/[\\/]/).at(-1), new RegExp(`^automagik-image-${process.pid}-`))
 })
+
+test('a Codex draw runs on the chosen model and effort before its prompt', async t => {
+  const run = setup('ok', { FAKE_IMAGE_MODELS: '1' })
+  t.after(run.cleanup)
+  const owner = service({ launch: run.spawn })
+  t.after(owner.dispose)
+  await owner.acp.generateImage({ prompt: 'a fox', model: 'gpt-test', effort: 'high' })
+  const selected = run.trace().filter(row => ['config', 'prompt'].includes(row.event))
+  assert.deepEqual(selected.map(({ event, configId, value }) => [event, configId, value]), [
+    ['config', 'model', 'gpt-test'], ['config', 'thought_level', 'high'], ['prompt', undefined, undefined],
+  ])
+  await owner.acp.generateImage({ prompt: 'a bird' })
+  assert.deepEqual(run.trace().filter(row => row.event === 'config'), selected.slice(0, 2))
+})
+
+test('a model the Codex run does not offer refuses before any prompt', async t => {
+  const run = setup('ok', { FAKE_IMAGE_MODELS: '1' })
+  t.after(run.cleanup)
+  const owner = service({ launch: run.spawn })
+  t.after(owner.dispose)
+  await assert.rejects(owner.acp.generateImage({ prompt: 'a fox', model: 'gpt-missing' }),
+    { code: UNAVAILABLE, message: /^Codex did not start:/ })
+  assert.equal(run.trace().some(row => row.event === 'prompt'), false)
+  assert.equal(existsSync(run.trace().find(row => row.event === 'new-session').cwd), false)
+})
+
+test('the Codex image line names the outcome, model and effort and no private text', async t => {
+  const run = setup('ok', { FAKE_IMAGE_MODELS: '1' })
+  t.after(run.cleanup)
+  const owner = service({ launch: run.spawn })
+  t.after(owner.dispose)
+  const stderr = t.mock.method(console, 'error', () => {})
+  const prompt = 'PRIVATE IMAGE BRIEF'
+  await owner.acp.generateImage({ prompt, model: 'gpt-test', effort: 'high' })
+  const lines = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.startsWith('Codex image draw:'))
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /^Codex image draw: done; model gpt-test, effort high; spawn→prompt [\d.]+ s, prompt→end [\d.]+ s$/)
+  for (const value of [prompt, PNG, run.home, 'input.png', 'automagik-image-']) assert.ok(!lines[0].includes(value))
+})

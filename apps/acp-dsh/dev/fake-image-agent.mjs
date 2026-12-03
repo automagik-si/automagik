@@ -169,6 +169,14 @@ trace({ event: 'start', pid: process.pid, codexConfig: process.env.CODEX_CONFIG 
 
 const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
 const sessions = new Map()
+const offerModels = process.env.FAKE_IMAGE_MODELS === '1'
+const select = (id, category, currentValue, values) => ({
+  id, name: id, category, currentValue, type: 'select', options: values.map(value => ({ value, name: value })),
+})
+const configOptions = session => [
+  select('model', 'model', session.model, ['default', 'gpt-test']),
+  select('thought_level', 'thought_level', session.effort, ['low', 'high']),
+]
 let created = 0
 const MODES = { currentModeId: 'workspace-write', availableModes: [{ id: 'read-only', name: 'Read-only' }, { id: 'workspace-write', name: 'Workspace access' }, { id: 'agent-full-access', name: 'Full access' }] }
 
@@ -182,9 +190,17 @@ const implementation = {
     const profileId = json(process.env.CODEX_CONFIG, {})?.default_permissions
     const profiles = homeProfiles()
     const mode = profiles.includes(profileId) && process.env.FAKE_IMAGE_PROFILE ? { id: `permission-profile:${profileId}`, name: 'Image scratch' } : undefined
-    sessions.set(sessionId, { cancelled: false, wake: undefined, modeId: MODES.currentModeId })
+    const session = { cancelled: false, wake: undefined, modeId: MODES.currentModeId, model: 'default', effort: 'low' }
+    sessions.set(sessionId, session)
     trace({ event: 'new-session', cwd: params.cwd, servers: (params.mcpServers ?? []).length, profileId, homeProfiles: profiles, codexConfig: process.env.CODEX_CONFIG ?? null })
-    return { sessionId, modes: { ...MODES, availableModes: [...MODES.availableModes, ...(mode ? [mode] : [])] } }
+    return { sessionId, ...(offerModels ? { configOptions: configOptions(session) } : {}), modes: { ...MODES, availableModes: [...MODES.availableModes, ...(mode ? [mode] : [])] } }
+  },
+  async setSessionConfigOption({ sessionId, configId, value }) {
+    const session = sessions.get(sessionId)
+    trace({ event: 'config', configId, value })
+    if (configId === 'model') session.model = value
+    if (configId === 'thought_level') session.effort = value
+    return { configOptions: configOptions(session) }
   },
   async setSessionMode({ sessionId, modeId }) {
     trace({ event: 'mode', modeId })

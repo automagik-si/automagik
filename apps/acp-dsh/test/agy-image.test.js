@@ -228,3 +228,20 @@ for (const stopped of [true, false]) {
     for (const path of [cwd, dirname(settingsFile), agentFile]) assert.equal(existsSync(path), false)
   })
 }
+
+test('an Antigravity draw runs on the chosen model and effort', async t => {
+  const world = worldOf(t, { start: 'default', reply: { models: ['default', 'gemini-test'] } })
+  assert.deepEqual(await generate(world, { model: 'gemini-test', effort: 'high' }), { base64: PNG, mimeType: 'image/png' })
+  assert.deepEqual(world.events().filter(row => ['config', 'prompt'].includes(row.event))
+    .map(({ event, configId, value }) => [event, configId, value]), [
+    ['config', 'model', 'gemini-test'], ['config', 'thought_level', 'high'], ['prompt', undefined, undefined],
+  ])
+})
+
+test('Antigravity refuses a model it does not offer before the prompt', async t => {
+  const world = worldOf(t, { start: 'default', reply: { models: ['default', 'gemini-test'] } })
+  await assert.rejects(generate(world, { model: 'gemini-missing' }), { code: 'acp/image-unavailable' })
+  assert.deepEqual(prompts(world), [])
+  const session = world.events().find(row => row.event === 'new')
+  assert.equal(existsSync(session.cwd), false)
+})

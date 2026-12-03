@@ -15,6 +15,12 @@ const trace = (event, fields = {}) => appendFileSync(traceFile,
 const controls = () => JSON.parse(readFileSync(replyFile, 'utf8'))
 const modelOption = () => [{ id: 'model', name: 'Model', type: 'select', category: 'model',
   currentValue: model, options: choices ?? [...new Set(['gpt-6.2-sol', 'gpt-5.5', model])].map(value => ({ value, name: value })) }]
+const effortOption = () => ({
+  id: 'thought_level', name: 'Effort', type: 'select', category: 'thought_level', currentValue: effort,
+  options: ['low', 'high'].map(value => ({ value, name: value })),
+})
+const configOptions = () => [...modelOption(), ...(controls().models ? [effortOption()] : [])]
+let effort = 'low'
 let model = startModel
 let choices
 let finish
@@ -35,7 +41,7 @@ const wire = serveAgent({
     const reply = controls()
     if (reply.needsSignIn) throw RequestError.authRequired()
     if (reply.reportModel) model = reply.reportModel
-    choices = reply.modelChoices
+    choices = reply.models?.map(value => ({ value, name: value })) ?? reply.modelChoices
     const codex = provider === 'acp-codex'
     // codex-acp 2.12.0 uses ModelId strings in models and bare slugs in configOptions.
     const modelId = slug => codex ? slug + '[high]' : slug
@@ -51,7 +57,7 @@ const wire = serveAgent({
       writeFileSync(join(logDir, `acp-server-20261125_120000-${process.pid}.log`),
         failure ? AGY_SETTINGS_FAILED + ' fixture failure' : 'fixture settings loaded')
     }
-    return { sessionId: 'aside-fixture', configOptions: reply.omitModel ? [] : modelOption(),
+    return { sessionId: 'aside-fixture', configOptions: reply.omitModel ? [] : configOptions(),
       ...(!reply.omitModel && (codex || reply.sessionModel !== undefined) ? {
         models: { currentModelId: reply.sessionModel ?? modelId(model),
           availableModels: modelOption()[0].options.map(({ value, name }) => ({ modelId: modelId(value), name })) },
@@ -62,10 +68,14 @@ const wire = serveAgent({
   },
   async authenticate() { trace('authenticate') },
   async setSessionMode({ modeId }) { trace('mode', { modeId }) },
-  async setSessionConfigOption({ value }) {
-    model = value
-    if (choices) trace('model-selected', { model })
-    return { configOptions: modelOption() }
+  async setSessionConfigOption({ configId, value }) {
+    if (controls().models) trace('config', { configId, value })
+    if (configId === 'thought_level') effort = value
+    else {
+      model = value
+      if (choices) trace('model-selected', { model })
+    }
+    return { configOptions: configOptions() }
   },
   async closeSession() { trace('close') },
   async cancel() { finish?.() },
