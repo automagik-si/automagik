@@ -26,10 +26,11 @@ import { UI_ICONS, uiIconFile, NEW_CATEGORY, MAX_WAVE, commandOf, countTone, edi
 import { restartAnswer, restartArgs } from "./restart.js";
 import { actionError } from "./actionError.js";
 import { changesIn, discoverProjects, editFolderOf, folderExists, keyOf, ownKeyOf, projectOfFolder, writeBots } from "./bots.js";
-import { attachBot, startBot, liveTerminalOf, machineCli, runCli, sleepOf, terminalCommand } from "./launch.js";
-import { historyLines, menuItems } from "./inspect.js";
+import { attachBot, startBot, machineCli, runCli, sleepOf, terminalCommand } from "./launch.js";
+import { botDeletePlan, historyLines, menuItems } from "./inspect.js";
 import { clickActionOf } from "./rows.js";
 import { openWorkerTab, workerClick } from "./workerTab.js";
+import { coreOkay, TERMINAL } from "./accountsRows.js";
 
 const base = (p) => String(p ?? "").split("/").filter(Boolean).pop() ?? p;
 // The form's dialog size: the mockup's 1000 × 840 (main.js opens it the same way).
@@ -58,6 +59,11 @@ function icon(p, size, color) {
 // Which Restart a busy menu runs (the item whose label says "Restarting…").
 const restartKey = ({ agent = null, force = false, fresh = false } = {}) => (agent ? "restart-on" : force ? "restart-force" : fresh ? "restart-fresh" : "restart");
 const botTarget = (project) => ["--project", project.key, ...(project.machine ? ["--machine", project.machine] : [])];
+const panePin = (binding) => coreOkay(binding?.core) && typeof binding.terminal === "string"
+  && TERMINAL.test(binding.terminal) && Number.isSafeInteger(binding.created_ms) && binding.created_ms >= 0
+  ? `${binding.core}/${binding.terminal}/${binding.created_ms}` : null;
+const UNBOUND_DELETE = "The pane is running without an attachment record, so it cannot be stopped from here. Stop it in its own terminal, then delete.";
+const CHANGED_DELETE = "The bot's pane changed. Close this confirmation and open it again.";
 
 // A linked machine's write whose answer was lost says "State unknown:" itself (remoteFile.js).
 const notSaved = (why) => (/^(Not saved|State unknown):/.test(String(why)) ? String(why) : `Not saved: ${why}`);
@@ -344,6 +350,7 @@ export class BotForm {
   }
 
   async load(key, machine = null, from = undefined) {
+    this.deleteReady = false;
     this.key = key;
     this.machine = machine;
     this.choice = null;
@@ -377,6 +384,7 @@ export class BotForm {
       // The model a running pane shows, read from its pane where it runs (machine/tN there).
       this.live = null;
       await this.detect(b, machine);
+      this.deleteReady = true;
     } else {
       const agent = this.s.agent || (this.agents.find((a) => a.installed)?.key ?? "");
       const fresh = formFrom({ mode: "create", file, id: this.s.id, agent });
@@ -402,11 +410,14 @@ export class BotForm {
   async detect(bot, machine = null) {
     this.live = null;
     try {
-      const live = await liveTerminalOf(bot.id, machine, this.key);
-      if (!live) return;
-      const r = await hc(["get", live.terminal, "--json"]);
+      const result = await runCli(["whois", "--bot", bot.id, ...botTarget({ key: this.key, machine })]);
+      const binding = result.code === 0 ? result.out : null;
+      if (!binding?.terminal) return;
+      const terminal = machine ? `${machine}/${binding.terminal}` : binding.terminal;
+      const r = await hc(["get", terminal, "--json"]);
       const argv = r.code === 0 ? JSON.parse(r.stdout)?.foreground?.argv : null;
-      this.live = { terminal: live.terminal, model: Array.isArray(argv) ? detectModel(argv, bot.agent) : null };
+      this.live = { terminal, model: Array.isArray(argv) ? detectModel(argv, bot.agent) : null,
+        pin: panePin(binding) };
     } catch { this.live = null; }
   }
 
@@ -615,6 +626,155 @@ export class BotForm {
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
       cx.notify();
     });
+  }
+
+  openDelete(cx) {
+    if (this.busy || this.p.stale || (this.mode === "edit" && !this.deleteReady)) return;
+    this.error = null;
+    this.recovery = null;
+    this.busy = "delete-open";
+    cx.spawn(async (cx) => {
+      const key = this.key ?? this.p.project;
+      try {
+        // Both entry points remove the bot the sidebar shows, from the project's main roster.
+        const text = await readTextFile(`${key}/${BOTS_PATH}`, { on: this.machine });
+        const { file, raw } = parseBots(text);
+        const bot = file.bots.find((b) => b.id === this.p.bot);
+        if (!bot) throw new Error("Bot missing");
+        const plan = botDeletePlan(file, raw, bot, key);
+        const live = this.live?.terminal ?? this.p.live ?? this.p.focus ?? null;
+        const running = !bot.planned && Boolean(live);
+        let pin = this.live?.pin ?? this.p.deletePin ?? null;
+        let changed = false, error = null;
+        if (running && !pin && this.machine && this.mode === "menu") {
+          const r = await runCli(["whois", "--bot", bot.id, ...botTarget({ key, machine: this.machine })]);
+          const binding = r.out;
+          const created = this.p.liveCreated ?? (this.p.focus === live ? this.p.focusCreated : null);
+          if (r.code === 0 && binding?.terminal
+              && (`${this.machine}/${binding.terminal}` !== live || (created != null && binding.created_ms !== created))) {
+            changed = true;
+            error = CHANGED_DELETE;
+          } else if (r.code === 0) {
+            pin = panePin(binding);
+            if (!binding?.terminal) error = UNBOUND_DELETE;
+          }
+        }
+        if (running && !pin && !error) {
+          error = "Couldn't verify the pane's attachment. Stop it in its own terminal before deleting.";
+        }
+        const doomed = new Set(live ? [live] : []);
+        const active = terminals().filter((p) => p.state === "live" && p.die_with_parent !== false);
+        for (const parent of doomed) {
+          for (const p of active) if (p.parent === parent && p.address) doomed.add(p.address);
+        }
+        const helpers = doomed.size > 1 ? doomed.size - 1 : (this.p.helpers ?? []).length;
+        this.deleteState = { key, bot, running, pin, changed, helpers, error,
+          otherCount: bot.kind === "main" ? plan.others.length : 0, leads: plan.leads,
+          main: plan.canReassign ? plan.main.name : null, force: false };
+      } catch {
+        this.error = this.machine ? "Couldn't read the bot on its machine. Check the connection and try again."
+          : "Couldn't read the bot. Refresh the sidebar and try again.";
+      }
+      this.busy = false;
+      cx.notify();
+    });
+  }
+
+  deleteBot(action, cx) {
+    if (this.busy || this.p.stale || !this.deleteState) return;
+    const d = this.deleteState;
+    if (d.changed || (action === "stop" && !d.pin)) return;
+    const project = { key: d.key, machine: this.machine };
+    const args = ["rm", d.bot.id, ...botTarget(project)];
+    if (action) {
+      args.push(`--${action}`);
+      if (d.pin) args.push("--expect-pane", d.pin);
+    }
+    if (action === "stop" && d.force) args.push("--force");
+    if (action === "stop" && d.helpers) args.push("--confirm-helpers", "--expect-helpers", String(d.helpers));
+    if (d.leads.length && d.main) args.push("--reassign-to-main");
+    this.busy = "delete";
+    d.error = null;
+    cx.spawn(async (cx) => {
+      const r = await (this.machine ? machineCli(args, "rm") : runCli(args));
+      this.busy = false;
+      const out = r.out;
+      if (r.code === 0 && out?.removed === d.bot.id) {
+        notify({ title: "Bots", level: "info", body: `Deleted ${d.bot.name}.` });
+        run("am-sidebar.refresh");
+        closeOverlay(this.p.overlay);
+      } else {
+        const refused = out?.refused;
+        if (out?.paneAction === "stopped" || out?.paneAction === "detached") {
+          d.running = false;
+          d.pin = null;
+          d.helpers = 0;
+          d.force = false;
+          this.live = null;
+          d.error = out.paneAction === "stopped" ? "The pane was stopped, but the bot couldn't be deleted. Try deleting it again."
+            : "The pane was detached and still runs, but the bot couldn't be deleted. Try deleting it again.";
+        } else if (refused === "attached") {
+          d.running = true;
+          d.pin = out.pane ?? null;
+          d.force = false;
+        } else if (refused === "helpers") {
+          d.helpers = out.helpers;
+          d.force = false;
+        }
+        else if (refused === "lead") { d.leads = out.leads; d.main = out.main; }
+        else if (refused === "main") d.otherCount = out.others;
+        else if (["working", "blocked", "status-unknown"].includes(refused)) {
+          d.force = true;
+          const subject = out.helper ? `Helper ${out.helper}` : "The bot";
+          d.error = refused === "working" ? `${subject} is working. Stopping it now will interrupt its work.`
+            : refused === "blocked" ? `${subject} is waiting for an answer. Stopping it now will interrupt its work.`
+              : `${out.helper ? subject : "The pane"} may still be working. Check it before stopping.`;
+        } else {
+          if (refused === "unbound-pane") d.pin = null;
+          if (refused === "pane-changed") d.changed = true;
+          d.error = {
+            "unbound-pane": UNBOUND_DELETE,
+            "ledger-disagreement": "The two machines disagree about the pane. Check its attachment on both machines before deleting.",
+            "runtime-missing": "Install Node 22.7 or later or Bun on the bot's machine, then try again.",
+            "chosen-home": "A worker in this pane or under it uses a separate login. Keep the pane running or finish the worker first.",
+            "pane-owner": "This pane or one of its helpers belongs to another bot. Check the panes before deleting.",
+            "pane-changed": CHANGED_DELETE,
+            "helpers-unverified": "Couldn't verify the bot's helpers. Check the panes before trying again.",
+            "own-pane": "Delete this bot from a pane that will stay open.",
+          }[refused] ?? "Couldn't confirm the deletion. Check the bot and its pane before trying again.";
+        }
+      }
+      cx.notify();
+    });
+  }
+
+  deleteView(t) {
+    const d = this.deleteState;
+    const { bot, running } = d;
+    const blocked = d.changed || d.otherCount > 0 || (d.leads.length > 0 && !d.main);
+    const stopLabel = d.leads.length ? (d.force ? "Stop now, reassign & delete" : "Reassign & delete")
+      : d.force ? "Stop now and delete" : "Stop running pane and delete";
+    const approve = (id, label, action, danger) => this.button(id, this.busy ? "Deleting…" : label, t,
+      (cx) => this.deleteBot(action, cx), { danger });
+    return v_flex().id("delete-confirmation").px(14).py(10).gap(8)
+      .child(div().font_semibold().child(`Delete ${bot.name}?`))
+      .child(div().text_color(t.muted).child(`Removes ${bot.name} from ${base(d.key)}. Conversations and worktrees are kept.`))
+      .when(d.otherCount > 0, (el) => el.child(div().child(`${bot.name} is the main bot. Promote another bot to main first, or delete the other ${d.otherCount === 1 ? "bot" : `${d.otherCount} bots`} first.`)))
+      .when(d.leads.length > 0 && !d.otherCount, (el) => el.child(div().child(`${bot.name} leads ${d.leads.join(", ")}. `
+        + (d.main ? `Reassign them to ${d.main} and delete?` : "Choose a new lead for them first."))))
+      .when(!blocked && running && Boolean(d.pin) && Boolean(d.helpers), (el) => el.child(div().text_color(t.ansi3)
+        .child(`${d.helpers} helper pane${d.helpers === 1 ? " is" : "s are"} running under ${bot.name} and will also stop if you stop the pane.`)))
+      .when(!blocked && running && Boolean(d.pin) && Boolean(d.main) && d.leads.length > 0, (el) => el.child(div().text_color(t.muted)
+        .child("Reassign & delete also stops the running pane.")))
+      .when(Boolean(d.error), (el) => el.child(div().text_color(t.ansi1).child(d.error)))
+      .when(!blocked && running && Boolean(d.pin), (el) => el
+        .child(approve(d.leads.length ? "delete-reassign" : "delete-stop", stopLabel, "stop", true)))
+      .when(!blocked && running, (el) => el.child(approve("delete-detach", "Keep pane running, delete bot", "detach", false)))
+      .when(!blocked && !running, (el) => el.child(approve(d.leads.length ? "delete-reassign" : "delete-confirm",
+        d.leads.length ? "Reassign & delete" : "Delete bot", null, true)))
+      .child(this.button("delete-cancel", "Cancel", t, (cx) => {
+        if (!this.busy) { this.deleteState = null; cx.notify(); }
+      }));
   }
 
   async runRestart(args, project, tree = false) {
@@ -946,6 +1106,7 @@ export class BotForm {
     return h_flex().id(id).h(opts.h ?? 26).px(9).flex_none().items_center().justify_center().rounded(7).text_size(12)
       .bg(opts.solid ? t.solid : t.raised).text_color(opts.solid ? t.solid_foreground : t.foreground)
       .border_1().border_color(opts.solid ? t.solid : t.border).cursor_pointer().hover((s) => s.opacity(0.85))
+      .when(Boolean(opts.danger), (el) => el.bg(t.ansi1).border_color(t.ansi1).text_color(t.background))
       .on_click((_e, cx) => onClick(cx)).child(label);
   }
 
@@ -970,14 +1131,14 @@ export class BotForm {
       .child(v_flex().relative().flex_1().min_h(0)
         .child(div().id("bot-form-body").flex_1().min_h(0).overflow_y_scroll().child(body))
         .child(Scrollbar.vertical("bot-form-body").absolute().inset_0()))
-      .child(v_flex().flex_none().px(14).py(10).gap(8).border_t(1).border_color(t.border)
+      .when(!this.deleteState, (el) => el.child(v_flex().flex_none().px(14).py(10).gap(8).border_t(1).border_color(t.border)
         .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.ansi1).child(this.error)))
         .when(Boolean(recovery?.length), (el) => el.children(recovery.map(({ id, label, act }) =>
           this.button(id, label, t, (cx) => {
             if (!this.busy && this.error && this.recovery === recovery) act(cx);
           }))))
         .child(h_flex().gap(8).justify_end()
-          .when(list, (el) => el.child(this.button("bot-cancel", "Cancel", t, () => closeOverlay(this.p.overlay))))));
+          .when(list, (el) => el.child(this.button("bot-cancel", "Cancel", t, () => closeOverlay(this.p.overlay)))))));
   }
 
   // A bot row's right-click (A10, #85): Configure (the Edit form), its Prompt edited in
@@ -987,6 +1148,7 @@ export class BotForm {
   // its Prompt, written there (remoteMenu).
   menuBody(t) {
     if (this.machine && this.p.stale) return this.remoteMenu(t);
+    if (this.deleteState) return this.deleteView(t);
     const project = { key: this.p.project, machine: this.machine };
     const bot = { id: this.p.bot, name: this.p.name ?? this.p.bot };
     // The panes this bot can play: its project machine's (this computer's: a bare tN).
@@ -1022,7 +1184,9 @@ export class BotForm {
       .child(item("menu-inspect", `What happened ${fold("inspect")}`, (cx) => this.toggle("inspect", cx)))
       .when(Boolean(this.machine), (el) => el.child(note(`Attach, detach and end events recorded by this computer for ${this.machine}.`)
         .id("menu-remote-note").pt(6).pb(4)))
-      .when(this.shown.has("inspect"), (el) => el.child(this.historyView(t, note)));
+      .when(this.shown.has("inspect"), (el) => el.child(this.historyView(t, note)))
+      .child(div().id("delete-divider").h(1).mx(10).my(4).bg(t.border))
+      .child(item("menu-delete", "Delete…", (cx) => this.openDelete(cx)).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.ansi1)));
   }
 
   // A linked machine that isn't answering (its rows drawn from the last run of Herdr,
@@ -1469,6 +1633,7 @@ export class BotForm {
 
   footer(v) {
     const { t, state, cli, refusal } = v;
+    if (this.deleteState) return this.deleteView(t).border_t(1).border_color(t.border);
     const creating = this.mode === "create";
     const done = this.saved === true; // created, Start refused (or saved in a worktree): nothing left to create
     // Saved in a worktree (RFC 0014 Q16): bots start from the main checkout's file, so no Create & start.
@@ -1476,7 +1641,8 @@ export class BotForm {
     const canRestart = !creating && !worktree && this.live && !state.planned && launchChanged(state, this.initial);
     const save = creating ? (state.planned ? "Create planned bot" : "Create") : "Save";
     const btn = (id, text, onClick, kind) => h_flex().id(id).h(38).px(16).flex_none().items_center().rounded(8).text_size(13)
-      .cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => onClick(cx))
+      .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => onClick(cx)))
+      .when(!onClick, (el) => el.opacity(0.5).cursor_not_allowed())
       .when(kind === "ghost", (el) => el.font_medium().text_color(t.foreground))
       .when(kind === "raised", (el) => el.font_semibold().border_1().border_color(t.border).bg(t.raised).text_color(t.foreground))
       .when(kind === "solid", (el) => el.font_bold().bg(t.accent).text_color(t.accent_foreground ?? t.background))
@@ -1488,6 +1654,8 @@ export class BotForm {
       .when(worktree, (el) => el.child(div().id("bot-where").text_size(12).text_color(t.muted)
         .child(this.notice ?? this.worktreeNote(this.dir, this.key, this.changes))))
       .child(h_flex().gap(12).items_center()
+        .when(!creating && Boolean(this.initial) && !this.loadError && !this.p.stale, (el) => el.child(
+          btn("bot-delete", "Delete bot…", this.deleteReady ? (cx) => this.openDelete(cx) : null, "ghost").text_color(t.ansi1)))
         .child(h_flex().flex_1().min_w(0).gap(8).py(6).pl(10).pr(6).items_center().rounded(8).border_1().border_color(t.border).bg(t.background)
           .child(div().flex_none().font_family(v.mono).text_size(11).text_color(t.muted).child("$"))
           .child(div().flex_1().min_w(0).truncate().font_family(v.mono).text_size(11).text_color(t.foreground).tooltip(cli).child(cli))

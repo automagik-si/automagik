@@ -639,6 +639,7 @@ for (const [mode, extra] of MODES) {
     assert.equal(area.h, pop.contentOf("bot-form-body"), "the area is as tall as its items: nothing scrolls");
     assert.ok(pop.height < MAX[mode], `the popup is as tall as its content, under ${MAX[mode]} (got ${pop.height})`);
     for (const id of ids) assert.equal(pop.box(id).visible, 30, `${id} shows its 30 px`);
+    if (mode === "menu") assert.equal(pop.box("delete-divider").visible, 1, "the Delete divider shows");
   });
 }
 
@@ -2140,4 +2141,198 @@ test("2287 Switch identifies an unreachable linked machine", async () => {
   draw();
   await click("menu-restart-on");
   assert.match(textOf(draw()), /could not be reached/i);
+});
+
+for (const mode of ["menu", "edit"]) for (const scenario of ["running", "stopped", "planned", "leading", "main", "offline"]) {
+  test(`PR 4 ${mode} Delete confirms ${scenario} bots inline`, async () => {
+    const bot = scenario === "main" ? MAIN : scenario === "planned" ? { ...OMP, planned: { wave: 2 } } : OMP;
+    const running = scenario === "running";
+    const machine = scenario === "offline" ? "vm" : null;
+    seed([MAIN, bot.id === MAIN.id ? OMP : bot, ...(scenario === "leading" ? [{ ...KIMI, lead: OMP.id }] : [])]);
+    if (running) {
+      state.hcAnswer = ([verb]) => ({ code: 0, stdout: JSON.stringify(verb === "ls"
+        ? { terminals: [{ address: "t5", labels: { bot: bot.id }, cwd: project, state: "live" }] }
+        : { address: "t5", labels: { bot: bot.id }, cwd: project, state: "live", foreground: { argv: ["omp"] } }), stderr: "" });
+    }
+    if (machine) state.offline.add(machine);
+    const args = fakeCli(running && mode === "edit" ? { terminal: "t5" } : { removed: bot.id });
+    const { draw, click } = await open({ form: mode, bot: bot.id, name: bot.name, machine, stale: Boolean(machine),
+      planned: Boolean(bot.planned), live: running ? "t5" : null, deletePin: running ? "fakecore/t5/1" : null, helpers: running ? [{ terminal: "t7" }] : [] });
+    draw();
+    const trigger = mode === "menu" ? "menu-delete" : "bot-delete";
+    if (machine) {
+      assert.equal(nodes.has(trigger), false);
+      state.offline.delete(machine);
+      const online = await open({ form: mode, bot: bot.id, name: bot.name, machine });
+      online.draw();
+      assert.ok(nodes.has(trigger), "the same linked bot can be deleted when online");
+      return;
+    }
+    assert.equal(textOf(nodes.get(trigger)), mode === "menu" ? "Delete…" : "Delete bot…");
+    if (mode === "menu") assert.ok(nodes.has("delete-divider"));
+    await click(trigger);
+    const confirmation = textOf(draw());
+    assert.ok(confirmation.includes(`Delete ${bot.name}?`), confirmation);
+    assert.match(confirmation, /Conversations and worktrees are kept/);
+    assert.doesNotMatch(confirmation, /--(?:stop|detach|reassign)/);
+    assert.ok(nodes.has("delete-cancel"));
+    if (scenario === "main") {
+      assert.match(confirmation, /Promote another bot to main first/);
+      assert.equal(nodes.has("delete-confirm"), false);
+      assert.equal(nodes.has("delete-reassign"), false);
+      return;
+    }
+    let action = "delete-confirm", flags = "";
+    if (running) {
+      assert.match(confirmation, /1 helper pane.*will also stop/);
+      assert.equal(textOf(nodes.get("delete-stop")), "Stop running pane and delete");
+      assert.equal(textOf(nodes.get("delete-detach")), "Keep pane running, delete bot");
+      action = "delete-detach";
+      flags = " --detach --expect-pane fakecore/t5/1";
+    }
+    if (scenario === "leading") {
+      assert.match(confirmation, /leads kimi-bot.*Reassign them to orch/);
+      assert.equal(textOf(nodes.get("delete-reassign")), "Reassign & delete");
+      action = "delete-reassign";
+      flags = " --reassign-to-main";
+    }
+    await click("delete-cancel");
+    draw();
+    assert.ok(nodes.has(trigger));
+    await click(trigger);
+    draw();
+    if (running && mode === "edit") fakeCli({ removed: bot.id });
+    await click(action);
+    assert.deepEqual(args().filter((line) => line.startsWith("rm ")),
+      [`rm ${bot.id} --project ${project}${flags} --json`]);
+    assert.equal(state.notes.at(-1)?.body, `Deleted ${bot.name}.`);
+    assert.deepEqual(state.closed, ["o9"]);
+  });
+}
+
+test("PR 4 linked Delete keeps the confirmation open when helpers appear and confirms them explicitly", async () => {
+  seed([MAIN, OMP]);
+  const args = fakeCli({ refused: "helpers", helpers: 2 }, 1);
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: "fakecore/t5/1" });
+  draw();
+  await click("menu-delete");
+  draw();
+  await click("delete-stop");
+  assert.match(textOf(draw()), /2 helper panes.*will also stop/);
+  assert.equal(textOf(nodes.get("delete-stop")), "Stop running pane and delete");
+  fakeCli({ removed: OMP.id });
+  await click("delete-stop");
+  assert.deepEqual(args(), [
+    `rm ${OMP.id} --project ${project} --machine vm --stop --expect-pane fakecore/t5/1 --json`,
+    `rm ${OMP.id} --project ${project} --machine vm --stop --expect-pane fakecore/t5/1 --confirm-helpers --expect-helpers 2 --json`,
+  ]);
+});
+
+test("Delete M6 resolves and sends the displayed linked pane pin", async () => {
+  seed([MAIN, OMP]);
+  const args = fakeCli({ terminal: "t5", core: "fakecore", created_ms: 12 });
+  const { draw, click } = await menu({ machine: "vm", focus: "vm/t5", focusCreated: 12 });
+  draw();
+  await click("menu-delete");
+  draw();
+  assert.ok(nodes.has("delete-stop"));
+  fakeCli({ removed: OMP.id });
+  await click("delete-stop");
+  assert.deepEqual(args(), [
+    `whois --bot ${OMP.id} --project ${project} --machine vm --json`,
+    `rm ${OMP.id} --project ${project} --machine vm --stop --expect-pane fakecore/t5/12 --json`,
+  ]);
+});
+
+for (const answer of [{ terminal: null }, { terminal: "t5", core: "fakecore", created_ms: 99 }]) {
+  test(`Delete with ${answer.terminal ? "a replacement linked pane" : "an unbound linked pane"} offers no Stop`, async () => {
+    seed([MAIN, OMP]);
+    const args = fakeCli(answer);
+    const { draw, click } = await menu({ machine: "vm", focus: "vm/t5", focusCreated: 12 });
+    draw();
+    await click("menu-delete");
+    const text = textOf(draw());
+    assert.equal(nodes.has("delete-stop"), false);
+    assert.equal(nodes.has("delete-detach"), !answer.terminal);
+    assert.ok(nodes.has("delete-cancel"));
+    assert.match(text, answer.terminal ? /pane changed/ : /running without an attachment record/);
+    if (!answer.terminal) {
+      fakeCli({ refused: "unbound-pane" }, 1);
+      await click("delete-detach");
+      assert.match(textOf(draw()), /stop it in its own terminal/i);
+    }
+    assert.equal(args().some((line) => line.includes(" --stop")), false);
+  });
+}
+
+test("Delete names a busy helper and only the lead's explicit second Stop sends force", async () => {
+  seed([MAIN, OMP, { ...KIMI, lead: OMP.id }]);
+  const args = fakeCli({ refused: "working", helper: "t7" }, 1);
+  const { draw, click } = await menu({ live: "t5", deletePin: "fakecore/t5/1", helpers: [{ terminal: "t7" }] });
+  draw();
+  await click("menu-delete");
+  draw();
+  await click("delete-reassign");
+  assert.match(textOf(draw()), /Helper t7 is working/);
+  assert.equal(textOf(nodes.get("delete-reassign")), "Stop now, reassign & delete");
+  fakeCli({ removed: OMP.id });
+  await click("delete-reassign");
+  const [first, second] = args();
+  assert.doesNotMatch(first, /--force/);
+  assert.match(second, /--stop --expect-pane fakecore\/t5\/1 --force.*--reassign-to-main/);
+});
+
+for (const [refused, phrase] of [
+  ["runtime-missing", /Install Node .* or Bun on the bot's machine/],
+  ["ledger-disagreement", /The two machines disagree about the pane/],
+]) {
+  test(`Delete explains ${refused} in the confirmation`, async () => {
+    seed([MAIN, OMP]);
+    fakeCli({ refused }, 1);
+    const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: "fakecore/t5/1" });
+    draw();
+    await click("menu-delete");
+    draw();
+    await click("delete-stop");
+    assert.match(textOf(draw()), phrase);
+  });
+}
+
+for (const [action, outcome, phrase] of [
+  ["stop", "stopped", /The pane was stopped, but/],
+  ["detach", "detached", /The pane was detached and still runs, but/],
+]) {
+  test(`Delete drops the stale pin and retries after a partial ${action}`, async () => {
+    seed([MAIN, OMP]);
+    const args = fakeCli({ paneAction: outcome }, 1);
+    const { draw, click } = await menu({ live: "t5", deletePin: "fakecore/t5/1" });
+    draw();
+    await click("menu-delete");
+    draw();
+    await click(`delete-${action}`);
+    assert.match(textOf(draw()), phrase);
+    assert.equal(nodes.has("delete-stop"), false);
+    fakeCli({ removed: OMP.id });
+    await click("delete-confirm");
+    assert.deepEqual(args(), [
+      `rm ${OMP.id} --project ${project} --${action} --expect-pane fakecore/t5/1 --json`,
+      `rm ${OMP.id} --project ${project} --json`,
+    ]);
+  });
+}
+
+test("Edit Delete waits for its pane detection to finish", async () => {
+  seed([MAIN, OMP]);
+  const cx = makeCx();
+  const form = new BotForm({ overlay: "o9", project, form: "edit", bot: OMP.id }, cx);
+  const detection = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  form.detect = () => { started.resolve(); return detection.promise; };
+  await started.promise;
+  index(form.render(cx));
+  assert.equal(Boolean(nodes.get("bot-delete")?.click), false);
+  detection.resolve();
+  await cx.settle();
+  index(form.render(cx));
+  assert.equal(typeof nodes.get("bot-delete")?.click, "function");
 });

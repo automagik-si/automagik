@@ -3,6 +3,21 @@
 // history`). Pure: no `herdr`, no `node:` import, so the CLI, the form and the tests share
 // it. It reads the ledgers' rows as they are and changes neither row shape. Apache-2.0.
 
+import { descendantsOf, mainBotOf } from "./model.js";
+
+/** Follow the stored roster for deletion, including entries the sidebar cannot display. */
+export function botDeletePlan(file, raw, bot, project) {
+  const others = raw.bots.filter((b) => b?.id !== bot.id);
+  const direct = others.filter((b) => b?.lead === bot.id);
+  const members = direct.filter((b) => b.kind === "member" && (!b.leadProject || b.leadProject === project));
+  const main = mainBotOf(file);
+  const canReassign = Boolean(main && members.length && members.length === direct.length);
+  const indirect = canReassign ? [] : [...descendantsOf(file, bot.id, { project })]
+    .map((id) => file.bots.find((b) => b.id === id)?.name ?? id);
+  const leads = [...new Set([...direct.map((b) => b.name ?? b.id), ...indirect])];
+  return { others, members, leads, main, canReassign };
+}
+
 /** How many rows of each kind the history keeps, newest last. */
 export const HISTORY_LIMIT = 20;
 

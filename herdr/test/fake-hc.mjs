@@ -336,6 +336,8 @@ switch (words[0]) {
       if (state.onRead.seen === state.onRead.nth) {
         if (state.onRead.status) t.status = { ...(t.status ?? {}), state: state.onRead.status };
         if (state.onRead.screen !== undefined) t.screen = state.onRead.screen;
+        if (state.onRead.created_ms !== undefined) t.created_ms = state.onRead.created_ms;
+        if (state.onRead.write) writeFileSync(state.onRead.write.path, state.onRead.write.text);
         delete state.onRead;
       }
       save();

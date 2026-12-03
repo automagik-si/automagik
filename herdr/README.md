@@ -699,7 +699,9 @@ am create --name N --agent A [--kind main|member] [--role R] [--code true|false]
        [--worker-agent A] [--worker-model M] [--worker-effort E] [--worker-agy-mode M]
        [--worker-template T]
 am edit <bot> [the create options] [--code true|false] [--unplanned] [--no-model] [--no-category] [--no-lead-project] [--no-cross-members] [--rank=] [--effort=] [--tier=] [--permission-mode=]
-am rm <bot>
+am rm <bot> [--project DIR] [--machine M] [--reassign-to-main]
+       [--stop [--force] [--confirm-helpers [--expect-helpers N]] | --detach]
+       [--expect-pane CORE/TERMINAL/CREATED_MS]
 am category ls | add --title T [--sub S] [--id ID] | edit <id> | rm <id> | order <id>...
 am start <bot> [--space ID] [--tab ID]
 am restart --queued [--project DIR] [--json]
@@ -723,6 +725,15 @@ am machines [update [--machine M | --linked | --local] | --auto on|off|status [-
 am dsh-tui install | update | uninstall | doctor
 ```
 
+- `rm <bot>` deletes the bot's definition. For a bot with a live attachment, use
+  `--stop` to end its pane or `--detach` to keep the pane running and remove its attachment.
+  Use `--machine` with `--project` to delete on a linked machine. `--force` lets a stop interrupt
+  a working or waiting pane. `--confirm-helpers` confirms that helper panes may end with it, and
+  `--expect-helpers` checks their count. Use the core, terminal and creation time from `am whois`
+  with `--expect-pane` to verify which pane to stop or detach. `--reassign-to-main` gives a
+  lead's direct members to the project's main bot in the same edit. If a pane is running without
+  an attachment record, stop it in its own terminal before deleting. Conversations and worktrees
+  are kept.
 - `forget <project>` takes a project's folder off this CLI's project list (#229): only that
   entry, under the list's lock. Its folder, worktrees, bots file and panes stay as they are; a
   project not on the list is refused and the list left as it was. `ls --all` and the sidebar
