@@ -37,6 +37,7 @@ async function fakeHost(t, options = {}) {
   const state = {
     access: { ready: true, signedIn: true, accountGeneration: 7 },
     record: undefined,
+    google: undefined,
     env: undefined,
     grant: undefined,
     held: undefined,
@@ -66,11 +67,11 @@ async function fakeHost(t, options = {}) {
   })
   const warn = (...args) => warned.push(args)
   const credentials = {
-    readRecord: async id => id === OPENAI_RECORD ? state.record : state.grant,
+    readRecord: async id => id === OPENAI_RECORD ? state.record : id === 'llm-pi-ai/google' ? state.google : state.grant,
     resolve: async () => state.env,
   }
   const images = createImageGen({
-    credentials: () => state.record || state.env || state.grant ? credentials : undefined,
+    credentials: () => state.record || state.google || state.env || state.grant ? credentials : undefined,
     codex: () => service, reservation: () => reservation, folder: () => workspace,
     fetch: get || deniedNetwork, warn,
   })
@@ -596,6 +597,98 @@ test('studio routes guard prompt, change, file name, display name and descriptio
   ]) {
     // A missing draft would give a different refusal if the request reached studio dispatch.
     const response = await f.asOwner('owner-a', 'pet-studio-' + action, { ...fields, [field]: canary })
+    assert.deepEqual((await response.json()).error, { code: 'bot/refused', message: refusal, details: {} })
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+  }
+})
+
+test('Google key and Antigravity are chroma drawers and dispatch strictly in either direction', async t => {
+  const host = await fakeHost(t, { fetch: () => Response.json({ candidates: [{ content: { parts: [
+    { inlineData: { mimeType: 'image/png', data: base64 } },
+  ] } }] }) })
+  host.state.google = fakeKey('fake-google-key')
+  let agyAccess = { ready: true, signedIn: true, accountGeneration: 17 }
+  host.service.agyImageAccess = async () => agyAccess
+  host.service.agyGenerateImage = async options => {
+    host.calls.push(['agy', 'draw', options])
+    return { base64, mimeType: 'image/png' }
+  }
+  host.service.agyEditImage = async options => {
+    host.calls.push(['agy', 'edit', options])
+    return { base64, mimeType: 'image/png' }
+  }
+  const listed = (await host.studio.sources({}, local)).sources
+  const google = listed.find(item => item.name.startsWith('Google key · '))
+  assert.equal(google?.draws, true)
+  assert.equal(listed.find(item => item.id === 'acp-antigravity')?.draws, true)
+  assert.equal(JSON.stringify(listed).includes('fake-google-key'), false)
+
+  const draftId = await start(host)
+  const first = await draw(host, draftId, google.id)
+  const done = await progress(host, draftId, first.jobId)
+  assert.equal(done.phase, 'done')
+  assert.equal(host.calls.length, 1)
+  assert.match(host.calls[0][1], /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/[^/]+:generateContent$/)
+  const next = await draw(host, draftId, 'acp-antigravity', { step: 'refine', from: done.results[0].id })
+  assert.equal((await progress(host, draftId, next.jobId)).phase, 'done')
+  assert.deepEqual(host.calls[1].slice(0, 2), ['agy', 'edit'])
+  assert.equal(host.calls[1][2].accountGeneration, 17)
+  assert.deepEqual(Buffer.from(host.calls[1][2].image.base64, 'base64'), image)
+
+  host.state.google = undefined
+  await assert.rejects(draw(host, draftId, google.id), /Google key/i)
+  host.state.google = fakeKey('fake-google-key')
+  agyAccess = { ready: false, signedIn: true, reason: 'account' }
+  await assert.rejects(draw(host, draftId, 'acp-antigravity'), /Confirm its account/)
+  agyAccess = { ready: false, signedIn: true, reason: 'unchecked' }
+  const unchecked = (await host.studio.sources({}, local)).sources.find(item => item.id === 'acp-antigravity')
+  assert.equal(unchecked.state, 'Not checked here yet')
+  assert.equal(unchecked.draws, false)
+  assert.equal(host.calls.length, 2)
+})
+
+test('a selected unavailable reader never sends references to a drawer or another account', async t => {
+  const host = await fakeHost(t)
+  host.service.answerAside = async request => {
+    host.calls.push(request)
+    return { text: '{}' }
+  }
+  const draftId = await start(host)
+  await host.studio.reference({ draftId, mimeType: 'image/png', base64 }, local)
+  const refusal = await host.studio.read?.({ draftId, source: 'acp-codex/unlisted' }, local).catch(error => error)
+  assert.equal(refusal?.code, 'bot/refused')
+  assert.match(refusal.message, /reader/i)
+  assert.deepEqual(host.calls, [])
+})
+
+test('every library and reader endpoint requires the owner and bypasses caching', async t => {
+  const f = await studioRoute(t)
+  const caller = f.ctx.get('automagikCallerRoutes').match('/api/omni-ui', 'POST')
+  for (const endpoint of ['pet-studio-read', 'pet-studio-edit', 'pet-rename', 'pet-delete']) {
+    const owner = await f.asOwner('owner-a', endpoint, {})
+    assert.equal(owner.headers.get('cache-control'), 'no-store', endpoint)
+    assert.notEqual((await owner.json()).error?.code, 'bot/not-found', endpoint)
+    const stale = await f.asOwner('owner-a', endpoint, {}, 'another-window')
+    assert.equal((await stale.json()).error.code, 'bot/viewer-changed', endpoint)
+    for (const principal of [member, guest]) {
+      const viewer = f.rt.viewerOf(principal).id
+      const request = new Request('http://localhost/api/omni-ui', {
+        method: 'POST', body: JSON.stringify({ endpoint, viewer }),
+      })
+      assert.equal((await (await caller(request, principal)).json()).error.reason, 'owner-only', endpoint)
+    }
+  }
+})
+
+test('the new text routes reject active login codes before dispatch', async t => {
+  const f = await studioRoute(t)
+  t.mock.method(f.rt, 'loginTextMatches', text => text.includes(canary))
+  const refusal = (await optionalModule('../src/host/cli-login.js')).CODE_REFUSED
+  for (const [endpoint, payload] of [
+    ['pet-studio-read', { source: canary }],
+    ['pet-rename', { name: canary }],
+  ]) {
+    const response = await f.asOwner('owner-a', endpoint, payload)
     assert.deepEqual((await response.json()).error, { code: 'bot/refused', message: refusal, details: {} })
     assert.equal(response.headers.get('cache-control'), 'no-store')
   }

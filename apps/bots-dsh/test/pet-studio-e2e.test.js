@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { File } from 'node:buffer'
 import { readFileSync, readdirSync } from 'node:fs'
-import { mkdir, readdir } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -52,6 +52,7 @@ const { outputFiles } = await build({
   stdin: { resolveDir: plugin, contents: [
     "export { CharacterSelect } from './src/client/character-select.js'",
     "export { CreateBot } from './src/client/create-bot.js'",
+    "export { servedPet } from './src/client/mark.js'",
     "export { call } from './src/client/api.js'",
     "export { clientErrors } from './src/client/diagnostics.js'",
   ].join('\n') },
@@ -90,9 +91,9 @@ function art() {
   return Object.fromEntries(Object.entries({ first, second, sheet, ref }).map(([id, image]) => [id, PNG.sync.write(image)]))
 }
 
-async function host(t, { references = false, key = false, refuse = false } = {}) {
+async function host(t, { references = false, key = false, refuse = false, more = false, googleKey = false } = {}) {
   const png = art()
-  const calls = [], openai = [], requests = [], warnings = []
+  const calls = [], openai = [], requests = [], warnings = [], agy = [], google = [], reads = []
   const network = t.mock.method(globalThis, 'fetch', denyFetch)
   const answer = image => ({ base64: image.toString('base64') })
   const service = {
@@ -111,6 +112,33 @@ async function host(t, { references = false, key = false, refuse = false } = {})
       return answer(png.sheet)
     },
   }
+  const reader = 'acp-codex/gpt-test'
+  const recolor = bytes => {
+    const pixels = PNG.sync.read(bytes)
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      if (pixels.data[i + 3] === 255 && pixels.data[i] === ink[0]) pixels.data[i] = 90
+    }
+    return PNG.sync.write(pixels)
+  }
+  if (more) Object.assign(service, {
+    asideAccountGeneration: () => 7,
+    asideImageSupport: async (id, purpose) => id === 'acp-codex' && purpose === 'memory' ? true : undefined,
+    supportsAside: id => id === 'acp-codex',
+    answerAside: async request => {
+      await request.admit()
+      request.check()
+      reads.push(await request.readPrompt())
+      return { text: JSON.stringify({ name: 'Test Pal', description: 'A small paper pet', colors: ['#443311'], features: ['Round ears'], style: 'freeform' }) }
+    },
+    agyImageAccess: async () => ({ ready: true, signedIn: true, accountGeneration: 9 }),
+    agyGenerateImage: async input => { agy.push(['draw', input]); return { ...answer(png.second), mimeType: 'image/png' } },
+    agyEditImage: async input => {
+      agy.push(['edit', input])
+      const result = agy.length === 1 ? png.second : agy.length === 2 ? png.sheet
+        : recolor(agy.length === 3 ? png.second : png.sheet)
+      return { ...answer(result), mimeType: 'image/png' }
+    },
+  })
   const f = fixture(t, {
     seed: team => {
       team.bots.a.name = 'Test Bot'
@@ -122,13 +150,26 @@ async function host(t, { references = false, key = false, refuse = false } = {})
   await Promise.all([mkdir(workspace), mkdir(f.rt.codexHome)])
   const get = f.ctx.get
   f.ctx.get = name => name === 'acpAgents' ? service : get.call(f.ctx, name)
-  f.rt.catalog = async () => []
+  f.rt.catalog = async () => more ? [{
+    ref: reader, provider: 'acp-codex', id: 'gpt-test', name: 'Test Reader', input: ['text', 'image'],
+  }] : []
   f.rt.images = createImageGen({
-    codex: () => service, credentials: () => key ? {
-      readRecord: async id => id === OPENAI_RECORD ? { kind: 'api-key', key: 'fake-openai-record' } : undefined,
+    codex: () => service, credentials: () => key || googleKey ? {
+      readRecord: async id => {
+        if (key && id === OPENAI_RECORD) return { kind: 'api-key', key: 'fake-openai-record' }
+        if (googleKey && id === 'llm-pi-ai/google') return { kind: 'api-key', key: 'fake-google-record' }
+      },
     } : undefined,
     folder: () => workspace, warn: (...args) => warnings.push(args),
     fetch: async (url, request) => {
+      if (googleKey) {
+        assert.match(url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/[^/]+:generateContent$/)
+        assert.equal(new Headers(request.headers).get('x-goog-api-key'), 'fake-google-record')
+        google.push(JSON.parse(request.body))
+        return Response.json({ candidates: [{ content: { parts: [
+          { inlineData: { mimeType: 'image/png', data: answer(png.second).base64 } },
+        ] } }] })
+      }
       assert.equal(url, OPENAI_IMAGES)
       openai.push(JSON.parse(request.body))
       return refuse ? Response.json({ error: { message: canary } }, { status: 401 })
@@ -141,7 +182,7 @@ async function host(t, { references = false, key = false, refuse = false } = {})
     requests.push(JSON.parse(init.body))
     return f.routes.get('/api/omni-ui').fetch(new Request('http://localhost/' + path, init))
   }
-  return { ...f, calls, openai, png, fetch, network, requests, warnings, workspace }
+  return { ...f, calls, openai, agy, google, reads, reader, png, fetch, network, requests, warnings, workspace }
 }
 
 function mount(t, host, { quiet = false } = {}) {
@@ -191,7 +232,7 @@ function mount(t, host, { quiet = false } = {}) {
     requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
     setTimeout, clearTimeout, setInterval, clearInterval, console, performance,
   })
-  const { CharacterSelect, CreateBot, call, clientErrors } = module.exports
+  const { CharacterSelect, CreateBot, call, clientErrors, servedPet } = module.exports
   const actions = {
     pets: () => call('pets'),
     petUse: (botId, source, id) => call('pet-use', { botId, source, id }),
@@ -242,7 +283,7 @@ function mount(t, host, { quiet = false } = {}) {
   }
   const describe = value => input(studio().querySelector('[aria-label="Describe your character"]'), value)
   return { document, choose, create, studio, button, click, input, press, upload, open, describe,
-    created, clientErrors, urls, chooserCloses: () => chooserCloses, botCloses: () => botCloses }
+    created, clientErrors, servedPet, urls, chooserCloses: () => chooserCloses, botCloses: () => botCloses }
 }
 
 async function until(find, label, timeout = 5_000) {
@@ -434,5 +475,105 @@ test('Draw with binds the selected fake and private text stays out of client dia
   assert.deepEqual(f.calls.map(([kind]) => kind), ['edit'])
   assert.doesNotMatch(JSON.stringify(ui.clientErrors()), new RegExp(canary))
   assert.doesNotMatch(JSON.stringify(f.warnings), new RegExp(canary))
+  assert.equal(f.network.mock.callCount(), 0)
+})
+
+test('Flow C reads a reference, hatches with Antigravity, then renames, replaces and deletes the worn pet', { timeout: 150_000 }, async t => {
+  const f = await host(t, { more: true })
+  const ui = mount(t, f)
+  ui.choose()
+  ui.open()
+  const readWith = ui.studio().querySelector('select[aria-label="Read with"]')
+  assert.ok(readWith, 'Read with is available in the mounted studio')
+  ui.upload()
+  await until(() => [...readWith.options].some(option => option.value === f.reader), 'the reader was not listed')
+  ui.input(readWith, f.reader)
+  ui.click(await until(() => ui.button('Read') && !ui.button('Read').disabled && ui.button('Read'), 'Read was not ready'))
+  const description = await until(() => ui.studio().querySelector('[aria-label="Description"]'), 'the brief did not appear')
+  assert.equal(description.value, 'A small paper pet')
+  ui.input(description, 'A small fabric pet')
+  assert.equal(f.reads.length, 1)
+  assert.equal(f.reads[0].images.length, 1)
+  ui.input(drawer(ui), 'acp-antigravity')
+  ui.click(ui.button('1'))
+  await readyToDraw(ui)
+  ui.click(ui.button('Draw'))
+  const [concept] = await drawn(ui, 1)
+  assert.match(f.agy[0][1].prompt, /A small fabric pet/)
+  assert.doesNotMatch(f.agy[0][1].prompt, /A small paper pet/)
+  ui.click(concept)
+  ui.click(ui.button('Bring it to life'))
+  await preview(ui)
+  ui.click(ui.button('Hatch'))
+  const tile = () => ui.document.querySelector('[data-key="pet:team:test-pal"]')
+  await until(tile, 'the first Hatch did not list the pet')
+  ui.click(ui.button('Choose'))
+  await until(() => f.saved().bots.a.avatar?.pet?.id === 'test-pal', 'the Bot did not wear the pet')
+  await until(() => ui.chooserCloses() === 1, 'Choose did not finish')
+  const before = ui.servedPet(f.rt.botOf('a').avatar.pet)
+  ui.choose()
+  const named = await until(() => ui.button('Rename', ui.document), 'Rename did not appear')
+  ui.click(named)
+  ui.input(ui.document.querySelector('input[aria-label="Name"]'), 'Test Pal Two')
+  ui.click(ui.button('Save', ui.document))
+  await until(() => tile()?.textContent.includes('Test Pal Two'), 'Rename did not refresh the tile')
+
+  ui.click(ui.button('Edit', ui.document))
+  await until(() => ui.button('Redraw'), 'Edit did not restore the saved concept')
+  ui.input(drawer(ui), 'acp-antigravity')
+  ui.input([...ui.studio().querySelectorAll('label')].find(label => label.textContent === 'Change it').querySelector('textarea'), 'A slightly brighter coat')
+  ui.click(ui.button('Redraw'))
+  const concepts = await drawn(ui, 2)
+  ui.click(concepts.at(-1))
+  ui.click(ui.button('Bring it to life'))
+  await preview(ui)
+  ui.click(ui.button('Hatch'))
+  const revised = await until(() => f.saved().bots.a.avatar.pet.rev, 'Hatch did not revise the worn pet')
+  assert.equal(f.saved().bots.a.avatar.pet.id, 'test-pal')
+  const after = ui.servedPet(f.rt.botOf('a').avatar.pet)
+  assert.notEqual(after.sheet, before.sheet)
+  assert.notEqual(after.sleep, before.sleep)
+  assert.match(after.sheet, new RegExp('[?&]r=' + revised))
+  await until(() => !ui.studio(), 'replacement did not finish')
+  ui.click(ui.button('Delete', ui.document))
+  assert.match(ui.document.body.textContent, /Delete this pet\?/)
+  assert.ok(ui.button('Keep', ui.document))
+  ui.click(ui.button('Delete', ui.document))
+  await until(() => !tile(), 'Delete did not update the library')
+  assert.notEqual(f.saved().bots.a.avatar?.pet?.id, 'test-pal')
+  await assert.rejects(stat(join(f.rt.home, 'pets', 'test-pal')), { code: 'ENOENT' })
+  const made = JSON.parse(await readFile(join(f.rt.home, 'pet-studio', 'made.json'), 'utf8'))
+  assert.equal(Object.hasOwn(made, 'test-pal'), false)
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.openai, [])
+  assert.equal(f.network.mock.callCount(), 0)
+})
+
+test('Flow D draws and redraws only through the selected Google key', async t => {
+  const f = await host(t, { googleKey: true })
+  const ui = mount(t, f)
+  ui.choose()
+  ui.open()
+  const option = await until(() => [...drawer(ui).options].find(item => item.textContent.startsWith('Google key · ')), 'Google key was not listed')
+  ui.input(drawer(ui), option.value)
+  ui.describe('A small test pet')
+  ui.click(ui.button('1'))
+  await readyToDraw(ui)
+  ui.click(ui.button('Draw'))
+  const [concept] = await drawn(ui, 1)
+  ui.click(concept)
+  ui.input([...ui.studio().querySelectorAll('label')].find(label => label.textContent === 'Change it').querySelector('textarea'), 'A brighter coat')
+  ui.click(ui.button('Redraw'))
+  await drawn(ui, 2)
+  assert.equal(f.google.length, 2)
+  assert.deepEqual(f.google[0].generationConfig.responseModalities, ['IMAGE'])
+  assert.equal(f.google[0].contents[0].parts.length, 1)
+  const [prompt, image] = f.google[1].contents[0].parts
+  assert.match(prompt.text, /A brighter coat/)
+  assert.equal(image.inlineData.mimeType, 'image/png')
+  assert.deepEqual(Buffer.from(image.inlineData.data, 'base64'), f.png.second)
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.agy, [])
+  assert.deepEqual(f.openai, [])
   assert.equal(f.network.mock.callCount(), 0)
 })
