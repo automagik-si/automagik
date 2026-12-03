@@ -5,6 +5,7 @@ import { startFakeCore } from "./fake-core.mjs";
 // blocks end to end and the silent exits; then launch.js afterBind over the Herdr stand-ins.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile, spawnSync } from "node:child_process";
 import {
   chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync,
@@ -16,7 +17,7 @@ import { promisify } from "node:util";
 
 import { state } from "./use-stubs.mjs";
 import { parseBots } from "../mods/am-sidebar/model.js";
-import { briefingLaunch } from "../mods/am-sidebar/models.js";
+import { briefingLaunch, promptArgs, withBriefing, withoutBriefing } from "../mods/am-sidebar/models.js";
 import { NEEDS_OWNER_LABEL } from "../mods/am-sidebar/tidy.js";
 import {
   briefingText, directMembers, mergeHook, hookCommand, legacyHookCommand, directHookCommand, briefingPath, stableBriefingPath, withExclude, EXCLUDE_LINE, BRIEFING_LIMIT,
@@ -1068,15 +1069,11 @@ test("afterBind: outside git the hook is written and no exclude is tried", async
   assert.deepEqual(state.notes, []);
 });
 
-test("parseBots reads the fixture team as written (guards the fixtures above)", () => {
-  const { warnings } = parseBots(JSON.stringify(team()));
-  assert.deepEqual(warnings, []);
-});
-
 // ---- the briefing at launch, and the hook that prints it once at most ----
 
 test("launch text: who, role, instructions, how it works, lead and team by id; no status, address or report", () => {
   const f = team();
+  assert.deepEqual(parseBots(JSON.stringify(f)).warnings, [], "the briefing fixture parses without warnings");
   byId(f, ID.cap).instructions = "Review every PR.";
   const text = launchBriefingText({ self: byId(f, ID.cap), file: f });
   assert.match(text, /^<herdr-bot>\n/);
@@ -1711,4 +1708,34 @@ test("#540 the hook keeps both owner question commands with twelve members and l
   const text = briefingText({ self, file, members, ownPane: true });
   assert.ok(text.length <= BRIEFING_LIMIT);
   assert.ok(text.includes(OWNER_QUESTION_LINE));
+});
+
+// Golden hashes from origin/dev, with #805 restart advice in the briefing; re-recorded for #955,
+// whose briefing ends a worker with `am worker kill` (the text and its five carriers), and again
+// when the briefing took the command's name, am (the fixture's base is the dev commit under it),
+// for #1556, whose briefing tells a seat how to hand off, and again for am worker done.
+const golden = JSON.parse(readFileSync(new URL("./fixtures/bot-prompt-name.json", import.meta.url), "utf8"));
+const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const goldenBot = { id: "b-guideaaaaa", name: "Team Guide", kind: "main", role: "Guide", instructions: "Help the team.", agent: "dsh-tui" };
+const file = { version: 1, bots: [goldenBot], categories: [] };
+const text = launchBriefingText({ self: goldenBot, file });
+
+test("the briefing and every other agent's launch row match the restart-advice goldens", () => {
+  assert.equal(hash(text), golden.text);
+  for (const [agent, want] of Object.entries(golden.rows)) {
+    assert.equal(hash(briefingLaunch(agent, { path: "/app/automagik-herdr/briefings/bot.md", text })), want, agent);
+  }
+});
+
+test("DSH's first prompt starts with the display name then the whole original briefing", () => {
+  for (const kind of ["main", "member"]) for (const name of ["Team Guide", "Guia, equipe - α"]) {
+    const brief = launchBriefingText({ self: { ...goldenBot, name, kind }, file });
+    const launch = briefingLaunch("dsh-tui", { text: brief });
+    assert.deepEqual(launch, { args: ["--", `${name} - ${brief}`], env: {} });
+    const argv = ["dsh-tui", "--resume", "session", ...launch.args];
+    assert.deepEqual(withBriefing("dsh-tui", argv, launch), argv, "a restart replaces the old named prompt once");
+    assert.deepEqual(withoutBriefing("dsh-tui", argv.slice(1)), ["--resume", "session"]);
+  }
+  assert.deepEqual(promptArgs("dsh-tui", "fix the task"), ["--", "fix the task"], "worker task unchanged");
+  assert.deepEqual(withoutBriefing("dsh-tui", ["--", "Team Guide - my request"]), ["--", "Team Guide - my request"]);
 });

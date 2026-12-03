@@ -1506,32 +1506,27 @@ test("an existing entry shows ls's on-success, and switching the close switch of
   } finally { s.done(); }
 });
 
-test("a binary swapped for upstream before Save: close_workspace is withheld (fail closed)", async () => {
-  const { s, view, cx, draw } = await stubPanel([], { version: OUR });
-  try {
-    const t = (await import(stubs.herdr)).theme();
-    await fillNew(view, cx, draw, "claude");
-    assert.equal(bg(draw().get("f-close")), t.accent, "ours at start: the switch is on");
-    s.useVersion("0.12.1"); // repaired to upstream while the panel is open, before the 30 s refresh
-    await saveIt(view, cx);
-    const [saved] = s.saves();
-    assert.ok(!("close_workspace" in saved.entry), "the probe right before put says upstream");
-    assert.ok(!("close_workspace" in s.yaml()[0]), "and nothing was written");
-  } finally { s.done(); }
-});
-
-test("upstream at start, ours at Save: the key goes, because the switch is on", async () => {
-  const { s, view, cx, draw } = await stubPanel([], { version: "0.12.1" });
-  try {
-    await fillNew(view, cx, draw, "claude");
-    assert.ok(!draw().has("f-close"), "upstream at start: no switch");
-    assert.ok(draw().has("f-close-upstream"), "one line says our build is needed");
-    s.useVersion(OUR); // repaired to our build while the panel is open
-    await saveIt(view, cx);
-    const [saved] = s.saves();
-    assert.equal(saved.entry.close_workspace, "on-success", "the fresh probe says ours, D2 is on");
-    assert.equal(s.yaml()[0].close_workspace, "on-success");
-  } finally { s.done(); }
+test("the current scheduler build decides whether Save writes close_workspace", async () => {
+  const upstream = "0.12.1";
+  const theme = (await import(stubs.herdr)).theme();
+  for (const [first, current] of [[OUR, upstream], [upstream, OUR]]) {
+    const { s, view, cx, draw } = await stubPanel([], { version: first });
+    try {
+      await fillNew(view, cx, draw, "claude");
+      if (first === OUR) {
+        assert.equal(bg(draw().get("f-close")), theme.accent, "ours at start: the switch is on");
+      } else {
+        assert.ok(!draw().has("f-close"), "upstream at start: no switch");
+        assert.ok(draw().has("f-close-upstream"), "one line says our build is needed");
+      }
+      s.useVersion(current);
+      await saveIt(view, cx);
+      for (const entry of [s.saves()[0].entry, s.yaml()[0]]) {
+        if (current === OUR) assert.equal(entry.close_workspace, "on-success", "fresh probe says ours");
+        else assert.ok(!("close_workspace" in entry), "fresh probe says upstream");
+      }
+    } finally { s.done(); }
+  }
 });
 
 test("the stub's put deletes a key outside putCmd's field list, like the real put (held #595 Low)", () => {

@@ -7,6 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { scratchRoot } from "./scratch-project.mjs";
 import { completeLines, readJsonLines } from "./log-lines.mjs";
 
 const FAKE_HC = new URL("./fake-hc.mjs", import.meta.url).pathname;
@@ -84,4 +85,42 @@ test("fake hc: execTimedOut matches the program's own words, never a data path t
   };
   assert.equal(exec("test", "-d", join(root, "hb-panes-lcAbC1")), false, "a data path holding -lc is no login shell");
   assert.equal(exec("sh", "-c", 'exec "$0" -lc "$1"', "sh", "true"), true, "the login shell's script still times out");
+});
+
+test("#1635 fake hc selects by socket and resolves its own prefix before a peer or machine", (t) => {
+  const CORE = "core-of-vm";
+  const LEAD_CORE = "a123456789abcdef0123456789abcdef";
+  const RETURN_TO = `${LEAD_CORE}/t1`;
+  const root = scratchRoot(t, "am-1635-fake-");
+  const fallback = join(root, "fallback.json"), selected = join(root, "selected.json");
+  const socket = join(root, "selected.sock"), log = join(root, "hc.log");
+  const fallbackPane = { address: "t1", name: "fallback", state: "live" };
+  writeFileSync(fallback, JSON.stringify({ terminals: [fallbackPane] }));
+  writeFileSync(selected, JSON.stringify({ core: { id: CORE, name: LEAD_CORE },
+    terminals: [{ ...fallbackPane, name: "selected" }],
+    machines: [{ name: LEAD_CORE, state: "unreachable" }],
+    peers: [{ id: LEAD_CORE, state: fallback }],
+  }));
+  const call = (argv, at, twoCore = "1") => {
+    const env = { ...process.env, HOME: root, HC_FAKE_STATE: twoCore ? fallback : selected, HC_FAKE_LOG: log,
+      HC_FAKE_TWO_CORE: twoCore, HC_FAKE_SOCKET_STATES: JSON.stringify({ [socket]: selected }), HC_SOCKET: at };
+    const result = spawnSync(process.execPath, [FAKE_HC, ...argv, "--json"], { cwd: root, env, encoding: "utf8" });
+    if (result.error) throw result.error;
+    return result;
+  };
+  for (const [at, name] of [[socket, "selected"], ["", "fallback"]]) {
+    const r = call(["get", "t1"], at);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).name, name);
+  }
+  assert.equal(call(["get", "t1"], join(root, "unmapped.sock")).status, 1);
+  const sent = call(["send", RETURN_TO, "stays on selected"], socket);
+  assert.equal(sent.status, 0, sent.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(selected)).sent, [{ to: "t1", text: "stays on selected" }]);
+  assert.equal(JSON.parse(readFileSync(fallback)).sent, undefined);
+  assert.equal(call(["send", RETURN_TO, "legacy prefix"], socket, "").status, 1);
+  assert.equal(call(["get", `${CORE}/t1`], socket, "").status, 4);
+  assert.equal(call(["kill", `${CORE}/t1`], socket, "").status, 4);
+  assert.equal(call(["exec", "--on", CORE, "--", "test", "-d", root], socket, "").status, 3);
+  assert.equal(JSON.parse(readFileSync(selected)).terminals[0].state, "live");
 });

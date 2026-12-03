@@ -214,28 +214,36 @@ for (const ledger of ["absent", "stale"]) {
   });
 }
 
-test("#1195 two live labels for one bot: restart refuses before any launch or kill, and show says duplicate", (t) => {
-  const { s, fallback, terminal } = twoHomes(t);
-  const state = JSON.parse(readFileSync(s.statePath, "utf8"));
-  const original = state.terminals.find((x) => x.address === terminal);
-  state.terminals.push({ ...original, address: "t50", name: "twin", created_ms: original.created_ms + 1 });
-  writeFileSync(s.statePath, JSON.stringify(state));
-  const before = fileOrNull(attachPath(fallback)), project = readFileSync(attachPath(s.app));
-  writeFileSync(s.logPath, "");
-  const r = restartFrom(s, terminal, ["restart", "Genie", "--json"]);
-  assert.equal(r.status, 1, r.stderr);
-  assert.equal(JSON.parse(r.stdout).refused, "duplicate");
-  assert.match(r.stderr, new RegExp(`duplicate live labels in .*${terminal}`));
-  assert.deepEqual(calls(s).filter((call) => ["run", "kill"].includes(call[0])), [], "nothing launched or killed");
-  assert.deepEqual(fileOrNull(attachPath(fallback)), before, "the default ledger untouched");
-  assert.deepEqual(readFileSync(attachPath(s.app)), project, "the project home's ledger untouched");
-  const show = s.cli(["show", "Genie", "--json"]);
-  assert.equal(show.status, 0, show.stderr);
-  assert.equal(JSON.parse(show.stdout).duplicate, true);
-  const ls = s.cli(["ls", "--json"]);
-  assert.equal(ls.status, 0, ls.stderr);
-  const listed = JSON.parse(ls.stdout).projects[0].bots.find((b) => b.id === ID.main);
-  assert.equal(listed.duplicate, true, "ls reports the duplicate too");
+test("#1195 two live labels refuse restart and read as duplicate with or without a stale default binding", (t) => {
+  for (const [twin, stale] of [["t50", false], ["t51", true]]) {
+    const { s, fallback, terminal } = twoHomes(t);
+    if (stale) {
+      const row = readRows(readFileSync(attachPath(s.app), "utf8")).rows.at(-1);
+      mkdirSync(join(fallback, "automagik-herdr"), { recursive: true });
+      writeFileSync(attachPath(fallback), `${JSON.stringify({ ...row, terminal: "t3", created_ms: 1 })}\n`);
+    }
+    const state = JSON.parse(readFileSync(s.statePath, "utf8"));
+    const original = state.terminals.find((x) => x.address === terminal);
+    state.terminals.push({ ...original, address: twin, name: "twin", created_ms: original.created_ms + 1 });
+    writeFileSync(s.statePath, JSON.stringify(state));
+    const before = fileOrNull(attachPath(fallback)), project = readFileSync(attachPath(s.app));
+    writeFileSync(s.logPath, "");
+    const r = restartFrom(s, terminal, ["restart", "Genie", "--json"]);
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(JSON.parse(r.stdout).refused, "duplicate");
+    assert.match(r.stderr, new RegExp(`duplicate live labels in .*${terminal}`));
+    if (stale) assert.ok(r.stderr.includes(twin), `both panes named: ${r.stderr}`);
+    assert.deepEqual(calls(s).filter((call) => ["run", "kill"].includes(call[0])), [], "nothing launched or killed");
+    assert.deepEqual(fileOrNull(attachPath(fallback)), before, "the default ledger untouched");
+    assert.deepEqual(readFileSync(attachPath(s.app)), project, "the project home's ledger untouched");
+    const show = s.cli(["show", "Genie", "--json"]);
+    assert.equal(show.status, 0, show.stderr);
+    assert.equal(JSON.parse(show.stdout).duplicate, true);
+    const ls = s.cli(["ls", "--json"]);
+    assert.equal(ls.status, 0, ls.stderr);
+    const listed = JSON.parse(ls.stdout).projects[0].bots.find((b) => b.id === ID.main);
+    assert.equal(listed.duplicate, true, "ls reports the duplicate too");
+  }
 });
 
 test("#1195 keeps the Accounts switch: an explicit-home restart of a recorded seat moves login A to B", (t) => {
@@ -668,34 +676,6 @@ test("#1195 adoption keeps the pane's Claude login when the adopted home selects
   assert.equal(envWord(runs(s)[0], "CLAUDE_CONFIG_DIR"), `CLAUDE_CONFIG_DIR=${loginB}`, "the pane's login, not the adopted home's");
   assert.ok(out.warnings.some((w) => /login/i.test(w)), `the kept login is reported: ${JSON.stringify(out.warnings)}`);
   assert.equal(liveFor(s, ID.main).length, 1);
-});
-
-// #1195: two live panes carry one label, and the selected home's row is stale. The record says
-// duplicate and restart refuses to guess, naming both panes; nothing is launched or ended.
-test("#1195 a stale record and two live labels: restart refuses naming both panes; show says duplicate", (t) => {
-  const { s, fallback, terminal } = twoHomes(t);
-  const row = readRows(readFileSync(attachPath(s.app), "utf8")).rows.at(-1);
-  mkdirSync(join(fallback, "automagik-herdr"), { recursive: true });
-  writeFileSync(attachPath(fallback), `${JSON.stringify({ ...row, terminal: "t3", created_ms: 1 })}\n`);
-  const state = JSON.parse(readFileSync(s.statePath, "utf8"));
-  const original = state.terminals.find((x) => x.address === terminal);
-  state.terminals.push({ ...original, address: "t51", name: "twin", created_ms: original.created_ms + 1 });
-  writeFileSync(s.statePath, JSON.stringify(state));
-  const before = fileOrNull(attachPath(fallback));
-  writeFileSync(s.logPath, "");
-  const r = restartFrom(s, terminal, ["restart", "Genie", "--json"]);
-  assert.equal(r.status, 1, r.stderr);
-  assert.equal(JSON.parse(r.stdout).refused, "duplicate");
-  assert.ok(r.stderr.includes(terminal) && r.stderr.includes("t51"), `both panes named: ${r.stderr}`);
-  assert.deepEqual(calls(s).filter((call) => ["run", "kill"].includes(call[0])), [], "nothing launched or ended");
-  assert.deepEqual(fileOrNull(attachPath(fallback)), before, "the stale default ledger is untouched");
-  const show = s.cli(["show", "Genie", "--json"]);
-  assert.equal(show.status, 0, show.stderr);
-  assert.equal(JSON.parse(show.stdout).duplicate, true);
-  const ls = s.cli(["ls", "--json"]);
-  assert.equal(ls.status, 0, ls.stderr);
-  const listed = JSON.parse(ls.stdout).projects[0].bots.find((b) => b.id === ID.main);
-  assert.equal(listed.duplicate, true, "ls reports the duplicate too");
 });
 
 // #1195 MEDIUM: one live pane the selected home binds (its label lost, as `hc label` can drop it)

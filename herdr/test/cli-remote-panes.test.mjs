@@ -1,5 +1,6 @@
 import { runClock } from "./hc-run-clock.mjs";
 // CI only: starts socket servers.
+import { inProcessCommand } from "./in-process-command.mjs";
 import { startFakeCore } from "./fake-core.mjs";
 // automagik-herdr's pane commands on a linked machine (automagik#206 part b): start, attach,
 // detach, restart and whois with --machine, against fake-hc's linked machine "vm" (a scratch
@@ -24,7 +25,7 @@ import { approveProject, recordFileOf } from "../mods/am-sidebar/approved.js";
 import { emptyPlan, PLAN_FILE, planText } from "../mods/am-sidebar/accountsPlanRecord.js";
 import { WRITE_SINCE } from "../mods/am-sidebar/accountsFleet.js";
 import { loginsPath } from "../mods/am-sidebar/logins.js";
-import { DEADLINE_CALL_MS, DEADLINE_MARGIN_MS, DEADLINE_PLACE_MS } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
+import { DEADLINE_CALL_MS, DEADLINE_MARGIN_MS, DEADLINE_PLACE_MS, main } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { readJsonLines } from "./log-lines.mjs";
 import { scratchProject, scratchRoot } from "./scratch-project.mjs";
 import { chosenHomeWords } from "../mods/am-sidebar/agentHome.js";
@@ -99,16 +100,24 @@ function scene(t, { terminals = [], tui = true, caller = false, accounts = false
   const cli = (args, more = {}) => {
     core.control({ ...env, ...more });
     const r = spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: { ...env, ...more }, encoding: "utf8" });
+    return cliResult(r.status, r.stdout, r.stderr);
+  };
+  const dispatch = async (args) => {
+    core.control(env);
+    const { code, stdout, stderr } = await inProcessCommand(() => main(args), { cwd: root, env });
+    return cliResult(code, stdout, stderr);
+  };
+  function cliResult(code, out, err) {
     // #955: vm in this scene has no automagik-herdr on its pane PATH, so a start of any agent but
     // dsh-tui adds the "no hc kill shim there" warning. json() leaves that one line out, so each
     // test still counts the warnings it is about; raw() is the answer as printed (the shim's own tests).
-    const raw = () => JSON.parse(r.stdout);
+    const raw = () => JSON.parse(out);
     const json = () => {
       const out = raw();
       return Array.isArray(out?.warnings) ? { ...out, warnings: out.warnings.filter((w) => !NO_KILL_SHIM.test(w)) } : out;
     };
-    return { code: r.status, out: r.stdout, err: r.stderr, json, raw };
-  };
+    return { code, out, err, json, raw };
+  }
   const on = ["--machine", "vm", "--project", project];
   const calls = () => readJsonLines(logPath);
   const hcState = () => JSON.parse(readFileSync(statePath, "utf8"));
@@ -129,7 +138,7 @@ function scene(t, { terminals = [], tui = true, caller = false, accounts = false
   const windowNow = () => JSON.parse(readFileSync(appState, "utf8"));
   const approve = () => approveProject({ project,
     env: { HOME: vm, XDG_DATA_HOME: "" }, approvedBy: "tester" });
-  return { root, project, app, home, env, cli, on, calls, hcState, setState, rows,
+  return { root, project, app, home, env, cli, dispatch, on, calls, hcState, setState, rows,
     windowShows, fakeWindow, appCalls, windowNow, approve, core };
 }
 
@@ -1580,27 +1589,11 @@ test("start --machine of a dsh-tui bot uses the guard on that machine and says s
   assert.deepEqual(out.warnings, []);
 });
 
-test("start --machine of a dsh-tui bot without a guard: no PATH guard, no briefing paragraph, one #624 warning", (t) => {
-  const s = dshTuiScene(t, { guard: false });
-  const r = s.cli(["start", "Hedge", ...s.on, "--json"]);
-  assert.equal(r.code, 0, r.err);
-  const out = r.json();
-  const run = s.calls().find((c) => c[0] === "run");
-  const pathWord = run[run.indexOf("--") + 2];
-  assert.equal(pathWord.startsWith(`PATH=${GUARD_DIR}:`), false, "not this computer's guard folder");
-  assert.equal(pathWord.split(":").some((dir) => dir.endsWith("/guard")), false, pathWord);
-  assert.doesNotMatch(out.argv.join("\n"), /deny-by-default hc guard/);
-  const said = out.warnings.filter((w) => /#624/.test(w) && /guard/.test(w));
-  assert.equal(said.length, 1, out.warnings.join("\n"));
-  assert.match(said[0], /no automagik-herdr with guard\/hc and hcGuard\.mjs beside it was found/, "the guard was missing");
-  assert.doesNotMatch(said[0], /probe could not run/, "not a failed probe");
-});
-
 /** A dsh-tui start without the folder guard: no PATH guard, no paragraph, one #624 warning saying why. */
-function noGuardStart(t, options) {
+function noGuardStart(t, options, context) {
   const s = dshTuiScene(t, options);
   const r = s.cli(["start", "Hedge", ...s.on, "--json"]);
-  assert.equal(r.code, 0, r.err);
+  assert.equal(r.code, 0, `${context}: ${r.err}`);
   const out = r.json();
   const run = s.calls().find((c) => c[0] === "run");
   const pathWord = run[run.indexOf("--") + 2];
@@ -1611,14 +1604,16 @@ function noGuardStart(t, options) {
   return said[0];
 }
 
-test("start --machine of a dsh-tui bot: a guard folder with a space is left off PATH with the #624 warning", (t) => {
-  const said = noGuardStart(t, { pack: "vm pack" });
-  assert.match(said, /space or a colon/);
-});
-
-test("start --machine of a dsh-tui bot: a guard folder with a colon is left off PATH with the #624 warning", (t) => {
-  const said = noGuardStart(t, { pack: "vm:pack" });
-  assert.match(said, /space or a colon/);
+test("start --machine of a dsh-tui bot without a usable guard omits it and gives one #624 warning", (t) => {
+  for (const [name, options, reason] of [
+    ["missing", { guard: false }, /no automagik-herdr with guard\/hc and hcGuard\.mjs beside it was found/],
+    ["space", { pack: "vm pack" }, /space or a colon/],
+    ["colon", { pack: "vm:pack" }, /space or a colon/],
+  ]) {
+    const warning = noGuardStart(t, options, name);
+    assert.match(warning, reason, name);
+    assert.doesNotMatch(warning, /probe could not run/, name);
+  }
 });
 
 test("start --machine of a dsh-tui bot: a failed guard probe is named as failed, not as a missing guard", (t) => {
@@ -1758,67 +1753,31 @@ const codexRunWords = (s) => {
   return agentPart(run.slice(run.indexOf("--") + 1));
 };
 
-test("#1173 start --machine starts a Codex pin that only the target's cache lists", (t) => {
-  const s = scene(t);
-  seedCodexModels(s.home, ["codex-local-only"]);
-  seedCodexModels(join(s.root, "vm"), ["codex-target-only"]);
-  exe(join(s.root, "vm-bin", "codex"), "#!/bin/sh\nexit 0\n");
-  hedgeAsCodex(s, "codex-target-only");
-  const r = s.cli(["start", "Hedge", ...s.on, "--json"]);
-  assert.equal(r.code, 0, r.err);
-  const words = codexRunWords(s);
-  const at = words.indexOf("--model");
-  assert.ok(at > 0, words.join(" "));
-  assert.equal(words[at + 1], "codex-target-only");
-});
-
-test("#1173 restart --machine keeps a stored Codex pin that only the target's cache lists", (t) => {
-  const s = scene(t, { terminals: [{ address: "vm/t9", name: null, state: "live", created_ms: 1700000000009, parent: null,
-    labels: { bot: HEDGE }, foreground: { argv: ["codex"], name: "codex" }, status: { state: "idle", app: "codex" } }] });
-  seedCodexModels(s.home, ["codex-local-only"]);
-  seedCodexModels(join(s.root, "vm"), ["codex-target-only"]);
-  exe(join(s.root, "vm-bin", "codex"), "#!/bin/sh\nexit 0\n");
-  hedgeAsCodex(s, "codex-target-only");
-  assert.equal(s.cli(["attach", "Hedge", "vm/t9", ...s.on]).code, 0);
-  const r = s.cli(["restart", "Hedge", ...s.on, "--force", "--json"]);
-  assert.equal(r.code, 0, r.err);
-  const words = codexRunWords(s);
-  const at = words.indexOf("--model");
-  assert.ok(at > 0, words.join(" "));
-  assert.equal(words[at + 1], "codex-target-only");
-});
-
-test("#1173 restart --machine --model accepts a pin from the target's cache", (t) => {
-  const s = scene(t, { terminals: [{ address: "vm/t9", name: null, state: "live", created_ms: 1700000000009, parent: null,
-    labels: { bot: HEDGE }, foreground: { argv: ["codex"], name: "codex" }, status: { state: "idle", app: "codex" } }] });
-  seedCodexModels(s.home, ["codex-local-only"]);
-  seedCodexModels(join(s.root, "vm"), ["codex-target-only"]);
-  exe(join(s.root, "vm-bin", "codex"), "#!/bin/sh\nexit 0\n");
-  hedgeAsCodex(s);
-  assert.equal(s.cli(["attach", "Hedge", "vm/t9", ...s.on]).code, 0);
-  const r = s.cli(["restart", "Hedge", ...s.on, "--model", "codex-target-only", "--force", "--json"]);
-  assert.equal(r.code, 0, r.err);
-  const words = codexRunWords(s);
-  const at = words.indexOf("--model");
-  assert.ok(at > 0, words.join(" "));
-  assert.equal(words[at + 1], "codex-target-only");
-});
-
-test("#1173 restart --machine --agent codex --model: the swap's pin is the target's list's", (t) => {
-  const s = scene(t, { terminals: [{ address: "vm/t9", name: null, state: "live", created_ms: 1700000000009, parent: null,
-    labels: { bot: HEDGE }, foreground: { argv: ["codex"], name: "codex" }, status: { state: "idle", app: "codex" } }] });
-  seedCodexModels(s.home, ["codex-local-only"]);
-  seedCodexModels(join(s.root, "vm"), ["codex-target-only"]);
-  exe(join(s.root, "vm-bin", "codex"), "#!/bin/sh\nexit 0\n");
-  hedgeAsCodex(s);
-  const a = s.cli(["attach", "Hedge", "vm/t9", ...s.on]);
-  assert.equal(a.code, 0, `${a.err}\n${a.out}`);
-  const r = s.cli(["restart", "Hedge", ...s.on, "--agent", "codex", "--model", "codex-target-only", "--force", "--json"]);
-  assert.equal(r.code, 0, `${r.err}\n${r.out}`);
-  const words = codexRunWords(s);
-  const at = words.indexOf("--model");
-  assert.ok(at > 0, words.join(" "));
-  assert.equal(words[at + 1], "codex-target-only");
+test("#1173 linked Codex launches use pins from the target's cache", (t) => {
+  for (const [name, running, pin, flags] of [
+    ["start", false, "codex-target-only", []],
+    ["restart with a stored pin", true, "codex-target-only", []],
+    ["restart with a requested pin", true, undefined, ["--model", "codex-target-only"]],
+    ["restart with an explicit agent and pin", true, undefined, ["--agent", "codex", "--model", "codex-target-only"]],
+  ]) {
+    const terminals = running ? [{ address: "vm/t9", name: null, state: "live", created_ms: 1700000000009, parent: null,
+      labels: { bot: HEDGE }, foreground: { argv: ["codex"], name: "codex" }, status: { state: "idle", app: "codex" } }] : [];
+    const s = scene(t, { terminals });
+    seedCodexModels(s.home, ["codex-local-only"]);
+    seedCodexModels(join(s.root, "vm"), ["codex-target-only"]);
+    exe(join(s.root, "vm-bin", "codex"), "#!/bin/sh\nexit 0\n");
+    hedgeAsCodex(s, pin);
+    if (running) {
+      const attached = s.cli(["attach", "Hedge", "vm/t9", ...s.on]);
+      assert.equal(attached.code, 0, `${name}: ${attached.err}`);
+    }
+    const r = s.cli([running ? "restart" : "start", "Hedge", ...s.on, ...flags, ...(running ? ["--force"] : []), "--json"]);
+    assert.equal(r.code, 0, `${name}: ${r.err}`);
+    const words = codexRunWords(s);
+    const at = words.indexOf("--model");
+    assert.ok(at > 0, words.join(" "));
+    assert.equal(words[at + 1], "codex-target-only", name);
+  }
 });
 
 /** A Claude settings default in `home` (models.js reads `~/.claude/settings.json`). */
@@ -1839,17 +1798,19 @@ const claudeRunWords = (s) => {
   return agentPart(run.slice(run.indexOf("--") + 1));
 };
 
-test("#1173 start --machine starts a Claude pin that only the target's settings name", (t) => {
-  const s = scene(t);
-  seedClaudeModel(s.home, "claude-local-only");
-  seedClaudeModel(join(s.root, "vm"), "claude-target-only");
-  hedgeAsClaude(s, "claude-target-only");
-  const r = s.cli(["start", "Hedge", ...s.on, "--json"]);
-  assert.equal(r.code, 0, `exit ${r.code}: ${r.err}`);
-  const words = claudeRunWords(s);
-  const at = words.indexOf("--model");
-  assert.ok(at > 0, words.join(" "));
-  assert.equal(words[at + 1], "claude-target-only");
+test("#1173 linked Claude Start carries a stored pin with or without target settings", (t) => {
+  for (const targetSettings of [true, false]) {
+    const s = scene(t);
+    seedClaudeModel(s.home, "claude-local-only");
+    if (targetSettings) seedClaudeModel(join(s.root, "vm"), "claude-target-only");
+    hedgeAsClaude(s, "claude-target-only");
+    const r = s.cli(["start", "Hedge", ...s.on, "--json"]);
+    assert.equal(r.code, 0, `target settings: ${targetSettings}, exit ${r.code}: ${r.err}`);
+    const words = claudeRunWords(s);
+    const at = words.indexOf("--model");
+    assert.ok(at > 0, words.join(" "));
+    assert.equal(words[at + 1], "claude-target-only");
+  }
 });
 
 test("#1173 restart --machine keeps a stored Claude pin only the target's settings name", (t) => {
@@ -1864,18 +1825,6 @@ test("#1173 restart --machine keeps a stored Claude pin only the target's settin
   const a = s.cli(["attach", "Hedge", "vm/t9", ...s.on]);
   assert.equal(a.code, 0, `${a.err}\n${a.out}`);
   const r = s.cli(["restart", "Hedge", ...s.on, "--force", "--json"]);
-  assert.equal(r.code, 0, `exit ${r.code}: ${r.err}`);
-  const words = claudeRunWords(s);
-  const at = words.indexOf("--model");
-  assert.ok(at > 0, words.join(" "));
-  assert.equal(words[at + 1], "claude-target-only");
-});
-
-test("#1173 start --machine leaves a Claude pin alone when the target lists none", (t) => {
-  const s = scene(t);
-  seedClaudeModel(s.home, "claude-local-only");
-  hedgeAsClaude(s, "claude-target-only");
-  const r = s.cli(["start", "Hedge", ...s.on, "--json"]);
   assert.equal(r.code, 0, `exit ${r.code}: ${r.err}`);
   const words = claudeRunWords(s);
   const at = words.indexOf("--model");
@@ -2449,7 +2398,7 @@ test("#1634 scope uses target launch project, ignoring foreground cwd, clones an
 });
 
 for (const failure of ["no-cwd", "gone-cwd", "no-roster", "malformed-ls", "malformed-get", "null-get", "get-unavailable", "false-not-found", "duplicate", "no-core", "ambiguous-core", "reused-core", "reused-id"]) {
-  test(`#1634 ${failure}: unknown target and refusal leave ledger, roster and pane untouched`, (t) => {
+  test(`#1634 ${failure}: unknown target and refusal leave ledger, roster and pane untouched`, async (t) => {
     const s = scene(t, { terminals: [atlasPane({ labels: { bot: ATLAS } })] });
     seedCallerLedger(s, failure.startsWith("reused") ? [linkedRow(s)] : []);
     s.setState((state) => {
@@ -2469,12 +2418,13 @@ for (const failure of ["no-cwd", "gone-cwd", "no-roster", "malformed-ls", "malfo
       if (failure === "reused-id") pane.created_ms = 77;
     });
     const before = linkedBytes(s);
-    const show = s.cli(["show", "Atlas", ...s.on, "--json"]);
+    const show = await (failure === "malformed-get" ? s.cli : s.dispatch)(["show", "Atlas", ...s.on, "--json"]);
     assert.equal(show.code, 0, show.err);
     assert.equal(show.json().status, "unknown");
     if (failure === "duplicate") assert.equal(show.json().duplicate, true);
     for (const args of [["start"], ["restart", "--force", "--fresh"], ["restart", "--tree", "--force"]]) {
-      const r = s.cli([args[0], "Atlas", ...args.slice(1), ...s.on, "--json"]);
+      const run = args[0] === "start" || failure === "malformed-get" ? s.cli : s.dispatch;
+      const r = await run([args[0], "Atlas", ...args.slice(1), ...s.on, "--json"]);
       assert.equal(r.code, 1, `${failure}: ${r.out} ${r.err}`);
     }
     assert.deepEqual(linkedBytes(s), before);
@@ -2813,18 +2763,24 @@ test("#1635 parented human confirmation keeps stdout and creates a first ledger 
   assert.deepEqual(s.rows().map(({ event, terminal, core }) => [event, terminal, core]), [["attach", "t100", CORE]]);
 });
 
-function assertRouteRefused(s, args, why, env = {}) {
+function routeRefusalCheck(s, why) {
   const before = linkedFiles(s);
   const remoteBefore = s.remote();
   const from = s.calls().length;
-  const r = s.cli([...args, "--json"], env);
-  assert.equal(r.code, 1, r.err);
-  assert.equal(r.json().refused, "linked-return-route");
-  assert.match(r.err, why);
-  assert.match(r.err, /hc run --bg --on vm.*report instructions/);
-  assert.deepEqual(linkedFiles(s), before);
-  assert.deepEqual(s.remote(), remoteBefore);
-  noLaunchOrKill(s, from);
+  return (r) => {
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "linked-return-route");
+    assert.match(r.err, why);
+    assert.match(r.err, /hc run --bg --on vm.*report instructions/);
+    assert.deepEqual(linkedFiles(s), before);
+    assert.deepEqual(s.remote(), remoteBefore);
+    noLaunchOrKill(s, from);
+  };
+}
+
+function assertRouteRefused(s, args, why, env = {}) {
+  const check = routeRefusalCheck(s, why);
+  check(s.cli([...args, "--json"], env));
 }
 
 test("#1635 invalid, stale, finished and cross-socket callers do not prepare a launch", (t) => {
@@ -2889,9 +2845,10 @@ test("#1635 holder placement refuses before delegation or reservation and still 
   assert.ok(s.calls().some((c) => c[0] === "run" && !c.includes("--on")));
 });
 
-test("#1635 agent settings that cannot consume the launch route are refused and preserved", (t) => {
+test("#1635 agent settings that cannot consume the launch route are refused and preserved", async (t) => {
   const s = returnRoute(t);
   const start = ["start", "Hedge", ...s.on];
+  const realFlags = new Set(["--continue", "--from-pr", "--append-system-prompt-file", "--help", "mcp", "--"]);
   const programs = join(s.app, "programs.json");
   for (const [args, reason] of [
     [["--continue"], /fresh conversation/], [["-c"], /fresh conversation/],
@@ -2908,7 +2865,9 @@ test("#1635 agent settings that cannot consume the launch route are refused and 
     [["mcp", "list"], /must start interactively/], [["--", "a prompt"], /must start interactively/],
   ]) {
     writeFileSync(programs, JSON.stringify({ programs: { claude: { run: ["claude", ...args] } } }));
-    assertRouteRefused(s, start, reason);
+    const check = routeRefusalCheck(s, reason);
+    const run = realFlags.has(args[0]) ? s.cli : s.dispatch;
+    check(await run([...start, "--json"]));
   }
   const missing = join(s.root, "missing/claude");
   writeFileSync(programs, JSON.stringify({ programs: { claude: { run: [missing, "--continue"] } } }));
@@ -3069,37 +3028,6 @@ test("#1635 a malicious machine name never appears in a suggested command and th
   assert.match(r.stderr, /inbound peer.*later alias change.*cannot see the target's inbound peers/);
   assert.equal(JSON.parse(r.stdout).refused, "linked-return-route");
   assert.deepEqual(readdirSync(root), []);
-});
-
-test("#1635 fake hc selects by socket and resolves its own prefix before a peer or machine", (t) => {
-  const root = scratchRoot(t, "am-1635-fake-");
-  const fallback = join(root, "fallback.json"), selected = join(root, "selected.json");
-  const socket = join(root, "selected.sock"), log = join(root, "hc.log");
-  const fallbackPane = { address: "t1", name: "fallback", state: "live" };
-  writeFileSync(fallback, JSON.stringify({ terminals: [fallbackPane] }));
-  writeFileSync(selected, JSON.stringify({ core: { id: CORE, name: LEAD_CORE },
-    terminals: [{ ...fallbackPane, name: "selected" }],
-    machines: [{ name: LEAD_CORE, state: "unreachable" }],
-    peers: [{ id: LEAD_CORE, state: fallback }],
-  }));
-  const call = (argv, at, twoCore = "1") => cliFileOutput(root, [FAKE_HC, ...argv, "--json"],
-    { ...process.env, HOME: root, HC_FAKE_STATE: twoCore ? fallback : selected, HC_FAKE_LOG: log,
-      HC_FAKE_TWO_CORE: twoCore, HC_FAKE_SOCKET_STATES: JSON.stringify({ [socket]: selected }), HC_SOCKET: at });
-  for (const [at, name] of [[socket, "selected"], ["", "fallback"]]) {
-    const r = call(["get", "t1"], at);
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(JSON.parse(r.stdout).name, name);
-  }
-  assert.equal(call(["get", "t1"], join(root, "unmapped.sock")).status, 1);
-  const sent = call(["send", RETURN_TO, "stays on selected"], socket);
-  assert.equal(sent.status, 0, sent.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(selected)).sent, [{ to: "t1", text: "stays on selected" }]);
-  assert.equal(JSON.parse(readFileSync(fallback)).sent, undefined);
-  assert.equal(call(["send", RETURN_TO, "legacy prefix"], socket, "").status, 1);
-  assert.equal(call(["get", `${CORE}/t1`], socket, "").status, 4);
-  assert.equal(call(["kill", `${CORE}/t1`], socket, "").status, 4);
-  assert.equal(call(["exec", "--on", CORE, "--", "test", "-d", root], socket, "").status, 3);
-  assert.equal(JSON.parse(readFileSync(selected)).terminals[0].state, "live");
 });
 
 for (const nth of [0, 1, 3]) test(`#1635 existing pane reports its observed parent at candidate check ${nth}`, (t) => {

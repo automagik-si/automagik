@@ -1,4 +1,4 @@
-// Process-only. All homes are scratch, and every hc call hits a refusing fake.
+// All homes are scratch, and every hc call hits a refusing fake.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -10,12 +10,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { planArgs } from "../mods/am-quota/plan.js";
-import { planPreview, readPlanFile } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
+import { accountsMain, main as packMain, planPreview, readPlanFile } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { markTried, settle, startAttempt, suspend } from "../mods/am-sidebar/accountsPlan.js";
 import { FLEET_FILE, noExceptions, parseFleet } from "../mods/am-sidebar/accountsRows.js";
 import { emptyPlan, LOCAL_CLAIM_MS, LOCAL_FENCE_MS, LOCAL_START_MS, LOCK_FILE, PLAN_FILE, PREVIEWS_DIR, PREVIEW_TTL_MS,
   REQUESTS_DIR, STOP_FILE, planText } from "../mods/am-sidebar/accountsPlanRecord.js";
 import { AM, PACK, READER, auth, exe, json } from "./accounts-fixture.mjs";
+import { inProcessCommand } from "./in-process-command.mjs";
+import { main as amMain } from "../../am/bin/automagik-herdr.mjs";
 import { scratchRoot } from "./scratch-project.mjs";
 
 const A = "ana@example.test", B = "bo@example.test", C = "cy@example.test";
@@ -54,10 +56,13 @@ printf '{"loggedIn":true,"email":"%s","authMethod":"claude.ai","configDirectory"
     AUTOMAGIK_HERDR_TEST_ROOTS: root, AUTOMAGIK_HERDR_CORE_SOCKET: join(root, "no-core.sock"),
     HERDR_APP_BIN: "/bin/false", GIT_CEILING_DIRECTORIES: root, TMPDIR: root,
     PATH: `${bin}:${process.env.PATH}`, PLAN_HC_LOG: log };
-  const run = (args, entry = PACK, nodeArgs = []) => {
+  const preflight = () => {
     for (const key of ["HOME", "HERDR_APP_HOME", "AM_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_STATE_HOME",
       "XDG_RUNTIME_DIR", "AUTOMAGIK_HERDR_CORE_SOCKET", "PLAN_HC_LOG"]) below(env[key]);
     assert.equal(env.AUTOMAGIK_HERDR_TEST_ROOTS, root);
+  };
+  const run = (args, entry = PACK, nodeArgs = []) => {
+    preflight();
     const argv = entry === READER ? args : args[0] === "--json" ? ["--json", "accounts", ...args.slice(1)] : ["accounts", ...args];
     const reply = mkdtempSync(join(root, "reply-"));
     const stdout = join(reply, "out"), stderr = join(reply, "err");
@@ -73,6 +78,14 @@ printf '{"loggedIn":true,"email":"%s","authMethod":"claude.ai","configDirectory"
       closeSync(err);
       rmSync(reply, { recursive: true });
     }
+  };
+  const dispatch = async (args, entry = PACK) => {
+    preflight();
+    const command = entry === READER ? () => accountsMain(args)
+      : () => (entry === PACK ? packMain : amMain)(["accounts", ...args]);
+    const result = await inProcessCommand(command, { cwd: home, env });
+    assert.equal(existsSync(log), false, "accounts made no hc call");
+    return result;
   };
   const ok = (args, entry) => {
     const result = run(args, entry);
@@ -146,7 +159,7 @@ printf '{"loggedIn":true,"email":"%s","authMethod":"claude.ai","configDirectory"
   const outcome = (tool, state, { owner = OWNER, n = 1, why = null, read = null, placed } = {}) =>
     planArgs("record-local", { tool, n, owner, id: request({ kind: "outcome", state, why, read, ...(placed ? { placed } : {}) }) });
   const privateFile = (id) => join(app, PREVIEWS_DIR, `${id}.json`);
-  return { root, home, app, codex, file, loginFile, loginText, snapshot, run, ok, refuses, usage, request, save, read, view,
+  return { root, home, app, codex, file, loginFile, loginText, snapshot, run, dispatch, ok, refuses, usage, request, save, read, view,
     preview, fixture, start, outcome, privateFile, bin, env };
 }
 
@@ -535,7 +548,7 @@ test("a changed local observation suspends before any write; suspend-local requi
   assert.equal(readFileSync(s.loginFile, "utf8"), s.loginText);
 });
 
-test("the panel argv for every operation works through all three entry points with exactly its companions", (t) => {
+test("the panel argv for every operation works through all three entry points with exactly its companions", async (t) => {
   const s = scene(t);
   const id = "9".repeat(32);
   const operations = [
@@ -546,15 +559,33 @@ test("the panel argv for every operation works through all three entry points wi
     [planArgs("suspend-local", { tool: "claude", rev: 1 }), "not-done"],
   ];
   s.fixture();
+  const usage = { code: 2, stdout: "", stderr: "am: accounts plan: usage\n" };
   for (const entry of [PACK, AM, READER]) {
     for (const [args, refusal] of operations) {
-      if (refusal) s.refuses(args, refusal, entry);
-      else assert.equal(s.ok(args, entry).kind, "accounts.plan");
-      s.usage([...args, "--unexpected"], entry);
-      s.usage(args.slice(0, -1), entry);
+      const result = await s.dispatch(args, entry);
+      if (refusal) assert.deepEqual(result, {
+        code: 1, stdout: `${JSON.stringify({ error: refusal })}\n`, stderr: `am: accounts plan: ${refusal}\n`,
+      }, args.join(" "));
+      else {
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(result.stderr, "");
+        assert.equal(JSON.parse(result.stdout).kind, "accounts.plan");
+      }
+      for (const invalid of [[...args, "--unexpected"], args.slice(0, -1)]) {
+        assert.deepEqual(await s.dispatch(invalid, entry), usage, invalid.join(" "));
+      }
+      if (entry === PACK) {
+        if (refusal) s.refuses(args, refusal, entry);
+        else assert.equal(s.ok(args, entry).kind, "accounts.plan");
+      }
     }
-    s.usage(["plan", "--finalize-local", "codex", "--expect-rev", "1", "--intended", INTENDED], entry);
+    const removed = ["plan", "--finalize-local", "codex", "--expect-rev", "1", "--intended", INTENDED];
+    assert.deepEqual(await s.dispatch(removed, entry), usage);
+    s.usage(removed, entry);
+    if (entry !== PACK) s.refuses(operations[0][0], operations[0][1], entry);
   }
+  s.usage([...operations[0][0], "--unexpected"]);
+  s.usage(operations[0][0].slice(0, -1));
   s.usage(["plan", "--show", "--show"]);
   s.usage(["plan", "--show", "--expect-rev", "0"]);
   s.usage(["plan", "--show", "--commit", id, "--expect-rev", "0"]);

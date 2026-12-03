@@ -55,10 +55,10 @@ function watchdogLines(name) {
   return body.slice(start + 1, end).map((line) => line.trim()).filter(Boolean);
 }
 
-for (const name of ["shown_layout", "bounded"]) {
-  test(`${name}'s watchdog sets its TERM trap only after its sleep's pid is kept, and forks nothing after`, () => {
+test("the watchdogs save the sleep PID before trapping TERM and never fork after", () => {
+  for (const [name, bound] of [["shown_layout", "STATUS_SECONDS"], ["bounded", "bsec"]]) {
     const lines = watchdogLines(name);
-    const fork = lines.findIndex((line) => /^sleep "\$\w+" &$/.test(line));
+    const fork = lines.indexOf(`sleep "$${bound}" &`);
     const kept = lines.indexOf("nap=$!");
     const trap = lines.findIndex((line) => /^trap .* TERM$/.test(line));
     assert.ok(fork >= 0, `${name}: the watchdog starts its sleep in the background`);
@@ -70,9 +70,9 @@ for (const name of ["shown_layout", "bounded"]) {
       assert.doesNotMatch(line, /&\s*$/, `${name}: nothing goes to the background after the trap: ${line}`);
       assert.match(line, /^(trap |wait |kill )/, `${name}: only trap, wait and kill after the trap: ${line}`);
     }
-    assert.match(lines[trap], /^trap 'kill "\$nap" 2>\/dev\/null; wait "\$nap"; exit 0' TERM$/);
-  });
-}
+    assert.equal(lines[trap], `trap 'kill "$nap" 2>/dev/null; wait "$nap"; exit 0' TERM`, name);
+  }
+});
 
 test("shown_layout returns as soon as herdr-app answers: no call waits out the status bound", (t) => {
   const r = runLoop(t, ["shown_layout"], [

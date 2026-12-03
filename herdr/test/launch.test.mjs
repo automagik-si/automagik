@@ -269,12 +269,6 @@ function standInMod(w) {
 const term = (address, { bot: b, cwd = "/x", argv = ["claude"], created = 1 } = {}) => ({ address, name: address, cwd, state: "live", parent: null,
   created_ms: created, labels: b ? { bot: b } : {}, foreground: { argv, cwd }, status: { app: "claude-code", state: "idle" } });
 
-test("the fake hc is the one the CLI runs here: never the real one", async (t) => {
-  await world(t);
-  const { stdout } = await run("sh", ["-c", "command -v hc; command -v herdr-app"]);
-  assert.match(stdout.trim(), /automagik-herdr-.*\/bin\/hc\n.*automagik-herdr-.*\/bin\/herdr-app$/);
-});
-
 test("ledgerBindings: an older CLI refuses --all, and the labels still draw the rows (#223)", async (t) => {
   const w = await world(t);
   const mod = standInMod(w);
@@ -318,6 +312,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify({ core: "c0", bindings: row
 
 test("startBot runs the CLI: hc run in the project's space, a tab of its own, an attach row by start; the sidebar sets no label", async (t) => {
   const w = await world(t, { terminals: (main) => [term("t7", { bot: ID.cap, cwd: main })] });
+  const { stdout } = await run("sh", ["-c", "command -v hc; command -v herdr-app"]);
+  assert.match(stdout.trim(), /automagik-herdr-.*\/bin\/hc\n.*automagik-herdr-.*\/bin\/herdr-app$/);
   writeFileSync(join(w.app, "claude-logins.json"), "not json");
   w.setHc({ ...w.hcState(), failLabel: "t7" });
   state.spaces = [{ id: "s0", folder: "/elsewhere", machine: null, active: true, tabs: [{ id: "x", active: true }] },

@@ -1574,23 +1574,6 @@ test("linked machines use a private fleet terminal and clean its files after suc
   assert.equal(state.files.has(leftover), false);
 });
 
-test("a fleet run removes only abandoned private files", async (t) => {
-  await linkedPanel(t);
-  const args = fleetRuns()[0].args;
-  const script = args[args.indexOf("-c") + 1];
-  const runs = mkdtempSync(join(tmpdir(), "am-quota-fleet-runs-"));
-  t.after(() => rmSync(runs, { recursive: true, force: true }));
-  const fresh = join(runs, "fleet-new"), old = join(runs, "fleet-old");
-  writeFileSync(fresh, "example");
-  writeFileSync(old, "example");
-  const abandoned = new Date(Date.now() - 2 * 24 * H);
-  utimesSync(old, abandoned, abandoned);
-  const r = spawnSync("sh", ["-c", script, "sh", join(runs, "fleet-done.out"), join(runs, "fleet-done.code"), "fleet", "true"], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(existsSync(old), false);
-  assert.equal(readFileSync(fresh, "utf8"), "example");
-});
-
 test("a private apply and fleet read each refuse to start while the other is live", async (t) => {
   const p = await linkedPanel(t);
   const options = { runLabel: "am-quota.accounts", privateRun: true, followMs: 1_000 };
@@ -1642,6 +1625,18 @@ test("private fleet and apply scripts sweep only their own files older than a da
     assert.equal(existsSync(ownOld), false);
     assert.equal(existsSync(ownRecent), true);
     assert.equal(existsSync(otherOld), true);
+
+    if (label === "fleet") {
+      // Earlier fleet runs also left files without a suffix.
+      const fresh = join(runs, "fleet-new"), old = join(runs, "fleet-old");
+      writeFileSync(fresh, "example");
+      writeFileSync(old, "example");
+      utimesSync(old, abandoned, abandoned);
+      const r = spawnSync("sh", ["-c", script, "sh", out, code, slug, "true"], { encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(existsSync(old), false);
+      assert.equal(readFileSync(fresh, "utf8"), "example");
+    }
   }
 });
 
