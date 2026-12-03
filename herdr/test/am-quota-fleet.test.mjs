@@ -172,6 +172,11 @@ test("restartWords uses the code only and never displays stderr or error text", 
     "Bot A restarted in a new pane, but its old pane couldn't be confirmed ended: check it in Herdr before ending it.");
 });
 
+test("Fable: restartWords explains a target ledger mismatch in plain words", () => {
+  const r = { name: "Bot A", code: 1, out: { refused: "target-ledger-mismatch", error: "Try --force" } };
+  assert.equal(restartWords(r), "Bot A's attachment couldn't be confirmed. Check its pane on the linked machine before restarting.");
+});
+
 test("fleetRows uses fixed plan words and names the record route for a managed Restart", () => {
   const ana = "ana@example.test", bo = "bo@example.test";
   const appHome = "/example-home/app";

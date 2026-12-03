@@ -27,9 +27,9 @@ const sha512 = (bytes) => `sha512-${createHash('sha512').update(bytes).digest('b
 const fileFor = (name) => `${name.slice(1).replaceAll('/', '-')}-${VERSION}.tgz`
 
 /** Deterministic fixtures built from pieces; nothing here is a real release artifact. */
-function buildRelease() {
+function buildRelease(names = PACKAGES) {
   const files = new Map()
-  for (const [index, name] of PACKAGES.entries()) {
+  for (const [index, name] of names.entries()) {
     files.set(fileFor(name), Buffer.concat([
       Buffer.from(`fixture tarball ${index} for ${name}\n`),
       Buffer.from([0x1f, 0x8b, 0x08, 0x00, index, 0x00, 0x00]),
@@ -37,7 +37,7 @@ function buildRelease() {
     ]))
   }
   const packages = {}
-  for (const name of PACKAGES) {
+  for (const name of names) {
     const file = fileFor(name)
     const bytes = files.get(file)
     packages[name] = { version: VERSION, file, size: bytes.byteLength, integrity: sha512(bytes) }
@@ -146,6 +146,16 @@ function tempOut(t) {
   t.after(() => rmSync(out, { recursive: true, force: true }))
   return out
 }
+
+test('an explicit package list overrides optional release discovery', async t => {
+  const provider = '@automagik/vault-onepassword-dsh'
+  const release = buildRelease([...PACKAGES, provider])
+  const { calls, fetch } = makeFetch({ public: { bytes: release.assets }, api: API_FORBIDDEN })
+  const result = await run(tempOut(t), { packages: [PACKAGES[0]], fetch })
+  assert.deepEqual(Object.keys(result.plugins), [PACKAGES[0]])
+  assert.deepEqual(calls.map(({ url }) => url), ['plugins.json', 'PLUGINS.SHA256SUMS', fileFor(PACKAGES[0])]
+    .map(file => `${PUBLIC_BASE}/${file}`))
+})
 
 /** The API route served every asset after the public URL's bounded retry, one line each. */
 function assertServedByApi(logs, calls) {

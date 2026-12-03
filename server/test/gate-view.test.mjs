@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { recordLaunch } from '../entrypoint.mjs'
 import { DshCredentials } from '../gate-upstream.mjs'
-import { prepareGateView, writeProfileState } from '../gate-view.mjs'
+import { prepareGateView, readProfileState, writeProfileState } from '../gate-view.mjs'
 import { healthReport } from '../healthcheck.mjs'
 import { GATE_VIEW, gateViewDir, profileDirOf } from '../lib.mjs'
 import { ADAPTER, markSeed, PLUGINS, profileState } from '../profile-state.mjs'
@@ -282,6 +282,42 @@ test('the view writer publishes only the profile health fields in a private file
   })
   assert.equal(statSync(profileFile).mode & 0o777, 0o600)
   assert.deepEqual(readdirSync(viewDir), ['profile-state.json'])
+})
+
+test('the gate view round-trips the provider only for an image that lists it', t => {
+  const { viewDir } = fixture(t), provider = '@automagik/vault-onepassword-dsh'
+  const inventory = { ...plugins, [provider]: version }
+  const providerBuild = { ...build, plugins: inventory }
+  const state = { plugins: inventory, followsImage: true, ownerManaged: false, reason: 'matching-image' }
+  const unavailable = readProfileState(viewDir, providerBuild)
+  assert.equal(unavailable.reason, 'no-profile-state')
+  assert.deepEqual(Object.keys(unavailable.plugins), Object.keys(inventory).sort())
+  assert.equal(unavailable.plugins[provider], null)
+  writeProfileState(viewDir, state)
+  assert.deepEqual(readProfileState(viewDir, providerBuild).plugins, inventory)
+  assert.equal(readProfileState(viewDir, providerBuild).followsImage, true)
+  const baseline = readProfileState(viewDir, build)
+  assert.equal(baseline.reason, 'no-profile-state')
+  assert.deepEqual(Object.keys(baseline.plugins), PLUGINS)
+
+  writeProfileState(viewDir, { ...state, plugins: { ...inventory, [provider]: '3.92.0' } })
+  assert.equal(readProfileState(viewDir, providerBuild).followsImage, false)
+  assert.equal(readProfileState(viewDir, providerBuild).reason, 'no-profile-state')
+})
+
+test('gated health refuses a matching snapshot when the image metadata is invalid', async t => {
+  const { root, report, viewDir, state } = fixture(t)
+  writeProfileState(viewDir, state())
+  assert.equal((await report(gateEnv)).followsImage, true)
+
+  const provider = '@automagik/vault-onepassword-dsh'
+  writeFileSync(join(root, 'versions.json'), JSON.stringify({ ...build, plugins: { ...plugins, [provider]: '3.92.0' } }))
+  for (const env of [gateEnv, {}]) {
+    const result = await report(env)
+    assert.equal(result.followsImage, false)
+    assert.equal(result.reason, 'invalid-image-metadata')
+    assert.equal(result.healthy, false)
+  }
 })
 
 test('DSH health refreshes the view and gate health uses it without the live profile', async t => {

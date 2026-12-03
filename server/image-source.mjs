@@ -6,8 +6,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CHECKOUT_REPOSITORY, CHILD, sha256, validateInput } from './checkout-input.mjs'
-import { DEFAULT_PACKAGES } from './fetch-plugins.mjs'
+import { CHECKOUT_REPOSITORY, CHILD, regularPath, sha256, validateInput } from './checkout-input.mjs'
+import { packagesFor } from './fetch-plugins.mjs'
+import { validBuild } from './profile-state.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const INSTALLED_CHILD = '/opt/automagik/profile/node_modules/@automagik/bots-dsh/src/host/browser/script-child.js'
@@ -17,11 +18,20 @@ export function assertPublish(event, kind) {
   if (!['release', 'workflow_dispatch'].includes(event) || kind !== 'release') throw new Error('publication requires release/dispatch and release inputs')
 }
 
-export function proveImage({ image, kind, event, revision, version, manifest = '', child = '' }, run = docker) {
+export function proveImage({ image, kind, event, revision, version, manifest = '', child = '' }, run = docker,
+  checkoutManifestPath = join(ROOT, 'server/checkout-input/plugins.json')) {
   const source = validateInput({ kind, event, revision, version, manifest, repository: CHECKOUT_REPOSITORY })
   if (kind === 'release') assertPublish(event, kind)
   if (!/^[0-9a-f]{40}$/.test(revision) || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('invalid image identity')
   if (kind === 'checkout' && !/^[0-9a-f]{64}$/.test(child)) throw new Error('independent child digest required')
+  let checkoutPackages
+  if (kind === 'checkout') {
+    regularPath(checkoutManifestPath)
+    const bytes = readFileSync(checkoutManifestPath)
+    if (sha256(bytes) !== manifest) throw new Error('independent manifest digest mismatch')
+    const checkout = JSON.parse(bytes)
+    checkoutPackages = packagesFor(checkout).filter(name => Object.hasOwn(checkout.packages ?? {}, name)).sort()
+  }
   const inspected = JSON.parse(run(['image', 'inspect', image]))
   if (inspected.length !== 1 || !/^sha256:[0-9a-f]{64}$/.test(inspected[0]?.Id)) throw new Error('invalid candidate image ID')
   const { Id: imageId, Config: config } = inspected[0]
@@ -40,9 +50,12 @@ export function proveImage({ image, kind, event, revision, version, manifest = '
     const versions = JSON.parse(readFileSync(join(temp, 'versions.json'), 'utf8'))
     if (versions.automagik !== version || versions.revision !== revision ||
         JSON.stringify(versions.source) !== JSON.stringify(source) ||
-        DEFAULT_PACKAGES.some((name) => versions.plugins?.[name] !== version)) throw new Error('loaded image source metadata mismatch')
+        !validBuild(versions)) throw new Error('loaded image source metadata mismatch')
     let installedChild
     if (kind === 'checkout') {
+      if (JSON.stringify(Object.keys(versions.plugins).sort()) !== JSON.stringify(checkoutPackages)) {
+        throw new Error('loaded image plugin inventory differs from checkout manifest')
+      }
       run(['cp', `${container}:${INSTALLED_CHILD}`, join(temp, 'child.js')])
       installedChild = sha256(readFileSync(join(temp, 'child.js')))
       if (installedChild !== child) throw new Error('installed child differs from committed checkout')

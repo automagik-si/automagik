@@ -18,14 +18,19 @@
   const mustCreate = prompts.includes('create');
   const mustBeFresh = prompts.includes('login') || asked.has('max_age');
 
-  // Sign-up is by invitation. Its admission ticket arrives in the fragment (#ticket=…), which no
-  // server receives or logs; the page keeps it in memory only, sends it in a header, and takes
-  // it out of the address bar at once.
+  // Admission tickets arrive in the fragment. Keep them in memory and send them only in a header.
   const TICKET_HEADER = 'X-Automagik-Admission';
   let ticket = '';
+  let recoveryLink = false;
+  let recoveryTicket = '';
   if (document.body.dataset.page === 'sign-in' && window.location.hash) {
-    const given = new URLSearchParams(window.location.hash.slice(1)).get('ticket') || '';
-    ticket = /^[A-Za-z0-9_.-]{1,4096}$/.test(given) ? given : '';
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    recoveryLink = fragment.has('recover');
+    const given = fragment.get(recoveryLink ? 'recover' : 'ticket') || '';
+    if (/^[A-Za-z0-9_.-]{1,4096}$/.test(given)) {
+      if (!recoveryLink) ticket = given;
+      else if (!fragment.has('ticket') && fragment.getAll('recover').length === 1) recoveryTicket = given;
+    }
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }
 
@@ -47,6 +52,11 @@
     invite: 'New accounts need an invitation. Open the link from yours.',
     inviteBad: 'That invitation isn’t valid or has run out. Ask for a new one.',
     inviteUsed: 'That invitation was already used. Sign in instead.',
+    recover: 'Save a new passkey. This signs your account out on all devices.',
+    recoverBad: 'This recovery link isn’t valid or has expired.',
+    recoverUsed: 'This recovery link was already used.',
+    recoverNote: 'Ask Automagik support for a new recovery link if you still can’t sign in.',
+    recovered: 'New passkey saved. Use it to sign in again.',
     waInvite: 'This number has no account yet. New accounts need an invitation.',
     saved: 'Passkey saved. You’re in!',
     in: 'You’re in!',
@@ -397,9 +407,9 @@
     say(line || T.passkey, tone);
     show('passkey');
   }
-  function passkeyTrouble(error, creating) {
-    const controls = [$('use-passkey'), $('create-passkey'), $('use-whatsapp')];
-    if (error.kind) return trouble(error, 'passkey-wait', controls);
+  function passkeyTrouble(error, creating, recovering = false) {
+    const controls = recovering ? [$('recover-passkey')] : [$('use-passkey'), $('create-passkey'), $('use-whatsapp')];
+    if (error.kind) return trouble(error, recovering ? 'recovery-wait' : 'passkey-wait', controls);
     const name = error && error.name;
     if (name === 'NotAllowedError' || name === 'AbortError') { mood('hmm'); return say(T.cancelled); }
     mood('fail');
@@ -427,6 +437,8 @@
       mood('wait');
       say(T.prompt);
       try {
+        // A recovery link can be opened in a browser signed in to a different account.
+        if (recoveryLink) await call('/api/auth/sign-out', {});
         const options = await call('/api/auth/passkey/generate-authenticate-options');
         const credential = await navigator.credentials.get({ publicKey: requestOptions(options) });
         mood('work');
@@ -461,6 +473,38 @@
         await entered(result, true, omitted);
       } catch (error) {
         await refused(error, true);
+      }
+    });
+  }
+
+  function recoveryRefused(line) {
+    recoveryTicket = '';
+    stop('Recover your account', '', line, T.recoverNote);
+  }
+  function recoverPasskey() {
+    return act($('recover-passkey'), T.waiting, async () => {
+      mood('wait');
+      say(T.promptSave);
+      try {
+        const headers = { [TICKET_HEADER]: recoveryTicket };
+        const options = await call('/api/auth/passkey/recover/generate-register-options', undefined, headers);
+        const credential = await navigator.credentials.create({ publicKey: creationOptions(options) });
+        mood('work');
+        say(T.checking);
+        const result = await call('/api/auth/passkey/recover/verify-registration', {
+          response: credentialJSON(credential),
+        }, headers);
+        if (result?.status !== true) throw problem('service');
+        recoveryTicket = '';
+        $('create-passkey').hidden = true;
+        mood('jump');
+        passkeys(T.recovered);
+        $('title').focus({ preventScroll: true });
+      } catch (error) {
+        if (error.code === 'RECOVERY_USED') return recoveryRefused(T.recoverUsed);
+        if (error.code === 'RECOVERY_INVALID' || error.code === 'RECOVERY_REQUIRED') return recoveryRefused(T.recoverBad);
+        if (error.kind === 'refused') { mood('fail'); return say(T.failedSave, 'oops'); }
+        passkeyTrouble(error, true, true);
       }
     });
   }
@@ -789,6 +833,14 @@
   }
 
   async function signIn() {
+    if (recoveryLink) {
+      if (!recoveryTicket || hasRequest) return recoveryRefused(T.recoverBad);
+      if (!webauthn) return stop('Recover your account', '', T.unsupported, T.unsupportedNote);
+      title('Recover your account', '');
+      mood('wave');
+      say(T.recover);
+      return show('recovery');
+    }
     title('Sign in', '');
     mood('work');
     say(T.moment);
@@ -903,6 +955,7 @@
   const on = (id, event, handler) => { const node = $(id); if (node) node.addEventListener(event, handler); };
   on('use-passkey', 'click', usePasskey);
   on('create-passkey', 'click', createPasskey);
+  on('recover-passkey', 'click', recoverPasskey);
   on('use-whatsapp', 'click', () => startWhatsApp($('use-whatsapp')));
   on('start-whatsapp', 'click', () => startWhatsApp($('start-whatsapp')));
   on('offer-passkey', 'click', leaveWhatsApp);

@@ -1,0 +1,4 @@
+[install]
+peer = false
+# npm pack bundles the real package folders from this provider's node_modules.
+linker = "hoisted"

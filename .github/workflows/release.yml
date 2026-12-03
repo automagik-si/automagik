@@ -11,6 +11,7 @@ name: Release
 #   automagik-vault-dsh-<version>.tgz     Vault encrypted store (apps/vault-dsh)
 #   automagik-vault-bitwarden-dsh-<version>.tgz          Bitwarden provider
 #   automagik-vault-bitwarden-secrets-dsh-<version>.tgz  Bitwarden Secrets Manager provider
+#   automagik-vault-onepassword-dsh-<version>.tgz  1Password provider
 #   automagik-acp-dsh-<version>.tgz       agents over ACP as DSH models (apps/acp-dsh)
 #   plugins.json                          each tarball's name, version, file and integrity
 #   <add-on>-<its version>.tgz            the add-ons the lane carries, at the profile's pins
@@ -391,8 +392,26 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          for app in acp-dsh bots-dsh locale-pt-br-dsh multiuser-dsh vault-dsh vault-bitwarden-dsh vault-bitwarden-secrets-dsh welcome-dsh; do
+          bundled=$(bun -e '
+            import { readFileSync } from "node:fs";
+            import { pluginNames } from "./scripts/release-plugins.ts";
+            const apps = pluginNames().map(name => name.slice("@automagik/".length));
+            const bundled = apps.filter(app => {
+              const manifest = JSON.parse(readFileSync(`apps/${app}/package.json`, "utf8"));
+              return Object.hasOwn(manifest, "bundleDependencies");
+            });
+            console.log(bundled.join(" "));
+          ')
+          read -r -a bundled_apps <<< "${bundled}"
+          for app in "${bundled_apps[@]}"; do
+            (cd "apps/${app}" && bun install --frozen-lockfile --ignore-scripts &&
+              node scripts/sdk-pin.mjs --check)
+          done
+          for app in acp-dsh bots-dsh locale-pt-br-dsh multiuser-dsh vault-dsh vault-bitwarden-dsh vault-bitwarden-secrets-dsh vault-onepassword-dsh welcome-dsh; do
             (cd "apps/${app}" && npm pack --silent --ignore-scripts --pack-destination ../../release >/dev/null)
+          done
+          for app in "${bundled_apps[@]}"; do
+            (cd "apps/${app}" && node scripts/sdk-pin.mjs --check-tarball "../../release/automagik-${app}-${VERSION}.tgz")
           done
           bun scripts/release-plugins.ts release "${VERSION}" "${SHA}" > release/plugins.json
           cat release/plugins.json

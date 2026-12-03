@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { parse } from 'yaml'
-import { ADAPTER, compareRelease, LEGACY_PLUGINS, PLUGINS } from './profile-state.mjs'
+import { ADAPTER, compareRelease, LEGACY_PLUGINS, pluginsOf, validBuild } from './profile-state.mjs'
 
 const run = promisify(execFile)
 const pin = JSON.parse(readFileSync(new URL('./follow-companion.json', import.meta.url)))
@@ -98,15 +98,16 @@ async function welcomePlugins(install = false) {
 let scratch
 try {
   check(pin.plugins.join() === LEGACY_PLUGINS.join(), 'companion plugin set')
-  const { automagik: newVersion, plugins } = await imageVersions(candidate)
-  check(compareRelease(newVersion, pin.version) > 0 && installed(plugins, PLUGINS, newVersion),
+  const build = await imageVersions(candidate)
+  const { automagik: newVersion } = build, names = pluginsOf(build)
+  check(validBuild(build) && compareRelease(newVersion, pin.version) > 0,
     'candidate must be newer than the three-plugin companion')
   scratch = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), 'automagik-follow-'))
   await buildCompanion(scratch)
   await docker(['volume', 'create', volume])
   const initial = await start(companion, { online: true })
   check(initial.followsImage && installed(initial.plugins, LEGACY_PLUGINS, pin.version), 'old image did not seed its actual release')
-  const added = (await welcomePlugins(true)).filter(row => !PLUGINS.includes(row.name))
+  const added = (await welcomePlugins(true)).filter(row => !names.includes(row.name))
   check(added.length === 2 && added.every(row => row.installed && row.enabled), 'welcome did not install Omni')
   const oldDigests = (await nodeIn(`
     const fs = require('node:fs'), [profile, override] = process.argv.slice(1)
@@ -125,8 +126,8 @@ try {
   await stop()
 
   const upgraded = await start(candidate)
-  check(upgraded.followsImage && installed(upgraded.plugins, PLUGINS, newVersion), 'plugins did not follow the new image')
-  check(JSON.stringify((await welcomePlugins()).filter(row => !PLUGINS.includes(row.name))) === JSON.stringify(added), 'Omni changed during image upgrade')
+  check(upgraded.followsImage && installed(upgraded.plugins, names, newVersion), 'plugins did not follow the new image')
+  check(JSON.stringify((await welcomePlugins()).filter(row => !names.includes(row.name))) === JSON.stringify(added), 'Omni changed during image upgrade')
   await nodeIn(`
     const assert = require('node:assert/strict'), fs = require('node:fs')
     const { createHash } = require('node:crypto')
@@ -154,8 +155,8 @@ try {
   await stop()
 
   const restarted = await start(candidate)
-  check(restarted.followsImage && installed(restarted.plugins, PLUGINS, newVersion), 'updated profile did not survive restart')
-  check(JSON.stringify((await welcomePlugins()).filter(row => !PLUGINS.includes(row.name))) === JSON.stringify(added), 'Omni did not survive restart')
+  check(restarted.followsImage && installed(restarted.plugins, names, newVersion), 'updated profile did not survive restart')
+  check(JSON.stringify((await welcomePlugins()).filter(row => !names.includes(row.name))) === JSON.stringify(added), 'Omni did not survive restart')
   await stop()
 
   const older = await start(companion, { reason: 'newer-than-image' })
@@ -165,7 +166,7 @@ try {
       if (response.status !== 401 || (await response.arrayBuffer()).byteLength !== 0) throw new Error('rollback-caller-route')
     })
   `)
-  console.log(`FOLLOW SMOKE OK old=${pin.version} new=${newVersion} plugins=4 omni=${JSON.stringify(added)} upgrade_network=none backup=yes restart=yes newer-than-image=yes`)
+  console.log(`FOLLOW SMOKE OK old=${pin.version} new=${newVersion} plugins=${names.length} omni=${JSON.stringify(added)} upgrade_network=none backup=yes restart=yes newer-than-image=yes`)
 } catch (error) {
   console.error(`FOLLOW SMOKE FAILED: ${error.message}`)
   process.exitCode = 1

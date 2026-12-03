@@ -20,7 +20,9 @@ const MAX_PENDING_ENTRIES = 4096
 const MAX_PENDING_BYTES = 1024 * 1024
 const namePattern = /^[A-Z][A-Z0-9_]{0,63}$/
 const providerId = /^[a-z][a-z0-9-]{0,63}$/
-const connectionProviders = new Set(['bitwarden', 'bitwarden-secrets'])
+const floorProviders = new Set(['bitwarden', 'bitwarden-secrets'])
+const onepasswordService = 'onepassword-service'
+const connectionProviders = new Set([...floorProviders, onepasswordService])
 const keyPattern = /^[a-f0-9]{32}$/
 const guid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 const id = () => randomBytes(16).toString('hex')
@@ -28,6 +30,7 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const validId = value => typeof value === 'string' && keyPattern.test(value)
 const validProviderId = value => typeof value === 'string' && providerId.test(value)
+const beyondFloor = provider => validProviderId(provider) && !floorProviders.has(provider)
 const boundedString = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const validScope = scope => scope === 'all' || Array.isArray(scope) && scope.every(value => typeof value === 'string')
 const validRevision = value => Number.isSafeInteger(value) && value >= 0
@@ -55,6 +58,11 @@ export function bitwardenCopyRef(ref) {
 }
 
 export function copyRef(ref) {
+  if (ref?.provider === onepasswordService) {
+    return typeof ref.connection === 'string' && /^op1:[0-9a-f]{32}$/.test(ref.connection)
+      && typeof ref.item === 'string' && /^[a-z0-9]{26}\/[a-z0-9]{26}$/.test(ref.item)
+      && (ref.field === 'password' || ref.field === 'credential')
+  }
   return bitwardenCopyRef(ref) || ref?.provider === 'bitwarden-secrets'
     && typeof ref.connection === 'string' && ref.connection.startsWith('bws:')
     && typeof ref.item === 'string' && guid.test(ref.item) && ref.field === 'value'
@@ -100,7 +108,7 @@ function readJSON(file) {
 
 // An unsupported source is still worth preserving when it has no saved copies.
 const needsStore = doc => Object.keys(doc.items).length > 0 || Object.keys(doc.connections ?? {}).length > 0
-  || Object.values(doc.sources).some(source => unsupportedProvider(source?.provider))
+  || Object.values(doc.sources).some(source => beyondFloor(source?.provider))
 
 function validStore(doc) {
   if (!object(doc) || doc.version !== 1 || !validRevision(doc.rev) || !validId(doc.keyId)
@@ -710,6 +718,11 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       if (value === undefined) connections.delete(provider)
       else connections.set(provider, { provider, ...value })
     }
+    sources ??= base.doc?.sources ?? {}
+    for (const row of rows.values()) {
+      const source = Object.hasOwn(sources, row.source) && sources[row.source]
+      if (source?.provider === onepasswordService && !copyRef({ ...source, item: row.item, field: row.field })) throw damaged()
+    }
     const selected = await selectKey(base, extra, promote)
     base = selected.base
     const { keyInfo } = selected
@@ -725,7 +738,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
       version: 1, rev: (base.doc?.rev ?? 0) + 1, keyId, keyStore,
       ...(importAttempt === undefined ? base.doc?.importAttempt === undefined ? {} : { importAttempt: base.doc.importAttempt } : { importAttempt }),
       ...(fileToRetire === undefined ? {} : { retireFile: fileToRetire }),
-      sources: sources ?? base.doc?.sources ?? {}, items: {},
+      sources, items: {},
     }
     if (connections.size > 0) doc.connections = Object.fromEntries([...connections].map(([provider, entry]) => [provider,
       { ...entry, value: encrypt(json(entry.value), connectionAad(doc, entry), key) }]))
@@ -812,7 +825,7 @@ export function createSecretStore(home, { canWrite, service, valuesAvailable = (
     const remainingSources = new Set(Object.values(items).map(row => row?.source))
     for (const name of names) {
       const sourceId = base.doc.items[name]?.source
-      if (typeof sourceId === 'string' && !remainingSources.has(sourceId) && unsupportedProvider(copiedSources[sourceId]?.provider)) {
+      if (typeof sourceId === 'string' && !remainingSources.has(sourceId) && beyondFloor(copiedSources[sourceId]?.provider)) {
         delete copiedSources[sourceId]
       }
     }

@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url'
 import { scrubBuildPaths } from '../src/dsh.js'
 import { hasSandboxAdapter, writeShippedProfilePatch } from '../src/profile-patch.mjs'
 import { prepareSharpWasm, pruneNodeModules } from './prune-runtime.mjs'
+import { checkBundledPins } from './bundled-pins.mjs'
 import { acceptsHarness } from './follow-dsh.mjs'
 import { patchRuntime } from './runtime-patches.mjs'
 import { devClientBundles } from './client-bundles.mjs'
@@ -199,6 +200,7 @@ execFileSync(process.execPath, [join(runtimeDir, 'node_modules', '@deepseek-ai',
   env: { ...env, DSH_HOME: dshHome, PATH: [join(runtimeDir, 'node_modules', '.bin'), env.PATH].filter(Boolean).join(process.platform === 'win32' ? ';' : ':') },
   stdio: ['ignore', 'inherit', 'inherit'],
 })
+await checkBundledPins(installDir)
 writeShippedProfilePatch(join(APP, 'profile'), installDir, runtimeDir, { requireAdapters: true })
 if (!hasSandboxAdapter(installDir, runtimeDir)) throw new Error('The desktop build is missing the Bot sandbox adapter or its DSH peers')
 for (const [name, version] of Object.entries(ADDONS)) {
@@ -219,6 +221,7 @@ rmSync(profileDir, { recursive: true, force: true })
 cpSync(installDir, profileDir, { recursive: true, verbatimSymlinks: true })
 // The plugins keep their typings and every .md: a plugin may read its own (a Changelog card).
 const profilePruned = pruneNodeModules(join(profileDir, 'node_modules'), { keepDocsOf: name => ownDocs(name) || Object.hasOwn(profileDeps, name), docs: false })
+await checkBundledPins(profileDir)
 say(`left out of the profile: ${profilePruned.files} files, ${mib(profilePruned.bytes)}`)
 rmSync(dshHome, { recursive: true, force: true })
 

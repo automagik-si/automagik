@@ -112,6 +112,12 @@ test('the origin host is the one Custom Domain, read back by Wrangler itself', a
   expect(config.vars).toMatchObject({ BETTER_AUTH_URL: 'https://id.automagik.si', PASSKEY_RP_ID: 'automagik.si' });
   expect(config.d1_databases).toMatchObject([{ binding: 'DB', database_id: databaseId }]);
   expect(config.workers_dev).toBe(false);
+  expect(config.logpush).toBe(false);
+  expect(config.observability).toMatchObject({
+    enabled: true,
+    logs: { enabled: true, invocation_logs: false },
+    traces: { enabled: false },
+  });
   expect(config.account_id).toBeUndefined();
 });
 

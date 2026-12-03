@@ -32,6 +32,7 @@ const CONTRACT = [
   '/api/auth/oauth2/public-client-prelogin', '/api/auth/oauth2/continue', '/api/auth/oauth2/consent',
   '/api/auth/passkey/generate-authenticate-options', '/api/auth/passkey/verify-authentication',
   '/api/auth/passkey/generate-register-options', '/api/auth/passkey/verify-registration',
+  '/api/auth/passkey/recover/generate-register-options', '/api/auth/passkey/recover/verify-registration',
   '/api/auth/whatsapp/start', '/api/auth/whatsapp/status',
 ];
 const PAGES = ['sign-in', 'consent'] as const;
@@ -261,7 +262,8 @@ async function world(options: { whatsapp?: boolean } = {}) {
   };
   // An invitation link: the address with a fresh admission ticket in its fragment.
   const invite = async (address: string) => `${address}#ticket=${await tickets.mint()}`;
-  return { origin, send, invite };
+  const recover = async (sub: string) => `${origin}/sign-in#recover=${await tickets.mint({ use: 'recover', sub })}`;
+  return { origin, send, invite, recover };
 }
 const RECEIVING = '15555550100';
 const INBOUND_TOKEN = 'test-only-inbound-token-placeholder-not-deployed';
@@ -753,6 +755,53 @@ describe('pages: a real browser on the real Worker', () => {
     await context.close();
   }, 120000);
 
+  test('a staff recovery link saves a passkey on a new device and signs the account out', async ({ skip }) => {
+    if (!(await chromium())) return skip();
+    const { origin, invite, recover } = await world();
+    const first = await visitor(origin, '192.0.2.41');
+    const second = await visitor(origin, '192.0.2.42');
+    const other = await visitor(origin, '192.0.2.43');
+    const session = async (page: any) => (await page.request.get(`${origin}/api/auth/get-session`)).json();
+    try {
+      await first.page.goto(await invite(`${origin}/sign-in`));
+      await first.page.locator('#create-passkey').click();
+      await first.page.locator('#sign-out').waitFor();
+      const before = await session(first.page);
+      expect(before?.user.id).toBeTruthy();
+
+      await other.page.goto(await invite(`${origin}/sign-in`));
+      await other.page.locator('#create-passkey').click();
+      await other.page.locator('#sign-out').waitFor();
+      const unrelated = await session(other.page);
+      expect(unrelated?.user.id).not.toBe(before.user.id);
+      await second.context.addCookies(await other.context.cookies());
+
+      await second.page.goto(await recover(before.user.id));
+      await second.page.locator('#recover-passkey').waitFor();
+      expect(new URL(second.page.url()).hash).toBe('');
+      expect(await heading(second.page)).toBe('Recover your account');
+      await second.page.locator('#recover-passkey').click();
+      await second.page.locator('#use-passkey').waitFor();
+      expect(await said(second.page)).toBe('New passkey saved. Use it to sign in again.');
+      expect(await session(first.page)).toBeNull();
+      expect((await session(second.page)).user.id).toBe(unrelated.user.id);
+
+      const options = second.page.waitForResponse((response: any) =>
+        new URL(response.url()).pathname === '/api/auth/passkey/generate-authenticate-options');
+      await second.page.locator('#use-passkey').click();
+      expect((await (await options).json()).allowCredentials ?? []).toHaveLength(0);
+      await second.page.locator('#sign-out').waitFor();
+      expect((await session(second.page)).user.id).toBe(before.user.id);
+      first.check();
+      second.check();
+      other.check();
+    } finally {
+      await first.context.close();
+      await second.context.close();
+      await other.context.close();
+    }
+  }, 60000);
+
   // The WhatsApp way in, with the service's own test settings: the page shows the message,
   // the person sends it from their phone, and only then does the page sign in.
   const begin = async (page: any) => {
@@ -907,6 +956,10 @@ const openLine = 'Open WhatsApp and press send. I’ll wait right here.';
 const ranOut = 'That code ran out. Start again for a new one.';
 const passkeyLine = 'A passkey is your fingerprint, face or screen lock. No password.';
 const invited = 'ticket=stub.ticket.value';
+const recovery = 'recover=stub.recovery.value';
+const RECOVERY_OPTIONS = '/api/auth/passkey/recover/generate-register-options';
+const RECOVERY_VERIFY = '/api/auth/passkey/recover/verify-registration';
+const recoverClick = (page: any) => page.locator('#recover-passkey').click();
 
 const scenes: Scene[] = [
   { name: 'sign-in-01-loading', page: 'sign-in', query: cloud,
@@ -1219,6 +1272,54 @@ const scenes: Scene[] = [
     act: page => page.locator('#use-whatsapp').click(),
     title: 'Sign in to Automagik Cloud', say: 'That invitation was already used. Sign in instead.', view: 'passkey',
     more: async (page, calls) => { expect(made(calls, START)[0].ticket).toBe('stub.ticket.value'); } },
+
+  { name: 'recovery-ready', page: 'sign-in', hash: recovery,
+    title: 'Recover your account', say: 'Save a new passkey. This signs your account out on all devices.', view: 'recovery',
+    more: async (page, calls) => {
+      expect(calls).toEqual([]);
+      expect(new URL(page.url()).hash).toBe('');
+      expect(await page.locator('#card .button:visible').count()).toBe(1);
+    } },
+  { name: 'recovery-prompt', page: 'sign-in', hash: recovery, passkey: 'pending',
+    api: { [RECOVERY_OPTIONS]: { json: makeOptions } }, act: recoverClick,
+    title: 'Recover your account', say: 'Follow the prompt to save your passkey.', view: 'recovery',
+    more: async (page) => { expect(await page.locator('#recover-passkey').isDisabled()).toBe(true); } },
+  { name: 'recovery-cancelled', page: 'sign-in', hash: recovery, passkey: 'cancel',
+    api: { [RECOVERY_OPTIONS]: { json: makeOptions } }, act: recoverClick,
+    title: 'Recover your account', say: 'Cancelled. Try again whenever you’re ready.', view: 'recovery',
+    more: async (page, calls) => {
+      expect(await page.locator('#recover-passkey').isEnabled()).toBe(true);
+      expect(made(calls, RECOVERY_VERIFY)).toHaveLength(0);
+    } },
+  { name: 'recovery-saved', page: 'sign-in', hash: recovery, passkey: 'ok', act: recoverClick,
+    api: { [RECOVERY_OPTIONS]: { json: makeOptions }, [RECOVERY_VERIFY]: { json: { status: true } } },
+    title: 'Sign in to Automagik', say: 'New passkey saved. Use it to sign in again.', view: 'passkey',
+    more: async (page, calls) => {
+      expect(await page.locator('#card .button:visible').count()).toBe(1);
+      expect(calls.map(call => [call.path, call.method, call.ticket])).toEqual([
+        [RECOVERY_OPTIONS, 'GET', 'stub.recovery.value'], [RECOVERY_VERIFY, 'POST', 'stub.recovery.value'],
+      ]);
+      for (const call of calls) expect(call.search + call.body).not.toContain('stub.recovery.value');
+      expect(JSON.parse(calls[1].body)).toEqual({ response: expect.any(Object) });
+    } },
+  { name: 'recovery-invalid', page: 'sign-in', hash: 'recover=',
+    title: 'Recover your account', say: 'This recovery link isn’t valid or has expired.', view: 'stop',
+    more: async (_page, calls) => { expect(calls).toEqual([]); } },
+  { name: 'recovery-expired', page: 'sign-in', hash: recovery, act: recoverClick, refused: 1,
+    api: { [RECOVERY_OPTIONS]: { status: 403, json: { code: 'RECOVERY_INVALID' } } },
+    title: 'Recover your account', say: 'This recovery link isn’t valid or has expired.', view: 'stop' },
+  { name: 'recovery-used', page: 'sign-in', hash: recovery, passkey: 'ok', act: recoverClick, refused: 1,
+    api: { [RECOVERY_OPTIONS]: { json: makeOptions }, [RECOVERY_VERIFY]: { status: 403, json: { code: 'RECOVERY_USED' } } },
+    title: 'Recover your account', say: 'This recovery link was already used.', view: 'stop' },
+  { name: 'recovery-unsupported', page: 'sign-in', hash: recovery, passkey: 'none',
+    title: 'Recover your account', say: 'This browser can’t use passkeys.', view: 'stop' },
+  { name: 'recovery-rate-limited', page: 'sign-in', hash: recovery, act: recoverClick, refused: 1,
+    api: { [RECOVERY_OPTIONS]: { status: 429, json: {}, headers: { 'Retry-After': '30' } } },
+    title: 'Recover your account', say: 'Too many tries. Take a short break.', view: 'recovery',
+    more: async (page) => { expect(await page.locator('#recovery-wait').innerText()).toMatch(/^Try again in (30|29) s$/); } },
+  { name: 'recovery-network', page: 'sign-in', hash: recovery, act: recoverClick, refused: 1,
+    api: { [RECOVERY_OPTIONS]: { drop: true } },
+    title: 'Recover your account', say: 'Can’t reach Automagik. Check your connection.', view: 'recovery' },
 
   { name: 'consent-01-checking', page: 'consent', query: request('openid+profile+offline_access'),
     api: { '/api/auth/oauth2/public-client-prelogin': { hang: true }, '/api/auth/get-session': { json: account } },

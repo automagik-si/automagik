@@ -15,13 +15,13 @@ import { PLUGINS } from '../plugin-payload.mjs'
 import { GATE_VIEW, profileDirOf } from '../lib.mjs'
 import { installSignedProfile } from './fixtures/signed-profile.mjs'
 
-function fixture(t) {
+function fixture(t, names = PLUGINS) {
   const root = mkdtempSync(join(tmpdir(),'automagik-report-')), home=join(root,'data','dsh'), source=join(root,'profile'), profile=profileDirOf(home)
-  const build={automagik:'3.93.0',revision:'b'.repeat(40),plugins:Object.fromEntries(PLUGINS.map(name=>[name,'3.93.0']))}
+  const build={automagik:'3.93.0',revision:'b'.repeat(40),plugins:Object.fromEntries(names.map(name=>[name,'3.93.0']))}
   const manifest=JSON.parse(readFileSync(new URL('../profile/package.json',import.meta.url),'utf8'))
-  for(const name of PLUGINS)manifest.dependencies[name]=`file:vendor/automagik-${name.split('/')[1]}-3.93.0.tgz`
+  for(const name of names)manifest.dependencies[name]=`file:vendor/automagik-${name.split('/')[1]}-3.93.0.tgz`
   mkdirSync(source,{recursive:true});writeFileSync(join(source,'package.json'),`${JSON.stringify(manifest,null,2)}\n`)
-  for(const name of PLUGINS){const dir=join(source,'node_modules',...name.split('/'));mkdirSync(dir,{recursive:true});writeFileSync(join(dir,'package.json'),JSON.stringify({name,version:'3.93.0'}))}
+  for(const name of names){const dir=join(source,'node_modules',...name.split('/'));mkdirSync(dir,{recursive:true});writeFileSync(join(dir,'package.json'),JSON.stringify({name,version:'3.93.0'}))}
   cpSync(source,profile,{recursive:true});markSeed(profile,'3.93.0')
   writeFileSync(join(root,'versions.json'),JSON.stringify(build))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
@@ -38,6 +38,42 @@ async function listener(t, initial=401) {
 }
 const report = (f, port, env = {}) => healthReport({
   root: f.root, dshHome: f.home, viewDir: f.viewDir, dshPort: port, env,
+})
+
+test('direct and gated health report exactly the baseline or provider image inventory', async t => {
+  const provider = '@automagik/vault-onepassword-dsh'
+  for (const names of [PLUGINS, [...PLUGINS, provider].sort()]) {
+    const f = fixture(t, names)
+    const get = (env = {}) => healthReport({ root: f.root, dshHome: f.home, viewDir: f.viewDir, env, probe: async () => 401 })
+    const both = async () => [await get(), await get({ AUTOMAGIK_GATE_ENABLED: '1' })]
+    for (const state of await both()) {
+      assert.deepEqual(state.plugins, f.build.plugins)
+      assert.deepEqual(Object.keys(state.plugins), names)
+      assert.equal(state.followsImage, true)
+    }
+    if (names.includes(provider)) {
+      rmSync(join(f.profile, 'node_modules', provider, 'package.json'))
+      for (const state of await both()) {
+        assert.equal(state.plugins[provider], null)
+        assert.equal(state.followsImage, false)
+        assert.equal(state.healthy, false)
+      }
+    }
+  }
+})
+
+test('health treats a different package at the provider path as missing even at the image version', async t => {
+  const provider = '@automagik/vault-onepassword-dsh'
+  const f = fixture(t, [...PLUGINS, provider].sort())
+  writeFileSync(join(f.profile, 'node_modules', provider, 'package.json'),
+    JSON.stringify({ name: '@automagik/vault-dsh', version: f.build.automagik }))
+  for (const env of [{}, { AUTOMAGIK_GATE_ENABLED: '1' }]) {
+    const state = await healthReport({ root: f.root, dshHome: f.home, viewDir: f.viewDir, env, probe: async () => 401 })
+    assert.equal(state.plugins[provider], null)
+    assert.equal(state.followsImage, false)
+    assert.equal(state.reason, 'missing-plugins')
+    assert.equal(state.healthy, false)
+  }
 })
 
 test('a 401 fence accepts a signed-ahead commit, while an unfinished trial stays unhealthy', async t => {

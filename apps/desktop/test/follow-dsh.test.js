@@ -139,7 +139,8 @@ test('all runtime patch version guards track the desktop DSH pin', () => {
 })
 
 test('all shipped plugin harnesses track the exact desktop DSH pin', () => {
-  assert.deepEqual([...PLUGINS].sort(), ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'vault-dsh', 'welcome-dsh'])
+  assert.deepEqual([...PLUGINS].sort(), ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'vault-dsh', 'vault-onepassword-dsh', 'welcome-dsh'])
+  assert.ok(HARNESSLESS.includes('vault-onepassword-dsh'))
   const pinned = JSON.parse(readFileSync(new URL('../runtime/package.json', import.meta.url), 'utf8')).dependencies['@deepseek-ai/dsh']
   for (const name of PLUGINS) {
     const harness = HARNESSLESS.includes(name) ? 'vault-dsh' : name

@@ -166,7 +166,8 @@ ignore session identity while retaining the WebAuthn challenge cookie.
 3. `POST /api/auth/passkey/verify-registration` with
    `{response: RegistrationResponseJSON, createSession: true, name?: string,
    oauth_query?: string}`. Omit `oauth_query` for `prompt=create` as described above.
-   It needs no ticket header: the ceremony is bound to its ticket. If another
+   The ceremony is already bound to its ticket. If a ticket header
+   is sent, it must be valid for sign-up. If another
    ceremony on the same ticket finished first, the answer is HTTP 403
    `{code: "INVITATION_USED", message}`.
    Success includes the stored passkey's `{id, name?, credentialID, ...}`, plus
@@ -177,6 +178,40 @@ ignore session identity while retaining the WebAuthn challenge cookie.
    options; challenges are single use. Starting registration with a ticket creates
    one internal user row before successful verification, and every retry on that
    ticket reuses it; there is no signed-in session yet.
+
+### Staff recovery
+
+Staff issue a standalone `/sign-in#recover=<ticket>` link after verifying the
+person separately. On load the page removes the fragment and keeps the ticket
+only in memory. The recovery view takes precedence over any browser session.
+It offers **Save a new passkey** and explains that saving signs the account out
+on all devices. It opens the authenticator only after the person chooses that
+action.
+
+1. `GET /api/auth/passkey/recover/generate-register-options` with
+   `X-Automagik-Admission: <ticket>` returns the same WebAuthn creation options as
+   sign-up, with the account's existing credentials in `excludeCredentials`.
+   Discoverable credentials and user verification are required.
+2. Call `navigator.credentials.create({publicKey})`, then
+   `POST /api/auth/passkey/recover/verify-registration` with
+   `{response: RegistrationResponseJSON}` and the same admission header.
+   Both requests ignore the browser's signed-in identity. The challenge is bound
+   to the ticket and its subject. A recovery ticket cannot be used for sign-up.
+3. Success is HTTP 200 `{status: true}`. The page forgets the ticket and offers
+   **Continue with a passkey**. Saving the passkey revokes all of the account's
+   sessions and refresh tokens across products in the same write. Existing
+   passkeys stay registered. Recovery creates no session and returns no product
+   redirect. Choosing **Continue with a passkey** signs out any remaining session
+   in that browser so its authenticator can discover the recovered passkey.
+
+Both routes return 403 with `RECOVERY_REQUIRED` for a missing ticket,
+`RECOVERY_INVALID` for a malformed or expired ticket, wrong purpose or missing
+account, and `RECOVERY_USED` for a claimed ticket. Unknown and deleted accounts
+receive the same refusal as an invalid ticket. Invalid, expired and used links
+end the flow with instructions to ask support for a new link if needed. A
+cancelled prompt, verification failure, network or service error allows a
+retry with fresh options. A 429 shows the retry wait. A browser without
+WebAuthn asks the person to open the link in a browser that supports passkeys.
 
 For browsers without the WebAuthn JSON conversion helpers, use the matching
 Better Auth passkey client or a WebAuthn JSON adapter. Do not send a raw

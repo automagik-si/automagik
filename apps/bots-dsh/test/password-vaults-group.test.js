@@ -10,7 +10,12 @@ import { runInThisContext } from 'node:vm'
 import { patchRuntime } from '../../desktop/scripts/runtime-patches.mjs'
 
 const vault = '@automagik/vault-dsh'
-const providers = ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh']
+const providerRows = [
+  { slug: 'bitwarden', row: 'vault-bitwarden-dsh', title: 'Bitwarden' },
+  { slug: 'bitwarden-secrets', row: 'vault-bitwarden-secrets-dsh', title: 'Bitwarden Secrets Manager' },
+  { slug: 'onepassword-service', row: 'vault-onepassword-dsh', title: '1Password' },
+]
+const providers = providerRows.map(({ row }) => '@automagik/' + row)
 const group = [vault, ...providers]
 const ordinary = '@fixture/ordinary'
 const host = '@deepseek-ai/dsh-plugin-manager/lib/index.js'
@@ -107,7 +112,7 @@ function installFixtureRows(profile) {
     write(join(folder, 'index.js'), source)
   }
   writeBundle(vault, 'vault-dsh', 'export function apply(ctx) { ctx.provide("secretSources", { providers: new Set() }) }', 'Vault')
-  for (const [index, slug] of ['bitwarden', 'bitwarden-secrets'].entries()) {
+  for (const [index, { slug, row, title }] of providerRows.entries()) {
     const source = `export function apply(ctx) {
       ctx.plugin({ name: ${JSON.stringify(slug)}, inject: ['secretSources'], apply(waiting) {
         const providers = waiting.get('secretSources').providers
@@ -115,7 +120,7 @@ function installFixtureRows(profile) {
         waiting.effect(() => () => providers.delete(${JSON.stringify(slug)}))
       } })
     }`
-    writeBundle(providers[index], 'vault-' + slug, source, ['Bitwarden', 'Bitwarden Secrets Manager'][index])
+    writeBundle(providers[index], row, source, title)
   }
   writeBundle(ordinary, 'ordinary', 'export function apply() {}', 'Ordinary plugin')
   return 'data:image/svg+xml;base64,' + icon.toString('base64')
@@ -249,11 +254,11 @@ test('Password vaults uses the shipped manager patch', async t => {
     assert.deepEqual([...element.querySelectorAll('[data-plugin-group]')].map(node => node.dataset.pluginGroup).slice(-2), ['bundles', 'password-vaults'])
     assert.match(section().textContent, /Cofres de senhas/)
     assert.deepEqual([...section().querySelectorAll('[data-plugin-package]')].map(node => node.dataset.pluginPackage), group)
-    assert.equal(initial.packages.filter(item => group.includes(item.name) && item.installed && !item.enabled).length, 3)
+    assert.equal(initial.packages.filter(item => group.includes(item.name) && item.installed && !item.enabled).length, group.length)
     draw({ ...initial, packages: initial.packages.filter(item => item.name !== ordinary) })
-    assert.equal(section()?.querySelectorAll('[data-plugin-package]').length, 3)
+    assert.equal(section()?.querySelectorAll('[data-plugin-package]').length, group.length)
   })
-  await t.test('the three are listed nowhere else', () => {
+  await t.test('the four are listed nowhere else', () => {
     draw(initial)
     for (const name of group) assert.equal(element.querySelectorAll(`[data-plugin-package="${name}"]`).length, 1)
     assert.ok(section())
@@ -261,7 +266,7 @@ test('Password vaults uses the shipped manager patch', async t => {
     assert.equal(section(), null)
     for (const name of group) assert.equal(row(name), null)
   })
-  await t.test('count keeps the three with the existing registry-only rule', () => {
+  await t.test('count keeps all four with the existing registry-only rule', () => {
     const pkg = name => ({ ...initial.packages.find(item => item.name === name), version: '3.178.5' })
     for (const registryVault of group) {
       const controls = group.map((name, index) => ({ ...pkg(name), update: name === registryVault ? 'registry' : index % 2 ? 'file' : 'git' }))
@@ -287,6 +292,7 @@ test('Password vaults uses the shipped manager patch', async t => {
     for (const name of providers) {
       assert.equal(row(name)?.querySelector('img')?.getAttribute('src'), iconSrc, `waiting card for ${name}`)
     }
+    assert.ok([...row(providers[2]).querySelectorAll('span')].some(element => element.textContent === '1Password'))
     await turnVaultOn()
     draw(await load())
     for (const name of providers) {
@@ -354,8 +360,7 @@ test('Password vaults uses the shipped manager patch', async t => {
     }
     await invoke(vault, await load())
     assert.deepEqual(enables.map(([name, enabled]) => [name, enabled]), [
-      [vault, true], [providers[0], true], [providers[0], false],
-      [providers[1], true], [providers[1], false], [vault, false],
+      [vault, true], ...providers.flatMap(name => [[name, true], [name, false]]), [vault, false],
     ])
     assert.deepEqual(installs, [])
   })

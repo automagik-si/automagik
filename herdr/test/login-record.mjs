@@ -466,9 +466,9 @@ export function loginRecordTests(cli) {
     assert.match(beforeMove, /^const beforeMove = selfHandoff \? async \(\) => \{/);
     assert.match(beforeMove,
       /^\s*\} : managedTree \? \(\) => checkHelperLogins\(plans\) : undefined;$/m);
-    assert.match(restart, /await attachMoved\(bot, held\.binding, seat\.terminal, created, key, beforeMove\);[\s\S]+const treeKill = managedTree \? await killTree\(\) : null;/);
+    assert.match(restart, /await attachMoved\(bot, held\.binding, seat\.terminal, created, key, beforeMove, afterMove\);[\s\S]+const treeKill = managedTree \? await killTree\(\) : null;/);
     assert.match(restart, /const killTree = async \(\) => \{\s*await captureHelperSkills\(plans, old, \{ project, bot, view \}\);\s*return endOld\(\);\s*\};/);
-    assert.match(since("attachMoved"), /beforeWrite\?\.\(\);\s*write\(rows\);/);
+    assert.match(since("attachMoved"), /await beforeWrite\?\.\(now\);\s*write\(rows\);/);
     assert.match(since("commitAdoption"), /beforeWrite\?\.\(\);\s*appendAttach\(path, rows\);/);
   });
 

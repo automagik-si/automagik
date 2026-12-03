@@ -21,7 +21,11 @@ function fn(name: string): string {
 }
 
 const BUN = `#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$CALLS"
+if [ "\${PWD##*/}" = vault-onepassword-dsh ]; then
+  printf '%s\\n' "vault-onepassword-dsh: bun $*" >> "$CALLS"
+else
+  printf '%s\\n' "$*" >> "$CALLS"
+fi
 case "$1 $2" in
   'install --frozen-lockfile') exit 0 ;;
   'run lint') exit "$LINT_EXIT" ;;
@@ -34,18 +38,27 @@ esac
 exit 0
 `;
 
+const NODE = `#!/usr/bin/env bash
+if [ "$1 $2" = 'scripts/sdk-pin.mjs --check' ]; then
+  printf '%s\\n' "\${PWD##*/}: node $*" >> "$CALLS"
+  exit "$PIN_EXIT"
+fi
+echo v22.0.0
+`;
+
 let runs = 0;
-function gate(packageJson: Record<string, unknown>, lintExit = 0, app = 'fixture') {
+function gate(packageJson: Record<string, unknown>, lintExit = 0, app = 'fixture', pinExit = 0) {
   const dir = join(work, `gate-${runs++}`);
   const plugin = join(dir, 'apps', app);
   const bin = join(dir, 'bin');
   const calls = join(dir, 'calls');
   mkdirSync(join(plugin, 'test'), { recursive: true });
+  if (app === 'bots-dsh') mkdirSync(join(dir, 'apps', 'vault-onepassword-dsh'));
   mkdirSync(bin);
   mkdirSync(join(dir, 'logs'));
   writeFileSync(join(plugin, 'package.json'), JSON.stringify(packageJson));
   writeFileSync(join(plugin, 'test', 'fixture.test.js'), '');
-  writeFileSync(join(bin, 'node'), '#!/usr/bin/env bash\necho v22.0.0\n');
+  writeFileSync(join(bin, 'node'), NODE);
   writeFileSync(join(bin, 'bun'), BUN);
   chmodSync(join(bin, 'node'), 0o755);
   chmodSync(join(bin, 'bun'), 0o755);
@@ -73,7 +86,10 @@ exit "$failed"
   const result = spawnSync('bash', [harness], {
     cwd: dir,
     encoding: 'utf8',
-    env: { PATH: process.env.PATH ?? '', FAKE_BIN: bin, CALLS: calls, LINT_EXIT: String(lintExit) },
+    env: {
+      PATH: process.env.PATH ?? '', FAKE_BIN: bin, CALLS: calls,
+      LINT_EXIT: String(lintExit), PIN_EXIT: String(pinExit),
+    },
   });
   let called: string[] = [];
   try {
@@ -123,6 +139,25 @@ test('only the bots-dsh gate installs the ACP dependencies for its role identity
   expect(fixture.status).toBe(0);
   expect(bots.calls).toContain(install);
   expect(fixture.calls).not.toContain(install);
+});
+
+test('the bots-dsh gate installs and checks the 1Password SDK before its tests', () => {
+  const bots = gate({ name: 'bots-dsh' }, 0, 'bots-dsh');
+  const fixture = gate({ name: 'fixture' });
+  expect(bots.status).toBe(0);
+  expect(bots.calls).toEqual([
+    'install --frozen-lockfile', 'install --cwd ../acp-dsh --frozen-lockfile',
+    'vault-onepassword-dsh: bun install --frozen-lockfile --ignore-scripts',
+    'vault-onepassword-dsh: node scripts/sdk-pin.mjs --check', 'run test',
+  ]);
+  expect(fixture.calls).toEqual(['install --frozen-lockfile', 'run test']);
+});
+
+test('the bots-dsh gate fails before testing if the 1Password pin check fails', () => {
+  const bots = gate({ name: 'bots-dsh' }, 0, 'bots-dsh', 1);
+  expect(bots.status).toBe(1);
+  expect(bots.calls).toContain('vault-onepassword-dsh: node scripts/sdk-pin.mjs --check');
+  expect(bots.calls).not.toContain('run test');
 });
 
 // #586: the held Lows from the #577 reviews. The lock, stamp and count helpers are extracted from

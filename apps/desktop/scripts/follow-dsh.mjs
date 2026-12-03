@@ -66,7 +66,7 @@ export function pinPatchVersions(patches, version) {
 // The plugins whose manifests follow the DSH range. None of Unfold's is
 // one: they are built and tested here but Unfold's own release ships them (Refs marketplace/unfold),
 // so their harness pins are not moved with the desktop's until that release carries them.
-export const HARNESSLESS = Object.freeze(['vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh'])
+export const HARNESSLESS = Object.freeze(['vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'vault-onepassword-dsh'])
 export const PLUGINS = Object.freeze(['bots-dsh', 'welcome-dsh', 'acp-dsh', 'locale-pt-br-dsh', 'vault-dsh', ...HARNESSLESS])
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

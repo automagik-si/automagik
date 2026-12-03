@@ -1483,7 +1483,7 @@ async function readLinkedAttach(machine, path) {
 }
 
 /** The target's own bindings. A row this computer wrote for that core is a different record. */
-async function linkedAttachOn(machine, core, project) {
+async function linkedAttachOn(machine, core, project, { allowMissing = false } = {}) {
   const refuse = (why) => new LedgerRefusal(`Can't read the attach ledger on ${machine}: ${why}`);
   const bindings = [];
   const inProject = (row) => !project || row.project == null || row.project === project;
@@ -1497,6 +1497,7 @@ async function linkedAttachOn(machine, core, project) {
     const defaultRows = await readLinkedAttach(machine, attachPath(home));
     const ownRows = own && own !== home ? await readLinkedAttach(machine, attachPath(own)) : null;
     if (!defaultRows && !ownRows) {
+      if (allowMissing) return null;
       throw new Error(`${attachPath(home)} is missing; initialize the attach ledger in that app home on ${machine}`);
     }
     for (const binding of foldAttach(defaultRows ?? []).byBot.values()) {
@@ -1532,13 +1533,15 @@ async function linkedAttachOn(machine, core, project) {
   };
   const botEntries = (id) => bindings.filter(({ binding }) => binding.bot === id && inProject(binding));
   const heldBot = async (id) => (await liveBindings(botEntries(id)))[0] ?? null;
+  const namesAnotherBot = (get, id) => bindings.some(({ binding }) => binding.bot !== id
+    && sameLivePane(get, address(binding.terminal), binding.created_ms));
   const bindingAt = async (pane, get) => {
     const entry = bindings.find(({ binding }) => address(binding.terminal) === pane
       && sameLivePane(get, pane, binding.created_ms));
     if (entry && inProject(entry.binding)) await liveBindings(botEntries(entry.binding.bot), get);
     return entry?.binding;
   };
-  return { core, address, heldBot, liveBindings, bindingAt };
+  return { core, address, heldBot, liveBindings, bindingAt, namesAnotherBot };
 }
 
 /** Appends rows, one O_APPEND write each, the file made 0600 when new (`flag` "ax": only when absent). */
@@ -2090,7 +2093,7 @@ async function viewOrError({ readOnly = false } = {}) {
  * A label is observation only; only an existing, confirmed binding permits replacement.
  * Each call refreshes machine identity and launch-folder ownership on the target.
  */
-async function linkedObservation(project, bot, returnTo = null) {
+async function linkedObservation(project, bot, returnTo = null, { targetLedger = false } = {}) {
   const { machine, key } = project;
   const target = returnTo?.targetCore ?? machine;
   const replyMachines = await hcJson(["machine", "ls"]);
@@ -2106,8 +2109,16 @@ async function linkedObservation(project, bot, returnTo = null) {
   const core = coreOfName(machines, machine);
   if (!core || !machines.get(core)?.connected) throw new CliError(`${machine}'s core cannot be confirmed; nothing was started.`);
   const bindings = [...foldAttach(readAttachFile(attachPath(appHome())) ?? []).byKey.values()];
-  const binding = bindings.find((b) => b.bot === bot.id && b.project === key && b.core === core && b.machine);
-  if (bindings.some((b) => b.bot === bot.id && b.project === key && b.machine === machine && b.core !== core)) {
+  const callerBinding = bindings.find((b) => b.bot === bot.id && b.project === key && b.core === core && b.machine);
+  const ledger = targetLedger ? await linkedAttachOn(machine, core, key, { allowMissing: true }) : null;
+  const native = await ledger?.heldBot(bot.id);
+  // Linked start and attach record the pane on the caller. An imported row mirrors
+  // the target, so only the target can confirm it. Ended target panes release their bindings.
+  const callerWroteBinding = callerBinding?.by === "start" || callerBinding?.by === "attach";
+  const needsTarget = Boolean(native) || (targetLedger && callerBinding
+    && (callerBinding.by === "import" || (ledger && !callerWroteBinding)));
+  const binding = native?.binding ?? callerBinding;
+  if (!native && bindings.some((b) => b.bot === bot.id && b.project === key && b.machine === machine && b.core !== core)) {
     throw new CliError(`${machine}'s core changed since the attachment; inspect and attach the intended pane before restarting.`);
   }
   // hc ls is an inventory from the origin. Verify each candidate through the pinned target.
@@ -2142,7 +2153,14 @@ async function linkedObservation(project, bot, returnTo = null) {
       if (address === bound) throw new CliError(`${address}'s launch project differs from its attachment; nothing was started.`);
       continue;
     }
-    candidates.push({ get, row, binding: address === bound ? binding : null });
+    const targetBinding = address === bound ? native : null;
+    if ((!targetBinding && needsTarget) || ledger?.namesAnotherBot(get, bot.id)) {
+      return { core, machine, candidate: { get, targetLedgerMismatch: true } };
+    }
+    if (targetLedger && get.labels[BOT_LABEL] && get.labels[BOT_LABEL] !== bot.id) {
+      throw new CliError(`${address} plays another bot. Nothing was restarted.`);
+    }
+    candidates.push({ get, row, binding: address === bound ? binding : null, targetHome: targetBinding?.home });
   }
   if (candidates.length > 1) throw new CliError(`${bot.name} has duplicate live labels in ${candidates.map((c) => c.get.address).join(", ")}; inspect those panes before starting or restarting.`,
     1, { refused: "duplicate", duplicate: true });
@@ -2161,6 +2179,11 @@ async function describeLinked(project, bot) {
 
 async function linkedRestartHeld(project, bot, observation) {
   const candidate = observation.candidate;
+  if (candidate?.targetLedgerMismatch) {
+    const terminal = candidate.get.address;
+    throw new CliError(`The attachment for ${bot.name}'s pane ${terminal} couldn't be confirmed. Inspect the pane on ${project.machine} and check its attachment before restarting.`,
+      1, { refused: "target-ledger-mismatch", terminal });
+  }
   if (candidate && !candidate.binding) throw new CliError(`${bot.name} already runs in ${candidate.get.address}, without a confirmed caller attachment. Inspect it, then use am attach ${bot.id} ${candidate.get.address} --machine ${project.machine} --project ${project.key} before restarting.`,
     1, { refused: "attachment-unconfirmed", terminal: candidate.get.address });
   // #1208: a binding to a worker on a chosen agent home (an older CLI's attach) is never replaced.
@@ -2170,12 +2193,14 @@ async function linkedRestartHeld(project, bot, observation) {
 
 async function recheckLinkedRestart(project, bot, initial, opts, tree = false) {
   const want = opts._expectPane;
-  const current = want ? await shownLinkedObservation(project, bot, want) : await linkedObservation(project, bot);
+  const current = want ? await shownLinkedObservation(project, bot, want)
+    : await linkedObservation(project, bot, null, { targetLedger: true });
   const held = await linkedRestartHeld(project, bot, current);
-  if (current.core !== initial.core || (held ? attachKey(held.binding) : null) !== (initial.candidate ? attachKey(initial.candidate.binding) : null)) {
+  if (current.core !== initial.core || held?.targetHome !== initial.candidate?.targetHome
+    || (held ? attachKey(held.binding) : null) !== (initial.candidate ? attachKey(initial.candidate.binding) : null)) {
     throw new CliError(`${bot.name}'s target identity changed before restart; nothing was started.`);
   }
-  if (held && !tree) await checkLinkedRestartPane(project, bot, held.get, opts);
+  if (held && !tree && !held.targetHome) await checkLinkedRestartPane(project, bot, held.get, opts);
   return held;
 }
 
@@ -2193,6 +2218,7 @@ async function checkLinkedRestartPane(project, bot, old, opts) {
   if (!old.status && !opts.force) throw new CliError(`${old.address} doesn't tell hc whether ${bot.name}'s agent is busy or waiting for an approval, so a restart `
     + `could end it mid-turn. Nothing was restarted. Look at the pane first, then pass --force to restart anyway `
     + `(it sends the pane no keys: it starts a new pane, then ends this one).`, 1, { refused: "status-unknown", terminal: old.address });
+  if (!opts.force) linkedWait(bot, old, await readScreenText(old.address), opts);
   return observed;
 }
 
@@ -2336,7 +2362,7 @@ const OPTIONS = {
   queued: { type: "boolean" }, cancel: { type: "boolean" }, "run-queued": { type: "string" },
   self: { type: "boolean" }, handoff: { type: "string" },
   fresh: { type: "boolean" }, force: { type: "boolean" }, save: { type: "boolean" }, tree: { type: "boolean" }, "fresh-shared": { type: "boolean" },
-  cwd: { type: "string" }, "expect-pane": { type: "string" },
+  cwd: { type: "string" }, "expect-pane": { type: "string" }, "linked-pane": { type: "string" },
   revive: { type: "boolean" }, boot: { type: "boolean" }, wait: { type: "string" }, "dry-run": { type: "boolean" }, last: { type: "boolean" },
   machine: { type: "string" }, linked: { type: "boolean" }, local: { type: "boolean" }, "local-only": { type: "boolean" },
   holder: { type: "string" }, limit: { type: "string" }, losses: { type: "boolean" }, up: { type: "boolean" },
@@ -6744,66 +6770,92 @@ async function restartTreeOnMachine(opts, project, bot) {
   // its attachment on the old pane. The sidebar's explicit helper choice is immediate.
   if (!opts.force) throw new CliError("Restart with its helpers runs immediately; pass --tree --force to restart them on their machine now.", 2);
   if (opts.space) throw new CliError("A restart on a linked machine keeps the old pane's window place.", 2);
-  const { machine, key } = project;
-  const m = await connectedMachine(machine, "nothing was restarted");
-  const observed = await linkedObservation(project, bot);
+  const observed = await linkedObservation(project, bot, null, { targetLedger: true });
   const held = await linkedRestartHeld(project, bot, observed);
+  return restartAtTarget(opts, project, bot, observed, held);
+}
+
+async function restartAtTarget(opts, project, bot, observed, held) {
+  if (opts.space) throw new CliError("A restart on a linked machine keeps the old pane's window place.", 2);
+  const { machine, key } = project;
+  const { core } = observed;
   const paneEnv = await paneEnvOn(machine, key);
   if (paneEnv.refused) throw new CliError(`The project's pane environment on ${machine} could not be read; fix it and retry the restart.`);
-  const args = ["restart", bot.id, "--project", key, "--tree", "--json"];
+  const args = ["restart", bot.id, "--project", key, ...(opts.tree ? ["--tree"] : []), "--json"];
+  const targetHome = held?.targetHome;
+  if (targetHome) args.push("--linked-pane", `${core}/${held.binding.terminal}/${held.binding.created_ms}`);
   for (const flag of ["force", "fresh", "fresh-shared", "save"]) if (opts[flag]) args.push(`--${flag}`);
   for (const flag of ["agent", "model"]) if (opts[flag] !== undefined) args.push(`--${flag}`, opts[flag]);
   const script = `
 if [ -n "$1" ]; then HERDR_APP_HOME=$1; export HERDR_APP_HOME; fi
 PATH="$HOME/.local/bin:$PATH"
-if [ -n "$2" ]; then PATH="$2:$PATH"; fi
+if [ -n "$2" ] && [ -n "$3" ]; then PATH="$2:$PATH"; fi
 export PATH
-restart_terminal=$3; restart_bot=$4; restart_project=$5
+restart_prepend=$2; restart_terminal=$3; restart_bot=$4; restart_project=$5
 shift 5
 unset HC_TERMINAL_ID
-if command -v automagik-herdr >/dev/null 2>&1; then restart_cli=automagik-herdr
-elif command -v am >/dev/null 2>&1; then restart_cli=am
+if restart_cli=$(command -v automagik-herdr); then :
+elif restart_cli=$(command -v am); then :
 else
   printf '%s\\n' 'Automagik is missing on this machine; install it there and retry.' >&2
   exit 127
 fi
+if [ -n "$restart_prepend" ] && [ -z "$restart_terminal" ]; then PATH="$restart_prepend:$PATH"; fi
 if [ -n "$restart_terminal" ]; then
   "$restart_cli" attach "$restart_bot" "$restart_terminal" --project "$restart_project" --json >/dev/null || exit $?
 fi
 exec "$restart_cli" "$@"`;
-  await recheckLinkedRestart(project, bot, observed, opts, true);
-  const result = await remoteIo.exec("sh", ["-c", script, "sh", paneEnv.appHome ?? "", paneEnv.prepend ?? "",
-    held?.binding.terminal ?? "", bot.id, key, ...args], machine, { cwd: key, timeout: 540 });
+  await recheckLinkedRestart(project, bot, observed, opts, Boolean(opts.tree));
+  // The compatibility path for a controller-managed tree supplies its old attachment.
+  // A native seat already has an authoritative row and must never be reattached here.
+  const result = await remoteIo.exec("sh", ["-c", script, "sh", targetHome ?? paneEnv.appHome ?? "", paneEnv.prepend ?? "",
+    targetHome ? "" : held?.binding.terminal ?? "", bot.id, key, ...args], targetHome ? core : machine, { cwd: key, timeout: 540 });
   let out;
   try { out = JSON.parse(result.stdout); } catch { /* a missing CLI or a lost reply */ }
   if (!out || out.error || !out.terminal) {
-    if (result.stderr) console.error(result.stderr);
+    if (targetHome && result.code === 2 && result.stderr.includes("Unknown option '--linked-pane'")) {
+      throw new CliError(`Update Automagik on ${machine} to support confirmed linked restarts, then retry.`);
+    }
+    if (result.stderr) {
+      const notes = result.stderr.trimEnd().split("\n").filter((line) => line !== `am: ${out?.error}`);
+      if (notes.length) console.error(notes.join("\n"));
+    }
     const message = out?.error ?? (result.code === 127
       ? `Automagik is missing on ${machine}; install it there and retry.`
       : result.code !== -1 && result.stderr.trim() ? actionError(result.stderr, "Restart")
       : `The restart on ${machine} gave no completion result; inspect its panes before retrying.`);
-    throw new CliError(message, 1, out?.refused ? { refused: out.refused, terminal: out.terminal } : undefined);
+    if (opts._expectPane && out?.refused === "binding") throw bindingRefusal(bot.name, machine, opts._expectPane);
+    const terminal = targetHome && out?.terminal ? `${machine}/${out.terminal}` : out?.terminal;
+    throw new CliError(message, 1, out?.refused ? { refused: out.refused, terminal } : undefined);
   }
   if (!/^[A-Za-z0-9._-]+$/.test(out.terminal)) throw new CliError(`The restart on ${machine} returned an invalid pane; inspect its panes before retrying.`);
   if (!out.queued) {
     const address = `${machine}/${out.terminal}`;
-    const get = await hcGet(address).catch(() => null);
-    if (!get || get.state !== "live" || !Number.isSafeInteger(get.created_ms) || get.labels?.[BOT_LABEL] !== bot.id
-      || protectsChosenHome(await paneProof({ get, project }))) {
-      throw new CliError(`The restart ran on ${machine}, but its replacement pane could not be confirmed; inspect its panes before retrying.`);
-    }
     try {
-      await underLedger(async ({ machines, heldBy, holds, write }) => {
-        const now = heldBy(bot.id, m.id);
+      await underLedger(async ({ machines, byKey, heldBy, holds, write }) => {
+        const current = targetHome ? await (await linkedAttachOn(machine, core, key)).heldBot(bot.id) : null;
+        const get = targetHome ? current?.get : await hcGet(address).catch(() => null);
+        if (!get || get.state !== "live" || !Number.isSafeInteger(get.created_ms) || get.labels?.[BOT_LABEL] !== bot.id
+          || (targetHome && (out.id !== bot.id || out.replaced !== held.binding.terminal || get.address !== address
+            || current.home !== targetHome || current.binding.project !== key))
+          || protectsChosenHome(await paneProof({ get, project }))) {
+          throw new CliError(`The restart ran on ${machine}, but its replacement pane could not be confirmed; inspect its panes before retrying.`,
+            1, { refused: "replacement" });
+        }
+        const now = heldBy(bot.id, core);
         const sameReplacement = now?.terminal === out.terminal && now.created_ms === get.created_ms && now.project === key;
-        if (now && (!held || attachKey(now) !== attachKey(held.binding)) && !sameReplacement && await holds(now)) {
+        if (sameReplacement && (!targetHome || now.by === "import")) return;
+        const replacement = attachRow({ event: "attach", bot: bot.id, project: key, terminal: out.terminal, core,
+          created_ms: get.created_ms, machine, by: targetHome ? "import" : "start" });
+        const other = byKey.get(attachKey(replacement));
+        if (other && other.bot !== bot.id) throw new Error(`${address} was attached to another bot while it restarted`);
+        if (!sameReplacement && now && (!held || attachKey(now) !== attachKey(held.binding) || now.project !== key) && await holds(now)) {
           throw new Error(`${bot.name} was attached to ${addressOf(now, machines)} while it restarted`);
         }
-        write([...(now ? [closingRow(now, "detach", "start", "moved")] : []),
-          attachRow({ event: "attach", bot: bot.id, project: key, terminal: out.terminal, core: m.id,
-            created_ms: get.created_ms, machine, by: "start" })]);
-      });
+        write([...(now ? [closingRow(now, "detach", "start", "moved")] : []), replacement]);
+      }, { importOnWrite: Boolean(targetHome) });
     } catch (e) {
+      if (e?.detail?.refused === "replacement" || e instanceof LedgerRefusal) throw e;
       console.error(e);
       throw new CliError(`${bot.name} restarted in ${address}, but its sidebar attachment could not be saved; attach that pane before restarting again.`);
     }
@@ -6824,7 +6876,9 @@ exec "$restart_cli" "$@"`;
       console.error(qualified);
     }
   }
-  return opts.json ? { ...out, machine } : `${bot.name}: ${out.queued ? "restart queued in" : "restarted in"} ${machine}/${out.terminal}.`;
+  if (opts.json) return { ...out, machine };
+  const address = `${machine}/${out.terminal}`;
+  return opts.tree || out.queued ? `${bot.name}: ${out.queued ? "restart queued in" : "restarted in"} ${address}.` : address;
 }
 
 /**
@@ -7936,15 +7990,16 @@ async function sharersOf({ view, cwd, botId, file, agentKey, ledger = [], old, a
  * meanwhile) nothing is written: { lost: the terminal it names, or null }. With the old pane
  * already ended (its end row written), the new one is attached alone.
  */
-async function attachMoved(bot, oldBinding, terminal, created_ms, key, beforeWrite) {
+async function attachMoved(bot, oldBinding, terminal, created_ms, key, beforeWrite, afterWrite) {
   return underLedger(async ({ core, byBot, holds, write }) => {
     const now = byBot.get(bot.id);
     const rows = [];
     if (now && attachKey(now) === attachKey(oldBinding)) rows.push(closingRow(oldBinding, "detach", "start", "moved"));
     else if (now && (await holds(now))) return { lost: now.terminal };
     rows.push(attachRow({ event: "attach", bot: bot.id, project: key, terminal, core, created_ms, by: "start" }));
-    await beforeWrite?.();
+    await beforeWrite?.(now);
     write(rows);
+    await afterWrite?.();
     return { lost: undefined, core };
   });
 }
@@ -10931,7 +10986,7 @@ function expectedPane(value) {
 }
 
 const matchesPane = (binding, want, bot, key) => binding?.bot === bot && binding.project === key
-  && binding.core === want.core && binding.terminal === want.terminal && binding.created_ms === want.created_ms && binding.machine;
+  && binding.core === want.core && binding.terminal === want.terminal && binding.created_ms === want.created_ms;
 
 const SHOWN_GONE = Symbol("the shown binding is gone");
 const bindingRefusal = (name, machine, want) =>
@@ -10948,11 +11003,12 @@ async function shownLinkedObservation(project, bot, want) {
   if (!expectHeldPane(want, bot.id, project.key)) throw refuse();
   let observed;
   try {
-    observed = await linkedObservation(project, bot);
+    observed = await linkedObservation(project, bot, null, { targetLedger: true });
   } catch (error) {
     if (error instanceof LedgerRefusal) throw error;
     throw refuse();
   }
+  if (observed.candidate?.targetLedgerMismatch) return observed;
   if (!matchesPane(observed.candidate?.binding, want, bot.id, project.key)
     || observed.candidate.get.labels[BOT_LABEL] !== bot.id) throw refuse();
   return observed;
@@ -11033,6 +11089,13 @@ async function cmdRestartSelf(opts, refs) {
 async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
   if (opts.self) return cmdRestartSelf(opts, rest);
   const [ref] = rest;
+  if (opts["linked-pane"] !== undefined) {
+    if (opts.machine || opts["expect-pane"] || opts.queued || opts.cancel || opts.due || opts["run-queued"]
+      || opts.revive || opts.cwd || opts.space || !opts.project || process.env.HC_TERMINAL_ID) {
+      throw new CliError("A linked pane pin needs a direct restart in the pane's own project.", 2);
+    }
+    opts = { ...opts, _targetPin: { ...expectedPane(opts["linked-pane"]), ownerHome: appHome(), linked: true } };
+  }
   if (opts.machine !== undefined && process.env.HC_TERMINAL_ID) {
     refuseLinkedCaller(opts.machine, "Linked restarts from an HC terminal do not preserve its return route.");
   }
@@ -11100,9 +11163,11 @@ async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
   if (project.machine && opts.tree) return restartTreeOnMachine(opts, project, bot);
   if (project.machine) {
     // Observe before swap/model validation can refresh a caller-side model cache.
-    const observed = expect ? await shownLinkedObservation(project, bot, expect) : await linkedObservation(project, bot);
+    const observed = expect ? await shownLinkedObservation(project, bot, expect)
+      : await linkedObservation(project, bot, null, { targetLedger: true });
     if (expect) opts = { ...opts, _expectPane: expect };
-    await linkedRestartHeld(project, bot, observed);
+    const held = await linkedRestartHeld(project, bot, observed);
+    if (held?.targetHome) return restartAtTarget(opts, project, bot, observed, held);
     return restartResolved(opts, project, bot, wanted, swap, observed);
   }
   repairCliLinks?.();
@@ -11119,6 +11184,7 @@ async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
     || pin.ownerHome && !sameHome(pin.ownerHome, target.dir) || target.held.get.address !== pin.terminal
     || (pin.created_ms != null && target.held.get.created_ms !== pin.created_ms))) {
     if (queued) return queued.wasHeld ? RETRY_QUEUED : PRINTED;
+    if (pin.linked) throw linkedLocalRefusal(bot, pin);
     throw new CliError(`${bot.name}: the pane this pass measured (${pin.terminal}) is no longer its live seat, so it was not restarted.`,
       1, { refused: "handoff", terminal: pin.terminal });
   }
@@ -11146,8 +11212,22 @@ async function pinnedRestartTarget(project, bot, pin) {
   if (binding?.terminal !== pin.terminal || binding.created_ms !== pin.created_ms) return null;
   const get = await bindingPane(binding, project.key);
   if (get?.address !== pin.terminal) return null;
+  if (pin.linked && (!ownsRestartLabel(get, bot) || !get.cwd || await keyOf(get.cwd) !== project.key)) return null;
   await requireRestartPane(get, null, project);
   return { held: { binding, get }, dir: pin.ownerHome };
+}
+
+const ownsRestartLabel = (get, bot) => object(get?.labels) && (!get.labels[BOT_LABEL] || get.labels[BOT_LABEL] === bot.id);
+const linkedLocalRefusal = (bot, pin) => new CliError(
+  `${bot.name}'s pane ${pin.terminal} no longer matches the target attachment. Nothing was restarted.`,
+  1, { refused: "binding", terminal: pin.terminal });
+
+function linkedWait(bot, get, screen, opts) {
+  if (opts.force || isPaneIdle(get, screen)) return;
+  if (["working", "blocked"].includes(get.status?.state) || pendingDialog(screen) || rateLimitDialog(screen)) {
+    throw new CliError(`${bot.name} is ${get.status?.state === "working" ? "working" : "waiting"} in ${get.address}. Wait until it is idle, or pass --force.`,
+      1, { refused: "working", terminal: get.address });
+  }
 }
 
 async function restartResolved(opts, project, bot, wanted, swap, target, recovered, queueDirs, grant) {
@@ -11184,12 +11264,15 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   const held = target.held;
   let old = held?.get ?? null;
   const pin = opts._targetPin ?? (opts._queuedTarget?.options?.handoff ? opts._queuedTarget : null);
+  const linked = pin?.linked;
   const recheck = async ({ argv, agent }) => {
     const current = pin?.ownerHome ? await pinnedRestartTarget(project, bot, pin) : await restartTarget(project, bot, appHome(), true);
     if ((current?.held ? attachKey(current.held.binding) : null) !== (held ? attachKey(held.binding) : null)) {
+      if (linked) throw linkedLocalRefusal(bot, pin);
       throw new CliError(`${bot.name}'s attachment changed while planning the restart; nothing was started.`);
     }
     if (!current?.held) return undefined;
+    if (linked) linkedWait(bot, current.held.get, await readScreenText(old.address), opts);
     // The pointer record (#1509) decides this launch's login (launchSeat), so the app home's
     // Claude login record is not what the new pane runs on, and its check against the old pane
     // does not apply. A refusal of the record stops here, before anything is stopped or queued.
@@ -11227,7 +11310,8 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   const chosenChild = old ? await chosenRetirementRefusal(old.address, listed, observed, project) : null;
   if (chosenChild) throw new CliError(chosenChild, 1, { refused: "chosen-home", terminal: old.address });
   // Helpers remain a refusal even when the parent's turn could otherwise be queued.
-  const refusal = old ? restartRefusal({ name: bot.name, old: { ...old, status: { state: "idle" } }, helpers, force: opts.force, tree: opts.tree }) : null;
+  const refusal = old ? restartRefusal({ name: bot.name, old: { ...old, status: { state: "idle" } }, helpers, force: opts.force, tree: opts.tree,
+    onMachine: linked }) : null;
   if (old && opts._queuedTarget) {
     // The single fire-time check: a helper that appeared, or a pane that turned busy again
     // after the queue was read, is waited for instead of being ended with the pane.
@@ -11238,6 +11322,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   } else if (refusal) {
     throw new CliError(refusal, 1, { refused: "helpers", terminal: old.address });
   }
+  if (linked) linkedWait(bot, old, screen, opts);
   const agents = agentTable();
   const ledger = workerLedgerRows();
   const runningAgent = old ? agentKeyOfArgv(old.foreground?.argv, agents) : null;
@@ -11380,6 +11465,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   let seat, selfRestartEntry;
   if (old && !opts.force && (opts.handoff || targetRow?.wasHeld || resolveAgent(bot.agent) === "claude")) {
     const capture = await readScreenCapture(old.address);
+    if (linked) linkedWait(bot, old, capture.text, opts);
     if ((!capture.ok && (opts.handoff || targetRow?.wasHeld)) || rateLimitDialog(capture.text)) {
       if (targetRow) return RETRY_QUEUED;
       return queueRestart({ bot, key, old, screen: capture.text, opts: { ...opts, _holdForScreen: true },
@@ -11487,6 +11573,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
   for (const w of [...treeWarnings, ...early]) say(w);
   let rerun = [];
   let oldEnded = false;
+  let retired;
   const retiring = [...observed.values()].map(({ get }) => get);
   const plannedHelpers = new Set(plans.map((plan) => plan.replaced));
   const children = old ? retirementChildren(old.address, retiring, view.byTerminal)
@@ -11496,15 +11583,19 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     if (!sameLivePane(before, old.address, held.binding.created_ms ?? old.created_ms)) {
       return { code: 1, stderr: "couldn't confirm it is still the same live terminal" };
     }
+    if (linked && (!ownsRestartLabel(before, bot) || protectsChosenHome(await paneProof({ get: before, project })))) {
+      return { code: 1, stderr: "the old pane no longer plays this bot" };
+    }
     return hcKill(old.address, { before, kind: "seat", core: held.binding.core,
       reason: "replaced", children, say });
   };
   if (old) {
     const endReplacement = async () => {
-      if (!selfHandoff) return hcKill(seat.terminal);
+      if (!selfHandoff && !linked) return hcKill(seat.terminal);
       const get = await hcGet(seat.terminal).catch(() => null);
-      if (sameLivePane(get, seat.terminal, opts._replacement?.created_ms)) return hcKill(seat.terminal, { before: get });
-      return null;
+      if (!sameLivePane(get, seat.terminal, linked ? seat.created_ms : opts._replacement?.created_ms)) return null;
+      if (linked && (get.labels?.[BOT_LABEL] !== bot.id || protectsChosenHome(await paneProof({ get, project })))) return null;
+      return hcKill(seat.terminal, { before: get });
     };
     // The old pane ends only once the new one has kept its agent up: the space is never left empty.
     let up = await agentUp(seat.terminal, { project, replacement: opts._replacement });
@@ -11556,15 +11647,43 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       if (!sameLivePane(replacement, seat.terminal, created)) {
         throw new CliError(`${seat.terminal}'s replacement identity could not be confirmed.`);
       }
+    } : linked ? async (now) => {
+      if (!now || now.project !== held.binding.project || attachKey(now) !== attachKey(held.binding)) {
+        throw linkedLocalRefusal(bot, pin);
+      }
+      await recheck(plan);
+      const replacement = await checkedPane(seat.terminal);
+      if (!sameLivePane(replacement, seat.terminal, created) || created !== seat.created_ms
+        || replacement.labels?.[BOT_LABEL] !== bot.id) {
+        throw new CliError(`${seat.terminal}'s replacement identity could not be confirmed.`, 1, { refused: "replacement" });
+      }
+      await requireRestartPane(replacement, null, project);
+      const listedNow = rowsOf(await hcJson(["ls"]));
+      const observedNow = new Map();
+      const newHelpers = await helpersOf(old.address, { listed: listedNow, observed: observedNow });
+      const chosen = await chosenRetirementRefusal(old.address, listedNow, observedNow, project);
+      if (chosen) throw new CliError(chosen, 1, { refused: "chosen-home", terminal: old.address });
+      const refusal = restartRefusal({ name: bot.name, old: { ...old, status: { state: "idle" } }, helpers: newHelpers,
+        force: opts.force, tree: opts.tree, onMachine: true });
+      if (refusal) throw new CliError(refusal, 1, { refused: "helpers", terminal: old.address });
+      if (managedTree) checkHelperLogins(plans);
     } : managedTree ? () => checkHelperLogins(plans) : undefined;
+    const afterMove = linked && !plans.length ? async () => {
+      // Keep reattachment and retirement on the same side of the target's ledger lock.
+      const killed = await endOld().catch(() => ({ code: 1, stderr: "could not verify the old pane's retirement" }));
+      oldEnded = true;
+      retired = killed.code === 0 ? "ended" : "unconfirmed";
+      if (retired === "unconfirmed") say(`${old.address} wasn't confirmed ended (${killed.stderr || killed.stdout}); inspect it before ending it.`);
+    } : undefined;
     try {
       if (!Number.isSafeInteger(created)) throw new CliError(`hc get gave no created_ms for ${seat.terminal}`);
       moved = target.adopted
         ? await commitAdoption(bot, target.adoption, seat.terminal, created, key, beforeMove)
-        : await attachMoved(bot, held.binding, seat.terminal, created, key, beforeMove);
+        : await attachMoved(bot, held.binding, seat.terminal, created, key, beforeMove, afterMove);
     } catch (e) {
-      await endReplacement();
-      if (e instanceof CliError && e.loginCode) throw e;
+      const cleanup = await endReplacement();
+      if (linked && cleanup?.code !== 0) say(`Inspect ${seat.terminal}. Its retirement could not be confirmed after the restart stopped.`);
+      if (e instanceof CliError && (e.loginCode || linked && e.detail)) throw e;
       throw new CliError(`${seat.terminal} was ended and ${old.address} still runs ${bot.name}: the attach ledger wasn't written (${e?.message ?? e}).`);
     }
     if (moved.lost !== undefined) {
@@ -11661,6 +11780,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     // The session ids themselves stay in the ledger: --json shows *** where one is known (RFC 0021).
     return opts.json ? { ...seatJson(bot, seat), replaced: old?.address ?? null, mode: was ? plan.mode : "start", agent: plan.agent, model: plan.model,
       session: resumeId ? SESSION_MASK : null, note: plan.note, saved, warnings,
+      ...(retired ? { retired } : {}),
       ...(opts.tree ? { helpers: rerun.map((h) => ({ ...h, session: h.session ? SESSION_MASK : null })) } : {}) } : seat.terminal;
   };
   if (!old || oldEnded || (opts.tree && plans.length)) return answer();
@@ -18540,6 +18660,10 @@ async function dispatch(argv, io) {
   }
   const { values: opts, positionals, tokens } = parsed;
   const [command, ...rest] = positionals;
+  if (opts["linked-pane"] !== undefined && command !== "restart") {
+    report(["The linked pane pin goes with restart only."]);
+    return 2;
+  }
   if ((opts.self !== undefined && command !== "restart")
       || (opts.handoff !== undefined && !opts.self)) {
     report(["--self and --handoff FILE go with am restart --self only."]);

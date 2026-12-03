@@ -12,6 +12,11 @@ export const LEGACY_PLUGINS = ['@automagik/acp-dsh', '@automagik/bots-dsh', '@au
 const VAULT_PACKAGES = ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh']
 const PRE_VAULT_PLUGINS = [...LEGACY_PLUGINS, ADAPTER].sort()
 export const PLUGINS = [...PRE_VAULT_PLUGINS, ...VAULT_PACKAGES].sort()
+export const OPTIONAL_PLUGINS = ['@automagik/vault-onepassword-dsh']
+
+const imagePluginNames = plugins => [
+  ...PLUGINS, ...OPTIONAL_PLUGINS.filter(name => Object.hasOwn(plugins ?? {}, name)),
+].sort()
 
 // Release v3.178.5 (bf4337a2426da90f29be9ce6361477213641a284) shipped this exact
 // four-package manifest after the image replaced the template's tarball versions.
@@ -30,14 +35,22 @@ export function writeJson(path, value) {
   writeFileSync(fresh, `${JSON.stringify(value)}\n`, { mode: 0o600 })
   renameSync(fresh, path)
 }
-export function installedPlugins(profile) {
-  return Object.fromEntries(PLUGINS.map(name => {
-    const version = readJson(join(profile, 'node_modules', ...name.split('/'), 'package.json'))?.version
+export function installedPlugins(profile, names = PLUGINS) {
+  return Object.fromEntries(names.map(name => {
+    const installed = readJson(join(profile, 'node_modules', ...name.split('/'), 'package.json'))
+    if (OPTIONAL_PLUGINS.includes(name) && installed?.name !== name) return [name, null]
+    const version = installed?.version
     return [name, releaseVersion(version) ? version : null]
   }))
 }
 export function validBuild(build) {
-  return releaseVersion(build?.automagik) && PLUGINS.every(name => build.plugins?.[name] === build.automagik)
+  if (!releaseVersion(build?.automagik) || !build.plugins || typeof build.plugins !== 'object' || Array.isArray(build.plugins)) return false
+  const names = imagePluginNames(build.plugins)
+  return Object.keys(build.plugins).length === names.length &&
+    names.every(name => Object.hasOwn(build.plugins, name) && build.plugins[name] === build.automagik)
+}
+export function pluginsOf(build) {
+  return validBuild(build) ? imagePluginNames(build.plugins) : PLUGINS
 }
 export function compareRelease(left, right) {
   if (!releaseVersion(left) || !releaseVersion(right)) throw new Error('Invalid release version')
@@ -87,9 +100,13 @@ export function legacyManifest(manifest) {
 }
 
 function withoutVault(manifest) {
+  return withoutPlugins(manifest, [...VAULT_PACKAGES, ...OPTIONAL_PLUGINS])
+}
+
+function withoutPlugins(manifest, names) {
   if (!manifest) return undefined
   const baseline = structuredClone(manifest)
-  for (const name of VAULT_PACKAGES) delete baseline.dependencies?.[name]
+  for (const name of names) delete baseline.dependencies?.[name]
   return baseline
 }
 
@@ -106,7 +123,7 @@ export function basePlugins(marker) {
   if (marker?.imagePackage === undefined) return LEGACY_PLUGINS
   const dependencies = marker.imagePackage?.dependencies
   if (!dependencies || typeof dependencies !== 'object') return PLUGINS
-  const base = PLUGINS.filter(name => Object.hasOwn(dependencies, name))
+  const base = imagePluginNames(dependencies).filter(name => Object.hasOwn(dependencies, name))
   return base.length ? base : PLUGINS
 }
 
@@ -138,6 +155,9 @@ export function ownership(profile, source, { updateStore = updateStoreOf(profile
   const raw = readFileSync(path, 'utf8'), pkg = readJson(path)
   if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return { managed: false, ownerManaged: false, reason: 'invalid-profile' }
   const expected = readJson(join(source, 'package.json'))
+  const imageNames = imagePluginNames(expected?.dependencies)
+  const imageManifests = [[expected, imageNames]]
+  if (imageNames.length > PLUGINS.length) imageManifests.push([withoutPlugins(expected, OPTIONAL_PLUGINS), PLUGINS])
   const markerPath = join(profile, SEED_MARKER)
   const text = existsSync(markerPath) ? readFileSync(markerPath, 'utf8') : undefined
   if (text !== undefined && text !== 'unknown\n') {
@@ -147,7 +167,7 @@ export function ownership(profile, source, { updateStore = updateStoreOf(profile
     }
     const observedHash = packageHash(profile)
     const candidates = marker.imagePackage == null ? [
-      manifestAt(expected, PLUGINS, marker.release),
+      ...imageManifests.map(([manifest, names]) => manifestAt(manifest, names, marker.release)),
       ...(compareRelease(marker.release, ADAPTER_SINCE) <= 0 ?
         [manifestAt(legacyManifest(expected), LEGACY_PLUGINS, marker.release)] : []),
       ...(marker.release === PRE_VAULT_RELEASE && marker.packageSha256 === PRE_VAULT_HASH ?
@@ -169,7 +189,7 @@ export function ownership(profile, source, { updateStore = updateStoreOf(profile
     }
     return ownerManaged()
   }
-  for (const [manifest, names] of [[expected, PLUGINS], [legacyManifest(expected), LEGACY_PLUGINS]]) {
+  for (const [manifest, names] of [...imageManifests, [legacyManifest(expected), LEGACY_PLUGINS]]) {
     const versions = names.map(name => vendorRelease(name, pkg.dependencies?.[name]))
     if (!versions[0] || !versions.every(version => version === versions[0])) continue
     if (names === LEGACY_PLUGINS && compareRelease(versions[0], ADAPTER_SINCE) > 0) continue
@@ -192,13 +212,14 @@ export function signedProfileReason(own, image, plugins) {
   if (compareRelease(image, own.release) < 0 ||
       (plugins[ADAPTER] !== null && compareRelease(plugins[ADAPTER], image) > 0)) return 'newer-than-image'
   if (compareRelease(image, own.signed) >= 0) return null
-  const untouched = basePlugins(own).filter(name => !own.signedNames.includes(name))
+  const untouched = basePlugins(own).filter(name => Object.hasOwn(plugins, name) && !own.signedNames.includes(name))
   if (untouched.some(name => plugins[name] === null)) return 'missing-plugins'
   return untouched.every(name => plugins[name] === own.release) ? 'signed-update-ahead' : 'update-required'
 }
 
 export function profileState({ profile, source, build, dshHome, rolledBack = false, updateStore }) {
-  const plugins = installedPlugins(profile)
+  const names = pluginsOf(build)
+  const plugins = installedPlugins(profile, names)
   if (!validBuild(build)) return { plugins, followsImage: false, ownerManaged: false, matchesImage: false,
     reason: 'invalid-image-metadata' }
   if (updateRecovery(profile, updateStore) === 'recover') {
@@ -207,8 +228,8 @@ export function profileState({ profile, source, build, dshHome, rolledBack = fal
   const own = ownership(profile, source, { updateStore })
   const base = basePlugins(own)
   const newerMarker = own.managed && compareRelease(own.release, build.automagik) > 0
-  const matchesImage = !own.signed && !newerMarker && base.length === PLUGINS.length &&
-    PLUGINS.every(name => plugins[name] === build.plugins[name])
+  const matchesImage = !own.signed && !newerMarker && base.length === names.length &&
+    names.every(name => base.includes(name) && plugins[name] === build.plugins[name])
   let reason = own.reason
   if (own.managed && rolledBack) reason = 'update-rolled-back'
   else if (own.managed) {

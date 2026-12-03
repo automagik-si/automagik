@@ -580,7 +580,14 @@ gate_plugin() {
     say "layout check skipped (CHROME_BIN unset): no browser found, CI unset"
   fi
   step install bun install --frozen-lockfile
-  if [ "$app" = bots-dsh ]; then step acp-install bun install --cwd ../acp-dsh --frozen-lockfile; fi
+  if [ "$app" = bots-dsh ]; then
+    step acp-install bun install --cwd ../acp-dsh --frozen-lockfile
+    step onepassword-sdk bash -c '
+      cd ../vault-onepassword-dsh &&
+        bun install --frozen-lockfile --ignore-scripts &&
+        node scripts/sdk-pin.mjs --check'
+    if [ "$failed" -ne 0 ]; then return; fi
+  fi
   if grep -q '"harness"' package.json && [ ! -d dev/harness/node_modules ]; then
     step harness bun run harness
   fi

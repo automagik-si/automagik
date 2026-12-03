@@ -43,7 +43,7 @@ export const VETTED = [
  * own repository publishes (RFC 0020). A name guard, so the index never offers a second source.
  */
 export const unlisted = (name: string) => name.startsWith('@automagik/unfold-')
-  || ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh'].includes(name);
+  || ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-onepassword-dsh'].includes(name);
 
 interface GitSource {
   type: 'git';

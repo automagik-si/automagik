@@ -171,6 +171,16 @@ jobs:
       - name: Install build tools
         run: npm ci --no-audit --no-fund
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: hashFiles('apps/vault-onepassword-dsh/bun.lock') != ''
+        with:
+          bun-version: 1.4.4
+
+      - name: Prepare the 1Password SDK
+        if: hashFiles('apps/vault-onepassword-dsh/bun.lock') != ''
+        working-directory: apps/vault-onepassword-dsh
+        run: bun install --frozen-lockfile --ignore-scripts && node scripts/sdk-pin.mjs --check
+
       - name: Prepare the runtime and the plugins
         run: node scripts/prepare-runtime.mjs
 

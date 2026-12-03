@@ -39,6 +39,13 @@
       <div class="stack" aria-hidden="true"><span class="sk block"></span><span class="sk block"></span></div>
     </div>
 
+    <div class="view" data-view="recovery" hidden>
+      <div class="stack">
+        <button class="button primary" id="recover-passkey" type="button"><span data-label>Save a new passkey</span></button>
+      </div>
+      <p class="wait" id="recovery-wait" hidden></p>
+    </div>
+
     <!-- Passkey: the main way in. One choice for people who have one, one for people who are new. -->
     <div class="view" data-view="passkey" hidden>
       <div class="stack">

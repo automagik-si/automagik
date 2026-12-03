@@ -1,0 +1,66 @@
+{
+  "packages": {
+    "@1password/sdk": {
+      "version": "0.5.0",
+      "integrity": "sha512-k6kov3pcA7PRg2tev9CgTfEf/3JSyAp11BPQNCEsqAD32QbqM032OXC1rfjyC8Ba0sfH+NHYZxcifUZToyGyYA==",
+      "url": "https://registry.npmjs.org/@1password/sdk/-/sdk-0.5.0.tgz",
+      "files": {
+        "README.md": "50f42c82208acc8f9def3893ec81c1082f2cd807dfa827d297f1e8b78d7b0fc9",
+        "dist/client.d.ts": "499f2a1d28e49d3aa9251bed52dbff8cc8ce6700c66bf7fcf5e67d282e5bb647",
+        "dist/client.js": "78084d597f78eb50fd61badfb683a1997664f4f3f59046872f8f8534c595d922",
+        "dist/client_builder.d.ts": "c0fc28a4517062a694ca0b297ed3a4d671b94ea3a4401ebaec1933d3c3902712",
+        "dist/client_builder.js": "b342d62d189b0f4a381932abc5a1b35f4a3a091ef4ccdf42af4245b47508e9e5",
+        "dist/configuration.d.ts": "c4cbe685fe6752ba9a820b72961f17d1cacae54decefea5ce86882a43d65dda5",
+        "dist/configuration.js": "a972c02fa37ed32334af855c15f4c69fb79f93f62768fc3a128ddefda59499ee",
+        "dist/core.d.ts": "56114b925c9d371ea783a892ffc09c8465f4e935ec5493053ed4e3e670a6ec65",
+        "dist/core.js": "7f48c7ab1fbc9bc0ee994dfdc86a512382b27695a0f9f7499f367e8fd9495e44",
+        "dist/environments.d.ts": "b42c48cb0e7039035ceb5958563902b446fd90c674c833e76ca48b7f10628f48",
+        "dist/environments.js": "d0d21ca9582c35dd65bdc78189f7b09f4b7976be3d306737eed7a513f88e35a1",
+        "dist/errors.d.ts": "300d41f065d130788d76b8619f97fb7e1998e11b8bfcd2c87841caa6db0b5d43",
+        "dist/errors.js": "aae1c4574e8f8d1128c02f313d73cfdb1b9f0f7d6aab3da37877622a8d58b8e8",
+        "dist/groups.d.ts": "0d94d2898926a785772a48dc045771398789d84741e31680672f196dbfe2f9e7",
+        "dist/groups.js": "f4d0885ff225d96e055b71a8e9ad322dfe4d84589d638999d7ca8e6a10993568",
+        "dist/items.d.ts": "d34595a432dd29249fb2debba3474a6b6cfbebba822f04317337ff1ea1a67890",
+        "dist/items.js": "dc7c7970e82b6223f6d21cb0e937872396cffac92bff32e45dde26489e441100",
+        "dist/items_files.d.ts": "8f68f3c3164721abc1a794ec5b6324b4df7e03e00f9b9008f506aa72253aaa42",
+        "dist/items_files.js": "cc8146cc254d4ba6a5406d90964cc8d382562b491bf25eaeaeba56445b1db0c8",
+        "dist/items_shares.d.ts": "f5555ad4c02403e4da5885568a4b7bc42d6e499fa4a581d243e681df0ad3482e",
+        "dist/items_shares.js": "71ad72bd8c66cadffa379e07c9a53d413115418c8eef2db2422dc28a635cf4a4",
+        "dist/sdk.d.ts": "fdfa16b0ebf8e3967bcd49eeddc0e4a6cdaf110ae909a8f72423e072a3b51612",
+        "dist/sdk.js": "55526607e6d252bd3f934a93888b6a023795b66bda76039230980e7bf0dcaedd",
+        "dist/secrets.d.ts": "5eb368abd4a0c136ec5497fe578780f3b4e24719a37284f86a52a5fa34c30fb8",
+        "dist/secrets.js": "e9278433460513b422c0a3da5ebc3f90b3f37d8a43ccc3b071095b38e45bb9e1",
+        "dist/shared_lib_core.d.ts": "de1703eaddc33131af67b52145af496ec8e0e207fc480670051fd152cbcea526",
+        "dist/shared_lib_core.js": "b79c9e415e54a706285c79390c3267437e8d355c9873503774f9c26d28eadb51",
+        "dist/types.d.ts": "af75ff3f1b602f3f2a66cf9244b28798fa63b3ec7fcc93ffeb9c9fc11761b3ca",
+        "dist/types.js": "f6396c204fba922dc6681b3bad64bfa7c091bf8834e008a8608ca6e02da992a8",
+        "dist/vaults.d.ts": "1645bc91b89672acccb8729add73bff77f8436327ef9b54b7b55adda3069af72",
+        "dist/vaults.js": "4ace45db13307eef2eacf49b6df971f8e1ac13f3ad013f530bb25d9423a5181f",
+        "dist/version.d.ts": "118595e0c22d0b88db0e91d0d509b33e5c9588a9ad1beb2908e42efb7c5575ed",
+        "dist/version.js": "cdfd6352d067227d5122700726edabdb3e07533f92bd6b1f98a67d34c0149118",
+        "package.json": "96524e8c1fd181baca93b94138ca990d5fb570a991d7ab33382d7af768f28b81"
+      }
+    },
+    "@1password/sdk-core": {
+      "version": "0.5.0",
+      "integrity": "sha512-9g7LWOKRKdePZ85evVgE9xEom3DAg3hRIyQdOwLPvpL/F7KpDXmUHMi72rsqJxKaDbWApXmrYjDExMSPqUg7xw==",
+      "url": "https://registry.npmjs.org/@1password/sdk-core/-/sdk-core-0.5.0.tgz",
+      "files": {
+        "nodejs/core.d.ts": "0921a059ac21ead8e86729b31ed3af8c5679fd553d491f639e31dd7cd1380904",
+        "nodejs/core.js": "fc6e7745837afd4cf42a325284040083bbd09679eeceb4fa9a21ddba34151470",
+        "nodejs/core_bg.wasm": "97aa9140c5c923b39b41c059d5ab98e214b5fc78a80203d0026708cfbce8d6ab",
+        "nodejs/core_bg.wasm.d.ts": "22975912caf417601d96b7f8971d9f590db1d6a85e4ff4bee779b5e9657b120c",
+        "package.json": "d5bb01f148a06b35914b73ae78c07c733eedb624878bd92fbe4a9888e42c65d4"
+      }
+    }
+  },
+  "prunable": [
+    "*.map",
+    "*.d.ts",
+    "*.d.cts",
+    "*.d.mts",
+    "README.md",
+    "CHANGELOG.md",
+    "HISTORY.md"
+  ]
+}

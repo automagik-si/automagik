@@ -77,12 +77,12 @@ const bitwardenLoginReasons = new Map([
   ['rate', 'Bitwarden asked to wait before another try. Try again in a few minutes.'],
 ])
 const secretsManager = 'bitwarden-secrets'
-const cloudSecretsManager = 'Bitwarden Secrets Manager is unavailable in Automagik Cloud.'
+const onepasswordService = 'onepassword-service'
 const managerChanged = 'The vault connection changed. Check it and try again.'
 const managerSetFailed = 'The Bitwarden Secrets Manager access token could not be set.'
 const secretsManagerReasons = new Map([
   ['auth', 'Wrong token or region.'],
-  ['cloud', cloudSecretsManager],
+  ['cloud', 'Bitwarden Secrets Manager is unavailable in Automagik Cloud.'],
   ['keychain', 'No system keychain.'],
   ['no-project', 'This token sees no project.'],
   ['not-saved', 'No saved token for this connection.'],
@@ -99,6 +99,70 @@ const managerAccount = connection => typeof connection === 'string'
   ? /^(bws:[^#]+#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})#[0-9a-f]{16}$/.exec(connection)?.[1] : undefined
 const sameManagerAccount = (a, b) => typeof a === 'string'
   && (a === b || managerAccount(a) !== undefined && managerAccount(a) === managerAccount(b))
+const onepasswordIdentityRe = /^op1:[0-9a-f]{32}$/
+const onepasswordReasons = new Map([
+  ['auth', 'Wrong token.'],
+  ['no-project', 'This token sees no vault.'],
+  ['cloud', '1Password is unavailable in Automagik Cloud.'],
+  ['rate', "1Password's request limit was reached. Try again later."],
+  ['set', 'The 1Password service account token could not be set.'],
+  ['clear', 'The 1Password service account token could not be cleared.'],
+])
+const bitwardenCopyTexts = {
+  typedWrite: 'This secret is a copy from Bitwarden. Change it there and press Update.',
+  readErrors: {
+    locked: 'Unlock Bitwarden in Settings and try again.',
+    auth: 'Sign in to Bitwarden again and try again.',
+    stale: 'Bitwarden could not sync. Your saved copies are unchanged.',
+  },
+  readFailed: 'Bitwarden could not read the selected items.',
+  window: 'Open Settings in the desktop window to change Bitwarden copies.',
+  missingSource: 'No such Bitwarden source.',
+  items: 'Choose the Bitwarden items to copy.',
+  connection: 'Choose a valid Bitwarden connection.',
+}
+const onepasswordCopyTexts = {
+  typedWrite: 'This secret is a copy from 1Password. Change it there and press Update.',
+  readErrors: { locked: 'Unlock 1Password in Settings and try again.' },
+  readFailed: '1Password could not read the selected items.',
+  window: 'Open Settings in the desktop window to change 1Password copies.',
+  missingSource: 'No such 1Password source.',
+  items: 'Choose the 1Password items to copy.',
+  connection: 'Choose a valid 1Password connection.',
+}
+const copiedSource = (doc, id) => typeof id === 'string' && Object.hasOwn(doc?.sources ?? {}, id) ? doc.sources[id] : undefined
+// Item id (lower case) -> sorted saved names of its copies in the matching sources.
+function copiesByItem(doc, matchesSource) {
+  const copies = new Map()
+  for (const [name, row] of Object.entries(doc?.items ?? {})) {
+    const source = copiedSource(doc, row?.source)
+    if (source === undefined || typeof row.item !== 'string' || !matchesSource(source)) continue
+    const id = row.item.toLowerCase()
+    copies.set(id, [...(copies.get(id) ?? []), name].sort())
+  }
+  return copies
+}
+const managerCopies = (doc, connection) => copiesByItem(doc,
+  source => source.provider === secretsManager && sameManagerAccount(source.connection, connection))
+export const tokenProviders = new Map([
+  [secretsManager, { id: secretsManager, identityRe: /^bws:/, reasons: secretsManagerReasons, savedReason: managerSavedReason,
+    itemId: VAULT_ITEM_ID,
+    fields: fields => fields.filter(row => row?.id === 'value').slice(0, 1).map(() => ({ selector: 'value', label: 'Value' })),
+    liveSource: (source, identity) => sameManagerAccount(source.connection, identity),
+    copiesIndex: managerCopies,
+    texts: bitwardenCopyTexts }],
+  [onepasswordService, { id: onepasswordService, identityRe: onepasswordIdentityRe, reasons: onepasswordReasons,
+    savedReason: code => code === 'auth' ? managerExpired : code === 'no-project' ? onepasswordReasons.get(code) : undefined,
+    itemId: OP_ITEM_ID,
+    fields: fields => fields.filter(row => (row?.id === 'password' || row?.id === 'credential') && typeof row.label === 'string')
+      .map(({ id, label }) => ({ selector: id, label })),
+    liveSource: (source, identity) => source.provider === onepasswordService && onepasswordIdentityRe.test(source.connection)
+      && typeof identity === 'string' && onepasswordIdentityRe.test(identity),
+    copiesIndex: doc => copiesByItem(doc, source => source.provider === onepasswordService),
+    texts: onepasswordCopyTexts }],
+])
+const copyTexts = provider => tokenProviders.get(provider)?.texts ?? bitwardenCopyTexts
+const tokenReadReason = (provider, code) => provider?.savedReason(code) ?? (code === 'rate' ? provider?.reasons.get(code) : undefined)
 const secretsManagerFailureCodes = new Set([...secretsManagerReasons.keys(), 'keychain-uncertain', 'locked', 'refused', 'set', 'unavailable'])
 const validReference = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 // The six retired ids stay so their saved mappings load and can be deleted (RFC 0034, 2026-12-01).
@@ -114,7 +178,7 @@ const validVaultReference = ({ provider, connection, item, field }) =>
   && (provider !== macosKeychain || (connection === keychainConnection && field === 'password' && keychainItem(item) !== undefined))
   && (provider !== windowsCredential || (connection === windowsConnection && field === 'password' && windowsTarget(item)))
 const sameConnection = (a, b) => a.provider === b.provider && a.connection === b.connection
-const managedProviders = new Set(['bitwarden', secretsManager])
+const managedProviders = new Set(['bitwarden', ...tokenProviders.keys()])
 const supportsManagedProviders = service => typeof service?.connectionOf === 'function'
 const sameProviderProof = (left, right) => left !== undefined && right !== undefined
   && left.identity === right.identity && left.registration === right.registration && left.generation === right.generation
@@ -894,7 +958,6 @@ export function install(rt) {
 
   // Error messages from JSON.parse quote the file, so only the code or name is logged.
   const reason = error => error?.code ?? error?.name ?? 'error'
-  const copiedSource = (doc, id) => typeof id === 'string' && Object.hasOwn(doc?.sources ?? {}, id) ? doc.sources[id] : undefined
   const copyUnavailable = name => {
     const doc = storeState?.doc
     const row = doc?.items[name]
@@ -919,9 +982,10 @@ export function install(rt) {
     if (sourcesBroken || sources.has(name)) throw refusal(sourcesBroken ? brokenSources : mappedWrite(name))
     const doc = storeState?.doc
     const sourceId = doc?.items[name]?.source
-    if (unsupportedProvider(copiedSource(doc, sourceId)?.provider)) throw refusal(storedReason(name))
+    const provider = copiedSource(doc, sourceId)?.provider
+    if (unsupportedProvider(provider)) throw refusal(storedReason(name))
     if (sourceId && sourceId !== 'typed' && !legacyConflict.has(name)) {
-      throw refusal('This secret is a copy from Bitwarden. Change it there and press Update.')
+      throw refusal(copyTexts(provider).typedWrite)
     }
   }
   const hasStored = name => secrets.has(name) || Object.hasOwn(storeState?.doc?.items ?? {}, name) || legacyInventory?.rows.has(name) === true
@@ -930,17 +994,6 @@ export function install(rt) {
   const savedName = raw => {
     const name = typeof raw === 'string' ? raw.trim() : raw
     return typeof name === 'string' && (hasStored(name) || legacyConflict.has(name)) ? name : normalizeName(name)
-  }
-  // Item id (lower case) -> sorted saved names of its Secrets Manager copies for this server and organisation.
-  const managerCopies = (doc, connection) => {
-    const copies = new Map()
-    for (const [name, row] of Object.entries(doc?.items ?? {})) {
-      const source = copiedSource(doc, row?.source)
-      if (source?.provider !== secretsManager || typeof row.item !== 'string' || !sameManagerAccount(source.connection, connection)) continue
-      const id = row.item.toLowerCase()
-      copies.set(id, [...(copies.get(id) ?? []), name].sort())
-    }
-    return copies
   }
   function advanceCredentialGeneration() {
     const previous = credentialGeneration
@@ -963,20 +1016,16 @@ export function install(rt) {
     refreshSecrets(true)
   }
 
-  let managerEntry = new AbortController()
-  let managerRestoreEntry = new AbortController()
-  let managerRestoreWaiting = false
-  let managerRestoreAt = 0
-  let managerMaintenance
-  let managerHeldLocked = false
-  // The legacy-token cleanup (label and hash) last read from or written to a trusted store, for Sign out after a
-  // write this host could not confirm (the store is then untrusted until a restart).
-  let managerLegacyCleanup
-  // The keychain hash of a legacy token the server refused at migration: it is not submitted again until it changes.
-  let managerLegacyRefused
-  // Automatic server attempts (restore, migration) wait 30 seconds after one that did not succeed, whatever queued them.
-  let managerFailedAt = 0
-  let managerFailedWaits = false
+  const tokenState = new Map([...tokenProviders.keys()].map(provider => [provider, {
+    entry: new AbortController(), restoreEntry: new AbortController(),
+    revision: undefined, restoreWaiting: false, restoreAt: 0, maintenance: undefined,
+    heldLocked: false, failedAt: 0, failedWaits: false, savedActivation: undefined,
+  }]))
+  const managerState = tokenState.get(secretsManager)
+  // legacyCleanup retains the label and hash last seen in a trusted store, in case Sign out follows an
+  // unconfirmed write. legacyRefused retains the keychain hash of a token the server refused at migration.
+  managerState.legacyCleanup = undefined
+  managerState.legacyRefused = undefined
 
   function attachVault(service) {
     if (service === undefined) return
@@ -985,6 +1034,7 @@ export function install(rt) {
     vaultAttachment = attachment
     credentialSelection = service.providerSelection
     secretSources = service
+    let onePasswordRegistered = supportedProvider(service, onepasswordService)
     detachProviderStorage = service.bindBitwardenStorage?.({
       checkout: review => mutate(async () => {
         requireVault(attachment)
@@ -1018,11 +1068,23 @@ export function install(rt) {
       providersChanged: () => {
         if (vaultAttachment !== attachment) return
         queueMicrotask(notifyIfSecretsChanged)
-        if (Array.isArray(service.providers) && !service.providers.includes(secretsManager)) {
-          managerHeldLocked = false
-          cancelManagerRestore()
+        const providers = service.providers
+        if (Array.isArray(providers) && !providers.includes(secretsManager)) {
+          managerState.heldLocked = false
+          cancelTokenRestore(managerState)
         }
-        queueProviderMaintenance(service)
+        // Registration changes also prompt Secrets Manager to check for legacy tokens and pending cleanup.
+        queueProviderMaintenance(service, secretsManager)
+
+        const registered = Array.isArray(providers) && providers.includes(onepasswordService)
+        if (registered === onePasswordRegistered) return
+        onePasswordRegistered = registered
+        if (registered) queueProviderMaintenance(service, onepasswordService)
+        else {
+          const state = tokenState.get(onepasswordService)
+          state.heldLocked = false
+          cancelTokenEntry(state)
+        }
       },
     })
     vaultDetached = false
@@ -1030,9 +1092,11 @@ export function install(rt) {
     sourcesPresent = true
     rt.resumeImVault?.()
     queueMicrotask(queueStoreMaintenance)
-    managerHeldLocked = false
-    cancelManagerRestore()
-    queueProviderMaintenance(service)
+    for (const [provider, state] of tokenState) {
+      state.heldLocked = false
+      cancelTokenRestore(state)
+      queueProviderMaintenance(service, provider)
+    }
     return attachment
   }
   if (typeof ctx.inject === 'function') {
@@ -1763,7 +1827,7 @@ export function install(rt) {
       if (typed.entries.some(entry => entry?.name === name) || hasStored(name)) {
         throw refusal(`The name ${name} is already a typed secret. Delete it in Settings › Secrets first, or map the vault item under another name.`)
       }
-      if (provider === secretsManager) checkManagerRevision(body)
+      if (provider === secretsManager) checkTokenRevision(body)
       const reference = { provider, connection, item, field }
       if (!validVaultReference(reference) || !supportedProvider(secretSources, provider)) throw refusal('Choose a valid vault reference.')
       if (!matchesLiveConnection(secretSources, reference)) throw refusal(secondConnection)
@@ -2015,14 +2079,10 @@ export function install(rt) {
     }
   }
 
-  const providerErrors = {
-    locked: 'Unlock Bitwarden in Settings and try again.',
-    auth: 'Sign in to Bitwarden again and try again.',
-    stale: 'Bitwarden could not sync. Your saved copies are unchanged.',
-  }
-
   async function freshCopies(vault, refs, signal, checkPrepared) {
     const provider = refs[0]?.ref.provider
+    const tokenProvider = tokenProviders.get(provider)
+    const { readErrors, readFailed } = copyTexts(provider)
     const fresh = supportsManagedProviders(vault) ? vault.freshProviderRead?.(provider) : vault?.freshBitwardenRead
     if (fresh !== 1 || typeof vault.read !== 'function') throw refusal('The provider cannot refresh these copies.')
     if (!refs.every(({ ref }) => copyRef(ref))) throw refusal('Choose a valid vault item and field.')
@@ -2030,9 +2090,11 @@ export function install(rt) {
     for (const { name, ref } of refs) {
       if (signal?.aborted || vault !== secretSources) throw secretsChanged()
       checkPrepared?.()
+      const activation = provider === onepasswordService ? tokenState.get(provider).savedActivation : undefined
       const answer = await (async () => vault.read(ref, { fresh: true, signal }))().catch(() => undefined)
+      observeOnePasswordRequest(activation, answer)
       if (signal?.aborted || vault !== secretSources) throw secretsChanged()
-      const reason = provider === secretsManager && !answer?.ok ? managerSavedReason(answer?.code) : undefined
+      const reason = !answer?.ok ? tokenReadReason(tokenProvider, answer?.code) : undefined
       if (reason !== undefined) throw refusal(reason)
       checkPrepared?.()
       if (answer?.fresh === true && answer.stale !== true) {
@@ -2045,7 +2107,7 @@ export function install(rt) {
           continue
         }
       }
-      throw refusal(Object.hasOwn(providerErrors, answer?.code) ? providerErrors[answer.code] : 'Bitwarden could not read the selected items.')
+      throw refusal(Object.hasOwn(readErrors, answer?.code) ? readErrors[answer.code] : readFailed)
     }
     return reads
   }
@@ -2056,7 +2118,10 @@ export function install(rt) {
   }
 
   async function copies(endpoint, body, signal, proof) {
-    if (!fromWindow(proof)) throw refusal('Open Settings in the desktop window to change Bitwarden copies.')
+    if (!fromWindow(proof)) {
+      const source = endpoint === 'secret-import' ? undefined : copiedSource(storeState?.doc, body?.sourceId)
+      throw refusal(copyTexts(source?.provider ?? body?.provider).window)
+    }
     const attachment = requireVault()
     const prepared = await mutate(async () => {
       refreshSecrets()
@@ -2072,8 +2137,8 @@ export function install(rt) {
         }
       }
       if (endpoint !== 'secret-import') {
-        const source = base.doc?.sources[body.sourceId]
-        if (!Object.hasOwn(base.doc?.sources ?? {}, body.sourceId) || !source) throw refusal('No such Bitwarden source.')
+        const source = copiedSource(base.doc, body.sourceId)
+        if (!source) throw refusal(copyTexts(body.provider).missingSource)
         if (endpoint === 'secret-import-remove') {
           const names = Object.keys(base.doc.items).filter(name => base.doc.items[name]?.source === body.sourceId)
           const sources = { ...base.doc.sources }
@@ -2082,8 +2147,8 @@ export function install(rt) {
           for (const name of names) await auditStore('import', name, body.sourceId, 'removed')
           return { done: { removed: names.length } }
         }
-        const live = managed && source.provider === secretsManager && source.connection !== body.identity
-          && sameManagerAccount(source.connection, body.identity)
+        const live = managed && source.connection !== body.identity
+          && tokenProviders.get(source.provider)?.liveSource(source, body.identity)
           ? { ...source, connection: body.identity } : source
         checkAccount(live)
         const generation = credentialGeneration
@@ -2098,15 +2163,17 @@ export function install(rt) {
         return { base, vault, refs, check: checkCurrent, sourceId: body.sourceId, source, replaced: live !== source }
       }
       if (sourcesBroken || storeBlocked) throw refusal('Check the saved secrets and try again.')
-      if (!Array.isArray(body.items) || body.items.length === 0) throw refusal('Choose the Bitwarden items to copy.')
-      if (typeof body.connection !== 'string' || body.connection === '') throw refusal('Choose a valid Bitwarden connection.')
       const source = { provider: managed ? body.provider : 'bitwarden', connection: body.connection }
+      const texts = copyTexts(source.provider)
+      if (!Array.isArray(body.items) || body.items.length === 0) throw refusal(texts.items)
+      if (typeof body.connection !== 'string' || body.connection === ''
+        || source.provider === onepasswordService && !onepasswordIdentityRe.test(body.connection)) throw refusal(texts.connection)
       if (!managedProviders.has(source.provider)) throw refusal('Choose a provider to import from.')
       checkAccount(source)
       const sourceId = copySourceId(source)
-      // One copy per Secrets Manager item: a copy made under an earlier token of the same server and organisation
-      // counts, whatever name is asked. The list hides copied keys, so this refuses only a list that is out of date.
-      const copiedItems = source.provider === secretsManager ? new Set(managerCopies(base.doc, source.connection).keys()) : undefined
+      // Use the same scope for duplicate detection and for marking the picker rows as copied.
+      const index = tokenProviders.get(source.provider)?.copiesIndex(base.doc, source.connection)
+      const copiedItems = index === undefined ? undefined : new Set(index.keys())
       const names = new Set()
       const refs = body.items.map(item => {
         const name = exactName(item?.name)
@@ -2138,6 +2205,9 @@ export function install(rt) {
       const checkPrepared = () => storage.check(currentBase(), check)
       const active = signal === undefined ? attachment.signal : AbortSignal.any([signal, attachment.signal])
       reads = await freshCopies(vault, refs, active, checkPrepared)
+      if (source.provider === onepasswordService && replaced && reads.every(read => read.missing)) {
+        throw refusal('The provider changed. Open Import again.')
+      }
     }
     catch (error) {
       for (const { name } of refs) await auditStore('import', name, sourceId, 'refused')
@@ -2220,15 +2290,17 @@ export function install(rt) {
   const providerArgs = (service, provider, options) => Array.isArray(service.providers)
     ? { ...options, provider } : options
   const managerRefusal = (answer, message) => refusal(secretsManagerReasons.get(answer?.code) ?? message)
-  const logManagerRefusal = code => {
-    rt.warn('vault: %s connection refused (%s)', secretsManager, secretsManagerFailureCodes.has(code) ? code : 'unavailable')
+  const logTokenFailure = (provider, code) => {
+    const known = provider === secretsManager ? secretsManagerFailureCodes.has(code)
+      : tokenProviders.get(provider).reasons.has(code) || code === 'locked'
+    rt.warn('vault: %s connection refused (%s)', provider, known ? code : 'unavailable')
   }
   const managerConnectionRefusal = (answer, message) => {
-    logManagerRefusal(answer?.code)
+    logTokenFailure(secretsManager, answer?.code)
     return managerRefusal(answer, message)
   }
-  const checkManagerRevision = body => {
-    if (body.credentialRevision !== managerRevision) throw refusal(managerChanged)
+  const checkTokenRevision = (body, state = managerState) => {
+    if (body.credentialRevision !== state.revision) throw refusal(managerChanged)
   }
 
   const vaultRoutes = {
@@ -2237,7 +2309,7 @@ export function install(rt) {
       const connection = connectionOf(service, provider)
       const active = service.activeConnection?.()
       const known = provider === secretsManager ? knownManagerConnection(active) : undefined
-      const credentialRevision = provider === secretsManager ? managerRevision : undefined
+      const credentialRevision = provider === secretsManager ? managerState.revision : undefined
       const answer = provider === secretsManager && active?.provider === provider && active.connection !== connection
         ? undefined : await probeVault(service, provider, true)
       return {
@@ -2306,10 +2378,10 @@ export function install(rt) {
       if (connection === undefined) throw refusal('Choose a vault connection to clear.')
       if (!validReference(connection)) throw refusal('Choose a valid vault reference.')
       if (mapped?.provider === secretsManager && mapped.connection !== connection) throw refusal(secondConnection)
-      cancelManagerEntry()
+      cancelTokenEntry(managerState)
       let answer
       try { answer = await service.clearToken({ provider: secretsManager, connection }) } catch {}
-      if (answer?.ok === true || answer?.attempted === true) managerRevision = randomUUID()
+      if (answer?.ok === true || answer?.attempted === true) managerState.revision = randomUUID()
       if (answer?.ok !== true) throw managerRefusal(answer, 'The Bitwarden Secrets Manager access token could not be cleared.')
       return true
     },
@@ -2351,25 +2423,30 @@ export function install(rt) {
 
   // Credential entry and Secrets Manager Clear share the mapping write queue.
   let tokenRevision = 0
-  function cancelManagerRestore() {
-    managerRestoreWaiting = false
-    managerRestoreEntry.abort()
-    managerRestoreEntry = new AbortController()
+  function cancelTokenRestore(state, preserveRecovery = false) {
+    if (preserveRecovery) {
+      // An interrupted saved-token activation stays eligible at the next retry gate.
+      if (state.restoreWaiting) state.failedWaits = true
+    } else {
+      state.restoreWaiting = false
+      state.savedActivation = undefined
+    }
+    state.restoreEntry.abort()
+    state.restoreEntry = new AbortController()
   }
-  function cancelManagerEntry() {
-    cancelManagerRestore()
-    managerEntry.abort()
-    managerEntry = new AbortController()
+  function cancelTokenEntry(state, preserveRecovery = false) {
+    cancelTokenRestore(state, preserveRecovery)
+    state.entry.abort()
+    state.entry = new AbortController()
   }
-  let managerRevision
   let managerReplacing = false
   let providerSwitch
 
-  function managerFence(service, signal) {
+  function tokenFence(service, provider, signal) {
     const fence = publicationFence()
     return () => {
       fence()
-      if (service !== secretSources || signal?.aborted || !supportedProvider(service, secretsManager)) throw secretsChanged()
+      if (service !== secretSources || signal?.aborted || !supportedProvider(service, provider)) throw secretsChanged()
     }
   }
 
@@ -2390,10 +2467,10 @@ export function install(rt) {
   }
 
   async function setManagerConnection(service, base, credential, signal, legacy) {
-    const check = managerFence(service, signal)
+    const check = tokenFence(service, secretsManager, signal)
     const preview = await service.activate({ provider: secretsManager, ...credential, verifyOnly: true, signal })
     if (!preview?.ok) {
-      if (legacy !== undefined && managerCredentialReason(preview?.code) !== undefined) managerLegacyRefused = legacy.expect
+      if (legacy !== undefined && managerCredentialReason(preview?.code) !== undefined) managerState.legacyRefused = legacy.expect
       throw managerConnectionRefusal(preview, managerSetFailed)
     }
     const account = preview.identity ?? service.connectionOf(secretsManager)?.identity
@@ -2406,8 +2483,9 @@ export function install(rt) {
       ? { connection: owed.connection, expect: owed.expect } : undefined
     const value = { ...credential, ...(legacy === undefined ? {} : { migrated: legacy }), ...(retire === undefined ? {} : { retire }) }
     // Sign out uses this if the write below is renamed into place but not confirmed.
-    managerLegacyCleanup = legacy ?? retire
+    managerState.legacyCleanup = legacy ?? retire
     const next = await storage.writeConnection(base, secretsManager, { account, value, updatedAt: Date.now() }, check)
+    if (legacy === undefined && !signal.aborted) cancelTokenRestore(managerState)
     if (next.journal.signout?.[secretsManager]?.pending) {
       throw refusal('Finish signing out in Settings before connecting again.')
     }
@@ -2417,7 +2495,7 @@ export function install(rt) {
       if (!active?.ok || active.identity !== account) {
         await service.lock({ provider: secretsManager })
         // The token is saved now: a refusal names it as the saved token, the same text its status shows.
-        logManagerRefusal(active?.code)
+        logTokenFailure(secretsManager, active?.code)
         throw refusal(managerSavedReason(active?.code) ?? secretsManagerReasons.get(active?.code) ?? 'The vault could not be unlocked.')
       }
     }
@@ -2426,7 +2504,7 @@ export function install(rt) {
       await bindManagerLegacy(next, legacy, account, check)
       await service.retireLegacyToken({ ...legacy, signal })
     }
-    managerRevision = randomUUID()
+    managerState.revision = randomUUID()
     refreshSecrets(true)
     return true
   }
@@ -2453,82 +2531,177 @@ export function install(rt) {
     return write({ label: intent.label, expect: intent.expect, pending: false })
   }
 
-  function queueProviderMaintenance(service) {
-    if (!supportsManagedProviders(service)) return
-    managerRestoreAt = Date.now()
+  const activateSavedToken = (service, provider, value, signal) => service.activate({
+    provider, token: value.token, signal,
+    ...(provider === secretsManager ? { server: value.server } : { saved: true }),
+  })
+  const transientTokenFailure = (provider, code) => code === 'unavailable' || (provider === onepasswordService && code === 'rate')
+
+  function observeOnePasswordRequest(activation, answer) {
+    if (activation === undefined) return
+    // A worker can settle a request before its exit invalidates the activation.
+    if (answer?.code === 'unavailable') activation.unavailableAt = Date.now()
+    else if (answer?.ok) activation.unavailableAt = undefined
+  }
+
+  function onePasswordActivationSucceeded(state) {
+    state.failedAt = 0
+    state.restoreWaiting = state.failedWaits = false
+    state.savedActivation = {}
+  }
+
+  function setTokenRetry(state, waiting, at = Date.now()) {
+    state.restoreAt = state.failedAt = at
+    state.restoreWaiting = state.failedWaits = waiting
+  }
+
+  function observeRetiredSavedToken(state, refusalCode) {
+    const activation = state.savedActivation
+    if (activation === undefined) return
+    state.savedActivation = undefined
+    if (!state.heldLocked && !state.restoreWaiting && refusalCode === undefined) {
+      setTokenRetry(state, true, activation.unavailableAt)
+    }
+  }
+
+  function onePasswordActivationFailed(state, code) {
+    logTokenFailure(onepasswordService, code)
+    setTokenRetry(state, transientTokenFailure(onepasswordService, code))
+  }
+
+  async function setOnePasswordConnection(service, base, token, signal, options, state) {
+    const provider = options.id
+    const check = tokenFence(service, provider, signal)
+    const setFailed = options.reasons.get('set')
+    if (!service.checkToken?.({ provider, token })) throw refusal(setFailed)
+    const preview = await service.activate({ provider, token, verifyOnly: true, signal })
+    const account = preview?.identity
+    if (!preview?.ok || typeof account !== 'string' || !options.identityRe.test(account)) {
+      logTokenFailure(provider, preview?.code)
+      throw refusal(options.reasons.get(preview?.code) ?? setFailed)
+    }
+    const value = { token }
+    let next
+    try { next = await storage.writeConnection(base, provider, { account, value, updatedAt: Date.now() }, check) }
+    catch {
+      logTokenFailure(provider, 'set')
+      throw refusal(setFailed)
+    }
+    if (!signal.aborted) cancelTokenRestore(state)
+    state.revision = randomUUID()
+    refreshSecrets(true)
+    storage.check(next, check)
+    const active = await activateSavedToken(service, provider, value, signal)
+    storage.check(next, check)
+    if (!active?.ok || active.identity !== account) {
+      onePasswordActivationFailed(state, active?.code)
+      await service.lock({ provider })
+      throw refusal(options.savedReason(active?.code) ?? options.reasons.get(active?.code) ?? setFailed)
+    }
+    onePasswordActivationSucceeded(state)
+    return true
+  }
+
+  function queueProviderMaintenance(service, provider, retry = false) {
+    const manager = provider === secretsManager
+    if (!supportsManagedProviders(service) || (!manager && !supportedProvider(service, provider))) return
+    const state = tokenState.get(provider)
+    // Each Secrets Manager registration check keeps its place in the mutation queue, even during a keychain read.
+    if (!manager && state.maintenance !== undefined) {
+      // A new registration can arrive while the previous one is still settling.
+      if (state.maintenance.restoreEntry !== state.restoreEntry) state.maintenance.nextService = service
+      return
+    }
+    const maintenance = { restoreEntry: state.restoreEntry }
+    // A registration check can run legacy maintenance without postponing an existing saved-token retry.
+    if (!manager || retry || (state.maintenance === undefined && !state.restoreWaiting)) state.restoreAt = Date.now()
+    state.maintenance = maintenance
     const attachment = vaultAttachment
     // Unlock cancels a saved-token restore. Startup migration still supplies the credential for the queued Unlock.
-    const entrySignal = AbortSignal.any([attachment.signal, managerEntry.signal])
-    const signal = AbortSignal.any([attachment.signal, managerRestoreEntry.signal])
-    const job = Promise.resolve().then(() => mutate(async () => {
-      if (stopped || attachment !== vaultAttachment || service !== secretSources || !supportedProvider(service, secretsManager)) return
-      managerRestoreWaiting = !signal.aborted && !managerHeldLocked
+    const entrySignal = AbortSignal.any([attachment.signal, state.entry.signal])
+    const signal = AbortSignal.any([attachment.signal, state.restoreEntry.signal])
+    void Promise.resolve().then(() => mutate(async () => {
+      if (stopped || attachment !== vaultAttachment || service !== secretSources || !supportedProvider(service, provider)
+        || (!manager && signal.aborted)) return
+      if (!signal.aborted) state.restoreWaiting = !state.heldLocked
       await rt.load()
       await loadSecrets()
       requireVault(attachment)
       if (!storeState?.valid || !rt.holdsLock() || rt.readOnly() !== undefined) return
       let base = storeState
-      if (base.journal.signout?.[secretsManager]?.pending) {
-        managerRestoreWaiting = false
+      if (manager && base.journal.signout?.[secretsManager]?.pending) {
+        state.restoreWaiting = false
         // A credential attempt queued behind cleanup must not cancel it.
-        await finishManagerSignout(service, base, managerFence(service))
+        await finishManagerSignout(service, base, tokenFence(service, provider))
         refreshSecrets(true)
         return
       }
-      if (base.journal.signout?.[secretsManager]?.owed === true) {
-        const next = await finishManagerSignout(service, base, managerFence(service))
+      if (manager && base.journal.signout?.[secretsManager]?.owed === true) {
+        const next = await finishManagerSignout(service, base, tokenFence(service, provider))
         if (next !== base) refreshSecrets(true)
         base = next
       }
       if (entrySignal.aborted) return
-      const check = managerFence(service, entrySignal)
-      const record = await storage.connection(base, secretsManager, check)
-      managerRestoreWaiting = false
-      managerLegacyCleanup = record?.value.migrated ?? record?.value.retire
+      const check = tokenFence(service, provider, entrySignal)
+      const record = await storage.connection(base, provider, check)
+      if (!manager && signal.aborted) return
+      if (!signal.aborted) state.restoreWaiting = false
+      if (manager) state.legacyCleanup = record?.value.migrated ?? record?.value.retire
       if (record !== undefined) {
-        if (service.connectionOf(secretsManager)?.identity !== record.account) {
-          if (signal.aborted || managerHeldLocked || service.credentialRefusal?.({ provider: secretsManager }) !== undefined) return
+        if (service.connectionOf(provider)?.identity !== record.account) {
+          if (signal.aborted || state.heldLocked || service.credentialRefusal?.({ provider }) !== undefined) return
           // Every trigger (start, a provider registration, Settings, a mapped read) waits 30 seconds after a failed attempt.
-          if (Date.now() - managerFailedAt < 30_000) {
-            managerRestoreWaiting = managerFailedWaits
+          if (Date.now() - state.failedAt < 30_000) {
+            state.restoreWaiting = state.failedWaits
             return
           }
-          managerFailedAt = Date.now()
-          managerFailedWaits = false
-          const activated = await service.activate({ provider: secretsManager, token: record.value.token, server: record.value.server, signal })
-          if (activated?.ok) managerFailedAt = 0
+          state.failedAt = Date.now()
+          if (manager) state.restoreAt = state.failedAt
+          state.savedActivation = undefined
+          state.failedWaits = false
+          // A replacement can abort this attempt while the same credential still needs recovery.
+          state.restoreWaiting = true
+          const activated = await activateSavedToken(service, provider, record.value, signal)
           if (signal.aborted || attachment !== vaultAttachment) return
+          if (activated?.ok) state.failedAt = 0
+          state.restoreWaiting = false
           if (!activated?.ok) {
-            logManagerRefusal(activated?.code)
-            managerRestoreWaiting = managerFailedWaits = activated?.code === 'unavailable'
+            logTokenFailure(provider, activated?.code)
+            state.restoreWaiting = state.failedWaits = transientTokenFailure(provider, activated?.code)
+          } else if (!manager && activated.identity === record.account) {
+            onePasswordActivationSucceeded(state)
           }
-          if (activated?.identity !== record.account) await service.lock({ provider: secretsManager })
+          if (activated?.identity !== record.account) await service.lock({ provider })
         }
-        if (record.value.migrated !== undefined && service.connectionOf(secretsManager)?.identity === record.account) {
+        if (manager && record.value.migrated !== undefined && service.connectionOf(provider)?.identity === record.account) {
           await bindManagerLegacy(base, record.value.migrated, record.account, check)
           await service.retireLegacyToken?.({ ...record.value.migrated, signal: entrySignal })
           refreshSecrets(true)
         }
         return
       }
-      if (base.journal.signout?.[secretsManager] !== undefined) return
+      if (!manager || state.heldLocked || base.journal.signout?.[secretsManager] !== undefined) return
       const connection = managerLabel()
       const legacy = await service.legacyToken?.({ connection, signal: entrySignal })
       if (!legacy?.ok || legacy.credential === undefined || entrySignal.aborted) return
-      if (legacy.expect === managerLegacyRefused || Date.now() - managerFailedAt < 30_000) return
-      managerFailedAt = Date.now()
+      if (legacy.expect === state.legacyRefused || Date.now() - state.failedAt < 30_000) return
+      state.failedAt = Date.now()
       await setManagerConnection(service, base, legacy.credential, entrySignal, { connection, expect: legacy.expect })
-      managerFailedAt = 0
+      state.failedAt = 0
     })).catch(() => {}).finally(() => {
-      if (managerMaintenance === job) managerMaintenance = undefined
+      if (state.maintenance !== maintenance) return
+      state.maintenance = undefined
+      if (maintenance.nextService !== undefined && maintenance.nextService === secretSources) {
+        queueProviderMaintenance(secretSources, provider)
+      }
     })
-    managerMaintenance = job
   }
 
-  function retryManagerRestore(service) {
+  function retryManagerRestore(service, provider) {
     // Status and mapped reads share one retry, even if a keychain request is still pending at the next interval.
-    if (managerRestoreWaiting && managerMaintenance === undefined && Date.now() - managerRestoreAt >= 30_000) {
-      queueProviderMaintenance(service)
+    const state = tokenState.get(provider)
+    if (state.restoreWaiting && state.maintenance === undefined && Date.now() - state.restoreAt >= 30_000) {
+      queueProviderMaintenance(service, provider, true)
     }
   }
 
@@ -2551,11 +2724,11 @@ export function install(rt) {
     })
   }
 
-  function reviewManagerAction(service, body) {
+  function reviewTokenAction(service, body, provider, state) {
     refreshSecrets()
     if (service !== secretSources) throw secretsChanged()
-    checkManagerRevision(body)
-    if (body.identity !== undefined && !sameProviderProof(body, service.connectionOf(secretsManager))) throw secretsChanged()
+    checkTokenRevision(body, state)
+    if (body.identity !== undefined && !sameProviderProof(body, service.connectionOf(provider))) throw secretsChanged()
     return reviewedStore(body)
   }
 
@@ -2567,61 +2740,71 @@ export function install(rt) {
     const provider = body.provider ?? service.providers[0] ?? 'bitwarden'
     const providers = service.providers.filter(id => managedProviders.has(id))
     const available = providers.includes(provider)
+    const tokenProvider = tokenProviders.get(provider)
+    const credential = tokenState.get(provider)
     if (endpoint === 'vault-status') {
       if (!available) return { present: true, provider, providers, state: 'unavailable' }
-      if (service.checkAvailability?.({ provider }) === 'cloud') {
-        return { present: true, provider, providers, state: 'unavailable', reason: cloudSecretsManager }
+      const cloud = tokenProvider?.reasons.get('cloud')
+      if (cloud !== undefined && service.checkAvailability?.({ provider }) === 'cloud') {
+        return { present: true, provider, providers, state: 'unavailable', reason: cloud }
       }
       let answer, reason
       try { answer = await service.status({ provider }) } catch (error) {
-        if (provider === secretsManager) reason = managerCredentialReason(error?.code)
+        const code = error?.code
+        if (code === 'auth' || code === 'no-project' || code === 'rate') reason = tokenProvider?.reasons.get(code)
       }
       const proof = service.connectionOf(provider)
       const connected = proof !== undefined || storeState?.doc?.connections?.[provider] !== undefined
       let refused
-      if (provider === secretsManager && answer?.state === 'locked') {
-        retryManagerRestore(service)
+      if (tokenProvider !== undefined && answer?.state === 'locked') {
         if (connected) {
-          const savedReason = managerSavedReason(service.credentialRefusal?.({ provider }))
+          const refusalCode = service.credentialRefusal?.({ provider })
+          if (proof === undefined) observeRetiredSavedToken(credential, refusalCode)
+          const savedReason = tokenProvider.savedReason(refusalCode)
           if (savedReason !== undefined) {
             reason ??= savedReason
             refused = true
           }
         }
+        retryManagerRestore(service, provider)
       }
       return { present: true, provider, providers, state: answer?.state ?? 'unavailable',
         ...(reason === undefined ? {} : { reason }),
         ...(refused ? { refused } : {}),
         connected,
         ...(proof === undefined ? {} : { ...proof, connection: proof.identity }),
-        ...(provider === secretsManager ? { credentialRevision: managerRevision } : {}) }
+        ...(credential === undefined ? {} : { credentialRevision: credential.revision }) }
     }
     if (!available) throw refusal('The vault plugin is not on.')
     if (endpoint === 'vault-items') {
       const proof = service.connectionOf(provider)
       if (proof === undefined) throw refusal(vaultLocked)
+      const activation = provider === onepasswordService ? credential.savedActivation : undefined
       const result = await service.listItems({ provider, connection: proof.identity, search: body.search, project: body.project })
+      observeOnePasswordRequest(activation, result)
       if (secretSources !== service) throw refusal(vaultLocked)
       // An auth failure locks the adapter, invalidating the proof before the picker receives the failure.
-      const reason = provider === secretsManager && !result?.ok ? managerSavedReason(result?.code) : undefined
+      const reason = !result?.ok ? tokenReadReason(tokenProvider, result?.code) : undefined
       if (reason !== undefined) throw refusal(reason)
       if (!result?.ok || !sameProviderProof(proof, service.connectionOf(provider))) throw refusal(vaultLocked)
-      const copies = provider === secretsManager ? managerCopies(storeState?.doc, proof.identity) : new Map()
+      const copies = tokenProvider?.copiesIndex(storeState?.doc, proof.identity)
+      const itemId = tokenProvider?.itemId ?? VAULT_ITEM_ID
       const items = []
       for (const item of result.items ?? []) {
-        if (!VAULT_ITEM_ID.test(item?.id) || typeof item.name !== 'string' || !Array.isArray(item.fields)) continue
-        const fields = provider === secretsManager ? item.fields.filter(row => row?.id === 'value').slice(0, 1)
-          .map(() => ({ selector: 'value', label: 'Value' })) : item.fields.map(pickerField).filter(Boolean)
-        const copied = copies.get(item.id.toLowerCase())
-        if (fields.length) items.push({ id: item.id, name: item.name, fields, ...(copied === undefined ? {} : { copies: copied }) })
+        if (typeof item?.id !== 'string' || !itemId.test(item.id) || typeof item.name !== 'string' || !Array.isArray(item.fields)) continue
+        const fields = tokenProvider?.fields(item.fields) ?? item.fields.map(pickerField).filter(Boolean)
+        const copied = copies?.get(item.id.toLowerCase())
+        if (fields.length) items.push({ id: item.id, name: item.name,
+          ...(provider === onepasswordService && typeof item.vault === 'string' ? { vault: item.vault } : {}),
+          fields, ...(copied === undefined ? {} : { copies: copied }) })
       }
       return { ...proof, ...(Array.isArray(result.projects) ? { projects: result.projects } : {}), items,
-        ...(provider === secretsManager && Number.isInteger(result.more) && result.more > 0 ? { more: result.more } : {}) }
+        ...(tokenProvider !== undefined && Number.isInteger(result.more) && result.more > 0 ? { more: result.more } : {}) }
     }
     if (endpoint === 'vault-lock') {
-      if (provider === secretsManager) {
-        cancelManagerEntry()
-        managerHeldLocked = true
+      if (credential !== undefined) {
+        cancelTokenEntry(credential)
+        credential.heldLocked = true
       }
       return service.lock({ provider })
     }
@@ -2661,34 +2844,64 @@ export function install(rt) {
         if (!result?.ok) throw refusal('Bitwarden could not sign out.')
         return true
       }
-    } else {
+    } else if (tokenProvider !== undefined) {
       if (endpoint === 'vault-token-set') {
-        reviewManagerAction(service, body)
-        cancelManagerEntry()
-        managerHeldLocked = false
-        const signal = managerEntry.signal
+        reviewTokenAction(service, body, provider, credential)
+        cancelTokenEntry(credential, true)
+        credential.heldLocked = false
+        const signal = credential.entry.signal
         return mutate(async () => {
           await loadSecrets()
-          const base = reviewManagerAction(service, body)
-          if (base.journal.signout?.[secretsManager]?.pending) throw refusal('Finish signing out in Settings before connecting again.')
-          if (!service.checkSetToken?.({ token: body.token, server: body.server, connection: secretsManager })) {
-            logManagerRefusal('refused')
-            throw refusal('Enter a valid Bitwarden Secrets Manager access token.')
+          const base = reviewTokenAction(service, body, provider, credential)
+          const hasSavedToken = base.doc?.connections?.[provider] !== undefined
+          // Keep track of the saved activation even if a newer Replace interrupts this preview.
+          if (hasSavedToken && service.connectionOf(provider) !== undefined) credential.savedActivation ??= {}
+          try {
+            if (provider === onepasswordService) {
+              return await setOnePasswordConnection(service, base, body.token, signal, tokenProvider, credential)
+            }
+            if (base.journal.signout?.[secretsManager]?.pending) throw refusal('Finish signing out in Settings before connecting again.')
+            if (!service.checkSetToken?.({ token: body.token, server: body.server, connection: secretsManager })) {
+              logTokenFailure(provider, 'refused')
+              throw refusal('Enter a valid Bitwarden Secrets Manager access token.')
+            }
+            return await setManagerConnection(service, base, { token: body.token, server: body.server }, signal)
+          } catch (error) {
+            if (hasSavedToken && !signal.aborted && service === secretSources) {
+              if (service.connectionOf(provider) === undefined) {
+                observeRetiredSavedToken(credential, service.credentialRefusal?.({ provider }))
+              } else if (provider === secretsManager) {
+                credential.savedActivation = undefined
+              }
+            }
+            throw error
           }
-          return setManagerConnection(service, base, { token: body.token, server: body.server }, signal)
         })
       }
       if (endpoint === 'vault-token-clear' || endpoint === 'vault-signout') {
-        reviewManagerAction(service, body)
-        cancelManagerEntry()
-        managerHeldLocked = false
-        const signal = managerEntry.signal
+        reviewTokenAction(service, body, provider, credential)
+        cancelTokenEntry(credential)
+        credential.heldLocked = false
+        const signal = credential.entry.signal
         return mutate(async () => {
           await loadSecrets()
-          let base = reviewManagerAction(service, body)
-          const check = managerFence(service, signal)
-          await service.lock({ provider })
+          let base = reviewTokenAction(service, body, provider, credential)
+          const check = tokenFence(service, provider, signal)
+          const locked = await service.lock({ provider })
           storage.check(base, check)
+          if (provider === onepasswordService) {
+            const clearFailed = tokenProvider.reasons.get('clear')
+            if (!locked) throw refusal(clearFailed)
+            try {
+              await storage.writeConnection(base, provider, undefined, check)
+            } catch {
+              logTokenFailure(provider, 'clear')
+              throw refusal(clearFailed)
+            }
+            credential.revision = randomUUID()
+            refreshSecrets(true)
+            return true
+          }
           const prior = base.journal.signout?.[secretsManager]
           let intent
           if (prior?.owed === true) {
@@ -2698,7 +2911,7 @@ export function install(rt) {
             const record = trusted ? await storage.connection(base, secretsManager, check) : undefined
             // A token replaced after migration keeps the migrated token's cleanup in `retire` (setManagerConnection). After a
             // write this host could not confirm, the cleanup last read from or written to the trusted store is used.
-            const known = trusted ? record?.value.migrated ?? record?.value.retire : managerLegacyCleanup
+            const known = trusted ? record?.value.migrated ?? record?.value.retire : managerState.legacyCleanup
             const connection = known?.connection ?? managerLabel()
             const legacy = known ?? await service.legacyToken?.({ connection, signal })
             const inspect = legacy?.code !== 'no-keychain' && legacy?.ok !== true && legacy?.expect === undefined
@@ -2707,10 +2920,10 @@ export function install(rt) {
           if (intent !== undefined) {
             base = await storage.writeJournal(base, { ...base.journal, rev: base.journal.rev + 1,
               signout: { ...base.journal.signout, [secretsManager]: intent } }, check)
-            managerLegacyCleanup = undefined
+            managerState.legacyCleanup = undefined
           }
           const next = await finishManagerSignout(service, base, check)
-          managerRevision = randomUUID()
+          managerState.revision = randomUUID()
           refreshSecrets(true)
           const signedOut = next.journal.signout[secretsManager]
           if (signedOut.pending || signedOut.owed === true) throw refusal('Signed out. Legacy cleanup will retry.')
@@ -2718,19 +2931,24 @@ export function install(rt) {
         })
       }
       if (endpoint === 'vault-unlock') {
-        cancelManagerRestore()
-        managerHeldLocked = false
-        const signal = managerEntry.signal
+        cancelTokenRestore(credential)
+        credential.heldLocked = false
+        const signal = credential.entry.signal
         return mutate(async () => {
           await loadSecrets()
-          if (storeState.journal.signout?.[secretsManager]?.pending) throw refusal(vaultLocked)
-          const record = await storage.connection(storeState, provider, managerFence(service, signal))
+          if (provider === secretsManager && storeState.journal.signout?.[secretsManager]?.pending) throw refusal(vaultLocked)
+          const check = tokenFence(service, provider, signal)
+          const record = await storage.connection(storeState, provider, check)
           if (!record) throw refusal(vaultLocked)
-          const answer = await service.activate({ provider, token: record.value.token, server: record.value.server, signal })
+          const answer = await activateSavedToken(service, provider, record.value, signal)
+          if (provider === onepasswordService) check()
           if (!answer?.ok) {
-            logManagerRefusal(answer?.code)
-            throw refusal(managerSavedReason(answer?.code) ?? vaultLocked)
+            if (provider === onepasswordService) onePasswordActivationFailed(credential, answer?.code)
+            else logTokenFailure(provider, answer?.code)
+            const rate = answer?.code === 'rate' ? tokenProvider.reasons.get('rate') : undefined
+            throw refusal(tokenProvider.savedReason(answer?.code) ?? rate ?? vaultLocked)
           }
+          if (provider === onepasswordService) onePasswordActivationSucceeded(credential)
           return true
         })
       }
@@ -2754,9 +2972,9 @@ export function install(rt) {
     const admitted = secretSources
     const locking = endpoint === 'vault-lock'
     const managerOnly = body.provider === secretsManager
-    if (locking && managerOnly) cancelManagerEntry()
+    if (locking && managerOnly) cancelTokenEntry(managerState)
     else if (locking) advanceCredentialGeneration()
-    const entrySignal = managerOnly ? managerEntry.signal : undefined
+    const entrySignal = managerOnly ? managerState.entry.signal : undefined
     let generation = credentialGeneration
     const revision = endpoint === 'vault-token-set' && !managerMutation ? ++tokenRevision : tokenRevision
     const checkEntry = () => {
@@ -2775,7 +2993,7 @@ export function install(rt) {
       if (entryMutation) requireVault()
       const readOnly = rt.readOnly()
       if (readOnly !== undefined) throw refusal(readOnly, { code: 'bot/read-only' })
-      if (managerMutation) checkManagerRevision(body)
+      if (managerMutation) checkTokenRevision(body)
       if (entry) checkEntry()
       const service = entry || clear ? admitted : secretSources
       if (service === undefined || service !== secretSources) throw refusal('The vault plugin is not on.')
@@ -2809,7 +3027,7 @@ export function install(rt) {
           const revocations = replacing && !managerSet
             ? [...sources].filter(([, row]) => row.provider === provider).map(([name]) => revokeVault(name)) : []
           const [answer] = await Promise.all([pending, ...revocations])
-          if (provider === secretsManager && (answer?.ok === true || answer?.committed === true)) managerRevision = randomUUID()
+          if (provider === secretsManager && (answer?.ok === true || answer?.committed === true)) managerState.revision = randomUUID()
           return answer
         } finally {
           if (managerSet) managerReplacing = false
@@ -2967,7 +3185,7 @@ export function install(rt) {
     const managerId = provider === secretsManager ? managerActivationOf(service) : undefined
     const ref = boundVaultReference(service, mapping)
     if (ref === undefined) {
-      if (provider === secretsManager) retryManagerRestore(service)
+      if (provider === secretsManager) retryManagerRestore(service, secretsManager)
       return undefined
     }
     const fingerprint = fingerprintOf(mapping)

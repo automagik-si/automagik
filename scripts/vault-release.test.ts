@@ -12,6 +12,50 @@ const root = resolve(import.meta.dir, '..');
 const vault = '@automagik/vault-dsh';
 const revision = 'a'.repeat(40);
 
+test('the provider matrix borrows the Vault harness and prepares the real SDK for the Bot team cards test', () => {
+  const workflow = Bun.YAML.parse(readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')) as {
+    jobs: { plugin: {
+      strategy: { matrix: { app: string[]; include: { app: string; harness: string }[] } };
+      steps: { name?: string; if?: string; 'working-directory'?: string; run?: string }[];
+    } };
+  };
+  const job = workflow.jobs.plugin;
+  expect(job.strategy.matrix.app).toContain('vault-onepassword-dsh');
+  expect(job.strategy.matrix.include).toContainEqual({ app: 'vault-onepassword-dsh', harness: 'vault-dsh' });
+  const setup = job.steps.find(step => step.name === 'Prepare the 1Password SDK for the provider cards test');
+  expect(setup).toMatchObject({
+    if: "matrix.app == 'bots-dsh'",
+    'working-directory': 'apps/vault-onepassword-dsh',
+    run: 'bun install --frozen-lockfile --ignore-scripts && node scripts/sdk-pin.mjs --check',
+  });
+  const testStep = job.steps.findIndex(step => step.name === 'Test');
+  expect(testStep).toBeGreaterThan(0);
+  expect(job.steps.indexOf(setup!)).toBeLessThan(testStep);
+});
+
+test('the release verifies the installed bundles and the packed tarballs before writing checksums', () => {
+  const workflow = Bun.YAML.parse(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8')) as {
+    jobs: { cut: { steps: { name?: string; run?: string }[] } };
+  };
+  const run = workflow.jobs.cut.steps.find(step => step.name === 'Pack the plugins')?.run ?? '';
+  const commands = [
+    'pluginNames()',
+    '"bundleDependencies"',
+    'bun install --frozen-lockfile --ignore-scripts',
+    'node scripts/sdk-pin.mjs --check)',
+    'npm pack --silent --ignore-scripts',
+    'node scripts/sdk-pin.mjs --check-tarball "../../release/automagik-${app}-${VERSION}.tgz"',
+    'bun scripts/release-plugins.ts release',
+    'sha256sum -- * > PLUGINS.SHA256SUMS',
+  ];
+  let previous = -1;
+  for (const command of commands) {
+    const at = run.indexOf(command);
+    expect(at, command).toBeGreaterThan(previous);
+    previous = at;
+  }
+});
+
 test('Vault ships an archive, appears in the desktop lane and is installed OFF among the server defaults', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vault-release-'));
   try {

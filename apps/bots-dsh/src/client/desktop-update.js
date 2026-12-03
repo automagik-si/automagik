@@ -79,6 +79,7 @@ const PLUGIN_NAMES = {
   '@automagik/vault-dsh': () => 'Vault',
   '@automagik/vault-bitwarden-dsh': () => 'Bitwarden',
   '@automagik/vault-bitwarden-secrets-dsh': () => 'Bitwarden Secrets Manager',
+  '@automagik/vault-onepassword-dsh': () => '1Password',
 }
 
 /** What a plugin is called on the page. */

@@ -4,7 +4,7 @@
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
-import { PLUGINS, vendorRelease } from './profile-state.mjs'
+import { pluginsOf, vendorRelease } from './profile-state.mjs'
 
 export function readLock(profile) {
   const file = join(profile, 'pnpm-lock.yaml')
@@ -17,9 +17,10 @@ function manifest(profile) {
   return JSON.parse(readFileSync(file, 'utf8'))
 }
 
-export function mergeImageProfile({ source, target, base = PLUGINS, signedEntries }) {
+export function mergeImageProfile({ source, target, build, base = pluginsOf(build), signedEntries }) {
   const image = manifest(source), current = manifest(target)
   const imageLock = readLock(source), currentLock = readLock(target)
+  const names = pluginsOf(build)
   for (const lock of [imageLock, currentLock]) {
     if (String(lock.lockfileVersion) !== '9.0' || Object.keys(lock.importers ?? {}).join() !== '.' || !lock.importers['.'].dependencies || !lock.packages || !lock.snapshots) {
       throw new Error('Unsupported image profile lock')
@@ -27,8 +28,8 @@ export function mergeImageProfile({ source, target, base = PLUGINS, signedEntrie
   }
   // Peer contexts encode the image package's file spec in both snapshot keys and
   // dependency values. Rewrite those references as well as the root importer.
-  const replacements = new Map(base.filter(name => vendorRelease(name, current.dependencies[name]) ||
-      (signedEntries?.[name] !== undefined && current.dependencies[name] === signedEntries[name]))
+  const replacements = new Map(base.filter(name => names.includes(name) && (vendorRelease(name, current.dependencies[name]) ||
+      (signedEntries?.[name] !== undefined && current.dependencies[name] === signedEntries[name])))
     .map(name => [current.dependencies[name], image.dependencies[name]]))
   const specs = [...replacements.keys()].map(RegExp.escape).join('|')
   const identities = new RegExp(`(^|(?:^|\\()(?:@[\\w.-]+/)?[\\w.-]+@)(${specs})(?=$|[()])`, 'g')
@@ -40,7 +41,7 @@ export function mergeImageProfile({ source, target, base = PLUGINS, signedEntrie
     return value
   }
   const lock = rewrite(currentLock)
-  for (const name of PLUGINS) {
+  for (const name of names) {
     if (!imageLock.importers['.'].dependencies[name]) throw new Error('Missing image dependency lock')
     lock.importers['.'].dependencies[name] = imageLock.importers['.'].dependencies[name]
   }

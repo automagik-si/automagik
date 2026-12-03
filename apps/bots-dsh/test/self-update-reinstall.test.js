@@ -7,6 +7,7 @@ import { savedResult, selfUpdateCheck } from '../src/host/self-update-check.js'
 import { createUpdateHold, GONE_WAIT_MS } from '../src/host/self-update-hold.js'
 import { selfUpdateStatus, writeJsonAtomic } from '../src/host/self-update.js'
 import { requestOf, takeRequest } from '../src/host/supervisor/request.js'
+import { reinstallIntent } from '../src/host/supervisor/reinstall-intent.js'
 import { identity, readJson } from '../src/host/supervisor/store.js'
 import { requestOf as oldRequestOf, takeRequest as oldTakeRequest } from './fixtures/supervisor-5b/supervisor/request.js'
 import { BOTS, fixture, FROM, lane, read, REGISTRY, TO, WELCOME, write } from './fixtures/supervisor.mjs'
@@ -24,6 +25,17 @@ const plugin = { name: BOTS, from: FROM, to: FROM, sha256: 'b'.repeat(64) }
 const record = () => ({
   version: 2, runId: forced.runId, checkedAt: new Date().toISOString(), state: 'available', reason: null,
   laneVersion: FROM, sequence: 42, plugins: [plugin], supervisor: true, reinstall: true,
+})
+
+test('the reinstall intent accepts 1Password in lane order and refuses an unknown package', () => {
+  const { sha256 } = plugin
+  const provider = { name: '@automagik/vault-onepassword-dsh', sha256 }
+  const welcome = { name: WELCOME, sha256 }
+  const intent = { version: FROM, sequence: 42, plugins: [{ name: BOTS, sha256 }, provider, welcome] }
+  assert.deepEqual(reinstallIntent(intent), intent)
+  assert.equal(reinstallIntent({ ...intent, plugins: [
+    intent.plugins[0], { ...provider, name: '@automagik/vault-unknown-dsh' }, welcome,
+  ] }), null)
 })
 
 function signEqual(f) {

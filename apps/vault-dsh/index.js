@@ -5,7 +5,9 @@ import { checkSetToken, decodeLegacyToken } from './src/secrets-manager-token.js
 import { createKeychain, createStoreKeys, keychainIdentity } from './src/keychain/index.js'
 
 const secretsManager = 'bitwarden-secrets'
-const managed = new Set(['bitwarden', secretsManager])
+const tokenProvider = (id, adapter) => adapter?.token === true || id === secretsManager
+const checkTokenOf = (id, adapter) => typeof adapter?.checkToken === 'function' ? adapter.checkToken
+  : id === secretsManager ? checkSetToken : undefined
 const bitwardenSelection = Object.freeze({ provider: 'bitwarden', generation: 0 })
 
 export const name = 'vault-dsh'
@@ -19,35 +21,37 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
   const legacyIdentity = keychainIdentity(ctx)
   const adapters = new Map()
   const registrations = new Map()
+  const lockRevisions = new Map()
   let bitwardenStorage
   void sweepBitwardenScratch().catch(() => {})
   let selection
   let generation = 0
-  let managerLockRevision = 0
   let retiring
   let disposed = false
   const refused = () => ({ ok: false, code: 'refused' })
+  const lockRevisionOf = provider => lockRevisions.get(provider) ?? 0
+  const bumpLockRevision = provider => lockRevisions.set(provider, lockRevisionOf(provider) + 1)
   async function enter(provider, options, operation) {
     const adapter = adapters.get(provider)
     if (adapter === undefined || disposed) return refused()
     options.admit?.()
     if (options.signal?.aborted) return { ok: false, code: 'locked' }
-    if (provider === secretsManager) {
-      const code = adapter.availability()
+    if (tokenProvider(provider, adapter)) {
+      const code = adapter.availability?.()
       if (code !== undefined) return { ok: false, code }
     }
-    const managerRevision = managerLockRevision
+    const lockRevision = lockRevisionOf(provider)
     const switching = provider !== selection?.provider
     const current = switching || retiring !== undefined ? ++generation : generation
     if (switching) {
       const previous = adapters.get(selection?.provider)
-      if (previous && !(previous.managed && adapter.managed && managed.has(selection.provider) && managed.has(provider))) {
+      if (previous && !(previous.managed && adapter.managed)) {
         retiring ??= previous.retire().catch(() => false).finally(() => { retiring = undefined })
       }
     }
     const retired = await retiring
     if (disposed || current !== generation || options.signal?.aborted
-      || (provider === secretsManager && managerRevision !== managerLockRevision)) return { ok: false, code: 'locked' }
+      || lockRevision !== lockRevisionOf(provider)) return { ok: false, code: 'locked' }
     options.admit?.()
     if (switching) {
       if (retired === false) return { ok: false, code: 'unavailable' }
@@ -68,7 +72,7 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
       return enter(provider, options, 'unlock')
     },
     async lock({ provider } = {}) {
-      if (provider === secretsManager) managerLockRevision++
+      if (tokenProvider(provider, adapters.get(provider))) bumpLockRevision(provider)
       else generation++
       if (provider !== undefined && !adapters.has(provider)) return false
       const ids = provider === undefined ? [...adapters.keys()] : [provider]
@@ -102,6 +106,7 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
       if (registrations.get(provider) !== current) return
       adapters.delete(provider)
       registrations.delete(provider)
+      lockRevisions.delete(provider)
       bitwardenStorage?.providersChanged?.()
       if (selection?.provider === provider) {
         selection = undefined
@@ -153,28 +158,42 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
     login: { value: ({ provider, ...options }) => enter(provider, options, 'login') },
     signout: { value: ({ provider, ...options }) => enter(provider, options, 'signout') },
     activate: { value: ({ provider, ...options }) => enter(provider, options, 'activate') },
-    freshProviderRead: { value: provider => ['bitwarden', secretsManager].includes(provider) && adapters.has(provider) ? 1 : undefined },
+    freshProviderRead: { value: provider => {
+      const adapter = adapters.get(provider)
+      return adapter && (provider === 'bitwarden' || provider === secretsManager || adapter.freshRead === 1) ? 1 : undefined
+    } },
   })
   Object.defineProperty(service, 'checkSetToken', { value: checkSetToken })
+  Object.defineProperty(service, 'checkToken', { value: ({ provider, ...options } = {}) => {
+    const adapter = adapters.get(provider)
+    return tokenProvider(provider, adapter) && (checkTokenOf(provider, adapter)?.call(adapter, options) ?? false)
+  } })
   Object.defineProperties(service, {
     freshBitwardenRead: { value: 1 },
     storeKey: { value: options => disposed ? refused() : storeKeys.storeKey(options) },
     dropStoreKey: { value: options => disposed ? refused() : storeKeys.dropStoreKey(options) },
-    activationId: { value: ({ provider } = {}) =>
-      provider === secretsManager ? adapters.get(provider)?.activationId : undefined },
-    credentialRefusal: { value: ({ provider } = {}) =>
-      provider === secretsManager ? adapters.get(provider)?.refused : undefined },
-    checkAvailability: { value: ({ provider } = {}) =>
-      provider === secretsManager ? adapters.get(provider)?.availability() : undefined },
+    activationId: { value: ({ provider } = {}) => {
+      const adapter = adapters.get(provider)
+      return tokenProvider(provider, adapter) ? adapter?.activationId : undefined
+    } },
+    credentialRefusal: { value: ({ provider } = {}) => {
+      const adapter = adapters.get(provider)
+      return tokenProvider(provider, adapter) ? adapter?.refused : undefined
+    } },
+    checkAvailability: { value: ({ provider } = {}) => {
+      const adapter = adapters.get(provider)
+      return tokenProvider(provider, adapter) ? adapter?.availability?.() : undefined
+    } },
   })
   Object.defineProperty(service, 'setToken', { value: ({ provider, ...options } = {}) => {
-    if (provider !== secretsManager || !checkSetToken(options)) return refused()
+    if (!service.checkToken({ provider, ...options })) return refused()
     return enter(provider, options, 'setToken')
   } })
   Object.defineProperty(service, 'clearToken', { value: ({ provider, connection } = {}) => {
-    if (provider !== secretsManager || disposed) return refused()
-    managerLockRevision++
-    return adapters.get(provider)?.clearToken({ connection }) ?? refused()
+    const adapter = adapters.get(provider)
+    if (!tokenProvider(provider, adapter) || disposed) return refused()
+    bumpLockRevision(provider)
+    return adapter?.clearToken?.({ connection }) ?? refused()
   } })
   // Publish the selection only after the old adapter has been retired.
   Object.defineProperty(service, 'providerSelection', { get: () => selection ?? (adapters.has('bitwarden') ? bitwardenSelection : undefined) })
