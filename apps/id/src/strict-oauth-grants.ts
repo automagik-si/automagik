@@ -295,13 +295,11 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
             return;
           }
           if (token.includes('.')) {
-            let claims: { grant_id?: unknown; azp?: unknown; client_id?: unknown };
+            let claims: { grant_id?: unknown; azp?: unknown };
             try { claims = decodeJwt(token); } catch { return; }
             if (typeof claims.grant_id === 'string' && claims.grant_id) throw invalidToken();
-            const clientId = typeof claims.azp === 'string' ? claims.azp :
-              typeof claims.client_id === 'string' ? claims.client_id : undefined;
-            if (clientId) {
-              const client = await provider.getClient(clientId);
+            if (typeof claims.azp === 'string' && claims.azp) {
+              const client = await provider.getClient(claims.azp);
               if (client && strict(client)) throw invalidToken();
             }
             return;
