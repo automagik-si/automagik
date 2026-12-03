@@ -44,6 +44,8 @@
 // FAKE_IMAGE_HOLD=1 keeps the turn open after the image, until it is cancelled.
 // FAKE_IMAGE_TRACE names a file the agent appends what it was asked to (cli arguments, cwd,
 // servers, mode, CODEX_CONFIG, CODEX_HOME, permission answers, cancel, close) as JSON lines.
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
@@ -163,7 +165,7 @@ if (process.argv[2] === 'cli') {
   process.stdout.write(listed)
   process.exit(0)
 }
-trace({ event: 'start', codexConfig: process.env.CODEX_CONFIG ?? null, codexHome: process.env.CODEX_HOME ?? null, codexPath: process.env.CODEX_PATH ?? null })
+trace({ event: 'start', pid: process.pid, codexConfig: process.env.CODEX_CONFIG ?? null, codexHome: process.env.CODEX_HOME ?? null, codexPath: process.env.CODEX_PATH ?? null })
 
 const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
 const sessions = new Map()
@@ -210,6 +212,15 @@ const implementation = {
   async prompt({ sessionId, prompt }) {
     const session = sessions.get(sessionId)
     const text = prompt.map(block => block.text ?? '').join('')
+    if (process.env.FAKE_IMAGE_CHILD === '1') {
+      const children = [false, true].map(detached => {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached, stdio: 'ignore' })
+        trace({ event: 'child', pid: child.pid })
+        return once(child, 'exit')
+      })
+      // Keep the fake parent available to reap children killed by the host, including the detached one.
+      process.once('SIGTERM', () => { void Promise.all(children).then(() => process.exit(0)) })
+    }
     trace({ event: 'prompt', modeId: session.modeId, mentionsTool: /image generation tool/i.test(text) })
     const update = body => conn.sessionUpdate({ sessionId, update: body })
     if (MODE === 'nothing') {
@@ -270,6 +281,7 @@ const implementation = {
       rawOutput: { status: 'completed', revisedPrompt: 'a fox', result: PNG, savedPath },
     })
     if (process.env.FAKE_IMAGE_HOLD === '1') {
+      trace({ event: 'image-held' })
       // The image is out and the turn stays open until it is cancelled.
       await new Promise((resolve) => { session.wake = resolve })
       return { stopReason: 'cancelled' }

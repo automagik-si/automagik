@@ -349,3 +349,22 @@ test('aside images accept four and a 4 MiB PNG, and refuse larger or malformed a
   }
   assert.equal(world.events().filter(row => row.event === 'prompt').length, 1)
 })
+
+
+test('an untimed aside arms no 120 s deadline and still ends on its signal', async t => {
+  const world = asideWorld(t, { reply: { hang: true } })
+  await world.ready()
+  const timeout = t.mock.method(AbortSignal, 'timeout')
+  const controller = new AbortController()
+  const stopped = assert.rejects(installed(world, { timeoutMs: 120_000, untimed: true, signal: controller.signal }),
+    { code: 'acp/aside-stopped' })
+  try {
+    const until = Date.now() + 5000
+    while (!world.events().some(row => row.event === 'prompt')) {
+      assert.ok(Date.now() < until, 'the aside did not send its prompt')
+      await delay(15)
+    }
+  } finally { controller.abort() }
+  await stopped
+  assert.ok(timeout.mock.calls.every(call => call.arguments[0] !== 120_000))
+})

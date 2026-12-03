@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { KILL_AFTER_MS } from '../src/host/acp.js'
+import { dirname } from 'node:path'
 import { asideWorld } from './fixtures/aside-world.mjs'
 
 const CHECKED = '1.5.15'
@@ -19,8 +22,8 @@ const worldOf = (t, { reply, ...options } = {}) => asideWorld(t, {
   reply: { imageUpdates: frames(opening, output()), ...reply }, ...options,
 })
 const access = world => world.service.agyImageAccess?.()
-const generate = async (world, request) => world.service.agyGenerateImage?.({ prompt: PROMPT, timeoutMs: 5000, ...request })
-const edit = async (world, image) => world.service.agyEditImage?.({ prompt: PROMPT, timeoutMs: 5000, image })
+const generate = async (world, request) => world.service.agyGenerateImage?.({ prompt: PROMPT, ...request })
+const edit = async (world, image) => world.service.agyEditImage?.({ prompt: PROMPT, image })
 const prompts = world => world.events().filter(event => event.event === 'prompt')
 
 test('draws in an isolated scratch session with its own image-only agent and CLI directory', async t => {
@@ -156,10 +159,14 @@ test('refuses invalid edits and oversized inline output', async t => {
   await assert.rejects(generate(world), { code: 'acp/image-failed' })
 })
 
-test('a timed out draw returns a fixed refusal and removes the scratch folder', async t => {
+test('a cancelled draw returns a fixed refusal and removes the scratch folder', async t => {
   const world = worldOf(t, { reply: { hang: true } })
   assert.equal((await access(world))?.ready, true)
-  await assert.rejects(generate(world, { timeoutMs: 1500 }), { code: 'acp/image-timeout' })
+  const controller = new AbortController()
+  const drawing = generate(world, { signal: controller.signal })
+  const stopped = assert.rejects(drawing, { code: 'acp/image-stopped' })
+  try { await until(() => prompts(world).length) } finally { controller.abort() }
+  await stopped
   const [prompt] = prompts(world)
   const { cwd } = world.events().find(event => event.pid === prompt.pid && event.event === 'new')
   assert.equal(existsSync(cwd), false)
@@ -173,3 +180,51 @@ test('startup diagnostics stay out of the fixed refusal and run log', async t =>
   assert.deepEqual(prompts(world), [])
   assert.ok(!world.log.join('\n').includes('fixture failure'))
 })
+
+
+async function until(predicate, ms = 5000) {
+  const deadline = Date.now() + ms
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, 'the Antigravity run did not reach the expected state')
+    await delay(15)
+  }
+}
+
+test('an Antigravity draw arms no timer of 100 s or more', async t => {
+  const world = worldOf(t)
+  const deadline = t.mock.method(AbortSignal, 'timeout')
+  const timer = t.mock.method(globalThis, 'setTimeout')
+  await generate(world)
+  assert.ok(deadline.mock.calls.every(call => call.arguments[0] < 100_000))
+  assert.ok(timer.mock.calls.every(call => call.arguments[1] < 100_000))
+})
+
+for (const stopped of [true, false]) {
+  const title = stopped ? 'cancel kills the Antigravity run’s tree and removes cwd, profile and agent file'
+    : 'an error kills the Antigravity run’s tree'
+  test(title, { skip: !['linux', 'darwin'].includes(process.platform) }, async t => {
+    const world = worldOf(t, { reply: { child: true, hang: stopped, ...(stopped ? {} : { imageUpdates: frames(opening,
+      { sessionUpdate: 'tool_call_update', toolCallId: 'image', status: 'failed' }) }) } })
+    const controller = new AbortController()
+    const drawing = generate(world, { signal: controller.signal })
+    const rejected = assert.rejects(drawing, { code: stopped ? 'acp/image-stopped' : 'acp/image-failed' })
+    if (stopped) {
+      try { await until(() => world.events().filter(row => row.event === 'child').length === 2) }
+      finally { controller.abort() }
+    }
+    await rejected
+    const [{ pid }] = prompts(world)
+    const trace = world.events()
+    const children = trace.filter(row => row.event === 'child').map(row => row.pid)
+    assert.equal(children.length, 2)
+    await until(() => [pid, ...children].every(pid => {
+      try { process.kill(pid, 0); return false } catch (error) {
+        assert.equal(error.code, 'ESRCH')
+        return true
+      }
+    }), KILL_AFTER_MS + 2000)
+    const { cwd } = trace.find(row => row.pid === pid && row.event === 'start')
+    const { settingsFile, agentFile } = trace.find(row => row.pid === pid && row.event === 'agy-off')
+    for (const path of [cwd, dirname(settingsFile), agentFile]) assert.equal(existsSync(path), false)
+  })
+}

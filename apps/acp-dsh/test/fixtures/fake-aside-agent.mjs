@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
@@ -40,6 +42,7 @@ const wire = serveAgent({
     if (profileArg >= 0) {
       const { agentFile, settingsFile, logDir } = agyOffPaths(process.env.HOME, args[profileArg + 1])
       trace('agy-off', {
+        ...(reply.child ? { agentFile, settingsFile } : {}),
         agent: readFileSync(agentFile, 'utf8'),
         settings: JSON.parse(readFileSync(settingsFile, 'utf8')),
       })
@@ -72,6 +75,15 @@ const wire = serveAgent({
     const config = controls()
     const path = /^SKR\w+ chunk [^\n]* path=([^\n]+)$/m.exec(prompt.at(-1)?.text ?? '')?.[1]
     const reply = { ...config, ...config.byPath?.[path] }
+    if (reply.child) {
+      const children = [false, true].map(detached => {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached, stdio: 'ignore' })
+        trace('child', { pid: child.pid })
+        return once(child, 'exit')
+      })
+      // Keep the fake parent available to reap children killed by the host, including the detached one.
+      process.once('SIGTERM', () => { void Promise.all(children).then(() => process.exit(0)) })
+    }
     if (reply.quota) {
       throw RequestError.internalError({ codexErrorInfo: { usageLimitExceeded: {} } },
         'Fictitious private detail')
