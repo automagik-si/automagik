@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readdirSync } from 'node:fs'
 import { mkdtemp, mkdir, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setImmediate } from 'node:timers/promises'
+import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { PNG } from 'pngjs'
+import jpeg from 'jpeg-js'
 
 async function optionalModule(path) {
   const url = new URL(path, import.meta.url)
@@ -19,6 +22,7 @@ const { createPets } = await optionalModule('../src/host/pets.js')
 const { createPetStudio, composeInWorker, DRAFT_LIMITS } = await optionalModule('../src/host/pet-studio/studio.js')
 const references = await optionalModule('../src/host/pet-studio/references.js')
 
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const DAY = 24 * 60 * 60 * 1000
 const canary = 'CANARY-PRIVATE-7741'
 const image = PNG.sync.write({ width: 24, height: 24, data: Buffer.alloc(24 * 24 * 4, 152) })
@@ -150,7 +154,7 @@ test('quick sources answer without waiting for any CLI checks', { timeout: 1_000
   const view = await host.studio.sources({ quick: true }, local)
   assert.ok(performance.now() - started < 500)
   assert.deepEqual(probes.map(probe => probe.mock.callCount()), [0, 0, 0])
-  assert.deepEqual(view.sources.filter(row => row.pending).map(row => row.id), ['acp-codex', 'acp-antigravity'])
+  assert.deepEqual(view.sources.filter(row => row.pending).map(row => row.id), ['acp-codex', 'acp-antigravity', 'acp-claude'])
   assert.deepEqual(view.readers.filter(row => row.reads).map(row => row.id), ['deepseek-official/deepseek-flash'])
   assert.equal(view.readers.filter(row => row.pending).length, 35)
 })
@@ -215,7 +219,7 @@ test('a draw check returns only its provider, applies its deadline and rejects u
   assert.deepEqual(bounds, [45_000, 45_000])
   assert.equal(unchecked.state, 'Not checked here yet')
   assert.equal(unchecked.retry, true)
-  for (const invalid of [drawCheck('acp-claude'), { check: 'image', provider: 'acp-codex' }, { check: 'read', provider: 'openai' }]) {
+  for (const invalid of [drawCheck('acp-missing'), { check: 'image', provider: 'acp-codex' }, { check: 'read', provider: 'openai' }]) {
     await assert.rejects(host.studio.sources(invalid, local),
       { code: 'bot/refused', message: 'The drawing sources could not be read. Try again.' })
   }
@@ -226,15 +230,16 @@ test('the owner catalog shows quick and checked rows with the observed capabilit
   for (const quick of [true, false]) {
     const view = await host.studio.sources(quick ? { quick: true } : null, local)
     assert.deepEqual(view.sources, ownerSources.drawers.map(row => {
-      const state = row.draws ? quick ? 'Checking…' : 'Draws and edits' : "Can't draw"
-      return { ...row, state, tags: [state], draws: !quick && row.draws, ...(quick && row.draws ? { pending: true } : {}) }
+      const draws = row.draws || row.id === 'acp-claude'
+      const state = draws ? quick ? 'Checking…' : 'Draws and edits' : "Can't draw"
+      return { ...row, state, tags: [state], draws: !quick && draws, ...(quick && draws ? { pending: true } : {}) }
     }))
     assert.deepEqual(view.readers, ownerCatalog().map(({ ref, name, provider, providerName }) => {
       const acp = provider.startsWith('acp-')
       const reads = !acp || (!quick && ownerSources.asideImageSupport[provider] === true)
       const state = reads ? 'Reads images' : quick ? 'Checking…' : 'Not checked here yet'
       return { id: ref, name: name === providerName ? name : providerName + ' · ' + name,
-        provider, providerName, model: name, state, reads, ...(!reads ? quick ? { pending: true } : { retry: true } : {}) }
+        provider, providerName, model: name, state, reads, ...(acp && { drawEligible: true }), ...(!reads ? quick ? { pending: true } : { retry: true } : {}) }
     }))
   }
 })
@@ -602,7 +607,7 @@ test('a checked draft saves once, drops its references, and survives a refused e
   const concept = (await progress(host, draftId, drawJob.jobId)).results[0].id
   const posesJob = await draw(host, draftId, 'acp-codex', { from: concept, step: 'sheet' })
   assert.equal((await progress(host, draftId, posesJob.jobId)).phase, 'done')
-  assert.deepEqual(Buffer.from(host.calls[1].image.base64, 'base64'), base)
+  assert.equal(digest(Buffer.from(host.calls[1].image.base64, 'base64')), digest(base))
   const preview = await host.studio.compose({ draftId }, local)
   assert.ok(preview.report.length >= 9 && preview.report.every(line => line.ok))
   const originalExport = host.pets.exportToCodex
@@ -755,7 +760,7 @@ test('Google key and Antigravity are chroma drawers and dispatch strictly in eit
   assert.equal((await progress(host, draftId, next.jobId)).phase, 'done')
   assert.deepEqual(host.calls[1].slice(0, 2), ['agy', 'edit'])
   assert.equal(host.calls[1][2].accountGeneration, 17)
-  assert.deepEqual(Buffer.from(host.calls[1][2].image.base64, 'base64'), image)
+  assert.equal(digest(Buffer.from(host.calls[1][2].image.base64, 'base64')), digest(image))
 
   host.state.google = undefined
   await assert.rejects(draw(host, draftId, google.id), /Google key/i)
@@ -1069,14 +1074,14 @@ test('a keyed concept keeps its exact raw bytes and serves transparent live and 
   const { jobId } = await draw(host, draftId)
   const live = (await progress(host, draftId, jobId)).results[0]
   const path = join(host.home, 'pet-studio', draftId, 'concepts', live.id)
-  assert.deepEqual(await readFile(path), raw)
+  assert.equal(digest(await readFile(path)), digest(raw))
   const sidecar = await readFile(path + '.preview.png')
   assert.equal(PNG.sync.read(sidecar).data[3], 0)
-  assert.equal(live.image, 'data:image/png;base64,' + sidecar.toString('base64'))
+  assert.equal(digest(live.image), digest('data:image/png;base64,' + sidecar.toString('base64')))
   await rm(path + '.preview.png')
   const reopened = await host.studio.start({ resume: true }, local)
-  assert.equal(reopened.concepts[0].image, live.image)
-  assert.deepEqual(await readFile(path + '.preview.png'), sidecar)
+  assert.equal(digest(reopened.concepts[0].image), digest(live.image))
+  assert.equal(digest(await readFile(path + '.preview.png')), digest(sidecar))
 })
 
 test('an unmatched background keeps the paid original and returns a redraw message without an opaque preview', async t => {
@@ -1090,4 +1095,193 @@ test('an unmatched background keeps the paid original and returns a redraw messa
   const path = join(host.home, 'pet-studio', draftId, 'concepts', concept.id)
   assert.deepEqual(await readFile(path), image)
   assert.equal(await absent(path + '.preview.png'), true)
+})
+
+const pngFromView = view => PNG.sync.read(Buffer.from(view.image.split(',')[1], 'base64'))
+
+test('three keyed JPEG concepts and a refine keep pixels transparent and withhold opaque partials', async t => {
+  const host = await fakeHost(t)
+  const draftId = await start(host)
+  const pixels = PNG.sync.read(petDrawing(200, false))
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    if (pixels.data[i + 3] === 0) pixels.data.set([0, 255, 255, 255], i)
+  }
+  const jpegBytes = jpeg.encode(pixels, 98).data
+  const calls = []
+  host.rt.images.drawOn = async (_kind, fields) => {
+    calls.push(fields)
+    return { base64: jpegBytes.toString('base64'), mimeType: 'image/jpeg' }
+  }
+  const result = await draw(host, draftId, 'acp-codex', { count: 3, prompt: 'A magenta figure' })
+  const done = await progress(host, draftId, result.jobId)
+  assert.equal(done.phase, 'done')
+  assert.equal(done.results.length, 3)
+  assert.deepEqual(done.partials, [])
+  for (const view of done.results) {
+    assert.equal(pngFromView(view).data[3], 0)
+    assert.equal(digest(await readFile(join(host.home, 'pet-studio', draftId, 'concepts', view.id))), digest(jpegBytes))
+  }
+  assert.ok(calls.every(call => call.onPartial === undefined))
+  const refined = await draw(host, draftId, 'acp-codex', { step: 'refine', from: done.results[0].id,
+    prompt: 'Rounder head' })
+  const edited = await progress(host, draftId, refined.jobId)
+  assert.equal(edited.phase, 'done')
+  assert.equal(digest(calls[3].input.data), digest(jpegBytes))
+  assert.equal(calls[3].input.mediaType, 'image/jpeg')
+})
+
+test('preview quota failure rolls back the second raw image and preserves the first concept', async t => {
+  const host = await fakeHost(t)
+  const draftId = await start(host)
+  const first = petDrawing(200, false)
+  const entered = Promise.withResolvers(), proceed = Promise.withResolvers()
+  t.after(proceed.resolve)
+  let calls = 0
+  host.service.generateImage = async () => {
+    if (++calls === 2) {
+      entered.resolve()
+      await proceed.promise
+    }
+    return { base64: first.toString('base64') }
+  }
+  const { jobId } = await draw(host, draftId, 'acp-codex', { count: 2 })
+  await entered.promise
+  const live = await host.studio.progress({ draftId, jobId }, local)
+  assert.equal(live.results.length, 1)
+  const id = live.results[0].id
+  const dir = join(host.home, 'pet-studio', draftId)
+  const art = join(dir, 'concepts')
+  const existing = (await stat(join(dir, 'draft.json'))).size + first.length + (await stat(join(art, id + '.preview.png'))).size
+  const reserved = await open(join(dir, 'compose', 'reserved'), 'w')
+  try { await reserved.truncate(DRAFT_LIMITS.bytes - existing - first.length) } finally { await reserved.close() }
+  proceed.resolve()
+  const done = await progress(host, draftId, jobId)
+  assert.equal(done.phase, 'failed')
+  assert.match(done.error, /64 MiB/)
+  assert.deepEqual((await readdir(art)).sort(), [id, id + '.preview.png'])
+  assert.equal(done.results.length, 1)
+})
+
+const svgFixture = (poses = false) => {
+  const body = (x, y, eye) => '<g transform="translate(' + x + ' ' + y + ')" fill="#463e2d">' +
+    '<rect x="81" y="35" width="38" height="125"/><rect x="69" y="41" width="21" height="37"/>' +
+    '<rect x="95" y="159" width="13" height="8"/><rect x="102" y="62" width="9" height="3" fill="' + eye + '"/></g>'
+  const light = '#fae6ae'
+  const content = poses ? body(0, 0, light) + '<rect x="117" y="83" width="34" height="13" fill="#463e2d"/>' +
+    body(200, 0, light) + body(0, 200, light) + body(200, 200, '#dbb162') : body(0, 0, light)
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">' +
+    '<g transform="scale(' + (poses ? '2.56' : '5.12') + ')">' + content + '</g></svg>'
+}
+
+function useFakeSvg(host, answerReview) {
+  const model = { id: 'claude-fixture', ref: 'acp-claude/claude-fixture', provider: 'acp-claude', name: 'Fixture' }
+  const models = [...host.rt.cachedCatalog(), model]
+  host.rt.cachedCatalog = () => models
+  host.rt.catalog = async () => models
+  host.rt.reasoningOf = async () => ({ efforts: [{ id: 'high' }] })
+  let generation = 1
+  Object.assign(host.service, { asideImageSupport: async () => true, asideAccountGeneration: () => generation,
+    answerReview })
+  return { model: model.id, ref: model.ref, effort: 'high', changeAccount: () => { generation++ } }
+}
+
+test('a fake review reads, draws in the background, hatches with SVG and edits with saved poses', async t => {
+  const host = await fakeHost(t)
+  const drawing = Promise.withResolvers(), proceed = Promise.withResolvers()
+  t.after(proceed.resolve)
+  const calls = []
+  const selection = useFakeSvg(host, async request => {
+    await request.admit()
+    const prompt = request.readPrompt()
+    calls.push(prompt)
+    assert.equal(request.model, 'claude-fixture')
+    assert.equal(request.effort, 'high')
+    if (!request.image) return { text: JSON.stringify({
+      name: 'Fixture creature', description: 'A round figure', colors: [], features: [], style: 'clay',
+    }) }
+    if (calls.length === 2) {
+      drawing.resolve()
+      await proceed.promise
+    }
+    const poses = prompt.text.includes('Bottom-right asleep')
+    if (poses) assert.match(prompt.text, /Keep the identity and palette of this base SVG/)
+    return { text: svgFixture(poses), model: request.model }
+  })
+  const draftId = await start(host)
+  await host.studio.reference({ draftId, mimeType: 'image/png', base64 }, local)
+  const { brief } = await host.studio.read({ draftId, source: selection.ref, effort: selection.effort }, local)
+  const first = await draw(host, draftId, 'acp-claude', { model: selection.model, effort: selection.effort, brief })
+  await drawing.promise
+  assert.equal((await host.studio.start({ resume: true }, local)).job.jobId, first.jobId)
+  proceed.resolve()
+  const { results: [concept] } = await progress(host, draftId, first.jobId)
+  assert.equal(pngFromView(concept).data[3], 0)
+  const directory = join(host.home, 'pet-studio', draftId, 'concepts')
+  assert.deepEqual((await readdir(directory)).sort(), [concept.id, concept.id + '.svg'])
+  const poses = await draw(host, draftId, 'acp-claude', { model: selection.model, effort: selection.effort,
+    step: 'sheet', from: concept.id })
+  assert.equal((await progress(host, draftId, poses.jobId)).phase, 'done')
+  const composed = await host.studio.compose({ draftId }, local)
+  assert.equal(composed.report.length, 9)
+  assert.ok(composed.report.every(check => check.ok))
+  const { pet } = await host.studio.save({ draftId, name: brief.name, description: brief.description }, local)
+  assert.match(await readFile(join(host.home, 'pets', pet.id, 'studio', 'base.svg'), 'utf8'), /<svg/)
+  assert.equal(await absent(join(host.home, 'pet-studio', draftId)), true)
+  const edited = await host.studio.edit({ id: pet.id }, local)
+  assert.equal(pngFromView(edited.concept).data[3], 0)
+  assert.equal(typeof edited.sheetJobId, 'string')
+  const assembly = host.studio.compose({ draftId: edited.draftId }, local).catch(error => error)
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
+    const state = await host.studio.progress({ draftId: edited.draftId, jobId: edited.sheetJobId }, local)
+    if (state.phase === 'cutting-out') break
+    await delay(5)
+  }
+  await host.studio.cancel({ draftId: edited.draftId, jobId: edited.sheetJobId }, local)
+  assert.match((await assembly).message, /stopped/)
+})
+
+test('switching from a keyed raw concept to SVG mats provider input and raster refine drops the SVG', async t => {
+  const host = await fakeHost(t)
+  const keyed = PNG.sync.read(petDrawing(600, false))
+  for (let i = 0; i < keyed.data.length; i += 4) {
+    if (keyed.data[i + 3] === 0) keyed.data.set([255, 0, 255, 255], i)
+  }
+  const raw = PNG.sync.write(keyed)
+  host.service.generateImage = async () => ({ base64: raw.toString('base64') })
+  host.service.editImage = async () => ({ base64: raw.toString('base64') })
+  const { model, effort } = useFakeSvg(host, async request => {
+    const image = Buffer.from(request.readPrompt().images[0].base64, 'base64')
+    assert.ok(image.length <= 4 * 1024 * 1024)
+    const png = PNG.sync.read(image)
+    assert.deepEqual([png.width, png.height, png.data[3]], [600, 600, 0])
+    return { text: svgFixture(), model: request.model }
+  })
+  const draftId = await start(host)
+  const first = await draw(host, draftId)
+  const initial = (await progress(host, draftId, first.jobId)).results[0].id
+  const svg = await draw(host, draftId, 'acp-claude', { model, effort, step: 'refine', from: initial })
+  const vector = (await progress(host, draftId, svg.jobId)).results[0].id
+  const raster = await draw(host, draftId, 'acp-codex', { step: 'refine', from: vector })
+  const revised = (await progress(host, draftId, raster.jobId)).results[0].id
+  const dir = join(host.home, 'pet-studio', draftId, 'concepts')
+  assert.equal(await absent(join(dir, vector + '.svg')), false)
+  assert.equal(await absent(join(dir, revised + '.svg')), true)
+})
+
+test('an account change between Claude concepts refuses the next call and keeps the first', async t => {
+  const host = await fakeHost(t)
+  const draftId = await start(host)
+  const dir = join(host.home, 'pet-studio', draftId, 'concepts')
+  let calls = 0
+  const { model, effort } = useFakeSvg(host, async request => {
+    calls++
+    return { text: svgFixture(), model: request.model }
+  })
+  host.service.asideAccountGeneration = () => readdirSync(dir).some(file => file.endsWith('.svg')) ? 2 : 1
+  const { jobId } = await draw(host, draftId, 'acp-claude', { model, effort, count: 2 })
+  const done = await progress(host, draftId, jobId)
+  assert.equal(calls, 1)
+  assert.equal(done.phase, 'failed')
+  assert.equal(done.results.length, 1)
 })

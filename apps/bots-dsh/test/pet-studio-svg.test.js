@@ -82,3 +82,41 @@ test('the pruned production dependency profile renders the SVG offline from scra
   })
   assert.deepEqual(JSON.parse(stdout), [1024, 1024, 0])
 })
+
+test('a large binary reference is resized to a PNG within the review input limit', async () => {
+  const width = 1200
+  const pixels = { width, height: width, data: Buffer.alloc(width * width * 4) }
+  // Vary every channel so the original PNG exceeds the binary allowance.
+  let bits = 1
+  for (let i = 0; i < pixels.data.length; i++) {
+    bits ^= bits << 13
+    bits ^= bits >>> 17
+    bits ^= bits << 5
+    pixels.data[i] = bits & 255
+  }
+  const data = PNG.sync.write(pixels)
+  assert.ok(data.length > 4 * 1024 * 1024)
+  await drawSvg({ model: 'fixture-model', prompt: 'A round figure', input: { data, pixels, mediaType: 'image/png' },
+    check() {}, service: { async answerReview(request) {
+      const [image] = request.readPrompt().images
+      const bytes = Buffer.from(image.base64, 'base64')
+      assert.ok(bytes.length <= 4 * 1024 * 1024)
+      assert.ok(PNG.sync.read(bytes).width < width)
+      return { text: clay, model: request.model }
+    } },
+  })
+})
+
+test('drawing refuses a mismatched model, wrong raster dimensions, and cancellation during rendering', async t => {
+  await assert.rejects(drawSvg({ model: 'expected', prompt: 'A round figure', check() {},
+    service: { answerReview: async () => ({ text: clay, model: 'unexpected' }) },
+  }), { code: 'bot/refused' })
+  await assert.rejects(rasterizeSvg(clay.replace('height="1024"', 'height="512"')), { code: 'bot/refused' })
+  const cancel = new AbortController()
+  const drawing = rasterizeSvg(clay, cancel.signal)
+  cancel.abort()
+  await assert.rejects(drawing, { name: 'AbortError' })
+  const expired = AbortSignal.abort()
+  t.mock.method(AbortSignal, 'timeout', ms => { assert.equal(ms, 15_000); return expired })
+  await assert.rejects(rasterizeSvg(clay), { code: 'bot/refused' })
+})

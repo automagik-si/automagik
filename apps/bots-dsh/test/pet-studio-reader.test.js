@@ -224,3 +224,28 @@ test('the Codex action gives admission and probing the Studio bound and stops at
     assert.equal(service.answerAside.mock.callCount(), 0)
   }
 })
+
+test('a probe resolving after Cancel can neither dispatch a Read nor record a brief or error', async t => {
+  const f = await setup(t)
+  const { createPetStudio } = await optionalModule('../src/host/pet-studio/studio.js')
+  const studio = createPetStudio({ rt: f.rt })
+  const caller = { id: 'fixture-owner', role: 'owner' }
+  const { draftId } = await studio.start({}, caller)
+  await studio.reference({ draftId, mimeType: 'image/png', base64: png.toString('base64') }, caller)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const answer = t.mock.method(f.service, 'answerAside', () => assert.fail('a late probe sent the read'))
+  f.service.asideImageSupport = async (_provider, _purpose, { signal }) => {
+    entered.resolve(signal)
+    return release.promise
+  }
+  const reading = assert.rejects(studio.read({ draftId, source: codex }, caller), /drawing was stopped/)
+  const signal = await entered.promise
+  await studio.cancel({ draftId }, caller)
+  assert.equal(signal.aborted, true)
+  release.resolve(true)
+  await reading
+  const view = await studio.start({ resume: true }, caller)
+  assert.equal(view.brief, undefined)
+  assert.equal(view.readError, undefined)
+  assert.equal(answer.mock.callCount(), 0)
+})

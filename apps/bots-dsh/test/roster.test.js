@@ -3129,3 +3129,32 @@ test('duplicate numeric members require manual correction during marked chief re
   assert.equal((await reopened.call('set-chief', { id: 'a' })).ok, true)
   assert.equal(rt.chiefOf(), 'a')
 })
+
+test('a role change while a market pet is being adopted refuses wear at commit', async t => {
+  const host = lookRoster(t)
+  await rt.load()
+  await rt.save()
+  const id = 'fixture-pet'
+  const sheet = Buffer.alloc(40)
+  sheet.write('RIFF', 0)
+  sheet.write('WEBPVP8X', 8)
+  sheet.writeUIntLE(1536 - 1, 24, 3)
+  sheet.writeUIntLE(1872 - 1, 27, 3)
+  const held = Promise.withResolvers(), proceed = Promise.withResolvers()
+  t.after(proceed.resolve)
+  t.mock.method(globalThis, 'fetch', async input => {
+    if (input === 'https://codex-pets.net/assets/fixture.webp') {
+      held.resolve()
+      await proceed.promise
+      return new Response(sheet)
+    }
+    return Response.json({ pet: { id, displayName: 'Fixture', spritesheetUrl: 'https://codex-pets.net/assets/fixture.webp' } })
+  })
+  const selecting = host.call('pet-use', { botId: 'm1', source: 'market', id })
+  await Promise.race([held.promise, selecting.then(() => assert.fail('adoption never reached its file read'))])
+  rt.botOf('m1').roles = [{ id: 'solver', version: '1.0.0', attachedAt: 'fixture', grants: [] }]
+  proceed.resolve()
+  assert.equal((await selecting).error?.message, LOOK_INVALID)
+  assert.equal(rt.botOf('m1').avatar?.pet, undefined)
+  assert.equal((await host.call('pet-use', { botId: 'm1', source: 'team', id })).error?.message, LOOK_INVALID)
+})

@@ -478,7 +478,7 @@ test('the picker searches across tabs and keeps keyboard focus inside the studio
   assert.ok(ui.document.activeElement === trigger, 'unexpected keyboard focus')
   assert.ok(ui.studio())
   ui.press('ArrowDown')
-  assert.ok(ui.document.activeElement === searchBox(ui, 'unexpected keyboard focus'))
+  assert.ok(ui.document.activeElement === searchBox(ui), 'unexpected keyboard focus')
   assert.equal(ui.press('Tab').defaultPrevented, true)
   assert.ok(ui.document.activeElement === trigger, 'unexpected keyboard focus')
   assert.equal(trigger.getAttribute('aria-expanded'), 'false')
