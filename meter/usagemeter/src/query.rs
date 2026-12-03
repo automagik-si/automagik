@@ -33,6 +33,7 @@ pub const SUPPORTED_CONTRACTS: [u64; 1] = [1];
 
 /// The byte budget (RFC 0018 (a), "The byte budget").
 pub const MAX_BRANCHES: usize = 500;
+const MAX_EXPANDED_BRANCHES: usize = 200;
 pub const MAX_BRANCH_BYTES: usize = 255;
 pub const MAX_NAMES_BYTES: usize = 65_536;
 pub const MAX_REPO_BYTES: usize = 512;
@@ -731,8 +732,7 @@ pub fn repo_ok(r: &str) -> bool {
 }
 
 /// The request's hash: repo, each `alias <repo>` line, window, custom interval bounds,
-/// optional `by <by>`, then each branch, each followed by a line feed. The prefixed lines hold a space, which no window or
-/// branch can, so they are unambiguous. No aliases preserves the original hash.
+/// optional `by <by>`, then each branch argument as given, each followed by a line feed.
 fn request_sha256(
     repo: &str,
     aliases: &[String],
@@ -764,17 +764,11 @@ fn request_sha256(
     crate::event::hex(&h.finalize())
 }
 
-/// The request echoed back. A refusal keeps the leading names that fit in 4 KiB (each name
-/// counted as its JSON bytes plus a comma), cut at a whole name: at most 500, none past 255 bytes.
-fn echo(
-    repo: &str,
-    aliases: &[String],
-    window: Window,
-    interval: Option<(i64, i64)>,
-    by: By,
-    branches: &[String],
-    capped: bool,
-) -> Echo {
+/// Echo the resolved names when available, with the hash of the arguments as given. A refusal
+/// keeps the leading names within the count and 4 KiB limits, cutting only at a whole name.
+fn echo(req: &Request, expanded: Option<&[String]>, capped: bool) -> Echo {
+    let branches = expanded.unwrap_or(&req.branches);
+    let limit = expanded.map_or(MAX_BRANCHES, |_| MAX_EXPANDED_BRANCHES);
     let mut kept = Vec::new();
     let mut used = 0;
     for b in branches {
@@ -782,13 +776,14 @@ fn echo(
         if capped
             && (used + cost > REFUSAL_ECHO_BYTES
                 || b.len() > MAX_BRANCH_BYTES
-                || kept.len() == MAX_BRANCHES)
+                || kept.len() == limit)
         {
             break;
         }
         used += cost;
         kept.push(b.clone());
     }
+    let repo = &req.repo;
     let (repo_echo, repo_complete) = if repo.len() > MAX_REPO_BYTES {
         // The host is at most 253 bytes (`repo_ok`), so the cut keeps `host/` and part of a
         // segment: still the repo form.
@@ -798,25 +793,32 @@ fn echo(
         }
         (repo[..end].trim_end_matches('/').to_string(), Some(false))
     } else {
-        (repo.to_string(), None)
+        (repo.clone(), None)
     };
-    let name = if interval.is_some() {
+    let name = if req.interval.is_some() {
         "custom"
     } else {
-        window.name()
+        req.window.name()
     };
     Echo {
         repo: repo_echo,
         repo_complete,
-        repo_aliases: aliases.to_vec(),
+        repo_aliases: req.repo_aliases.clone(),
         window: name,
-        since: interval.map(|(s, _)| format_rfc3339(s)),
-        until: interval.map(|(_, u)| format_rfc3339(u)),
-        by: by.echo(),
+        since: req.interval.map(|(s, _)| format_rfc3339(s)),
+        until: req.interval.map(|(_, u)| format_rfc3339(u)),
+        by: req.by.echo(),
         branch_count: branches.len(),
         branches_complete: kept.len() == branches.len(),
         branches: kept,
-        request_sha256: request_sha256(repo, aliases, name, interval, by, branches),
+        request_sha256: request_sha256(
+            repo,
+            &req.repo_aliases,
+            name,
+            req.interval,
+            req.by,
+            &req.branches,
+        ),
     }
 }
 
@@ -832,6 +834,48 @@ fn too_large_request(echo: Echo, message: String, limit: usize, needed: usize) -
         store: None,
         machine: None,
     }
+}
+
+fn branch_refusal(req: &Request, expanded: Option<&[String]>) -> Option<Refusal> {
+    let branches = expanded.unwrap_or(&req.branches);
+    let count = branches.len();
+    let limit = expanded.map_or(MAX_BRANCHES, |_| MAX_EXPANDED_BRANCHES);
+    if count > limit {
+        let message = if expanded.is_some() {
+            format!(
+                "branch patterns expand to {count} branches; the most one call takes is {limit}"
+            )
+        } else {
+            format!("{count} branches were named; the most one call takes is {limit}")
+        };
+        let mut r = Refusal::usage(message);
+        r.error.code = "too_many_branches";
+        r.echo = Some(echo(req, expanded, true));
+        return Some(r);
+    }
+    if let Some(long) = branches.iter().map(String::len).max()
+        && long > MAX_BRANCH_BYTES
+    {
+        return Some(too_large_request(
+            echo(req, expanded, true),
+            format!("a branch name takes {long} bytes; the most one takes is {MAX_BRANCH_BYTES}"),
+            MAX_BRANCH_BYTES,
+            long,
+        ));
+    }
+    let names: usize = branches.iter().map(String::len).sum();
+    if names > MAX_NAMES_BYTES {
+        return Some(too_large_request(
+            echo(req, expanded, true),
+            format!(
+                "the branch names take {names} bytes; the most one call takes is \
+                 {MAX_NAMES_BYTES}"
+            ),
+            MAX_NAMES_BYTES,
+            names,
+        ));
+    }
+    None
 }
 
 fn parse(args: &[String]) -> Result<Request, Box<Refusal>> {
@@ -974,6 +1018,17 @@ fn parse(args: &[String]) -> Result<Request, Box<Refusal>> {
             i + 1
         ))));
     }
+    if let Some(i) = branches
+        .iter()
+        .position(|b| b == "*" || b.strip_suffix('*').unwrap_or(b).contains('*'))
+    {
+        let rule = if branches[i] == "*" {
+            "requires a prefix before '*'"
+        } else {
+            "may use a single '*' only as its last character"
+        };
+        return Err(Box::new(Refusal::usage(format!("branch {} {rule}", i + 1))));
+    }
     if window.is_some() && (since.is_some() || until.is_some()) {
         return Err(Box::new(Refusal::usage(
             "--window cannot be combined with --since and --until",
@@ -1017,10 +1072,19 @@ fn parse(args: &[String]) -> Result<Request, Box<Refusal>> {
     repo_aliases.retain(|a| a != &repo);
     let mut seen = BTreeSet::new();
     repo_aliases.retain(|a| seen.insert(a.clone()));
+    let mut req = Request {
+        repo,
+        repo_aliases: Vec::new(),
+        window,
+        interval,
+        by,
+        branches,
+        stale_after_s: stale.unwrap_or(DEFAULT_STALE_AFTER_S),
+    };
     for alias in &repo_aliases {
         if alias.len() > MAX_REPO_BYTES {
             return Err(Box::new(too_large_request(
-                echo(&repo, &[], window, interval, by, &branches, true),
+                echo(&req, None, true),
                 format!(
                     "--repo-alias takes {} bytes; the most it takes is {MAX_REPO_BYTES}",
                     alias.len()
@@ -1035,57 +1099,22 @@ fn parse(args: &[String]) -> Result<Request, Box<Refusal>> {
             "at most 16 --repo-alias values may be given",
         )));
     }
-    if repo.len() > MAX_REPO_BYTES {
+    req.repo_aliases = repo_aliases;
+    if req.repo.len() > MAX_REPO_BYTES {
         // The defined refusal, echoed: its repo cut to fit (`repo_complete: false`), the request
         // still matched by its count and sha256.
         return Err(Box::new(too_large_request(
-            echo(&repo, &repo_aliases, window, interval, by, &branches, true),
+            echo(&req, None, true),
             format!(
                 "--repo takes {} bytes; the most it takes is {MAX_REPO_BYTES}",
-                repo.len()
+                req.repo.len()
             ),
             MAX_REPO_BYTES,
-            repo.len(),
+            req.repo.len(),
         )));
     }
-    if branches.len() > MAX_BRANCHES {
-        let mut r = Refusal::usage(format!(
-            "{} branches were named; the most one call takes is {MAX_BRANCHES}",
-            branches.len()
-        ));
-        r.error.code = "too_many_branches";
-        r.echo = Some(echo(
-            &repo,
-            &repo_aliases,
-            window,
-            interval,
-            by,
-            &branches,
-            true,
-        ));
+    if let Some(r) = branch_refusal(&req, None) {
         return Err(Box::new(r));
-    }
-    if let Some(long) = branches.iter().map(String::len).max()
-        && long > MAX_BRANCH_BYTES
-    {
-        return Err(Box::new(too_large_request(
-            echo(&repo, &repo_aliases, window, interval, by, &branches, true),
-            format!("a branch name takes {long} bytes; the most one takes is {MAX_BRANCH_BYTES}"),
-            MAX_BRANCH_BYTES,
-            long,
-        )));
-    }
-    let names: usize = branches.iter().map(String::len).sum();
-    if names > MAX_NAMES_BYTES {
-        return Err(Box::new(too_large_request(
-            echo(&repo, &repo_aliases, window, interval, by, &branches, true),
-            format!(
-                "the branch names take {names} bytes; the most one call takes is \
-                 {MAX_NAMES_BYTES}"
-            ),
-            MAX_NAMES_BYTES,
-            names,
-        )));
     }
     let contract = contract.unwrap_or(CONTRACT_VERSION);
     if !SUPPORTED_CONTRACTS.contains(&contract) {
@@ -1098,28 +1127,12 @@ fn parse(args: &[String]) -> Result<Request, Box<Refusal>> {
             code: exit::UNSUPPORTED_CONTRACT,
             status: "unsupported_contract",
             error: e,
-            echo: Some(echo(
-                &repo,
-                &repo_aliases,
-                window,
-                interval,
-                by,
-                &branches,
-                true,
-            )),
+            echo: Some(echo(&req, None, true)),
             store: None,
             machine: None,
         }));
     }
-    Ok(Request {
-        repo,
-        repo_aliases,
-        window,
-        interval,
-        by,
-        branches,
-        stale_after_s: stale.unwrap_or(DEFAULT_STALE_AFTER_S),
-    })
+    Ok(req)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1426,6 +1439,7 @@ struct Snapshot {
     version: i64,
     meta: BTreeMap<String, String>,
     health: BTreeMap<String, Option<i64>>,
+    expanded_branches: Option<Vec<String>>,
     /// Every row of the repo in the window, whatever its branch.
     rows: Vec<UsageRead>,
     /// The repo's task-labelled calls in the window, for `--by task` only (RFC 0018 M3).
@@ -1439,6 +1453,7 @@ enum Read {
     /// No tables, or a store whose first sync never got as far as its window.
     Absent,
     Version(i64),
+    Refused(Box<Refusal>),
     Snapshot(Box<Snapshot>),
 }
 
@@ -1774,6 +1789,50 @@ fn read_task_calls(
     Ok(())
 }
 
+/// Resolve patterns against the repo's retained rollups, including those outside the window.
+fn expand_branches(
+    c: &Connection,
+    repos: &[&str],
+    requested: &[String],
+) -> rusqlite::Result<Option<Vec<String>>> {
+    if !requested.iter().any(|b| b.ends_with('*')) {
+        return Ok(None);
+    }
+    let mut st = c.prepare(&format!(
+        "SELECT DISTINCT branch FROM usage WHERE repo IN ({}) AND branch IS NOT NULL
+         ORDER BY branch",
+        placeholders(1, repos.len())
+    ))?;
+    let mut known = st
+        .query_map(rusqlite::params_from_iter(repos), |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    known.retain(|b| branch_ok(b));
+
+    let mut expanded = Vec::new();
+    let mut seen = BTreeSet::new();
+    for selector in requested {
+        let matches = if let Some(prefix) = selector.strip_suffix('*') {
+            let first = known.partition_point(|b| b.as_str() < prefix);
+            let count = known[first..].partition_point(|b| b.starts_with(prefix));
+            &known[first..first + count]
+        } else {
+            &[]
+        };
+        // Keep an unmatched pattern just as an unknown exact name, including when it is a filter.
+        let names = if matches.is_empty() {
+            std::slice::from_ref(selector)
+        } else {
+            matches
+        };
+        for name in names {
+            if seen.insert(name) {
+                expanded.push(name.clone());
+            }
+        }
+    }
+    Ok(Some(expanded))
+}
+
 /// Reads everything the answer needs in one read transaction, so it is one snapshot.
 fn read(
     c: &Connection,
@@ -1819,6 +1878,12 @@ fn read(
     let repos: Vec<&str> = std::iter::once(req.repo.as_str())
         .chain(req.repo_aliases.iter().map(String::as_str))
         .collect();
+    let expanded_branches = expand_branches(c, &repos, &req.branches)?;
+    if let Some(expanded) = expanded_branches.as_deref()
+        && let Some(r) = branch_refusal(req, Some(expanded))
+    {
+        return Ok(Read::Refused(Box::new(r)));
+    }
     if let Some((since, until)) = req.interval {
         scan_evidence(c, &repos, from, to, evidence_from, &mut |r| rows.push(r))?;
         // Hourly tokens that have no per-call record, in the whole hours of the interval, count
@@ -1870,6 +1935,7 @@ fn read(
         version,
         meta,
         health,
+        expanded_branches,
         rows,
         task_calls,
         repo_seen,
@@ -2602,17 +2668,6 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
         Ok(r) => r,
         Err(r) => return refuse(*r),
     };
-    let echo_capped = || {
-        Some(echo(
-            &req.repo,
-            &req.repo_aliases,
-            req.window,
-            req.interval,
-            req.by,
-            &req.branches,
-            true,
-        ))
-    };
     let failure = |code: u8,
                    status: &'static str,
                    error: ErrorObj,
@@ -2621,7 +2676,7 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
         code,
         status,
         error,
-        echo: echo_capped(),
+        echo: Some(echo(&req, None, true)),
         store,
         machine,
     };
@@ -2699,6 +2754,7 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
     };
     let snap = match read(&conn, &req, window_of) {
         Ok(Read::Snapshot(s)) => s,
+        Ok(Read::Refused(r)) => return refuse(*r),
         Ok(Read::Absent) => return refuse(absent(failure)),
         Ok(Read::Version(v)) => {
             let store = Some(StoreInfo {
@@ -2738,6 +2794,8 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
         }
     };
     drop(conn);
+    let expanded = snap.expanded_branches.as_deref();
+    let branches = expanded.unwrap_or(&req.branches);
     let store_info = StoreInfo {
         schema_version: snap.version,
         location: location.as_str(),
@@ -2746,13 +2804,14 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
     let (table, pricing) = match pricing(&dir) {
         Ok(p) => p,
         Err(m) => {
-            return refuse(failure(
-                exit::ERROR,
-                "error",
-                ErrorObj::new("prices_unreadable", m),
-                Some(store_info),
-                None,
-            ));
+            return refuse(Refusal {
+                code: exit::ERROR,
+                status: "error",
+                error: ErrorObj::new("prices_unreadable", m),
+                echo: Some(echo(&req, expanded, true)),
+                store: Some(store_info),
+                machine: None,
+            });
         }
     };
 
@@ -2813,7 +2872,7 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
     let mut unattributed = 0i64;
     let mut unattributed_by: BTreeSet<String> = BTreeSet::new();
     let mut by_branch: BTreeMap<&str, Acc> = BTreeMap::new();
-    for b in &req.branches {
+    for b in branches {
         by_branch.entry(b.as_str()).or_default();
     }
     // The repo's usage given to no bot, by reason (RFC 0021 (d), delivery 2 D5), whatever the
@@ -2821,7 +2880,7 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
     let mut parts: BTreeMap<(u8, &'static str, &'static str), (i64, BTreeSet<String>)> =
         BTreeMap::new();
     let mut by_bot: BTreeMap<BotKey, Acc> = BTreeMap::new();
-    let named: BTreeSet<&str> = req.branches.iter().map(String::as_str).collect();
+    let named: BTreeSet<&str> = branches.iter().map(String::as_str).collect();
     for r in &snap.rows {
         let total = r.tokens.total;
         if total <= 0 {
@@ -2980,7 +3039,7 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
         }
         By::Task => task_rows(&req, by_task, stale, coverage, &incomplete),
         By::Branch => branch_rows(
-            &req,
+            branches,
             &by_branch,
             &BranchCtx {
                 stale,
@@ -3025,15 +3084,7 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
         }),
         actor_unattributed: Some(actor_unattributed),
         pricing: Some(pricing),
-        query: Some(echo(
-            &req.repo,
-            &req.repo_aliases,
-            req.window,
-            req.interval,
-            req.by,
-            &req.branches,
-            false,
-        )),
+        query: Some(echo(&req, expanded, false)),
         rows,
     };
 
@@ -3071,13 +3122,14 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
     e.limit_bytes = Some(OUTPUT_CAP);
     e.needed_bytes = Some(full.len());
     e.rows_fit = Some(rows_fit);
-    refuse(failure(
-        exit::TOO_LARGE,
-        "too_large",
-        e,
-        Some(store_info),
-        Some(machine),
-    ))
+    refuse(Refusal {
+        code: exit::TOO_LARGE,
+        status: "too_large",
+        error: e,
+        echo: Some(echo(&req, expanded, true)),
+        store: Some(store_info),
+        machine: Some(machine),
+    })
 }
 
 /// What every branch row of one answer shares.
@@ -3095,9 +3147,13 @@ struct BranchCtx<'a> {
 }
 
 /// One row per distinct branch, in the order first named (RFC 0018 (a)).
-fn branch_rows(req: &Request, by_branch: &BTreeMap<&str, Acc>, c: &BranchCtx<'_>) -> Vec<Row> {
+fn branch_rows(
+    branches: &[String],
+    by_branch: &BTreeMap<&str, Acc>,
+    c: &BranchCtx<'_>,
+) -> Vec<Row> {
     let mut order: Vec<(&str, usize)> = Vec::new();
-    for b in &req.branches {
+    for b in branches {
         match order.iter_mut().find(|(n, _)| *n == b.as_str()) {
             Some(e) => e.1 += 1,
             None => order.push((b.as_str(), 1)),
