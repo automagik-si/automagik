@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { attachPath, readAttach as readRows } from "../mods/am-sidebar/attach.js";
+import { menuError } from "../mods/am-sidebar/menuCopy.js";
 import { GUARD_DIR, KILL_GUARD_DIR } from "../mods/am-sidebar/workers.js";
 import { readJsonLines } from "./log-lines.mjs";
 import { privateFixtureHome, selectedRootFixture } from "./login-fixture.mjs";
@@ -597,6 +598,24 @@ test("#1128 whois and show read the same resolver: live project home beats a sta
   assert.equal(show.status, 0, show.stderr);
   assert.equal(JSON.parse(show.stdout).terminal, terminal, "show reads the same resolved binding");
   assert.equal(JSON.parse(show.stdout).status !== "not running", true);
+});
+
+test("#2300 Link uses the app-home code when the project's own home holds the bot", (t) => {
+  const s = scene(t, { withAppHome: false });
+  const home = withProjectHome(s);
+  startIn(s, home);
+  dropLabel(s, "t7");
+  const selectedLedger = defaultLedgerPath(s);
+  mkdirSync(join(defaultHomePath(s), "automagik-herdr"), { recursive: true });
+  writeFileSync(selectedLedger, "", { mode: 0o600 });
+  const r = s.cli(["attach", "Genie", "t7", "--json"]);
+  assert.equal(r.status, 1, r.stderr);
+  assert.ok(r.stderr.includes(`is attached in ${attachPath(home)}; nothing was attached.`), r.stderr);
+  assert.ok(r.stdout, "the refusal has JSON detail");
+  const { error, refused } = JSON.parse(r.stdout);
+  assert.equal(r.stderr, `am: ${error}\n`);
+  assert.equal(refused, "app-home");
+  assert.equal(menuError(error, "Link pane", refused), "This bot is already linked in its project's app home. Open Herdr with that app home to manage the link.");
 });
 
 // The Tester's F2 (#1128) under #1195's rule: a pane launched before #650 has no app-home word,

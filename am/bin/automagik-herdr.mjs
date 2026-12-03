@@ -875,6 +875,12 @@ const remoteIo = {
 
 // What hc said: its error's message when it printed one as JSON.
 const hcSaid = (text) => { try { return JSON.parse(text)?.error?.message ?? text; } catch { return text; } };
+function unreachable(machine, why) {
+  const kind = hcErrorKind({ stderr: why });
+  // An unknown machine has no link to troubleshoot.
+  const detail = kind === "machine_unknown" || kind === "not_found" ? null : { refused: "machine-unreachable" };
+  return new CliError(`${machine} can't be reached: ${hcSaid(why)}`, 1, detail);
+}
 
 function checkMachineName(machine) {
   if (!MACHINE_NAME.test(machine)) throw new CliError(`--machine: "${machine}" isn't a machine name (hc machine ls).`, 2);
@@ -892,7 +898,7 @@ export async function remoteKeyOf(opts, target = opts.machine) {
   if (!opts.project.startsWith("/")) throw new CliError(`--project: ${opts.project} is a folder on ${machine}, so give it as an absolute path.`, 2);
   const dir = opts.project.replace(/\/+$/, "") || "/";
   const there = await remoteIo.exec("test", ["-d", dir], target);
-  if (there.code === -1) throw new CliError(`${machine} can't be reached: ${hcSaid(there.stderr)}`);
+  if (there.code === -1) throw unreachable(machine, there.stderr);
   if (there.code !== 0) throw new CliError(`--project: ${dir} is not a folder on ${machine}.`, 2);
   return (await remoteProjectOf(target, dir)).own;
 }
@@ -903,7 +909,7 @@ async function remoteProjectOf(machine, dir) {
   // "not in git" or "not there".
   const ask = async (command, args, cwd) => {
     const r = await remoteIo.exec(command, args, machine, { cwd });
-    if (r.code === -1) throw new CliError(`${machine} can't be reached: ${hcSaid(r.stderr)}`);
+    if (r.code === -1) throw unreachable(machine, r.stderr);
     return r;
   };
   const gitThere = async (args, cwd) => { const r = await ask("git", args, cwd); return r.code === 0 ? r.stdout : null; };
@@ -2092,7 +2098,7 @@ async function viewOrError({ readOnly = false } = {}) {
 
 async function linkedPaneProject(target, get) {
   if (typeof get.cwd !== "string" || !get.cwd.startsWith("/") || (await remoteIo.exec("test", ["-d", get.cwd], target)).code !== 0) {
-    throw new CliError(`${get.address}'s launch folder cannot be confirmed.`);
+    throw new CliError(`${get.address}'s launch folder cannot be confirmed.`, 1, { refused: "launch-folder-unverified" });
   }
   return remoteProjectOf(target, get.cwd);
 }
@@ -6096,13 +6102,13 @@ function tooLate(bot, machine, key, need, space = null) {
   return new CliError(`Only ${left} s of this Herdr's 30 s limit for the sidebar's programs was left, and starting ${bot.name} `
     + `on ${machine} needs ${need / 1000} s to finish once its pane starts, so nothing was started`
     + `${space ? ` (the space it opened, ${space}, stays, with only its shell)` : ""}. `
-    + `Start it from a terminal: am start ${shellWord(bot.id)} --project ${shellWord(key)} --machine ${shellWord(machine)}`);
+    + `Start it from a terminal: am start ${shellWord(bot.id)} --project ${shellWord(key)} --machine ${shellWord(machine)}`,
+    1, { refused: "start-deadline" });
 }
 
 const quietOn = (machine, seen) => seen.login === "timed out" ? `${machine}'s login shell didn't answer within ${AGENT_WAIT_S} s`
   : seen.login === false ? `${machine}'s login shell gave no PATH` : null;
 const quietWarning = (name, quiet) => (quiet ? [`${quiet}, so ${name} starts with the PATH hc runs programs with there and its user bin folders.`] : []);
-const unreachable = (machine, seen) => new CliError(`${machine} can't be reached: ${hcSaid(seen.why)}`);
 
 /** The refusal for a program that isn't on `machine`; `also` (#612): the shipped run, missing too. */
 function notInstalledThere(name, program, machine, quiet, also = null) {
@@ -6159,12 +6165,12 @@ async function agentThere(machine, argv, name, prepend = null, shipped = null) {
   const exec = (command, args, opts) => remoteIo.exec(command, args, machine, opts);
   const seen = await agentOnMachine(exec, argv[0], { wait: AGENT_WAIT_S, prepend });
   const quiet = quietOn(machine, seen);
-  if (seen.state === "away") throw unreachable(machine, seen);
+  if (seen.state === "away") throw unreachable(machine, seen.why);
   if (seen.state === "no-keychain") throw noKeychainThere(machine, seen.detail);
   if (seen.state === "missing" && shipped) {
     const alt = await agentOnMachine(exec, shipped.run[0], { wait: AGENT_WAIT_S, prepend });
     const altQuiet = quietOn(machine, alt);
-    if (alt.state === "away") throw unreachable(machine, alt);
+    if (alt.state === "away") throw unreachable(machine, alt.why);
     if (alt.state === "no-keychain") throw noKeychainThere(machine, alt.detail);
     if (alt.state === "found") {
       return { path: alt.path, argv: [...shipped.run, ...shipped.tail],
@@ -12293,7 +12299,7 @@ async function cmdAttach(opts, [ref, terminal], warnedRelabels, { grantAllowed =
   if (!Number.isSafeInteger(get.created_ms)) throw new CliError(`hc get ${address} gave no created_ms; nothing was attached.`);
   const nameOf = (id) => { const n = file.bots.find((b) => b.id === id)?.name; return n ? `${n} (${id})` : `bot ${id}`; };
   const playsAnother = (b) => new CliError(`${address} already plays ${nameOf(b.bot)}, since ${b.at}; nothing was attached. `
-    + `Detach that bot first: am detach ${b.bot}`);
+    + `Detach that bot first: am detach ${b.bot}`, 1, { refused: "attachment", terminal: address });
   // Another bot's pane is refused first, by this run's view (and again under the lock).
   const seen = (await attachView()).byTerminal.get(address)?.binding;
   if (seen && seen.bot !== bot.id && seen.created_ms === get.created_ms) throw playsAnother(seen);
@@ -12304,7 +12310,7 @@ async function cmdAttach(opts, [ref, terminal], warnedRelabels, { grantAllowed =
     const resolved = await resolvedBinding(project, bot, { requestedHome: appHome() });
     if (resolved.binding && !sameHome(resolved.home, appHome())) {
       throw new CliError(`${bot.name} (${bot.id}) is attached in ${attachPath(resolved.home)}; nothing was attached. `
-        + `Set HERDR_APP_HOME=${resolved.home} to attach or detach it there.`);
+        + `Set HERDR_APP_HOME=${resolved.home} to attach or detach it there.`, 1, { refused: "app-home" });
     }
   }
   // Claude by its report, its foreground, or a wrapper whose argv runs claude (models.js).
@@ -12326,8 +12332,9 @@ async function cmdAttach(opts, [ref, terminal], warnedRelabels, { grantAllowed =
     if (here) return { already: true, movedFrom: null, core: writtenCore };
     const mine = await holds(heldBy(bot.id, at.core));
     if (mine && !opts.move) {
+      const terminal = addressOf(mine.binding, machines);
       throw new CliError(`${bot.name} (${bot.id}) is attached to ${heldAt(mine.binding)}; nothing was attached. `
-        + `Move it with: am attach ${bot.id} ${address} --move (or detach it first).`);
+        + `Move it with: am attach ${bot.id} ${address} --move (or detach it first).`, 1, { refused: "attached", terminal });
     }
     const rows = mine ? [closingRow(mine.binding, "detach", "attach", "moved")] : [];
     rows.push(attachRow({ event: "attach", bot: bot.id, project: key, terminal: bareId, core: writtenCore, created_ms: get.created_ms,

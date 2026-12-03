@@ -813,7 +813,7 @@ export function restartAnswer(r) {
   if (r?.code === 0 && r.out?.running) return { refused: `It is already running in ${r.out.running}.`, running: r.out.running, forceable: false, freshable: false };
   // Not run, or ended by Herdr (launch.js machineCli, #444): neither --force nor --fresh is the answer.
   if (r?.asIs) return { refused: actionError(r.err, "Restart"), forceable: false, freshable: false };
-  const raw = String(r?.out?.error ?? r?.err ?? "");
+  const raw = String(r?.out?.error ?? r?.diagnostic ?? r?.err ?? "");
   // Older CLIs on linked machines may only report these refusals on stderr.
   const link = /already runs in ([\w./-]+), without a confirmed caller attachment/.exec(raw);
   const code = r?.out?.refused ?? (

@@ -600,9 +600,7 @@ export class BotForm {
       const r = await attachBot(project.key, bot.id, this.p.terminal, project.machine ?? null);
       this.busy = false;
       if (r.refused) {
-        if (r.refused.includes("Detach that bot first:")) {
-          this.error = "The focused pane is already linked to another bot. Unlink that bot first.";
-        } else if (r.refused.startsWith("Not attached: this Claude session runs in ")) {
+        if (!r.refusalCode && r.refused.startsWith("Not attached: this Claude session runs in ")) {
           this.error = "The focused Claude pane belongs to another project. Open a pane in this bot’s project or start the bot there.";
         } else {
           this.error = menuError(r.refused, "Link pane", r.refusalCode);
@@ -784,6 +782,9 @@ export class BotForm {
         }
         else if (refused === "lead") { d.leads = out.leads; d.main = out.main; }
         else if (refused === "main") d.otherCount = out.others;
+        else if (refused === "machine-unreachable" || refused === "launch-folder-unverified") {
+          d.error = menuError(out.error, "Delete", refused);
+        }
         else if (["working", "blocked", "status-unknown"].includes(refused)) {
           d.force = true;
           const subject = out.helper ? `Helper ${out.helper}` : "The bot";
@@ -954,7 +955,7 @@ export class BotForm {
       }
       if (r.code !== 0 || !r.out) {
         const action = start ? "Save & start" : "Save";
-        const error = r.out?.error ?? r.err;
+        const error = r.diagnostic ?? r.err;
         if (r.code === 0) this.error = "Herdr didn't confirm that the choice was saved. Check the bot's settings.";
         else if (start) this.startError(error, action, r.out?.refused, project, bot);
         else this.error = menuError(error, action, r.out?.refused);
@@ -1033,7 +1034,7 @@ export class BotForm {
         } else {
           const r = await runCli(["history", this.p.bot, ...botTarget({ key: this.p.project, machine: this.machine })]);
           this.history = r.code === 0 ? r.out ?? { error: "Herdr returned no history." }
-            : { error: menuError(r.out?.error || r.err, "Load history", r.out?.refused) };
+            : { error: menuError(r.diagnostic || r.err, "Load history", r.out?.refused) };
         }
         this.historyLoading = false;
         cx.notify();
@@ -1052,7 +1053,7 @@ export class BotForm {
       const r = await runCli(args);
       this.busy = false;
       if (r.code !== 0) {
-        this.error = menuError(r.out?.error || r.err, "Cancel queued restart", r.out?.refused);
+        this.error = menuError(r.diagnostic || r.err, "Cancel queued restart", r.out?.refused);
       } else {
         if (r.out?.canceled === false) notify({ title: "Bots", level: "info", body: "No restart was queued." });
         this.restartQueued = false;
@@ -1115,7 +1116,7 @@ export class BotForm {
         this.error = interruptedCommand("Unlink pane");
         this.offerCommand(args);
       } else if (r.code !== 0) {
-        this.error = menuError(r.out?.error || r.err, "Unlink pane", r.out?.refused);
+        this.error = menuError(r.diagnostic || r.err, "Unlink pane", r.out?.refused);
       }
       else { run("am-sidebar.refresh"); closeOverlay(this.p.overlay); }
       cx.notify();

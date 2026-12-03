@@ -26,6 +26,7 @@ import { emptyPlan, PLAN_FILE, planText } from "../mods/am-sidebar/accountsPlanR
 import { WRITE_SINCE } from "../mods/am-sidebar/accountsFleet.js";
 import { loginsPath } from "../mods/am-sidebar/logins.js";
 import { DEADLINE_CALL_MS, DEADLINE_MARGIN_MS, DEADLINE_PLACE_MS, main } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
+import { menuError } from "../mods/am-sidebar/menuCopy.js";
 import { readJsonLines } from "./log-lines.mjs";
 import { scratchProject, scratchRoot } from "./scratch-project.mjs";
 import { HOST_PROGRAMS, pathWithout } from "./system-path.mjs";
@@ -1453,6 +1454,33 @@ test("start --machine: a machine that stops answering is refused as unreachable,
   assert.doesNotMatch(r.err, /isn't installed/);
   assert.deepEqual(s.calls().filter((c) => c[0] === "run"), []);
   assert.equal(execs(s).filter((c) => c.includes("sh")).length, 1, "no second wait on a machine that is away");
+});
+
+for (const [command, program, name] of [["start", "sh", "Atlas"], ["stop", "test", "Hedge"], ["rm", "git", "Hedge"]]) {
+  test(`#2300 ${command} codes an unreachable machine when ${program} gets no answer`, (t) => {
+    const s = scene(t);
+    s.setState((st) => { st.execUnanswered = [program]; });
+    const r = s.cli([command, name, ...s.on, "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.err, "am: vm can't be reached: vm stopped answering\n");
+    assert.ok(r.out, `${command} returns refusal detail`);
+    assert.equal(r.json().error, r.err.trimEnd().slice(4));
+    assert.equal(r.json().refused, "machine-unreachable", command);
+    noLaunchOrKill(s);
+  });
+}
+
+test("#2300 a linked Start past the deadline returns a refusal code and plain menu copy", (t) => {
+  const s = scene(t);
+  const r = s.cli(["start", "Atlas", ...s.on, "--json"], { AUTOMAGIK_HERDR_DEADLINE: "1" });
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /^am: Only 0 s .*nothing was started\. Start it from a terminal: am start /);
+  assert.ok(r.out, "the refusal has JSON detail");
+  const { error, refused } = r.json();
+  assert.equal(r.err, `am: ${error}\n`);
+  assert.equal(refused, "start-deadline");
+  assert.equal(menuError(error, "Start", refused), "Herdr ran out of time before it could start the bot. Start it from a terminal.");
+  noLaunchOrKill(s);
 });
 
 test("start --machine under the sidebar's 30 s deadline (#444): too little left -> nothing started, the terminal command; enough -> started", (t) => {
@@ -4330,6 +4358,27 @@ test("rm reports a detached and running pane when the linked roster write fails"
   assert.deepEqual(s.hcState().terminals[0].labels, {});
   assert.equal(readFileSync(path, "utf8"), changed);
   assert.equal(s.cli(["rm", HEDGE, ...s.on, "--json"]).code, 0);
+});
+
+test("#2300 Delete codes a second labelled pane whose launch folder is gone", (t) => {
+  const s = scene(t, { terminals: [
+    atlasPane({ labels: { bot: HEDGE } }),
+    atlasPane({ address: "vm/t9", created_ms: 9, labels: { bot: HEDGE } }),
+  ] });
+  s.setState((st) => { st.terminals[1].cwd = join(s.project, "gone"); });
+  seedCallerLedger({ app: vmApp(s) }, [linkedRow(s, { bot: HEDGE, machine: null })]);
+  const file = join(s.project, ".herdr/bots.json");
+  const before = readFileSync(file, "utf8");
+  const r = s.cli(["rm", HEDGE, ...s.on, "--stop", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.err, "am: vm/t9's launch folder cannot be confirmed.\n");
+  assert.equal(readFileSync(file, "utf8"), before);
+  noLaunchOrKill(s);
+  assert.ok(r.out, "the refusal has JSON detail");
+  const { error, refused } = r.json();
+  assert.equal(r.err, `am: ${error}\n`);
+  assert.equal(refused, "launch-folder-unverified");
+  assert.equal(menuError(error, "Delete", refused), "Herdr couldn't confirm where pane vm/t9 was started. Check the pane before trying again.");
 });
 
 test("rm scopes a linked pane label to its launch project, including subfolders", (t) => {

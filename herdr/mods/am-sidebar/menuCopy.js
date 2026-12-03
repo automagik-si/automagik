@@ -1,4 +1,4 @@
-// Sidebar copy for CLI diagnostics. The CLI and its refusal codes stay as they are.
+// Sidebar copy for CLI diagnostics.
 import { actionError } from "./actionError.js";
 
 const MODEL_UNAVAILABLE = "The saved model is unavailable. Choose a different model or use the default in Edit bot.";
@@ -33,8 +33,17 @@ function chosenHomeError(message) {
 export function unlinkedStart(error) {
   const match = /^([\w./-]+) runs, but (?:its attach row wasn't written \(([\s\S]+?)\)|hc get gave no created_ms, so it has no attach row): attach it with am attach\b/.exec(error);
   if (!match) return null;
-  const cause = match[2] ? ` (${match[2]})` : " because the pane's creation time is missing";
+  const cause = match[2] ? ` (${plainCause(match[2])})` : " because the pane's creation time is missing";
   return { terminal: match[1], message: `The bot is running in pane ${match[1]}, but its link couldn't be saved${cause}. Check the running pane, then use Copy link command to link it.` };
+}
+
+function plainCause(cause) {
+  return cause
+    .replace(/(["'])(?:~?\/|[A-Za-z]:[\\/])[^\n]*?\1/g, "a folder")
+    .replace(/(?<![\w./-])(?:~?\/|[A-Za-z]:[\\/])[^\s"'`),;]+/g, "a folder")
+    .replace(/\bb-[a-z2-7]{10}\b/g, "a bot")
+    .replace(/(?<![\w-])--[\w-]+/g, "an option")
+    .replace(/\s+/g, " ").trim();
 }
 
 export function interruptedCommand(action) {
@@ -55,10 +64,13 @@ const STOP_REFUSALS = {
   "unbound-pane": "Another pane carries this bot's name but isn't linked to it. Stop that pane in its own terminal.",
 };
 
-export function stopRefusal({ refused, helpers, helper, paneAction } = {}) {
+export function stopRefusal({ refused, error, helpers, helper, paneAction } = {}) {
   if (paneAction === "stopped") return "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again.";
   const subject = typeof helper === "string" && /^(?:[\w.-]+\/)?t\d+$/.test(helper) ? `Helper ${helper}` : "The bot";
   switch (refused) {
+    case "machine-unreachable":
+    case "launch-folder-unverified":
+      return menuError(error, "Stop", refused);
     case "working": return `${subject} is working. Stopping it now will interrupt its work.`;
     case "blocked": return `${subject} is waiting for an answer. Stopping it now will interrupt its work.`;
     case "status-unknown": return `${subject} may still be working. Check its pane before stopping.`;
@@ -78,6 +90,28 @@ const COMMAND_HINT = /(?:^|(?<=[.!?])\s+|\n)(?:(?:Try|Run|Use|Copy|Check it with
 export function menuError(error, action, code) {
   const message = actionError(error, action);
   switch (code) {
+    case "machine-unreachable": {
+      const match = /^([\w.-]+) can't be reached: ([\s\S]+)$/.exec(message);
+      const where = match ? match[1] : "the linked machine";
+      const why = match ? ` (${plainCause(match[2]).replace(/\.$/, "")})` : "";
+      return `Herdr couldn't reach ${where}${why}. Check the connection and try again.`;
+    }
+    case "start-deadline":
+      return "Herdr ran out of time before it could start the bot. Start it from a terminal.";
+    case "launch-folder-unverified": {
+      const pane = /^(?:[\w.-]+\/)?t\d+(?='s launch folder)/.exec(message)?.[0];
+      return `Herdr couldn't confirm where ${pane ? `pane ${pane}` : "the pane"} was started. Check the pane before trying again.`;
+    }
+    case "attached": {
+      const pane = / is attached to ((?:[\w.-]+\/)?t\d+) \(since /.exec(message)?.[1];
+      return `This bot is already linked to ${pane ? `pane ${pane}` : "a pane"}. Unlink it before linking a different pane.`;
+    }
+    case "attachment": {
+      if (action === "Link pane") return "The focused pane is already linked to another bot. Unlink that bot first.";
+      const pane = /^(?:[\w.-]+\/)?t\d+(?= is attached to bot )/.exec(message)?.[0];
+      return pane ? `Pane ${pane} is already linked to another bot. Check its link before restarting.`
+        : "Herdr couldn't confirm that the pane is linked to this bot. Check its link before trying again.";
+    }
     case "app-home": {
       if (message.includes("has bindings in two app homes")) {
         return "This bot is linked in two app homes. Check both and use the app home that owns the bot before retrying.";
@@ -87,6 +121,9 @@ export function menuError(error, action, code) {
       const binding = / is attached to the live pane ([\w./-]+) in .+, not ([\w./-]+);/.exec(message);
       if (binding) {
         return `This bot is already linked to live pane ${binding[1]}. Check ${binding[1]} and ${binding[2]} and use the pane linked to the bot.`;
+      }
+      if (action === "Link pane") {
+        return "This bot is already linked in its project's app home. Open Herdr with that app home to manage the link.";
       }
       const pane = /^([\w./-]+) belongs to a different HERDR_APP_HOME/.exec(message)?.[1];
       return `${pane ? `Pane ${pane}` : "This pane"} was started under another app home. Open Herdr with that app home and restart the bot there.`;
@@ -151,6 +188,13 @@ export function menuError(error, action, code) {
     return "More than one restart is queued for this bot. Check the queued restarts before canceling.";
   }
   return message.replace(COMMAND_HINT, "").trim() || message;
+}
+
+export function linkWarnings({ hookWritten, warnings } = {}) {
+  if (!hookWritten) return warnings;
+  return warnings?.map((warning) => warning.includes("'s briefing hook was added while its Claude session was running. If its next prompt brings no briefing,")
+    ? "The briefing hook was added while the pane was running. If the next prompt brings no briefing, choose Restart from the bot's menu."
+    : warning);
 }
 
 export function restartWarning(warnings) {

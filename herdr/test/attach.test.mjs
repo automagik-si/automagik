@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 
 import { addressOf, heldIn, attachKey, attachRow, confirmBindings, foldAttach, machinesById, modeProblem, readAttach, verdictOf } from "../mods/am-sidebar/attach.js";
 import { readAttachFile } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
+import { menuError } from "../mods/am-sidebar/menuCopy.js";
 import { scratchProject, scratchRoot } from "./scratch-project.mjs";
 
 const CLI = new URL("../mods/am-sidebar/bin/automagik-herdr.mjs", import.meta.url).pathname;
@@ -121,7 +122,7 @@ function scene(t, terminals = () => []) {
   const hcState = () => JSON.parse(readFileSync(statePath, "utf8"));
   const edit = (fn) => { const st = hcState(); fn(st); writeFileSync(statePath, JSON.stringify(st)); };
   const whois = (t) => cli("whois", t, "--json").json();
-  return { root, project, app, cli, ledger, ledgerPath, hcState, edit, whois };
+  return { root, project, app, cli, env, ledger, ledgerPath, hcState, edit, whois };
 }
 const brief = (rows) => rows.map((r) => [r.event, r.bot, r.terminal, r.by, r.reason ?? null]);
 
@@ -154,6 +155,60 @@ test("NEGATIVE: a duplicate bot is refused, naming its terminal; so is a duplica
   assert.deepEqual(brief(s.ledger()), [["attach", ID.main, "t1", "attach", null]]);
   // --move doesn't take another bot's terminal either.
   assert.notEqual(s.cli("attach", "Captain", "t1", "--move").code, 0);
+});
+
+test("#2300 attach --move codes a pane claimed after the initial ledger read", (t) => {
+  const s = scene(t, (p) => [term("t1", { cwd: p }), term("t2", { cwd: p })]);
+  assert.equal(s.cli("attach", "Genie", "t1").code, 0);
+  const winner = { ...s.ledger().at(-1), bot: ID.cap, terminal: "t2", created_ms: s.hcState().terminals[1].created_ms };
+  const preload = join(s.root, "claim.mjs");
+  writeFileSync(preload, `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const path = ${JSON.stringify(s.ledgerPath)};
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (file, ...args) => {
+      if (file === path + ".lock") fs.appendFileSync(path, ${JSON.stringify(JSON.stringify(winner) + "\n")});
+      return write(file, ...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const result = spawnSync(process.execPath, ["--import", preload, CLI, "attach", "Genie", "t2", "--move", "--json"],
+    { cwd: s.project, env: s.env, encoding: "utf8" });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^am: t2 already plays Captain .*Detach that bot first:/);
+  assert.deepEqual(s.ledger().map(({ bot, terminal }) => [bot, terminal]), [[ID.main, "t1"], [ID.cap, "t2"]]);
+  assert.ok(result.stdout, "the refusal has JSON detail");
+  const { error, refused } = JSON.parse(result.stdout);
+  assert.equal(error, result.stderr.trimEnd().slice(4));
+  assert.equal(refused, "attachment");
+  assert.equal(menuError(error, "Link pane", refused), "The focused pane is already linked to another bot. Unlink that bot first.");
+});
+
+test("#2300 a pane linked to another bot keeps the attachment code when restart tries to adopt it", (t) => {
+  const s = scene(t, (p) => [term("t1", { cwd: p })]);
+  assert.equal(s.cli("attach", "Genie", "t1").code, 0);
+  s.edit((st) => { st.terminals[0].labels = { bot: ID.cap }; });
+  const r = s.cli("restart", "Captain", "--json");
+  assert.equal(r.code, 1, r.err);
+  const { refused, error } = r.json();
+  assert.equal(refused, "attachment");
+  assert.equal(r.err, `am: ${error}\n`);
+  assert.match(error, /^t1 is attached to bot /);
+  assert.equal(menuError(error, "Restart", refused), "Pane t1 is already linked to another bot. Check its link before restarting.");
+});
+
+test("#2300 linking a different pane when the bot already has one uses the attached code", (t) => {
+  const s = scene(t, (p) => [term("t1", { cwd: p }), term("t2", { cwd: p })]);
+  assert.equal(s.cli("attach", "Genie", "t1").code, 0);
+  const r = s.cli("attach", "Genie", "t2", "--json");
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /Move it with: am attach/);
+  assert.ok(r.out, "the refusal has JSON detail");
+  const { error, refused } = r.json();
+  assert.equal(r.err, `am: ${error}\n`);
+  assert.equal(refused, "attached");
+  assert.equal(menuError(error, "Link pane", refused), "This bot is already linked to pane t1. Unlink it before linking a different pane.");
 });
 
 test("NEGATIVE: two CLIs attaching one bot at once: one wins, the other is refused", async (t) => {
