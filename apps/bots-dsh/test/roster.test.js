@@ -3158,3 +3158,26 @@ test('a role change while a market pet is being adopted refuses wear at commit',
   assert.equal(rt.botOf('m1').avatar?.pet, undefined)
   assert.equal((await host.call('pet-use', { botId: 'm1', source: 'team', id })).error?.message, LOOK_INVALID)
 })
+
+test('a Solver refuses a local library pet before and after ordinary adoption', async t => {
+  const host = lookRoster(t, { ...OLD_TEAM, bots: { ...OLD_TEAM.bots,
+    w2: { ...OLD_TEAM.bots.w2, ...solverProfile(), avatar: { shape: 'frog' } } } })
+  rt.codexHome = join(host.home, 'fixture-library')
+  const id = 'local-fixture'
+  const location = join(rt.codexHome, 'pets', id)
+  mkdirSync(location, { recursive: true })
+  const sheet = Buffer.alloc(40)
+  sheet.write('RIFF', 0)
+  sheet.write('WEBPVP8X', 8)
+  sheet.writeUIntLE(1536 - 1, 24, 3)
+  sheet.writeUIntLE(1872 - 1, 27, 3)
+  writeFileSync(join(location, 'pet.json'), JSON.stringify({ id, displayName: 'Fixture creature' }))
+  writeFileSync(join(location, 'spritesheet.webp'), sheet)
+  const local = await host.call('pet-use', { botId: 'w2', source: 'codex', id })
+  assert.equal(local.error?.message, LOOK_INVALID)
+  const ordinary = await host.call('pet-use', { botId: 'm1', source: 'codex', id })
+  assert.equal(ordinary.ok, true, ordinary.error?.message)
+  const adopted = await host.call('pet-use', { botId: 'w2', source: 'team', id })
+  assert.equal(adopted.error?.message, LOOK_INVALID)
+  assert.deepEqual(host.state().bots.w2.avatar, { shape: 'frog' })
+})
