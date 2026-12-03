@@ -125,3 +125,33 @@ still-unexpired JWTs.
   provisioning, staging and rollout belong to the coordinated phases.
   Sweeping expired `strictOAuthAccess` rows and defining a retention policy for
   persistent grant history are left for a follow-up.
+
+## Dev merge and gate baseline
+
+- **Base and merge**: merged pinned `dev` (`ba8fb836fb5b6cc6baab4f229875b99368e0dda6`,
+  carrying RFC 0032 delivery 2 `#2284` and `#2285`) into `feat/id-brain-p1a` via merge
+  commit `b96ac51d6392a067140df28cbd2a33fc22e15ef1` (no runtime changes beyond resolving
+  the import conflicts in `src/auth.ts` and `src/index.ts`).
+- **Migrations**: `0001`–`0006` apply cleanly in order on a fresh D1 database;
+  `0005_staff_recovery.sql` and `0006_strict_oauth_grants.sql` share no table, index, or
+  trigger names.
+- **`apps/id` gate** (Better Auth 1.7.21): `bun install --frozen-lockfile`, `bun run check`
+  (`tsc --noEmit`), and `ID_PAGES_BROWSER=required bun run test` (with Playwright's
+  `chrome-headless-shell`) passed all 13 test files: **254 passed, 2 skipped (256 total)**
+  (the 2 skips are the optional `ID_PAGES_SHOTS` capture/recording tests in `pages.test.ts`).
+- **Repo root gate**: `bun run check` produced the exact same result on pinned `dev`
+  `ba8fb836f` and merged head `b96ac51d6` — **943 pass, 22 skip, 158 fail** across 1123
+  tests / 51 files, identical 158-entry `(file, test name)` failing multiset
+  (SHA-256 `230fb75e69fcd899bfb23646d740ccba8cf75def32116c2a21ca8317ea383ee2`), zero
+  head-only failures. `bun scripts/marketplace.ts check` passed separately
+  (`marketplace: 7 plugins ok`).
+- **Delivery-2 semantic note**: none of delivery 2's paths breaks P1a's
+  `verification.delete.before` hook, strict UserInfo enforcement, or signed
+  `sign_in_method` claim. Because `0005_staff_recovery.sql`'s `admission_on_recovery`
+  trigger deletes `oauthRefreshToken` and `session` rows without setting
+  `strictOAuthGrant.revokedAt`, post-recovery offline-access strict grants fail refresh
+  (`400 invalid_grant`), fail UserInfo (`401 invalid_token`), and report
+  `{ active: false, revision: 0 }` on `grant-status`, while `grant-invalidations?after=0`
+  returns `[]` (and access-only strict grants remain active until their 5-minute access
+  token expires). Stamping `strictOAuthGrant.revokedAt` on staff recovery is left for a
+  follow-up if resource servers should observe a revision-1 pull event.
