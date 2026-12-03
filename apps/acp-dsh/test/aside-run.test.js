@@ -368,3 +368,17 @@ test('an untimed aside arms no 120 s deadline and still ends on its signal', asy
   await stopped
   assert.ok(timeout.mock.calls.every(call => call.arguments[0] !== 120_000))
 })
+
+test('an image review accepts a bounded larger reply in sweepable scratch', async t => {
+  const text = 'v'.repeat(80 * 1024)
+  const world = asideWorld(t, { provider: 'acp-claude', reply: { text } })
+  await world.ready()
+  await assert.rejects(review(world, { image: true, maxBytes: 5 }), { code: 'acp/aside-cut-off' })
+  const reply = await review(world, { image: true, maxBytes: 96 * 1024 })
+  assert.equal(reply.text.length, text.length)
+  const session = world.events().filter(row => row.event === 'new').at(-1)
+  assert.match(basename(session.cwd), new RegExp('^automagik-image-' + process.pid + '-'))
+  assert.equal(existsSync(session.cwd), false)
+  world.setReply({ chunks: Array.from({ length: 18 }, () => 'v'.repeat(64 * 1024)) })
+  await assert.rejects(review(world, { image: true, maxBytes: 2 * 1024 * 1024 }), { code: 'acp/aside-cut-off' })
+})
