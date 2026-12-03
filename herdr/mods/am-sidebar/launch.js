@@ -479,7 +479,7 @@ export async function attachBot(projectKey, botId, terminal, machine = null) {
   }
   const r = await runCli(["attach", botId, terminal, "--project", projectKey, ...(machine ? ["--machine", machine] : [])]);
   if (r.code !== 0) return refusedBy(r, "attach");
-  warn(linkWarnings(r.out));
+  warn(linkWarnings(r.out ?? undefined));
   rememberProject(projectKey, machine);
   return { ok: true };
 }

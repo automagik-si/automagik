@@ -648,7 +648,9 @@ export class BotForm {
     const cause = prefix ? error.slice(prefix.length) : error;
     const link = !code && unlinkedStart(cause);
     this.error = prefix + (link ? link.message : menuError(cause, action, code));
-    if (link) {
+    if (code === "start-deadline") {
+      this.offerCommand(["start", bot.id, ...botTarget(project)]);
+    } else if (link) {
       this.offerCommand(["attach", bot.id, link.terminal, ...botTarget(project)], "Copy link command");
       run("am-sidebar.refresh");
     }

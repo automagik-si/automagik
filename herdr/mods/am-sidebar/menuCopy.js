@@ -1,4 +1,4 @@
-// Sidebar copy for CLI diagnostics.
+// Sidebar copy for CLI diagnostics. The CLI and its refusal codes stay as they are.
 import { actionError } from "./actionError.js";
 
 const MODEL_UNAVAILABLE = "The saved model is unavailable. Choose a different model or use the default in Edit bot.";
@@ -93,11 +93,15 @@ export function menuError(error, action, code) {
     case "machine-unreachable": {
       const match = /^([\w.-]+) can't be reached: ([\s\S]+)$/.exec(message);
       const where = match ? match[1] : "the linked machine";
-      const why = match ? ` (${plainCause(match[2]).replace(/\.$/, "")})` : "";
+      const reason = match ? plainCause(match[2]).replace(/\.$/, "").trimEnd() : "";
+      const why = reason ? ` (${reason})` : "";
       return `Herdr couldn't reach ${where}${why}. Check the connection and try again.`;
     }
-    case "start-deadline":
-      return "Herdr ran out of time before it could start the bot. Start it from a terminal.";
+    case "start-deadline": {
+      const shell = message.includes(", stays, with only its shell). Start it from a terminal:")
+        ? " The space Herdr opened stays open with only its shell." : "";
+      return `Herdr ran out of time before it could start the bot.${shell} Start it from a terminal.`;
+    }
     case "launch-folder-unverified": {
       const pane = /^(?:[\w.-]+\/)?t\d+(?='s launch folder)/.exec(message)?.[0];
       return `Herdr couldn't confirm where ${pane ? `pane ${pane}` : "the pane"} was started. Check the pane before trying again.`;

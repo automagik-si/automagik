@@ -1315,6 +1315,53 @@ for (const action of ["stop", "delete"]) {
   });
 }
 
+test("#2301 Stop omits empty parentheses when the linked machine's cause cleans to nothing", async () => {
+  seed([MAIN, OMP]);
+  // unreachable at automagik-herdr.mjs:882, with a punctuation-only hc message.
+  const error = "vm can't be reached: .";
+  fakeCli({ refused: "machine-unreachable", error }, 1, `am: ${error}\n`);
+  const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: stopPin });
+  draw();
+  await click("menu-stop");
+  const text = textOf(draw());
+  assert.ok(text.includes("Herdr couldn't reach vm. Check the connection and try again."), text);
+});
+
+for (const save of [false, true]) {
+  test(`#2301 ${save ? "Save & start" : "Start"} offers the CLI's deadline recovery command`, async (t) => {
+    seed([MAIN, OMP]);
+    state.agentsOn = { vm: [AGENTS[0]] };
+    state.timeoutProbe = "honours";
+    t.after(() => { delete state.timeoutProbe; });
+    t.mock.method(console, "error", () => {});
+    fakeCli({ models: [], accepted: [] });
+    const { cx, draw, click } = await menu({ machine: "vm", agent: OMP.agent });
+    draw();
+    if (save) {
+      await click("menu-restart-on");
+      draw();
+      await click("menu-switch-agent-claude");
+      draw();
+    }
+    // tooLate at automagik-herdr.mjs:6100–6106 and cmdEdit's wrapper at 4105.
+    const prefix = save ? "Saved, but couldn't start: " : "";
+    const space = save ? " (the space it opened, sp-new1, stays, with only its shell)" : "";
+    const error = `${prefix}Only 0 s of this Herdr's 30 s limit for the sidebar's programs was left, and starting ${OMP.name} `
+      + `on vm needs ${save ? 16 : 20} s to finish once its pane starts, so nothing was started${space}. `
+      + `Start it from a terminal: am start ${OMP.id} --project ${project} --machine vm`;
+    fakeCli({ refused: "start-deadline", error, ...(save ? { saved: true } : {}) }, 1, `am: ${error}\n`);
+    await click(save ? "menu-switch-start" : "menu-start");
+    const text = textOf(draw());
+    assert.equal(textOf(nodes.get("bot-copy-recovery")), "Copy command");
+    assert.ok(text.includes(`${prefix}Herdr ran out of time before it could start the bot.`), text);
+    assert.equal(text.includes("The space Herdr opened stays open with only its shell."), save, text);
+    assert.doesNotMatch(text, /--project|--machine|b-ompaaaaaaa|sp-new1/);
+    assert.ok(!text.includes(project), text);
+    await click("bot-copy-recovery");
+    assert.equal(cx.clip, error.split("Start it from a terminal: ")[1]);
+  });
+}
+
 test("#2300 Delete describes a second pane whose launch folder can't be confirmed", async () => {
   seed([MAIN, OMP]);
   // linkedPaneProject in automagik-herdr.mjs.
@@ -1369,6 +1416,20 @@ test("#2300 the first briefing hook toast points to the Restart row", async () =
   assert.deepEqual(state.notes.map(({ body }) => body), [
     "The briefing hook was added while the pane was running. If the next prompt brings no briefing, choose Restart from the bot's menu.",
   ]);
+});
+
+test("#2301 Link completes when Attach exits successfully with non-JSON stdout", async () => {
+  seed([MAIN, OMP]);
+  state.terminals = [{ address: "t3", state: "live", program: { agent: true } }];
+  const calls = fakeCli(null);
+  writeFileSync(join(state.appHome, "mods/am-sidebar/bin/answer.json"), "non-JSON stdout\n");
+  const { form, draw, click } = await menu({ terminal: "t3" });
+  draw();
+  await click("menu-attach");
+  assert.deepEqual(calls(), [`attach ${OMP.id} t3 --project ${project} --json`]);
+  assert.deepEqual(state.closed, ["o9"]);
+  assert.equal(form.busy, false);
+  assert.deepEqual(state.notes, []);
 });
 
 for (const [name, action, refused, error, expected] of [
