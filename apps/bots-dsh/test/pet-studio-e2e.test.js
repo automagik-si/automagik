@@ -12,6 +12,7 @@ import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
 import { PNG } from 'pngjs'
+import { triskleThreeColours64 } from '../src/client/art/inline.js'
 
 async function optionalModule(path) {
   const url = new URL(path, import.meta.url)
@@ -914,7 +915,32 @@ test('closing during a run keeps it and reopening shows it running and then its 
   f.acp.editImage = ({ signal }) => Promise.race([
     first.promise, new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
   ])
-  const ui = mount(t, f)
+  const partial = 'data:image/png;base64,' + f.png.first.toString('base64')
+  let streamPartial = false
+  const ui = mount(t, f, { route: async (path, init) => {
+    const { endpoint, payload } = JSON.parse(init.body)
+    const response = await f.fetch(path, init)
+    if (!streamPartial || endpoint !== 'pet-studio-progress' || payload.seen !== 0 || !response.ok) return response
+    const reply = await response.json()
+    return Response.json({ ...reply, value: { ...reply.value, partials: [{ index: 0, image: partial }] } })
+  } })
+  const drawingCard = () => ui.studio().querySelector('.bt-cs-grid > .bt-cs-tile > [role="status"]')?.parentElement ?? null
+  const assertDrawingStatus = card => {
+    assert.match(card.querySelector('[role="status"]').textContent, /^Drawing… \d+ s$/)
+    assert.ok(ui.button('Cancel', card))
+  }
+  const assertPainter = card => {
+    const painter = card.querySelector('.bt-img-paint[data-painter="logo"]')
+    assert.ok(painter, 'the empty drawing card shows the mark painter')
+    assert.equal(painter.getAttribute('aria-hidden'), 'true')
+    assert.equal(painter.querySelectorAll('.bt-img-dab').length, 4)
+    const mark = painter.querySelector('.bt-img-mark')
+    assert.equal(mark.src, triskleThreeColours64)
+    assert.equal(mark.width, 48)
+    assert.equal(mark.height, 48)
+    assert.equal(card.querySelector('img[alt="Drawing in progress"], .bt-img-caption, .bt-img-dot'), null)
+    assertDrawingStatus(card)
+  }
   ui.choose()
   ui.open()
   ui.describe('A small paper pet')
@@ -924,6 +950,7 @@ test('closing during a run keeps it and reopening shows it running and then its 
   ui.click(ui.button('1'))
   ui.click(ui.button('Draw'))
   await until(() => ui.button('Cancel'), 'the running draw did not offer Cancel')
+  assertPainter(drawingCard())
   assert.equal(ui.studio().querySelector('.bt-cs-go').title, '')
   const { draftId } = f.requests.find(request => request.endpoint === 'pet-studio-draw').payload
   ui.click(ui.button('Close'))
@@ -934,9 +961,21 @@ test('closing during a run keeps it and reopening shows it running and then its 
   assert.match(plusTile(ui).textContent, /Drawing…/)
   ui.open()
   await until(() => ui.button('Cancel'), 'the resumed draw did not offer Cancel')
-  assert.match(ui.studio().textContent, /Drawing…/)
+  assertPainter(drawingCard())
+
+  streamPartial = true
+  const poster = await until(() => drawingCard()?.querySelector('img[alt="Drawing in progress"]'),
+    'the streamed partial did not replace the painter')
+  streamPartial = false
+  assert.equal(poster.src, partial)
+  assert.equal(drawingCard().querySelector('.bt-img-paint'), null)
+  assertDrawingStatus(drawingCard())
+
   first.resolve({ base64: f.png.second.toString('base64') })
-  await drawn(ui, 1)
+  const [concept] = await drawn(ui, 1)
+  assert.ok(concept.querySelector('img[alt="Concept 1"]'))
+  assert.equal(drawingCard(), null)
+  assert.equal(ui.studio().querySelector('.bt-img-paint, img[alt="Drawing in progress"]'), null)
 
   f.acp.editImage = ({ signal }) => new Promise((_, reject) =>
     signal.addEventListener('abort', () => reject(signal.reason), { once: true }))

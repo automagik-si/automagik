@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { triskleThreeColours } from '../src/client/art/inline.js'
 
 // The tool cells and the card docks, bundled once and rendered with a minimal React:
 // components run as plain functions, effects are collected and run on demand.
@@ -1480,7 +1481,9 @@ test('every other Bot paints with the Automagik mark, and so does a chat with no
     assert.match(sway.props.className, /\bbt-img-logo\b/)
     const mark = find(sway, child => child.type === 'img')
     assert.match(mark.props.className, /\bomni-mark\b/)
-    assert.match(mark.props.src, /^data:image\//)
+    assert.equal(mark.props.src, triskleThreeColours)
+    assert.equal(mark.props.width, 126)
+    assert.equal(mark.props.height, 126)
     return mark
   }
   // An ordinary Bot's chat.
