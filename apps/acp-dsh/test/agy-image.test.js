@@ -127,11 +127,15 @@ test('a non-image offer or call refuses even after an inline image, including in
 })
 
 test('refuses an ACP permission request and sends a reject response to the agent', async t => {
+  const stderr = t.mock.method(console, 'error', () => {})
   const world = worldOf(t, { reply: { ask: 'image' } })
   await assert.rejects(generate(world), { code: 'acp/image-refused' })
   assert.deepEqual(world.events().find(event => event.event === 'permission')?.answer,
     { outcome: 'selected', optionId: 'no' })
   assert.equal(world.events().some(event => event.event === 'tool-ran'), false)
+  const lines = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.startsWith('Antigravity image draw:'))
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /; denied: yes; denied by: host; failed: none;/)
 })
 
 test('returns the image a completed call saved in its own folder', async t => {
@@ -296,7 +300,7 @@ test('a saved-file draw writes one trace line with counts and no private text', 
   await generate(world)
   assert.equal(lines().length, 1)
   const [line] = lines()
-  assert.match(line, /^Antigravity image draw: done; model default, effort default; calls: 1 "Generating image" \(completed 1, failed 0, kinds other×1\); content: text×1 image×0; saved file: cwd; rawOutput: object; messages: text×1; found: field; files: brain 0, profile 0, cwd 0; denied: no; spawn→prompt [\d.]+ s, prompt→end [\d.]+ s; cleanup: ok$/)
+  assert.match(line, /^Antigravity image draw: done; model default, effort default; calls: 1 "Generating image" \(completed 1, failed 0, kinds other×1\); content: text×1 image×0; saved file: cwd; rawOutput: object; messages: text×1; found: field; files: brain 0, profile 0, cwd 0; denied: no; denied by: none; failed: none; spawn→prompt [\d.]+ s, prompt→end [\d.]+ s; cleanup: ok$/)
   for (const secret of [PROMPT, 'Generated image is saved at', 'PRIVATE-FIXTURE-ARTIFACT.png', world.dir, PNG]) {
     assert.ok(!line.includes(secret))
   }
@@ -324,7 +328,42 @@ test('a failed generate_image call with a permission text is traced as denied', 
   const lines = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.startsWith('Antigravity image draw:'))
   assert.equal(lines.length, 1)
   assert.match(lines[0], /failed 1, .*denied: yes;/)
+  assert.match(lines[0], /; denied by: agent; failed: permission×1;/)
   assert.doesNotMatch(lines[0], /PRIVATE-PATH/)
+})
+
+test('a failed edit counts fixed reasons once per call without treating provider refusals as permission denials', async t => {
+  const stderr = t.mock.method(console, 'error', () => {})
+  const updateCall = (toolCallId, status, output) => ({
+    sessionUpdate: 'tool_call_update', toolCallId, status, ...output,
+  })
+  const content = text => [{ type: 'content', content: { type: 'text', text } }]
+  const world = worldOf(t, { reply: { chunks: ['PRIVATE-MESSAGE: Permission denied'], imageUpdates: frames(
+    ...['image', 'quota', 'safety', 'missing', 'unknown'].map(toolCallId => ({ ...opening, toolCallId })),
+    updateCall('image', 'completed'),
+    updateCall('quota', 'in_progress', { rawOutput: { error: { code: 429, status: 'RESOURCE_EXHAUSTED',
+      message: 'PRIVATE-QUOTA: permission denied' } } }),
+    updateCall('quota', 'failed', { rawOutput: 'Permission denied. PRIVATE-QUOTA' }),
+    updateCall('quota', 'failed'),
+    updateCall('safety', 'failed', { content: content('PRIVATE-SAFETY: not allowed by the safety policy') }),
+    updateCall('missing', 'failed', { content: content('Reference file not found: /PRIVATE-PATH') }),
+    updateCall('unknown', 'failed', { rawOutput: 'Request denied for an unknown reason. PRIVATE-UNKNOWN' }),
+  ) } })
+  await assert.rejects(edit(world, { base64: PNG, mimeType: 'image/png' }), { code: 'acp/image-failed' })
+  const lines = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.startsWith('Antigravity image draw:'))
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /completed 1, failed 4,/)
+  assert.match(lines[0], /; denied: no; denied by: none; failed: quota×1 safety×1 missing input×1 other×1;/)
+  assert.doesNotMatch(lines[0], /PRIVATE-|RESOURCE_EXHAUSTED/)
+})
+
+test('an agent permission failure still prevents output recovery after a completed call', async t => {
+  const world = worldOf(t, { reply: { imageUpdates: frames(opening, output(),
+    { ...opening, toolCallId: 'second' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'second', status: 'failed',
+      rawOutput: { error: { code: 'PERMISSION_DENIED' } } },
+  ) } })
+  await assert.rejects(generate(world), { code: 'acp/image-failed' })
 })
 
 test('the profile and the prompt no longer ask for an inline image', async t => {
