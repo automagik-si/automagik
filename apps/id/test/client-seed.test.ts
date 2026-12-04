@@ -1,0 +1,136 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import {
+  clientEnvKey, clientSeedSQL, parseClientSeedEnv, readOwnerSecretFile, type ClientSeedOverrides,
+} from '../scripts/client-seed';
+
+const hash = (value: string) => createHash('sha256').update(value).digest('base64url');
+const cloudHash = hash(randomBytes(32).toString('base64url'));
+const otherHash = hash(randomBytes(32).toString('base64url'));
+const callback = 'https://app.example.com/v1/oidc/callback';
+const adminCallback = 'https://admin.example.com/admin/oidc/callback';
+
+test('seed environment parses reviewed client keys, callbacks, auth methods, digests and enable flags', () => {
+  expect(clientEnvKey('automagik-cloud')).toBe('AUTOMAGIK_CLOUD');
+  const directory = mkdtempSync(join(tmpdir(), 'id-secrets-'));
+  try {
+    const cloudFile = join(directory, 'cloud');
+    const otherFile = join(directory, 'client');
+    const cloud = randomBytes(32).toString('base64url');
+    const other = randomBytes(32).toString('base64url');
+    writeFileSync(cloudFile, cloud, { mode: 0o600 });
+    writeFileSync(otherFile, other, { mode: 0o600 });
+    const result = parseClientSeedEnv({
+      ID_CLIENT_REDIRECT_URIS_AUTOMAGIK_CLOUD: callback + ', \n' + adminCallback,
+      ID_CLIENT_AUTH_METHOD_AUTOMAGIK_CLOUD: 'client_secret_post',
+      ID_CLIENT_SECRET_FILE_AUTOMAGIK_CLOUD: cloudFile,
+      ID_CLIENT_ENABLED_AUTOMAGIK_CLOUD: 'false',
+      ID_CLIENT_REDIRECT_URIS_ARCA: callback + '\n' + adminCallback,
+      ID_CLIENT_SECRET_FILE_ARCA: otherFile,
+      ID_CLIENT_ENABLED_ARCA: 'true',
+      ID_CLIENT_ENABLED_OMNI: '',
+    }, readOwnerSecretFile);
+    expect(result).toEqual({
+      cloudSecretHash: hash(cloud),
+      overrides: {
+        'automagik-cloud': {
+          redirectUris: [callback, adminCallback], tokenEndpointAuthMethod: 'client_secret_post',
+          secretHash: hash(cloud), disabled: true,
+        },
+        arca: { redirectUris: [callback, adminCallback], secretHash: hash(other), disabled: false },
+      },
+    });
+    const sql = clientSeedSQL(result.cloudSecretHash!, result.overrides);
+    expect(sql).not.toContain(cloud);
+    expect(sql).not.toContain(other);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ['ID_CLIENT_ENABLED_UNREVIEWED', '', 'Unknown client'],
+  ['ID_CLIENT_SECRET_FILE_UNREVIEWED', '', 'Unknown client'],
+  ['ID_CLIENT_AUTH_METHOD_UNREVIEWED', '', 'Unknown client'],
+  ['ID_CLIENT_REDIRECT_URIS_UNREVIEWED', '', 'Unknown client'],
+  ['ID_CLIENT_ENABLED_ARCA', 'yes', 'Invalid enabled value'],
+  ['ID_CLIENT_AUTH_METHOD_ARCA', 'none', 'Invalid token endpoint auth method'],
+  ['ID_CLIENT_AUTH_METHOD_AUTOMAGIK_DESKTOP', 'client_secret_basic', 'secret-based confidential web clients'],
+  ['ID_CLIENT_REDIRECT_URIS_AUTOMAGIK_DESKTOP', callback, 'secret-based confidential web clients'],
+  ['ID_CLIENT_ENABLED_BRAIN_CLI', 'true', 'secret-based confidential web clients'],
+  ['ID_CLIENT_ENABLED_BRAIN_DEVICE', 'true', 'secret-based confidential web clients'],
+  ['ID_CLIENT_ENABLED_BRAIN', 'true', 'secret-based confidential web clients'],
+  ['ID_CLIENT_SECRET_FILE_BRAIN', 'unused', 'secret-based confidential web clients'],
+  ['ID_CLIENT_REDIRECT_URIS_ARCA', ' ', 'At least one redirect URI'],
+  ['ID_CLIENT_REDIRECT_URIS_ARCA', 'http://app.example.com/v1/oidc/callback', 'Invalid redirect URI'],
+])('seed environment rejects %s with value %j', (variable, value, error) => {
+  expect(() => parseClientSeedEnv({ [variable]: value }, readOwnerSecretFile)).toThrow(error);
+});
+
+test('secret files require owner-only modes and refuse symlinks, oversized and short content', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'id-secret-file-'));
+  try {
+    const file = join(directory, 'secret');
+    const link = join(directory, 'link');
+    const secret = randomBytes(32).toString('base64url');
+    writeFileSync(file, ' \n' + secret + '\r\n', { mode: 0o600 });
+    expect(readOwnerSecretFile(file)).toBe(hash(secret));
+    chmodSync(file, 0o400);
+    expect(readOwnerSecretFile(file)).toBe(hash(secret));
+    symlinkSync(file, link);
+    expect(() => readOwnerSecretFile(link)).toThrow('regular file');
+    expect(() => readOwnerSecretFile(directory)).toThrow('regular file');
+    chmodSync(file, 0o644);
+    expect(() => readOwnerSecretFile(file)).toThrow('mode 0400 or 0600');
+    chmodSync(file, 0o640);
+    expect(() => readOwnerSecretFile(file)).toThrow('mode 0400 or 0600');
+    chmodSync(file, 0o600);
+    writeFileSync(file, 'a'.repeat(5000));
+    expect(() => readOwnerSecretFile(file)).toThrow('owner-readable regular file');
+    const short = randomBytes(12).toString('base64url');
+    writeFileSync(file, short);
+    expect(() => readOwnerSecretFile(file)).toThrow(/^Client secret must be at least 32 characters$/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test.each<[ClientSeedOverrides, string]>([
+  [{ unreviewed: { disabled: true } }, 'Unknown client'],
+  [{ arca: { secretHash: 'short' } }, 'Invalid client secret hash'],
+  [{ 'automagik-desktop': { secretHash: otherHash } }, 'secret-based confidential web clients'],
+  [{ 'automagik-desktop': { redirectUris: [callback] } }, 'secret-based confidential web clients'],
+  [{ brain: { secretHash: otherHash } }, 'secret-based confidential web clients'],
+  [{ brain: { disabled: false } }, 'secret-based confidential web clients'],
+  [{ 'brain-cli': { disabled: false } }, 'secret-based confidential web clients'],
+  [{ 'automagik-desktop': { tokenEndpointAuthMethod: 'client_secret_post' } }, 'secret-based confidential web clients'],
+  [{ brain: { tokenEndpointAuthMethod: 'client_secret_basic' } }, 'secret-based confidential web clients'],
+  [{ arca: { disabled: false, redirectUris: [callback] } }, 'requires callbacks and a secret hash'],
+  [{ arca: { disabled: false, secretHash: otherHash } }, 'requires callbacks and a secret hash'],
+])('seed SQL rejects an invalid client override %#', (overrides, error) => {
+  expect(() => clientSeedSQL(cloudHash, overrides)).toThrow(error);
+});
+
+test.each([
+  'http://app.example.com/v1/oidc/callback',
+  'http://127.0.0.1/callback',
+  'https://app.example.com/v1/oidc/callback#fragment',
+  'https://app.example.com/v1/oidc/callback#',
+  'https://user:password@app.example.com/v1/oidc/callback',
+  'https://@app.example.com/v1/oidc/callback',
+  '/v1/oidc/callback',
+])('web client rejects redirect URI %s', uri => {
+  expect(() => clientSeedSQL(cloudHash, { arca: { redirectUris: [uri] } })).toThrow('Invalid redirect URI');
+});
+
+test('redirect overrides require a non-empty, unique list of HTTPS URIs', () => {
+  expect(() => clientSeedSQL(cloudHash, { arca: { redirectUris: [] } })).toThrow('At least one redirect URI');
+  expect(() => clientSeedSQL(cloudHash, { arca: { redirectUris: [callback, callback] } }))
+    .toThrow('Duplicate redirect URI');
+  expect(clientSeedSQL(cloudHash, {
+    arca: { redirectUris: [callback, adminCallback], secretHash: otherHash },
+  })).toContain(adminCallback);
+});

@@ -1,0 +1,72 @@
+diff --git a/dist/authorize-PV1rSogq.mjs b/dist/authorize-PV1rSogq.mjs
+index a9603d726329da6f15126f43db3eb5d6806224e5..5a48cf5861b48f5a60de22fc631cbdf8482924de 100644
+--- a/dist/authorize-PV1rSogq.mjs
++++ b/dist/authorize-PV1rSogq.mjs
+@@ -1556,7 +1556,7 @@ async function computeOidcHash(token, signingAlg) {
+ * Creates a user id token in code_authorization with scope of 'openid'
+ * and hybrid/implicit (not yet implemented) flows
+ */
+-async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId, authTime, accessToken, extraClaims) {
++async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId, authTime, accessToken, extraClaims, amr) {
+ 	const iat = Math.floor(Date.now() / 1e3);
+ 	const exp = iat + (opts.idTokenExpiresIn ?? 36e3);
+ 	const resolvedSub = await resolveSubjectIdentifier(user.id, client, opts);
+@@ -1576,6 +1576,7 @@ async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId,
+ 		auth_time: authTimeSec,
+ 		acr: "0",
+ 		...customClaims,
++		amr,
+ 		at_hash: atHash,
+ 		iss: jwtPluginOptions?.jwt?.issuer ?? ctx.context.baseURL,
+ 		sub: resolvedSub,
+@@ -2007,21 +2008,26 @@ async function createUserTokens(ctx, opts, params) {
+ 	const isJwtAccessToken = audienceClaim && !opts.disableJwtPlugin;
+ 	const isIdToken = user && effectiveScopes.includes("openid");
+ 	const metadata = parseClientMetadata(client.metadata);
+-	const additionalIdTokenClaims = isIdToken && user ? {
+-		...await collectExtensionIdTokenClaims(opts, {
+-			ctx,
+-			opts,
+-			user,
+-			client,
+-			scopes: effectiveScopes,
+-			grantType,
+-			referenceId,
+-			sessionId,
+-			resources: params.resources,
+-			metadata
+-		}),
+-		...params.idTokenClaims ?? {}
+-	} : void 0;
++	const { amr, ...extensionIdTokenClaims } = isIdToken && user ? await collectExtensionIdTokenClaims(opts, {
++		ctx,
++		opts,
++		user,
++		client,
++		scopes: effectiveScopes,
++		grantType,
++		referenceId,
++		sessionId,
++		resources: params.resources,
++		metadata
++	}) : {};
++	// Only the server's ID-token extension can supply WebAuthn proof for a code exchange.
++	const verifiedMethods = grantType === "authorization_code" && Array.isArray(amr) &&
++		amr.length === 1 && amr[0] === "webauthn" ? amr : void 0;
++	const { amr: _ignoredAmr, ...safeParamClaims } = params.idTokenClaims ?? {};
++	const additionalIdTokenClaims = isIdToken && user ? {
++		...extensionIdTokenClaims,
++		...safeParamClaims
++	} : void 0;
+ 	const customFields = opts.customTokenResponseFields ? await opts.customTokenResponseFields({
+ 		grantType,
+ 		user,
+@@ -2073,7 +2079,7 @@ async function createUserTokens(ctx, opts, params) {
+ 		exp: refreshTokenExp,
+ 		sid: sessionId
+ 	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims) : void 0]);
+-	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims) : void 0;
++	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims, verifiedMethods) : void 0;
+ 	const responseBody = {
+ 		...customFields,
+ 		...params.tokenResponse ?? {},

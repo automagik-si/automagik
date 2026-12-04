@@ -151,21 +151,33 @@ Apply the checked-in migrations before first traffic:
 bun x --no-install wrangler d1 migrations apply DB --remote --config wrangler.local.toml
 ```
 
-Review `clients.json`, including Cloud's example callback, before seeding. A real
-callback change is a reviewed source change. Feed the existing Cloud client secret
-from its backend secret store into `bun scripts/seed-clients.ts --remote` over stdin.
-The script requires at least 32 characters, computes the pinned provider's SHA-256
-base64url hash, writes an owner-readable temporary SQL file, applies it through
-Wrangler and removes it. It never prints the raw secret. Do not invoke it without
-stdin or include a secret as an argument. `--local` seeds a local Wrangler D1 for
-manual trials. The checked-in list is the only client source; no HTTP registration
-or client-management endpoint is exposed.
+Review `clients.json` before seeding. Run `bun scripts/seed-clients.ts --remote`
+with the existing Cloud client secret piped over stdin, or set
+`ID_CLIENT_SECRET_FILE_AUTOMAGIK_CLOUD` to its file path. Supply exactly one
+source. `--local` seeds local Wrangler D1. Each secret must contain at least 32
+characters after trimming. Secret files must be regular files with mode
+`0400` or `0600` on POSIX. The script hashes the secrets with SHA-256 base64url,
+applies the seed through Wrangler and removes the owner-only temporary SQL file.
+It reports only whether Wrangler applied the seed.
 
-The seed is repeatable: it updates reviewed policy and the supplied Cloud secret
-hash for known IDs. It does not delete unknown rows; investigate any row outside
-the reviewed list before taking traffic. Disabled product placeholders stay off.
-Only desktop and Cloud skip consent; a third-party entry must set it false. All
-entries receive `requirePKCE: true` and the supported grant/scope lists.
+Optional environment overrides apply only to reviewed secret-based confidential
+web clients in `clients.json` (never public or `private_key_jwt` clients).
+Uppercase the client ID and replace each run of non-alphanumeric characters
+with an underscore, as in `AUTOMAGIK_CLOUD`.
+
+| Variable | Value |
+| --- | --- |
+| `ID_CLIENT_REDIRECT_URIS_<KEY>` | Unique HTTPS callbacks separated by commas or newlines, such as `https://app.example.com/v1/oidc/callback,https://admin.example.com/admin/oidc/callback`. Omit userinfo and fragments. |
+| `ID_CLIENT_AUTH_METHOD_<KEY>` | `client_secret_basic` or `client_secret_post` for a reviewed secret-based web client. |
+| `ID_CLIENT_SECRET_FILE_<KEY>` | Path to the owner-only secret file for a reviewed secret-based web client. |
+| `ID_CLIENT_ENABLED_<KEY>` | `true` or `false`. Secret-based web clients require both callbacks and a secret hash before they can be enabled. |
+
+Supplying both callback and secret-file overrides enables a reviewed secret-based
+client unless its enabled flag is `false`. The seed replaces settings for
+reviewed IDs on each run, so supply the same overrides on reseeds. It keeps
+unknown rows for investigation before taking traffic. Only desktop and Cloud
+skip consent. All entries receive `requirePKCE: true` and the supported grant
+and scope lists.
 
 ## Admission keys for sign-up and recovery
 

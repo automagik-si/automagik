@@ -64,6 +64,20 @@ function directPage(pathname: string): boolean {
   }
 }
 
+async function withStepUpMetadata(response: Response): Promise<Response> {
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return response;
+  const text = await response.text();
+  if (!text) return new Response(null, response);
+  const metadata = JSON.parse(text) as { claims_supported?: string[] };
+  metadata.claims_supported = [...new Set([...(metadata.claims_supported ?? []), 'auth_time', 'amr'])];
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('etag');
+  return Response.json(metadata, {
+    status: response.status, statusText: response.statusText, headers,
+  });
+}
+
 function admissionError(error: unknown): Response {
   if (!(error instanceof APIError) || error.statusCode !== 403) throw error;
   return Response.json(error.body, { status: 403, headers: { 'cache-control': 'no-store' } });
@@ -158,10 +172,10 @@ const router = {
     }, recovery);
     if (url.pathname === '/.well-known/openid-configuration' ||
         url.pathname === '/api/auth/.well-known/openid-configuration') {
-      return oauthProviderOpenIdConfigMetadata(auth)(request);
+      return withStepUpMetadata(await oauthProviderOpenIdConfigMetadata(auth)(request));
     }
     if (url.pathname === '/.well-known/oauth-authorization-server/api/auth') {
-      return oauthProviderAuthServerMetadata(auth)(request);
+      return withStepUpMetadata(await oauthProviderAuthServerMetadata(auth)(request));
     }
     // Expose only the authentication surface we support. Managed client CRUD is server only.
     const allowed = new Set([

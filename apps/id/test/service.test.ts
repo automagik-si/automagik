@@ -1,7 +1,7 @@
 import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, test } from 'vitest';
 import { build } from 'esbuild';
 import { Miniflare, type MiniflareOptions } from 'miniflare';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { text as readStream } from 'node:stream/consumers';
@@ -11,6 +11,7 @@ import { clientSeedSQL } from '../scripts/client-seed';
 import { SoftwareAuthenticator } from './authenticator';
 import { ADMISSION_HEADER, admissions, TEST_ISSUER, type Admissions } from './admission';
 import { ORPHAN_BATCH_LIMIT, ORPHAN_MIN_AGE_MS } from '../src/cleanup';
+import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 
 // The service runs on a subdomain of the passkey site name, as it does for real.
 const origin = 'https://id.automagik.si';
@@ -224,6 +225,12 @@ async function jsonOK(response: Awaited<ReturnType<typeof request>>) {
   try { return JSON.parse(text); } catch { throw new Error(`Invalid JSON response: ${text}`); }
 }
 
+async function verifyIdToken(token: string, audience: string) {
+  const metadata = await jsonOK(await request('/.well-known/openid-configuration'));
+  const jwks = createLocalJWKSet(await jsonOK(await request(new URL(metadata.jwks_uri).pathname)));
+  return (await jwtVerify(token, jwks, { issuer: metadata.issuer, audience })).payload;
+}
+
 async function expectError(response: Awaited<ReturnType<typeof request>>, status: number, code: string) {
   const text = await response.text();
   expect(response.status, text).toBe(status);
@@ -338,13 +345,36 @@ describe('Worker + D1 identity', () => {
     const authorizationCode = new URL(status.url).searchParams.get('code')!;
     const tokens = await jsonOK(await exchange(authorizationCode));
     expect(tokens.id_token).toBeTruthy();
+    const claims = await verifyIdToken(tokens.id_token, 'automagik-desktop');
+    expect(claims[SIGN_IN_METHOD_CLAIM]).toBe('whatsapp');
+    expect(claims).not.toHaveProperty('amr');
+    // Requesting amr via OIDC claims parameter from a WhatsApp session must never forge passkey proof.
+    const forged = await authorizationResult({
+      claims: JSON.stringify({ id_token: { amr: { essential: true, values: ['webauthn'] } } }),
+    });
+    const forgedCode = forged.url.searchParams.get('code');
+    expect(Boolean(forgedCode) || forged.url.searchParams.has('error')).toBe(true);
+    if (forgedCode) {
+      const forgedTokens = await jsonOK(await exchange(forgedCode));
+      const forgedClaims = await verifyIdToken(forgedTokens.id_token, 'automagik-desktop');
+      expect(forgedClaims[SIGN_IN_METHOD_CLAIM]).toBe('whatsapp');
+      expect(forgedClaims).not.toHaveProperty('amr');
+    }
+    const db = await mf.getD1Database('DB');
+    // A legacy session with signInMethod = NULL must emit neither amr nor sign_in_method.
+    await db.prepare('UPDATE session SET signInMethod = NULL').run();
+    const legacyCode = (await authorizationResult()).url.searchParams.get('code')!;
+    expect(legacyCode).toBeTruthy();
+    const legacyTokens = await jsonOK(await exchange(legacyCode));
+    const legacyClaims = await verifyIdToken(legacyTokens.id_token, 'automagik-desktop');
+    expect(legacyClaims).not.toHaveProperty('amr');
+    expect(legacyClaims[SIGN_IN_METHOD_CLAIM]).toBeUndefined();
     const session = await jsonOK(await request('/api/auth/get-session', undefined, { mf }));
     expect(session.user.phoneNumber).toBe('+15555550127');
     expect(session.user.phoneNumberVerified).toBe(true);
     const replay = await request('/api/auth/whatsapp/status', undefined, { mf, cookie: boundCookie });
     expect(await jsonOK(replay)).toEqual({ status: 'expired' });
     expect(replay.headers.get('set-cookie')).toBeNull();
-    const db = await mf.getD1Database('DB');
     const stored = await db.prepare('SELECT * FROM whatsapp_challenge').first<any>();
     expect(stored.state).toBe('used');
     expect(stored.codeHash).toHaveLength(64);
@@ -610,6 +640,19 @@ describe('Worker + D1 identity', () => {
     // Existing-account registration options must not use the internal email as a display name.
     await jsonOK(await request('/api/auth/passkey/generate-register-options', undefined, await withTicket({})));
   });
+
+  test.each([
+    '/.well-known/openid-configuration',
+    '/api/auth/.well-known/openid-configuration',
+    '/.well-known/oauth-authorization-server/api/auth',
+  ])('OpenID discovery advertises step-up claims at %s', async path => {
+      const response = await request(path);
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(response.headers.get('cache-control')).toContain('public, max-age=15');
+      const metadata = await jsonOK(response);
+      expect(metadata.claims_supported).toEqual(expect.arrayContaining(['sub', 'auth_time', 'amr']));
+      expect(metadata.claims_supported).toEqual([...new Set(metadata.claims_supported)]);
+    });
 
   test('software passkey signup, sign-in, native S256 code flow, JWKS, ID token and userinfo', async () => {
     const { authenticator, userId } = await signup();
@@ -931,13 +974,97 @@ describe('Worker + D1 identity', () => {
       const callback = new URL(after.url);
       expect(callback.origin).toBe('http://127.0.0.1:53001');
       const issued = await jsonOK(await exchange(callback.searchParams.get('code')!));
-      const metadata = await jsonOK(await request('/.well-known/openid-configuration'));
-      const jwks = createLocalJWKSet(await jsonOK(await request(new URL(metadata.jwks_uri).pathname)));
-      const id = await jwtVerify(issued.id_token, jwks, { issuer: metadata.issuer, audience: 'automagik-desktop' });
-      expect(id.payload).toMatchObject({ sub: userId, nonce, auth_time: expect.any(Number) });
-      expect(id.payload.auth_time).toBeGreaterThanOrEqual(started);
-      expect(id.payload['https://id.automagik.si/sign_in_method']).toBeUndefined();
+      const claims = await verifyIdToken(issued.id_token, 'automagik-desktop');
+      expect(claims).toMatchObject({
+        sub: userId, nonce, auth_time: expect.any(Number), amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey',
+      });
+      expect(claims.auth_time).toBeGreaterThanOrEqual(started);
     });
+
+  test.each([
+    { clientId: 'arca', method: 'client_secret_basic' },
+    { clientId: 'automagik-cloud', method: 'client_secret_post' },
+  ] as const)('$clientId step-up with $method and multiple reviewed callbacks', async ({ clientId, method }) => {
+    const secret = randomBytes(32).toString('base64url');
+    const wrongSecret = randomBytes(32).toString('base64url');
+    const redirectUris = ['https://app.example.com/v1/oidc/callback', 'https://admin.example.com/admin/oidc/callback'];
+    const db = await runtime.getD1Database('DB');
+    expect(await db.prepare("SELECT disabled, clientSecret FROM oauthClient WHERE clientId = 'arca'").first())
+      .toEqual({ disabled: 1, clientSecret: null });
+    const seed = clientSeedSQL(digest(cloudSecret), {
+      [clientId]: { redirectUris, secretHash: digest(secret), tokenEndpointAuthMethod: method },
+    });
+    await db.batch(seed.split(';').filter(sql => sql.trim()).map(sql => db.prepare(sql)));
+    expect(await db.prepare('SELECT disabled, skipConsent, tokenEndpointAuthMethod, redirectUris ' +
+      'FROM oauthClient WHERE clientId = ?').bind(clientId).first()).toEqual({
+      disabled: 0, skipConsent: Number(clientId === 'automagik-cloud'),
+      tokenEndpointAuthMethod: method, redirectUris: JSON.stringify(redirectUris),
+    });
+
+    const { authenticator, userId } = await signup();
+    const basic = (value: string) => ({ authorization: 'Basic ' + Buffer.from(clientId + ':' + value).toString('base64') });
+    const post = method === 'client_secret_post';
+    const formToken = (form: Record<string, string>, headers?: Record<string, string>) =>
+      request('/api/auth/oauth2/token', { client_id: clientId, ...form }, { form: true, cookie: '', headers });
+    const authenticatedToken = (form: Record<string, string>) => post
+      ? formToken({ ...form, client_secret: secret })
+      : formToken(form, basic(secret));
+    const assertInvalidClient = async (response: Awaited<ReturnType<typeof request>>, status: number) => {
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: 'invalid_client' });
+    };
+
+    for (const redirectUri of redirectUris) {
+      const started = Math.floor(Date.now() / 1000);
+      await db.prepare('UPDATE session SET createdAt = ?').bind((started - 60) * 1000).run();
+      const nonce = crypto.randomUUID();
+      const login = await authorizationResult({
+        client_id: clientId, redirect_uri: redirectUri, scope: 'openid profile offline_access',
+        prompt: 'login', max_age: '0', nonce,
+      });
+      expect(login.url.pathname).toBe('/sign-in');
+      expect(login.url.searchParams.has('code')).toBe(false);
+      const options = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+      const after = await jsonOK(await request('/api/auth/passkey/verify-authentication', {
+        response: authenticator.authenticate(options, origin), oauth_query: login.url.search.slice(1),
+      }));
+      let callback = new URL(after.url, origin);
+      if (redirectUri === redirectUris[0] && clientId === 'arca') {
+        expect(callback.pathname).toBe('/consent');
+        const accepted = await jsonOK(await request('/api/auth/oauth2/consent', {
+          accept: true, oauth_query: callback.search.slice(1),
+        }));
+        callback = new URL(accepted.url);
+      }
+      expect(callback.origin + callback.pathname).toBe(redirectUri);
+      expect(callback.searchParams.get('state')).toBe('test-state');
+      const authorizationCode = callback.searchParams.get('code');
+      expect(authorizationCode).toBeTruthy();
+      const form = {
+        grant_type: 'authorization_code', code: authorizationCode!, redirect_uri: redirectUri, code_verifier: verifier,
+      };
+      await assertInvalidClient(await formToken(form), 400);
+      if (post) {
+        await assertInvalidClient(await formToken({ ...form, client_secret: wrongSecret }), 400);
+        await assertInvalidClient(await formToken(form, basic(secret)), 401);
+      } else {
+        await assertInvalidClient(await formToken(form, basic(wrongSecret)), 401);
+      }
+
+      const issued = await jsonOK(await authenticatedToken(form));
+      const claims = await verifyIdToken(issued.id_token, clientId);
+      expect(claims).toMatchObject({ sub: userId, nonce, amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey' });
+      expect(claims.auth_time).toBeGreaterThanOrEqual(started);
+
+      expect(issued.refresh_token).toBeTruthy();
+      const renewed = await jsonOK(await authenticatedToken({
+        grant_type: 'refresh_token', refresh_token: issued.refresh_token,
+      }));
+      const refreshed = await verifyIdToken(renewed.id_token, clientId);
+      expect(refreshed).not.toHaveProperty('amr');
+      expect(refreshed[SIGN_IN_METHOD_CLAIM]).toBeUndefined();
+    }
+  });
 
   test('D1 challenges and sessions work in a separate runtime', async () => {
     const authenticator = new SoftwareAuthenticator();
