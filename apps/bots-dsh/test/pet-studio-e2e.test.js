@@ -12,7 +12,8 @@ import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
 import { PNG } from 'pngjs'
-import { triskleThreeColours64 } from '../src/client/art/inline.js'
+import { triskleThreeColours32, triskleThreeColours64 } from '../src/client/art/inline.js'
+import { sharedBrowserPage } from './browser-guard.js'
 
 async function optionalModule(path) {
   const url = new URL(path, import.meta.url)
@@ -58,6 +59,12 @@ const { outputFiles } = await build({
     "export { servedPet } from './src/client/mark.js'",
     "export { call } from './src/client/api.js'",
     "export { clientErrors } from './src/client/diagnostics.js'",
+    "export { CHARACTER_SELECT_CSS } from './src/client/character-select.js'",
+    "export { IMAGE_CELL_CSS, LogoPaints } from './src/client/image-cell.js'",
+    "export { PET_STUDIO_CSS } from './src/client/pet-studio.js'",
+    "export { SHELL_CSS } from './src/client/styles.js'",
+    "export { allThemes, themeCss } from './src/client/themes.js'",
+    "export { markArt } from './src/client/clay-art.js'",
   ].join('\n') },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
@@ -298,7 +305,8 @@ function mount(t, host, { quiet = false, storage = {}, route = host.fetch } = {}
   }
   const describe = value => input(studio().querySelector('[aria-label="Describe your character"]'), value)
   return { document, choose, create, studio, button, click, input, press, upload, open, describe, storage: window.localStorage,
-    created, clientErrors, servedPet, urls, chooserCloses: () => chooserCloses, botCloses: () => botCloses }
+    created, clientErrors, servedPet, urls, exports: module.exports,
+    chooserCloses: () => chooserCloses, botCloses: () => botCloses }
 }
 
 async function until(find, label, timeout = 5_000) {
@@ -982,6 +990,386 @@ test('closing during a run keeps it and reopening shows it running and then its 
   ui.click(ui.button('Draw more'))
   ui.click(await until(() => ui.button('Cancel'), 'the second draw did not offer Cancel'))
   await until(() => ui.studio().textContent.includes('The drawing was stopped.'), 'the cancellation did not appear')
+})
+
+const TILE_PET = { source: 'team', id: 'tile-guard', name: 'Tile Guard', description: '', version: 2, sleep: true }
+
+async function drawingFlow(t, inspect = () => {}) {
+  const f = await host(t, { references: true })
+  const partial = 'data:image/png;base64,' + f.png.first.toString('base64')
+  let held, streamPartial = false
+  const ui = mount(t, f, { route: async (path, init) => {
+    const { endpoint, payload } = JSON.parse(init.body)
+    if (endpoint === 'pet-studio-draw' && held) await held.promise
+    const response = await f.fetch(path, init)
+    if (endpoint === 'pets' && response.ok) {
+      const reply = await response.json()
+      return Response.json(reply.ok ? { ...reply, value: [...reply.value, TILE_PET] } : reply)
+    }
+    if (!streamPartial || endpoint !== 'pet-studio-progress' || payload.seen !== 0 || !response.ok) return response
+    const reply = await response.json()
+    return Response.json({ ...reply, value: { ...reply.value, partials: [{ index: 0, image: partial }] } })
+  } })
+  const html = {}
+  const capture = (phase, node, markup = node.outerHTML) => {
+    inspect(phase, node, ui)
+    html[phase] = markup
+  }
+
+  ui.create()
+  const createTile = await until(() => ui.button(TILE_PET.name), 'Create Bot did not list the test pet')
+  capture('create', createTile.closest('.bt-cs-grid'))
+
+  ui.choose()
+  await until(() => ui.button(TILE_PET.name), 'the chooser did not list the test pet')
+  const chooserGrids = [...ui.document.querySelectorAll('.bt-cs-layer:not(.bt-cs-studio) .bt-cs-grid')]
+  capture('chooser', chooserGrids, chooserGrids.map(grid => grid.outerHTML).join(''))
+
+  ui.open()
+  ui.describe('A small paper pet')
+  ui.upload()
+  await until(() => ui.studio().querySelector('img[alt="Reference image"]'), 'the reference did not upload')
+  capture('references', ui.studio().querySelector('.bt-cs-grid'))
+  await readyToDraw(ui)
+  ui.click(ui.button('1'))
+  ui.click(ui.button('Draw'))
+  await drawn(ui, 1)
+
+  f.acp.editImage = ({ signal }) => new Promise((_, reject) =>
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  held = deferred()
+  ui.click(ui.button('Draw more'))
+  const card = await until(() => ui.studio().querySelector('.bt-cs-grid > .bt-cs-tile > [role="status"]')?.parentElement,
+    'the drawing card did not appear while waiting for acceptance')
+  const captureCard = phase => capture(phase, card, card.parentElement.outerHTML)
+  captureCard('waiting')
+  held.resolve()
+  const cancel = await until(() => ui.button('Cancel', card), 'the accepted draw did not offer Cancel')
+  captureCard('mark')
+  streamPartial = true
+  await until(() => card.querySelector('img[alt="Drawing in progress"]'), 'the streamed partial did not appear')
+  streamPartial = false
+  captureCard('partial')
+  ui.click(cancel)
+  await until(() => ui.studio().textContent.includes('The drawing was stopped.'), 'the cancellation did not appear')
+  return { html, ui }
+}
+
+test('the drawing card keeps one art box for both painters and a partial, and only it takes the new rules', async t => {
+  const partial = 'data:image/png;base64,' + art().first.toString('base64')
+  const focusable = 'button, a, input, select, textarea, [tabindex]'
+  const { ui } = await drawingFlow(t, (phase, node, view) => {
+    if (phase === 'create' || phase === 'chooser' || phase === 'references') {
+      const grids = phase === 'chooser' ? node : [node]
+      assert.ok(grids.length > 0)
+      for (const grid of grids) {
+        assert.ok(grid.querySelector('.bt-cs-tile'))
+        assert.equal(grid.querySelector('.bt-cs-drawing-tile, .bt-cs-drawing-art'), null)
+      }
+      if (phase === 'chooser') assert.ok(grids.some(grid => grid.querySelector('button.bt-cs-new')))
+      if (phase === 'references') {
+        const tiles = node.querySelectorAll('.bt-cs-tile')
+        assert.equal(tiles.length, 1)
+        assert.ok(tiles[0].matches('div.bt-cs-tile'))
+      }
+      return
+    }
+
+    const card = node
+    assert.ok(card.classList.contains('bt-cs-tile'))
+    assert.ok(card.classList.contains('bt-cs-drawing-tile'))
+    const childClasses = ['bt-cs-drawing-art', 'bt-cs-tile-name']
+    if (phase !== 'waiting') childClasses.push('bt-cs-link')
+    assert.deepEqual([...card.children].map(child => child.className), childClasses)
+    const artBox = card.firstElementChild
+    if (phase === 'partial') {
+      assert.equal(artBox.children.length, 1)
+      const poster = artBox.firstElementChild
+      assert.ok(poster.matches('img.bt-cs-poster'))
+      assert.equal(poster.alt, 'Drawing in progress')
+      assert.equal(poster.src, partial)
+      assert.equal(card.querySelector('.bt-img-paint'), null)
+      return
+    }
+
+    const painters = [...artBox.querySelectorAll(':scope > .bt-img-paint[data-painter="logo"]')]
+    assert.equal(painters.length, 2)
+    for (const [index, [size, src]] of [[48, triskleThreeColours64], [47, triskleThreeColours32]].entries()) {
+      const painter = painters[index]
+      assert.equal(painter.getAttribute('aria-hidden'), 'true')
+      assert.equal(painter.querySelectorAll('.bt-img-dab').length, 4)
+      const mark = painter.querySelector('.bt-img-mark')
+      assert.equal(mark.src, src)
+      assert.equal(mark.width, size)
+      assert.equal(mark.height, size)
+    }
+    const controls = card.querySelectorAll(focusable)
+    if (phase === 'waiting') {
+      assert.equal(view.button('Cancel', card), undefined)
+      assert.equal(controls.length, 0)
+      const concepts = card.parentElement.querySelectorAll(':scope > button.bt-cs-tile[data-concept]')
+      assert.equal(concepts.length, 1)
+      assert.ok(!concepts[0].classList.contains('bt-cs-drawing-tile'))
+    } else {
+      assert.equal(controls.length, 1)
+      assert.ok(controls[0].matches('button[type="button"]'))
+      assert.equal(controls[0].textContent, 'Cancel')
+    }
+  })
+
+  const { CHARACTER_SELECT_CSS, PET_STUDIO_CSS } = ui.exports
+  const prefix = '.bt-cs-studio .bt-cs-drawing-'
+  assert.ok(PET_STUDIO_CSS.includes('.bt-cs-studio .bt-cs-drawing-tile{box-sizing:border-box}'))
+  assert.ok(PET_STUDIO_CSS.includes('@container bt-cs-drawing (height < 53px){'))
+  for (const line of PET_STUDIO_CSS.split('\n').filter(line => /bt-cs-drawing|cq|container/.test(line))) {
+    if (line.startsWith(prefix)) continue
+    assert.ok(line.startsWith('@container bt-cs-drawing '), line)
+    const rules = line.slice(line.indexOf('{') + 1, line.lastIndexOf('}'))
+    for (const [, selectors] of rules.matchAll(/([^{}]+)\{/g)) {
+      for (const selector of selectors.split(',')) assert.ok(selector.trim().startsWith(prefix), selector)
+    }
+  }
+  assert.doesNotMatch(CHARACTER_SELECT_CSS.split('\n').find(line => line.startsWith('.bt-cs-tile{')), /box-sizing/)
+})
+
+const browserPage = sharedBrowserPage()
+
+test('the drawing card is exactly as tall as a concept tile at every tile width, in every state, theme and motion', async t => {
+  const page = await browserPage(t, { viewport: { width: 1200, height: 1000 } })
+  if (!page) return
+  const { html, ui } = await drawingFlow(t)
+  const { SHELL_CSS, CHARACTER_SELECT_CSS, IMAGE_CELL_CSS, allThemes, themeCss, LogoPaints, markArt } = ui.exports
+  const h = React.createElement
+  const chat = ui.document.createElement('div')
+  const chatRoot = createRoot(chat)
+  flushSync(() => chatRoot.render(h('figure', { className: 'bt-img', 'data-state': 'drawing' },
+    h('div', { className: 'bt-img-frame' }, h(LogoPaints)))))
+  const chatHTML = chat.innerHTML
+  flushSync(() => chatRoot.unmount())
+
+  const css = SHELL_CSS + CHARACTER_SELECT_CSS + IMAGE_CELL_CSS + themeCss(allThemes().deepseek)
+  const section = (width, content) => `<section class="bt-cs-sec" style="width:${width}px">${content}</section>`
+  const problems = []
+  const near = (label, actual, expected, tolerance = 0.05) => {
+    if (!(Math.abs(actual - expected) <= tolerance)) problems.push(`${label}: ${actual}, expected ${expected} ± ${tolerance}`)
+  }
+  const show = async (content, attributes = '') => {
+    await page.setContent(`<!doctype html><html><head><style>${css}</style></head><body${attributes}>${content}</body></html>`)
+    await page.evaluate(async () => {
+      await Promise.all([...document.images].map(image => image.decode()))
+      await document.fonts.ready
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    })
+  }
+
+  const measure = async (width, state, theme = 'light', motion = 'normal') => {
+    const gridWidth = width === 181 ? 181 : 2 * width + 10
+    const attributes = theme === 'dark' ? ' data-ds-dark-theme' : motion === 'quiet' ? ' data-bt-motion="quiet"' : ''
+    await show(`<div class="bt-cs-layer bt-cs-studio">${section(gridWidth, html[state])}</div>`, attributes)
+    const result = await page.evaluate(({ width, state, motion }) => {
+      const problems = []
+      const check = (condition, message) => { if (!condition) problems.push(message) }
+      const near = (label, actual, expected, tolerance = 0.05) => {
+        check(Math.abs(actual - expected) <= tolerance, `${label}: ${actual}, expected ${expected} ± ${tolerance}`)
+      }
+      const rect = node => node.getBoundingClientRect()
+      const inside = (inner, outer, tolerance) =>
+        inner.top >= outer.top - tolerance && inner.bottom <= outer.bottom + tolerance &&
+        inner.left >= outer.left - tolerance && inner.right <= outer.right + tolerance
+      const nonempty = box => box.width > 0 && box.height > 0
+      const height = 1.08 * width
+      const artHeight = height - 56
+      const markSize = artHeight >= 53 ? 48 : Math.min(47, 0.9 * artHeight)
+      const posterSize = Math.min(58, artHeight)
+      const grid = document.querySelector('.bt-cs-grid')
+      const card = document.querySelector('.bt-cs-grid > .bt-cs-tile:not([data-concept])')
+      const concept = document.querySelector('.bt-cs-grid > .bt-cs-tile[data-concept]')
+      const status = card.querySelector(':scope > [role="status"]')
+      const cancel = card.querySelector(':scope > .bt-cs-link')
+      const artBox = card.querySelector(':scope > .bt-cs-drawing-art')
+      const cardBox = rect(card)
+
+      const focusedHeight = parseFloat(getComputedStyle(concept).height)
+      concept.style.transition = 'none'
+      concept.removeAttribute('data-focus')
+      const conceptBox = rect(concept)
+      near('card width', cardBox.width, width)
+      near('concept width', conceptBox.width, width)
+      near('card height', cardBox.height, height)
+      near('unfocused concept height', conceptBox.height, height)
+      near('focused concept layout height', focusedHeight, height)
+      near('card height against unfocused concept', cardBox.height, conceptBox.height)
+      near('card height against focused concept', cardBox.height, focusedHeight)
+      const gridHeight = rect(grid).height
+      near('grid height', gridHeight, width === 181 ? 2 * height + 10 : height)
+
+      const statusBox = rect(status)
+      near('status height', statusBox.height, 14)
+      near('status top', statusBox.top, cardBox.top + height - 46)
+      if (state === 'waiting') {
+        check(!cancel, 'Cancel is present before acceptance')
+      } else {
+        check(cancel, 'Cancel is missing after acceptance')
+        if (cancel) {
+          near('Cancel height', rect(cancel).height, 20)
+          near('Cancel bottom', rect(cancel).bottom, cardBox.bottom - 8)
+        }
+      }
+
+      const artRect = artBox && rect(artBox)
+      check(artRect, 'drawing art box is missing')
+      if (artRect) {
+        near('art width', artRect.width, 76)
+        near('art height', artRect.height, artHeight)
+      }
+      const painters = [...(artBox?.querySelectorAll(':scope > .bt-img-paint[data-painter="logo"]') ?? [])]
+      const shown = painters.filter(painter => getComputedStyle(painter).display !== 'none' && nonempty(rect(painter)))
+      const painter = shown[0]
+      const mark = painter?.querySelector('.bt-img-mark')
+      const usedWidth = mark ? parseFloat(getComputedStyle(mark).width) : null
+      if (state === 'partial') {
+        const poster = card.querySelector('img.bt-cs-poster')
+        check(poster && poster.parentElement === artBox, 'poster is missing from the art box')
+        if (poster) {
+          const posterBox = rect(poster)
+          near('poster width', posterBox.width, posterSize)
+          near('poster height', posterBox.height, posterSize)
+          if (artRect) near('poster bottom', posterBox.bottom, artRect.bottom)
+          near('poster gap to status', statusBox.top - posterBox.bottom, 4, 0.1)
+          near('poster centre', posterBox.left + posterBox.width / 2, cardBox.left + cardBox.width / 2)
+        }
+      } else {
+        check(shown.length === 1, `${shown.length} painters visible, expected one`)
+        check(painter && painter === (artHeight >= 53 ? painters[0] : painters.at(-1)), 'wrong painter is visible')
+        check(mark, 'the visible painter has no mark')
+        if (mark) {
+          near('used mark width', usedWidth, markSize)
+          check(usedWidth >= 24, `used mark width ${usedWidth} is below 24`)
+          const animation = getComputedStyle(painter.querySelector('.bt-img-omni')).animationName
+          if (motion === 'normal') {
+            check(animation.split(',').map(name => name.trim()).includes('bt-img-sway'), 'the mark does not sway')
+          } else {
+            check(animation === 'none', `the mark animation is ${animation}, expected none`)
+            for (const dab of painter.querySelectorAll('.bt-img-dab')) {
+              check(getComputedStyle(dab).display === 'none', 'a dab is visible')
+            }
+            check(statusBox.top - rect(mark).bottom >= 4 - 0.05, 'static mark is too close to the status')
+          }
+        }
+      }
+
+      const sway = state !== 'partial' && motion === 'normal'
+      const animations = sway ? card.getAnimations({ subtree: true }) : []
+      for (const animation of animations) animation.pause()
+      for (const time of sway ? [0, 600, 1200] : [0]) {
+        for (const animation of animations) animation.currentTime = time
+        check(card.scrollHeight <= card.clientHeight, `vertical card overflow at ${time} ms`)
+        check(card.scrollWidth <= card.clientWidth, `horizontal card overflow at ${time} ms`)
+        for (const child of card.querySelectorAll('*')) {
+          const box = rect(child)
+          check(!nonempty(box) || inside(box, cardBox, 0.5), `${child.className} leaves card at ${time} ms`)
+        }
+        if (sway && mark && artRect) {
+          const markBox = rect(mark)
+          const clearance = statusBox.top - markBox.bottom
+          check(inside(markBox, artRect, 0.1), `mark leaves art box at ${time} ms`)
+          check(clearance > 0 && clearance >= artHeight / 2 + 4 - 0.551716 * markSize - 0.1,
+            `mark clearance ${clearance} is too small at ${time} ms`)
+        }
+      }
+
+      const replacement = concept.cloneNode(true)
+      card.replaceWith(replacement)
+      near('grid height after concept replaces card', rect(grid).height, gridHeight)
+      near('replacement concept top', rect(replacement).top, cardBox.top)
+      return {
+        problems, src: mark?.getAttribute('src'),
+        layout: { cardHeight: cardBox.height, artTop: artRect?.top, artHeight: artRect?.height,
+          statusTop: statusBox.top, painter: painters.indexOf(painter), usedWidth },
+      }
+    }, { width, state, motion })
+    const label = `${width}px ${theme} ${motion} ${state}`
+    problems.push(...result.problems.map(problem => `${label}: ${problem}`))
+    if (result.layout.usedWidth !== null && result.src !== markArt(result.layout.usedWidth)) {
+      problems.push(`${label}: the mark uses the wrong drawing for ${result.layout.usedWidth}px`)
+    }
+    return result.layout
+  }
+
+  for (const width of [86, 90, 100, 101, 105, 117.92, 181]) {
+    const waiting = await measure(width, 'waiting')
+    const mark = await measure(width, 'mark')
+    await measure(width, 'partial')
+    for (const metric of ['cardHeight', 'artTop', 'artHeight', 'statusTop', 'usedWidth']) {
+      near(`${width}px light ${metric} before and after Cancel`, waiting[metric], mark[metric])
+    }
+    if (waiting.painter !== mark.painter) problems.push(`${width}px light: the painter changed when Cancel arrived`)
+  }
+  for (const width of [86, 101]) {
+    await measure(width, 'mark', 'dark')
+    await measure(width, 'partial', 'dark')
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  try {
+    for (const width of [86, 101]) await measure(width, 'mark', 'light', 'reduced')
+  } finally {
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+  }
+  for (const width of [86, 101]) await measure(width, 'mark', 'light', 'quiet')
+
+  for (const width of [86, 101]) {
+    const gridWidth = 2 * width + 10
+    await show(section(gridWidth, html.create) + section(gridWidth, html.chooser) +
+      `<div class="bt-cs-studio">${section(gridWidth, html.references)}</div><div style="width:440px">${chatHTML}</div>`)
+    const { before, after } = await page.evaluate(() => {
+      const size = node => {
+        const { width, height } = getComputedStyle(node)
+        return [parseFloat(width), parseFloat(height)]
+      }
+      const read = () => ({
+        tiles: [...document.querySelectorAll('.bt-cs-tile')].map(tile => {
+          const { top, left, width, height } = tile.getBoundingClientRect()
+          const button = tile.matches('button')
+          return { top, left, width, height, buttonHeight: button ? parseFloat(getComputedStyle(tile).height) : null }
+        }),
+        logo: size(document.querySelector('.bt-img-omni')),
+        mark: size(document.querySelector('.bt-img-mark')),
+        dabs: [...document.querySelectorAll('.bt-img-dab')].map(size),
+        container: getComputedStyle(document.querySelector('.bt-img-frame')).containerType,
+      })
+      const before = read()
+      const sheet = document.styleSheets[0]
+      for (let index = sheet.cssRules.length - 1; index >= 0; index--) {
+        if (sheet.cssRules[index].cssText.includes('bt-cs-drawing')) sheet.deleteRule(index)
+      }
+      return { before, after: read() }
+    })
+    for (const [index, tile] of before.tiles.entries()) {
+      if (tile.buttonHeight !== null) {
+        near(`${width}px control button ${index} layout height`, tile.buttonHeight, 1.08 * width)
+        near(`${width}px control button ${index} layout height after rule removal`,
+          after.tiles[index].buttonHeight, tile.buttonHeight, 0.01)
+      }
+      for (const metric of ['top', 'left', 'width', 'height']) {
+        near(`${width}px control tile ${index} ${metric} after rule removal`, after.tiles[index][metric], tile[metric], 0.01)
+      }
+    }
+    const chatParts = [
+      ['logo', 132, before.logo, after.logo],
+      ['mark', 126, before.mark, after.mark],
+      ...before.dabs.map((dab, index) => [`dab ${index + 1}`, 18, dab, after.dabs[index]]),
+    ]
+    for (const [part, expected, original, updated] of chatParts) {
+      for (const [index, dimension] of ['width', 'height'].entries()) {
+        near(`${width}px chat ${part} ${dimension}`, original[index], expected)
+        near(`${width}px chat ${part} ${dimension} after rule removal`, updated[index], original[index], 0.01)
+      }
+    }
+    if (before.container !== 'normal' || before.container !== after.container) {
+      problems.push(`${width}px chat frame container type: ${before.container} before and ${after.container} after rule removal, expected normal`)
+    }
+  }
+  assert.deepEqual(problems, [])
 })
 
 test('closing a studio during a read keeps its brief and a resumed read still cancels', async t => {
