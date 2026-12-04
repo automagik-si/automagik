@@ -36,7 +36,22 @@ function publication(home, records = [record("notes"), record("memo")]) {
     ...(active[i].mode === "automatic" ? { description } : {}) }));
   const snapshotData = { version: 1, botId: BOT, skills };
   const data = { version: 1, skills: Object.fromEntries(records.map(row => [row.name, row])), active: { [BOT]: active }, reviewBlocks: {} };
-  const writeLibrary = () => fs.writeFileSync(library, JSON.stringify(data), ownMode);
+  const writeLibrary = () => {
+    const { version, skills, active, reviewBlocks } = data;
+    const fd = fs.openSync(library, "w", ownMode.mode);
+    try {
+      // Serialize one record at a time so setup never holds a library-sized JSON string.
+      fs.writeFileSync(fd, `{"version":${version},"skills":{`);
+      let separator = "";
+      for (const [name, row] of Object.entries(skills)) {
+        fs.writeFileSync(fd, `${separator}${JSON.stringify(name)}:${JSON.stringify(row)}`);
+        separator = ",";
+      }
+      fs.writeFileSync(fd, `},"active":${JSON.stringify(active)},"reviewBlocks":${JSON.stringify(reviewBlocks)}}`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
   const writeSnapshot = () => {
     fs.rmSync(snapshot, { force: true });
     fs.writeFileSync(snapshot, JSON.stringify(snapshotData, null, 2) + "\n", { mode: 0o444 });
@@ -138,19 +153,12 @@ test("#2085 U5: a large valid library remains discoverable beyond the bounded pr
   const root = scratchRoot(t, "hb-skill-u5-");
   const home = join(root, "team");
   const desc = "界".repeat(200);
-  const records = Array.from({ length: 2000 }, (_, index) => record("skill" + index, "b".repeat(62 * 1024), desc));
+  const body = "b".repeat(62 * 1024);
+  const records = Array.from({ length: 2000 }, (_, index) => record("skill" + index, body, desc));
   const p = publication(home, records);
   assert.ok(fs.statSync(p.snapshot).size > 1024 * 1024);
   assert.ok(fs.statSync(p.library).size > 64 * 1024 * 1024);
   const expected = records.map(({ name }) => `${name}: ${desc}`);
-  const current = read(p, { name: "skill1999" });
-  assert.deepEqual(workerSkillLines(current.entries), expected);
-  assert.equal(current.body, records.at(-1).content);
-  const catalog = workerSkillCatalog(current.entries);
-  const lines = catalog.split("\n");
-  assert.ok(Buffer.byteLength(catalog) <= 32 * 1024);
-  assert.equal(lines.at(-1), `${expected.length - (lines.length - 2)} more: run am skill to list them all.`);
-  assert.equal(workerSkillCatalog(current.entries.slice(0, 3)), [HEADING, ...expected.slice(0, 3)].join("\n"));
 
   const app = join(root, "app"), bin = join(root, "bin");
   const state = join(root, "hc.json"), log = join(root, "hc.log");
@@ -168,6 +176,16 @@ test("#2085 U5: a large valid library remains discoverable beyond the bounded pr
     encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
   assert.equal(list.status, 0, list.stderr);
   assert.equal(list.stdout, expected.join("\n") + "\n");
+
+  // Let the CLI finish before the parent allocates its own copy of the parsed library.
+  const current = read(p, { name: "skill1999" });
+  assert.deepEqual(workerSkillLines(current.entries), expected);
+  assert.equal(current.body, records.at(-1).content);
+  const catalog = workerSkillCatalog(current.entries);
+  const lines = catalog.split("\n");
+  assert.ok(Buffer.byteLength(catalog) <= 32 * 1024);
+  assert.equal(lines.at(-1), `${expected.length - (lines.length - 2)} more: run am skill to list them all.`);
+  assert.equal(workerSkillCatalog(current.entries.slice(0, 3)), [HEADING, ...expected.slice(0, 3)].join("\n"));
 });
 
 test("#2085 U6: match the writer's exact SKILL.md hash and reviewed body", t => {

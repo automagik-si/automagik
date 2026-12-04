@@ -67,8 +67,8 @@ function runCheck(script, cwd) {
 function cleanTree(t, root = repoRoot(), script = SCRIPT) {
   const copy = mkdtempSync(join(tmpdir(), "privacy-tree-"));
   t.after(() => rmSync(copy, { recursive: true, force: true }));
-  const archive = execFileSync("git", ["archive", "--format=tar", "HEAD"], { cwd: root, maxBuffer: 1 << 29 });
-  execFileSync("tar", ["-x", "-C", copy], { input: archive });
+  execFileSync("bash", ["-o", "pipefail", "-c", 'git archive --format=tar HEAD | tar -x -C "$1"', "archive", copy],
+    { cwd: root });
   execFileSync("git", ["init", "-q"], { cwd: copy });
   execFileSync("git", ["add", "-A", "--force"], { cwd: copy });
   return { copy, script: join(copy, relative(root, script)) };
