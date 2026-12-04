@@ -399,7 +399,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       const end = Date.now()
       const seconds = (start, finish) => start === undefined ? 0 : Math.round((finish - start) / 1000)
       try {
-        rt.ctx?.logger?.info?.(`Pet studio read: ${outcome}; model ${trace.model}, effort ${trace.effort}; step ${trace.step}`
+        console.error(`Pet studio read: ${outcome}; model ${trace.model}, effort ${trace.effort}; step ${trace.step}`
           + `; check ${seconds(trace.checkStarted, trace.answerStarted ?? end)} s`
           + `, answer ${seconds(trace.answerStarted, trace.answerEnded ?? end)} s`)
       } catch {}
