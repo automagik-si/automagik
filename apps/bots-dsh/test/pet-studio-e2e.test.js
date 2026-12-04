@@ -1802,7 +1802,9 @@ test('Settings → Pets creates a pet with no Bot, opens it, edits, renames and 
   await f.rt.save()
   assert.equal((await (await wear('solver-fixture')).json()).ok, true)
   const before = ui.servedPet(f.rt.botOf('a').avatar.pet)
-  const rev0 = f.saved().bots.a.avatar.pet.rev
+  const library = await (await f.postOwner('pets', {})).json()
+  const rev1 = library.value?.find(pet => pet.id === 'test-pal' && pet.made === true)?.rev
+  assert.ok(rev1)
   const petDir = join(f.rt.home, 'pets', 'test-pal')
   const sheetDigest = async () => digest(await readFile(join(petDir, 'spritesheet.webp')))
   const sheet0 = await sheetDigest()
@@ -1823,9 +1825,14 @@ test('Settings → Pets creates a pet with no Bot, opens it, edits, renames and 
   ui.click(ui.button('Hatch'))
   await until(() => !ui.studio(), 'the saved poses did not hatch')
   assert.equal(ui.document.activeElement, viewButton('Edit'))
-  assert.equal(f.saved().bots.a.avatar.pet.rev, rev0)
-  assert.equal(f.saved().bots['solver-fixture'].avatar.pet.rev, rev0)
-  assert.equal(ui.servedPet(f.rt.botOf('a').avatar.pet).sheet, before.sheet)
+  await until(() => f.saved().bots.a.avatar.pet.rev === rev1, 'the Bot did not receive the content revision')
+  await until(() => f.saved().bots['solver-fixture'].avatar.pet.rev === rev1,
+    'the Solver did not receive the content revision')
+  assert.equal(await sheetDigest(), sheet0)
+  assert.equal(f.agy.length, 2)
+  const savedSheet = new URL(ui.servedPet(f.rt.botOf('a').avatar.pet).sheet, ui.document.baseURI)
+  assert.equal(savedSheet.pathname, new URL(before.sheet, ui.document.baseURI).pathname)
+  assert.equal(savedSheet.searchParams.get('r'), rev1)
 
   ui.click(viewButton('Rename'))
   assert.ok(field())
@@ -1841,8 +1848,8 @@ test('Settings → Pets creates a pet with no Bot, opens it, edits, renames and 
   await until(() => view().querySelector('h3').textContent === 'Test Pal Two', 'Rename did not refresh the view')
   assert.equal(ui.document.activeElement, viewButton('Rename'))
   assert.equal(await diskName(), 'Test Pal Two')
-  assert.equal(f.saved().bots.a.avatar.pet.rev, rev0)
-  assert.equal(f.saved().bots['solver-fixture'].avatar.pet.rev, rev0)
+  assert.equal(f.saved().bots.a.avatar.pet.rev, rev1)
+  assert.equal(f.saved().bots['solver-fixture'].avatar.pet.rev, rev1)
   assert.equal(await sheetDigest(), sheet0)
 
   await edit()
@@ -1854,7 +1861,7 @@ test('Settings → Pets creates a pet with no Bot, opens it, edits, renames and 
   ui.click(ui.button('Bring it to life'))
   await preview(ui)
   ui.click(ui.button('Hatch'))
-  const revised = await until(() => f.saved().bots.a.avatar.pet.rev !== rev0 && f.saved().bots.a.avatar.pet.rev,
+  const revised = await until(() => f.saved().bots.a.avatar.pet.rev !== rev1 && f.saved().bots.a.avatar.pet.rev,
     'Hatch did not revise the worn pet')
   await until(() => f.saved().bots['solver-fixture'].avatar.pet.rev === revised, 'the Solver did not receive the revision')
   const after = ui.servedPet(f.rt.botOf('a').avatar.pet)
