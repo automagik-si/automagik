@@ -26,6 +26,7 @@ import { VoiceSection } from './voice-settings.js'
 import { ImagesSection } from './image-cell.js'
 import { AboutPage } from './about.js'
 import { ProvidersPage } from './providers-page.js'
+import { PetsPage } from './pets-page.js'
 import { HermesRemoteSettings } from './hermes-remote.js'
 import { HermesMark } from './hermes-mark.js'
 import { FolderMenu } from './folder-menu.js'
@@ -444,6 +445,7 @@ export function SettingsPage({ shown, id, bot, room, pluginPage, roster, actions
     shown === 'bots' && !bot ? h(BotsPage, { roster, actions, run }) : null,
     room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
     shown === 'groups' && !room ? h(GroupsPage, { roster, actions, run }) : null,
+    shown === 'pets' ? h(PetsPage, { roster, actions, Section: SetSection, Row: SetRow }) : null,
     shown === 'connectors' ? h(ConnectorsPage, { roster, actions }) : null,
     shown === 'capabilities' ? h(CapabilitiesPage, { roster, actions, run }) : null,
     shown === 'browser' ? h(BrowserPage, { roster, actions, run, Section: SetSection, Row: SetRow }) : null,

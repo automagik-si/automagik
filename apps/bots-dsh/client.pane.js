@@ -9320,6 +9320,7 @@ var ZH2 = {
   "Colors": "颜色",
   "Features": "特征",
   "Delete this pet?": "删除这只宠物吗？",
+  "No pets yet.": "还没有宠物。",
   "Google key · gemini-2.5-flash-image": "Google 密钥 · gemini-2.5-flash-image",
   "The Google key is not configured.": "尚未配置 Google 密钥。",
   "The Google key changed. Start the image again.": "Google 密钥已更改。请重新开始绘图。",
@@ -9376,6 +9377,9 @@ var ZH2 = {
   "Waving": "挥手",
   "Jumping": "跳跃",
   "Sleep": "睡眠",
+  "Running right": "向右跑",
+  "Running left": "向左跑",
+  "Reviewing": "审阅中",
   "On light": "浅色背景",
   "On dark": "深色背景",
   "Sidebar size": "侧栏尺寸",
@@ -16286,7 +16290,14 @@ var GoalIcon = lineIcon(["M15.1 8.8A6.5 6.5 0 1 1 11.2 4.9", "M9 8a3 3 0 1 0 0 6
 var ChatsIcon = lineIcon(["M3.5 5.5A1.5 1.5 0 0 1 5 4h7a1.5 1.5 0 0 1 1.5 1.5V10A1.5 1.5 0 0 1 12 11.5H8L5 14v-2.5A1.5 1.5 0 0 1 3.5 10z", "M13.5 7.5H15A1.5 1.5 0 0 1 16.5 9v4.5A1.5 1.5 0 0 1 15 15v2l-2.5-2h-3A1.5 1.5 0 0 1 8 13.5V13"]);
 var ImIcon = lineIcon(["M6.5 3.5h7A1.5 1.5 0 0 1 15 5v10a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 15V5a1.5 1.5 0 0 1 1.5-1.5z", "M8 15.8h4", "M8 6.5h4A1 1 0 0 1 13 7.5v2a1 1 0 0 1-1 1h-2.5L8 12v-5.5A1 1 0 0 1 8 6.5z"]);
 var QueueIcon = lineIcon(["M4 6h12", "M4 10h12", "M4 14h8", "M14 12.5l2 1.5-2 1.5"]);
-var SETTINGS_ICONS = { general: GearIcon, bots: PeopleIcon, groups: ChatsIcon, usage: GaugeIcon };
+var PawIcon = lineIcon([
+  "M7.6 3.5a1.2 1.6 0 1 1 0 3.2 1.2 1.6 0 0 1 0-3.2z",
+  "M12.4 3.5a1.2 1.6 0 1 1 0 3.2 1.2 1.6 0 0 1 0-3.2z",
+  "M4.3 7.5a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z",
+  "M15.7 7.5a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z",
+  "M10 9.6c-2.3 0-4.1 2.2-4.1 4.2 0 1.5 1.1 2.6 2.5 2.6.7 0 1.1-.6 1.6-.6s.9.6 1.6.6c1.4 0 2.5-1.1 2.5-2.6 0-2-1.8-4.2-4.1-4.2z"
+]);
+var SETTINGS_ICONS = { general: GearIcon, bots: PeopleIcon, pets: PawIcon, groups: ChatsIcon, usage: GaugeIcon };
 function TasksIcon({ size = 20 }) {
   return (0, import_react2.createElement)(
     "svg",
