@@ -1,0 +1,37 @@
+Here is the drawing.
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024px" height="1024px" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Body lighting. The parts below are labels, even if they say <!DOCTYPE or &private;. -->
+    <radialGradient id="body-light" cx="48%" cy="46%" r="64%" fx="31%" fy="24%">
+      <stop offset="0" stop-color="#A9CCE9"/>
+      <stop offset=".42" stop-color="rgb(52, 120, 212)"/>
+      <stop offset=".8" stop-color="#1A3F7A"/>
+      <stop offset="1" stop-color="#2A5DAE"/>
+    </radialGradient>
+    <radialGradient id="blush">
+      <stop offset="0" stop-color="#E2444C" stop-opacity=".7"/>
+      <stop offset="1" stop-color="#E2444C" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="face"><ellipse cx="0" cy="0" rx="230" ry="210"/></clipPath>
+    <g id="eye">
+      <ellipse cx="0" cy="0" rx="38" ry="47" fill="#141A2A"/>
+      <circle cx="-11" cy="-15" r="11" fill="#FFFFFF"/>
+      <circle cx="14" cy="12" r="5" fill="#FFFFFF" opacity=".65"/>
+    </g>
+  </defs>
+  <!-- Body and face -->
+  <ellipse cx="512" cy="631" rx="210" ry="221" fill="url(#body-light)"/>
+  <ellipse cx="512" cy="525" rx="176" ry="99" fill="rgba(26, 63, 122, 0.45)"/>
+  <g transform="translate(512 400)" clip-path="url(#face)">
+    <ellipse cx="0" cy="0" rx="230" ry="210" fill="url(#body-light)"/>
+    <!-- Eyes and cheeks -->
+    <use href="#eye" x="-78" y="0"/>
+    <use xlink:href="#eye" x="78" y="0"/>
+    <ellipse cx="-128" cy="67" rx="48" ry="25" fill="url(#blush)"/>
+    <ellipse cx="128" cy="67" rx="48" ry="25" fill="url(#blush)"/>
+  </g>
+</svg>
+```

@@ -4,13 +4,110 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { promisify } from 'node:util'
+import { format, promisify } from 'node:util'
 import { PNG } from 'pngjs'
 import { pruneNodeModules } from '../../desktop/scripts/prune-runtime.mjs'
 import { drawSvg, rasterizeSvg, SVG_BYTES, validateSvg } from '../src/host/pet-studio/svg-draw.js'
 
 const clay = await readFile(new URL('./fixtures/clay-volume.svg', import.meta.url), 'utf8')
+const clayReply = await readFile(new URL('./fixtures/clay-reply.txt', import.meta.url), 'utf8')
 const execute = promisify(execFile)
+
+test('SVG accepts uppercase hex, bounded RGB and RGBA, and pixel dimensions independently', () => {
+  for (const paint of ['#FFFFFF', '#AbCd', 'rgb(52, 120, 212)', 'rgba(52, 120, 212, 0.45)', 'rgb(100%, 0%, 25%)']) {
+    assert.ok(validateSvg(clay.replace('#fff', paint)))
+  }
+  for (const paint of ['rgb(256, 0, 0)', 'rgb(101%, 0%, 0%)', 'rgba(1, 2, 3, 1.01)', 'rgb(1, 2, NaN)']) {
+    assert.throws(() => validateSvg(clay.replace('#fff', paint)), { code: 'bot/refused' })
+  }
+  assert.match(validateSvg(clay.replaceAll('="1024"', '="1024px"')), /width="1024" height="1024"/)
+})
+
+test('SVG drops comments and refuses adjacent XML declarations or unsafe markup', () => {
+  const comment = '<!-- <!DOCTYPE svg> <!ENTITY x "private"> <![CDATA[<svg/>]]> <?fixture?> &private; -->'
+  const add = extra => clay.replace('</svg>', extra + '</svg>')
+  const markup = validateSvg('<?xml version="1.0" encoding="UTF-8"?>' + comment + add(comment))
+  assert.ok(markup === validateSvg(clay))
+  for (const declaration of ['<!DOCTYPE svg>', '<!ENTITY x "private">', '<![CDATA[<g/>]]>', '<?fixture?>',
+    '<?xml version="1.0"?>', '&private;']) {
+    assert.throws(() => validateSvg(add(comment + declaration)), { code: 'bot/refused' })
+  }
+})
+
+test('SVG extracts one fenced document with surrounding prose and refuses two documents', () => {
+  const fenced = '\x60\x60\x60svg\n' + clay + '\n\x60\x60\x60'
+  const valid = validateSvg(clay)
+  for (const reply of ['Here is the drawing.\n' + fenced, fenced + '\nThe canvas is transparent.']) {
+    assert.ok(validateSvg(reply) === valid)
+  }
+  for (const reply of [clay + clay, fenced + '\n' + fenced, fenced + '\n' + clay]) {
+    assert.throws(() => validateSvg(reply), { code: 'bot/refused' })
+  }
+})
+
+test('a fenced clay reply follows the published SVG profile and renders without stored comments', async () => {
+  const result = await drawSvg({
+    model: 'opus', style: 'clay', prompt: 'Draw a rounded figure.', check() {},
+    service: { async answerReview(request) {
+      const { text } = request.readPrompt()
+      for (const instruction of ['1024px', '512 KiB', '4,000', '12,000', '24,576', '4,096', 'rgb(', 'rgba(',
+        'url(#id)', 'xlink:href', 'stop-opacity', 'gradientTransform', 'clipPathUnits', 'DOCTYPE', 'CDATA',
+        'stylesheets', 'filters', 'animation', 'on*', 'title', 'desc']) {
+        assert.ok(text.includes(instruction), instruction)
+      }
+      return { model: 'claude-opus-5-5', modelAlias: 'opus', text: clayReply }
+    } },
+  })
+  assert.ok(result.svgSource.startsWith('<svg '))
+  assert.doesNotMatch(result.svgSource, /<!--|Here is the drawing/)
+  const png = PNG.sync.read(Buffer.from(result.base64, 'base64'))
+  assert.deepEqual([png.width, png.height, png.data[3], png.data[(635 * 1024 + 512) * 4 + 3]], [1024, 1024, 0, 255])
+})
+
+test('the draw checks pinned Claude aliases against the concrete answering model', async () => {
+  const draw = (model, identity) => drawSvg({ model, prompt: 'Draw a figure.', check() {},
+    service: { answerReview: async () => ({ text: clay, ...identity }) } })
+  for (const [alias, id] of [['opus', 'claude-opus-5-5'], ['sonnet', 'claude-sonnet-5-5'], ['haiku', 'claude-haiku-5-5']]) {
+    assert.equal((await draw(alias, { model: id })).mimeType, 'image/png')
+    assert.equal((await draw(id, { model: alias })).mimeType, 'image/png')
+  }
+  assert.equal((await draw('default', { model: 'claude-opus-5-5' })).mimeType, 'image/png')
+  assert.equal((await draw('claude-opus-4-8', { model: 'claude-opus-4-8' })).mimeType, 'image/png')
+  for (const [model, identity] of [
+    ['opus', { model: 'claude-opus-4-8', modelAlias: 'opus' }],
+    ['claude-opus-4-8', { model: 'opus' }],
+    ['claude-opus-5-5[1m]', { model: 'claude-opus-5-5' }],
+    ['default', { model: 'default' }],
+    ['default', {}],
+  ]) await assert.rejects(draw(model, identity), { code: 'bot/refused' })
+})
+
+test('each refused drawing traces only its validation reason', async t => {
+  const stderr = t.mock.method(console, 'error', () => {})
+  const add = extra => clay.replace('</svg>', extra + '</svg>')
+  const comment = '<!-- private marker -->'
+  const cases = [
+    ['colour', clay.replace('#fff', 'rgb(900, 0, 0)')],
+    ['doctype', add(comment + '<!DOCTYPE svg>')],
+    ['entity', add(comment + '<title>&private;</title>')],
+    ['cdata', add(comment + '<![CDATA[private]]>')],
+    ['processing', add(comment + '<?private?>')],
+    ['element', add('<filter/>')],
+    ['attribute', add('<g onload="private"/>')],
+    ['reference', add('<use href="#private"/>')],
+    ['namespace', add('<g xmlns="urn:private"/>')],
+    ['size', clay.replace('height="1024"', 'height="512"')],
+    ['parse', add('<g id="private">')],
+    ['shape', 'private prose without XML'],
+    ['model', clay, 'other-private-model'],
+  ]
+  for (const [, text, model = 'fixture-model'] of cases) {
+    await assert.rejects(drawSvg({ model: 'fixture-model', prompt: 'Draw a figure.', check() {},
+      service: { answerReview: async () => ({ text, model }) } }), { code: 'bot/refused' })
+  }
+  const lines = stderr.mock.calls.map(call => format(...call.arguments))
+  assert.deepEqual(lines, cases.map(([reason]) => 'Pet studio SVG draw: refused; step validate; reason ' + reason))
+})
 
 test('a clay SVG renders a transparent 1024 square and the XML profile refuses disallowed markup', async () => {
   const png = PNG.sync.read(await rasterizeSvg(validateSvg(clay)))
