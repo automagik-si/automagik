@@ -149,7 +149,7 @@
       "files": ["test/composer-layout.test.js"],
       "env": ["CHROME_BIN"],
       "jobs": {"bots-dsh (plugin tests)": "prerequisite-enforced"},
-      "note": "Only when CI is set."
+      "note": "The file runs on one shard. CI enforces the prerequisite."
     },
     {
       "id": "bots-electron-wall",
@@ -157,7 +157,7 @@
       "files": ["test/browser-script-wall.test.js"],
       "env": ["ELECTRON_BIN"],
       "jobs": {"bots-dsh (plugin tests)": "prerequisite-enforced"},
-      "note": "Only when CI is set."
+      "note": "The file runs on one shard. CI enforces the prerequisite."
     },
     {
       "id": "pets-chromium-parity",

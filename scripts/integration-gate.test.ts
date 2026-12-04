@@ -234,9 +234,17 @@ describe('the manifest', () => {
 describe('the repository contract', () => {
   const manifest = loadManifest();
   const ci = readFileSync(join(REPO, '.github', 'workflows', 'ci.yml'), 'utf8');
-  const jobNames = [...ci.matchAll(/^ {4}name: (.+)$/gm)].map((m) => m[1].trim());
-  const pluginApps = ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', 'welcome-dsh'];
-  const known = new Set(jobNames.flatMap((n) => n === '${{ matrix.app }} (plugin tests)' ? pluginApps.map((a) => `${a} (plugin tests)`) : [n]));
+  const { jobs } = Bun.YAML.parse(ci) as {
+    jobs: Record<string, { name: string }> & {
+      plugin: { strategy: { matrix: { app: string[]; include: { app: string }[] } } };
+    };
+  };
+  const known = new Set(Object.values(jobs).map(({ name }) => name));
+  const { app, include } = jobs.plugin.strategy.matrix;
+  // Prerequisite-enforced groups name the plugin matrix by app, independent of the shard.
+  for (const plugin of [...app, ...include.map((entry) => entry.app)]) {
+    known.add(`${plugin} (plugin tests)`);
+  }
 
   test('every group names a job ci.yml has, and files that exist', () => {
     for (const group of manifest.groups) {
