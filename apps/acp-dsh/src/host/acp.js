@@ -289,11 +289,11 @@ export class AgentRun {
   }
 
   /**
-   * Spawn the agent and open its session. It ends early, with the process disposed, when the
+   * Spawn the agent, initialize ACP and normally open its session. It ends early, with the process disposed, when the
    * agent exits, when `signal` aborts (the person's Stop) or after `startMs` with no session.
-   * @param {{ signal?: AbortSignal }} [options]
+   * @param {{ signal?: AbortSignal, initializeOnly?: boolean }} [options]
    */
-  async start({ signal } = {}) {
+  async start({ signal, initializeOnly = false } = {}) {
     trackRun(this)
     const { command, args = [], env, cwd, mcpServers = [], sessionMeta } = this.spec
     // Its own process group, where the platform has them: what the agent starts (the CLI behind
@@ -352,6 +352,7 @@ export class AgentRun {
         error.code = 'acp_protocol_mismatch'
         throw error
       }
+      if (initializeOnly) return
       // A sign-in run (`authenticate`, a method id the agent offers) or a sign-out run
       // (`logout`) opens no session: it asks that one thing of the agent and ends.
       if (this.spec.authenticate !== undefined) {

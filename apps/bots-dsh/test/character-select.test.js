@@ -208,7 +208,7 @@ const focusTile = (nodes, shape) => tileOf(nodes, shape).props.onFocus({ current
 
 test('a regular Bot\'s chooser draws the shared catalogue in its Automagik section', () => {
   const nodes = chooser({ id: 'b', name: 'W', role: 'Writer', avatar: { shape: 'moon' }, color: 'red' }).draw()
-  assert.deepEqual(headings(nodes), ['Automagik', 'Your pets', 'codex-pets.net'])
+  assert.deepEqual(headings(nodes), ['Your pets', 'Automagik', 'codex-pets.net'])
   assert.deepEqual(keysOf(nodes), ['pet:builtin:genie-clay', 'omni', 'pet:builtin:automagik', 'pet:builtin:wisp', ...SHAPE_KEYS])
   assert.deepEqual(tiles(nodes).filter(tile => tile.props['aria-pressed']).map(tile => tile.props['data-key']), ['shape:moon'])
   assert.equal(stageName(nodes), 'Moon')
@@ -216,7 +216,7 @@ test('a regular Bot\'s chooser draws the shared catalogue in its Automagik secti
 
 test('a Solver Bot\'s chooser draws the shared shapes under Automagik without Omni, photos or pets', () => {
   const nodes = chooser({ ...solverBot, avatar: { shape: 'moon' } }).draw()
-  assert.deepEqual(headings(nodes), ['Automagik'])
+  assert.deepEqual(headings(nodes), ['Your pets', 'Automagik'])
   const section = nodes.find(node => node.type === 'section' && node.props.children[0]?.type === 'h3' && node.props.children[0].props.children[0] === 'Automagik')
   const [heading, grid] = section.props.children
   assert.equal(heading.props.className, 'bt-cs-label')
@@ -251,7 +251,7 @@ test('a Solver choosing the octopus previews and saves a catalogue color instead
 test('a regular Bot that wears a shared character has its tile pressed', () => {
   const nodes = chooser({ id: 'b', name: 'W', role: 'Writer', avatar: { shape: 'cactus' }, color: 'red' }).draw()
   assert.deepEqual(tiles(nodes).filter(tile => tile.props['aria-pressed'] === true).map(tile => tile.props['data-key']), ['shape:cactus'])
-  assert.deepEqual(headings(nodes), ['Automagik', 'Your pets', 'codex-pets.net'])
+  assert.deepEqual(headings(nodes), ['Your pets', 'Automagik', 'codex-pets.net'])
   assert.deepEqual(keysOf(nodes).filter(key => SOLVER_KEYS.includes(key)), SOLVER_KEYS)
 })
 
@@ -303,14 +303,14 @@ test('the octopus in a color other than Omni\'s stays on stage without a tile', 
 test('D2 G1 a Solver pin makes the Solvers available without the Solver description', () => {
   const nodes = chooser({ id: 'b', name: 'Research', role: 'Researcher',
     roles: [{ id: 'solver', version: '3.1.2', attachedAt: '2026-11-24T00:00:00Z', grants: [] }] }).draw()
-  assert.deepEqual(headings(nodes), ['Automagik'])
+  assert.deepEqual(headings(nodes), ['Your pets', 'Automagik'])
   assert.ok(SOLVER_KEYS.every(key => keysOf(nodes).includes(key)))
 })
 
 test('a Solver wearing a photo gets only catalogue tiles and Default look replaces the complete avatar', () => {
   const ui = chooser({ ...solverBot, avatar: { shape: 'moon', image: 'data:image/png;base64,AA==' } })
   const nodes = ui.draw()
-  assert.deepEqual(headings(nodes), ['Automagik'])
+  assert.deepEqual(headings(nodes), ['Your pets', 'Automagik'])
   assert.deepEqual(keysOf(nodes), CATALOGUE_KEYS)
   assert.ok(!nodes.some(node => node.type === 'button' && node.props.children.includes('Add photos')))
   nodes.find(node => node.type === 'button' && node.props.children.includes('Default look')).props.onClick()
@@ -319,7 +319,7 @@ test('a Solver wearing a photo gets only catalogue tiles and Default look replac
 
 test('Description Solver by itself gives the ordinary chooser', () => {
   const nodes = chooser({ ...solverBot, instructions: '', avatar: { shape: 'moon' } }).draw()
-  assert.deepEqual(headings(nodes), ['Automagik', 'Your pets', 'codex-pets.net'])
+  assert.deepEqual(headings(nodes), ['Your pets', 'Automagik', 'codex-pets.net'])
   assert.deepEqual(keysOf(nodes).filter(key => SOLVER_KEYS.includes(key)), SOLVER_KEYS)
 })
 
@@ -397,13 +397,13 @@ test('untouched Choose and Enter keep the color from the latest roster snapshot'
   }
 })
 
-test('Shift+Tab from the stored character of a former Solver reaches the swatches without choosing a tile', () => {
+test('Shift+Tab from a stored shape leaves earlier library tiles reachable', () => {
   const ui = chooser({ ...solverBot, instructions: '' })
   const nodes = ui.draw()
   assert.equal(stageName(nodes), 'Frog')
   const key = tileOf(nodes, 'frog').props['data-key']
-  assert.equal(ui.key(nodes, 'Tab', { dataset: { key } }, { shiftKey: true }), true)
-  assert.deepEqual(ui.focusedSwatches, ['Aurora'])
+  assert.equal(ui.key(nodes, 'Tab', { dataset: { key } }, { shiftKey: true }), false)
+  assert.deepEqual(ui.focusedSwatches, [])
   const stage = ui.draw()
   assert.equal(stageName(stage), 'Frog')
   stage.find(node => node.props.className === 'bt-cs-color' && node.props['aria-label'] === 'Blue').props.onClick()
@@ -441,7 +441,7 @@ function pendingUpload() {
 test('a photo import in flight cannot change a Bot that became a Solver', async () => {
   const { ui, started, finish } = pendingUpload()
   await started
-  assert.deepEqual(headings(ui.draw(solverBot)), ['Automagik'])
+  assert.deepEqual(headings(ui.draw(solverBot)), ['Your pets', 'Automagik'])
   await finish()
   assert.deepEqual(ui.saved, [])
   assert.equal(ui.closed, 0)

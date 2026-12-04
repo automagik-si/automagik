@@ -168,14 +168,14 @@ test('an edit whose session never starts before the timeout carries the own-copy
     dispose() {}
   }
   const edit = setup(t)
-  await assert.rejects(drawImage({ ...edit, input, prompt: 'edit', Run: never, timeoutMs: 80 }), error => {
+  await assert.rejects(drawImage({ ...edit, input, prompt: 'edit', Run: never, startTimeoutMs: 80 }), error => {
     assert.equal(error.code, TIMED_OUT)
     assert.equal(error.reason, 'edit-not-isolated', error.message)
     return true
   })
   assert.equal(existsSync(edit.scratches[0]), false)
   const draw = setup(t)
-  await assert.rejects(drawImage({ ...draw, prompt: 'draw', Run: never, timeoutMs: 80 }), error => {
+  await assert.rejects(drawImage({ ...draw, prompt: 'draw', Run: never, startTimeoutMs: 80 }), error => {
     assert.equal(error.code, TIMED_OUT)
     assert.equal(error.reason, undefined)
     assert.match(error.message, /did not start in time/)
@@ -381,8 +381,8 @@ test('pre-cancelled edits never spawn or prepare scratch', async () => {
   }), error => error.code === STOPPED)
 })
 
-test('cancelled and timed-out edits discard a received image and remove the input copy', async t => {
-  for (const stop of ['abort', 'timeout']) {
+test('cancelled edits discard a received image and remove the input copy', async t => {
+  for (const stop of ['abort']) {
     const run = setup(t)
     const controller = new AbortController()
     const calls = []
@@ -403,7 +403,7 @@ test('cancelled and timed-out edits discard a received image and remove the inpu
       dispose() { calls.push('dispose') }
     }
     await assert.rejects(drawImage({ ...run, input, prompt: 'edit', Run: PendingRun,
-      signal: controller.signal, timeoutMs: 100 }), error => error.code === (stop === 'abort' ? STOPPED : TIMED_OUT))
+      signal: controller.signal }), error => error.code === STOPPED)
     assert.deepEqual(calls, ['cancel', 'close', 'dispose'])
     assert.equal(existsSync(run.scratches[0]), false)
   }
@@ -426,4 +426,34 @@ test('an unacknowledged profile never sends the uploaded picture or an edit prom
   assert.equal(prompted, false)
   assert.equal(disposed, true)
   assert.equal(existsSync(run.scratches[0]), false)
+})
+
+
+test('a draw whose image comes after 121 s of mocked time is returned', async t => {
+  const run = setup(t)
+  const prompted = Promise.withResolvers()
+  const finished = Promise.withResolvers()
+  class SlowRun extends inspectingRun() {
+    constructor(spec) {
+      super(spec)
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+    }
+    async prompt(blocks) {
+      prompted.resolve()
+      await finished.promise
+      await super.prompt(blocks)
+    }
+    async next() {
+      await finished.promise
+      return { type: 'end' }
+    }
+  }
+  const drawing = drawImage({ ...run, prompt: 'draw', Run: SlowRun })
+  drawing.catch(() => {})
+  await Promise.race([prompted.promise, drawing])
+  t.mock.timers.tick(121_000)
+  await Promise.resolve()
+  await Promise.resolve()
+  finished.resolve()
+  assert.deepEqual(await drawing, { base64: PNG, mimeType: 'image/png' })
 })

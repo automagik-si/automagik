@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentRun, optionOf, valuesOf, withModels } from './acp.js'
 import { choose } from './adapter.js'
-import { AGY_OFF_CHECKED } from './agy-off.js'
+import { decodeImage } from './agent-image.js'
 import { assertGeneration } from './cli-generations.js'
 import { chatProfileModes } from './codex-chat-profiles.js'
 import { modelPart } from './codex-native.js'
@@ -12,7 +12,10 @@ import { pinOf, pinWire } from './model-identity.js'
 import { isAuthRequired } from './names.js'
 import { usageLimitOf } from './usage-limit.js'
 
-const MAX_BYTES = 64 * 1024
+const DEFAULT_BYTES = 64 * 1024
+const MAX_BYTES = 1024 * 1024
+const MAX_IMAGES = 4
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
 // Claude Code Bots use background for memory until a hook-free subscription launch exists.
 export const supportsAside = provider => ['acp-codex', 'acp-antigravity', 'acp-omp'].includes(provider)
@@ -25,6 +28,22 @@ const unavailable = () => asideFailure('unavailable', 'A tools-off memory sessio
 const toolRefused = () => asideFailure('tool-refused', 'The memory session tried to use a tool.')
 const cutOff = () => asideFailure('cut-off', 'The memory answer was cut off.')
 const quota = () => asideFailure('quota', 'The account reached its usage limit.')
+
+function imageBlocks(images, run) {
+  if (images === undefined || (Array.isArray(images) && images.length === 0)) return []
+  if (!Array.isArray(images) || images.length > MAX_IMAGES) {
+    throw asideFailure('unavailable', 'An aside can read up to four images.')
+  }
+  if (run.init?.agentCapabilities?.promptCapabilities?.image !== true) {
+    throw asideFailure('unavailable', 'This agent did not offer image input.')
+  }
+  return Array.from(images, image => {
+    if (!image || !decodeImage(image, MAX_IMAGE_BYTES)) {
+      throw asideFailure('unavailable', 'An aside image must be a PNG, JPEG or WebP of at most 4 MiB.')
+    }
+    return { type: 'image', mimeType: image.mimeType, data: image.base64 }
+  })
+}
 
 const real = path => {
   try { return realpathSync(path) } catch { return undefined }
@@ -122,17 +141,20 @@ async function duringSetup(work, signal) {
   }
 }
 
-export async function answerAside({ spawn, check, name }, request) {
+export async function answerAside({ spawn, check, name, cachedImageSupport }, request) {
   const { provider, model, effort, timeoutMs = 120_000 } = request
+  const maxBytes = Number.isFinite(request.maxBytes)
+    ? Math.trunc(Math.max(DEFAULT_BYTES, Math.min(MAX_BYTES, request.maxBytes))) : DEFAULT_BYTES
+  const image = request.image === true
   const review = request.purpose === 'review'
   const noSession = () => review ? asideFailure('unavailable', 'A tools-off review session is unavailable.') : unavailable()
   const refuseTool = () => review ? asideFailure('tool-refused', 'The review session tried to use a tool.') : toolRefused()
   const cutoff = () => review ? asideFailure('cut-off', 'The review answer was cut off.') : cutOff()
   const unproved = () => asideFailure('reviewer-model', 'The review session could not prove its model.')
   if (!(review ? supportsReview : supportsAside)(provider)) throw noSession()
-  const timeout = AbortSignal.timeout(timeoutMs)
+  const timeout = request.untimed === true ? undefined : AbortSignal.timeout(timeoutMs)
   const refused = new AbortController()
-  const signal = AbortSignal.any([timeout, refused.signal, ...(request.signal ? [request.signal] : [])])
+  const signal = AbortSignal.any([refused.signal, ...(timeout ? [timeout] : []), ...(request.signal ? [request.signal] : [])])
   let cwd
   let run
   let received = ''
@@ -141,7 +163,7 @@ export async function answerAside({ spawn, check, name }, request) {
   const capture = text => {
     if (clipped) return
     const bytes = Buffer.byteLength(text)
-    const remaining = MAX_BYTES - receivedBytes
+    const remaining = maxBytes - receivedBytes
     if (bytes <= remaining) {
       received += text
       receivedBytes += bytes
@@ -156,7 +178,8 @@ export async function answerAside({ spawn, check, name }, request) {
   }
   try {
     signal.throwIfAborted()
-    cwd = await mkdtemp(join(tmpdir(), review ? 'automagik-review-' : 'automagik-memory-'))
+    const prefix = image ? `automagik-image-${process.pid}-` : review ? 'automagik-review-' : 'automagik-memory-'
+    cwd = await mkdtemp(join(tmpdir(), prefix))
     const launch = await duringSetup(() => spawn({ cwd, nativeOff: true, signal }), signal)
     const codex = provider === 'acp-codex'
     const agy = provider === 'acp-antigravity'
@@ -177,6 +200,9 @@ export async function answerAside({ spawn, check, name }, request) {
       return request.readPrompt()
     }
     dispatch()
+    const initializeOnly = cachedImageSupport !== undefined
+    const cached = cachedImageSupport?.()
+    if (cached !== undefined) return cached
     const Run = review ? ReviewRun : AsideRun
     run = new Run({
       ...launch, provider, name, cwd, mcpServers: [], refuseTools: true,
@@ -185,7 +211,6 @@ export async function answerAside({ spawn, check, name }, request) {
       } : {}),
       onForbiddenTool: () => refused.abort(refuseTool()),
       beforeSession: async (current) => {
-        if (agy && current.init?.agentInfo?.version !== AGY_OFF_CHECKED) throw noSession()
         // omp's launch arguments already disabled tools. Codex and agy need a
         // post-session check, so their private instructions go in the first prompt.
         if (!codex && !agy && current.init?.agentCapabilities?.sessionCapabilities?.systemPrompt != null) {
@@ -197,7 +222,14 @@ export async function answerAside({ spawn, check, name }, request) {
       },
       onReady: launch.agyReady,
     })
-    await run.start({ signal })
+    // Antigravity reports its OFF settings load after session/new. Check that
+    // session without sending a prompt before offering it as a reader.
+    await run.start({ signal, initializeOnly: initializeOnly && !agy })
+    if (initializeOnly) {
+      dispatch()
+      if (agy) launch.offRecheck(run)
+      return run.init?.agentCapabilities?.promptCapabilities?.image === true
+    }
     const pin = claudeReview ? pinOf(model) : undefined
     const modelAlias = pin && model === pin.alias ? model : undefined
     const expectedModel = pin?.id ?? model
@@ -219,10 +251,11 @@ export async function answerAside({ spawn, check, name }, request) {
       || run.conflictingModels
       || (!review && run.reportedModel?.currentValue !== selected)
       || !modes.includes(run.modes?.currentModeId))) throw noSession()
-    const { system, text } = readPrompt()
+    const { system, text, images } = readPrompt()
+    const blocks = imageBlocks(images, run)
     if (run.identityDelivery !== 'systemPrompt' && system) run.identityPreamble = system
     if (review) run.promptModel = run.reviewModel
-    void run.prompt([{ type: 'text', text }])
+    void run.prompt([{ type: 'text', text }, ...blocks])
     let reply = ''
     let bytes = 0
     for (;;) {
@@ -234,7 +267,7 @@ export async function answerAside({ spawn, check, name }, request) {
           if (clipped) throw cutoff()
         } else {
           bytes += Buffer.byteLength(event.text)
-          if (bytes > MAX_BYTES) throw cutOff()
+          if (bytes > maxBytes) throw cutOff()
           reply += event.text
         }
       }
@@ -265,7 +298,7 @@ export async function answerAside({ spawn, check, name }, request) {
     }
     if (refused.signal.aborted) throw refused.signal.reason
     if (request.signal?.aborted) throw asideFailure('stopped', review ? 'The review session stopped.' : 'The memory session stopped.')
-    if (timeout.aborted) throw asideFailure('timeout', review ? 'The review session timed out.' : 'The memory session timed out.')
+    if (timeout?.aborted) throw asideFailure('timeout', review ? 'The review session timed out.' : 'The memory session timed out.')
     if (error?.code?.startsWith?.('acp/aside-') || error?.code?.startsWith?.('bot/')) throw error
     if (usageLimitOf(provider, error)) throw quota()
     if (isAuthRequired(error)) throw asideFailure('signed-out', 'The account signed out.')
@@ -275,7 +308,11 @@ export async function answerAside({ spawn, check, name }, request) {
     if (run?.alive && run.sessionId !== undefined && typeof run.conn.closeSession === 'function') {
       await run.held(() => run.conn.closeSession({ sessionId: run.sessionId }), { ms: 500 }).catch(() => {})
     }
-    run?.dispose()
-    if (cwd !== undefined) await rm(cwd, { recursive: true, force: true })
+    try {
+      if (image) await run?.stop()
+      else run?.dispose()
+    } finally {
+      if (cwd !== undefined) await rm(cwd, { recursive: true, force: true })
+    }
   }
 }

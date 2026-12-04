@@ -443,6 +443,20 @@
     "reason": "safer-buffer's published README shows its author's shell prompt in an example, not a host account of ours"
   },
   {
+    "file": "opt/automagik/profile/node_modules/@resvg/resvg-wasm/index_bg.wasm",
+    "rule": "home-path",
+    "match": "/home/runner",
+    "fileSha256": "22bf6e9f9a100d972da0411a69c5ba504367fc1fa87b3b64e3f35e53926d2d70",
+    "reason": "The published @resvg/resvg-wasm 2.6.2 binary embeds its Rust build account in Cargo registry and Git checkout paths."
+  },
+  {
+    "file": "opt/automagik/profile/node_modules/@xmldom/xmldom/readme.md",
+    "rule": "token-url",
+    "match": "https://codecov.io/gh/xmldom/xmldom/branch/master/graph/badge.svg?token=NisDcchEOV)](https://codecov.io/gh/xmldom/xmldom)",
+    "fileSha256": "5ee9af83f442f300bf14d6ba8a79a6708f4f721a68ce79ce6fb701bc9ccd2de7",
+    "reason": "The published @xmldom/xmldom 0.9.12 README embeds the project's public Codecov coverage badge and its Markdown link."
+  },
+  {
     "file": "opt/automagik/offline-store/v10/files/2d/8aab9f97a31b489fa8ce8f8babf76ec5a37d20b9487af640114d1d73650a7d3d056e8ba15e2893a50d0313de4b2ec22ea72ad77ccc73ddfaa2d5e1e8ea3cdd",
     "rule": "token-url",
     "match": "https://codecov.io/gh/RebeccaStevens/deepmerge-ts/branch/main/graph/badge.svg?token=MVpR1oAbIT)](https://codecov.io/gh/RebeccaStevens/deepmerge-ts)\\",
@@ -476,5 +490,19 @@
     "match": "http://user:password@",
     "fileSha256": "829521b67ed7be90c7d6d6098ff39f2241562d47e4ad7ccab13710924a56001d",
     "reason": "Byte-identical offline cache of the already-reviewed playwright-core 1.64.1 lib/coreBundle.js proxy address example; both the content-addressed cache path and module digest are pinned."
+  },
+  {
+    "file": "opt/automagik/offline-store/v10/files/38/972ce4ce12b285bba0e08b37e5485cabe32c9c3be687cabb5d81af5203e9cbbb095ac19c696649fa09344e1ef93b6ea86b88f5f545bf3c3d9386fe3b56ac72",
+    "rule": "home-path",
+    "sha256": "b1cbc5f347543a03701354923cd95344068142e4aa08c74d259fbfe7c62984fc",
+    "fileSha256": "22bf6e9f9a100d972da0411a69c5ba504367fc1fa87b3b64e3f35e53926d2d70",
+    "reason": "Byte-identical offline cache of the reviewed @resvg/resvg-wasm 2.6.2 binary with its Rust build account path."
+  },
+  {
+    "file": "opt/automagik/offline-store/v10/files/d1/8ad415611776dc136f9145904be0dd105840fb7ef65d2cd2635bb3ce2a7338edb406377b80e45ccde68d24721e6bde0d78b7413aee270f2105c3deafb07740",
+    "rule": "token-url",
+    "match": "https://codecov.io/gh/xmldom/xmldom/branch/master/graph/badge.svg?token=NisDcchEOV)](https://codecov.io/gh/xmldom/xmldom)",
+    "fileSha256": "5ee9af83f442f300bf14d6ba8a79a6708f4f721a68ce79ce6fb701bc9ccd2de7",
+    "reason": "Byte-identical offline cache of the reviewed @xmldom/xmldom 0.9.12 README with its public Codecov coverage badge."
   }
 ]

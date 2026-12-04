@@ -139,7 +139,7 @@ test('omp uses native-off arguments and sends negotiated session creation instru
   assert.equal(events.filter(row => row.event === 'close').length, 2)
 })
 
-test('Antigravity uses the checked executable version and OFF launch', async t => {
+test('Antigravity uses the OFF launch on different executable versions', async t => {
   const good = asideWorld(t, { provider: 'acp-antigravity' })
   await installed(good)
   const events = good.events()
@@ -149,10 +149,11 @@ test('Antigravity uses the checked executable version and OFF launch', async t =
   assert.match(off.agent, /commandExecutionPolicy: "off"/)
   assert.match(JSON.stringify(off.settings), /mcp\(\*\)/)
   assert.equal(events.filter(row => row.event === 'prompt').length, 1)
-  const wrong = asideWorld(t, { provider: 'acp-antigravity', version: '1.5.17' })
-  await assert.rejects(installed(wrong, { readPrompt: () => assert.fail('opened private text') }),
-    { code: 'acp/aside-unavailable' })
-  assert.deepEqual(wrong.events().map(row => row.event), ['start'])
+  const other = asideWorld(t, { provider: 'acp-antigravity', version: '1.5.17' })
+  await installed(other)
+  assert.ok(other.events().some(row => row.event === 'agy-off'))
+  assert.equal(other.events().filter(row => row.event === 'prompt').length, 1)
+  assert.equal(other.log.filter(line => line.includes('Antigravity 1.5.17 runs with native tools off')).length, 1)
   const refused = asideWorld(t, { provider: 'acp-antigravity', reply: { agySettingsFailed: true } })
   await assert.rejects(installed(refused, { readPrompt: () => assert.fail('opened private text') }),
     { code: 'acp/aside-unavailable' })
@@ -306,4 +307,101 @@ test('2160 review binding refuses account-ID drift with the same generation', as
   assert.equal(world.service.asideAccountGeneration(world.provider), accountGeneration)
   assert.equal(await reviewOutcome(world, request), 'acp/aside-signed-out')
   assert.equal(world.events().filter(row => row.event === 'prompt').length, 1)
+})
+
+const asideImages = [
+  { mimeType: 'image/png', base64: Buffer.from('89504e470d0a1a0a', 'hex').toString('base64') },
+  { mimeType: 'image/jpeg', base64: Buffer.from('ffd8ff00', 'hex').toString('base64') },
+  { mimeType: 'image/webp', base64: Buffer.from('RIFF\x04\0\0\0WEBP').toString('base64') },
+]
+const readImages = images => () => ({ system: 'Fixture instructions.', text: 'Describe the pictures.', images })
+
+test('asides and reviews send PNG, JPEG and WebP blocks when image prompts are advertised', async t => {
+  const world = asideWorld(t, { provider: 'acp-omp', reply: { canReadImages: true } })
+  const request = { readPrompt: readImages(asideImages) }
+  await installed(world, request)
+  await review(world, request)
+  const blocks = world.events().filter(row => row.event === 'prompt').map(row => row.prompt)
+  const expected = [{ type: 'text', text: 'Fixture instructions.' }, { type: 'text', text: 'Describe the pictures.' },
+    ...asideImages.map(({ mimeType, base64 }) => ({ type: 'image', mimeType, data: base64 }))]
+  assert.deepEqual(blocks, [expected, expected])
+})
+
+test('an aside with images refuses before prompting when images are unadvertised', async t => {
+  const world = asideWorld(t, { provider: 'acp-omp' })
+  await assert.rejects(installed(world, { readPrompt: readImages(asideImages) }), { code: 'acp/aside-unavailable' })
+  noPrompt(world)
+})
+
+test('aside images accept four and a 4 MiB PNG, and refuse larger or malformed attachments', async t => {
+  const world = asideWorld(t, { provider: 'acp-omp', reply: { canReadImages: true } })
+  const bytes = Buffer.alloc(4 * 1024 * 1024 + 1)
+  Buffer.from(asideImages[0].base64, 'base64').copy(bytes)
+  const max = { mimeType: 'image/png', base64: bytes.subarray(0, -1).toString('base64') }
+  await installed(world, { readPrompt: readImages([...asideImages, max]) })
+  const [sent] = world.events().filter(row => row.event === 'prompt')
+  assert.equal(sent.prompt.filter(block => block.type === 'image').length, 4)
+  assert.ok(sent.prompt.at(-1).data === max.base64)
+  for (const invalid of [[...asideImages, ...asideImages],
+    [{ ...max, base64: bytes.toString('base64') }], [null], [{ ...max, mimeType: 'image/gif' }],
+    [{ ...asideImages[0], base64: '!!!' }], [{ ...asideImages[0], mimeType: 'image/jpeg' }], {}]) {
+    await assert.rejects(installed(world, { readPrompt: readImages(invalid) }), { code: 'acp/aside-unavailable' })
+  }
+  assert.equal(world.events().filter(row => row.event === 'prompt').length, 1)
+})
+
+
+test('an untimed aside arms no 120 s deadline and still ends on its signal', async t => {
+  const world = asideWorld(t, { reply: { hang: true } })
+  await world.ready()
+  const timeout = t.mock.method(AbortSignal, 'timeout')
+  const controller = new AbortController()
+  const stopped = assert.rejects(installed(world, { timeoutMs: 120_000, untimed: true, signal: controller.signal }),
+    { code: 'acp/aside-stopped' })
+  try {
+    const until = Date.now() + 5000
+    while (!world.events().some(row => row.event === 'prompt')) {
+      assert.ok(Date.now() < until, 'the aside did not send its prompt')
+      await delay(15)
+    }
+  } finally { controller.abort() }
+  await stopped
+  assert.ok(timeout.mock.calls.every(call => call.arguments[0] !== 120_000))
+})
+
+test('an image review accepts a bounded larger reply in sweepable scratch', async t => {
+  const text = 'v'.repeat(80 * 1024)
+  const world = asideWorld(t, { provider: 'acp-claude', start: 'claude-sonnet-5-5', reply: { text } })
+  await world.service.accountConfirm(world.provider)
+  await assert.rejects(review(world, { image: true, maxBytes: 5 }), { code: 'acp/aside-cut-off' })
+  const reply = await review(world, { image: true, maxBytes: 96 * 1024 })
+  assert.equal(reply.text.length, text.length)
+  const session = world.events().filter(row => row.event === 'new').at(-1)
+  assert.match(basename(session.cwd), new RegExp('^automagik-image-' + process.pid + '-'))
+  assert.equal(existsSync(session.cwd), false)
+  world.setReply({ chunks: Array.from({ length: 18 }, () => 'v'.repeat(64 * 1024)) })
+  await assert.rejects(review(world, { image: true, maxBytes: 2 * 1024 * 1024 }), { code: 'acp/aside-cut-off' })
+})
+
+test('cancelling an image review waits for its process tree and clears scratch', async t => {
+  const world = asideWorld(t, { provider: 'acp-claude', start: 'claude-sonnet-5-5', reply: { child: true, hang: true } })
+  await world.service.accountConfirm(world.provider)
+  const stop = new AbortController()
+  const drawing = assert.rejects(review(world, { image: true, untimed: true, signal: stop.signal }),
+    { code: 'acp/aside-stopped' })
+  const deadline = Date.now() + 5_000
+  try {
+    while (world.events().filter(event => event.event === 'child').length < 2) {
+      assert.ok(Date.now() < deadline, 'the fixture did not start both workers')
+      await delay(10)
+    }
+  } finally { stop.abort() }
+  await drawing
+  const rows = world.events()
+  const prompt = rows.find(row => row.event === 'prompt')
+  const start = rows.find(row => row.event === 'start' && row.pid === prompt.pid)
+  assert.equal(existsSync(start.cwd), false)
+  for (const pid of [start.pid, ...rows.filter(row => row.event === 'child').map(row => row.pid)]) {
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  }
 })

@@ -118,11 +118,11 @@ export function OmniPaints({ face = PAINT_FACES[0] }) {
 const MARK_SIZE = 126
 
 /** Any other Bot painting ("L1 · Logo paints"): the Automagik mark sways among Omni's four dabs. */
-export function LogoPaints() {
+export function LogoPaints({ size = MARK_SIZE } = {}) {
   return h('div', { className: 'bt-img-paint', 'data-painter': 'logo', 'aria-hidden': true },
     dabs(),
     h('span', { className: 'bt-img-omni bt-img-logo' },
-      h('img', { className: 'omni-logo omni-mark bt-img-mark', src: markArt(MARK_SIZE), width: MARK_SIZE, height: MARK_SIZE, alt: '', draggable: false })))
+      h('img', { className: 'omni-logo omni-mark bt-img-mark', src: markArt(size), width: size, height: size, alt: '', draggable: false })))
 }
 
 // The photo card the lamp puffs out: a frame, its sky, a sun and two hills.

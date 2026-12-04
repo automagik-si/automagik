@@ -4,25 +4,27 @@ import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { PROMPT_MAX } from '../imagegen.js'
 import { validStudioManifest } from '../pets.js'
+import { BAD_BACKGROUND } from './compose.js'
 import { chooseChroma, conceptPrompt, refinePrompt, sheetPrompt } from './prompts.js'
 import {
   BOARD_BYTES, DRAWING_BYTES, DRAWING_UNAVAILABLE, REFERENCE_BYTES, cleanReference, decodeDrawing,
   encodePng, fromBase64, readReference, referenceBoard, referenceThumbnail, refuse,
 } from './references.js'
-import { createStudioSources } from './sources.js'
+import { AGY, CLAUDE, claudeDrawer, createStudioSources, DRAW_CHECK_PROVIDERS } from './sources.js'
+import { ACP_READERS, READ_CHECK_MS, cleanBrief, connected, createStudioReader, orderReaders } from './reader.js'
 
 const DRAFT_ID = /^d-[a-z0-9]{16}$/
 const DRAFT_AGE = 7 * 24 * 60 * 60 * 1000
-const JOB_TIMEOUT = 180_000
-const COMPOSE_TIMEOUT = 60_000
 const REF_LIMIT = 4
 const LIMIT_MESSAGE = 'This draft has reached its 64 MiB storage limit.'
 const REF_MESSAGE = 'Use a PNG reference up to 4 MiB, 2048 pixels per side and 4 megapixels.'
 const WINDOW_CHANGED = 'This draft belongs to another window.'
 const CANCELLED = 'The drawing was stopped.'
-const TIMED_OUT = 'The drawing timed out. Try again.'
 const STOPPED_JOB = 'The drawing job stopped. Start it again.'
 const ASSEMBLY_FAILED = 'The pet images could not be assembled. Try again.'
+const SOURCES_UNAVAILABLE = 'The drawing sources could not be read. Try again.'
+const CATALOG_CHECK_MS = 20_000
+const QUICK_PART_MS = 750
 const JOB_PHASES = new Set(['queued', 'drawing', 'cutting-out', 'animating', 'checking'])
 export const DRAFT_LIMITS = Object.freeze({ drafts: 5, bytes: 64 * 1024 * 1024, references: REF_LIMIT, referenceBytes: REFERENCE_BYTES })
 
@@ -41,10 +43,8 @@ function abortable(work, signal) {
   })
 }
 
-export async function composeInWorker(input, { signal, onPhase = () => {} } = {}) {
+async function imageWorker(input, { signal, onPhase = () => {} }) {
   signal?.throwIfAborted()
-  const stop = AbortSignal.timeout(COMPOSE_TIMEOUT)
-  const combined = signal ? AbortSignal.any([signal, stop]) : stop
   const worker = new Worker(new URL('./compose-worker.js', import.meta.url), {
     resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 64 },
   })
@@ -53,20 +53,29 @@ export async function composeInWorker(input, { signal, onPhase = () => {} } = {}
       worker.on('message', message => {
         if (message.phase) onPhase(message.phase)
         else if (message.error) reject(refuse(message.error))
-        else resolve({ sheet: Buffer.from(message.sheet), sleep: Buffer.from(message.sleep), report: message.report })
+        else resolve(message)
       })
       worker.once('error', reject)
       worker.once('exit', () => reject(refuse(ASSEMBLY_FAILED)))
       worker.postMessage(input)
     })
-    return await abortable(work, combined)
+    return await (signal ? abortable(work, signal) : work)
   } catch (error) {
     if (signal?.aborted) throw signal.reason
-    if (stop.aborted) throw refuse('Assembling the pet timed out. Try again.')
     throw currentError(error, ASSEMBLY_FAILED)
   } finally {
     await worker.terminate()
   }
+}
+
+export async function composeInWorker(input, options = {}) {
+  const { sheet, sleep, report } = await imageWorker(input, options)
+  return { sheet: Buffer.from(sheet), sleep: Buffer.from(sleep), report }
+}
+
+async function matteInWorker(base, baseKey, { signal, maxSide = 512, byteLimit = BOARD_BYTES } = {}) {
+  const { png } = await imageWorker({ mode: 'matte', base, baseKey, maxSide, byteLimit }, { signal })
+  return Buffer.from(png)
 }
 
 async function entries(path) {
@@ -111,6 +120,11 @@ const draftFile = dir => join(dir, 'draft.json')
 const writeDraft = (dir, draft) => writeDraftFile(dir, draftFile(dir), json(draft))
 const refFile = (dir, id) => join(dir, 'refs', id + '.png')
 const conceptFile = (dir, id) => join(dir, 'concepts', id)
+const svgFile = (dir, id) => conceptFile(dir, id) + '.svg'
+const optionalFile = path => readFile(path).catch(error => {
+  if (error.code !== 'ENOENT') throw error
+})
+const previewFile = (dir, id) => conceptFile(dir, id) + '.preview.png'
 const composeFiles = dir => ({
   atlas: join(dir, 'compose', 'spritesheet.webp'), strip: join(dir, 'compose', 'sleep.webp'),
 })
@@ -127,9 +141,14 @@ function drawingPrompt(value) {
 
 const fitPrompt = (template, text) => template(text.slice(0, PROMPT_MAX - template('').length))
 
-export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSignal = AbortSignal.timeout }) {
-  const sources = createStudioSources({ rt, platform })
+export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSignal = AbortSignal.timeout, syncWearers }) {
+  const within = (ms, work) => abortable(Promise.resolve().then(work), timeoutSignal(ms))
+  const sources = createStudioSources({ rt, platform, within })
+  const reader = createStudioReader(rt, within)
   const live = new Map()
+  const reading = new Map()
+  let disposed = false
+  let catalogWarm
   let operations = Promise.resolve()
   let queue = Promise.resolve()
 
@@ -164,6 +183,11 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   }
 
   async function forget(dir, id) {
+    const read = reading.get(id)
+    if (read?.dir === dir) {
+      read.controller.abort(new DOMException(CANCELLED, 'AbortError'))
+      reading.delete(id)
+    }
     for (const [jobId, job] of live) {
       if (job.dir !== dir || job.draftId !== id) continue
       job.controller.abort(new DOMException(CANCELLED, 'AbortError'))
@@ -185,12 +209,13 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     return drafts
   }
 
-  function start(_payload, caller) {
+  async function openStudio(caller, id) {
     const owner = ownerOf(caller)
-    return operation(async () => {
+    const opened = await operation(async () => {
       const generation = rt.teamGeneration()
       const root = rootOf()
       assertTeam(generation, root)
+      const prior = id === undefined ? undefined : await pets.studioOf(id)
       await mkdir(root, { recursive: true, mode: 0o700 })
       if (await sweep(root) >= DRAFT_LIMITS.drafts) throw refuse('The studio can keep five drafts. Discard a draft before starting another.')
       const draftId = 'd-' + randomBytes(8).toString('hex')
@@ -199,13 +224,186 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       await mkdir(dir, { mode: 0o700 })
       try {
         for (const child of ['refs', 'concepts', 'compose']) await mkdir(join(dir, child), { mode: 0o700 })
-        await writeDraft(dir, { owner, generation, created: now(), refs: [], concepts: [], jobs: [] })
+        const draft = { owner, generation, created: now(), refs: [], concepts: [], jobs: [] }
+        if (prior) {
+          const { pet, base, sheet, meta, svgSource } = prior
+          decodeDrawing(base)
+          decodeDrawing(sheet)
+          const chosen = 'c-' + randomUUID()
+          const jobId = 'job-' + randomUUID()
+          const { style, baseKey, sheetKey } = meta
+          const prompt = pet.description
+          Object.assign(draft, { replacing: { id, rev: pet.rev, name: pet.name }, style, prompt, chosen,
+            sheet: { key: sheetKey, jobId, sha256: sha256(sheet) },
+            concepts: [{ id: chosen, key: baseKey, mediaType: 'image/png', description: prompt, style }],
+            jobs: [{ id: jobId, step: 'sheet', phase: 'done', results: [] }] })
+          await writeDraftFile(dir, conceptFile(dir, chosen), base)
+          if (svgSource) await writeDraftFile(dir, svgFile(dir, chosen), svgSource)
+          await writeDraftFile(dir, join(dir, 'sheet.png'), sheet)
+        }
+        assertTeam(generation, root)
+        await writeDraft(dir, draft)
+        if (prior) {
+          return { draftId, limits: DRAFT_LIMITS, pet: prior.pet, style: draft.style, prompt: draft.prompt,
+            sheetJobId: draft.sheet.jobId, dir, chosen: draft.concepts[0] }
+        }
       } catch (error) {
         await forget(dir, draftId)
         throw error
       }
       return { draftId, limits: DRAFT_LIMITS }
     })
+    if (!opened.chosen) return opened
+    const { chosen, dir, ...view } = opened
+    try {
+      const concept = await conceptView(dir, chosen, () => cachePreview(view.draftId, caller, chosen))
+      await openDraft(view.draftId, caller)
+      return { ...view, concept }
+    } catch (error) {
+      await operation(() => forget(dir, view.draftId))
+      throw error
+    }
+  }
+
+  async function resumeDraft(caller, keep, view) {
+    const owner = ownerOf(caller)
+    const root = rootOf(), generation = rt.teamGeneration()
+    const newest = await operation(async () => {
+      assertTeam(generation, root)
+      let newest
+      for (const entry of await entries(root)) {
+        if (!entry.isDirectory() || !DRAFT_ID.test(entry.name)) continue
+        const dir = join(root, entry.name)
+        const draft = await loadJson(draftFile(dir)).catch(() => undefined)
+        if (draft?.owner !== owner || !rt.sameTeam(draft.generation) || !keep(draft, reading.get(entry.name))) continue
+        if (!newest || draft.created > newest.draft.created) newest = { dir, draft, draftId: entry.name }
+      }
+      return newest
+    })
+    const result = newest ? await view({ ...newest, caller }) : {}
+    assertTeam(generation, root)
+    return result
+  }
+
+  function jobState(record) {
+    const current = live.get(record.id)
+    const job = current ?? record
+    const phase = !current && JOB_PHASES.has(job.phase) ? 'failed' : job.phase
+    const error = !current && phase !== job.phase ? STOPPED_JOB : job.error
+    return { job, phase, error }
+  }
+
+  async function conceptView(dir, concept, derive) {
+    const { id, key, mediaType, previewError } = concept
+    if (!key) return { id, image: dataUrl(mediaType, await readFile(conceptFile(dir, id))) }
+    if (previewError) return { id, previewError }
+    const preview = await optionalFile(previewFile(dir, id))
+    if (preview) return { id, image: dataUrl('image/png', preview) }
+    return derive ? derive() : { id, previewError: BAD_BACKGROUND }
+  }
+
+  async function cachePreview(draftId, caller, { id, key }) {
+    const { dir } = await openDraft(draftId, caller)
+    let preview
+    try { preview = await matteInWorker(await readFile(conceptFile(dir, id)), key) }
+    catch (error) {
+      if (error.message === BAD_BACKGROUND) return { id, previewError: BAD_BACKGROUND }
+      throw error
+    }
+    await operation(async () => {
+      const current = await openDraft(draftId, caller)
+      if (current.dir !== dir || !current.draft.concepts.some(concept => concept.id === id)) throw refuse(WINDOW_CHANGED)
+      current.check()
+      // Older drafts may already be at quota. The transient preview is still usable.
+      await writeDraftFile(dir, previewFile(dir, id), preview).catch(error => {
+        if (error.message !== LIMIT_MESSAGE) throw error
+      })
+    })
+    return { id, image: dataUrl('image/png', preview) }
+  }
+
+  async function draftView({ dir, draft, draftId, caller }) {
+    let brief = draft.brief
+    if (brief === undefined && draft.prompt?.startsWith('{')) {
+      try { brief = cleanBrief(JSON.parse(draft.prompt)) } catch { /* Older drafts can contain an ordinary prompt. */ }
+    }
+    const concepts = await Promise.all(draft.concepts.map(concept =>
+      conceptView(dir, concept, () => cachePreview(draftId, caller, concept))))
+    const record = draft.jobs.at(-1)
+    const state = record && jobState(record)
+    const activeRead = reading.get(draftId)
+    return {
+      draftId, limits: DRAFT_LIMITS, ...await refsView(dir, draft.refs), concepts,
+      prompt: draft.prompt, style: draft.style, brief, chosen: draft.chosen, sheet: !!draft.sheet,
+      pet: draft.replacing && { id: draft.replacing.id, name: draft.replacing.name },
+      readChoice: draft.readChoice, reading: !!activeRead, readError: draft.readError,
+      job: state && {
+        jobId: record.id, step: record.step, source: record.source, model: record.model, effort: record.effort,
+        started: state.job.started, phase: state.phase, error: state.error,
+      },
+    }
+  }
+
+  function start(payload, caller) {
+    if (payload?.resume === true) {
+      return resumeDraft(caller, (draft, read) => draft.refs.length || draft.concepts.length || draft.jobs.length || read, draftView)
+    }
+    return openStudio(caller)
+  }
+
+  function edit({ id }, caller) {
+    if (typeof id !== 'string') throw refuse('Unknown pet')
+    return openStudio(caller, id)
+  }
+
+  async function read({ draftId, source, effort }, caller) {
+    const active = await operation(async () => {
+      const { dir, draft, check } = await openDraft(draftId, caller)
+      if (disposed || reading.has(draftId)) throw refuse(STOPPED_JOB)
+      const refs = await Promise.all(draft.refs.map(ref => readFile(refFile(dir, ref.id))))
+      check()
+      if (disposed) throw refuse(STOPPED_JOB)
+      const entry = { dir, refs, check, source, effort, controller: new AbortController() }
+      reading.set(draftId, entry)
+      return entry
+    })
+    const signal = active.controller.signal
+    const trace = { model: 'unknown', effort: 'default', step: 'catalog' }
+    let outcome = 'refused'
+    try {
+      const answer = await reader.read(source, effort, active.refs, active.check, signal, trace)
+      const saved = await operation(async () => {
+        const { dir, draft, check } = await openDraft(draftId, caller)
+        signal.throwIfAborted()
+        check()
+        draft.brief = answer.brief
+        draft.readChoice = { ref: source, effort }
+        delete draft.readError
+        await writeDraft(dir, draft)
+        return answer
+      })
+      outcome = 'done'
+      return saved
+    } catch (error) {
+      const failure = signal.aborted ? refuse(signal.reason.message) : error
+      await operation(async () => {
+        if (signal.aborted || reading.get(draftId) !== active) return
+        const { dir, draft, check } = await openDraft(draftId, caller)
+        check()
+        draft.readError = failure.message
+        await writeDraft(dir, draft)
+      }).catch(() => {})
+      throw failure
+    } finally {
+      if (reading.get(draftId) === active) reading.delete(draftId)
+      const end = Date.now()
+      const seconds = (start, finish) => start === undefined ? 0 : Math.round((finish - start) / 1000)
+      try {
+        console.error(`Pet studio read: ${outcome}; model ${trace.model}, effort ${trace.effort}; step ${trace.step}`
+          + `; check ${seconds(trace.checkStarted, trace.answerStarted ?? end)} s`
+          + `, answer ${seconds(trace.answerStarted, trace.answerEnded ?? end)} s`)
+      } catch {}
+    }
   }
 
   async function refsView(dir, refs) {
@@ -246,8 +444,8 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     })
   }
 
-  function jobRecord({ id, step, source, phase, started, error, results }) {
-    return { id, step, source, phase, started, error, results }
+  function jobRecord({ id, step, source, model, effort, phase, started, error, results }) {
+    return { id, step, source, model, effort, phase, started, error, results }
   }
 
   function requireJob(draft, id) {
@@ -289,8 +487,9 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       const refs = await Promise.all(job.refs.map(async id => readReference(await readFile(refFile(dir, id)))))
       if (job.step !== 'concepts' && !from) throw refuse('Choose a concept first.')
       const chosen = from && decodeDrawing(await readFile(conceptFile(dir, from.id)))
+      const svgSource = from && job.source === CLAUDE && await optionalFile(svgFile(dir, from.id))
       check()
-      return { board: referenceBoard(refs), chosen, from }
+      return { board: referenceBoard(refs), chosen, from, svgSource: svgSource?.toString('utf8') }
     })
   }
 
@@ -305,9 +504,19 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   }
 
   async function saveDrawing(job, drawing, key, signal) {
+    let preview
+    let previewError
+    if (job.step !== 'sheet' && key) {
+      try { preview = await matteInWorker(drawing.data, key, { signal }) }
+      catch (error) {
+        if (error.message !== BAD_BACKGROUND) throw error
+        previewError = BAD_BACKGROUND
+      }
+    }
     await operation(async () => {
       const { dir, draft, check } = await openDraft(job.draftId, job.caller)
       signal.throwIfAborted()
+      if (live.get(job.id) !== job || dir !== job.dir) throw refuse(STOPPED_JOB)
       if (job.step === 'sheet') {
         const canonical = drawing.mediaType === 'image/png' ? drawing.data : encodePng(drawing.pixels)
         if (canonical.length > DRAWING_BYTES) throw refuse(DRAWING_UNAVAILABLE)
@@ -323,14 +532,19 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         const id = 'c-' + randomUUID()
         const path = conceptFile(dir, id)
         check()
-        await writeDraftFile(dir, path, drawing.data)
-        draft.concepts.push({ id, key, mediaType: drawing.mediaType, description: job.description, style: job.style })
-        draft.key = key
-        job.results.push(id)
-        requireJob(draft, job.id).results = [...job.results]
-        try { await writeDraft(dir, draft) } catch (error) {
-          job.results.pop()
-          await rm(path, { force: true })
+        try {
+          await writeDraftFile(dir, path, drawing.data)
+          if (drawing.svgSource) await writeDraftFile(dir, svgFile(dir, id), Buffer.from(drawing.svgSource))
+          if (preview) await writeDraftFile(dir, previewFile(dir, id), preview)
+          signal.throwIfAborted()
+          check()
+          draft.concepts.push({ id, key, mediaType: drawing.mediaType, description: job.description, style: job.style, previewError })
+          draft.key = key
+          requireJob(draft, job.id).results = [...job.results, id]
+          await writeDraft(dir, draft)
+          job.results.push(id)
+        } catch (error) {
+          await Promise.all([path, previewFile(dir, id), svgFile(dir, id)].map(file => rm(file, { force: true })))
           throw error
         }
         return
@@ -345,30 +559,37 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       job.check()
     }
     return sources.run(job.bound, callCheck, async () => {
-      const { board, chosen, from } = await snapshotForJob(job)
+      const { board, chosen, from, svgSource } = await snapshotForJob(job)
       callCheck()
-      const input = job.step === 'concepts' ? board : chosen
+      let input = job.step === 'concepts' ? board : chosen
+      if (chosen && from?.key && job.source === CLAUDE && !svgSource) {
+        input = decodeDrawing(await matteInWorker(chosen.data, from.key, {
+          signal, maxSide: 4096, byteLimit: REFERENCE_BYTES,
+        }))
+      }
       const key = job.bound.nativeAlpha ? undefined : chooseChroma(job.description, input?.pixels, from?.key)
+      const matteKey = key && job.source === AGY ? { ...key, borderConnected: true } : key
       const prompt = job.step === 'concepts'
-        ? fitPrompt(text => conceptPrompt(text, job.style, key, !!board), job.prompt)
+        ? fitPrompt(text => conceptPrompt(text, job.style, key, !!board, job.brief), job.prompt)
         : job.step === 'refine' ? fitPrompt(text => refinePrompt(text, job.style, key), job.prompt) : sheetPrompt(key)
       for (let i = 0; i < job.count; i++) {
         callCheck()
         const result = await sources.draw(job.bound, {
-          prompt, size: '1024x1024', input, signal, check: callCheck,
-          onPartial: base64 => acceptPartial(job, signal, base64),
+          prompt, size: '1024x1024', input, signal, check: callCheck, svgSource, step: job.step, style: job.style,
+          onPartial: job.bound.nativeAlpha ? base64 => acceptPartial(job, signal, base64) : undefined,
         })
         callCheck()
         const drawing = decodeDrawing(fromBase64(result.base64, DRAWING_BYTES, DRAWING_UNAVAILABLE))
-        await saveDrawing(job, drawing, key, signal)
+        if (result.mimeType !== undefined && result.mimeType !== drawing.mediaType) throw refuse(DRAWING_UNAVAILABLE)
+        const svg = job.source === CLAUDE ? result.svgSource : undefined
+        await saveDrawing(job, { ...drawing, svgSource: svg }, matteKey, signal)
       }
-    })
+    }, signal)
   }
 
   async function runDraw(job) {
     if (job.controller.signal.aborted) return
-    const timeout = timeoutSignal(JOB_TIMEOUT)
-    const signal = AbortSignal.any([job.controller.signal, timeout])
+    const signal = job.controller.signal
     job.started = now()
     job.phase = 'drawing'
     const work = Promise.resolve().then(() => {
@@ -381,8 +602,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       await settleJob(job, 'done')
     } catch (error) {
       const cancelled = job.controller.signal.aborted
-      const message = cancelled ? CANCELLED : timeout.aborted ? TIMED_OUT
-        : currentError(error, DRAWING_UNAVAILABLE).message
+      const message = cancelled ? CANCELLED : currentError(error, DRAWING_UNAVAILABLE).message
       await settleJob(job, cancelled ? 'cancelled' : 'failed', message)
     } finally {
       // An aborted call keeps its turn until the provider settles.
@@ -391,29 +611,33 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   }
 
   async function draw(payload, caller) {
-    const { draftId, step, source, from } = payload
+    const { draftId, step, source, model, effort, from } = payload
     if (!['concepts', 'refine', 'sheet'].includes(step)) throw refuse('Choose which part of the pet to draw.')
     const count = step === 'concepts' ? payload.count ?? 2 : 1
     if (!Number.isInteger(count) || count < 1 || count > 3) throw refuse('Choose one to three concepts.')
-    const prompt = step === 'sheet' ? undefined : drawingPrompt(payload.prompt)
+    const brief = step === 'concepts' && payload.brief !== undefined ? cleanBrief(payload.brief) : undefined
+    const prompt = step === 'sheet' ? undefined : brief ? JSON.stringify(brief) : drawingPrompt(payload.prompt)
     await operation(() => openDraft(draftId, caller))
-    const bound = await sources.bind(source).catch(error => { throw currentError(error, DRAWING_UNAVAILABLE) })
+    const bound = await sources.bind(source, { model, effort }).catch(error => { throw currentError(error, DRAWING_UNAVAILABLE) })
     return operation(async () => {
       const { dir, draft, check } = await openDraft(draftId, caller)
+      if (disposed) throw refuse(STOPPED_JOB)
       const selected = draft.concepts.find(concept => concept.id === from)
       if (step !== 'concepts' && !selected) throw refuse('Choose a concept first.')
-      const style = (payload.style ?? selected?.style ?? draft.style) === 'clay' ? 'clay' : 'freeform'
+      const style = (brief?.style ?? payload.style ?? selected?.style ?? draft.style) === 'clay' ? 'clay' : 'freeform'
       const description = step === 'concepts' ? prompt : [selected.description, prompt].filter(Boolean).join(' ')
       const id = 'job-' + randomUUID()
-      const job = { id, dir, draftId, caller, check, step, source, bound, from, style, count, prompt, description,
+      const job = { id, dir, draftId, caller, check, step, source, model, effort, bound, from, style, count, prompt, description, brief: !!brief,
         refs: step === 'concepts' ? draft.refs.map(ref => ref.id) : [],
         phase: 'queued', results: [], partials: [], partialBytes: 0, controller: new AbortController() }
       if (step === 'concepts') {
         draft.prompt = prompt
         draft.style = style
+        draft.brief = brief
       }
       draft.jobs.push(jobRecord(job))
       await writeDraft(dir, draft)
+      if (disposed) throw refuse(STOPPED_JOB)
       live.set(id, job)
       void enqueue(() => runDraw(job)).catch(() => undefined)
       return { jobId: id }
@@ -424,14 +648,11 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     return operation(async () => {
       const { dir, draft, check } = await openDraft(draftId, caller)
       const record = requireJob(draft, jobId)
-      const current = live.get(jobId)
-      const job = current ?? record
-      const phase = !current && JOB_PHASES.has(job.phase) ? 'failed' : job.phase
-      const error = !current && phase !== job.phase ? STOPPED_JOB : job.error
+      const { job, phase, error } = jobState(record)
       const offset = Number.isSafeInteger(seen) ? Math.max(0, seen) : 0
       const results = await Promise.all(job.results.map(async id => {
         const concept = draft.concepts.find(value => value.id === id)
-        return { id, image: dataUrl(concept.mediaType, await readFile(conceptFile(dir, id))) }
+        return conceptView(dir, concept)
       }))
       check()
       return { phase, started: job.started, partials: job.partials?.slice(offset) ?? [], results, ...(error ? { error } : {}) }
@@ -441,6 +662,10 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
   function cancel({ draftId, jobId }, caller) {
     return operation(async () => {
       const { dir, draft } = await openDraft(draftId, caller)
+      if (jobId === undefined) {
+        reading.get(draftId)?.controller.abort(new DOMException(CANCELLED, 'AbortError'))
+        return {}
+      }
       requireJob(draft, jobId)
       const job = live.get(jobId)
       if (job) {
@@ -461,6 +686,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         if (sha256(sheet) !== draft.sheet.sha256) throw refuse('Draw the poses before assembling the pet.')
         const job = { ...requireJob(draft, draft.sheet.jobId), dir, draftId, caller, phase: 'cutting-out',
           started: now(), controller: new AbortController() }
+        if (disposed) throw refuse(STOPPED_JOB)
         live.set(job.id, job)
         return { base, sheet, baseKey: chosen.key, sheetKey: draft.sheet.key, job, check }
       })
@@ -510,6 +736,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
 
   async function finishExport(pet, metaPath, meta, check) {
     check()
+    if (meta.replacing) await syncWearers?.(pet, check)
     if (meta.exported) return { pet, exported: meta.exported }
     const result = await exportSaved(pet, meta.exportToCodex)
     if (result.exported) {
@@ -557,8 +784,9 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       const validated = draft.composed
       if (!validated || validated.report.some(line => !line.ok)) throw refuse('Assemble and check the pet before saving it.')
       const files = composeFiles(dir)
-      const [sheet, sleep, base, poses] = await Promise.all([
+      const [sheet, sleep, base, poses, svgSource] = await Promise.all([
         readFile(files.atlas), readFile(files.strip), readFile(conceptFile(dir, draft.chosen)), readFile(join(dir, 'sheet.png')),
+        optionalFile(svgFile(dir, draft.chosen)),
       ])
       if (sha256(sheet) !== validated.sheetSha256 || sha256(sleep) !== validated.sleepSha256 || sha256(poses) !== draft.sheet?.sha256) {
         throw refuse('Assemble and check the pet before saving it.')
@@ -566,9 +794,10 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
       const baseDrawing = decodeDrawing(base)
       const basePng = baseDrawing.mediaType === 'image/png' ? base : encodePng(baseDrawing.pixels)
       check()
-      const pet = await pets.create(displayName, { description, sheet, sleep, studio: {
-        draft: draftId, base: basePng, sheet: poses, check,
-        meta: { owner: draft.owner, generation: draft.generation, style: draft.style, baseKey: draft.concepts.find(value => value.id === draft.chosen)?.key,
+      const pet = await pets.create(displayName, { description, sheet, sleep, replacing: draft.replacing, studio: {
+        draft: draftId, base: basePng, sheet: poses, svgSource, check,
+        meta: { owner: draft.owner, generation: draft.generation, style: draft.style, replacing: !!draft.replacing,
+          baseKey: draft.concepts.find(value => value.id === draft.chosen)?.key,
           sheetKey: draft.sheet.key, exportToCodex: exportToCodex === true },
       } })
       draft.savedPetId = pet.id
@@ -591,15 +820,99 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
     })
   }
 
+  function warmCatalog() {
+    if (catalogWarm === undefined) {
+      catalogWarm = Promise.resolve().then(() => rt.catalog()).finally(() => { catalogWarm = undefined })
+      catalogWarm.catch(() => {})
+    }
+    return catalogWarm
+  }
+
+  async function quickView(models, service, { fast = true } = {}) {
+    const partMs = fast ? QUICK_PART_MS : 2_000
+    const initial = sources.quick(models, service, partMs)
+    const initialRows = initial.then(view => view.sources)
+    const [rows, readers] = await Promise.all([
+      initialRows,
+      reader.list(models, initialRows, service, { quick: true, partMs, keepPending: fast }),
+    ])
+    return { initial, rows, readers }
+  }
+
+  async function sourceView(payload) {
+    const { quick, check, provider } = payload ?? {}
+    const service = rt.ctx?.get?.('acpAgents')
+    const held = rt.cachedCatalog?.() ?? []
+    if (check !== undefined || provider !== undefined) {
+      if (quick === true) throw refuse(SOURCES_UNAVAILABLE)
+      if (check === 'catalog' && provider === undefined) {
+        const models = await within(CATALOG_CHECK_MS, warmCatalog)
+        const { rows, readers } = await quickView(models, service)
+        return { sources: rows, readers }
+      }
+      const drawCheck = check === 'draw' && DRAW_CHECK_PROVIDERS.has(provider)
+      const readCheck = check === 'read' && typeof provider === 'string'
+      if (!drawCheck && !readCheck) throw refuse(SOURCES_UNAVAILABLE)
+      const models = held.length ? held : await within(CATALOG_CHECK_MS, warmCatalog)
+      if (provider === CLAUDE) {
+        const readers = await reader.list(models, [], service, { provider, timeoutMs: READ_CHECK_MS, keepPending: true })
+        return { sources: [claudeDrawer(readers, service)], readers }
+      }
+      if (drawCheck) return sources.check(provider, models, service)
+      if (!ACP_READERS.has(provider) && !models.some(model => model.provider === provider && connected(model))) {
+        throw refuse(SOURCES_UNAVAILABLE)
+      }
+      return { readers: await reader.list(models, [], service, { provider, timeoutMs: READ_CHECK_MS, keepPending: true }) }
+    }
+    if (quick === true) {
+      void warmCatalog()
+      const { rows, readers } = await quickView(held, service)
+      return { sources: rows, readers, ...(!held.length && { listing: true }) }
+    }
+
+    const models = await rt.catalog({ fresh: true })
+    const { initial, rows, readers } = await quickView(models, service, { fast: false })
+    const providers = [...new Set(readers.filter(row => row.pending).map(row => row.provider))]
+    const [drawers, ...checks] = await Promise.allSettled([
+      sources.list(models, service, initial),
+      ...providers.map(provider => reader.list(models, rows, service, { provider, timeoutMs: READ_CHECK_MS })),
+    ])
+    const byId = new Map(readers.map(row => [row.id, row]))
+    for (const [index, result] of checks.entries()) {
+      if (result.status === 'fulfilled') {
+        for (const row of result.value) byId.set(row.id, row)
+      } else {
+        for (const { pending, ...row } of readers.filter(row => row.provider === providers[index] && row.pending)) {
+          byId.set(row.id, { ...row, state: 'Not checked here yet', retry: true })
+        }
+      }
+    }
+    const checkedReaders = orderReaders(models.map(model => byId.get(model.ref)).filter(Boolean))
+    const checkedSources = drawers.status === 'fulfilled' ? drawers.value.sources : rows
+    return {
+      sources: checkedSources.map(row => row.id === CLAUDE
+        ? claudeDrawer(checkedReaders.filter(reader => reader.provider === CLAUDE), service) : row),
+      readers: checkedReaders,
+    }
+  }
+
   return {
-    sources: async (_payload, caller) => {
+    sources: async (payload, caller) => {
       ownerOf(caller)
       const root = rootOf(), generation = rt.teamGeneration()
       assertTeam(generation, root)
-      const view = await sources.list().catch(error => { throw currentError(error, 'The drawing sources could not be read. Try again.') })
+      const view = await sourceView(payload).catch(error => { throw currentError(error, SOURCES_UNAVAILABLE) })
       assertTeam(generation, root)
       return view
     },
-    start, reference, draw, progress, cancel, compose: assemble, save, discard,
+    start, edit, read, reference, draw, progress, cancel, compose: assemble, save, discard,
+    dispose() {
+      disposed = true
+      const reason = new DOMException(STOPPED_JOB, 'AbortError')
+      for (const job of live.values()) job.controller.abort(reason)
+      for (const read of reading.values()) read.controller.abort(reason)
+      live.clear()
+      reading.clear()
+    },
   }
 }

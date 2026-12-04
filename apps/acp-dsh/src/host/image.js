@@ -52,7 +52,7 @@ import { isAuthRequired } from './names.js'
 
 // codex-acp's title for Codex's image tool (ImageGenerationReporter), of kind `other`.
 export const IMAGE_TITLE = 'Image generation'
-export const IMAGE_TIMEOUT_MS = 120_000
+export const IMAGE_START_MS = 120_000
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024
 // Codex's features the run cannot go without: each one's switch is seen to take its tools off
 // the list Codex offers (the shell tool: commands and their input; image viewing: opening a
@@ -804,17 +804,19 @@ const CHECK_TEXT = {
  *   spawn: () => { command: string, args?: string[], env?: Record<string, string> },
  *   prompt: string, size?: string, quality?: string, background?: string,
  *   input?: { data: Uint8Array, mimeType: string }, signal?: AbortSignal,
- *   timeoutMs?: number, checkTimeoutMs?: number, name?: string,
+ *   startTimeoutMs?: number, checkTimeoutMs?: number, name?: string,
+ *   model?: string, select?: (run: AgentRun, signal: AbortSignal) => Promise<unknown>,
+ *   timing?: { spawned?: number, prompted?: number, ended?: number },
  *   scratch?: () => Promise<string>, Run?: typeof AgentRun,
  *   listServers?: typeof mcpServerNames, configSources?: typeof codexConfigSources,
  *   log?: (line: string) => void
  * }} request
  */
 export async function drawImage({
-  spawn, prompt, size, quality, background, signal, timeoutMs = IMAGE_TIMEOUT_MS,
+  spawn, prompt, size, quality, background, signal, startTimeoutMs = IMAGE_START_MS,
   checkTimeoutMs = MCP_LIST_TIMEOUT_MS, name = 'Codex',
-  scratch = async () => realpath(await mkdtemp(join(tmpdir(), 'automagik-image-'))),
-  Run = ImageRun, listServers = mcpServerNames, configSources = codexConfigSources, log, input,
+  scratch = async () => realpath(await mkdtemp(join(tmpdir(), `automagik-image-${process.pid}-`))),
+  Run = ImageRun, listServers = mcpServerNames, configSources = codexConfigSources, log, input, model, select, timing,
 }) {
   if (signal?.aborted) throw imageRefusal(STOPPED, 'The image was stopped before it was started.')
   // The draw holds the event loop from start to cleanup: the run lets go of it once a turn ends,
@@ -822,8 +824,8 @@ export async function drawImage({
   const keepAlive = setInterval(() => {}, 1 << 30)
   try {
     return await draw({
-      spawn, prompt, size, quality, background, signal, timeoutMs, checkTimeoutMs,
-      name, scratch, Run, listServers, configSources, log, input,
+      spawn, prompt, size, quality, background, signal, startTimeoutMs, checkTimeoutMs,
+      name, scratch, Run, listServers, configSources, log, input, model, select, timing,
     })
   } finally {
     clearInterval(keepAlive)
@@ -831,8 +833,8 @@ export async function drawImage({
 }
 
 async function draw({
-  spawn, prompt, size, quality, background, signal, timeoutMs, checkTimeoutMs,
-  name, scratch, Run, listServers, configSources, log, input,
+  spawn, prompt, size, quality, background, signal, startTimeoutMs, checkTimeoutMs,
+  name, scratch, Run, listServers, configSources, log, input, model, select, timing,
 }) {
   let launch
   try {
@@ -962,15 +964,21 @@ async function draw({
   const onAbort = () => wake()
   try {
     signal?.addEventListener('abort', onAbort, { once: true })
-    timer = setTimeout(() => wake(), timeoutMs)
+    timer = setTimeout(() => wake(), startTimeoutMs)
     timer.unref?.()
     let isolated = false
+    if (timing) timing.spawned = Date.now()
     const started = run.start().then(async () => {
+      await select?.(run, modeSignal)
+      if (model !== undefined && model !== 'default' && run.option('model')?.currentValue !== model) {
+        throw new Error('the agent did not select the requested model')
+      }
       isolated = await imageMode(run, profile, log, modeSignal, { reason, stable, edit: input !== undefined })
     })
     started.catch(() => {})
     try {
       await Promise.race([started, settled.then(() => { throw undefined })])
+      clearTimeout(timer)
     } catch (error) {
       if (signal?.aborted) throw imageRefusal(STOPPED, 'The image was stopped before it was finished.')
       if (error === undefined) throw editFallback(imageRefusal(TIMED_OUT, 'Codex did not start in time. Try again.'), input)
@@ -988,6 +996,7 @@ async function draw({
         ? [{ type: 'image', data: Buffer.from(input.data).toString('base64'), mimeType: input.mimeType }] : []),
       { type: 'text', text: editPrompt({ prompt, size, quality, background, file }) },
     ] : [{ type: 'text', text: imagePrompt({ prompt, size, quality, background }) }]
+    if (timing) timing.prompted = Date.now()
     const prompting = run.prompt(blocks)
     // The agent's words are read only for a usage-limit notice; they are kept nowhere.
     const reading = (async () => {
@@ -1016,11 +1025,12 @@ async function draw({
     }
     if (signal?.aborted) throw imageRefusal(STOPPED, 'The image was stopped before it was finished.')
     if (foundError !== undefined) throw foundError
-    if (ended === undefined) throw imageRefusal(TIMED_OUT, `Codex did not finish the image within ${Math.round(timeoutMs / 1000)} seconds. Try again.`)
+    if (ended === undefined) throw imageRefusal(FAILED, 'Codex ended without drawing an image. Try again.')
     if (ended.type === 'error' && isAuthRequired(ended)) throw editFallback(signedOut(), input)
     if (USAGE_TEXT.test(said) || (ended.type === 'error' && USAGE_TEXT.test(String(ended.message ?? '')))) throw usageLimit()
     throw imageRefusal(FAILED, 'Codex ended without drawing an image. Try again.')
   } finally {
+    if (timing) timing.ended = Date.now()
     starting.abort()
     clearTimeout(timer)
     signal?.removeEventListener('abort', onAbort)

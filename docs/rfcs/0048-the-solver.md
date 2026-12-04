@@ -153,6 +153,10 @@ rights (native tools, a wider level, a shell) left as the person's own visible c
   21 followed by the twelve Solver characters, without a heading separating the two sets.
   The change joins the character set only. The New Solver controls stay as they are, and
   photos, pets, Omni and Genie remain closed to Solvers.
+
+**Amendment (2026-12-03).** A Solver may wear a Customized pet made in the
+studio when the host verifies the pet against its registry and saved assets.
+All other appearance rules still apply.
 - Renaming the reviewer breaks a Solver's written review instructions until the name is edited.
   The ID-based Solver role part continues to address the same reviewer after a rename.
 

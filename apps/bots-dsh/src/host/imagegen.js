@@ -48,6 +48,9 @@ export const OPENAI_IMAGES = 'https://api.openai.com/v1/images/generations'
 export const OPENAI_IMAGE_MODEL = 'gpt-image-1'
 export const OPENAI_EDITS = 'https://api.openai.com/v1/images/edits'
 export const OPENAI_EDIT_MODEL = 'gpt-image-2.5-sunburst'
+export const GEMINI_IMAGE_MODEL = 'gemini-2.5-flash-image'
+const GOOGLE_RECORD = 'llm-pi-ai/google'
+const GEMINI_IMAGES = 'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_IMAGE_MODEL + ':generateContent'
 // The sign-in's own token endpoint and client (pi-ai's openai-codex OAuth).
 const TOKEN_URL = 'https://auth.openai.com/oauth/token'
 const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
@@ -221,6 +224,55 @@ export function createImageGen({
 
   const keyFingerprint = key => createHash('sha256').update(JSON.stringify([key.from, key.layer, key.token])).digest('hex')
 
+  async function googleForStudio() {
+    const record = await credentialsOf()?.readRecord?.(GOOGLE_RECORD).catch(() => undefined)
+    if (record?.kind === 'api-key' && typeof record.key === 'string' && record.key !== '') {
+      return { from: 'record', layer: GOOGLE_RECORD, token: record.key }
+    }
+  }
+
+  async function studioGoogle() {
+    const key = await googleForStudio()
+    if (!key) return undefined
+    const binding = { from: key.from }
+    studioKeys.set(binding, keyFingerprint(key))
+    return binding
+  }
+
+  async function drawWithGoogle({ prompt, input, signal, check, binding }) {
+    const key = await googleForStudio()
+    if (!key || studioKeys.get(binding) !== keyFingerprint(key)) {
+      throw studioRefusal('The Google key changed. Start the image again.')
+    }
+    const parts = [{ text: prompt }]
+    if (input) parts.push({ inlineData: { mimeType: input.mediaType, data: input.data.toString('base64') } })
+    check?.()
+    signal?.throwIfAborted()
+    const response = await fetch(GEMINI_IMAGES, {
+      method: 'POST', signal, redirect: 'error',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key.token },
+      body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseModalities: ['IMAGE'] } }),
+    })
+    if (response.status === 401 || response.status === 403) throw studioRefusal('The Google key was refused.')
+    if (response.status === 429) throw studioRefusal('The Google key reached its usage limit. Try again later.')
+    const body = await response.json().catch(() => undefined)
+    const candidates = Array.isArray(body?.candidates) ? body.candidates : []
+    const safety = ['SAFETY', 'IMAGE_SAFETY']
+    const blocked = [...safety, 'BLOCKLIST', 'PROHIBITED_CONTENT', 'IMAGE_PROHIBITED_CONTENT']
+    const details = Array.isArray(body?.error?.details) ? body.error.details : []
+    if (candidates.some(candidate => safety.includes(candidate?.finishReason)) ||
+        (response.status === 400 && (blocked.includes(body?.promptFeedback?.blockReason) ||
+          details.some(detail => blocked.includes(detail?.reason))))) {
+      throw studioRefusal('The drawing service refused this description. Change it and try again.')
+    }
+    if (response.ok) {
+      const image = candidates.flatMap(candidate => Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [])
+        .map(part => part?.inlineData).find(part => ['image/png', 'image/jpeg'].includes(part?.mimeType) && typeof part.data === 'string')
+      if (image) return { base64: image.data, mimeType: image.mimeType, via: 'google' }
+    }
+    throw studioRefusal('The drawing service could not draw this. Try again.')
+  }
+
   async function codexForStudio() {
     const service = codexService()
     const access = await service?.imageAccess().catch(() => undefined)
@@ -360,8 +412,9 @@ export function createImageGen({
   }
 
   async function drawOn(kind, options) {
+    if (kind === 'google') return drawWithGoogle(options)
     const { prompt, size = 'auto', quality = 'auto', background = 'auto', input, signal,
-      accountGeneration, binding, onPartial, check, admitted = false } = options
+      accountGeneration, model, effort, binding, onPartial, check, admitted = false } = options
     const text = String(prompt ?? '').trim().slice(0, PROMPT_MAX)
     if (!text) throw studioRefusal('Say what to draw.')
     const fields = { text, size, quality, background, input, signal }
@@ -380,7 +433,7 @@ export function createImageGen({
         }
         check?.()
         signal?.throwIfAborted()
-        return await drawWithCodex(service, { ...fields, accountGeneration, sink: capture, studio: true })
+        return await drawWithCodex(service, { ...fields, accountGeneration, model, effort, sink: capture, studio: true })
       } finally { done?.() }
     }
     if (kind !== 'openai') throw studioRefusal('Choose a drawing source that can draw and edit.')
@@ -501,7 +554,7 @@ export function createImageGen({
   // Codex draws in one piece: the card shows its drawing frame until the image is kept, with no
   // partial images. Its refusals (signed out, usage limit, timeout) are shown as they are.
   async function drawWithCodex(service, {
-    text, size, quality, background, callId, signal, input, accountGeneration, sink = keep, studio = false,
+    text, size, quality, background, callId, signal, input, accountGeneration, model, effort, sink = keep, studio = false,
   }) {
     try {
       const late = reservation()?.held?.('acp-codex')
@@ -516,6 +569,8 @@ export function createImageGen({
         background: BACKGROUNDS.includes(background) ? background : 'auto',
         signal,
         ...(accountGeneration === undefined ? {} : { accountGeneration }),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
       }
       const made = await (input
         ? service.editImage({ ...fields, image: { base64: Buffer.from(input.data).toString('base64'), mimeType: input.mediaType } })
@@ -565,7 +620,7 @@ export function createImageGen({
     return readFile(join(dir, 'images', `${id}.png`)).catch(() => undefined)
   }
 
-  return { access, accessDetail, generate, progress: progressOf, imageFile, source, agentImages, studioSources, drawOn }
+  return { access, accessDetail, generate, progress: progressOf, imageFile, source, agentImages, studioSources, studioGoogle, drawOn }
 }
 
 // The generate_image tool, for every Bot (Genie and Omni among them), and `rt.images` for the
@@ -591,7 +646,7 @@ export function install(rt) {
   else if (ctx.get?.('acpAgents') !== undefined) attachKeeper({ acpAgents: ctx.get('acpAgents'), effect: (execute, label) => ctx.effect(execute, label) })
   rt.teamTools.push(defineTool({
     name: 'generate_image',
-    description: 'Draw a new image from a description, with the image service the user connected (Codex on their ChatGPT plan). The user watches it being drawn in the chat, and the finished image is saved in the team workspace (its path comes back). Write the prompt as a full visual brief: the subject, the composition, the style or medium, the colors and the light; put any words that must appear in the image in quotes. One image per call; it takes up to two minutes. It also edits a picture you were given in this chat (one the user attached, or one another Bot sent you): pass its name, sha256 or saved path as image and say the change in prompt; the result is a new image and the original stays as it was. Each such picture is also saved as a read-only file of yours; its path is shown beside it. Edit the user\'s pictures yourself here; do not send them to another Bot unless the user asks.',
+    description: 'Draw a new image from a description, with the image service the user connected (Codex on their ChatGPT plan). The user watches it being drawn in the chat, and the finished image is saved in the team workspace (its path comes back). Write the prompt as a full visual brief: the subject, the composition, the style or medium, the colors and the light; put any words that must appear in the image in quotes. One image per call; it can take several minutes. It also edits a picture you were given in this chat (one the user attached, or one another Bot sent you): pass its name, sha256 or saved path as image and say the change in prompt; the result is a new image and the original stays as it was. Each such picture is also saved as a read-only file of yours; its path is shown beside it. Edit the user\'s pictures yourself here; do not send them to another Bot unless the user asks.',
     parameters: {
       image: { type: 'string', description: 'To edit a picture the user attached in this chat: its name as the chat shows it, its sha256, or its saved path. Leave out to draw a new image.' },
       prompt: { type: 'string', required: true, description: 'What to draw, as a full visual brief' },
@@ -600,7 +655,6 @@ export function install(rt) {
       background: { type: 'string', enum: BACKGROUNDS, description: 'transparent for a cut-out (a logo, a sticker, an icon); auto otherwise' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
-    timeoutMs: 180_000,
     async execute(args, exec) {
       let input
       try {

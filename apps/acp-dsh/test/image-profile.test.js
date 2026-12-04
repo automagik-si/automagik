@@ -177,7 +177,7 @@ test('Stop and a start timeout during profile selection do not warn or retry rea
       if (run.trace().some(row => row.event === 'mode')) controller.abort()
     }, 10)
     try {
-      await assert.rejects(drawImage({ ...run.request, signal: controller.signal, timeoutMs: 1500 }), error => error.code === (stop ? STOPPED : TIMED_OUT))
+      await assert.rejects(drawImage({ ...run.request, signal: controller.signal, startTimeoutMs: 1500 }), error => error.code === (stop ? STOPPED : TIMED_OUT))
     } finally { clearInterval(timer) }
     const trace = run.trace()
     const modes = trace.filter(row => row.event === 'mode')

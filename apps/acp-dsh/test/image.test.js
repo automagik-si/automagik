@@ -8,9 +8,11 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { KILL_AFTER_MS } from '../src/host/acp.js'
 import { chatProfilesConfig, ensureChatProfiles } from '../src/host/codex-chat-profiles.js'
 import { apply } from '../index.js'
-import { checkFeatures, checkOffered, configArgs, drawImage, FAILED, IMAGE_CHECKS_TIMEOUT_MS, IMAGE_CONFIG, IMAGE_FEATURES_ALSO_OFF, IMAGE_FEATURES_OFF, IMAGE_NESTED_ALLOWED, IMAGE_TITLE, IMAGE_TOOLS_ALLOWED, imageConfig, imageOf, imageOverrides, IMAGE_PROFILE_GRANTS, imageProfileFor, imagePrompt, imageSetup, imageSupport, isPng, mcpServerNames, nestedTools, readFeatures, readOffered, REFUSED, SIGNED_OUT, STOPPED, TIMED_OUT, toToml, UNAVAILABLE, USAGE_LIMIT } from '../src/host/image.js'
+import { checkFeatures, checkOffered, configArgs, drawImage, FAILED, IMAGE_CHECKS_TIMEOUT_MS, IMAGE_CONFIG, IMAGE_FEATURES_ALSO_OFF, IMAGE_FEATURES_OFF, IMAGE_NESTED_ALLOWED, IMAGE_TITLE, IMAGE_TOOLS_ALLOWED, imageConfig, imageOf, imageOverrides, IMAGE_PROFILE_GRANTS, imageProfileFor, imagePrompt, imageSetup, imageSupport, isPng, mcpServerNames, nestedTools, readFeatures, readOffered, REFUSED, SIGNED_OUT, STOPPED, toToml, UNAVAILABLE, USAGE_LIMIT } from '../src/host/image.js'
 import { imageWith20261111Policy } from './support/image-policy-2026-11-11.mjs'
 
 const { drawImage: drawWith20261111Policy } = await imageWith20261111Policy()
@@ -556,7 +558,13 @@ test('an image whose turn never ends is not returned', async (t) => {
   // The fake holds the turn open after the image (hang ends only on cancel).
   const run = setup('ok', { FAKE_IMAGE_HOLD: '1' })
   t.after(run.cleanup)
-  await assert.rejects(drawImage({ spawn: run.spawn, prompt: 'a fox', scratch: run.scratch, timeoutMs: 1500 }), error => error.code === TIMED_OUT)
+  const controller = new AbortController()
+  const drawing = drawImage({ spawn: run.spawn, prompt: 'a fox', scratch: run.scratch, signal: controller.signal })
+  const stopped = assert.rejects(drawing, { code: STOPPED })
+  await waitFor(() => run.trace({ live: true }).some(entry => entry.event === 'image-held'))
+  await delay(500)
+  controller.abort()
+  await stopped
   assert.ok(run.trace().some(entry => entry.event === 'cancel'), 'the turn is cancelled')
 })
 
@@ -591,10 +599,15 @@ test('clear refusals: signed out, usage limit, a failed call, no image, a connec
   await assert.rejects(drawImage({ spawn: () => { throw new Error('its ACP adapter is still being installed') }, prompt: 'x' }), error => error.code === UNAVAILABLE && /still being installed/.test(error.message))
 })
 
-test('a run past its time is cancelled and refused; a stopped one says so', async (t) => {
+test('a stopped run is cancelled and says so', async (t) => {
   const slow = setup('hang')
   t.after(slow.cleanup)
-  await assert.rejects(drawImage({ spawn: slow.spawn, prompt: 'a fox', scratch: slow.scratch, timeoutMs: 1500 }), error => error.code === TIMED_OUT)
+  const stop = new AbortController()
+  const hanging = drawImage({ spawn: slow.spawn, prompt: 'a fox', scratch: slow.scratch, signal: stop.signal })
+  const refused = assert.rejects(hanging, { code: STOPPED })
+  await waitFor(() => slow.trace({ live: true }).some(entry => entry.event === 'prompt'))
+  stop.abort()
+  await refused
   assert.ok(slow.trace().some(entry => entry.event === 'cancel'), 'the turn is cancelled')
   assert.equal(existsSync(slow.scratches[0]), false)
 
@@ -610,6 +623,7 @@ test('a run past its time is cancelled and refused; a stopped one says so', asyn
 function service({ signedIn = true, bins = true, codex = true, imageSetup: check, launch } = {}) {
   const services = {}
   let adapter
+  const disposers = []
   const ctx = {
     logger: { warn() {}, info() {} },
     llm: { registerAdapter: (_routes, value) => { adapter = value; return Object.assign(() => {}, { replace() {} }) }, listProviders: () => [], listModels: () => [] },
@@ -617,7 +631,7 @@ function service({ signedIn = true, bins = true, codex = true, imageSetup: check
     get: () => undefined,
     provide: (name, value) => { services[name] = value },
     on() {},
-    effect() {},
+    effect(register) { disposers.push(register()) },
     emit() {},
   }
   const probes = []
@@ -633,7 +647,7 @@ function service({ signedIn = true, bins = true, codex = true, imageSetup: check
       return imageSetup(launch(), options)
     } } : {}),
   })
-  return { acp: services.acpAgents, probes }
+  return { acp: services.acpAgents, probes, dispose: () => disposers.reverse().forEach(dispose => dispose?.()) }
 }
 
 test('imageAccess: ready only for an installed, enabled, signed-in Codex; the sign-in is asked once', async () => {
@@ -837,4 +851,112 @@ test('a failed or aborted profile draw removes the scratch config', async (t) =>
     assert.equal(existsSync(join(run.scratches[0], '.codex')), false)
     assert.equal(existsSync(run.scratches[0]), false)
   }
+})
+
+
+async function waitFor(predicate, ms = 5000) {
+  const until = Date.now() + ms
+  while (!predicate()) {
+    assert.ok(Date.now() < until, 'the image agent did not reach the expected state')
+    await delay(15)
+  }
+}
+
+async function assertTreeGone(run) {
+  const trace = run.trace()
+  const pids = trace.filter(row => row.event === 'child').map(row => row.pid)
+  assert.equal(pids.length, 2)
+  pids.push(trace.find(row => row.event === 'start').pid)
+  const gone = pid => {
+    try { process.kill(pid, 0); return false } catch (error) {
+      assert.equal(error.code, 'ESRCH')
+      return true
+    }
+  }
+  await waitFor(() => pids.every(gone), KILL_AFTER_MS + 2000)
+  assert.equal(existsSync(trace.find(row => row.event === 'new-session').cwd), false)
+}
+
+const unix = { skip: !['linux', 'darwin'].includes(process.platform) }
+
+test('cancel kills the Codex run’s whole process tree and removes its scratch', unix, async t => {
+  const run = setup('hang', { FAKE_IMAGE_CHILD: '1' })
+  t.after(run.cleanup)
+  const controller = new AbortController()
+  const drawing = drawImage({ spawn: run.spawn, prompt: 'a fox', signal: controller.signal })
+  const stopped = assert.rejects(drawing, { code: STOPPED })
+  try {
+    await waitFor(() => run.trace({ live: true }).some(row => row.event === 'prompt'))
+  } finally { controller.abort() }
+  await stopped
+  await assertTreeGone(run)
+})
+
+test('an error kills the Codex run’s whole process tree', unix, async t => {
+  const run = setup('failed', { FAKE_IMAGE_CHILD: '1' })
+  t.after(run.cleanup)
+  await assert.rejects(drawImage({ spawn: run.spawn, prompt: 'a fox' }), { code: FAILED })
+  await assertTreeGone(run)
+})
+
+test('plugin dispose stops a running Codex draw and kills its tree', unix, async t => {
+  const run = setup('hang', { FAKE_IMAGE_CHILD: '1' })
+  t.after(run.cleanup)
+  const owner = service({ launch: run.spawn })
+  const controller = new AbortController()
+  const drawing = owner.acp.generateImage({ prompt: 'a fox', signal: controller.signal })
+  drawing.catch(() => {})
+  try {
+    await waitFor(() => run.trace({ live: true }).some(row => row.event === 'prompt'))
+    owner.dispose()
+    await assert.rejects(Promise.race([drawing, delay(5500)]), { code: STOPPED })
+    await assertTreeGone(run)
+  } finally { controller.abort() }
+})
+
+test('scratch carries the process id', async t => {
+  const run = setup('ok')
+  t.after(run.cleanup)
+  await drawImage({ spawn: run.spawn, prompt: 'a fox' })
+  const { cwd } = run.trace().find(row => row.event === 'new-session')
+  assert.match(cwd.split(/[\\/]/).at(-1), new RegExp(`^automagik-image-${process.pid}-`))
+})
+
+test('a Codex draw runs on the chosen model and effort before its prompt', async t => {
+  const run = setup('ok', { FAKE_IMAGE_MODELS: '1' })
+  t.after(run.cleanup)
+  const owner = service({ launch: run.spawn })
+  t.after(owner.dispose)
+  await owner.acp.generateImage({ prompt: 'a fox', model: 'gpt-test', effort: 'high' })
+  const selected = run.trace().filter(row => ['config', 'prompt'].includes(row.event))
+  assert.deepEqual(selected.map(({ event, configId, value }) => [event, configId, value]), [
+    ['config', 'model', 'gpt-test'], ['config', 'thought_level', 'high'], ['prompt', undefined, undefined],
+  ])
+  await owner.acp.generateImage({ prompt: 'a bird' })
+  assert.deepEqual(run.trace().filter(row => row.event === 'config'), selected.slice(0, 2))
+})
+
+test('a model the Codex run does not offer refuses before any prompt', async t => {
+  const run = setup('ok', { FAKE_IMAGE_MODELS: '1' })
+  t.after(run.cleanup)
+  const owner = service({ launch: run.spawn })
+  t.after(owner.dispose)
+  await assert.rejects(owner.acp.generateImage({ prompt: 'a fox', model: 'gpt-missing' }),
+    { code: UNAVAILABLE, message: /^Codex did not start:/ })
+  assert.equal(run.trace().some(row => row.event === 'prompt'), false)
+  assert.equal(existsSync(run.trace().find(row => row.event === 'new-session').cwd), false)
+})
+
+test('the Codex image line names the outcome, model and effort and no private text', async t => {
+  const run = setup('ok', { FAKE_IMAGE_MODELS: '1' })
+  t.after(run.cleanup)
+  const owner = service({ launch: run.spawn })
+  t.after(owner.dispose)
+  const stderr = t.mock.method(console, 'error', () => {})
+  const prompt = 'PRIVATE IMAGE BRIEF'
+  await owner.acp.generateImage({ prompt, model: 'gpt-test', effort: 'high' })
+  const lines = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.startsWith('Codex image draw:'))
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /^Codex image draw: done; model gpt-test, effort high; spawn→prompt [\d.]+ s, prompt→end [\d.]+ s$/)
+  for (const value of [prompt, PNG, run.home, 'input.png', 'automagik-image-']) assert.ok(!lines[0].includes(value))
 })

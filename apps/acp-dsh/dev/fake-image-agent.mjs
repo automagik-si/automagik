@@ -44,6 +44,8 @@
 // FAKE_IMAGE_HOLD=1 keeps the turn open after the image, until it is cancelled.
 // FAKE_IMAGE_TRACE names a file the agent appends what it was asked to (cli arguments, cwd,
 // servers, mode, CODEX_CONFIG, CODEX_HOME, permission answers, cancel, close) as JSON lines.
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
@@ -163,10 +165,18 @@ if (process.argv[2] === 'cli') {
   process.stdout.write(listed)
   process.exit(0)
 }
-trace({ event: 'start', codexConfig: process.env.CODEX_CONFIG ?? null, codexHome: process.env.CODEX_HOME ?? null, codexPath: process.env.CODEX_PATH ?? null })
+trace({ event: 'start', pid: process.pid, codexConfig: process.env.CODEX_CONFIG ?? null, codexHome: process.env.CODEX_HOME ?? null, codexPath: process.env.CODEX_PATH ?? null })
 
 const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
 const sessions = new Map()
+const offerModels = process.env.FAKE_IMAGE_MODELS === '1'
+const select = (id, category, currentValue, values) => ({
+  id, name: id, category, currentValue, type: 'select', options: values.map(value => ({ value, name: value })),
+})
+const configOptions = session => [
+  select('model', 'model', session.model, ['default', 'gpt-test']),
+  select('thought_level', 'thought_level', session.effort, ['low', 'high']),
+]
 let created = 0
 const MODES = { currentModeId: 'workspace-write', availableModes: [{ id: 'read-only', name: 'Read-only' }, { id: 'workspace-write', name: 'Workspace access' }, { id: 'agent-full-access', name: 'Full access' }] }
 
@@ -180,9 +190,17 @@ const implementation = {
     const profileId = json(process.env.CODEX_CONFIG, {})?.default_permissions
     const profiles = homeProfiles()
     const mode = profiles.includes(profileId) && process.env.FAKE_IMAGE_PROFILE ? { id: `permission-profile:${profileId}`, name: 'Image scratch' } : undefined
-    sessions.set(sessionId, { cancelled: false, wake: undefined, modeId: MODES.currentModeId })
+    const session = { cancelled: false, wake: undefined, modeId: MODES.currentModeId, model: 'default', effort: 'low' }
+    sessions.set(sessionId, session)
     trace({ event: 'new-session', cwd: params.cwd, servers: (params.mcpServers ?? []).length, profileId, homeProfiles: profiles, codexConfig: process.env.CODEX_CONFIG ?? null })
-    return { sessionId, modes: { ...MODES, availableModes: [...MODES.availableModes, ...(mode ? [mode] : [])] } }
+    return { sessionId, ...(offerModels ? { configOptions: configOptions(session) } : {}), modes: { ...MODES, availableModes: [...MODES.availableModes, ...(mode ? [mode] : [])] } }
+  },
+  async setSessionConfigOption({ sessionId, configId, value }) {
+    const session = sessions.get(sessionId)
+    trace({ event: 'config', configId, value })
+    if (configId === 'model') session.model = value
+    if (configId === 'thought_level') session.effort = value
+    return { configOptions: configOptions(session) }
   },
   async setSessionMode({ sessionId, modeId }) {
     trace({ event: 'mode', modeId })
@@ -210,6 +228,15 @@ const implementation = {
   async prompt({ sessionId, prompt }) {
     const session = sessions.get(sessionId)
     const text = prompt.map(block => block.text ?? '').join('')
+    if (process.env.FAKE_IMAGE_CHILD === '1') {
+      const children = [false, true].map(detached => {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached, stdio: 'ignore' })
+        trace({ event: 'child', pid: child.pid })
+        return once(child, 'exit')
+      })
+      // Keep the fake parent available to reap children killed by the host, including the detached one.
+      process.once('SIGTERM', () => { void Promise.all(children).then(() => process.exit(0)) })
+    }
     trace({ event: 'prompt', modeId: session.modeId, mentionsTool: /image generation tool/i.test(text) })
     const update = body => conn.sessionUpdate({ sessionId, update: body })
     if (MODE === 'nothing') {
@@ -270,6 +297,7 @@ const implementation = {
       rawOutput: { status: 'completed', revisedPrompt: 'a fox', result: PNG, savedPath },
     })
     if (process.env.FAKE_IMAGE_HOLD === '1') {
+      trace({ event: 'image-held' })
       // The image is out and the turn stays open until it is cancelled.
       await new Promise((resolve) => { session.wake = resolve })
       return { stopReason: 'cancelled' }

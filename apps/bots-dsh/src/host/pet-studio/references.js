@@ -101,7 +101,7 @@ function paste(source, board, side, left, top) {
   }
 }
 
-export function referenceBoard(pictures) {
+export function referenceBoard(pictures, byteLimit = BOARD_BYTES) {
   if (!pictures.length) return undefined
   const columns = pictures.length === 1 ? 1 : 2
   const longest = Math.max(...pictures.map(({ width, height }) => Math.max(width, height)))
@@ -111,7 +111,7 @@ export function referenceBoard(pictures) {
     const pixels = { width, height: width, data: Buffer.alloc(width * width * 4) }
     pictures.forEach((picture, index) => paste(picture, pixels, side, (index % columns) * side, Math.floor(index / columns) * side))
     const data = encodePng(pixels)
-    if (data.length <= BOARD_BYTES) return { data, mediaType: 'image/png', pixels }
+    if (data.length <= byteLimit) return { data, mediaType: 'image/png', pixels }
     side = Math.floor(side * 0.85)
   }
 }

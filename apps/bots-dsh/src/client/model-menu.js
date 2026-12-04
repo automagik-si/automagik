@@ -160,7 +160,7 @@ export const needsModelPick = (bot, roster) => modelOf(bot, roster) === undefine
 // answer is kept (a failed ask is not).
 const effortCache = new Map()
 const effortAsks = new Map()
-function askEfforts(ref, actions) {
+export function askEfforts(ref, actions) {
   if (effortCache.has(ref)) return Promise.resolve(effortCache.get(ref))
   if (actions?.efforts === undefined) return Promise.resolve(null)
   if (!effortAsks.has(ref)) {
@@ -173,7 +173,7 @@ function askEfforts(ref, actions) {
   return effortAsks.get(ref)
 }
 // A model's levels as known now: the catalog's, else a kept answer; undefined while unknown.
-const knownEfforts = model => model?.reasoning ?? (effortCache.has(model?.ref) ? effortCache.get(model.ref) : undefined)
+export const knownEfforts = model => model?.reasoning ?? (effortCache.has(model?.ref) ? effortCache.get(model.ref) : undefined)
 
 function useEfforts(served, ref, actions) {
   const [fetched, setFetched] = useState(undefined)
@@ -563,7 +563,7 @@ export const Caret = () => h('svg', { className: 'bt-model-caret', width: 12, he
 // drawn (no client rects), the menu keeps its last place.
 // `clamp`: the menu never runs wider than the window, less a 8px edge on each side (the
 // composer's picker, which is wider than a phone).
-export function useAnchoredMenu({ onEscape, minWidth = 240, holdOnScroll = false, clamp = false } = {}) {
+export function useAnchoredMenu({ onEscape, minWidth = 240, holdOnScroll = false, clamp = false, bounds } = {}) {
   const [anchor, setAnchor] = useState(null)
   const [place, setPlace] = useState(null)
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS)
@@ -609,12 +609,19 @@ export function useAnchoredMenu({ onEscape, minWidth = 240, holdOnScroll = false
   useLayoutEffect(() => {
     if (anchor === null || !button.current) return
     const rect = button.current.getBoundingClientRect()
-    const width = clamp ? Math.min(Math.max(minWidth, rect.width), window.innerWidth - 16) : Math.max(minWidth, rect.width)
-    const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))
-    const below = viewBottom() - rect.bottom
-    setPlace(below >= 260 || below >= rect.top
+    const edge = bounds?.()?.getBoundingClientRect()
+    const card = edge?.width > 0 && edge.bottom > edge.top ? edge : undefined
+    const leftEdge = Math.max(0, card?.left ?? 0)
+    const rightEdge = Math.min(window.innerWidth, card?.right ?? window.innerWidth)
+    const width = card ? Math.max(0, Math.min(minWidth, rightEdge - leftEdge - 16))
+      : clamp ? Math.min(Math.max(minWidth, rect.width), window.innerWidth - 16) : Math.max(minWidth, rect.width)
+    const left = Math.max(leftEdge + 8, Math.min(rect.right - width, rightEdge - width - 8))
+    const viewport = viewBottom()
+    const below = Math.min(viewport, card?.bottom ?? viewport) - rect.bottom
+    const above = rect.top - Math.max(0, card?.top ?? 0)
+    setPlace(below >= 260 || below >= above
       ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, '--bt-origin': 'top right' }
-      : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, '--bt-origin': 'bottom right' })
+      : { left, width, bottom: viewport - rect.top + 4, maxHeight: above - 16, '--bt-origin': 'bottom right' })
   }, [anchor, tick])
   return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close }
 }
@@ -751,7 +758,7 @@ export function levelRows(reasoning) {
 // search, the highlighted row and the model whose levels show (the current one).
 const DOCK_START = Object.freeze({ tab: undefined, query: '', highlight: undefined, shown: undefined })
 // T3's popup: a 44px rail, the list, and a 192px reasoning column.
-const DOCK_WIDTH = 600
+export const DOCK_WIDTH = 600
 const coarsePointer = () => { try { return globalThis.matchMedia?.('(pointer: coarse)')?.matches === true } catch { return false } }
 const nextFrame = (run) => { if (typeof globalThis.requestAnimationFrame === 'function') globalThis.requestAnimationFrame(run); else run() }
 

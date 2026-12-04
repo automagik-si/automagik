@@ -152,8 +152,9 @@ export function createReservationCheck(rt, { machine, instanceId, evidenceTimeou
     return s.pending
   }
 
-  async function settled(provider, s) {
+  async function settled(provider, s, signal) {
     for (let round = 0; round < 3 && !disposed; round++) {
+      signal?.throwIfAborted()
       if (s.pending || s.queuedRead) await (s.pending ?? s.queuedRead)
       else if (s.verdict.gen !== s.gen) await fresh(provider)
       else break
@@ -248,10 +249,12 @@ export function createReservationCheck(rt, { machine, instanceId, evidenceTimeou
     }
   }
 
-  async function imageGate(provider) {
+  async function imageGate(provider, { signal } = {}) {
+    signal?.throwIfAborted()
     const s = providers.get(provider)
     if (!s || disposed) return undefined
-    await settled(provider, s)
+    await settled(provider, s, signal)
+    signal?.throwIfAborted()
     return held(provider)
   }
 

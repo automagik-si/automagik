@@ -2,7 +2,7 @@
 import { teamToolOf } from './approvals.js'
 import { DENY_MAX, isTerminalToolName } from './tool-deny.js'
 import { FILE_TOOLS, filesDenyMirror, filesMirrorState, switchPatch, switchesOf } from '../shared/computer-settings.js'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { withGrantHold } from './grants.js'
 import { shellHoldModelOf } from '../shared/routes.js'
 import { coverLegacyOmni, hasLegacyOmniCoverage } from './positions.js'
@@ -40,7 +40,7 @@ import { peopleOf } from './people.js'
 import { claimGrant } from './approvals.js'
 import { bindTicketDesk, createTicketDesk } from './grant-ticket.js'
 import { isSolverLooks } from '../shared/solver-look-policy.js'
-import { SOLVER_WEARS } from '../shared/solver-looks.js'
+import { SOLVER_WEARS, solverDefaultShape } from '../shared/solver-looks.js'
 import { isGuardGroupRefusal, refusal } from './refusal.js'
 import { tokenProviders } from './secrets.js'
 
@@ -764,12 +764,50 @@ export function install(rt) {
   // Updates change the dsh profile, not the team, so a reading host may run them too.
   const privacy = createPrivacy()
   let pets
-  const teamPets = () => pets ??= createPets({ home: () => rt.home, codexHome: rt.codexHome, warn: (...args) => rt.warn?.(...args) })
+  const teamPets = () => pets ??= createPets({ home: () => rt.home, codexHome: rt.codexHome,
+    canRecover: () => rt.readOnly() === undefined, warn: (...args) => rt.warn?.(...args) })
+  rt.studioPetOf = (source, id) => teamPets().verifiedStudioPet(source, id)
+  let petChanges = Promise.resolve()
+  function changePet(action) {
+    const generation = rt.teamGeneration()
+    const home = rt.home
+    const check = () => {
+      if (rt.home !== home || rt.sameTeam(generation) !== true || rt.readOnly() !== undefined) {
+        throw refusal('This draft belongs to another window.')
+      }
+    }
+    const result = petChanges.then(() => {
+      check()
+      return action(check)
+    })
+    petChanges = result.catch(() => undefined)
+    return result
+  }
+  async function updatePetWearers(id, check, revised) {
+    const wearsPet = bot => bot?.avatar?.pet?.source === 'team' && bot.avatar.pet.id === id
+    for (const idOfBot of Object.keys(state.bots)) {
+      check()
+      if (!wearsPet(rt.botOf(idOfBot))) continue
+      await rt.withLookHold(idOfBot, async () => {
+        check()
+        const bot = rt.botOf(idOfBot)
+        if (!wearsPet(bot) || (revised && bot.avatar.pet.rev === revised.rev)) return
+        const patch = revised ? { avatar: { ...bot.avatar, pet: { ...bot.avatar.pet, rev: revised.rev } } }
+          : isSolverLooks(bot) ? { avatar: { shape: solverDefaultShape(bot.id) } } : { avatar: null, color: null }
+        await rt.updateBot(bot.id, patch, undefined, undefined, { admit: ({ bot: live }) => {
+          check()
+          if (!wearsPet(live)) throw refusal('The pet changed. Try again.')
+        } })
+      })
+    }
+  }
   let studio
-  const petStudio = () => studio ??= createPetStudio({ rt, pets: teamPets() })
+  const petStudio = () => studio ??= createPetStudio({ rt, pets: teamPets(),
+    syncWearers: (pet, check) => updatePetWearers(pet.id, check, pet) })
   const PET_STUDIO = new Set([
     'pet-studio-sources', 'pet-studio-start', 'pet-studio-reference', 'pet-studio-draw', 'pet-studio-progress',
     'pet-studio-cancel', 'pet-studio-compose', 'pet-studio-save', 'pet-studio-discard',
+    'pet-studio-read', 'pet-studio-edit', 'pet-rename', 'pet-delete',
   ])
   const READS = new Set(['people-seen', 'people-share', 'privacy', 'pets', 'pets-browse', 'image-access', 'image-progress', 'state', 'models', 'efforts', 'speed', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'context-status', 'usage-stats', 'memory-review-status', 'room-progress', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'diagnostics-permissions', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'agent-presets', 'avatar-library', 'model-state', 'cli-login-current', 'cli-login-status', 'cli-login-connections', 'cli-login-accounts', 'cli-login-noticed', 'group-rows', 'computer-system-status', 'computer-shot', 'browser-frame', 'secret-source-detail'])
   READS.add('role-catalog')
@@ -789,7 +827,7 @@ export function install(rt) {
   // The endpoints whose text reaches a Bot or a model: one that carries a Claude sign-in state
   // acp-dsh showed is refused before anything is queued (cli-login.js, loginTextMatches).
   const CODE_GUARDED = new Set(['send', 'side-ask', 'answer-question', 'view-reply', 'memory-ask',
-    'pet-studio-draw', 'pet-studio-reference', 'pet-studio-save'])
+    'pet-studio-draw', 'pet-studio-reference', 'pet-studio-save', 'pet-studio-read', 'pet-studio-edit', 'pet-rename', 'pet-delete'])
   // Every string of the payload, at any depth and width, its keys included (#871): the walk
   // stops at nothing, so no nesting hides a text. The payload is the parsed JSON body of one
   // buffered request, so the walk is linear in a size DSH already bounds, and has no cycle
@@ -1228,7 +1266,12 @@ export function install(rt) {
           await rt.load()
           const preparedModel = await rt.prepareCreate(options)
           await rt.bootstrap()
-          const bot = await rt.createBot(options, { preparedModel })
+          const pet = options.avatar?.pet
+          const bot = pet?.source === 'team' && pet.made === true ? await changePet(async check => {
+            const kept = await teamPets().adopt('team', pet.id)
+            check()
+            return rt.createBot({ ...options, avatar: { ...options.avatar, pet: kept } }, { preparedModel })
+          }) : await rt.createBot(options, { preparedModel })
           return okBot(bot)
         }
         case 'set-bot-auto':
@@ -1702,6 +1745,10 @@ export function install(rt) {
           return ok(await petStudio().start(body, caller))
         case 'pet-studio-reference':
           return ok(await petStudio().reference(body, caller))
+        case 'pet-studio-read':
+          return ok(await petStudio().read(body, caller))
+        case 'pet-studio-edit':
+          return ok(await petStudio().edit(body, caller))
         case 'pet-studio-draw':
           return ok(await petStudio().draw(body, caller))
         case 'pet-studio-progress':
@@ -1711,18 +1758,45 @@ export function install(rt) {
         case 'pet-studio-compose':
           return ok(await petStudio().compose(body, caller))
         case 'pet-studio-save':
-          return ok(await petStudio().save(body, caller))
+          return await changePet(async () => ok(await petStudio().save(body, caller)))
         case 'pet-studio-discard':
           return ok(await petStudio().discard(body, caller))
         case 'pets-browse':
           return ok(await teamPets().browse({ query: body.query, page: body.page, sort: body.sort }))
+        case 'pet-rename':
+          return await changePet(async check => ok(await teamPets().rename(body.id, body.name, check)))
+        case 'pet-delete': {
+          await rt.load()
+          return await changePet(async check => {
+            await teamPets().remove(body.id, { check, releaseWearers: () => updatePetWearers(body.id, check) })
+            return ok({})
+          })
+        }
         case 'pet-use': {
           await rt.load()
-          const bot = rt.botOf(body.botId)
-          if (!bot) return fail('Unknown Bot', 'bot/not-found')
-          if (isSolverLooks(bot)) throw refusal(SOLVER_WEARS)
-          const pet = await teamPets().adopt(String(body.source ?? ''), String(body.id ?? ''))
-          return okBot(await rt.updateBot(bot.id, { avatar: { ...bot.avatar, image: undefined, pet: { source: pet.source, id: pet.id, version: pet.version, ...(pet.sleep ? { sleep: true } : {}) } } }))
+          return await changePet(async check => {
+            const bot = rt.botOf(body.botId)
+            if (!bot) return fail('Unknown Bot', 'bot/not-found')
+            const source = String(body.source ?? ''), id = String(body.id ?? '')
+            if (isSolverLooks(bot) && (source !== 'team' || !await rt.studioPetOf(source, id))) {
+              throw refusal(SOLVER_WEARS)
+            }
+            const pet = await teamPets().adopt(source, id)
+            check()
+            return rt.withLookHold(bot.id, async () => {
+              const admit = ({ bot: current }) => {
+                check()
+                if (isSolverLooks(current) && (source !== 'team' || pet.made !== true)) throw refusal(SOLVER_WEARS)
+              }
+              const current = rt.botOf(bot.id)
+              if (!current) throw refusal('Unknown Bot')
+              admit({ bot: current })
+              const worn = { source: pet.source, id: pet.id, version: pet.version, ...(pet.sleep ? { sleep: true } : {}),
+                ...(pet.rev ? { rev: pet.rev } : {}) }
+              return okBot(await rt.updateBot(bot.id, { avatar: { ...current.avatar, image: undefined, pet: worn } },
+                undefined, undefined, { admit }))
+            })
+          })
         }
         case 'privacy':
           return ok(privacy.view())
@@ -1977,9 +2051,20 @@ export function install(rt) {
     fetch: async (request) => {
       const url = new URL(request.url)
       try {
-        const bytes = await teamPets().file(url.searchParams.get('source') ?? '', url.searchParams.get('id') ?? '', url.searchParams.get('part') === 'sleep' ? 'sleep' : 'sheet')
+        const source = url.searchParams.get('source') ?? ''
+        const bytes = await teamPets().file(source, url.searchParams.get('id') ?? '', url.searchParams.get('part') === 'sleep' ? 'sleep' : 'sheet')
         if (!bytes) return new Response('Not found', { status: 404 })
-        return new Response(bytes, { status: 200, headers: { 'content-type': 'image/webp', 'cache-control': 'private, max-age=3600' } })
+        const headers = { 'content-type': 'image/webp', 'cache-control': 'private, max-age=3600' }
+        if (source === 'team') {
+          headers['cache-control'] = 'private, no-cache'
+          const etag = '"' + createHash('sha256').update(bytes).digest('hex') + '"'
+          headers.etag = etag
+          if (request.headers.get('if-none-match')?.split(',').some(value => {
+            const tag = value.trim().replace(/^W\//, '')
+            return tag === '*' || tag === etag
+          })) return new Response(null, { status: 304, headers })
+        }
+        return new Response(bytes, { status: 200, headers })
       } catch (error) {
         return petFailure('pet route', error)
       }
@@ -2180,6 +2265,6 @@ export function install(rt) {
     // Registered last, so this disposer runs before the state lock is released.
     // In-flight side questions abort here; their entries stay answering for the
     // next owner.
-    return () => Promise.all([rt.btwDispose?.(), rt.sideDispose?.()])
+    return () => Promise.all([rt.btwDispose?.(), rt.sideDispose?.(), studio?.dispose()])
   }, 'omni-ui: load state')
 }

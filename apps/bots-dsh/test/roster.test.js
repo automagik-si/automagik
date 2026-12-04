@@ -2115,6 +2115,50 @@ test('pet-use refuses a Solver before any fetch, then installs the same pet for 
   assert.deepEqual(host.state().bots.m1.avatar.pet, { source: 'team', id, version: 1 })
 })
 
+test('both Solver identities may wear a complete studio pet and reset when a shared pet is deleted', async t => {
+  const { createPets } = await import('../src/host/pets.js')
+  const { solverDefaultShape } = await import('../src/shared/solver-looks.js')
+  const pin = { id: 'solver', version: '1.0.0', attachedAt: 'fixture', grants: [] }
+  const host = lookRoster(t, { ...OLD_TEAM, bots: { ...OLD_TEAM.bots,
+    w2: { ...OLD_TEAM.bots.w2, roles: [pin], avatar: { shape: 'frog' }, color: 'red' } } })
+  await rt.load()
+  await rt.save()
+  const webp = (width, height) => {
+    const bytes = Buffer.alloc(40)
+    bytes.write('RIFF', 0, 'latin1')
+    bytes.write('WEBP', 8, 'latin1')
+    bytes.write('VP8X', 12, 'latin1')
+    bytes.writeUIntLE(width - 1, 24, 3)
+    bytes.writeUIntLE(height - 1, 27, 3)
+    return bytes
+  }
+  const sheet = webp(1536, 2288), sleep = webp(1152, 208)
+  const studio = { draft: 'd-0000000000000000', base: Buffer.from('base'), sheet: Buffer.from('poses') }
+  const pets = createPets({ home: host.home, codexHome: join(host.home, 'fixture-library') })
+  const { id } = await pets.create('Fixture creature', { description: 'A round figure', sheet, sleep, studio })
+  assert.equal((await pets.adopt('team', id)).made, true)
+  for (const botId of ['w2', 'm1']) {
+    const worn = await host.call('pet-use', { botId, source: 'team', id })
+    assert.equal(worn.ok, true, worn.error?.message)
+    assert.equal(worn.value.avatar.pet.id, id)
+  }
+  const created = await host.call('create-bot', { name: 'Candidate', ...solverProfile(),
+    avatar: { pet: { source: 'team', id, version: 1 } }, color: 'blue' })
+  assert.equal(created.ok, true, created.error?.message)
+  assert.equal(created.value.avatar.pet.version, 2)
+  const updated = await host.call('update-bot', { id: created.value.id,
+    avatar: { pet: { source: 'team', id, version: 1 } } })
+  assert.equal(updated.ok, true, updated.error?.message)
+  assert.equal(updated.value.avatar.pet.sleep, true)
+  const deleted = await host.call('pet-delete', { id })
+  assert.equal(deleted.ok, true, deleted.error?.message)
+  for (const [idOfBot, color] of [['w2', 'red'], [created.value.id, 'blue']]) {
+    assert.deepEqual(host.state().bots[idOfBot].avatar, { shape: solverDefaultShape(idOfBot) })
+    assert.equal(host.state().bots[idOfBot].color, color)
+  }
+  assert.equal(host.state().bots.m1.avatar, undefined)
+})
+
 test('the host lets Bots and Solvers create and update through the shared character catalogue', async t => {
   const host = lookRoster(t)
   const shapes = Object.keys(CHARACTERS)
@@ -2132,13 +2176,13 @@ test('the host lets Bots and Solvers create and update through the shared charac
   }
 })
 
-test('the host still refuses Solver photos, pets and the Omni look', async t => {
+test('the host still refuses Solver photos, unverified pets and the reserved look', async t => {
   const host = lookRoster(t)
   const result = await host.call('create-bot', { name: 'Candidate', ...solverProfile(), avatar: { shape: 'frog' }, color: 'red' })
   assert.equal(result.ok, true, result.error?.message)
   for (const [avatar, color] of [
     [{ shape: 'frog', image: PNG_DATA_URL }, 'red'],
-    [{ shape: 'frog', pet: { source: 'team', id: 'fixture', version: 1 } }, 'red'],
+    [{ shape: 'frog', pet: { source: 'team', id: 'fixture', version: 1, made: true } }, 'red'],
     [{ shape: 'octopus' }, 'deepseek'],
   ]) {
     const before = botSnapshot(host)
@@ -3084,4 +3128,56 @@ test('duplicate numeric members require manual correction during marked chief re
   t.after(reopened.stop)
   assert.equal((await reopened.call('set-chief', { id: 'a' })).ok, true)
   assert.equal(rt.chiefOf(), 'a')
+})
+
+test('a role change while a market pet is being adopted refuses wear at commit', async t => {
+  const host = lookRoster(t)
+  await rt.load()
+  await rt.save()
+  const id = 'fixture-pet'
+  const sheet = Buffer.alloc(40)
+  sheet.write('RIFF', 0)
+  sheet.write('WEBPVP8X', 8)
+  sheet.writeUIntLE(1536 - 1, 24, 3)
+  sheet.writeUIntLE(1872 - 1, 27, 3)
+  const held = Promise.withResolvers(), proceed = Promise.withResolvers()
+  t.after(proceed.resolve)
+  t.mock.method(globalThis, 'fetch', async input => {
+    if (input === 'https://codex-pets.net/assets/fixture.webp') {
+      held.resolve()
+      await proceed.promise
+      return new Response(sheet)
+    }
+    return Response.json({ pet: { id, displayName: 'Fixture', spritesheetUrl: 'https://codex-pets.net/assets/fixture.webp' } })
+  })
+  const selecting = host.call('pet-use', { botId: 'm1', source: 'market', id })
+  await Promise.race([held.promise, selecting.then(() => assert.fail('adoption never reached its file read'))])
+  rt.botOf('m1').roles = [{ id: 'solver', version: '1.0.0', attachedAt: 'fixture', grants: [] }]
+  proceed.resolve()
+  assert.equal((await selecting).error?.message, LOOK_INVALID)
+  assert.equal(rt.botOf('m1').avatar?.pet, undefined)
+  assert.equal((await host.call('pet-use', { botId: 'm1', source: 'team', id })).error?.message, LOOK_INVALID)
+})
+
+test('a Solver refuses a local library pet before and after ordinary adoption', async t => {
+  const host = lookRoster(t, { ...OLD_TEAM, bots: { ...OLD_TEAM.bots,
+    w2: { ...OLD_TEAM.bots.w2, ...solverProfile(), avatar: { shape: 'frog' } } } })
+  rt.codexHome = join(host.home, 'fixture-library')
+  const id = 'local-fixture'
+  const location = join(rt.codexHome, 'pets', id)
+  mkdirSync(location, { recursive: true })
+  const sheet = Buffer.alloc(40)
+  sheet.write('RIFF', 0)
+  sheet.write('WEBPVP8X', 8)
+  sheet.writeUIntLE(1536 - 1, 24, 3)
+  sheet.writeUIntLE(1872 - 1, 27, 3)
+  writeFileSync(join(location, 'pet.json'), JSON.stringify({ id, displayName: 'Fixture creature' }))
+  writeFileSync(join(location, 'spritesheet.webp'), sheet)
+  const local = await host.call('pet-use', { botId: 'w2', source: 'codex', id })
+  assert.equal(local.error?.message, LOOK_INVALID)
+  const ordinary = await host.call('pet-use', { botId: 'm1', source: 'codex', id })
+  assert.equal(ordinary.ok, true, ordinary.error?.message)
+  const adopted = await host.call('pet-use', { botId: 'w2', source: 'team', id })
+  assert.equal(adopted.error?.message, LOOK_INVALID)
+  assert.deepEqual(host.state().bots.w2.avatar, { shape: 'frog' })
 })

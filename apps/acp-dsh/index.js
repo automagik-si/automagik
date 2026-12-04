@@ -16,12 +16,13 @@ import { sessionFileConfig } from './src/host/session-files.js'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { delimiter, dirname, join, posix, sep } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import z from '@deepseek-ai/schemastery'
 import { accountEvidenceOf, accountOf, accountView } from './src/host/account.js'
-import { AcpAdapter, aside, BRIDGE_PATH, POLICY_UNAVAILABLE_TEXT, SIDE_MODEL } from './src/host/adapter.js'
+import { AcpAdapter, aside, BRIDGE_PATH, choose, POLICY_UNAVAILABLE_TEXT, SIDE_MODEL } from './src/host/adapter.js'
 import { AgentRun, isUnanswered } from './src/host/acp.js'
+import { decodeImage } from './src/host/agent-image.js'
 import { AGENTS, cliIdOf, findCommand, isNative, isolatedSignInHintOf, isSignInUrl, launchOf, signedInOf, signInHintOf } from './src/host/agents.js'
 import { answerAside, asideFailure, supportsAside, supportsReview } from './src/host/aside-run.js'
 import { Backchannel } from './src/host/backchannel.js'
@@ -38,10 +39,12 @@ import { installationCliHome, installationIdentity } from './src/host/installati
 import { handshake } from './src/host/handshake.js'
 import { createIdentityReaders, IDENTITY_PROVIDERS } from './src/host/identity.js'
 import { drawImage, imageRefusal, imageSupport, MAX_IMAGE_BYTES, SIGNED_OUT, UNAVAILABLE, unsupported } from './src/host/image.js'
+import { sweepImageLeftovers } from './src/host/image-leftovers.js'
 import { CliLogins } from './src/host/login.js'
 import { CREDENTIAL_ENV, URL_ENV } from './src/host/names.js'
 import { writeOmpOverlay } from './src/host/omp-overlay.js'
 import { AGY_OFF_CHECKED, AGY_OFF_SKILLS_NAME, agyExtensions, agyExtensionRefusal, agyOffCheck, agySkillsProofReader, writeAgyOff } from './src/host/agy-off.js'
+import { AgyImageFailure, agyAccountChanged, agyImageTrace, drawAgyImage } from './src/host/agy-image.js'
 import { PermissionDiagnostics } from './src/host/permission-diagnostics.js'
 import { retiredLine } from './src/host/retired-home.js'
 import { callbackOf, checkCallback, deliverCallback } from './src/host/sign-in-callback.js'
@@ -2215,7 +2218,8 @@ export function apply(ctx, config = {}, {
           ...(support.reason === 'unsupported' ? { unsupported: true } : {}) }
       : { ready: true, signedIn, ...(homes ? { accountGeneration: version } : {}) }
   }
-  const makeImage = async ({ prompt, size, quality, background, signal, timeoutMs,
+  const asideLifetime = new AbortController()
+  const makeImage = async ({ prompt, size, quality, background, signal, model, effort,
     accountGeneration } = {}, input) => {
     const version = authVersions.get(IMAGE_AGENT) ?? 0
     if (disposed || (accountGeneration !== undefined && accountGeneration !== version)) {
@@ -2240,25 +2244,117 @@ export function apply(ctx, config = {}, {
       if (access.unsupported === true) throw editFallback(unsupported())
       throw editFallback(imageRefusal(UNAVAILABLE, 'Codex cannot draw images here yet: it is off, not installed, or its sign-in could not be checked.'))
     }
+    const timing = {}
+    const selecting = model !== undefined || effort !== undefined
+    let outcome = 'done'
     try {
       return await drawImage({ spawn: () => {
         checkAccount()
         return agents.get(IMAGE_AGENT).spawn()
-      }, prompt, size, quality, background, signal, ...(input ? { input } : {}),
-      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      }, prompt, size, quality, background, timing, ...(input ? { input } : {}),
+      ...(selecting ? { model, select: (run, signal) => choose(run, model ?? 'default', effort, undefined, { signal }) } : {}),
+      signal: signal ? AbortSignal.any([signal, asideLifetime.signal]) : asideLifetime.signal,
       name: AGENTS[IMAGE_AGENT].defaultName, log: line => imageWarn(ctx, line) })
     } catch (error) {
+      outcome = imageOutcome(error)
       // A run refused as signed out says the CLI's sign-in ended: the next check asks again.
       if (error?.code === SIGNED_OUT) { signIns.delete(IMAGE_AGENT); signInChecks.delete(IMAGE_AGENT) }
       throw error
+    } finally {
+      if (selecting || timing.prompted !== undefined) {
+        imageDrawLine(`Codex image draw: ${outcome}; ${imageDrawChoice(model, effort)}; ${imageDrawTiming(timing)}`)
+      }
     }
   }
 
   const generateImage = request => makeImage(request)
-  const asideLifetime = new AbortController()
+  const AGY_IMAGE_AGENT = 'acp-antigravity'
+  const agySpec = AGENTS[AGY_IMAGE_AGENT]
+  const agyGeneration = () => authVersions.get(AGY_IMAGE_AGENT) ?? 0
+  const agyAccountChanging = () => disposed || restarting || accountChanges.has(AGY_IMAGE_AGENT) ||
+    nativeSignIns.has(AGY_IMAGE_AGENT) || (homedNative(agySpec) && (homes.paused(agySpec.key) || homes.changing(agySpec.key)))
+  const agyConsentNeeded = () => !enabled(agySpec) || consentStates.get(AGY_IMAGE_AGENT) === 'needed'
+  const agyImageAccess = async () => {
+    const generation = agyGeneration()
+    try {
+      if (agyAccountChanging()) return { ready: false, signedIn: false }
+      reconcile({ kick: false })
+      const detail = cliDetails.get(AGY_IMAGE_AGENT)
+      if (!detail) return { ready: false }
+      // Native agents have no separate account-confirmation flow. Their opt-in is the
+      // provider's enable switch, and sign-in is proved in the Bot's own home.
+      if (agyConsentNeeded()) return { ready: false, reason: 'account' }
+      const agent = agents.get(AGY_IMAGE_AGENT)
+      if (!homedNative(agySpec) || agent?.installed?.() !== true) return { ready: false, reason: 'unsupported' }
+      const stamp = cliStamp(detail.path)
+      const changed = () => agyAccountChanging() || agyGeneration() !== generation ||
+        agents.get(AGY_IMAGE_AGENT) !== agent || cliStamp(detail.path) !== stamp
+      if (changed()) return { ready: false, signedIn: false }
+      if (signIns.get(AGY_IMAGE_AGENT) === undefined) await probe(AGY_IMAGE_AGENT).catch(() => {})
+      if (changed()) return { ready: false, signedIn: false }
+      const signedIn = signIns.get(AGY_IMAGE_AGENT)
+      if (signedIn !== true) return { ready: false, ...(signedIn === undefined ? {} : { signedIn }) }
+      if (agyConsentNeeded()) return { ready: false, signedIn, reason: 'account' }
+      return { ready: true, signedIn, accountGeneration: generation }
+    } catch {
+      return { ready: false, reason: 'unsupported' }
+    }
+  }
+
+  void Promise.resolve().then(() => {
+    const agyHomes = homedNative(agySpec) ? [homes.home(agySpec.key)] : []
+    return sweepImageLeftovers({ tmp: tmpdir(), agyHomes })
+  }).catch(() => {})
+
+  const makeAgyImage = async (kind, { prompt, size, signal, image, accountGeneration, model, effort } = {}) => {
+    const generation = agyGeneration()
+    let agent
+    const trace = agyImageTrace()
+    let outcome = 'done'
+    const check = () => {
+      if ((accountGeneration !== undefined && accountGeneration !== generation) || agyGeneration() !== generation ||
+        agyAccountChanging()) throw agyAccountChanged()
+      if (agent && (agents.get(AGY_IMAGE_AGENT) !== agent || agyConsentNeeded() || signIns.get(AGY_IMAGE_AGENT) !== true)) {
+        throw agyAccountChanged()
+      }
+    }
+    try {
+      check()
+      let input
+      if (kind === 'edit') {
+        const data = image && decodeImage(image, MAX_IMAGE_BYTES)
+        if (!data) throw new AgyImageFailure(UNAVAILABLE, 'The picture to edit is not a valid PNG, JPEG or WebP image.')
+        input = { data, mimeType: image.mimeType }
+      }
+      const access = await agyImageAccess()
+      check()
+      if (access.reason === 'account') throw new AgyImageFailure(UNAVAILABLE, 'Enable Antigravity in Settings, then try again.')
+      if (access.signedIn === false) throw new AgyImageFailure(SIGNED_OUT, 'Sign in to Antigravity in Settings, then try again.')
+      if (!access.ready) throw new AgyImageFailure(UNAVAILABLE, 'Antigravity is unavailable for drawing. Check its installation and sign-in in Settings.')
+      agent = agents.get(AGY_IMAGE_AGENT)
+      check()
+      return await drawAgyImage({
+        launch: agent.spawn(), check, prompt, size, input, model, effort, trace,
+        signal: signal ? AbortSignal.any([signal, asideLifetime.signal]) : asideLifetime.signal,
+      })
+    } catch (error) {
+      const failure = error instanceof AgyImageFailure ? error : new AgyImageFailure(UNAVAILABLE, 'Antigravity could not start drawing. Try again.')
+      if (failure.code === SIGNED_OUT && agent && agents.get(AGY_IMAGE_AGENT) === agent && agyGeneration() === generation) {
+        signIns.delete(AGY_IMAGE_AGENT)
+        signInChecks.delete(AGY_IMAGE_AGENT)
+        agent.catalog.signedOut()
+      }
+      outcome = imageOutcome(failure)
+      throw failure
+    } finally {
+      agyImageDrawLine(outcome, model, effort, trace)
+    }
+  }
+
   const asideAccountGeneration = provider => authVersions.get(provider) ?? 0
   const reviewAccounts = new WeakMap()
-  const answerVia = (purpose, supports) => request => {
+  const asideImages = new Map()
+  const answerVia = (purpose, supports, initializeOnly = false) => async request => {
     const { provider } = request
     if (!supports(provider)) {
       throw asideFailure('unavailable', `A tools-off ${purpose} session is unavailable.`)
@@ -2267,9 +2363,18 @@ export function apply(ctx, config = {}, {
     const generation = request.accountGeneration ?? asideAccountGeneration(provider)
     let agent
     let accountId
+    const cacheSlot = provider + '/' + purpose
+    let cacheKey
+    const imageKey = () => {
+      const cli = cliDetails.get(provider)
+      const bin = isNative(spec) ? undefined : store.binOf(spec.adapter, spec.bin)
+      return JSON.stringify([generation, accountId, cli?.version, cli?.path, cli && cliStamp(cli.path),
+        bin?.version, bin?.path, bin && cliStamp(bin.path)])
+    }
     const check = () => {
       if (disposed || restarting || asideAccountGeneration(provider) !== generation
         || accountChanges.has(provider) || loginLocks.has(provider)
+        || (initializeOnly && nativeSignIns.has(provider))
         || (homed(spec) && (homes.paused(spec.key) || homes.changing(spec.key)))
         || signIns.get(provider) === false || consentStates.get(provider) === 'needed'
         || (agent && (agents.get(provider) !== agent || accountsSeen.get(provider)?.id !== accountId))) {
@@ -2277,9 +2382,15 @@ export function apply(ctx, config = {}, {
       }
       request.check?.()
     }
-    return answerAside({
+    const answer = await answerAside({
       name: spec.defaultName,
       check,
+      ...(initializeOnly ? {
+        cachedImageSupport: () => {
+          const old = asideImages.get(cacheSlot)
+          return old?.key === cacheKey ? old.value : undefined
+        },
+      } : {}),
       spawn: async (context) => {
         check()
         await request.admit?.()
@@ -2313,27 +2424,29 @@ export function apply(ctx, config = {}, {
         }
         agent = selected
         check()
+        if (initializeOnly) cacheKey = imageKey()
         return selected.spawn(context)
       },
     }, { ...request, purpose, signal: request.signal
       ? AbortSignal.any([request.signal, asideLifetime.signal]) : asideLifetime.signal })
+    if (initializeOnly) {
+      check()
+      if (imageKey() !== cacheKey) return undefined
+      asideImages.set(cacheSlot, { key: cacheKey, value: answer })
+    }
+    return answer
+  }
+  const asideImageSupport = async (provider, purpose = 'memory', { timeoutMs, signal } = {}) => {
+    const supports = purpose === 'memory' ? supportsAside : purpose === 'review' ? supportsReview : undefined
+    if (!supports?.(provider)) return undefined
+    const bound = Number.isFinite(timeoutMs) ? Math.trunc(Math.max(1_000, Math.min(60_000, timeoutMs))) : 8_000
+    try { return await answerVia(purpose, supports, true)({ provider, timeoutMs: bound, signal }) } catch { return undefined }
   }
   const editImage = (request = {}) => {
     const image = request.image
     const invalid = () => imageRefusal(UNAVAILABLE, 'The picture to edit is not a valid PNG, JPEG or WebP image.')
-    if (!image || typeof image !== 'object' ||
-        !['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType) ||
-        typeof image.base64 !== 'string' || image.base64.length > 4 * Math.ceil(MAX_IMAGE_BYTES / 3)) {
-      return Promise.reject(invalid())
-    }
-    const data = Buffer.from(image.base64, 'base64')
-    const magic = image.mimeType === 'image/png'
-      ? data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
-      : image.mimeType === 'image/jpeg'
-        ? data.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))
-        : data.length >= 12 && data.subarray(0, 4).equals(Buffer.from('RIFF')) && data.subarray(8, 12).equals(Buffer.from('WEBP'))
-    if (data.length === 0 || data.length > MAX_IMAGE_BYTES ||
-        data.toString('base64') !== image.base64 || !magic) return Promise.reject(invalid())
+    const data = image && typeof image === 'object' && decodeImage(image, MAX_IMAGE_BYTES)
+    if (!data) return Promise.reject(invalid())
     return makeImage(request, { data, mimeType: image.mimeType })
   }
 
@@ -2544,12 +2657,20 @@ export function apply(ctx, config = {}, {
     imageAccess,
     /**
      * Draws one image with the Codex CLI (image.js): { prompt, size?, quality?, background?,
-     * signal?, timeoutMs? } -> { base64, mimeType }. Refusals carry an `acp/image-*` code and a
+     * signal?, model?, effort? } -> { base64, mimeType }. Refusals carry an `acp/image-*` code and a
      * message to show as it is.
      */
     generateImage,
     /** Bind a queued tools-off response to the account present before the wait. */
     asideAccountGeneration,
+    /**
+     * Initializes the tools-off memory or review agent without opening a session.
+     * Reports its image capability, or undefined when that launch is unavailable.
+     * @param {string} provider
+     * @param {'memory' | 'review'} [purpose]
+     * @returns {Promise<boolean | undefined>}
+     */
+    asideImageSupport,
     /** One tools-off ACP response beside the chat, with the prompt read after admission. */
     answerAside: answerVia('memory', supportsAside),
     supportsAside,
@@ -2561,6 +2682,24 @@ export function apply(ctx, config = {}, {
      * Refusals carry an `acp/image-*` code and a message to show as it is.
      */
     editImage,
+    /**
+     * Whether the Bot's Antigravity can draw and edit now: { ready, signedIn?, reason?,
+     * accountGeneration? }. `reason` can be `account` or `unsupported`.
+     * Never starts sign-in. Pass accountGeneration to a queued draw or edit to bind the account.
+     */
+    agyImageAccess,
+    /**
+     * Draws one PNG or JPEG with Antigravity: { prompt, size?, signal?, model?, effort?,
+     * accountGeneration? } -> { base64, mimeType }. A refusal has an `acp/image-*` code and
+     * a fixed display message.
+     */
+    agyGenerateImage: request => makeAgyImage('draw', request),
+    /**
+     * Edits one PNG, JPEG or WebP (up to 12 MiB) with Antigravity: takes agyGenerateImage's
+     * fields plus image: { base64, mimeType } and returns { base64, mimeType } with the same
+     * `acp/image-*` refusals.
+     */
+    agyEditImage: request => makeAgyImage('edit', request),
     /**
      * Claude Code's native subagents in each running agent's current prompt, as workers
      * (acp.js workersOf), by DSH Session id: { [sessionId]: [{ id, title, state: 'running' |
@@ -2895,6 +3034,39 @@ function imageWarn(ctx, line) {
 function signInNote(ctx, line) {
   warn(ctx, line)
   try { console.error(`[acp-dsh] ${line}`) } catch {}
+}
+
+function imageOutcome(error) {
+  if (error?.code === 'acp/image-stopped') return 'stopped'
+  if (error?.code === 'acp/image-failed' || error?.code === 'acp/image-timeout') return 'failed'
+  return 'refused'
+}
+
+function imageDrawChoice(model, effort) {
+  const label = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_.:-]{0,127}$/i.test(value) ? value : 'default'
+  return `model ${label(model)}, effort ${label(effort)}`
+}
+
+function imageDrawTiming({ spawned, prompted, ended }) {
+  const seconds = (start, end) => start === undefined || end === undefined ? '0.0' : (Math.max(0, end - start) / 1000).toFixed(1)
+  return `spawn→prompt ${seconds(spawned, prompted)} s, prompt→end ${seconds(prompted, ended)} s`
+}
+
+function imageDrawLine(line) {
+  try { console.error(line) } catch {}
+}
+
+function agyImageDrawLine(outcome, model, effort, trace) {
+  const kinds = [...trace.kinds].map(([kind, count]) => `${kind}×${count}`).join(' ') || 'other×0'
+  const calls = `calls: ${trace.calls} "Generating image" (completed ${trace.completed}, failed ${trace.failed}, kinds ${kinds})`
+  const content = `content: text×${trace.text} image×${trace.images}`
+  const failures = Object.entries(trace.failures).filter(([, count]) => count)
+    .map(([reason, count]) => `${reason}×${count}`).join(' ') || 'none'
+  imageDrawLine(`Antigravity image draw: ${outcome}; ${imageDrawChoice(model, effort)}; ${calls}; ${content}; ` +
+    `saved file: ${trace.saved}; rawOutput: ${trace.rawOutput}; messages: text×${trace.messages}; found: ${trace.found}; ` +
+    `files: brain ${trace.files.brain}, profile ${trace.files.profile}, cwd ${trace.files.cwd}; ` +
+    `denied: ${trace.deniedBy === 'none' ? 'no' : 'yes'}; denied by: ${trace.deniedBy}; failed: ${failures}; ` +
+    `${imageDrawTiming(trace)}; cleanup: ${trace.cleanup}`)
 }
 
 function info(ctx, message) {

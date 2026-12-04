@@ -2,6 +2,7 @@ import { call } from './api.js'
 import { t } from './i18n.js'
 
 export const petStudio = (action, payload, signal) => call('pet-studio-' + action, payload, signal)
+export const petLibrary = (action, payload) => call('pet-' + action, payload)
 
 export const REFERENCE_TYPES = 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml'
 const types = new Set(REFERENCE_TYPES.split(','))

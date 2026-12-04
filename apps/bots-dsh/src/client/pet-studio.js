@@ -2,14 +2,20 @@ import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useSt
 import { createPortal } from 'react-dom'
 import { CheckIcon, CloseIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
+import { LogoPaints } from './image-cell.js'
 import { reducedMotion, Segmented } from './motion.js'
 import { PetSprite } from './pet.js'
 import { petStudio, REFERENCE_TYPES, studioPreview, studioReference } from './pet-studio-api.js'
+import { StudioPicker, studioModels, useStudioReasoning } from './pet-studio-picker.js'
 import { STORAGE } from './storage.js'
 import { allThemes } from './themes.js'
 
-const SOURCE_KEY = 'bt-pet-studio-source'
+const MODEL_KEY = 'bt-pet-studio-model'
+const LEGACY_READER_KEY = 'bt-pet-studio-reader'
 const WINDOWS = "Codex drawing isn't available on Windows yet."
+const CHECKING = 'Checking…'
+const UNCHECKED = 'Not checked here yet'
+const DRAWING_MARK_SIZE = 48
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 const PHASES = {
   queued: 'Drawing the poses', drawing: 'Drawing the poses', 'cutting-out': 'Cutting out',
@@ -19,7 +25,7 @@ const POSES = [
   ['Idle', 'idle'], ['Waving', 'poked'], ['Jumping', 'done'], ['Failed', 'failed'],
   ['Running', 'working'], ['Sleep', 'sleeping'], ['Look', 'idle'],
 ]
-const pause = () => new Promise(resolve => setTimeout(resolve, 200))
+const pause = (ms = 200) => new Promise(resolve => setTimeout(resolve, ms))
 
 function remembered(key) {
   try { return localStorage.getItem(key) } catch { return null }
@@ -37,14 +43,197 @@ function segments(label, value, options, pick, disabled = false) {
   }, t(text))))
 }
 
-function sourceOption(row) {
-  return h('option', { key: row.id, value: row.id, disabled: !row.draws },
-    [t(row.name), ...row.tags.map(tag => t(tag))].join(' · '))
+function rememberedChoice() {
+  const stored = remembered(MODEL_KEY)
+  if (stored === null) return { ref: remembered(LEGACY_READER_KEY) }
+  try { return JSON.parse(stored) ?? {} } catch { return {} }
 }
 
-export function PetStudio({ trigger, theme, onClose, onHatch }) {
-  const [sources, setSources] = useState([])
-  const [source, setSource] = useState('')
+function rememberChoice(choice) {
+  if (!choice?.ref) return
+  try { localStorage.setItem(MODEL_KEY, JSON.stringify(choice)) } catch { /* Storage is optional. */ }
+}
+
+function defaultChoice(rows, remembered) {
+  const prior = rows.find(row => row.id === remembered.ref && (row.draws || row.drawPending))
+  if (prior) return { id: prior.id, effort: remembered.effort }
+  const available = rows.find(row => row.draws) ?? rows.find(row => row.drawPending)
+  return { id: available?.id }
+}
+
+let backgroundRun = null
+const backgroundListeners = new Set()
+function setBackgroundRun(run) {
+  backgroundRun = run
+  for (const listen of backgroundListeners) listen(!!run)
+}
+
+export function useBackgroundStudioDraw() {
+  const [drawing, setDrawing] = useState(() => !!backgroundRun)
+  useEffect(() => {
+    backgroundListeners.add(setDrawing)
+    setDrawing(!!backgroundRun)
+    return () => { backgroundListeners.delete(setDrawing) }
+  }, [])
+  return drawing
+}
+
+function watchBackground(run) {
+  if (backgroundRun === run) return
+  setBackgroundRun(run)
+  void (async () => {
+    if (run.assembly) {
+      await run.assembly
+      return
+    }
+    const jobId = run.jobId ?? (await run.accepted)?.jobId
+    while (jobId && backgroundRun === run) {
+      const view = await petStudio('progress', { draftId: run.draftId, jobId })
+      if (TERMINAL.has(view.phase)) {
+        if (view.phase === 'done') rememberChoice(run.choice)
+        return
+      }
+      await pause(1000)
+    }
+  })().catch(() => {}).finally(() => {
+    if (backgroundRun === run) setBackgroundRun(null)
+  })
+}
+
+function replaceProvider(rows, belongs, updated) {
+  const byId = new Map(updated.map(row => [row.id, row]))
+  return rows.flatMap(row => {
+    if (!belongs(row)) return [row]
+    const next = byId.get(row.id)
+    byId.delete(row.id)
+    return next ? [{ ...next, ...(row.note ? { note: row.note } : {}) }] : []
+  }).concat([...byId.values()])
+}
+
+function useStudioLists() {
+  const [lists, setLists] = useState({ sources: [], readers: [], loading: true, error: '', errorPart: 'quick' })
+  const requests = useRef(new Map())
+  const seenDrawers = useRef(new Set())
+
+  const request = async (key, payload, success, failure) => {
+    requests.current.get(key)?.abort()
+    const controller = new AbortController()
+    requests.current.set(key, controller)
+    try {
+      const reply = await petStudio('sources', payload, controller.signal)
+      if (!controller.signal.aborted) success(reply)
+    } catch (error) {
+      if (!controller.signal.aborted) failure(error)
+    } finally {
+      if (requests.current.get(key) === controller) requests.current.delete(key)
+    }
+  }
+
+  const setProvider = (list, belongs, rows) => setLists(current => ({
+    ...current, [list]: replaceProvider(current[list], belongs, rows),
+  }))
+  const setProviderState = (list, belongs, pending) => setLists(current => ({
+    ...current,
+    [list]: current[list].map(row => belongs(row) ? {
+      ...row, state: pending ? CHECKING : UNCHECKED, pending, retry: !pending,
+    } : row),
+  }))
+
+  const checkProvider = (check, provider) => {
+    if (provider === 'acp-claude') {
+      const isDrawer = row => row.id === provider
+      const isReader = row => row.provider === provider
+      setProviderState('sources', isDrawer, true)
+      setProviderState('readers', isReader, true)
+      void request('draw/' + provider, { check: 'draw', provider }, view => {
+        setProvider('sources', isDrawer, view.sources)
+        if (view.readers) setProvider('readers', isReader, view.readers)
+      }, () => {
+        setProviderState('sources', isDrawer, false)
+        setProviderState('readers', isReader, false)
+      })
+      return
+    }
+    const list = check === 'draw' ? 'sources' : 'readers'
+    const belongs = row => provider === (check === 'draw' ? row.id : row.provider)
+    setProviderState(list, belongs, true)
+    void request(check + '/' + provider, { check, provider },
+      view => setProvider(list, belongs, view[list]), () => setProviderState(list, belongs, false))
+  }
+
+  const checks = (sources, readers) => {
+    for (const row of sources) {
+      if (!seenDrawers.current.has(row.id) && row.pending) checkProvider('draw', row.id)
+      seenDrawers.current.add(row.id)
+    }
+    for (const provider of new Set(readers.filter(row => row.pending).map(row => row.provider))) {
+      if (provider === 'acp-claude' && seenDrawers.current.has(provider)) continue
+      checkProvider('read', provider)
+    }
+  }
+
+  const loadCatalog = () => {
+    setLists(current => ({ ...current, error: '', loading: true }))
+    void request('catalog', { check: 'catalog' }, ({ sources, readers }) => {
+      setLists(current => {
+        const known = new Set(current.sources.map(row => row.id))
+        return { ...current, sources: [...current.sources, ...sources.filter(row => !known.has(row.id))],
+          readers: readers.map(row => current.readers.find(old => old.id === row.id &&
+            old.provider === 'acp-claude' && !old.pending) ?? row), error: '', loading: false }
+      })
+      checks(sources, readers)
+    }, error => setLists(current => ({ ...current, loading: false, error: error.message, errorPart: 'catalog' })))
+  }
+
+  const load = () => {
+    seenDrawers.current.clear()
+    setLists(current => ({ ...current, error: '', loading: true }))
+    void request('quick', { quick: true }, ({ sources, readers, listing }) => {
+      setLists({ sources, readers, error: '', errorPart: 'quick', loading: !!listing })
+      checks(sources, readers)
+      if (listing) loadCatalog()
+    }, error => setLists(current => ({ ...current, loading: false, error: error.message, errorPart: 'quick' })))
+  }
+
+  useEffect(() => {
+    const active = requests.current
+    load()
+    return () => {
+      for (const controller of active.values()) controller.abort()
+      active.clear()
+    }
+  }, [])
+
+  const retry = (check, provider) => {
+    if (check === 'catalog') loadCatalog()
+    else if (!provider) load()
+    else if (check === 'read' || provider.startsWith('acp-')) checkProvider(check, provider)
+    else {
+      const belongs = row => row.id === provider
+      setProviderState('sources', belongs, true)
+      void request('key/' + provider, { quick: true },
+        ({ sources }) => setProvider('sources', belongs, sources.filter(belongs)),
+        () => setProviderState('sources', belongs, false))
+    }
+  }
+  return { ...lists, retry }
+}
+
+export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = false }) {
+  const { sources, readers, loading, error: listsError, errorPart, retry } = useStudioLists()
+  const [lastChoice, setLastChoice] = useState(rememberedChoice)
+  const [picked, setPicked] = useState(null)
+  const models = studioModels(sources, readers)
+  const pickedValid = models.some(row => row.id === picked?.id && (row.draws || row.drawPending))
+  const choice = pickedValid ? picked : defaultChoice(models, lastChoice)
+  useEffect(() => {
+    if (picked && !pickedValid && !loading) setPicked(null)
+  }, [picked, pickedValid, loading])
+  const selected = models.find(row => row.id === choice?.id)
+  const reasoning = useStudioReasoning(selected)
+  const effort = reasoning?.efforts?.some(level => level.id === choice?.effort) ? choice.effort : undefined
+  const value = { id: choice?.id, effort }
+  const [brief, setBrief] = useState(null)
   const [prompt, setPrompt] = useState('')
   const [style, setStyle] = useState('freeform')
   const [count, setCount] = useState(2)
@@ -52,8 +241,9 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
   const [concepts, setConcepts] = useState([])
   const [chosen, setChosen] = useState(null)
   const [change, setChange] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState(petId !== undefined)
   const [job, setJob] = useState(null)
+  const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
   const [askDiscard, setAskDiscard] = useState(false)
   const [preview, setPreview] = useState(null)
@@ -68,30 +258,33 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
   const fileInput = useRef(null)
   const conceptGrid = useRef(null)
   const draft = useRef(null)
+  const opening = useRef(null)
+  const run = useRef(null)
+  const keep = useRef(false)
   const working = useRef(false)
   const unsaved = useRef(false)
   const saved = useRef(false)
   const alive = useRef(true)
+  const savedSheetConcept = useRef(null)
+  const savedSheetJob = useRef(null)
 
   useLayoutEffect(() => {
     closeButton.current?.focus()
-    return () => { trigger?.focus() }
-  }, [trigger])
+    return () => { if (!focusHatched || !saved.current) trigger?.focus() }
+  }, [trigger, focusHatched])
   useLayoutEffect(() => { if (askDiscard) keepEditing.current?.focus() }, [askDiscard])
 
   useEffect(() => {
     alive.current = true
-    const controller = new AbortController()
-    petStudio('sources', undefined, controller.signal).then(({ sources }) => {
-      if (controller.signal.aborted) return
-      const last = remembered(SOURCE_KEY)
-      setSources(sources)
-      setSource(sources.find(row => row.draws && row.id === last)?.id ?? sources.find(row => row.draws)?.id ?? '')
-    }, error => { if (!controller.signal.aborted) setError(error.message) })
     return () => {
       alive.current = false
-      controller.abort()
-      if (!saved.current) void draft.current?.then(({ draftId }) => petStudio('discard', { draftId })).catch(() => {})
+      if (!saved.current && run.current) {
+        keep.current = true
+        if (run.current.kind === 'draw') watchBackground(run.current)
+      }
+      if (!saved.current && !keep.current) {
+        void draft.current?.then(({ draftId }) => petStudio('discard', { draftId })).catch(() => {})
+      }
     }
   }, [])
   useEffect(() => () => {
@@ -102,16 +295,18 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
   }, [preview])
 
   const activeConcept = concepts.find(concept => concept.id === chosen)
-  const drawers = sources.filter(row => row.draws)
-  const disabledSources = sources.filter(row => !row.draws)
-  const windows = drawers.length === 0 && disabledSources.some(row => row.state === WINDOWS)
+  const windows = !sources.some(row => row.draws) && sources.some(row => row.state === WINDOWS)
 
-  const draftOf = () => draft.current ??= petStudio('start').catch(error => {
-    draft.current = null
-    throw error
-  })
-  const perform = async action => {
-    if (working.current) return
+  const draftOf = async () => {
+    await opening.current
+    return draft.current ??= (petId === undefined ? petStudio('start') : petStudio('edit', { id: petId })).catch(error => {
+      draft.current = null
+      throw error
+    })
+  }
+  const perform = async (action, restoring = false) => {
+    if (!restoring) await opening.current
+    if (!alive.current || working.current) return
     working.current = true
     setBusy(true)
     setError('')
@@ -122,9 +317,49 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
       if (alive.current) setBusy(false)
     }
   }
+  useEffect(() => {
+    if (petId !== undefined) {
+      void perform(async () => {
+        const { pet, concept, prompt, style, sheetJobId } = await draftOf()
+        if (!alive.current) return
+        setConcepts([concept])
+        setChosen(concept.id)
+        savedSheetConcept.current = concept.id
+        savedSheetJob.current = sheetJobId
+        setName(pet.name)
+        setDescription(pet.description)
+        setPrompt(prompt)
+        setStyle(style ?? 'freeform')
+      })
+      return
+    }
+    const previous = backgroundRun
+    opening.current = (async () => {
+      if (previous?.accepted) await previous.accepted.catch(() => {})
+      const view = await petStudio('start', { resume: true })
+      if (!alive.current) return
+      if (backgroundRun === previous && previous) setBackgroundRun(null)
+      if (!view.draftId) return
+      draft.current = Promise.resolve(view)
+      restoreDraft(view, previous)
+      if (view.reading) void perform(() => followRead(view), true)
+      else if (view.job && !TERMINAL.has(view.job.phase)) {
+        void perform(() => followJob({ ...view.job, kind: 'draw', draftId: view.draftId, choice: jobChoice(view.job),
+          from: view.chosen, assembly: previous?.jobId === view.job.jobId ? previous.assembly : undefined }), true)
+      } else if (view.job?.phase === 'done' && view.job.step === 'sheet' && view.sheet) {
+        void perform(() => followAssembly({ ...view.job, kind: 'draw', draftId: view.draftId, choice: jobChoice(view.job),
+          assembly: previous?.jobId === view.job.jobId ? previous.assembly : undefined }), true)
+      } else if (view.job?.error) setError(hostText(view.job.error))
+    })().catch(error => { if (alive.current) setError(error.message) })
+  }, [petId])
+
   const close = () => {
     if (saved.current) return
-    if (unsaved.current) setAskDiscard(true)
+    if (run.current) {
+      keep.current = true
+      if (run.current.kind === 'draw') watchBackground(run.current)
+      onClose()
+    } else if (unsaved.current) setAskDiscard(true)
     else onClose()
   }
   const resume = () => {
@@ -180,68 +415,204 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
     if (alive.current) setRefs(reply.refs)
   })
 
-  const stop = async () => {
-    if (!job?.jobId) return
+  const useBrief = brief => {
+    setName(brief.name)
+    setDescription(brief.description)
+    setStyle(brief.style)
+    setBrief({ colors: brief.colors.join(', '), features: brief.features.join('\n') })
+  }
+
+  const jobChoice = ({ source, model, effort }) => source
+    ? { ref: model === undefined ? source : source + '/' + model, effort }
+    : undefined
+
+  const restoreDraft = (view, previous) => {
+    setRefs(view.refs)
+    setConcepts(view.concepts)
+    setChosen(view.chosen ?? view.concepts[0]?.id ?? null)
+    setStyle(view.style ?? 'freeform')
+    setPrompt(view.brief ? '' : view.prompt ?? '')
+    if (view.brief) useBrief(view.brief)
+    else if (view.pet) {
+      setName(view.pet.name)
+      setDescription(view.prompt ?? '')
+    }
+    if (view.sheet) {
+      savedSheetConcept.current = view.chosen
+      savedSheetJob.current = view.job?.jobId
+    }
+    const finished = view.job?.phase === 'done' ? jobChoice(view.job) : undefined
+    const stored = rememberedChoice()
+    const completed = previous?.draftId === view.draftId ? finished
+      : !stored.ref ? finished ?? view.readChoice : undefined
+    if (completed) rememberChoice(completed)
+    setLastChoice(completed ?? stored)
+    if (view.readError && !view.reading) setError(hostText(view.readError))
+    unsaved.current = true
+  }
+
+  const read = () => perform(async () => {
+    const { draftId } = await draftOf()
+    if (!alive.current) return
+    const selection = { ref: selected.id, effort }
+    run.current = { kind: 'read', draftId }
+    unsaved.current = true
+    setReading(true)
     try {
-      await petStudio('cancel', { draftId: job.draftId, jobId: job.jobId })
+      const { brief } = await petStudio('read', { draftId, source: selection.ref, effort })
+      rememberChoice(selection)
+      if (alive.current) { useBrief(brief); setLastChoice(selection) }
+    } finally {
+      run.current = null
+      if (alive.current) setReading(false)
+    }
+  })
+
+  const followRead = async ({ draftId }) => {
+    run.current = { kind: 'read', draftId }
+    setReading(true)
+    try {
+      while (alive.current) {
+        const view = await petStudio('start', { resume: true })
+        if (!alive.current || view.draftId !== draftId) return
+        if (!view.reading) {
+          if (view.readError) throw new Error(hostText(view.readError))
+          if (view.brief) useBrief(view.brief)
+          rememberChoice(view.readChoice)
+          if (view.readChoice) setLastChoice(view.readChoice)
+          return
+        }
+        await pause(1000)
+      }
+    } finally {
+      run.current = null
+      if (alive.current) setReading(false)
+    }
+  }
+
+  const stop = async () => {
+    const current = run.current
+    if (!current || (current.kind === 'draw' && !current.jobId)) return
+    try {
+      await petStudio('cancel', { draftId: current.draftId, ...(current.jobId ? { jobId: current.jobId } : {}) })
     } catch (error) { if (alive.current) setError(error.message) }
+  }
+
+  const showPreview = ({ preview, report }) => {
+    setPreview({ pet: studioPreview(preview), report })
+    setPose('Idle')
+    setFlash(!reducedMotion() && document.body.dataset.btMotion !== 'quiet')
+  }
+
+  const followAssembly = async pending => {
+    const { draftId, jobId } = pending
+    run.current = pending
+    setJob({ ...pending, phase: 'cutting-out', elapsed: 0 })
+    try {
+      pending.assembly ??= petStudio('compose', { draftId }).then(value => ({ value }), error => ({ error }))
+      while (alive.current) {
+        const result = await Promise.race([pending.assembly, pause().then(() => null)])
+        if (!alive.current) return
+        if (result) {
+          if (result.error) throw result.error
+          showPreview(result.value)
+          return
+        }
+        if (jobId) {
+          const view = await petStudio('progress', { draftId, jobId })
+          if (alive.current && ['cutting-out', 'animating', 'checking'].includes(view.phase)) {
+            setJob({ ...pending, phase: view.phase, elapsed: (Date.now() - (view.started ?? pending.started)) / 1000 })
+          }
+        }
+      }
+    } finally {
+      run.current = null
+      if (alive.current) setJob(null)
+    }
+  }
+
+  const useSavedPoses = () => perform(async () => {
+    const { draftId } = await draftOf()
+    if (!alive.current) return
+    unsaved.current = true
+    await followAssembly({ kind: 'draw', draftId, jobId: savedSheetJob.current, step: 'sheet', started: Date.now() })
+  })
+
+  const followJob = async pending => {
+    const { draftId, jobId, step, from } = pending
+    run.current = pending
+    setJob(pending)
+    let seen = 0, partial
+    try {
+      if (pending.assembly) {
+        await followAssembly(pending)
+        return
+      }
+      while (alive.current) {
+        const view = await petStudio('progress', { draftId, jobId, seen })
+        if (!alive.current) return
+        seen += view.partials.length
+        partial = view.partials.at(-1)?.image ?? partial
+        if (view.results.length) {
+          setConcepts(current => {
+            const results = new Set(view.results.map(concept => concept.id))
+            const previous = current.filter(concept => !results.has(concept.id))
+            const index = step === 'refine' ? previous.findIndex(concept => concept.id === from) + 1 : previous.length
+            return [...previous.slice(0, index), ...view.results, ...previous.slice(index)]
+          })
+          setChosen(current => current ?? view.results[0].id)
+        }
+        if (view.error) throw new Error(hostText(view.error))
+        if (view.phase === 'done') {
+          rememberChoice(pending.choice)
+          if (pending.choice) setLastChoice(pending.choice)
+          if (step === 'sheet') {
+            savedSheetConcept.current = from
+            savedSheetJob.current = jobId
+            await followAssembly(pending)
+          }
+          return
+        }
+        if (TERMINAL.has(view.phase)) return
+        setJob({ ...pending, phase: view.phase, partial, elapsed: (Date.now() - (view.started ?? pending.started)) / 1000 })
+        await pause()
+      }
+    } finally {
+      run.current = null
+      if (alive.current) setJob(null)
+    }
   }
 
   const draw = step => perform(async () => {
     const { draftId } = await draftOf()
     if (!alive.current) return
     unsaved.current = true
-    const fields = step === 'concepts' ? { prompt, style, count }
+    const fields = step === 'concepts' ? { prompt, style, count, ...(brief ? { brief: {
+      name, description, style, colors: brief.colors.split(/[\s,]+/).filter(Boolean),
+      features: brief.features.split('\n').map(value => value.trim()).filter(Boolean),
+    } } : {}) }
       : step === 'refine' ? { prompt: change, from: chosen } : { from: chosen }
     if (step === 'sheet') {
       setPreview(null)
       setFlash(false)
+      savedSheetConcept.current = null
+      savedSheetJob.current = null
     }
-    setJob({ draftId, step, phase: 'queued', started: Date.now() })
+    const source = selected.source
+    const model = selected.ref?.slice(source.length + 1)
+    const pending = { kind: 'draw', draftId, step, from: fields.from, started: Date.now(), phase: 'queued',
+      choice: { ref: selected.id, effort } }
+    run.current = pending
+    setJob(pending)
     try {
-      const { jobId } = await petStudio('draw', { draftId, step, source, ...fields })
-      if (!alive.current) return
-      try { localStorage.setItem(SOURCE_KEY, source) } catch { /* Storage is optional. */ }
-      const pending = { draftId, jobId, step, started: Date.now(), phase: 'queued' }
-      setJob(pending)
-      let seen = 0, partial
-      const progress = () => petStudio('progress', { draftId, jobId, seen })
-      while (alive.current) {
-        const view = await progress()
-        if (!alive.current) return
-        seen += view.partials.length
-        partial = view.partials.at(-1)?.image ?? partial
-        if (view.results.length) {
-          const index = step === 'refine' ? concepts.findIndex(concept => concept.id === chosen) + 1 : concepts.length
-          setConcepts([...concepts.slice(0, index), ...view.results, ...concepts.slice(index)])
-          setChosen(current => current ?? view.results[0].id)
-        }
-        if (view.error) throw new Error(hostText(view.error))
-        if (view.phase === 'done') break
-        if (TERMINAL.has(view.phase)) return
-        setJob({ ...pending, phase: view.phase, partial, elapsed: (Date.now() - (view.started ?? pending.started)) / 1000 })
-        await pause()
-      }
-      if (step !== 'sheet' || !alive.current) return
-      setJob({ ...pending, phase: 'cutting-out', elapsed: 0 })
-      const assembly = petStudio('compose', { draftId }).then(value => ({ value }), error => ({ error }))
-      while (alive.current) {
-        const result = await Promise.race([assembly, pause().then(() => null)])
-        if (!alive.current) return
-        if (result) {
-          if (result.error) throw result.error
-          const pet = studioPreview(result.value.preview)
-          setPreview({ pet, report: result.value.report })
-          setPose('Idle')
-          setFlash(!reducedMotion() && document.body.dataset.btMotion !== 'quiet')
-          return
-        }
-        const view = await progress()
-        if (alive.current && ['cutting-out', 'animating', 'checking'].includes(view.phase)) {
-          setJob({ ...pending, phase: view.phase, elapsed: (Date.now() - (view.started ?? pending.started)) / 1000 })
-        }
-      }
-    } finally { if (alive.current) setJob(null) }
+      pending.accepted = petStudio('draw', { draftId, step, source, model, effort, ...fields })
+      const { jobId } = await pending.accepted
+      pending.jobId = jobId
+      if (alive.current) await followJob(pending)
+    } finally {
+      run.current = null
+      if (alive.current) setJob(null)
+    }
   })
   const hatch = () => perform(async () => {
     const { draftId } = await draftOf()
@@ -251,9 +622,19 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
   })
 
   const elapsed = t('{seconds} s', { seconds: Math.max(0, Math.floor(job?.elapsed ?? 0)) })
-  const stopLink = job?.jobId ? h('button', { type: 'button', className: 'bt-cs-link', onClick: () => void stop() }, t('Stop')) : null
-  const canDraw = !!source && !busy
-  const canDescribe = !!prompt.trim() && canDraw
+  const stopLink = job?.jobId || reading ? h('button', { type: 'button', className: 'bt-cs-link', onClick: () => void stop() }, t('Cancel')) : null
+  const resolvingEffort = choice?.effort !== undefined && reasoning === undefined
+  const canRead = refs.length > 0 && selected?.draws && selected.reads && !busy && !resolvingEffort
+  const canDraw = selected?.draws && !busy && !resolvingEffort
+  const readReason = !refs.length ? t('Add a reference image before reading.')
+    : selected && !selected.reads ? t(selected.readState) : undefined
+  const drawReason = selected && !selected.draws ? t(selected.drawState) : undefined
+  const missingDescription = brief ? !name.trim() || !description.trim() : !prompt.trim()
+  const canDescribe = !missingDescription && canDraw
+  const descriptionHint = missingDescription && selected?.draws ? t('Describe your character') : undefined
+  const emptyReason = !models.length && !loading && !listsError
+    ? t(sources.find(row => /^(?:Sign in|Confirm|Update)/.test(row.state))?.state
+      ?? 'Choose a drawing source that can draw and edit.') : undefined
   const showGaze = pose === 'Idle' || pose === 'Look'
   const spriteState = POSES.find(([label]) => label === pose)[1]
   const conceptTile = concept => h('button', {
@@ -261,7 +642,9 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
     'data-focus': concept.id === chosen || undefined, 'aria-pressed': concept.id === chosen,
     onClick: () => setChosen(concept.id),
   },
-  h('span', { className: 'bt-cs-face' }, h('img', { className: 'bt-cs-poster', src: concept.image, alt: t('Concept {number}', { number: concepts.indexOf(concept) + 1 }) })),
+  h('span', { className: 'bt-cs-face' }, concept.image
+    ? h('img', { className: 'bt-cs-poster', src: concept.image, alt: t('Concept {number}', { number: concepts.indexOf(concept) + 1 }) })
+    : h('span', { className: 'bt-cs-note' }, hostText(concept.previewError))),
   concept.id === chosen ? h('span', { className: 'bt-cs-p1', 'aria-hidden': true }, 'P1') : null)
 
   const references = h('section', { className: 'bt-cs-sec' },
@@ -276,13 +659,28 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
     refs.length ? h('div', { className: 'bt-cs-grid' }, refs.map(ref => h('div', { className: 'bt-cs-tile', key: ref.id },
       h('span', { className: 'bt-cs-face' }, h('img', { className: 'bt-cs-poster', src: ref.thumb, alt: t('Reference image') })),
       h('button', { type: 'button', className: 'bt-icon-btn', disabled: busy, 'aria-label': t('Remove reference'), onClick: () => void removeRef(ref.id) }, h(CloseIcon))))) : null)
+  const briefField = (label, control, fields) => h('label', { className: 'bt-field' },
+    h('span', { className: 'bt-field-label' }, t(label)),
+    h(control, { className: 'bt-input', 'aria-label': t(label), disabled: busy, ...fields }))
+  const translatedRead = t('Read images')
+  const readLabel = translatedRead === 'Read images' ? 'Read' : translatedRead
   const describe = h('section', { className: 'bt-cs-sec' },
-    h('label', { className: 'bt-field' },
+    brief ? h(Fragment, null,
+      briefField('Name', 'input', { maxLength: 60, value: name, onChange: event => setName(event.target.value) }),
+      briefField('Description', 'textarea', { maxLength: 240, rows: 3, value: description, onChange: event => setDescription(event.target.value) }),
+      briefField('Colors', 'input', { maxLength: 72, value: brief.colors,
+        onChange: event => setBrief({ ...brief, colors: event.target.value }) }),
+      briefField('Features', 'textarea', { maxLength: 647, rows: 3, value: brief.features,
+        onChange: event => setBrief({ ...brief, features: event.target.value }) }))
+    : h('label', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Describe your character')),
       h('textarea', { className: 'bt-input', 'aria-label': t('Describe your character'), rows: 3, value: prompt,
         onChange: event => setPrompt(event.target.value) })),
     segments('Style', style, [['freeform', 'Freeform'], ['clay', 'Automagik clay']], setStyle, busy),
     references,
+    reading ? stopLink : h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
+      disabled: !canRead, title: readReason, onClick: () => void read() }, readLabel),
+    refs.length > 0 && readReason ? h('p', { className: 'bt-cs-note' }, readReason) : null,
     h('div', { className: 'bt-cs-label' }, t('Concepts')),
     segments('Concepts', count, [[1, '1'], [2, '2'], [3, '3']], setCount, busy))
 
@@ -291,7 +689,8 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
       h('h3', { className: 'bt-cs-label' }, t('Concepts')),
       h('div', { className: 'bt-cs-grid', ref: conceptGrid }, concepts.map(conceptTile),
         job && job.step !== 'sheet' ? h('div', { className: 'bt-cs-tile' },
-          job.partial ? h('img', { className: 'bt-cs-poster', src: job.partial, alt: t('Drawing in progress') }) : null,
+          job.partial ? h('img', { className: 'bt-cs-poster', src: job.partial, alt: t('Drawing in progress') })
+            : h('div', { className: 'bt-cs-drawing-art' }, h(LogoPaints, { size: DRAWING_MARK_SIZE })),
           h('span', { className: 'bt-cs-tile-name', role: 'status' }, t('Drawing…'), ' ', elapsed),
           stopLink) : null)),
     concepts.length ? h('section', { className: 'bt-cs-sec' },
@@ -299,8 +698,8 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
         h('span', { className: 'bt-field-label' }, t('Change it')),
         h('textarea', { className: 'bt-input', rows: 2, value: change, onChange: event => setChange(event.target.value) })),
       h('div', { className: 'bt-actions' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDraw || !chosen || !change.trim(), onClick: () => void draw('refine') }, t('Redraw')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDescribe, onClick: () => void draw('concepts') }, t('Draw more')))) : null)
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDraw || !chosen || !change.trim(), title: drawReason, onClick: () => void draw('refine') }, t('Redraw')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDescribe, title: drawReason, onClick: () => void draw('concepts') }, t('Draw more')))) : null)
 
   const variants = preview && themeFor(theme)
   const previewCards = preview && h(Fragment, null,
@@ -315,7 +714,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
     h('ul', { className: 'bt-cs-checks' }, preview.report.map(line =>
       h('li', { className: 'bt-note', key: line.id }, line.ok ? h(CheckIcon) : null, t(line.text)))),
     h('div', { className: 'bt-actions' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDraw, onClick: () => void draw('sheet') }, t('Redo the poses')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDraw, title: drawReason, onClick: () => void draw('sheet') }, t('Redo the poses')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => { setPreview(null); setFlash(false) } }, t('Back to concepts'))),
     h('label', { className: 'bt-field' }, h('span', { className: 'bt-field-label' }, t('Name')),
       h('input', { className: 'bt-input', 'aria-label': t('Name'), maxLength: 60, value: name, onChange: event => setName(event.target.value) })),
@@ -326,28 +725,33 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
       t("Also add to Codex's pets")))
 
   const picking = concepts.length > 0 || !!job
+  const hasSavedPoses = !!chosen && chosen === savedSheetConcept.current
   const primary = preview
     ? { label: 'Hatch', enabled: !busy && !!name.trim(), act: hatch }
     : concepts.length
-      ? { label: 'Bring it to life', enabled: canDraw && !!chosen, act: () => draw('sheet') }
+      ? { label: 'Bring it to life', enabled: !busy && (hasSavedPoses || (canDraw && !!chosen)),
+          act: hasSavedPoses ? useSavedPoses : () => draw('sheet') }
       : { label: 'Draw', enabled: canDescribe, act: () => draw('concepts') }
   return createPortal(h('div', { className: 'bt-cs-layer bt-cs-studio', ref: layer, onKeyDown },
     h('div', { className: 'bt-scrim', onMouseDown: close }),
-    h('div', { className: 'bt-cs', role: 'dialog', 'aria-modal': true, 'aria-label': t('Create a character') },
+    h('div', { className: 'bt-cs', role: 'dialog', 'aria-modal': true, 'aria-label': t('Customized') },
       h('div', { className: 'bt-cs-stage', 'data-picking': flash || undefined },
         h('div', { className: 'bt-cs-spot', 'aria-hidden': true }),
         h('div', { className: 'bt-cs-floor', 'aria-hidden': true }),
         h('div', { className: 'bt-cs-fighter' }, preview
           ? h(PetSprite, { key: flash ? 'hatch' : pose, pet: preview.pet, size: 256, state: flash ? 'done' : spriteState,
             live: true, gaze: !flash && showGaze, onOnce: flash ? () => setFlash(false) : undefined })
-          : activeConcept || job?.partial ? h('img', { src: activeConcept?.image ?? job.partial, alt: t('Character concept') }) : null),
+          : activeConcept?.image || job?.partial ? h('img', { src: activeConcept?.image ?? job.partial, alt: t('Character concept') })
+            : activeConcept?.previewError ? h('p', { className: 'bt-cs-note', role: 'status' }, hostText(activeConcept.previewError)) : null),
         h('div', { className: 'bt-cs-plate' }, name.trim() ? h('div', { className: 'bt-cs-name' }, name.trim()) : null),
         job?.step === 'sheet' ? h(Fragment, null,
           h('p', { className: 'bt-cs-note', role: 'status', 'aria-live': 'polite' }, t(PHASES[job.phase]), ' ', elapsed), stopLink) : null,
-        h('button', { type: 'button', className: 'bt-cs-go', disabled: !primary.enabled || askDiscard, onClick: () => void primary.act() }, t(primary.label))),
+        h('button', { type: 'button', className: 'bt-cs-go', disabled: !primary.enabled || askDiscard, title: primary.label === 'Draw' && descriptionHint ? descriptionHint
+          : !preview && !hasSavedPoses ? drawReason : undefined, onClick: () => void primary.act() }, t(primary.label)),
+        primary.label === 'Draw' && descriptionHint ? h('p', { className: 'bt-cs-note' }, descriptionHint) : null),
       h('div', { className: 'bt-cs-roster' },
         h('div', { className: 'bt-cs-head' },
-          h('h2', { className: 'bt-cs-title' }, t('Create a character')),
+          h('h2', { className: 'bt-cs-title' }, t('Customized')),
           h('button', { ref: closeButton, type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: close }, h(CloseIcon))),
         h('div', { className: 'bt-cs-scroll' },
           askDiscard ? h('section', { className: 'bt-cs-sec' },
@@ -356,13 +760,13 @@ export function PetStudio({ trigger, theme, onClose, onHatch }) {
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onClose }, t('Discard')),
               h('button', { ref: keepEditing, type: 'button', className: 'bt-soft bt-soft-sm', onClick: resume }, t('Keep editing')))) : null,
           error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
-          h('label', { className: 'bt-field' },
-            h('span', { className: 'bt-field-label' }, t('Draw with')),
-            h('select', { className: 'bt-input', 'aria-label': t('Draw with'), value: source,
-              onChange: event => setSource(event.target.value) },
-            !source ? h('option', { value: '', disabled: true }, '') : null,
-            drawers.map(sourceOption),
-            disabledSources.length ? h('optgroup', { label: t("Can't draw here") }, disabledSources.map(sourceOption)) : null)),
+          h(StudioPicker, {
+            rows: models, value, reasoning, loading, error: listsError, errorPart, emptyReason, layer,
+            onPick: setPicked,
+            onRetry: retry,
+          }),
+          emptyReason ? h('p', { className: 'bt-cs-note' }, emptyReason) : null,
+          drawReason && !windows ? h('p', { className: 'bt-cs-note' }, drawReason) : null,
           windows ? h('p', { className: 'bt-note' }, t(WINDOWS)) : null,
           sources.filter(row => row.note).map(row => h('p', { key: row.id, className: 'bt-note' }, t(row.note))),
           preview ? previewCards : picking ? pick : describe)))), document.body)
@@ -375,11 +779,18 @@ export const PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-fighter img{display:block;width:min(256px,100%);height:100%;object-fit:contain}
 .bt-cs-studio textarea.bt-input{height:auto;resize:vertical}
 .bt-cs-studio .bt-cs-tile .bt-cs-link{color:var(--bt-ink)}
+.bt-cs-studio .bt-cs-drawing-art{position:relative;flex:1;min-height:0;width:min(76px,100%)}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-paint{grid-template-rows:minmax(0,1fr)}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-logo{width:${DRAWING_MARK_SIZE}px;height:${DRAWING_MARK_SIZE}px}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-dab{width:8px;height:8px}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(odd){left:6%}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(even){right:6%}
 .bt-cs-proof-art{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:10px;text-align:center}
 .bt-cs-checks{display:grid;gap:4px;margin:0;padding:0;list-style:none}
 .bt-cs-checks li{display:flex;gap:6px;align-items:center}
 .bt-cs-checks svg{width:16px;height:16px;flex:none}
 .bt-cs-studio .bt-seg{flex-wrap:wrap}
+.bt-cs-studio .bt-mp-row-hint{white-space:normal;max-width:55%;text-align:right}
 body[data-bt-motion=quiet] .bt-cs-studio .bt-cs-stage[data-picking]:after{display:none}
 @media (max-width:760px){.bt-cs-studio .bt-cs{grid-template-rows:minmax(0,1fr) minmax(0,1fr)}.bt-cs-studio .bt-cs-fighter{height:auto;margin-top:0}.bt-cs-studio .bt-cs-fighter img{height:auto;max-height:256px}}
 `
