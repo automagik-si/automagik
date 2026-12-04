@@ -8,10 +8,11 @@ import { bakeBlobs, canBake } from './pet-bake.js'
 import { CloseIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { importPhotos, loadLibrary } from './avatar-library.js'
-import { bootView, checkViewer, mountedViewer, requestViewer, viewerChanged, viewerRefused, viewerResponse } from './viewer.js'
+import { checkViewer, requestViewer, viewerChanged, viewerRefused, viewerResponse } from './viewer.js'
 import { isSolverLooks, solverDefaultShape } from './solver-looks.js'
 import { PET_STUDIO_CSS, PetStudio, useBackgroundStudioDraw } from './pet-studio.js'
 import { petLibrary } from './pet-studio-api.js'
+import { canManagePets, madePets, PetLibraryForm } from './pet-library.js'
 
 // -------------------------------------------------------------------------
 // The character select: where a Bot's look is chosen, as a fighting game's select screen. The
@@ -170,7 +171,7 @@ function useMarket(actions, open) {
 
 export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const solver = isSolverLooks(bot)
-  const canManage = (mountedViewer()?.role ?? bootView()?.role ?? 'owner') === 'owner'
+  const canManage = canManagePets()
   const look = lookOf(bot)
   const stored = catalogueLookOf(bot)
   const [swatch, setSwatch] = useState(null)
@@ -195,6 +196,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   const [libraryError, setLibraryError] = useState('')
   const hatchedTile = useRef(null)
   const listVersion = useRef(0)
+  const libraryForm = useRef(0)
   // The photos imported once (the avatar library), any of which a Bot can wear.
   const [library, setLibrary] = useState([])
   const fileRef = useRef(null)
@@ -236,7 +238,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
 
   const ours = useMemo(() => automagikRoster({ unfold }), [unfold])
   const solvers = solver ? solverTiles() : []
-  const yours = yoursOf(solver ? local.filter(pet => pet.made === true && pet.source === 'team') : local)
+  const yours = yoursOf(solver ? madePets(local) : local)
   const theirs = market.market.pets.map(pet => ({ key: `market:${pet.id}`, kind: 'market', pet, name: pet.name, line: pet.by ? t('by {name}', { name: pet.by }) : 'codex-pets.net' }))
   const photo = look.image ? [{ key: 'photo', kind: 'photo', image: look.image, name: t('Photo'), line: t('Uploaded') }] : []
   const photos = library.filter(entry => entry.image !== look.image).map(entry => ({ key: `library:${entry.id}`, kind: 'library', image: entry.image, name: entry.name || t('Photo'), line: t('Your photos') }))
@@ -381,6 +383,7 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     setStudioTrigger(event.currentTarget)
   }
   const askLibrary = action => {
+    libraryForm.current++
     setLibraryChange({ action, id: item.pet.id })
     setPetName(item.pet.name)
     setLibraryError('')
@@ -390,6 +393,9 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     if (libraryBusy || !libraryChange) return
     const { action, id } = libraryChange
     const chooser = chooserSession.current
+    // A form opened while this reply is out (Escape while busy, then Rename again) is newer: the
+    // late reply still updates the list but never closes that form or writes its error.
+    const form = libraryForm.current
     setLibraryBusy(true)
     setLibraryError('')
     try {
@@ -402,9 +408,9 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
         setFocus(focus => focus === key ? null : focus)
         setChosen(chosen => chosen?.key === key ? null : chosen)
       }
-      setLibraryChange(null)
+      if (libraryForm.current === form) setLibraryChange(null)
     } catch (error) {
-      if (chooserSession.current === chooser) setLibraryError(hostText(error.message))
+      if (chooserSession.current === chooser && libraryForm.current === form) setLibraryError(hostText(error.message))
     } finally {
       if (chooserSession.current === chooser) setLibraryBusy(false)
     }
@@ -464,20 +470,10 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
           !solver && photo.length + photos.length > 0 ? section(t('Yours'), [...photo, ...photos]) : null,
           h('section', { className: 'bt-cs-sec' },
             h('h3', { className: 'bt-cs-label' }, t('Your pets')),
-            canManage && libraryChange ? h('form', { 'data-pet-library': true, onSubmit: changeLibrary },
-              libraryChange.action === 'rename' ? h('label', { className: 'bt-field' },
-                h('span', { className: 'bt-field-label' }, t('Name')),
-                h('input', { className: 'bt-input', 'aria-label': t('Name'), maxLength: 60, value: petName, autoFocus: true,
-                  onChange: event => setPetName(event.target.value) }))
-                : h('p', { className: 'bt-note' }, t('Delete this pet?')),
-              libraryError ? h('p', { className: 'bt-error', role: 'alert' }, libraryError) : null,
-              h('div', { className: 'bt-actions' },
-                h('button', { type: 'submit', className: 'bt-soft bt-soft-sm',
-                  disabled: libraryBusy || (libraryChange.action === 'rename' && !petName.trim()) },
-                t(libraryChange.action === 'rename' ? 'Save' : 'Delete')),
-                h('button', { type: 'button', className: 'bt-soft bt-soft-sm', autoFocus: libraryChange.action === 'delete',
-                  disabled: libraryBusy, onClick: () => { setLibraryChange(null); setLibraryError('') } },
-                t(libraryChange.action === 'rename' ? 'Cancel' : 'Keep')))) : null,
+            canManage && libraryChange ? h(PetLibraryForm, {
+              change: libraryChange, name: petName, setName: setPetName, busy: libraryBusy, error: libraryError,
+              onSubmit: changeLibrary, onCancel: () => { setLibraryChange(null); setLibraryError('') },
+            }) : null,
             h('div', { className: 'bt-cs-grid' }, yours.map(tile),
               canManage ? h('button', { type: 'button', className: 'bt-cs-tile bt-cs-new', 'data-studio-trigger': true,
                 'aria-label': t('Customized'), 'aria-busy': drawing || undefined, title: t(drawing ? 'Drawing…' : 'Customized'),

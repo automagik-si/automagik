@@ -122,7 +122,13 @@ export const ChatsIcon = lineIcon(['M3.5 5.5A1.5 1.5 0 0 1 5 4h7a1.5 1.5 0 0 1 1
 export const ImIcon = lineIcon(['M6.5 3.5h7A1.5 1.5 0 0 1 15 5v10a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 15V5a1.5 1.5 0 0 1 1.5-1.5z', 'M8 15.8h4', 'M8 6.5h4A1 1 0 0 1 13 7.5v2a1 1 0 0 1-1 1h-2.5L8 12v-5.5A1 1 0 0 1 8 6.5z'])
 // Stacked lines with a running start: queued messages.
 export const QueueIcon = lineIcon(['M4 6h12', 'M4 10h12', 'M4 14h8', 'M14 12.5l2 1.5-2 1.5'])
-export const SETTINGS_ICONS = { general: GearIcon, bots: PeopleIcon, groups: ChatsIcon, usage: GaugeIcon }
+// A paw print, four toes over the pad: the team's pets. A symbol, never a pet (brand rule 3).
+export const PawIcon = lineIcon([
+  'M7.6 3.5a1.2 1.6 0 1 1 0 3.2 1.2 1.6 0 0 1 0-3.2z', 'M12.4 3.5a1.2 1.6 0 1 1 0 3.2 1.2 1.6 0 0 1 0-3.2z',
+  'M4.3 7.5a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z', 'M15.7 7.5a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z',
+  'M10 9.6c-2.3 0-4.1 2.2-4.1 4.2 0 1.5 1.1 2.6 2.5 2.6.7 0 1.1-.6 1.6-.6s.9.6 1.6.6c1.4 0 2.5-1.1 2.5-2.6 0-2-1.8-4.2-4.1-4.2z',
+])
+export const SETTINGS_ICONS = { general: GearIcon, bots: PeopleIcon, pets: PawIcon, groups: ChatsIcon, usage: GaugeIcon }
 // Tasks: a checklist, for the row that lists one-off sessions.
 export function TasksIcon({ size = 20 }) {
   return h('svg', { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },

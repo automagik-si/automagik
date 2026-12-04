@@ -1,8 +1,24 @@
 import { call } from './api.js'
 import { t } from './i18n.js'
 
-export const petStudio = (action, payload, signal) => call('pet-studio-' + action, payload, signal)
-export const petLibrary = (action, payload) => call('pet-' + action, payload)
+// Settings → Pets keeps its list right: every change to the pet library made in this window (a Hatch, a
+// Rename, a Delete) tells each open page, which reads the list again.
+const libraryListeners = new Set()
+export function onPetLibraryChange(listener) {
+  libraryListeners.add(listener)
+  return () => { libraryListeners.delete(listener) }
+}
+const changed = (reply) => {
+  for (const listen of [...libraryListeners]) {
+    try { listen() } catch { /* One page never stops another page or the change itself. */ }
+  }
+  return reply
+}
+export const petStudio = (action, payload, signal) => {
+  const reply = call('pet-studio-' + action, payload, signal)
+  return action === 'save' ? reply.then(changed) : reply
+}
+export const petLibrary = (action, payload) => call('pet-' + action, payload).then(changed)
 
 export const REFERENCE_TYPES = 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml'
 const types = new Set(REFERENCE_TYPES.split(','))

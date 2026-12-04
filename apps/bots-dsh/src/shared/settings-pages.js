@@ -4,7 +4,7 @@
 // `models` is there only in a window without DSH's own settings; `hermes-remote` and the
 // pages other plugins add (`plugin:<id>`) are added by the dialog itself.
 export const SETTINGS_PAGES = [
-  ['general', 'General'], ['models', 'Models'], ['bots', 'Bots'], ['groups', 'Group chats'],
+  ['general', 'General'], ['models', 'Models'], ['bots', 'Bots'], ['pets', 'Pets'], ['groups', 'Group chats'],
   ['connectors', 'Apps'], ['capabilities', 'Capabilities'], ['browser', 'Browser'],
   ['computer', 'Computer use'], ['schedules', 'Scheduled tasks'], ['usage', 'Usage'], ['secrets', 'Secrets'],
   ['agent-access', 'Agent access'], ['privacy', 'Privacy'], ['feedback', 'Feedback'],

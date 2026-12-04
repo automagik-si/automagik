@@ -131,14 +131,15 @@ function useLook(ref, enabled) {
  * `state`. `live` animates it (a still one shows its row's first cell, as a transcript keeps
  * still); `gaze` turns it toward the pointer at rest, on a pet with look rows. `onOnce`
  * hears a row that plays once (a wave, a jump) end.
+ * `row` pins one atlas row (ROWS) whatever the state: the Pets page plays each row the pet has.
  */
-export function PetSprite({ pet, size, state = 'idle', live = false, gaze = false, onOnce }) {
+export function PetSprite({ pet, size, state = 'idle', row: pinned, live = false, gaze = false, onOnce }) {
   const ref = useRef(null)
   const asleep = state === 'sleeping' && pet.sleep !== undefined
   // A Bot that cannot run does not fidget: its mark stays on the idle frame (mark.js's
   // `not-installed`), greyscaled by the stylesheet, rather than pretending to be alive.
   const off = state === 'not-installed'
-  const row = petRowOf(state)
+  const row = pinned !== undefined && Object.hasOwn(ROWS, pinned) ? pinned : petRowOf(state)
   const [frame, setFrame] = useState(0)
   const look = useLook(ref, live && gaze && pet.version === 2)
   const resting = row === 'idle' && !asleep && !off

@@ -140,3 +140,15 @@ test('show_settings refuses the window-only Accounts page', async t => {
   assert.match(result.text, /^No Settings page named "accounts"\./)
   assert.equal(result.concluded, false)
 })
+
+test('a Bot shows the Pets page, which names no Bot or group', async (t) => {
+  const show = start(t)
+  assert.ok(isShowablePage('pets'))
+  assert.ok(SHOWABLE_PAGES.includes('pets'))
+  const shown = await show({ page: 'pets', note: 'Your pets are here' }, 'b2')
+  assert.equal(shown.text, 'Showing Settings → pets in the chat. The user changes it there; nothing has changed yet.')
+  assert.equal(shown.concluded, false)
+  assert.equal((await show({ page: 'pets', bot: 'Writer' }, 'm1')).text, 'Name a Bot only with page bots, schedules or usage.')
+  assert.equal((await show({ page: 'pets', group: 'Team' }, 'm1')).text, 'Name a group only with page groups.')
+  assert.match((await show({ page: 'everything' }, 'm1')).text, /Pick one of general, models, bots, pets, groups, /)
+})

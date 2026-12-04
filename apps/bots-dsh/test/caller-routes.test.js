@@ -283,3 +283,25 @@ test('the signed-in owner can manage Skills and members and guests get audited r
   for (const caller of ['member', 'guest']) assert.match(audit, new RegExp(`"caller":"${caller}","outcome":"refused"`))
   assert.doesNotMatch(audit, /LIBRARY-BODY|library description/)
 })
+
+test('Pets: members and guests are refused the pet library and the studio, and a Pets card never reaches them', async t => {
+  const f = fixture(t)
+  await f.start()
+  const part = await f.open()
+  assert.equal((await f.call('pets')).ok, true, 'the owner reads the library')
+  for (const principal of [member, guest]) {
+    for (const [endpoint, body] of [['pets', null], ['pet-studio-start', {}], ['pet-rename', { id: 'test-pal', name: 'X' }], ['pet-delete', { id: 'test-pal' }]]) {
+      assert.equal((await read(f, principal, endpoint, body)).error?.reason, 'owner-only', `${endpoint} for ${principal.person.roles[0]}`)
+    }
+  }
+  f.event(part, 'turn/start', { turn: 1 })
+  f.event(part, 'user/message', { source: { kind: 'user' }, content: content('Show me my pets') })
+  f.event(part, 'tool/call', { name: 'show_settings', arguments: { page: 'pets' } })
+  f.event(part, 'tool/result', { content: content('Showing Settings → pets in the chat. The user changes it there; nothing has changed yet.') })
+  f.event(part, 'assistant/message', { message: { content: content('Here they are.') } })
+  const chat = await read(f, member, 'chat', { botId: 'b' })
+  assert.equal(chat.ok, true)
+  assert.deepEqual(chat.value.items.filter(item => item.kind === 'user' || item.kind === 'bot').map(item => item.text),
+    ['Show me my pets', 'Here they are.'])
+  assert.doesNotMatch(JSON.stringify(chat), /show_settings|Showing Settings|"pets"/)
+})

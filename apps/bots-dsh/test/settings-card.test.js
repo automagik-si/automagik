@@ -55,7 +55,7 @@ const args = values => ({ text: key => values[key], value: key => values[key] })
 // The component each page of the shared list must draw. A page without a branch in
 // SettingsPage would draw nothing here, which is the empty-card defect this guards.
 const PAGE_COMPONENTS = {
-  general: 'GeneralPage', models: 'ProvidersPage', bots: 'BotsPage', groups: 'GroupsPage',
+  general: 'GeneralPage', models: 'ProvidersPage', bots: 'BotsPage', pets: 'PetsPage', groups: 'GroupsPage',
   connectors: 'ConnectorsPage', capabilities: 'CapabilitiesPage', browser: 'BrowserPage',
   computer: 'ComputerPage', schedules: 'SchedulesPage', usage: 'UsagePage', secrets: 'SecretsPage',
   'agent-access': 'AgentAccessPage', privacy: 'PrivacyPage', feedback: 'FeedbackPage', about: 'AboutPage',
@@ -344,4 +344,39 @@ test('a model card for a guarded Bot shows the guard line and a disabled Apply; 
   assert.equal(walk(held, node => node.type?.name === 'RouteConfirm').length, 0)
   assert.match(textOf(held), /The review guard is on: change the model in Settings, not here\./)
   assert.equal(walk(held, node => node.type === 'button' && textOf(node) === 'Apply')[0].props.disabled, true)
+})
+
+const PAW = [
+  'M7.6 3.5a1.2 1.6 0 1 1 0 3.2 1.2 1.6 0 0 1 0-3.2z', 'M12.4 3.5a1.2 1.6 0 1 1 0 3.2 1.2 1.6 0 0 1 0-3.2z',
+  'M4.3 7.5a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z', 'M15.7 7.5a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z',
+  'M10 9.6c-2.3 0-4.1 2.2-4.1 4.2 0 1.5 1.1 2.6 2.5 2.6.7 0 1.1-.6 1.6-.6s.9.6 1.6.6c1.4 0 2.5-1.1 2.5-2.6 0-2-1.8-4.2-4.1-4.2z',
+]
+test('the Pets entry has its own icon, a paw print in the line style of the list', () => {
+  const Paw = settings.PAGE_ICONS.pets
+  assert.equal(typeof Paw, 'function', 'Settings → Pets has an icon')
+  for (const [key, icon] of Object.entries(settings.PAGE_ICONS)) if (key !== 'pets') assert.notEqual(icon, Paw, key)
+  const { children, ...style } = Paw().props
+  const { children: _gear, ...general } = settings.PAGE_ICONS.general().props
+  assert.deepEqual(style, general, 'the same size, viewBox, stroke, caps and joins as General')
+  assert.equal(style.stroke, 'currentColor')
+  assert.deepEqual(walk(Paw(), node => node.type === 'path').map(node => node.props.d), PAW)
+})
+
+test('the Pets card opens the Pets page with the dialog\'s own component and no shared error line', () => {
+  const target = card.settingsTarget({ page: 'pets' }, roster)
+  assert.equal(target.known, true)
+  assert.equal(target.title, 'Pets')
+  assert.equal(target.id, null)
+  const release = card.setSettingsPages({ PAGE_ICONS: settings.PAGE_ICONS, PageBoundary: settings.PageBoundary, SettingsPage: settings.SettingsPage })
+  try {
+    states = [true, '']
+    const actions = { openSettings() {} }
+    const [page] = walk(card.SettingsCard({ target, roster, actions }), node => node.type === settings.SettingsPage)
+    assert.equal(page.props.shown, 'pets')
+    const [pets] = walk(settings.SettingsPage(page.props), node => typeof node.type === 'function' && node.type.name === 'PetsPage')
+    assert.ok(pets, 'the card body is PetsPage')
+    assert.equal(pets.props.roster, roster)
+    assert.equal(pets.props.actions, actions)
+    assert.equal('run' in pets.props, false, 'the page keeps its errors to itself')
+  } finally { release() }
 })
