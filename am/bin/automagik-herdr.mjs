@@ -13101,10 +13101,12 @@ async function cmdHistory(opts, [ref]) {
 /** A pane at a reused address can describe a different launch, especially in older ledgers. */
 function workerPaneMatches(row, pane, branch) {
   if (Number.isSafeInteger(row.created_ms)) return row.created_ms === pane.created_ms;
-  if (!Number.isFinite(Date.parse(row.at)) || !pane.labels || !branch) {
+  const started = Date.parse(row.at);
+  if (pane.created_ms > started) return false;
+  if (!Number.isFinite(started) || !pane.labels || !branch) {
     throw new CliError("Couldn't match the historical launch to the pane.");
   }
-  return pane.created_ms <= Date.parse(row.at) && pane.labels[WORKER_OF_LABEL] === row.botId
+  return pane.labels[WORKER_OF_LABEL] === row.botId
     && !pane.labels[BOT_LABEL] && workerBranch(pane.labels) === branch
     && (!row.worktree || row.worktree === pane.cwd);
 }
@@ -13125,37 +13127,38 @@ async function cmdWorkers(opts, refs) {
   // Rows from before the task contract name the bot and worktree, with no project field.
   const starts = ledger.filter((row) => row.event === "start" && row.kind === "worker"
     && row.botId === botId && (row.project == null || row.project === project.key));
-  const reports = new Map(), ended = new Set();
+  const reports = new Map();
   for (const row of ledger) {
     const key = launchKey(row);
     if (!key) continue;
     if (row.event === "report" && row.delivered === true && typeof row.report === "string" && row.report) {
-      reports.set(key, row.report);
+      // A delivered refusal revokes the earlier hand-in for this launch.
+      if (row.outcome === "dirty") reports.delete(key);
+      else reports.set(key, row);
     }
-    if (row.event === "end") ended.add(key);
   }
   let core;
   const panes = new Map();
   const workers = await Promise.all(starts.map(async (row) => {
-    const key = launchKey(row);
+    const delivery = reports.get(launchKey(row));
     const branch = ("branch" in row ? row.branch : row.task) ?? null;
     const worker = { name: row.name ?? null, terminal: row.terminal ?? null, branch, agent: row.agent ?? null,
       model: row.model ?? null, template: row.template ?? null, parent: row.parent ?? null,
-      core: row.core ?? null, created_ms: row.created_ms ?? null, report: reports.get(key) ?? null };
-    if (worker.report) return { ...worker, state: "done" };
-    if (ended.has(key)) return { ...worker, state: "ended" };
+      core: row.core ?? null, created_ms: row.created_ms ?? null, report: delivery?.report ?? null };
+    if (delivery) worker.report_state = delivery.state === "blocked" ? "blocked" : "done";
+    const closedState = delivery ? "done" : "ended";
     try {
       if (!isHcTerminalId(row.terminal)) throw new CliError("The launch has no local terminal address.");
       const here = await (core ??= pinIdentityCore().then(() => coreId()));
       if (row.core && row.core !== here) throw new CliError("The launch belongs to another Herdr core.");
       if (!panes.has(row.terminal)) panes.set(row.terminal, hcLookup(row.terminal, { strictNotFound: true }));
       const pane = await panes.get(row.terminal);
-      if (!pane) return { ...worker, state: "ended" };
+      if (!pane) return { ...worker, state: closedState };
       if (pane.address !== row.terminal || !Number.isSafeInteger(pane.created_ms)
           || !["live", "finished"].includes(pane.state)) throw new CliError("hc returned incomplete pane identity.");
-      if (!workerPaneMatches(row, pane, branch)) return { ...worker, state: "ended" };
+      if (!workerPaneMatches(row, pane, branch)) return { ...worker, state: closedState };
       return { ...worker, name: worker.name ?? pane.name ?? null, parent: worker.parent ?? pane.parent ?? null,
-        state: pane.state === "live" ? "open" : "ended" };
+        state: pane.state === "live" ? "open" : closedState };
     } catch (error) {
       return { ...worker, state: "unknown", error: error.message };
     }
@@ -13168,7 +13171,8 @@ async function cmdWorkers(opts, refs) {
   if (opts.json) return workers;
   return workers.length ? workers.map((worker) => [
     worker.terminal ?? "?", worker.name, worker.branch, worker.template ?? [worker.agent, worker.model].filter(Boolean).join(" "),
-    worker.parent && `parent ${worker.parent}`, worker.state, worker.report ?? worker.error,
+    worker.parent && `parent ${worker.parent}`, worker.state, worker.report_state === "blocked" && "report blocked",
+    worker.report, worker.error,
   ].filter(Boolean).join(" · ")).join("\n") : "No workers recorded for this bot in this project.";
 }
 
