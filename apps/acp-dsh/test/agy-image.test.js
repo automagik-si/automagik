@@ -348,6 +348,17 @@ test('a completed call can return a field URI, a split message, or one new file'
   }
 })
 
+test('a completed call recovers an image from only a savedPath field', async t => {
+  const stderr = t.mock.method(console, 'error', () => {})
+  const world = worldOf(t, { reply: { imageUpdates: frames(opening), artifact: PNG,
+    artifactAt: 'cwd', artifactChannel: 'savedPath', chunks: [] } })
+  assert.deepEqual(await generate(world), { base64: PNG, mimeType: 'image/png' })
+  const lines = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.startsWith('Antigravity image draw:'))
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /saved file: cwd; rawOutput: object; messages: text×0; found: field; files: brain 0, profile 0, cwd 0;/)
+  assertArtifactCleanup(world)
+})
+
 test('a completed edit cannot echo its own input and multiple discovered files are refused', async t => {
   const echo = worldOf(t, { reply: { imageUpdates: [], echoInput: true } })
   await assert.rejects(edit(echo, { base64: PNG, mimeType: 'image/png' }), { code: 'acp/image-failed' })

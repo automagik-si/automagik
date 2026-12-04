@@ -157,6 +157,8 @@ const wire = serveAgent({
       const completion = { sessionUpdate: 'tool_call_update', toolCallId: 'image', status: 'completed' }
       if (reply.artifactChannel === 'field') {
         await update({ ...completion, rawOutput: { result: { imageUri: new URL('file://' + path).href } } })
+      } else if (reply.artifactChannel === 'savedPath') {
+        await update({ ...completion, rawOutput: { savedPath: path } })
       } else if (reply.artifactChannel === 'message') {
         await update(completion)
         for (const text of ['Generated image is ', 'saved at ', path]) {
