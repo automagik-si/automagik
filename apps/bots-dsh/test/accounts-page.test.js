@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { automationFixture, automationHost } from './fixtures/automations-host.mjs'
 import { renderDialog, until } from './fixtures/settings-dialog.mjs'
+import { assertBefore, assertNavOrder, navRowsOf } from './fixtures/settings-nav.mjs'
 
 const ENDPOINT = 'accounts-codex'
 const OVERRIDE = 'AUTOMAGIK_ACCOUNTS_CODEX_HOME'
@@ -21,13 +22,14 @@ const noControls = page => assert.equal(page.document.querySelector('.bt-setting
 
 for (const actions of [{}, { providers() {} }]) {
   const neighbor = actions.providers ? 'Models' : 'General'
-  test('Accounts sits just after ' + neighbor + ' without changing the Automations placement', async t => {
+  test('Accounts and Automations take their alphabetical places with ' + neighbor + ' listed', async t => {
     const { page, f } = setup(t, { actions }, file => writeFileSync(file, JSON.stringify({
       tokens: { account_id: 'synthetic-settings-test', access_token: 'sample-token' },
       last_refresh: '2099-06-01T09:00:00Z',
     })))
-    assert.equal(page.button(neighbor).nextElementSibling, page.button('Accounts'))
-    assert.equal(page.button('Scheduled tasks').nextElementSibling, page.button('Automations'))
+    const labels = assertNavOrder(navRowsOf(page.document), 'en', ['About Automagik'])
+    assertBefore(labels, 'Accounts', neighbor)
+    assertBefore(labels, 'Automations', 'Scheduled tasks')
     assert.deepEqual(page.calls, [])
     page.click('Accounts')
     assert.equal(page.document.querySelector('h2').textContent, 'Accounts')

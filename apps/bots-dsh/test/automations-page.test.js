@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
 import { automationFixture, automationHost, WINDOW } from './fixtures/automations-host.mjs'
+import { assertBefore, assertNavOrder, navRowsOf } from './fixtures/settings-nav.mjs'
 
 const harness = process.env.DSH_HARNESS
 const { JSDOM } = createRequire(join(harness, 'package.json'))('jsdom')
@@ -91,7 +92,7 @@ function renderDialog(t, host, { marker = WINDOW } = {}) {
   return { document, button, click, fill, text, calls }
 }
 
-test('Settings opens Automations beside Scheduled tasks and previews, saves and removes through the real scheduler endpoints', async t => {
+test('Settings lists Automations in alphabetical order and previews, saves and removes through the real scheduler endpoints', async t => {
   const f = automationFixture(t, {
     paused: true, scheduler: 0,
     control: { checkPut: true },
@@ -103,7 +104,7 @@ test('Settings opens Automations beside Scheduled tasks and previews, saves and 
     invalid: [{ name: 'Broken entry', line: 5, message: 'private diagnostic text' }],
   })
   const page = renderDialog(t, automationHost(t, f))
-  assert.equal(page.button('Scheduled tasks').nextElementSibling, page.button('Automations'))
+  assertBefore(assertNavOrder(navRowsOf(page.document), 'en', ['About Automagik']), 'Automations', 'Scheduled tasks')
   page.click('Automations')
   assert.equal(page.document.querySelector('h2').textContent, 'Automations')
   assert.match(page.text(), /Loading…/)
