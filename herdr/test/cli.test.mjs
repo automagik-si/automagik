@@ -10481,6 +10481,63 @@ function removalScene(t, { status = "idle", helpers = [], chosen = false, owner 
   return s;
 }
 
+const stopShell = { pid: 9001, foreground: { pid: 9001, argv: ["-bash"] }, status: null, children: [] };
+
+for (const args of [["stop", "Dev"], ["rm", "Dev", "--stop"]]) {
+  const removing = args[0] === "rm";
+  for (const [name, pane, refused] of [
+    ["an idle bare shell", stopShell, null],
+    ["a shell with a background job and a stale idle status", { ...stopShell, children: [9002], status: { state: "idle" } }, "shell-has-children"],
+    ["an editor in the foreground", { ...stopShell, foreground: { pid: 9002, argv: ["vim"] } }, "status-unknown"],
+    ["an agent in the foreground without idle status", { ...stopShell, foreground: { pid: 9002, argv: ["claude"] } }, "status-unknown"],
+    ["a shell whose children are unreadable", { ...stopShell, children: "exit1" }, "shell-children-unverified"],
+    ["a replacement for the pinned shell", { ...stopShell, created_ms: 2 }, "pane-changed"],
+  ]) {
+    test(`am ${args.join(" ")} ${refused ? "refuses" : "accepts"} ${name}`, (t) => {
+      const s = removalScene(t);
+      changeRemovalScene(s, (state) => Object.assign(state.terminals[0], pane));
+      const roster = readFileSync(s.botsPath, "utf8");
+      const path = attachFile(s.app);
+      const ledger = readFileSync(path, "utf8");
+      const command = [...args, "--expect-pane", "fakecore0000/t5/1", "--json"];
+      const r = s.cli(command);
+      if (refused) {
+        assert.equal(r.code, 1, r.err);
+        assert.equal(r.json().refused, refused);
+        assert.equal(at(s.calls(), "kill"), -1);
+        assert.equal(readFileSync(s.botsPath, "utf8"), roster);
+        assert.equal(readFileSync(path, "utf8"), ledger);
+        if (refused === "pane-changed") return;
+        const forced = s.cli([...command, "--force"]);
+        assert.equal(forced.code, 0, forced.err);
+      } else {
+        assert.equal(r.code, 0, r.err);
+      }
+      assert.equal(s.calls().filter(([cmd]) => cmd === "kill").length, 1);
+      assert.equal(attachOf(s).at(-1).event, "detach");
+      if (removing) assert.equal(s.bots().bots.some((b) => b.id === ID.dev), false);
+      else assert.equal(readFileSync(s.botsPath, "utf8"), roster);
+    });
+  }
+}
+
+test("am stop rechecks the shell for jobs just before killing", (t) => {
+  const s = removalScene(t);
+  changeRemovalScene(s, (state) => Object.assign(state.terminals[0], stopShell));
+  exe(join(s.root, "bin", "pgrep"), `#!/bin/sh
+if [ -e "\${HC_FAKE_STATE}.probed" ]; then
+  printf '%s\\n' 9002
+  exit 0
+fi
+: > "\${HC_FAKE_STATE}.probed"
+exit 1
+`);
+  const r = s.cli(["stop", "Dev", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "shell-has-children");
+  assert.equal(at(s.calls(), "kill"), -1);
+});
+
 test("am stop ends a local attachment and preserves the roster and wake", (t) => {
   const s = removalScene(t);
   const roster = s.bots();
@@ -10783,6 +10840,7 @@ test("rm M8 refuses a fresh binding for a replacement generation during confirma
   const path = attachFile(s.app);
   const row = { ...attachOf(s)[0], created_ms: 99 };
   changeRemovalScene(s, (state) => {
+    Object.assign(state.terminals[0], stopShell);
     state.onRead = { terminal: "t5", nth: 1, created_ms: 99, write: { path, text: JSON.stringify(row) + "\n" } };
   });
   const r = s.cli(["rm", "Dev", "--stop", "--expect-pane", "fakecore0000/t5/1", "--json"]);

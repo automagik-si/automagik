@@ -4145,6 +4145,26 @@ exit 1
   assert.equal(existsSync(scheduler), false);
 });
 
+test("am stop checks a linked shell's children on the pinned core", (t) => {
+  const pane = atlasPane({ labels: { bot: HEDGE }, pid: 9001, foreground: { pid: 9001, argv: ["-bash"] }, children: null });
+  const s = scene(t, { terminals: [pane] });
+  const row = linkedRow(s, { bot: HEDGE, by: "attach" });
+  seedCallerLedger(s, [row]);
+  const args = ["stop", HEDGE, ...s.on, "--expect-pane", `${CORE}/t8/${row.created_ms}`, "--json"];
+  const env = { HC_FAKE_TWO_CORE: "1" };
+  const refused = s.cli(args, env);
+  assert.equal(refused.code, 1, refused.err);
+  assert.equal(refused.json().refused, "shell-children-unverified");
+  noLaunchOrKill(s);
+  s.setState((state) => { state.terminals[0].children = []; });
+  const stopped = s.cli(args, env);
+  assert.equal(stopped.code, 0, stopped.err);
+  assert.equal(stopped.json().stopped, true);
+  const probes = s.calls().filter((c) => c[0] === "exec" && c.slice(-3).join(" ") === "pgrep -P 9001");
+  assert.equal(probes.length, 3);
+  assert.ok(probes.every((c) => c[c.indexOf("--on") + 1] === CORE));
+});
+
 test("am stop on a linked machine succeeds without a live attachment", (t) => {
   const s = scene(t);
   const r = s.cli(["stop", HEDGE, ...s.on, "--json"]);

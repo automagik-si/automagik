@@ -33,7 +33,7 @@ import { AGENT_HOME_VARS, agentHomeAgent, agentHomeFor, agentHomePathProblem, ag
   chosenHomeOfArgv, chosenHomeWords, LAUNCH_VAR } from "../agentHome.js";
 import { UNANSWERED, agentInForeground, attachRefusal, attachWords, detachWords, hcName, isClaude, leadIdOf, leadPane, newest,
   paneLabels, paneOf, parentArgs, placementFrom, relabel, relabelPlan, relabelWarning, relabelWords, rowsOf, spaceOnly, spacePlace,
-  freshSpare, grantWords, ROLE_LABEL, roleOf, shellIdle, spareTab, startArgs, startRefusal, unwrapKeep } from "../launchArgs.js";
+  bareShellInForeground, freshSpare, grantWords, ROLE_LABEL, roleOf, shellIdle, spareTab, startArgs, startRefusal, unwrapKeep } from "../launchArgs.js";
 import { tabSteps, workerSpace, workerTabName } from "../workerTab.js";
 import { addressOf, attachKey, attachLine, attachPath, attachRow, BOT_SHAPE, closingRow, confirmBindings, foldAttach, heldIn, machinesById, modeProblem, placeOf as placeOfRow, readAttach, validRow, verdictOf } from "../attach.js";
 import { isHcTerminalId } from "../hcProxy.mjs";
@@ -4295,10 +4295,22 @@ async function rmPaneHelpers(project, bot, get, foreign) {
   return helpers;
 }
 
-async function checkRmIdle(bot, get, helper = false) {
+function checkRmShellIdle(bot, get, children) {
+  if (shellIdle(get, children)) return;
+  const refused = children?.length ? "shell-has-children" : "shell-children-unverified";
+  const why = children?.length ? "has child processes" : "couldn't be confirmed to have no child processes";
+  throw new CliError(`${bot.name}'s shell ${why}. Check the pane or pass --force to stop it now.`, 1, { refused });
+}
+
+/** Confirm idle and return the shell PID when the decision depends on a process check. */
+async function checkRmIdle(bot, get, { helper = false, machine = null } = {}) {
   const status = get.status?.state;
   const screen = await readScreenText(get.address);
   const blocked = status === "blocked" || pendingDialog(screen) || rateLimitDialog(screen);
+  if (!blocked && status !== "working" && !helper && bareShellInForeground(get)) {
+    checkRmShellIdle(bot, get, await shellChildren(get, machine).catch(() => null));
+    return get.pid;
+  }
   const idle = isPaneIdle(get, screen) || (helper && status == null
     && !agentKeyOfArgv(unwrapKeep(get.foreground?.argv), agentTable()));
   if (blocked || status === "working" || !idle) {
@@ -4307,6 +4319,7 @@ async function checkRmIdle(bot, get, helper = false) {
     throw new CliError(`${helper ? `Helper ${get.address}` : bot.name} ${why}. Wait for an idle pane or pass --force to stop it now.`,
       1, { refused, ...(helper ? { helper: get.address } : {}) });
   }
+  return null;
 }
 
 async function checkRmStop(project, bot, get, foreign, opts) {
@@ -4326,10 +4339,10 @@ async function checkRmStop(project, bot, get, foreign, opts) {
   }
   if (!opts.force) {
     for (const helper of helpers) {
-      await checkRmIdle(bot, helper, true);
+      await checkRmIdle(bot, helper, { helper: true });
       const fresh = await checkedPane(helper.address, { strictNotFound: true });
       if (!sameLivePane(fresh, helper.address, helper.created_ms)) throw rmPaneChanged();
-      if (fresh.status?.state !== helper.status?.state) await checkRmIdle(bot, fresh, true);
+      if (fresh.status?.state !== helper.status?.state) await checkRmIdle(bot, fresh, { helper: true });
     }
   }
   return helpers;
@@ -4380,8 +4393,10 @@ async function actOnBotAttachment(project, bot, opts, core, paths, save) {
   try {
     if (held) {
       const pin = attachKey(held.binding);
-      const status = held.get.status?.state;
-      if (opts.stop && !opts.force) await checkRmIdle(bot, held.get);
+      const initial = held.get;
+      const status = initial.status?.state;
+      const shellMachine = machine ? core : null;
+      const shellPid = opts.stop && !opts.force ? await checkRmIdle(bot, initial, { machine: shellMachine }) : null;
       // Re-read the roster, both ledgers and core identity before the irreversible pane action.
       const current = machine ? (await loadRemoteProject(key, machine)).text : readText(fileName(project));
       if (current !== project.expected) {
@@ -4399,11 +4414,15 @@ async function actOnBotAttachment(project, bot, opts, core, paths, save) {
       if (opts.stop) {
         const helpers = await checkRmStop(project, bot, held.get, foreign, opts);
         for (const helper of helpers) assertOwner(helper);
+        // A shell can start a job without changing the pane's reported status.
+        const children = shellPid === null ? null : await shellChildren(initial, shellMachine).catch(() => null);
         if (await freshCoreFor(machine) !== core) throw rmPaneChanged();
         const get = await checkedPane(terminal, { strictNotFound: true });
         if (!sameLivePane(get, terminal, held.binding.created_ms)) throw rmPaneChanged();
         assertOwner(get);
-        if (!opts.force && get.status?.state !== status) throw rmPaneChanged();
+        if (!opts.force && (get.status?.state !== status || (bareShellInForeground(get) ? get.pid : null) !== shellPid
+            || (shellPid !== null && get.foreground?.pid !== shellPid))) throw rmPaneChanged();
+        if (shellPid !== null) checkRmShellIdle(bot, get, children);
         const killed = await hcKill(terminal, { before: get, core, kind: "seat",
           children: retirementChildren(terminal, helpers), reason: "finished" });
         if (killed.code !== 0) throw new CliError("Couldn't stop the bot's pane. Check the pane before trying again.",
