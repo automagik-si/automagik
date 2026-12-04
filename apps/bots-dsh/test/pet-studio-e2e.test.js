@@ -56,6 +56,9 @@ const { outputFiles } = await build({
   stdin: { resolveDir: plugin, contents: [
     "export { CharacterSelect } from './src/client/character-select.js'",
     "export { CreateBot } from './src/client/create-bot.js'",
+    "export { SettingsDialog, SettingsPage, PAGE_ICONS, PageBoundary } from './src/client/settings.js'",
+    "export { SettingsCard, setSettingsPages, settingsTarget, SETTINGS_CARD_CSS } from './src/client/settings-card.js'",
+    "export { CONNECTORS_PAGE_CSS } from './src/client/connectors-page.js'",
     "export { servedPet } from './src/client/mark.js'",
     "export { call } from './src/client/api.js'",
     "export { clientErrors } from './src/client/diagnostics.js'",
@@ -1648,4 +1651,576 @@ test('opening a Solver chooser preserves scroll and shows the studio library bef
   assert.deepEqual(headings, ['Your pets', 'Automagik'])
   ui.click(tile)
   for (const action of ['Rename', 'Edit', 'Delete']) assert.ok(ui.button(action))
+})
+
+// Settings → Pets beside mount()'s view, on the same module: the real dialog (on `pets`) and `cards`
+// expanded show_settings cards of the Pets page, in a second root of the same document.
+function petsUi(t, f, ui, { dialog = true, cards = 0 } = {}) {
+  const { SettingsDialog, SettingsCard, settingsTarget, setSettingsPages, PAGE_ICONS, PageBoundary, SettingsPage, call } = ui.exports
+  const h = React.createElement
+  let closes = 0, page = 'pets', shownCards = cards, mounted = true
+  const roster = () => {
+    const bots = Object.values(f.rt.state.bots)
+    return { bots, rooms: [], byId: Object.fromEntries(bots.map(bot => [bot.id, bot])), roomsById: {}, prefs: {} }
+  }
+  const actions = {
+    pets: () => call('pets'),
+    petUse: (botId, source, id) => call('pet-use', { botId, source, id }),
+    closeSettings: () => { closes++ },
+    openSettings: (next) => { page = next; draw() },
+    pluginSettings: () => [],
+    // General (T10 step 7) mounts LocationsSection, whose effect calls folders() at once
+    // (settings.js:190-193); answered as fixtures/settings-dialog.mjs:66 answers it.
+    folders: async () => ({}),
+  }
+  const release = setSettingsPages({ PAGE_ICONS, PageBoundary, SettingsPage })
+  const box = ui.document.createElement('div')
+  ui.document.body.append(box)
+  const root = createRoot(box)
+  const draw = () => flushSync(() => root.render(h(React.Fragment, null,
+    dialog ? h(SettingsDialog, { page, roster: roster(), actions, useUpdate: () => undefined }) : null,
+    Array.from({ length: shownCards }, (_, index) => h('div', { key: index, 'data-card': index },
+      h(SettingsCard, { target: settingsTarget({ page: 'pets' }, roster()), roster: roster(), actions, startOpen: true }))))))
+  const unmount = () => { if (mounted) { mounted = false; flushSync(() => root.unmount()); release() } }
+  // mount()'s own cleanup closes the window first; each case also unmounts at its end.
+  t.after(() => { try { unmount() } catch { /* the window is already closed */ } })
+  draw()
+  const scope = index => (index === undefined ? ui.document.querySelector('.bt-settings') : ui.document.querySelector(`[data-card="${index}"] .bt-setcard`))
+  return {
+    draw, scope, unmount, closes: () => closes,
+    row: (id, index) => scope(index)?.querySelector(`[data-pet-row="${id}"]`),
+    view: index => scope(index)?.querySelector('[data-pet-view]'),
+  }
+}
+
+const ANIMATIONS = ['idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review', 'sleep', 'look']
+const LABELS = ['Idle', 'Running right', 'Running left', 'Waving', 'Jumping', 'Failed', 'Waiting', 'Running', 'Reviewing', 'Sleep', 'Look']
+const SHEET_ROWS = ['idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review', 'sleep', 'idle']
+
+// Create → one concept → poses → Hatch, with the default drawer (two provider calls), from `where`.
+async function hatchFrom(ui, where, name) {
+  const create = ui.button('Create', where)
+  create.focus()
+  ui.click(create)
+  ui.describe('A small test character')
+  await readyToDraw(ui)
+  ui.click(ui.button('1'))
+  ui.click(ui.button('Draw'))
+  const [concept] = await drawn(ui, 1)
+  ui.click(concept)
+  ui.click(ui.button('Bring it to life'))
+  await preview(ui)
+  ui.input(ui.studio().querySelector('input[aria-label="Name"]'), name)
+  ui.click(ui.button('Hatch'))
+}
+
+function wrapStudioFocus(ui) {
+  const focusable = [...ui.studio().querySelectorAll('button, input, select, textarea, [tabindex]')]
+    .filter(node => !node.disabled && node.tabIndex >= 0 && !node.closest('[hidden]'))
+  const first = focusable[0], last = focusable.at(-1)
+  last.focus()
+  assert.equal(ui.press('Tab').defaultPrevented, true)
+  assert.equal(ui.document.activeElement, first)
+  first.focus()
+  assert.equal(ui.press('Tab', { shiftKey: true }).defaultPrevented, true)
+  assert.equal(ui.document.activeElement, last)
+}
+
+test('Settings → Pets creates a pet with no Bot, opens it, edits, renames and deletes it, and its wearers follow', { timeout: 180_000 }, async t => {
+  const f = await host(t, { more: true })
+  const ui = mount(t, f)
+  const pets = petsUi(t, f, ui)
+  const settings = pets.scope()
+  assert.equal(settings.querySelector('.bt-settings-head h2').textContent, 'Pets')
+  const nav = ui.button('Pets', settings.querySelector('.bt-settings-nav'))
+  assert.ok(nav)
+  assert.equal(nav.getAttribute('aria-current'), 'page')
+  assert.equal(nav.querySelectorAll('svg path').length, 5)
+  await until(() => settings.textContent.includes('No pets yet.'), 'the empty library did not appear')
+  const create = ui.button('Create', settings)
+  assert.ok(create)
+  assert.ok([...settings.querySelectorAll('h3')].some(heading => heading.textContent === 'Your pets'))
+  const botsBefore = Object.keys(f.saved().bots).sort()
+
+  create.focus()
+  ui.click(create)
+  assert.ok(ui.studio())
+  assert.equal(ui.document.activeElement, ui.button('Close'))
+  wrapStudioFocus(ui)
+  ui.press('Escape')
+  assert.equal(ui.studio(), null)
+  assert.equal(pets.closes(), 0)
+  assert.ok(pets.scope())
+  assert.equal(ui.document.activeElement, create)
+
+  create.focus()
+  ui.click(create)
+  ui.describe('A small test character')
+  ui.upload()
+  await until(() => ui.studio().querySelector('img[alt="Reference image"]'), 'the reference did not upload')
+  await pickStudio(ui, 'acp-antigravity')
+  ui.click(ui.button('1'))
+  await readyToDraw(ui)
+  ui.click(ui.button('Draw'))
+  const [concept] = await drawn(ui, 1)
+  ui.click(concept)
+  ui.click(ui.button('Bring it to life'))
+  await preview(ui)
+  ui.input(ui.studio().querySelector('input[aria-label="Name"]'), 'Test Pal')
+  ui.click(ui.button('Hatch'))
+  const row = await until(() => !ui.studio() && pets.row('test-pal'), 'Hatch did not add the pet to Settings')
+  assert.equal(ui.document.activeElement, row)
+  assert.equal(f.agy.length, 2)
+  assert.deepEqual(Object.keys(f.saved().bots).sort(), botsBefore)
+  assert.ok(Object.values(f.saved().bots).every(bot => bot.avatar?.pet?.id !== 'test-pal'))
+  assert.ok(!f.requests.some(request => ['create-bot', 'pet-use'].includes(request.endpoint)))
+  assert.doesNotMatch(settings.textContent, /No pets yet\./)
+  assert.equal(row.textContent, 'Test Pal')
+
+  ui.click(row)
+  const view = () => pets.view()
+  const viewButton = label => ui.button(label, view())
+  assert.equal(view().dataset.petView, 'test-pal')
+  assert.equal(view().querySelector('h3').textContent, 'Test Pal')
+  assert.equal(ui.document.activeElement, viewButton('Back'))
+  const animations = [...view().querySelectorAll('[data-animation]')]
+  assert.deepEqual(animations.map(animation => animation.dataset.animation), ANIMATIONS)
+  assert.deepEqual(animations.map(animation => animation.lastElementChild.textContent), LABELS)
+  assert.deepEqual(animations.map(animation => animation.querySelector('.bt-pet').dataset.row), SHEET_ROWS)
+  assert.deepEqual([...view().querySelectorAll('[role="group"][aria-label="Test Pal"] button')].map(button => button.textContent),
+    ['Edit', 'Rename', 'Delete'])
+  ui.press('Escape')
+  assert.equal(view(), null)
+  assert.equal(ui.document.activeElement, pets.row('test-pal'))
+  assert.equal(pets.closes(), 0)
+  ui.click(pets.row('test-pal'))
+
+  const wear = botId => f.postOwner('pet-use', { botId, id: 'test-pal', source: 'team' })
+  assert.equal((await (await wear('a')).json()).ok, true)
+  f.rt.state.bots['solver-fixture'] = { ...f.rt.botOf('a'), id: 'solver-fixture', color: 'red',
+    role: SOLVER_DESCRIPTION, instructions: solverInstructions(), avatar: { shape: 'frog' } }
+  await f.rt.save()
+  assert.equal((await (await wear('solver-fixture')).json()).ok, true)
+  const before = ui.servedPet(f.rt.botOf('a').avatar.pet)
+  const rev0 = f.saved().bots.a.avatar.pet.rev
+  const petDir = join(f.rt.home, 'pets', 'test-pal')
+  const sheetDigest = async () => digest(await readFile(join(petDir, 'spritesheet.webp')))
+  const sheet0 = await sheetDigest()
+  const diskName = async () => JSON.parse(await readFile(join(petDir, 'pet.json'), 'utf8')).displayName
+  const form = () => view().querySelector('form[data-pet-library]')
+  const field = () => form()?.querySelector('input[aria-label="Name"]')
+  const edit = () => {
+    const button = viewButton('Edit')
+    button.focus()
+    ui.click(button)
+    return until(() => ui.button('Redraw'), 'Edit did not restore the saved concept')
+  }
+
+  await edit()
+  ui.click(ui.button('Bring it to life'))
+  await preview(ui)
+  assert.equal(f.agy.length, 2)
+  ui.click(ui.button('Hatch'))
+  await until(() => !ui.studio(), 'the saved poses did not hatch')
+  assert.equal(ui.document.activeElement, viewButton('Edit'))
+  assert.equal(f.saved().bots.a.avatar.pet.rev, rev0)
+  assert.equal(f.saved().bots['solver-fixture'].avatar.pet.rev, rev0)
+  assert.equal(ui.servedPet(f.rt.botOf('a').avatar.pet).sheet, before.sheet)
+
+  ui.click(viewButton('Rename'))
+  assert.ok(field())
+  assert.equal(ui.document.activeElement, field())
+  ui.press('Escape')
+  assert.equal(form(), null)
+  assert.ok(view())
+  assert.equal(pets.closes(), 0)
+  assert.equal(ui.document.activeElement, viewButton('Rename'))
+  ui.click(viewButton('Rename'))
+  ui.input(field(), 'Test Pal Two')
+  ui.click(ui.button('Save', form()))
+  await until(() => view().querySelector('h3').textContent === 'Test Pal Two', 'Rename did not refresh the view')
+  assert.equal(ui.document.activeElement, viewButton('Rename'))
+  assert.equal(await diskName(), 'Test Pal Two')
+  assert.equal(f.saved().bots.a.avatar.pet.rev, rev0)
+  assert.equal(f.saved().bots['solver-fixture'].avatar.pet.rev, rev0)
+  assert.equal(await sheetDigest(), sheet0)
+
+  await edit()
+  await pickStudio(ui, 'acp-antigravity')
+  ui.input([...ui.studio().querySelectorAll('label')].find(label => label.textContent === 'Change it').querySelector('textarea'), 'A slightly brighter coat')
+  ui.click(ui.button('Redraw'))
+  const concepts = await drawn(ui, 2)
+  ui.click(concepts.at(-1))
+  ui.click(ui.button('Bring it to life'))
+  await preview(ui)
+  ui.click(ui.button('Hatch'))
+  const revised = await until(() => f.saved().bots.a.avatar.pet.rev !== rev0 && f.saved().bots.a.avatar.pet.rev,
+    'Hatch did not revise the worn pet')
+  await until(() => f.saved().bots['solver-fixture'].avatar.pet.rev === revised, 'the Solver did not receive the revision')
+  const after = ui.servedPet(f.rt.botOf('a').avatar.pet)
+  assert.notEqual(after.sheet, before.sheet)
+  assert.notEqual(after.sleep, before.sleep)
+  assert.match(after.sheet, new RegExp('[?&]r=' + revised))
+  assert.match(after.sleep, new RegExp('[?&]r=' + revised))
+  const stateBots = async () => (await (await f.postOwner('state', {})).json()).value.bots
+  const revisedBots = await stateBots()
+  assert.equal(revisedBots.find(bot => bot.id === 'a').avatar.pet.rev, revised)
+  assert.equal(revisedBots.find(bot => bot.id === 'solver-fixture').avatar.pet.rev, revised)
+  assert.equal(f.agy.length, 4)
+  await until(() => !ui.studio(), 'the revised pet did not hatch')
+  assert.equal(ui.document.activeElement, viewButton('Edit'))
+
+  const readOnly = t.mock.method(f.rt, 'readOnly', () => 'The team is read-only.')
+  const refusal = () => form()?.querySelector('.bt-error[role="alert"]')?.textContent === 'This host can only read the team.'
+  ui.click(viewButton('Rename'))
+  ui.input(field(), 'Nope')
+  ui.click(ui.button('Save', form()))
+  await until(refusal, 'the rename refusal did not appear')
+  ui.click(ui.button('Cancel', form()))
+  ui.click(viewButton('Delete'))
+  ui.click(ui.button('Delete', form()))
+  await until(refusal, 'the delete refusal did not appear')
+  ui.click(ui.button('Keep', form()))
+  assert.equal(await diskName(), 'Test Pal Two')
+  assert.ok((await stat(petDir)).isDirectory())
+  assert.equal(f.saved().bots.a.avatar.pet.id, 'test-pal')
+  assert.equal(f.saved().bots['solver-fixture'].avatar.pet.id, 'test-pal')
+  readOnly.mock.restore()
+
+  ui.click(viewButton('Delete'))
+  assert.match(form().textContent, /Delete this pet\?/)
+  assert.equal(ui.document.activeElement, ui.button('Keep', form()))
+  ui.click(ui.button('Keep', form()))
+  assert.equal(form(), null)
+  assert.equal(ui.document.activeElement, viewButton('Delete'))
+  ui.click(viewButton('Delete'))
+  ui.click(ui.button('Delete', form()))
+  await until(() => !view() && !pets.row('test-pal'), 'Delete did not remove the pet from Settings')
+  assert.equal(ui.document.activeElement, ui.button('Create', settings))
+  assert.match(settings.textContent, /No pets yet\./)
+  await assert.rejects(stat(petDir), { code: 'ENOENT' })
+  const made = JSON.parse(await readFile(join(f.rt.home, 'pet-studio', 'made.json'), 'utf8'))
+  assert.equal(Object.hasOwn(made, 'test-pal'), false)
+  const { solverDefaultShape } = await import('../src/shared/solver-looks.js')
+  const assertReleased = (ordinary, solver) => {
+    assert.equal(ordinary.avatar ?? null, null)
+    assert.equal(ordinary.color ?? null, null)
+    assert.equal(solver.avatar.pet, undefined)
+    assert.equal(solver.avatar.shape, solverDefaultShape('solver-fixture'))
+    assert.equal(solver.color, 'red')
+  }
+  assertReleased(f.saved().bots.a, f.saved().bots['solver-fixture'])
+  const releasedBots = await stateBots()
+  assertReleased(releasedBots.find(bot => bot.id === 'a'), releasedBots.find(bot => bot.id === 'solver-fixture'))
+
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.openai, [])
+  assert.equal(f.network.mock.callCount(), 0)
+  pets.unmount()
+})
+
+test('Settings → Pets: two cards and the dialog stay right, keep their own forms and drop late replies', { timeout: 150_000 }, async t => {
+  const f = await host(t)
+  let failing = 0, holding = false
+  const gates = []
+  t.after(() => { for (const gate of gates) gate.resolve() })
+  const message = 'The pet library could not be read.'
+  const ui = mount(t, f, { route: async (path, init) => {
+    const { endpoint } = JSON.parse(init.body)
+    if (endpoint === 'pets' && failing > 0) {
+      failing--
+      return Response.json({ ok: false, error: { code: 'bot/error', message } })
+    }
+    if (endpoint === 'pets' && holding) {
+      const stale = await f.fetch(path, init)
+      const gate = deferred()
+      gates.push(gate)
+      await gate.promise
+      return stale
+    }
+    return f.fetch(path, init)
+  } })
+  const pets = petsUi(t, f, ui, { cards: 2 })
+  await until(() => [0, 1].every(i => pets.scope(i)?.textContent.includes('No pets yet.')) &&
+    pets.scope().textContent.includes('No pets yet.'), 'the cards and dialog did not show the empty library')
+  for (const i of [0, 1]) assert.equal(pets.scope(i).querySelectorAll('.bt-setcard-icon svg path').length, 5)
+
+  const create = ui.button('Create', pets.scope(1))
+  create.focus()
+  ui.click(create)
+  assert.equal(ui.document.activeElement, ui.button('Close'))
+  wrapStudioFocus(ui)
+  ui.press('Escape')
+  assert.equal(ui.studio(), null)
+  assert.equal(pets.closes(), 0)
+  for (const i of [0, 1]) assert.equal(pets.scope(i).querySelector('.bt-setcard-toggle').getAttribute('aria-expanded'), 'true')
+  assert.equal(ui.document.activeElement, create)
+
+  const card0 = pets.scope(0)
+  await hatchFrom(ui, pets.scope(1), 'Test Pal')
+  const firstRow = await until(() => !ui.studio() && pets.row('test-pal', 1), 'Hatch did not refresh its card')
+  assert.equal(ui.document.activeElement, firstRow)
+  assert.deepEqual(f.calls.map(([kind]) => kind), ['draw', 'edit'])
+  await until(() => pets.row('test-pal', 0) && pets.row('test-pal'), 'the change did not refresh the other card and dialog')
+  assert.equal(pets.scope(0), card0)
+
+  const form = index => pets.view(index)?.querySelector('form[data-pet-library]')
+  const field = index => form(index)?.querySelector('input[aria-label="Name"]')
+  const nameIn = index => pets.view(index)?.querySelector('h3')?.textContent
+  for (const i of [0, 1]) ui.click(pets.row('test-pal', i))
+  ui.click(ui.button('Rename', pets.view(0)))
+  assert.ok(field(0))
+  ui.click(ui.button('Delete', pets.view(1)))
+  assert.match(form(1).textContent, /Delete this pet\?/)
+  ui.click(ui.button('Keep', form(1)))
+  assert.equal(form(1), null)
+  assert.ok(field(0))
+  ui.input(field(0), 'Test Pal Two')
+  ui.click(ui.button('Save', form(0)))
+  await until(() => nameIn(0) === 'Test Pal Two', 'the renaming card did not update')
+  await until(() => nameIn(1) === 'Test Pal Two' && pets.row('test-pal').textContent === 'Test Pal Two',
+    'the other card and dialog did not update after Rename')
+
+  const window = ui.document.defaultView
+  const focus = () => flushSync(() => window.dispatchEvent(new window.Event('focus')))
+  holding = true
+  focus()
+  await until(() => gates.length === 3, 'each surface should have one in-flight Pets read')
+  holding = false
+  await f.postOwner('pet-rename', { id: 'test-pal', name: 'Fresh Name' })
+  ui.document.dispatchEvent(new window.Event('visibilitychange'))
+  const fresh = () => [nameIn(0), nameIn(1), pets.row('test-pal')?.textContent].every(name => name === 'Fresh Name')
+  await until(fresh, 'the visibility refresh did not show the new name')
+  for (const gate of gates) gate.resolve()
+  await delay(100)
+  assert.ok(fresh(), 'the late replies did not replace the new name')
+
+  failing = 3
+  focus()
+  const errorIn = index => pets.scope(index).querySelector('.bt-error[role="alert"]')
+  await until(() => [undefined, 0, 1].every(i =>
+    errorIn(i)?.textContent === message && ui.button('Try again', pets.scope(i)) && (pets.row('test-pal', i) || pets.view(i))),
+  'each surface should keep its contents and offer its own retry')
+  const settings = pets.scope()
+  assert.ok(!settings.querySelector('.bt-settings-page').firstElementChild?.matches('.bt-error'))
+  const nav = settings.querySelector('.bt-settings-nav')
+  ui.click(ui.button('General', nav))
+  assert.ok(!settings.textContent.includes(message))
+  ui.click(ui.button('Pets', nav))
+  await until(() => pets.row('test-pal'), 'the remounted Pets page did not load the row')
+  assert.equal(errorIn(), null)
+  ui.click(ui.button('Try again', pets.scope(0)))
+  await until(() => !errorIn(0), 'retry did not clear the first card error')
+  assert.equal(errorIn(1)?.textContent, message)
+  ui.click(ui.button('Try again', pets.scope(1)))
+  await until(() => !errorIn(1), 'retry did not clear the second card error')
+  pets.unmount()
+})
+
+test('Settings → Pets: a draw from a card keeps running after the card closes and resumes from another consumer', { timeout: 120_000 }, async t => {
+  const f = await host(t, { references: true })
+  const gate = deferred()
+  f.acp.editImage = ({ signal }) => Promise.race([
+    gate.promise, new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+  ])
+  const ui = mount(t, f)
+  const pets = petsUi(t, f, ui, { dialog: false, cards: 2 })
+  const create = index => ui.button('Create', pets.scope(index))
+  const drawing = index => [...pets.scope(index).querySelectorAll('[role="status"]')].some(node => node.textContent === 'Drawing…')
+  ui.click(await until(() => create(1), 'the card did not offer Create'))
+  ui.describe('A small paper pet')
+  ui.upload()
+  await until(() => ui.studio().querySelector('img[alt="Reference image"]'), 'the reference did not upload')
+  await readyToDraw(ui)
+  ui.click(ui.button('1'))
+  ui.click(ui.button('Draw'))
+  const drawCount = () => f.requests.filter(request => request.endpoint === 'pet-studio-draw').length
+  await until(() => drawCount() === 1, 'the draw did not start')
+  ui.click(ui.button('Close'))
+  assert.equal(ui.studio(), null)
+
+  await until(() => [0, 1].every(i => create(i).getAttribute('aria-busy') === 'true' && drawing(i)),
+    'the cards did not show the background draw')
+  ui.choose()
+  const chooserCreate = () => ui.document.querySelector('.bt-cs-new')
+  assert.equal(chooserCreate().getAttribute('aria-busy'), 'true')
+
+  const collapse = index => ui.click(pets.scope(index).querySelector('.bt-setcard-toggle'))
+  collapse(1)
+  assert.ok(drawing(0))
+  create(0).focus()
+  ui.click(create(0))
+  await until(() => ui.studio().querySelector('.bt-cs-grid .bt-cs-drawing-tile [role="status"]'), 'the studio did not resume the running draw')
+  gate.resolve({ base64: f.png.second.toString('base64') })
+  await drawn(ui, 1)
+  assert.equal(drawCount(), 1)
+  await until(() => !drawing(0) && !chooserCreate().hasAttribute('aria-busy'), 'the background indicators did not clear')
+
+  ui.click(ui.button('Close'))
+  ui.click(ui.button('Discard'))
+  assert.equal(ui.studio(), null)
+  assert.equal(ui.document.activeElement, create(0))
+  ui.click(create(0))
+  collapse(0)
+  assert.equal(ui.studio(), null)
+  assert.equal(ui.document.activeElement, ui.document.body)
+  pets.unmount()
+})
+
+test('Choose a character keeps its library form, and a late reply never closes a newer form', { timeout: 75_000 }, async t => {
+  const f = await host(t)
+  let held
+  const ui = mount(t, f, { route: async (path, init) => {
+    if (JSON.parse(init.body).endpoint === 'pet-rename' && held) {
+      const gate = held
+      held = undefined
+      await gate.promise
+    }
+    return f.fetch(path, init)
+  } })
+  ui.choose()
+  ui.open()
+  ui.describe('A small test character')
+  await readyToDraw(ui)
+  ui.click(ui.button('1'))
+  ui.click(ui.button('Draw'))
+  const [concept] = await drawn(ui, 1)
+  ui.click(concept)
+  ui.click(ui.button('Bring it to life'))
+  await preview(ui)
+  ui.input(ui.studio().querySelector('input[aria-label="Name"]'), 'Test Pal')
+  ui.click(ui.button('Hatch'))
+  const tile = () => ui.document.querySelector('[data-key="pet:team:test-pal"]')
+  await until(tile, 'Choose a character did not list the hatched pet')
+  const form = () => ui.document.querySelector('form[data-pet-library]')
+  const field = () => form()?.querySelector('input[aria-label="Name"]')
+  const save = () => ui.button('Save', form())
+
+  ui.click(ui.button('Rename'))
+  assert.equal(form().children.length, 2)
+  const [label, buttons] = form().children
+  assert.ok(label.matches('label.bt-field'))
+  assert.equal(label.querySelector('span.bt-field-label').textContent, 'Name')
+  assert.ok(field().matches('input.bt-input'))
+  assert.equal(field().getAttribute('aria-label'), 'Name')
+  assert.equal(field().maxLength, 60)
+  assert.equal(field().value, 'Test Pal')
+  assert.equal(ui.document.activeElement, field())
+  assert.ok(buttons.matches('div.bt-actions'))
+  assert.equal(buttons.querySelector('button[type="submit"].bt-soft.bt-soft-sm').textContent, 'Save')
+  assert.equal(buttons.querySelector('button[type="button"].bt-soft.bt-soft-sm').textContent, 'Cancel')
+  ui.click(ui.button('Cancel', form()))
+  assert.equal(form(), null)
+  ui.click(ui.button('Delete'))
+  assert.equal(form().querySelector('p.bt-note').textContent, 'Delete this pet?')
+  assert.ok(ui.button('Delete', form()))
+  const keep = ui.button('Keep', form())
+  assert.ok(keep)
+  assert.equal(ui.document.activeElement, keep)
+  ui.click(keep)
+  assert.equal(form(), null)
+
+  const gate = held = deferred()
+  t.after(() => gate.resolve())
+  ui.click(ui.button('Rename'))
+  ui.input(field(), 'Late Name')
+  ui.click(save())
+  assert.equal(save().disabled, true)
+  ui.press('Escape', { target: field() })
+  assert.equal(form(), null)
+  ui.click(ui.button('Rename'))
+  assert.equal(field().value, 'Test Pal')
+  assert.equal(save().disabled, true)
+  gate.resolve()
+  await until(() => tile().textContent.includes('Late Name'), 'the late reply did not refresh the tile')
+  await delay(50)
+  assert.ok(form(), 'a late reply leaves the newer form open')
+  assert.equal(save().disabled, false)
+})
+
+const petsBrowser = sharedBrowserPage()
+
+test('Settings → Pets: the studio opens frontmost over Settings and over a card, Tab stays in it and Escape closes only it', async t => {
+  const page = await petsBrowser(t, { viewport: { width: 1200, height: 900 }, reducedMotion: 'reduce' })
+  if (!page) return
+  const app = await build({
+    entryPoints: [join(plugin, 'test/fixtures/pets-browser-app.js')],
+    bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' },
+  })
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()) })
+  await page.route('**/*', route => {
+    const request = route.request()
+    if (request.url() === 'https://automagik.test/') {
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><style>*{box-sizing:border-box}html,body,#root{height:100%;margin:0}body{background:var(--bt-main)}</style><div id="root"></div>' })
+    }
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/api/omni-ui')) {
+      return route.fulfill({ json: { ok: false, error: { code: 'bot/refused', message: 'Offline in this test.' } } })
+    }
+    return route.abort()
+  })
+  await page.goto('https://automagik.test/')
+  await page.addScriptTag({ content: seedsBuild.outputFiles[0].text })
+  await page.addScriptTag({ content: 'window.require=name=>name===\'@deepseek-ai/dsh-client-ui-primitives\'?{MarkdownText:()=>null}:window.nativeSeeds[name];' })
+  await page.addScriptTag({ content: app.outputFiles[0].text })
+
+  const studio = page.locator('.bt-cs-studio [role="dialog"]')
+  const frontmost = () => studio.evaluate(node => {
+    const { left, top, width, height } = node.getBoundingClientRect()
+    return Boolean(document.elementFromPoint(left + width / 2, top + height / 2)?.closest('.bt-cs-studio'))
+  })
+  const focusInStudio = () => page.evaluate(() => Boolean(document.activeElement.closest('.bt-cs-studio')))
+  const focused = button => button.evaluate(node => document.activeElement === node)
+  const closes = () => page.evaluate(() => window.closes)
+  const escape = () => page.keyboard.press('Escape')
+  const mountView = view => page.evaluate(view => window.mount({ view }), view)
+  const byName = (scope, name) => scope.getByRole('button', { name, exact: true })
+
+  await mountView('dialog')
+  const settings = page.locator('.bt-settings')
+  assert.equal(await settings.locator('.bt-settings-head h2').textContent(), 'Pets')
+  const create = byName(settings, 'Create')
+  await create.click()
+  assert.ok(await frontmost())
+  assert.ok(await focusInStudio())
+  const count = await studio.evaluate(node => [...node.querySelectorAll('button, input, select, textarea, [tabindex]')]
+    .filter(item => !item.disabled && item.tabIndex >= 0 && !item.closest('[hidden]')).length)
+  for (const key of ['Tab', 'Shift+Tab']) {
+    for (let i = 0; i <= count; i++) {
+      await page.keyboard.press(key)
+      assert.ok(await focusInStudio(), key + ' moved focus out of the studio')
+    }
+  }
+  await escape()
+  assert.equal(await studio.count(), 0)
+  assert.equal(await closes(), 0)
+  assert.ok(await focused(create))
+
+  const row = settings.locator('[data-pet-row="test-pal"]')
+  await row.click()
+  const view = settings.locator('[data-pet-view]')
+  const edit = byName(view, 'Edit')
+  await edit.click()
+  assert.ok(await frontmost())
+  await escape()
+  assert.equal(await studio.count(), 0)
+  assert.equal(await closes(), 0)
+  assert.ok(await focused(edit))
+  await escape()
+  assert.equal(await view.count(), 0)
+  assert.ok(await focused(row))
+  assert.equal(await closes(), 0)
+  await escape()
+  assert.equal(await closes(), 1)
+
+  await mountView('card')
+  const cardCreate = byName(page.locator('.bt-setcard'), 'Create')
+  await cardCreate.click()
+  assert.ok(await frontmost())
+  await escape()
+  assert.equal(await studio.count(), 0)
+  assert.ok(await focused(cardCreate))
+  assert.deepEqual(errors, [])
 })
