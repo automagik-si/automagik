@@ -2,6 +2,7 @@ import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useSt
 import { createPortal } from 'react-dom'
 import { CheckIcon, CloseIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
+import { LogoPaints } from './image-cell.js'
 import { reducedMotion, Segmented } from './motion.js'
 import { PetSprite } from './pet.js'
 import { petStudio, REFERENCE_TYPES, studioPreview, studioReference } from './pet-studio-api.js'
@@ -14,6 +15,7 @@ const LEGACY_READER_KEY = 'bt-pet-studio-reader'
 const WINDOWS = "Codex drawing isn't available on Windows yet."
 const CHECKING = 'Checking…'
 const UNCHECKED = 'Not checked here yet'
+const DRAWING_MARK_SIZE = 48
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 const PHASES = {
   queued: 'Drawing the poses', drawing: 'Drawing the poses', 'cutting-out': 'Cutting out',
@@ -687,7 +689,8 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
       h('h3', { className: 'bt-cs-label' }, t('Concepts')),
       h('div', { className: 'bt-cs-grid', ref: conceptGrid }, concepts.map(conceptTile),
         job && job.step !== 'sheet' ? h('div', { className: 'bt-cs-tile' },
-          job.partial ? h('img', { className: 'bt-cs-poster', src: job.partial, alt: t('Drawing in progress') }) : null,
+          job.partial ? h('img', { className: 'bt-cs-poster', src: job.partial, alt: t('Drawing in progress') })
+            : h('div', { className: 'bt-cs-drawing-art' }, h(LogoPaints, { size: DRAWING_MARK_SIZE })),
           h('span', { className: 'bt-cs-tile-name', role: 'status' }, t('Drawing…'), ' ', elapsed),
           stopLink) : null)),
     concepts.length ? h('section', { className: 'bt-cs-sec' },
@@ -776,6 +779,12 @@ export const PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-fighter img{display:block;width:min(256px,100%);height:100%;object-fit:contain}
 .bt-cs-studio textarea.bt-input{height:auto;resize:vertical}
 .bt-cs-studio .bt-cs-tile .bt-cs-link{color:var(--bt-ink)}
+.bt-cs-studio .bt-cs-drawing-art{position:relative;flex:1;min-height:0;width:min(76px,100%)}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-paint{grid-template-rows:minmax(0,1fr)}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-logo{width:${DRAWING_MARK_SIZE}px;height:${DRAWING_MARK_SIZE}px}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-dab{width:8px;height:8px}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(odd){left:6%}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(even){right:6%}
 .bt-cs-proof-art{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:10px;text-align:center}
 .bt-cs-checks{display:grid;gap:4px;margin:0;padding:0;list-style:none}
 .bt-cs-checks li{display:flex;gap:6px;align-items:center}

@@ -18906,7 +18906,7 @@ function OmniPaints({ face = PAINT_FACES[0] }) {
   );
 }
 var MARK_SIZE = 126;
-function LogoPaints() {
+function LogoPaints({ size = MARK_SIZE } = {}) {
   return (0, import_react32.createElement)(
     "div",
     { className: "bt-img-paint", "data-painter": "logo", "aria-hidden": true },
@@ -18914,7 +18914,7 @@ function LogoPaints() {
     (0, import_react32.createElement)(
       "span",
       { className: "bt-img-omni bt-img-logo" },
-      (0, import_react32.createElement)("img", { className: "omni-logo omni-mark bt-img-mark", src: markArt(MARK_SIZE), width: MARK_SIZE, height: MARK_SIZE, alt: "", draggable: false })
+      (0, import_react32.createElement)("img", { className: "omni-logo omni-mark bt-img-mark", src: markArt(size), width: size, height: size, alt: "", draggable: false })
     )
   );
 }
@@ -20332,6 +20332,7 @@ var LEGACY_READER_KEY = "bt-pet-studio-reader";
 var WINDOWS = "Codex drawing isn't available on Windows yet.";
 var CHECKING2 = "Checking…";
 var UNCHECKED = "Not checked here yet";
+var DRAWING_MARK_SIZE = 48;
 var TERMINAL = /* @__PURE__ */ new Set(["done", "failed", "cancelled"]);
 var PHASES = {
   queued: "Drawing the poses",
@@ -21101,7 +21102,7 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = fal
         job && job.step !== "sheet" ? (0, import_react35.createElement)(
           "div",
           { className: "bt-cs-tile" },
-          job.partial ? (0, import_react35.createElement)("img", { className: "bt-cs-poster", src: job.partial, alt: t("Drawing in progress") }) : null,
+          job.partial ? (0, import_react35.createElement)("img", { className: "bt-cs-poster", src: job.partial, alt: t("Drawing in progress") }) : (0, import_react35.createElement)("div", { className: "bt-cs-drawing-art" }, (0, import_react35.createElement)(LogoPaints, { size: DRAWING_MARK_SIZE })),
           (0, import_react35.createElement)("span", { className: "bt-cs-tile-name", role: "status" }, t("Drawing…"), " ", elapsed),
           stopLink
         ) : null
@@ -21264,6 +21265,12 @@ var PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-fighter img{display:block;width:min(256px,100%);height:100%;object-fit:contain}
 .bt-cs-studio textarea.bt-input{height:auto;resize:vertical}
 .bt-cs-studio .bt-cs-tile .bt-cs-link{color:var(--bt-ink)}
+.bt-cs-studio .bt-cs-drawing-art{position:relative;flex:1;min-height:0;width:min(76px,100%)}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-paint{grid-template-rows:minmax(0,1fr)}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-logo{width:${DRAWING_MARK_SIZE}px;height:${DRAWING_MARK_SIZE}px}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-dab{width:8px;height:8px}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(odd){left:6%}
+.bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(even){right:6%}
 .bt-cs-proof-art{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:10px;text-align:center}
 .bt-cs-checks{display:grid;gap:4px;margin:0;padding:0;list-style:none}
 .bt-cs-checks li{display:flex;gap:6px;align-items:center}
