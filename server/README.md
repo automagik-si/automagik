@@ -238,8 +238,9 @@ The follow smoke builds the pinned 3.160.4 companion from its own source revisio
 Omni through the welcome, then updates the same volume offline. It checks the four versions,
 the enabled adapter row, preserved owner settings and the three-plugin backup. It restarts the
 candidate and then starts the older companion with mode off to check `newer-than-image` and a
-loopback 401 on the private caller route (from the adapter when the companion shares the adapter's
-DSH floor, or from DSH's own auth fence after disabling the incompatible adapter across a DSH bump).
+fail-closed loopback response on the private caller route (empty 401 from the adapter when the
+companion shares the adapter's DSH floor, or 404/401 after DSH disables the incompatible adapter
+across a DSH bump).
 
 After the image scan, the Omni smoke uses an authenticated Welcome session to install the
 pinned GitHub release for a published npm version behind the pin. It checks that Welcome's
@@ -524,9 +525,9 @@ with mode off keeps the newer plugins, reports `newer-than-image`, and marks the
 unhealthy. A three-plugin image from the same content release can report `matching-image` when
 its three plugin versions match. DSH loads the adapter from the migrated volume and answers 401 on
 its private route when its DSH satisfies the adapter's `engines.dsh`; across a DSH runtime bump it
-disables the incompatible adapter and keeps its own 401 auth fence. To restore the old image and
-data together, restore the matching host snapshot. The staged update's backup covers the profile
-install only.
+disables the incompatible adapter so the private route stays closed (404/401). To restore the old
+image and data together, restore the matching host snapshot. The staged update's backup covers the
+profile install only.
 
 The first launch URL, token included, is written to `/data/dsh/launch-url` (`0600`) and printed
 redacted in the log:

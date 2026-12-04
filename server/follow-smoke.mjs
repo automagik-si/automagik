@@ -173,7 +173,8 @@ try {
     const sameDsh = process.argv[1] === '1'
     fetch('http://127.0.0.1:3081/_automagik/caller/api/x', { signal: AbortSignal.timeout(5000) }).then(async response => {
       const bytes = (await response.arrayBuffer()).byteLength
-      if (response.status !== 401 || (sameDsh && bytes !== 0)) {
+      const ok = sameDsh ? (response.status === 401 && bytes === 0) : (response.status === 404 || response.status === 401)
+      if (!ok) {
         throw new Error(\`rollback-caller-route status=\${response.status} bytes=\${bytes} sameDsh=\${sameDsh}\`)
       }
     })
