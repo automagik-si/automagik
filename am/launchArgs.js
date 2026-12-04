@@ -429,6 +429,13 @@ export function freshSpare(space, terminal, same = (a, b) => a === b) {
   return { space: space.id, tab: tab.id, terminal, fresh: tabs.length === 1 && tab.panes.length === 1 };
 }
 
+export function bareShellInForeground(get) {
+  const fg = get?.foreground;
+  const argv = Array.isArray(fg?.argv) && fg.argv.length ? fg.argv : [fg?.name];
+  // A bare interactive shell: its name and flags only (-zsh, bash -i, zsh -l); never -c or a script.
+  return Boolean(argv[0]) && SHELLS.has(base(argv[0])) && argv.slice(1).every((a) => /^-[^c]*$/.test(String(a)));
+}
+
 /**
  * True when `hc get`'s answer shows the shell itself in front: its foreground process is the
  * terminal's own (foreground.pid === pid, both given) and a bare shell, its name and flags only,
@@ -439,12 +446,8 @@ export function freshSpare(space, terminal, same = (a, b) => a === b) {
  * pids, or the children are unknown (`children` not an array): then the shell is never closed.
  */
 export function shellIdle(get, children) {
-  const fg = get?.foreground;
-  if (!Array.isArray(children) || children.length) return false;
-  if (!Number.isSafeInteger(get?.pid) || fg?.pid !== get.pid) return false;
-  const argv = Array.isArray(fg.argv) && fg.argv.length ? fg.argv : [fg.name];
-  // A bare interactive shell: its name and flags only (-zsh, bash -i, zsh -l); never -c or a script.
-  return Boolean(argv[0]) && SHELLS.has(base(argv[0])) && argv.slice(1).every((a) => /^-[^c]*$/.test(String(a)));
+  return Array.isArray(children) && children.length === 0 && Number.isSafeInteger(get?.pid)
+    && get.foreground?.pid === get.pid && bareShellInForeground(get);
 }
 
 /** A start's place with its space only: Herdr then opens the pane in a tab of its own there. */

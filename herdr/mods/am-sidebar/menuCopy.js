@@ -64,6 +64,8 @@ const STOP_REFUSALS = {
   "unbound-pane": "Another pane carries this bot's name but isn't linked to it. Stop that pane in its own terminal.",
 };
 
+export const FORCE_STOP_REFUSALS = ["working", "blocked", "status-unknown", "shell-has-children", "shell-children-unverified"];
+
 export function stopRefusal({ refused, error, helpers, helper, paneAction } = {}) {
   if (paneAction === "stopped") return "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again.";
   const subject = typeof helper === "string" && /^(?:[\w.-]+\/)?t\d+$/.test(helper) ? `Helper ${helper}` : "The bot";
@@ -74,6 +76,8 @@ export function stopRefusal({ refused, error, helpers, helper, paneAction } = {}
     case "working": return `${subject} is working. Stopping it now will interrupt its work.`;
     case "blocked": return `${subject} is waiting for an answer. Stopping it now will interrupt its work.`;
     case "status-unknown": return `${subject} may still be working. Check its pane before stopping.`;
+    case "shell-has-children": return "The shell has child processes. Stopping it now will interrupt them.";
+    case "shell-children-unverified": return "Couldn't check the shell's child processes. Check its pane before stopping.";
     case "helpers":
       if (Number.isSafeInteger(helpers) && helpers > 0) return `${helpers} helper pane${helpers === 1 ? "" : "s"} will also stop.`;
       break;

@@ -23,7 +23,7 @@ import { cachedMachineModels } from "./modelsRemote.js";
 import { INKS, characterSvg, characterFile, inkOf, isDark } from "./characters.js";
 import { UI_ICONS, uiIconFile, NEW_CATEGORY, MAX_WAVE, commandOf, countTone, editChanged, entryOf, formFrom, launchChanged, leadOptions, modelInfo, modelLine, modelOptions, omniLook, placeOf, problemOf, rowLineOf, thousands } from "./formModel.js";
 import { restartAnswer, restartArgs } from "./restart.js";
-import { interruptedCommand, menuError, restartWarning, stopRefusal, unlinkedStart } from "./menuCopy.js";
+import { FORCE_STOP_REFUSALS, interruptedCommand, menuError, restartWarning, stopRefusal, unlinkedStart } from "./menuCopy.js";
 import { changesIn, discoverProjects, editFolderOf, folderExists, keyOf, ownKeyOf, projectOfFolder, writeBots } from "./bots.js";
 import { attachBot, startBot, machineCli, MACHINE_EXEC_MS, runCli, sleepOf, terminalCommand } from "./launch.js";
 import { botDeletePlan, botHistory, historyLines, menuItems } from "./inspect.js";
@@ -679,7 +679,7 @@ export class BotForm {
         this.error = stopRefusal(out ?? undefined);
         const retry = (id, label, next) => [{ id, label, act: (cx) => this.stop(project, bot, pin, cx, { ...options, ...next }) }];
         if (out?.paneAction === "stopped") run("am-sidebar.refresh");
-        else if (!force && ["working", "blocked", "status-unknown"].includes(out?.refused)) {
+        else if (!force && FORCE_STOP_REFUSALS.includes(out?.refused)) {
           this.recovery = retry("menu-stop-force", "Stop anyway", { force: true });
         } else if (out?.refused === "helpers" && Number.isSafeInteger(out.helpers) && out.helpers > 0) {
           this.recovery = retry("menu-stop-helpers", "Stop with its helpers", { helpers: out.helpers });
@@ -787,12 +787,13 @@ export class BotForm {
         else if (refused === "machine-unreachable" || refused === "launch-folder-unverified") {
           d.error = menuError(out.error, "Delete", refused);
         }
-        else if (["working", "blocked", "status-unknown"].includes(refused)) {
+        else if (FORCE_STOP_REFUSALS.includes(refused)) {
           d.force = true;
           const subject = out.helper ? `Helper ${out.helper}` : "The bot";
           d.error = refused === "working" ? `${subject} is working. Stopping it now will interrupt its work.`
             : refused === "blocked" ? `${subject} is waiting for an answer. Stopping it now will interrupt its work.`
-              : `${out.helper ? subject : "The pane"} may still be working. Check it before stopping.`;
+              : refused === "status-unknown" ? `${out.helper ? subject : "The pane"} may still be working. Check it before stopping.`
+                : stopRefusal(out);
         } else {
           if (refused === "unbound-pane") d.pin = null;
           if (refused === "pane-changed") d.changed = true;
