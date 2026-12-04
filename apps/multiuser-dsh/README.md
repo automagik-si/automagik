@@ -103,7 +103,7 @@ operations can evade these checks.
 
 ## Remote stream WebSocket upstream dependency
 
-DSH 0.2.2-rc.2's `dsh-api-gateway` exports the stream protocol (`./stream-protocol`) and
+DSH 0.2.2-rc.5's `dsh-api-gateway` exports the stream protocol (`./stream-protocol`) and
 `wireStream.open(endpoint, payload, uplink, peer, signal)`, but not its mux server
 (`RemoteStreamMuxServer` exists only as TypeScript under `src/` and in an unexported compiled
 module). So the adapter carries a member's or guest's `/api/remote.mux` itself

@@ -11,6 +11,6 @@ export function apply(ctx, config) {
   return registerLocalReadTools(ctx, config, upstream, {
     service: 'subprocess',
     prototypes: [LocalSubprocessRuntime.prototype],
-    verified: [toolPackage, subprocessPackage, ripgrepPackage].every(pkg => pkg.version === '0.2.2-rc.2'),
+    verified: [toolPackage, subprocessPackage, ripgrepPackage].every(pkg => pkg.version === '0.2.2-rc.5'),
   })
 }

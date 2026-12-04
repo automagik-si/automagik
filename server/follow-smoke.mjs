@@ -46,6 +46,7 @@ async function buildCompanion(scratch) {
   const label = await docker(['image', 'inspect', companion, '--format', '{{index .Config.Labels "org.opencontainers.image.revision"}}'])
   check(versions.automagik === pin.version && versions.revision === pin.revision && label.stdout.trim() === pin.revision &&
     installed(versions.plugins, pin.plugins, pin.version), 'companion image identity')
+  return versions
 }
 
 async function start(image, { online = false, reason = 'matching-image' } = {}) {
@@ -103,7 +104,7 @@ try {
   check(validBuild(build) && compareRelease(newVersion, pin.version) > 0,
     'candidate must be newer than the three-plugin companion')
   scratch = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), 'automagik-follow-'))
-  await buildCompanion(scratch)
+  const companionVersions = await buildCompanion(scratch)
   await docker(['volume', 'create', volume])
   const initial = await start(companion, { online: true })
   check(initial.followsImage && installed(initial.plugins, LEGACY_PLUGINS, pin.version), 'old image did not seed its actual release')
@@ -161,12 +162,23 @@ try {
 
   const older = await start(companion, { reason: 'newer-than-image' })
   check(!older.followsImage && LEGACY_PLUGINS.every(name => older.plugins[name] === newVersion), 'old image downgraded installed plugins')
+  const sameDsh = companionVersions.dsh === build.dsh
+  if (!sameDsh) {
+    const olderLogs = await docker(['logs', container])
+    const combined = `${olderLogs.stdout}${olderLogs.stderr}`
+    check(combined.includes('disabling profile plugin row "multiuser-dsh"') &&
+      combined.includes(`incompatible with dsh ${companionVersions.dsh}`), 'older DSH did not disable incompatible adapter')
+  }
   await nodeIn(`
+    const sameDsh = process.argv[1] === '1'
     fetch('http://127.0.0.1:3081/_automagik/caller/api/x', { signal: AbortSignal.timeout(5000) }).then(async response => {
-      if (response.status !== 401 || (await response.arrayBuffer()).byteLength !== 0) throw new Error('rollback-caller-route')
+      const bytes = (await response.arrayBuffer()).byteLength
+      if (response.status !== 401 || (sameDsh && bytes !== 0)) {
+        throw new Error(\`rollback-caller-route status=\${response.status} bytes=\${bytes} sameDsh=\${sameDsh}\`)
+      }
     })
-  `)
-  console.log(`FOLLOW SMOKE OK old=${pin.version} new=${newVersion} plugins=${names.length} omni=${JSON.stringify(added)} upgrade_network=none backup=yes restart=yes newer-than-image=yes`)
+  `, sameDsh ? '1' : '0')
+  console.log(`FOLLOW SMOKE OK old=${pin.version} new=${newVersion} old_dsh=${companionVersions.dsh} new_dsh=${build.dsh} plugins=${names.length} omni=${JSON.stringify(added)} upgrade_network=none backup=yes restart=yes newer-than-image=yes`)
 } catch (error) {
   console.error(`FOLLOW SMOKE FAILED: ${error.message}`)
   process.exitCode = 1

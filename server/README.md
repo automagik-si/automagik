@@ -8,7 +8,7 @@ release or the committed checkout in PR tests. Built by CI only
 or a published release pushes it to `ghcr.io/automagik-si/automagik-server` as
 `:<content>-<short sha>` and, when allowed, `:latest`. There is no laptop push. Tracked in #620.
 
-Pins: dsh `0.2.2-rc.2` (the desktop runtime's own lock) and the plugins at one release, the
+Pins: dsh `0.2.2-rc.5` (the desktop runtime's own lock) and the plugins at one release, the
 content. A dispatch takes `-f content=<tag>`, a release whose assets include `plugins.json`
 (e.g. `v3.161.3`); empty picks the newest stable release that carries it, within the last 30
 releases. A release event uses its own version as the content. A herdr, Pocket or am patch
@@ -237,8 +237,9 @@ restart does not reseed. No coreutils are assumed: the checks use node and bash.
 The follow smoke builds the pinned 3.160.4 companion from its own source revision. It installs
 Omni through the welcome, then updates the same volume offline. It checks the four versions,
 the enabled adapter row, preserved owner settings and the three-plugin backup. It restarts the
-candidate and then starts the older companion with mode off to check `newer-than-image` and the
-adapter's loopback 401.
+candidate and then starts the older companion with mode off to check `newer-than-image` and a
+loopback 401 on the private caller route (from the adapter when the companion shares the adapter's
+DSH floor, or from DSH's own auth fence after disabling the incompatible adapter across a DSH bump).
 
 After the image scan, the Omni smoke uses an authenticated Welcome session to install the
 pinned GitHub release for a published npm version behind the pin. It checks that Welcome's
@@ -521,9 +522,11 @@ A failed migration keeps the old profile and reports `update-rolled-back`. Start
 its minimum version. Returning to an image with an older content version on a migrated volume
 with mode off keeps the newer plugins, reports `newer-than-image`, and marks the image
 unhealthy. A three-plugin image from the same content release can report `matching-image` when
-its three plugin versions match. DSH can still load the adapter from the migrated volume and
-answer 401 on its private route. To restore the old image and data together, restore the matching
-host snapshot. The staged update's backup covers the profile install only.
+its three plugin versions match. DSH loads the adapter from the migrated volume and answers 401 on
+its private route when its DSH satisfies the adapter's `engines.dsh`; across a DSH runtime bump it
+disables the incompatible adapter and keeps its own 401 auth fence. To restore the old image and
+data together, restore the matching host snapshot. The staged update's backup covers the profile
+install only.
 
 The first launch URL, token included, is written to `/data/dsh/launch-url` (`0600`) and printed
 redacted in the log:

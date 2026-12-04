@@ -479,12 +479,16 @@ test('protocol readers take only structured sources and say whether a search ran
       { type: 'web_search_tool_result', content: [
         { type: 'web_search_result', url: 'https://a.example/', title: 'A', page_age: '2 days ago' },
         { type: 'web_search_result', url: 'https://a.example/', title: 'A again' },
+        { type: 'web_search_result', url: 'https://b.example/', title: 'B', snippet: 'inline excerpt' },
         { type: 'web_search_result', url: 'ftp://bad.example/' },
       ] },
-      { type: 'text', text: 'The model says https://made-up.example/ is relevant.', citations: [{ url: 'https://a.example/', cited_text: 'quoted excerpt' }] },
+      { type: 'text', text: 'The model says https://made-up.example/ is relevant.', citations: [{ url: 'https://a.example/', cited_text: 'quoted excerpt' }, { url: 'https://b.example/', cited_text: 'citation excerpt' }] },
     ],
     stop_reason: 'end_turn',
-  }), { ran: true, cut: false, sources: [{ url: 'https://a.example/', title: 'A', snippet: 'quoted excerpt', publishedAt: '2 days ago' }] })
+  }), { ran: true, cut: false, sources: [
+    { url: 'https://a.example/', title: 'A', snippet: 'quoted excerpt', publishedAt: '2 days ago' },
+    { url: 'https://b.example/', title: 'B', snippet: 'inline excerpt' },
+  ] })
   assert.deepEqual(readMessages({ content: [{ type: 'text', text: 'I think the answer is…' }] }), { ran: false, cut: false, sources: [] })
   assert.match(readMessages({ content: [{ type: 'web_search_tool_result', content: { type: 'web_search_tool_result_error', error_code: 'max_uses_exceeded' } }] }).error, /max_uses_exceeded/)
 
@@ -521,4 +525,37 @@ test('the automatic provider has a menu title without changing its public id', (
   const { provider } = harness()
   assert.equal(provider.id, 'auto')
   assert.equal(provider.title, 'Auto')
+})
+
+test('routeOf falls back to WebSearchRequest.llmProvider when no active initiator is set', () => {
+  const ctx = {
+    get: name => (name === 'agents' ? { currentInitiator: () => undefined } : undefined),
+  }
+  const route = routeOf(ctx, 'deepseek-official')
+  assert.equal(route.provider, 'deepseek-official')
+  assert.equal(route.model, undefined)
+  assert.equal(route.api, 'anthropic-messages')
+  assert.equal(route.apiKeyEnv, 'DEEPSEEK_API_KEY')
+  assert.equal(routeOf(ctx), undefined)
+})
+
+test('createAutoSearchProvider forwards WebSearchRequest.llmProvider to deps.route', async () => {
+  const seen = []
+  const provider = createAutoSearchProvider({
+    route: request => {
+      seen.push(request?.llmProvider)
+      return request?.llmProvider === 'moonshotai-cn'
+        ? { provider: 'moonshotai-cn', api: 'openai-chat', baseURL: 'https://api.moonshot.cn/v1', apiKeyEnv: 'MOONSHOT_API_KEY', headers: {} }
+        : undefined
+    },
+    resolveKey: async () => 'sk-test',
+    fetch: async () => new Response(JSON.stringify({
+      search_results: [{ title: 'Moonshot hit', url: 'https://moonshot.example/hit', content: 'from moonshot' }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    ddg: async () => assert.fail('should not fall back to keyless search when request.llmProvider routes natively'),
+  })
+  const res = await provider.search({ query: 'hello', llmProvider: 'moonshotai-cn' })
+  assert.deepEqual(seen, ['moonshotai-cn'])
+  assert.equal(res.sources.length, 1)
+  assert.equal(res.sources[0].url, 'https://moonshot.example/hit')
 })

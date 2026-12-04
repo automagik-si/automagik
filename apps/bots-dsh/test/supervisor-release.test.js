@@ -11,7 +11,7 @@ function inspect(f, { laneUrl, keys }, options = {}) {
   const view = {}
   const outcome = inspectRelease({
     profileDir: f.profileDir, view, source: releaseSource(laneUrl, keys),
-    getDshVersion: () => '0.2.2-rc.2',
+    getDshVersion: () => '0.2.2-rc.5',
     registry: dir => profileRegistry(dir, f.env),
     fetch: async url => {
       calls.push(url)

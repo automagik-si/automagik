@@ -23,7 +23,7 @@ FROM gcr.io/distroless/nodejs24-debian12@sha256:61f4f4341db81820c24ce771b83d202e
 FROM node:24.22.3-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0 AS builder
 
 ARG AUTOMAGIK_VERSION=3.160.6
-ARG DSH_VERSION=0.2.2-rc.2
+ARG DSH_VERSION=0.2.2-rc.5
 ARG IMAGE_REVISION=unknown
 ARG AUTOMAGIK_REPOSITORY=https://github.com/automagik-si/automagik
 ARG INPUT_KIND=release
@@ -36,7 +36,7 @@ ENV DO_NOT_TRACK=1 \
     npm_config_update_notifier=false
 
 WORKDIR /build
-# The desktop's own runtime pins (dsh 0.2.2-rc.2, pnpm 10.34.6, zod 4.6.6), the pruner the
+# The desktop's own runtime pins (dsh 0.2.2-rc.5, pnpm 10.34.6, zod 4.6.6), the pruner the
 # desktop build uses, and the runtime patches the desktop carries (assemble applies them to the
 # same pinned packages). The same pins keep this image on the harness the plugins are tested on.
 COPY apps/desktop/runtime/package.json apps/desktop/runtime/package-lock.json /build/apps/desktop/runtime/
