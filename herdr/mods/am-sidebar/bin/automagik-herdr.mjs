@@ -41,7 +41,7 @@ import { PANE_ENV_PATH, agentOnMachine, interpreterPath, paneEnvOf } from "../ag
 import { amPartEntryPath, amPartRunnerPath, briefingFilePath, briefingPath, installHook, launchBriefingText, runnerPath, screenTail, stableBriefingPath, withExclude } from "../briefingText.mjs";
 import { gatherBriefing } from "../briefing.mjs";
 import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
-  promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgySettings, withBriefing, withOverrides } from "../models.js";
+  AGY_BRIEFINGS_DIR, promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgyBriefingTrust, withAgySettings, withBriefing, withOverrides } from "../models.js";
 import { AG_MODELS_TIMEOUT_MS, agModelsSpawnResult, refreshAgModelsSync } from "../modelCache.js";
 import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, WORKER_OF_LABEL, WORKER_ROLE_LABEL, WORKER_TEMPLATE_LABEL, WORKTREES_EXCLUDE,
   GUARD_DIR, KILL_GUARD_DIR, KILL_GUARD_NAME, SESSION_LABEL, TRANSCRIPT_LABEL, baseCandidates, branchNamesTask, branchSlug, guardPathWith,
@@ -2255,18 +2255,60 @@ export function writeBriefingHook(bot, folder, appHomeDir = appHome(), options =
 
 // ---- the briefing at launch (models.js briefingLaunch): the agent's system prompt ----
 
+const AGY_BRIEFING_MARK = "<!-- Managed by am: Antigravity bot briefing -->";
+const AGY_BRIEFING_ROUTE = "always-on Antigravity workspace rule (am's AGENTS.md via --add-dir)";
+
+// The same writer runs locally and on linked machines. Only the dedicated rule is refreshed,
+// and only with its ownership marker. The temp file is private and invisible to rule discovery.
+const WRITE_AGY_BRIEFING = `
+umask 077
+d=$1
+root=\${d%/*}
+for folder in "\${root%/*}" "$root" "$d"; do
+  if [ -L "$folder" ]; then exit 17; fi
+  mkdir -p -- "$folder" || exit 1
+done
+p=$d/AGENTS.md
+tmp=$(mktemp "$d/.briefing.XXXXXX") || exit 1
+trap 'rm -f -- "$tmp"' EXIT
+printf '%s\\n%s\\n' "$2" "$3" > "$tmp" || exit 1
+if [ -e "$p" ] || [ -L "$p" ]; then
+  if [ -L "$p" ] || [ ! -f "$p" ]; then exit 17; fi
+  IFS= read -r mark < "$p" || exit 17
+  [ "$mark" = "$2" ] || exit 17
+  mv -f -- "$tmp" "$p"
+else
+  ln -- "$tmp" "$p"
+fi
+`;
+
+async function agyBriefingLaunch(appHomeDir, project, bot, text, warnings, machine = null) {
+  const tag = createHash("sha256").update(JSON.stringify([project.key, bot.id])).digest("hex").slice(0, 32);
+  const dir = join(appHomeDir, AGY_BRIEFINGS_DIR, tag);
+  const args = ["-c", WRITE_AGY_BRIEFING, "sh", dir, AGY_BRIEFING_MARK, text];
+  try {
+    const r = machine ? await remoteIo.exec("sh", args, machine, { timeout: AGENT_WAIT_S })
+      : await runProgram("sh", args, { timeout: AGENT_WAIT_S * 1000 });
+    if (r.code === 17) throw new Error("the rule or its folder is not owned by am");
+    if (r.code !== 0) throw new Error((r.rawStderr ?? r.stderr).trim() || `writer exited with code ${r.code}`);
+    return { ...briefingLaunch("antigravity", { path: dir }), dir };
+  } catch (e) {
+    warnings.push(`${bot.name} starts without its Antigravity workspace briefing (${dir}/AGENTS.md: ${e.message}).`);
+    return null;
+  }
+}
+
 // The config file an agent's own prompt lives in (models.js ownPromptIn), or null.
 const ownConfigOf = (agentKey) => (agentKey === "codex" ? configPaths(home()).codexConfig
   : agentKey === "hermes" ? (process.env.HERMES_HOME ? `${process.env.HERMES_HOME.replace(/\/+$/, "")}/config.yaml` : configPaths(home()).hermesConfig)
     : null);
 
 /**
- * `argv` (what starts `bot`'s agent `agentKey`) with the bot's launch briefing put in as that
- * agent takes it (a file under the app home for Claude Code, written now, before the agent
- * reads it; text or an environment variable for the others), any older one taken out. An agent
+ * `argv` (what starts `bot`'s agent `agentKey`) with the bot's launch briefing. Write Claude's
+ * prompt file and Antigravity's always-on workspace rule before their agents start. An agent
  * with no way, or a command that doesn't run it, starts as it is. Never throws: a file that
  * can't be written, or a codex config that sets its own developer_instructions, means no
- * briefing at launch and a warning. Returns { argv, env, warnings }.
+ * briefing at launch and a warning. Returns { argv, env, warnings, briefingDir? }.
  */
 export async function briefedLaunch(project, bot, agentKey, argv, appHomeDir = appHome()) {
   const warnings = [];
@@ -2295,6 +2337,8 @@ export async function briefedLaunch(project, bot, agentKey, argv, appHomeDir = a
     } catch (e) {
       warnings.push(`${bot.name} starts without its briefing in its system prompt (${path}: ${e?.message ?? e}); its hook gives it once instead.`);
     }
+  } else if (way === "workspace") {
+    launch = await agyBriefingLaunch(appHomeDir, project, bot, text, warnings);
   } else if (ownPromptIn(agentKey, modelIo().read(ownConfigOf(agentKey)))) {
     warnings.push(`${bot.name} starts without its briefing: ${agentKey === "codex"
       ? "codex's config.toml sets developer_instructions, which a -c would replace"
@@ -2302,7 +2346,7 @@ export async function briefedLaunch(project, bot, agentKey, argv, appHomeDir = a
   } else {
     launch = briefingLaunch(agentKey, { text });
   }
-  return { argv: withBriefing(agentKey, argv, launch, agents), env: launch?.env ?? {}, warnings };
+  return { argv: withBriefing(agentKey, argv, launch, agents), env: launch?.env ?? {}, warnings, briefingDir: launch?.dir };
 }
 
 /**
@@ -3913,6 +3957,7 @@ async function cmdShow(opts, [ref]) {
     : { ...describe(project, bot, view, hcError, null, null, held, seatContext(project, bot, held?.get ?? live),
       await seatRateLimit(project, bot, held?.get ?? live)),
       duplicate: await duplicateLabel(project, bot, view) }), instructions: bot.instructions };
+  if (briefingWay(resolveAgent(info.agent)) === "workspace") info.briefing = AGY_BRIEFING_ROUTE;
   info.attention = project.machine ? [] : openAttention(project.key).filter((row) => row.botId === bot.id);
   info.hcProxyState = project.machine ? await proxyStateOn(project, bot)
     : approvedProxyState({ project: project.key, bot });
@@ -3944,6 +3989,7 @@ async function cmdShow(opts, [ref]) {
           ? `its record's ${info.pinnedPermissionMode} applies to its next start` : "the pack's auto mode applies to its next start"})`]
         : []),
     ...(info.agyMode ? [`  agy mode     ${info.agyMode}`] : []),
+    ...(info.briefing ? [`  briefing     ${info.briefing}`] : []),
     ...(info.autoMode ? [`  auto mode    ${info.autoMode.args.length ? `${info.autoMode.args.join(" ")} (${info.autoMode.note})` : `none: ${info.autoMode.note}`}`] : []),
     ...(info.autoMode?.sandbox && info.autoMode.sandbox.state !== "available"
       ? [`  agy sandbox  ${info.autoMode.sandbox.state}: ${info.autoMode.sandbox.detail}; --mode auto ${info.autoMode.sandbox.state === "missing" ? "doesn't take" : "may not take"} effect here`] : []),
@@ -6404,11 +6450,10 @@ async function ownFileOn(machine, path, text, { fresh = false } = {}) {
 
 /**
  * briefedLaunch on a linked machine (#582): `argv` with the bot's launch briefing put in as the
- * agent takes it (models.js BRIEFING: its file, its text or its environment), a file written on
- * `machine` through hc under `boxHome`, that machine's app home (briefingHomeOn's; null: no file,
- * that warning said why). An agent whose briefing yields
+ * agent takes it (models.js BRIEFING). Write any prompt file or workspace rule through hc
+ * under `boxHome`, that machine's app home. An agent whose briefing yields
  * to its own config file (BRIEFING's ownConfig: codex, hermes) starts as it is, since only this
- * computer's config is read. Returns { argv, env, warnings }. A parented launch refuses
+ * computer's config is read. Returns { argv, env, warnings, briefingDir? }. A parented launch refuses
  * if its briefing cannot be selected and written.
  */
 async function briefedOn(machine, project, bot, agentKey, argv, boxHome, guard = null, returnTo = null) {
@@ -6447,10 +6492,12 @@ async function briefedOn(machine, project, bot, agentKey, argv, boxHome, guard =
       launch = null;
       warnings.push(`${bot.name} starts on ${machine} without its briefing in its system prompt (${path}: ${e?.message ?? e}).`);
     }
+  } else if (way === "workspace") {
+    if (boxHome) launch = await agyBriefingLaunch(boxHome, project, bot, text, warnings, project.machine);
   } else {
     launch = briefingLaunch(agentKey, { text });
   }
-  return { argv: withBriefing(agentKey, argv, launch, agents), env: launch?.env ?? {}, warnings };
+  return { argv: withBriefing(agentKey, argv, launch, agents), env: launch?.env ?? {}, warnings, briefingDir: launch?.dir };
 }
 
 // installHook's io on a linked machine: git and the files there, through hc (remoteFile.js).
@@ -6639,6 +6686,7 @@ async function seatOnMachine(project, bot, over = {}) {
   // #1033: plan the path first so `command` and `agentThere` run before `ownFileOn` writes the
   // file on `machine` (a refused non-GUI Mac or missing agent writes nothing there).
   let agySettings = null;
+  let agyAppHome = null;
   if (agentKey === "antigravity") {
     const agyHome = await launchHomeOn(target, bot, paneEnv, "its Antigravity permission list");
     if (!agyHome.dir) {
@@ -6647,6 +6695,7 @@ async function seatOnMachine(project, bot, over = {}) {
     }
     // #884 Low A: a linked machine's home folder, derived from its own app home (never this
     // computer's home(), and no extra remote exec): ~/.config/herdr-app sits in it.
+    agyAppHome = agyHome.dir;
     const remoteHome = agyHome.dir.endsWith("/.config/herdr-app") ? agyHome.dir.slice(0, -"/.config/herdr-app".length) : null;
     agySettings = agySettingsPlan({ bot, scope: "seat", folder: over.cwd ?? key, settingsDir: agySettingsDir(agyHome.dir),
       homeDir: remoteHome });
@@ -6677,13 +6726,6 @@ async function seatOnMachine(project, bot, over = {}) {
   refuseLinkedLogin(there.argv, agentKey);
   const managed = launchAgent(there.argv, table) === "claude"
     ? await managedLoginOn(machine, core, paneEnv, bot, managedLaunchIo, claudeLauncher(accountsTable(), command[0]), target) : null;
-  if (agySettings) {
-    try { await ownFileOn(target, agySettings.path, agySettings.text); }
-    catch (e) {
-      throw new CliError(`${bot.name} wasn't started on ${machine}: its Antigravity permission list couldn't be written `
-        + `(${agySettings.path}: ${e?.message ?? e}).`);
-    }
-  }
   // A remote dsh-tui seat gets the guard its own machine has, resolved there (#624); with none,
   // no guard on PATH and no briefing paragraph claiming one, and one warning says what the
   // probe found: no guard, a failed probe, or a folder a PATH word cannot carry (#643).
@@ -6699,7 +6741,7 @@ async function seatOnMachine(project, bot, over = {}) {
   // The briefing there, as a local start has it (#582), in that machine's app home while it is
   // there (briefingHomeOn: asked only when a file or the hook needs one; never made).
   const needsHome = !briefingOwnConfig(agentKey) && (briefingWay(agentKey) === "file" || briefingHook(agentKey));
-  const briefingHome = needsHome ? await briefingHomeOn(target, bot, paneEnv, key) : { dir: null, warnings: [] };
+  const briefingHome = needsHome ? await briefingHomeOn(target, bot, paneEnv, key) : { dir: agyAppHome, warnings: [] };
   const pickName = async () => hcName(bot.name, bot.id,
     new Set(rowsOf(await hcJson(["ls"])).map((r) => r?.name).filter(Boolean)));
   let name;
@@ -6718,6 +6760,14 @@ async function seatOnMachine(project, bot, over = {}) {
   }
   const briefed = await briefedOn(machine, { ...project, machine: target }, bot, agentKey, there.argv, briefingHome.dir,
     agentKey === "dsh-tui" ? Boolean(remoteGuard) : null, returnTo);
+  if (agySettings) {
+    const settings = withAgyBriefingTrust(agySettings, briefed.briefingDir);
+    try { await ownFileOn(target, settings.path, settings.text); }
+    catch (e) {
+      throw new CliError(`${bot.name} wasn't started on ${machine}: its Antigravity permission list couldn't be written `
+        + `(${settings.path}: ${e?.message ?? e}).`);
+    }
+  }
   // #1125: a Codex seat there gets the folders that machine derives for its folder, and its own
   // --add-dir words are weighed there too (#1142: resolved on that machine, never this one).
   const codexHere = agentKey === "codex" ? await codexOn(target, over.cwd ?? key, paneEnv, briefed.argv) : null;
@@ -7713,7 +7763,6 @@ async function launchSeat(project, bot, over = {}) {
   const agySettings = agentKey === "antigravity"
     ? (over.agySettings ?? agySettingsPlan({ bot, scope: "seat", folder: cwd, settingsDir: agySettingsDir(appHome()),
       realpath: realDir, homeDir: home() })) : null;
-  if (agySettings) writeAgySettingsFile(agySettings, bot);
   // A1: the effective lead's live terminal as parent, outliving it; the main bot has none.
   const lead = bot.kind === "member" ? effectiveLead(file, bot.id).lead : "";
   const leadGet = lead ? await attachedGet(lead, over.view) : null;
@@ -7730,9 +7779,10 @@ async function launchSeat(project, bot, over = {}) {
   const chosen = !over.argv && choosesSession(agentKey) && !ownsSession(source) ? newSessionId() : null;
   const session = over.argv ? (over.session ?? null) : chosen;
   if (session && agentKey === "claude") labels[SESSION_LABEL] = session;
-  // The briefing goes into the command itself (start and restart alike), so no hook prints it every turn.
+  // Prepare the briefing before each start, including restarts and revives.
   const seatArgv = chosen ? [...source, ...sessionIdArgs(agentKey, chosen)] : source;
   const briefed = await briefedLaunch(project, bot, agentKey, agyGuarded(agentKey, withAgySettings(agentKey, seatArgv, agySettings?.path)));
+  if (agySettings) writeAgySettingsFile(withAgyBriefingTrust(agySettings, briefed.briefingDir), bot);
   const proxyOn = agentKey === "dsh-tui" && proxyEnabled(
     approvedProxyState({ project: key, bot }), process.platform,
     (warning) => briefed.warnings.push(warning));

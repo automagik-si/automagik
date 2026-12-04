@@ -519,6 +519,26 @@ test("restart finds an Antigravity pane's conversation in agy's history and resu
   assert.ok(!r.out.includes(SID) && !r.err.includes(SID), r.out + r.err);
 });
 
+test("revive #2314: a lost Antigravity pane resumes with its workspace briefing", (t) => {
+  const s = world(t, { file: team({ main: { agent: "antigravity", instructions: "Audit the observatory." } }),
+    attach: () => [{ bot: ID.main, terminal: "t5", created_ms: 50 }] });
+  const seat = { event: "start", kind: "seat", terminal: "t5", botId: ID.main,
+    project: s.project, worktree: s.project, agent: "antigravity", core: CORE, created_ms: 50,
+    session: SID, at: "2026-11-01T10:00:00.000Z" };
+  writeFileSync(ledgerPath(s.app), `${JSON.stringify(seat)}\n`, { mode: 0o600 });
+  const r = s.cli(["revive", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const [run] = runsOf(s);
+  const words = wordsOf(run);
+  assert.ok(hasSeq(words, ["--conversation", SID]));
+  assert.ok(words.includes("--add-dir"));
+  const dir = words[words.indexOf("--add-dir") + 1];
+  assert.match(readFileSync(join(dir, "AGENTS.md"), "utf8"), /Audit the observatory\./);
+  const settings = JSON.parse(readFileSync(words[words.indexOf("--settings") + 1], "utf8"));
+  assert.deepEqual(settings.trustedWorkspaces, [s.project, dir]);
+  assert.equal(r.json().projects[0].results[0].outcome, "resumed");
+});
+
 test("revive: a pane that is gone whole comes back in its seat row's folder, resumed by the ledger's session; a resume that exits is tried again as a new conversation, and said", (t) => {
   const seat = (p, extra = {}) => `${JSON.stringify({ event: "start", kind: "seat", terminal: "t5", botId: ID.main, project: p, worktree: p, agent: "claude", core: CORE, created_ms: 50,
     session: SID, at: "2026-11-01T10:00:00.000Z", ...extra })}\n`;

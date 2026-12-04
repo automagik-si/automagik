@@ -218,7 +218,7 @@ test("agy 1.5.3's flags: --model/-model, --effort, --mode auto by default, -i/--
   for (const flag of ["--dangerously-skip-permissions", "--sandbox"]) assert.ok(!words.includes(flag), flag);
 });
 
-// ---- the briefing at launch (each agent's own system-prompt mechanism) ----
+// ---- the briefing at launch (each agent's supported mechanism) ----
 
 const BRIEF = "<herdr-bot>\nYou are Genie.\n</herdr-bot>";
 const FILE = `/app/${BRIEFINGS_DIR}/0123456789-b-aaaaaaaaaa.md`;
@@ -231,7 +231,11 @@ test("briefing at launch: each agent's verified way; the others get none, never 
   assert.deepEqual(briefingLaunch("pi", { text: BRIEF }).args, ["--append-system-prompt", BRIEF]);
   assert.deepEqual(briefingLaunch("grok", { text: BRIEF }).args, ["--rules", BRIEF]);
   assert.deepEqual(briefingLaunch("hermes", { text: BRIEF }), { args: [], env: { HERMES_EPHEMERAL_SYSTEM_PROMPT: BRIEF } });
-  for (const key of ["antigravity", "cursor", "opencode", "kimi", "copilot", "amp", "kiro", "qoder", "crush"]) {
+  const ruleDir = "/app/automagik-herdr/agy-briefings/0123456789abcdef0123456789abcdef";
+  assert.equal(briefingWay("antigravity"), "workspace");
+  assert.deepEqual(briefingLaunch("antigravity", { path: ruleDir }), { args: ["--add-dir", ruleDir], env: {} });
+  assert.equal(briefingLaunch("antigravity", { text: BRIEF }), null);
+  for (const key of ["cursor", "opencode", "kimi", "copilot", "amp", "kiro", "qoder", "crush"]) {
     assert.equal(briefingWay(key), null, key);
     assert.equal(briefingLaunch(key, { path: FILE, text: BRIEF }), null, key);
   }

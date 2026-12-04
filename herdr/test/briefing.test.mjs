@@ -1719,12 +1719,23 @@ const hash = (value) => createHash("sha256").update(JSON.stringify(value)).diges
 const goldenBot = { id: "b-guideaaaaa", name: "Team Guide", kind: "main", role: "Guide", instructions: "Help the team.", agent: "dsh-tui" };
 const file = { version: 1, bots: [goldenBot], categories: [] };
 const text = launchBriefingText({ self: goldenBot, file });
+const agyDir = "/app/automagik-herdr/agy-briefings/0123456789abcdef0123456789abcdef";
 
 test("the briefing and every other agent's launch row match the restart-advice goldens", () => {
   assert.equal(hash(text), golden.text);
   for (const [agent, want] of Object.entries(golden.rows)) {
-    assert.equal(hash(briefingLaunch(agent, { path: "/app/automagik-herdr/briefings/bot.md", text })), want, agent);
+    const path = agent === "antigravity" ? agyDir : "/app/automagik-herdr/briefings/bot.md";
+    assert.equal(hash(briefingLaunch(agent, { path, text })), want, agent);
   }
+});
+
+test("Antigravity replaces only am's briefing directory in a reused command", () => {
+  const old = agyDir.replace("0123456789abcdef", "fedcba9876543210");
+  const owner = ["--add-dir", "/project/reference", "--add-dir=/project/designs"];
+  const argv = ["agy", `--add-dir=${old}`, ...owner, "--continue"];
+  const launch = briefingLaunch("antigravity", { path: agyDir });
+  assert.deepEqual(withBriefing("antigravity", argv, launch), ["agy", "--add-dir", agyDir, ...owner, "--continue"]);
+  assert.deepEqual(withBriefing("antigravity", argv, null), ["agy", ...owner, "--continue"]);
 });
 
 test("DSH's first prompt starts with the display name then the whole original briefing", () => {
