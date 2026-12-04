@@ -8,6 +8,7 @@ import { format, promisify } from 'node:util'
 import { PNG } from 'pngjs'
 import { pruneNodeModules } from '../../desktop/scripts/prune-runtime.mjs'
 import { drawSvg, rasterizeSvg, SVG_BYTES, validateSvg } from '../src/host/pet-studio/svg-draw.js'
+import { fakeSvgReview } from './fixtures/svg-review.js'
 
 const clay = await readFile(new URL('./fixtures/clay-volume.svg', import.meta.url), 'utf8')
 const clayReply = await readFile(new URL('./fixtures/clay-reply.txt', import.meta.url), 'utf8')
@@ -48,15 +49,15 @@ test('SVG extracts one fenced document with surrounding prose and refuses two do
 test('a fenced clay reply follows the published SVG profile and renders without stored comments', async () => {
   const result = await drawSvg({
     model: 'opus', style: 'clay', prompt: 'Draw a rounded figure.', check() {},
-    service: { async answerReview(request) {
-      const { text } = request.readPrompt()
+    service: { answerReview: fakeSvgReview((_request, { text, images }) => {
+      assert.equal(images, undefined)
       for (const instruction of ['1024px', '512 KiB', '4,000', '12,000', '24,576', '4,096', 'rgb(', 'rgba(',
         'url(#id)', 'xlink:href', 'stop-opacity', 'gradientTransform', 'clipPathUnits', 'DOCTYPE', 'CDATA',
         'stylesheets', 'filters', 'animation', 'on*', 'title', 'desc']) {
         assert.ok(text.includes(instruction), instruction)
       }
       return { model: 'claude-opus-5-5', modelAlias: 'opus', text: clayReply }
-    } },
+    }, { imageSupport: false }) },
   })
   assert.ok(result.svgSource.startsWith('<svg '))
   assert.doesNotMatch(result.svgSource, /<!--|Here is the drawing/)
@@ -66,7 +67,7 @@ test('a fenced clay reply follows the published SVG profile and renders without 
 
 test('the draw checks pinned Claude aliases against the concrete answering model', async () => {
   const draw = (model, identity) => drawSvg({ model, prompt: 'Draw a figure.', check() {},
-    service: { answerReview: async () => ({ text: clay, ...identity }) } })
+    service: { answerReview: fakeSvgReview(() => ({ text: clay, ...identity })) } })
   for (const [alias, id] of [['opus', 'claude-opus-5-5'], ['sonnet', 'claude-sonnet-5-5'], ['haiku', 'claude-haiku-5-5']]) {
     assert.equal((await draw(alias, { model: id })).mimeType, 'image/png')
     assert.equal((await draw(id, { model: alias })).mimeType, 'image/png')
@@ -103,7 +104,7 @@ test('each refused drawing traces only its validation reason', async t => {
   ]
   for (const [, text, model = 'fixture-model'] of cases) {
     await assert.rejects(drawSvg({ model: 'fixture-model', prompt: 'Draw a figure.', check() {},
-      service: { answerReview: async () => ({ text, model }) } }), { code: 'bot/refused' })
+      service: { answerReview: fakeSvgReview(() => ({ text, model })) } }), { code: 'bot/refused' })
   }
   const lines = stderr.mock.calls.map(call => format(...call.arguments))
   assert.deepEqual(lines, cases.map(([reason]) => 'Pet studio SVG draw: refused; step validate; reason ' + reason))
@@ -130,7 +131,7 @@ test('drawing carries the chosen model, budget, clay lighting and full validated
   const result = await drawSvg({
     step: 'sheet', style: 'clay', svgSource: prior, prompt: 'Fixture prompt', signal, check() {},
     model: 'claude-test', effort: 'high', accountGeneration: 2,
-    service: { async answerReview(request) {
+    service: { answerReview: fakeSvgReview((request, { text, images }) => {
       assert.equal(request.provider, 'acp-claude')
       assert.equal(request.model, 'claude-test')
       assert.equal(request.effort, 'high')
@@ -138,15 +139,34 @@ test('drawing carries the chosen model, budget, clay lighting and full validated
       assert.equal(request.untimed, true)
       assert.equal(request.image, true)
       assert.ok(request.maxBytes > SVG_BYTES)
-      const { text } = request.readPrompt()
+      assert.equal(images, undefined)
       assert.match(text, /radialGradient/)
       assert.match(text, /bottom.right.*asleep.*silhouette/is)
       assert.ok(text.includes(prior))
       return { text: clay, model: 'claude-test' }
-    } },
+    }, { imageSupport: false }) },
   })
   assert.equal(result.mimeType, 'image/png')
   assert.equal(result.svgSource, validateSvg(clay))
+})
+
+test('refining a saved SVG uses the vector without sending the reference raster', async () => {
+  const signal = new AbortController().signal
+  const prior = validateSvg(clay)
+  const input = { mediaType: 'image/png', data: await rasterizeSvg(prior) }
+  for (const reference of [undefined, input]) {
+    const result = await drawSvg({
+      step: 'refine', model: 'claude-test', prompt: 'Change the eyes.', signal, check() {},
+      svgSource: prior, input: reference,
+      service: { answerReview: fakeSvgReview((request, { text, images }) => {
+        assert.equal(images, undefined)
+        assert.ok(text.includes(prior))
+        assert.match(text, /Change the eyes/)
+        return { text: clay, model: request.model }
+      }, { imageSupport: false }) },
+    })
+    assert.equal(result.mimeType, 'image/png')
+  }
 })
 
 test('the pruned production dependency profile renders the SVG offline from scratch', async t => {
@@ -194,19 +214,18 @@ test('a large binary reference is resized to a PNG within the review input limit
   const data = PNG.sync.write(pixels)
   assert.ok(data.length > 4 * 1024 * 1024)
   await drawSvg({ model: 'fixture-model', prompt: 'A round figure', input: { data, pixels, mediaType: 'image/png' },
-    check() {}, service: { async answerReview(request) {
-      const [image] = request.readPrompt().images
+    check() {}, service: { answerReview: fakeSvgReview((request, { images: [image] }) => {
       const bytes = Buffer.from(image.base64, 'base64')
       assert.ok(bytes.length <= 4 * 1024 * 1024)
       assert.ok(PNG.sync.read(bytes).width < width)
       return { text: clay, model: request.model }
-    } },
+    }) },
   })
 })
 
 test('drawing refuses a mismatched model, wrong raster dimensions, and cancellation during rendering', async t => {
   await assert.rejects(drawSvg({ model: 'expected', prompt: 'A round figure', check() {},
-    service: { answerReview: async () => ({ text: clay, model: 'unexpected' }) },
+    service: { answerReview: fakeSvgReview(() => ({ text: clay, model: 'unexpected' })) },
   }), { code: 'bot/refused' })
   await assert.rejects(rasterizeSvg(clay.replace('height="1024"', 'height="512"')), { code: 'bot/refused' })
   const cancel = new AbortController()

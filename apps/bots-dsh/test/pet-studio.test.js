@@ -9,6 +9,7 @@ import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { PNG } from 'pngjs'
 import jpeg from 'jpeg-js'
+import { fakeSvgReview } from './fixtures/svg-review.js'
 
 async function optionalModule(path) {
   const url = new URL(path, import.meta.url)
@@ -1246,8 +1247,12 @@ function useFakeSvg(host, answerReview) {
   host.rt.catalog = async () => models
   host.rt.reasoningOf = async () => ({ efforts: [{ id: 'high' }] })
   let generation = 1
+  const review = fakeSvgReview(answerReview)
   Object.assign(host.service, { asideImageSupport: async () => true, asideAccountGeneration: () => generation,
-    answerReview })
+    answerReview: async request => {
+      await request.admit()
+      return review(request)
+    } })
   return { model: model.id, ref: model.ref, effort: 'high', changeAccount: () => { generation++ } }
 }
 
@@ -1256,9 +1261,7 @@ test('a fake review reads, draws in the background, hatches with SVG and edits w
   const drawing = Promise.withResolvers(), proceed = Promise.withResolvers()
   t.after(proceed.resolve)
   const calls = []
-  const selection = useFakeSvg(host, async request => {
-    await request.admit()
-    const prompt = request.readPrompt()
+  const selection = useFakeSvg(host, async (request, prompt) => {
     calls.push(prompt)
     assert.equal(request.model, 'claude-fixture')
     assert.equal(request.effort, 'high')
@@ -1266,11 +1269,15 @@ test('a fake review reads, draws in the background, hatches with SVG and edits w
       name: 'Fixture creature', description: 'A round figure', colors: [], features: [], style: 'clay',
     }) }
     if (calls.length === 2) {
+      assert.equal(prompt.images.length, 1)
       drawing.resolve()
       await proceed.promise
     }
     const poses = prompt.text.includes('Bottom-right asleep')
-    if (poses) assert.match(prompt.text, /Keep the identity and palette of this base SVG/)
+    if (poses) {
+      assert.equal(prompt.images, undefined)
+      assert.match(prompt.text, /Keep the identity and palette of this base SVG/)
+    }
     return { text: svgFixture(poses), model: request.model }
   })
   const draftId = await start(host)
@@ -1290,12 +1297,24 @@ test('a fake review reads, draws in the background, hatches with SVG and edits w
   const composed = await host.studio.compose({ draftId }, local)
   assert.equal(composed.report.length, 9)
   assert.ok(composed.report.every(check => check.ok))
+  assert.ok(composed.preview.sheet.length > 0 && composed.preview.sleep.length > 0)
+  const baseSvg = digest(await readFile(join(directory, concept.id + '.svg')))
+  const savedPoses = digest(await readFile(join(directory, '..', 'sheet.png')))
   const { pet } = await host.studio.save({ draftId, name: brief.name, description: brief.description }, local)
-  assert.match(await readFile(join(host.home, 'pets', pet.id, 'studio', 'base.svg'), 'utf8'), /<svg/)
+  const persistedSvg = await readFile(join(host.home, 'pets', pet.id, 'studio', 'base.svg'))
+  assert.match(persistedSvg.toString('utf8'), /<svg/)
+  assert.equal(digest(persistedSvg), baseSvg)
   assert.equal(await absent(join(host.home, 'pet-studio', draftId)), true)
   const edited = await host.studio.edit({ id: pet.id }, local)
   assert.equal(pngFromView(edited.concept).data[3], 0)
   assert.equal(typeof edited.sheetJobId, 'string')
+  const editing = join(host.home, 'pet-studio', edited.draftId)
+  assert.equal(digest(await readFile(join(editing, 'sheet.png'))), savedPoses)
+  assert.equal(digest(await readFile(join(editing, 'concepts', edited.concept.id + '.svg'))), baseSvg)
+  const reused = await host.studio.compose({ draftId: edited.draftId }, local)
+  assert.equal(reused.report.length, 9)
+  assert.ok(reused.report.every(check => check.ok))
+  assert.equal(calls.length, 3)
   const assembly = host.studio.compose({ draftId: edited.draftId }, local).catch(error => error)
   const deadline = Date.now() + 5_000
   while (Date.now() < deadline) {
@@ -1316,8 +1335,8 @@ test('switching from a keyed raw concept to SVG mats provider input and raster r
   const raw = PNG.sync.write(keyed)
   host.service.generateImage = async () => ({ base64: raw.toString('base64') })
   host.service.editImage = async () => ({ base64: raw.toString('base64') })
-  const { model, effort } = useFakeSvg(host, async request => {
-    const image = Buffer.from(request.readPrompt().images[0].base64, 'base64')
+  const { model, effort } = useFakeSvg(host, async (request, { images }) => {
+    const image = Buffer.from(images[0].base64, 'base64')
     assert.ok(image.length <= 4 * 1024 * 1024)
     const png = PNG.sync.read(image)
     assert.deepEqual([png.width, png.height, png.data[3]], [600, 600, 0])
