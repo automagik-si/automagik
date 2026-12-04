@@ -356,8 +356,10 @@ test('declined folder edits stay out of reviews after a contributor becomes priv
   const folder = realpathSync(projectFolder(t))
   const seed = structuredClone(TEAM)
   seed.bots.b2.workDir = folder
-  seed.bots.b3 = { ...seed.bots.b2, id: 'b3', sessionId: 'b3', name: 'Coder' }
-  const history = { b2: [...ownChat], b3: [...ownChat] }
+  // Private session IDs match anywhere in a path, including a random temp folder suffix.
+  const contributorId = '2d0ac5a7-8dd3-4c94-9c01-0ed9826a6f8e'
+  seed.bots[contributorId] = { ...seed.bots.b2, id: contributorId, sessionId: contributorId, name: 'Coder' }
+  const history = { b2: [...ownChat], [contributorId]: [...ownChat] }
   const runtime = await startRuntime({
     seed, history, replies: [noneReply, noneReply, agentsEdit, noneReply, noneReply],
     learningSeed: { declined: [
@@ -368,20 +370,20 @@ test('declined folder edits stay out of reviews after a contributor becomes priv
   })
   t.after(() => runtime.stop())
   await finishTurn(runtime.ctx)
-  await finishTurn(runtime.ctx, { id: 'b3' })
+  await finishTurn(runtime.ctx, { id: contributorId })
   assert.equal(await runtime.rt.learningRun(), 1)
   const [card] = Object.values(runtime.learningState().proposals)
-  assert.deepEqual(card.contributors, ['b2', 'b3'])
+  assert.deepEqual(card.contributors, ['b2', contributorId])
   assert.equal((await runtime.call('learning-answer', { id: card.id })).ok, true)
 
-  await runtime.rt.updateBot('b3', { workDir: projectFolder(t), private: true })
+  await runtime.rt.updateBot(contributorId, { workDir: projectFolder(t), private: true })
   addNextTurn(history)
   await finishTurn(runtime.ctx)
   assert.equal(await runtime.rt.learningRun(), 0)
   const request = runtime.requests.at(-1).messages[0].content[0].text
   assert.match(request, /Keep this public decline/)
   assert.doesNotMatch(request, /Keep the report concise|Omit this legacy decline/)
-  assert.deepEqual(runtime.learningState().declined.at(-1).contributors, ['b2', 'b3'])
+  assert.deepEqual(runtime.learningState().declined.at(-1).contributors, ['b2', contributorId])
 })
 
 test('agentsProblem validates edit safety and whole-line matches', () => {
