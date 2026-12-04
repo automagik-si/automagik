@@ -1874,8 +1874,8 @@ export function agySettingsFile(dir, botId, scope = "seat", role = null, folder 
  * saved lists field by field), and, only when there is one, trustedWorkspaces, the launch's own
  * folder (agy trusts folders by exact path, #879). Every launch with a valid folder lists it, a
  * review launch included (#1046), so agy asks no first-run trust question. A launch at the home
- * folder, or with no valid folder at all, omits the key entirely, so a person's saved trust list
- * is never overwritten with [].
+ * folder, or with no valid working folder at all, omits the key entirely, even when a seat
+ * adds its briefing folder via `--add-dir`. This preserves the person's saved trust list.
  */
 export function agySettingsPlan({ bot, scope = "seat", role = null, folder = null, settingsDir, realpath = null, homeDir = null }) {
   if (!bot?.id || !settingsDir) return null;
@@ -1889,9 +1889,9 @@ function agySettingsText({ allow, deny, trustedWorkspaces }) {
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
-/** Trust the seat's successfully written briefing directory at the exact path passed to --add-dir. */
+/** Extend the seat's working-folder trust list with the exact --add-dir path of its written briefing. */
 export function withAgyBriefingTrust(settings, briefingDir) {
-  if (!settings || !briefingDir) return settings;
+  if (!settings?.trustedWorkspaces.length || !briefingDir) return settings;
   const trustedWorkspaces = [...new Set([...settings.trustedWorkspaces, ...agyTrustedWorkspaces(briefingDir)])];
   const plan = { ...settings, trustedWorkspaces };
   return { ...plan, text: agySettingsText(plan) };

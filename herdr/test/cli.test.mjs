@@ -896,6 +896,21 @@ test("Antigravity #2314: start and both kinds of restart refresh a private rule 
   assert.equal(readFileSync(ownerSettings, "utf8"), savedSettings);
 });
 
+test("Antigravity #2314: a failed briefing write warns and leaves out the briefing folder", (t) => {
+  const s = scene(t);
+  const file = team();
+  file.bots[0].agent = "antigravity";
+  s.seed(file);
+  exe(join(s.root, "bin", "mktemp"), "#!/bin/sh\necho 'could not create the temporary rule file' >&2\nexit 1\n");
+
+  const started = s.cli(["start", "Genie", "--json"]);
+  assert.equal(started.code, 0, started.err);
+  assert.match(started.err, /without its Antigravity workspace briefing.*could not create the temporary rule file/);
+  const words = started.json().argv;
+  assert.deepEqual(grantsApart(words).dirs, []);
+  assert.deepEqual(agyLaunchSettings(words).trustedWorkspaces, [s.project]);
+});
+
 for (const symlinked of ["rule", "folder"]) {
   test(`Antigravity #2314: refuses a symlinked briefing ${symlinked} and leaves its target intact`, (t) => {
     const s = scene(t);
@@ -1226,7 +1241,7 @@ test("Antigravity #1046: every launch, review included, trusts its own folder; r
   assert.equal(seatFile.permissions.allow.some((rule) => rule.startsWith("write_file(")), false, "and writes nothing");
 });
 
-test("Antigravity #884 Low A: a seat at the home folder trusts only its briefing folder", (t) => {
+test("Antigravity #884 Low A: a project at the home folder trusts nothing and leaves the key out", (t) => {
   const s = scene(t);
   // The home folder is itself the project: its key resolves to HOME, which agy must never trust.
   git(s.home, "init", "-q");
@@ -1242,9 +1257,10 @@ test("Antigravity #884 Low A: a seat at the home folder trusts only its briefing
   assert.equal(started.code, 0, started.err);
   const words = started.json().argv;
   const dirs = grantsApart(words).dirs;
-  assert.equal(dirs.length, 1);
+  assert.equal(dirs.length, 1, "the launch still passes the briefing through --add-dir");
+  assert.match(readFileSync(join(dirs[0], "AGENTS.md"), "utf8"), /^<!-- Managed by am: Antigravity bot briefing -->/);
   const data = agyLaunchSettings(words);
-  assert.deepEqual(data.trustedWorkspaces, dirs);
+  assert.equal("trustedWorkspaces" in data, false, "the file leaves the key out");
   assert.ok(data.permissions.allow.includes(`write_file(${s.home})`), "the writer rule still names the project");
 });
 

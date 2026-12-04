@@ -2177,18 +2177,19 @@ With one trusted folder, the file is
 both permission arrays in full every time (agy replaces its saved list field by field).
 `trustedWorkspaces` lists each launch's working folder if eligible: the project folder for a
 seat, the worker's worktree for a worker (a review worker included), the helper's folder for a
-helper. A seat also lists the exact `--add-dir` path of its am-written briefing, on this computer
-or a linked machine. agy trusts folders by exact path, so a new worktree without its entry would
-stop at the first-run question, "Do you trust the contents of this project?" (`agy` 1.5.3 reads
+helper. A seat with an eligible working folder also lists the exact `--add-dir` path of its
+am-written briefing, on this computer or a linked machine. agy trusts folders by exact path,
+so a new worktree without its entry would stop at the first-run question, "Do you trust the
+contents of this project?" (`agy` 1.5.3 reads
 `TrustedWorkspaces []string json:"trustedWorkspaces,omitempty"` as a top-level key of
 `--settings`). Trusting a folder lets agy load that folder's project
 customizations, such as its `.agents/` agents, rules, hooks and MCP servers, without asking. A
 review launch (a worker with `role: "review"`, a seat with `rank: "reviewer"`) is trusted the
 same way (#1046), so an unattended `--role review` worker never hangs at startup on the trust
 question; its read-only brief is what bounds it. Never a parent
-folder and never the home folder is listed. A launch with no eligible folder leaves
-`trustedWorkspaces` out entirely to preserve the saved trust list. The pack leaves agy's own
-`settings.json` to the person.
+folder and never the home folder is listed. A launch with no eligible working folder leaves
+`trustedWorkspaces` out entirely to preserve the saved trust list. A seat at the home folder
+still adds its briefing via `--add-dir`. The pack leaves agy's own `settings.json` to the person.
 
 **What runs without a prompt.** Every launch carries `--dangerously-skip-permissions`, and
 under that flag agy asks nothing and runs no classifier: a command runs unless a
