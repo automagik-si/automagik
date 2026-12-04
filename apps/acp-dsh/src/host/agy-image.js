@@ -133,13 +133,15 @@ function outputFields(output) {
 }
 
 async function readSavedImage(path, roots, brainRoot, inputStat, sniff = false) {
+  const location = path => inside(path, brainRoot) ? 'other session' : 'outside'
+  if (!roots.some(([, dir]) => inside(path, dir))) return { saved: location(path) }
   let file
   try {
     const stat = await lstat(path)
     if (stat.isSymbolicLink()) return { saved: 'link' }
     const real = await realpath(path)
     const match = roots.find(([, dir]) => inside(real, dir))
-    if (!match) return { saved: inside(real, brainRoot) ? 'other session' : 'outside' }
+    if (!match) return { saved: location(real) }
     if (real !== path) return { saved: 'link' }
     if (!stat.isFile()) return { saved: 'not an image' }
     file = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
@@ -151,8 +153,8 @@ async function readSavedImage(path, roots, brainRoot, inputStat, sniff = false) 
     const mimeType = header.bytesRead === 8 && magic.equals(pngMagic) ? 'image/png'
       : header.bytesRead >= 3 && magic[0] === 0xff && magic[1] === 0xd8 && magic[2] === 0xff ? 'image/jpeg' : undefined
     if (!mimeType) return { saved: 'not an image' }
-    if (opened.size > MAX_IMAGE_BYTES) return { saved: 'too large', candidate: true }
-    if (sniff) return { saved: match[0], candidate: true }
+    if (opened.size > MAX_IMAGE_BYTES) return { saved: 'too large', modified: opened.mtimeMs }
+    if (sniff) return { saved: match[0], modified: opened.mtimeMs }
     const bytes = Buffer.alloc(opened.size + 1)
     let length = 0
     while (length < bytes.length) {
@@ -160,10 +162,9 @@ async function readSavedImage(path, roots, brainRoot, inputStat, sniff = false) 
       if (bytesRead === 0) break
       length += bytesRead
     }
-    if (length > MAX_IMAGE_BYTES) return { saved: 'too large', candidate: true }
+    if (length > MAX_IMAGE_BYTES) return { saved: 'too large' }
     const image = { base64: bytes.subarray(0, length).toString('base64'), mimeType }
-    return decodeImage(image, MAX_IMAGE_BYTES) ? { image, saved: match[0], candidate: true }
-      : { saved: 'not an image', candidate: true }
+    return decodeImage(image, MAX_IMAGE_BYTES) ? { image, saved: match[0] } : { saved: 'not an image' }
   } catch {
     return { saved: 'not an image' }
   } finally {
@@ -175,45 +176,46 @@ async function recoverImage(run, roots, baseline, brainRoot, inputStat, signal, 
   const completed = [...run.calls.values()].filter(call => call.status === 'completed')
   if (!completed.length || trace.denied) return undefined
   const inline = completed.find(call => call.image)?.image
-  if (inline) {
-    trace.found = 'inline'
-    return inline
-  }
   const messages = [...run.messages.values()].flatMap(pathsInText)
   const explicit = [
     ...completed.flatMap(call => call.fields.map(path => ['field', path])),
     ...completed.flatMap(call => call.paths.map(path => ['message', path])),
     ...messages.map(path => ['message', path]),
   ]
-  if (explicit.length) {
-    let result
-    for (const [channel, path] of explicit) {
-      signal.throwIfAborted()
-      const found = await readSavedImage(path, roots, brainRoot, inputStat)
-      if (['outside', 'other session', 'link', 'input'].includes(found.saved)) {
-        trace.saved = found.saved
-        return undefined
-      }
-      if (!result || (!result.image && found.image)) result = { ...found, channel }
+  let explicitResult
+  for (const [channel, path] of explicit) {
+    signal.throwIfAborted()
+    const found = await readSavedImage(path, roots, brainRoot, inputStat, inline !== undefined)
+    if (['outside', 'other session', 'link', 'input'].includes(found.saved)) {
+      trace.saved = found.saved
+      return undefined
     }
-    if (result) trace.saved = result.saved
-    if (result?.image) trace.found = result.channel
-    return result?.image
+    if (!explicitResult || (!explicitResult.image && found.image)) explicitResult = { ...found, channel }
+  }
+  if (inline) {
+    trace.found = 'inline'
+    return inline
+  }
+  if (explicitResult) {
+    trace.saved = explicitResult.saved
+    if (explicitResult.image) trace.found = explicitResult.channel
+    return explicitResult.image
   }
   let candidate
-  let candidates = 0
   for (const [kind, root] of roots) {
     for (const path of await scanEntries(root, signal)) {
       if (baseline.has(path)) continue
-      const found = await readSavedImage(path, roots, brainRoot, inputStat, true)
-      if (!found.candidate) continue
+      const { modified } = await readSavedImage(path, roots, brainRoot, inputStat, true)
+      if (modified === undefined) continue
       trace.files[kind]++
-      candidates++
-      candidate = path
+      if (!candidate || modified > candidate.modified || (modified === candidate.modified && path < candidate.path)) {
+        candidate = { path, modified }
+      }
     }
   }
-  if (candidates !== 1) return undefined
-  const result = await readSavedImage(candidate, roots, brainRoot, inputStat)
+  if (!candidate) return undefined
+  signal.throwIfAborted()
+  const result = await readSavedImage(candidate.path, roots, brainRoot, inputStat)
   if (!result.image) return undefined
   trace.saved = result.saved
   trace.found = 'scan:' + result.saved
