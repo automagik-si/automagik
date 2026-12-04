@@ -10,6 +10,7 @@ const CHECKED = '1.5.15'
 const PROVIDER = 'acp-antigravity'
 const PROMPT = 'PRIVATE-FIXTURE-PROMPT: draw a red kite.'
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=='
+const SECOND_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 const JPEG = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex').toString('base64')
 const opening = { sessionUpdate: 'tool_call', toolCallId: 'image', title: 'Generating image', status: 'pending' }
 const output = (base64 = PNG, mimeType = 'image/png') => ({
@@ -359,14 +360,48 @@ test('a completed call recovers an image from only a savedPath field', async t =
   assertArtifactCleanup(world)
 })
 
-test('a completed edit cannot echo its own input and multiple discovered files are refused', async t => {
-  const echo = worldOf(t, { reply: { imageUpdates: [], echoInput: true } })
-  await assert.rejects(edit(echo, { base64: PNG, mimeType: 'image/png' }), { code: 'acp/image-failed' })
-  const ambiguous = worldOf(t, { reply: { imageUpdates: frames(opening), artifact: PNG,
-    artifactAt: 'profile', artifactChannel: 'ambiguous' } })
-  await assert.rejects(generate(ambiguous), { code: 'acp/image-failed' })
+const scanPair = {
+  imageUpdates: frames(opening), artifact: PNG, secondArtifact: SECOND_PNG,
+  artifactAt: 'brain', artifactChannel: 'scan-pair',
+}
+
+test('fallback takes the newest owned image after two completed calls and breaks time ties by path', async t => {
+  const stderr = t.mock.method(console, 'error', () => {})
+  for (const artifactTie of [false, true]) {
+    const world = worldOf(t, { reply: { ...scanPair, artifactTie } })
+    const result = await generate(world)
+    assert.equal(result.mimeType, 'image/png')
+    assert.ok(result.base64 === (artifactTie ? PNG : SECOND_PNG))
+    assertArtifactCleanup(world)
+  }
+  const lines = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.startsWith('Antigravity image draw:'))
+  assert.equal(lines.length, 2)
+  for (const line of lines) {
+    assert.match(line, /calls: 2 "Generating image" \(completed 2, failed 0, kinds other×2\)/)
+    assert.match(line, /rawOutput: none; messages: text×1; found: scan:brain; files: brain 2, profile 0, cwd 0;/)
+    assert.match(line, /cleanup: ok$/)
+    assert.doesNotMatch(line, /PRIVATE-FIXTURE-ARTIFACT|second\.png/)
+  }
 })
 
+test('an edit cannot echo its input and an unfinished prompt cannot recover scanned files', async t => {
+  const echo = worldOf(t, { reply: { imageUpdates: [], echoInput: true } })
+  await assert.rejects(edit(echo, { base64: PNG, mimeType: 'image/png' }), { code: 'acp/image-failed' })
+  const unfinished = worldOf(t, { reply: { ...scanPair, stopReason: 'max_tokens' } })
+  await assert.rejects(generate(unfinished), { code: 'acp/image-failed' })
+  assertArtifactCleanup(unfinished)
+})
+
+test('an inline image does not override a reported outside or other-session path', async t => {
+  for (const artifactAt of ['outside', 'other-session']) {
+    const world = worldOf(t)
+    world.setReply({ imageUpdates: frames(opening, output()), artifact: PNG, artifactAt, outside: world.dir })
+    await assert.rejects(generate(world), { code: 'acp/image-failed' })
+    const { path } = world.events().find(row => row.event === 'artifact')
+    assert.ok(readFileSync(path).toString('base64') === PNG)
+    assertArtifactCleanup(world)
+  }
+})
 
 test('an edit refuses an alias of its input and leaves a pre-existing brain folder untouched', async t => {
   const echo = worldOf(t, { reply: { imageUpdates: [], echoInput: 'alias' } })

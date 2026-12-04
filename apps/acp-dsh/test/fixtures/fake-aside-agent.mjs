@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -167,9 +169,16 @@ const wire = serveAgent({
       } else if (reply.artifactChannel === 'scan') {
         writeFileSync(join(folder, 'fixture.log'), 'not an image')
         await update(completion)
-      } else if (reply.artifactChannel === 'ambiguous') {
-        writeFileSync(join(folder, 'second.png'), Buffer.from(reply.artifact, 'base64'))
+      } else if (reply.artifactChannel === 'scan-pair') {
+        utimesSync(path, 100, 100)
         await update(completion)
+        const toolCallId = 'second-image'
+        await update({ sessionUpdate: 'tool_call', toolCallId, title: 'Generating image', status: 'pending' })
+        const second = join(folder, 'second.png')
+        writeFileSync(second, Buffer.from(reply.secondArtifact, 'base64'))
+        utimesSync(second, 100, reply.artifactTie ? 100 : 200)
+        writeFileSync(join(folder, 'fixture.log'), 'not an image')
+        await update({ ...completion, toolCallId })
       } else {
         await update({ ...completion,
           content: [{ type: 'content', content: { type: 'text', text: `Generated image is saved at ${path}.` } }],
