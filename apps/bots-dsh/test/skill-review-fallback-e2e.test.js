@@ -489,7 +489,7 @@ test('2160 lead quota fails and unchecked Antigravity never receives a prompt', 
   assert.match((await f.save(input)).message, afterFailure)
   assert.equal(f.audits().at(-1).reason, 'review-failed:provider-error:fallback:provider-error')
   absent(f, input.name, skillHash(typedEntries(input)))
-  const agy = await setup(t, { provider: 'acp-antigravity', worldOptions: { version: '0.0.0-fixture' } })
+  const agy = await setup(t, { provider: 'acp-antigravity', worldOptions: { reply: { text: clean, agySettingsFailed: true } } })
   assert.match((await agy.save(skill('unchecked-agy'))).message, noLead)
   assert.equal(agy.prompts().length, 0)
 })
