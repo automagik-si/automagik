@@ -10,7 +10,7 @@ import {
   BOARD_BYTES, DRAWING_BYTES, DRAWING_UNAVAILABLE, REFERENCE_BYTES, cleanReference, decodeDrawing,
   encodePng, fromBase64, readReference, referenceBoard, referenceThumbnail, refuse,
 } from './references.js'
-import { CLAUDE, claudeDrawer, createStudioSources, DRAW_CHECK_PROVIDERS } from './sources.js'
+import { AGY, CLAUDE, claudeDrawer, createStudioSources, DRAW_CHECK_PROVIDERS } from './sources.js'
 import { ACP_READERS, READ_CHECK_MS, cleanBrief, connected, createStudioReader, orderReaders } from './reader.js'
 
 const DRAFT_ID = /^d-[a-z0-9]{16}$/
@@ -568,6 +568,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         }))
       }
       const key = job.bound.nativeAlpha ? undefined : chooseChroma(job.description, input?.pixels, from?.key)
+      const matteKey = key && job.source === AGY ? { ...key, borderConnected: true } : key
       const prompt = job.step === 'concepts'
         ? fitPrompt(text => conceptPrompt(text, job.style, key, !!board, job.brief), job.prompt)
         : job.step === 'refine' ? fitPrompt(text => refinePrompt(text, job.style, key), job.prompt) : sheetPrompt(key)
@@ -581,7 +582,7 @@ export function createPetStudio({ rt, pets, now = Date.now, platform, timeoutSig
         const drawing = decodeDrawing(fromBase64(result.base64, DRAWING_BYTES, DRAWING_UNAVAILABLE))
         if (result.mimeType !== undefined && result.mimeType !== drawing.mediaType) throw refuse(DRAWING_UNAVAILABLE)
         const svg = job.source === CLAUDE ? result.svgSource : undefined
-        await saveDrawing(job, { ...drawing, svgSource: svg }, key, signal)
+        await saveDrawing(job, { ...drawing, svgSource: svg }, matteKey, signal)
       }
     }, signal)
   }

@@ -10,6 +10,8 @@ const CENTER = CELL_WIDTH / 2
 const MIN_ALPHA = 8
 const BODY_ALPHA = 16
 const BORDER = 4
+const BORDER_KEY_DISTANCE = 60
+const FRINGE_RADIUS = 5
 const FILTER_SUPPORT = 2
 const CELL_MARGIN = 1 + FILTER_SUPPORT
 const MIN_FIT = 0.85
@@ -74,10 +76,11 @@ function borderStats({ width, height, data }) {
   return { native, border }
 }
 
-function nearTransparency({ width, data }, x, y, radius, left, top, right, bottom) {
+function nearTransparency({ width, data }, x, y, radius, left, top, right, bottom, connected) {
   for (let ny = Math.max(top, y - radius); ny <= Math.min(bottom, y + radius); ny++) {
     for (let nx = Math.max(left, x - radius); nx <= Math.min(right, x + radius); nx++) {
-      if (data[(ny * width + nx) * 4 + 3] === 0) return true
+      const pixel = ny * width + nx
+      if (connected ? connected[pixel] : data[pixel * 4 + 3] === 0) return true
     }
   }
   return false
@@ -104,17 +107,19 @@ function spillColor(data, i, keyChroma) {
 
 // Replace key spill with the neighboring interior color in linear light, from the
 // body toward the boundary. An edge with no suitable neighbor is desaturated.
-function despill(image, key) {
+function despill(image, key, softened) {
   const { data, width, height } = image
-  const radius = 5
+  const radius = FRINGE_RADIUS
   const keyChroma = centered(key.map(value => linear[value]))
-  const pending = new Set()
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const pixel = y * width + x
-      const i = pixel * 4
-      if (data[i + 3] === 0 || !nearTransparency(image, x, y, radius, 0, 0, width - 1, height - 1)) continue
-      if (data[i + 3] < 250 || spillColor(data, i, keyChroma)) pending.add(pixel)
+  const pending = softened ?? new Set()
+  if (!softened) {
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const pixel = y * width + x
+        const i = pixel * 4
+        if (data[i + 3] === 0 || !nearTransparency(image, x, y, radius, 0, 0, width - 1, height - 1)) continue
+        if (data[i + 3] < 250 || spillColor(data, i, keyChroma)) pending.add(pixel)
+      }
     }
   }
   for (let step = 0; step < 2 * radius + 1 && pending.size; step++) {
@@ -147,11 +152,62 @@ function despill(image, key) {
   }
 }
 
+function connectedMatte(image, key) {
+  const { width, height, data } = image
+  const connected = new Uint8Array(width * height)
+  const queue = new Uint32Array(connected.length)
+  const cutoff = BORDER_KEY_DISTANCE ** 2
+  let size = 0
+  const colorDistance = i => distanceSquared(data[i], data[i + 1], data[i + 2], key)
+  const visit = pixel => {
+    const i = pixel * 4
+    if (connected[pixel] || (data[i + 3] >= MIN_ALPHA && colorDistance(i) > cutoff)) return
+    connected[pixel] = 1
+    queue[size++] = pixel
+    data.fill(0, i, i + 4)
+  }
+  for (let x = 0; x < width; x++) {
+    visit(x)
+    visit((height - 1) * width + x)
+  }
+  for (let y = 1; y < height - 1; y++) {
+    visit(y * width)
+    visit(y * width + width - 1)
+  }
+  for (let head = 0; head < size; head++) {
+    const pixel = queue[head], x = pixel % width
+    if (x > 0) visit(pixel - 1)
+    if (x < width - 1) visit(pixel + 1)
+    if (pixel >= width) visit(pixel - width)
+    if (pixel < connected.length - width) visit(pixel + width)
+  }
+
+  // Apply the soft transition at the cleared boundary, preserving enclosed key colors.
+  const softened = new Set()
+  for (let pixel = 0; pixel < connected.length; pixel++) {
+    const i = pixel * 4
+    if (data[i + 3] >= MIN_ALPHA) {
+      const distance = colorDistance(i)
+      if (distance > cutoff && distance < 110 ** 2 && nearTransparency(image, pixel % width,
+        Math.floor(pixel / width), FRINGE_RADIUS, 0, 0, width - 1, height - 1, connected)) {
+        data[i + 3] = Math.round(data[i + 3] * (Math.sqrt(distance) - BORDER_KEY_DISTANCE) / (110 - BORDER_KEY_DISTANCE))
+        if (data[i + 3] >= MIN_ALPHA) softened.add(pixel)
+      }
+    }
+    if (data[i + 3] < MIN_ALPHA) data.fill(0, i, i + 4)
+  }
+  despill(image, key, softened)
+}
+
 export function matteImage(image, key) {
   const { native, border } = borderStats(image)
-  if (!native && (!key || !border || distanceSquared(...border, key.rgb) > 60 ** 2)) throw refuse(BAD_BACKGROUND)
+  if (!native && (!key || !border || distanceSquared(...border, key.rgb) > BORDER_KEY_DISTANCE ** 2)) throw refuse(BAD_BACKGROUND)
   const data = Buffer.from(image.data)
   const result = { width: image.width, height: image.height, data, mode: native ? 'native-alpha' : 'chroma', key: native ? undefined : key }
+  if (!native && key.borderConnected === true) {
+    connectedMatte(result, key.rgb)
+    return result
+  }
   for (let i = 0; i < data.length; i += 4) {
     if (!native) {
       const distance = Math.sqrt(distanceSquared(data[i], data[i + 1], data[i + 2], key.rgb))

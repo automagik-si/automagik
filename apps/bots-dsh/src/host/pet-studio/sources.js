@@ -6,7 +6,7 @@ import { drawSvg } from './svg-draw.js'
 
 const CODEX = 'acp-codex'
 const OPENAI = 'openai'
-const AGY = 'acp-antigravity'
+export const AGY = 'acp-antigravity'
 export const CLAUDE = 'acp-claude'
 const CLAUDE_NAME = 'Claude Code'
 const GOOGLE = 'llm-pi-ai/google'
