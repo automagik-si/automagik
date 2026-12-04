@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { assertBefore, assertNavOrder, navRowsOf } from './fixtures/settings-nav.mjs'
 
 const harness = process.env.DSH_HARNESS
 const { JSDOM } = createRequire(join(harness, 'package.json'))('jsdom')
@@ -94,12 +95,13 @@ function renderDialog(t, answer, { hasModels = false } = {}) {
   return { document, button, click, calls, find, until, actions: () => [...document.querySelectorAll('.bt-settings-page button')] }
 }
 
-test('Settings puts Accounts after Models or General and keeps Automations next to Scheduled tasks', async t => {
+test('Settings lists Accounts and Automations in alphabetical order with or without Models', async t => {
   for (const hasModels of [false, true]) await t.test(`Models ${hasModels ? 'listed' : 'hidden'}`, sub => {
     const page = renderDialog(sub, () => ok({ reason: 'desktop-only' }), { hasModels })
     assert.equal(Boolean(page.button('Models')), hasModels)
-    assert.equal(page.button(hasModels ? 'Models' : 'General').nextElementSibling, page.button('Accounts'))
-    assert.equal(page.button('Scheduled tasks').nextElementSibling, page.button('Automations'))
+    const labels = assertNavOrder(navRowsOf(page.document), 'en', ['About Automagik'])
+    assertBefore(labels, 'Accounts', hasModels ? 'Models' : 'General')
+    assertBefore(labels, 'Automations', 'Scheduled tasks')
     assert.deepEqual(page.calls, [])
   })
 })
