@@ -3060,9 +3060,13 @@ function agyImageDrawLine(outcome, model, effort, trace) {
   const kinds = [...trace.kinds].map(([kind, count]) => `${kind}×${count}`).join(' ') || 'other×0'
   const calls = `calls: ${trace.calls} "Generating image" (completed ${trace.completed}, failed ${trace.failed}, kinds ${kinds})`
   const content = `content: text×${trace.text} image×${trace.images}`
+  const failures = Object.entries(trace.failures).filter(([, count]) => count)
+    .map(([reason, count]) => `${reason}×${count}`).join(' ') || 'none'
   imageDrawLine(`Antigravity image draw: ${outcome}; ${imageDrawChoice(model, effort)}; ${calls}; ${content}; ` +
     `saved file: ${trace.saved}; rawOutput: ${trace.rawOutput}; messages: text×${trace.messages}; found: ${trace.found}; ` +
-    `files: brain ${trace.files.brain}, profile ${trace.files.profile}, cwd ${trace.files.cwd}; denied: ${trace.denied ? 'yes' : 'no'}; ${imageDrawTiming(trace)}; cleanup: ${trace.cleanup}`)
+    `files: brain ${trace.files.brain}, profile ${trace.files.profile}, cwd ${trace.files.cwd}; ` +
+    `denied: ${trace.deniedBy === 'none' ? 'no' : 'yes'}; denied by: ${trace.deniedBy}; failed: ${failures}; ` +
+    `${imageDrawTiming(trace)}; cleanup: ${trace.cleanup}`)
 }
 
 function info(ctx, message) {

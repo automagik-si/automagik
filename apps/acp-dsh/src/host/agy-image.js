@@ -18,6 +18,29 @@ const SUBAGENT = 'image-generator'
 const EXTENSIONS = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp']])
 const SIZES = new Map([['1024x1024', 'square (1:1)'], ['1536x1024', 'landscape (3:2)'], ['1024x1536', 'portrait (2:3)']])
 
+// Provider limits and safety rules often include generic permission wording.
+const FAILURE_RULES = [
+  ['quota', /\b(?:resource[ _-]exhausted|quota[ _-](?:exceeded|exhausted|limit)|rate[ _-]limit|usage[ _-]limit|too many requests|(?:http|status(?: code)?)\s*[:=]?\s*429)\b|^429$/i],
+  ['safety', /\b(?:safety[ _-](?:policy|check|filter|block)|blocked (?:by|for|due to) safety|content[ _-](?:policy|filter|blocked)|responsible[ _-]ai|prohibited[ _-]content)\b|^safety$/i],
+  ['missing input', /\b(?:enoent|file[ _-]not[ _-]found|no such file or directory|missing (?:input|reference|image)|(?:input|reference|image)(?: file)? (?:is )?(?:missing|not found)|imagepaths (?:is )?(?:empty|required))\b/i],
+  ['permission', /\b(?:permission[ _-]denied|(?:access|authorization)[ _-]denied|insufficient permissions?|eacces|eperm|(?:tool|file access) (?:is )?not allowed)\b/i],
+]
+
+function imageFailure(texts, rawOutput, previous) {
+  const diagnostics = [...texts]
+  for (const item of [rawOutput, rawOutput?.error]) {
+    if (!item || typeof item !== 'object') continue
+    for (const value of [item.code, item.status, item.message, item.reason, item.error]) {
+      if (typeof value === 'string') diagnostics.push(value.slice(0, 4096))
+      else if (value === 429) diagnostics.push('429')
+    }
+  }
+  // An empty status update keeps the evidence already seen for this call.
+  for (const [reason, pattern] of FAILURE_RULES) {
+    if (reason === previous || diagnostics.some(text => pattern.test(text))) return reason
+  }
+}
+
 /** A fixed, displayable refusal. Adapter diagnostics must never be used as its message. */
 export class AgyImageFailure extends Error {
   constructor(code, message) {
@@ -174,7 +197,7 @@ async function readSavedImage(path, roots, brainRoot, inputStat, sniff = false) 
 
 async function recoverImage(run, roots, baseline, brainRoot, inputStat, signal, trace) {
   const completed = [...run.calls.values()].filter(call => call.status === 'completed')
-  if (!completed.length || trace.denied) return undefined
+  if (!completed.length || run.permissionDenial() !== 'none') return undefined
   const inline = completed.find(call => call.image)?.image
   const messages = [...run.messages.values()].flatMap(pathsInText)
   const explicit = [
@@ -230,7 +253,7 @@ class AgyImageRun extends AgentRun {
   messages = new Map()
 
   onPermission({ options } = {}) {
-    this.spec.trace.denied = true
+    this.spec.trace.deniedBy = 'host'
     this.spec.refuse(refused())
     const reject = options?.find(option => option.kind === 'reject_once')
     return { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } }
@@ -311,10 +334,7 @@ class AgyImageRun extends AgentRun {
         image = picture
       }
     }
-    for (const text of texts) {
-      paths.push(...pathsInText(text))
-      if (status === 'failed' && /denied|not allowed|permission/i.test(text)) this.spec.trace.denied = true
-    }
+    for (const text of texts) paths.push(...pathsInText(text))
     if (Array.isArray(update.locations)) {
       for (const location of update.locations.slice(0, 16)) {
         const path = pathValue(location?.path)
@@ -322,14 +342,27 @@ class AgyImageRun extends AgentRun {
       }
     }
     this.calls.set(key, { name, title, kind, status, image, fields: fields.slice(0, 16), paths: paths.slice(0, 16),
+      failure: imageFailure(texts, update.rawOutput, call?.failure),
       textBlocks: (call?.textBlocks ?? 0) + textBlocks, imageBlocks: (call?.imageBlocks ?? 0) + imageBlocks })
+  }
+
+  permissionDenial() {
+    if (this.spec.trace.deniedBy === 'host') return 'host'
+    for (const call of this.calls.values()) {
+      if (call.status === 'failed' && call.failure === 'permission') return 'agent'
+    }
+    return 'none'
   }
 
   summarize(trace) {
     trace.calls = this.calls.size
+    trace.deniedBy = this.permissionDenial()
     for (const call of this.calls.values()) {
       if (call.status === 'completed') trace.completed++
-      if (call.status === 'failed') trace.failed++
+      if (call.status === 'failed') {
+        trace.failed++
+        trace.failures[call.failure ?? 'other']++
+      }
       trace.text += call.textBlocks
       trace.images += call.imageBlocks
       const kind = ['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode'].includes(call.kind)
@@ -342,7 +375,7 @@ class AgyImageRun extends AgentRun {
 export const agyImageTrace = () => ({
   calls: 0, completed: 0, failed: 0, kinds: new Map(), text: 0, images: 0,
   saved: 'none', found: 'none', rawOutput: 'none', messages: 0, files: { brain: 0, profile: 0, cwd: 0 },
-  denied: false, cleanup: 'ok',
+  deniedBy: 'none', failures: { permission: 0, quota: 0, safety: 0, 'missing input': 0, other: 0 }, cleanup: 'ok',
 })
 
 /** Draw or edit one image with a fresh image-only agy session in the selected Bot CLI home. */
