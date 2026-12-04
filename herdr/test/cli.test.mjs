@@ -10691,6 +10691,157 @@ exit 1
   assert.equal(at(s.calls(), "kill"), -1);
 });
 
+for (const [state, refused] of [["live", "pane-live"], ["finished", "pane-exited"]]) {
+  test(`am rm --expect-no-pane refuses a ${state} pane still in hc ls --all`, (t) => {
+    const s = scene(t, { terminals: [term("t5", { bot: ID.dev, state })] });
+    s.seed(team());
+    const before = readFileSync(s.botsPath, "utf8");
+    const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, refused);
+    assert.equal(r.json().terminal, "t5");
+    assert.equal(readFileSync(s.botsPath, "utf8"), before);
+    assert.deepEqual(s.calls(), [["server", "status", "--json"], ["ls", "--all", "--label", `bot=${ID.dev}`, "--json"]]);
+  });
+}
+
+test("am rm --expect-no-pane refuses an open attachment even when hc lists no panes", (t) => {
+  const s = removalScene(t);
+  changeRemovalScene(s, (state) => { state.terminals = []; });
+  const roster = readFileSync(s.botsPath, "utf8");
+  const ledger = attachFile(join(s.project, ".herdr/app-home"));
+  mkdirSync(dirname(ledger), { recursive: true });
+  renameSync(attachFile(s.app), ledger);
+  const before = readFileSync(ledger, "utf8");
+  const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "attached");
+  assert.equal(readFileSync(ledger, "utf8"), before);
+  assert.equal(readFileSync(s.botsPath, "utf8"), roster);
+});
+
+test("am rm --expect-no-pane refuses the only Main Bot even when it is the last bot", (t) => {
+  const s = scene(t);
+  const roster = team();
+  for (const bots of [roster.bots, roster.bots.slice(0, 1)]) {
+    s.seed({ ...roster, bots });
+    const before = readFileSync(s.botsPath, "utf8");
+    const r = s.cli(["rm", "Genie", "--expect-no-pane", "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "main");
+    assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  }
+});
+
+test("am rm --expect-no-pane refuses failed and incomplete hc replies", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const before = readFileSync(s.botsPath, "utf8");
+  const args = ["rm", "Dev", "--expect-no-pane", "--json"];
+  for (const reply of [{}, { terminals: [{ address: "t5" }] }, { terminals: [], partial: true }]) {
+    changeRemovalScene(s, (state) => { state.lsReply = reply; });
+    const r = s.cli(args);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "pane-list-invalid");
+    assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  }
+  exe(join(s.root, "bin", "hc"), "#!/bin/sh\nexit 1\n");
+  const r = s.cli(args);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "hc-unavailable");
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+});
+
+test("am rm --expect-no-pane refuses malformed and unreadable attach ledgers", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const before = readFileSync(s.botsPath, "utf8");
+  const path = attachFile(s.app);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "{torn\n", { mode: 0o600 });
+  const args = ["rm", "Dev", "--expect-no-pane", "--json"];
+  const malformed = s.cli(args);
+  assert.equal(malformed.code, 1, malformed.err);
+  assert.equal(malformed.json().refused, "ledger-unreadable");
+  assert.match(malformed.err, /invalid attachment row/);
+  assert.equal(readFileSync(path, "utf8"), "{torn\n");
+  unlinkSync(path);
+  mkdirSync(path);
+  const unreadable = s.cli(args);
+  assert.equal(unreadable.code, 1, unreadable.err);
+  assert.equal(unreadable.json().refused, "ledger-unreadable");
+  assert.match(unreadable.err, /not a regular file/);
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+});
+
+test("am rm --expect-no-pane deletes only the selected row's bytes after the attachment closes", (t) => {
+  const s = removalScene(t);
+  changeRemovalScene(s, (state) => { state.terminals = []; });
+  const [attach] = attachOf(s);
+  const ledger = attachFile(s.app);
+  appendFileSync(ledger, JSON.stringify({ ...attach, event: "detach" }) + "\n");
+  const before = readFileSync(ledger, "utf8");
+  const rows = s.bots().bots.map((row) => JSON.stringify(row).replace('"instructions":"i"', '"instructions" : "\\u0069 [},]"'));
+  const roster = (entries) => `{"meta":{"bots":[1,2]},"version":1,"categories":[{"id":"eng","title":"Engineering"}],\r\n`
+    + `"b\\u006fts": [\r\n\t${entries.join(",\r\n\t")}\r\n]}  \r\n`;
+  writeFileSync(s.botsPath, roster(rows));
+  for (const [name, id, entries] of [["Dev", ID.dev, [rows[0], rows[1], rows[3]]], ["Studio", ID.plan, rows.slice(0, 2)]]) {
+    const r = s.cli(["rm", name, "--expect-no-pane", "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json().removed, id);
+    assert.equal(readFileSync(s.botsPath, "utf8"), roster(entries));
+    assert.equal(readFileSync(ledger, "utf8"), before);
+  }
+});
+
+test("am rm --expect-no-pane refuses to overwrite a roster edited during the pane check", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  // hc answers the list after a concurrent edit to the roster.
+  const hc = join(s.root, "bin", "hc");
+  renameSync(hc, `${hc}-base`);
+  exe(hc, '#!/bin/sh\nif [ "$1" = ls ]; then printf "\\n" >> .herdr/bots.json; fi\nexec "$0-base" "$@"\n');
+  const before = readFileSync(s.botsPath, "utf8");
+  const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "roster-changed");
+  assert.equal(readFileSync(s.botsPath, "utf8"), before + "\n");
+});
+
+test("am rm --expect-no-pane can delete an extra Main Bot with missing ledgers", (t) => {
+  const s = scene(t);
+  const roster = team({ bots: team().bots.slice(0, 1) });
+  s.seed({ ...roster, bots: [bot("b-ffffffffff", "main", { name: "Extra" }), ...roster.bots] });
+  const r = s.cli(["rm", "Extra", "--expect-no-pane", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().removed, "b-ffffffffff");
+  assert.deepEqual(s.bots(), JSON.parse(JSON.stringify(roster)));
+  assert.equal(existsSync(join(s.project, ".herdr/app-home")), false);
+});
+
+test("am rm --expect-no-pane rejects pane actions, reassignment and linked edits", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const before = readFileSync(s.botsPath, "utf8");
+  const args = ["rm", "Dev", "--expect-no-pane", "--json"];
+  for (const flag of ["--stop", "--detach", "--force", "--reassign-to-main"]) {
+    const r = s.cli([...args, flag]);
+    assert.equal(r.code, 2, r.err);
+    assert.equal(r.json().refused, "usage");
+  }
+  const linked = s.cli([...args, "--machine", "linked"]);
+  assert.equal(linked.code, 2, linked.err);
+  assert.equal(linked.json().refused, "machine-unsupported");
+  const lead = s.cli(["rm", "Captain", "--expect-no-pane", "--json"]);
+  assert.equal(lead.code, 1, lead.err);
+  assert.equal(lead.json().refused, "lead");
+  assert.match(lead.err, /Give them another lead before removing this bot/);
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  assert.deepEqual(s.calls(), []);
+  assert.match(s.cli(["--help"]).out, /rm <bot> --expect-no-pane/);
+  assert.match(s.cli(["brief", "Genie"]).out, /am rm .* --expect-no-pane --json/);
+});
+
 test("am stop ends a local attachment and preserves the roster and wake", (t) => {
   const s = removalScene(t);
   const roster = s.bots();

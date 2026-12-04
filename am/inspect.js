@@ -18,6 +18,31 @@ export function botDeletePlan(file, raw, bot, project) {
   return { others, members, leads, main, canReassign };
 }
 
+/** Remove one row from a parsed roster's source text, preserving the surviving rows' bytes. */
+export function botDeletionText(text, index, count) {
+  let depth = 0;
+  let delimiters = null;
+  for (const { 0: token, index: offset } of text.matchAll(/"(?:[^"\\]|\\.)*"|[[\]{},:]/gs)) {
+    if (depth === 1 && token.startsWith('"') && JSON.parse(token) === "bots") {
+      const value = /^\s*:\s*\[/.exec(text.slice(offset + token.length));
+      if (value) {
+        if (delimiters !== null) return null;
+        delimiters = [offset + token.length + value[0].length - 1];
+      }
+    }
+    if (depth === 2 && delimiters && delimiters.length <= count && (token === "," || token === "]")) {
+      delimiters.push(offset);
+    }
+    if (token === "[" || token === "{") depth += 1;
+    if (token === "]" || token === "}") depth -= 1;
+  }
+  if (delimiters?.length !== count + 1) return null;
+  const [before, after] = [delimiters[index], delimiters[index + 1]];
+  if (index < count - 1) return text.slice(0, before + 1) + text.slice(after + 1);
+  const end = before + 1 + text.slice(before + 1, after).trimEnd().length;
+  return text.slice(0, before) + text.slice(end);
+}
+
 /** How many rows of each kind the history keeps, newest last. */
 export const HISTORY_LIMIT = 20;
 

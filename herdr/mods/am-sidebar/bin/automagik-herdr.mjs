@@ -77,7 +77,7 @@ import { appHomeOn as createLinkedAppHome, installOn as installLinkedAm, LINKED_
 import { SHARED_RENAMES, renamedFrom } from "../migrate.js";
 import { transcriptShape } from "../transcriptFolder.mjs";
 import { REMOTE_TEXT_MAX, RemoteFileError, StaleSnapshot, readRemoteText, removeRemoteText, utf8Length, writeRemoteText } from "../remoteFile.js";
-import { botDeletePlan, botHistory, historyLines } from "../inspect.js";
+import { botDeletePlan, botDeletionText, botHistory, historyLines } from "../inspect.js";
 import { CONFIG_VAR, DEFAULT_LOGIN, DEFAULT_WORDS, chooseLogin, loginsPath } from "../logins.js";
 import { CODEX_MAX_BYTES, defaultLaunchHome, hereAnswer, HERE_BUDGET_MS, HERE_MAX_BYTES, readClaude } from "../accountsHere.js";
 import { botsOff, DISCOVER, execOutcome, fleetAfter, fleetMembers, FLEET_BUDGET_MS, HERE_BUDGET_S, HERE_MIN_S, hereArgv, hereWithin, MAX_BINDINGS,
@@ -1070,16 +1070,22 @@ function checkBotsForSave(raw, before, preview) {
  * `raw === null` deletes the file (the project's last bot removed). `before`, for checkBots, is
  * the text the edit started from when that isn't the file written (a worktree's first edit).
  */
-export function writeBotsFile(key, raw, expected, io = fsIo, before = expected, preview) {
+export function writeBotsFile(key, raw, expected, io = fsIo, before = expected, preview, replacement) {
   if (expected === undefined) throw new Error("writeBotsFile: pass the text the edit started from (null for a new file)");
   const path = under(key, BOTS_PATH);
   if (raw !== null) checkBotsForSave(raw, before, preview);
   let now;
-  try { now = io.read(path); } catch (e) { throw new CliError(`Not saved: can't read ${path} again: ${e?.message ?? e}`); }
-  if (now !== expected) throw new CliError(`Not saved: ${path} changed since it was read (another edit landed first). Run the command again.`);
+  try { now = io.read(path); } catch (e) {
+    throw new CliError(`Not saved: can't read ${path} again: ${e?.message ?? e}`, 1,
+      replacement === undefined ? null : { refused: "roster-unreadable" });
+  }
+  if (now !== expected) {
+    throw new CliError(`Not saved: ${path} changed since it was read (another edit landed first). Run the command again.`, 1,
+      replacement === undefined ? null : { refused: "roster-changed" });
+  }
   try {
     if (raw === null) return io.remove(path);
-    const text = botsText(raw, expected ?? before); // indented as the file is (#230)
+    const text = replacement ?? botsText(raw, expected ?? before); // indented as the file is (#230)
     if (expected === null) { io.mkdir(under(key, ".herdr")); io.create(path, text); } else io.replace(path, text);
   } catch (e) {
     if (e?.code === "EEXIST") throw new CliError(`Not saved: ${path} appeared since it was read. Run the command again.`);
@@ -1448,11 +1454,11 @@ async function freshCoreStatus(timeoutMs) {
 const freshCoreId = async (timeoutMs) => (await freshCoreStatus(timeoutMs))?.core?.id ?? null;
 
 /** The ledger's rows, or null when there is no file. A group- or world-writable file is refused. */
-export function readAttachFile(path = attachPath(appHome())) {
+export function readAttachFile(path = attachPath(appHome()), { strict = false } = {}) {
   const flags = (constants.O_RDONLY ?? 0) | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   let fd;
   try { fd = openSync(path, flags); } catch (e) {
-    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return null;
+    if (e?.code === "ENOENT" || (!strict && e?.code === "ENOTDIR")) return null;
     throw new LedgerRefusal(`Can't read ${path}: ${e?.message ?? e}`);
   }
   try {
@@ -1461,8 +1467,14 @@ export function readAttachFile(path = attachPath(appHome())) {
     const why = modeProblem(path, st.mode);
     if (why) throw new LedgerRefusal(why);
     let text;
-    try { text = readFileSync(fd, "utf8"); } catch (e) { throw new LedgerRefusal(`Can't read ${path}: ${e?.message ?? e}`); }
-    return readAttach(text).rows;
+    try {
+      text = strict ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd)) : readFileSync(fd, "utf8");
+    } catch (e) { throw new LedgerRefusal(`Can't read ${path}: ${e?.message ?? e}`); }
+    const { rows, skipped } = readAttach(text);
+    if (strict && (skipped || rows.some((r) => r.project != null && (typeof r.project !== "string" || !r.project.startsWith("/"))))) {
+      throw new LedgerRefusal(`${path} contains an invalid attachment row.`);
+    }
+    return rows;
   } finally {
     try { closeSync(fd); } catch { /* ignore */ }
   }
@@ -2417,6 +2429,7 @@ const OPTIONS = {
   queued: { type: "boolean" }, cancel: { type: "boolean" }, "run-queued": { type: "string" },
   self: { type: "boolean" }, handoff: { type: "string" },
   stop: { type: "boolean" }, detach: { type: "boolean" }, "confirm-helpers": { type: "boolean" }, "expect-helpers": { type: "string" },
+  "expect-no-pane": { type: "boolean" },
   "reassign-to-main": { type: "boolean" },
   start: { type: "boolean" }, "idle-only": { type: "boolean" },
   fresh: { type: "boolean" }, force: { type: "boolean" }, save: { type: "boolean" }, tree: { type: "boolean" }, "fresh-shared": { type: "boolean" },
@@ -2515,6 +2528,9 @@ Usage: am <command> [options]                   (every command takes --json and 
   rm <bot> [--stop | --detach] [--reassign-to-main]
                                 delete a bot definition; --stop ends its pane, --detach keeps it running
                                 --stop takes --force for busy panes and --confirm-helpers for helpers
+  rm <bot> --expect-no-pane     delete on this computer only after checking for a live or exited
+                                pane, an open attachment and another Main Bot if deleting the main
+                                --json gives a refusal code when a check fails
   stop <bot> [--force] [--confirm-helpers] [--machine M]
                                 end the bot's attached pane and keep its definition and wake
                                 --expect-pane pins the pane; --expect-helpers pins the confirmed count
@@ -4569,7 +4585,93 @@ async function cmdStop(opts, [ref]) {
   return terminal ? `${bot.name} stopped in ${terminal}.` : `${bot.name} isn't running.`;
 }
 
-async function cmdRm(opts, [ref]) {
+const rmRefusal = (refused, message, code = 1) => new CliError(message, code, { refused });
+
+async function proveNoRmPane(bot) {
+  let reply;
+  try { reply = await hcJson(["ls", "--all", "--label", `${BOT_LABEL}=${bot.id}`]); }
+  catch (e) { throw rmRefusal("hc-unavailable", `Couldn't check for ${bot.name}'s pane: ${e.message}`); }
+  const panes = rowsOf(reply);
+  if ((!Array.isArray(reply) && !Array.isArray(reply?.terminals)) || reply.partial
+      || panes.some((p) => typeof p?.address !== "string" || !p.address.trim() || !["live", "finished"].includes(p.state))) {
+    throw rmRefusal("pane-list-invalid", "hc ls returned an incomplete pane list. Nothing was removed.");
+  }
+  // hc applies the label filter. A finished pane still counts until hc removes it from the list.
+  const pane = panes[0];
+  if (pane) {
+    const live = pane.state === "live";
+    throw new CliError(`${bot.name} has ${live ? "a live pane" : "an exited pane still listed"} at ${pane.address}.`,
+      1, { refused: live ? "pane-live" : "pane-exited", terminal: pane.address });
+  }
+}
+
+async function saveRmWithoutPane(project, bot, raw, replacement) {
+  const homes = [];
+  for (const home of [appHome(), appHome({}), projectAppHomeOf(project.key)]) {
+    if (!homes.some((other) => sameHome(home, other))) homes.push(home);
+  }
+  const paths = homes.map(attachPath).sort();
+  try { await pinIdentityCore(); }
+  catch (e) { throw rmRefusal("hc-unavailable", `Couldn't reach herdr-core to check for ${bot.name}'s pane: ${e.message}`); }
+
+  const absent = new Set();
+  const ledgerDirExists = (path) => {
+    try {
+      if (!statSync(dirname(path)).isDirectory()) throw new Error(`${dirname(path)} is not a directory`);
+      return true;
+    } catch (e) {
+      if (e.code === "ENOENT") return false;
+      throw rmRefusal("ledger-unreadable", `Couldn't check the attach ledger folder: ${e.message}`);
+    }
+  };
+  const lock = async (i) => {
+    if (i < paths.length) {
+      const path = paths[i];
+      if (!ledgerDirExists(path)) {
+        absent.add(path);
+        return lock(i + 1);
+      }
+      try { return await withLockAsync(`${path}.lock`, () => lock(i + 1)); }
+      catch (e) {
+        if (e.detail?.refused) throw e;
+        throw rmRefusal(e instanceof LockHeld ? "ledger-busy" : "ledger-unreadable", `Couldn't lock the attach ledger: ${e.message}`);
+      }
+    }
+    await proveNoRmPane(bot);
+    for (const path of paths) {
+      if (absent.has(path) && ledgerDirExists(path)) {
+        throw rmRefusal("ledger-changed", `An attach ledger folder appeared during the pane check. Run the command again.`);
+      }
+      let rows;
+      try { rows = readAttachFile(path, { strict: true }); }
+      catch (e) { throw rmRefusal("ledger-unreadable", `Couldn't verify the attach ledger: ${e.message}`); }
+      const open = [...foldAttach(rows ?? []).byKey.values()].find((row) => row.bot === bot.id
+        && (row.project == null || row.project === project.key));
+      if (open) throw rmRefusal("attached", `${bot.name} still has an open attachment in ${path}.`);
+    }
+    try { writeBotsFile(project.dir, raw, project.expected, fsIo, project.text, undefined, replacement); }
+    catch (e) {
+      if (e.detail?.refused) throw e;
+      throw rmRefusal("roster-save-failed", e.message);
+    }
+  };
+  // Hold the same locks that start and attach use through the final pane check and roster write.
+  await lock(0);
+  if (project.dir !== project.key) report([worktreeNote(project, await changesIn(project.key, project.dir))]);
+}
+
+async function cmdRm(opts, [ref, ...extra]) {
+  const prove = opts["expect-no-pane"];
+  if (prove) {
+    if (extra.length) throw rmRefusal("usage", "Give one bot to am rm --expect-no-pane.", 2);
+    if (opts.stop || opts.detach || opts.force || opts["confirm-helpers"] || opts["expect-pane"] !== undefined
+        || opts["expect-helpers"] !== undefined || opts["reassign-to-main"]) {
+      throw rmRefusal("usage", "Use --expect-no-pane without pane actions, --force or --reassign-to-main.", 2);
+    }
+    if (opts.machine !== undefined) {
+      throw rmRefusal("machine-unsupported", "Run am rm --expect-no-pane on the machine that holds the bot definition.", 2);
+    }
+  }
   if ((opts.stop && opts.detach) || (!opts.stop && (opts.force || opts["confirm-helpers"]))
       || (!opts.stop && !opts.detach && opts["expect-pane"] !== undefined)) {
     throw new CliError("Choose --stop or --detach. --force and --confirm-helpers need --stop. --expect-pane needs a pane action.", 2);
@@ -4577,16 +4679,27 @@ async function cmdRm(opts, [ref]) {
   if (opts["expect-helpers"] !== undefined && (!opts["confirm-helpers"] || !/^\d+$/.test(opts["expect-helpers"]))) {
     throw new CliError("--expect-helpers takes a helper count with --stop --confirm-helpers.", 2);
   }
-  const project = await editProjectFor(opts);
+  const project = await editProjectFor(opts).catch((e) => {
+    if (!prove) throw e;
+    throw rmRefusal("roster-unreadable", `Couldn't read the bot roster: ${e.message}`, e.code);
+  });
   const { file, machine } = project;
-  const bot = await botIn(project, ref, opts);
+  const bot = await botIn(project, ref, opts).catch((e) => {
+    if (!prove) throw e;
+    throw rmRefusal("bot-unresolved", e.message, e.code);
+  });
   const { others, members, leads, main, canReassign } = botDeletePlan(file, project.raw, bot, project.key);
-  if (bot.kind === "main" && others.length) {
+  if (prove && bot.kind === "main" && !file.bots.some((b) => b.id !== bot.id && b.kind === "main")) {
+    throw rmRefusal("main", `${bot.name} is the project's only Main Bot.`);
+  }
+  if (!prove && bot.kind === "main" && others.length) {
     throw new CliError(`${bot.name} is the main bot and its project still has ${others.length} other bot${others.length > 1 ? "s" : ""}; remove them first.`,
       1, { refused: "main", others: others.length });
   }
   if (leads.length && (!opts["reassign-to-main"] || !canReassign)) {
-    throw new CliError(`${bot.name} leads ${leads.join(", ")}; give them another lead first or use --reassign-to-main.`,
+    const who = `${bot.name} leads ${leads.join(", ")}`;
+    throw new CliError(prove ? `${who}. Give them another lead before removing this bot.`
+      : `${who}; give them another lead first or use --reassign-to-main.`,
       1, { refused: "lead", leads, main: canReassign ? main.name : null });
   }
   const last = others.length === 0;
@@ -4599,10 +4712,20 @@ async function cmdRm(opts, [ref]) {
     delete reassigned.leadProject;
     return reassigned;
   }) };
-  if (raw) checkBotsForSave(raw, project.text);
+  if (prove) {
+    if (project.expected === null) throw rmRefusal("roster-changed", `Run the removal in the checkout that has ${BOTS_PATH}.`);
+    const index = project.raw.bots.findIndex((row) => row?.id === bot.id);
+    const replacement = botDeletionText(project.text, index, project.raw.bots.length);
+    if (!replacement || others.length !== project.raw.bots.length - 1) {
+      throw rmRefusal("roster-invalid", "Couldn't identify a single bot definition to remove.");
+    }
+    const errors = checkBots(raw, project.text);
+    if (errors.length) throw rmRefusal("roster-invalid", `Not saved: ${errors.join("; ")}`);
+    await saveRmWithoutPane(project, bot, raw, replacement);
+  } else if (raw) checkBotsForSave(raw, project.text);
   const save = () => saveProject(project, raw, { list: false, confirmUnchanged: true });
   const target = machine ? await connectedMachine(machine) : null;
-  await withBotAttachmentLocks(project, bot, opts, target, save);
+  if (!prove) await withBotAttachmentLocks(project, bot, opts, target, save);
   await removeBotWake(project, bot.id);
   if (!last) await relabelAfter(file, raw, undefined, target ? {
     rows: async (id) => {
@@ -19129,6 +19252,10 @@ async function dispatch(argv, io) {
     report(["--start goes with edit; --idle-only goes with restart."]);
     return 2;
   }
+  if (opts["expect-no-pane"] && command !== "rm") {
+    report(["--expect-no-pane goes with am rm only."]);
+    return 2;
+  }
   if (command !== "rm" && command !== "stop"
       && [opts.stop, opts.detach, opts["confirm-helpers"], opts["expect-helpers"], opts["reassign-to-main"]].some(Boolean)) {
     report(["Pane and lead removal options go with am rm only."]);
@@ -19202,7 +19329,7 @@ async function dispatch(argv, io) {
     // The accounts read is read-only on every machine (RFC 0043), so it repairs nothing either;
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
-    if (!preview && !callerAction && !endingWorker
+    if (!preview && !callerAction && !endingWorker && !opts["expect-no-pane"]
         && !["accounts", "models", "proxy", "stop", "watch"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
@@ -19228,7 +19355,8 @@ async function dispatch(argv, io) {
     const restartWithoutBot = command === "restart"
       && (opts.queued || opts["run-queued"] || opts.due || opts.self);
     if (NEEDS_BOT.has(command) && !rest[0] && !restartWithoutBot) {
-      throw new CliError(`${command} needs a bot (its id or name).`, 2);
+      throw new CliError(`${command} needs a bot (its id or name).`, 2,
+        opts["expect-no-pane"] ? { refused: "usage" } : null);
     }
     if (opts.machine !== undefined && !ON_MACHINE.has(command)) {
       throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, models, create, edit, main, rm, stop, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
