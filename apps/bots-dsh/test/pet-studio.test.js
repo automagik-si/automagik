@@ -593,6 +593,14 @@ function petDrawing(size, poses) {
   return PNG.sync.write({ width: size, height: size, data: pixels })
 }
 
+function keyedPetDrawing(background = [255, 0, 255, 255]) {
+  const png = PNG.sync.read(petDrawing(200, false))
+  for (let i = 0; i < png.data.length; i += 4) {
+    if (png.data[i + 3] === 0) png.data.set(background, i)
+  }
+  return PNG.sync.write(png)
+}
+
 test('a checked draft saves once, drops its references, and survives a refused export', async t => {
   const host = await fakeHost(t)
   const base = petDrawing(200, false)
@@ -1015,7 +1023,15 @@ test('start with resume answers the owner’s newest draft and running job, and 
   const host = await ownerHost(t)
   const entered = deferred()
   const held = deferred()
-  host.service.editImage = async () => { entered.resolve(); await held.promise; return { base64 } }
+  t.after(held.resolve)
+  host.service.editImage = async ({ prompt }) => {
+    entered.resolve()
+    await held.promise
+    const key = /Background: one perfectly flat pure \w+ #([\dA-F]{2})([\dA-F]{2})([\dA-F]{2}) color/.exec(prompt)
+    assert.ok(key, 'the drawer did not request a chroma background')
+    const rgb = key.slice(1).map(channel => Number.parseInt(channel, 16))
+    return { base64: keyedPetDrawing([...rgb, 255]).toString('base64') }
+  }
   const older = await start(host)
   await host.studio.reference({ draftId: older, mimeType: 'image/png', base64 }, local)
   host.state.at++
@@ -1066,11 +1082,7 @@ test('resume creates nothing when there is no draft, and a hatched draft is not 
 test('a keyed concept keeps its exact raw bytes and serves transparent live and reopened previews', async t => {
   const host = await fakeHost(t)
   const draftId = await start(host)
-  const keyed = PNG.sync.read(petDrawing(200, false))
-  for (let i = 0; i < keyed.data.length; i += 4) {
-    if (keyed.data[i + 3] === 0) keyed.data.set([255, 0, 255, 255], i)
-  }
-  const raw = PNG.sync.write(keyed)
+  const raw = keyedPetDrawing()
   host.service.generateImage = async () => ({ base64: raw.toString('base64'), mimeType: 'image/png' })
   const { jobId } = await draw(host, draftId)
   const live = (await progress(host, draftId, jobId)).results[0]
@@ -1099,6 +1111,59 @@ test('an unmatched background keeps the paid original and returns a redraw messa
 })
 
 const pngFromView = view => PNG.sync.read(Buffer.from(view.image.split(',')[1], 'base64'))
+
+test('a bulky keyed concept mattes the chroma inside a thin transparent border', async t => {
+  const host = await fakeHost(t)
+  const size = 160
+  const png = new PNG({ width: size, height: size })
+  // The clear four-pixel border is under 15% of the frame. The body fills 81%.
+  for (let y = 4; y < size - 4; y++) {
+    for (let x = 4; x < size - 4; x++) {
+      const body = x >= 8 && x < size - 8 && y >= 8 && y < size - 8
+      png.data.set(body ? [70, 62, 45, 255] : [255, 0, 255, 255], (y * size + x) * 4)
+    }
+  }
+  const raw = PNG.sync.write(png)
+  host.service.generateImage = async () => ({ base64: raw.toString('base64') })
+  const draftId = await start(host)
+  const { jobId } = await draw(host, draftId)
+  const { phase, results: [concept] } = await progress(host, draftId, jobId)
+  assert.equal(phase, 'done')
+  const path = join(host.home, 'pet-studio', draftId, 'concepts', concept.id)
+  assert.equal(digest(await readFile(path)), digest(raw))
+  const sidecar = await readFile(path + '.preview.png')
+  assert.equal(digest(concept.image), digest('data:image/png;base64,' + sidecar.toString('base64')))
+  const preview = PNG.sync.read(sidecar)
+  assert.equal(preview.data[(5 * size + 5) * 4 + 3], 0)
+  assert.equal(preview.data[(80 * size + 80) * 4 + 3], 255)
+})
+
+test('Edit derives a transparent preview for a saved keyed pet without a preview', async t => {
+  const host = await fakeHost(t)
+  const base = keyedPetDrawing()
+  const sheet = petDrawing(400, true)
+  host.service.generateImage = async () => ({ base64: base.toString('base64') })
+  host.service.editImage = async () => ({ base64: sheet.toString('base64') })
+  const draftId = await start(host)
+  const drawn = await draw(host, draftId)
+  const { results: [{ id: from }] } = await progress(host, draftId, drawn.jobId)
+  const poses = await draw(host, draftId, 'acp-codex', { step: 'sheet', from })
+  assert.equal((await progress(host, draftId, poses.jobId)).phase, 'done')
+  await host.studio.compose({ draftId }, local)
+  const { pet } = await host.studio.save({ draftId, name: 'Fixture Pet' }, local)
+  const saved = join(host.home, 'pets', pet.id, 'studio')
+  assert.deepEqual((await readdir(saved)).sort(), ['base.png', 'meta.json', 'sheet.png'])
+  assert.equal(JSON.parse(await readFile(join(saved, 'meta.json'), 'utf8')).baseKey.hex, '#FF00FF')
+
+  const edited = await host.studio.edit({ id: pet.id }, local)
+  const preview = pngFromView(edited.concept)
+  assert.equal(preview.data[3], 0)
+  assert.equal(preview.data[(100 * preview.width + 100) * 4 + 3], 255)
+  const path = join(host.home, 'pet-studio', edited.draftId, 'concepts', edited.concept.id)
+  assert.equal(digest(await readFile(path)), digest(base))
+  const sidecar = await readFile(path + '.preview.png')
+  assert.equal(digest(edited.concept.image), digest('data:image/png;base64,' + sidecar.toString('base64')))
+})
 
 test('three keyed JPEG concepts and a refine keep pixels transparent and withhold opaque partials', async t => {
   const host = await fakeHost(t)

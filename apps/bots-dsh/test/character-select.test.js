@@ -441,7 +441,7 @@ function pendingUpload() {
 test('a photo import in flight cannot change a Bot that became a Solver', async () => {
   const { ui, started, finish } = pendingUpload()
   await started
-  assert.deepEqual(headings(ui.draw(solverBot)), ['Automagik'])
+  assert.deepEqual(headings(ui.draw(solverBot)), ['Your pets', 'Automagik'])
   await finish()
   assert.deepEqual(ui.saved, [])
   assert.equal(ui.closed, 0)
