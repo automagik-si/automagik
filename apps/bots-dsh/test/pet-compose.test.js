@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PNG } from 'pngjs'
 import { BODY, FLOOR, POSES, ROWS } from '../src/client/pet-poses.js'
+import { character, driftingChroma, nearKeyDetail, side } from './fixtures/drifting-chroma.js'
 
 async function optionalModule(path) {
   const url = new URL(path, import.meta.url)
@@ -129,6 +130,38 @@ test('chroma despill removes edge contamination and clears transparent RGB', () 
   const fringe = (14 * art.width + 25) * 4
   const color = [...matte.data.subarray(fringe, fringe + 4)]
   assert.ok(color[3] < 16 || Math.hypot(color[0] - 255, color[1], color[2] - 255) > 96)
+})
+
+test('the connected matte clears a drifting key while retaining soft edges and enclosed color', () => {
+  const art = driftingChroma()
+  const original = compose.matteImage(art, magenta)
+  const keyed = { ...magenta, borderConnected: true }
+  const matte = compose.matteImage(art, keyed)
+  const pixel = (image, x, y) => [...image.data.subarray((y * side + x) * 4, (y * side + x) * 4 + 4)]
+  assert.equal(original.mode, 'chroma')
+  assert.equal(matte.mode, 'chroma')
+  for (const [x, y, alpha] of [[0, 0, 18], [side - 1, 0, 0], [0, side - 1, 59], [side - 1, side - 1, 57]]) {
+    assert.equal(pixel(original, x, y)[3], alpha)
+  }
+  let clearBackground = true
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      if (Math.min(x, y, side - 1 - x, side - 1 - y) < 28) {
+        clearBackground &&= pixel(matte, x, y).every(channel => channel === 0)
+      }
+    }
+  }
+  assert.equal(clearBackground, true)
+  const outer = pixel(matte, 28, 64), inner = pixel(matte, 29, 64)
+  assert.ok(outer[3] > 0 && inner[3] > outer[3] && inner[3] < 255)
+  assert.deepEqual(outer.slice(0, 3), character)
+  assert.deepEqual(inner.slice(0, 3), character)
+  assert.deepEqual(pixel(matte, 30, 64), [...character, 255])
+  assert.deepEqual(pixel(matte, 64, 64), nearKeyDetail)
+
+  rectangle(art, 0, 0, side, 4, [36, 35, 32, 255])
+  rectangle(art, 0, side - 4, side, 4, [36, 35, 32, 255])
+  assert.equal(refusalOf(() => compose.matteImage(art, keyed)), compose.BAD_BACKGROUND)
 })
 
 function split(art) {

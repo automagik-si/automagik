@@ -9,6 +9,7 @@ import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { PNG } from 'pngjs'
 import jpeg from 'jpeg-js'
+import { driftingChroma, side as driftingSide } from './fixtures/drifting-chroma.js'
 import { fakeSvgReview } from './fixtures/svg-review.js'
 
 async function optionalModule(path) {
@@ -1096,6 +1097,33 @@ test('a keyed concept keeps its exact raw bytes and serves transparent live and 
   const reopened = await host.studio.start({ resume: true }, local)
   assert.equal(digest(reopened.concepts[0].image), digest(live.image))
   assert.equal(digest(await readFile(path + '.preview.png')), digest(sidecar))
+})
+
+test('a drifting Antigravity key stays clear live and on reopen while Codex keeps its matte', async t => {
+  const host = await fakeHost(t)
+  drawingModels(host)
+  const raw = PNG.sync.write(driftingChroma())
+  const imageReply = async () => ({ base64: raw.toString('base64'), mimeType: 'image/png' })
+  host.service.agyImageAccess = async () => ({ ready: true, signedIn: true })
+  host.service.agyGenerateImage = imageReply
+  host.service.agyEditImage = deniedNetwork
+  host.service.generateImage = imageReply
+  const draftId = await start(host)
+  const codexJob = await draw(host, draftId, 'acp-codex', { model: 'gpt-test' })
+  const { results: [codex] } = await progress(host, draftId, codexJob.jobId)
+  assert.equal(pngFromView(codex).data[3], 18)
+  const agyJob = await draw(host, draftId, 'acp-antigravity', { model: 'gemini-test' })
+  const { results: [agy] } = await progress(host, draftId, agyJob.jobId)
+  const preview = pngFromView(agy)
+  assert.deepEqual([preview.width, preview.height], [driftingSide, driftingSide])
+  for (const [x, y] of [[0, 0], [2, 2], [0, driftingSide - 1], [driftingSide - 1, driftingSide - 1]]) {
+    assert.equal(preview.data[(y * driftingSide + x) * 4 + 3], 0)
+  }
+  const path = join(host.home, 'pet-studio', draftId, 'concepts', agy.id)
+  assert.equal(digest(await readFile(path)), digest(raw))
+  await rm(path + '.preview.png')
+  const reopened = await host.studio.start({ resume: true }, local)
+  assert.equal(digest(reopened.concepts.find(concept => concept.id === agy.id).image), digest(agy.image))
 })
 
 test('an unmatched background keeps the paid original and returns a redraw message without an opaque preview', async t => {
