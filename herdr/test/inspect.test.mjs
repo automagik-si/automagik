@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { HISTORY_LIMIT, botHistory, historyLines, menuItems } from "../mods/am-sidebar/inspect.js";
+import { HISTORY_LIMIT, botDeletionText, botHistory, historyLines, menuItems } from "../mods/am-sidebar/inspect.js";
 
 const A = "b-aaaaaaaaaa", B = "b-bbbbbbbbbb";
 const at = (minute) => `2026-11-03T10:${String(minute).padStart(2, "0")}:00.000Z`;
@@ -12,6 +12,13 @@ const attach = (event, bot, terminal, minute, extra = {}) => ({ v: 1, event, bot
 const seat = (botId, terminal, minute) => ({ event: "start", kind: "seat", terminal, botId, agent: "claude", model: null, at: at(minute) });
 const worker = (botId, terminal, minute, branch) => ({ event: "start", kind: "worker", terminal, botId, branch, role: "dev", agent: "codex", at: at(minute) });
 const session = (terminal, minute, id, transcript = null) => ({ event: "session", terminal, session: id, transcript, at: at(minute) });
+
+test("botDeletionText refuses a sole row and invalid row indices", () => {
+  assert.equal(botDeletionText('{"bots":[{}]}', 0, 1), null);
+  for (const index of [-1, 0.5, 2]) {
+    assert.equal(botDeletionText('{"bots":[{},{}]}', index, 2), null);
+  }
+});
 
 test("menuItems uses the live pane, the confirmed binding and the eligible focused pane", () => {
   assert.deepEqual(menuItems({ planned: true, pane: "t3" }), ["configure", "inspect", "delete"]);

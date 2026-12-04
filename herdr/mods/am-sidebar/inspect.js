@@ -20,6 +20,7 @@ export function botDeletePlan(file, raw, bot, project) {
 
 /** Remove one row from a parsed roster's source text, preserving the surviving rows' bytes. */
 export function botDeletionText(text, index, count) {
+  if (!Number.isInteger(index) || count < 2 || index < 0 || index >= count) return null;
   let depth = 0;
   let delimiters = null;
   for (const { 0: token, index: offset } of text.matchAll(/"(?:[^"\\]|\\.)*"|[[\]{},:]/gs)) {

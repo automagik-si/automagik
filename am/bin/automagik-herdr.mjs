@@ -4606,9 +4606,12 @@ async function proveNoRmPane(bot) {
 }
 
 async function saveRmWithoutPane(project, bot, raw, replacement) {
+  let paneHome;
+  try { paneHome = paneEnvOf(readText(under(project.key, PANE_ENV_PATH))).appHome; }
+  catch (e) { throw rmRefusal("ledger-unreadable", `Couldn't read ${PANE_ENV_PATH} to locate the attach ledger: ${e.message}`); }
   const homes = [];
-  for (const home of [appHome(), appHome({}), projectAppHomeOf(project.key)]) {
-    if (!homes.some((other) => sameHome(home, other))) homes.push(home);
+  for (const home of [appHome(), appHome({}), projectAppHomeOf(project.key), paneHome]) {
+    if (home && !homes.some((other) => sameHome(home, other))) homes.push(home);
   }
   const paths = homes.map(attachPath).sort();
   try { await pinIdentityCore(); }
