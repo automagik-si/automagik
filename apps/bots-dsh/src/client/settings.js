@@ -34,7 +34,7 @@ import { PermissionExplanations, PermissionFallback, PermissionPicker } from './
 import { AUTO, AUTO_FALLBACK } from '../shared/permission-levels.js'
 import { routeOf } from '../shared/routes.js'
 import { SETTINGS_PAGES } from '../shared/settings-pages.js'
-import { t } from './i18n.js'
+import { language, t } from './i18n.js'
 
 const capitalize = word => word[0].toUpperCase() + word.slice(1)
 
@@ -45,6 +45,16 @@ export const PAGE_ICONS = {
   ...SETTINGS_ICONS, models: SlidersIcon, accounts: SignInIcon, 'hermes-remote': HermesMark, connectors: ConnectorIcon, capabilities: PlugIcon,
   browser: GlobeIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, 'agent-access': KeyIcon,
   privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon,
+}
+
+// The Settings nav reads in alphabetical order of the words it shows, in the active DSH
+// language: that language's collator (accents and case as it sorts them, digits by value),
+// English for a tag the collator cannot use, and the page key when two labels tie.
+function byShownLabel() {
+  const tag = language()
+  let collator
+  try { collator = new Intl.Collator(tag ? [tag, 'en'] : ['en'], { numeric: true }) } catch { collator = new Intl.Collator('en', { numeric: true }) }
+  return (a, b) => collator.compare(a[2], b[2]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
 }
 
 // What each MEMORY.md holds by default, in characters of entry text.
@@ -350,17 +360,35 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const own = SETTINGS_PAGES.filter(([key]) => key !== 'models' || actions.providers !== undefined)
   own.splice(own.findIndex(([key]) => key === (actions.providers === undefined ? 'general' : 'models')) + 1, 0, ['accounts', 'Accounts'])
   own.splice(own.findIndex(([key]) => key === 'schedules') + 1, 0, ['automations', 'Automations'])
-  const pluginPages = extra.map(section => [`plugin:${section.id}`, section.label])
-  // Keep remote agents together, independent of the current display language.
-  const agents = pluginPages.findIndex(([key]) => key === 'plugin:acp-agents')
-  pluginPages.splice(agents < 0 ? pluginPages.length : agents + 1, 0, ['hermes-remote', 'Remote Hermes'])
+  // Remote Hermes is one more page beside the plugins'; the nav sorts them all (`upper` below).
+  const pluginPages = [...extra.map(section => [`plugin:${section.id}`, section.label]), ['hermes-remote', 'Remote Hermes']]
   const pages = [...own.filter(([key]) => key !== 'about'), ...pluginPages, ...own.filter(([key]) => key === 'about')]
   const pluginPage = extra.find(section => `plugin:${section.id}` === page)
   const shown = pages.some(([key]) => key === page) ? page : 'general'
   const usageFocus = shown === 'usage' && id ? id : null
   const label = pluginPage ? pluginPage.label : t(pages.find(([key]) => key === shown)[1])
   const back = bot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : null
-  const nav = useGlide(shown, { axis: 'y' })
+  // The nav's own order; `pages` keeps its order for `shown` and the heading. Every page but
+  // About is sorted by the text it shows, read once: that text is both sorted and drawn.
+  const shownOf = ([key, text]) => {
+    const raw = key.startsWith('plugin:') ? text : t(text)
+    return [key, text, raw == null ? '' : String(raw)]
+  }
+  const upper = pages.filter(([key]) => key !== 'about').map(shownOf).sort(byShownLabel())
+  const tail = pages.filter(([key]) => key === 'about').map(shownOf)
+  // The rows as drawn: the thumb measures the open page's row again when they move, even on
+  // the same page (a language or a plugin's label changed).
+  const rowOf = ([key, , shownText]) => `${key}\t${shownText}`
+  const order = [...upper.map(rowOf), actions.openHarnessSettings ? 'harness' : '', ...tail.map(rowOf)].join('\n')
+  const nav = useGlide(`${shown}\n${order}`, { axis: 'y' })
+  // The open page's row stays in view on open and after a move: the nav scrolls, and in a
+  // narrow window it is a strip that scrolls sideways.
+  useEffect(() => {
+    nav.box.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [shown, order])
+  const navItem = ([key, , shownText]) => h('button', {
+    key, type: 'button', className: 'bt-settings-item', 'aria-current': shown === key ? 'page' : undefined, onClick: () => actions.openSettings(key),
+  }, h(key === 'automations' ? ClockIcon : PAGE_ICONS[key] ?? PlugIcon), shownText)
   // A page enters from the right when it is one level in, from the left when it comes
   // back out, and from below beside it. Usage keeps its own entrance and its data
   // across its own levels, so they share one page.
@@ -381,13 +409,12 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     h('div', { className: 'bt-settings', role: 'dialog', 'aria-modal': true, 'aria-label': t('Omni settings') },
       h('nav', { ref: nav.box, className: 'bt-settings-nav', 'aria-label': t('Settings pages') },
         h('span', { ref: nav.thumb, className: 'bt-thumb', 'aria-hidden': true }),
-        pages.map(([key, text]) => h('button', {
-          key, type: 'button', className: 'bt-settings-item', 'aria-current': shown === key ? 'page' : undefined, onClick: () => actions.openSettings(key),
-        }, h(key === 'automations' ? ClockIcon : PAGE_ICONS[key] ?? PlugIcon), key.startsWith('plugin:') ? text : t(text))),
+        upper.map(navItem),
         actions.openHarnessSettings ? h('button', {
           type: 'button', className: 'bt-settings-item bt-settings-shell', title: t('Models, providers, and the rest of DeepSeek Harness'),
           onClick: () => { close(); actions.openHarnessSettings() },
-        }, h(SlidersIcon), t('Harness settings')) : null),
+        }, h(SlidersIcon), t('Harness settings')) : null,
+        tail.map(navItem)),
       h('div', { className: 'bt-settings-main' },
         h('div', { className: 'bt-settings-head' },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: () => actions.openSettings(shown) }, h(ChevronLeftIcon)) : null,

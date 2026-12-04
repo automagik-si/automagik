@@ -45113,6 +45113,16 @@ var PAGE_ICONS = {
   feedback: FeedbackIcon,
   about: InfoIcon
 };
+function byShownLabel() {
+  const tag = language();
+  let collator;
+  try {
+    collator = new Intl.Collator(tag ? [tag, "en"] : ["en"], { numeric: true });
+  } catch {
+    collator = new Intl.Collator("en", { numeric: true });
+  }
+  return (a, b) => collator.compare(a[2], b[2]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+}
 var MEMORY_SIZES = [
   { scope: "group", label: "Group memory size", size: 12e3 },
   { scope: "bot", label: "Bot memory size", size: 8e3 },
@@ -45536,16 +45546,33 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false 
   const own3 = SETTINGS_PAGES.filter(([key]) => key !== "models" || actions.providers !== void 0);
   own3.splice(own3.findIndex(([key]) => key === (actions.providers === void 0 ? "general" : "models")) + 1, 0, ["accounts", "Accounts"]);
   own3.splice(own3.findIndex(([key]) => key === "schedules") + 1, 0, ["automations", "Automations"]);
-  const pluginPages = extra.map((section) => [`plugin:${section.id}`, section.label]);
-  const agents = pluginPages.findIndex(([key]) => key === "plugin:acp-agents");
-  pluginPages.splice(agents < 0 ? pluginPages.length : agents + 1, 0, ["hermes-remote", "Remote Hermes"]);
+  const pluginPages = [...extra.map((section) => [`plugin:${section.id}`, section.label]), ["hermes-remote", "Remote Hermes"]];
   const pages2 = [...own3.filter(([key]) => key !== "about"), ...pluginPages, ...own3.filter(([key]) => key === "about")];
   const pluginPage = extra.find((section) => `plugin:${section.id}` === page);
   const shown2 = pages2.some(([key]) => key === page) ? page : "general";
   const usageFocus = shown2 === "usage" && id ? id : null;
   const label = pluginPage ? pluginPage.label : t(pages2.find(([key]) => key === shown2)[1]);
   const back = bot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : null;
-  const nav2 = useGlide(shown2, { axis: "y" });
+  const shownOf = ([key, text2]) => {
+    const raw = key.startsWith("plugin:") ? text2 : t(text2);
+    return [key, text2, raw == null ? "" : String(raw)];
+  };
+  const upper = pages2.filter(([key]) => key !== "about").map(shownOf).sort(byShownLabel());
+  const tail = pages2.filter(([key]) => key === "about").map(shownOf);
+  const rowOf = ([key, , shownText]) => `${key}	${shownText}`;
+  const order = [...upper.map(rowOf), actions.openHarnessSettings ? "harness" : "", ...tail.map(rowOf)].join("\n");
+  const nav2 = useGlide(`${shown2}
+${order}`, { axis: "y" });
+  (0, import_react99.useEffect)(() => {
+    nav2.box.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [shown2, order]);
+  const navItem = ([key, , shownText]) => (0, import_react99.createElement)("button", {
+    key,
+    type: "button",
+    className: "bt-settings-item",
+    "aria-current": shown2 === key ? "page" : void 0,
+    onClick: () => actions.openSettings(key)
+  }, (0, import_react99.createElement)(key === "automations" ? ClockIcon : PAGE_ICONS[key] ?? PlugIcon), shownText);
   const pageKey = `${shown2}:${bot?.id ?? room2?.id ?? ""}`;
   const depth = bot || room2 ? 1 : 0;
   const last = (0, import_react99.useRef)({ key: pageKey, depth, move: "up" });
@@ -45566,13 +45593,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false 
         "nav",
         { ref: nav2.box, className: "bt-settings-nav", "aria-label": t("Settings pages") },
         (0, import_react99.createElement)("span", { ref: nav2.thumb, className: "bt-thumb", "aria-hidden": true }),
-        pages2.map(([key, text2]) => (0, import_react99.createElement)("button", {
-          key,
-          type: "button",
-          className: "bt-settings-item",
-          "aria-current": shown2 === key ? "page" : void 0,
-          onClick: () => actions.openSettings(key)
-        }, (0, import_react99.createElement)(key === "automations" ? ClockIcon : PAGE_ICONS[key] ?? PlugIcon), key.startsWith("plugin:") ? text2 : t(text2))),
+        upper.map(navItem),
         actions.openHarnessSettings ? (0, import_react99.createElement)("button", {
           type: "button",
           className: "bt-settings-item bt-settings-shell",
@@ -45581,7 +45602,8 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false 
             close();
             actions.openHarnessSettings();
           }
-        }, (0, import_react99.createElement)(SlidersIcon), t("Harness settings")) : null
+        }, (0, import_react99.createElement)(SlidersIcon), t("Harness settings")) : null,
+        tail.map(navItem)
       ),
       (0, import_react99.createElement)(
         "div",
