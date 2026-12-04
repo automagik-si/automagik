@@ -20333,6 +20333,9 @@ var WINDOWS = "Codex drawing isn't available on Windows yet.";
 var CHECKING2 = "Checking…";
 var UNCHECKED = "Not checked here yet";
 var DRAWING_MARK_SIZE = 48;
+var LARGE_MARK_ROOM = 53;
+var DRAWING_MARK_NARROW = 47;
+var CANCEL_SLOT = 24;
 var TERMINAL = /* @__PURE__ */ new Set(["done", "failed", "cancelled"]);
 var PHASES = {
   queued: "Drawing the poses",
@@ -21101,8 +21104,8 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = fal
         concepts.map(conceptTile),
         job && job.step !== "sheet" ? (0, import_react35.createElement)(
           "div",
-          { className: "bt-cs-tile" },
-          job.partial ? (0, import_react35.createElement)("img", { className: "bt-cs-poster", src: job.partial, alt: t("Drawing in progress") }) : (0, import_react35.createElement)("div", { className: "bt-cs-drawing-art" }, (0, import_react35.createElement)(LogoPaints, { size: DRAWING_MARK_SIZE })),
+          { className: "bt-cs-tile bt-cs-drawing-tile" },
+          (0, import_react35.createElement)("div", { className: "bt-cs-drawing-art" }, job.partial ? (0, import_react35.createElement)("img", { className: "bt-cs-poster", src: job.partial, alt: t("Drawing in progress") }) : (0, import_react35.createElement)(import_react35.Fragment, null, (0, import_react35.createElement)(LogoPaints, { size: DRAWING_MARK_SIZE }), (0, import_react35.createElement)(LogoPaints, { size: DRAWING_MARK_NARROW }))),
           (0, import_react35.createElement)("span", { className: "bt-cs-tile-name", role: "status" }, t("Drawing…"), " ", elapsed),
           stopLink
         ) : null
@@ -21265,12 +21268,19 @@ var PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-fighter img{display:block;width:min(256px,100%);height:100%;object-fit:contain}
 .bt-cs-studio textarea.bt-input{height:auto;resize:vertical}
 .bt-cs-studio .bt-cs-tile .bt-cs-link{color:var(--bt-ink)}
-.bt-cs-studio .bt-cs-drawing-art{position:relative;flex:1;min-height:0;width:min(76px,100%)}
+.bt-cs-studio .bt-cs-drawing-tile{box-sizing:border-box}
+.bt-cs-studio .bt-cs-drawing-tile>.bt-cs-tile-name:last-child{margin-bottom:${CANCEL_SLOT}px}
+.bt-cs-studio .bt-cs-drawing-art{position:relative;flex:1;min-height:0;width:min(76px,100%);display:grid;container:bt-cs-drawing/size}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-paint{grid-template-rows:minmax(0,1fr)}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-logo{width:${DRAWING_MARK_SIZE}px;height:${DRAWING_MARK_SIZE}px}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-dab{width:8px;height:8px}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(odd){left:6%}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(even){right:6%}
+.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child{display:none}
+.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child .bt-img-logo{width:min(${DRAWING_MARK_NARROW}px,90cqh);height:min(${DRAWING_MARK_NARROW}px,90cqh)}
+.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child .bt-img-mark{width:100%;height:100%}
+@container bt-cs-drawing (height < ${LARGE_MARK_ROOM}px){.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:first-child{display:none}.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child{display:grid}}
+.bt-cs-studio .bt-cs-drawing-art>.bt-cs-poster{align-self:end;justify-self:center;width:min(58px,100cqmin);height:min(58px,100cqmin)}
 .bt-cs-proof-art{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:10px;text-align:center}
 .bt-cs-checks{display:grid;gap:4px;margin:0;padding:0;list-style:none}
 .bt-cs-checks li{display:flex;gap:6px;align-items:center}

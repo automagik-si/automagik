@@ -16,6 +16,15 @@ const WINDOWS = "Codex drawing isn't available on Windows yet."
 const CHECKING = 'Checking…'
 const UNCHECKED = 'Not checked here yet'
 const DRAWING_MARK_SIZE = 48
+// Below this art box height the 48 px mark would sway out of the box (48 x 1.1034 = 52.97 px), so the
+// drawing card shows its second painter instead.
+const LARGE_MARK_ROOM = 53
+// The second painter's mark, up to 90% of the art box: 47 px is the largest size the brand gives the 32 px
+// drawing (clay-art.js), so a mark under 48 px never shows a larger drawing scaled down.
+const DRAWING_MARK_NARROW = 47
+// Cancel in the drawing card (a 16 px line with 2 px above and below) and the card's 4 px gap: kept free
+// under the status line until Cancel arrives, so nothing in the card moves when it does.
+const CANCEL_SLOT = 24
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 const PHASES = {
   queued: 'Drawing the poses', drawing: 'Drawing the poses', 'cutting-out': 'Cutting out',
@@ -688,9 +697,10 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
     h('section', { className: 'bt-cs-sec' },
       h('h3', { className: 'bt-cs-label' }, t('Concepts')),
       h('div', { className: 'bt-cs-grid', ref: conceptGrid }, concepts.map(conceptTile),
-        job && job.step !== 'sheet' ? h('div', { className: 'bt-cs-tile' },
-          job.partial ? h('img', { className: 'bt-cs-poster', src: job.partial, alt: t('Drawing in progress') })
-            : h('div', { className: 'bt-cs-drawing-art' }, h(LogoPaints, { size: DRAWING_MARK_SIZE })),
+        job && job.step !== 'sheet' ? h('div', { className: 'bt-cs-tile bt-cs-drawing-tile' },
+          h('div', { className: 'bt-cs-drawing-art' }, job.partial
+            ? h('img', { className: 'bt-cs-poster', src: job.partial, alt: t('Drawing in progress') })
+            : h(Fragment, null, h(LogoPaints, { size: DRAWING_MARK_SIZE }), h(LogoPaints, { size: DRAWING_MARK_NARROW }))),
           h('span', { className: 'bt-cs-tile-name', role: 'status' }, t('Drawing…'), ' ', elapsed),
           stopLink) : null)),
     concepts.length ? h('section', { className: 'bt-cs-sec' },
@@ -779,12 +789,19 @@ export const PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-fighter img{display:block;width:min(256px,100%);height:100%;object-fit:contain}
 .bt-cs-studio textarea.bt-input{height:auto;resize:vertical}
 .bt-cs-studio .bt-cs-tile .bt-cs-link{color:var(--bt-ink)}
-.bt-cs-studio .bt-cs-drawing-art{position:relative;flex:1;min-height:0;width:min(76px,100%)}
+.bt-cs-studio .bt-cs-drawing-tile{box-sizing:border-box}
+.bt-cs-studio .bt-cs-drawing-tile>.bt-cs-tile-name:last-child{margin-bottom:${CANCEL_SLOT}px}
+.bt-cs-studio .bt-cs-drawing-art{position:relative;flex:1;min-height:0;width:min(76px,100%);display:grid;container:bt-cs-drawing/size}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-paint{grid-template-rows:minmax(0,1fr)}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-logo{width:${DRAWING_MARK_SIZE}px;height:${DRAWING_MARK_SIZE}px}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-dab{width:8px;height:8px}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(odd){left:6%}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-dab:nth-child(even){right:6%}
+.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child{display:none}
+.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child .bt-img-logo{width:min(${DRAWING_MARK_NARROW}px,90cqh);height:min(${DRAWING_MARK_NARROW}px,90cqh)}
+.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child .bt-img-mark{width:100%;height:100%}
+@container bt-cs-drawing (height < ${LARGE_MARK_ROOM}px){.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:first-child{display:none}.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child{display:grid}}
+.bt-cs-studio .bt-cs-drawing-art>.bt-cs-poster{align-self:end;justify-self:center;width:min(58px,100cqmin);height:min(58px,100cqmin)}
 .bt-cs-proof-art{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:10px;text-align:center}
 .bt-cs-checks{display:grid;gap:4px;margin:0;padding:0;list-style:none}
 .bt-cs-checks li{display:flex;gap:6px;align-items:center}
