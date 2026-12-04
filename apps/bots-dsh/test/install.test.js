@@ -609,7 +609,18 @@ test('config.browser turns Bot browsers off even in the Desktop profile', (t) =>
   assert.ok(!rt.teamTools.some(d => d.name === 'read_browser'))
 })
 
-test('ordinary import preserves a roster created at publication', async t => {
+test('ordinary import preserves a roster created at publication', t => {
+  const ctx = fakeContext()
+  let rt
+  // Startup can migrate the roster. Drain it and release the state lock before scratch removes the home.
+  t.after(async () => {
+    try {
+      await rt?.load()
+    } finally {
+      rt?.dispose()
+      await ctx.dispose()
+    }
+  })
   const root = scratch(t)
   const source = join(root, 'source')
   const home = join(root, 'destination')
@@ -629,9 +640,7 @@ test('ordinary import preserves a roster created at publication', async t => {
       return original(from, to, ...options)
     })
   }
-  const ctx = fakeContext()
-  t.after(() => ctx.dispose())
-  const rt = createRuntime(ctx, { home, importHome: source, github: false })
+  rt = createRuntime(ctx, { home, importHome: source, github: false })
   assert.equal(injected, true)
   assert.deepEqual(readFileSync(rt.statePath), winner)
   assert.deepEqual(readFileSync(join(source, 'state.json')), input)
