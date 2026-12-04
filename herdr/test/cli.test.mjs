@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { linkSync, unlinkSync } from "node:fs";
+import { linkSync, rmdirSync, unlinkSync } from "node:fs";
 import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,7 +18,7 @@ import { checkBots, parseBots, PROJECTS_FILE } from "../mods/am-sidebar/model.js
 import { writeBotsFile, findBot, CliError, listProject, causeLine, main } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { GUARD_DIR, KILL_GUARD_DIR, ledgerPath, readLedger } from "../mods/am-sidebar/workers.js";
 import { AGY_FIXED_DENY, AGY_SHELL_READ, CLAUDE_PERSON_SETTINGS, agySettingsDir, agySettingsFile, withoutBriefing } from "../mods/am-sidebar/models.js";
-import { WORKER_LINE, amPartHookCommand } from "../mods/am-sidebar/briefingText.mjs";
+import { WORKER_LINE, amPartHookCommand, launchBriefingText } from "../mods/am-sidebar/briefingText.mjs";
 import { claudeSlug, restartAnswer } from "../mods/am-sidebar/restart.js";
 import { approveProject, recordFor, recordText } from "../mods/am-sidebar/approved.js";
 import { sharedSendAllowed, teamOf } from "../mods/am-sidebar/hcGuard.mjs";
@@ -53,6 +53,7 @@ const grantsApart = (words) => {
 const codexWords = (words) => grantsApart(words).words;
 // #823: an Antigravity launch's own permission file, and its words without those two.
 const agySettingsPath = (s, botId, tail = "seat") => join(s.app, "automagik-herdr/agy-settings", `${botId}-${tail}.json`);
+const agyLaunchSettings = (words) => JSON.parse(readFileSync(words[words.indexOf("--settings") + 1], "utf8"));
 const withoutSettings = (words) => {
   const i = words.indexOf("--settings");
   return i < 0 ? words : [...words.slice(0, i), ...words.slice(i + 2)];
@@ -846,6 +847,10 @@ test("Antigravity #2314: start and both kinds of restart refresh a private rule 
   s.seed(f);
   const owner = join(s.project, "AGENTS.md");
   writeFileSync(owner, "Personal rules.\n");
+  const ownerSettings = join(s.home, ".gemini/antigravity-cli/settings.json");
+  const savedSettings = JSON.stringify({ trustedWorkspaces: [join(s.root, "personal-workspace")] });
+  mkdirSync(dirname(ownerSettings), { recursive: true });
+  writeFileSync(ownerSettings, savedSettings);
 
   const launch = (args) => {
     const r = s.cli([...args, "--json"]);
@@ -855,6 +860,7 @@ test("Antigravity #2314: start and both kinds of restart refresh a private rule 
     assert.equal(dirs.length, 1);
     const path = join(dirs[0], "AGENTS.md");
     assert.ok(path.startsWith(join(s.app, "automagik-herdr/agy-briefings/")));
+    assert.deepEqual(agyLaunchSettings(words).trustedWorkspaces, [s.project, dirs[0]]);
     assert.ok(!words.includes("--prompt-interactive") && !words.includes("-i"));
     return { path, mode: r.json().mode, text: readFileSync(path, "utf8") };
   };
@@ -885,7 +891,85 @@ test("Antigravity #2314: start and both kinds of restart refresh a private rule 
   assert.equal(r.code, 0, r.err);
   assert.match(r.err, /without its Antigravity workspace briefing/);
   assert.deepEqual(grantsApart(r.json().argv).dirs, []);
+  assert.deepEqual(agyLaunchSettings(r.json().argv).trustedWorkspaces, [s.project]);
   assert.equal(readFileSync(first.path, "utf8"), "A rule written by the person.\n");
+  assert.equal(readFileSync(ownerSettings, "utf8"), savedSettings);
+});
+
+for (const symlinked of ["rule", "folder"]) {
+  test(`Antigravity #2314: refuses a symlinked briefing ${symlinked} and leaves its target intact`, (t) => {
+    const s = scene(t);
+    const file = team();
+    file.bots[0].agent = "antigravity";
+    s.seed(file);
+    const start = s.cli(["start", "Genie", "--json"]);
+    assert.equal(start.code, 0, start.err);
+    const [dir] = grantsApart(start.json().argv).dirs;
+    const path = join(dir, "AGENTS.md");
+    const targetDir = join(s.root, "other-rules");
+    const target = join(targetDir, "AGENTS.md");
+    // Keep the ownership mark so a writer following the link could replace the rule.
+    const before = readFileSync(path);
+    mkdirSync(targetDir);
+    renameSync(path, target);
+    const link = symlinked === "rule" ? path : dir;
+    if (symlinked === "folder") rmdirSync(dir);
+    symlinkSync(symlinked === "rule" ? target : targetDir, link);
+    file.bots[0].instructions = "Refresh the briefing.";
+    s.seed(file);
+
+    const restart = s.cli(["restart", "Genie", "--force", "--fresh", "--json"]);
+    assert.equal(restart.code, 0, restart.err);
+    assert.match(restart.err, /the rule or its folder is not owned by am/);
+    assert.deepEqual(grantsApart(restart.json().argv).dirs, []);
+    assert.deepEqual(agyLaunchSettings(restart.json().argv).trustedWorkspaces, [s.project]);
+    assert.deepEqual(readFileSync(target), before);
+    assert.deepEqual(readdirSync(targetDir), ["AGENTS.md"]);
+    assert.equal(realpathSync(link), symlinked === "rule" ? target : targetDir);
+  });
+}
+
+test("Antigravity #2314: two projects with the same bot id get separate briefing folders", (t) => {
+  const s = scene(t);
+  const file = team();
+  Object.assign(file.bots[0], { agent: "antigravity", instructions: "Log the first project." });
+  s.seed(file);
+  file.bots[0].instructions = "Log the second project.";
+  const other = scratchProject(s.root, "other-project", { isGit: true, commit: true, bots: file });
+  const start = (cwd) => {
+    const r = s.cli(["start", "Genie", "--json"], { cwd });
+    assert.equal(r.code, 0, r.err);
+    const result = r.json();
+    assert.ok(result.argv, r.out);
+    const [dir] = grantsApart(result.argv).dirs;
+    return join(dir, "AGENTS.md");
+  };
+  const first = start(s.project);
+  const stopped = s.cli(["stop", "Genie", "--force"]);
+  assert.equal(stopped.code, 0, stopped.err);
+  const second = start(other);
+  assert.notEqual(first, second);
+  assert.match(readFileSync(first, "utf8"), /Log the first project\./);
+  assert.match(readFileSync(second, "utf8"), /Log the second project\./);
+});
+
+test("Antigravity #2314: writes hostile briefing text byte for byte", (t) => {
+  const s = scene(t);
+  const file = team();
+  const marker = join(s.root, "expanded");
+  const instructions = [String.raw`Keep \n \t \c, %s %b, "double" and 'single' quotes.`,
+    "```sh", '$(touch "' + marker + '")', "```", "Résumé."].join("\n");
+  Object.assign(file.bots[0], { agent: "antigravity", instructions });
+  s.seed(file);
+
+  const r = s.cli(["start", "Genie", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const [dir] = grantsApart(r.json().argv).dirs;
+  const expected = launchBriefingText({ self: file.bots[0], file, project: s.project });
+  assert.ok(expected.includes(instructions));
+  assert.deepEqual(readFileSync(join(dir, "AGENTS.md")), Buffer.from(
+    `<!-- Managed by am: Antigravity bot briefing -->\n${expected}\n`));
+  assert.equal(existsSync(marker), false);
 });
 
 test("Antigravity #812: create/edit set agyMode (auto clears), show, ls and doctor print it; a bad one is refused", (t) => {
@@ -1133,16 +1217,16 @@ test("Antigravity #1046: every launch, review included, trusts its own folder; r
   // placeholder for every role, review included.
   assert.match(s.cli(["show", "Genie"]).out, new RegExp(`worker agy trusted  <worktree>`));
   assert.match(s.cli(["show", "Captain"]).out, /worker agy trusted  <worktree>/);
-  // #1046: the reviewer seat's own start writes trustedWorkspaces: [project], so agy's trust
-  // question is already answered, while its allow list stays read-only.
-  const started = s.cli(["start", "Genie"]);
+  // The reviewer seat trusts both folders and keeps its read-only allow list.
+  const started = s.cli(["start", "Genie", "--json"]);
   assert.equal(started.code, 0, started.err);
-  const seatFile = JSON.parse(readFileSync(agySettingsPath(s, ID.main), "utf8"));
-  assert.deepEqual(seatFile.trustedWorkspaces, [s.project], "the reviewer seat's file names the project");
+  const words = started.json().argv;
+  const seatFile = agyLaunchSettings(words);
+  assert.deepEqual(seatFile.trustedWorkspaces, [s.project, ...grantsApart(words).dirs]);
   assert.equal(seatFile.permissions.allow.some((rule) => rule.startsWith("write_file(")), false, "and writes nothing");
 });
 
-test("Antigravity #884 Low A: a project at the home folder trusts nothing and leaves the key out", (t) => {
+test("Antigravity #884 Low A: a seat at the home folder trusts only its briefing folder", (t) => {
   const s = scene(t);
   // The home folder is itself the project: its key resolves to HOME, which agy must never trust.
   git(s.home, "init", "-q");
@@ -1154,10 +1238,13 @@ test("Antigravity #884 Low A: a project at the home folder trusts nothing and le
   const show = s.cli(["show", "Genie", "--json"], { cwd: s.home }).json();
   assert.deepEqual(show.agyPermissions.trustedWorkspaces, [], "the home folder is never trusted");
   assert.match(s.cli(["show", "Genie"], { cwd: s.home }).out, /agy trusted  -/);
-  const started = s.cli(["start", "Genie"], { cwd: s.home });
+  const started = s.cli(["start", "Genie", "--json"], { cwd: s.home });
   assert.equal(started.code, 0, started.err);
-  const data = JSON.parse(readFileSync(agySettingsPath(s, ID.main), "utf8"));
-  assert.equal("trustedWorkspaces" in data, false, "the file leaves the key out");
+  const words = started.json().argv;
+  const dirs = grantsApart(words).dirs;
+  assert.equal(dirs.length, 1);
+  const data = agyLaunchSettings(words);
+  assert.deepEqual(data.trustedWorkspaces, dirs);
   assert.ok(data.permissions.allow.includes(`write_file(${s.home})`), "the writer rule still names the project");
 });
 
@@ -1175,9 +1262,9 @@ test("Antigravity #884: restart --cwd writes DIR into the seat's permission file
   assert.equal(s.cli(["restart", "Genie", "--cwd", dir, "--json"]).code, 0);
   const path = agySettingsPath(s, ID.main);
   assert.deepEqual(plain(agentWords(runCall(s.calls()))), ["agy", "--settings", path, "--dangerously-skip-permissions", "--mode", "auto", "--conversation", SID]);
-  // #884 M1/Low 2: a seat started or restarted with --cwd DIR lists DIR, not the project.
+  // #884 M1/Low 2: --cwd DIR makes DIR the working folder trusted alongside the briefing.
   const data = JSON.parse(readFileSync(path, "utf8"));
-  assert.deepEqual(data.trustedWorkspaces, [dir], "the folder the restart works in, exact");
+  assert.deepEqual(data.trustedWorkspaces, [dir, ...grantsApart(agentWords(runCall(s.calls()))).dirs]);
   assert.ok(data.permissions.allow.includes(`write_file(${dir})`), "write_file names DIR");
   assert.equal(data.permissions.allow.includes(`write_file(${s.project})`), false, "never the project");
   assert.equal(data.trustedWorkspaces.includes(s.project), false, "the project isn't trusted");
@@ -1211,9 +1298,9 @@ test("Antigravity #823: restart --tree writes the permission file of a worker he
   assert.deepEqual(plain(agentWords(runs[0])), ["agy", "--settings", seatPath, "--dangerously-skip-permissions", "--mode", "auto", "--conversation", SID]);
   assert.deepEqual(plain(agentWords(runs[1])), ["agy", "--dangerously-skip-permissions", "--mode", "auto", "--settings", helperPath, "--continue"]);
   assert.equal(statSync(helperPath).mode & 0o777, 0o600);
-  // #879: each launch's file trusts its own folder, exact: the seat's project, the helper's worktree.
+  // #879: the seat trusts its project and briefing. The helper trusts its worktree.
   const seat = JSON.parse(readFileSync(seatPath, "utf8"));
-  assert.deepEqual(seat.trustedWorkspaces, [s.project], "the seat trusts its project");
+  assert.deepEqual(seat.trustedWorkspaces, [s.project, ...grantsApart(agentWords(runs[0])).dirs]);
   for (const wrong of [dirname(s.project), s.home, "/"]) {
     assert.equal(seat.trustedWorkspaces.includes(wrong), false, `the seat never trusts ${wrong}`);
   }

@@ -534,6 +534,8 @@ test("revive #2314: a lost Antigravity pane resumes with its workspace briefing"
   assert.ok(words.includes("--add-dir"));
   const dir = words[words.indexOf("--add-dir") + 1];
   assert.match(readFileSync(join(dir, "AGENTS.md"), "utf8"), /Audit the observatory\./);
+  const settings = JSON.parse(readFileSync(words[words.indexOf("--settings") + 1], "utf8"));
+  assert.deepEqual(settings.trustedWorkspaces, [s.project, dir]);
   assert.equal(r.json().projects[0].results[0].outcome, "resumed");
 });
 

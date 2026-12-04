@@ -864,9 +864,7 @@ test("start --machine of an Antigravity bot: the permissions and workspace brief
   assert.ok(data.permissions.allow.includes(`write_file(${s.project})`), "the project on vm");
   assert.ok(data.permissions.allow.includes("command(npm publish)"), "the roster's addition");
   for (const rule of AGY_FIXED_DENY) assert.ok(data.permissions.deny.includes(rule), rule);
-  // #884 Low A: the linked machine's own home (vm) is derived from its app home, so the project
-  // it works in is still the one trusted folder.
-  assert.deepEqual(data.trustedWorkspaces, [s.project], "the linked project, not vm's home");
+  assert.deepEqual(data.trustedWorkspaces, [s.project, dir], "the linked project and its briefing folder");
   // Never this computer's app home: no file, no path in the argv.
   assert.equal(existsSync(LOCAL_AGY_DIR(s)), false, "never written here");
   assert.equal(r.json().argv.includes(file), true);
@@ -877,8 +875,26 @@ test("start --machine of an Antigravity bot: the permissions and workspace brief
   const run = s.calls().filter((c) => c[0] === "run")[1];
   const words = agentPart(run.slice(run.indexOf("--") + 1));
   assert.deepEqual(words, [...expected, "--continue"]);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).trustedWorkspaces, [s.project, dir]);
   assert.equal(modeOf(file).toString(8), "600");
   assert.equal(existsSync(LOCAL_AGY_DIR(s)), false, "still here nothing");
+});
+
+test("Antigravity #2314: a linked start writes the briefing through hc on the target disk", (t) => {
+  const s = agyScene(t);
+  const linkedBriefings = join(vmApp(s), "automagik-herdr/agy-briefings");
+  const disk = join(s.root, "vm-disk");
+  // Only the fake target's hc can map this path to its own disk.
+  s.setState((state) => { state.machines[0].paths = { [linkedBriefings]: disk }; });
+
+  const r = s.cli(["start", "Atlas", ...s.on, "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const words = r.json().argv;
+  assert.equal(words[1], "--add-dir");
+  const dir = words[2];
+  assert.ok(dir.startsWith(`${linkedBriefings}/`));
+  assert.match(readFileSync(join(disk, dir.slice(linkedBriefings.length + 1), "AGENTS.md"), "utf8"), /You are Atlas/);
+  assert.equal(existsSync(linkedBriefings), false, "the target's logical path has no briefing on the controller");
 });
 
 test("start and restart --machine of an Antigravity bot with no app home there: one clear refusal, nothing started, nothing written here", (t) => {

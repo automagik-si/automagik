@@ -463,8 +463,9 @@ a place in a team, and keeps that team in front of every agent and of you.
 - **A briefing at launch.** Start and Restart hand a bot its name, role, instructions, lead and
   team as part of its agent's system prompt (Claude Code, Codex, Oh My Pi, Pi, Grok, Hermes).
   For Antigravity, am writes an always-on `AGENTS.md` rule to a private directory for each bot
-  and passes that directory with `--add-dir` at start, restart, or revive. Antigravity applies
-  the rule on every turn, including after compaction. `am show <bot>` names this route.
+  and passes that directory with `--add-dir` at start, restart, or revive. The seat's launch
+  settings trust that exact directory. Antigravity adds the rule to the system prompt on every
+  turn. `am show <bot>` names this route. [Google's rule activation modes](https://antigravity.google/docs/rules/#activation-modes)
   The team's live state, each member's status and latest report are in `am brief <bot>`.
   A Claude pane attached while running gets the briefing
   once, from its hook, on its first turn and again after an edit or a compaction. An edit to a
@@ -2171,22 +2172,23 @@ The pack never writes agy's own `settings.json`, so its saved settings stay the 
 Since every launch runs without prompts, the deny list is the only thing agy still checks:
 see "What runs without a prompt" below for what that leaves open.
 
-The file is
+With one trusted folder, the file is
 `{ "permissions": { "allow": [...], "deny": [...] }, "trustedWorkspaces": ["<folder>"] }`,
-both arrays in full every time (agy replaces its saved list field by field). `trustedWorkspaces`
-lists one folder for every launch with a valid one, whatever its role: the project folder for a
+both permission arrays in full every time (agy replaces its saved list field by field).
+`trustedWorkspaces` lists each launch's working folder if eligible: the project folder for a
 seat, the worker's worktree for a worker (a review worker included), the helper's folder for a
-helper. agy trusts folders by exact path, so without it a new worktree would stop at the
-first-run question, "Do you trust the contents of this project?" (`agy` 1.5.3 reads
+helper. A seat also lists the exact `--add-dir` path of its am-written briefing, on this computer
+or a linked machine. agy trusts folders by exact path, so a new worktree without its entry would
+stop at the first-run question, "Do you trust the contents of this project?" (`agy` 1.5.3 reads
 `TrustedWorkspaces []string json:"trustedWorkspaces,omitempty"` as a top-level key of
 `--settings`). Trusting a folder lets agy load that folder's project
 customizations, such as its `.agents/` agents, rules, hooks and MCP servers, without asking. A
 review launch (a worker with `role: "review"`, a seat with `rank: "reviewer"`) is trusted the
 same way (#1046), so an unattended `--role review` worker never hangs at startup on the trust
-question; its read-only brief, never an empty trust list, is what bounds it. Never a parent
-folder and never the home folder is listed: a launch at the home folder leaves
-`trustedWorkspaces` out entirely (so the saved trust list is never overwritten with `[]`), and
-the pack never writes agy's own `settings.json`, so its saved trust list stays the person's.
+question; its read-only brief is what bounds it. Never a parent
+folder and never the home folder is listed. A launch with no eligible folder leaves
+`trustedWorkspaces` out entirely to preserve the saved trust list. The pack leaves agy's own
+`settings.json` to the person.
 
 **What runs without a prompt.** Every launch carries `--dangerously-skip-permissions`, and
 under that flag agy asks nothing and runs no classifier: a command runs unless a

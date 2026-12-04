@@ -1881,10 +1881,20 @@ export function agySettingsPlan({ bot, scope = "seat", role = null, folder = nul
   if (!bot?.id || !settingsDir) return null;
   const plan = agyPermissionPlan({ bot, scope, role, folder, realpath, homeDir });
   const path = agySettingsFile(settingsDir, bot.id, scope, role, folder);
-  const settings = { permissions: { allow: plan.allow, deny: plan.deny },
-    ...(plan.trustedWorkspaces.length ? { trustedWorkspaces: plan.trustedWorkspaces } : {}) };
-  const text = `${JSON.stringify(settings, null, 2)}\n`;
-  return { path, text, allow: plan.allow, deny: plan.deny, trustedWorkspaces: plan.trustedWorkspaces, warnings: plan.warnings };
+  return { path, text: agySettingsText(plan), ...plan };
+}
+
+function agySettingsText({ allow, deny, trustedWorkspaces }) {
+  const settings = { permissions: { allow, deny }, ...(trustedWorkspaces.length ? { trustedWorkspaces } : {}) };
+  return `${JSON.stringify(settings, null, 2)}\n`;
+}
+
+/** Trust the seat's successfully written briefing directory at the exact path passed to --add-dir. */
+export function withAgyBriefingTrust(settings, briefingDir) {
+  if (!settings || !briefingDir) return settings;
+  const trustedWorkspaces = [...new Set([...settings.trustedWorkspaces, ...agyTrustedWorkspaces(briefingDir)])];
+  const plan = { ...settings, trustedWorkspaces };
+  return { ...plan, text: agySettingsText(plan) };
 }
 
 /** The words that hand `agentKey` a permission list from `path`: ["--settings", path], or []. */
@@ -2157,7 +2167,7 @@ const BRIEFING = {
   grok: { text: (t) => ["--rules", t], names: ["--rules"], ours: ourText },
   hermes: { env: (t) => ({ HERMES_EPHEMERAL_SYSTEM_PROMPT: t }), ownConfig: true },
   // agy 1.5.23 offers repeatable --add-dir in --help. Each added workspace contributes
-  // AGENTS.md as an always-on rule during prompt expansion, including turns after compaction.
+  // AGENTS.md as an always-on rule in the system prompt on every turn.
   // https://antigravity.google/docs/customization-discovery/#workspace-folders-and-parent-directories
   // https://antigravity.google/docs/rules/#activation-modes
   antigravity: { workspace: (dir) => ["--add-dir", dir], names: ["--add-dir"], ours: (v) => agyDirPattern.test(v) },
