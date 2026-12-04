@@ -102,6 +102,19 @@ test('an invalid brief or an unavailable selected reader is refused without fall
   assert.deepEqual(f.calls.map(([kind]) => kind), ['aside'])
 })
 
+test('a completed or refused studio Read writes a safe stderr trace', async t => {
+  const stderr = t.mock.method(console, 'error', () => {})
+  const f = await setup(t)
+  const request = { draftId: f.draftId, source: codex }
+  assert.equal((await f.call('pet-studio-read', request)).value?.brief.name, brief.name)
+  f.reply('PRIVATE-FIXTURE-REPLY')
+  assert.equal((await f.call('pet-studio-read', request)).error?.code, 'bot/refused')
+  const lines = stderr.mock.calls.map(call => call.arguments.join(' ')).filter(line => line.startsWith('Pet studio read:'))
+  assert.equal(lines.length, 2)
+  assert.match(lines[0], /^Pet studio read: done; model acp-codex\/gpt-test, effort default; step brief; check \d+ s, answer \d+ s$/)
+  assert.match(lines[1], /^Pet studio read: refused; model acp-codex\/gpt-test, effort default; step brief; check \d+ s, answer \d+ s$/)
+})
+
 test('an older ACP service leaves only DSH readers in the list', async t => {
   const f = await setup(t)
   delete f.service.asideImageSupport
