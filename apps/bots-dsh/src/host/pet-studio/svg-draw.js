@@ -273,7 +273,8 @@ export async function drawSvg({ service, model, effort, accountGeneration, bindi
       image: true, untimed: true, maxBytes: SVG_BYTES + 4096,
       readPrompt: () => {
         check()
-        return { system: SYSTEM, text, images: image && [{ mimeType: 'image/png', base64: image.data.toString('base64') }] }
+        return { system: SYSTEM, text, ...(image
+          ? { images: [{ mimeType: 'image/png', base64: image.data.toString('base64') }] } : {}) }
       },
     })
     check()
