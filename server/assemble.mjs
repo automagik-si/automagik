@@ -135,6 +135,7 @@ const RUNTIME_PRUNE = [
   '@deepseek-ai/dsh-experimental-forge-bundle', '@deepseek-ai/dsh-experimental-forge-github',
   '@deepseek-ai/dsh-experimental-forge-session',
   '@deepseek-ai/dsh-experimental-liveshare', '@deepseek-ai/dsh-experimental-liveshare-protocol',
+  '@deepseek-ai/dsh-deepseek-chat-import',
   '@deepseek-ai/dsh-experimental-auto-review', '@deepseek-ai/dsh-experimental-badge-skill-bundle',
   '@deepseek-ai/dsh-experimental-cot-translation-bundle', '@deepseek-ai/dsh-experimental-client-ui-cot-translation',
   '@deepseek-ai/dsh-experimental-translator',
@@ -179,7 +180,7 @@ export function applyRuntimePatches(runtimeDir, patchesDir = PATCHES_SOURCE) {
   return results
 }
 
-export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '' }) {
+export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.5', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '' }) {
   const input = { kind, event, revision, manifest, repository, version }
   const source = validateInput(input)
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`not a release version: ${version}`)
@@ -290,7 +291,7 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = argsOf(process.argv.slice(2))
-    if (!args.out) throw new Error('usage: node assemble.mjs --out <dir> [--version 3.160.6] [--dsh 0.2.2-rc.2] [--repository <url>]')
+    if (!args.out) throw new Error('usage: node assemble.mjs --out <dir> [--version 3.160.6] [--dsh 0.2.2-rc.5] [--repository <url>]')
     const result = await assemble({ out: resolve(args.out), version: args.version, dsh: args.dsh, revision: args.revision, repository: args.repository, kind: args['input-kind'], event: args.event, manifest: args['input-manifest'] })
     console.log(`[assemble] ready: dsh ${result.dsh}, automagik ${result.version}`)
   } catch (error) {

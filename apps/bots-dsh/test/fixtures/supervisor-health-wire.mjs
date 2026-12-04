@@ -9,7 +9,7 @@ const batches = [
 ]
 const graph = {
   rev: 'fixture-rev',
-  release: { version: '0.2.2-rc.2', commit: 'fixture-commit' },
+  release: { version: '0.2.2-rc.5', commit: 'fixture-commit' },
   entries: batches.map(({ entries: [id], rev }) => ({ id, url: `plugin/${id}/client.js?rev=${rev}`, rev })),
   batches,
 }

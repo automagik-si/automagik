@@ -44,11 +44,11 @@
     "reason": "a type-comment example path in DSH's workspace-path library"
   },
   {
-    "file": "opt/automagik/runtime/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-ghOpC9uV.js",
+    "file": "opt/automagik/runtime/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-Ciz7DZxv.js",
     "rule": "private-name",
     "sha256": "00d060262511fc0834412cf60b2b362861c7255f2d18937c477a2554454a1203",
-    "reason": "The already-reviewed minified identifier in the rc.2 frontend asset, not a host name; exact asset and complete-file digest are pinned",
-    "fileSha256": "061de8cefa15e1fbb87d301463ad4ebb79259b197ca08e83406f6997c1af8bb8"
+    "reason": "The already-reviewed minified identifier in the rc.5 frontend asset, not a host name; exact asset and complete-file digest are pinned",
+    "fileSha256": "65411dabad4de33466b12643cf30376d3d41ea1b7ce10ce329e97c89992d308b"
   },
   {
     "file": "opt/automagik/runtime/node_modules/@eslint-community/regexpp/index.js",

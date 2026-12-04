@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire, registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -64,13 +64,20 @@ async function mountPage(t, root, code) {
   }
   t.after(() => window.close())
   const web = join(modules, '@deepseek-ai/dsh-web-frontend/dist/assets')
-  const index = readFileSync(join(web, 'index-ghOpC9uV.js'), 'utf8')
-  const stopBeforeBoot = index.indexOf('const Ma=globalThis.dshDesktopBoot')
+  const assets = readdirSync(web)
+  const indexFile = assets.find(name => /^index-[^.]+\.js$/.test(name))
+  const vendorFile = assets.find(name => /^vendor-[^.]+\.js$/.test(name))
+  assert.ok(indexFile && vendorFile, 'dsh-web-frontend index and vendor bundles must be present')
+  const index = readFileSync(join(web, indexFile), 'utf8')
+  const bootMatch = /const\s+[A-Za-z0-9_$]+=globalThis\.dshDesktopBoot/.exec(index)
+  const stopBeforeBoot = bootMatch ? bootMatch.index : -1
   assert.ok(stopBeforeBoot > 0)
-  const vendor = 'vendor-BUMdD3V7'
-  copyFileSync(join(web, vendor + '.js'), join(root, vendor + '.mjs'))
+  const librariesFn = /function\s+([A-Za-z0-9_$]+)\(\)\{return\{[^}]*["'`]react-dom\/client["'`]/.exec(index)?.[1]
+  assert.ok(librariesFn, 'dsh-web-frontend libraries factory must be present')
+  const vendor = vendorFile.slice(0, -3)
+  copyFileSync(join(web, vendorFile), join(root, vendor + '.mjs'))
   const frontend = join(root, 'frontend.mjs')
-  write(frontend, index.slice(0, stopBeforeBoot).replaceAll(vendor + '.js', vendor + '.mjs') + 'export{WJ as libraries};\n')
+  write(frontend, index.slice(0, stopBeforeBoot).replaceAll(vendorFile, vendor + '.mjs') + `export{${librariesFn} as libraries};\n`)
   const libs = (await import(pathToFileURL(frontend))).libraries()
   const { createElement: h } = libs.react
   const act = libs['react-dom'].flushSync

@@ -1,6 +1,6 @@
 // A redirecting remote MCP server is refused, not followed (issue #475), tested against the real
 // pinned package: fixtures/mcp-client-no-redirect/index.js is the unmodified lib/index.js of
-// @deepseek-ai/dsh-mcp-client 0.2.2-rc.2 (MIT; LICENSE beside it). Its sha256 must be the
+// @deepseek-ai/dsh-mcp-client 0.2.2-rc.5 (MIT; LICENSE beside it). Its sha256 must be the
 // `before` hash in runtime/patches/patches.json, so these tests apply the carried patch to the
 // bytes npm installs, take the patched createTransport() from them, and send what it builds
 // through Node's fetch at two local servers on different ports (different origins): A answers
@@ -29,8 +29,8 @@ const FIXTURE = join(HERE, 'fixtures', 'mcp-client-no-redirect', 'index.js')
 const PACKAGE = '@deepseek-ai/dsh-mcp-client'
 const FILE = 'lib/index.js'
 const PATCH = 'mcp-client-no-redirect.patch'
-const DSH = '0.2.2-rc.2'
-const VERSION = '0.2.2-rc.2'
+const DSH = '0.2.2-rc.5'
+const VERSION = '0.2.2-rc.5'
 
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'))
 const sha256 = text => createHash('sha256').update(text).digest('hex')
@@ -78,7 +78,7 @@ const listen = handler => new Promise(done => {
   const server = http.createServer(handler).listen(0, '127.0.0.1', () => done(server))
 })
 
-test('patches.json pins the real 0.2.2-rc.2 dsh-mcp-client to the desktop runtime', () => {
+test('patches.json pins the real 0.2.2-rc.5 dsh-mcp-client to the desktop runtime', () => {
   const pinned = readJson(join(APP, 'runtime', 'package.json')).dependencies['@deepseek-ai/dsh']
   const item = entry()
   assert.equal(item.dsh, pinned)
