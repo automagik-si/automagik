@@ -900,6 +900,7 @@ const GENERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[
  * terminal's foreground pid when hc gave one. `template`: the hc template a worker or seat runs
  * (#1418), else null. A template worker's agent, model and effort are null. `role`: a worker's
  * role (ROLES), a seat's pane role at launch (launchArgs.js roleOf: main, captain or a rank), else null.
+ * `name` and `parent`: the worker's terminal name and parent address at launch, when recorded.
  * RFC 0021: `core` (this computer's hc core id) and `created_ms` (the terminal's, from hc get)
  * key the launch with `terminal`, since hc reuses terminal ids; `squad` (model.js squadOf, frozen
  * here at launch); `session`: the Claude session the launch runs (the id Herdr chose with
@@ -915,7 +916,7 @@ const GENERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[
  * physical team binding of a worker eligible for its Bot's skills, when selected at launch.
  */
 export function startRow({ kind, terminal, pid, botId, task, branch, project, lead, worktree, base, created, agent, model, effort,
-  template, role, swap, override, overrideRequested, core, createdMs, squad, session, env, generation, sequence, agentHome, launch, skillTeam, at }) {
+  template, role, name, parent, swap, override, overrideRequested, core, createdMs, squad, session, env, generation, sequence, agentHome, launch, skillTeam, at }) {
   const requested = overrideRequested && Object.keys(overrideRequested).length ? { ...overrideRequested } : null;
   const home = env && typeof env === "object" && !Array.isArray(env)
     ? Object.fromEntries(Object.entries(env).filter(([, v]) => typeof v === "string" && v)) : null;
@@ -926,7 +927,7 @@ export function startRow({ kind, terminal, pid, botId, task, branch, project, le
     core: orNull(core), created_ms: msOrNull(createdMs), squad: orNull(squad), session: orNull(session),
     ...(home && Object.keys(home).length ? { env: home } : {}),
     generation: orNull(generation), sequence: msOrNull(sequence), ...(agentHome ? { agentHome, launch: orNull(launch) } : {}),
-    ...(skillTeam ? { skillTeam } : {}), at: stamp(at) };
+    ...(skillTeam ? { skillTeam } : {}), ...(name ? { name } : {}), ...(parent ? { parent } : {}), at: stamp(at) };
 }
 
 /**
@@ -1212,20 +1213,22 @@ function validWorkerIntent(row) {
     && Number.isSafeInteger(row.at) && row.at >= 0;
 }
 
-/** A ledger's rows, skipping torn lines and malformed chosen launch reservations or observations. */
-export function readLedger(text) {
+/** A ledger's rows. Strict readers fail on torn lines instead of silently dropping possible starts. */
+export function readLedger(text, { strict = false } = {}) {
   const rows = [];
-  for (const line of String(text ?? "").split("\n")) {
+  for (const [index, line] of String(text ?? "").split("\n").entries()) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line);
-      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+      if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error();
       if (row.event === "intent" && !validWorkerIntent(row)) continue;
       if (row.event === "unresolved" && !(typeof row.terminal === "string" && row.terminal
         && typeof row.core === "string" && row.core && (row.created_ms === null || Number.isSafeInteger(row.created_ms))
         && typeof row.launch === "string" && GENERATION_ID.test(row.launch))) continue;
       rows.push(row);
-    } catch { /* skipped */ }
+    } catch {
+      if (strict) throw new Error(`Malformed workers ledger line ${index + 1}.`);
+    }
   }
   return rows;
 }

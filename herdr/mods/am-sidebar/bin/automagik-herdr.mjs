@@ -2664,6 +2664,8 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 starts, sessions (and the newest transcript) and workers. With
                                 --machine M --project <folder there>, the attach, detach and end
                                 events this computer recorded for that machine's project
+  workers <bot> [--json]        all recorded worker launches in this project, with parent and
+                                open, done (report delivered), ended or unknown state
   brief <bot>                   print the bot's briefing with its team's live state, as it is now
   login --check <claude|codex>  the Bot login generation this computer resolves, and a folder
                                 name; read-only, never a path or an account
@@ -8900,6 +8902,7 @@ async function rerunHelpers(plans, parent, say, retiring, old, since) {
         if (matchesSkillDestination(current, skillGeneration) && await freshCoreId() === skillCore) skills = p.skillBinding;
       }
       const unlogged = appendLedger(startRow({ kind: "worker", terminal: address, pid, botId: skills?.botId ?? w.botId, task: w.task, branch: w.branch,
+        name: up.get?.name ?? name, parent,
         project: w.project, lead: w.lead, worktree: w.worktree, base: w.base, created: false, agent: w.agent, model: w.model, effort: w.effort,
         template: w.template, role: w.role, swap: w.swap, override: w.override, overrideRequested: w.override_requested,
         core, createdMs, squad, env: homeEnv, skillTeam: skills?.skillTeam, session: p.agent === "claude" ? p.session : null, ...launchLogin(freshLogin) }));
@@ -13095,6 +13098,80 @@ async function cmdHistory(opts, [ref]) {
   ].join("\n");
 }
 
+/** A pane at a reused address can describe a different launch, especially in older ledgers. */
+function workerPaneMatches(row, pane, branch) {
+  if (Number.isSafeInteger(row.created_ms)) return row.created_ms === pane.created_ms;
+  if (!Number.isFinite(Date.parse(row.at)) || !pane.labels || !branch) {
+    throw new CliError("Couldn't match the historical launch to the pane.");
+  }
+  return pane.created_ms <= Date.parse(row.at) && pane.labels[WORKER_OF_LABEL] === row.botId
+    && !pane.labels[BOT_LABEL] && workerBranch(pane.labels) === branch
+    && (!row.worktree || row.worktree === pane.cwd);
+}
+
+async function cmdWorkers(opts, refs) {
+  if (refs.length !== 1) throw new CliError("Use am workers <bot> [--project <folder>] [--json].", 2);
+  const [ref] = refs;
+  const project = await projectFor(opts);
+  // Keep reads by id available after the seat has been removed from the roster.
+  const botId = BOT_ID_SHAPE.test(ref) ? ref : findBot(project.file, ref).id;
+  let ledger;
+  try {
+    ledger = readLedger(readFileSync(ledgerPath(appHome()), "utf8"), { strict: true });
+  } catch (error) {
+    if (error.code !== "ENOENT") throw new CliError(`Couldn't read the workers ledger. ${error.message}`, 1, {});
+    ledger = [];
+  }
+  // Rows from before the task contract name the bot and worktree, with no project field.
+  const starts = ledger.filter((row) => row.event === "start" && row.kind === "worker"
+    && row.botId === botId && (row.project == null || row.project === project.key));
+  const reports = new Map(), ended = new Set();
+  for (const row of ledger) {
+    const key = launchKey(row);
+    if (!key) continue;
+    if (row.event === "report" && row.delivered === true && typeof row.report === "string" && row.report) {
+      reports.set(key, row.report);
+    }
+    if (row.event === "end") ended.add(key);
+  }
+  let core;
+  const panes = new Map();
+  const workers = await Promise.all(starts.map(async (row) => {
+    const key = launchKey(row);
+    const branch = ("branch" in row ? row.branch : row.task) ?? null;
+    const worker = { name: row.name ?? null, terminal: row.terminal ?? null, branch, agent: row.agent ?? null,
+      model: row.model ?? null, template: row.template ?? null, parent: row.parent ?? null,
+      core: row.core ?? null, created_ms: row.created_ms ?? null, report: reports.get(key) ?? null };
+    if (worker.report) return { ...worker, state: "done" };
+    if (ended.has(key)) return { ...worker, state: "ended" };
+    try {
+      if (!isHcTerminalId(row.terminal)) throw new CliError("The launch has no local terminal address.");
+      const here = await (core ??= pinIdentityCore().then(() => coreId()));
+      if (row.core && row.core !== here) throw new CliError("The launch belongs to another Herdr core.");
+      if (!panes.has(row.terminal)) panes.set(row.terminal, hcLookup(row.terminal, { strictNotFound: true }));
+      const pane = await panes.get(row.terminal);
+      if (!pane) return { ...worker, state: "ended" };
+      if (pane.address !== row.terminal || !Number.isSafeInteger(pane.created_ms)
+          || !["live", "finished"].includes(pane.state)) throw new CliError("hc returned incomplete pane identity.");
+      if (!workerPaneMatches(row, pane, branch)) return { ...worker, state: "ended" };
+      return { ...worker, name: worker.name ?? pane.name ?? null, parent: worker.parent ?? pane.parent ?? null,
+        state: pane.state === "live" ? "open" : "ended" };
+    } catch (error) {
+      return { ...worker, state: "unknown", error: error.message };
+    }
+  }));
+  const unknown = workers.filter((worker) => worker.state === "unknown").length;
+  if (unknown) {
+    exitAfter.code = 1;
+    report([`Couldn't determine the state of ${unknown} worker(s).`]);
+  }
+  if (opts.json) return workers;
+  return workers.length ? workers.map((worker) => [
+    worker.terminal ?? "?", worker.name, worker.branch, worker.template ?? [worker.agent, worker.model].filter(Boolean).join(" "),
+    worker.parent && `parent ${worker.parent}`, worker.state, worker.report ?? worker.error,
+  ].filter(Boolean).join(" · ")).join("\n") : "No workers recorded for this bot in this project.";
+}
+
 async function cmdBrief(opts, [ref]) {
   const project = await projectFor(opts);
   const bot = await botIn(project, ref, opts);
@@ -16841,6 +16918,7 @@ async function cmdWorker(opts, rest) {
     && observed.labels?.[WORKER_OF_LABEL] === bot.id && observed.cwd === place.worktree && observed.parent === me.address
     ? skillTeam : undefined;
   const unlogged = appendLedger(startRow({ kind: "worker", terminal, pid, botId: bot.id, task: taskId, branch: place.branch,
+    name: started.name, parent: me.address,
     project: project.key, lead, worktree, base, created: place.created, agent: plan.agent, model: plan.model, effort: plan.effort,
     template: plan.template, role, swap, override, overrideRequested, core, createdMs, env: started.homeEnv, squad: squadOf(project.file, bot.id),
     session, skillTeam: boundTeam, ...ledgerLogin, ...(chosen ? { agentHome: chosen.home, launch: chosen.launch } : {}) }));
@@ -19209,10 +19287,10 @@ function cmdLoginEnv(opts, rest) {
 
 const COMMANDS = { ls: cmdLs, show: cmdShow, models: cmdModels, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, stop: cmdStop, category: cmdCategory,
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
-  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, watch: cmdWatch, skill: cmdSkill,
+  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, workers: cmdWorkers, watch: cmdWatch, skill: cmdSkill,
   reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
   proxy: cmdProxy, "launch-path": cmdLaunchPath, accounts: cmdAccounts, revive: cmdRevive, "rate-limit": cmdRateLimit, "delivery-status": cmdDeliveryStatus, holders: cmdHolders, login: cmdLogin, "login-env": cmdLoginEnv };
-const NEEDS_BOT = new Set(["show", "edit", "rm", "start", "restart", "attach", "detach", "history", "brief"]);
+const NEEDS_BOT = new Set(["show", "edit", "rm", "start", "restart", "attach", "detach", "history", "workers", "brief"]);
 
 /** Check local-only usage before help or any project or core work. */
 function localStartUsage(command, opts, ref) {
@@ -19344,7 +19422,7 @@ async function dispatch(argv, io) {
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
     if (!preview && !callerAction && !endingWorker && !opts["expect-no-pane"]
-        && !["accounts", "models", "proxy", "stop", "watch"].includes(command)
+        && !["accounts", "models", "proxy", "stop", "watch", "workers"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
   }
