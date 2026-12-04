@@ -6,6 +6,9 @@
     "test": "vitest run",
     "check": "tsc --noEmit"
   },
+  "patchedDependencies": {
+    "@better-auth/oauth-provider@1.7.21": "patches/oauth-provider-webauthn.patch"
+  },
   "dependencies": {
     "@better-auth/oauth-provider": "1.7.21",
     "@better-auth/passkey": "1.7.21",
