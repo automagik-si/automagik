@@ -842,13 +842,20 @@ function agyScene(t, { appHome = true } = {}) {
 const agySeatFile = (s) => join(vmApp(s), "automagik-herdr", "agy-settings", `${ATLAS}-seat.json`);
 const LOCAL_AGY_DIR = (s) => join(s.app, "automagik-herdr", "agy-settings");
 
-test("start --machine of an Antigravity bot: its 0600 permission file is written on vm through hc, and the argv names vm's path", (t) => {
+test("start --machine of an Antigravity bot: the permissions and workspace briefing are private on the target", (t) => {
   const s = agyScene(t);
   const r = s.cli(["start", "Atlas", ...s.on, "--json"]);
   assert.equal(r.code, 0, r.err);
   const file = agySeatFile(s);
-  assert.deepEqual(r.json().argv, ["agy", "--settings", file, "--dangerously-skip-permissions", "--mode", "auto"], "the command names the file there");
-  assert.deepEqual(agentPart(startedWith(s)), ["agy", "--settings", file, "--dangerously-skip-permissions", "--mode", "auto"]);
+  const [, addDir, dir] = r.json().argv;
+  assert.equal(addDir, "--add-dir");
+  assert.ok(dir.startsWith(join(vmApp(s), "automagik-herdr/agy-briefings/")));
+  const rule = join(dir, "AGENTS.md");
+  assert.match(readFileSync(rule, "utf8"), /You are Atlas, this project's main bot/);
+  assert.equal(modeOf(rule).toString(8), "600");
+  const expected = ["agy", "--add-dir", dir, "--settings", file, "--dangerously-skip-permissions", "--mode", "auto"];
+  assert.deepEqual(r.json().argv, expected, "the command names the files there");
+  assert.deepEqual(agentPart(startedWith(s)), expected);
   // Written on vm, in vm's app home, through hc: 0600 in a 0700 folder.
   assert.ok(existsSync(file), file);
   assert.equal(modeOf(file).toString(8), "600");
@@ -869,7 +876,7 @@ test("start --machine of an Antigravity bot: its 0600 permission file is written
   assert.equal(again.code, 0, again.err);
   const run = s.calls().filter((c) => c[0] === "run")[1];
   const words = agentPart(run.slice(run.indexOf("--") + 1));
-  assert.deepEqual(words, ["agy", "--settings", file, "--dangerously-skip-permissions", "--mode", "auto", "--continue"]);
+  assert.deepEqual(words, [...expected, "--continue"]);
   assert.equal(modeOf(file).toString(8), "600");
   assert.equal(existsSync(LOCAL_AGY_DIR(s)), false, "still here nothing");
 });

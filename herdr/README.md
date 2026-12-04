@@ -461,9 +461,12 @@ a place in a team, and keeps that team in front of every agent and of you.
   one main bot; captains lead squads; members report to their captain or to the main bot.
   The team lives in `.herdr/bots.json`, committed with the project.
 - **A briefing at launch.** Start and Restart hand a bot its name, role, instructions, lead and
-  team as part of its agent's system prompt (Claude Code, Codex, Oh My Pi, Pi, Grok, Hermes),
-  once, never again each turn. Its team's live state, each member's status and latest report,
-  is `am brief <bot>`. A Claude pane attached while running gets the briefing
+  team as part of its agent's system prompt (Claude Code, Codex, Oh My Pi, Pi, Grok, Hermes).
+  For Antigravity, am writes an always-on `AGENTS.md` rule to a private directory for each bot
+  and passes that directory with `--add-dir` at start, restart, or revive. Antigravity applies
+  the rule on every turn, including after compaction. `am show <bot>` names this route.
+  The team's live state, each member's status and latest report are in `am brief <bot>`.
+  A Claude pane attached while running gets the briefing
   once, from its hook, on its first turn and again after an edit or a compaction. An edit to a
   bot's instructions reaches it at its next `am restart`. Claude Code's `/restart`
   never works in a Herdr pane with its launch flags (`--append-system-prompt-file`,

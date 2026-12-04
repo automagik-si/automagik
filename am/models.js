@@ -2123,8 +2123,8 @@ export function withoutResume(agentKey, args) {
   return out;
 }
 
-// How each agent takes a bot's briefing at launch, as an addition to its own system prompt,
-// so no hook has to print it on every turn. Each was read on 2026-11-04 from the agent itself:
+// How each agent takes a bot's briefing at launch. The system-prompt flags below were read
+// on 2026-11-04 from the agents themselves:
 // Claude Code 2.1.318 `--append-system-prompt-file <path>` (its parser takes it; a missing file
 // is an error, even interactive), codex 0.166.0 `-c developer_instructions=<TOML string>`
 // (`codex debug prompt-input` shows it as a developer message), omp 18.14.2
@@ -2138,13 +2138,14 @@ export function withoutResume(agentKey, args) {
 // person's. `hook`: it also takes the per-turn hook (Claude Code's UserPromptSubmit in the
 // project's .claude/settings.local.json); `ownConfig`: its briefing yields to a prompt its own config
 // file may set, which only this computer's is read for, so a linked machine's start leaves it out
-// (#582). An agent missing here gets no briefing at launch (agy, cursor-agent, opencode and kimi
-// have no flag that appends).
+// (#582). An agent missing here gets no briefing at launch (cursor-agent, opencode and kimi).
 export const BRIEFING_MARK = "<herdr-bot>";
 /** The folder, under an app home, that holds the briefings `file` agents are started with. */
 export const BRIEFINGS_DIR = "automagik-herdr/briefings";
+export const AGY_BRIEFINGS_DIR = "automagik-herdr/agy-briefings";
 const ourText = (v) => String(v).startsWith(BRIEFING_MARK);
 const ourFile = (v) => String(v).includes(`/${BRIEFINGS_DIR}/`);
+const agyDirPattern = new RegExp(`/${AGY_BRIEFINGS_DIR}/[a-f0-9]{32}$`);
 const BRIEFING = {
   claude: { file: (path) => ["--append-system-prompt-file", path], names: ["--append-system-prompt-file"], ours: ourFile, hook: true },
   codex: {
@@ -2155,6 +2156,11 @@ const BRIEFING = {
   pi: { text: (t) => ["--append-system-prompt", t], names: ["--append-system-prompt"], ours: ourText },
   grok: { text: (t) => ["--rules", t], names: ["--rules"], ours: ourText },
   hermes: { env: (t) => ({ HERMES_EPHEMERAL_SYSTEM_PROMPT: t }), ownConfig: true },
+  // agy 1.5.23 offers repeatable --add-dir in --help. Each added workspace contributes
+  // AGENTS.md as an always-on rule during prompt expansion, including turns after compaction.
+  // https://antigravity.google/docs/customization-discovery/#workspace-folders-and-parent-directories
+  // https://antigravity.google/docs/rules/#activation-modes
+  antigravity: { workspace: (dir) => ["--add-dir", dir], names: ["--add-dir"], ours: (v) => agyDirPattern.test(v) },
   // dsh-tui has no system-prompt flag and no hook (#598): the briefing is its first prompt, the
   // last words of its command after `--` (plainPrompt), on every launch, a resumed one too.
   "dsh-tui": {
@@ -2204,10 +2210,10 @@ function hermesPromptIn(text) {
   return false;
 }
 
-/** How `agentKey` takes a briefing at launch: "file", "text", "env", "prompt" (its first prompt, last), or null when it has no way. */
+/** How the agent takes a briefing at launch: file, workspace rule, text, env or first prompt. */
 export function briefingWay(agentKey) {
   const b = BRIEFING[agentKey];
-  return b?.file ? "file" : b?.text ? "text" : b?.env ? "env" : b?.prompt ? "prompt" : null;
+  return b?.file ? "file" : b?.workspace ? "workspace" : b?.text ? "text" : b?.env ? "env" : b?.prompt ? "prompt" : null;
 }
 
 /** Whether `agentKey` takes the per-turn briefing hook (BRIEFING's `hook`). */
@@ -2216,13 +2222,14 @@ export const briefingHook = (agentKey) => Boolean(BRIEFING[agentKey]?.hook);
 export const briefingOwnConfig = (agentKey) => Boolean(BRIEFING[agentKey]?.ownConfig);
 
 /**
- * What starts `agentKey` with its briefing: { args, env }, `path` the briefing file (for a
- * "file" agent; null: it couldn't be written, so nothing), `text` the briefing itself. Null
+ * What starts `agentKey` with its briefing: { args, env }, `path` the briefing file or
+ * workspace rule's directory, `text` the briefing itself. Null
  * when the agent has no way, or what it needs is missing.
  */
 export function briefingLaunch(agentKey, { path = null, text = null } = {}) {
   const b = BRIEFING[agentKey];
   if (b?.file) return path ? { args: b.file(path), env: {} } : null;
+  if (b?.workspace) return path ? { args: b.workspace(path), env: {} } : null;
   if (!text) return null;
   if (b?.text) return { args: b.text(text), env: {} };
   if (b?.env) return { args: [], env: b.env(text) };

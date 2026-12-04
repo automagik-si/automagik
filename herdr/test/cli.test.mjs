@@ -26,7 +26,7 @@ import { loginFixture, privateFixtureHome, selectedRootFixture } from "./login-f
 import { POINTER_VAR, REQUIRED_VAR } from "../mods/am-sidebar/loginRecord.js";
 // Start and Restart put each bot's briefing in its agent's command (models.js withBriefing);
 // the tests on the rest of the command compare it with those words out.
-const strip = (words) => withoutBriefing("codex", withoutBriefing("claude", words));
+const strip = (words) => withoutBriefing("antigravity", withoutBriefing("codex", withoutBriefing("claude", words)));
 // #1558: a Claude launch's person-feature settings are pinned by person-features.test.mjs; the
 // tests here compare the other words, so this takes that one pair out (never another --settings).
 const withoutPerson = (words) => {
@@ -836,6 +836,56 @@ test("Antigravity #812: start and restart pass --mode auto by default and the ch
   assert.match(refused.err, /Genie: Antigravity mode "yolo" isn't one of accept-edits, auto, plan\. Fix it with am edit /);
   assert.equal(refused.err.split("\n").filter((line) => line.includes('Antigravity mode "yolo"')).length, 1, "one clear line");
   assert.equal(bad.calls().filter((c) => c[0] === "run").length, 0, "nothing started");
+});
+
+test("Antigravity #2314: start and both kinds of restart refresh a private rule alongside the person's rules", (t) => {
+  const s = scene(t);
+  const f = team();
+  Object.assign(f.bots[0], { agent: "antigravity", instructions: "Keep the cockpit log." });
+  Object.assign(f.bots[2], { agent: "antigravity", instructions: "Inventory the cargo." });
+  s.seed(f);
+  const owner = join(s.project, "AGENTS.md");
+  writeFileSync(owner, "Personal rules.\n");
+
+  const launch = (args) => {
+    const r = s.cli([...args, "--json"]);
+    assert.equal(r.code, 0, r.err);
+    const words = r.json().argv;
+    const dirs = grantsApart(words).dirs;
+    assert.equal(dirs.length, 1);
+    const path = join(dirs[0], "AGENTS.md");
+    assert.ok(path.startsWith(join(s.app, "automagik-herdr/agy-briefings/")));
+    assert.ok(!words.includes("--prompt-interactive") && !words.includes("-i"));
+    return { path, mode: r.json().mode, text: readFileSync(path, "utf8") };
+  };
+  const first = launch(["start", "Genie"]);
+  assert.match(first.text, /^<!-- Managed by am: Antigravity bot briefing -->\n<herdr-bot>/);
+  assert.match(first.text, /Keep the cockpit log\./);
+  assert.equal(statSync(first.path).mode & 0o777, 0o600);
+  assert.equal(statSync(dirname(first.path)).mode & 0o777, 0o700);
+  for (const [mode, flags] of [["fresh", ["--fresh"]], ["resume", []]]) {
+    f.bots[0].instructions = `Check the ${mode} briefing.`;
+    s.seed(f);
+    const again = launch(["restart", "Genie", "--force", ...flags]);
+    assert.equal(again.path, first.path);
+    assert.match(again.text, new RegExp(`Check the ${mode} briefing\\.`));
+    assert.equal(again.mode, mode);
+  }
+  const other = launch(["start", "Dev"]);
+  assert.notEqual(other.path, first.path);
+  assert.match(other.text, /Inventory the cargo\./);
+  assert.doesNotMatch(other.text, /Check the resume briefing\./);
+  assert.match(readFileSync(first.path, "utf8"), /Check the resume briefing\./);
+  assert.equal(readFileSync(owner, "utf8"), "Personal rules.\n");
+  assert.match(s.cli(["show", "Genie"]).out, /briefing +always-on Antigravity workspace rule.*--add-dir/);
+  assert.match(s.cli(["show", "Genie", "--json"]).json().briefing, /AGENTS\.md/);
+
+  writeFileSync(first.path, "A rule written by the person.\n");
+  const r = s.cli(["restart", "Genie", "--force", "--fresh", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /without its Antigravity workspace briefing/);
+  assert.deepEqual(grantsApart(r.json().argv).dirs, []);
+  assert.equal(readFileSync(first.path, "utf8"), "A rule written by the person.\n");
 });
 
 test("Antigravity #812: create/edit set agyMode (auto clears), show, ls and doctor print it; a bad one is refused", (t) => {
