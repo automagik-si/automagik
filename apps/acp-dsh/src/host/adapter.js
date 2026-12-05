@@ -38,6 +38,7 @@ import {
 } from './switch.js'
 import { ImageLinks, savedPathsOf } from './agent-image.js'
 import { callArguments, entered, levelOf, mirrorTool, nestedPermissionMatches, reviewed, TOOL_NAME } from './tool.js'
+import { guardSession } from './write-guard.js'
 import { checkUploadSize, prepareUpload } from './upload-content.js'
 
 // Brief coalescing window to batch parallel MCP tools/call requests from one CLI step.
@@ -1424,6 +1425,10 @@ export class AcpAdapter extends LlmAdapter {
     if (upload && upload.live === live && upload.run === run) upload.controller.abort()
     if (!preserveFiles && owner !== undefined) this.sessionFiles.clear(sessionId, { owner, retire: false })
     cancelPendingBridge(live, 'The session ended.')
+    if (bridge !== undefined && bridge.calls > 0 && bridge.drained === undefined) {
+      const hold = guardSession(live.dshAgent?.session ?? bridge.agent?.session)
+      bridge.drained = () => hold?.release()
+    }
     this.timers.clearTimeout(live.reaper)
     live.reaper = undefined
     live.reaping = undefined
@@ -1667,6 +1672,10 @@ export class AcpAdapter extends LlmAdapter {
     live.run?.dispose()
     cancelPendingBridge(live, text ?? 'The session ended.')
     const bridge = live.bridge
+    if (bridge !== undefined && bridge.calls > 0 && bridge.drained === undefined) {
+      const hold = guardSession(live.dshAgent?.session ?? bridge.agent?.session)
+      bridge.drained = () => hold?.release()
+    }
     if (bridge !== undefined) this.backchannel?.revoke(bridge)
     // A step waiting for the agent's next event wakes now, not when the process has exited.
     try { live.run?.push({ type: 'error', message: 'held' }) } catch {}
@@ -1806,12 +1815,14 @@ export class AcpAdapter extends LlmAdapter {
   checkDrift(sessionId, agent, tool) {
     if (!this.bridgeOn(agent, sessionId) || agent.drift !== true || tool.drift === true) return
     const name = tool.structuredName
-    if (name === undefined || name.startsWith('mcp__') || name === 'ToolSearch' || isBridgeName(name)) return
+    const live = this.live.get(sessionId)
+    const server = live?.bridge?.serverName ?? BRIDGE_NAME
+    if (name === undefined || name.startsWith('mcp__') || name === 'ToolSearch'
+      || isBridgeName(name, { server, mcpServer: tool.mcpServer, provider: live?.provider })) return
     // Every drifted call stays cardless, but the record and the cancel belong to the turn: a
     // latch that outlived the turn would let a later turn's built-in call through unrecorded
     // (and would draw it as a mirror card).
     tool.drift = true
-    const live = this.live.get(sessionId)
     if (live?.drifted === true) return
     if (live !== undefined) live.drifted = true
     const session = live?.dshAgent?.session ?? this.ctx.agents?.get?.(sessionId)?.session

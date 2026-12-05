@@ -1219,13 +1219,14 @@ send). The agent's `initialize` answer is compared with the protocol version the
 speaks: an agent that answers another one does not start, and the failure says whether to
 update Automagik or the connector.
 
-**In-band SSE MCP bridge.** Bridged DSH tool calls arrive over the loopback Streamable HTTP
+**In-band SSE MCP bridge.** Ordinary bridged DSH tool calls arrive over the loopback Streamable HTTP
 SSE MCP server (`src/host/backchannel.js`, `/mcp`), are parked on `AcpAdapter`, and are
 yielded to DSH's own agent loop via `finish('tool-calls')`. Because DSH's own loop runs
-approvals, Auto review, persistence, and UI cards directly, the plugin no longer writes
-out-of-band synthetic bridge `tool/call` / `tool/result` rows into the Session log (retiring
-`write-guard.js`, `test/sequence-fuzz.test.js`, and the desktop
-`acp-bridge-tool-lifecycle.patch` runtime patch).
+approvals, Auto review, persistence, and UI cards directly for those calls, they write no
+out-of-band synthetic bridge `tool/call` / `tool/result` rows into the Session log. Restricted
+bridges (`read_own_chat`, `use_secret`, `load_skill`), `omniTeam.skillCalls`, and the legacy
+route still write out-of-band through `Backchannel.call()`, so `write-guard.js` and the desktop
+`acp-bridge-tool-lifecycle.patch` runtime patch remain active until Phase 2.
 
 **Drift.** `node scripts/acp-drift.mjs` fails when the pin is more than one minor behind npm's
 latest, and names each adapter that moved past `dev/acp-compat.json`, the record of the SDK and

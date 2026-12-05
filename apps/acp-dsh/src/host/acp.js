@@ -1360,9 +1360,17 @@ export class AgentRun {
     if (name !== undefined) tool.structuredName = name
     if (typeof update?.rawInput?.server === 'string') tool.mcpServer = update.rawInput.server
     else if (typeof update?.rawInput?.serverName === 'string') tool.mcpServer = update.rawInput.serverName
+    const server = this.spec.agyServer ?? BRIDGE_NAME
     if (update?._meta?.is_mcp_tool_call === true) tool.mcp = true
-    if (tool.structuredName !== undefined && (tool.structuredName.startsWith('mcp__') || tool.structuredName.startsWith(`mcp_${BRIDGE_NAME}_`))) tool.mcp = true
-    if (isBridgeName(tool.structuredName)) tool.bridge = true
+    if (tool.structuredName !== undefined && (tool.structuredName.startsWith('mcp__')
+      || (this.spec.provider === 'acp-antigravity' && tool.structuredName.startsWith(`mcp_${server}_`)))) {
+      tool.mcp = true
+    }
+    if (isBridgeName(tool.structuredName, { server, mcpServer: tool.mcpServer, provider: this.spec.provider })) {
+      tool.bridge = true
+    } else {
+      delete tool.bridge
+    }
     if (tool.noted !== true && (tool.structuredName !== undefined || tool.mcp === true)) {
       tool.noted = true
       try {
@@ -1576,6 +1584,11 @@ export class AgentRun {
     if (identity !== 'conflict' && params._meta?.is_mcp_tool_approval === true) {
       tool.mcp = true
       if (typeof params.toolCall?.rawInput?.serverName === 'string') tool.mcpServer = params.toolCall.rawInput.serverName
+    }
+    if (tool.bridge === true && !isBridgeName(tool.structuredName, {
+      server: this.spec.agyServer ?? BRIDGE_NAME, mcpServer: tool.mcpServer, provider: this.spec.provider,
+    })) {
+      delete tool.bridge
     }
     if (this.refuseUnavailableSkill(tool)) return Promise.resolve(refusal('rejected', params.options ?? []))
     if (tool.retired !== true) {

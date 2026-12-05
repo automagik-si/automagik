@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ToolNotFoundError } from '@deepseek-ai/dsh-tools'
-import { isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import { apply } from '../index.js'
 import { USAGE_RECORD } from '../src/host/continuity.js'
@@ -1662,6 +1662,15 @@ async function wiringTurn(w, adapter, messages, choice = {}) {
     conv.push({ role: 'assistant', source: { kind: 'model', provider: choice.provider ?? 'acp-fake', model: 'default' }, content })
     const calls = content.filter(block => block.type === 'tool-call')
     if (calls.length === 0) return all
+    w.session.append('assistant/message', {
+      turn: 1,
+      step: 0,
+      stream: [],
+      message: createAssistantMessage({
+        content,
+        source: { kind: 'model', provider: choice.provider ?? 'acp-fake', model: 'default' },
+      }),
+    }, { surfaceOp: 'append' })
     for (const call of calls) {
       if (call.name === TOOL_NAME) {
         const result = await adapter.tool.execute(JSON.parse(call.arguments), { agent: w.agent, callId: call.id, signal: new AbortController().signal })
@@ -1674,7 +1683,11 @@ async function wiringTurn(w, adapter, messages, choice = {}) {
           : { results: [{ callId: call.id, result: { content: [{ type: 'text', text: 'Refused' }], isError: true } }] }
         const res = exec?.results?.[0]?.result ?? { content: [{ type: 'text', text: '' }], isError: false }
         w.session.append('tool/call', { turn: 1, step: 0, callId: call.id, name: call.name, arguments: call.arguments })
-        w.session.append('tool/result', { turn: 1, step: 0, message: { role: 'tool', toolCallId: call.id, content: res.content, isError: res.isError === true } }, { surfaceOp: 'append' })
+        w.session.append('tool/result', {
+          turn: 1,
+          step: 0,
+          message: createToolResultMessage({ callId: call.id, content: res.content, isError: res.isError === true }),
+        }, { surfaceOp: 'append' })
         conv.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
       }
     }

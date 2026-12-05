@@ -102,10 +102,10 @@ function bridgeOf(adapter, agent, state) {
 // bridged; `mcp` is an MCP call that carries no bridge name (another server, or any MCP call of
 // an agent that names none).
 function classify(tool, bridged) {
-  const { drift, bridge, mcp, structuredName: name, kind } = tool
+  const { drift, bridge, mcp, mcpServer, structuredName: name, kind } = tool
   const named = typeof name === 'string' ? name : undefined
   const path = drift === true ? 'drift'
-    : bridged && (bridge === true || isBridgeName(named)) ? 'dsh-bridge'
+    : bridged && (bridge === true || isBridgeName(named, { mcpServer })) ? 'dsh-bridge'
       : named === 'ToolSearch' ? 'loader'
         : mcp === true || named?.startsWith('mcp__') === true ? 'mcp'
           : 'cli'

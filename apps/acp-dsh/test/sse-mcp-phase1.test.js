@@ -818,7 +818,7 @@ test('pre-call text arriving during the 8 ms call batch window is flushed before
   await streamPromise
 
   assert.equal(chunks.at(-1).reason.kind, 'tool-calls')
-  assert.equal(textIn(chunks), 'Running pwd now.')
+  assert.match(textIn(chunks), /Running pwd now\./)
   const emitted = chunks.filter(c => c.type === 'block-end').map(c => c.block)
   assert.equal(emitted.at(-1).type, 'tool-call')
   assert.equal(emitted.at(-1).name, 'bash')

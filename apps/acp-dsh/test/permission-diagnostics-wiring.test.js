@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import { apply } from '../index.js'
 import { AcpAdapter, aside } from '../src/host/adapter.js'
@@ -84,11 +84,21 @@ async function bridgeTurn(adapter, w, messages) {
     conv.push({ role: 'assistant', source: { kind: 'model', provider: 'acp-fake', model: 'default' }, content })
     const calls = content.filter(block => block.type === 'tool-call')
     if (calls.length === 0) return all
+    w.session.append('assistant/message', {
+      turn: 1,
+      step: 0,
+      stream: [],
+      message: createAssistantMessage({ content, source: { kind: 'model', provider: 'acp-fake', model: 'default' } }),
+    }, { surfaceOp: 'append' })
     for (const call of calls) {
       const exec = await tools.execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent: w.agent, signal: new AbortController().signal })
       const res = exec?.results?.[0]?.result ?? { content: [{ type: 'text', text: '' }], isError: false }
       w.session.append('tool/call', { turn: 1, step: 0, callId: call.id, name: call.name, arguments: call.arguments })
-      w.session.append('tool/result', { turn: 1, step: 0, message: { role: 'tool', toolCallId: call.id, content: res.content, isError: res.isError === true } }, { surfaceOp: 'append' })
+      w.session.append('tool/result', {
+        turn: 1,
+        step: 0,
+        message: createToolResultMessage({ callId: call.id, content: res.content, isError: res.isError === true }),
+      }, { surfaceOp: 'append' })
       conv.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
     }
   }

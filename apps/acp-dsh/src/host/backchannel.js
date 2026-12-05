@@ -24,6 +24,7 @@ import {
   packMcpTools, resolveMetaCallTool,
 } from './mcp-schema.js'
 import { levelOf, TOOL_NAME } from './tool.js'
+import { guardSession } from './write-guard.js'
 
 export {
   DEFAULT_CORE_TOOLS, DEFAULT_SCHEMA_BUDGET, flattenSchema, isLoopbackHostHeader, isLoopbackOrigin,
@@ -709,6 +710,8 @@ export class Backchannel {
       controllers: new Set(),
     }
     this.records.set(credential, record)
+    // From here the bridge may write rows on this Session: none the reader refuses (#958).
+    record.guard = guardSession(agent?.session, { log: this.log })
     return record
   }
 
@@ -735,6 +738,9 @@ export class Backchannel {
     } catch {}
     for (const wake of record.waiters) wake()
     record.waiters.clear()
+    // The write guard stays while a call of this bridge is still in flight: its step can end
+    // before its body does, and the guard is what closes it then (`leave` releases it).
+    if (record.controllers.size === 0) record.guard?.release()
     for (const ctrl of record.inflightMcp?.values() ?? []) {
       try { ctrl.abort(new Error('the session closed')) } catch {}
     }
@@ -1361,7 +1367,7 @@ export class Backchannel {
         finish('timeout')
       }, this.stepWaitMs)
       timer.unref?.()
-      off = undefined
+      off = record.guard?.subscribe?.(check)
       if (off === undefined) {
         poll = setInterval(check, 25)
         poll.unref?.()
@@ -1413,6 +1419,7 @@ export class Backchannel {
               subscriptions.set(record, undefined)
               record.approvalWaiters.add(check)
               record.abort.signal.addEventListener('abort', check, { once: true })
+              subscriptions.set(record, record.guard?.subscribe?.(() => check()))
             }
             const open = openStepOf(record.agent?.session)
             if (open?.turn !== turn || open?.step !== step) return finish()
@@ -1509,6 +1516,7 @@ export class Backchannel {
         if (waited === 'ready' && record.promptRunning?.() !== true) waited = 'ended'
       } finally {
         record.controllers.delete(waiting)
+        if (record.closed && record.controllers.size === 0) record.guard?.release()
       }
     }
     const offered = offeredTools(this.ctx, record.agent, record)
@@ -1575,6 +1583,7 @@ export class Backchannel {
       historyIds?.delete(id)
       record.controllers.delete(own)
       callerGone?.removeEventListener('abort', onGone)
+      if (record.closed && record.controllers.size === 0) record.guard?.release()
     }
     // The synthetic block is for the advertisement (and the review on Auto) only.
     let hideSynthetic
@@ -1642,7 +1651,7 @@ export class Backchannel {
       // The write guard drops and reports such a row itself; a Session it could not guard is
       // checked here.
       const open = openStepOf(session)
-      if (open === undefined || open.turn !== turn || open.step !== step) {
+      if (record.guard === undefined && (open === undefined || open.turn !== turn || open.step !== step)) {
         this.log(`the late result of ${name} (${id}) was not recorded: its step already ended`)
       } else {
         const write = (rowContent, rowError, rowInfo) => session.append('tool/result', {
@@ -2017,6 +2026,7 @@ export class Backchannel {
     const leave = () => {
       record.controllers.delete(own)
       callerGone?.removeEventListener('abort', onGone)
+      if (record.closed && record.controllers.size === 0) record.guard?.release()
     }
     let skillExemption
     const refuseSkill = () => {
