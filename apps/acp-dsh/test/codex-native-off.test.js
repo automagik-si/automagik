@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { CATALOG_DROPS, keptModel, modelPart, NATIVE_OFF_NESTED, NATIVE_OFF_TOOLS, nativeOffLaunch, nativeOffSetup, offCatalog, pruneCatalogs } from '../src/host/codex-native.js'
 import { apply } from '../index.js'
 import { AGENTS } from '../src/host/agents.js'
@@ -1195,7 +1196,7 @@ test('K6 nativeKeptRoute (the service nativeModelKept): the kept list, `default`
 // ---------------------------------------------------------------------------------------------
 const FAKE_CLI = join(import.meta.dirname, 'fixtures', 'fake-codex-cli.mjs')
 
-function applied(t, { isolated, platform, profileCheck = () => true }) {
+function applied(t, { isolated, platform, profileCheck = () => true, sandbox, connector, signedIn = false }) {
   const root = mkdtempSync(join(tmpdir(), 'codex-native-apply-'))
   const disposers = []
   const logs = []
@@ -1215,14 +1216,17 @@ function applied(t, { isolated, platform, profileCheck = () => true }) {
     rmSync(root, { recursive: true, force: true })
   })
   const home = join(root, 'acp', 'adapters')
-  const store = { binOf: () => ({ path: FAKE_CLI, version: 'test' }), busy: () => false, update: async () => {}, dispose() {}, ...(isolated ? { home } : {}) }
+  const cli = sandbox === undefined ? process.execPath : join(root, 'fake-codex')
+  if (sandbox !== undefined) writeFileSync(cli, `#!/bin/sh\n${sandbox}\n`, { mode: 0o700 })
+  const bin = connector?.(root) ?? FAKE_CLI
+  const store = { binOf: () => ({ path: bin, version: 'test' }), busy: () => false, update: async () => {}, dispose() {}, ...(isolated ? { home } : {}) }
   apply(ctx, { claude: true, codex: true, dshTools: false }, {
     store,
     cliHome: isolated ? join(root, 'homes') : undefined,
     consentFile: join(root, 'consent.json'),
-    find: name => ['claude', 'codex'].includes(name) ? process.execPath : undefined,
-    signedIn: async () => false,
-    account: async () => undefined,
+    find: name => name === 'codex' ? cli : name === 'claude' ? process.execPath : undefined,
+    signedIn: async () => signedIn,
+    account: async () => signedIn ? { id: 'fixture-account' } : undefined,
     profileCheck,
     ...(platform === undefined ? {} : { platform }),
   })
@@ -1340,4 +1344,161 @@ test('Windows OFF turn: DSH\'s tools on the legacy read-only mode; missing, refu
   assert.equal(finishOf(linux).failure.code, 'acp/native-off-unavailable')
   assert.match(finishOf(linux).failure.message, /its permission profiles are unavailable/)
   assert.deepEqual(l.events('prompt'), [])
+})
+
+const namespaceDenied = "printf '%s\\n' 'bwrap: No permissions to create a new namespace' >&2\nexit 1"
+
+function imageMarker(t, marker = '1', browser = '0') {
+  for (const [name, value] of [['AUTOMAGIK_GATE_IMAGE', marker], ['AUTOMAGIK_APP_BROWSER', browser]]) {
+    const previous = process.env[name]
+    process.env[name] = value
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous })
+  }
+}
+
+test('server image marker selects the container route only on Linux outside Desktop and WSLC', { skip: process.platform === 'win32' }, async t => {
+  imageMarker(t)
+  const host = (platform, sandbox = namespaceDenied) => applied(t, { isolated: true, platform, sandbox, profileCheck: () => false })
+  const denied = host('linux')
+  assert.equal(denied.codex.spawn().containerBoundary, true)
+  const ready = host('linux', '[ "$1" = sandbox ] && [ "$6" = -- ] && [ "$7" = true ] || exit 2\nexec /bin/true')
+  assert.match(ready.codex.spawn().profileModes['read-only'], /^permission-profile:automagik-read-/)
+  assert.equal(ready.codex.spawn().containerBoundary, undefined)
+  const missing = applied(t, { isolated: true, platform: 'linux', signedIn: true,
+    sandbox: "printf '%s\\n' 'Failed to execvp true: No such file or directory' >&2\nexit 101" })
+  assert.equal(missing.codex.spawn().containerBoundary, undefined)
+  await refused(missing.codex.spawn({ nativeOff: true, cwd: missing.root }), /permission profiles are unavailable/)
+  await missing.service.accountConfirm(CODEX)
+  assert.deepEqual(await missing.service.imageAccess(), { ready: false, signedIn: true, reason: 'unreadable' })
+  for (const platform of ['darwin', 'win32']) assert.equal(host(platform).codex.spawn().containerBoundary, undefined)
+  process.env.AUTOMAGIK_APP_BROWSER = '1'
+  const desktop = host('linux')
+  assert.equal(desktop.codex.spawn().containerBoundary, undefined)
+  await refused(desktop.codex.spawn({ nativeOff: true, cwd: desktop.root }), /permission profiles are unavailable/)
+  process.env.AUTOMAGIK_APP_BROWSER = '0'
+  process.env.AUTOMAGIK_GATE_IMAGE = 'true'
+  assert.equal(host('linux').codex.spawn().containerBoundary, undefined)
+})
+
+test('server draw and edit use checked read-only when bubblewrap cannot start', { skip: process.platform === 'win32' }, async t => {
+  imageMarker(t)
+  let trace
+  const host = applied(t, { isolated: true, platform: 'linux', sandbox: namespaceDenied, signedIn: true, connector(root) {
+    trace = join(root, 'image.ndjson')
+    const file = join(root, 'image-fixture.mjs')
+    const fake = new URL('../dev/fake-image-agent.mjs', import.meta.url).href
+    writeFileSync(file, `process.env.FAKE_IMAGE_TRACE = ${JSON.stringify(trace)}\nawait import(${JSON.stringify(fake)})\n`)
+    return file
+  } })
+  await host.service.accountConfirm(CODEX)
+  const image = await host.service.generateImage({ prompt: 'Fixture draw' })
+  const edited = await host.service.editImage({ prompt: 'Fixture edit', image })
+  assert.equal(edited.mimeType, 'image/png')
+  assert.equal(image.isolated, false)
+  const events = readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.deepEqual(events.filter(row => row.event === 'prompt').map(row => row.modeId), ['read-only', 'read-only'])
+  assert.ok(events.filter(row => row.event === 'new-session').every(row => row.servers === 0))
+})
+
+test('server memory, Customized Read and skill asides use the checked native-off launch', { skip: process.platform === 'win32' }, async t => {
+  imageMarker(t)
+  let trace
+  const host = applied(t, { isolated: true, platform: 'linux', sandbox: namespaceDenied, signedIn: true, connector(root) {
+    trace = join(root, 'aside.ndjson')
+    const reply = join(root, 'reply.json')
+    writeFileSync(reply, JSON.stringify({ canReadImages: true, chunks: ['Fixture answer'] }))
+    const file = join(root, 'aside-fixture.mjs')
+    const args = [trace, reply, '2.12.0', 'read-only', CHECKED[0], 'off', CODEX]
+    writeFileSync(file, `if (process.argv.includes('cli')) await import(${JSON.stringify(pathToFileURL(FAKE_CLI).href)})
+else {
+  process.argv.splice(2, 0, ...${JSON.stringify(args)})
+  await import(${JSON.stringify(new URL('./fixtures/fake-aside-agent.mjs', import.meta.url).href)})
+}
+`)
+    return file
+  } })
+  await host.service.accountConfirm(CODEX)
+  assert.equal(await host.service.asideImageSupport(CODEX), true)
+  const request = { provider: CODEX, model: CHECKED[0], timeoutMs: 5000,
+    readPrompt: () => ({ system: 'Fixture instruction', text: 'Fixture request' }) }
+  assert.equal((await host.service.answerAside(request)).text, 'Fixture answer')
+  assert.equal((await host.service.answerReview(request)).text, 'Fixture answer')
+  const events = readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.deepEqual(events.filter(row => row.event === 'mode').map(row => row.modeId), ['read-only', 'read-only'])
+  assert.ok(events.filter(row => row.event === 'new').every(row => row.mcpServers.length === 0))
+})
+
+test('server chat applies Full only to Codex native Workspace and Auto tools', { skip: process.platform === 'win32' }, async t => {
+  imageMarker(t)
+  const host = applied(t, { isolated: true, platform: 'linux', sandbox: namespaceDenied })
+  const throughHost = async (context, wire) => {
+    const { command, args, env, ...checked } = await host.codex.spawn(context)
+    return { ...wire, ...checked, env: { ...wire.env, CODEX_CONFIG: env.CODEX_CONFIG } }
+  }
+  const w = world(t, { identity: ON, offSpawn: throughHost, dshTools: false })
+  const spawn = w.codex.spawn
+  w.codex.spawn = context => context?.nativeOff ? spawn(context) : throughHost(context, spawn(context))
+  const ownMode = t.mock.fn(() => () => 'yes')
+  w.adapter.ownMode = ownMode
+  const chat = w.chat('workspace')
+  await turnOn(w, chat, scheduled('fixture Workspace'))
+  assert.equal(lastMode(w), 'agent-full-access')
+  assert.deepEqual(w.adapter.readLevel(chat.session), { sandbox: 'workspace-write', policy: 'ask', full: false, auto: false })
+
+  w.services.permissionPresets = { current: () => 'auto' }
+  w.services.sandboxPolicy.resolve = () => ({ mode: 'danger-full-access' })
+  for (const [id, policy] of [['auto', 'ask'], ['auto-review', 'never']]) {
+    w.services.approval.effectivePolicy = () => policy
+    const auto = w.chat(id)
+    await turnOn(w, auto, scheduled('fixture Auto'))
+    assert.equal(lastMode(w), 'agent-full-access')
+    assert.deepEqual(w.adapter.readLevel(auto.session), { sandbox: 'danger-full-access', policy, full: false, auto: true })
+  }
+  assert.equal(ownMode.mock.callCount(), 0)
+
+  w.services.permissionPresets = undefined
+  w.services.approval.effectivePolicy = () => 'ask'
+  w.services.sandboxPolicy.resolve = () => ({ mode: 'read-only' })
+  const read = await turnOn(w, w.chat('read-only'), scheduled('fixture read'), { model: KEPT })
+  assert.equal(finishOf(read).kind, 'stop', finishOf(read).failure?.message)
+  assert.equal(w.adapter.live.get('read-only').run.modes.currentModeId, 'read-only')
+  const file = join(w.dir, 'image.png')
+  assert.throws(() => host.codex.spawn({ sessionFiles: { sandbox: 'read-only', files: [file] } }), /restricted image profile/)
+  const withFile = host.codex.spawn({ sessionFiles: { sandbox: 'workspace-write', files: [file] } })
+  assert.equal(withFile.containerBoundary, true)
+  assert.equal(withFile.sessionFileMode, undefined)
+})
+
+test('server native-off chat and Solver gate keep their read-only backstop, and a native-on Solver is refused', { skip: process.platform === 'win32' }, async t => {
+  imageMarker(t)
+  const host = applied(t, { isolated: true, platform: 'linux', sandbox: namespaceDenied })
+  for (const [label, native, gated] of [['native off', false, false], ['native off, gated', false, true], ['native on, gated', true, true]]) {
+    await t.test(label, async subtest => {
+      const w = codexWorld(subtest, { ...(native && { dshTools: false }), env: { FAKE_ACP_SKIP_MCP: '1' }, identity: () => ({
+        ...(native ? ON() : OFF()), solver: gated, guardedSolver: gated, planGate: gated,
+        solverPolicy: { state: gated ? 'solver' : 'none' },
+        ...(gated && { solverWorkspace: { cwd: realpathSync(w.dir) }, confineDeny: [{ path: '/synthetic/protected', kind: 'directory' }] }),
+      }) })
+      // Simulate the bridge's tools/list handshake while leaving ACP on real stdio.
+      subtest.mock.method(w.backchannel, 'listen', async () => w.backchannel)
+      subtest.mock.method(w.backchannel, 'announce', record => { record.listed = true })
+      w.adapter.policyState = w.identityReaders.readState
+      const spawn = w.codex.spawn
+      w.codex.spawn = async context => {
+        const { command, args, env, ...checked } = await host.codex.spawn(context)
+        const wire = await spawn({ ...context, nativeOff: false })
+        return { ...wire, ...checked, env: { ...wire.env, CODEX_CONFIG: env.CODEX_CONFIG } }
+      }
+      const chunks = await turnOn(w, w.chat('solver'), scheduled('fixture request'))
+      if (native) {
+        assert.match(finishOf(chunks).failure.message, /mode is not available here/)
+        assert.deepEqual(w.events('prompt'), [])
+      } else {
+        assert.equal(finishOf(chunks).kind, 'stop', finishOf(chunks).failure?.message)
+        assert.equal(lastMode(w), 'read-only')
+        assert.deepEqual(servers(w), [['dsh']])
+        assert.equal(w.events('prompt').length, 1)
+      }
+    })
+  }
 })

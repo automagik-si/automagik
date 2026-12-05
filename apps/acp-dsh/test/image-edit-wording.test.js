@@ -91,7 +91,7 @@ test('all image refusals retain Codex guidance without OpenAI suggestions; isola
     for (const line of text.split('\n').filter(line => /imageRefusal\(|unsupported:|config:/.test(line))) assert.doesNotMatch(line, /OpenAI/)
   }
   assert.match(image, /const EDIT_NEEDS_ISOLATION = true/)
-  assert.match(image, /if \(input && EDIT_NEEDS_ISOLATION && isolated !== true\)/)
+  assert.match(image, /if \(input && EDIT_NEEDS_ISOLATION && isolated !== true && !containerBoundary\)/)
 })
 
 test('a non-person relay with added path text passes uploadBlocks without a block-count check', async t => {

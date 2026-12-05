@@ -111,8 +111,9 @@ test('#2134 K4b positive marker and conclusive denial through the same fake runn
           : { status: 0, stdout: 'fake outside result' }
   }
   assert.equal(inspect(run), true)
-  assert.deepEqual(calls.map(call => [call.command, call.args.at(-1), call.options.cwd]),
-    [['/fake/codex', control, workspace], ['/fake/codex', canary, workspace]])
+  assert.deepEqual(calls.map(call => [call.command, call.args, call.options.cwd]),
+    [control, canary].map(path => ['/fake/codex', ['sandbox', '-P', `automagik-gate-${HEX}`,
+      '-C', workspace, '--', 'env', 'LC_ALL=C', 'cat', '--', path], workspace]))
   for (mode of ['no-control', 'timeout', 'allowed']) assert.equal(inspect(run), false, mode)
 })
 
@@ -748,6 +749,36 @@ test('the profile check runs codex sandbox once per executable and profile', () 
   assert.equal(canRunProfile('/x/codex', 'good', { cwd: '/h', env: {}, run }), true)
   assert.equal(canRunProfile('/x/codex', 'bad', { cwd: '/h', env: {}, run }), false)
   assert.deepEqual(calls, [['/x/codex', ['sandbox', '-P', 'good', '-C', '/h', '--', 'true'], '/h'], ['/x/codex', ['sandbox', '-P', 'bad', '-C', '/h', '--', 'true'], '/h']])
+})
+
+test('the server probe keeps the regular command and distinguishes bubblewrap startup denials', t => {
+  const cwd = directory(t)
+  const denial = 'bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces.\n'
+  const cases = [
+    [{ status: 0 }, 'ready'],
+    [{ status: 1, stderr: denial }, 'denied'],
+    [{ status: 1, stderr: 'bwrap: Failed to make / slave: Permission denied\n' }, 'denied'],
+    [{ status: 1, stderr: 'bwrap: Creating new namespace failed: nesting depth exceeded (ENOSPC)' }, undefined],
+    [{ status: 1, stderr: 'profile not found' }, undefined],
+    [{ status: 1, stderr: `${denial}Failed to execvp true: No such file or directory` }, undefined],
+    [{ status: 101, stderr: 'Failed to execvp true: No such file or directory' }, undefined],
+    [{ signal: 'SIGTERM', stderr: denial }, undefined],
+    [{ error: { code: 'ETIMEDOUT' }, stderr: denial }, undefined],
+    [{ error: { code: 'ENOBUFS' }, stderr: denial }, undefined],
+  ]
+  for (const [i, [response, verdict]] of cases.entries()) {
+    const name = `profile-${i}`
+    const run = t.mock.fn((command, args) => {
+      assert.equal(command, '/fake/codex')
+      assert.deepEqual(args, ['sandbox', '-P', name, '-C', cwd, '--', 'true'])
+      return response
+    })
+    const probe = () => profiles.probeImageProfile('/fake/codex', name, { cwd, env: { PATH: '/bin' }, run })
+    assert.equal(probe(), verdict)
+    assert.equal(run.mock.callCount(), 1)
+    assert.equal(probe(), verdict)
+    assert.equal(run.mock.callCount(), verdict === undefined ? 2 : 1)
+  }
 })
 
 test('a home an earlier build pointed at its own profile goes back to Codex read-only', t => {
