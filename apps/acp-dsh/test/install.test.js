@@ -3,14 +3,14 @@
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { PermissionPresetService } from '@deepseek-ai/dsh-permission-presets'
 import { apply, nodeCommand, PROBE_RETRY_MS } from '../index.js'
 import { AGENTS, findCommand } from '../src/host/agents.js'
-import { AdapterStore, CHECK_EVERY_MS, defaultInstall, INSTALL_TIMEOUT_MS, platformPackages, runInstall } from '../src/host/install.js'
+import { AdapterStore, CHECK_EVERY_MS, defaultInstall, INSTALL_TIMEOUT_MS, packageManagerOf, platformPackages, registryUnreachable, runInstall } from '../src/host/install.js'
 import { fullAccess, levelOf } from '../src/host/tool.js'
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'acp-dsh-install-'))
@@ -155,13 +155,14 @@ test('routes are offered only for CLIs that are here; before its adapter is in, 
     for await (const chunk of registered[0].adapter.stream(markAgentLoopRequest({ provider: 'acp-claude', model: 'default', sessionId: 's1', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }))) chunks.push(chunk)
     return chunks.at(-1).reason
   }
-  // A Session already on it says the adapter is being installed, and why the last install failed.
+  // A Session already on the route reports either a pending install or a completed failure.
   let reason = await turn()
   assert.equal(reason.kind, 'error')
   assert.match(reason.failure.message, /still being installed; send this again/)
   failed = 'npm answered 503'
   reason = await turn()
-  assert.match(reason.failure.message, /still being installed; the last install failed: npm answered 503/)
+  assert.match(reason.failure.message, /the last install failed: npm answered 503/)
+  assert.doesNotMatch(reason.failure.message, /still being installed/)
   assert.deepEqual(updates, ['@agentclientprotocol/claude-agent-acp', '@agentclientprotocol/claude-agent-acp'])
   installed = { path: join(home, 'index.js'), version: '1.0.0' }
   // An adapter that cannot answer (this one is no script) leaves the usual models standing in.
@@ -366,6 +367,126 @@ test("adapters install with the desktop app's pnpm, never the person's; else npm
   // Without the app's pnpm (a DSH the person runs): npm, never the person's pnpm.
   assert.match(await install('two', { PATH: join(home, 'person') }), /^person-npm install --omit=optional/)
   assert.match(await install('three', { PATH: join(home, 'person'), AUTOMAGIK_PNPM: join(home, 'missing', 'pnpm') }), /^person-npm install/)
+})
+
+test('manager discovery prefers Automagik, qualifies both DSH manifest formats, then looks for npm', t => {
+  const home = scratch()
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const root = join(home, 'DSH runtime (test)')
+  const node = tool(join(root, 'dependencies', 'node', 'bin'), 'node.exe')
+  const script = join(root, 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
+  mkdirSync(dirname(script), { recursive: true })
+  writeFileSync(script, '', { mode: 0o644 })
+  const runtime = join(root, 'runtime.json')
+  const target = { platform: 'win32', arch: 'x64' }
+  const versions = { node: '24.21.0', pnpm: '11.29.1-beta.2' }
+  const env = { PATH: dirname(tool(join(home, 'system'), 'pnpm')), DSH_PRIMARY_RUNTIME: root }
+  const npm = tool(env.PATH, 'npm.cmd')
+  const fallback = { kind: 'npm', command: npm }
+  const find = t.mock.fn((name, options) => {
+    assert.equal(name, 'npm')
+    assert.equal(options.env, env)
+    return npm
+  })
+  const discover = () => packageManagerOf(env, { ...target, find })
+  const manifest = value => writeFileSync(runtime, JSON.stringify(value))
+  manifest({ ...target, ...versions })
+  const shim = tool(join(home, 'Automagik runtime'), 'pnpm.cmd')
+  env.AUTOMAGIK_PNPM = shim
+  assert.deepEqual(discover(), { kind: 'pnpm', command: shim })
+  env.AUTOMAGIK_PNPM = join(home, 'missing-pnpm.cmd')
+  const bundled = { kind: 'pnpm', command: node, pnpmScript: script }
+  assert.deepEqual(discover(), bundled)
+  manifest({ ...target, components: versions })
+  assert.deepEqual(discover(), bundled)
+  assert.equal(find.mock.callCount(), 0)
+
+  for (const invalid of [
+    null, {}, { ...target, pnpm: versions.pnpm }, { ...target, ...versions, node: 'nightly' },
+    { ...target, ...versions, platform: 'darwin' }, { ...target, ...versions, arch: 'arm64' },
+    { ...target, ...versions, pnpm: '10.34.6' }, { ...target, ...versions, pnpm: '12.0.0' },
+    { ...target, ...versions, pnpm: '11' }, { ...target, ...versions, components: versions },
+  ]) {
+    manifest(invalid)
+    assert.deepEqual(discover(), fallback)
+  }
+  writeFileSync(runtime, '{broken')
+  assert.deepEqual(discover(), fallback)
+  rmSync(runtime)
+  assert.deepEqual(discover(), fallback)
+  manifest({ ...target, ...versions })
+  for (const disabled of ['', '   ', 'relative/runtime']) {
+    env.DSH_PRIMARY_RUNTIME = disabled
+    assert.deepEqual(discover(), fallback)
+  }
+  env.DSH_PRIMARY_RUNTIME = root
+  rmSync(script)
+  mkdirSync(script)
+  assert.deepEqual(discover(), fallback, 'pnpm.mjs must be a regular file')
+  rmSync(script, { recursive: true })
+  writeFileSync(script, '', { mode: 0o644 })
+  rmSync(node)
+  assert.deepEqual(discover(), fallback, 'Node must be executable')
+  assert.equal(packageManagerOf(env, { ...target, find: () => undefined }), undefined, 'PATH-only pnpm is ignored')
+})
+
+test('a first install without a manager fails before lookup and clears the reason after Retry', { skip: process.platform === 'win32' }, async t => {
+  const home = scratch()
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENETUNREACH' } })
+  })
+  const { adapter, bin } = AGENTS['acp-claude']
+  const env = { PATH: '' }
+  const packageManager = t.mock.fn(env => packageManagerOf(env, { find: () => undefined }))
+  const store = new AdapterStore({ home, env, packageManager })
+  const message = 'DSH couldn’t find a usable package manager for this connector. Install Node.js with npm, then restart DSH.'
+  await assert.rejects(store.update(adapter, bin), { message })
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(store.lastError(adapter), message)
+  assert.equal(store.lastFailure(adapter).unreachable, undefined)
+  await assert.rejects(defaultInstall(home, adapter, '1.0.0', env, { manager: null }), { message })
+
+  env.AUTOMAGIK_PNPM = fakeManager(join(home, 'bin'), 'pnpm', 'automagik')
+  store.latest = async () => '1.0.0'
+  const installed = await store.repair(adapter, bin)
+  assert.equal(installed.version, '1.0.0')
+  assert.equal(store.lastFailure(adapter), undefined)
+  delete env.AUTOMAGIK_PNPM
+  const checks = packageManager.mock.callCount()
+  assert.deepEqual(await store.update(adapter, bin), installed)
+  assert.equal(packageManager.mock.callCount(), checks, 'the fresh adapter requires no manager check')
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('bundled Node preserves the logical add operation and classifies registry connection failures', { skip: process.platform === 'win32' }, async t => {
+  const home = scratch()
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const runtime = join(home, 'DSH runtime (test)')
+  const node = tool(join(runtime, 'dependencies', 'node', 'bin'), 'node')
+  writeFileSync(node, `#!/bin/sh
+[ "$1" = "$PNPM_SCRIPT" ] && [ "$2" = add ] && [ "$PATH" = "${dirname(node)}" ] && [ -f .pnpmfile.cjs ] || exit 3
+if [ "$OFFLINE" = yes ]; then
+  printf '%s\\n' '{"err":{"code":"ERR_PNPM_META_FETCH_FAIL","errno":"ENETUNREACH"}}'
+fi
+exit 7
+`)
+  const script = join(runtime, 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
+  mkdirSync(dirname(script), { recursive: true })
+  writeFileSync(script, '', { mode: 0o644 })
+  writeFileSync(join(runtime, 'runtime.json'), JSON.stringify({ platform: process.platform, arch: process.arch, node: process.versions.node, pnpm: '11.28.5' }))
+  const env = { PATH: '', DSH_PRIMARY_RUNTIME: runtime, PNPM_SCRIPT: script }
+  const store = new AdapterStore({ home: join(home, 'adapters'), env })
+  const { adapter, bin } = AGENTS['acp-claude']
+  await assert.rejects(store.update(adapter, bin), { message: 'Connector registry lookup failed (exit 7).' })
+  assert.equal(store.lastFailure(adapter).unreachable, undefined)
+  env.OFFLINE = 'yes'
+  await assert.rejects(store.update(adapter, bin, { force: true }), error => {
+    assert.equal(error.message, 'Connector registry lookup failed (ENETUNREACH).')
+    assert.equal(registryUnreachable(error), 'ENETUNREACH')
+    return true
+  })
+  assert.equal(store.lastFailure(adapter).unreachable, 'ENETUNREACH')
 })
 
 test('a failed install redacts credentials and writes an owner-only log', async (t) => {

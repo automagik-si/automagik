@@ -87,7 +87,7 @@ const MODELS = [
 ]
 
 // Automagik's form has no "Local agent" side: a local CLI runs a Bot through the ACP plugin's routes, which are
-// models like any other (upstream's picker, agent-cards.js, is carried but not mounted). Upstream's test of
+// models like any other (upstream's unmounted picker has been retired). Upstream's test of
 // Create waiting for a CLI is left out with it.
 test('the form opens ready to create, with no Local agent side', () => {
   render({ models: MODELS })

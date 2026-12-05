@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { build } from 'esbuild'
 import { browserFixture, mountSettings, source } from './onboarding-gate.test.js'
@@ -46,7 +47,14 @@ const textOccurrence = (text, phrase) => text.split(phrase).length - 1
 
 function eventWindow() {
   const window = source({ entries: [], hasMore: false })
-  return { ...window, replace: (entries, hasMore) => window.set({ entries, hasMore }) }
+  return {
+    ...window,
+    replace: (entries, hasMore) => window.set({ entries, hasMore }),
+    append(entry) {
+      const { entries, hasMore } = window.getSnapshot()
+      window.set({ entries: [...entries, entry], hasMore })
+    },
+  }
 }
 
 function visible(element, window) {
@@ -61,7 +69,7 @@ function visible(element, window) {
   return true
 }
 
-function fixture(tst, host, { withHeader = false } = {}) {
+function fixture(tst, host, { withHeader = false, readEvents, mapRoster = value => value } = {}) {
   const browser = browserFixture(tst, url => {
     assert.equal(url, 'api/omni-ai')
     return Promise.resolve({ ok: true, json: async () => ({ ok: true, value: {} }) })
@@ -134,7 +142,7 @@ function fixture(tst, host, { withHeader = false } = {}) {
   async function sync(id = mainView()) {
     if (!holdRoster) {
       const nextRoster = await host.call('state', {})
-      roster.set(api.indexRoster(nextRoster))
+      roster.set(api.indexRoster(mapRoster(nextRoster)))
     }
     const byId = Object.fromEntries((await host.controller.list({})).items.map(row => [row.sessionId, {
       ...row, id: row.sessionId, projectionValues: row.projections?.values, retainedBy: { mainView: row.sessionId === id ? 1 : 0 },
@@ -146,13 +154,13 @@ function fixture(tst, host, { withHeader = false } = {}) {
     list.set({ phase: 'ready', byId, projectionsBySession })
   }
   async function snapshot(id) {
-    const agent = await host.resolve(id)
+    const events = readEvents ? await readEvents(id) : (await host.resolve(id)).session.snapshotEvents()
     let binding = bindings.get(id)
     if (binding === undefined) {
       binding = { sessionId: id, eventSource: eventWindow() }
       bindings.set(id, binding)
     }
-    binding.eventSource.replace(agent.session.snapshotEvents().map(event => ({ type: 'event', event })), false)
+    binding.eventSource.replace(events.map(event => ({ type: 'event', event })), false)
     const assembler = new native.ConversationNodeAssembler(definitions, views)
     const { entries, hasMore } = binding.eventSource.getSnapshot()
     assembler.replaceWindow(entries, hasMore)
@@ -189,6 +197,7 @@ function fixture(tst, host, { withHeader = false } = {}) {
     },
     closeOverlay: () => newChat.set(false),
     send,
+    resume: nothing,
     noteTurnTime(id, turn, side, time) {
       if (time === undefined || noted.getSnapshot()[id]?.[turn]?.[side] === time) return
       const clock = noted.getSnapshot()
@@ -296,9 +305,21 @@ function fixture(tst, host, { withHeader = false } = {}) {
     if (id !== undefined) selected.set({ id, assembler: await snapshot(id) })
     await browser.tick()
   }
+  const append = (id, event) => {
+    const current = selected.getSnapshot()
+    assert.equal(current?.id, id)
+    const entry = { type: 'event', event }
+    seeds['react-dom'].flushSync(() => {
+      bindings.get(id).eventSource.append(entry)
+      if (current.assembler.append(entry) !== 'none') {
+        current.assembler.flush()
+        selected.set({ ...current })
+      }
+    })
+  }
   return {
     ...browser, stage, settings, sync, afterShow, refresh, requests, opened, list, roster, prompts, newChat, noted, visits,
-    openingSessions,
+    openingSessions, append,
     holdRoster: () => { holdRoster = true },
     catchUpRoster: async () => { holdRoster = false; await sync(); await browser.tick() },
     show: id => { actions.openSession(id); return afterShow(id) },
@@ -308,6 +329,96 @@ function fixture(tst, host, { withHeader = false } = {}) {
     getMain: mainView,
   }
 }
+
+test('the live and cold chat keep the provider of each AUTH failure after a model switch', async tst => {
+  const home = await makeHome(tst)
+  const host = await mountHost(tst, home)
+  const id = host.rt.state.mainBotIds[0]
+  host.rt.botOf(id).sessionPinned = true
+  const agent = await host.resolve(id)
+  const { session } = agent
+  let model = 'deepseek-official/deepseek-flash'
+  let clearedBlock
+  const mapRoster = value => ({ ...value, bots: value.bots.map(bot => bot.id === id ? {
+    ...bot, model, appliedModel: model, blocked: bot.blocked?.endSeq === clearedBlock ? undefined : bot.blocked,
+  } : bot) })
+  let lastTurn = session.snapshotEvents().findLast(event => event.type === 'turn/start')?.data.turn ?? 0
+  const opening = ++lastTurn
+  session.append('turn/start', { turn: opening })
+  session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Open the chat' }] }), { surfaceOp: 'append' })
+  session.append('turn/end', { turn: opening, reason: { kind: 'completed' } })
+  await settleTurn(host, id)
+  const ui = fixture(tst, host, { mapRoster })
+  await ui.sync()
+  await ui.show(id)
+  const off = host.root.on('session/event', (current, event) => {
+    if (current === session) ui.append(id, event)
+  })
+  tst.after(off)
+  const fail = async (provider, requestId, onEnd) => {
+    const turn = ++lastTurn
+    const step = 1
+    const error = { code: 'AUTH', status: 401, requestId, message: 'The upstream response echoed the wrong key' }
+    session.append('turn/start', { turn })
+    session.append('step/start', { turn, step })
+    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }), { surfaceOp: 'append' })
+    if (provider !== undefined) {
+      await agentEvents(host.root, agent).waterfall('agent/request-error', {
+        turn, step, provider, failure: error, signal: new AbortController().signal,
+      }, () => undefined)
+    }
+    session.append('step/end', { turn, step })
+    session.append('turn/end', { turn, reason: { kind: 'error', error } })
+    onEnd?.(turn)
+    return turn
+  }
+  const read = (view, turn) => {
+    const row = view.stage.querySelector(`[data-chat-flow-kind="turn-error"][data-chat-turn="${turn}"]`)
+    return {
+      text: row?.querySelector('.bt-fail-text')?.textContent,
+      facts: [...(row?.querySelectorAll('dd') ?? [])].map(item => item.textContent),
+      actions: [...(row?.querySelectorAll('.bt-fail-actions button') ?? [])].map(item => item.textContent),
+    }
+  }
+
+  const first = await fail('deepseek-official', 'req-deepseek', turn => {
+    assert.equal(read(ui, turn).text, 'The model service did not accept the current API key (401).')
+  })
+  const deepseek = 'DeepSeek did not accept the current API key (401).'
+  assert.equal(session.snapshotEvents().at(-1)?.data?.provider, 'deepseek-official')
+  await waitFor(() => read(ui, first).text === deepseek, 'the live AUTH row missed the appended provider record')
+  assert.deepEqual(read(ui, first).facts, ['AUTH', '401', 'req-deepseek'])
+
+  // Publish the roster state of a model switch while keeping this conversation open.
+  model = 'acp-claude/opus'
+  clearedBlock = host.rt.botOf(id).blocked.endSeq
+  await ui.sync(id)
+  await ui.tick()
+  assert.equal(read(ui, first).text, deepseek)
+  assert.deepEqual(read(ui, first).actions, ['Retry'])
+
+  const second = await fail('deepseek-account', 'req-account')
+  await ui.sync(id)
+  await ui.tick()
+  const account = 'DeepSeek account did not accept the current API key (401).'
+  assert.equal(read(ui, second).text, account)
+  assert.deepEqual(read(ui, second).facts, ['AUTH', '401', 'req-account'])
+  assert.deepEqual(read(ui, first).facts, ['AUTH', '401', 'req-deepseek'])
+
+  const legacy = await fail(undefined, 'req-legacy')
+  clearedBlock = host.rt.botOf(id).blocked.endSeq
+  await settleTurn(host, id)
+  const cold = fixture(tst, host, { mapRoster, readEvents: host.raw })
+  await cold.sync()
+  await cold.show(id)
+  assert.equal(cold.roster.getSnapshot().byId[id].model, 'acp-claude/opus')
+  assert.deepEqual(read(cold, first).facts, ['AUTH', '401', 'req-deepseek'])
+  assert.equal(read(cold, first).text, deepseek)
+  assert.equal(read(cold, second).text, account)
+  assert.equal(read(cold, legacy).text, 'The model service did not accept the current API key (401).')
+  assert.deepEqual(read(cold, legacy).facts, ['AUTH', '401', 'req-legacy'])
+  assert.doesNotMatch(cold.stage.textContent, /echoed the wrong key/)
+})
 
 async function groupWatch(host, room) {
   const messages = []

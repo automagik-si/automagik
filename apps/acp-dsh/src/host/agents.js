@@ -4,7 +4,7 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
-import { delimiter, dirname, join } from 'node:path'
+import { delimiter, dirname, join, posix, win32 } from 'node:path'
 import { AGY_OFF_NAME } from './agy-off.js'
 import { batchSafe } from './batch-spawn.js'
 import {
@@ -467,8 +467,37 @@ export function launchOf(spec, cli, { store, node = { command: process.execPath,
 }
 
 // Where the CLIs' own installers put them, for a DSH started from the desktop with a short PATH.
-export function searchPath(env = process.env, home = homedir()) {
-  return [...new Set(searchDirs(env, home))]
+export function searchPath(env = process.env, home = homedir(), platform = process.platform) {
+  const windows = platform === 'win32'
+  const path = windows ? win32 : posix
+  const inherited = env.PATH ?? (windows ? env.Path : undefined) ?? ''
+  const dirs = String(inherited).split(path.delimiter).filter(Boolean)
+  const extra = [
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.claude', 'local'),
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.bun', 'bin'),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, '.cargo', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+  ]
+  if (!windows) return [...new Set([...dirs, ...extra])]
+
+  const { APPDATA, LOCALAPPDATA } = env
+  if (typeof APPDATA === 'string' && APPDATA.trim() !== '') extra.push(win32.join(APPDATA, 'npm'))
+  if (typeof LOCALAPPDATA === 'string' && LOCALAPPDATA.trim() !== '') extra.push(win32.join(LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'))
+
+  const seen = new Set()
+  return [...dirs, ...extra].filter(dir => {
+    const normalized = win32.normalize(dir)
+    const { root } = win32.parse(normalized)
+    const key = (normalized.length > root.length ? normalized.replace(/\\+$/, '') : normalized).toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 /** Whether `path` is a file this user can run. */
@@ -488,10 +517,12 @@ export function findCommand(name, { env = process.env, home = homedir(), platfor
     const path = name.startsWith('~') ? join(home, name.slice(1)) : name
     return isExecutable(path) ? path : undefined
   }
+  const pathJoin = platform === 'win32' ? win32.join : join
   const names = platform === 'win32' ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`, name] : [name]
-  for (const dir of searchPath(env, home)) {
+  const dirs = [...new Set([...searchPath(env, home, platform), ...searchDirs(env, home, platform)])]
+  for (const dir of dirs) {
     for (const file of names) {
-      const path = join(dir, file)
+      const path = pathJoin(dir, file)
       if (isExecutable(path)) return path
     }
   }

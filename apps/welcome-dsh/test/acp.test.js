@@ -413,9 +413,10 @@ test('failed with a diagnostic: Install details carries the output and the log p
 
 test('failed: the last error and a Retry that reinstalls', () => {
   const acp = acpOf([])
-  const tree = rowOf(agent('acp-codex', { connector: { state: 'failed', error: 'npm answered 503' } }), acp)
+  const error = 'DSH couldn’t find a usable package manager for this connector. Install Node.js with npm, then restart DSH.'
+  const tree = rowOf(agent('acp-codex', { connector: { state: 'failed', error } }), acp)
   assert.match(textOf(tree), /Needs a retry/)
-  assert.match(textOf(tree), /The connector did not install: npm answered 503/)
+  assert.ok(textOf(tree).includes(`The connector did not install: ${error}`))
   buttons(tree, 'Retry')[0].props.onClick()
   assert.deepEqual(acp.acted, [['retry', 'acp-codex']])
 })

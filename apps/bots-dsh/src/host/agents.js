@@ -1167,7 +1167,7 @@ export function install(rt) {
     if (route !== 'native' && route !== 'acp') return modelUnavailable(ref)
     if (entry.covered) return `${ref} runs only through its coding CLI; name its CLI model.`
     if (!allowed) return `${snapshot.name} cannot use the ${routeLabel(ref)} route.`
-    if (!splitRef(ref)?.model || !configured(entry) || rt.isLocalAgentRef?.(ref) === true) return modelUnavailable(ref)
+    if (!splitRef(ref)?.model || !configured(entry)) return modelUnavailable(ref)
     if ((await rt.modelAccess(ref)).ready !== true) return modelUnavailable(ref)
     if (snapshot.wide && leavesCli(splitRef(snapshot.model), splitRef(ref))) return OFF_CLI
   }

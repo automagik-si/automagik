@@ -517,8 +517,8 @@ export function apply(ctx, config = {}, {
     }
   }
   const connectorStartMessage = (spec, failed) => {
-    const reason = failed ? `the last install failed: ${failed}` : 'send this again in a minute'
-    return `its ACP adapter (${spec.adapter}) is still being installed; ${reason}`
+    const adapter = `its ACP adapter (${spec.adapter})`
+    return failed ? `${adapter}: the last install failed: ${failed}` : `${adapter} is still being installed; send this again in a minute`
   }
   const install = (spec, { repair = false } = {}) => {
     // A native agent has no connector: its CLI is the ACP server.

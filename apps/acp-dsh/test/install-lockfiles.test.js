@@ -184,6 +184,27 @@ test('defaultInstall chooses the exact fresh and frozen flags for pnpm and npm',
   }
 })
 
+test('DSH pnpm 11 uses the adapter staging workspace for fresh and frozen installs', { skip: process.platform === 'win32' }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'acp lock argv-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const runtime = join(root, 'DSH runtime')
+  tool(join(runtime, 'dependencies', 'node', 'bin'), 'node', '#!/bin/sh\nprintf "%s\\n" "$@" > "$PWD/argv"\n')
+  const script = join(runtime, 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
+  mkdirSync(dirname(script), { recursive: true })
+  writeFileSync(script, '', { mode: 0o644 })
+  writeFileSync(join(runtime, 'runtime.json'), JSON.stringify({ platform: process.platform, arch: process.arch, node: process.versions.node, pnpm: '11.24.0' }))
+  const env = { PATH: '', DSH_PRIMARY_RUNTIME: runtime }
+  for (const frozen of [false, true]) {
+    const dir = join(root, `install-${frozen}`)
+    mkdirSync(dir)
+    await defaultInstall(dir, PKG, '1.0.0', env, { frozen })
+    assert.equal(readFileSync(join(dir, 'pnpm-workspace.yaml'), 'utf8'), "ignoredOptionalDependencies: ['*']\nnodeLinker: hoisted\n")
+    const args = readFileSync(join(dir, 'argv'), 'utf8').trim().split('\n')
+    assert.deepEqual(args, [script, 'install', '--prod', '--ignore-scripts', '--reporter=silent',
+      ...(frozen ? ['--frozen-lockfile', '--prefer-offline'] : ['--no-frozen-lockfile'])])
+  }
+})
+
 test('a release held back after a failed start keeps its lock, and its retry after the hold freezes it', async (t) => {
   const w = setup(t)
   await w.update()

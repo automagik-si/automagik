@@ -361,7 +361,7 @@ test('#970.6: one retry waits at a time, whatever else fails meanwhile', async (
   // The person's Retry and a turn fail the same way while the first retry waits.
   await h.service.retry('acp-claude')
   await settle()
-  assert.throws(() => h.registered.adapter.agents.get('acp-claude').spawn(), /still being installed/)
+  assert.throws(() => h.registered.adapter.agents.get('acp-claude').spawn(), /the last install failed: fetch failed/)
   await settle()
   assert.equal(h.world.updates.length, 3)
   assert.deepEqual(h.clock.delays, [CHECK_RETRY_MS[0]], 'still the one timer, still the first step')

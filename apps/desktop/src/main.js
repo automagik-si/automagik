@@ -8,12 +8,15 @@
 // window too (bot-views.js), over the Bot browser panel, and the Bot drives it through a
 // loopback CDP relay (bot-relay.js) that dsh asks for over its IPC channel, with its cursor
 // drawn in a click-through window over the tab (bot-cursor.js).
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, safeStorage, session, shell, systemPreferences, WebContentsView } from 'electron'
+import { installSocketTosGuard } from './socket-tos-guard.js'
+installSocketTosGuard()
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, session, shell, systemPreferences, Tray, WebContentsView } from 'electron'
 import updaterModule from 'electron-updater'
 import { appendFileSync, createWriteStream, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, release } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { format } from 'node:util'
 import { linkInArgs, parseDeepLink, registerSchemes } from './deeplink.js'
 import { startAccount as beginAccount } from './account-wiring.js'
 import { readSignInSettings, settingsFileOf as signInFileOf } from './sign-in.js'
@@ -23,22 +26,27 @@ import { startUp } from './startup.js'
 import { dismissSplash, markSplashStep, showUpdateSplash } from './splash.js'
 import { PUBLISHERS, TRIAL_MS, beforeStart, checkLane, confirm as confirmLane, installedVersions, laneMemory, stage as stageLane, stagedOf, stagedVersion, trialFailed } from './lane.js'
 import {
-  ANONYMOUS_ID, appHome, automagikHome, backupSettingsOrLog, busyFileOf, dshEnv, dshRun, dshWindowMarker,
-  forgetDshLogins, launchUrlFileOf, privacyFileOf, privacyPatchOf, guardContents, installProfile,
+  ANONYMOUS_ID, acquireDesktopLockAsync, appHome, automagikHome, backupSettingsOrLog, busyFileOf, dshEnv, dshRun,
+  dshWindowMarker, forgetDshLogins, launchUrlFileOf, privacyFileOf, privacyPatchOf, guardContents, installProfile,
   launchPort, pageUrlOf, pinProfileStore, portFileOf, preloadOf, reconcileSandboxRow, resourcesOf, serveDsh,
-  storeLayoutOf, writeTools,
+  servesOrigin, storeLayoutOf, writeTools,
 } from './dsh.js'
 import { launchInstance } from './owner-record.js'
 import { BotCursor } from './bot-cursor.js'
 import { BotRelay } from './bot-relay.js'
 import { BotViews, isBotId, isTabId } from './bot-views.js'
 import { herdrStatus } from './herdr.js'
-import { openHerdr, openRequest } from './herdr-space.js'
+import { botsStateOf, openHerdr, openRequest } from './herdr-space.js'
 import { laneMissedOf, tableColor, updatePresentation, versionsAnswer, WINDOW_ACTIONS, windowChrome, windowPageLayout } from './frame.js'
 import { PRODUCT, setDataPaths } from './identity.js'
 import { LOOK_EVERY_MS, readBusy } from './idle.js'
 import { appMenuTemplate } from './menu.js'
 import { sendPaneClose } from './pane-close.js'
+import { isNonDarwinCloseShortcut } from './shortcut-match.js'
+import {
+  canHideWindowToTray, createTray, detectLinuxTrayHost, readKeepRunningWhenClosed, readTraySnapshot,
+  traySettingsFileOf, writeKeepRunningWhenClosed,
+} from './tray.js'
 import { closeAfterFade, createQuitGuard, liveBusy, quitPrompt, requestQuit, surfaceWindow } from './quit-guard.js'
 import { applyNow, applyStaged, appStopped, causeOf, changesOf, confirmationBudget, readAutoApply, settingsFileOf, writeAutoApply } from './auto-apply.js'
 import { readChoices, writeOverlay } from './privacy.js'
@@ -69,6 +77,11 @@ const windowMarker = dshWindowMarker()
 let dshProcess = dshRun({ beforeStop: windowMarker.clear })
 let window = null
 let page = null
+let tray = null
+let trayPollTimer = null
+let linuxTrayHost = process.platform !== 'linux'
+let pendingTrayHide = null
+let desktopLock = null
 let quitting = false
 // The window is fading out on its way to close.
 let closing = false
@@ -124,8 +137,12 @@ const quitGuard = createQuitGuard({
   // The question is a sheet on the window, so the window comes where the person sees it first:
   // minimized, hidden or behind a hidden app, the sheet would wait unseen and hold every quit.
   prompt: ({ running, parent }) => {
-    if (process.platform === 'darwin') app.show()
+    if (process.platform === 'darwin') {
+      app.show()
+      app.dock?.show?.()
+    }
     const sheet = surfaceWindow(parent ?? window)
+    if (sheet) botViews.setWindowHidden(false)
     app.focus({ steal: true })
     const question = quitPrompt({ product: PRODUCT, running })
     return sheet ? dialog.showMessageBox(sheet, question) : dialog.showMessageBox(question)
@@ -146,6 +163,11 @@ const botViews = new BotViews({
   page: () => (page && ready ? { ...page.getBounds(), zoom: page.webContents.getZoomFactor(), radius: pageRadius } : null),
   devTools: !app.isPackaged,
   onChange: (change) => { if (page && !page.webContents.isDestroyed()) page.webContents.send('automagik-browser-view', change) },
+  onInputShortcut: (input) => {
+    if (!isNonDarwinCloseShortcut(input, process.platform)) return false
+    closeFocusedPane()
+    return true
+  },
 })
 const botRelay = new BotRelay({ views: botViews })
 // On Wayland no window can place itself, so the Bot's cursor is not drawn there, unless
@@ -173,23 +195,18 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_event, argv) => {
     // `omni desktop` or `genie desktop` while the app runs: kept for the next start.
     preloadOf({ home: root, argv, env: {} })
-    if (window) {
-      if (window.isMinimized()) window.restore()
-      window.focus()
-    }
+    showWindow()
     const link = linkInArgs(argv)
     if (link) receiveLink(link)
   })
+  app.on('activate', () => { if (!quitting) showWindow() })
   app.whenReady().then(launch).catch(fail)
 }
 
 function receiveLink(text) {
   const link = parseDeepLink(text)
   if (!link) return
-  if (window) {
-    if (window.isMinimized()) window.restore()
-    window.focus()
-  }
+  showWindow()
   logLinkBot(link)
   if (link.action !== 'connect') return
   pendingLink = text
@@ -229,6 +246,8 @@ async function connectFromLink() {
 // must not leave it running on loopback with no window.
 function fail(error) {
   quitting = true
+  stopTraySync()
+  desktopLock?.release()
   sendState({ status: `${PRODUCT} could not start.`, problem: true })
   dialog.showErrorBox(`${PRODUCT} could not start`, `${error?.message ?? error}\n\nLog: ${join(home, 'logs', 'dsh.log')}`)
   void dshProcess.stop().finally(() => app.exit(1))
@@ -258,6 +277,35 @@ function closeFocusedPane() {
   else sendPaneClose(page.webContents)
 }
 
+function scheduleDesktopLock() {
+  if (quitting || desktopLock) return
+  let claimed = false
+  const runClaim = () => {
+    if (claimed || quitting) return
+    claimed = true
+    void acquireDesktopLockAsync(home, {
+      onWarn: (fmt, ...args) => startLog(`${new Date().toISOString()} ${format(fmt, ...args)}\n`),
+    }).then((lock) => {
+      if (quitting) {
+        lock.release()
+        return
+      }
+      desktopLock = lock
+      if (lock.holder !== undefined) {
+        startLog(`${new Date().toISOString()} lock: another desktop process (pid ${lock.holder.pid ?? 'unknown'}) holds ${home}\n`)
+      }
+    }).catch((error) => {
+      startLog(`${new Date().toISOString()} lock: desktop lock skipped (${error?.message ?? error})\n`)
+    })
+  }
+  if (window && !window.isDestroyed()) {
+    window.once('ready-to-show', runClaim)
+    setTimeout(runClaim, 2000).unref?.()
+  } else {
+    setImmediate(runClaim)
+  }
+}
+
 async function launch() {
   // No menu bar on Linux; macOS keeps its app menu for the usual shortcuts.
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
@@ -266,7 +314,9 @@ async function launch() {
   }
   mkdirSync(join(home, 'logs'), { recursive: true })
   started.mark(`${app.getVersion()} ready`)
+  installTray()
   openWindow()
+  scheduleDesktopLock()
   startAccount()
   nativeTheme.on('updated', followTheme)
   const resources = resourcesOf({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() })
@@ -461,6 +511,7 @@ function makePage() {
     if (laneTrial === 'applied' || laneTrial === 'trial') void judgeLane()
     const back = restartLine(RESTART_NOTE(), { version: app.getVersion() })
     if (back) startLog(back)
+    syncTrayStatus()
     if (pendingLink) void connectFromLink()
     schemesTaken ??= registerSchemes(app)
   })
@@ -601,6 +652,7 @@ function restartForLane({ away = false, why } = {}) {
     .then(async () => { out.mark('window gone'); return prepareAndStop('restart') })
     .finally(() => {
       out.mark('dsh stopped')
+      desktopLock?.release()
       app.relaunch()
       app.exit(0)
     })
@@ -1061,6 +1113,7 @@ function installUpdate() {
         noteRestart(RESTART_NOTE(), { from: app.getVersion(), to: update?.version })
         // The splash's bar moves on: this copy is closed, and macOS takes over.
         markSplashStep(home, 'installing')
+        desktopLock?.release()
         updates.install()
       })
   }, RESTART_NOTICE_MS)
@@ -1083,6 +1136,166 @@ function followTheme() {
   if (process.platform === 'darwin') window?.setBackgroundColor(color)
 }
 
+function trayImage() {
+  const loPath = join(HERE, 'tray', 'triskle-three-colours-64.png')
+  const hiPath = join(HERE, 'tray', 'triskle-three-colours-128.png')
+  const decoded = nativeImage.createFromPath(loPath)
+  if (decoded.isEmpty()) throw new Error(`the tray icon ${loPath} could not be read`)
+  const dip = process.platform === 'darwin' ? 18 : 16
+  const image = nativeImage.createEmpty()
+  image.addRepresentation({ scaleFactor: 1, width: dip, height: dip, buffer: decoded.resize({ width: dip, height: dip }).toPNG() })
+  const hi = nativeImage.createFromPath(hiPath)
+  const retinaSource = hi.isEmpty() ? decoded : hi
+  image.addRepresentation({ scaleFactor: 2, width: dip * 2, height: dip * 2, buffer: retinaSource.resize({ width: dip * 2, height: dip * 2 }).toPNG() })
+  return image
+}
+
+function trayBotIcon(dataUrl) {
+  if (typeof dataUrl !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(dataUrl) || dataUrl.length > 16384) return undefined
+  const decoded = nativeImage.createFromDataURL(dataUrl)
+  if (decoded.isEmpty()) return undefined
+  const size = decoded.getSize()
+  if (size.width <= 0 || size.height <= 0) return undefined
+  const dip = process.platform === 'darwin' ? 18 : 16
+  const icon = nativeImage.createEmpty()
+  const lo = size.width === dip && size.height === dip ? decoded : decoded.resize({ width: dip, height: dip })
+  icon.addRepresentation({ scaleFactor: 1, width: dip, height: dip, buffer: lo.toPNG() })
+  if (size.width >= dip * 2 && size.height >= dip * 2) {
+    const hi = size.width === dip * 2 && size.height === dip * 2 ? decoded : decoded.resize({ width: dip * 2, height: dip * 2 })
+    icon.addRepresentation({ scaleFactor: 2, width: dip * 2, height: dip * 2, buffer: hi.toPNG() })
+  }
+  return icon
+}
+
+const TRAY_POLL_MS = 5000
+const shouldKeepRunningWhenClosed = () => readKeepRunningWhenClosed(traySettingsFileOf(home))
+
+function applyTrayBadge(count) {
+  const n = Number.isFinite(Number(count)) ? Math.max(0, Math.floor(Number(count))) : 0
+  tray?.setBadge(n)
+  try { app.setBadgeCount?.(process.platform === 'darwin' || process.platform === 'linux' ? n : 0) } catch {}
+}
+
+function syncTrayStatus() {
+  if (!tray || quitting) return
+  const busy = liveBusy(readBusy(busyFileOf(home)), { child: dshProcess.child, since: dshProcess.since })
+  const { bots, badge } = readTraySnapshot({ stateFile: botsStateOf(home), busy })
+  tray.setBots(bots)
+  applyTrayBadge(badge)
+}
+
+function stopTraySync() {
+  if (trayPollTimer !== null) {
+    clearInterval(trayPollTimer)
+    trayPollTimer = null
+  }
+}
+
+function installTray() {
+  if (tray) return
+  try {
+    tray = createTray({
+      Tray,
+      Menu,
+      platform: process.platform,
+      osRelease: release(),
+      image: trayImage(),
+      tooltip: PRODUCT,
+      open: { label: 'Show Window', run: () => showWindow() },
+      keepRunning: {
+        label: 'Keep Running When Closed (~300 MB)',
+        visible: () => linuxTrayHost,
+        checked: () => shouldKeepRunningWhenClosed(),
+        run: (next) => { writeKeepRunningWhenClosed(traySettingsFileOf(home), next) },
+      },
+      quit: { label: `Quit ${PRODUCT}`, run: () => app.quit() },
+      bots: {
+        header: () => 'Recent Bots',
+        statusLabel: state => (state === 'waiting' ? 'Waiting for you' : state === 'working' ? 'Working' : state === 'unread' ? 'Unread activity' : ''),
+        onOpen: () => showWindow(),
+        createIcon: trayBotIcon,
+      },
+      log: { warn: message => startLog(`${new Date().toISOString()} ${message}\n`) },
+    })
+    syncTrayStatus()
+    trayPollTimer = setInterval(syncTrayStatus, TRAY_POLL_MS)
+    trayPollTimer.unref?.()
+    if (process.platform === 'linux') {
+      void detectLinuxTrayHost().then((available) => {
+        if (quitting) return
+        linuxTrayHost = available
+        if (!available) startLog(`${new Date().toISOString()} tray: no StatusNotifier host detected; close quits instead of hiding\n`)
+        tray?.relabel()
+      })
+    }
+  } catch (error) {
+    tray = null
+    startLog(`${new Date().toISOString()} tray unavailable (${error?.message ?? error})\n`)
+  }
+}
+
+function clearPendingTrayHide(target) {
+  if (!pendingTrayHide || (target && pendingTrayHide.target !== target)) return
+  pendingTrayHide.target.removeListener?.('leave-full-screen', pendingTrayHide.onLeave)
+  pendingTrayHide = null
+}
+
+function hideWindowToTray(event) {
+  if (!canHideWindowToTray({
+    tray,
+    trayHostAvailable: linuxTrayHost,
+    keepRunning: shouldKeepRunningWhenClosed(),
+    closing,
+    quitting,
+    window,
+  })) return false
+  event.preventDefault()
+  const target = window
+  botViews.setWindowHidden(true)
+  syncTrayStatus()
+  if (process.platform === 'darwin' && target.isFullScreen()) {
+    clearPendingTrayHide(target)
+    const onLeave = () => {
+      pendingTrayHide = null
+      if (closing || quitting || target.isDestroyed()) return
+      target.hide()
+    }
+    pendingTrayHide = { target, onLeave }
+    target.once('leave-full-screen', onLeave)
+    target.setFullScreen(false)
+    return true
+  }
+  target.hide()
+  return true
+}
+
+function showWindow() {
+  if (quitting) return
+  if (process.platform === 'darwin') {
+    app.show()
+    app.dock?.show?.()
+  }
+  if (window && !window.isDestroyed()) {
+    clearPendingTrayHide(window)
+    if (window.isMinimized()) window.restore()
+    window.show()
+    window.focus()
+    botViews.setWindowHidden(false)
+    syncTrayStatus()
+    return
+  }
+  if (!dsh || !dshOrigin || !servesOrigin(dsh, dshOrigin)) return
+  const url = pageUrlOf(dsh, dshOrigin)
+  ready = false
+  openWindow()
+  makePage()
+  void page.webContents.loadURL(url).catch(() => {})
+  window.show()
+  window.focus()
+  botViews.setWindowHidden(false)
+  syncTrayStatus()
+}
+
 function openWindow() {
   window = new BrowserWindow({
     width: 1360,
@@ -1103,13 +1316,12 @@ function openWindow() {
     started.mark('window shown')
     void fade(window, { to: 1, reduced: lessMotion() })
   })
-  // Closing fades the window out first; 'closed' and quitting follow. A running bot is asked
-  // about first (quitGuard): Cancel keeps the window and dsh exactly as they are. The fade and
-  // the question go one after the other (closeAfterFade): a bot that starts while the window
-  // fades brings it back and is asked about, and a close with nothing to ask is settled before
-  // the window goes, so the quit behind it never asks with no window left.
+  // Closing fades the window out first; 'closed' and quitting follow. With the tray active,
+  // closing hides the window and keeps DSH alive (RFC 0007 slice 6). Without a tray, a running
+  // bot is asked about first (quitGuard): Cancel keeps the window and dsh exactly as they are.
   window.on('close', (event) => {
     if (closing || quitting) return
+    if (hideWindowToTray(event)) return
     const askToQuit = () => requestQuit({ guard: quitGuard, parent: window, beginQuit: stopAndQuit })
     if (quitGuard.needs()) {
       event.preventDefault()
@@ -1132,7 +1344,12 @@ function openWindow() {
     })
   })
   for (const change of ['resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) window.on(change, layout)
-  window.on('closed', () => { window = null; page = null })
+  window.on('closed', () => {
+    clearPendingTrayHide(window)
+    botViews.dispose()
+    window = null
+    page = null
+  })
   void window.loadFile(join(HERE, 'shell.html'))
 }
 
@@ -1171,6 +1388,7 @@ function shortcut(event, input) {
   const key = input.key.toLowerCase()
   const zoom = page?.webContents
   if (input.control && key === 'q') app.quit()
+  else if (isNonDarwinCloseShortcut(input, process.platform)) closeFocusedPane()
   else if (input.key === 'F11') window?.setFullScreen(!window.isFullScreen())
   else if (input.control && (key === '=' || key === '+') && zoom) zoom.setZoomLevel(zoom.getZoomLevel() + 0.5)
   else if (input.control && key === '-' && zoom) zoom.setZoomLevel(zoom.getZoomLevel() - 0.5)
@@ -1205,7 +1423,16 @@ function harden(origin) {
 }
 
 app.on('window-all-closed', () => app.quit())
-app.once('will-quit', () => { account?.close(); botRelay.dispose(); botViews.dispose(); botCursor.dispose() })
+app.once('will-quit', () => {
+  stopTraySync()
+  tray?.dispose()
+  tray = null
+  desktopLock?.release()
+  account?.close()
+  botViews.dispose()
+  botRelay.dispose()
+  botCursor.dispose()
+})
 // Cmd+Q, the window's close button and window-all-closed all come through here: a running bot
 // is asked about first. The quit is held while the guard answers; Cancel leaves the app and dsh
 // running, and clean/Quit runs the clean stop (stopAndQuit). A busy file that is missing or

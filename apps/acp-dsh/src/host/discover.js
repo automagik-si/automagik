@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, win32 } from 'node:path'
+import { delimiter, isAbsolute, join, posix, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
 const DROP_EXACT = new Set([
@@ -75,22 +75,24 @@ let lookingForced
 
 /** Folders searched for agent CLIs, combining PATH, login shell PATH, npm prefix, and standard user bins. */
 export function searchDirs(env = process.env, home = homedir(), platform = process.platform) {
-  const dirs = String(envValue(env, 'PATH', platform) ?? '').split(delimiter).filter(Boolean)
+  const path = platform === 'win32' ? win32 : posix
+  const dirs = String(envValue(env, 'PATH', platform) ?? '').split(path.delimiter).filter(Boolean)
   for (const extra of [
     ...found.dirs,
-    join(home, '.local', 'bin'),
-    join(home, '.local', 'share', 'devin', 'cli', '_versions', 'current', 'bin'),
-    join(home, '.opencode', 'bin'),
-    join(home, '.claude', 'local'),
-    join(home, '.bun', 'bin'),
-    join(home, '.volta', 'bin'),
-    join(home, '.cargo', 'bin'),
-    join(home, '.npm-global', 'bin'),
-    platform === 'darwin' ? join(home, 'Library', 'pnpm') : join(home, '.local', 'share', 'pnpm'),
-    platform === 'win32' ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm') : '',
-    platform === 'win32' ? join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'agy', 'bin') : '',
-    platform === 'win32' ? join(home, 'scoop', 'shims') : '',
-    join(home, 'bin'),
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.local', 'share', 'devin', 'cli', '_versions', 'current', 'bin'),
+    path.join(home, '.opencode', 'bin'),
+    path.join(home, '.claude', 'local'),
+    path.join(home, '.bun', 'bin'),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, '.cargo', 'bin'),
+    path.join(home, '.npm-global', 'bin'),
+    platform === 'darwin' ? path.join(home, 'Library', 'pnpm') : path.join(home, '.local', 'share', 'pnpm'),
+    platform === 'win32' && typeof env.APPDATA === 'string' && env.APPDATA.trim() !== '' ? win32.join(env.APPDATA, 'npm') : '',
+    platform === 'win32' && typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim() !== '' ? win32.join(env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links') : '',
+    platform === 'win32' ? win32.join(env.LOCALAPPDATA || win32.join(home, 'AppData', 'Local'), 'agy', 'bin') : '',
+    platform === 'win32' ? win32.join(home, 'scoop', 'shims') : '',
+    path.join(home, 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
     '/usr/bin',

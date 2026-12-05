@@ -93,6 +93,7 @@ export class BotCursor {
       // there, showing it inactive and letting the pointer through keeps the focus off it.
       focusable: process.platform === 'linux', resizable: false, movable: false, minimizable: false,
       maximizable: false, fullscreenable: false, skipTaskbar: true,
+      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
       webPreferences: {
         partition: 'automagik-cursor', preload: join(HERE, 'bot-cursor-preload.cjs'), sandbox: true,
         contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false, devTools: false,

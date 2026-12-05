@@ -15,7 +15,6 @@ const { outputFiles: [bundle] } = await build({
     export { SHELL_CSS, CONVERSATION_CSS } from './styles.js'
     export { STAGE_CSS } from './stage.js'
     export { BOT_SETTINGS_CSS } from './bot-settings.js'
-    export { IM_CSS } from './im-page.js'
     export { SCHEDULE_CSS } from './schedules.js'
     export { FEEDBACK_CSS } from './feedback.js'
   ` }, bundle: true, format: 'cjs', platform: 'browser', write: false,
@@ -76,8 +75,8 @@ test('account dismisses on pointerdown and seats the measured menu inside both v
 })
 
 const browserPage = sharedBrowserPage()
-const { SHELL_CSS, CONVERSATION_CSS, STAGE_CSS, BOT_SETTINGS_CSS, IM_CSS, SCHEDULE_CSS, FEEDBACK_CSS } = client()
-const css = [SHELL_CSS, CONVERSATION_CSS, BOT_SETTINGS_CSS, IM_CSS, SCHEDULE_CSS, FEEDBACK_CSS, STAGE_CSS].join('\n')
+const { SHELL_CSS, CONVERSATION_CSS, STAGE_CSS, BOT_SETTINGS_CSS, SCHEDULE_CSS, FEEDBACK_CSS } = client()
+const css = [SHELL_CSS, CONVERSATION_CSS, BOT_SETTINGS_CSS, SCHEDULE_CSS, FEEDBACK_CSS, STAGE_CSS].join('\n')
 
 test('the drawer stays below full panes, dialogs and their portaled menus', async t => {
   const page = await browserPage(t, { viewport: { width: 360, height: 400 }, hasTouch: true })
@@ -118,7 +117,6 @@ test('narrow dialogs and form fields fit while a mouse keeps compact controls', 
     <div class="bt-settings"></div><div class="bt-mem"></div>
     <div class="bt-menu bt-plus-menu" style="left:12px"><button>Schedule</button></div>
     <div class="bt-set-row bt-bs-row"><input class="bt-bs-input"><button class="bt-model-trigger">Model</button></div>
-    <div class="bt-set-row bt-im-field"><span class="bt-set-control bt-im-control"><input class="bt-input"></span></div>
     <div class="bt-set-row"><select class="bt-select bt-task-bot"></select><div class="bt-task-days"></div></div>
     <div class="bt-msg"><div class="bt-msg-line"><div class="bt-bubble">Message</div><div class="bt-tools"><button class="bt-tool"></button></div></div></div>`)
   const inspect = () => page.evaluate(() => {
@@ -131,7 +129,6 @@ test('narrow dialogs and form fields fit while a mouse keeps compact controls', 
       plus: size('.bt-plus-menu').width,
       plusButton: size('.bt-plus-menu button').height,
       bot: [style('.bt-bs-input').flex, size('.bt-bs-input').height, size('.bt-bs-input').width, size('.bt-model-trigger').width],
-      im: [style('.bt-im-control').flex, size('.bt-im-control').width, size('.bt-im-control > .bt-input').width],
       task: [size('.bt-task-bot').width, style('.bt-task-days').flexWrap],
       message: [size('.bt-msg').width, style('.bt-tool').width],
     }
@@ -142,7 +139,6 @@ test('narrow dialogs and form fields fit while a mouse keeps compact controls', 
   assert.equal(narrow.plus, 336)
   assert.equal(narrow.plusButton, 30)
   assert.deepEqual(narrow.bot, ['0 0 auto', 30, 336, 336])
-  assert.deepEqual(narrow.im, ['0 0 auto', 336, 336])
   assert.deepEqual(narrow.task, [336, 'wrap'])
   assert.deepEqual(narrow.message, [360, '24px'])
 

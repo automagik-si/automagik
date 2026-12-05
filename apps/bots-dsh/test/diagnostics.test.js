@@ -5,10 +5,12 @@ import { syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { Session } from '@deepseek-ai/dsh-session'
 import { cleanText, install as installDiagnostics, reportMarkdown } from '../src/host/diagnostics.js'
-import { BLOCKING_CODES, failureLine, install as installTurns, turnFailure } from '../src/host/turns.js'
+import { BLOCKING_CODES, failureLine, install as installTurns, installAhead, turnFailure } from '../src/host/turns.js'
 import { errorCode } from '../src/host/channel.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { TURN_FAILURE_RECORD } from '../src/shared/turn-failure.js'
 
 test('cleanText hides keys, tokens and the home folder', () => {
   const home = '/home/user'
@@ -226,10 +228,17 @@ test('turnFailure drops AUTH messages and keeps the facts', () => {
 
 function turnsHost() {
   let listener
+  let requestError
   const delivered = []
   const noted = []
   const rt = {
-    ctx: { on: (name, fn) => { if (name === 'session/event') listener = fn } },
+    ctx: { on(name, fn, options) {
+      if (name === 'session/event') listener = fn
+      if (name === 'agent/request-error') {
+        assert.deepEqual(options, { prepend: true })
+        requestError = fn
+      }
+    } },
     state: { exchangeTurns: {}, questions: {} },
     bots: { a: { id: 'a', name: 'Omni' }, b: { id: 'b', name: 'Writer' } },
     isBotSession: () => true,
@@ -246,9 +255,14 @@ function turnsHost() {
     userWrote() {},
   }
   installTurns(rt)
+  installAhead(rt)
   let seq = 0
-  const emit = (id, type, data, session) => listener(session ?? { id }, { type, seq: ++seq, data })
-  return { rt, emit, delivered, noted }
+  const emit = (id, type, data, session) => {
+    const event = session instanceof Session ? session.append(type, data) : { type, seq: ++seq, data }
+    listener(session ?? { id }, event)
+    return event
+  }
+  return { rt, emit, requestError, delivered, noted }
 }
 
 const failed = { kind: 'error', error: { code: 'SERVER', message: 'upstream busy', status: 503 } }
@@ -291,17 +305,17 @@ test('a failure only the user can fix blocks its Bot with the facts, never the m
   const { rt, emit } = turnsHost()
   const fail = (turn, error, session) => {
     emit('b', 'turn/start', { turn }, session)
-    emit('b', 'turn/end', { turn, reason: { kind: 'error', error } }, session)
+    return emit('b', 'turn/end', { turn, reason: { kind: 'error', error } }, session)
   }
   rt.bots.b.appliedModel = 'deepseek-official/deepseek-v4-flash'
-  fail(1, { code: 'AUTH', message: 'bad key sk-12***34', status: 401, requestId: 'r1' })
+  const end = fail(1, { code: 'AUTH', message: 'bad key sk-12***34', status: 401, requestId: 'r1' })
   const { at, ...facts } = rt.bots.b.blocked
-  assert.deepEqual(facts, { code: 'AUTH', status: 401, requestId: 'r1', provider: 'deepseek-official' })
+  assert.deepEqual(facts, { code: 'AUTH', status: 401, requestId: 'r1', provider: 'deepseek-official', sessionId: 'b', endSeq: end.seq })
   assert.equal(typeof at, 'number')
   // The route of the request that failed names the provider.
   const account = { id: 'b', requestHeader: () => ({ config: { provider: 'deepseek-account', model: 'deepseek-v4-flash' } }) }
   fail(2, { code: 'ACCOUNT_TOKEN_INVALID', message: '' }, account)
-  assert.deepEqual(Object.keys(rt.bots.b.blocked), ['code', 'provider', 'at'])
+  assert.deepEqual(Object.keys(rt.bots.b.blocked), ['code', 'provider', 'at', 'sessionId', 'endSeq'])
   assert.equal(rt.bots.b.blocked.provider, 'deepseek-account')
   // A failure a retry can fix, or a stopped turn, leaves the block as it is.
   fail(3, { code: 'SERVER', message: 'busy', status: 503 })
@@ -311,6 +325,70 @@ test('a failure only the user can fix blocks its Bot with the facts, never the m
   emit('b', 'turn/start', { turn: 5 })
   emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
   assert.equal(rt.bots.b.blocked, undefined)
+})
+
+test('terminal failures record their own request provider across retries and model changes', async () => {
+  const { rt, emit, requestError } = turnsHost()
+  const session = new Session('b')
+  const append = (type, data) => emit(session.id, type, data, session)
+  const start = turn => {
+    append('turn/start', { turn })
+    append('step/start', { turn, step: 1 })
+  }
+  const end = (turn, reason) => {
+    append('step/end', { turn, step: 1 })
+    return append('turn/end', { turn, reason })
+  }
+  const auth = { kind: 'error', error: { code: 'AUTH', message: 'private provider text', status: 401, requestId: 'request-1' } }
+  const agent = { id: session.id, session }
+  const observe = (turn, provider, next) => requestError({ agent, turn, step: 1, provider, failure: auth.error }, next)
+  const records = () => session.snapshotEvents().filter(event => event.type === TURN_FAILURE_RECORD)
+  rt.bots.b.model = rt.bots.b.appliedModel = 'acp-claude/opus'
+
+  append('turn/start', { turn: 1 })
+  // The hook carries the request even if the observer missed step/start.
+  session.append('step/start', { turn: 1, step: 1 })
+  await observe(1, 'deepseek-official', () => undefined)
+  const first = end(1, auth)
+  assert.equal(rt.bots.b.blocked.provider, 'deepseek-official')
+  assert.equal(rt.bots.b.blocked.endSeq, first.seq)
+  assert.deepEqual(records(), [])
+  await Promise.resolve()
+
+  start(2)
+  const retry = { kind: 'retry' }
+  assert.strictEqual(await observe(2, 'deepseek-official', () => Promise.resolve(retry)), retry)
+  end(2, { kind: 'completed' })
+  assert.equal(rt.bots.b.blocked, undefined)
+
+  start(3)
+  // A stream can throw synchronously, before DSH logs an assistant attempt or calls the hook.
+  append('request/header', { reason: 'initial', header: { config: { provider: 'router', model: 'flash' } } })
+  const second = end(3, auth)
+  assert.equal(rt.bots.b.blocked.provider, 'router')
+  assert.equal(rt.bots.b.blocked.endSeq, second.seq)
+  await Promise.resolve()
+
+  start(4)
+  // Preparing the retry can fail before it logs a route.
+  await observe(4, 'deepseek-official', () => retry)
+  end(4, auth)
+  start(5)
+  append('assistant/attempt', { turn: 5, step: 1, stream: [] })
+  const third = end(5, { kind: 'error', error: { code: 'QUOTA', message: 'Out of balance', status: 402 } })
+  await Promise.resolve()
+  assert.deepEqual(records().map(({ seq, ignorable, data }) => ({ seq, ignorable, data })), [
+    { seq: first.seq + 1, ignorable: true, data: { turn: 1, endSeq: first.seq, code: 'AUTH', provider: 'deepseek-official' } },
+    { seq: second.seq + 1, ignorable: true, data: { turn: 3, endSeq: second.seq, code: 'AUTH', provider: 'router' } },
+    { seq: third.seq + 1, ignorable: true, data: { turn: 5, endSeq: third.seq, code: 'QUOTA', provider: 'router' } },
+  ])
+
+  start(6)
+  await observe(6, 'deepseek-official', () => undefined)
+  end(6, auth)
+  rt.readOnly = () => 'another owner'
+  await Promise.resolve()
+  assert.equal(records().length, 3)
 })
 
 test('a greeting a key, a sign-in or a balance stopped is held again; one that failed otherwise is not', () => {

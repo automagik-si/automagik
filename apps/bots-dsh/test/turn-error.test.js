@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { TURN_FAILURE_RECORD } from '../src/shared/turn-failure.js'
 
 // The repair card of a failed Bot turn, bundled once and rendered with a stateful
 // stand-in React: useState slots persist across renders, so a click and the next render
@@ -95,16 +96,23 @@ const models = [
   { ref: 'deepseek-official/deepseek-chat', provider: 'deepseek-official', providerName: 'DeepSeek', name: 'DeepSeek Chat' },
   { ref: 'router/flash', provider: 'router', providerName: 'Router', name: 'Flash' },
 ]
+const event = (seq, type, data, options) => ({ type: 'event', event: { seq, type, data, ...options } })
+const failureEnd = (code, facts = {}) => event(9, 'turn/end', { turn: 3, reason: { kind: 'error', error: { code, ...facts } } })
+const providerRecord = (provider, facts = {}) => event(10, TURN_FAILURE_RECORD, { endSeq: 9, turn: 3, code: 'AUTH', provider, ...facts }, { ignorable: true })
+const headline = tree => textOf(walk(tree, node => node.props?.className === 'bt-fail-text')[0])
 
 // `blocked` is what the host's state view carries on the Bot; `later` adds a turn after
 // the failed one; `account` is the shell account snapshot's view, which a test may change
 // between renders; `asked` marks the failed turn, or the turns listed, as ones another
 // Bot asked for.
-function cell({ code, message = '', turn = 3, blocked, model = models[0].ref, later = false, signIn = true, account, sessionId = 'chief-part', bot: botPatch = {}, catalog = models, defaultModel = null, asked = false } = {}) {
+function cell({ code, message = '', turn = 3, step = 1, blocked, legacyBlock = false, model = models[0].ref,
+  later = false, signIn = true, account, sessionId = 'chief-part', bot: botPatch = {}, catalog = models,
+  defaultModel = null, asked = false, openingSessions, entries } = {}) {
   slots.clear()
   effects.length = 0
   const calls = []
-  const bot = { id: 'chief', name: 'Chief', model, sessionId: 'chief-part', blocked, ...botPatch }
+  const block = blocked && !legacyBlock ? { sessionId, endSeq: 9, ...blocked } : blocked
+  const bot = { id: 'chief', name: 'Chief', model, sessionId: 'chief-part', blocked: block, ...botPatch }
   const byId = Object.fromEntries([...(bot.parts ?? []), 'chief-part', 'chief'].map(id => [id, bot]))
   const roster = { ready: true, byId, roomsById: {}, models: catalog, defaultModel, exchangeTurns: asked ? { [sessionId]: asked === true ? [turn] : asked } : {} }
   const ops = account ? { hooks: { account: { subscribe: () => () => {}, getSnapshot: () => ({ view: account }) } } } : {}
@@ -120,9 +128,11 @@ function cell({ code, message = '', turn = 3, blocked, model = models[0].ref, la
     openHarnessOnboarding: id => calls.push(['onboarding', id]),
   }
   const clock = later ? { [sessionId]: { [turn]: { first: 1 }, [turn + 1]: { first: 2 } } } : { [sessionId]: { [turn]: { first: 1 } } }
+  const snapshot = { entries, hasMore: false }
+  if (entries !== undefined) openingSessions ??= { binding: () => ({ sessionId, eventSource: { getSnapshot: () => snapshot } }) }
   const props = {
-    node: { data: { kind: 'turn-error', seq: 9, time: 5, turn, step: 0, message, ...(code ? { code } : {}) } },
-    sessionId, actions,
+    node: { data: { kind: 'turn-error', seq: 9, time: 5, turn, step, message, ...(code ? { code } : {}) } },
+    sessionId, openingSessions, actions,
     useRoster: pick => pick(roster), useTurnClock: pick => pick(clock),
   }
   const render = () => {
@@ -206,12 +216,79 @@ test('a failed retry says why and can be tried again', async () => {
 })
 
 test('AUTH names the provider and status from the host, and never shows the raw message', () => {
-  const side = cell({ code: 'AUTH', message: 'Authentication Fails (sk-... is invalid)', blocked: { code: 'AUTH', status: 401, requestId: 'req-1', provider: 'deepseek-official', at: 1 } })
+  const message = 'Authentication Fails (sk-... is invalid)'
+  const side = cell({ code: 'AUTH', message,
+    blocked: { code: 'AUTH', status: 403, requestId: 'stale', provider: 'deepseek-official', at: 1 },
+    entries: [failureEnd('AUTH', { message, status: 401, requestId: 'req-1' }), providerRecord('deepseek-official')],
+  })
   const tree = side.render()
   assert.equal(textOf(walk(tree, node => node.props?.className === 'bt-fail-text')[0]), 'DeepSeek did not accept the current API key (401).')
   assert.deepEqual(labels(side.buttons(tree)), ['Enter the key again', 'Use a DeepSeek account instead', 'Pick another model'])
   assert.deepEqual(side.tech(tree), ['AUTH', '401', 'req-1'])
   assert.equal(JSON.stringify(tree).includes('Authentication Fails'), false)
+  side.buttons(tree)[0].node.props.onClick()
+  const [card] = walk(side.render(), node => node.props?.model !== undefined)
+  assert.equal(card.props.model.provider, 'deepseek-official')
+})
+
+test('an AUTH row uses only facts that belong to its terminal event', () => {
+  const blocked = { code: 'AUTH', status: 403, requestId: 'other-request', provider: 'router', at: 1 }
+  const end = failureEnd('AUTH', { status: 401, requestId: 'row-request', message: 'secret provider text' })
+  for (const options of [
+    { blocked: { ...blocked, endSeq: 12 }, entries: [end, providerRecord('router', { endSeq: 12 })] },
+    { blocked: { ...blocked, sessionId: 'other-part' }, entries: [end] },
+    { blocked: { ...blocked, code: 'QUOTA' }, entries: [end, providerRecord('router', { code: 'QUOTA' })] },
+    { blocked, entries: [end, providerRecord('router', { turn: 4 })], legacyBlock: true },
+  ]) {
+    const side = cell({ code: 'AUTH', model: 'acp-claude/opus', ...options })
+    const tree = side.render()
+    assert.equal(headline(tree), 'The model service did not accept the current API key (401).')
+    assert.deepEqual(side.tech(tree), ['AUTH', '401', 'row-request'])
+    assert.deepEqual(labels(side.buttons(tree)), ['Retry'])
+    assert.doesNotMatch(textOf(tree), /secret provider text/)
+  }
+
+  const conflict = cell({ code: 'AUTH', blocked, entries: [failureEnd('AUTH'), providerRecord('deepseek-official')] })
+  const tree = conflict.render()
+  assert.equal(headline(tree), 'DeepSeek did not accept the current API key.')
+  assert.deepEqual(conflict.tech(tree), ['AUTH'])
+  assert.equal(labels(conflict.buttons(tree))[0], 'Retry')
+})
+
+test('legacy AUTH needs a route in the failing step or an assistant attempt to prove a reused route', () => {
+  const header = (seq, provider) => event(seq, 'request/header', { header: { config: { provider } } })
+  const step = event(7, 'step/start', { turn: 3, step: 1 })
+  const end = failureEnd('AUTH', { status: 401, requestId: 'legacy-request' })
+  for (const [history, expected] of [
+    [[header(6, 'router'), step, event(8, 'request/context', { provider: 'deepseek-official' })], 'DeepSeek'],
+    [[header(6, 'router'), step, event(8, 'step/end', { turn: 3, step: 1 })], 'The model service'],
+    [[header(6, 'router'), step, event(8, 'assistant/attempt', { turn: 3, step: 1 })], 'Router'],
+    [[header(5, 'router'), step, event(8, 'assistant/attempt', { turn: 3, step: 1 })], 'The model service'],
+  ]) {
+    const side = cell({ code: 'AUTH', model: 'acp-claude/opus', entries: [...history, end] })
+    const tree = side.render()
+    assert.equal(headline(tree), `${expected} did not accept the current API key (401).`)
+    assert.deepEqual(side.tech(tree), ['AUTH', '401', 'legacy-request'])
+  }
+
+  const untyped = cell({ code: 'AUTH', entries: [failureEnd('AUTH', { status: '401', requestId: ' ' })] })
+  assert.deepEqual(untyped.tech(untyped.render()), ['AUTH'])
+})
+
+test('switching away from the failed provider closes its key editor and keeps Retry', () => {
+  const entries = [failureEnd('AUTH', { status: 401 }), providerRecord('deepseek-official')]
+  const side = cell({ code: 'AUTH', entries })
+  side.buttons(side.render()).find(entry => entry.label === 'Enter the key again').node.props.onClick()
+  assert.ok(walk(side.render(), node => node.props?.model !== undefined).length)
+  for (const model of ['acp-claude/opus', 'router/flash', 'deepseek-account/flash', 'hermes-remote/agent', 'claude-code/opus']) {
+    side.bot.model = model
+    const tree = side.render()
+    assert.equal(headline(tree), 'DeepSeek did not accept the current API key (401).')
+    assert.deepEqual(labels(side.buttons(tree)), ['Retry'], model)
+    assert.equal(walk(tree, node => node.props?.model !== undefined).length, 0)
+    const unknown = cell({ code: 'AUTH', entries: [entries[0]], model })
+    if (model !== 'router/flash') assert.deepEqual(labels(unknown.buttons(unknown.render())), ['Retry'], model)
+  }
 })
 
 test('QUOTA takes its provider and status from the failure, and tops up only the official route', () => {
@@ -227,6 +304,10 @@ test('QUOTA takes its provider and status from the failure, and tops up only the
   assert.equal(list[0].node.props.href, 'https://platform.deepseek.com/top_up')
   assert.equal(list[0].node.props.target, '_blank')
   assert.deepEqual(list.map(entry => entry.primary).slice(0, 2), [true, false])
+  official.bot.model = models[1].ref
+  assert.deepEqual(labels(official.buttons(official.render())), ['Retry'])
+  router.bot.model = models[0].ref
+  assert.deepEqual(labels(router.buttons(router.render())), ['Retry'])
 })
 
 test('the account balance tops up on the account plugin page, when it gives one', () => {
@@ -401,7 +482,7 @@ test('a failure a later turn or part moved past keeps its line and details, with
 test('the host facts of another failure are not this one', () => {
   const side = cell({ code: 'QUOTA', blocked: { code: 'AUTH', status: 401, requestId: 'req-2', provider: 'router', at: 1 } })
   const tree = side.render()
-  assert.equal(textOf(walk(tree, node => node.props?.className === 'bt-fail-text')[0]), 'DeepSeek is out of balance or quota.')
+  assert.equal(headline(tree), 'The model service is out of balance or quota.')
   assert.deepEqual(side.tech(tree), ['QUOTA'])
 })
 
