@@ -17,7 +17,7 @@ import { SessionStore, readOwner } from '../gate-store.mjs'
 import { createGate } from '../gate.mjs'
 import { DSH_HOST } from '../gate-upstream.mjs'
 import { SoftwareAuthenticator } from './fixtures/software-authenticator.mjs'
-import { claimPage } from '../gate-claim-ui.mjs'
+import { claimPage, cloudOpenPage } from '../gate-claim-ui.mjs'
 
 const ORIGIN = 'http://localhost:4381'
 const listen = async server => { server.listen(0, DSH_HOST); await once(server, 'listening'); return server.address().port }
@@ -205,6 +205,46 @@ test('all four rendered views use the Stage Clay Card and contain browser-parsea
   }
   assert.throws(() => claimPage('constructor', 'fixture-nonce'), /Unknown gate page/)
   assert.throws(() => claimPage('claim', '"><script>'), /Invalid CSP nonce/)
+})
+
+test('Cloud open uses the Stage Clay Card with embedded lockups and a nonce-guarded handoff', () => {
+  const nonce = 'fixture-nonce'
+  const action = '/_gate/cloud/open/finish'
+  const html = cloudOpenPage(action, 'open-id', nonce)
+  assert.match(html, /<main class="card" aria-labelledby="page-title">/)
+  assert.match(html, /<p class="eyebrow">[\s\S]*?Workspace access<\/p>/)
+  assert.match(html, /<h1 id="page-title">Continue to Automagik<\/h1>/)
+  assert.match(html, /<p class="intro">Your workspace will open automatically\.<\/p>/)
+  assert.ok(html.includes(`<form method="post" action="${action}">`))
+  assert.match(html, /<input type="hidden" name="open" value="open-id">/)
+  assert.match(html, /<button class="button primary" type="submit">Continue to Automagik<\/button>/)
+
+  const styles = [...html.matchAll(/<style([^>]*)>([\s\S]*?)<\/style>/g)]
+  assert.equal(styles.length, 1)
+  assert.equal(styles[0][1], ` nonce="${nonce}"`)
+  assert.match(styles[0][2], /background: var\(--st-stage\)/)
+  assert.match(styles[0][2], /background: var\(--st-paper\)/)
+  assert.match(styles[0][2], /prefers-color-scheme:\s*dark/)
+  assert.match(styles[0][2], /prefers-reduced-motion: reduce/)
+  assert.match(styles[0][2], /\.open-actions \.primary \{[^}]*border-radius: 999px/)
+  assert.deepEqual(html.match(/<script\b[^>]*>[\s\S]*?<\/script>/g),
+    [`<script nonce="${nonce}">document.forms[0].requestSubmit()</script>`])
+
+  const lockups = /<picture>\s*<source media="\(prefers-color-scheme: dark\)" srcset="data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)">\s*<img class="lockup" src="data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)" alt="Automagik">\s*<\/picture>/.exec(html)
+  assert.ok(lockups)
+  for (const [index, theme] of ['cream', 'ink'].entries()) {
+    assert.deepEqual(Buffer.from(lockups[index + 1], 'base64'), CLAIM_ASSETS.get(`assets/automagik-lockup-${theme}-header.svg`).body)
+  }
+  assert.doesNotMatch(html, /https?:\/\/|(?:href|src|srcset)="(?!data:)|url\(|\/_gate\/assets\//i)
+})
+
+test('Cloud open escapes form attributes and rejects invalid CSP nonces', () => {
+  const html = cloudOpenPage('/finish?next="a"&else=<b>', '\'"><input> &', 'fixture-nonce')
+  assert.ok(html.includes('action="/finish?next=&#34;a&#34;&#38;else=&#60;b&#62;"'))
+  assert.ok(html.includes('name="open" value="&#39;&#34;&#62;&#60;input&#62; &#38;"'))
+  for (const nonce of ['', null, 123, 'nonce with spaces', 'nonce\n', '"><script>']) {
+    assert.throws(() => cloudOpenPage('/finish', 'open-id', nonce), /Invalid CSP nonce/)
+  }
 })
 
 // Mutants CLAIM_CODE_RESPONSE and CLAIM_NO_EXPIRY expose a secret or allow expired claims.

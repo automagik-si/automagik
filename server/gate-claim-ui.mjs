@@ -1,8 +1,11 @@
-// Static first-party UI. Only the allowlisted mode and CSP nonce vary per request.
-const STYLES = `
+import { CLAIM_ASSETS } from './gate-claim-assets.mjs'
+
+// Only self-hosted pages serve fonts from the gate's asset routes.
+const FONT_FACES = `
 /* docs/brand/tokens/tokens.css, with local font URLs and automatic theme selection. */
 @font-face{font-family:"Fredoka";font-style:normal;font-weight:300 700;font-display:swap;size-adjust:105%;src:url("/_gate/assets/fredoka-latin.woff2") format("woff2")}
-@font-face{font-family:"DM Sans";font-style:normal;font-weight:100 1000;font-display:swap;src:url("/_gate/assets/dm-sans-latin.woff2") format("woff2")}
+@font-face{font-family:"DM Sans";font-style:normal;font-weight:100 1000;font-display:swap;src:url("/_gate/assets/dm-sans-latin.woff2") format("woff2")}`
+const STYLES = `
 :root{color-scheme:light;--bt-main:#f6eee2;--st-paper:#fffdf9;--st-raised:#fbf6ee;--st-sunk:#efe5d6;--bt-sidebar:#fbf6ee;--bt-card:#fffdf9;--bt-ink:#3c3049;--muted:rgba(60,48,73,.72);--bt-accent:#007087;--st-ring:#a73d83;--st-line:rgba(60,48,73,.13);--st-line-2:rgba(60,48,73,.24);--bt-hover:rgba(60,48,73,.06);--bt-active:rgba(60,48,73,.1);--st-cyan:#8fdcec;--st-cyan-ink:#1d4753;--st-lilac:#e6dcf6;--st-lilac-ink:#4b3a73;--bt-user:#f6d8ec;--bt-user-ink:#3c3049;--bt-bubble:#dcf0f3;--st-spot:rgba(255,253,249,.62);--st-tag:rgba(255,253,249,.92);--st-cast:rgba(91,59,34,.26);--glow:rgba(255,253,249,.55);--st-ok:#047960;--st-okdot:#04ae84;--st-bad:#90040a;--st-warn:#945e06;--st-warndot:#e39a1f;--st-work:#00859d;--bt-danger:#90040a;--bt-green:#047960;--plum:#2a2033;--plum-2:#3a2a45;--on-plum:#f6eee2;--on-plum-muted:#d9cde3;--code-bg:#17141c;--bg:var(--bt-main);--paper:var(--st-paper);--raised:var(--st-raised);--text:var(--bt-ink);--line:var(--st-line);--line-2:var(--st-line-2);--accent:var(--bt-accent);--ring:var(--st-ring);--st-lift:0 1px 0 rgba(91,59,34,.06),0 14px 32px -12px rgba(91,59,34,.32);--st-clay:inset 2px 2px 3px rgba(255,255,255,.6),inset -2px -3px 5px rgba(91,59,34,.16),0 2px 0 rgba(91,59,34,.15),0 10px 22px -8px rgba(111,81,53,.36);--st-hollow:inset 1px 2px 4px rgba(91,59,34,.12);--shadow-window:0 1px 0 rgba(91,59,34,.06),0 30px 70px -28px rgba(60,48,73,.45)}
 @media (prefers-color-scheme:dark){:root{color-scheme:dark;--bt-main:#1e1923;--st-paper:#2b2431;--st-raised:#262029;--st-sunk:#18141c;--bt-sidebar:#262029;--bt-card:#2b2431;--bt-ink:#f3e9dd;--muted:rgba(243,233,221,.72);--bt-accent:#7fd8ea;--st-ring:#f2a6dc;--st-line:rgba(243,233,221,.12);--st-line-2:rgba(243,233,221,.22);--bt-hover:rgba(255,240,225,.07);--bt-active:rgba(255,240,225,.12);--st-cyan:#5cbdd1;--st-cyan-ink:#0d262c;--st-lilac:#4a3d61;--st-lilac-ink:#f1e9ff;--bt-user:#5c3556;--bt-user-ink:#fdf0f8;--bt-bubble:#22414a;--st-spot:rgba(255,245,235,.1);--st-tag:rgba(255,245,235,.14);--st-cast:rgba(0,0,0,.45);--glow:rgba(255,245,235,.07);--st-ok:#91f1be;--st-okdot:#71e8a8;--st-bad:#e8695f;--st-warn:#f4cc7e;--st-warndot:#f4bb43;--st-work:#3faec2;--bt-danger:#e8695f;--bt-green:#91f1be;--plum:#2f2238;--plum-2:#432c4f;--on-plum:#f6eee2;--on-plum-muted:#d9cde3;--code-bg:#17141c;--bg:var(--bt-main);--paper:var(--st-paper);--raised:var(--st-raised);--text:var(--bt-ink);--line:var(--st-line);--line-2:var(--st-line-2);--accent:var(--bt-accent);--ring:var(--st-ring);--st-lift:0 1px 0 rgba(0,0,0,.3),0 14px 32px -12px rgba(0,0,0,.6);--st-clay:inset 2px 2px 3px rgba(255,255,255,.25),inset -2px -3px 5px rgba(0,0,0,.35),0 2px 0 rgba(0,0,0,.35),0 10px 22px -8px rgba(0,0,0,.6);--st-hollow:inset 1px 2px 4px rgba(0,0,0,.35);--shadow-window:0 1px 0 rgba(0,0,0,.4),0 30px 70px -24px rgba(0,0,0,.75)}}
 :root{--max:1200px;--radius:28px;--st-r-stage:26px;--st-r-dialog:24px;--st-r-menu:14px;--st-r-seg:9px;--gutter:clamp(20px,4.4vw,56px);--font-head:Fredoka, "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;--font-body:"DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;--font-mono:ui-monospace, SFMono-Regular, Menlo, monospace;--weight-title:536;--weight-strong:469;--weight-label:402;--heading-1-letter-spacing:-0.02em;--heading-2-letter-spacing:-0.016em;--heading-3-letter-spacing:-0.01em}
@@ -375,6 +378,53 @@ function icon(name, hidden = false) {
     stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`
 }
 
+function requireNonce(nonce) {
+  if (typeof nonce !== 'string' || !/^[\w-]+$/.test(nonce)) throw new TypeError('Invalid CSP nonce')
+}
+
+const OPEN_TITLE = 'Continue to Automagik'
+const INK_LOCKUP = CLAIM_ASSETS.get('assets/automagik-lockup-ink-header.svg').body.toString('base64')
+const CREAM_LOCKUP = CLAIM_ASSETS.get('assets/automagik-lockup-cream-header.svg').body.toString('base64')
+const escapeAttribute = value => value.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`)
+
+export function cloudOpenPage(actionPath, openId, nonce) {
+  requireNonce(nonce)
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${OPEN_TITLE}</title>
+  <link rel="icon" href="data:,">
+  <style nonce="${nonce}">${STYLES}
+    .open-actions .primary { width: 100%; border-radius: 999px; }
+  </style>
+</head>
+<body>
+  <main class="card" aria-labelledby="page-title">
+    <div class="card-inner">
+      <header class="card-header">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="data:image/svg+xml;base64,${CREAM_LOCKUP}">
+          <img class="lockup" src="data:image/svg+xml;base64,${INK_LOCKUP}" alt="Automagik">
+        </picture>
+        <p class="eyebrow">${icon('lock')}Workspace access</p>
+        <h1 id="page-title">${OPEN_TITLE}</h1>
+        <p class="intro">Your workspace will open automatically.</p>
+      </header>
+      <div class="actions open-actions">
+        <form method="post" action="${escapeAttribute(actionPath)}">
+          <input type="hidden" name="open" value="${escapeAttribute(openId)}">
+          <button class="button primary" type="submit">${OPEN_TITLE}</button>
+        </form>
+      </div>
+    </div>
+  </main>
+  <script nonce="${nonce}">document.forms[0].requestSubmit()</script>
+</body>
+</html>`
+}
+
 const WORKSPACE_INTRO = 'One human, with passkeys on several devices.'
 const PAGE_COPY = {
   claim: ['Initial setup', 'Claim this instance', 'Claim this instance with the code available only on its host.'],
@@ -408,7 +458,7 @@ function statusTemplate(kind) {
 
 export function claimPage(mode, nonce) {
   if (typeof mode !== 'string' || !Object.hasOwn(PAGE_COPY, mode)) throw new TypeError('Unknown gate page')
-  if (typeof nonce !== 'string' || !/^[\w-]+$/.test(nonce)) throw new TypeError('Invalid CSP nonce')
+  requireNonce(nonce)
   const [eyebrow, title, intro] = PAGE_COPY[mode]
   return `<!doctype html>
 <html lang="en">
@@ -417,7 +467,7 @@ export function claimPage(mode, nonce) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title} · Automagik</title>
   <link rel="icon" type="image/svg+xml" href="/_gate/assets/favicon.svg">
-  <style nonce="${nonce}">${STYLES}</style>
+  <style nonce="${nonce}">${FONT_FACES}${STYLES}</style>
 </head>
 <body>
   <main class="card" aria-labelledby="page-title">

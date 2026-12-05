@@ -239,11 +239,16 @@ test("mode off: the rail's open lands through the same-origin finish in a browse
   const rail = await railOpen(f.port, f.issue())
   assert.equal(rail.status, 200)
   assert.equal(rail.headers['content-type'], 'text/html; charset=utf-8')
+  assert.equal(rail.headers['cache-control'], 'no-store')
+  assert.equal(rail.headers['referrer-policy'], 'same-origin')
+  assert.equal(rail.headers['x-frame-options'], 'DENY')
+  assert.equal(rail.headers['x-content-type-options'], 'nosniff')
   assert.equal(rail.headers['set-cookie'], undefined)
   const nonce = /<script nonce="([a-f0-9-]+)">/.exec(rail.body)?.[1]
   assert.ok(nonce)
   assert.equal(rail.headers['content-security-policy'],
-    `default-src 'none'; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`)
+    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`)
+  assert.ok(rail.body.includes(`<style nonce="${nonce}">`))
   assert.match(rail.body, /action="\/_gate\/cloud\/open\/finish"/)
 
   const landed = await request(f.port, finish(finishBody(rail)))
