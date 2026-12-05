@@ -72,9 +72,9 @@
   "automagik": {
     "omni": {
       "repository": "https://github.com/automagik-si/omni",
-      "version": "2.261204.2",
-      "commit": "98d28b3b3c5c71dfb31d5fc9440d774a39346339",
-      "tree": "7f99e81097c346aa7e03c96969bffa15552ca1d9"
+      "version": "2.261204.4",
+      "commit": "ced4789f7ab618483b1643a1fe69a63bd7efae04",
+      "tree": "4dbe9497cd1325d6b1b61777e32254aa4a95ffa8"
     },
     "genie": {
       "repository": "https://github.com/automagik-si/genie",
