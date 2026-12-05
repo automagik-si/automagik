@@ -24,6 +24,7 @@ const storeProof = roster => {
 const reviewedKey = (roster, ...target) => JSON.stringify([storeProof(roster), ...target])
 const requestKey = (roster, sessionId, request) => reviewedKey(roster, sessionId, request.id, request.name, request.status, request.purpose, request.askedAt)
 const fillRequest = request => request?.kind === 'fill' && request.source !== 'vault'
+const isGroupPrivate = request => request?.groupPrivate === true || request?.roomId !== undefined
 
 export const KeyIcon = () => h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
   h('path', { d: 'M7 9.5a3.5 3.5 0 1 1 0 .01z' }), h('path', { d: 'M10.4 10.6L17 10.6M14.5 10.6v2.4M16.6 10.6v1.8' }))
@@ -42,8 +43,30 @@ const insecure = () => typeof location !== 'undefined'
 
 const when = time => (Number.isFinite(time) ? new Date(time).toLocaleString(dateLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '')
 
-export function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false }) {
+export function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false, multiline = false }) {
   const maskByCss = MASK_BY_CSS && !passwordType
+  if (multiline) {
+    return h('textarea', {
+      className: 'bt-secret-input bt-secret-textarea',
+      disabled,
+      rows: 4,
+      'data-masked': maskByCss ? '' : undefined,
+      value,
+      ref: inputRef,
+      autoFocus,
+      autoComplete: 'off',
+      autoCorrect: 'off',
+      autoCapitalize: 'off',
+      spellCheck: false,
+      'data-1p-ignore': '',
+      'data-lpignore': 'true',
+      'data-bwignore': '',
+      'data-form-type': 'other',
+      'aria-label': label,
+      placeholder: label ?? t('Paste or type the key'),
+      onChange: onChange === undefined ? undefined : event => onChange(event.target.value),
+    })
+  }
   return h('input', {
     className: 'bt-secret-input',
     type: maskByCss ? 'text' : 'password',
@@ -134,7 +157,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     }),
     Array.isArray(request.github) && request.github.length > 0 ? h(GitHubSteps, { bot, work: request.github }) : null,
     h('div', { className: 'bt-secret-body' },
-      h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, onChange: next => { hold(); setValue(next) }, onEnter: save, label: t('Value of {name}', { name: request.name }) }))),
+      h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, multiline: request.delivery === 'file', onChange: next => { hold(); setValue(next) }, onEnter: save, label: t('Value of {name}', { name: request.name }) }))),
     h('div', { className: 'bt-secret-note', id: noteId },
       t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }), h('code', null, `$DSH_SECRET_${request.name}`), '.',
       value !== '' && !long ? t(' At least {count} characters.', { count: MIN_VALUE }) : ''),
@@ -168,6 +191,7 @@ export function SecretToolCell({ sessionId, callId, name, done, content, roster,
   if (!bot) return h(CellEmpty)
   // Call ids repeat across a Bot's chat parts.
   const request = (roster.secretRequests?.[bot.id] ?? []).find(entry => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId)
+  if (isGroupPrivate(request)) return h(CellEmpty)
   if (request?.status === 'pending' && heldCards[heldCardKey('secret', request.id)] > 0) return h(CellEmpty)
   if (fillRequest(request)) return h('div', { className: 'bt-q-inline' }, h(RequestView, { sessionId, bot, request, roster, actions }))
   if (done && /already saved/.test(contentText(content))) {
@@ -191,7 +215,7 @@ export function SecretDock({ sessionId, useRoster, useCards, useHeldCards, actio
   const bot = roster.byId[sessionId]
   if (!bot || currentPart(bot) !== sessionId) return null
   const drawn = entry => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey('secret', entry.id)] > 0)
-  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter(entry => fillRequest(entry) && entry.status === 'pending' && !drawn(entry))
+  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter(entry => fillRequest(entry) && !isGroupPrivate(entry) && entry.status === 'pending' && !drawn(entry))
   if (waiting.length === 0) return null
   return h('div', { className: 'bt-q-dock bt-secret-dock' }, waiting.map(request => h(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions })))
 }

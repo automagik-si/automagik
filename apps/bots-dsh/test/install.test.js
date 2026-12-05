@@ -298,6 +298,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on llm/stream',
     'on approval/request (prepend)',
     'effect ds-bot: cancel held subagent asks',
+    'effect omni-ui: inbox',
     'on session/event',
     'on tools/result',
     'on tools/post-execute',

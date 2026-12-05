@@ -40,7 +40,10 @@ test('withdrawing Claude Auto stops judging and inheritance and clears its saved
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
-  const events = [{ type: 'tool/call', data: { callId: 'x', name: 'bash', arguments: '{"command":"ls"}' } }]
+  const events = [
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Run ls.' }] } },
+    { type: 'tool/call', data: { callId: 'x', name: 'bash', arguments: '{"command":"ls"}' } },
+  ]
   const sessions = new Map([['m1', CLAUDE], ['b2', CODEX]].map(([id, provider]) => [id, {
     id, requestHeader: () => ({ config: { provider, model: 'default' } }), snapshotEvents: () => events,
   }]))
@@ -53,7 +56,7 @@ test('withdrawing Claude Auto stops judging and inheritance and clears its saved
       resolveModelInfo: async () => ({}),
       async* stream() {
         modelCalls++
-        yield { type: 'text-delta', index: 0, text: '{"decision":"allow","reason":"needed"}' }
+        yield { type: 'text-delta', index: 0, text: '{"risk_level":"low","user_authorization":{"level":"explicit","evidence":["u1"]},"outcome":"allow","rationale":"needed"}' }
         yield { type: 'finish', reason: { kind: 'stop' } }
       },
     },

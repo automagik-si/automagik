@@ -152,9 +152,10 @@ test('FILL ignores retired command inputs and only appears for a new key in the 
     assert.equal(row.kind, 'fill')
     for (const key of ['source', 'scope', 'shell', 'workdir', 'command', 'commandDigest']) assert.equal(Object.hasOwn(row, key), false)
   }
-  for (const id of [EARLIER, GROUP]) {
-    assert.equal((await h.tool('request_secret', { name: 'NEXT_KEY', purpose: PURPOSE }, id)).concluded, false)
-  }
+  assert.equal((await h.tool('request_secret', { name: 'NEXT_KEY', purpose: PURPOSE }, EARLIER)).concluded, false)
+  const groupAsk = await h.tool('request_secret', { name: 'NEXT_KEY', purpose: PURPOSE }, GROUP)
+  assert.equal(groupAsk.concluded, true)
+  assert.doesNotMatch(groupAsk.text, /NEXT_KEY/)
   assert.equal(h.statusCalls(), 0)
   assert.deepEqual(h.audit(), [])
 })

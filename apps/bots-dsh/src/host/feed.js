@@ -46,8 +46,34 @@ export function install(rt) {
   // Non-SSE listeners (the phone link) get every event through a tap; a tap is
   // isolated so a slow or throwing listener never hurts SSE clients.
   const taps = new Set()
-  rt.feedTap = (listener) => { taps.add(listener); return () => taps.delete(listener) }
   const listening = () => clients.size > 0 || taps.size > 0
+  let offInboxChanged = null
+  let offInboxAdded = null
+  const syncInboxListeners = () => {
+    if (listening()) {
+      const hadInbox = offInboxChanged !== null || offInboxAdded !== null
+      if (!offInboxChanged && typeof rt.onInboxChanged === 'function') {
+        offInboxChanged = rt.onInboxChanged((view) => publish('inbox', view))
+      }
+      if (!offInboxAdded && typeof rt.onInboxAdded === 'function') {
+        offInboxAdded = rt.onInboxAdded((item) => publish('inbox-added', item))
+      }
+      if (!hadInbox && (offInboxChanged || offInboxAdded)) rt.inboxChanged?.({ silent: true })
+      return
+    }
+    offInboxChanged?.()
+    offInboxChanged = null
+    offInboxAdded?.()
+    offInboxAdded = null
+  }
+  rt.feedTap = (listener) => {
+    taps.add(listener)
+    syncInboxListeners()
+    return () => {
+      taps.delete(listener)
+      syncInboxListeners()
+    }
+  }
   const offSaved = rt.onSaved(() => {
     if (listening()) publish('revision', { revision: state.revision })
   })
@@ -108,6 +134,7 @@ export function install(rt) {
     clients.delete(controller)
     requests.delete(controller)
     if (!listening()) writing.clear()
+    syncInboxListeners()
     try { controller.close() } catch { /* already closed or errored */ }
   }
 
@@ -130,6 +157,7 @@ export function install(rt) {
           clients.add(own)
           const hello = { revision: state.revision, ...(rt.noticeCursor ? { api: rt.apiVersion, ...rt.noticeCursor() } : {}) }
           send(own, encoder.encode(`event: hello\ndata: ${JSON.stringify(hello)}\n\n`))
+          syncInboxListeners()
         },
         cancel() { leave(controller) },
       })
@@ -147,6 +175,10 @@ export function install(rt) {
       clearInterval(keepalive)
       clearTimeout(liveTimer)
       offSaved()
+      offInboxChanged?.()
+      offInboxChanged = null
+      offInboxAdded?.()
+      offInboxAdded = null
       for (const controller of clients) leave(controller)
     }
   }, 'ds-bot: live feed')

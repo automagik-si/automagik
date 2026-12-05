@@ -39,7 +39,7 @@ test('#1092 the native executor refuses a denied tool even when Auto allows', as
   ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write' }) })
   ctx.provide('llm', {
     resolveModelInfo: async () => ({}),
-    async* stream() { judged++; yield { type: 'text-delta', index: 0, text: '{"decision":"allow","reason":"needed"}' }; yield { type: 'finish', reason: { kind: 'stop' } } },
+    async* stream() { judged++; yield { type: 'text-delta', index: 0, text: '{"risk_level":"low","user_authorization":{"level":"explicit","evidence":["u1"]},"outcome":"allow","rationale":"needed"}' }; yield { type: 'finish', reason: { kind: 'stop' } } },
   })
   deny.install(rt)
   judge.install(rt)

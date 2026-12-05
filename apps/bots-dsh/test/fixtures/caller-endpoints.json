@@ -55,6 +55,7 @@
       "mail-send-answer",
       "mail-sign-in-code",
       "provider-key",
+      "secret-allow",
       "secret-cancel",
       "secret-delete",
       "secret-import",

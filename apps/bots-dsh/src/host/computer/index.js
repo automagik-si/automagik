@@ -881,6 +881,7 @@ export function install(rt) {
         const ctl = controlOf(botId)
         if (ctl.waitingFor === 'app-access' && ![...pendingAsks.values()].some(ask => ask.botId === botId)) ctl.waitingFor = undefined
         settleControl(botId)
+        rt.inboxChanged?.()
         resolve(answer)
       },
     }
@@ -890,6 +891,7 @@ export function install(rt) {
       ctl.state = 'waiting'
       ctl.waitingFor = 'app-access'
     }
+    rt.inboxChanged?.()
     signal.addEventListener('abort', cancel, { once: true })
   })
   const answerAppAccess = (id, answer) => {
@@ -1204,6 +1206,7 @@ export function install(rt) {
     holds.delete(botId)
     controlOf(botId).waitingFor = undefined
     settleControl(botId)
+    rt.inboxChanged?.()
     if (outcome === 'takeover') return true
     const settled = outcome === 'done' ? 'done' : 'skipped'
     try {
@@ -1217,6 +1220,7 @@ export function install(rt) {
       await ctx.sessions.flush(agent.session)
     } catch (error) {
       holds.set(botId, hold)
+      rt.inboxChanged?.()
       throw error
     }
     return true
@@ -1229,6 +1233,7 @@ export function install(rt) {
     leases.releaseBot(botId)
     const hold = holds.get(botId)
     holds.set(botId, { id: hold?.id ?? randomUUID(), by: 'user', surface: 'computer', reason: hold?.reason ?? 'takeover', note: hold?.note ?? 'The user is operating the computer.', ...(hold?.callId !== undefined ? { callId: hold.callId } : {}) })
+    rt.inboxChanged?.()
     return true
   }
   const handBack = async (botId) => {
@@ -1236,6 +1241,7 @@ export function install(rt) {
     const ctl = controlOf(botId)
     ctl.state = 'idle'
     ctl.waitingFor = undefined
+    rt.inboxChanged?.()
     const sessionId = rt.chatOf(botId)
     await rt.ensureCapabilities?.(sessionId)
     const agent = await rt.resolveAgent(sessionId)
@@ -1272,6 +1278,7 @@ export function install(rt) {
       const ctl = controlOf(bot.id)
       ctl.state = 'waiting'
       ctl.waitingFor = 'handoff'
+      rt.inboxChanged?.()
       return 'Handed to the user. End your turn now; their answer arrives as a new message.'
     },
   })
