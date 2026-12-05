@@ -9,7 +9,6 @@ import { apply } from '../index.js'
 import { teamActions } from '../src/client/team-actions.js'
 import { MCP_PATH } from '../src/host/agent-access.js'
 import { ROUTE } from '../src/host/constants.js'
-import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import { GENIE_ATTACH_REFUSAL, effectiveRoleIds, genieDetached, storedRoles } from '../src/shared/roles.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -275,14 +274,6 @@ test('only owner role actions can write a team Bot role', async (t) => {
   assert.equal(copied.ok, true, copied.error?.message)
   assert.equal(Object.hasOwn((await disk()).bots[copied.value.id], 'roles'), false)
   assert.deepEqual((await disk()).bots.first.roles, [])
-})
-
-test('the local-agent bridge still excludes the wish tool', async (t) => {
-  const ctx = fakeContext()
-  t.after(() => ctx.dispose())
-  installLocalAgents({ ctx, state: { localAgents: { custom: [{ id: 'fixture' }] } }, teamTools: [{ name: 'list_bots' }] })
-  const { adapter } = ctx.adapters[0]
-  assert.deepEqual(adapter.deps.toolsFor({ tools: [{ name: WISH }, { name: 'list_bots' }] }), [{ name: 'list_bots' }])
 })
 
 test('a seat exposed in the team view is not a target for owner role actions', async (t) => {

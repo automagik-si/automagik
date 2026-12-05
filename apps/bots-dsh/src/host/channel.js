@@ -382,8 +382,6 @@ export function install(rt) {
     readOnly: rt.readOnly() ?? null,
     // Which selector routes each bot type may use (shared/routes.js); absent: all three.
     ...(rt.routePolicy === undefined ? {} : { routePolicy: rt.routePolicy }),
-    // IM connections (settings → IM): one per chat-app bot the user added.
-    im: rt.imView?.() ?? { connections: [], platforms: [] },
     // The computer-use switch, the provider it mounts, and each Bot's level and app grants.
     computer: rt.computerView?.() ?? { enabled: false },
   })
@@ -431,8 +429,6 @@ export function install(rt) {
     // takes DSH's shell and file tools from its Sessions (omni-channels-dsh grants.js
     // operatesHere). Its runtime is its own child of this one, so it is read from the service.
     omniLinked: omniLinked(),
-    imStatus: rt.imStatusView?.() ?? {},
-    imVia: rt.imViaView?.() ?? {},
     // Computer use live state: per-Bot control, leases, pending app cards and holds.
     // Named apart from the state view's `computer`: the live answer merges into the
     // same object and would wipe its `enabled` and `provider` fields.
@@ -887,7 +883,6 @@ export function install(rt) {
       // The model new Bots start on when a create names none. It resolves now, so the
       // saved ref is one the catalog served at save time; a create still re-checks it.
       if (body.defaultBotModel === null || body.defaultBotModel === '') delete state.prefs.defaultBotModel
-      else if (rt.isLocalAgentRef?.(body.defaultBotModel) === true) throw invalid('A local agent cannot be the default model: a new Bot chooses to run on one when it is created')
       else state.prefs.defaultBotModel = await rt.resolveModel(body.defaultBotModel)
     }
     if (body.thinking !== undefined) {
@@ -1970,29 +1965,6 @@ export function install(rt) {
             return ok(true)
           })
         }
-        case 'im-add':
-        case 'im-update':
-        case 'im-remove':
-        case 'im-pair':
-        case 'im-unpair':
-        case 'im-chat':
-        case 'im-retry':
-        case 'im-login-start':
-        case 'im-login-wait':
-          // Upstream's chat-app layer is not installed here (index.js): channels are Omni's.
-          if (rt.imEndpoint === undefined) return fail(`Unknown endpoint ${endpoint}`, 'bot/not-found')
-          await rt.load()
-          return ok(await rt.imEndpoint(endpoint, body))
-        case 'local-agents':
-        case 'local-agent-models':
-        case 'local-agent-refresh':
-        case 'local-agent-add':
-        case 'local-agent-update':
-        case 'local-agent-remove':
-          // Upstream's local agents are not installed here (index.js): a local CLI runs over ACP.
-          if (rt.localAgentsEndpoint === undefined) return fail(`Unknown endpoint ${endpoint}`, 'bot/not-found')
-          await rt.load()
-          return ok(await rt.localAgentsEndpoint(endpoint, body))
         // "New session" and "open an earlier session" on an abot's chat: ordinary
         // parts moves (parts.js), the same mechanism every Bot's chat uses.
         case 'bot-new-part': {
@@ -2147,15 +2119,9 @@ export function install(rt) {
   // How a user message reaches a Session: a Bot id, a group chat's id, or an earlier
   // part of either resolves to its current part. `content` is the prompt blocks DSH
   // takes (text, image, file receipts); `requestId` lands on the message's source.
-  const imAuthors = new Map()
   const questionAnswers = new WeakSet()
-  function takeImAuthor(sessionId, requestId) {
-    if (imAuthors.get(requestId) !== sessionId) return false
-    imAuthors.delete(requestId)
-    return true
-  }
 
-  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, trustedImAuthor }, humanCurrent) {
+  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane }, humanCurrent) {
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref)
     const sessionId = rt.botOf(ref) ? rt.chatOf(ref)
@@ -2164,21 +2130,12 @@ export function install(rt) {
           : past !== undefined ? rt.sessionOfRoom(rt.roomOf(past.roomId)) : ref
     await rt.ensureCapabilities(sessionId)
     if (voicePane !== undefined && ref === sessionId) rt.roleRuntime.voice.originate(sessionId, voicePane, requestId)
-    if (trustedImAuthor) {
-      imAuthors.set(requestId, sessionId)
-      if (imAuthors.size > 1000) imAuthors.delete(imAuthors.keys().next().value)
-    }
-    try {
-      const signal = AbortSignal.timeout(30_000)
-      const send = () => ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content }, signal)
-      const admission = rt.humanSecretAdmission
-      if (admission === undefined || humanCurrent === undefined) await send()
-      else await admission.dispatch({ id: sessionId, requestId, content,
-        current: () => !signal.aborted && humanCurrent() }, send)
-    } catch (error) {
-      imAuthors.delete(requestId)
-      throw error
-    }
+    const signal = AbortSignal.timeout(30_000)
+    const send = () => ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content }, signal)
+    const admission = rt.humanSecretAdmission
+    if (admission === undefined || humanCurrent === undefined) await send()
+    else await admission.dispatch({ id: sessionId, requestId, content,
+      current: () => !signal.aborted && humanCurrent() }, send)
   }
 
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
@@ -2216,7 +2173,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { sendUser, takeImAuthor, answerQuestion })
+  Object.assign(rt, { sendUser, answerQuestion })
 
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => ctx.connection.fetch.register({

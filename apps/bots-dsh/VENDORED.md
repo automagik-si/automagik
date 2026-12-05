@@ -6,14 +6,17 @@
   e13bc3419d2695a509520d850a07e63f05c34e07, the commit first vendored (0.1.7)
 - License: Apache-2.0 (see `LICENSE`; upstream `NOTICE` kept alongside)
 - Modified: this directory is the Omni UI for DeepSeek Harness, rebranded and reshaped from DS Bot.
-  Upstream names, logos and palette are replaced.
+  Upstream names, logos and palette are replaced. Now maintained as an **independent fork with selective
+  upstream harvesting** (last subtree merge: commit `d4a0f8b3`, upstream `v0.3.6`). Apache-2.0 `LICENSE`
+  and upstream `NOTICE` attributions remain intact alongside.
 
 ## How upstream comes in
 
-The directory was copied, not linked, so a merge is built: a commit with upstream's `ds-bot/` at the
-vendored commit placed at `apps/bots-dsh` (the merge base), a commit on it with upstream's current
-`ds-bot/` there, and a real merge of that commit into Omni. Upstream's changes then merge as git
-merges them, and every conflict is resolved by hand in the merge commit.
+Until `v0.3.6` (subtree merge `d4a0f8b3`), the directory was copied, not linked, so merges were built by
+placing upstream's `ds-bot/` at `apps/bots-dsh` and resolving conflicts in a merge commit. Since then,
+`apps/bots-dsh` operates as an independent fork with selective upstream harvesting (cherry-picking or
+porting targeted upstream fixes while keeping Automagik's architecture clean). Apache-2.0 `LICENSE` and
+upstream `NOTICE` attributions remain intact.
 
 ## Merged from upstream on 2026-10-28 (0.2.2 and 0.2.3)
 
@@ -73,11 +76,16 @@ other Omni plugins use (`extend.js`: tool cards, row badges, header buttons, end
 the Tasks agent, "New conversation", Connect AI in the model menu, and the channels footer seat.
 The desktop app counts as "the app" for updates and the Bot browser through `OMNI_CLIENT_ID`.
 
-## Merged from upstream v0.3.6
+## Merged from upstream v0.3.6 (last subtree merge: `d4a0f8b3`)
 
-This merge incorporates upstream commit `a66cc737cfb6c3d8a2597e748cded6cab1206dd3`.
-Automagik names, routes, storage prefixes, service defaults and the `omni-ui:` namespace remain
-as documented above; generated client and Office bundles are rebuilt by the lead after assembly.
+This merge incorporates upstream commit `a66cc737cfb6c3d8a2597e748cded6cab1206dd3` (subtree merge
+`d4a0f8b3`). Automagik names, routes, storage prefixes, service defaults and the `omni-ui:` namespace
+remain as documented above; generated client and Office bundles are rebuilt by the lead after assembly.
+
+Retired after `v0.3.6`: upstream's uninstalled `src/host/im` + `src/client/im-page.js` chat-app layer
+(channels belong to Omni) and `src/host/local-agents` + `src/client/local-agents-page.js` local-agent
+layer (local CLIs run through `acp-dsh`) have been removed cleanly. Apache-2.0 `LICENSE` and `NOTICE`
+attributions remain intact.
 
 Renamed after v0.3.6, the `ds-bot-office` and `ds-bot-goal` providers are now
 `automagik-bots-office` and `automagik-bots-goal`. Office checks `AUTOMAGIK_BOTS_OFFICE_NODE`

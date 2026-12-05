@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { install as installIm } from '../src/host/im/index.js'
 import { STORE_FILE } from '../src/host/secret-store.js'
 import { STORE_PENDING } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
@@ -119,7 +118,6 @@ async function setup(t, { legacy = false, attached = false, installed = attached
   })
   apply(ctx, { home, github: false, diagnosticsFile: false })
   const rt = ctx.get('omniTeam')
-  installIm(rt)
   if (attached) attach()
   await rt.load()
   await rt.loadSecrets()
@@ -234,7 +232,6 @@ test('never installed: Settings, FILL and feature writers cannot store or use va
   await assert.rejects(() => h.rt.connectorEndpoint('connector-connect', {
     id: 'notion', token: h.value,
   }), gate)
-  await assert.rejects(() => h.rt.imEndpoint('im-add', { platform: 'telegram', botId: bot, fields: { token: h.value } }), gate)
   const state = await h.state()
   assert.equal(state.secrets.find(row => row.name === savedName).unavailable, true)
   assert.equal(h.rt.secretValue(hermesName), undefined, 'Remote Hermes uses the same stored-credential boundary')

@@ -118,7 +118,7 @@ export function createRoleRuntime(rt, packages, { fs } = {}) {
       registerTool(name, handler) {
         if (!accepting) throw refusal('Role tool registration is closed.')
         if (!declarations.has(name) || name === 'run_code' || typeof handler !== 'function' || handlers.has(name)
-          || rt.teamTools?.some(tool => tool.name === name) || rt.localAgentTools?.some(tool => tool.name === name)
+          || rt.teamTools?.some(tool => tool.name === name)
           || ctx?.tools?.view?.()?.knownNames?.has(name) || ctx?.tools?.get?.(name) || rt.packageToolCollision?.(name)) {
           invalid = refusal('The role registered an undeclared or conflicting tool.')
           throw invalid

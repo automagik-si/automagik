@@ -1006,7 +1006,6 @@ export function install(rt) {
     vaultAttachment = undefined
     sourcesPresent = false
     vaultDetached = true
-    rt.retireImVault?.(attachment)
     attachment.abort()
     advanceCredentialGeneration()
     detachProviderStorage?.()
@@ -1090,7 +1089,6 @@ export function install(rt) {
     vaultDetached = false
     loaded = null
     sourcesPresent = true
-    rt.resumeImVault?.()
     queueMicrotask(queueStoreMaintenance)
     for (const [provider, state] of tokenState) {
       state.heldLocked = false

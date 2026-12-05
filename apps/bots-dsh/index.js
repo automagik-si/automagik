@@ -133,8 +133,8 @@ const instanceId = () => process.env.AUTOMAGIK_INSTANCE_ID
 // the functions other modules call; they call them through `rt` at run time, never during
 // install. Listeners run and tools are listed in registration order, so this order holds:
 // usage meters model requests after every listener that rewrites them.
-// Upstream's chat-app layer (src/host/im) and its local agents (src/host/local-agents) are carried but not
-// installed: channels are Omni's, and a local CLI runs a Bot through the ACP plugin's routes only.
+// Upstream's uninstalled chat-app layer (src/host/im) and local agents (src/host/local-agents) have been
+// retired: channels belong to Omni, and a local CLI runs a Bot through `acp-dsh` routes only.
 const MODULES = [
   diagnostics, extend, { install: installOrchestrator }, store, ledger, addressPolicy, models, acpAdoption, subscriptionMove, providers, permissions, auto, ladder, autoJudge, permissionDiagnostics,
   turns, steer, handoffs, requests, delivery, roster, nativeTools, ownTools, installed, folders, agents, toolDeny, reviewMark, reviewGuard, botSessions, botRunner, readScope, privateBots, prompt, timeContext,

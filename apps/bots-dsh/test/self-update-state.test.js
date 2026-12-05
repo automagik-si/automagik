@@ -12,7 +12,6 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { AGENT_TOOLS } from '../src/host/agent-access.js'
 import { ROUTE } from '../src/host/constants.js'
-import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import {
   REASON_CODES, install, pluginHealth, readSelfUpdate, selfUpdateStatus, storeDirOf, supervisorOf, usableStore, writeJsonAtomic,
 } from '../src/host/self-update.js'
@@ -975,16 +974,14 @@ test('losing the team during a check leaves the previous record intact and refus
   }
 })
 
-test('the two check routes are absent from the MCP, Bot and local-agent tool lists', requiresStore, async t => {
+test('the two check routes are absent from the MCP and Bot tool lists', requiresStore, async t => {
   const { home, profileDir } = fixture(t)
   announceSupervisor(t, { DSH_HOME: home })
   const { rt, dispose } = statusChannel(profileDir, join(home, 'team'))
   try {
     assert.ok(AGENT_TOOLS.length > 0)
     assert.ok(rt.teamTools.length > 0)
-    installLocalAgents(rt)
-    assert.ok(rt.localAgentTools.some(tool => tool.name === 'approve_agent_action'))
-    for (const tools of [AGENT_TOOLS, rt.teamTools, rt.localAgentTools]) {
+    for (const tools of [AGENT_TOOLS, rt.teamTools]) {
       for (const endpoint of [checkEndpoint, resultEndpoint]) {
         assert.equal(tools.some(tool => tool.endpoint === endpoint || tool.name?.replaceAll('_', '-') === endpoint), false)
       }

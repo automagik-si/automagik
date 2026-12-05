@@ -9,8 +9,6 @@ import { createAssistantMessage, createSystemMessage, createUserMessage, markAge
 import ScheduleService from '@deepseek-ai/dsh-schedule'
 import { createRuntime } from '../index.js'
 import { HANDOFF_ACK } from '../src/host/constants.js'
-import { install as installIm } from '../src/host/im/index.js'
-import { adapters } from '../src/host/im/platforms/index.js'
 import { CLAUDE, CODEX, holdNativeStartup, nativeWorld, person } from '../../acp-dsh/test/fixtures/managed-native-world.js'
 import { fakeContext } from './fake-ctx.js'
 import { until } from './until.js'
@@ -25,15 +23,11 @@ const team = {
   rooms: { group: { id: 'group', name: 'Group', named: true, members: ['a', 'b'], admin: 'a', sessions: { a: 'ada-group' }, log: [], createdAt: 3 } },
 }
 
-async function host(t, { saved = false, hidden, services = {}, im = false } = {}) {
+async function host(t, { saved = false, hidden, services = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'bot-native-route-'))
   const path = join(home, 'state.json')
   const record = structuredClone(team)
   if (saved) for (const bot of Object.values(record.bots)) bot.nativeTools = true
-  if (im) record.im = { connections: { im_fake: {
-    id: 'im_fake', platform: 'telegram', botId: 'a', paired: [{ id: 'sender', name: 'Sender' }],
-    chats: { 'dm-sender': { key: 'dm-sender', kind: 'direct' } },
-  } } }
   writeFileSync(path, JSON.stringify(record))
   let readIdentity
   const w = nativeWorld(t, { hidden, identity: (...args) => readIdentity?.(...args) })
@@ -206,16 +200,15 @@ test('owner cannot enable native tools for restricted or multiuser Bots, nor sha
 // #1564 follow-up (R): once the one-time upgrade has run, the lock it removed no longer refuses ON.
 // A Bot that operates Omni or that another plugin manages stays locked: Omni's plugin takes its
 // tools.
-test('after the upgrade, shared, LiveShare and IM-bound Bots save ON; managed do not', async t => {
+test('after the upgrade, shared and LiveShare Bots save ON; managed do not', async t => {
   const h = await host(t)
   assert.equal(h.rt.nativeToolsBlock(h.rt.botOf('a')), undefined)
   assert.equal(h.rt.state.nativeToolsLocksRetired, true)
   const fiber = { state: 2 }
-  const { omniLinked, imBoundBot } = h.rt
+  const { omniLinked } = h.rt
   const cases = [
     ['b', 'shared', () => { h.rt.botOf('b').people = { mode: 'allowlist', allow: ['visitor'] } }, () => { delete h.rt.botOf('b').people }],
     ['b', 'LiveShare', () => { h.ctx.registry.set('sharing', { name: 'liveshare-host', fibers: [fiber] }) }, () => { h.ctx.registry.delete('sharing') }],
-    ['b', 'IM-bound', () => { h.rt.imBoundBot = () => true }, () => { h.rt.imBoundBot = imBoundBot }],
   ]
   for (const [id, label, set, unset] of cases) {
     set()
@@ -484,47 +477,6 @@ test('a real DSH scheduled delivery to the indexed current chat follows the save
   h.w.assertToolset(0, true)
   assert.equal(h.w.events('native-tool-ran')[0].name, 'Read')
   assert.deepEqual(h.w.executed, [])
-})
-
-// #1564 follow-up: the upgrade turns an IM-bound Bot's saved ON off once; an ON the person saves
-// after it applies to IM turns too.
-test('an IM-bound direct chat is OFF after the upgrade, and follows an ON saved after it', async t => {
-  const h = await host(t, { saved: true, hidden: true, im: true, services: { secretSources: {} } })
-  const chat = h.chat()
-  const connected = Promise.withResolvers()
-  const original = adapters.telegram
-  adapters.telegram = { connect(_fields, _env, handlers) {
-    connected.resolve(handlers)
-    return { send: async () => {}, stop: () => {} }
-  } }
-  t.after(() => { adapters.telegram = original })
-  let turn
-  let source
-  h.ctx.sessionController ??= {}
-  h.ctx.sessionController.prompt = async ({ sessionId, content, requestId }) => {
-    assert.equal(sessionId, 'ada')
-    source = { kind: 'user', rpcId: requestId }
-    turn = chat.turn(createUserMessage({ content, source }))
-    return { ok: true }
-  }
-  installIm(h.rt)
-  await h.rt.save({ required: true })
-  const handlers = await connected.promise
-  await handlers.onMessage({ chat: { key: 'dm-sender', kind: 'direct' }, sender: { id: 'sender', name: 'Sender' }, text: 'bridge read' })
-  assert.match(source.rpcId, /^im:telegram:/)
-  await turn
-  h.w.assertToolset(0, false)
-  assert.deepEqual(h.w.executed, ['read'])
-  assert.equal(h.rt.botOf('a').nativeTools, false)
-  assert.equal(h.stored().bots.a.nativeTools, false)
-  assert.equal(h.stored().nativeToolsLocksRetired, true)
-  const on = await h.call('update-bot', { id: 'a', nativeTools: true })
-  assert.equal(on.ok, true, JSON.stringify(on))
-  await handlers.onMessage({ chat: { key: 'dm-sender', kind: 'direct' }, sender: { id: 'sender', name: 'Sender' }, text: 'native-read' })
-  await turn
-  h.w.assertToolset(1, true)
-  assert.equal(h.w.events('native-tool-ran')[0].name, 'Read')
-  assert.deepEqual(h.w.executed, ['read'])
 })
 
 test('OFF stops A’s live, starting and group Claude only, leaving other live processes intact', async t => {

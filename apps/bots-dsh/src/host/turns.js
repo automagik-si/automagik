@@ -1341,7 +1341,7 @@ export function install(rt) {
             const plain = chatPersonParts(event.data)
             accepted = rt.reviewRequest?.(own, {
               text: plain?.length === 1 && plain[0]?.type === 'text' ? plain[0].text : undefined,
-              trustedAuto: viaOf(source) === undefined || rt.takeImAuthor?.(id, source.rpcId) === true,
+              trustedAuto: viaOf(source) === undefined,
             })
           } else if (own !== undefined && source.kind === REPLY_KIND && typeof source.callId === 'string' && source.outcome === 'answered') {
             let card
