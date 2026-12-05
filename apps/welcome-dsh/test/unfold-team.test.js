@@ -59,6 +59,12 @@ test('opened for Unfold, Unfold\'s card comes first and starts chosen; elsewhere
   assert.equal(team.powersOnByItself('unfold', 'asleep', null, false), false)
   assert.equal(team.powersOnByItself('unfold', 'asleep', null, false, 'genie'), false)
   assert.equal(team.powersOnByItself(null, 'asleep', null, false, 'unfold'), false)
+  // CSV preload (`omni,genie`) preselects and auto-powers both cards without exposing Unfold.
+  assert.deepEqual(plain(team.cardsOf('omni', ['omni', 'genie'])), ['omni', 'genie'])
+  assert.deepEqual(plain(team.preselected('omni', ['omni', 'genie'])), { omni: true, genie: true })
+  assert.equal(team.powersOnByItself('omni', 'asleep', null, false, 'omni', ['omni', 'genie']), true)
+  assert.equal(team.powersOnByItself('omni', 'asleep', null, false, 'genie', ['omni', 'genie']), true)
+  assert.equal(team.powersOnByItself('omni', 'asleep', null, false, 'unfold', ['omni', 'genie']), false)
 })
 
 test('who joins, in words: Unfold among them when it joined beside the leader', () => {

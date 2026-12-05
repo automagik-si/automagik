@@ -9,9 +9,12 @@ import { createOmniInstaller, omniInstallAvailable } from './omni-github.js'
 import { createOmniTerminalGuard } from './omni-terminal-guard.js'
 import { createAcpActions } from './acp.js'
 import { hostOf, machineOf } from './host.js'
-import { preloadOf } from './preload.js'
+import { preloadOf, preloadsOf } from './preload.js'
+import { GATEWAY_ROUTE_ID, cleanBaseUrl, listModels, modelIdsOf, parseGatewayEnv, seedGateway, trustedGatewayEnv } from './gateway.js'
 import { UNFOLD_BOT } from './companion.js'
 import { needsViewer } from './viewer-policy.js'
+
+export { cleanBaseUrl, modelIdsOf }
 
 // The host endpoint the onboarding steps call: POST /api/omni-ai with
 // { endpoint, payload }, answered { ok: true, value } or { ok: false, error }.
@@ -66,87 +69,14 @@ export const FLAGS = { 'omni-companion': 'companionDone', 'omni-team': 'teamDone
 // Where DSH keeps a DeepSeek API key, and a DeepSeek account sign-in.
 const DEEPSEEK_REF = 'DEEPSEEK_API_KEY'
 const DEEPSEEK_ACCOUNT = 'deepseek-account-platform/default'
-const TIMEOUT_MS = 15_000
 // How long finishing Connect AI waits for the companions' model, and how long that keeps
 // being tried for a provider that registers late.
 const ASSIGN_HOLD_MS = 5_000
 const ASSIGN_WAIT_MS = 30_000
-const MAX_MODELS = 500
-const MAX_ID = 200
-// A model listing is small; a gateway that sends more is not read past this.
-const MAX_BODY = 2 * 1024 * 1024
 
 const failure = (code, message) => Object.assign(new Error(message), { code })
 const invalid = message => failure('omni-ai/invalid', message)
 const refused = message => failure('omni-ai/refused', message)
-
-// A gateway base URL: http(s) only, no credentials, query or fragment, no trailing
-// slash. A bare origin gets /v1, where CLIProxyAPI serves its OpenAI-compatible API.
-export function cleanBaseUrl(text) {
-  const value = typeof text === 'string' ? text.trim() : ''
-  if (!/^https?:\/\//i.test(value)) return null
-  let url
-  try {
-    url = new URL(value)
-  } catch {
-    return null
-  }
-  if (url.username || url.password || url.search || url.hash) return null
-  const path = url.pathname.replace(/\/+$/, '')
-  return `${url.origin}${path === '' ? '/v1' : path}`
-}
-
-// Model ids from an OpenAI-style listing ({ data: [{ id }] }), unique, in its order.
-export function modelIdsOf(body) {
-  const ids = []
-  for (const item of Array.isArray(body?.data) ? body.data : []) {
-    const id = typeof item?.id === 'string' ? item.id.trim() : ''
-    if (id !== '' && id.length <= MAX_ID && !ids.includes(id)) ids.push(id)
-    if (ids.length === MAX_MODELS) break
-  }
-  return ids
-}
-
-// The body as text, refused past MAX_BODY without reading the rest.
-async function cappedText(response) {
-  if (!response.body) return ''
-  const reader = response.body.getReader()
-  const chunks = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > MAX_BODY) {
-      await reader.cancel().catch(() => {})
-      throw new Error('too large')
-    }
-    chunks.push(value)
-  }
-  return new TextDecoder().decode(Buffer.concat(chunks))
-}
-
-async function listModels(fetchImpl, baseURL, apiKey, signal) {
-  const signals = [AbortSignal.timeout(TIMEOUT_MS), ...(signal ? [signal] : [])]
-  let response
-  try {
-    // No redirects: the key is for this address only.
-    response = await fetchImpl(`${baseURL}/models`, {
-      headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
-      redirect: 'error',
-      signal: AbortSignal.any(signals),
-    })
-  } catch {
-    throw refused(`Could not reach ${baseURL}/models. Check the address and that the gateway is running.`)
-  }
-  if (response.status === 401 || response.status === 403) throw refused(`The gateway at ${baseURL} refused this key (HTTP ${response.status}).`)
-  if (!response.ok) throw refused(`The gateway at ${baseURL} answered HTTP ${response.status} for /models.`)
-  try {
-    return modelIdsOf(JSON.parse(await cappedText(response)))
-  } catch {
-    throw refused(`The gateway at ${baseURL} did not answer /models with a JSON model list.`)
-  }
-}
 
 const describeAll = (ctx) => {
   try {
@@ -176,6 +106,7 @@ export function createActions(ctx, { fetch: fetchImpl = globalThis.fetch, anyOn,
       // In Unfold's instance, Unfold is the Main Bot its plugin made: no companion to make, its
       // card comes first, and Omni joins only when the person powers it on.
       const unfold = host === 'unfold'
+      const preloads = unfold ? ['unfold'] : preloadsOf(env)
       const preload = unfold ? 'unfold' : preloadOf(env)
       return {
         companionDone: unfold || own.companionDone === true,
@@ -195,6 +126,7 @@ export function createActions(ctx, { fetch: fetchImpl = globalThis.fetch, anyOn,
         // Really on: a route that is set up, or a subscription account.
         aiConnected: anyOn ? await anyOn().catch(() => false) : deepseek || piAiRoutes.length > 0,
         preload,
+        ...(preloads.length > 1 ? { preloads } : {}),
         machine: machineOf({ platform, env }),
         ...(host ? { host } : {}),
       }
@@ -242,9 +174,44 @@ export function install(ctx, deps = {}) {
   const service = name => {
     try { return ctx.get?.(name) } catch { return undefined }
   }
-  const ai = createAiActions(ctx, { fetch: deps.fetch, saveRoute: (provider, patch) => saveRoute(ctx, provider, patch), unsetRoute: provider => unsetRoute(ctx, provider) })
+  const env = deps.env ?? process.env
+  const gatewayEnv = trustedGatewayEnv(ctx, deps.env)
+  const ai = createAiActions(ctx, { fetch: deps.fetch, env: deps.env, saveRoute: (provider, patch) => saveRoute(ctx, provider, patch), unsetRoute: provider => unsetRoute(ctx, provider) })
   const { anyOn, ...aiEndpoints } = ai
-  const { team, omniProjectOf, assignModels, joinOmni, ...companion } = createCompanionActions(ctx, { env: deps.env ?? process.env, ...deps.companion })
+  const { team, omniProjectOf, assignModels, joinOmni, ...companion } = createCompanionActions(ctx, { env, ...deps.companion })
+  let gatewayDefaultModel
+  const preferredGatewayModel = () => {
+    if (gatewayDefaultModel === undefined) return undefined
+    const sel = service('agentDefaultModel')?.currentSelection?.()
+    return sel === undefined
+      || (sel.provider === GATEWAY_ROUTE_ID && `${sel.provider}/${sel.model}` === gatewayDefaultModel)
+      ? gatewayDefaultModel
+      : undefined
+  }
+  let gatewaySeed = Promise.resolve({ seeded: false, reason: 'unset' })
+  if (parseGatewayEnv(gatewayEnv) !== null) {
+    ctx.effect(() => {
+      const controller = new AbortController()
+      gatewaySeed = seedGateway(ctx, {
+        env: deps.env,
+        fetch: deps.fetch,
+        signal: controller.signal,
+        ...(deps.gatewayRetryDelays ? { retryDelays: deps.gatewayRetryDelays } : {}),
+        onReady: async ({ defaultModel, defaultSelected }) => {
+          gatewayDefaultModel = defaultSelected ? defaultModel : undefined
+          const rt = team()
+          if (rt !== undefined) {
+            await assignModels(rt, { waitMs: deps.assignWaitMs ?? ASSIGN_WAIT_MS, preferredModel: preferredGatewayModel() })
+              .catch(error => ctx.logger?.warn?.('omni-ai: the companions got no model from gateway: %s', error?.message ?? error))
+          }
+        },
+      }).catch(error => {
+        ctx.logger?.warn?.('omni-ai: gateway auto-seed failed: %s', error?.message ?? error)
+        return { seeded: false, reason: 'error' }
+      })
+      return () => controller.abort()
+    }, 'omni-ai: LLM gateway auto-seed')
+  }
   // A deleted Omni Bot comes back from the Bot team's New menu (Add Omni), made the way the
   // team step makes it: while the Bot team and Omni's channels run, the team view says
   // whether it is missing, and the omni-add endpoint makes it.
@@ -349,8 +316,18 @@ export function install(ctx, deps = {}) {
     const result = await markDone(payload, signal)
     const fields = parse(DonePayload, payload)
     const rt = team()
-    if (fields?.stepId === 'omni-connect-ai' && fields.connected === true && rt !== undefined) {
-      const assigning = assignModels(rt, { waitMs: deps.assignWaitMs ?? ASSIGN_WAIT_MS })
+    const connectAiDone = entryOf(describeAll(ctx), ENTRY)?.value?.connectAiDone === true
+    const shouldAssign = rt !== undefined && (
+      (fields?.stepId === 'omni-connect-ai' && fields.connected === true)
+      || ((fields?.stepId === 'omni-team' || fields?.stepId === 'omni-companion')
+        && connectAiDone
+        && (await anyOn().catch(() => false)) === true)
+    )
+    if (shouldAssign) {
+      const assigning = assignModels(rt, {
+        waitMs: deps.assignWaitMs ?? ASSIGN_WAIT_MS,
+        preferredModel: preferredGatewayModel(),
+      })
         .catch(error => ctx.logger?.warn?.('omni-ai: the companions got no model: %s', error?.message ?? error))
       await Promise.race([assigning, new Promise(resolve => setTimeout(resolve, deps.assignHoldMs ?? ASSIGN_HOLD_MS))])
     }
@@ -406,5 +383,5 @@ export function install(ctx, deps = {}) {
       return new Response(JSON.stringify(result), { status: 200, headers: { 'content-type': 'application/json' } })
     },
   }), 'omni-ai: api route')
-  return { actions, handle }
+  return { actions, handle, gatewaySeed: () => gatewaySeed, gatewayRouteId: GATEWAY_ROUTE_ID }
 }

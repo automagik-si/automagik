@@ -9508,11 +9508,14 @@ var PT_BR = {
   "Kimi models, with an API key": "Modelos Kimi, com uma chave de API",
   "An OpenCode Zen key": "Uma chave do OpenCode Zen",
   "Your own gateway": "Seu próprio gateway",
+  "Workspace AI gateway": "Gateway de IA do workspace",
   "Models running on this computer": "Modelos rodando neste computador",
   "Signed in to {name}": "Login feito no {name}",
   "{ref} found": "{ref} encontrada",
   "Key saved": "Chave salva",
   "Gateway saved": "Gateway salvo",
+  "Connected by workspace": "Conectado pelo workspace",
+  "Managed by your workspace environment. Provide its key there, then restart.": "Gerenciado pelo ambiente do workspace. Forneça a chave por lá e reinicie.",
   "Running on this computer": "Rodando neste computador",
   "Signed in": "Login feito",
   "{count} accounts": "{count} contas",
@@ -12095,13 +12098,18 @@ function usePower() {
     }
   };
 }
-function teamOrder(preload) {
-  if (preload === "unfold") return ["unfold", "omni", "genie"];
-  return preload === "genie" ? ["genie", "omni"] : ["omni", "genie"];
+var preloadList = (preload, preloads) => Array.isArray(preloads) && preloads.length > 0 ? preloads : preload ? [preload] : [];
+function teamOrder(preload, preloads) {
+  const list = preloadList(preload, preloads);
+  if (list.includes("unfold")) return ["unfold", "omni", "genie"];
+  return list[0] === "genie" ? ["genie", "omni"] : ["omni", "genie"];
 }
-var cardsOf = (preload) => teamOrder(preload);
-var preselected = (preload) => ({ omni: preload === "omni", genie: preload === "genie", ...preload === "unfold" ? { unfold: true } : {} });
-var powersOnByItself = (preload, phase, detail, started, kind = "omni") => preselected(preload)[kind] === true && !started && phase === "asleep" && detail?.removed !== true;
+var cardsOf = (preload, preloads) => teamOrder(preload, preloads);
+var preselected = (preload, preloads) => {
+  const list = preloadList(preload, preloads);
+  return { omni: list.includes("omni"), genie: list.includes("genie"), ...list.includes("unfold") ? { unfold: true } : {} };
+};
+var powersOnByItself = (preload, phase, detail, started, kind = "omni", preloads) => preselected(preload, preloads)[kind] === true && !started && phase === "asleep" && detail?.removed !== true;
 function joinedLabel({ omni, genie, unfold = false }, name) {
   const who = [omni && "Omni", genie && "Genie", unfold && "Unfold"].filter(Boolean);
   return who.length === 0 ? t("Continue with just {name}", { name }) : t("Continue with {who}", { who: who.join(t(" and ")) });
@@ -12180,7 +12188,7 @@ function TeamStep(props) {
   }, [state, glitch]);
   (0, import_react7.useEffect)(() => {
     if (!state) return;
-    if (!explicit && powersOnByItself(state.preload, power.phase, power.detail, autoPowered.current)) {
+    if (!explicit && powersOnByItself(state.preload, power.phase, power.detail, autoPowered.current, "omni", state.preloads)) {
       autoPowered.current = true;
       power.toggle();
     } else if (!autoPowered.current) {
@@ -12195,7 +12203,8 @@ function TeamStep(props) {
       geniePower.phase,
       geniePower.detail,
       genieAutoPowered.current,
-      "genie"
+      "genie",
+      state.preloads
     )) return;
     genieAutoPowered.current = true;
     setLastPressed("genie");
@@ -12208,7 +12217,8 @@ function TeamStep(props) {
       unfoldPower.phase,
       unfoldPower.detail,
       unfoldAutoPowered.current,
-      "unfold"
+      "unfold",
+      state.preloads
     )) return;
     unfoldAutoPowered.current = true;
     setLastPressed("unfold");
@@ -12254,7 +12264,7 @@ function TeamStep(props) {
     (0, import_react7.createElement)(
       "div",
       { className: "oai-select" },
-      ...cardsOf(state.preload).map((id) => id === "omni" ? (0, import_react7.createElement)(OmniCard, { key: "omni", power: omniPower, onPower: () => {
+      ...cardsOf(state.preload, state.preloads).map((id) => id === "omni" ? (0, import_react7.createElement)(OmniCard, { key: "omni", power: omniPower, onPower: () => {
         setLastPressed("omni");
         power.toggle();
       }, type: omniType, abilities, onToggle: (row, on2) => setAbilities((rows) => ({ ...rows, [row]: on2 })), live }) : id === "genie" ? (0, import_react7.createElement)(GenieCard, { key: "genie", host: state.host ?? null, power: { ...geniePower, toggle: () => {
@@ -13242,7 +13252,7 @@ var ACP_CSS = `
 var import_react10 = require("react");
 var VENDOR_TERMS = "Personal use under the vendor's terms";
 var FIRST_OTHERS = 4;
-var LOGOS = { claude: "C", chatgpt: "G", antigravity: LOGO_OF["acp-antigravity"], deepseek: "D", kimi: "K", copilot: "P", grok: "X", openai: "O", openrouter: "R", zai: "Z", moonshot: "M", opencode: "OC", cliproxy: "⇄", ollama: "L" };
+var LOGOS = { gateway: "⇄", claude: "C", chatgpt: "G", antigravity: LOGO_OF["acp-antigravity"], deepseek: "D", kimi: "K", copilot: "P", grok: "X", openai: "O", openrouter: "R", zai: "Z", moonshot: "M", opencode: "OC", cliproxy: "⇄", ollama: "L" };
 function subscriptionRows(subscriptions) {
   if (!subscriptions) return [];
   return SUBSCRIPTION_TILES.map((tile) => {
@@ -13488,6 +13498,7 @@ function Setup({ row, acp, onSaved, onClose }) {
     return (0, import_react10.createElement)("p", null, t("This DSH offers no {name} sign-in.", { name: row.name }));
   }
   if (row.kind === "gateway") return (0, import_react10.createElement)(CliproxyForm, { onSaved });
+  if (row.kind === "workspace-gateway") return (0, import_react10.createElement)("p", { className: "oai-muted" }, t("Managed by your workspace environment. Provide its key there, then restart."));
   if (row.kind === "local") return (0, import_react10.createElement)("p", { className: "oai-muted" }, t("Ollama is not running on this computer. Start it, then flip this again."));
   if (row.kind === "subscription") return (0, import_react10.createElement)(SubscriptionSignIn, { tile: row.tile, onBack: onClose, onSaved, glitch: () => {
   } });
