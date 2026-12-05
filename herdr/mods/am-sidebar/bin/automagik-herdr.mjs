@@ -2667,7 +2667,7 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 events this computer recorded for that machine's project
   workers <bot> [--expect-ledger] [--json]
   workers --all [--branch <name>] [--expect-ledger] [--json]
-                                recorded launches from the project's app home, with parent and
+                                recorded launches for the project, with parent and
                                 open, done (report delivered), ended or unknown state
                                 --all includes former bots (--json: { ledger_exists, workers })
                                 --expect-ledger refuses a missing ledger
@@ -4628,13 +4628,17 @@ function localPaneAppHome(key, ledgerName) {
   }
 }
 
-async function saveRmWithoutPane(project, bot, raw, replacement) {
-  const paneHome = localPaneAppHome(project.key, "attach");
+function localLedgerHomes(key, ledgerName) {
+  const paneHome = localPaneAppHome(key, ledgerName);
   const homes = [];
-  for (const home of [appHome(), appHome({}), projectAppHomeOf(project.key), paneHome]) {
+  for (const home of [appHome(), appHome({}), projectAppHomeOf(key), paneHome]) {
     if (home && !homes.some((other) => sameHome(home, other))) homes.push(home);
   }
-  const paths = homes.map(attachPath).sort();
+  return homes;
+}
+
+async function saveRmWithoutPane(project, bot, raw, replacement) {
+  const paths = localLedgerHomes(project.key, "attach").map(attachPath).sort();
   try { await pinIdentityCore(); }
   catch (e) { throw rmRefusal("hc-unavailable", `Couldn't reach herdr-core to check for ${bot.name}'s pane: ${e.message}`); }
 
@@ -13127,52 +13131,57 @@ async function cmdWorkers(opts, refs) {
   const project = await projectFor(opts);
   const byId = !opts.all && BOT_ID_SHAPE.test(ref);
   const botId = opts.all ? null : byId ? ref : findBot(project.file, ref).id;
-  const paneHome = localPaneAppHome(project.key, "workers");
-  let ledger = null;
-  try {
-    let dir = paneHome ?? appHome();
-    if (!paneHome) {
-      const own = projectAppHomeOf(project.key);
-      if (statSync(own, { throwIfNoEntry: false })?.isDirectory()) dir = own;
-    }
-    ledger = readLedger(accountsBytes(ledgerPath(dir)).toString("utf8"), { strict: true });
-  } catch (error) {
-    if (error.code !== "ENOENT") {
+  const rows = [];
+  const sourceHomes = new Map();
+  let ledgerExists = false;
+  for (const home of localLedgerHomes(project.key, "workers")) {
+    try {
+      const bytes = accountsBytes(ledgerPath(home), undefined, { noFollow: true });
+      ledgerExists = true;
+      for (const row of readLedger(bytes.toString("utf8"), { strict: true })) {
+        if (row.project != null && row.project !== project.key) continue;
+        const text = JSON.stringify(row);
+        // Retain the ledger's own event order when another home contains a copy.
+        if (!sourceHomes.has(text)) sourceHomes.set(text, home);
+        if (sourceHomes.get(text) === home) rows.push(row);
+      }
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
       throw new CliError(`Couldn't read the workers ledger. ${error.message || "Expected a regular file."}`, 1,
-        opts.all ? { refused: "ledger-unreadable" } : {});
+        { refused: "ledger-unreadable" });
     }
   }
-  const ledgerExists = ledger !== null;
   if (!ledgerExists && opts["expect-ledger"]) {
     throw new CliError("No workers ledger in this project's app home.", 1,
       { refused: "ledger-missing", ledger_exists: false });
   }
-  const rows = ledger ?? [];
-  const projectRows = rows.filter((row) => (row.project == null || row.project === project.key)
-    && (opts.all || row.botId === botId));
+  const branchOf = (row) => ("branch" in row ? row.branch : row.task) ?? null;
+  const isWorkerStart = (row) => row.event === "start" && row.kind === "worker"
+    && typeof row.botId === "string" && row.botId;
+  let projectRows = rows.filter((row) => (row.project != null || (typeof row.worktree === "string" && isAbsolute(row.worktree)))
+    && (opts.all ? isWorkerStart(row) && (opts.branch === undefined || branchOf(row) === opts.branch) : row.botId === botId));
+  // Legacy rows have only a worktree to establish ownership. A removed worktree created by am
+  // can still be identified by its saved path under the project's worktree folder.
+  if (projectRows.some((row) => row.project == null)) {
+    const listed = await git(["worktree", "list", "--porcelain"], project.key);
+    if (listed === null) {
+      throw new CliError("Couldn't list the project's git worktrees to identify legacy workers.", 1,
+        { refused: "worktree-list-failed" });
+    }
+    const canonical = (dir) => realDir(dir) ?? resolvePath(dir);
+    const owned = new Set([canonical(project.key), ...parseWorktrees(listed).map(({ path }) => canonical(path))]);
+    const worktreeRoot = canonHere(join(project.key, ".claude/worktrees"));
+    projectRows = projectRows.filter((row) => {
+      if (row.project != null) return true;
+      const dir = resolvePath(row.worktree);
+      return owned.has(canonical(dir)) || (worktreeRoot && !existsSync(dir) && canonHere(dir)?.startsWith(`${worktreeRoot}${sep}`));
+    });
+  }
   // An id remains usable after its bot is removed if this project still has its history.
   if (byId && !project.file.bots.some((bot) => bot.id === botId) && !projectRows.length) {
     throw new CliError(`No bot "${ref}" in this project or its workers ledger.`, 1, { refused: "unknown-bot" });
   }
-  const branchOf = (row) => ("branch" in row ? row.branch : row.task) ?? null;
-  const candidates = projectRows.filter((row) => row.event === "start" && row.kind === "worker"
-    && typeof row.botId === "string" && row.botId && (opts.branch === undefined || branchOf(row) === opts.branch));
-  // Legacy rows have only a worktree to establish project ownership when listing across bots.
-  // Resolve it through git when it still exists. Removed worktrees created by am live within
-  // the project's worktree folder, so their saved path can still identify the project.
-  let starts = candidates;
-  if (opts.all && candidates.some((row) => row.project == null)) {
-    const worktrees = parseWorktrees(await git(["worktree", "list", "--porcelain"], project.key));
-    const canonical = (dir) => realDir(dir) ?? resolvePath(dir);
-    const owned = new Set([canonical(project.key), ...worktrees.map(({ path }) => canonical(path))]);
-    const worktreeRoot = `${join(project.key, ".claude/worktrees")}${sep}`;
-    starts = candidates.filter((row) => {
-      if (row.project === project.key) return true;
-      if (typeof row.worktree !== "string" || !isAbsolute(row.worktree)) return false;
-      const dir = resolvePath(row.worktree);
-      return owned.has(canonical(dir)) || (!existsSync(dir) && dir.startsWith(worktreeRoot));
-    });
-  }
+  const starts = opts.all ? projectRows : projectRows.filter(isWorkerStart);
   const reports = new Map();
   for (const row of rows) {
     const key = launchKey(row);

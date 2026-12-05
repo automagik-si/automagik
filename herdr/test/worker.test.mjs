@@ -3162,17 +3162,14 @@ test("workers --all includes former bots and filters modern and legacy launches 
   }
 });
 
-test("workers distinguishes an empty ledger from a missing ledger in the selected project home", (t) => {
+test("workers distinguishes an empty ledger from missing ledgers across candidate homes", (t) => {
   const s = scene(t);
   const paneEnv = join(s.project, ".herdr/pane-env");
   const home = join(s.root, "pane home");
   const ledger = join(home, "automagik-herdr/workers.jsonl");
   const ownLedger = join(s.project, ".herdr/app-home/automagik-herdr/workers.jsonl");
-  for (const path of [ledger, ownLedger, join(s.app, "automagik-herdr/workers.jsonl")]) mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(join(s.app, "automagik-herdr/workers.jsonl"), "{wrong ledger\n");
-  writeFileSync(ownLedger, "");
+  for (const path of [ledger, ownLedger]) mkdirSync(dirname(path), { recursive: true });
   const list = (...options) => s.cli(["workers", "--json", ...options], { from: null });
-  assert.deepEqual(list("--all").json(), { ledger_exists: true, workers: [] }, "uses the project app home");
   writeFileSync(paneEnv, `HERDR_APP_HOME=${home}\n`);
   const missing = list("--all");
   assert.equal(missing.code, 0, missing.err);
@@ -3184,6 +3181,9 @@ test("workers distinguishes an empty ledger from a missing ledger in the selecte
     assert.equal(required.json().ledger_exists, false);
   }
   assert.deepEqual(list(ID.dev).json(), []);
+  writeFileSync(ownLedger, "");
+  assert.deepEqual(list("--all", "--expect-ledger").json(), { ledger_exists: true, workers: [] });
+  rmSync(ownLedger);
   writeFileSync(ledger, "");
   assert.deepEqual(list("--all", "--expect-ledger").json(), { ledger_exists: true, workers: [] });
   const start = { event: "start", kind: "worker", botId: ID.dev, project: s.project,
@@ -3194,6 +3194,126 @@ test("workers distinguishes an empty ledger from a missing ledger in the selecte
   assert.equal(single.code, 0, single.err);
   assert.equal(single.json()[0].branch, start.branch);
   assert.ok(!Object.hasOwn(single.json()[0], "botId"));
+});
+
+function writeWorkerRows(home, rows) {
+  const ledger = join(home, "automagik-herdr/workers.jsonl");
+  mkdirSync(dirname(ledger), { recursive: true });
+  writeFileSync(ledger, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  return ledger;
+}
+
+test("workers <bot> reads explicit HERDR_APP_HOME alongside an empty project app home", (t) => {
+  const s = scene(t);
+  mkdirSync(join(s.project, ".herdr/app-home"));
+  writeWorkerRows(s.app, [{ event: "start", kind: "worker", botId: ID.dev, project: s.project,
+    core: "fakecore0000", created_ms: 1, terminal: "t20", branch: "fix/explicit-home" }]);
+  const listed = s.cli(["workers", ID.dev, "--expect-ledger", "--json"], { from: null });
+  assert.equal(listed.code, 0, listed.err);
+  assert.deepEqual(listed.json().map(({ terminal }) => terminal), ["t20"]);
+});
+
+test("workers reads all candidate homes for a named project and lists copied launches once", (t) => {
+  const s = scene(t);
+  const other = scratchProject(s.root, "other", { commit: true, bots: team() });
+  const defaultHome = join(s.env.HOME, ".config/herdr-app");
+  const ownHome = join(other, ".herdr/app-home");
+  const paneHome = join(s.root, "pane home");
+  const branch = "fix/shared";
+  const start = { event: "start", kind: "worker", botId: ID.dev, project: other,
+    core: "fakecore0000", created_ms: 1, terminal: "t30", branch };
+  const legacy = { event: "start", kind: "worker", botId: ID.dev, terminal: "t33", worktree: other,
+    task: branch, at: new Date(1000).toISOString() };
+  const report = { event: "report", kind: "worker", core: start.core, terminal: start.terminal,
+    created_ms: start.created_ms, report: "report.md", delivered: true };
+  writeWorkerRows(s.app, [start, { ...start, project: s.project, terminal: "t99" }]);
+  const defaultLedger = writeWorkerRows(defaultHome, [{ ...start, terminal: "t31", botId: ID.cap }, report]);
+  writeWorkerRows(ownHome, [start, { ...start, terminal: "t32" }, legacy]);
+  writeWorkerRows(paneHome, [legacy, { ...start, terminal: "t34" }]);
+  writeFileSync(join(other, ".herdr/pane-env"), `HERDR_APP_HOME=${paneHome}\n`);
+  const list = (...args) => s.cli(["workers", "--project", other, "--expect-ledger", "--json", ...args], { from: null });
+  const all = list("--all", "--branch", branch);
+  assert.equal(all.code, 0, all.err);
+  assert.equal(all.json().ledger_exists, true);
+  assert.deepEqual(all.json().workers.map(({ terminal, state }) => [terminal, state]), [
+    ["t30", "done"], ["t31", "ended"], ["t32", "ended"], ["t33", "ended"], ["t34", "ended"],
+  ]);
+  const single = list(ID.dev);
+  assert.equal(single.code, 0, single.err);
+  assert.deepEqual(single.json().map(({ terminal }) => terminal), ["t30", "t32", "t33", "t34"]);
+  writeFileSync(defaultLedger, "{torn\n");
+  for (const selection of ["--all", ID.dev]) {
+    const refused = list(selection);
+    assert.equal(refused.code, 1, refused.err);
+    assert.equal(refused.json().refused, "ledger-unreadable");
+  }
+});
+
+for (const target of ["missing.jsonl", "regular.jsonl"]) {
+  test(`workers refuses a ledger symlink to ${target}`, (t) => {
+    const s = scene(t);
+    const ledger = writeWorkerRows(s.app, []);
+    renameSync(ledger, join(dirname(ledger), "regular.jsonl"));
+    symlinkSync(target, ledger);
+    for (const selection of ["--all", ID.dev]) {
+      const refused = s.cli(["workers", selection, "--expect-ledger", "--json"], { from: null });
+      assert.equal(refused.code, 1, refused.err);
+      assert.equal(refused.json().refused, "ledger-unreadable");
+    }
+  });
+}
+
+test("workers refuses to guess legacy ownership after git worktree list fails", (t) => {
+  const s = scene(t);
+  const worktree = join(s.project, ".claude/worktrees/legacy");
+  git(s.project, "worktree", "add", "--detach", worktree, "HEAD");
+  writeWorkerRows(s.app, [{ event: "start", kind: "worker", botId: ID.dev,
+    terminal: "t40", worktree, task: "fix/legacy" }]);
+  exe(join(s.root, "bin/git"), `#!/bin/sh
+if [ "$1" = worktree ] && [ "$2" = list ]; then exit 128; fi
+exec "${gitBin}" "$@"
+`);
+  for (const selection of ["--all", ID.dev]) {
+    const refused = s.cli(["workers", selection, "--expect-ledger", "--json"], { from: null });
+    assert.equal(refused.code, 1, refused.err);
+    assert.equal(refused.json().refused, "worktree-list-failed");
+  }
+});
+
+test("workers retains a removed legacy worktree when the project key uses a symlink", (t) => {
+  const s = scene(t);
+  const alias = join(s.root, "project-link");
+  symlinkSync(s.project, alias);
+  const worktree = join(s.project, ".claude/worktrees/removed");
+  writeWorkerRows(s.app, [{ event: "start", kind: "worker", botId: ID.dev,
+    terminal: "t41", worktree, task: "fix/removed" }]);
+  // Git can return a spelling that preserves a symlink supplied by the caller.
+  exe(join(s.root, "bin/git"), `#!/bin/sh
+if [ "$HC_TERMINAL_ID" = t1 ] && [ "$3" = --git-common-dir ]; then printf '%s\\n' "${alias}/.git"; exit 0; fi
+exec "${gitBin}" "$@"
+`);
+  for (const selection of ["--all", ID.dev]) {
+    const listed = s.cli(["workers", selection, "--project", alias, "--json"]);
+    assert.equal(listed.code, 0, listed.err);
+    const workers = selection === "--all" ? listed.json().workers : listed.json();
+    assert.deepEqual(workers.map(({ terminal }) => terminal), ["t41"]);
+  }
+});
+
+test("workers <bot> filters foreign legacy rows before accepting an ID or listing launches", (t) => {
+  const s = scene(t);
+  const other = scratchProject(s.root, "other", { commit: true });
+  const foreign = { event: "start", kind: "worker", botId: ID.stray, terminal: "t50",
+    worktree: other, task: "fix/other" };
+  writeWorkerRows(s.app, [foreign, { ...foreign, botId: ID.dev, terminal: "t51" },
+    { ...foreign, botId: ID.dev, terminal: "t52", worktree: s.project, task: "fix/local" }]);
+  const list = (id) => s.cli(["workers", id, "--json"], { from: null });
+  const unknown = list(ID.stray);
+  assert.equal(unknown.code, 1, unknown.err);
+  assert.equal(unknown.json().refused, "unknown-bot");
+  const known = list(ID.dev);
+  assert.equal(known.code, 0, known.err);
+  assert.deepEqual(known.json().map(({ terminal }) => terminal), ["t52"]);
 });
 
 test("workers refuses an unreadable pane environment even when another ledger is usable", (t) => {
