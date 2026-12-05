@@ -61,6 +61,7 @@ import * as groups from './src/host/groups.js'
 import * as ledger from './src/host/books.js'
 import * as goals from './src/host/goals.js'
 import * as approvals from './src/host/approvals.js'
+import * as inbox from './src/host/inbox.js'
 import * as stops from './src/host/stops.js'
 import * as whoRefused from './src/host/who-refused.js'
 import * as subagentAsks from './src/host/subagent-asks.js'
@@ -140,7 +141,7 @@ const instanceId = () => process.env.AUTOMAGIK_INSTANCE_ID
 const MODULES = [
   diagnostics, extend, sessionLifecycle, { install: installOrchestrator }, store, ledger, addressPolicy, models, acpAdoption, subscriptionMove, providers, permissions, auto, ladder, autoJudge, permissionDiagnostics,
   turns, steer, handoffs, requests, delivery, sessionPool, roster, nativeTools, ownTools, installed, folders, agents, toolDeny, reviewMark, reviewGuard, botSessions, botRunner, readScope, privateBots, prompt, timeContext,
-  tools, chatIndex, groups, goals, approvals, stops, whoRefused, subagentAsks, resume, wakeLog, memory,
+  tools, chatIndex, groups, goals, approvals, inbox, stops, whoRefused, subagentAsks, resume, wakeLog, memory,
   parts, callerAccess, callerView, callerFeed, callerRoutes, fallback, modelState,
   { install: rt => modelAccessHooks.install(rt, { machine: machineOf(rt), instanceId }) },
   { install: rt => cliLogin.install(rt, {

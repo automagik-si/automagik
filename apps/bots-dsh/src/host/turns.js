@@ -1041,6 +1041,7 @@ export function install(rt) {
     if (failure === undefined) delete next[botId]
     else next[botId] = { at: Date.now(), text: String(failure.message || 'the model call failed').slice(0, 200), ...(failure.code ? { code: failure.code } : {}) }
     failedBots = next
+    rt.inboxChanged?.()
   }
   const failedView = () => failedBots
 

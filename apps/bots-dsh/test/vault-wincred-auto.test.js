@@ -26,7 +26,9 @@ async function fixture(t, mark = 'acp-hermes') {
     resolveModelInfo: async () => ({}),
     async* stream(payload) {
       payloads.push(payload)
-      yield { type: 'text-delta', index: 0, text: '{"decision":"allow","reason":"local work"}' }
+      const ctxEvents = JSON.parse(payload.messages[0].content[0].text).context?.events ?? []
+      const evidence = ctxEvents.filter(e => e.from === 'user' && e.text !== hidden).map(e => e.id)
+      yield { type: 'text-delta', index: 0, text: JSON.stringify({ risk_level: 'low', user_authorization: { level: 'explicit', evidence }, outcome: 'allow', rationale: 'local work' }) }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   }
@@ -71,6 +73,7 @@ test('the Auto approval entry asks before recognized credential commands in argv
   assert.equal(await h.mirror({ script: '$generatedCommand' }, { title: 'PWSH' }), 'person')
   assert.equal(h.payloads.length, 0)
   assert.equal(h.rt.autoAuditRows().every(row => row.code === 'hard' && row.tool === 'acp_tool' && row.detail === hidden), true)
+  h.events.push({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Check location.' }] } })
   assert.equal(await h.mirror({ command: 'pwsh -NoProfile -Command Get-Location' }), 'allowed-once')
   assert.equal(h.payloads.length, 1)
 })
@@ -136,6 +139,7 @@ test('macOS password reads in prose permission fields hard-ask before judge disp
   assert.equal(await h.mirror({ command: 'ls' }, { permissionTitle: 'Run ' + read }), 'person')
   assert.equal(await h.mirror({ command: 'ls' }, { justification: 'Need to run "' + read + '"' }), 'person')
   assert.equal(h.payloads.length, 0)
+  h.events.push({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'List the workspace entries.' }] } })
   assert.equal(await h.mirror({ command: 'ls' }, { reason: 'Need to run security list-keychains' }), 'allowed-once')
 })
 
@@ -221,6 +225,7 @@ test('the next judge sees the risk of running a package script after a private w
   const callId = randomUUID()
   assert.equal(await h.mirror(file, { title: 'Write a file', callId }), 'person')
   assert.equal(h.payloads.length, 0)
+  h.events.push({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Run fixture script.' }] } })
   h.events.push({ type: 'tool/call', data: { name: 'write', callId, arguments: JSON.stringify(file) } })
   assert.equal(await h.mirror({ command: 'npm run fixture' }), 'allowed-once')
   assert.equal(h.payloads.length, 1)
@@ -234,6 +239,7 @@ test('the next judge sees the risk of running a package script after a private w
 
 test('a native PowerShell grant checks every supplied body and binds request input', async t => {
   const h = await fixture(t, 'api:deepseek/v4')
+  h.events.push({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Run local workspace check.' }] } })
   const cmd = { sandbox_permissions: 'danger-full-access', justification: 'local work', command: 'Get-Location' }
   const agent = { session: h.session }
   const toolName = 'mcp__dsh__pwsh'
@@ -284,6 +290,7 @@ test('large and credential-bearing subtrees at the depth limit hard-ask before s
     assert.equal(h.payloads.length, 0)
     assert.equal(h.rt.autoAuditRows().every(row => row.code === 'hard' && row.detail === hidden), true)
   }
+  team.events.push({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'List directory.' }] } })
   team.events.push({ type: 'tool/call', data: {
     callId: 'nested', name: 'bash', arguments: JSON.stringify(nested('cmdkey /list:' + target)),
   } })

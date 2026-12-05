@@ -13179,7 +13179,13 @@ var ZH2 = {
   "The reviewer’s answering turn lost the result pictures. Ask for a fresh RESULT review with the pictures.": "审阅者在回复时丢失了结果图片。请附上图片重新请求结果审阅。",
   "The result pictures were not all carried. Ask for a fresh RESULT review with the pictures.": "结果图片未全部发送。请附上图片重新请求结果审阅。",
   "The reviewer did not give a strict verdict.": "审阅者未按要求给出明确结论。",
-  "the Solver reached an attempt limit and is waiting for your answer": "Solver 已达到尝试上限，正在等待你的答复"
+  "the Solver reached an attempt limit and is waiting for your answer": "Solver 已达到尝试上限，正在等待你的答复",
+  "{name} wants to use a saved key": "{name} 想使用已保存的密钥",
+  "Asked privately from {room}. Only you can see or approve this.": "来自 {room} 的私密请求。只有你能看到或批准。",
+  "{bot} can use {name} without seeing the value.": "{bot} 可以使用 {name}，且看不到密钥的值。",
+  "Allowed {name}": "已允许 {name}",
+  "Saved to a private 0600 temporary file (24-hour TTL) that {bot} can read or pass by path.": "将保存到仅限本人权限（0600）的临时文件（有效期 24 小时），{bot} 可以直接读取或按路径传递。",
+  "{bot} never sees the value. {bot} receives a one-time secret-ref handle (24-hour TTL) for saving a capability. Pending refs and Vault-off admitted ref secrets are stored encrypted on disk with 0600 permissions for up to 24 hours.": "{bot} 看不到密钥的值。{bot} 会收到一个一次性 secret-ref 句柄（有效期 24 小时）用于保存能力。待处理的引用以及 Vault 关闭时已准入的引用密钥会以 0600 权限加密保存在磁盘上，最长 24 小时。"
 };
 var HOST_ERRORS = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "连不上邮件服务器 $1，请检查服务器地址。"],

@@ -954,7 +954,9 @@ test('Skills data stays out of serialized judge, title and MCP inputs', async t 
     resolveModelInfo: async () => ({}),
     async *stream(request) {
       judgeRequests.push(request)
-      yield { type: 'text-delta', index: 0, text: '{"decision":"allow","reason":"fixture"}' }
+      const ctxEvents = JSON.parse(request.messages[0].content[0].text).context?.events ?? []
+      const evidence = ctxEvents.filter(e => e.from === 'user').map(e => e.id)
+      yield { type: 'text-delta', index: 0, text: JSON.stringify({ risk_level: 'low', user_authorization: { level: 'explicit', evidence }, outcome: 'allow', rationale: 'fixture' }) }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   }
