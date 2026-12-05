@@ -162,8 +162,8 @@ export async function loadImageSupervisor(seedDir, warning = warn) {
   return null
 }
 
-export function imageSupervisorHost(env, loaded) {
-  return multiuserMode(env.AUTOMAGIK_MULTIUSER) !== 'on' && loaded
+export function imageSupervisorHost(_env, loaded) {
+  return loaded
 }
 
 function clearStaleUpdateLocks(dshHome, profile) {
@@ -219,7 +219,7 @@ export async function prepareImageVolume({
 
 export function refuseUnfinishedUpdate(host, seeded, warning = warn) {
   if (host || seeded.result !== 'self-update-unfinished') return false
-  warning('an in-app update is unfinished and this start cannot finish it: multiuser on or no supervisor; see server/README.md')
+  warning('an in-app update is unfinished and this start cannot finish it without a supervisor; see server/README.md')
   return true
 }
 
@@ -245,6 +245,14 @@ export function scrubSupervisorEnv(env) {
 }
 
 export const bareDshEnv = env => scrubSupervisorEnv({ ...env })
+
+export function imageBuildEnv(build) {
+  const facts = Object.fromEntries(Object.entries({
+    automagik: build?.automagik, revision: build?.revision, dsh: build?.dsh,
+    am: build?.am?.version, herdrCore: build?.herdrCore?.version,
+  }).filter(([, value]) => typeof value === 'string' && /^[\w.+-]{1,128}$/.test(value)))
+  return JSON.stringify(facts)
+}
 
 function publishLaunch(dshHome, gateView, url, log, warn) {
   try {
@@ -303,7 +311,7 @@ export async function superviseDsh({
     observeVendors()
     code = await host.runSupervisor({
       home: dshHome, profile: PROFILE, command: [process.execPath, ...dshArgs(publicArgs)],
-      version: host.version, env, signal, refreshCopy: false,
+      version: host.version, env, signal, refreshCopy: false, imageReinstall: true,
       onChildStart() {
         for (const dir of [dshHome, gateView]) {
           try { rmSync(join(dir, LAUNCH_FILE), { force: true }) } catch {
@@ -406,6 +414,7 @@ async function main() {
   nativeWorkerEnv(env)
 
   const build = versions()
+  env.AUTOMAGIK_IMAGE_BUILD = imageBuildEnv(build)
   if (supervisorWarning) warn(supervisorWarning)
   log(`profile ${PROFILE}: automagik ${build.automagik ?? 'unknown'}, dsh ${build.dsh ?? 'unknown'}`)
 
@@ -430,7 +439,8 @@ async function main() {
     if (checks.some(check => !check.ok)) return { ready: false, checks, warnings: [] }
     const boot = createRequire(INSTALL_ANCHOR).resolve('@deepseek-ai/dsh-app-boot')
     const appBoot = await import(pathToFileURL(boot))
-    return multiuserReadiness({ env, dshHome, profile: seeded.target, imageProfile: SEED, build, installAnchor: INSTALL_ANCHOR, appBoot })
+    return multiuserReadiness({ env, dshHome, profile: seeded.target, imageProfile: SEED, build, installAnchor: INSTALL_ANCHOR, appBoot,
+      pendingUpdate: seeded.result === 'self-update-unfinished' })
   }
 
   const supervisor = createOmniSupervisor({ env, log, warn })

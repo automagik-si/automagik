@@ -4211,6 +4211,8 @@ var ZH2 = {
   "Apply plugin updates automatically": "自动应用插件更新",
   "A plugin update goes in once no agent is at work: DSH restarts for a few seconds and the window stays.": "插件更新会在没有智能体工作时安装：DSH 重启几秒钟，窗口保持打开。",
   "Plugin updates wait until you update them here or restart Automagik.": "插件更新会等到你在这里更新或重启 Automagik。",
+  "Plugin updates wait until you update them here.": "插件更新会等到你在这里更新。",
+  "Server image": "服务器镜像",
   "{from} wants to hand work to {to}": "{from} 想把工作交给 {to}",
   "another Bot": "另一个 Bot",
   "{to} works on it in its own chat and reports back.": "{to} 会在自己的对话里处理，然后汇报结果。",
@@ -8265,6 +8267,257 @@ function forgetKnownStates() {
 var DONE_MS = 3e3;
 var APPLY_FAILED_MS = 8e3;
 
+// src/client/server-updates.js
+var FORCE_KEY = "omni-ui:server-force";
+var CHECK_TIMEOUT = 6 * 6e4;
+var RUN_TIMEOUT = 15 * 6e4;
+var RUNNING = /* @__PURE__ */ new Set(["checking", "downloading", "verifying", "staging", "switching", "restarting", "health", "rollingBack"]);
+var RESTARTING = /* @__PURE__ */ new Set(["restarting", "health", "rollingBack"]);
+var IMAGE_VERSION = /^\d+\.\d+\.\d+$/;
+var defaultStorage = () => {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return null;
+  }
+};
+var refused = (reason) => ({ code: "server-refused", params: { reason } });
+var runVerdict = (run3) => ({ code: "server-run", params: { run: run3 } });
+function forceBlock(status, checked) {
+  if (status?.problem) return refused("store-invalid");
+  if (status?.run?.phase === "manualRecovery") return runVerdict(status.run);
+  if (RUNNING.has(status?.run?.phase)) return refused("update-running");
+  if (status?.available !== true) return refused(status?.reason);
+  if (status.startEnabled !== true) return refused("self-update-off");
+  if (status.rollback !== true) return refused("rollback-missing");
+  if (checked && status.forceRefusal !== null) return refused(status.forceRefusal);
+  return null;
+}
+function createServerUpdates({
+  call: call2,
+  updates,
+  rollback,
+  storage = defaultStorage(),
+  now = Date.now,
+  timers = globalThis,
+  open = (url) => globalThis.open?.(url, "_blank", "noopener")
+}) {
+  const owner = updates === "owner";
+  const listeners3 = /* @__PURE__ */ new Set();
+  const wait = (ms) => new Promise((resolve2) => timers.setTimeout(resolve2, ms));
+  const request = (endpoint, payload, ms = 1e4) => call2(endpoint, payload, AbortSignal.timeout(ms));
+  let info, status, force, reason, refreshing, flow, timer, checking = false, resumed = false;
+  const changes = () => owner && status?.check?.newer === true ? (status.check.plugins ?? []).filter((change) => info?.plugins?.some((plugin) => plugin.name === change.name)) : [];
+  const imageVersion = () => info?.image?.state === "newer" ? info.image.latest : null;
+  const presentation = () => ({
+    app: checking ? { phase: "checking" } : imageVersion() ? { phase: "available", version: imageVersion() } : { phase: "idle" },
+    plugins: owner ? {
+      phase: RUNNING.has(status?.run?.phase) ? "installing" : changes().length ? "ready" : "idle",
+      changes: changes(),
+      auto: rollback && info?.update?.auto !== false
+    } : null,
+    force
+  });
+  const publish3 = () => {
+    for (const listener of listeners3) listener(presentation());
+  };
+  const say = (phase, detail) => {
+    force = { phase, ...detail };
+    publish3();
+  };
+  const readStatus = async () => {
+    status = await request("self-update-status");
+    return status;
+  };
+  const readInfo = async (fresh) => {
+    info = await request("app-versions", fresh ? { fresh: true } : void 0);
+  };
+  const refresh = () => refreshing ??= Promise.allSettled([readInfo(), ...owner ? [readStatus()] : []]).then(() => {
+    publish3();
+    return presentation();
+  }).finally(() => {
+    refreshing = void 0;
+  });
+  async function checkPlugins(reinstall = false) {
+    const due = now() + CHECK_TIMEOUT;
+    const start2 = () => request("self-update-check", reinstall ? { reinstall: true } : void 0);
+    let result = await start2();
+    while (result?.state === "checking" && now() < due) {
+      await wait(2e3);
+      result = typeof result.runId === "string" ? await request("self-update-check-result", { runId: result.runId }) : await start2();
+    }
+    return result?.state === "checking" ? { reason: "check-timeout" } : result;
+  }
+  async function watch({ requestId, at }, onRun) {
+    while (now() - at < RUN_TIMEOUT) {
+      const latest = await readStatus().catch(() => null);
+      const run3 = latest?.run;
+      if (run3?.requestId === requestId) {
+        onRun?.(run3);
+        if (!RUNNING.has(run3.phase)) return run3;
+      }
+      publish3();
+      await wait(5e3);
+    }
+    return null;
+  }
+  function remember(record) {
+    try {
+      if (record) storage?.setItem(FORCE_KEY, JSON.stringify(record));
+      else storage?.removeItem(FORCE_KEY);
+    } catch {
+    }
+  }
+  const remembered2 = () => {
+    try {
+      return JSON.parse(storage?.getItem(FORCE_KEY) ?? "null");
+    } catch {
+      return null;
+    }
+  };
+  async function finishForce(record) {
+    say("installing");
+    const run3 = await watch(record, (next) => {
+      if (RESTARTING.has(next.phase) && force?.phase !== "restarting") say("restarting");
+    });
+    if (remembered2()?.requestId === record.requestId) remember(null);
+    if (run3?.phase === "healthy") say("done", { code: "updated" });
+    else if (run3?.phase === "rolledBack") say("failed", { code: "plugins-rolled-back" });
+    else say("failed", run3 ? runVerdict(run3) : { code: "restart-failed" });
+  }
+  const once = (work) => flow ??= Promise.resolve().then(work).finally(() => {
+    flow = void 0;
+  });
+  const resume = () => {
+    if (!owner || resumed) return;
+    resumed = true;
+    const record = remembered2();
+    const age = now() - record?.at;
+    if (typeof record?.requestId === "string" && age >= 0 && age < RUN_TIMEOUT) {
+      void once(() => finishForce(record));
+    }
+  };
+  const schedulePoll = (delay) => {
+    if (listeners3.size && timer === void 0) timer = timers.setTimeout(poll, delay);
+  };
+  const poll = async () => {
+    timer = void 0;
+    if (!flow) await refresh();
+    schedulePoll(flow || RUNNING.has(status?.run?.phase) ? 5e3 : 6e4);
+  };
+  const bridge = {
+    server: true,
+    status: () => {
+      resume();
+      return refresh();
+    },
+    subscribe(listener) {
+      listeners3.add(listener);
+      if (owner) schedulePoll(5e3);
+      return () => {
+        listeners3.delete(listener);
+        if (!listeners3.size) {
+          timers.clearTimeout(timer);
+          timer = void 0;
+        }
+      };
+    },
+    async versions() {
+      if (!info) await refresh();
+      if (!info) return null;
+      const skip = info.update?.skip;
+      return {
+        app: info.app ?? info.plugins.find((plugin) => plugin.name === "@automagik/bots-dsh")?.version,
+        dsh: info.dsh,
+        am: info.am,
+        herdrCore: info.herdrCore,
+        revision: info.revision,
+        image: info.app,
+        plugins: info.plugins,
+        updates: updates !== "off",
+        latest: Object.fromEntries(changes().map(({ name, to }) => [name, to])),
+        reason: reason ?? (owner && skip && status?.check?.laneVersion === skip ? { code: "trial-failed", params: { version: skip } } : owner && status?.check?.state === "refused" ? { code: "invalid-lane" } : null)
+      };
+    }
+  };
+  if (!owner) return bridge;
+  return Object.assign(bridge, {
+    check: () => once(async () => {
+      checking = true;
+      reason = null;
+      publish3();
+      try {
+        await Promise.all([checkPlugins(), readInfo(true)]);
+        await readStatus();
+      } catch {
+        reason = { code: "check-failed" };
+      } finally {
+        checking = false;
+        publish3();
+      }
+    }),
+    async open() {
+      const version = imageVersion();
+      if (IMAGE_VERSION.test(version)) open(`https://github.com/automagik-si/automagik/releases/tag/v${version}`);
+    },
+    applyPlugins: () => once(async () => {
+      reason = null;
+      checking = true;
+      publish3();
+      try {
+        const check = await checkPlugins();
+        if (check?.state === "current") return;
+        if (check?.state !== "available") {
+          reason = refused(check?.reason);
+          return;
+        }
+        const result = await request("self-update-start", void 0, 3e4);
+        if (!result?.started) {
+          reason = refused(result?.reason);
+          return;
+        }
+        checking = false;
+        const run3 = await watch({ requestId: result.requestId, at: now() });
+        if (run3?.phase !== "healthy") reason = run3 ? runVerdict(run3) : { code: "check-failed" };
+      } catch {
+        reason = { code: "check-failed" };
+      } finally {
+        checking = false;
+        await refresh();
+      }
+    }),
+    ...rollback ? { async setAutoApply(auto) {
+      await request("self-update-auto", { auto });
+      await refresh();
+    } } : {},
+    force: () => once(async () => {
+      say("stopping");
+      try {
+        const before = await readStatus();
+        const blocked = forceBlock(before, false);
+        if (blocked) return say("failed", blocked);
+        say("checking");
+        const check = await checkPlugins(before.reinstall === true);
+        if (check?.state === "current") return say("done", { code: "up-to-date" });
+        if (check?.state !== "available" || typeof check.runId !== "string") return say("failed", refused(check?.reason));
+        const after = await readStatus();
+        if (check.reinstall === true && after?.reinstall !== true) return say("failed", refused("reinstall-unsupported"));
+        const refusal = forceBlock(after, true);
+        if (refusal) return say("failed", refusal);
+        const result = await request("self-update-start", { force: true, runId: check.runId, reinstall: check.reinstall === true }, 3e4);
+        if (!result?.started) return say("failed", refused(result?.reason));
+        const record = { requestId: result.requestId, at: now() };
+        remember(record);
+        await finishForce(record);
+      } catch {
+        say("failed", { code: "restart-failed" });
+      } finally {
+        void refresh();
+      }
+    })
+  });
+}
+
 // src/client/team-actions.js
 var ownRole = (table, id) => Object.hasOwn(table ?? {}, id) ? table[id] : void 0;
 var stackedRoles = (roster) => Object.hasOwn(roster ?? {}, "roleRuntimeByRole");
@@ -8366,6 +8619,7 @@ function teamActions({
   })()
 }) {
   const skillSaves = /* @__PURE__ */ new Map();
+  const updateBridges = /* @__PURE__ */ new Map();
   const skillScope = () => `automagik.skill-saves.${mountedViewer()?.id ?? "local"}`;
   function storedSaves(scope) {
     try {
@@ -8979,6 +9233,11 @@ function teamActions({
     selfUpdateResult: (runId) => call2("self-update-check-result", { runId }),
     selfUpdateStatus: (signal) => call2("self-update-status", void 0, signal),
     startSelfUpdate: (body) => call2("self-update-start", body),
+    serverUpdates: ({ updates, force: rollback }) => {
+      const key = `${updates}:${rollback === true}`;
+      if (!updateBridges.has(key)) updateBridges.set(key, createServerUpdates({ call: call2, updates, rollback, storage }));
+      return updateBridges.get(key);
+    },
     // A failed action away from any form (a menu, the palette) shows as a toast.
     reportError: (error, where = "action") => {
       noteClientError(where, error);
@@ -10233,7 +10492,7 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
   const [selected, setSelected] = (0, import_react11.useState)([]);
   const [picker, setPicker] = (0, import_react11.useState)(true);
   const [busy, setBusy] = (0, import_react11.useState)(false);
-  const [refused, setRefused] = (0, import_react11.useState)(0);
+  const [refused2, setRefused] = (0, import_react11.useState)(0);
   const [pickerProof, setPickerProof] = (0, import_react11.useState)(null);
   const { current, storeChanged } = useReviewedStore(roster);
   (0, import_react11.useEffect)(() => {
@@ -10328,7 +10587,7 @@ function ImportBitwarden({ provider = "bitwarden", managed = false, roster, acti
         onClick: () => setSelected((items) => items.filter((item) => item !== row2))
       }, t("Remove"))
     )),
-    picker || refused > 0 ? (0, import_react11.createElement)("p", { className: "bt-set-hint", role: refused > 0 ? "status" : void 0 }, refused > 0 ? t("Some selected items could not be copied.") : t("Choose only the Bitwarden items you want to copy.")) : null,
+    picker || refused2 > 0 ? (0, import_react11.createElement)("p", { className: "bt-set-hint", role: refused2 > 0 ? "status" : void 0 }, refused2 > 0 ? t("Some selected items could not be copied.") : t("Choose only the Bitwarden items you want to copy.")) : null,
     picker ? (0, import_react11.createElement)(AddVaultKey, {
       provider,
       managed,
@@ -10543,7 +10802,7 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
   const [copies, setCopies] = (0, import_react11.useState)(/* @__PURE__ */ new Map());
   const [reload, setReload] = (0, import_react11.useState)(0);
   const [busy, setBusy] = (0, import_react11.useState)(null);
-  const [refused, setRefused] = (0, import_react11.useState)(null);
+  const [refused2, setRefused] = (0, import_react11.useState)(null);
   const writing = (0, import_react11.useRef)(false);
   const refusedRow = (0, import_react11.useRef)(null);
   const mounted = (0, import_react11.useRef)(false);
@@ -10743,9 +11002,9 @@ function ManagerKeys({ provider, status, roster, actions, Switch: Switch2, onHol
     else if (result.state === "failed") rows2.push(failed("failed:" + id, () => retryProject.current?.(id), result.reason));
     else {
       const held = submitted.current;
-      const keep = held?.project === id && (held.item.id === busy || held.item.id === refused) && !result.items.some((item) => item.id === held.item.id);
+      const keep = held?.project === id && (held.item.id === busy || held.item.id === refused2) && !result.items.some((item) => item.id === held.item.id);
       const items = keep ? [...result.items, held.item].sort(sortVaultNames) : result.items;
-      const listed = items.filter((item) => item.id === busy || item.id === refused || !copiedHere(item));
+      const listed = items.filter((item) => item.id === busy || item.id === refused2 || !copiedHere(item));
       if (listed.length === 0) rows2.push(hint3("empty:" + id, "No items"));
       for (const item of listed) rows2.push((0, import_react11.createElement)(ManagerKeyRow, {
         key: item.id,
@@ -10901,7 +11160,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const entry = tokenVault?.importLabel ?? "Import from Bitwarden";
   const canImport = local && status !== null && !unavailable2;
   const locked = status?.state === "locked";
-  const refused = machine && status?.refused === true;
+  const refused2 = machine && status?.refused === true;
   const connecting = canImport && importing && !unlocked && !(machine && connected);
   const stepping = local && importing && step2 !== null && !machine;
   const methodLabels = { 0: "Authenticator app", 1: "Email", 3: "YubiKey" };
@@ -10911,7 +11170,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     3: "Touch your YubiKey."
   };
   const credentialForm = !stepping && canImport && (replacing || connecting && (!machine || !connected));
-  const statusSays = refused && typeof status.reason === "string" && [status.reason, t(status.reason), hostText(status.reason)].includes(error?.message);
+  const statusSays = refused2 && typeof status.reason === "string" && [status.reason, t(status.reason), hostText(status.reason)].includes(error?.message);
   const errorLine = error?.message && !(importPanel && error.listing) && !statusSays ? (0, import_react11.createElement)("div", { className: "bt-error", role: "alert" }, error.message) : null;
   const unlockSaved = local && machine && connected && locked && !replacing ? (0, import_react11.createElement)("button", {
     key: "unlock",
@@ -10921,7 +11180,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
     onClick: () => perform(() => actions.vaultUnlockSaved(provider, void 0, status.credentialRevision))
   }, t("Unlock")) : null;
   const rowButtons = [
-    refused ? null : unlockSaved,
+    refused2 ? null : unlockSaved,
     local && machine && connected && !replacing && !unavailable2 ? (0, import_react11.createElement)("button", {
       key: "replace",
       type: "button",
@@ -10933,7 +11192,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
         setReplacing(true);
       }
     }, t("Replace token")) : null,
-    refused ? unlockSaved : null,
+    refused2 ? unlockSaved : null,
     local && connected ? (0, import_react11.createElement)("button", { key: "signout", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: signout }, t("Sign out")) : null,
     local && unlocked ? (0, import_react11.createElement)("button", {
       key: "lock",
@@ -12795,9 +13054,9 @@ function ModelSteps({ roster, bot, view, current, picked, levelName: levelName2,
           open ? entries2.map((entry) => {
             const herdr = route === "herdr";
             const pending = entry.pending === true;
-            const refused = !herdr && ownToolsRefused(bot, entry);
-            const off = herdr || pending || offModel(entry) || refused;
-            const why = herdr || pending ? t("Not available yet") : refused ? t(OWN_TOOLS_MENU_HINT) : modelUnavailableText(entry);
+            const refused2 = !herdr && ownToolsRefused(bot, entry);
+            const off = herdr || pending || offModel(entry) || refused2;
+            const why = herdr || pending ? t("Not available yet") : refused2 ? t(OWN_TOOLS_MENU_HINT) : modelUnavailableText(entry);
             const name = herdr ? herdrModelLabel(entry) : modelLabel(entry);
             const more = withLevels && !off && effortRows(knownEfforts(entry)).length > 0;
             return (0, import_react17.createElement)(
@@ -12807,7 +13066,7 @@ function ModelSteps({ roster, bot, view, current, picked, levelName: levelName2,
                 type: "button",
                 role: "menuitemradio",
                 "aria-checked": !herdr && !pending && entry.ref === current,
-                title: refused ? t(OWN_TOOLS_MODEL_TEXT) : entry.ref,
+                title: refused2 ? t(OWN_TOOLS_MODEL_TEXT) : entry.ref,
                 "aria-haspopup": more ? "menu" : void 0,
                 "data-unavailable": off ? "" : void 0,
                 "aria-label": why ? `${name} · ${why}` : void 0,
@@ -13168,8 +13427,8 @@ function DockedPicker({ bot, tabs, state: state2, rows: rows2, current, shown: s
               if (row2.heading) return (0, import_react17.createElement)("div", { key: row2.key, className: "bt-mp-heading", role: "presentation" }, row2.heading);
               const index = jump++;
               const { model } = row2;
-              const refused = ownToolsRefused(bot, model);
-              const why = refused ? t(OWN_TOOLS_MENU_HINT) : modelUnavailableText(model);
+              const refused2 = ownToolsRefused(bot, model);
+              const why = refused2 ? t(OWN_TOOLS_MENU_HINT) : modelUnavailableText(model);
               const on = model.ref === current;
               const star = favorites.includes(model.ref);
               const label = modelJumpLabel(index, mac);
@@ -13187,7 +13446,7 @@ function DockedPicker({ bot, tabs, state: state2, rows: rows2, current, shown: s
                   "data-shown": model.ref === shown2 ? "" : void 0,
                   "data-unavailable": why ? "" : void 0,
                   "data-model-ref": model.ref,
-                  title: refused ? t(OWN_TOOLS_MODEL_TEXT) : model.ref,
+                  title: refused2 ? t(OWN_TOOLS_MODEL_TEXT) : model.ref,
                   "aria-label": why ? `${name} · ${why}` : void 0,
                   onMouseMove: () => {
                     if (index !== state2.highlight) onHighlight(index);
@@ -14805,7 +15064,7 @@ function guardSignInCodeTransfer(event, actions) {
 // src/client/goal.js
 var import_react21 = require("react");
 var REPORTED = /* @__PURE__ */ new Set(["reported", "done"]);
-var RUNNING = /* @__PURE__ */ new Set(["active", "paused"]);
+var RUNNING2 = /* @__PURE__ */ new Set(["active", "paused"]);
 var FACES_MAX = 4;
 var hasGoalAdmin = (room2, roster) => room2 !== void 0 && room2.members?.includes(room2.admin) === true && roster.byId?.[room2.admin] !== void 0;
 var canSetGoal = (room2, roster) => hasGoalAdmin(room2, roster) && room2.goal?.status !== "active" && room2.goal?.status !== "paused";
@@ -14814,7 +15073,7 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
   const stages = goal.stages ?? [];
   const count = stages.length;
   const at = goal.current;
-  const current = RUNNING.has(goal.status) ? stages[at] : void 0;
+  const current = RUNNING2.has(goal.status) ? stages[at] : void 0;
   const checking = current !== void 0 && (current.tasks ?? []).every((task) => REPORTED.has(task.status));
   const number = goal.status === "drafting" ? void 0 : goal.status === "stopped" ? stages.filter((stage) => stage.status === "passed").length : current !== void 0 ? at + 1 : count;
   const barLabel = goal.status === "drafting" ? t("Aligning the goal with you") : goal.status === "stopped" ? t("Stopped") : goal.status === "complete" ? t("Goal reached") : goal.status === "paused" ? current ? t("Paused · {title}", { title: current.title }) : t("Paused") : goal.idle === true ? current ? t("Waiting for you · {title}", { title: current.title }) : t("Waiting for you") : current === void 0 ? t("Final check") : checking ? t("Checking · {title}", { title: current.title }) : current.title;
@@ -14831,7 +15090,7 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
     title: stage.title,
     acceptance: stage.acceptance,
     status: stage.status,
-    kind: stage.status === "passed" ? "passed" : i === at && RUNNING.has(goal.status) ? "current" : "upcoming",
+    kind: stage.status === "passed" ? "passed" : i === at && RUNNING2.has(goal.status) ? "current" : "upcoming",
     tasks: (stage.tasks ?? []).map((task) => ({ bot: roster.byId?.[task.botId], task: task.task, status: task.status })),
     evidence: stage.evidence,
     reworks: stage.reworks ?? 0,
@@ -14931,11 +15190,11 @@ function TaskRow({ task, working }) {
 }
 var STOP_ARM_MS = 3e3;
 function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
-  const at = RUNNING.has(view.status) && goal.current < view.stages.length ? goal.current : -1;
+  const at = RUNNING2.has(view.status) && goal.current < view.stages.length ? goal.current : -1;
   const [selected, setSelected] = (0, import_react21.useState)(at);
   const [checks, setChecks] = (0, import_react21.useState)(false);
   const [armed, setArmed] = (0, import_react21.useState)(false);
-  (0, import_react21.useEffect)(() => setSelected(RUNNING.has(view.status) && goal.current < view.stages.length ? goal.current : -1), [view.status, goal.current]);
+  (0, import_react21.useEffect)(() => setSelected(RUNNING2.has(view.status) && goal.current < view.stages.length ? goal.current : -1), [view.status, goal.current]);
   (0, import_react21.useEffect)(() => {
     if (!armed) return void 0;
     const timer = setTimeout(() => setArmed(false), STOP_ARM_MS);
@@ -28828,8 +29087,8 @@ function renderCall(call2, { sessionId, roster, actions, useUi, useWork, useSess
     case "message_bot": {
       const target = findBot3(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
       if (done) {
-        const refused = call2.meta?.sent === false ? call2.meta.reason ?? contentText(call2.content) : "";
-        if (refused !== "") return (0, import_react53.createElement)("div", { className: "bt-event bt-event-error", role: "status" }, refused);
+        const refused2 = call2.meta?.sent === false ? call2.meta.reason ?? contentText(call2.content) : "";
+        if (refused2 !== "") return (0, import_react53.createElement)("div", { className: "bt-event bt-event-error", role: "status" }, refused2);
         if (call2.isError || call2.meta?.sent === false) return (0, import_react53.createElement)("div", { className: "bt-event" }, t("Couldn't message {name}", { name: target.name }));
       }
       return (0, import_react53.createElement)(EventLine, { prefix: t("Messaged"), bots: [target], roster, onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
@@ -29329,7 +29588,7 @@ function sidebarActions({ sidebar, shown: shown2, teamSession = () => false, clo
 // src/client/draft-sweep.js
 var sessionKeys = (id) => [`dsh.conversation.${id}`, `dsh.sidebar-right.v1.${id}`];
 var NAMING_MAX = 200;
-var defaultStorage = () => {
+var defaultStorage2 = () => {
   try {
     return globalThis.localStorage;
   } catch {
@@ -29367,7 +29626,7 @@ function unarchivedSessionIds(sessions, workspaces) {
   for (const id of Object.keys(sessions?.byId ?? {})) if (!set2.has(id)) ids.add(id);
   return ids;
 }
-function createDraftSweep({ storage = defaultStorage(), call: call2, openSession = () => void 0, unarchived = () => [] }) {
+function createDraftSweep({ storage = defaultStorage2(), call: call2, openSession = () => void 0, unarchived = () => [] }) {
   const pending = /* @__PURE__ */ new Set();
   const naming = /* @__PURE__ */ new Set();
   let waiting = false;
@@ -31381,8 +31640,8 @@ var storeSubscribe = (listener) => {
 var TREE_FRESH_MS = 2e4;
 var reading = null;
 var panesOf = (selected, beside) => [selected, ...beside].filter(Boolean);
-var seatPanes = (list, refused = null) => ({ selected: list[0] ?? null, beside: list.slice(1), refused });
-var barPanes = (list, refused = null) => ({ barSelected: list[0] ?? null, barBeside: list.slice(1), barRefused: refused });
+var seatPanes = (list, refused2 = null) => ({ selected: list[0] ?? null, beside: list.slice(1), refused: refused2 });
+var barPanes = (list, refused2 = null) => ({ barSelected: list[0] ?? null, barBeside: list.slice(1), barRefused: refused2 });
 var prune = (tree) => {
   const seat = prunePanes(panesOf(state.selected, state.beside), tree);
   const bar = prunePanes(panesOf(state.barSelected, state.barBeside), tree);
@@ -31488,8 +31747,8 @@ function selectPane(selected, { beside = false } = {}) {
     return;
   }
   const previous = panesOf(state.selected, state.beside);
-  const { list, refused } = togglePane(previous, selected, state.tree);
-  if (list !== previous || refused) set(seatPanes(list, refused));
+  const { list, refused: refused2 } = togglePane(previous, selected, state.tree);
+  if (list !== previous || refused2) set(seatPanes(list, refused2));
 }
 function useCodeFace(botId, { seat = false, terminal: terminal2 = null } = {}) {
   const current = (0, import_react58.useSyncExternalStore)(storeSubscribe, snapshot, snapshot);
@@ -31537,9 +31796,9 @@ function codePanelNavigation(layout, { seatPanel, seatKey, restoreSeat } = {}) {
       let next = barPanes([selected]);
       if (beside) {
         const previous2 = panesOf(state.barSelected, state.barBeside);
-        const { list, refused } = togglePane(previous2, selected, state.tree);
-        if (list === previous2 && !refused) return;
-        next = barPanes(list, refused);
+        const { list, refused: refused2 } = togglePane(previous2, selected, state.tree);
+        if (list === previous2 && !refused2) return;
+        next = barPanes(list, refused2);
       }
       if (active2() !== CODE_PANEL) {
         const panel = active2();
@@ -36446,8 +36705,8 @@ function pluginPill(plugins) {
   }
 }
 var appState = (state2) => splitsPlugins(state2) ? state2.app : state2;
-function useDesktopUpdate() {
-  const bridge = globalThis.omniDesktop?.updates;
+function useDesktopUpdate(fallback) {
+  const bridge = globalThis.omniDesktop?.updates ?? fallback;
   const [state2, setState] = (0, import_react72.useState)(null);
   (0, import_react72.useEffect)(() => {
     if (!bridge) return void 0;
@@ -36468,8 +36727,8 @@ function useDesktopUpdate() {
   }, [bridge]);
   return { bridge, state: state2 };
 }
-function useDesktopVersions(presentation) {
-  const bridge = globalThis.omniDesktop?.updates;
+function useDesktopVersions(presentation, fallback) {
+  const bridge = globalThis.omniDesktop?.updates ?? fallback;
   const [versions, setVersions] = (0, import_react72.useState)(null);
   (0, import_react72.useEffect)(() => {
     if (typeof bridge?.versions !== "function") return void 0;
@@ -44050,7 +44309,7 @@ function pluginRows({ app, Row: Row3 }) {
     rows2.push((0, import_react98.createElement)(Row3, {
       key: "plugins:auto",
       label: t("Apply plugin updates automatically"),
-      hint: auto ? t("A plugin update goes in once no agent is at work: DSH restarts for a few seconds and the window stays.") : t("Plugin updates wait until you update them here or restart Automagik.")
+      hint: auto ? t("A plugin update goes in once no agent is at work: DSH restarts for a few seconds and the window stays.") : app.bridge.server ? t("Plugin updates wait until you update them here.") : t("Plugin updates wait until you update them here or restart Automagik.")
     }, (0, import_react98.createElement)(Switch, { on: auto, label: t("Apply plugin updates automatically"), onChange: (on) => {
       void app.bridge.setAutoApply(on).catch(() => {
       });
@@ -44124,6 +44383,10 @@ function pluginReason(versions) {
     case "not-checked":
     case "check-failed":
       return t("Plugin updates could not be checked. Try again.");
+    case "server-refused":
+      return cannotUpdate(params.reason);
+    case "server-run":
+      return runMessage(params.run);
     default:
       return null;
   }
@@ -44292,7 +44555,7 @@ function freshCheck(result) {
   const now = Date.now();
   return result?.state === "available" && checkedAt <= now && now < checkedAt + CHECK_FRESH_MS;
 }
-function forceBlock(status, preflight) {
+function forceBlock2(status, preflight) {
   if (!status || typeof status !== "object") return cannotUpdate(null);
   if (status.problem) return cannotUpdate("store-invalid");
   if (!Object.hasOwn(status, "run")) return cannotUpdate(null);
@@ -44319,7 +44582,7 @@ function SelfUpdateRow({ Row: Row3, check, readResult, readStatus, start: start2
   const [status, setStatus] = (0, import_react98.useState)(null);
   const [confirming, setConfirming] = (0, import_react98.useState)(false);
   const [updating, setUpdating] = (0, import_react98.useState)(false);
-  const [refused, setRefused] = (0, import_react98.useState)(null);
+  const [refused2, setRefused] = (0, import_react98.useState)(null);
   const [attempt, setAttempt] = (0, import_react98.useState)(null);
   const [expired2, setExpired] = (0, import_react98.useState)(false);
   const [forceFlow] = (0, import_react98.useState)({ id: 0, sent: false, cancel: null, checkDeadline: 0 });
@@ -44411,7 +44674,7 @@ function SelfUpdateRow({ Row: Row3, check, readResult, readStatus, start: start2
       reason = null;
     }
     setStatus(latest ?? null);
-    const blocked = latest == null ? cannotUpdate(reason) : forceBlock(latest, preflight);
+    const blocked = latest == null ? cannotUpdate(reason) : forceBlock2(latest, preflight);
     if (blocked === null) return latest;
     if (RUNNING_PHASES.has(latest?.run?.phase)) {
       setRefused(null);
@@ -44633,7 +44896,7 @@ function SelfUpdateRow({ Row: Row3, check, readResult, readStatus, start: start2
       (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirming(false) }, t("Cancel"))
     );
   }
-  const message = forceChecking ? t("Checking for updates…") : forceView?.message ? forceView.message : attempt?.refusal && !hasVerdict && !expired2 ? attempt.refusal : refused !== null ? cannotUpdate(refused) : runText !== null && (hasVerdict && attempt !== null || runLive && !expired2 || result === null) ? runText : expired2 || unconfirmedStart ? t("The update status could not be confirmed. Check again shortly.") : awaitingVerdict ? null : result === null || waiting ? null : result.state === "available" && checkExpired ? t("Cannot update: {reason}", { reason: selfUpdateReason("check-stale") }) : result.reinstall === true ? t("Automagik {version} is already installed.", { version: result.laneVersion }) : result.state === "available" ? t("Automagik {version} is available, signed and checked.", { version: result.laneVersion }) : result.state === "current" ? t("Up to date.") : result.state === "interrupted" ? t("The check was interrupted. Check again.") : result.state === "checking" ? t("A check is already running. Try again shortly.") : t("Cannot update: {reason}", { reason: selfUpdateReason(result.reason) });
+  const message = forceChecking ? t("Checking for updates…") : forceView?.message ? forceView.message : attempt?.refusal && !hasVerdict && !expired2 ? attempt.refusal : refused2 !== null ? cannotUpdate(refused2) : runText !== null && (hasVerdict && attempt !== null || runLive && !expired2 || result === null) ? runText : expired2 || unconfirmedStart ? t("The update status could not be confirmed. Check again shortly.") : awaitingVerdict ? null : result === null || waiting ? null : result.state === "available" && checkExpired ? t("Cannot update: {reason}", { reason: selfUpdateReason("check-stale") }) : result.reinstall === true ? t("Automagik {version} is already installed.", { version: result.laneVersion }) : result.state === "available" ? t("Automagik {version} is available, signed and checked.", { version: result.laneVersion }) : result.state === "current" ? t("Up to date.") : result.state === "interrupted" ? t("The check was interrupted. Check again.") : result.state === "checking" ? t("A check is already running. Try again shortly.") : t("Cannot update: {reason}", { reason: selfUpdateReason(result.reason) });
   const failed = message === runText && run3?.phase === "rolledBack" ? failedHealthCheck(run3.rollback?.failed) : null;
   return (0, import_react98.createElement)(
     Row3,
@@ -44686,8 +44949,10 @@ function SelfUpdateRecoveryDetail({ source }) {
 }
 function AboutPage({ useUpdate, actions, run: run3, Section: Section3, Row: Row3 }) {
   const update = useUpdate((value) => value) ?? {};
-  const app = useDesktopUpdate();
-  const versions = useDesktopVersions(app.state);
+  const fallback = update.server && actions.serverUpdates?.(update.server);
+  const app = useDesktopUpdate(fallback);
+  const versions = useDesktopVersions(app.state, fallback);
+  const server = app.bridge?.server === true ? update.server : null;
   const [checking, setChecking] = (0, import_react98.useState)(false);
   const [stars, setStars] = (0, import_react98.useState)(null);
   (0, import_react98.useEffect)(() => {
@@ -44714,6 +44979,7 @@ function AboutPage({ useUpdate, actions, run: run3, Section: Section3, Row: Row3
   const appPill = updatePill(appState(app.state));
   const appBusy = ["checking", "downloading", "installing"].includes(appState(app.state)?.phase);
   const ours = inApp(update, app);
+  const serverOwner = server?.updates === "owner";
   const [confirmForce, setConfirmForce] = (0, import_react98.useState)(false);
   const [pendingForce, setPendingForce] = (0, import_react98.useState)(null);
   const forceSent = (0, import_react98.useRef)(false);
@@ -44741,15 +45007,15 @@ function AboutPage({ useUpdate, actions, run: run3, Section: Section3, Row: Row3
     void (typeof app.bridge.check === "function" ? app.bridge.check() : app.bridge.open()).catch(() => {
     });
   };
-  const botControl = ours ? app.bridge && !updatesOff(versions) ? appPill?.primary ? (0, import_react98.createElement)("button", { type: "button", className: "bt-fb-primary", disabled: appBusy, onClick: () => {
+  const botControl = server && !serverOwner ? null : ours ? app.bridge && !updatesOff(versions) ? appPill?.primary ? (0, import_react98.createElement)("button", { type: "button", className: "bt-fb-primary", disabled: appBusy, onClick: () => {
     void app.bridge.open().catch(() => {
     });
-  } }, appPill.label) : (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: appBusy || held, onClick: appCheck }, appBusy ? t("Checking…") : t("Check for updates")) : null : phase === "installed" || phase === "updated" ? null : update.available || phase === "installing" ? (0, import_react98.createElement)(
+  } }, appPill.label) : (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: appBusy || held, onClick: appCheck }, appBusy ? t("Checking…") : t("Check for updates")) : null : phase === "installed" || phase === "updated" || !update.hostAnswered && update.current === void 0 ? null : update.available || phase === "installing" ? (0, import_react98.createElement)(
     "button",
     { type: "button", className: "bt-fb-primary", disabled: phase === "installing", onClick: () => run3(actions.installUpdate()) },
     phase === "installing" ? t("Updating…") : phase === "failed" ? t("Try again") : t("Update")
   ) : (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: checking || update.enabled === false, onClick: check }, checking ? t("Checking…") : t("Check for updates"));
-  const dshControl = !dshNew || dshPhase === "installed" ? null : dsh.kind === "app" ? dsh.available ? (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run3(actions.openAppUpdates(dsh.verified)) }, t("Open updates")) : null : dsh.available || dshPhase !== "idle" ? (0, import_react98.createElement)(
+  const dshControl = server || !dshNew || dshPhase === "installed" ? null : dsh.kind === "app" ? dsh.available ? (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run3(actions.openAppUpdates(dsh.verified)) }, t("Open updates")) : null : dsh.available || dshPhase !== "idle" ? (0, import_react98.createElement)(
     "button",
     { type: "button", className: "bt-fb-primary", disabled: dshPhase === "installing", onClick: () => run3(actions.installDshUpdate()) },
     dshPhase === "installing" ? t("Updating…") : dshPhase === "failed" ? t("Try again") : t("Update")
@@ -44787,10 +45053,24 @@ function AboutPage({ useUpdate, actions, run: run3, Section: Section3, Row: Row3
     (0, import_react98.createElement)(
       Section3,
       { key: "updates", title: t("Updates") },
-      !ours && update.hostAnswered ? (0, import_react98.createElement)(SelfUpdateRow, { Row: Row3, check: actions.checkSelfUpdate, readResult: actions.selfUpdateResult, readStatus: actions.selfUpdateStatus, start: actions.startSelfUpdate, force: true }) : null,
-      !ours && update.hostAnswered && actions.selfUpdateStatusSource ? (0, import_react98.createElement)(SelfUpdateRecoveryDetail, { source: actions.selfUpdateStatusSource }) : null,
-      (0, import_react98.createElement)(Row3, { label: ours ? "Automagik" : pluginName(update.name ?? "@automagik/bots-dsh"), hint: botHint(update, app, versions) }, botControl, update.available && update.notesUrl ? (0, import_react98.createElement)("a", linkProps(update.notesUrl), t("What's new")) : null),
-      dsh?.current ? (0, import_react98.createElement)(Row3, { label: "DeepSeek Harness", hint: dshHint(dsh, dshShown) }, dshControl) : ours && typeof versions?.dsh === "string" ? (0, import_react98.createElement)(Row3, { label: "DeepSeek Harness", hint: t("Version {version}", { version: versions.dsh }) }) : null,
+      !ours && !server && update.hostAnswered ? (0, import_react98.createElement)(SelfUpdateRow, { Row: Row3, check: actions.checkSelfUpdate, readResult: actions.selfUpdateResult, readStatus: actions.selfUpdateStatus, start: actions.startSelfUpdate, force: true }) : null,
+      (!ours || serverOwner) && update.hostAnswered && actions.selfUpdateStatusSource ? (0, import_react98.createElement)(SelfUpdateRecoveryDetail, { source: actions.selfUpdateStatusSource }) : null,
+      (0, import_react98.createElement)(
+        Row3,
+        {
+          label: ours ? "Automagik" : pluginName(update.name ?? "@automagik/bots-dsh"),
+          hint: server?.updates === "off" ? t("Updates are off in this copy of Automagik.") : botHint(update, app, versions)
+        },
+        botControl,
+        !server && update.available && update.notesUrl ? (0, import_react98.createElement)("a", linkProps(update.notesUrl), t("What's new")) : null
+      ),
+      !server && dsh?.current ? (0, import_react98.createElement)(Row3, { label: "DeepSeek Harness", hint: dshHint(dsh, dshShown) }, dshControl) : ours && typeof versions?.dsh === "string" ? (0, import_react98.createElement)(Row3, { label: "DeepSeek Harness", hint: t("Version {version}", { version: versions.dsh }) }) : null,
+      server && versions?.image ? (0, import_react98.createElement)(Row3, {
+        label: t("Server image"),
+        hint: [t("Version {version}", { version: versions.image }), versions.revision?.slice(0, 12)].filter(Boolean).join(" · ")
+      }) : null,
+      server && versions?.am ? (0, import_react98.createElement)(Row3, { label: "am", hint: t("Version {version}", { version: versions.am }) }) : null,
+      server && versions?.herdrCore ? (0, import_react98.createElement)(Row3, { label: "herdr-core", hint: t("Version {version}", { version: versions.herdrCore }) }) : null,
       ...pluginRows({ app, Row: Row3 }),
       reason ? (0, import_react98.createElement)(Row3, { label: t("Plugin updates"), hint: reason }) : null,
       canForce ? (0, import_react98.createElement)(
@@ -53240,7 +53520,7 @@ function createSelfUpdateController({
   let dismissed;
   let offline = false;
   let connectionLost = false;
-  let refused = null;
+  let refused2 = null;
   let confirmation = null;
   let attempt = null;
   let latestRead = 0;
@@ -53260,7 +53540,7 @@ function createSelfUpdateController({
       run: run3,
       offline,
       connectionLost,
-      refused,
+      refused: refused2,
       check: status?.check,
       rollback: status?.rollback === true,
       recovery: status?.recovery,
@@ -53309,7 +53589,7 @@ function createSelfUpdateController({
     attempt = null;
     offline = false;
     connectionLost = false;
-    refused = null;
+    refused2 = null;
     releaseChat();
     paint();
   };
@@ -53339,7 +53619,7 @@ function createSelfUpdateController({
           return;
         }
         attempt = null;
-        refused = "unconfirmed";
+        refused2 = "unconfirmed";
         releaseChat();
       }
     }
@@ -53352,7 +53632,7 @@ function createSelfUpdateController({
       releaseChat(terminal(run3));
       if (showResult()) return;
       if (screen === "progress" || screen === "offer" && !offer()) {
-        screen = refused ? "refused" : null;
+        screen = refused2 ? "refused" : null;
       } else if (screen === "result" && (!terminal(run3) || run3.runId !== previousRun)) {
         screen = null;
       }
@@ -53431,7 +53711,7 @@ function createSelfUpdateController({
       if (attempt) attempt.dismissed = false;
       screen = "progress";
     } else if (offer()) {
-      refused = null;
+      refused2 = null;
       screen = "offer";
     }
     paint();
@@ -53463,7 +53743,7 @@ function createSelfUpdateController({
       paint();
       return;
     }
-    refused = null;
+    refused2 = null;
     const pending = { at: now(), before: run3?.runId };
     attempt = pending;
     run3 = null;
@@ -53477,7 +53757,7 @@ function createSelfUpdateController({
         pending.requestId = reply.requestId;
       } else if (reply?.started === false) {
         attempt = null;
-        refused = reply.reason;
+        refused2 = reply.reason;
         if (!pending.dismissed) screen = "refused";
         releaseChat();
       } else {
@@ -53786,7 +54066,7 @@ function createDocumentUpdate(doc, storage = (() => {
   }) : null;
   observer?.observe(doc.documentElement, { childList: true, subtree: true });
   const present = (view) => {
-    const { screen, run: run3, check, recovery, offline, connectionLost, refused, retry, rollback } = view;
+    const { screen, run: run3, check, recovery, offline, connectionLost, refused: refused2, retry, rollback } = view;
     const key = JSON.stringify([language(), view]);
     if (lastView === key) return;
     lastView = key;
@@ -53829,7 +54109,7 @@ function createDocumentUpdate(doc, storage = (() => {
         foot.append(makeButton("su-ghost", t("See the announcement again"), () => controller.open()));
       }
     } else {
-      body.append(el("p", "su-line", refused === "unconfirmed" ? t("The supervisor has not confirmed the update request.") : t("Cannot update: {reason}", { reason: selfUpdateReason(refused) })));
+      body.append(el("p", "su-line", refused2 === "unconfirmed" ? t("The supervisor has not confirmed the update request.") : t("Cannot update: {reason}", { reason: selfUpdateReason(refused2) })));
     }
     placeLayer();
     body.scrollTop = scroll;

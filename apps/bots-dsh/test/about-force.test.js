@@ -3,17 +3,18 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { createServerUpdates } from '../src/client/server-updates.js'
 
 const bundle = await build({
   stdin: { contents: "export { AboutPage } from './about.js'; export { useDesktopVersions } from './desktop-update.js'", resolveDir: fileURLToPath(new URL('../src/client/', import.meta.url)) },
   bundle: true, format: 'cjs', platform: 'node', write: false,
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
-function fixture({ bridge = {}, force, versions = { app: '3.22.0', plugins: [], updates: true } } = {}) {
-  const states = [{ phase: 'idle', force }, versions], refs = [], effects = []
+function fixture({ bridge = {}, force, versions = { app: '3.22.0', plugins: [], updates: true }, update, state, server = false } = {}) {
+  const states = [state ?? { phase: 'idle', force }, versions], refs = [], effects = []
   let cursor = 0, refCursor = 0
   const sandbox = { module: { exports: {} }, document: undefined, window: undefined, Date, Math, JSON, Intl, setTimeout, clearTimeout, URL,
-    omniDesktop: { updates: bridge },
+    ...(server ? {} : { omniDesktop: { updates: bridge } }),
     require(name) {
       if (name === 'react') return {
         createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
@@ -33,8 +34,9 @@ function fixture({ bridge = {}, force, versions = { app: '3.22.0', plugins: [], 
   runInNewContext(bundle.outputFiles[0].text, sandbox)
   const draw = () => {
     cursor = 0; refCursor = 0; effects.length = 0
-    const tree = sandbox.module.exports.AboutPage({ useUpdate: () => ({}),
-      actions: { repoStars: async () => null }, run: async () => true, Section: 'section', Row: 'row' })
+    const tree = sandbox.module.exports.AboutPage({ useUpdate: () => update ?? {},
+      actions: { repoStars: async () => null, ...(server ? { serverUpdates: () => bridge } : {}) },
+      run: async () => true, Section: 'section', Row: 'row' })
     const rows = []
     const walk = node => {
       if (Array.isArray(node)) return node.forEach(walk)
@@ -51,6 +53,132 @@ const row = (h, label = 'Force update') => h.draw().find(node => node.props.labe
 const buttons = node => node.children.filter(child => child?.type === 'button')
 const label = node => node.children.join('')
 const tick = () => new Promise(resolve => setImmediate(resolve))
+
+const webInfo = { app: '3.187.2', revision: 'a'.repeat(40), dsh: '0.2.2-rc.5', am: '3.187.1', herdrCore: '1.2.3',
+  image: { state: 'newer', latest: '3.187.3' }, update: { auto: false },
+  plugins: [{ name: '@automagik/bots-dsh', version: '3.187.2' }, { name: '@automagik/multiuser-dsh', version: '3.187.2' }] }
+
+test('server About confirms once and Force checks freshly before starting a reinstall', async () => {
+  const events = [], pending = []
+  let checked = false, started = false, restarting = false, updateTask
+  const bridge = createServerUpdates({ updates: 'owner', rollback: true, storage: null,
+    timers: { setTimeout: fn => { pending.push(fn) }, clearTimeout() {} },
+    async call(name, body) {
+      events.push([name, body])
+      if (name === 'app-versions') return webInfo
+      if (name === 'self-update-status') {
+        const run = started ? { requestId: 'request-test', phase: restarting ? 'healthy' : 'restarting' } : null
+        if (started) restarting = true
+        return { available: true, startEnabled: true, rollback: true, reinstall: true, run, forceRefusal: checked ? null : 'check-stale' }
+      }
+      if (name === 'self-update-check') {
+        checked = true
+        return { state: 'available', runId: 'new-check', reinstall: true }
+      }
+      if (name === 'self-update-start') {
+        started = true
+        return { started: true, requestId: 'request-test' }
+      }
+      assert.fail(name)
+    },
+  })
+  const phases = []
+  const off = bridge.subscribe(state => { if (state.force?.phase !== phases.at(-1)) phases.push(state.force?.phase) })
+  const actualForce = bridge.force
+  bridge.force = () => (updateTask = actualForce())
+  const h = fixture({ server: true, bridge, update: { server: { updates: 'owner', force: true }, hostAnswered: true } })
+  buttons(row(h))[0].props.onClick()
+  assert.deepEqual(events, [])
+  assert.deepEqual(buttons(row(h)).map(label), ['Stop and update', 'Cancel'])
+  buttons(row(h))[0].props.onClick()
+  await tick()
+  assert.deepEqual(events.slice(0, 4), [
+    ['self-update-status', undefined], ['self-update-check', { reinstall: true }], ['self-update-status', undefined],
+    ['self-update-start', { force: true, runId: 'new-check', reinstall: true }],
+  ])
+  assert.deepEqual(phases, ['stopping', 'checking', 'installing', 'restarting'])
+  pending.at(-1)()
+  await updateTask
+  assert.equal(phases.at(-1), 'done')
+  off()
+})
+
+test('server About keeps admins and the disabled operator setting free of update controls on first render', async () => {
+  for (const updates of ['off', 'none']) {
+    const bridge = createServerUpdates({ updates, call: async name => { assert.equal(name, 'app-versions'); return webInfo } })
+    const update = { available: true, current: '3.187.2', hostAnswered: true, server: { updates },
+      dsh: { current: '0.2.1', verified: '0.2.2', available: true } }
+    const h = fixture({ server: true, bridge, update, versions: null })
+    assert.deepEqual(buttons(row(h, 'Automagik')), [])
+    assert.equal(row(h), undefined)
+    const loaded = fixture({ server: true, bridge, update, versions: await bridge.versions() })
+    assert.equal(row(loaded, 'DeepSeek Harness').props.hint, 'Version 0.2.2-rc.5')
+    assert.equal(row(loaded, 'Server image').props.hint, 'Version 3.187.2 · aaaaaaaaaaaa')
+    assert.equal(row(loaded, 'multiuser-dsh').props.hint, 'Version 3.187.2')
+    assert.equal(row(loaded, 'am').props.hint, 'Version 3.187.1')
+    assert.equal(row(loaded, 'herdr-core').props.hint, 'Version 1.2.3')
+    assert.equal(loaded.draw().filter(item => buttons(item).length).length, 1, 'only the report action')
+  }
+})
+
+test('server About separates the image link, plugin install, and automatic switch', async () => {
+  const changes = [{ name: '@automagik/bots-dsh', from: '3.187.2', to: '3.187.3' }]
+  const events = []
+  let started = false, auto = false
+  const bridge = createServerUpdates({ updates: 'owner', rollback: true, storage: null, open: url => events.push(url),
+    async call(name, body) {
+      events.push(name)
+      if (name === 'app-versions') return { ...webInfo, update: { auto } }
+      if (name === 'self-update-status') return { check: { newer: true, plugins: changes },
+        run: started ? { requestId: 'request-test', phase: 'healthy' } : null }
+      if (name === 'self-update-check') return { state: 'available' }
+      if (name === 'self-update-start') { assert.equal(body, undefined); started = true; return { started: true, requestId: 'request-test' } }
+      if (name === 'self-update-auto') { auto = body.auto; return { auto } }
+      assert.fail(name)
+    },
+  })
+  const h = fixture({ server: true, bridge, update: { server: { updates: 'owner', force: true } },
+    state: await bridge.status(), versions: await bridge.versions() })
+  assert.equal(label(buttons(row(h, 'Automagik'))[0]), 'Automagik 3.187.3 is out')
+  buttons(row(h, 'Automagik'))[0].props.onClick()
+  assert.equal(events.at(-1), 'https://github.com/automagik-si/automagik/releases/tag/v3.187.3')
+  assert.equal(label(buttons(row(h, 'Bot team'))[0]), 'Update now')
+  buttons(row(h, 'Bot team'))[0].props.onClick()
+  await tick()
+  assert.ok(events.includes('self-update-start'))
+  const toggle = row(h, 'Apply plugin updates automatically').children[0]
+  toggle.props.onChange(true)
+  await tick()
+  assert.equal(auto, true)
+  const limited = createServerUpdates({ updates: 'owner', rollback: false, call: async () => ({
+    available: true, startEnabled: true, run: null, forceRefusal: 'rollback-missing',
+  }) })
+  assert.equal(limited.setAutoApply, undefined)
+  await limited.force()
+  assert.equal((await limited.status()).force.params.reason, 'rollback-missing')
+})
+
+test('Force waits for a competing check and works when local storage is blocked', async t => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('storage disabled') } })
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor)
+    else delete globalThis.localStorage
+  })
+  let checks = 0
+  const bridge = createServerUpdates({ updates: 'owner', rollback: true,
+    timers: { setTimeout: queueMicrotask },
+    async call(name) {
+      if (name === 'self-update-status') return { available: true, startEnabled: true, rollback: true, run: null, forceRefusal: 'check-stale' }
+      if (name === 'app-versions') return webInfo
+      assert.equal(name, 'self-update-check')
+      return ++checks === 1 ? { state: 'checking' } : { state: 'current' }
+    },
+  })
+  await bridge.force()
+  assert.equal(checks, 2)
+  assert.deepEqual((await bridge.status()).force, { phase: 'done', code: 'up-to-date' })
+})
 
 test('Force requires its own bridge method and enabled updates; open is never its fallback', () => {
   assert.equal(row(fixture({ bridge: { open() {} } })), undefined)

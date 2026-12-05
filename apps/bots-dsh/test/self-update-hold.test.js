@@ -10,6 +10,7 @@ import { UPDATE_CUT } from '../src/host/constants.js'
 import { install as installResume, RESUME_DELAY_MS } from '../src/host/resume.js'
 import { createRoleSettings } from '../src/host/role-settings.js'
 import { createSecretStore } from '../src/host/secret-store.js'
+import { FIRST_LOOK_MS, IDLE_POLL_MS, install as installAuto, LOOK_MS, readAuto } from '../src/host/self-update-auto.js'
 import { createUpdateHold, GONE_WAIT_MS, install, PROFILE_WAIT_MS, STALL_MS, STOP_WAIT_MS, UNANSWERED_MS } from '../src/host/self-update-hold.js'
 import { stateWriteProof, storeDirOf, writeJsonAtomic } from '../src/host/self-update.js'
 import { ACTIVATION_COMPARE } from '../src/host/state-format.js'
@@ -693,9 +694,16 @@ test('a replacement request on disk starts the grace period for the accepted cli
   assert.equal(resume.mock.callCount(), 1)
 })
 
-test('the status and start share static refusals and leave the setting off by default', async t => {
+test('the status and start share static refusals and web supervision defaults to enabled', async t => {
   const { files, rt, status } = await clickBench(t)
   delete rt.config.selfUpdate
+  const desktop = process.env.OMNI_CLIENT_ID
+  process.env.OMNI_CLIENT_ID = 'omni-desktop'
+  assert.deepEqual(await rt.selfUpdateStart(), { started: false, reason: 'self-update-off' })
+  if (desktop === undefined) delete process.env.OMNI_CLIENT_ID
+  else process.env.OMNI_CLIENT_ID = desktop
+  assert.equal(rt.selfUpdateStartRefusal(), null)
+  rt.config.selfUpdate = false
   assert.deepEqual(await rt.selfUpdateStart(), { started: false, reason: 'self-update-off' })
   rt.config.selfUpdate = true
   for (const reason of ['desktop-app', 'no-supervisor', 'no-store', 'store-invalid', 'listener-unknown']) {
@@ -718,6 +726,78 @@ test('the status and start share static refusals and leave the setting off by de
   rt.updateHold.close('pending')
   assert.equal(rt.selfUpdateStartRefusal(), 'update-running')
   assert.deepEqual(await rt.selfUpdateStart(), { started: false, reason: 'update-running' })
+})
+
+test('automatic updates wait for idle and replace a superseded check before starting', async t => {
+  const { files, agents, rt } = await clickBench(t)
+  let now = Date.now(), scheduled, checks = 0, signIns = 0
+  t.mock.method(Date, 'now', () => now)
+  const get = rt.ctx.get.bind(rt.ctx)
+  rt.ctx.get = name => name === 'acpAgents' ? { loginActivity: () => ({ active: signIns, confirming: signIns }) } : get(name)
+  rt.teamGeneration = () => 1
+  rt.sameTeam = generation => generation === 1
+  delete rt.config.selfUpdate
+  const store = storeDirOf(files.profileDir)
+  const save = (runId, laneVersion) => {
+    const record = { version: 1, runId, laneVersion, sequence: 5, checkedAt: new Date(now).toISOString(),
+      state: 'available', reason: null, supervisor: true,
+      plugins: [{ name: '@automagik/bots-dsh', from: '1.2.3', to: laneVersion }] }
+    writeJsonAtomic(join(store, 'check.json'), record, { profileDir: files.profileDir })
+    return record
+  }
+  rt.selfUpdateCheck = async () => save('automatic-' + ++checks, '1.2.4')
+  const env = { ...process.env, AUTOMAGIK_SUPERVISOR_ROLLBACK: bootId }
+  t.after(installAuto(rt, { env, now: Date.now, schedule: (run, delay) => { scheduled = { run, delay } }, cancel() {} }))
+  const tick = async delay => {
+    assert.equal(scheduled.delay, delay)
+    now += delay
+    await scheduled.run()
+  }
+  agents.push({ status: 'running', cancel() { assert.fail('automatic update cut an agent') } })
+  await tick(FIRST_LOOK_MS)
+  assert.equal(checks, 1)
+  assert.equal(existsSync(files.request), false)
+  save('owner-check', '1.2.5')
+  agents.length = 0
+  signIns = 1
+  await tick(IDLE_POLL_MS)
+  signIns = 0
+  rt.lastPersonActivityAt = now - 30_000
+  await tick(IDLE_POLL_MS)
+  assert.equal(existsSync(files.request), false)
+  assert.equal(checks, 1)
+  rt.lastPersonActivityAt = now - 60_000
+  await tick(IDLE_POLL_MS)
+  assert.equal(checks, 2)
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(files.request))).sort(), ['bootId', 'requestId', 'requestedAt', 'version'])
+})
+
+test('automatic updates skip a persisted rollback after restart and obey both off settings', async t => {
+  const { files, rt } = await clickBench(t)
+  const store = storeDirOf(files.profileDir)
+  writeJsonAtomic(join(store, 'bad.json'), { version: 1, release: '1.2.4' }, { profileDir: files.profileDir })
+  let scheduled, checks = 0
+  rt.teamGeneration = () => 1
+  rt.sameTeam = () => true
+  rt.selfUpdateCheck = async () => {
+    checks++
+    return { state: 'available', laneVersion: '1.2.4', sequence: 5,
+      plugins: [{ name: '@automagik/bots-dsh', from: '1.2.3', to: '1.2.4' }] }
+  }
+  const env = { ...process.env, AUTOMAGIK_SUPERVISOR_ROLLBACK: bootId }
+  t.after(installAuto(rt, { env, schedule: (run, delay) => { scheduled = { run, delay } }, cancel() {} }))
+  await scheduled.run()
+  assert.equal(checks, 1)
+  assert.equal(existsSync(files.request), false)
+  assert.equal(scheduled.delay, LOOK_MS)
+  assert.deepEqual(rt.selfUpdateAutoSet(false), { auto: false })
+  assert.deepEqual(readAuto(files.profileDir), { auto: false, skip: '1.2.4' })
+  await scheduled.run()
+  assert.equal(checks, 1)
+  rt.selfUpdateAutoSet(true)
+  rt.config.selfUpdate = false
+  await scheduled.run()
+  assert.equal(checks, 1)
 })
 
 test('the start route requires the team lock and is absent from the read and tool lists', async t => {

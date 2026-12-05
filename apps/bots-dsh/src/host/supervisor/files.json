@@ -1,5 +1,6 @@
 [
   "bounded-get.js",
+  "constants.js",
   "home-lock.js",
   "lane-verify.js",
   "role-keys.json",

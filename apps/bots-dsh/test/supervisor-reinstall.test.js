@@ -275,6 +275,26 @@ if (action === 'web' && mode !== 'exit' && process.env.REINSTALL_HOLD_FIXTURE) {
     assert.equal(eventsOf(f).filter(event => event.event === 'boot').length, 1)
   }
 
+  test('the image supervisor reinstalls without a store copy and persists a rolled-back release', async t => {
+    const f = bench(t)
+    f.env.REINSTALL_FIXTURE_DRIVER = JSON.stringify({ ...JSON.parse(f.env.REINSTALL_FIXTURE_DRIVER), refreshCopy: false, imageReinstall: true })
+    const failed = await driver(t, f, { REINSTALL_FAULT: 'page' })
+    const first = await failed.boot()
+    assert.equal(first.reinstall, first.boot)
+    assert.equal((await terminal(f, request(f, first))).phase, 'rolledBack')
+    failed.child.kill('SIGTERM')
+    await expectExit(failed)
+    assert.deepEqual(read(join(f.store, 'bad.json')), { version: 1, release: FROM })
+
+    const recovered = await driver(t, f)
+    const next = await recovered.boot()
+    assert.equal(next.reinstall, next.boot)
+    assert.notEqual(next.boot, first.boot)
+    assert.equal((await terminal(f, request(f, next))).phase, 'healthy')
+    assert.equal(activeBytes(f), 'repaired')
+    assert.equal(has(join(f.store, 'supervisor', 'current')), false)
+  })
+
   test('first use repairs the installed tree and a trial failure restores its original bytes', async t => {
     for (const fault of [undefined, 'page', 'team-lost']) await t.test(fault ?? 'healthy', async t => {
       const f = bench(t)

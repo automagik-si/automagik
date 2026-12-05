@@ -90,6 +90,7 @@ import * as update from './src/host/update.js'
 import * as selfUpdate from './src/host/self-update.js'
 import * as selfUpdateCheck from './src/host/self-update-check.js'
 import * as selfUpdateHold from './src/host/self-update-hold.js'
+import * as selfUpdateAuto from './src/host/self-update-auto.js'
 import { bindRoleSettings } from './src/host/role-settings.js'
 import { installOrchestrator } from './src/host/role-orchestrator.js'
 import * as dshUpdate from './src/host/dsh-update.js'
@@ -148,7 +149,7 @@ const MODULES = [
   }) },
   sharedUploads, images, attachedText, imagegen,
   avatarLibrary, secrets, connectors, capabilities, learning, schedules, browser, browserPlugins, computer, usage,
-  update, selfUpdate, selfUpdateCheck, selfUpdateHold, dshUpdate, thinking, agentSpace, feed, codeSide, codeStart, automations, accounts, genui, channel, appManifest, pocketChat, seatChat, hermesRemote,
+  update, selfUpdate, selfUpdateCheck, selfUpdateHold, selfUpdateAuto, dshUpdate, thinking, agentSpace, feed, codeSide, codeStart, automations, accounts, genui, channel, appManifest, pocketChat, seatChat, hermesRemote,
   officeSkills, goalSkills, grants, skillLibrary, skillLibraryCall,
 ]
 

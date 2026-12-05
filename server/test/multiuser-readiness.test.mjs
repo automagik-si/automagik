@@ -12,7 +12,8 @@ import { createKeySource } from '../../apps/multiuser-dsh/src/keys.js'
 import { dshArgs, runStartup } from '../entrypoint.mjs'
 import { gateViewDir, profileDirOf, RUN_SECRETS_DIR, RUN_SECRETS_MODEL_KEY_FILE } from '../lib.mjs'
 import { multiuserReadiness } from '../profile-multiuser.mjs'
-import { ADAPTER, ADAPTER_SINCE, BOTS_GUARD_SINCE, PLUGINS } from '../profile-state.mjs'
+import { ADAPTER, ADAPTER_SINCE, BOTS_GUARD_SINCE, markSeed, PLUGINS } from '../profile-state.mjs'
+import { installSignedProfile } from './fixtures/signed-profile.mjs'
 
 const BOTS = '@automagik/bots-dsh'
 const write = (path, bytes) => {
@@ -161,6 +162,36 @@ test('static readiness accepts the effective defaults and an unpublished read-on
   assert.deepEqual(f.report().warnings, ['app-manifest'])
   assert.equal(f.report().ready, true)
   assert.ok(!dshArgs(['--public-url', 'https://example.invalid']).includes('--patch'))
+})
+
+test('pending recovery still requires the keys mount and the runner socket', t => {
+  const f = setup(t)
+  fs.rmSync(f.profile, { recursive: true })
+  const pending = { pendingUpdate: true, appBoot: undefined }
+  const result = f.report(pending)
+  assert.equal(result.ready, true)
+  assert.deepEqual(result.checks.map(check => check.code), [
+    'caller-keys-config', 'instance-config', 'env-file-override', 'bot-runner-config', 'caller-keys-mount', 'bot-runner-socket',
+  ])
+  f.mount.rw = true
+  f.runner[f.socket] = { mode: 0o666 }
+  assert.deepEqual(failures(f.report(pending)), ['caller-keys-mount', 'bot-runner-socket'])
+})
+
+test('a signed Bot team passes image integrity while the adapter still has to match the image', t => {
+  const f = setup(t)
+  const manifest = JSON.stringify({ dependencies: Object.fromEntries(PLUGINS.map(name => [name, `file:vendor/${name.split('/')[1]}.tgz`])),
+    dsh: { profile: { bundles: PLUGINS } } })
+  write(join(f.opts.imageProfile, 'package.json'), manifest)
+  write(join(f.profile, 'package.json'), manifest)
+  markSeed(f.profile, f.opts.build.automagik)
+  const release = '3.187.3'
+  write(f.packages[BOTS], JSON.stringify({ name: BOTS, version: release }))
+  assert.deepEqual(failures(f.report()), ['image-integrity'])
+  installSignedProfile(f.profile, release)
+  assert.equal(f.report().ready, true)
+  write(f.packages[ADAPTER], JSON.stringify({ name: ADAPTER, version: f.opts.build.automagik, changed: true }))
+  assert.deepEqual(failures(f.report()), ['image-integrity'])
 })
 
 test('composition refuses disabled or colliding adapter rows and requires literal matched limits', t => {

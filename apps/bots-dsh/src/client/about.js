@@ -92,7 +92,8 @@ function pluginRows({ app, Row }) {
     rows.push(h(Row, {
       key: 'plugins:auto',
       label: t('Apply plugin updates automatically'),
-      hint: auto ? t('A plugin update goes in once no agent is at work: DSH restarts for a few seconds and the window stays.') : t('Plugin updates wait until you update them here or restart Automagik.'),
+      hint: auto ? t('A plugin update goes in once no agent is at work: DSH restarts for a few seconds and the window stays.')
+        : app.bridge.server ? t('Plugin updates wait until you update them here.') : t('Plugin updates wait until you update them here or restart Automagik.'),
     }, h(Switch, { on: auto, label: t('Apply plugin updates automatically'), onChange: on => { void app.bridge.setAutoApply(on).catch(() => {}) } })))
   }
   return rows
@@ -152,6 +153,8 @@ function pluginReason(versions) {
     case 'invalid-lane': return t('The published plugin update was not accepted.')
     case 'not-checked':
     case 'check-failed': return t('Plugin updates could not be checked. Try again.')
+    case 'server-refused': return cannotUpdate(params.reason)
+    case 'server-run': return runMessage(params.run)
     default: return null
   }
 }
@@ -645,8 +648,10 @@ export function SelfUpdateRecoveryDetail({ source }) {
 
 export function AboutPage({ useUpdate, actions, run, Section, Row }) {
   const update = useUpdate(value => value) ?? {}
-  const app = useDesktopUpdate()
-  const versions = useDesktopVersions(app.state)
+  const fallback = update.server && actions.serverUpdates?.(update.server)
+  const app = useDesktopUpdate(fallback)
+  const versions = useDesktopVersions(app.state, fallback)
+  const server = app.bridge?.server === true ? update.server : null
   const [checking, setChecking] = useState(false)
   const [stars, setStars] = useState(null)
   useEffect(() => {
@@ -667,6 +672,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row }) {
   const appPill = updatePill(appState(app.state))
   const appBusy = ['checking', 'downloading', 'installing'].includes(appState(app.state)?.phase)
   const ours = inApp(update, app)
+  const serverOwner = server?.updates === 'owner'
   // A check is only a check (the app's `check`): `open` also restarts into an update that is
   // ready and puts staged plugins in, so it is asked only under the label that says so. An
   // app from before `check` has only `open`.
@@ -695,19 +701,19 @@ export function AboutPage({ useUpdate, actions, run, Section, Row }) {
     if (held) return
     void (typeof app.bridge.check === 'function' ? app.bridge.check() : app.bridge.open()).catch(() => {})
   }
-  const botControl = ours
+  const botControl = server && !serverOwner ? null : ours
     ? app.bridge && !updatesOff(versions)
       // The app's own button: restart into a downloaded update or open its release, else check.
       ? appPill?.primary
         ? h('button', { type: 'button', className: 'bt-fb-primary', disabled: appBusy, onClick: () => { void app.bridge.open().catch(() => {}) } }, appPill.label)
         : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: appBusy || held, onClick: appCheck }, appBusy ? t('Checking…') : t('Check for updates'))
       : null
-    : phase === 'installed' || phase === 'updated' ? null
+    : phase === 'installed' || phase === 'updated' || (!update.hostAnswered && update.current === undefined) ? null
     : update.available || phase === 'installing'
       ? h('button', { type: 'button', className: 'bt-fb-primary', disabled: phase === 'installing', onClick: () => run(actions.installUpdate()) },
           phase === 'installing' ? t('Updating…') : phase === 'failed' ? t('Try again') : t('Update'))
       : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: checking || update.enabled === false, onClick: check }, checking ? t('Checking…') : t('Check for updates'))
-  const dshControl = !dshNew || dshPhase === 'installed' ? null
+  const dshControl = server || !dshNew || dshPhase === 'installed' ? null
     : dsh.kind === 'app'
       ? dsh.available ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.openAppUpdates(dsh.verified)) }, t('Open updates')) : null
       : dsh.available || dshPhase !== 'idle'
@@ -733,14 +739,20 @@ export function AboutPage({ useUpdate, actions, run, Section, Row }) {
       stars === null ? null : h('span', { className: 'bt-star-count' }, starCount(stars))) : null),
     repo ? h('p', { key: 'ask', className: 'bt-about-ask' }, t('If Automagik helps you, a star on GitHub helps more people find it.')) : null,
     h(Section, { key: 'updates', title: t('Updates') },
-      !ours && update.hostAnswered
+      !ours && !server && update.hostAnswered
         ? h(SelfUpdateRow, { Row, check: actions.checkSelfUpdate, readResult: actions.selfUpdateResult, readStatus: actions.selfUpdateStatus, start: actions.startSelfUpdate, force: true }) : null,
-      !ours && update.hostAnswered && actions.selfUpdateStatusSource
+      (!ours || serverOwner) && update.hostAnswered && actions.selfUpdateStatusSource
         ? h(SelfUpdateRecoveryDetail, { source: actions.selfUpdateStatusSource }) : null,
-      h(Row, { label: ours ? 'Automagik' : pluginName(update.name ?? '@automagik/bots-dsh'), hint: botHint(update, app, versions) }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null),
-      dsh?.current ? h(Row, { label: 'DeepSeek Harness', hint: dshHint(dsh, dshShown) }, dshControl)
+      h(Row, { label: ours ? 'Automagik' : pluginName(update.name ?? '@automagik/bots-dsh'),
+        hint: server?.updates === 'off' ? t('Updates are off in this copy of Automagik.') : botHint(update, app, versions) },
+      botControl, !server && update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null),
+      !server && dsh?.current ? h(Row, { label: 'DeepSeek Harness', hint: dshHint(dsh, dshShown) }, dshControl)
         // With the plugin's own check off, the app still knows the runtime it carries.
         : ours && typeof versions?.dsh === 'string' ? h(Row, { label: 'DeepSeek Harness', hint: t('Version {version}', { version: versions.dsh }) }) : null,
+      server && versions?.image ? h(Row, { label: t('Server image'),
+        hint: [t('Version {version}', { version: versions.image }), versions.revision?.slice(0, 12)].filter(Boolean).join(' · ') }) : null,
+      server && versions?.am ? h(Row, { label: 'am', hint: t('Version {version}', { version: versions.am }) }) : null,
+      server && versions?.herdrCore ? h(Row, { label: 'herdr-core', hint: t('Version {version}', { version: versions.herdrCore }) }) : null,
       ...pluginRows({ app, Row }),
       reason ? h(Row, { label: t('Plugin updates'), hint: reason }) : null,
       canForce ? h(Row, { label: t('Force update'), hint: confirmForce && !forceBusy
