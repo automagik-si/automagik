@@ -228,6 +228,59 @@ test('Claude\'s setup offers Claude Code\'s sign-in or an API key; without a Bot
   }
 })
 
+const managerError = 'DSH couldn’t find a usable package manager for this connector. Install Node.js with npm, then restart DSH.'
+for (const [label, signedIn, connector, reason] of [
+  ['signed out', false, { state: 'failed', error: managerError, diagnostic: 'Could not find pnpm or npm' }, managerError],
+  ['unknown sign-in', undefined, { state: 'failed', error: managerError, diagnostic: 'Could not find pnpm or npm' }, managerError],
+  ['failed start', undefined, { state: 'ready', startError: 'Could not load its entry point' }, 'Could not load its entry point'],
+]) {
+  test(`Claude shows its connector failure and Retry with setup closed and open (${label})`, async () => {
+    requests.length = 0
+    const failed = { ...signedOutCodex, id: 'acp-claude', key: 'claude', name: 'Claude Code', signedIn, connector }
+    acpRows = [failed]
+    const run = runHook(() => ui.ConnectAiStep({ stepId: 'omni-connect-ai', complete: () => {}, openSection: () => {} }))
+    try {
+      await run.settle()
+      let tree = render(run.current)
+      assert.ok(textOf(tree).includes(reason))
+      assert.equal(buttons(tree, 'Retry').length, 1)
+      assert.equal(startingWith(tree, 'Sign in to Claude Code').length, 0)
+      if (connector.diagnostic) assert.match(textOf(tree), /Install details.*Could not find pnpm or npm/)
+
+      switchOf(tree, 'Claude').props.onClick()
+      await run.settle()
+      tree = render(run.current)
+      assert.ok(textOf(tree).includes(reason))
+      assert.equal(buttons(tree, 'Retry').length, 1)
+      assert.equal(startingWith(tree, 'Sign in to Claude Code').length, 1)
+      assert.equal(buttons(tree, 'Sign in').length, 0)
+      assert.equal(startingWith(tree, 'Use an API key').length, 1)
+      if (connector.diagnostic) assert.match(textOf(tree), /Install details.*Could not find pnpm or npm/)
+
+      // Use Retry on the open and the closed row. A successful retry clears the line.
+      buttons(tree, 'Retry')[0].props.onClick()
+      await run.settle()
+      buttons(render(run.current), 'Cancel')[0].props.onClick()
+      await run.settle()
+      acpAnswer = endpoint => {
+        if (endpoint === 'acp-retry') acpRows = [{ ...failed, connector: { state: 'ready' } }]
+      }
+      buttons(render(run.current), 'Retry')[0].props.onClick()
+      await run.settle()
+      assert.deepEqual(requests.filter(([endpoint]) => endpoint === 'acp-retry'), [
+        ['acp-retry', { id: 'acp-claude' }],
+        ['acp-retry', { id: 'acp-claude' }],
+      ])
+      tree = render(run.current)
+      assert.ok(!textOf(tree).includes(reason))
+      assert.equal(buttons(tree, 'Retry').length, 0)
+    } finally {
+      acpAnswer = () => undefined
+      run.done()
+    }
+  })
+}
+
 test('a CLI that is not on this computer shows where it stands in the setup instead of a sign-in', async () => {
   requests.length = 0
   acpRows = [{ ...signedOutCodex, cli: { found: false, installUrl: 'https://example.com/codex' }, signedIn: undefined }]

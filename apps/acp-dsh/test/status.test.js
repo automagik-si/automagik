@@ -219,10 +219,11 @@ test('connector states: installing, failed with the last error, ready and in the
   apply(h.ctx, { claude: live(true), codex: live(true) }, h.deps)
   const service = h.services[SERVICE]
   h.busy[CLAUDE.adapter] = true
-  h.errors[CODEX.adapter] = 'npm answered 503'
+  const error = 'DSH couldn’t find a usable package manager for this connector. Install Node.js with npm, then restart DSH.'
+  h.errors[CODEX.adapter] = error
   let status = await service.status()
   assert.deepEqual(byId(status, 'acp-claude').connector, { state: 'installing' })
-  assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'failed', error: 'npm answered 503' })
+  assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'failed', error })
   // An install that is running again after a failure shows as installing, not failed.
   h.busy[CODEX.adapter] = true
   assert.equal(byId(await service.status(), 'acp-codex').connector.state, 'installing')
