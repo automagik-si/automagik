@@ -2464,7 +2464,7 @@ jobs:
           node-version: 24.9.0
 
       - name: Test
-        run: node --test test/batch-spawn.test.js test/process-identity.test.js test/windows-job-probe.test.js test/windows-login-recovery.test.js test/windows-login-recovery.check.js
+        run: node --test test/batch-spawn.test.js test/process-identity.test.js test/windows-job-probe.test.js test/windows-login-recovery.test.js test/windows-login-recovery.check.js test/search-path.test.js
 
       - name: Test native Windows vault keychain
         working-directory: apps/vault-dsh
