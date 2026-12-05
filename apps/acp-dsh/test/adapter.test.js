@@ -1458,7 +1458,7 @@ test('probe (delivery 6): a fork whose bridge never lists fails the turn instead
   const h = dshHost({ trace, spec: { refresh: 'fork', bridgeReadyMs: 250 }, env: { FAKE_ACP_FORK_SKIP_MCP: '1' } })
   try {
     const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }]
-    await step(h.adapter, messages)
+    await wiringTurn(h, h.adapter, messages)
     h.definitions.push({ name: 'extra', description: 'Extra', parameters: { type: 'object', properties: {} } })
     const second = await step(h.adapter, messages)
     assert.equal(second.at(-1).reason.kind, 'error')
@@ -1550,7 +1550,7 @@ test('a fork that fails after the session moved revokes both credentials and end
   const h = dshHost({ env: { FAKE_ACP_FORK_FAIL: '1' }, spec: { refresh: 'fork' } })
   try {
     const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }]
-    const first = await step(h.adapter, messages)
+    const first = await wiringTurn(h, h.adapter, messages)
     assert.match(textIn(first), /turn 1/)
     // A changed tool set triggers the fork, which the agent refuses.
     h.definitions.push({ name: 'extra', description: 'Extra', parameters: { type: 'object', properties: {} } })
@@ -1560,7 +1560,7 @@ test('a fork that fails after the session moved revokes both credentials and end
     // No half state: the run is gone, every credential revoked, and the next turn starts clean.
     assert.equal(h.adapter.live.size, 0)
     assert.equal(h.backchannel.records.size, 0)
-    const third = await step(h.adapter, messages)
+    const third = await wiringTurn(h, h.adapter, messages)
     assert.match(textIn(third), /turn 1/)
     assert.equal(h.backchannel.records.size, 1)
   } finally {
@@ -1583,7 +1583,7 @@ test('a Session moving to an agent carries its transcript redacted, and each cro
       synthetic,
       { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] },
     ]
-    const chunks = await step(h.adapter, messages)
+    const chunks = await wiringTurn(h, h.adapter, messages)
     const said = textIn(chunks)
     assert.match(said, /The chat so far, moved from DSH to Fake agent/)
     assert.match(said, /earlier answer \[secret:TOKEN\]/)

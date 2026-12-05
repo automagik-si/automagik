@@ -3687,6 +3687,7 @@ export class AcpAdapter extends LlmAdapter {
         yield* blocks.add('reasoning', event.text)
       } else if (event.type === 'call') {
         const batch = []
+        const preCall = []
         const pushCall = candidate => {
           if (candidate?.pending?.detached) {
             live.pendingBridge?.delete(candidate.dshCallId)
@@ -3698,9 +3699,13 @@ export class AcpAdapter extends LlmAdapter {
         const drainQueuedCalls = () => {
           let i = 0
           while (i < live.run.queue.length) {
-            if (live.run.queue[i]?.type === 'call') {
-              const [extra] = live.run.queue.splice(i, 1)
-              pushCall(extra)
+            const queued = live.run.queue[i]
+            if (queued?.type === 'call') {
+              live.run.queue.splice(i, 1)
+              pushCall(queued)
+            } else if (queued?.type === 'text' || queued?.type === 'thought') {
+              live.run.queue.splice(i, 1)
+              preCall.push(queued)
             } else {
               i += 1
             }
@@ -3727,6 +3732,19 @@ export class AcpAdapter extends LlmAdapter {
             return yield finish('aborted', 'Stopped', 'ABORTED')
           }
           drainQueuedCalls()
+        }
+        // Flush any pre-call text/thought that arrived over stdio while batching the HTTP MCP call.
+        for (const queued of preCall) {
+          if (queued.type === 'text') {
+            const text = links.push(queued.text)
+            if (text !== '') {
+              if (text.trim() !== '' && live.autoRefused?.length > 0) live.textAfterAutoRefusal = true
+              yield* blocks.add('text', text)
+            }
+          } else if (queued.type === 'thought') {
+            yield* shown()
+            yield* blocks.add('reasoning', queued.text)
+          }
         }
         if (batch.length === 0) continue
         yield* shown()

@@ -793,3 +793,35 @@ test('Windows shimLaunch (no cmd.exe), Desktop-bundled discovery, searchDirs ref
   assert.ok(discoveredSearchState().dirs.includes('/from-login'))
   assert.ok(discoveredSearchState().dirs.includes('/opt/npm-prefix/bin'))
 })
+
+test('pre-call text arriving during the 8 ms call batch window is flushed before finish(tool-calls)', async t => {
+  const h = createPhase1Host(t, { provider: 'acp-claude' })
+  const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hang' }] }]
+  const chunks = []
+  const streamPromise = (async () => {
+    for await (const chunk of h.adapter.stream(markAgentLoopRequest({
+      provider: 'acp-claude', model: 'default', sessionId: h.session.id, messages,
+    }))) chunks.push(chunk)
+  })()
+
+  let live
+  for (let i = 0; i < 200; i += 1) {
+    live = h.adapter.live.get(h.session.id)
+    if (live?.open === true && live?.bridge !== undefined && live?.run?.prompting !== undefined) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(live?.bridge, 'live bridge minted')
+
+  // Simulate HTTP tools/call arriving just before stdio agent_message_chunk within the 8 ms batch window.
+  const callPromise = live.bridge.onCall({ name: 'bash', arguments: { command: 'pwd' }, callId: 'race-1', signal: new AbortController().signal })
+  live.run.push({ type: 'text', text: 'Running pwd now.' })
+  await streamPromise
+
+  assert.equal(chunks.at(-1).reason.kind, 'tool-calls')
+  assert.equal(textIn(chunks), 'Running pwd now.')
+  const emitted = chunks.filter(c => c.type === 'block-end').map(c => c.block)
+  assert.equal(emitted.at(-1).type, 'tool-call')
+  assert.equal(emitted.at(-1).name, 'bash')
+  h.adapter.dispose()
+  await callPromise
+})
