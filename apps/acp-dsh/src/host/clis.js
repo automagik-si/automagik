@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync }
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { batchSafe } from './batch-spawn.js'
-import { cliIdOf, isExecutable } from './agents.js'
+import { cliIdOf, isExecutable, launchCommand, withProbeEnv } from './agents.js'
 import { agyPlatform, checkAgyVersion, fetchAgyManifest, installAgy, renameRetry } from './agy-source.js'
 import { CliHomes, HOME_ENV } from './cli-homes.js'
 import { AdapterStore, latestVersion, runInstall } from './install.js'
@@ -32,13 +32,23 @@ export function compareCliVersions(a, b) {
 }
 
 /** Only --version is read; this never starts login or runs an agent turn. */
-export function cliVersion(path, { env = process.env, run = execFile, signal } = {}) {
+export function cliVersion(path, { env = process.env, run = execFile, signal, platform = process.platform } = {}) {
   return new Promise(resolve => {
     try {
-      run(...batchSafe(path, ['--version'], {
-        env: { ...env, DISABLE_UPDATES: '1' }, cwd: env[HOME_ENV],
+      const probeEnvVars = withProbeEnv({ ...env, DISABLE_UPDATES: '1' })
+      const baseOptions = {
+        env: probeEnvVars, cwd: env[HOME_ENV],
         signal, timeout: 8000, maxBuffer: 16_384, windowsHide: true,
-      }), (error, stdout) => {
+      }
+      const launch = platform === 'win32'
+        ? launchCommand(path, ['--version'], { platform })
+        : undefined
+      const invocation = launch === undefined
+        ? [path, ['--version'], baseOptions]
+        : launch.options?.windowsVerbatimArguments
+          ? batchSafe(path, ['--version'], baseOptions, platform)
+          : [launch.file, launch.args, baseOptions]
+      run(...invocation, (error, stdout) => {
         const version = String(stdout ?? '').trim().match(/^(?:claude(?: code)?|codex(?:-cli)?)?\s*(\d+\.\d+\.\d+)(?=\s|$)/i)?.[1]
         resolve(!error && VERSION.test(version ?? '') ? version : undefined)
       })

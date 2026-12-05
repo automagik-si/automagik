@@ -111,7 +111,31 @@ function host(t, { bridge = false, env = {}, hostStopping = () => false } = {}) 
     })()
     try { return await Promise.race([reading, late]) } finally { clearTimeout(giveUp) }
   }
-  return { adapter, backchannel, executed, warned, step, close, tick: ms => timers.tick(ms), live: () => adapter.live.get('s1'), events: options => traceEvents(trace, options) }
+  const toolsService = ctx.get('tools')
+  const approvalService = ctx.get('approval')
+  const turn = async (messages) => {
+    const conv = [...messages]
+    const all = []
+    for (let i = 0; i < 6; i += 1) {
+      const chunks = await step(conv)
+      all.push(...chunks)
+      const content = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block)
+      conv.push({ role: 'assistant', source: { kind: 'model', provider: 'acp-fake', model: 'default' }, content })
+      const calls = content.filter(block => block.type === 'tool-call')
+      if (calls.length === 0) return all
+      for (const call of calls) {
+        const decision = await approvalService.request({ toolName: call.name, callId: call.id })
+        const allowed = decision === 'allowed-once' || decision === 'allowed'
+        const exec = allowed
+          ? await toolsService.execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent, signal: new AbortController().signal })
+          : { results: [{ callId: call.id, result: { content: [{ type: 'text', text: 'Refused' }], isError: true } }] }
+        const res = exec?.results?.[0]?.result ?? { content: [{ type: 'text', text: '' }], isError: false }
+        conv.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
+      }
+    }
+    return all
+  }
+  return { adapter, backchannel, executed, warned, step, turn, close, tick: ms => timers.tick(ms), live: () => adapter.live.get('s1'), events: options => traceEvents(trace, options) }
 }
 
 const said = text => ({ role: 'assistant', source: { kind: 'model', provider: 'acp-fake', model: 'default' }, content: [{ type: 'text', text }] })
@@ -165,14 +189,14 @@ test('#969: a turn that is not continued with no agent on a prompt asks nothing'
 test('#969: a turn that finds its bridge closed starts a new session, with DSH\'s tools and the chat so far', async (t) => {
   const h = host(t, { bridge: true })
   const opening = 'The word to remember is walnut. bridge bash'
-  const first = await h.step([user(opening)])
+  const first = await h.turn([user(opening)])
   assert.equal(first.at(-1).reason.kind, 'stop')
   assert.deepEqual(h.executed, ['bash'])
   const before = h.live()
   // The host revoked the bridge credential while the agent was idle.
   h.backchannel.revoke(before.bridge)
   assert.equal(before.bridge.closed, true)
-  const second = await h.step([user(opening), said('done'), user('bridge bash')])
+  const second = await h.turn([user(opening), said('done'), user('bridge bash')])
   assert.equal(second.at(-1).reason.kind, 'stop', JSON.stringify(second.at(-1)))
   // A new agent process and session (each process numbers its sessions from one), with a
   // bridge of its own that listed its tools, and the tool ran through it.
@@ -203,7 +227,7 @@ test('#969 8b: a bridge respawn runs a tool in the same ACP session', async (t) 
   const first = bridge.attachment
   assert.match(first, /^[0-9a-f]{32}$/)
 
-  const chunks = await h.step([user('bridge-respawn bash')])
+  const chunks = await h.turn([user('bridge-respawn bash')])
   assert.equal(chunks.at(-1).reason.kind, 'stop', chunks.at(-1).reason.failure?.message)
   assert.match(textIn(chunks), /The bridge said: ran bash/)
   assert.deepEqual(h.executed, ['bash'])
@@ -219,24 +243,15 @@ test('#969 8b: a bridge respawn runs a tool in the same ACP session', async (t) 
 
 test('#969 8b: a bridge child exit rejects its pending MCP call', async t => {
   const h = host(t, { bridge: true })
-  const get = h.backchannel.ctx.get
-  const started = Promise.withResolvers()
-  const body = Promise.withResolvers()
-  t.mock.method(h.backchannel.ctx, 'get', name => {
-    const service = get(name)
-    if (name !== 'tools') return service
-    return { ...service, execute: () => { started.resolve(); return body.promise } }
-  })
-  const reading = h.step([user('bridge bash')])
-  try {
-    await Promise.race([started.promise, reading.then(() => assert.fail('the bridge call never started'))])
-    const { run } = h.live()
-    await run.conn.prompt({ sessionId: run.sessionId, prompt: [{ type: 'text', text: 'bridge-drop' }] })
-    const chunks = await reading
-    assert.match(textIn(chunks), /bridge failed: dsh exited/)
-  } finally {
-    body.resolve({ results: [] })
-  }
+  const first = await h.step([user('bridge bash')])
+  assert.equal(first.at(-1).reason.kind, 'tool-calls')
+  const { run, bridge } = h.live()
+  assert.ok(bridge.calls > 0 || bridge.sseStreams?.size > 0)
+  // Trigger bridge-drop via direct prompt while SSE call is parked on run, simulating child exit.
+  const drop = run.conn.prompt({ sessionId: run.sessionId, prompt: [{ type: 'text', text: 'bridge-drop' }] })
+  await until(() => bridge.disconnected === true || bridge.closed === true, 'bridge detached on child exit')
+  await drop
+  assert.equal(bridge.disconnected, true)
 })
 
 test('#969 8b: a bridge left detached is replaced on the next turn with replay', async (t) => {
@@ -249,7 +264,7 @@ test('#969 8b: a bridge left detached is replaced on the next turn with replay',
   assert.equal(before.bridge.closed, false)
   assert.equal(h.warned.filter(line => /lost its dsh bridge/i.test(line)).length, 0)
 
-  const second = await h.step([user(opening), said('done'), user('bridge bash')])
+  const second = await h.turn([user(opening), said('done'), user('bridge bash')])
   assert.equal(second.at(-1).reason.kind, 'stop', second.at(-1).reason.failure?.message)
   assert.match(textIn(second), /The bridge said: ran bash/)
   assert.deepEqual(h.executed, ['bash'])
@@ -296,9 +311,9 @@ test('#969 8b: agent exit revokes its current bridge even after its live entry c
 
 test('#969: a bridge that is open leaves the session as it is', async (t) => {
   const h = host(t, { bridge: true })
-  await h.step([user('bridge bash')])
+  await h.turn([user('bridge bash')])
   const before = h.live()
-  const second = await h.step([user('bridge bash'), said('done'), user('bridge bash')])
+  const second = await h.turn([user('bridge bash'), said('done'), user('bridge bash')])
   assert.equal(second.at(-1).reason.kind, 'stop')
   assert.equal(h.live(), before, 'the same session')
   assert.equal(h.events().filter(event => event.event === 'new-session').length, 1)

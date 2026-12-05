@@ -23,8 +23,13 @@ export const SYNTHETIC_KIND = 'acp-bridge'
 /** The structured tool name an MCP server's tool gets in the agent. */
 export const mcpName = (server, tool) => `mcp__${server}__${tool}`
 
-/** Whether a structured tool name belongs to the bridge. */
-export const isBridgeName = (name, server = BRIDGE_NAME) => typeof name === 'string' && name.startsWith(`mcp__${server}__`)
+/** Whether a structured tool name belongs to the bridge (including agy, omp, and progressive meta tools). */
+export const isBridgeName = (name, server = BRIDGE_NAME) => typeof name === 'string' && (
+  name.startsWith(`mcp__${server}__`)
+  || name.startsWith(`mcp__${server}_`)
+  || name.startsWith(`mcp_${server}_`)
+  || (server === BRIDGE_NAME && (name === 'dsh_list_tools' || name === 'dsh_call_tool'))
+)
 
 // The failure code of a turn an agent refused because its CLI is not signed in (ACP's
 // `auth_required`). The Bot team reads it by name: such a turn never moves to a fallback model

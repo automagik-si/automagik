@@ -72,7 +72,9 @@ export function fixture({ dir, env = {}, route = { methods: ['resume', 'load'] }
   }
   const backchannel = new Backchannel({ ctx })
   const make = () => new AcpAdapter(ctx, new Map([[ROUTE, spec]]), { dshTools: () => undefined, backchannel, redactor: text => text, accountBinding: () => account() })
-  const h = { adapter: make(), spec, session, backchannel, trace, state, tools, counts, logs, messages: [] }
+  const toolsService = ctx.get('tools')
+  const approvalService = ctx.get('approval')
+  const h = { adapter: make(), spec, session, backchannel, trace, state, tools, counts, logs, messages: [], toolsService, approvalService }
   h.restart = () => { h.adapter.dispose(); h.adapter = make() }
   h.close = () => { h.adapter.dispose(); backchannel.dispose() }
   return h
@@ -80,11 +82,28 @@ export function fixture({ dir, env = {}, route = { methods: ['resume', 'load'] }
 
 export async function turn(h, text) {
   h.messages.push(user(text))
-  const chunks = []
-  for await (const chunk of h.adapter.stream(markAgentLoopRequest({ provider: ROUTE, model: 'default', sessionId: 's1', messages: h.messages }))) chunks.push(chunk)
-  const said = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
-  h.messages.push(answer(said))
-  return { chunks, said, finish: chunks.at(-1) }
+  const allChunks = []
+  let said = ''
+  for (let step = 0; step < 6; step++) {
+    const chunks = []
+    for await (const chunk of h.adapter.stream(markAgentLoopRequest({ provider: ROUTE, model: 'default', sessionId: 's1', messages: h.messages }))) chunks.push(chunk)
+    allChunks.push(...chunks)
+    said += chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+    const content = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block)
+    h.messages.push({ role: 'assistant', source: { kind: 'model', provider: ROUTE, model: 'm' }, content })
+    const calls = content.filter(block => block.type === 'tool-call')
+    if (calls.length === 0) return { chunks: allChunks, said, finish: chunks.at(-1) }
+    for (const call of calls) {
+      const decision = await h.approvalService.request({ toolName: call.name, callId: call.id, arguments: JSON.parse(call.arguments) })
+      const allowed = decision === 'allowed-once' || decision === 'allowed'
+      const exec = allowed
+        ? await h.toolsService.execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }], signal: new AbortController().signal })
+        : { results: [{ id: call.id, result: { content: [{ type: 'text', text: 'Refused' }], isError: true } }] }
+      const res = exec?.results?.[0]?.result ?? { content: [{ type: 'text', text: '' }], isError: false }
+      h.messages.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
+    }
+  }
+  return { chunks: allChunks, said, finish: allChunks.at(-1) }
 }
 
 /**

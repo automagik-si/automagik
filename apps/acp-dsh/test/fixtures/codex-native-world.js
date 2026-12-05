@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { AGENTS } from '../../src/host/agents.js'
+import { TOOL_NAME } from '../../src/host/tool.js'
 import { CODEX, nativeWorld } from './managed-native-world.js'
 
 const FIXTURES = join(import.meta.dirname, 'codex-0.171')
@@ -155,8 +156,36 @@ export async function turnOn(w, chat, message, { provider = CODEX, model = 'defa
     const calls = content.filter(block => block.type === 'tool-call')
     if (calls.length === 0) return chunks
     for (const call of calls) {
-      const result = await w.adapter.tool.execute(JSON.parse(call.arguments), { agent, callId: call.id, signal: new AbortController().signal })
-      chat.history.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: [{ type: 'text', text: result.text }] })
+      if (call.name === TOOL_NAME) {
+        const result = await w.adapter.tool.execute(JSON.parse(call.arguments), { agent, callId: call.id, signal: new AbortController().signal })
+        chat.history.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: [{ type: 'text', text: result.text }] })
+      } else {
+        const turnNo = chat.session.snapshotEvents().findLast(e => e.type === 'turn/start')?.data.turn ?? 1
+        const stepNo = chat.session.snapshotEvents().findLast(e => e.type === 'step/start')?.data.step ?? 1
+        const args = JSON.parse(call.arguments)
+        chat.session.append('tool/call', { turn: turnNo, step: stepNo, callId: call.id, name: call.name, arguments: call.arguments })
+        const level = w.services.permissionPresets?.current?.({ session: chat.session })
+          ?? (w.services.approval.effectivePolicy() === 'never' ? 'full' : 'manual')
+        const noAutoRoute = level === 'auto' && !chat.session.requestHeader?.()?.config?.provider
+        let allowed = level === 'full'
+        if (!allowed && !noAutoRoute) {
+          const decision = await w.services.approval.request({
+            sessionId: chat.session.id,
+            agent,
+            toolName: call.name,
+            callId: call.id,
+            arguments: args,
+            bridgeCall: { agentAsked: w.adapter.live.get(chat.session.id)?.bridge?.agentAsked === true },
+          })
+          allowed = decision === 'allowed-once' || decision === 'allowed'
+        }
+        const exec = allowed
+          ? await w.services.tools.execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent, signal: new AbortController().signal })
+          : { results: [{ callId: call.id, result: { content: [{ type: 'text', text: noAutoRoute ? 'Auto review cannot see this call: the Session has no request route.' : 'Refused' }], isError: true } }] }
+        const res = exec?.results?.[0]?.result ?? { content: [{ type: 'text', text: exec?.text ?? '' }], isError: false }
+        chat.session.append('tool/result', { turn: turnNo, step: stepNo, message: { role: 'tool', toolCallId: call.id, content: res.content, isError: res.isError === true } }, { surfaceOp: 'append' })
+        chat.history.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
+      }
     }
   }
   throw new Error('the fake agent did not finish its turn')

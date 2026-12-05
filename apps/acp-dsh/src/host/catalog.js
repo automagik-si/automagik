@@ -8,7 +8,8 @@
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { AgentRun, valuesOf } from './acp.js'
+import { AgentRun, mergeModelEvidence, parseModelListing, valuesOf } from './acp.js'
+import { launchCommand, probeEnv, runProbeCommand } from './discover.js'
 import { isAuthRequired } from './names.js'
 
 /** DSH's model for "whatever the agent's own settings choose"; Sessions saved before models came from the agent use it. */
@@ -298,6 +299,20 @@ export class Catalog {
       })
       if (!current()) return
       if (!state.complete) throw new Error('it stopped before every model was read')
+      if (Array.isArray(this.spec.modelsArgs) && this.spec.modelsArgs.length > 0 && typeof launch.command === 'string') {
+        const listLaunch = launchCommand(launch.command, this.spec.modelsArgs)
+        const listing = await runProbeCommand(listLaunch.file, listLaunch.args, {
+          timeoutMs: 10_000,
+          env: probeEnv(launch.env),
+          spawnOptions: listLaunch.options,
+        }).catch(() => undefined)
+        if (listing?.ok && current()) {
+          state.models = mergeModelEvidence(state.models, parseModelListing(listing.stdout))
+          this.live = structuredClone(state)
+          this.identityListing = { key, defaultModel: state.defaultModel, models: state.offered ? this.live.models : [] }
+          this.changed()
+        }
+      }
       this.readAt = this.now()
       this.saved = { key, at: this.readAt, start: state.start ?? null, models: structuredClone(state.models), fast: [...state.fast] }
       this.write(key, state.models, state.start ?? null, undefined, state.fast)

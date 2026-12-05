@@ -1,0 +1,795 @@
+// Phase 1 tests: in-band loopback SSE MCP, 13.5 KiB progressive disclosure, DNS-rebinding guard,
+// declarative NATIVE_ACP_CLIS + custom ACP, first-class agy, and Windows shimLaunch/discovery.
+import assert from 'node:assert/strict'
+import { request as httpRequest } from 'node:http'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { Session } from '@deepseek-ai/dsh-session'
+import { apply } from '../index.js'
+import {
+  AgentRun, applyReplyConfig, mergeConfigOptions, mergeModelEvidence, parseModelListing,
+} from '../src/host/acp.js'
+import { AcpAdapter, CALL_BATCH_WINDOW_MS } from '../src/host/adapter.js'
+import {
+  AGENTS, NATIVE_ACP_CLIS, customAcpRoute, nativeAcpAgentSpec, validateCustomAcp,
+} from '../src/host/agents.js'
+import { Backchannel, KEEPALIVE_MS } from '../src/host/backchannel.js'
+import {
+  discoveredSearchState, launchCommand, refreshSearchDirs, resetDiscoveredSearchStateForTests,
+  searchDirs, shimLaunch, windowsBundledClis, withProbeEnv,
+} from '../src/host/discover.js'
+import {
+  DEFAULT_SCHEMA_BUDGET, META_CALL_TOOL, META_LIST_TOOLS, flattenSchema,
+  handleMetaListTools, isLoopbackHostHeader, isLoopbackOrigin, packMcpTools, resolveMetaCallTool,
+} from '../src/host/mcp-schema.js'
+import { QuotaProbes, probeAntigravityQuota } from '../src/host/quota.js'
+import { TOOL_NAME } from '../src/host/tool.js'
+
+const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
+
+function textIn(chunks) {
+  return chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+}
+
+function createPhase1Host(t, {
+  provider = 'acp-claude',
+  specPatch = {},
+  toolsList = [
+    { name: 'bash', description: 'Run a shell command', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
+    { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
+  ],
+  sandbox = 'workspace-write',
+  declaredTools,
+  onExecute,
+} = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'acp-phase1-'))
+  const session = Session.create('phase1-s1', undefined, { version: 4, id: 'phase1-s1', createdAt: 0, isSeeded: false, cwd: dir })
+  session.append('turn/start', { turn: 1 })
+  session.append('step/start', { turn: 1, step: 0 })
+  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const executed = []
+  const asked = []
+  const ctx = {
+    agents: { get: id => (id === session.id ? agent : undefined), turnBoundaryOf: () => ({ lastTurn: 1 }) },
+    sessions: { get: id => (id === session.id ? session : undefined) },
+    get: (name) => {
+      if (name === 'tools') {
+        return {
+          definitions: () => toolsList,
+          executable: toolName => toolsList.find(tool => tool.name === toolName),
+          execute: async ({ calls }) => {
+            executed.push(...calls.map(c => c.name))
+            if (onExecute) return onExecute(calls)
+            return {
+              results: calls.map(call => ({
+                callId: call.id,
+                result: { content: [{ type: 'text', text: `ran ${call.name}` }], isError: false },
+              })),
+            }
+          },
+        }
+      }
+      if (name === 'approval') {
+        return {
+          effectivePolicy: () => (sandbox === 'danger-full-access' ? 'never' : 'ask'),
+          request: async req => { asked.push(req); return 'allowed-once' },
+        }
+      }
+      if (name === 'sandboxPolicy') return { resolve: () => ({ mode: sandbox }) }
+      if (name === 'agentPresets') return { presetForSession: () => 'standard' }
+      return undefined
+    },
+    logger: { warn: () => {}, info: () => {} },
+  }
+
+  const base = AGENTS[provider] ?? {}
+  const catalog = {
+    models: async () => [{ id: 'default', name: 'Phase1 Agent' }],
+    model: async () => undefined,
+    ownEffort: () => undefined,
+    dispose() {},
+  }
+  const spec = {
+    name: base.name ?? 'Phase1 Agent',
+    ...(base.modeFor ? { modeFor: base.modeFor } : {}),
+    ...(base.refresh ? { refresh: base.refresh } : {}),
+    ...(base.mcpSchemaBudget !== undefined ? { mcpSchemaBudget: base.mcpSchemaBudget } : {}),
+    ...(base.disableBuiltInTools === true ? { disableBuiltInTools: true } : {}),
+    catalog,
+    installed: () => true,
+    spawn: () => ({
+      command: process.execPath,
+      args: [FAKE],
+      env: {
+        FAKE_ACP_MODES: 'default,acceptEdits,bypassPermissions,read-only,workspace-write,agent,agent-full-access',
+        ...specPatch.env,
+      },
+    }),
+    ...specPatch,
+  }
+  const backchannel = new Backchannel({ ctx })
+  const adapter = new AcpAdapter(ctx, new Map([[provider, spec]]), {
+    dshTools: () => true,
+    backchannel,
+  })
+  t.after(() => {
+    adapter.dispose()
+    backchannel.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  async function runTurn(promptText) {
+    const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: promptText }] }]
+    const allChunks = []
+    for (let stepIdx = 0; stepIdx < 6; stepIdx += 1) {
+      const chunks = []
+      const req = markAgentLoopRequest({
+        provider,
+        model: 'default',
+        sessionId: session.id,
+        messages,
+        ...(declaredTools === undefined ? {} : { tools: declaredTools }),
+      })
+      for await (const chunk of adapter.stream(req)) chunks.push(chunk)
+      allChunks.push(...chunks)
+      const content = chunks.filter(c => c.type === 'block-end').map(c => c.block)
+      messages.push({ role: 'assistant', source: { kind: 'model', provider, model: 'default' }, content })
+      const calls = content.filter(b => b.type === 'tool-call')
+      if (calls.length === 0) break
+      const toolResults = await Promise.all(calls.map(async call => {
+        if (call.name === 'run_code') {
+          const parsed = JSON.parse(call.arguments)
+          assert.equal(typeof parsed.description, 'string')
+          assert.ok(parsed.description.trim().length > 0)
+          const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+          let res
+          const toolsProxy = new Proxy({}, {
+            get: (_target, toolName) => async (toolArgs) => {
+              const exec = await ctx.get('tools').execute({
+                calls: [{ id: call.id, name: String(toolName), arguments: JSON.stringify(toolArgs ?? {}) }],
+                agent,
+                signal: new AbortController().signal,
+              })
+              res = exec.results[0].result
+              return res
+            },
+          })
+          await new AsyncFunction('tools', parsed.code)(toolsProxy)
+          return { role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true }
+        }
+        const exec = await ctx.get('tools').execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent, signal: new AbortController().signal })
+        const res = exec.results[0].result
+        return { role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true }
+      }))
+      messages.push(...toolResults)
+    }
+    return allChunks
+  }
+
+  return { dir, session, agent, ctx, backchannel, adapter, executed, asked, runTurn }
+}
+
+test('Host/Origin DNS-rebinding guard rejects evil hosts and origins BEFORE Bearer auth', async t => {
+  const session = Session.create('guard-s1')
+  const backchannel = new Backchannel({ ctx: {} })
+  t.after(() => backchannel.dispose())
+  await backchannel.listen()
+  const record = backchannel.mint({ sessionId: session.id, agent: { session } })
+
+  assert.equal(isLoopbackHostHeader(`127.0.0.1:${backchannel.port}`, backchannel.port), true)
+  assert.equal(isLoopbackHostHeader(`[::1]:${backchannel.port}`, backchannel.port), true)
+  assert.equal(isLoopbackHostHeader('evil.example', backchannel.port), false)
+  assert.equal(isLoopbackHostHeader('127.0.0.1:9999', backchannel.port), false)
+  assert.equal(isLoopbackHostHeader('localhost@evil.example', backchannel.port), false)
+  assert.equal(isLoopbackOrigin(undefined), true)
+  assert.equal(isLoopbackOrigin('http://127.0.0.1:1234'), true)
+  assert.equal(isLoopbackOrigin('http://localhost'), true)
+  assert.equal(isLoopbackOrigin('https://evil.example'), false)
+  assert.equal(isLoopbackOrigin('null'), false)
+
+  // With wrong Host header & wrong Bearer token: must return 403 (NOT 401!) proving check is pre-auth.
+  const evilHostRes = await new Promise((resolve, reject) => {
+    const clientReq = httpRequest({
+      host: '127.0.0.1',
+      port: backchannel.port,
+      path: '/mcp',
+      method: 'POST',
+      headers: {
+        host: 'evil.example:80',
+        authorization: 'Bearer totally-wrong',
+        'content-type': 'application/json',
+      },
+    }, res => {
+      res.resume()
+      res.on('end', () => resolve(res.statusCode))
+    })
+    clientReq.on('error', reject)
+    clientReq.end('{}')
+  })
+  assert.equal(evilHostRes, 403)
+
+  const evilOriginRes = await fetch(backchannel.mcpUrlFor(record), {
+    method: 'POST',
+    headers: {
+      origin: 'https://attacker.invalid',
+      authorization: 'Bearer wrong-too',
+      'content-type': 'application/json',
+    },
+    body: '{}',
+  })
+  assert.equal(evilOriginRes.status, 403)
+
+  const validReq = await fetch(backchannel.mcpUrlFor(record), {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${record.credential}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+  })
+  assert.equal(validReq.status, 200)
+})
+
+test('flattenSchema & packMcpTools enforce 13.5 KiB progressive disclosure budget', async t => {
+  assert.equal(DEFAULT_SCHEMA_BUDGET, 13_500)
+
+  const flat = flattenSchema({
+    $defs: {
+      Target: {
+        anyOf: [{ type: 'string' }, { type: 'null' }],
+        default: 'main',
+      },
+    },
+    type: 'object',
+    properties: {
+      mode: { const: 'fast' },
+      target: { $ref: '#/$defs/Target' },
+      flag: { type: ['boolean', 'null'] },
+    },
+    required: ['mode'],
+  })
+  assert.equal(flat.$defs, undefined)
+  assert.deepEqual(flat.properties.mode, { type: 'string', enum: ['fast'] })
+  assert.equal(flat.properties.target.type, 'string')
+  assert.equal(flat.properties.target.default, 'main')
+  assert.equal(flat.properties.flag.type, 'boolean')
+
+  // Large toolset exceeding 13.5 KiB collapses to core + dsh_list_tools / dsh_call_tool
+  const tools = [
+    { name: 'bash', description: 'Run bash', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
+    ...Array.from({ length: 40 }, (_, i) => ({
+      name: `custom_tool_${i}`,
+      description: `Tool ${i} `.repeat(30),
+      parameters: { type: 'object', properties: { input: { type: 'string', description: 'Payload '.repeat(20) } } },
+    })),
+  ]
+  const packed = packMcpTools(tools, { schemaBudget: DEFAULT_SCHEMA_BUDGET })
+  assert.equal(packed.packed, true)
+  const packedNames = packed.tools.map(item => item.name)
+  assert.ok(packedNames.includes('bash'))
+  assert.ok(packedNames.includes(META_LIST_TOOLS))
+  assert.ok(packedNames.includes(META_CALL_TOOL))
+  assert.ok(Buffer.byteLength(JSON.stringify(packed.tools), 'utf8') <= DEFAULT_SCHEMA_BUDGET)
+
+  const search = handleMetaListTools(tools, { query: 'custom_tool_12' })
+  assert.equal(search.isError, false)
+  assert.match(search.text, /custom_tool_12/)
+
+  const detail = handleMetaListTools(tools, { name: 'custom_tool_12' })
+  assert.equal(detail.isError, false)
+  assert.match(detail.text, /"custom_tool_12"/)
+
+  const deleg = resolveMetaCallTool(tools, { name: 'custom_tool_12', arguments: { input: 'hello' } })
+  assert.equal(deleg.isError, false)
+  assert.equal(deleg.name, 'custom_tool_12')
+  assert.deepEqual(deleg.arguments, { input: 'hello' })
+
+  // End-to-end SSE MCP progressive disclosure over Backchannel /mcp
+  const session = Session.create('pack-s1')
+  const backchannel = new Backchannel({ ctx: {
+    get: name => name === 'tools' ? { definitions: () => tools } : undefined,
+  } })
+  t.after(() => backchannel.dispose())
+  await backchannel.listen()
+  const record = backchannel.mint({ sessionId: session.id, agent: { session }, schemaBudget: DEFAULT_SCHEMA_BUDGET })
+
+  const listRes = await fetch(backchannel.mcpUrlFor(record), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${record.credential}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  }).then(r => r.json())
+  assert.ok(listRes.result.tools.some(item => item.name === META_LIST_TOOLS))
+  assert.ok(listRes.result.tools.some(item => item.name === META_CALL_TOOL))
+
+  const metaRes = await fetch(backchannel.mcpUrlFor(record), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${record.credential}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: META_LIST_TOOLS, arguments: { query: 'custom_tool_7' } } }),
+  }).then(r => r.json())
+  assert.match(metaRes.result.content[0].text, /custom_tool_7/)
+})
+
+test('SSE MCP streams 20s progress keepalives, GET list_changed, and notifications/cancelled', async t => {
+  assert.equal(KEEPALIVE_MS, 20_000)
+  assert.equal(CALL_BATCH_WINDOW_MS, 8)
+  const session = Session.create('sse-s1')
+  const backchannel = new Backchannel({ ctx: {
+    get: name => name === 'tools' ? { definitions: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }] } : undefined,
+  } })
+  t.after(() => backchannel.dispose())
+  await backchannel.listen()
+
+  let capturedSignal
+  let resolveCall
+  const record = backchannel.mint({
+    sessionId: session.id,
+    agent: { session },
+    onCall: ({ signal }) => new Promise(resolve => {
+      capturedSignal = signal
+      resolveCall = resolve
+    }),
+  })
+  record.announced = true
+
+  // Open GET /mcp SSE notification stream and receive tools/list_changed
+  const sseAbort = new AbortController()
+  t.after(() => sseAbort.abort())
+  const sseRes = await fetch(backchannel.mcpUrlFor(record), {
+    method: 'GET',
+    headers: { authorization: `Bearer ${record.credential}`, accept: 'text/event-stream', 'x-dsh-bridge-attachment': 'a'.repeat(32) },
+    signal: sseAbort.signal,
+  })
+  assert.equal(sseRes.status, 200)
+  assert.match(sseRes.headers.get('content-type'), /text\/event-stream/)
+  const reader = sseRes.body.getReader()
+  assert.equal(backchannel.notifyToolsChanged(record), 1)
+  const { value: eventBytes } = await reader.read()
+  assert.match(new TextDecoder().decode(eventBytes), /notifications\/tools\/list_changed/)
+
+  // Start POST /mcp tools/call -> 200 SSE stream -> resolve cleanly
+  const callRes = await fetch(backchannel.mcpUrlFor(record), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${record.credential}`, 'content-type': 'application/json', 'x-dsh-bridge-attachment': 'a'.repeat(32) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'bash', arguments: {} } }),
+  })
+  assert.equal(callRes.status, 200)
+  assert.match(callRes.headers.get('content-type'), /text\/event-stream/)
+  assert.equal(capturedSignal.aborted, false)
+  resolveCall({ content: [{ type: 'text', text: 'sse-ok' }], isError: false })
+  const sseBody = await callRes.text()
+  assert.match(sseBody, /"id":42/)
+  assert.match(sseBody, /sse-ok/)
+
+  // Verify notifications/cancelled aborts an in-flight POST /mcp request and ends the SSE stream cleanly
+  let cancelledSignal
+  const record2 = backchannel.mint({
+    sessionId: session.id,
+    agent: { session },
+    onCall: ({ signal }) => new Promise(resolve => {
+      cancelledSignal = signal
+      signal.addEventListener('abort', () => resolve({ content: [{ type: 'text', text: 'cancelled' }], isError: true }), { once: true })
+    }),
+  })
+  const inflightRes = await fetch(backchannel.mcpUrlFor(record2), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${record2.credential}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'bash', arguments: {} } }),
+  })
+  const inflightBodyPromise = inflightRes.text()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await fetch(backchannel.mcpUrlFor(record2), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${record2.credential}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 99 } }),
+  })
+  assert.equal(await inflightBodyPromise, '')
+  assert.equal(cancelledSignal.aborted, true)
+  assert.equal(record2.inflightMcp.size, 0)
+})
+
+for (const provider of ['acp-claude', 'acp-codex', 'acp-antigravity', 'acp-hermes', 'acp-omp']) {
+  test(`in-band SSE MCP + finish(tool-calls) runs bridged DSH tools on ${provider}`, async t => {
+    const h = createPhase1Host(t, { provider })
+    const chunks = await h.runTurn('bridge bash')
+    assert.equal(chunks.at(-1).reason.kind, 'stop')
+    assert.match(textIn(chunks), /The bridge said: ran bash/)
+    assert.deepEqual(h.executed, ['bash'])
+    assert.ok(chunks.some(c => c.type === 'block-end' && c.block.type === 'tool-call' && c.block.name === 'bash'))
+    assert.equal(chunks.some(c => c.type === 'block-end' && c.block.type === 'tool-call' && c.block.name === TOOL_NAME), false)
+    // Zero out-of-band synthetic rows emitted onto session
+    assert.equal(h.session.snapshotEvents().some(e => e.data?.source?.synthetic !== undefined || e.data?.message?.source?.synthetic !== undefined), false)
+  })
+}
+
+test('8 ms call batching coalesces parallel SSE MCP calls and wraps via PTC run_code when declared', async t => {
+  assert.equal(CALL_BATCH_WINDOW_MS, 8)
+  const h = createPhase1Host(t, {
+    provider: 'acp-claude',
+    declaredTools: [{ name: 'run_code' }],
+  })
+  const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hang' }] }]
+  const batchChunks = []
+  const streamPromise = (async () => {
+    for await (const chunk of h.adapter.stream(markAgentLoopRequest({
+      provider: 'acp-claude', model: 'default', sessionId: h.session.id, messages, tools: [{ name: 'run_code' }],
+    }))) batchChunks.push(chunk)
+  })()
+
+  // Wait until the live run and its SSE MCP bridge are active inside the running turn
+  let live
+  for (let i = 0; i < 200; i += 1) {
+    live = h.adapter.live.get(h.session.id)
+    if (live?.open === true && live?.bridge !== undefined && live?.run?.prompting !== undefined) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(live?.bridge, 'live bridge minted')
+
+  // Push two concurrent MCP calls through onCall synchronously within the 8 ms batch window,
+  // plus verify a duplicate callId does not overwrite/strand the earlier parked call.
+  const p1 = live.bridge.onCall({ name: 'bash', arguments: { command: 'one' }, callId: 'c1', signal: new AbortController().signal })
+  const dup = await live.bridge.onCall({ name: 'bash', arguments: { command: 'dup' }, callId: 'c1', signal: new AbortController().signal })
+  assert.equal(dup.isError, true)
+  assert.match(dup.content[0].text, /Duplicate tool call id/)
+  const p2 = live.bridge.onCall({ name: 'my-tool', arguments: { path: 'two', note: 'a\u2028b\u2029c' }, callId: 'c2', signal: new AbortController().signal })
+  await streamPromise
+
+  assert.equal(batchChunks.at(-1).reason.kind, 'tool-calls')
+  const emitted = batchChunks.filter(c => c.type === 'block-end' && c.block.type === 'tool-call').map(c => c.block)
+  assert.equal(emitted.length, 2, 'parallel calls batched in single step')
+  assert.equal(emitted[0].name, 'run_code')
+  assert.equal(emitted[1].name, 'run_code')
+  const ptc0 = JSON.parse(emitted[0].arguments)
+  const ptc1 = JSON.parse(emitted[1].arguments)
+  assert.equal(ptc0.description, 'Run bridged tool bash')
+  assert.equal(ptc0.code, 'return await tools["bash"]({"command":"one"})')
+  assert.equal(ptc1.description, 'Run bridged tool my-tool')
+  assert.equal(ptc1.code, 'return await tools["my-tool"]({"path":"two","note":"a\\u2028b\\u2029c"})')
+  assert.equal(ptc1.code.includes('\u2028'), false)
+  assert.equal(ptc1.code.includes('\u2029'), false)
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+  const invoked = []
+  const ptcTools = new Proxy({}, {
+    get: (_target, toolName) => async (toolArgs) => {
+      invoked.push({ name: String(toolName), args: toolArgs })
+      return { ok: true, name: String(toolName) }
+    },
+  })
+  assert.deepEqual(await new AsyncFunction('tools', ptc0.code)(ptcTools), { ok: true, name: 'bash' })
+  assert.deepEqual(await new AsyncFunction('tools', ptc1.code)(ptcTools), { ok: true, name: 'my-tool' })
+  assert.deepEqual(invoked, [
+    { name: 'bash', args: { command: 'one' } },
+    { name: 'my-tool', args: { path: 'two', note: 'a\u2028b\u2029c' } },
+  ])
+  // Settle parked promises via continuation and close the hung turn
+  const nextMsgs = [
+    ...messages,
+    { role: 'assistant', source: { kind: 'model', provider: 'acp-claude', model: 'default' }, content: emitted },
+    { role: 'tool', toolCallId: emitted[0].id, source: { kind: 'tool', callId: emitted[0].id }, content: [{ type: 'text', text: 'r1' }] },
+    { role: 'tool', toolCallId: emitted[1].id, source: { kind: 'tool', callId: emitted[1].id }, content: [{ type: 'text', text: 'r2' }] },
+  ]
+  const step2Promise = Array.fromAsync(h.adapter.stream(markAgentLoopRequest({
+    provider: 'acp-claude', model: 'default', sessionId: h.session.id, messages: nextMsgs, tools: [{ name: 'run_code' }],
+  })))
+  assert.deepEqual(await p1, { content: [{ type: 'text', text: 'r1' }], isError: false })
+  assert.deepEqual(await p2, { content: [{ type: 'text', text: 'r2' }], isError: false })
+  await live.run.cancel().catch(() => {})
+  live.run.push({ type: 'end', stopReason: 'end_turn' })
+  await step2Promise
+})
+
+test('turn/end after finish(tool-calls) settles parked POST /mcp SSE calls, clears inflightMcp & pendingBridge, and releases AgentRun.holdOn()', async t => {
+  const h = createPhase1Host(t, { provider: 'acp-claude' })
+  const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hang' }] }]
+  const step1Chunks = []
+  const streamPromise = (async () => {
+    for await (const chunk of h.adapter.stream(markAgentLoopRequest({
+      provider: 'acp-claude', model: 'default', sessionId: h.session.id, messages,
+    }))) step1Chunks.push(chunk)
+  })()
+
+  let live
+  for (let i = 0; i < 200; i += 1) {
+    live = h.adapter.live.get(h.session.id)
+    if (live?.open === true && live?.bridge !== undefined && live?.run?.prompting !== undefined) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(live?.bridge, 'live bridge minted')
+  assert.ok(live.run.holds > 0, 'AgentRun.holdOn() active during prompt')
+
+  // Park a real POST /mcp SSE call across finish('tool-calls')
+  const mcpRes = await fetch(h.backchannel.mcpUrlFor(live.bridge), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${live.bridge.credential}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 777,
+      method: 'tools/call',
+      params: { name: 'bash', arguments: { command: 'echo parked' }, _meta: { callId: 'parked-c1' } },
+    }),
+  })
+  assert.equal(mcpRes.status, 200)
+  const sseBodyPromise = mcpRes.text()
+  await streamPromise
+  assert.equal(step1Chunks.at(-1).reason.kind, 'tool-calls')
+  assert.equal(live.pendingBridge.has('parked-c1'), true)
+  assert.equal(live.bridge.inflightMcp.has(777), true)
+
+  // DSH ends/aborts the turn between finish('tool-calls') and the next adapter.stream()
+  h.adapter.noteEvent(h.session, { type: 'turn/end', data: { turn: 1, reason: 'aborted' } })
+
+  assert.equal(await sseBodyPromise, '')
+  assert.equal(live.open, false)
+  assert.equal(live.pendingBridge.size, 0)
+  assert.equal(live.bridge.inflightMcp.size, 0)
+  for (let i = 0; i < 100 && (live.run.busy || live.run.holds > 0); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(live.run.busy, false)
+  assert.equal(live.run.holds, 0)
+  assert.equal(live.run.hold, undefined)
+})
+
+test('declarative NATIVE_ACP_CLIS registry, custom ACP validation, and dynamic apply() registration', async t => {
+  assert.ok(Object.keys(NATIVE_ACP_CLIS).length >= 24)
+  for (const route of ['acp-devin-cli', 'acp-cursor-cli', 'acp-copilot-cli', 'acp-gemini-cli', 'acp-opencode', 'acp-cline', 'acp-kiro-cli', 'acp-goose']) {
+    assert.ok(NATIVE_ACP_CLIS[route], route)
+    assert.equal(NATIVE_ACP_CLIS[route].launch.kind, 'native')
+  }
+
+  assert.equal(customAcpRoute('my-agent'), 'acp-custom-my-agent')
+  const clean = validateCustomAcp({ name: '  Custom CLI ', command: ' /usr/local/bin/my-acp ', args: ['--acp', '--quiet'] })
+  assert.deepEqual(clean, { name: 'Custom CLI', command: '/usr/local/bin/my-acp', args: ['--acp', '--quiet'] })
+  assert.throws(() => validateCustomAcp({ name: '', command: 'my-acp' }))
+  assert.throws(() => validateCustomAcp({ name: 'Bad', command: 'relative/path' }))
+  assert.throws(() => validateCustomAcp({ name: 'Bad', command: 'my-acp', args: ['a\nb'] }))
+
+  const customSpec = nativeAcpAgentSpec(customAcpRoute('demo'), [{ id: 'demo', ...clean }])
+  assert.equal(customSpec.cli, '/usr/local/bin/my-acp')
+
+  const dir = mkdtempSync(join(tmpdir(), 'acp-native-cli-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fakeCustom = join(dir, 'custom-acp')
+  writeFileSync(fakeCustom, `#!/bin/sh\nexec ${process.execPath} ${FAKE} "$@"\n`)
+  chmodSync(fakeCustom, 0o755)
+  const registered = {}
+  const ctx = {
+    llm: { registerAdapter: (routes, adapter) => { for (const r of routes) registered[r] = adapter; return () => {} } },
+    agents: { get: () => undefined, list: () => [] },
+    get: () => undefined,
+    on: () => () => {},
+    effect: () => {},
+    provide: () => {},
+  }
+  apply(ctx, {
+    claude: false,
+    codex: false,
+    customAgents: [{ id: 'demo', name: 'Demo ACP', command: fakeCustom, args: [] }],
+  })
+  assert.ok(registered['acp-custom-demo'], 'custom ACP route registered when binary exists')
+})
+
+test('first-class agy: spec, quota probe (nested & flat, version gate, 60s TTL), models merge, configSeq, --add-dir, compact, read-only recovery', async t => {
+  const agy = AGENTS['acp-antigravity']
+  assert.equal(agy.cwdPerProcess, true)
+  assert.equal(agy.sessionPerProcess, true)
+  assert.equal(agy.mcpSchemaBudget, 13_500)
+  assert.deepEqual(agy.modelsArgs, ['models'])
+  assert.equal(agy.extraDirsFlag, '--add-dir')
+  assert.equal(agy.quota.minVersion, '1.5.20')
+
+  // Quota probe: nested & flat formats + TTL & version gate
+  const nestedRun = async () => ({
+    ok: true,
+    stdout: JSON.stringify({
+      command: {
+        data: {
+          groups: [
+            { label: 'Flash', buckets: [{ window: '5h', remaining_fraction: 0.8, reset_time: '2026-12-06T00:00:00Z' }] },
+            { label: 'Pro', buckets: [{ window: 'daily', remaining_fraction: 0.9, disabled: false }] },
+          ],
+        },
+      },
+    }),
+  })
+  const q1 = await probeAntigravityQuota('agy', { runProbe: nestedRun })
+  assert.equal(q1.status, 'ok')
+  assert.equal(q1.groups.length, 2)
+  assert.equal(q1.groups[0].windows[0].remainingFraction, 0.8)
+
+  const flatRun = async () => ({
+    ok: true,
+    stdout: JSON.stringify({
+      command: {
+        data: {
+          groups: [
+            { name: 'Flash', window: '5h', remaining_fraction: 0.5 },
+            { name: 'Flash', window: 'daily', remaining_fraction: 0.75 },
+          ],
+        },
+      },
+    }),
+  })
+  const qFlat = await probeAntigravityQuota('agy', { runProbe: flatRun })
+  assert.equal(qFlat.status, 'ok')
+  assert.equal(qFlat.groups.length, 1)
+  assert.equal(qFlat.groups[0].windows.length, 2)
+
+  let seenQuotaEnv
+  await probeAntigravityQuota('agy', {
+    env: { OPENAI_API_KEY: 'sk-secret', DSH_SECRET: '1', ANTIGRAVITY_FOO: 'bar', CUSTOM_KEEP: 'ok', PATH: '/usr/bin' },
+    runProbe: async (_file, _args, opts) => {
+      seenQuotaEnv = opts.env
+      return flatRun()
+    },
+  })
+  assert.equal(seenQuotaEnv.MISE_OFFLINE, '1')
+  assert.equal(seenQuotaEnv.CUSTOM_KEEP, 'ok')
+  assert.equal(seenQuotaEnv.OPENAI_API_KEY, undefined)
+  assert.equal(seenQuotaEnv.DSH_SECRET, undefined)
+  assert.equal(seenQuotaEnv.ANTIGRAVITY_FOO, undefined)
+
+  let clock = 1_000
+  let probeCalls = 0
+  const probes = new QuotaProbes({ now: () => clock, ttlMs: 60_000 })
+  const gated = await probes.read('acp-antigravity', {
+    version: '1.5.19', minVersion: '1.5.20', probe: async () => { probeCalls += 1; return q1 },
+  })
+  assert.equal(gated.status, 'unsupported')
+  assert.equal(probeCalls, 0)
+
+  const cached1 = await probes.read('acp-antigravity', {
+    version: '1.5.20', minVersion: '1.5.20',
+    probe: async () => { probeCalls += 1; return q1 },
+  })
+  clock += 10_000
+  const cached2 = await probes.read('acp-antigravity', {
+    version: '1.5.20', minVersion: '1.5.20',
+    probe: async () => { probeCalls += 1; return q1 },
+  })
+  assert.equal(probeCalls, 1, 'cached inside 60s TTL')
+  assert.equal(cached1, cached2)
+  await probes.read('acp-antigravity', {
+    version: '1.5.20', minVersion: '1.5.20', refresh: true,
+    probe: async () => { probeCalls += 1; return q1 },
+  })
+  assert.equal(probeCalls, 2)
+
+  // agy models parsing & merging
+  const parsed = parseModelListing('gemini-2.5-pro  Gemini 2.5 Pro\ngemini-2.5-flash\n')
+  assert.deepEqual(parsed.map(m => m.modelId), ['gemini-2.5-pro', 'gemini-2.5-flash'])
+  const merged = mergeModelEvidence([{ id: 'gemini-2.5-pro', name: 'Pro ACP' }], parsed)
+  assert.deepEqual(merged.map(m => m.id), ['gemini-2.5-pro', 'gemini-2.5-flash'])
+  assert.equal(merged[0].name, 'Pro ACP')
+
+  // Monotonic configSeq / stale-reply merging: stale whole snapshot & stale category must not overwrite newer updates
+  const currentOpts = [
+    { id: 'model', category: 'model', type: 'select', currentValue: 'new-model', options: [] },
+    { id: 'mode', category: 'mode', type: 'select', currentValue: 'default', options: [] },
+  ]
+  const staleWhole = [
+    { id: 'model', category: 'model', type: 'select', currentValue: 'stale-model', options: [] },
+    { id: 'mode', category: 'mode', type: 'select', currentValue: 'plan', options: [] },
+  ]
+  const wholeRes = applyReplyConfig(currentOpts, staleWhole, { wholeStale: true })
+  assert.equal(wholeRes.sessionConfig.find(o => o.id === 'model').currentValue, 'new-model')
+  assert.equal(wholeRes.sessionConfig.find(o => o.id === 'mode').currentValue, 'default')
+  const partialRes = applyReplyConfig(currentOpts, [
+    { id: 'model', category: 'model', type: 'select', currentValue: 'stale-model', options: [] },
+    { id: 'mode', category: 'mode', type: 'select', currentValue: 'acceptEdits', options: [] },
+  ], { isCategoryStale: cat => cat === 'model' })
+  assert.equal(partialRes.sessionConfig.find(o => o.id === 'model').currentValue, 'new-model')
+  assert.equal(partialRes.sessionConfig.find(o => o.id === 'mode').currentValue, 'acceptEdits')
+  const mergedOpts = mergeConfigOptions(currentOpts, [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'plan', options: [] }], { complete: false })
+  assert.equal(mergedOpts.find(o => o.id === 'model').currentValue, 'new-model')
+  assert.equal(mergedOpts.find(o => o.id === 'mode').currentValue, 'plan')
+  const run = new AgentRun({ command: 'agy', cwd: process.cwd(), name: 'Antigravity', extraDirsFlag: '--add-dir', extraDirs: ['/tmp/extra-a', '/tmp/extra-b'] })
+  assert.deepEqual(run.spec.extraDirs, ['/tmp/extra-a', '/tmp/extra-b'])
+  assert.equal(run.spec.extraDirsFlag, '--add-dir')
+
+  // Silent read-only refusal recovery on end_turn
+  const h = createPhase1Host(t, {
+    provider: 'acp-antigravity',
+    sandbox: 'read-only',
+    onExecute: calls => ({
+      results: calls.map(c => ({ callId: c.id, result: { content: [{ type: 'text', text: 'Read-only mode blocked write' }], isError: true } })),
+    }),
+  })
+  const promptsSeen = []
+  const msgList = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'plain' }] }]
+  await Array.fromAsync(h.adapter.stream(markAgentLoopRequest({ provider: 'acp-antigravity', model: 'default', sessionId: h.session.id, messages: msgList })))
+  const live = h.adapter.live.get(h.session.id)
+  live.run.prompt = async (blocks) => {
+    promptsSeen.push(blocks)
+    live.run.push({ type: 'text', text: 'Recovered read-only answer.' })
+    live.run.prompting = undefined
+  live.run.push({ type: 'end', stopReason: 'end_turn' })
+  }
+  live.autoRefused = ['write']
+  live.textAfterAutoRefusal = false
+  live.readOnlyContinued = false
+  live.open = true
+  live.calls.add('ro-2')
+  live.run.prompting = undefined
+  live.run.push({ type: 'end', stopReason: 'end_turn' })
+  const roMsgs = [
+    ...msgList,
+    { role: 'assistant', source: { kind: 'model', provider: 'acp-antigravity', model: 'default' }, content: [{ type: 'tool-call', id: 'ro-2', name: TOOL_NAME, arguments: '{}' }] },
+    { role: 'tool', toolCallId: 'ro-2', source: { kind: 'tool', callId: 'ro-2' }, content: [{ type: 'text', text: 'blocked' }] },
+  ]
+  const drained = []
+  for await (const chunk of h.adapter.stream(markAgentLoopRequest({
+    provider: 'acp-antigravity', model: 'default', sessionId: h.session.id, messages: roMsgs,
+  }))) drained.push(chunk)
+  assert.equal(drained.at(-1).reason.kind, 'stop')
+  assert.match(textIn(drained), /Recovered read-only answer\./)
+  assert.equal(promptsSeen.length, 1)
+  assert.match(promptsSeen[0][0].text, /Read-only mode blocked these actions: write/)
+})
+
+test('Windows shimLaunch (no cmd.exe), Desktop-bundled discovery, searchDirs refresh, and MISE_OFFLINE=1', async t => {
+  const probeEnv = withProbeEnv({ PATH: '/usr/bin' })
+  assert.equal(probeEnv.MISE_OFFLINE, '1')
+  assert.equal(probeEnv.PATH, '/usr/bin')
+
+  const dir = mkdtempSync(join(tmpdir(), 'acp-discover-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const winDir = 'C:\\npm-bin'
+  const winJs = 'C:\\npm-bin\\node_modules\\@example\\cli\\bin\\cli.js'
+  const winNode = 'C:\\npm-bin\\node.exe'
+
+  // Standard npm .cmd shim -> unwrapped directly to node.exe + cli.js without cmd.exe!
+  const shimContent = '@ECHO off\r\nGOTO start\r\n:start\r\n"%_prog%" "%dp0%\\node_modules\\@example\\cli\\bin\\cli.js" %*\r\n'
+  const cmdShim = 'C:\\npm-bin\\agy.cmd'
+  const shimmed = shimLaunch(shimContent, winDir, { exists: p => [winNode, winJs].includes(p) })
+  assert.equal(shimmed.file, winNode)
+  assert.equal(shimmed.script, winJs)
+  const unwrapped = launchCommand(cmdShim, ['acp'], {
+    platform: 'win32',
+    readFile: () => shimContent,
+    exists: p => [winNode, winJs].includes(p),
+  })
+  assert.equal(unwrapped.file, winNode)
+  assert.deepEqual(unwrapped.args, [winJs, 'acp'])
+  assert.equal(unwrapped.options, undefined)
+
+  // Non-Windows or raw .exe leaves command untouched cleanly
+  const posix = launchCommand('/usr/local/bin/agy', ['acp'], { platform: 'linux' })
+  assert.equal(posix.file, '/usr/local/bin/agy')
+  assert.deepEqual(posix.args, ['acp'])
+
+  // Windows Desktop-bundled Claude + Codex discovery
+  t.after(() => resetDiscoveredSearchStateForTests())
+  const localAppData = 'C:\\Users\\alice\\AppData\\Local'
+  const claudeRoot = 'C:\\Users\\alice\\AppData\\Local\\Claude-Data\\ClaudePkg\\claude-code\\2.1.0\\build1'
+  const claudeExe = `${claudeRoot}\\claude.exe`
+  const codexRoot = 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_1.0'
+  const codexExe = `${codexRoot}\\app\\resources\\codex.exe`
+  const bundled = await windowsBundledClis({
+    env: { LOCALAPPDATA: localAppData, SystemRoot: 'C:\\Windows' },
+    query: async () => `HKEY_CURRENT_USER\\...\r\n    PackageRootFolder    REG_SZ    ${codexRoot}\r\n`,
+    readDirs: async target => {
+      if (target === 'C:\\Users\\alice\\AppData\\Local\\Claude-Data') return ['ClaudePkg']
+      if (target === 'C:\\Users\\alice\\AppData\\Local\\Claude-Data\\ClaudePkg\\claude-code') return ['2.1.0']
+      if (target === 'C:\\Users\\alice\\AppData\\Local\\Claude-Data\\ClaudePkg\\claude-code\\2.1.0') return ['build1']
+      return []
+    },
+    fileExists: p => p === `${claudeRoot}\\.verified` || p === claudeExe || p === codexExe,
+  })
+  assert.equal(bundled.claude, claudeExe)
+  assert.equal(bundled.codex, codexExe)
+
+  const dirs = searchDirs({ PATH: '/a:/b' }, dir, 'linux')
+  assert.ok(dirs.includes('/a'))
+  assert.ok(dirs.includes(join(dir, '.local', 'bin')))
+  await refreshSearchDirs({
+    force: true,
+    platform: 'linux',
+    runOutput: async (file) => (file === 'npm' ? '/opt/npm-prefix\n' : '/from-login:/usr/bin'),
+  })
+  assert.ok(discoveredSearchState().dirs.includes('/from-login'))
+  assert.ok(discoveredSearchState().dirs.includes('/opt/npm-prefix/bin'))
+})
