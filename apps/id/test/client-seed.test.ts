@@ -15,6 +15,7 @@ const adminCallback = 'https://admin.example.com/admin/oidc/callback';
 
 test('seed environment parses reviewed client keys, callbacks, auth methods, digests and enable flags', () => {
   expect(clientEnvKey('automagik-cloud')).toBe('AUTOMAGIK_CLOUD');
+  expect(clientEnvKey('llm-gateway')).toBe('LLM_GATEWAY');
   const directory = mkdtempSync(join(tmpdir(), 'id-secrets-'));
   try {
     const cloudFile = join(directory, 'cloud');
@@ -32,6 +33,10 @@ test('seed environment parses reviewed client keys, callbacks, auth methods, dig
       ID_CLIENT_SECRET_FILE_ARCA: otherFile,
       ID_CLIENT_ENABLED_ARCA: 'true',
       ID_CLIENT_ENABLED_OMNI: '',
+      ID_CLIENT_REDIRECT_URIS_LLM_GATEWAY: callback,
+      ID_CLIENT_AUTH_METHOD_LLM_GATEWAY: 'client_secret_post',
+      ID_CLIENT_SECRET_FILE_LLM_GATEWAY: otherFile,
+      ID_CLIENT_ENABLED_LLM_GATEWAY: 'true',
     }, readOwnerSecretFile);
     expect(result).toEqual({
       cloudSecretHash: hash(cloud),
@@ -41,14 +46,40 @@ test('seed environment parses reviewed client keys, callbacks, auth methods, dig
           secretHash: hash(cloud), disabled: true,
         },
         arca: { redirectUris: [callback, adminCallback], secretHash: hash(other), disabled: false },
+        'llm-gateway': {
+          redirectUris: [callback], tokenEndpointAuthMethod: 'client_secret_post',
+          secretHash: hash(other), disabled: false,
+        },
       },
     });
     const sql = clientSeedSQL(result.cloudSecretHash!, result.overrides);
+    expect(sql).toContain(
+      `VALUES ('seed:llm-gateway', 'llm-gateway', 'Automagik LLM Gateway', 'web', ` +
+      `'client_secret_post', '["${callback}"]', 0, 0, '${hash(other)}'`,
+    );
     expect(sql).not.toContain(cloud);
     expect(sql).not.toContain(other);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('seed SQL leaves the unconfigured LLM gateway disabled and requires consent', () => {
+  expect(clientSeedSQL(cloudHash)).toContain(
+    `VALUES ('seed:llm-gateway', 'llm-gateway', 'Automagik LLM Gateway', 'web', ` +
+    `'client_secret_basic', '[]', 0, 1, NULL`,
+  );
+});
+
+test.each([
+  { ID_CLIENT_REDIRECT_URIS_LLM_GATEWAY: callback },
+  { ID_CLIENT_SECRET_FILE_LLM_GATEWAY: 'secret-file' },
+])('seed SQL refuses to enable the LLM gateway with only %j', env => {
+  const { overrides } = parseClientSeedEnv({
+    ...env, ID_CLIENT_ENABLED_LLM_GATEWAY: 'true',
+  }, () => otherHash);
+  expect(() => clientSeedSQL(cloudHash, overrides))
+    .toThrow('Enabling llm-gateway requires callbacks and a secret hash');
 });
 
 test.each([

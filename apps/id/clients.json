@@ -36,6 +36,15 @@
     "disabled": true
   },
   {
+    "clientId": "llm-gateway",
+    "name": "Automagik LLM Gateway",
+    "applicationType": "web",
+    "tokenEndpointAuthMethod": "client_secret_basic",
+    "redirectUris": [],
+    "skipConsent": false,
+    "disabled": true
+  },
+  {
     "clientId": "brain",
     "name": "Brain Studio",
     "refreshRevocationPolicy": "strict-per-grant",
