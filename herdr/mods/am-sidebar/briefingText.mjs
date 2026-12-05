@@ -223,7 +223,7 @@ export function briefingText({ self, file, members = [], lead, helpers = [], gua
   head.push(...workerLines(self, isGit), ...guardLines(self, guard), MESSAGE_LINE);
   const ownerQuestionIndex = ownPane ? head.length : -1;
   if (ownPane) head.push(OWNER_QUESTION_LINE);
-  head.push(liveLine(self.id), REMOVE_BOT_LINE, ...handoffLines(self));
+  head.push(liveLine(self.id), ROSTER_PANE_CHECK_LINE, ...handoffLines(self));
   if (self.kind === "main") head.push(SELF_RESTART_LINE);
   const tail = [];
 
@@ -268,8 +268,9 @@ export function briefingText({ self, file, members = [], lead, helpers = [], gua
 
 /** Where a bot finds its team's live state: the briefing at launch is a snapshot. */
 export const liveLine = (botId) => `Live status and latest reports of your team and lead: run \`am brief ${botId}\`.`;
-const REMOVE_BOT_LINE = "To remove a bot definition on this computer, use `am rm <bot> --expect-no-pane --json` "
-  + "so am checks for live and exited panes and open attachments before deleting.";
+const ROSTER_PANE_CHECK_LINE = "To change a dormant bot on this computer, use `am edit <bot> [options] --expect-no-pane --json`. "
+  + "To remove it, use `am rm <bot> --expect-no-pane --json`. Both check for live and exited bot and worker panes "
+  + "and open attachments before saving.";
 
 /**
  * How a bot launched with its briefing gets restarted (#428), for every agent the briefing reaches

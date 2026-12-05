@@ -1205,7 +1205,7 @@ test("worker instruction: launch and full briefings agree on code and git scope"
         const text = render({ self, file, isGit });
         assert.equal(text.includes(WORKER_LINE), expected);
         assert.ok(text.includes(MESSAGE_LINE));
-        if (!expected) assert.doesNotMatch(text, /worker/i);
+        if (!expected) assert.doesNotMatch(text, /\bam workers?\b/);
         assert.match(text, /Keep the board green/);
       }
     });
@@ -1221,7 +1221,7 @@ test("hook worker scope: a code opt-out refreshes both the briefing and its hash
   const out = await sc.turn(2);
   assert.equal(out.stderr, "");
   assert.match(out.stdout, /Keep the board green/);
-  assert.doesNotMatch(out.stdout, /worker/i);
+  assert.doesNotMatch(out.stdout, /\bam workers?\b/);
   assert.equal((await sc.turn(3)).stdout, "");
 });
 
@@ -1234,7 +1234,7 @@ test("hook worker scope: a non-git project omits the instruction and stays quiet
   const out = await sc.brief(env, '{"session_id":"non-git"}', { keep: true });
   assert.equal(out.stderr, "");
   assert.match(out.stdout, /Keep the board green/);
-  assert.doesNotMatch(out.stdout, /worker/i);
+  assert.doesNotMatch(out.stdout, /\bam workers?\b/);
   assert.equal((await sc.brief(env, '{"session_id":"non-git"}', { keep: true })).stdout, "");
 });
 
