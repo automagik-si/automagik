@@ -45,6 +45,7 @@ import * as nativeTools from './src/host/native-tools.js'
 import * as ownTools from './src/host/own-tools.js'
 import * as installed from './src/host/installed.js'
 import * as folders from './src/host/folders.js'
+import * as extraFolders from './src/host/extra-folders.js'
 import * as privateBots from './src/host/private-bots.js'
 import * as agents from './src/host/agents.js'
 import * as toolDeny from './src/host/tool-deny.js'
@@ -141,7 +142,7 @@ const instanceId = () => process.env.AUTOMAGIK_INSTANCE_ID
 const MODULES = [
   diagnostics, extend, sessionLifecycle, { install: installOrchestrator }, store, ledger, addressPolicy, models, acpAdoption, subscriptionMove, providers, permissions, auto, ladder, autoJudge, permissionDiagnostics,
   turns, steer, handoffs, requests, delivery, sessionPool, roster, nativeTools, ownTools, installed, folders, agents, toolDeny, reviewMark, reviewGuard, botSessions, botRunner, readScope, privateBots, prompt, timeContext,
-  tools, chatIndex, groups, goals, approvals, inbox, stops, whoRefused, subagentAsks, resume, wakeLog, memory,
+  tools, chatIndex, groups, goals, approvals, extraFolders, inbox, stops, whoRefused, subagentAsks, resume, wakeLog, memory,
   parts, callerAccess, callerView, callerFeed, callerRoutes, fallback, modelState,
   { install: rt => modelAccessHooks.install(rt, { machine: machineOf(rt), instanceId }) },
   { install: rt => cliLogin.install(rt, {

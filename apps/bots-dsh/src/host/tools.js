@@ -87,6 +87,9 @@ const BLOCKING_QUESTION_TOOL = 'ask_user_question'
 // Session hides them, because Omni has its own group goals.
 const GOAL_TOOLS = ['create_goal', 'update_goal', 'get_goal']
 // Bots keep DSH's subagents and teammates here, so upstream's delegation group is not hidden.
+// DSH's subagent control plugin registers a required `subagent:identity` context claiming the
+// session is the "lead", which must still be shadowed on Bot sessions so they keep Bot identity.
+const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 // restrict() refuses a whole list when one name is registered in the Agent's own
 // scope, so each group is masked on its own.
 const QUESTION_TOOL_GROUP = [BLOCKING_QUESTION_TOOL]
@@ -102,6 +105,7 @@ const MODE_PARAM = {
   description: '"everyone": every member answers a plain message in turn, admin first. "admin" (the default): a plain message goes to the admin, who calls others with @Name. @mentions always choose who answers.',
 }
 const WORK_DIR_PARAM = { type: 'string', description: 'Full path of the folder to work in, where commands and file tools start. Only when the user asks for it' }
+const EXTRA_DIRS_PARAM = { type: 'array', items: { type: 'string' }, description: 'Full paths of more folders to work in besides the working folder, such as other projects; the file tools change files there without asking again. Replaces the list; an empty list removes them. Only when the user asks for it' }
 const SECTION_PARAM = { type: 'string', description: 'Sidebar section name to group Bots and group chats that work on the same project together; creates the section if it does not exist' }
 const AVATAR_PARAM = {
   type: 'string',
@@ -167,6 +171,7 @@ export function install(rt) {
       room.mode === 'admin' && room.admin ? 'plain messages go to the admin first' : 'every member replies in turn',
       room.notice ? `notice: ${room.notice.split('\n')[0].slice(0, 100)}` : '',
       room.workDir ? `members work in ${room.workDir} here` : '',
+      room.extraDirs?.length ? `members also work in ${room.extraDirs.join(', ')} here` : '',
       room.permission ? `members work with the ${room.permission} permissions here` : '',
       room.goal !== undefined ? `goal: "${room.goal.title}" (${room.goal.status}${room.goal.status === 'active' || room.goal.status === 'paused' ? `, stage ${Math.min(room.goal.current + 1, room.goal.stages.length)}/${room.goal.stages.length}` : ''})` : '',
     ].filter(Boolean)
@@ -193,7 +198,7 @@ export function install(rt) {
         const answering = hosted ? rt.hostAnsweringOf?.(bot) : undefined
         const denied = Array.isArray(bot.denyTools) && bot.denyTools.length > 0 ? `denies ${bot.denyTools.join(', ')}` : ''
         const section = sectionNameOf(bot.sectionId)
-        const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', answering ? `answers with ${answering}` : '', bot.workDir ? `works in ${bot.workDir}` : '', denied, rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
+        const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', answering ? `answers with ${answering}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', denied, rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
         const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
         const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
         return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}`
@@ -547,6 +552,7 @@ export function install(rt) {
       model: { type: 'string', description: 'Model the Bot runs on, as provider/model or a model id. Only when the user names one; otherwise the team default model from Omni settings, or the model you run on.' },
       effort: { type: 'string', description: 'Thinking level for the model, as list_bot_models shows it. Only when the user names one.' },
       work_dir: WORK_DIR_PARAM,
+      extra_dirs: EXTRA_DIRS_PARAM,
       section: SECTION_PARAM,
       avatar: AVATAR_PARAM,
       deny_tools: DENY_TOOLS_PARAM,
@@ -562,8 +568,10 @@ export function install(rt) {
         const supplied = Object.hasOwn(args, 'avatar') && args.avatar !== undefined
         const avatar = supplied ? await readAvatar(args.avatar, { baseDir: rt.sessionFolder?.(exec.agent?.session ?? exec.agent), isData: rt.inData }) : undefined
         const workDir = args.work_dir ? await rt.cleanWorkDir(args.work_dir) : undefined
+        const extraDirs = args.extra_dirs === undefined ? undefined : await rt.cleanExtraDirs(args.extra_dirs)
         const name = String(args.name ?? '').trim()
         await rt.approveFolder(exec, { path: workDir, who: { en: `the new Bot ${name}`, zh: `新 Bot ${name} ` } })
+        if (extraDirs !== undefined) await rt.approveExtraDirs(exec, { paths: extraDirs, extra: true, who: { en: `the new Bot ${name}`, zh: `新 Bot ${name} ` } })
         // Without a named model the team's default applies; without one the new Bot
         // takes its creator's: the DSH default may be a provider that has no key, and
         // then the new Bot fails on its first reply.
@@ -589,6 +597,7 @@ export function install(rt) {
           model,
           effort: args.effort,
           workDir,
+          ...(extraDirs === undefined ? {} : { extraDirs }),
           section: args.section,
           avatar: avatar === undefined ? undefined : { image: avatar },
           createdBy: self,
@@ -631,6 +640,7 @@ export function install(rt) {
       model: { type: 'string', description: 'Move the Bot to another model, as provider/model or a model id. It stays on what it runs on: only the user moves a Bot between Omni models and a local agent CLI, or between two CLIs, in its settings.' },
       effort: { type: 'string', description: 'Thinking level for the Bot\'s model, as list_bot_models shows; an empty string returns to the model\'s default' },
       work_dir: { ...WORK_DIR_PARAM, description: `${WORK_DIR_PARAM.description}; an empty string returns it to the team workspace` },
+      extra_dirs: EXTRA_DIRS_PARAM,
       deny_tools: DENY_TOOLS_PARAM,
       denyTools: DENY_TOOLS_PARAM,
       section: { ...SECTION_PARAM, description: `${SECTION_PARAM.description}; an empty string removes the Bot from its section (Main Bot only)` },
@@ -660,7 +670,9 @@ export function install(rt) {
           }
           const moving = typeof args.work_dir === 'string'
           const workDir = moving ? await rt.cleanWorkDir(args.work_dir) : undefined
+          const extraDirs = args.extra_dirs === undefined ? undefined : await rt.cleanExtraDirs(args.extra_dirs)
           if (moving && workDir !== bot.workDir) await rt.approveFolder(exec, { path: workDir, sessions: rt.sessionsOfBot(bot.id), who: { en: bot.name, zh: ` ${bot.name} ` } })
+          if (extraDirs !== undefined) await rt.approveExtraDirs(exec, { paths: extraDirs, before: bot.extraDirs, botId: bot.id, extra: true, who: { en: bot.name, zh: ` ${bot.name} ` } })
           // The photo rides on the Bot's other avatar fields, as the settings page's upload
           // does: setting one keeps a custom character, and clearing removes only the image.
           // They are read here, after the waits above, so a change made meanwhile stays.
@@ -677,6 +689,7 @@ export function install(rt) {
             ...(effort === undefined ? {} : { effort }),
             ...(section === undefined ? {} : { section }),
             ...(moving ? { workDir: workDir ?? '' } : {}),
+            ...(extraDirs === undefined ? {} : { extraDirs }),
             ...(denyTools === undefined ? {} : { denyTools }),
           }, self, exec.agent?.id)
           if (!moving) return `Updated ${next.name}.`
@@ -852,11 +865,12 @@ export function install(rt) {
       admin: { type: 'string', description: 'Member to make the admin; "none" leaves the group without one (Main Bots only)' },
       mode: MODE_PARAM,
       work_dir: { ...WORK_DIR_PARAM, description: `${WORK_DIR_PARAM.description}. Every member works there in this group; an empty string lets each member work in its own folder again (Main Bots only)` },
+      extra_dirs: { ...EXTRA_DIRS_PARAM, description: `${EXTRA_DIRS_PARAM.description} (Main Bots only)` },
       section: { ...SECTION_PARAM, description: `${SECTION_PARAM.description}; an empty string removes the group from its section (Main Bots only)` },
     },
     output,
     async execute(args, exec) {
-      const leave = typeof args.work_dir === 'string' ? rt.enterOwnership?.() ?? (() => {}) : () => {}
+      const leave = typeof args.work_dir === 'string' || args.extra_dirs !== undefined ? rt.enterOwnership?.() ?? (() => {}) : () => {}
       try {
         await rt.load()
         const self = rt.selfOf(exec.agent?.id)
@@ -864,7 +878,8 @@ export function install(rt) {
         const { room, error } = pickRoom(args.group, self)
         if (error) return error
         const moving = typeof args.work_dir === 'string'
-        if (moving && !rt.isMain(self)) return `Only a Main Bot can set the folder of "${room.name}".`
+        const changingExtras = args.extra_dirs !== undefined
+        if ((moving || changingExtras) && !rt.isMain(self)) return `Only a Main Bot can set the folder of "${room.name}".`
         if (args.section !== undefined && !rt.isMain(self)) return `Only a Main Bot can move "${room.name}" between sidebar sections.`
         const add = resolveBots(args.add_members)
         const remove = resolveBots(args.remove_members)
@@ -882,6 +897,7 @@ export function install(rt) {
           const seats = { add: add.bots.map(bot => bot.id), remove: remove.bots.map(bot => bot.id) }
           if (moving) rt.checkRoomJoins(room, seats, self)
           const workDir = moving ? await rt.cleanWorkDir(args.work_dir) : undefined
+          const extraDirs = changingExtras ? await rt.cleanExtraDirs(args.extra_dirs) : undefined
           const live = rt.roomOf(room.id)
           if (live === undefined) throw refusal('Unknown group chat')
           // A Bot that joins a group with a folder works there from its first turn.
@@ -893,6 +909,13 @@ export function install(rt) {
             const names = joining.map(bot => bot.name)
             await rt.approveFolder(exec, { path: live.workDir, sessions: joining.map(bot => live.sessions?.[bot.id]).filter(Boolean), who: { en: names.join(', '), zh: ` ${names.join('、')} ` } })
           }
+          if (extraDirs !== undefined) {
+            const members = [...live.members, ...joining.map(bot => bot.id)]
+            await rt.approveExtraDirs(exec, { paths: extraDirs, before: live.extraDirs, room: live, botIds: members, who: { en: `every member of "${live.name}"`, zh: `群聊「${live.name}」的成员` } })
+          } else if (joining.length > 0 && Array.isArray(live.extraDirs) && live.extraDirs.length > 0) {
+            const names = joining.map(bot => bot.name)
+            await rt.approveExtraDirs(exec, { paths: live.extraDirs, before: [], room: live, botIds: joining.map(bot => bot.id), who: { en: names.join(', '), zh: ` ${names.join('、')} ` } })
+          }
           const { room: next, changes } = await rt.updateRoom(room.id, {
             name: args.name,
             notice: args.notice,
@@ -901,6 +924,7 @@ export function install(rt) {
             ...seats,
             ...(args.section === undefined ? {} : { section: args.section }),
             ...(moving ? { workDir: workDir ?? '' } : {}),
+            ...(extraDirs === undefined ? {} : { extraDirs }),
           }, self)
           return changes.length === 0 ? `Nothing changed in "${next.name}".` : `Updated "${next.name}": ${changes.join('; ')}.`
         } catch (failure) {
@@ -1223,6 +1247,13 @@ export function install(rt) {
         }
       }
     })
+    for (const dispose of held.nonToolDisposers ?? []) {
+      try {
+        dispose()
+      } catch (error) {
+        rt.warn('omni-ui: a scoped prompt hook of %s was not removed: %s', id, error)
+      }
+    }
   }
   const syncScopedTools = () => {
     // unscope() deletes as it goes, which a Map keys iterator takes in stride.
@@ -1395,11 +1426,38 @@ export function install(rt) {
       return {
         ...assembled,
         ...Array.isArray(assembled.tools) ? { tools: assembled.tools.filter(tool => !hidden.includes(tool.name)) } : {},
-        sections: assembled.sections.filter(section => !hiddenSections.has(section.name)),
+        ...(Array.isArray(assembled.sections) ? { sections: assembled.sections.filter(section => !hiddenSections.has(section.name)) } : {}),
+        ...(Array.isArray(assembled.contexts) ? { contexts: assembled.contexts.filter(context => !HIDDEN_CONTEXTS.has(context?.name)) } : {}),
       }
     })
     held.filtered = true
     if (typeof dispose === 'function') held.disposers.push(dispose)
+  }
+
+  const shadowHiddenContexts = (agent, held) => {
+    const systemPrompt = typeof agent?.ctx?.get === 'function' ? agent.ctx.get('systemPrompt') : agent?.ctx?.systemPrompt
+    if (typeof systemPrompt?.context !== 'function') return
+    const shadowed = (held.shadowedContexts ??= new Set())
+    for (const name of HIDDEN_CONTEXTS) {
+      if (shadowed.has(name)) continue
+      try {
+        const dispose = systemPrompt.context({
+          name,
+          order: 0,
+          required: false,
+          interpolate: false,
+          text: '',
+        })
+        if (typeof dispose === 'function') (held.nonToolDisposers ??= []).push(dispose)
+        shadowed.add(name)
+      } catch (error) {
+        if (/already registered/i.test(String(error?.message ?? error))) {
+          shadowed.add(name)
+          continue
+        }
+        rt.warn('omni-ui: shadowing %s for %s failed: %s', name, agent?.session?.id, error)
+      }
+    }
   }
 
   // Tools joined after the first scoping (mail tools appear when the first
@@ -1659,6 +1717,7 @@ export function install(rt) {
     held.agent = agent
     scoped.set(id, held)
     syncPackageTools(agent, held)
+    if (!nativeDshSession(id)) shadowHiddenContexts(agent, held)
     if (!nativeDshSession(id)) filterBotAssembly(agent, held)
     if (!nativeDshSession(id) && held.restricted !== true && typeof agent.ctx?.tools?.restrict === 'function') {
       runSelfToolOp(() => maskHiddenTools(agent, held, toolNamesOf(agent)))

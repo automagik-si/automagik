@@ -209,7 +209,30 @@ export function install(rt) {
   // sets one for Bots whose writes are bounded by their folder asks the user first.
   // `sessions` are the Sessions that would work there; the default policy counts too,
   // since the Sessions made there later start under it. Throws when it is not allowed.
-  async function approveFolder(exec, { path, sessions = [], who }) {
+  const resolveFolderSessions = ({ sessions, botId, room, botIds, extra = false }) => {
+    if (Array.isArray(sessions) && sessions.length > 0) return sessions
+    if (botId !== undefined) {
+      const own = sessionsOfBot(botId)
+      if (extra) return own
+      const filtered = []
+      const ownSet = new Set(own)
+      for (const entry of Object.values(state.rooms)) {
+        if (entry.members.includes(botId) && (entry.workDir !== undefined || Object.hasOwn(entry.memberDirs ?? {}, botId))) {
+          ownSet.delete(entry.sessions?.[botId])
+        }
+      }
+      filtered.push(...ownSet)
+      return filtered
+    }
+    if (room !== undefined && Array.isArray(botIds)) {
+      return botIds.map(id => room.sessions?.[id]).filter(Boolean)
+    }
+    return []
+  }
+
+  async function approveFolder(exec, options) {
+    const { path, who } = options
+    const sessions = resolveFolderSessions(options)
     const team = await realTeam()
     const policy = ctx.get?.('sandboxPolicy')
     if (path === undefined || (team !== undefined && within(path, team))) return
@@ -259,7 +282,9 @@ export function install(rt) {
           if (workspace.path !== team) known.set(workspace.path, workspace.title)
         }
         for (const entry of [...Object.values(state.bots), ...Object.values(state.rooms)]) {
-          if (entry.workDir && !known.has(entry.workDir)) known.set(entry.workDir, basename(entry.workDir) || entry.workDir)
+          for (const dir of [entry.workDir, ...(entry.extraDirs ?? [])]) {
+            if (dir && !known.has(dir)) known.set(dir, basename(dir) || dir)
+          }
         }
         const present = await Promise.all([...known].map(async ([path, title]) => (await isFolder(path) ? { path, title } : undefined)))
         const kind = picker()?.kind
@@ -289,5 +314,5 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { checkFolderAccess, folderWarning, sessionFolderWarnings, teamFolder, defaultTeamFolder, workDirOf, sessionFolder, reportedFolder, isFolder, real, realBeyond, folderAt, cleanWorkDir, workFolder, inData, setTeamWorkspace, sessionsOfBot, approveFolder, isFolderAsk: request => folderAsks.has(request), folderEndpoint })
+  Object.assign(rt, { checkFolderAccess, folderWarning, sessionFolderWarnings, teamFolder, defaultTeamFolder, workDirOf, sessionFolder, reportedFolder, isFolder, real, realBeyond, folderAt, guarded, cleanWorkDir, workFolder, inData, setTeamWorkspace, sessionsOfBot, approveFolder, isFolderAsk: request => folderAsks.has(request), folderEndpoint })
 }

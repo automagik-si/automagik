@@ -9,10 +9,11 @@ import { coverLegacyOmni, hasLegacyOmniCoverage } from './positions.js'
 import { registryAttachment } from '../shared/roles.js'
 import { createSpaceReads } from './agent-space.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { MCP_PATH, AGENT_TOOLS, botConfig, roomConfig, createAgentAccess } from './agent-access.js'
+import { AGENT_ACCESS_PROVENANCE_RECORD, MCP_PATH, AGENT_TOOLS, botConfig, roomConfig, createAgentAccess } from './agent-access.js'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { install as installBtw } from './btw.js'
 import { createPrivacy } from './privacy.js'
 import { createPets } from './pets.js'
@@ -1104,6 +1105,12 @@ export function install(rt) {
       if (body.permission === null || body.permission === '') delete state.prefs.permission
       else state.prefs.permission = rt.checkPreset(body.permission)
     }
+    // The team default agent preset a new Bot starts with when createBot names none.
+    if (body.defaultBotPreset !== undefined) {
+      if (body.defaultBotPreset === null || body.defaultBotPreset === '') delete state.prefs.defaultBotPreset
+      else if (typeof body.defaultBotPreset !== 'string') throw invalid('An agent preset must be named by its id')
+      else state.prefs.defaultBotPreset = await rt.checkedPreset(body.defaultBotPreset.trim())
+    }
     // The background jobs' model (models.js backgroundModel): a model DSH serves, with its key
     // set, that answers beside the chats, never an agent over ACP. None: DSH's default model.
     if (body.backgroundModel !== undefined) {
@@ -1180,7 +1187,7 @@ export function install(rt) {
       const execute = (...args) => ownerTransaction(() => name === 'switchRoute'
         ? rt.withModelChange(args[0], () => original(...args)) : original(...args))
       rt[name] = ownershipMutators.has(name) || name === 'updateRoom' ? async (...args) => {
-        const leave = name !== 'updateRoom' || args[1]?.workDir !== undefined ? rt.enterOwnership() : undefined
+        const leave = name !== 'updateRoom' || args[1]?.workDir !== undefined || args[1]?.extraDirs !== undefined ? rt.enterOwnership() : undefined
         try { return await execute(...args) } finally { leave?.() }
       } : execute
     }
@@ -1189,7 +1196,7 @@ export function install(rt) {
     'agent-adopt', 'bot-session-adopt', 'agent-bot-adopt', 'agent-bot-rollback', 'agent-archive', 'remove-agent',
     'bot-fresh', 'bot-new-part', 'bot-open-part'])
   const enterRequestOwnership = (endpoint, payload) => ownershipEndpoints.has(endpoint)
-    || (endpoint === 'update-room' && payload?.workDir !== undefined) ? rt.enterOwnership() : undefined
+    || (endpoint === 'update-room' && (payload?.workDir !== undefined || payload?.extraDirs !== undefined)) ? rt.enterOwnership() : undefined
   const adminActions = new Set([...AGENT_TOOLS.map(tool => tool.endpoint),
     'state', 'switch-route', 'duplicate-bot', 'add-agent', 'remove-agent', 'set-flags', 'set-main', 'set-chief', 'set_chief', 'prepare-omni-operator',
     'agent-adopt', 'bot-session-adopt', 'agent-bot-adopt', 'agent-bot-rollback', 'role-attach', 'role-detach',
@@ -1488,7 +1495,7 @@ export function install(rt) {
         case 'create-bot': {
           // `private` and `shell` are the user's own create fields (no acting Bot here):
           // a Bot created private starts without a shell unless `shell` says otherwise.
-          const options = { name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, section: body.section, sectionId: body.sectionId, private: body.private, shell: body.shell, reviewerId: body.reviewerId, reviewGuard: body.reviewGuard,
+          const options = { name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, section: body.section, sectionId: body.sectionId, private: body.private, shell: body.shell, reviewerId: body.reviewerId, reviewGuard: body.reviewGuard,
             waitingRole: body.waitingRole === SOLVER_ROLE_ID ? SOLVER_ROLE_ID : undefined, reviewerMade: body.reviewerMade === true,
             solverAuto: body.solverAuto === true, solverModelChoice: body.solverModelChoice === true }
           await rt.load()
@@ -1631,6 +1638,7 @@ export function install(rt) {
             add: Array.isArray(body.add) ? body.add : undefined,
             remove: Array.isArray(body.remove) ? body.remove : undefined,
             workDir: body.workDir,
+            extraDirs: body.extraDirs,
             permission: body.permission,
             section: body.section,
             sectionId: body.sectionId,
@@ -1881,6 +1889,8 @@ export function install(rt) {
           const images = ids.map(id => staged.get(id))
           if (images.some(entry => entry === undefined)) return fail('A photo did not arrive. Send it again.', 'bot/stale')
           await rt.load()
+          const blocked = sendGuardFailure(text)
+          if (blocked !== undefined) return fail(blocked.message, blocked.code)
           const admitted = browserSend.getStore()
           await rt.sendUser({
             sessionId: body.sessionId,
@@ -2243,7 +2253,34 @@ export function install(rt) {
     }
   }
 
-  const agentAccess = createAgentAccess(rt, handle, { transaction: adminTransaction, enterRequestOwnership })
+  const sendGuardFailure = (text) => {
+    const readOnly = rt.readOnly?.()
+    if (readOnly !== undefined) return { message: readOnly, code: 'bot/read-only' }
+    if (rt.loginTextMatches?.(text) === true) return { message: CODE_REFUSED, code: 'bot/refused' }
+    return undefined
+  }
+
+  const sendChat = async ({ sessionId, text, requestId, agentAccess }) => {
+    const cleanText = String(text ?? '').trim()
+    if (cleanText === '' || typeof sessionId !== 'string' || sessionId === '') {
+      return { ok: false, error: Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' }) }
+    }
+    try {
+      await rt.load()
+      const blocked = sendGuardFailure(cleanText)
+      if (blocked !== undefined) return { ok: false, error: Object.assign(new Error(blocked.message), { code: blocked.code }) }
+      await rt.sendUser({
+        sessionId,
+        requestId,
+        content: [{ type: 'text', text: cleanText }],
+        ...(agentAccess !== undefined ? { agentAccess } : {}),
+      })
+      return { ok: true, value: true }
+    } catch (error) {
+      return { ok: false, error }
+    }
+  }
+  const agentAccess = createAgentAccess(rt, handle, { transaction: adminTransaction, enterRequestOwnership, sendChat })
   rt.agentAccess = agentAccess
   ctx.effect(() => {
     void agentAccess.resume().catch(() => rt.warn('Agent access could not start'))
@@ -2334,7 +2371,7 @@ export function install(rt) {
   // takes (text, image, file receipts); `requestId` lands on the message's source.
   const questionAnswers = new WeakSet()
 
-  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane }, humanCurrent) {
+  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, agentAccess }, humanCurrent) {
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref)
     const sessionId = rt.botOf(ref) ? rt.chatOf(ref)
@@ -2344,12 +2381,46 @@ export function install(rt) {
     if (room !== undefined || past?.roomId !== undefined) await rt.openRoomCold?.(sessionId)
     await rt.ensureCapabilities(sessionId)
     if (voicePane !== undefined && ref === sessionId) rt.roleRuntime.voice.originate(sessionId, voicePane, requestId)
+    const recordProvenance = async () => {
+      if (agentAccess === undefined) return false
+      const liveSession = ctx.get?.('agents')?.get?.(sessionId)?.session
+        ?? ctx.sessions?.get?.(sessionId)
+        ?? (await rt.resolveAgent?.(sessionId))?.session
+      if (!liveSession) {
+        throw Object.assign(new Error('Could not resolve a live session for agent-access provenance.'), { code: 'bot/refused' })
+      }
+      const data = {
+        requestId,
+        ...(typeof agentAccess.tokenId === 'string' ? { tokenId: agentAccess.tokenId } : {}),
+        tokenName: String(agentAccess.tokenName ?? ''),
+        scopes: Array.isArray(agentAccess.scopes) ? [...agentAccess.scopes] : [],
+      }
+      if (typeof liveSession.appendPluginRecord === 'function') {
+        liveSession.appendPluginRecord(AGENT_ACCESS_PROVENANCE_RECORD, data)
+      } else if (typeof liveSession.append === 'function') {
+        appendPluginRecord(liveSession, AGENT_ACCESS_PROVENANCE_RECORD, data)
+      } else {
+        throw Object.assign(new Error('Could not persist agent-access provenance.'), { code: 'bot/refused' })
+      }
+      if (await ctx.sessions?.flush?.(liveSession) === false) {
+        throw Object.assign(new Error('Could not persist agent-access provenance.'), { code: 'bot/refused' })
+      }
+      return true
+    }
+    const recordedBeforePrompt = await recordProvenance()
     const signal = AbortSignal.timeout(30_000)
-    const send = () => ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content }, signal)
+    const send = () => ctx.sessionController.prompt({
+      requestId,
+      sessionId,
+      mode: 'queue',
+      content,
+      ...(agentAccess !== undefined ? { agentAccess } : {}),
+    }, signal)
     const admission = rt.humanSecretAdmission
     if (admission === undefined || humanCurrent === undefined) await send()
     else await admission.dispatch({ id: sessionId, requestId, content,
       current: () => !signal.aborted && humanCurrent() }, send)
+    if (!recordedBeforePrompt) await recordProvenance()
   }
 
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an

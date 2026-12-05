@@ -51,8 +51,9 @@ async function fixture(t) {
   }))
   t.after(async () => {
     await client.close()
+    rt.dispose()
     await ctx.dispose()
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
   const tool = async (name, args = {}) => {
     const result = await client.callTool({ name, arguments: args })

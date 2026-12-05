@@ -18,6 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { direntKindSync, readDirWithFallbackSync } from './dirent-kind.js'
 
 export const REF_TTL_MS = 24 * 60 * 60 * 1000
 export const FILE_TTL_MS = 24 * 60 * 60 * 1000
@@ -289,8 +290,9 @@ export function createSecretRefs({
     }
     if (existsSync(rDir)) {
       try {
-        for (const entry of readdirSync(rDir, { withFileTypes: true })) {
-          if (entry.isDirectory() || entry.name === ADMITTED_KEY_FILE) continue
+        for (const rawEntry of readDirWithFallbackSync(rDir)) {
+          const entry = direntKindSync(rDir, rawEntry)
+          if (entry.isDirectory || entry.name === ADMITTED_KEY_FILE) continue
           const entryPath = join(rDir, entry.name)
           if (entry.name.includes('.tmp-')) {
             removeFileQuietly(entryPath)
@@ -354,10 +356,11 @@ export function createSecretRefs({
     }
     if (existsSync(fDir)) {
       try {
-        for (const ownerEntry of readdirSync(fDir, { withFileTypes: true })) {
+        for (const rawEntry of readDirWithFallbackSync(fDir)) {
+          const ownerEntry = direntKindSync(fDir, rawEntry)
           const entryPath = join(fDir, ownerEntry.name)
-          if (!ownerEntry.isDirectory() || ownerEntry.isSymbolicLink()) {
-            if (ownerEntry.name.includes('.tmp-') || !ownerEntry.isSymbolicLink()) {
+          if (!ownerEntry.isDirectory || ownerEntry.isSymbolicLink) {
+            if (ownerEntry.name.includes('.tmp-') || !ownerEntry.isSymbolicLink) {
               removeFileQuietly(entryPath)
               removed++
             }
@@ -430,8 +433,9 @@ export function createSecretRefs({
     let restored = 0
     if (existsSync(rDir)) {
       try {
-        for (const entry of readdirSync(rDir, { withFileTypes: true })) {
-          if (entry.isDirectory() || entry.name === ADMITTED_KEY_FILE) continue
+        for (const rawEntry of readDirWithFallbackSync(rDir)) {
+          const entry = direntKindSync(rDir, rawEntry)
+          if (entry.isDirectory || entry.name === ADMITTED_KEY_FILE) continue
           const entryPath = join(rDir, entry.name)
           if (entry.name.includes('.tmp-')) {
             removeFileQuietly(entryPath)
@@ -458,8 +462,9 @@ export function createSecretRefs({
     }
     if (!existsSync(fDir)) return restored
     try {
-      for (const ownerEntry of readdirSync(fDir, { withFileTypes: true })) {
-        if (ownerEntry.isSymbolicLink() || !ownerEntry.isDirectory()) continue
+      for (const rawEntry of readDirWithFallbackSync(fDir)) {
+        const ownerEntry = direntKindSync(fDir, rawEntry)
+        if (ownerEntry.isSymbolicLink || !ownerEntry.isDirectory) continue
         const ownerDir = join(fDir, ownerEntry.name)
         const resolvedOwnerDir = resolve(ownerDir)
         for (const entry of readdirSync(resolvedOwnerDir)) {
