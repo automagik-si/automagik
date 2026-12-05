@@ -635,6 +635,74 @@ test('capability check preserves legacy replies and advertises only a route the 
   assert.deepEqual(await endpointFixture(f)('omni-server-check', { version: older }), { ok: true, value: { ok: true } })
 })
 
+test('an occupied image sandbox is already installed even if it has no supervision marker', async (t) => {
+  for (const filename of ['automagik-supervised.json', 'sandbox.json', 'unrelated']) {
+    const f = fixture(t, { env: image })
+    mkdirSync(f.home, { recursive: true })
+    writeFileSync(join(f.home, filename), '{}')
+    const handle = endpointFixture(f)
+    assert.deepEqual(await handle('omni-server-check', { version: older, fallback: true }), {
+      ok: true, value: {
+        ok: false, reason: 'already-installed', version: older,
+        message: 'Omni is already installed here. Connect to it or use an Omni on another computer.', fallback: null,
+      },
+    }, filename)
+    assert.deepEqual(await handle('omni-github-status'), { ok: true, value: { job: null } })
+    assert.deepEqual(f.calls, [])
+  }
+})
+
+test('an empty image sandbox and matching install intent allow a job, and other intents explain the refusal', async (t) => {
+  const f = fixture(t, { env: image })
+  const handle = endpointFixture(f)
+  const check = () => handle('omni-server-check', { version: older, fallback: true })
+  const allowed = {
+    ok: true, value: { ok: false, reason: 'no-systemd', version: older, npmHas: false, fallback, notice: 'lane-unreachable' },
+  }
+  assert.deepEqual(await check(), allowed)
+  mkdirSync(f.home, { recursive: true })
+  assert.deepEqual(await check(), allowed)
+  const startedAt = '2026-11-20T10:00:00.000Z'
+  writeFileSync(f.intent, JSON.stringify({ version: pin.version, startedAt }))
+  assert.deepEqual(await check(), allowed)
+
+  for (const [contents, message] of [
+    [JSON.stringify({ version: newer, startedAt }), `Retry the interrupted Omni install at version ${newer}.`],
+    ['{', 'Could not read the Omni record at ' + f.intent],
+  ]) {
+    writeFileSync(f.intent, contents)
+    assert.deepEqual(await check(), {
+      ok: true, value: { ok: false, reason: 'sandbox-refused', version: older, message, fallback: null },
+    })
+  }
+})
+
+test('an unsafe sandbox directory and a failed filesystem check give safe capability refusals', async (t) => {
+  const f = fixture(t, { env: image })
+  const handle = endpointFixture(f)
+  mkdirSync(f.root)
+  symlinkSync(f.env.PATH, f.home)
+  const check = () => handle('omni-server-check', { version: older, fallback: true })
+  assert.deepEqual(await check(), {
+    ok: true, value: { ok: false, reason: 'sandbox-refused', version: older, message: 'Unsafe Omni path: ' + f.home, fallback: null },
+  })
+
+  const original = fs.lstatSync
+  const mock = t.mock.method(fs, 'lstatSync', (path, ...args) => {
+    if (path === f.home) throw Object.assign(new Error('EACCES: private path'), { code: 'EACCES' })
+    return original(path, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.deepEqual(await check(), {
+      ok: true, value: { ok: false, reason: 'sandbox-refused', version: older, message: 'Could not check the local Omni installation.', fallback: null },
+    })
+  } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
 test('start rechecks npm even after a capability check cached a different answer', async (t) => {
   let status = 200
   const f = fixture(t, { login: true, onSpawn() { return false },
@@ -1437,6 +1505,37 @@ test('where the welcome would build the pin, an older version the lane lists is 
     assert.notEqual(value.reason, 'lane')
     assert.deepEqual(value.fallback, fallback)
   }
+})
+
+test('an intent for an older signed release cannot bypass the pinned image route', async (t) => {
+  const f = fixture(t, laneSettings(older, { env: image }))
+  mkdirSync(f.home, { recursive: true })
+  writeFileSync(f.intent, JSON.stringify({ version: older, startedAt: '2026-11-20T10:00:00.000Z' }))
+  assert.deepEqual(await endpointFixture(f)('omni-server-check', { version: older, fallback: true }), {
+    ok: true, value: {
+      ok: false, reason: 'sandbox-refused', version: older, fallback: null,
+      message: `Retry the interrupted Omni install at version ${older}.`,
+    },
+  })
+})
+
+test('a listed newer image release checks the install intent for that release', async (t) => {
+  const f = fixture(t, laneSettings(newer, { env: image, npmStatus: 404 }))
+  mkdirSync(f.home, { recursive: true })
+  const handle = endpointFixture(f)
+  const check = () => handle('omni-server-check', { version: newer, fallback: true })
+  const startedAt = '2026-11-20T10:00:00.000Z'
+  writeFileSync(f.intent, JSON.stringify({ version: pin.version, startedAt }))
+  assert.deepEqual(await check(), {
+    ok: true, value: {
+      ok: false, reason: 'sandbox-refused', version: newer, fallback: null,
+      message: `Retry the interrupted Omni install at version ${pin.version}.`,
+    },
+  })
+  writeFileSync(f.intent, JSON.stringify({ version: newer, startedAt }))
+  assert.deepEqual(await check(), {
+    ok: true, value: { ok: false, reason: 'lane', version: newer, fallback: { version: newer, tag: 'v' + newer, commit: 'd'.repeat(40), source: 'lane' } },
+  })
 })
 
 test('a lane that names another commit for the pinned release is refused, not built over', async (t) => {
