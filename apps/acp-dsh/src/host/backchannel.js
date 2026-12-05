@@ -1146,7 +1146,14 @@ export class Backchannel {
     const replies = []
     for (const item of calls) {
       if (item.method === 'initialize') {
-        if (attachmentId !== undefined && attachmentId !== record.attachment) this.attach(record, attachmentId)
+        if (attachmentId !== undefined && attachmentId !== record.attachment) {
+          this.attach(record, attachmentId)
+          if (record.closed) {
+            response.writeHead(401, { 'content-type': 'application/json' })
+            response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } }))
+            return
+          }
+        }
         replies.push({
           jsonrpc: '2.0',
           id: item.id,
@@ -1159,7 +1166,14 @@ export class Backchannel {
       } else if (item.method === 'ping') {
         replies.push({ jsonrpc: '2.0', id: item.id, result: {} })
       } else if (item.method === 'tools/list') {
-        if (attachmentId !== undefined && attachmentId !== record.attachment) this.attach(record, attachmentId)
+        if (attachmentId !== undefined && attachmentId !== record.attachment) {
+          this.attach(record, attachmentId)
+          if (record.closed) {
+            response.writeHead(401, { 'content-type': 'application/json' })
+            response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } }))
+            return
+          }
+        }
         if (record.canList?.() === false) {
           replies.push({ jsonrpc: '2.0', id: item.id, result: { tools: [] } })
         } else {

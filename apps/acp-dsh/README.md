@@ -1235,6 +1235,14 @@ bridges (`read_own_chat`, `use_secret`, `load_skill`), `omniTeam.skillCalls`, an
 route still write out-of-band through `Backchannel.call()`, so `write-guard.js` and the desktop
 `acp-bridge-tool-lifecycle.patch` runtime patch remain active until Phase 2.
 
+**Read-only refusal continuation.** In DSH's `read-only` sandbox, if a tool call is genuinely
+refused (an approval rejection or unavailability, a sandbox denial, or a mirror refusal before
+execution) and the agent then ends its turn (`end_turn`) without emitting any text, `AcpAdapter`
+sends one automatic continuation prompt (not written to the Session log) instructing the agent to
+finish using read-only tools or information already read instead of ending silently. Plain tool
+execution errors (such as missing files) do not trigger this continuation. If the agent still ends
+without text after that continuation, the adapter emits a short notice naming the blocked actions.
+
 **The write-time guard** (`src/host/write-guard.js`). DSH's Session reader refuses a whole
 conversation for one bad step, and the bridge writes its rows beside DSH's own loop. While a
 bridge serves a Session, every row written on it passes the guard first, which keeps the same

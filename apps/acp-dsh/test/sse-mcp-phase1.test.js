@@ -47,6 +47,7 @@ function createPhase1Host(t, {
   sandbox = 'workspace-write',
   declaredTools,
   onExecute,
+  onApproval,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'acp-phase1-'))
   const session = Session.create('phase1-s1', undefined, { version: 4, id: 'phase1-s1', createdAt: 0, isSeeded: false, cwd: dir })
@@ -55,9 +56,31 @@ function createPhase1Host(t, {
   const agent = { session, ctx: { tools: { register: () => () => {} } } }
   const executed = []
   const asked = []
+  const listeners = new Map()
+  const on = (event, fn, { prepend = false } = {}) => {
+    const list = listeners.get(event) ?? []
+    listeners.set(event, list)
+    if (prepend) list.unshift(fn)
+    else list.push(fn)
+    return () => {
+      const idx = list.indexOf(fn)
+      if (idx !== -1) list.splice(idx, 1)
+    }
+  }
+  const emit = (event, ...args) => {
+    for (const fn of Array.from(listeners.get(event) ?? [])) fn(...args)
+  }
+  const waterfall = (event, arg, terminal) => {
+    const list = [...(listeners.get(event) ?? [])]
+    const step = i => (i < list.length ? list[i](arg, () => step(i + 1)) : terminal())
+    return step(0)
+  }
   const ctx = {
     agents: { get: id => (id === session.id ? agent : undefined), turnBoundaryOf: () => ({ lastTurn: 1 }) },
     sessions: { get: id => (id === session.id ? session : undefined) },
+    on,
+    emit,
+    waterfall,
     get: (name) => {
       if (name === 'tools') {
         return {
@@ -65,7 +88,7 @@ function createPhase1Host(t, {
           executable: toolName => toolsList.find(tool => tool.name === toolName),
           execute: async ({ calls }) => {
             executed.push(...calls.map(c => c.name))
-            if (onExecute) return onExecute(calls)
+            if (onExecute) return onExecute(calls, ctx)
             return {
               results: calls.map(call => ({
                 callId: call.id,
@@ -78,7 +101,10 @@ function createPhase1Host(t, {
       if (name === 'approval') {
         return {
           effectivePolicy: () => (sandbox === 'danger-full-access' ? 'never' : 'ask'),
-          request: async req => { asked.push(req); return 'allowed-once' },
+          request: async req => waterfall('approval/request', req, async () => {
+            asked.push(req)
+            return onApproval ? onApproval(req) : 'allowed-once'
+          }),
         }
       }
       if (name === 'sandboxPolicy') return { resolve: () => ({ mode: sandbox }) }
@@ -826,44 +852,116 @@ test('first-class agy: spec, quota probe (nested & flat, version gate, 60s TTL),
   assert.equal(await spawnRun.compact(), true)
   assert.equal(slashPrompts[0].prompt[0].text, '/compact')
 
-  // Silent read-only refusal recovery on end_turn
-  const h = createPhase1Host(t, {
+  // Silent read-only refusal recovery on end_turn through the real production path:
+  // (a) a real approval rejection populates live.autoRefused and triggers continuation, while
+  // (b) a plain isError tool execution error (e.g. ENOENT on read) does NOT.
+  const roDir = mkdtempSync(join(tmpdir(), 'acp-ro-recovery-'))
+  t.after(() => rmSync(roDir, { recursive: true, force: true }))
+  const roPromptsLog = join(roDir, 'prompts.jsonl')
+  const roAgentBin = join(roDir, 'ro-agent.mjs')
+  writeFileSync(roAgentBin, [
+    `#!${process.execPath}`,
+    "import { appendFileSync } from 'node:fs'",
+    "import { createInterface } from 'node:readline'",
+    "let mcpServer",
+    "let mcpUrl",
+    "let mcpHeaders",
+    "const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')",
+    "const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })",
+    "for await (const line of rl) {",
+    "  if (!line.trim()) continue",
+    "  const msg = JSON.parse(line)",
+    "  if (msg.method === 'initialize') send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } })",
+    "  else if (msg.method === 'session/new') {",
+    "    mcpServer = msg.params?.mcpServers?.find(s => s.name === 'dsh')",
+    "    const envMap = Object.fromEntries((mcpServer?.env ?? []).map(e => [e.name, e.value]))",
+    "    mcpUrl = envMap.DSH_BRIDGE_URL.replace(/\\/[^/]+$/, '/mcp')",
+    "    mcpHeaders = { authorization: `Bearer ${envMap.DSH_BRIDGE_CREDENTIAL}`, 'content-type': 'application/json' }",
+    "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'ro-s1', configOptions: [], modes: { currentModeId: 'read-only', availableModes: [{ id: 'read-only', name: 'Read Only' }, { id: 'default', name: 'Default' }] } } })",
+    "    await fetch(mcpUrl, { method: 'POST', headers: mcpHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) })",
+    "    await fetch(mcpUrl, { method: 'POST', headers: mcpHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) })",
+    "  } else if (msg.method === 'session/set_mode') send({ jsonrpc: '2.0', id: msg.id, result: {} })",
+    "  else if (msg.method === 'session/prompt') {",
+    "    const promptText = (msg.params?.prompt ?? []).map(b => b.text ?? '').join('')",
+    `    appendFileSync(${JSON.stringify(roPromptsLog)}, JSON.stringify(promptText) + '\\n')`,
+    "    if (promptText.startsWith('Read-only mode blocked these actions:')) {",
+    "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'ro-s1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered read-only answer.' } } } })",
+    "      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })",
+    "    } else {",
+    "      const toolName = promptText.includes('read-missing') ? 'read' : 'bash'",
+    "      const callArgs = toolName === 'read' ? { path: '/missing.txt' } : { command: 'touch out.txt' }",
+    "      const callRes = await fetch(mcpUrl, { method: 'POST', headers: mcpHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: toolName, arguments: callArgs, _meta: { callId: `${toolName}-c1` } } }) })",
+    "      await callRes.text()",
+    "      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })",
+    "    }",
+    "  }",
+    "}",
+  ].join('\n'))
+  chmodSync(roAgentBin, 0o755)
+
+  // (a) Real approval rejection in read-only mode populates live.autoRefused and triggers continuation
+  const hRefusal = createPhase1Host(t, {
     provider: 'acp-antigravity',
     sandbox: 'read-only',
-    onExecute: calls => ({
-      results: calls.map(c => ({ callId: c.id, result: { content: [{ type: 'text', text: 'Read-only mode blocked write' }], isError: true } })),
+    toolsList: [
+      { name: 'bash', description: 'Run a shell command', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
+      { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
+    ],
+    specPatch: {
+      bridge: true,
+      spawn: () => ({ command: roAgentBin, args: [], env: {} }),
+    },
+    onApproval: () => 'rejected',
+    onExecute: async (calls, hostCtx) => {
+      const results = []
+      for (const c of calls) {
+        const outcome = await hostCtx.get('approval').request({ agent: { session: hostCtx.sessions.get('phase1-s1') }, toolName: c.name, callId: c.id })
+        const res = outcome === 'rejected'
+          ? { content: [{ type: 'text', text: `Error: the user rejected tool "${c.name}"` }], isError: true, error: { message: 'rejected', info: { name: 'ApprovalError', code: 'APPROVAL_REJECTED' } } }
+          : { content: [{ type: 'text', text: 'ok' }], isError: false }
+        hostCtx.emit('tools/result', { name: c.name, callId: c.id, agent: { session: hostCtx.sessions.get('phase1-s1') } }, res)
+        results.push({ callId: c.id, result: res })
+      }
+      return { results }
+    },
+  })
+  const refusalChunks = await hRefusal.runTurn('try bash')
+  assert.equal(refusalChunks.at(-1).reason.kind, 'stop')
+  assert.match(textIn(refusalChunks), /Recovered read-only answer\./)
+  assert.equal(hRefusal.asked.length, 1)
+  assert.deepEqual(hRefusal.asked[0].bridgeCall, { agentAsked: false })
+  const refusalPrompts = readFileSync(roPromptsLog, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.equal(refusalPrompts.length, 2)
+  assert.equal(refusalPrompts[0], 'try bash')
+  assert.match(refusalPrompts[1], /Read-only mode blocked these actions: bash/)
+
+  // (b) Plain isError: true tool execution error (ENOENT on read) must NOT populate live.autoRefused or continue
+  writeFileSync(roPromptsLog, '')
+  const hError = createPhase1Host(t, {
+    provider: 'acp-antigravity',
+    sandbox: 'read-only',
+    toolsList: [
+      { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
+    ],
+    specPatch: {
+      bridge: true,
+      spawn: () => ({ command: roAgentBin, args: [], env: {} }),
+    },
+    onExecute: (calls, hostCtx) => ({
+      results: calls.map(c => {
+        const res = { content: [{ type: 'text', text: "ENOENT: no such file or directory, open '/missing.txt'" }], isError: true }
+        hostCtx.emit('tools/result', { name: c.name, callId: c.id, agent: { session: hostCtx.sessions.get('phase1-s1') } }, res)
+        return { callId: c.id, result: res }
+      }),
     }),
   })
-  const promptsSeen = []
-  const msgList = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'plain' }] }]
-  await Array.fromAsync(h.adapter.stream(markAgentLoopRequest({ provider: 'acp-antigravity', model: 'default', sessionId: h.session.id, messages: msgList })))
-  const live = h.adapter.live.get(h.session.id)
-  live.run.prompt = async (blocks) => {
-    promptsSeen.push(blocks)
-    live.run.push({ type: 'text', text: 'Recovered read-only answer.' })
-    live.run.prompting = undefined
-  live.run.push({ type: 'end', stopReason: 'end_turn' })
-  }
-  live.autoRefused = ['write']
-  live.textAfterAutoRefusal = false
-  live.readOnlyContinued = false
-  live.open = true
-  live.calls.add('ro-2')
-  live.run.prompting = undefined
-  live.run.push({ type: 'end', stopReason: 'end_turn' })
-  const roMsgs = [
-    ...msgList,
-    { role: 'assistant', source: { kind: 'model', provider: 'acp-antigravity', model: 'default' }, content: [{ type: 'tool-call', id: 'ro-2', name: TOOL_NAME, arguments: '{}' }] },
-    { role: 'tool', toolCallId: 'ro-2', source: { kind: 'tool', callId: 'ro-2' }, content: [{ type: 'text', text: 'blocked' }] },
-  ]
-  const drained = []
-  for await (const chunk of h.adapter.stream(markAgentLoopRequest({
-    provider: 'acp-antigravity', model: 'default', sessionId: h.session.id, messages: roMsgs,
-  }))) drained.push(chunk)
-  assert.equal(drained.at(-1).reason.kind, 'stop')
-  assert.match(textIn(drained), /Recovered read-only answer\./)
-  assert.equal(promptsSeen.length, 1)
-  assert.match(promptsSeen[0][0].text, /Read-only mode blocked these actions: write/)
+  const errorChunks = await hError.runTurn('read-missing')
+  assert.equal(errorChunks.at(-1).reason.kind, 'stop')
+  assert.deepEqual(hError.adapter.live.get(hError.session.id).autoRefused, [])
+  assert.doesNotMatch(textIn(errorChunks), /Blocked in read-only mode/)
+  assert.doesNotMatch(textIn(errorChunks), /Recovered read-only answer\./)
+  const errorPrompts = readFileSync(roPromptsLog, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.deepEqual(errorPrompts, ['read-missing'])
 })
 
 test('Windows shimLaunch (no cmd.exe), Desktop-bundled discovery, searchDirs refresh, and MISE_OFFLINE=1', async t => {
@@ -1286,6 +1384,26 @@ test('/mcp serveMcpCall enforces post-call authority checks (revoked, aborted at
   assert.equal(restrictedCallHit, false, 'non-string _meta.callId on use_secret does not reach restrictedCall')
   assert.equal(reply4.result.isError, true)
   assert.equal(reply4.result.content[0].text, '')
+
+  // 6. Post-attach record.closed re-check on /mcp initialize and tools/list when MAX_RETIRED (64) triggers revoke
+  for (const method of ['initialize', 'tools/list']) {
+    const recMax = bc3.mint({ sessionId: session3.id, agent: agent3 })
+    recMax.attachment = 'a'.repeat(32)
+    for (let i = 0; i < 64; i += 1) recMax.retired.add(i.toString(16).padStart(32, '0'))
+    const resMax = await fetch(bc3.mcpUrlFor(recMax), {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${recMax.credential}`,
+        'content-type': 'application/json',
+        'x-dsh-bridge-attachment': 'f'.repeat(32),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 105, method, params: {} }),
+    })
+    assert.equal(resMax.status, 401, `/mcp ${method} returns 401 when attach() revokes on MAX_RETIRED`)
+    assert.equal(recMax.closed, true)
+    const errBody = await resMax.json()
+    assert.equal(errBody.error.code, -32001)
+  }
 })
 
 test('AcpAdapter in-band onCall sanitizes forged or invalid callIds through bridgeCallId', async t => {

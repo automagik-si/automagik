@@ -242,7 +242,7 @@ export const AGENTS = Object.freeze({
     // `agy acp` (its help: "Start the Agent Client Protocol (ACP) stdio server").
     launch: Object.freeze({ kind: 'native', args: Object.freeze(['acp']) }),
     // First-class agy properties (Phase 1): 13.5 KiB progressive MCP disclosure,
-    // `agy models` merge, `--add-dir` extra directories, `agy usage --json` quota probe.
+    // `agy models` merge, `--add-dir` extra directories, `agy -p /usage --output-format json` quota probe.
     mcpSchemaBudget: DEFAULT_SCHEMA_BUDGET,
     modelsArgs: Object.freeze(['models']),
     extraDirsFlag: '--add-dir',

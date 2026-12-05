@@ -126,6 +126,19 @@ function escapeCodeJson(value) {
   return JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
 }
 
+const REFUSAL_ERROR_CODES = new Set([
+  'APPROVAL_REJECTED',
+  'APPROVAL_UNAVAILABLE',
+  'FS_SANDBOX_DENIED',
+  'SANDBOX_ESCALATION_REJECTED',
+  'SANDBOX_ESCALATION_UNAVAILABLE',
+])
+const SANDBOX_DENIAL_RE = /\[sandbox:\s*file access denied under [^\]]+ mode\]/i
+function isSandboxDenialMessage(message) {
+  if (!Array.isArray(message?.content)) return false
+  return message.content.some(block => block?.type === 'text' && typeof block.text === 'string' && SANDBOX_DENIAL_RE.test(block.text))
+}
+
 function cancelPendingBridge(live, message = 'The turn ended before this tool completed.') {
   if (!live?.pendingBridge?.size) return
   for (const pending of live.pendingBridge.values()) {
@@ -940,7 +953,10 @@ export class AcpAdapter extends LlmAdapter {
     for (const agent of this.ctx.agents?.list?.() ?? []) this.registerMirror(agent)
     // A mirror call DSH refuses before its body (a gate, a failed review, the person's no, a
     // Stop) leaves the agent's permission question with nobody to answer it.
-    this.offResult = this.ctx.on?.('tools/result', exec => this.refusedFirst(exec))
+    this.offResult = this.ctx.on?.('tools/result', (exec, result) => {
+      this.recordBridgeRefusal(exec, result)
+      this.refusedFirst(exec)
+    })
     // No prepend: this must run after Auto review's prepended gate lets the call through.
     this.offReviewed = this.ctx.on?.('tools/pre-execute', (exec, next) => this.reviewedGate(exec, next))
     // Decorate in-band bridged tool approvals with `bridgeCall` before downstream bots-dsh
@@ -1008,7 +1024,9 @@ export class AcpAdapter extends LlmAdapter {
       request.bridgeCall = { agentAsked: live.bridge?.agentAsked === true }
     }
     const recordOutcome = (outcome) => {
-      if (pending.ptc === true || (outcome !== 'rejected' && outcome !== 'unavailable')) return outcome
+      if (outcome !== 'rejected' && outcome !== 'unavailable') return outcome
+      pending.approvalOutcome = outcome
+      if (pending.ptc === true) return outcome
       let policy
       try { policy = this.ctx.get?.('approval')?.effectivePolicy?.(live.dshAgent?.session ?? live.session) } catch {}
       pending.refusalText = (outcome === 'rejected' ? refusedText(request) : undefined)
@@ -1098,6 +1116,31 @@ export class AcpAdapter extends LlmAdapter {
       }
     }
     return nested.permission !== question
+  }
+
+  /**
+   * Record real refusal / sandbox-denial signals from DSH `tools/result` for an in-band
+   * bridged call so read-only continuation never triggers on plain execution errors.
+   */
+  recordBridgeRefusal(exec, result) {
+    try {
+      if (exec?.name === TOOL_NAME || exec?.parent !== undefined || typeof exec?.callId !== 'string') return
+      const live = this.live.get(exec.agent?.session?.id)
+      if (live?.pendingBridge === undefined || live.pendingBridge.size === 0) return
+      let pending = live.pendingBridge.get(exec.callId)
+      if (pending === undefined) {
+        for (const candidate of live.pendingBridge.values()) {
+          if (candidate.ptc === true && exec.callId.startsWith(`${candidate.dshCallId}:ptc:`)) {
+            pending = candidate
+            break
+          }
+        }
+      }
+      if (pending === undefined || result?.isError !== true) return
+      if (REFUSAL_ERROR_CODES.has(result?.error?.info?.code) || isSandboxDenialMessage(result)) {
+        pending.refused = true
+      }
+    } catch {}
   }
 
   /**
@@ -2281,11 +2324,19 @@ export class AcpAdapter extends LlmAdapter {
         if (pending === undefined) continue
         live.pendingBridge.delete(message.toolCallId)
         if (message.isError === true) {
-          const level = levelOf(this.ctx.get?.('approval'), dshAgent?.session, this.ctx.get?.('sandboxPolicy'), this.ctx.get?.('permissionPresets'))
-          if (level.sandbox === 'read-only') {
-            live.autoRefused ??= []
-            if (!live.autoRefused.includes(pending.name)) live.autoRefused.push(pending.name)
-            live.textAfterAutoRefusal = false
+          const isRealRefusal = pending.approvalOutcome === 'rejected'
+            || pending.approvalOutcome === 'unavailable'
+            || typeof pending.refusalText === 'string'
+            || pending.refused === true
+            || REFUSAL_ERROR_CODES.has(message.error?.code)
+            || isSandboxDenialMessage(message)
+          if (isRealRefusal) {
+            const level = levelOf(this.ctx.get?.('approval'), dshAgent?.session, this.ctx.get?.('sandboxPolicy'), this.ctx.get?.('permissionPresets'))
+            if (level.sandbox === 'read-only') {
+              live.autoRefused ??= []
+              if (!live.autoRefused.includes(pending.name)) live.autoRefused.push(pending.name)
+              live.textAfterAutoRefusal = false
+            }
           }
         }
         const content = message.isError === true && typeof pending.refusalText === 'string'
