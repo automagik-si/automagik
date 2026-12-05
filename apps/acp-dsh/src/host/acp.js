@@ -1771,20 +1771,11 @@ export const isTerminal = tool => TERMINAL.has(tool.status) || tool.ended === tr
 
 /**
  * Format MCP server specs for `session/new` / `session/load` / `session/fork`.
- * Passes Streamable HTTP `{ type: 'http', url, headers }` when `init.agentCapabilities.mcpCapabilities.http`
- * is supported and `httpUrl` is provided, falling back to stdio `{ name, command, args, env }`.
+ * Phase 1 routes all bridged MCP traffic through stdio (`bridge.js` -> `/mcp`) so
+ * `x-dsh-bridge-attachment` and process-scoped bearer credentials stay intact.
  */
-export function serversFor(init, mcpServers = []) {
-  const supportsHttp = init?.agentCapabilities?.mcpCapabilities?.http === true
+export function serversFor(_init, mcpServers = []) {
   return (Array.isArray(mcpServers) ? mcpServers : []).map((server) => {
-    if (supportsHttp && typeof server?.httpUrl === 'string' && server.httpUrl !== '') {
-      return {
-        type: 'http',
-        name: server.name,
-        url: server.httpUrl,
-        headers: Array.isArray(server.headers) ? server.headers : [],
-      }
-    }
     const { httpUrl: _httpUrl, headers: _headers, ...stdio } = server ?? {}
     return stdio
   })

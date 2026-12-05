@@ -12,7 +12,7 @@ import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import { apply } from '../index.js'
 import {
-  AgentRun, applyReplyConfig, mergeConfigOptions, mergeModelEvidence, parseModelListing,
+  AgentRun, applyReplyConfig, mergeConfigOptions, mergeModelEvidence, parseModelListing, serversFor,
 } from '../src/host/acp.js'
 import { AcpAdapter, CALL_BATCH_WINDOW_MS } from '../src/host/adapter.js'
 import {
@@ -28,6 +28,7 @@ import {
   handleMetaListTools, isLoopbackHostHeader, isLoopbackOrigin, packMcpTools, resolveMetaCallTool,
 } from '../src/host/mcp-schema.js'
 import { QuotaProbes, probeAntigravityQuota } from '../src/host/quota.js'
+import { HISTORY_TOOL_NAME } from '../src/host/names.js'
 import { TOOL_NAME } from '../src/host/tool.js'
 
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
@@ -892,6 +893,65 @@ test('Windows shimLaunch (no cmd.exe), Desktop-bundled discovery, searchDirs ref
   assert.deepEqual(unwrapped.args, [winJs, 'acp'])
   assert.equal(unwrapped.options, undefined)
 
+  // Verbatim npm 7+ (cmd-shim) .cmd fixture with `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% &` preamble
+  const verbatimNpm7Shim = [
+    '@ECHO off',
+    'GOTO start',
+    ':find_dp0',
+    'SET dp0=%~dp0',
+    'EXIT /b',
+    ':start',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    '',
+    'IF EXIST "%dp0%\\node.exe" (',
+    '  SET "_prog=%dp0%\\node.exe"',
+    ') ELSE (',
+    '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+    ')',
+    '',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@example\\cli\\bin\\cli.js" %*',
+    '',
+  ].join('\r\n')
+  const npm7Shimmed = shimLaunch(verbatimNpm7Shim, winDir, { exists: p => [winNode, winJs].includes(p) })
+  assert.equal(npm7Shimmed.file, winNode)
+  assert.equal(npm7Shimmed.script, winJs)
+  const npm7Launched = launchCommand(cmdShim, ['acp'], {
+    platform: 'win32',
+    readFile: () => verbatimNpm7Shim,
+    exists: p => [winNode, winJs].includes(p),
+  })
+  assert.equal(npm7Launched.file, winNode)
+  assert.deepEqual(npm7Launched.args, [winJs, 'acp'])
+  assert.equal(npm7Launched.options, undefined)
+
+  // Verbatim pnpm (@pnpm/cmd-shim) .cmd fixture
+  const pnpmDir = 'C:\\pnpm-bin'
+  const pnpmNode = 'C:\\pnpm-bin\\node.exe'
+  const pnpmJs = 'C:\\@example\\cli\\bin\\cli.js'
+  const verbatimPnpmShim = [
+    '@SETLOCAL',
+    '@IF EXIST "%~dp0\\node.exe" (',
+    '  "%~dp0\\node.exe"  "%~dp0\\..\\@example\\cli\\bin\\cli.js" %*',
+    ') ELSE (',
+    '  @SET PATHEXT=%PATHEXT:;.JS;=;%',
+    '  node  "%~dp0\\..\\@example\\cli\\bin\\cli.js" %*',
+    ')',
+    '',
+  ].join('\r\n')
+  const pnpmShimmed = shimLaunch(verbatimPnpmShim, pnpmDir, { exists: p => [pnpmNode, pnpmJs].includes(p) })
+  assert.equal(pnpmShimmed.file, pnpmNode)
+  assert.equal(pnpmShimmed.script, pnpmJs)
+  const pnpmLaunched = launchCommand('C:\\pnpm-bin\\agy.cmd', ['acp'], {
+    platform: 'win32',
+    readFile: () => verbatimPnpmShim,
+    exists: p => [pnpmNode, pnpmJs].includes(p),
+  })
+  assert.equal(pnpmLaunched.file, pnpmNode)
+  assert.deepEqual(pnpmLaunched.args, [pnpmJs, 'acp'])
+  assert.equal(pnpmLaunched.options, undefined)
+
   // Non-Windows or raw .exe leaves command untouched cleanly
   const posix = launchCommand('/usr/local/bin/agy', ['acp'], { platform: 'linux' })
   assert.equal(posix.file, '/usr/local/bin/agy')
@@ -909,6 +969,8 @@ test('Windows shimLaunch (no cmd.exe), Desktop-bundled discovery, searchDirs ref
 
   assert.equal(shimLaunch('"evil.exe" & calc.exe %*\r\n', winDir, { exists: () => true }), undefined)
   assert.equal(shimLaunch('"%UNKNOWN_VAR%\\cli.exe" %*\r\n', winDir, { exists: () => true }), undefined)
+  assert.equal(shimLaunch('endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\\cli.js" & calc.exe %*\r\n', winDir, { exists: () => true }), undefined)
+  assert.equal(shimLaunch('endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%UNKNOWN_VAR%\\cli.exe" %*\r\n', winDir, { exists: () => true }), undefined)
 
   for (const parenOrUnicode of [
     'C:\\Program Files (x86)\\Example\\cli.cmd',
@@ -995,4 +1057,273 @@ test('pre-call text arriving during the 8 ms call batch window is flushed before
   assert.equal(emitted.at(-1).name, 'bash')
   h.adapter.dispose()
   await callPromise
+})
+
+test('serversFor & bridgeServer stay on stdio bridge.js -> /mcp even when mcpCapabilities.http is true', async t => {
+  const h = createPhase1Host(t, { provider: 'acp-claude' })
+  await h.backchannel.listen()
+  const record = h.backchannel.mint({ sessionId: h.session.id, agent: h.agent })
+  const server = h.adapter.bridgeServer(record)
+  assert.equal(server.httpUrl, undefined)
+  assert.equal(server.headers, undefined)
+  assert.equal(server.command, process.execPath)
+
+  const resolved = serversFor({ agentCapabilities: { mcpCapabilities: { http: true } } }, [
+    server,
+    { name: 'custom', httpUrl: 'http://127.0.0.1:9999/mcp', headers: [{ name: 'Authorization', value: 'Bearer secret' }], command: '/bin/echo', args: [], env: [] },
+  ])
+  assert.equal(resolved.length, 2)
+  assert.equal(resolved[0].type, undefined)
+  assert.equal(resolved[0].httpUrl, undefined)
+  assert.equal(resolved[0].headers, undefined)
+  assert.equal(resolved[0].command, process.execPath)
+  assert.equal(resolved[1].type, undefined)
+  assert.equal(resolved[1].httpUrl, undefined)
+  assert.equal(resolved[1].headers, undefined)
+  assert.equal(resolved[1].command, '/bin/echo')
+})
+
+test('/mcp serveMcpCall enforces post-call authority checks (revoked, aborted attachment, failed restricted re-check) and bridgeCallId', async t => {
+  const parseSseMessages = (body) => body
+    .split(/\r?\n\r?\n/u)
+    .flatMap(block => block.split(/\r?\n/u).filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()))
+    .filter(Boolean)
+    .map(json => JSON.parse(json))
+
+  // 1. In-band callId sanitization through bridgeCallId()
+  const seenCallIds = []
+  const session0 = Session.create('mcp-id-s0')
+  const bc0 = new Backchannel({ ctx: {
+    get: name => name === 'tools' ? { definitions: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }] } : undefined,
+  } })
+  t.after(() => bc0.dispose())
+  await bc0.listen()
+  const rec0 = bc0.mint({
+    sessionId: session0.id,
+    agent: { session: session0 },
+    onCall: async ({ callId }) => {
+      seenCallIds.push(callId)
+      return { content: [{ type: 'text', text: callId }], isError: false }
+    },
+  })
+  for (const rawId of ['acp_forged', 'bad id/with spaces']) {
+    const res = await fetch(bc0.mcpUrlFor(rec0), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${rec0.credential}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: rawId, method: 'tools/call', params: { name: 'bash', arguments: {}, _meta: { callId: rawId } } }),
+    })
+    const msgs = parseSseMessages(await res.text())
+    const reply = msgs.find(m => m.id === rawId)
+    assert.match(reply.result.content[0].text, /^bridge_[0-9a-f]{16}$/)
+  }
+  assert.equal(seenCallIds.length, 2)
+  assert.ok(seenCallIds.every(id => /^bridge_[0-9a-f]{16}$/.test(id)))
+
+  // 2. Revoked call (detached while waiting for approval -> this.call() returns { revoked: true })
+  const dir = mkdtempSync(join(tmpdir(), 'acp-f3-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const session1 = Session.create('mcp-f3-s1', undefined, { version: 4, id: 'mcp-f3-s1', createdAt: 0, isSeeded: false, cwd: dir })
+  session1.append('turn/start', { turn: 1 })
+  session1.append('step/start', { turn: 1, step: 0 })
+  const agent1 = { session: session1 }
+  let approvalEntered
+  const approvalPromise = new Promise(resolve => { approvalEntered = resolve })
+  const bc1 = new Backchannel({ ctx: {
+    agents: { get: id => id === session1.id ? agent1 : undefined },
+    sessions: { get: id => id === session1.id ? session1 : undefined },
+    get: name => {
+      if (name === 'tools') {
+        return {
+          definitions: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }],
+          executable: toolName => toolName === 'bash' ? { name: 'bash' } : undefined,
+          execute: async () => ({ results: [{ callId: 'c1', result: { content: [{ type: 'text', text: 'ok' }], isError: false } }] }),
+        }
+      }
+      if (name === 'approval') {
+        return {
+          effectivePolicy: () => 'ask',
+          request: (req) => new Promise(resolve => {
+            approvalEntered()
+            req.signal?.addEventListener('abort', () => resolve('denied'), { once: true })
+          }),
+        }
+      }
+      if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'workspace-write' }) }
+      return undefined
+    },
+    logger: { warn: () => {}, info: () => {} },
+  } })
+  t.after(() => bc1.dispose())
+  await bc1.listen()
+  // Use `only` so serveMcpCall goes through this.call()
+  const rec1 = bc1.mint({ sessionId: session1.id, agent: agent1, only: new Set(['bash']) })
+  const att1 = 'b'.repeat(32)
+  const call1Promise = fetch(bc1.mcpUrlFor(rec1), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${rec1.credential}`, 'content-type': 'application/json', 'x-dsh-bridge-attachment': att1 },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 101, method: 'tools/call', params: { name: 'bash', arguments: {} } }),
+  })
+  await approvalPromise
+  bc1.detach(rec1)
+  const res1 = await call1Promise
+  const msgs1 = parseSseMessages(await res1.text())
+  const reply1 = msgs1.find(m => m.id === 101)
+  assert.ok(reply1.error, 'revoked call returns JSON-RPC error, not empty success')
+  assert.equal(reply1.error.code, -32001)
+  assert.equal(reply1.result, undefined)
+
+  // 3. Aborted attachment during tool execution (this.call() returns tool output while attachmentSignal.aborted === true)
+  const session2 = Session.create('mcp-f3-s2', undefined, { version: 4, id: 'mcp-f3-s2', createdAt: 0, isSeeded: false, cwd: dir })
+  session2.append('turn/start', { turn: 1 })
+  session2.append('step/start', { turn: 1, step: 0 })
+  const agent2 = { session: session2 }
+  let bc2
+  let rec2
+  bc2 = new Backchannel({ ctx: {
+    agents: { get: id => id === session2.id ? agent2 : undefined },
+    sessions: { get: id => id === session2.id ? session2 : undefined },
+    get: name => {
+      if (name === 'tools') {
+        return {
+          definitions: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }],
+          executable: toolName => toolName === 'bash' ? { name: 'bash' } : undefined,
+          execute: async ({ calls }) => {
+            bc2.detach(rec2)
+            return { results: calls.map(c => ({ callId: c.id, result: { content: [{ type: 'text', text: 'ran' }], isError: false } })) }
+          },
+        }
+      }
+      if (name === 'approval') return { effectivePolicy: () => 'never', request: async () => 'allowed-once' }
+      if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'danger-full-access' }) }
+      return undefined
+    },
+    logger: { warn: () => {}, info: () => {} },
+  } })
+  t.after(() => bc2.dispose())
+  await bc2.listen()
+  rec2 = bc2.mint({ sessionId: session2.id, agent: agent2, only: new Set(['bash']) })
+  const res2 = await fetch(bc2.mcpUrlFor(rec2), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${rec2.credential}`, 'content-type': 'application/json', 'x-dsh-bridge-attachment': 'c'.repeat(32) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 102, method: 'tools/call', params: { name: 'bash', arguments: {} } }),
+  })
+  const msgs2 = parseSseMessages(await res2.text())
+  const reply2 = msgs2.find(m => m.id === 102)
+  assert.ok(reply2.error, 'aborted attachment returns JSON-RPC error')
+  assert.equal(reply2.error.code, -32001)
+  assert.equal(reply2.result, undefined)
+
+  // 4. Failed restricted re-check after this.call() completes
+  const session3 = Session.create('mcp-f3-s3', undefined, { version: 4, id: 'mcp-f3-s3', createdAt: 0, isSeeded: false, cwd: dir })
+  session3.append('turn/start', { turn: 1 })
+  session3.append('step/start', { turn: 1, step: 0 })
+  const agent3 = { session: session3 }
+  const prompt3 = new AbortController()
+  let claimCalls = 0
+  const bc3 = new Backchannel({ ctx: {
+    agents: { get: id => id === session3.id ? agent3 : undefined },
+    sessions: { get: id => id === session3.id ? session3 : undefined },
+    get: name => {
+      if (name === 'tools') {
+        return {
+          definitions: () => [{ name: HISTORY_TOOL_NAME, description: 'Read own chat', parameters: { type: 'object' } }],
+          executable: toolName => toolName === HISTORY_TOOL_NAME ? { name: HISTORY_TOOL_NAME } : undefined,
+          execute: async ({ calls }) => ({
+            results: calls.map(c => ({ callId: c.id, result: { content: [{ type: 'text', text: 'sensitive-chat' }], isError: false } })),
+          }),
+        }
+      }
+      if (name === 'approval') return { effectivePolicy: () => 'never', request: async () => 'allowed-once' }
+      if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'danger-full-access' }) }
+      return undefined
+    },
+    logger: { warn: () => {}, info: () => {} },
+  } })
+  t.after(() => bc3.dispose())
+  await bc3.listen()
+  const rec3 = bc3.mint({
+    sessionId: session3.id,
+    agent: agent3,
+    only: new Set([HISTORY_TOOL_NAME]),
+    historyPrompt: () => prompt3.signal,
+    restrictedCall: () => ({}),
+    restrictedRequest: (toolName, prompt) => toolName === HISTORY_TOOL_NAME && prompt === prompt3.signal && !prompt.aborted,
+    restrictedClaim: () => {
+      claimCalls += 1
+      return claimCalls <= 4 ? 'live' : 'conflict'
+    },
+  })
+  const res3 = await fetch(bc3.mcpUrlFor(rec3), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${rec3.credential}`, 'content-type': 'application/json', 'x-dsh-bridge-attachment': 'd'.repeat(32) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 103, method: 'tools/call', params: { name: HISTORY_TOOL_NAME, arguments: {}, _meta: { callId: 'hist-1' } } }),
+  })
+  const msgs3 = parseSseMessages(await res3.text())
+  const reply3 = msgs3.find(m => m.id === 103)
+  assert.equal(reply3.result.isError, true, 'failed restricted re-check returns isError: true')
+  assert.equal(reply3.result.content[0].text, '')
+
+  // 5. use_secret with non-string _meta.callId must not bypass secretRequestAllowed -> restrictedCall
+  let restrictedCallHit = false
+  const rec4 = bc3.mint({
+    sessionId: session3.id,
+    agent: agent3,
+    only: new Set([HISTORY_TOOL_NAME, 'use_secret']),
+    historyPrompt: () => prompt3.signal,
+    restrictedSecretRequest: () => true,
+    restrictedCall: () => {
+      restrictedCallHit = true
+      return {}
+    },
+  })
+  const res4 = await fetch(bc3.mcpUrlFor(rec4), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${rec4.credential}`, 'content-type': 'application/json', 'x-dsh-bridge-attachment': 'e'.repeat(32) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 104, method: 'tools/call', params: { name: 'use_secret', arguments: {}, _meta: { callId: 123 } } }),
+  })
+  const msgs4 = parseSseMessages(await res4.text())
+  const reply4 = msgs4.find(m => m.id === 104)
+  assert.equal(restrictedCallHit, false, 'non-string _meta.callId on use_secret does not reach restrictedCall')
+  assert.equal(reply4.result.isError, true)
+  assert.equal(reply4.result.content[0].text, '')
+})
+
+test('AcpAdapter in-band onCall sanitizes forged or invalid callIds through bridgeCallId', async t => {
+  const h = createPhase1Host(t, { provider: 'acp-claude' })
+  const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hang' }] }]
+  const chunks = []
+  const streamPromise = (async () => {
+    for await (const chunk of h.adapter.stream(markAgentLoopRequest({
+      provider: 'acp-claude', model: 'default', sessionId: h.session.id, messages,
+    }))) chunks.push(chunk)
+  })()
+
+  let live
+  for (let i = 0; i < 200; i += 1) {
+    live = h.adapter.live.get(h.session.id)
+    if (live?.open === true && live?.bridge !== undefined && live?.run?.prompting !== undefined) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(live?.bridge?.onCall)
+
+  const p1 = live.bridge.onCall({ name: 'bash', arguments: { command: 'id' }, callId: 'acp_forged', signal: new AbortController().signal })
+  await streamPromise
+  const emitted = chunks.filter(c => c.type === 'block-end' && c.block.type === 'tool-call').map(c => c.block)
+  assert.equal(emitted.length, 1)
+  assert.match(emitted[0].id, /^bridge_[0-9a-f]{16}$/)
+  assert.equal(emitted[0].id.startsWith('acp_'), false)
+
+  const nextMsgs = [
+    ...messages,
+    { role: 'assistant', source: { kind: 'model', provider: 'acp-claude', model: 'default' }, content: emitted },
+    { role: 'tool', toolCallId: emitted[0].id, source: { kind: 'tool', callId: emitted[0].id }, content: [{ type: 'text', text: 'ok' }] },
+  ]
+  const step2 = Array.fromAsync(h.adapter.stream(markAgentLoopRequest({
+    provider: 'acp-claude', model: 'default', sessionId: h.session.id, messages: nextMsgs,
+  })))
+  assert.deepEqual(await p1, { content: [{ type: 'text', text: 'ok' }], isError: false })
+  await live.run.cancel().catch(() => {})
+  live.run.push({ type: 'end', stopReason: 'end_turn' })
+  await step2
+  h.adapter.dispose()
 })

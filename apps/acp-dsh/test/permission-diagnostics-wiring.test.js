@@ -71,7 +71,7 @@ async function step(adapter, messages) {
 }
 
 // A turn's chunks without what is random in them (the mirror/bridge call's own id).
-const shape = chunks => JSON.stringify(chunks).replace(/(?:acp|mcp)_[0-9a-f-]{36}/g, 'call_ID')
+const shape = chunks => JSON.stringify(chunks).replace(/(?:(?:acp|mcp)_[0-9a-f-]{36}|bridge_[0-9a-f]{16})/g, 'call_ID')
 
 async function bridgeTurn(adapter, w, messages) {
   const tools = w.ctx.get('tools')

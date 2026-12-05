@@ -24,7 +24,7 @@ import { HOME_ENV, VERSION_ENV } from './cli-homes.js'
 import { GENERATION_ENV } from './cli-generations.js'
 import { AGY_NOT_LOADED_TEXT, AGY_TOOLS_OFF_TEXT } from './agy-off.js'
 import { ACP_USAGE_LIMIT_CODES } from './usage-limit.js'
-import { advertise, bridgeRefusalText, contentOf, offeredTools, openStepOf, recordDrift, refusedText, routeOf } from './backchannel.js'
+import { advertise, bridgeCallId, bridgeRefusalText, contentOf, offeredTools, openStepOf, recordDrift, refusedText, routeOf } from './backchannel.js'
 import { DEFAULT_MODEL } from './catalog.js'
 import { SessionFiles, restrictedLevel } from './session-files.js'
 import { chatProfileModes, gateProfileOf } from './codex-chat-profiles.js'
@@ -1231,7 +1231,7 @@ export class AcpAdapter extends LlmAdapter {
             resolve({ content: [{ type: 'text', text: 'The turn is no longer active.' }], isError: true })
             return
           }
-          const dshCallId = callId || `mcp_${randomUUID()}`
+          const dshCallId = bridgeCallId(callId)
           if (live.pendingBridge?.has(dshCallId)) {
             resolve({ content: [{ type: 'text', text: `Duplicate tool call id: ${dshCallId}` }], isError: true })
             return
@@ -1774,8 +1774,6 @@ export class AcpAdapter extends LlmAdapter {
     const mcpUrl = this.backchannel.mcpUrlFor(record)
     return {
       name,
-      httpUrl: mcpUrl,
-      headers: [{ name: 'Authorization', value: `Bearer ${record.credential}` }],
       command: process.execPath,
       args: [BRIDGE_PATH, '--server-name', name],
       env: [

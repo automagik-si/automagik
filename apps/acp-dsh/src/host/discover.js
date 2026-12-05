@@ -424,7 +424,8 @@ export function findExecutable(name, { platform = process.platform, env = proces
 const SHIM_PROGRAM = /SET "_prog=(?:%dp0%\\)?([^"\\]+?)(?:\.exe)?"/iu
 const CMD_UNSAFE = /["%!\0\p{Cc}]/u
 const CMD_PLAIN = /^[\w\-.:/\\=@+,~]+$/u
-const SHELL_META = /[&|<>^();]/u
+const SHELL_META = /[&|<>^();\r\n]/u
+const NPM_SHIM_PREAMBLE = /^endLocal\s*&\s*goto\s+#_undefined_#\s+2>NUL\s*\|\|\s*title\s+%COMSPEC%\s*&\s*/iu
 
 function tokenizeShimLine(line) {
   const tokens = []
@@ -456,7 +457,8 @@ function tokenizeShimLine(line) {
  * so CLI processes spawn directly without `cmd.exe` mangling multiline prompts or arguments.
  */
 export function shimLaunch(shim, dir, { exists = existsSync, find = name => findExecutable(name, { platform: 'win32' }) } = {}) {
-  const line = String(shim ?? '').split(/\r?\n/u).filter(text => text.includes('%*')).at(-1) ?? ''
+  const rawLine = String(shim ?? '').split(/\r?\n/u).filter(text => text.includes('%*')).at(-1) ?? ''
+  const line = rawLine.trim().replace(NPM_SHIM_PREAMBLE, '')
   const parsed = tokenizeShimLine(line.trim())
   if (parsed === undefined || parsed.length < 2 || parsed.at(-1).value !== '%*' || parsed.at(-1).quoted) return undefined
   const tokens = parsed.slice(0, -1).map(entry => entry.value)

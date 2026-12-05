@@ -931,9 +931,7 @@ export class Backchannel {
       }
     }
 
-    const callId = typeof params?._meta?.callId === 'string' && params._meta.callId !== ''
-      ? params._meta.callId
-      : `mcp_${randomUUID()}`
+    const callId = bridgeCallId(params?._meta?.callId)
 
     if (record.only !== undefined && !record.only.has(targetName) && !(record.skillRefusal && targetName === 'load_skill')) {
       if (record.only.has(HISTORY_TOOL_NAME) && typeof params?._meta?.callId === 'string' && targetName !== '') {
@@ -982,17 +980,18 @@ export class Backchannel {
     let result
     let confirmSkill
     let explicitCallId
+    let secretRequest
     record.calls = (record.calls ?? 0) + 1
     try {
       const hasSecretCallId = targetName === 'use_secret' && params?._meta != null && Object.hasOwn(params._meta, 'callId')
-      explicitCallId = hasSecretCallId || typeof params?._meta?.callId === 'string' ? params._meta.callId : undefined
+      explicitCallId = typeof params?._meta?.callId === 'string' ? params._meta.callId : undefined
       const secretBody = {
         name: targetName,
         arguments: targetArgs,
         requestId: id,
-        ...(hasSecretCallId ? { callId: explicitCallId } : {}),
+        ...(hasSecretCallId ? { callId: params._meta.callId } : {}),
       }
-      const secretRequest = issueSecretRequest(record, secretBody, attachmentId, historyPrompt, attachmentSignal)
+      secretRequest = issueSecretRequest(record, secretBody, attachmentId, historyPrompt, attachmentSignal)
 
       // In-band SSE MCP suspension for ordinary bridged tools during an open adapter step.
       const skillBypass = targetName === 'load_skill' && this.ctx?.get?.('omniTeam')?.skillCalls !== undefined
@@ -1028,6 +1027,20 @@ export class Backchannel {
     if (gone.signal.aborted) {
       try { response.end() } catch {}
       return
+    }
+    // A call that lost its authority while running answers with a refusal.
+    if (record.closed || attachmentSignal?.aborted || result?.revoked === true) {
+      send({ jsonrpc: '2.0', id, error: { code: -32001, message: 'unauthorized' } })
+      response.end()
+      return
+    }
+    if (record.only?.has(HISTORY_TOOL_NAME) &&
+        !(requestHistory(record, targetName)
+          ? !gone.signal.aborted && historyRequestAllowed(record, targetName, explicitCallId, historyPrompt)
+          : targetName === 'use_secret' && explicitCallId === undefined
+            ? !gone.signal.aborted && secretRequestAllowed(secretRequest, record, targetArgs, historyPrompt, attachmentSignal)
+            : record.restrictedCall?.(explicitCallId, targetName, historyPrompt))) {
+      result = historyCancelled()
     }
     if (confirmSkill !== undefined && result?.isError === false) {
       response.once('finish', () => {
