@@ -1144,6 +1144,11 @@ test("worker report rechecks the worktree after delivering the retirement notice
   assert.equal(reports.at(-1).outcome, "dirty");
   assert.equal(reports.at(-1).delivered, true);
   assert.deepEqual(s.retirement().map(([verb]) => verb), ["send", "send"]);
+  const listed = s.cli(["workers", ID.dev, "--json"], { from: null });
+  assert.equal(listed.code, 0, listed.err);
+  const [worker] = listed.json();
+  assert.equal(worker.state, "open");
+  assert.equal(worker.report, null, "the refusal supersedes the earlier hand-in");
 });
 
 test("worker report helper rejects a symlinked reports folder", (t) => {
@@ -2199,6 +2204,10 @@ test("worker done refuses a dirty tree, then blocked saves and unlinks the untra
   const line = `[am] worker ${s.name} blocked · retirement pending · branch fix/report · report ${s.report}`
     + " · # Waiting for access";
   assert.deepEqual(s.hcState().sent, [{ to: "t1", text: line }]);
+  const listed = s.cli(["workers", ID.dev, "--json"], { from: null });
+  assert.equal(listed.code, 0, listed.err);
+  const [worker] = listed.json();
+  assert.deepEqual([worker.state, worker.report, worker.report_state], ["done", s.report, "blocked"]);
 });
 
 test("worker done keeps a tracked report and a failed PR lookup cannot stop retirement", (t) => {
@@ -2333,6 +2342,18 @@ test("worker done leaves one fallback line and a killable pane when retirement f
   assert.equal(s.pane().state, "live");
   assert.equal(s.hcState().sent.length, 1);
   assert.match(s.hcState().sent[0].text, / done · retirement pending · branch /);
+  const list = () => s.cli(["workers", ID.dev, "--json"], { from: null });
+  const open = list();
+  assert.equal(open.code, 0, open.err);
+  assert.deepEqual(open.json().map(({ state, report, report_state }) => [state, report, report_state]),
+    [["open", s.report, "done"]]);
+  hcStateExtra(s, { failGet: [s.terminal] });
+  const unreadable = list();
+  assert.equal(unreadable.code, 1, unreadable.err);
+  assert.deepEqual(unreadable.json().map(({ state, report, report_state }) => [state, report, report_state]),
+    [["unknown", s.report, "done"]]);
+  assert.match(unreadable.err, /Couldn't determine the state of 1 worker/);
+  hcStateExtra(s, { failGet: [] });
   const again = s.done();
   assert.equal(again.code, 1, again.err);
   assert.equal(again.err, r.err);
@@ -2344,6 +2365,10 @@ test("worker done leaves one fallback line and a killable pane when retirement f
   assert.equal(retry.code, 0, retry.err);
   assert.equal(s.hcState().sent.length, 1);
   assert.equal(s.pane(), undefined);
+  const closed = list();
+  assert.equal(closed.code, 0, closed.err);
+  assert.deepEqual(closed.json().map(({ state, report, report_state }) => [state, report, report_state]),
+    [["done", s.report, "done"]]);
 });
 
 test("worker done keeps its saved report and pane when the lead refuses delivery", (t) => {
@@ -3034,8 +3059,92 @@ test("worker: hc run --bg as a child of the bot's pane, in the worktree, with th
     branch: "feat/login", project: s.project, lead: ID.dev, base: git(s.project, "rev-parse", "main").trim(), created: true,
     swap: false, override: false, override_requested: null,
     core: "fakecore0000", created_ms: s.hcState().terminals.find((x) => x.address === "t100").created_ms, squad: ID.dev,
-    env: { HOME: s.env.HOME }, session: null, generation: null, sequence: null, at: undefined });
+    env: { HOME: s.env.HOME }, session: null, generation: null, sequence: null, name: "feat-login", parent: "t1", at: undefined });
   assert.ok(!Number.isNaN(Date.parse(row.at)));
+  const listed = s.cli(["workers", "Dev", "--json"]);
+  assert.equal(listed.code, 0, listed.err);
+  assert.deepEqual(listed.json(), [{
+    name: "feat-login", terminal: "t100", branch: "feat/login", agent: "codex", model: "gpt-5.5", template: null,
+    parent: "t1", core: row.core, created_ms: row.created_ms, report: null, state: "open",
+  }]);
+});
+
+test("workers lists legacy and current launches and matches reports by pane generation", (t) => {
+  const s = scene(t);
+  const dir = join(s.app, "automagik-herdr");
+  mkdirSync(dir, { recursive: true });
+  const legacy = { event: "start", kind: "worker", botId: ID.dev, terminal: "t10",
+    worktree: s.project, task: "fix/legacy", agent: "claude", model: "opus", at: new Date(1000).toISOString() };
+  const current = { ...legacy, project: s.project, core: "fakecore0000", terminal: "t11", created_ms: 11, branch: "fix/current",
+    task: "gh-11", name: "current", parent: "t10", agent: "codex", model: "gpt-5.5" };
+  const old = { ...current, created_ms: 10 };
+  const reused = { ...legacy, terminal: "t14" };
+  const vanished = { ...current, terminal: "t12", created_ms: 12 };
+  const finished = { ...current, terminal: "t13", created_ms: 13 };
+  const delivered = { event: "report", kind: "worker", terminal: old.terminal, core: old.core,
+    created_ms: old.created_ms, report: join(s.root, `${old.name}.md`), delivered: true };
+  const absent = Array.from({ length: 21 }, (_, index) => ({ ...current, terminal: `t${20 + index}` }));
+  const rows = [legacy, old, current, vanished, finished, reused, ...absent,
+    ...absent.map((row) => ({ ...row, event: "end" })),
+    delivered, { ...delivered, report: join(s.root, "unconfirmed.md"), delivered: false },
+    { ...delivered, created_ms: current.created_ms, delivered: false },
+    { ...current, event: "end" }, { ...current, terminal: "t99", botId: ID.cap },
+    { ...current, terminal: "t99", project: join(s.root, "other") }];
+  writeFileSync(join(dir, "workers.jsonl"), rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  const state = s.hcState();
+  state.terminals.push(
+    { ...term("t10", { cwd: s.project }), name: "legacy", parent: "t1",
+      labels: { "worker.of": ID.dev, task: "fix/legacy" } },
+    { ...term("t11", { cwd: s.project }), created_ms: current.created_ms, parent: "t10" },
+    { ...term("t13", { cwd: s.project }), created_ms: finished.created_ms, state: "finished" },
+    { ...term("t14", { cwd: s.project }), created_ms: 1001, labels: undefined },
+  );
+  writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  const result = s.cli(["workers", "Dev", "--project", s.project, "--json"], { cwd: s.root, from: null });
+  assert.equal(result.code, 0, result.err);
+  const listed = result.json();
+  assert.equal(listed.length, 27, "includes launches older than the history limit");
+  assert.deepEqual(listed.slice(0, 6).map(({ terminal, branch, name, parent, state, report }) =>
+    [terminal, branch, name, parent, state, report]), [
+    ["t10", "fix/legacy", "legacy", "t1", "open", null],
+    ["t11", "fix/current", "current", "t10", "done", delivered.report],
+    ["t11", "fix/current", "current", "t10", "open", null],
+    ["t12", "fix/current", "current", "t10", "ended", null],
+    ["t13", "fix/current", "current", "t10", "ended", null],
+    ["t14", "fix/legacy", null, null, "ended", null],
+  ]);
+  assert.ok(listed.slice(6).every((worker) => worker.state === "ended"));
+  assert.match(s.cli(["workers", ID.dev], { from: null }).out, /t11 · current · fix\/current · codex gpt-5\.5 · parent t10 · open/);
+});
+
+test("workers returns unknown and a nonzero status for failed reads", (t) => {
+  const s = scene(t);
+  const dir = join(s.app, "automagik-herdr");
+  const ledger = join(dir, "workers.jsonl");
+  const list = () => s.cli(["workers", ID.dev, "--json"], { from: null });
+  assert.deepEqual(list().json(), []);
+  mkdirSync(dir, { recursive: true });
+  const start = { event: "start", kind: "worker", botId: ID.dev, project: s.project,
+    core: "fakecore0000", created_ms: 1, branch: "fix/read" };
+  const rows = ["t1", "t2", "t3", "t99"].map((terminal) => ({ ...start, terminal }));
+  rows.push({ ...rows[1], event: "end" });
+  writeFileSync(ledger, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  const state = { ...s.hcState(), failGet: ["t2"], failGetExit: 3, badGet: ["t3"] };
+  writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  const result = list();
+  assert.equal(result.code, 1);
+  assert.deepEqual(result.json().map((row) => [row.terminal, row.state]),
+    [["t1", "open"], ["t2", "unknown"], ["t3", "unknown"], ["t99", "ended"]]);
+  assert.match(result.err, /Couldn't determine the state of 2 worker/);
+  writeFileSync(ledger, "{torn");
+  const corrupt = list();
+  assert.equal(corrupt.code, 1);
+  assert.match(corrupt.json().error, /Malformed workers ledger line 1/);
+  rmSync(ledger);
+  mkdirSync(ledger);
+  const unreadable = list();
+  assert.equal(unreadable.code, 1);
+  assert.match(unreadable.json().error, /Couldn't read the workers ledger/);
 });
 
 // ---- the Bot login generation in the start row (#1532) ----
@@ -3529,7 +3638,8 @@ test("worker --template: hc's template form, a child of the bot's pane in the wo
     task: null, worktree: wt, agent: null, model: null, effort: null, template: "dev-sol", role: "dev",
     branch: "feat/login", project: s.project, lead: ID.dev, base: git(s.project, "rev-parse", "main").trim(), created: true,
     swap: false, override: true, override_requested: null,
-    core: "fakecore0000", created_ms: s.hcState().terminals.find((x) => x.address === "t100").created_ms, squad: ID.dev, session: null, generation: null, sequence: null, at: undefined });
+    core: "fakecore0000", created_ms: s.hcState().terminals.find((x) => x.address === "t100").created_ms, squad: ID.dev,
+    session: null, generation: null, sequence: null, name: "feat-login", parent: "t1", at: undefined });
   // A codex template: no Claude hook in the worktree, and no warning about one.
   assert.equal(existsSync(join(wt, ".claude/settings.local.json")), false);
   assert.doesNotMatch(r.err, /session hook/);
@@ -3937,6 +4047,7 @@ test("the bot briefing says a bot doesn't code: one worker per task, checked, en
   assert.match(WORKER_LINE, /am worker/);
   assert.match(WORKER_LINE, /reports and closes its pane with `am worker done --report <file>`/);
   assert.match(WORKER_LINE, /still listed once the task merges, end it with `am worker kill <terminal>`/);
+  assert.match(WORKER_LINE, /Before retiring a seat, run `am workers <bot> --json`/);
   assert.doesNotMatch(WORKER_LINE, /hc kill/, "hc kill is the main bot's only (#955)");
   assert.ok(text.length <= BRIEFING_LIMIT);
 });
@@ -4306,7 +4417,7 @@ test("worker --task: the ledger row's task, project, lead, worktree, base, creat
     botId: ID.dev, task: "gl-231", worktree: realpathSync(wt), agent: "codex", model: "gpt-5.5", effort: "medium", template: null,
     role: "dev", branch: "fix/gl-231-login", project: s.project, lead: ID.cap, base, created: false, swap: false, override: false,
     override_requested: null, core: "fakecore0000", created_ms: s.hcState().terminals.find((x) => x.address === "t100").created_ms, squad: ID.dev,
-    env: { HOME: s.env.HOME }, session: null, generation: null, sequence: null, at: undefined });
+    env: { HOME: s.env.HOME }, session: null, generation: null, sequence: null, name: "gl-231-dev", parent: "t1", at: undefined });
   assert.notEqual(row.base, git(wt, "rev-parse", "HEAD").trim(), "the base the worktree started from, not its head");
   // --branch making the worktree: created, and the base ref as a SHA; a per-task model is an override.
   git(s.project, "commit", "-q", "--allow-empty", "-m", "later");

@@ -522,7 +522,7 @@ export function agentHomeTests(cli) {
     assert.equal(chosenHomeOfArgv(afterDashes(s.runs()[0])).home, dir);
   });
 
-  test("#1208 no home: the full worker launch and ledger match dev for both vendors", (t) => {
+  test("#1208 no home: both vendors keep the default worker argv and record the worker launch", (t) => {
     const s = homeScene(t, cli);
     const current = privateDir(s.root, "cli-homes/current");
     const codex = privateDir(s.root, "core-codex");
@@ -577,7 +577,7 @@ export function agentHomeTests(cli) {
       event: "start", kind: "worker", terminal: pane.address, pid, botId: BOT, task: null, worktree: worktree(name),
       agent, model: null, effort: null, template: null, role: "dev", branch, project: s.project, lead: BOT, base,
       created: true, swap: false, override: true, override_requested: null, core: "fakecore0000", created_ms: pane.created_ms,
-      squad: null, session: agent === "claude" ? session : null, generation: null, sequence: null,
+      squad: null, session: agent === "claude" ? session : null, generation: null, sequence: null, name, parent: "t1",
     });
     const expected = [
       start(claude, "e2e-a", "e2e/a", "claude", 5100),
