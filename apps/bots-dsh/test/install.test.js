@@ -630,10 +630,20 @@ test('ordinary import preserves a roster created at publication', async t => {
     })
   }
   const ctx = fakeContext()
-  t.after(() => ctx.dispose())
-  const rt = createRuntime(ctx, { home, importHome: source, github: false })
-  assert.equal(injected, true)
-  assert.deepEqual(readFileSync(rt.statePath), winner)
-  assert.deepEqual(readFileSync(join(source, 'state.json')), input)
-  assert.deepEqual(globSync('.write-*.tmp', { cwd: home }), [])
+  let rt
+  try {
+    rt = createRuntime(ctx, { home, importHome: source, github: false })
+    assert.equal(injected, true)
+    assert.deepEqual(readFileSync(rt.statePath), winner)
+    assert.deepEqual(readFileSync(join(source, 'state.json')), input)
+    assert.deepEqual(globSync('.write-*.tmp', { cwd: home }), [])
+  } finally {
+    // Drain roster migration before scratch removes the home. Cleanup still runs if startup fails.
+    try {
+      await rt?.load()
+    } finally {
+      rt?.dispose()
+      await ctx.dispose()
+    }
+  }
 })
