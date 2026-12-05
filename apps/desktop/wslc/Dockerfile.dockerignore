@@ -19,5 +19,7 @@
 !src/relaunch-args.js
 !src/deeplink.js
 !src/bot-views.js
+!src/git-config-env.js
+!src/pid-start.js
 !wslc/bin
 !wslc/lib
