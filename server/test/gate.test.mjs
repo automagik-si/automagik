@@ -24,6 +24,8 @@ const feedTarget = feed.path + feed.query
 // Reserved placeholder; no private deployment address, issuer or account belongs in tests.
 const ORIGIN = 'https://workspace.invalid:8443'
 const HOST = new URL(ORIGIN).host
+const slackCallback = '/api/v2/slack/oauth/callback'
+const slackNavigation = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
 const source = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 function store(t, options) {
   const dir = mkdtempSync(join(tmpdir(), 'automagik-gate-test-'))
@@ -35,12 +37,13 @@ async function listen(server) {
   await once(server, 'listening')
   return server.address().port
 }
-function request(port, path = '/', { method = 'GET', headers = {}, body, upgrade = false } = {}) {
+function request(port, path = '/', { method = 'GET', headers = {}, body, upgrade = false, signal } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ hostname: DSH_HOST, port, path, method, headers: Object.fromEntries(Object.entries({ host: HOST, ...headers }).filter(([, v]) => v !== undefined)) }, res => {
+    const req = http.request({ hostname: DSH_HOST, port, path, method, signal, headers: Object.fromEntries(Object.entries({ host: HOST, ...headers }).filter(([, v]) => v !== undefined)) }, res => {
       let text = ''
       res.setEncoding('utf8')
       res.on('data', chunk => { text += chunk })
+      res.on('error', reject)
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: text }))
     })
     req.on('error', reject)
@@ -61,7 +64,7 @@ async function rawRequest(port, line, headers, body = '') {
 }
 const websocketHeaders = { origin: ORIGIN, connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': randomBytes(16).toString('base64'), 'sec-websocket-version': '13' }
 
-async function fixture(t, { handleRequest, handleUpgrade } = {}) {
+async function fixture(t, { handleRequest, handleUpgrade, callbackTimeoutMs } = {}) {
   let now = 1000
   const state = store(t, { now: () => now })
   const owner = createOwner(state.dir)
@@ -99,7 +102,7 @@ async function fixture(t, { handleRequest, handleUpgrade } = {}) {
   })
   const port = await listen(upstream)
   const credentials = new DshCredentials({ launchFile, port })
-  const gate = createGate({ origin: ORIGIN, sessions: state.sessions, credentials })
+  const gate = createGate({ origin: ORIGIN, sessions: state.sessions, credentials, callbackTimeoutMs })
   const gatePort = await listen(gate)
   t.after(async () => { await gate.closeGate(); upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
   return { ...state, owner, principal, issued, credentials, gate, gatePort, seen, headers: { cookie: `${COOKIE}=${issued.secret}`, origin: ORIGIN }, advance: ms => { now += ms }, restart: () => { generation++; launch() }, exchanges: () => exchanges }
@@ -157,6 +160,156 @@ test('DSH sees only gate credentials and the generated principal; browser never 
   for (const path of ['/?token=placeholder', '/connect?token=placeholder', '/connect']) {
     assert.equal((await request(f.gatePort, path, { headers: f.headers })).status, 401)
   }
+})
+
+test('Slack callback forwards top-level owner navigations with the raw query and Gate credentials', async t => {
+  const relayHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'" }
+  const f = await fixture(t, { handleRequest(_req, res) {
+    res.writeHead(200, { ...relayHeaders, 'set-cookie': 'dsh-hidden=fixture' }).end('Relay response')
+    return true
+  } })
+  const planted = {
+    authorization: 'Bearer placeholder', forwarded: 'host=other.invalid', 'x-forwarded-host': 'other.invalid',
+    'x-forwarded-for': '192.0.2.1', 'x-forwarded-proto': 'https', 'cf-access-jwt-assertion': 'placeholder',
+    'x-automagik-principal': 'forged', 'x-automagik-caller': 'forged', 'x-automagik-owner-assertion': 'forged',
+  }
+  const cases = [
+    ['cross-site', '?state=fixture%2bvalue&code=a%2Fb&code=duplicate', { origin: undefined }],
+    ['same-site', '?error=access_denied&state=fixture', { 'content-length': '0' }],
+    ['same-origin', '?code=%zz', { 'sec-fetch-user': '?1' }],
+    ['none', '', { origin: undefined }],
+  ]
+  for (const [site, query, extra] of cases) {
+    const path = slackCallback + query
+    const reply = await request(f.gatePort, path, { headers: { ...f.headers, ...planted, ...slackNavigation, 'sec-fetch-site': site, ...extra } })
+    assert.equal(reply.status, 200, site)
+    assert.equal(reply.body, 'Relay response')
+    assert.equal(reply.headers['set-cookie'], undefined)
+    for (const [name, value] of Object.entries(relayHeaders)) assert.equal(reply.headers[name], value)
+    const upstream = f.seen.at(-1)
+    assert.equal(upstream.method, 'GET')
+    assert.equal(upstream.url, path)
+    assert.equal(upstream.headers.host, f.credentials.authority)
+    assert.equal(upstream.headers.origin, `http://${f.credentials.authority}`)
+    assert.equal(upstream.headers.cookie, 'dsh-credential=1')
+    assert.deepEqual(JSON.parse(Buffer.from(upstream.headers['x-automagik-principal'], 'base64url')), f.principal)
+    for (const name of Object.keys(planted).filter(name => name !== 'x-automagik-principal')) {
+      assert.equal(upstream.headers[name], undefined, name)
+    }
+  }
+  assert.equal(f.seen.length, cases.length)
+  assert.equal(f.exchanges(), 1)
+})
+
+test('Slack callback refuses non-navigation metadata, foreign authority and other cross-site paths before DSH', async t => {
+  const f = await fixture(t)
+  const headers = { ...f.headers, ...slackNavigation }
+  for (const [name, values] of Object.entries({
+    'sec-fetch-site': [undefined, 'unknown'],
+    'sec-fetch-mode': [undefined, 'cors', 'no-cors', 'same-origin'],
+    'sec-fetch-dest': [undefined, 'iframe', 'frame', 'empty', 'image'],
+    'sec-fetch-user': ['?0'],
+    origin: ['https://slack.test', 'null', 'https://workspace.invalid:8444'],
+    host: ['other.invalid', 'workspace.invalid:8444'],
+  })) {
+    for (const value of values) {
+      const reply = await request(f.gatePort, slackCallback, { headers: { ...headers, [name]: value,
+        'x-forwarded-host': HOST, 'x-forwarded-proto': 'https', referer: `${ORIGIN}/` } })
+      assert.equal(reply.status, 401, `${name}: ${value}`)
+    }
+  }
+  const wire = [`Host: ${HOST}`, `Cookie: ${f.headers.cookie}`, `Origin: ${ORIGIN}`, 'Connection: close',
+    ...Object.entries(slackNavigation).map(([name, value]) => `${name}: ${value}`)]
+  for (const duplicate of ['Sec-Fetch-Site: cross-site', 'Sec-Fetch-Site: same-origin', 'Sec-Fetch-Mode: navigate',
+    'Sec-Fetch-Dest: document', `Origin: ${ORIGIN}`]) {
+    assert.equal(await rawRequest(f.gatePort, `GET ${slackCallback} HTTP/1.1`, [...wire, duplicate]), 401, duplicate)
+  }
+  assert.equal(await rawRequest(f.gatePort, `GET ${slackCallback} HTTP/1.1`, [...wire, 'Sec-Fetch-User: ?1', 'Sec-Fetch-User: ?1']), 401)
+  assert.equal(await rawRequest(f.gatePort, `GET ${slackCallback} HTTP/1.1`, wire.slice(1)), 400)
+  assert.equal(await rawRequest(f.gatePort, `GET ${slackCallback} HTTP/1.1`, [...wire, `Host: ${HOST}`]), 400)
+  for (const path of ['/api', '/api/other', '/_gate/sessions', '/assets/client.js', slackCallback + '-other']) {
+    assert.equal((await request(f.gatePort, path, { headers })).status, 401, path)
+  }
+  assert.equal((await request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...headers }, upgrade: true })).status, 401)
+  assert.equal((await request(f.gatePort, `${slackCallback}?%74oken=placeholder`, { headers })).status, 401)
+  assert.equal(f.exchanges(), 0)
+  assert.deepEqual(f.seen, [])
+})
+
+test('Slack callback rejects methods, bodies and path aliases on HTTP and socket handshakes', async t => {
+  const f = await fixture(t)
+  const headers = { ...f.headers, ...slackNavigation }
+  for (const method of ['HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE']) {
+    const body = method === 'POST' ? 'well framed' : undefined
+    const response = await request(f.gatePort, slackCallback, { method, headers, body })
+    assert.equal(response.status, 405, method)
+    assert.equal(response.headers.allow, 'GET', method)
+  }
+  const withBody = await request(f.gatePort, slackCallback, { headers: { ...headers, 'content-length': '1' }, body: 'x' })
+  assert.equal(withBody.status, 400)
+  assert.equal(withBody.headers.connection, 'close')
+  const wire = [`Host: ${HOST}`, `Cookie: ${f.headers.cookie}`, `Origin: ${ORIGIN}`, 'Connection: close',
+    ...Object.entries(slackNavigation).map(([name, value]) => `${name}: ${value}`)]
+  for (const [framing, body] of [
+    [['Content-Length: 00'], ''], [['Transfer-Encoding: chunked'], '0\r\n\r\n'],
+    [['Content-Length: 0', 'Content-Length: 0'], ''],
+    [['Content-Length: 0', 'Transfer-Encoding: chunked'], '0\r\n\r\n'],
+  ]) {
+    assert.equal(await rawRequest(f.gatePort, `GET ${slackCallback} HTTP/1.1`, [...wire, ...framing], body), 400, framing.join(', '))
+  }
+  const upgrade = Object.entries({ ...websocketHeaders, ...f.headers, host: HOST }).map(([name, value]) => `${name}: ${value}`)
+  for (const path of [slackCallback + '/', slackCallback + '/child', slackCallback.toUpperCase(), slackCallback + '%3Frest',
+    slackCallback + '%23rest', '/api//v2/slack/oauth/callback', '/api/x/../v2/slack/oauth/callback',
+    '/api/x/%2e%2e/v2/slack/oauth/callback', '/api%252fv2/slack/oauth/callback', '/api\\v2/slack/oauth/callback',
+    ORIGIN + slackCallback, `//${HOST}${slackCallback}`]) {
+    for (const [method, fields] of [['GET', wire], ['GET', upgrade], ['CONNECT', wire]]) {
+      assert.equal(await rawRequest(f.gatePort, `${method} ${path} HTTP/1.1`, fields), 400, `${method} ${path}`)
+    }
+  }
+  assert.equal(await rawRequest(f.gatePort, `GET ${slackCallback}?state=fixture HTTP/1.1`, upgrade), 401)
+  assert.equal(await rawRequest(f.gatePort, `CONNECT ${slackCallback} HTTP/1.1`, wire), 401)
+  assert.equal(f.exchanges(), 0)
+  assert.deepEqual(f.seen, [])
+})
+
+test('Slack callback rejects missing, invalid and inactive sessions and revokes a replayed family', async t => {
+  const f = await fixture(t)
+  const wrongOrigin = f.sessions.issue('https://other.invalid', f.principal)
+  const revoked = f.sessions.issue(ORIGIN, f.principal)
+  f.sessions.revoke(revoked.family)
+  const rotated = f.sessions.issue(ORIGIN, f.principal)
+  const latest = f.sessions.renew(rotated.family)
+  const refuse = async cookie => {
+    const response = await request(f.gatePort, slackCallback, { headers: { ...slackNavigation, cookie } })
+    assert.equal(response.status, 401)
+    assert.equal(response.headers['set-cookie'], undefined)
+  }
+  for (const cookie of [undefined, `${COOKIE}=malformed`, f.headers.cookie + '; ' + f.headers.cookie,
+    '__Host-automagik-browser=fixture', `${COOKIE}=${wrongOrigin.secret}`, `${COOKIE}=${revoked.secret}`,
+    `${COOKIE}=${rotated.secret}`, `${COOKIE}=${latest}`]) await refuse(cookie)
+  assert.equal(f.sessions.active(rotated.family), false)
+  f.advance(IDLE_MS)
+  await refuse(f.headers.cookie)
+  assert.equal(f.exchanges(), 0)
+  assert.deepEqual(f.seen, [])
+})
+
+test('Slack callback deadline destroys quiet or trickling upstream requests without replay', { timeout: 5000 }, async t => {
+  for (const trickle of [false, true]) await t.test(trickle ? 'trickling body' : 'waiting for headers', async t => {
+    const closed = Promise.withResolvers()
+    const f = await fixture(t, { callbackTimeoutMs: 350, handleRequest(_req, res) {
+      if (trickle) res.write('relay is still responding\n')
+      const timer = trickle ? setInterval(() => res.write('more\n'), 15) : undefined
+      res.once('close', () => { clearInterval(timer); closed.resolve() })
+      return true
+    } })
+    const response = request(f.gatePort, slackCallback, { headers: { ...f.headers, ...slackNavigation } })
+    if (trickle) await assert.rejects(response, { code: 'ECONNRESET' })
+    else assert.equal((await response).status, 502)
+    await closed.promise
+    assert.equal(f.seen.length, 1)
+    assert.equal(f.exchanges(), 1)
+  })
 })
 
 test('renewal rotates and reuse revokes the family, while a second family stays signed in', async t => {
@@ -645,6 +798,48 @@ test('owner and admin HTTP and WebSocket forwarding are identical in both modes'
     assert.equal(onUpgrade.headers['x-automagik-caller'], undefined)
   }
   assert.equal(f.cookieCalls.length, 8)
+})
+
+test('Slack callback is owner and admin only in both Gate modes and has no bootstrap navigation exception', async t => {
+  const f = await callerFixture(t)
+  const off = await f.makeGate(false)
+  const bootstrap = await f.makeGate(true, undefined, { bootstrap: true })
+  const navigate = ({ headers }, port) => request(port, slackCallback, { headers: { ...headers, ...slackNavigation } })
+  for (const role of ['member', 'guest', 'invalid']) {
+    const issued = f.issue(role)
+    for (const port of [f.gatePort, off]) assert.equal((await navigate(issued, port)).status, 403, role)
+  }
+  assert.equal((await navigate(f.issue('owner'), bootstrap)).status, 401)
+  for (const entries of [f.seen, f.cookieCalls, f.probes, f.signs]) assert.deepEqual(entries, [])
+  for (const role of ['owner', 'admin']) {
+    const issued = f.issue(role)
+    for (const port of [f.gatePort, off]) assert.equal((await navigate(issued, port)).status, 200, role)
+  }
+  assert.equal(f.cookieCalls.length, 4)
+  assert.deepEqual(f.seen.map(hop => hop.url), Array(4).fill(slackCallback))
+  assert.deepEqual(f.probes, [])
+  assert.deepEqual(f.signs, [])
+})
+
+test('disconnecting the browser cancels a pending Slack callback at DSH in both Gate modes', { timeout: 5000 }, async t => {
+  for (const multiuser of [false, true]) await t.test(multiuser ? 'multiuser' : 'single user', async t => {
+    const waiting = Promise.withResolvers(), closed = Promise.withResolvers()
+    const f = await callerFixture(t, { multiuser, handleRequest(_req, res) {
+      res.once('close', closed.resolve)
+      waiting.resolve()
+      return true
+    } })
+    const { headers } = f.issue('owner')
+    const browser = new AbortController()
+    const pending = request(f.gatePort, slackCallback, { headers: { ...headers, ...slackNavigation }, signal: browser.signal })
+    const disconnected = assert.rejects(pending, { code: 'ABORT_ERR' })
+    await waiting.promise
+    browser.abort()
+    await disconnected
+    await closed.promise
+    assert.equal(f.seen.length, 1)
+    assert.equal(f.cookieCalls.length, 1)
+  })
 })
 
 test('revocation between authorization and the owner credential step never mints a cookie', async t => {

@@ -318,6 +318,8 @@ jobs:
         run: bun install --cwd apps/bots-dsh/dev/harness --no-save --no-summary
 
       - name: Unit tests
+        env:
+          CHROME_BIN: ${{ github.event_name == 'pull_request' && '/usr/bin/google-chrome' || '' }}
         run: node --test 'server/test/*.test.mjs'
 
       # The gate itself, in image mode, on a known-red image: a planted key must fail before the

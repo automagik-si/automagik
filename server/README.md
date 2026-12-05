@@ -867,6 +867,16 @@ misrouted to DSH on port 3081 fails at that fence. The gate sends DSH its loopba
 legitimate traffic. Point the tunnel at the gate on port 3082 and keep DSH's public Host
 untrusted.
 
+Gate lets Slack OAuth return to an active owner or admin session through a top-level `GET`
+to `/api/v2/slack/oauth/callback`. The DSH relay in Omni's Channels plugin forwards the
+callback to embedded Omni, which validates the OAuth state. Use a Channels plugin version
+with the Slack callback relay installed.
+
+Compose also supplies `AUTOMAGIK_GATE_ORIGIN` to DSH as an environment hint. A Channels
+plugin that reads this hint can suggest the configured HTTPS origin for Slack setup. Versions
+with the relay can use the browser's origin for the suggestion. DSH keeps its loopback bind
+and Host checks with either HTTPS or `http://localhost:{port}` configured as the Gate origin.
+
 The gate shares DSH's network namespace and has its own `gate-data` volume at `/data`. DSH
 publishes the launch credential and a profile health summary to `dsh-data`'s `gate-view/` folder,
 which the gate mounts read-only at `/dsh-view` (Docker Engine 26 and Compose 2.26 or later). The

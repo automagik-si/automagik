@@ -70,7 +70,8 @@ async function fixture(t, env = ENV) {
     socket.on('data', data => socket.write(data))
   })
   const upstreamPort = await listen(upstream)
-  const gate = createGate({ origin: ORIGIN, sessions, credentials: { port: upstreamPort, authority: `${DSH_HOST}:${upstreamPort}`, cookie: async () => 'dsh-credential=server-held' }, access, auditAccess: entry => audit.push(entry) })
+  const credential = t.mock.fn(async () => 'dsh-credential=server-held')
+  const gate = createGate({ origin: ORIGIN, sessions, credentials: { port: upstreamPort, authority: `${DSH_HOST}:${upstreamPort}`, cookie: credential }, access, auditAccess: entry => audit.push(entry) })
   const gatePort = await listen(gate)
   t.after(async () => {
     await gate.closeGate()
@@ -86,7 +87,7 @@ async function fixture(t, env = ENV) {
       : sign('RSA-SHA256', Buffer.from(input), { key: key.privateKey, padding: constants.RSA_PKCS1_PADDING })
     return `${input}.${signature.toString('base64url')}`
   }
-  return { dir, config, access, sessions, audit, fetched, proxied, gatePort, token, advance: ms => { now += ms }, now: () => now / 1000, down: () => { status = 503 }, up: () => { status = 200 }, publish: value => { document = value }, stopIssuer: () => new Promise(resolve => issuer.close(resolve)) }
+  return { dir, config, access, sessions, audit, fetched, proxied, credential, gatePort, token, advance: ms => { now += ms }, now: () => now / 1000, down: () => { status = 503 }, up: () => { status = 200 }, publish: value => { document = value }, stopIssuer: () => new Promise(resolve => issuer.close(resolve)) }
 }
 const assertion = value => ({ 'cf-access-jwt-assertion': value })
 
@@ -255,6 +256,25 @@ test('Access still pins Host and Origin; only verified safe top-level navigation
   const navigation = await request(f.gatePort, { headers: { ...headers, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' } })
   assert.equal(navigation.status, 200)
   assert.ok(navigation.headers['set-cookie'])
+})
+
+test('a valid Access assertion cannot start a session on the Slack callback', async t => {
+  const f = await fixture(t)
+  const headers = { ...assertion(f.token()), 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
+  const response = await request(f.gatePort, { path: '/api/v2/slack/oauth/callback?state=fixture', headers })
+  assert.equal(response.status, 401)
+  assert.equal(response.headers['set-cookie'], undefined)
+  assert.deepEqual(f.sessions.list(), [])
+  assert.deepEqual(f.fetched, [])
+  assert.deepEqual(f.proxied, [])
+  assert.deepEqual(f.audit, [])
+  assert.equal(f.credential.mock.callCount(), 0)
+  const entered = await request(f.gatePort, { headers })
+  assert.equal(entered.status, 200)
+  assert.ok(entered.headers['set-cookie'])
+  assert.equal(f.fetched.length, 1)
+  assert.equal(f.proxied.length, 1)
+  assert.equal(f.credential.mock.callCount(), 1)
 })
 
 test('token key URLs are ignored, malformed cert sets fail closed, and no key is taken from the JWT', async t => {
