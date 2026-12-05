@@ -1025,9 +1025,11 @@ export function install(rt) {
     if (Object.keys(patch).some(key => !['id', 'switches', 'shell', 'computer', 'apps', 'denyTools'].includes(key))) {
       throw refusal('Change Bot switches separately from other settings.')
     }
+    const omniHeldDenials = id => rt.recordedOmniOperator?.(id)
+      || (state.positions === 1 && (rt.legacyOmniRestrictions?.(id) || rt.omniPolicyUnavailable?.(id)))
     const settings = switchPatch(patch)
     const replacement = submittedDenials(bot, patch.denyTools)
-    if (replacement !== undefined && rt.recordedOmniOperator?.(bot.id)
+    if (replacement !== undefined && omniHeldDenials(bot.id)
       && LEGACY_OMNI_DENIALS.some(name => !(replacement ?? []).includes(name))) {
       throw refusal('Update Omni or unlink it before changing the required denied tools.')
     }
@@ -1052,6 +1054,10 @@ export function install(rt) {
       }
       if (settings.files === true && rt.legacyOmniRestrictions?.(bot.id)) {
         throw refusal('The installed Omni plugin holds read, write, edit, glob and grep for this Bot.')
+      }
+      if (replacement !== undefined && omniHeldDenials(bot.id)
+        && LEGACY_OMNI_DENIALS.some(name => !(replacement ?? []).includes(name))) {
+        throw refusal('Update Omni or unlink it before changing the required denied tools.')
       }
       if (replacement !== undefined) rt.assertOwnToolsDeny?.(bot, { next: mirrors.denyTools })
     }
@@ -1096,7 +1102,10 @@ export function install(rt) {
     return bot
   }
 
-  function updateBotRecord(id, patch, actorId, fromSessionId, options) {
+  async function updateBotRecord(id, patch, actorId, fromSessionId, options) {
+    if (rt.omniPolicyUnavailable?.(id) || rt.needsLegacyOmniReconcile?.()) {
+      await rt.reconcileLegacyOmniCoverage?.()
+    }
     const bot = rt.botOf(id)
     if (bot && ['switches', 'computer', 'apps'].some(key => Object.hasOwn(patch, key))) {
       return withGrantHold(rt, { botId: id }, () => [bot.permissionRev, bot.shell, bot.filesMirror, bot.denyTools, bot.computer],
@@ -1171,7 +1180,9 @@ export function install(rt) {
     // The tool deny list is checked with the rest, before anything is written: a name this
     // DSH does not serve refuses the update, so a typo cannot quietly weaken the list.
     const explicitDeny = submittedDenials(bot, patch.denyTools)
-    if (explicitDeny !== undefined && rt.recordedOmniOperator?.(bot.id)
+    const heldDenials = rt.recordedOmniOperator?.(bot.id)
+      || (state.positions === 1 && (rt.legacyOmniRestrictions?.(bot.id) || rt.omniPolicyUnavailable?.(bot.id)))
+    if (explicitDeny !== undefined && heldDenials
       && LEGACY_OMNI_DENIALS.some(name => !(explicitDeny ?? []).includes(name))) {
       throw refusal('Update Omni or unlink it before changing the required denied tools.')
     }

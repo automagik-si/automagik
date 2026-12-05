@@ -609,12 +609,20 @@ export function install(rt) {
     const name = typeof exec?.name === 'string' ? exec.name : ''
     if (name === '' || exec?.agent === undefined) return next()
     const sessionId = exec.agent.session?.id ?? exec.agent.id
-    const policy = solverPolicyOf(sessionId, exec.agent)
-    const livePolicy = SCHEDULE_TOOLS.includes(name) ? sessionPolicyOf(sessionId, exec.agent) : policy
+    let policy = solverPolicyOf(sessionId, exec.agent)
+    let livePolicy = SCHEDULE_TOOLS.includes(name) ? sessionPolicyOf(sessionId, exec.agent) : policy
     if (policy.state === 'unavailable' || livePolicy.state === 'unavailable') throw refusal(POLICY_UNAVAILABLE_TEXT)
-    const bot = livePolicy.bot
+    let bot = livePolicy.bot
     if (bot === undefined) return rt.inToolCall === undefined ? next() : rt.inToolCall(exec, next)
-    if (rt.omniPolicyUnavailable?.(bot.id)) throw refusal(POLICY_UNAVAILABLE_TEXT)
+    if (rt.omniPolicyUnavailable?.(bot.id)) {
+      await rt.reconcileLegacyOmniCoverage?.()
+      policy = solverPolicyOf(sessionId, exec.agent)
+      livePolicy = SCHEDULE_TOOLS.includes(name) ? sessionPolicyOf(sessionId, exec.agent) : policy
+      if (policy.state === 'unavailable' || livePolicy.state === 'unavailable') throw refusal(POLICY_UNAVAILABLE_TEXT)
+      bot = livePolicy.bot
+      if (bot === undefined) return rt.inToolCall === undefined ? next() : rt.inToolCall(exec, next)
+      if (rt.omniPolicyUnavailable?.(bot.id)) throw refusal(POLICY_UNAVAILABLE_TEXT)
+    }
     const launch = taskLaunchOf(exec, bot)
     if (launch !== undefined) {
       rt.noteStop?.(launch.sessionId, { why: launch.held.why, tool: name, callId: exec.callId, text: launch.held.text }, exec.agent)
