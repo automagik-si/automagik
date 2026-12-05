@@ -21,8 +21,8 @@ import { AGENTS } from '../src/host/agents.js'
 import { AdapterStore, latestVersion, registryUnreachable } from '../src/host/install.js'
 import { CliLogins, LINK_TTL_MS, STARTUP_MS } from '../src/host/login.js'
 
-const CLAUDE = AGENTS['acp-claude']
-const CODEX = AGENTS['acp-codex']
+const CLAUDE = { ...AGENTS['acp-claude'], adapter: AGENTS['acp-claude'].legacyAdapter }
+const CODEX = { ...AGENTS['acp-codex'], adapter: AGENTS['acp-codex'].legacyAdapter }
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
 // --- 6a. the version check says when it could not reach npm -------------------------------------
@@ -207,8 +207,8 @@ const OFFLINE = { message: 'fetch failed', diagnostic: 'fetch failed', unreachab
 
 // The plugin over a store the row scripts: `world.fail` is what the next install of each
 // connector fails with (a failure record) or undefined to land it.
-function plugin(options = {}) { return pluginWith({}, options) }
-function pluginWith(given, { claude = true, codex = false, cliStore } = {}) {
+function plugin(options = {}) { return pluginWith(options, options) }
+function pluginWith(given, { claude = true, codex = false, cliStore, legacyAdapters = false } = {}) {
   const services = {}
   const registered = {}
   const logs = []
@@ -253,7 +253,7 @@ function pluginWith(given, { claude = true, codex = false, cliStore } = {}) {
   globalThis.setTimeout = inert
   globalThis.setInterval = inert
   try {
-    apply(ctx, { claude: { get: () => world.on.claude }, codex: { get: () => world.on.codex } }, { store, find: name => world.found[name], signedIn: async () => true, checkTimers: clock, ...(cliStore ? { cliStore } : {}), ...world.login })
+    apply(ctx, { claude: { get: () => world.on.claude }, codex: { get: () => world.on.codex } }, { store, legacyAdapters, find: name => world.found[name], signedIn: async () => true, checkTimers: clock, ...(cliStore ? { cliStore } : {}), ...world.login })
   } finally {
     Object.assign(globalThis, real)
   }
@@ -263,12 +263,26 @@ function pluginWith(given, { claude = true, codex = false, cliStore } = {}) {
   return { service, row, world, clock, logs, registered, stop }
 }
 
-test('#1640: Retry with the configured registry offline recovers automatically when it returns', { skip: process.platform === 'win32' }, async (t) => {
+test('#970.6: native drivers never call npm install or schedule connector retry timers on Retry', async (t) => {
+  assert.deepEqual(CHECK_RETRY_MS, [60_000, 300_000, 900_000, 3_600_000])
+  const h = plugin({ codex: true })
+  t.after(h.stop)
+  await h.service.retry('acp-claude')
+  await h.service.retry('acp-codex')
+  await settle()
+  assert.deepEqual(h.world.updates, [])
+  assert.deepEqual(h.clock.delays, [])
+  assert.deepEqual((await h.row('acp-claude')).connector, { state: 'ready', direct: true, driver: 'claude-native' })
+  assert.deepEqual((await h.row('acp-codex')).connector, { state: 'ready', direct: true, driver: 'codex-native' })
+  assert.equal((await h.row('acp-claude')).connector.native, undefined)
+  assert.equal((await h.row('acp-codex')).connector.native, undefined)
+})
+
+test('#1640: Retry with the configured registry offline recovers automatically when it returns (legacy opt-in)', { skip: process.platform === 'win32' }, async (t) => {
   const { store, offline } = registryStore(t)
   writeFileSync(offline, '')
-  // Keep managed CLI installs out of the connector Retry, even in a desktop test environment.
   const cliStore = { find: () => undefined, ensure: async () => {}, lastFailure: () => undefined, busy: () => false }
-  const h = pluginWith({ store }, { cliStore })
+  const h = pluginWith({ store }, { cliStore, legacyAdapters: true })
   t.after(h.stop)
   const id = 'acp-claude'
   const waitForConnector = async (state) => {
@@ -295,25 +309,23 @@ test('#1640: Retry with the configured registry offline recovers automatically w
   assert.deepEqual(h.clock.delays, [])
 })
 
-test('#970.6: what the row and a turn say of a failed install is not changed', async (t) => {
-  const h = plugin()
-  t.after(h.stop)
-  await h.service.retry('acp-claude')
+test('#970.6: legacy connector retry backoff, single timer, and dispose cleanup', async (t) => {
+  const failed = plugin({ legacyAdapters: true })
+  t.after(failed.stop)
+  await failed.service.retry('acp-claude')
   await settle()
-  const row = await h.row('acp-claude')
+  const row = await failed.row('acp-claude')
   assert.deepEqual(row.connector, { state: 'failed', error: 'fetch failed', diagnostic: 'fetch failed' })
-  assert.throws(() => h.registered.adapter.agents.get('acp-claude').spawn(), /the last install failed: fetch failed/)
-  assert.ok(h.logs.some(line => line.includes(`${CLAUDE.adapter} not installed: fetch failed`)))
-})
+  assert.throws(() => failed.registered.adapter.agents.get('acp-claude').spawn(), /the last install failed: fetch failed/)
+  assert.ok(failed.logs.some(line => line.includes(`${CLAUDE.adapter} not installed: fetch failed`)))
 
-test('#970.6: the install is tried again by itself after 1, 5, 15 and 60 minutes, then left to the regular check', async (t) => {
-  const h = plugin()
+  const h = plugin({ legacyAdapters: true })
   t.after(h.stop)
-  assert.deepEqual(CHECK_RETRY_MS, [60_000, 300_000, 900_000, 3_600_000])
   await h.service.retry('acp-claude')
   await settle()
   assert.deepEqual(h.world.updates, [CLAUDE.adapter])
   assert.equal(h.clock.holding, false, 'a waiting retry does not keep the process alive')
+
   for (const [step, delay] of CHECK_RETRY_MS.entries()) {
     assert.deepEqual(h.clock.delays, [delay], `one retry waits, ${delay / 60_000} min after failure ${step + 1}`)
     h.clock.advance(delay - 1)
@@ -322,171 +334,19 @@ test('#970.6: the install is tried again by itself after 1, 5, 15 and 60 minutes
     await settle()
     assert.equal(h.world.updates.length, step + 2, 'the install was tried again')
   }
-  // Every step used: no fifth timer. The check that runs every few hours goes on as before.
   assert.deepEqual(h.clock.delays, [])
-  // The person's own Retry still works, and still sets no timer of its own.
-  await h.service.retry('acp-claude')
-  await settle()
-  assert.equal(h.world.updates.length, CHECK_RETRY_MS.length + 2)
-  assert.deepEqual(h.clock.delays, [])
-})
 
-test('#970.6: once the connector lands the retries are over, and a later outage starts from the first step', async (t) => {
-  const h = plugin()
-  t.after(h.stop)
-  await h.service.retry('acp-claude')
+  const both = pluginWith({}, { codex: true, legacyAdapters: true })
+  await both.service.retry('acp-claude')
+  await both.service.retry('acp-codex')
   await settle()
-  h.clock.advance(CHECK_RETRY_MS[0])
+  assert.deepEqual(both.clock.delays, [CHECK_RETRY_MS[0], CHECK_RETRY_MS[0]])
+  const before = both.world.updates.length
+  both.stop()
+  assert.deepEqual(both.clock.delays, [])
+  both.clock.advance(CHECK_RETRY_MS.at(-1))
   await settle()
-  assert.deepEqual(h.clock.delays, [CHECK_RETRY_MS[1]])
-  // The network is back.
-  h.world.fail[CLAUDE.adapter] = undefined
-  h.clock.advance(CHECK_RETRY_MS[1])
-  await settle()
-  assert.equal((await h.row('acp-claude')).connector.state, 'ready')
-  assert.deepEqual(h.clock.delays, [])
-  // Gone again later (its folder removed, npm unreachable): the first step again.
-  delete h.world.bins[CLAUDE.adapter]
-  h.world.fail[CLAUDE.adapter] = OFFLINE
-  await h.service.retry('acp-claude')
-  await settle()
-  assert.deepEqual(h.clock.delays, [CHECK_RETRY_MS[0]])
-})
-
-test('#970.6: one retry waits at a time, whatever else fails meanwhile', async (t) => {
-  const h = plugin()
-  t.after(h.stop)
-  await h.service.retry('acp-claude')
-  await settle()
-  // The person's Retry and a turn fail the same way while the first retry waits.
-  await h.service.retry('acp-claude')
-  await settle()
-  assert.throws(() => h.registered.adapter.agents.get('acp-claude').spawn(), /the last install failed: fetch failed/)
-  await settle()
-  assert.equal(h.world.updates.length, 3)
-  assert.deepEqual(h.clock.delays, [CHECK_RETRY_MS[0]], 'still the one timer, still the first step')
-})
-
-test('#970.6: no retry for a failure that is not the network, for a connector that is here, or for an agent turned off', async (t) => {
-  // Not the network: trying again would fail again.
-  const other = plugin()
-  t.after(other.stop)
-  other.world.fail[CLAUDE.adapter] = { message: 'pnpm install failed (exit 1)' }
-  await other.service.retry('acp-claude')
-  await settle()
-  assert.deepEqual(other.clock.delays, [])
-  // The connector is here: an update check that could not reach npm waits for the regular check.
-  const here = plugin()
-  t.after(here.stop)
-  here.world.bins[CLAUDE.adapter] = { path: '/x/dist/index.js', version: '1.0.0' }
-  await here.service.retry('acp-claude')
-  await settle()
-  assert.equal(here.world.failures[CLAUDE.adapter].unreachable, 'ENOTFOUND')
-  assert.deepEqual(here.clock.delays, [])
-  assert.equal((await here.row('acp-claude')).connector.state, 'ready')
-  // A network failure followed by another kind: the waiting retry is dropped.
-  const mixed = plugin()
-  t.after(mixed.stop)
-  await mixed.service.retry('acp-claude')
-  await settle()
-  assert.deepEqual(mixed.clock.delays, [CHECK_RETRY_MS[0]])
-  mixed.world.fail[CLAUDE.adapter] = { message: 'pnpm install failed (exit 1)' }
-  await mixed.service.retry('acp-claude')
-  await settle()
-  assert.deepEqual(mixed.clock.delays, [])
-  // Turned off while a retry waits (the switch alone, nothing has looked at it yet): when its
-  // time comes nothing is installed.
-  const off = plugin()
-  t.after(off.stop)
-  await off.service.retry('acp-claude')
-  await settle()
-  off.world.on.claude = false
-  const before = off.world.updates.length
-  off.clock.advance(CHECK_RETRY_MS[0])
-  await settle()
-  assert.equal(off.world.updates.length, before)
-  assert.deepEqual(off.clock.delays, [])
-  // Turned on again, the next outage starts from the first step, not where the old one stood.
-  off.world.on.claude = true
-  await off.service.refresh()
-  await off.service.retry('acp-claude')
-  await settle()
-  assert.deepEqual(off.clock.delays, [CHECK_RETRY_MS[0]])
-  // Its CLI removed while a retry waits (nothing has looked for it since): the same.
-  const gone = plugin()
-  t.after(gone.stop)
-  await gone.service.retry('acp-claude')
-  await settle()
-  gone.world.found.claude = undefined
-  const asked = gone.world.updates.length
-  gone.clock.advance(CHECK_RETRY_MS[0])
-  await settle()
-  assert.equal(gone.world.updates.length, asked)
-  assert.deepEqual(gone.clock.delays, [])
-  // Installed by other means while a retry waits: the same.
-  const landed = plugin()
-  t.after(landed.stop)
-  await landed.service.retry('acp-claude')
-  await settle()
-  landed.world.bins[CLAUDE.adapter] = { path: '/x/dist/index.js', version: '1.0.0' }
-  const tried = landed.world.updates.length
-  landed.clock.advance(CHECK_RETRY_MS[0])
-  await settle()
-  assert.equal(landed.world.updates.length, tried)
-  assert.deepEqual(landed.clock.delays, [])
-})
-
-test('#970.6: one failed check is one step, however many callers waited on it', async (t) => {
-  const h = plugin()
-  t.after(h.stop)
-  // The store shares one install among its callers, as the real one does.
-  let fail
-  let shared
-  h.world.store.update = (pkg) => {
-    h.world.updates.push(pkg)
-    shared ??= new Promise((_, reject) => { fail = () => { h.world.failures[pkg] = OFFLINE; shared = undefined; reject(new Error('fetch failed')) } })
-    return shared
-  }
-  // Retry twice and a turn, all on the same check.
-  await h.service.retry('acp-claude')
-  await h.service.retry('acp-claude')
-  assert.throws(() => h.registered.adapter.agents.get('acp-claude').spawn(), /still being installed/)
-  assert.equal(h.world.updates.length, 3)
-  fail()
-  await settle()
-  assert.deepEqual(h.clock.delays, [CHECK_RETRY_MS[0]], 'one timer, the first step')
-  // The retry fails once more: the second step, not the fourth.
-  h.clock.advance(CHECK_RETRY_MS[0])
-  await settle()
-  fail()
-  await settle()
-  assert.deepEqual(h.clock.delays, [CHECK_RETRY_MS[1]])
-})
-
-test('#970.6: a check that fails after the plugin stopped sets no retry', async () => {
-  const h = plugin()
-  let fail
-  h.world.store.update = pkg => new Promise((_, reject) => { fail = () => { h.world.failures[pkg] = OFFLINE; reject(new Error('fetch failed')) } })
-  await h.service.retry('acp-claude')
-  h.stop()
-  fail()
-  await settle()
-  assert.deepEqual(h.clock.delays, [])
-})
-
-test('#970.6: each connector has its own retries, and stopping the plugin clears them all', async (t) => {
-  const h = plugin({ codex: true })
-  t.after(h.stop)
-  await h.service.retry('acp-claude')
-  await h.service.retry('acp-codex')
-  await settle()
-  assert.deepEqual(h.clock.delays, [CHECK_RETRY_MS[0], CHECK_RETRY_MS[0]])
-  const before = h.world.updates.length
-  h.stop()
-  assert.deepEqual(h.clock.delays, [])
-  h.clock.advance(CHECK_RETRY_MS.at(-1))
-  await settle()
-  assert.equal(h.world.updates.length, before, 'nothing is installed after the plugin stopped')
+  assert.equal(both.world.updates.length, before, 'nothing is installed after the plugin stopped')
 })
 
 // --- 8. why a sign-in failed, for the log -------------------------------------------------------

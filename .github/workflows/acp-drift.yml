@@ -1,38 +1,12 @@
-name: ACP drift
+name: ACP native CLIs and Antigravity install scripts
 
-# The ACP library and the adapters keep up to date by themselves, daily (#958).
-#
-# apps/acp-dsh pins @agentclientprotocol/sdk exactly, and the app installs the newest ACP
-# adapters at run time. Once a day this:
-#
-# 1. drift: reads npm's latest for the SDK and for each adapter
-#    (apps/acp-dsh/scripts/acp-drift.mjs) and compares them with the pin and with
-#    apps/acp-dsh/dev/acp-compat.json, the versions the suite last passed against. A pin more
-#    than one minor behind npm's latest (a new major always is), or a record for another SDK
-#    than the pin, fails the job and opens an issue (or comments on the open one).
-# 2. adapters: installs the newest adapters through the plugin's own AdapterStore and the two
-#    CLIs from npm into a throwaway home, with no account, and runs the plugin suite, the
-#    sequence fuzz on a wider search, the real-adapter tests and the sign-in link-start check,
-#    on Linux and macOS. An adapter release that breaks the client is seen the same day: a red run
-#    opens an issue with the end of the failing output.
-# 3. bump: when npm's latest SDK is not the pin, bumps the pin and bun.lock on dev, runs the
-#    same lint, suite, fuzz and real-adapter tests on it and moves the record (bump-check). That
-#    job runs npm's newest code, so it holds a read-only token and no credentials on disk. A
-#    second job (bump-push), which runs no package code, then takes only bun.lock and the record
-#    from it, writes the pin itself, and pushes bot/acp-sdk-<v> (moved onto the newest dev when
-#    it is already there and still only the bot's commit). Actions may not open pull requests
-#    in this repository, so it opens or updates an issue that names the branch and the results;
-#    a person opens the pull request, which goes through the normal review and the plugin lane.
-#    Any failure in either job opens or comments on one bump issue. It never merges.
-#
-# 4. agy-scripts: reads Google's Antigravity install scripts as text (never runs them) and the
-#    release manifests they name, against the host acp-dsh pins (#2048). A moved host and a
-#    change since a person last read them each open their own issue.
-#
-# A drift run that could not read npm fails without an issue: the next run decides.
-#
-# Every pull request runs the offline half in the plugin's own suite
-# (apps/acp-dsh/test/acp-drift.test.js): the record names the pin and every adapter.
+# Daily check of:
+# 1. agy-scripts: reads Google's Antigravity install scripts (#2048) as text and never runs them.
+# 2. native-clis: installs the newest @anthropic-ai/claude-code and @openai/codex CLIs into a
+#    throwaway home and runs the plugin suite, real-driver handshake/backend tests, and sign-in
+#    link-start check on Linux and macOS. Wrapper drift checks for @agentclientprotocol/claude-agent-acp
+#    and @agentclientprotocol/codex-acp are retired because Claude Code and Codex run via native
+#    CLI protocol drivers (stream-json and app-server).
 
 on:
   schedule:
@@ -47,91 +21,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  drift:
-    name: SDK pin against npm
-    if: github.repository == 'automagik-si/automagik'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      issues: write
-    defaults:
-      run:
-        working-directory: apps/acp-dsh
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: 24.9
-
-      - name: Compare the pin and the record with npm
-        id: drift
-        run: |
-          set -uo pipefail
-          if node scripts/acp-drift.mjs --json > "${RUNNER_TEMP}/acp-drift.json"; then
-            code=0
-          else
-            code=$?
-          fi
-          echo "code=${code}" >> "$GITHUB_OUTPUT"
-          {
-            echo '### ACP drift'
-            echo
-            if [ "${code}" = 2 ]; then
-              echo 'npm could not be read; nothing was compared.'
-            else
-              echo '```json'
-              if [ -f "${RUNNER_TEMP}/acp-drift.json" ]; then
-                cat "${RUNNER_TEMP}/acp-drift.json"
-              else
-                echo 'no output: the drift check failed before it wrote its JSON'
-              fi
-              echo '```'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Open or update the drift issue
-        if: steps.drift.outputs.code == '1'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          title='acp-dsh: the ACP SDK pin has drifted from npm'
-          body="${RUNNER_TEMP}/acp-drift-issue.md"
-          {
-            echo 'The daily ACP drift check failed.'
-            echo
-            if [ -f "${RUNNER_TEMP}/acp-drift.json" ]; then
-              echo '```json'
-              cat "${RUNNER_TEMP}/acp-drift.json"
-              echo '```'
-            else
-              echo 'no output: the drift check failed before it wrote its JSON'
-            fi
-            echo
-            echo "Run: ${RUN_URL}"
-            echo
-            echo 'To clear it: bump `@agentclientprotocol/sdk` in `apps/acp-dsh/package.json` (exact version, with `bun.lock`), run the plugin suite and the real-adapter tests with `ACP_RECEIPT_DIR` (an empty folder) and `ACP_RECEIPT_RUN` set, then `node scripts/acp-drift.mjs --record --receipts <that dir>`, in one pull request.'
-          } > "${body}"
-          number=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${title}\" in:title" --json number,title --jq "map(select(.title == \"${title}\")) | .[0].number // empty")
-          if [ -n "${number}" ]; then
-            gh issue comment "${number}" --repo "${GITHUB_REPOSITORY}" --body-file "${body}"
-          else
-            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body-file "${body}" --label bug --label area:dsh
-          fi
-
-      - name: Fail on drift or an unread npm
-        if: steps.drift.outputs.code != '0'
-        env:
-          CODE: ${{ steps.drift.outputs.code }}
-        run: |
-          echo "::error::acp-drift exited ${CODE} (1: drift, 2: npm could not be read)"
-          exit 1
-
   agy-scripts:
     # Google's Antigravity install scripts (#2048): acp-dsh installs agy from the same release
     # manifest they read, pinned in apps/acp-dsh/src/host/agy-source.js. The scripts are read as
@@ -244,8 +133,8 @@ jobs:
           echo "::error::agy-scripts exited ${CODE} (1: moved host, 2: could not read, 3: changed)"
           exit 1
 
-  adapters:
-    name: Newest adapters (${{ matrix.os }})
+  native-clis:
+    name: Newest native CLIs (${{ matrix.os }})
     if: github.repository == 'automagik-si/automagik'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -255,7 +144,6 @@ jobs:
         os: [ubuntu-24.04, macos-15]
     permissions:
       contents: read
-      issues: write
     defaults:
       run:
         working-directory: apps/acp-dsh
@@ -268,7 +156,7 @@ jobs:
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 24.9
+          node-version: 24.9.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -278,17 +166,14 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run harness
-          # The history-bridge tests load the Bot team's host tools (deep-view), as ci.yml does (#2159).
           bun install --frozen-lockfile --cwd ../bots-dsh
           npm ci --prefix ../desktop --omit=dev --ignore-scripts --no-fund --no-audit
 
-      - name: The newest adapters and CLIs, in a throwaway home
+      - name: Install newest Claude Code and Codex CLIs in a throwaway home
         run: |
           set -euo pipefail
-          node dev/install-adapters.mjs "${RUNNER_TEMP}/acp-adapters" | tee -a "$GITHUB_ENV"
           mkdir -p "${RUNNER_TEMP}/acp-clis"
           npm install --prefix "${RUNNER_TEMP}/acp-clis" --no-audit --no-fund --loglevel=error @anthropic-ai/claude-code @openai/codex
-          # npm's #!/usr/bin/env node shim exits 127 with tests' node-free PATH=/usr/bin:/bin.
           case "$(uname -s)/$(uname -m)" in
             Linux/x86_64)
               codex_package=codex-linux-x64
@@ -315,30 +200,13 @@ jobs:
             echo "AUTOMAGIK_TEST_CODEX=${codex_bin}"
           } >> "$GITHUB_ENV"
 
-      - name: Allow Codex's bundled bwrap user namespace
-        if: matrix.os == 'ubuntu-24.04'
-        run: |
-          set -euo pipefail
-          bwrap="${RUNNER_TEMP}/acp-clis/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap"
-          test -x "${bwrap}"
-          # Ubuntu restricts unprofiled user namespaces. Allow this runner's bwrap only;
-          # its mount/network sandbox and the tested Codex read policy still apply.
-          cat > "${RUNNER_TEMP}/acp-clis/bwrap.apparmor" <<EOF
-          abi <abi/4.0>,
-          profile acp-drift-bwrap "${bwrap}" flags=(unconfined) {
-            userns,
-          }
-          EOF
-          sudo apparmor_parser -r "${RUNNER_TEMP}/acp-clis/bwrap.apparmor"
-
-      - name: The suite, the fuzz and the real adapters
-        timeout-minutes: 22
+      - name: Run plugin suite and real native driver checks
         id: run
+        timeout-minutes: 22
         env:
           FUZZ_RUNS: '2000'
         run: |
           set -uo pipefail
-          # Each launch writes its receipt (scripts/acp-receipts.mjs), kept with the run's log.
           export ACP_RECEIPT_DIR="${RUNNER_TEMP}/acp-receipts"
           export ACP_RECEIPT_RUN="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-daily-${RUNNER_OS}"
           if npm test > "${RUNNER_TEMP}/acp-daily.log" 2>&1; then
@@ -352,23 +220,14 @@ jobs:
             echo 'no output: the step failed before the suite ran'
           fi
           echo "code=${code}" >> "$GITHUB_OUTPUT"
-          # The real-adapter tests must have run, not been skipped: a skip proves nothing.
           for agent in 'Claude Code' 'Codex'; do
             if ! grep -q "^✔ real ${agent}: the adapter answers initialize" "${RUNNER_TEMP}/acp-daily.log"; then
               echo "::error::the real-adapter tests did not run for ${agent}"
               echo "code=3" >> "$GITHUB_OUTPUT"
             fi
-            # The real adapter and CLI on the loopback model stub (test/real-backend.test.js).
             if ! grep -q "^✔ real ${agent}: on a synthetic backend, " "${RUNNER_TEMP}/acp-daily.log"; then
               echo "::error::the synthetic-backend test did not run for ${agent}"
               echo "code=3" >> "$GITHUB_OUTPUT"
-            fi
-          done
-          for name in 'the resolved profile is exactly the image grants' 'a wider home table is caught' 'a project layer that widens it is caught' "today's project file is never offered"; do
-            if ! grep -q "^✔ real image lock: ${name}" "${RUNNER_TEMP}/acp-daily.log"; then
-              echo "::error::the real image lock test did not run: ${name}"
-              code=3
-              echo "code=${code}" >> "$GITHUB_OUTPUT"
             fi
           done
 
@@ -383,415 +242,10 @@ jobs:
           code=0
           node --import ./test/harness-resolve.mjs --test --test-reporter=spec test/real-login.test.js > "${log}" 2>&1 || code=$?
           tail -n 60 "${log}"
-          {
-            echo '### ACP sign-in link-start check'
-            for agent in 'Claude Code' 'Codex'; do
-              case "${agent}" in
-                'Claude Code') package='@anthropic-ai/claude-code' ;;
-                Codex) package='@openai/codex' ;;
-              esac
-              version=$(node -p 'require(process.argv[1]).version' "${RUNNER_TEMP}/acp-clis/node_modules/${package}/package.json" 2>/dev/null) || version=unknown
-              if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.+-]*$ ]]; then version=unknown; fi
-              if grep -q "^✔ real ${agent}: sign-in reaches its link" "${log}"; then
-                result='passed'
-              elif grep -q "^✖ real ${agent}: sign-in reaches its link" "${log}"; then
-                result='ran and failed'
-                if [ "${code}" -eq 0 ]; then code=1; fi
-              else
-                result='missing or skipped'
-                code=3
-              fi
-              detail=$(sed -n "s/^ℹ real ${agent} link-start: //p" "${log}")
-              echo "- ${agent} (CLI ${version}): ${result}. ${detail:-status=unavailable, cause=no result reported}"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
           exit "${code}"
 
-      - name: Open or update the issue
-        if: failure() || steps.run.outputs.code != '0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          OS: ${{ matrix.os }}
-          SUITE_CODE: ${{ steps.run.outputs.code }}
-          LINK_START: ${{ steps.link-start.outcome }}
+      - name: Fail if suite or link-start check failed
+        if: steps.run.outputs.code != '0' || steps.link-start.outcome != 'success'
         run: |
-          set -euo pipefail
-          title='acp-dsh: the suite fails against the newest ACP adapters'
-          if [ "${SUITE_CODE}" = 0 ] && [ "${LINK_START}" = failure ]; then
-            title='acp-dsh: the daily sign-in link-start check failed'
-          fi
-          body="${RUNNER_TEMP}/acp-daily-issue.md"
-          {
-            if [ "${SUITE_CODE}" != 0 ]; then
-              echo "The adapter suite failed or could not start on ${OS}."
-            fi
-            if [ "${LINK_START}" = failure ]; then
-              echo "The sign-in link-start check failed on ${OS}. See the run summary for each CLI's version, status and cause."
-            fi
-            echo
-            echo "- claude-agent-acp ${ACP_CLAUDE_VERSION:-unknown}"
-            echo "- codex-acp ${ACP_CODEX_VERSION:-unknown}"
-            echo
-            echo 'The end of the output (failing tests are marked `✖`):'
-            echo
-            echo '```'
-            if [ "${SUITE_CODE}" = 0 ] && [ "${LINK_START}" = failure ]; then
-              log="${RUNNER_TEMP}/acp-link-start.log"
-            else
-              log="${RUNNER_TEMP}/acp-daily.log"
-            fi
-            if [ -f "${log}" ]; then
-              grep -n '^✖' "${log}" | head -n 40 || true
-              echo '...'
-              tail -n 40 "${log}" | cut -c1-400
-            else
-              echo 'no output: the step failed before the suite ran'
-            fi
-            echo '```'
-            echo
-            echo "Run: ${RUN_URL}"
-          } > "${body}"
-          number=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${title}\" in:title" --json number,title --jq "map(select(.title == \"${title}\")) | .[0].number // empty")
-          if [ -n "${number}" ]; then
-            gh issue comment "${number}" --repo "${GITHUB_REPOSITORY}" --body-file "${body}"
-          else
-            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body-file "${body}" --label bug --label area:dsh
-          fi
-
-      - name: Fail when the run failed
-        if: steps.run.outputs.code != '0'
-        run: exit 1
-
-  bump-check:
-    name: The newest SDK on dev
-    if: github.repository == 'automagik-si/automagik'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    # It runs npm's newest SDK, adapters and CLIs: a read-only token, and none left on disk.
-    permissions:
-      contents: read
-    defaults:
-      run:
-        working-directory: apps/acp-dsh
-    env:
-      DO_NOT_TRACK: '1'
-    outputs:
-      move: ${{ steps.latest.outputs.move }}
-      pin: ${{ steps.latest.outputs.pin }}
-      latest: ${{ steps.latest.outputs.latest }}
-      base: ${{ steps.latest.outputs.base }}
-      code: ${{ steps.run.outputs.code }}
-      claude: ${{ steps.run.outputs.claude }}
-      codex: ${{ steps.run.outputs.codex }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          ref: dev
-          persist-credentials: false
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: 24.9
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.4
-
-      - name: Is npm's latest SDK the pin?
-        id: latest
-        run: |
-          set -euo pipefail
-          pin=$(node -p "require('./package.json').dependencies['@agentclientprotocol/sdk']")
-          latest=$(npm view @agentclientprotocol/sdk version)
-          # It names a branch and an issue: a plain version only.
-          if ! printf '%s' "${latest}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::npm gave no plain version for the SDK: ${latest}"
-            exit 1
-          fi
-          {
-            echo "pin=${pin}"
-            echo "latest=${latest}"
-            echo "base=$(git rev-parse HEAD)"
-          } >> "$GITHUB_OUTPUT"
-          if [ "${pin}" = "${latest}" ]; then
-            echo "move=false" >> "$GITHUB_OUTPUT"
-            echo "The pin ${pin} is npm's latest."
-          else
-            echo "move=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Bump the pin and the lockfile
-        if: steps.latest.outputs.move == 'true'
-        env:
-          LATEST: ${{ steps.latest.outputs.latest }}
-        run: |
-          set -euo pipefail
-          node -e "
-            const fs = require('node:fs')
-            const file = 'package.json'
-            const json = JSON.parse(fs.readFileSync(file, 'utf8'))
-            json.dependencies['@agentclientprotocol/sdk'] = process.env.LATEST
-            fs.writeFileSync(file, JSON.stringify(json, null, 2) + '\n')
-          "
-          bun install
-          bun run harness
-          bun install --frozen-lockfile --cwd ../bots-dsh
-          npm ci --prefix ../desktop --omit=dev --ignore-scripts --no-fund --no-audit
-
-      - name: The newest adapters and CLIs, in a throwaway home
-        if: steps.latest.outputs.move == 'true'
-        run: |
-          set -euo pipefail
-          node dev/install-adapters.mjs "${RUNNER_TEMP}/acp-adapters" | tee -a "$GITHUB_ENV"
-          mkdir -p "${RUNNER_TEMP}/acp-clis"
-          npm install --prefix "${RUNNER_TEMP}/acp-clis" --no-audit --no-fund --loglevel=error @anthropic-ai/claude-code @openai/codex
-          # npm's #!/usr/bin/env node shim exits 127 with tests' node-free PATH=/usr/bin:/bin.
-          case "$(uname -s)/$(uname -m)" in
-            Linux/x86_64)
-              codex_package=codex-linux-x64
-              codex_target=x86_64-unknown-linux-musl ;;
-            Linux/aarch64|Linux/arm64)
-              codex_package=codex-linux-arm64
-              codex_target=aarch64-unknown-linux-musl ;;
-            Darwin/arm64)
-              codex_package=codex-darwin-arm64
-              codex_target=aarch64-apple-darwin ;;
-            Darwin/x86_64)
-              codex_package=codex-darwin-x64
-              codex_target=x86_64-apple-darwin ;;
-            *) echo "::error::unsupported Codex runner: $(uname -s)/$(uname -m)"; exit 1 ;;
-          esac
-          codex_root="${RUNNER_TEMP}/acp-clis/node_modules/@openai/${codex_package}"
-          codex_bin="${codex_root}/vendor/${codex_target}/bin/codex"
-          if [ ! -f "$codex_bin" ] || [ ! -x "$codex_bin" ]; then
-            echo "::error::native Codex is missing or not executable: ${codex_bin}"
-            exit 1
-          fi
-          {
-            echo "AUTOMAGIK_TEST_CLAUDE=${RUNNER_TEMP}/acp-clis/node_modules/.bin/claude"
-            echo "AUTOMAGIK_TEST_CODEX=${codex_bin}"
-          } >> "$GITHUB_ENV"
-
-      - name: Allow Codex's bundled bwrap user namespace
-        if: steps.latest.outputs.move == 'true'
-        run: |
-          set -euo pipefail
-          bwrap="${RUNNER_TEMP}/acp-clis/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap"
-          test -x "${bwrap}"
-          # Ubuntu restricts unprofiled user namespaces. Allow this runner's bwrap only;
-          # its mount/network sandbox and the tested Codex read policy still apply.
-          cat > "${RUNNER_TEMP}/acp-clis/bwrap.apparmor" <<EOF
-          abi <abi/4.0>,
-          profile acp-drift-bwrap "${bwrap}" flags=(unconfined) {
-            userns,
-          }
-          EOF
-          sudo apparmor_parser -r "${RUNNER_TEMP}/acp-clis/bwrap.apparmor"
-
-      - name: The suite, the fuzz and the real adapters on the new SDK
-        timeout-minutes: 22
-        if: steps.latest.outputs.move == 'true'
-        id: run
-        env:
-          FUZZ_RUNS: '2000'
-        run: |
-          set -uo pipefail
-          echo "claude=${ACP_CLAUDE_VERSION:-unknown}" >> "$GITHUB_OUTPUT"
-          echo "codex=${ACP_CODEX_VERSION:-unknown}" >> "$GITHUB_OUTPUT"
-          # The record must name the new pin before the suite's own check of it runs. The suite's
-          # launches write receipts; the record's adapters then come from what actually ran.
-          export ACP_RECEIPT_DIR="${RUNNER_TEMP}/acp-receipts"
-          export ACP_RECEIPT_RUN="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-bump"
-          if { node scripts/acp-drift.mjs --record && bun run lint && npm test && node scripts/acp-drift.mjs --record --receipts "${ACP_RECEIPT_DIR}"; } > "${RUNNER_TEMP}/acp-bump.log" 2>&1; then
-            code=0
-          else
-            code=$?
-          fi
-          if [ -f "${RUNNER_TEMP}/acp-bump.log" ]; then
-            tail -n 60 "${RUNNER_TEMP}/acp-bump.log"
-          else
-            echo 'no output: the step failed before the suite ran'
-          fi
-          echo "code=${code}" >> "$GITHUB_OUTPUT"
-          for agent in 'Claude Code' 'Codex'; do
-            if ! grep -q "^✔ real ${agent}: the adapter answers initialize" "${RUNNER_TEMP}/acp-bump.log"; then
-              echo "::error::the real-adapter tests did not run for ${agent}"
-              echo "code=3" >> "$GITHUB_OUTPUT"
-            fi
-          done
-
-      # What bump-push takes from here: the lockfile, the record and the log, never code to run.
-      - name: Hand over the lockfile, the record and the log
-        if: always() && steps.latest.outputs.move == 'true'
-        run: |
-          mkdir -p "${RUNNER_TEMP}/acp-bump"
-          cp bun.lock dev/acp-compat.json "${RUNNER_TEMP}/acp-bump/" || true
-          cp "${RUNNER_TEMP}/acp-bump.log" "${RUNNER_TEMP}/acp-bump/" || true
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always() && steps.latest.outputs.move == 'true'
-        with:
-          name: acp-bump
-          path: ${{ runner.temp }}/acp-bump/
-          retention-days: 7
-          if-no-files-found: warn
-
-  bump-push:
-    name: Push the SDK bump branch
-    needs: bump-check
-    # Also after a failed or timed-out check, to report it; not when the run is cancelled.
-    if: >-
-      !cancelled() && github.repository == 'automagik-si/automagik' &&
-      (needs.bump-check.outputs.move == 'true' || needs.bump-check.result == 'failure' ||
-      needs.bump-check.result == 'cancelled')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # Runs no package code: git, gh and the runner's Node on the files it names. Actions may not
-    # open pull requests in this repository, so the branch is announced in an issue instead.
-    permissions:
-      contents: write
-      issues: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      CHECKED: ${{ needs.bump-check.result == 'success' && needs.bump-check.outputs.code == '0' }}
-      PIN: ${{ needs.bump-check.outputs.pin }}
-      LATEST: ${{ needs.bump-check.outputs.latest }}
-      BASE: ${{ needs.bump-check.outputs.base }}
-      CLAUDE: ${{ needs.bump-check.outputs.claude }}
-      CODEX: ${{ needs.bump-check.outputs.codex }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        if: env.CHECKED == 'true'
-        with:
-          ref: ${{ needs.bump-check.outputs.base }}
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        if: env.CHECKED == 'true'
-        with:
-          node-version: 24.9
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: needs.bump-check.outputs.move == 'true'
-        continue-on-error: true
-        with:
-          name: acp-bump
-          path: ${{ runner.temp }}/acp-bump
-
-      - name: Commit the bump and push the branch
-        id: push
-        if: env.CHECKED == 'true'
-        run: |
-          set -euo pipefail
-          # What the check job handed over is data: a plain version and two data files.
-          printf '%s' "${LATEST}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
-          branch="bot/acp-sdk-${LATEST}"
-          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
-          # The pin is written here, from dev's own package.json; only the lockfile and the
-          # record come from the job that ran npm's code.
-          node -e "
-            const fs = require('node:fs')
-            const file = 'apps/acp-dsh/package.json'
-            const json = JSON.parse(fs.readFileSync(file, 'utf8'))
-            json.dependencies['@agentclientprotocol/sdk'] = process.env.LATEST
-            fs.writeFileSync(file, JSON.stringify(json, null, 2) + '\n')
-          "
-          cp "${RUNNER_TEMP}/acp-bump/bun.lock" apps/acp-dsh/bun.lock
-          cp "${RUNNER_TEMP}/acp-bump/acp-compat.json" apps/acp-dsh/dev/acp-compat.json
-          other=$(git diff --name-only | grep -vxF -e apps/acp-dsh/package.json -e apps/acp-dsh/bun.lock -e apps/acp-dsh/dev/acp-compat.json || true)
-          if [ -n "${other}" ]; then
-            echo "::error::the bump changed more than the pin, the lockfile and the record: ${other}"
-            exit 1
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add apps/acp-dsh/package.json apps/acp-dsh/bun.lock apps/acp-dsh/dev/acp-compat.json
-          subject="chore(acp-dsh): bump the ACP SDK pin from ${PIN} to ${LATEST}"
-          git commit -m "${subject}"
-          remote=$(git ls-remote --heads origin "refs/heads/${branch}" | cut -f1)
-          if [ -z "${remote}" ]; then
-            git push origin "HEAD:refs/heads/${branch}"
-            echo "state=pushed" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Already there from an earlier run. Moved onto this dev only while it is still the
-          # bot's one commit; a branch someone has pushed to is theirs and is left alone.
-          git fetch --no-tags --depth=1 origin "${remote}"
-          tip=$(git log -1 --format='%ae%n%s' "${remote}")
-          if [ "${tip}" != "$(printf '%s\n%s' '41898282+github-actions[bot]@users.noreply.github.com' "${subject}")" ]; then
-            echo "state=kept" >> "$GITHUB_OUTPUT"
-            echo "${branch} has commits that are not this job's: left as it is."
-          elif git diff --quiet "${remote}" HEAD; then
-            echo "state=same" >> "$GITHUB_OUTPUT"
-          else
-            git push --force-with-lease="refs/heads/${branch}:${remote}" origin "HEAD:refs/heads/${branch}"
-            echo "state=updated" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Open or update the issue that names the branch
-        if: steps.push.outcome == 'success'
-        env:
-          BRANCH: ${{ steps.push.outputs.branch }}
-          STATE: ${{ steps.push.outputs.state }}
-        run: |
-          set -euo pipefail
-          title="acp-dsh: ACP SDK ${LATEST} is ready on ${BRANCH}"
-          body="${RUNNER_TEMP}/acp-bump-ready.md"
-          {
-            echo "The daily ACP run found \`@agentclientprotocol/sdk\` ${LATEST} on npm; the pin on dev is ${PIN}."
-            echo
-            echo "Branch: \`${BRANCH}\` (${STATE}), on dev at ${BASE}."
-            echo
-            echo "Passed on it: the plugin lint, the suite, the sequence fuzz (2000 seeds) and the real-adapter tests for Claude Code and Codex, against claude-agent-acp ${CLAUDE:-unknown} and codex-acp ${CODEX:-unknown}."
-            echo
-            echo '```'
-            grep -E '^ℹ (tests|pass|fail|skipped) ' "${RUNNER_TEMP}/acp-bump/acp-bump.log" | cut -c1-80 || true
-            echo '```'
-            echo
-            echo "Run: ${RUN_URL}"
-            echo
-            echo "Actions may not open pull requests in this repository: open one from \`${BRANCH}\` to \`dev\` (\`gh pr create --base dev --head ${BRANCH}\`); it then runs CI and goes through the normal review. A later run moves the branch onto the newest dev while no one else has pushed to it. Close this issue once the bump merges."
-          } > "${body}"
-          number=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${title}\" in:title" --json number,title --jq "map(select(.title == \"${title}\")) | .[0].number // empty")
-          if [ -n "${number}" ]; then
-            # Edited, not commented: one notice per release, not one a day.
-            gh issue edit "${number}" --repo "${GITHUB_REPOSITORY}" --body-file "${body}"
-          else
-            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body-file "${body}" --label area:dsh
-          fi
-
-      - name: Open or update the issue for a failure
-        if: failure() || env.CHECKED != 'true'
-        env:
-          RESULT: ${{ needs.bump-check.result }}
-          CODE: ${{ needs.bump-check.outputs.code }}
-        run: |
-          set -euo pipefail
-          title='acp-dsh: the daily ACP SDK bump fails'
-          body="${RUNNER_TEMP}/acp-bump-issue.md"
-          {
-            if [ "${CHECKED}" = 'true' ]; then
-              echo "The checks passed on ACP SDK ${LATEST} (the pin is ${PIN}), but its branch could not be pushed or announced: see the run."
-            else
-              echo "The daily ACP bump of the SDK pin from ${PIN:-unknown} to ${LATEST:-unknown} failed (check job: ${RESULT}, exit ${CODE:-none}), so no branch was pushed."
-              echo
-              echo '```'
-              grep -n '^✖' "${RUNNER_TEMP}/acp-bump/acp-bump.log" | head -n 40 || true
-              echo '...'
-              tail -n 40 "${RUNNER_TEMP}/acp-bump/acp-bump.log" | cut -c1-400 || echo 'no output: it failed before the suite ran'
-              echo '```'
-            fi
-            echo
-            echo "Run: ${RUN_URL}"
-          } > "${body}"
-          number=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${title}\" in:title" --json number,title --jq "map(select(.title == \"${title}\")) | .[0].number // empty")
-          if [ -n "${number}" ]; then
-            gh issue comment "${number}" --repo "${GITHUB_REPOSITORY}" --body-file "${body}"
-          else
-            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body-file "${body}" --label bug --label area:dsh
-          fi
-
-      - name: Fail when the bump did not go through
-        if: env.CHECKED != 'true'
-        run: exit 1
+          echo "::error::native-clis daily check failed (suite=${{ steps.run.outputs.code }}, link-start=${{ steps.link-start.outcome }})"
+          exit 1

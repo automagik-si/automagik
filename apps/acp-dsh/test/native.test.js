@@ -125,19 +125,35 @@ test('the table holds Hermes, Antigravity and omp as native rows: a CLI and its 
   assert.equal(isNative(AGENTS['acp-codex']), false)
 })
 
-test('launchOf starts a native agent as its CLI with its ACP arguments, and an adapter as node on its bin', () => {
+test('launchOf starts a native agent or native CLI driver directly, and keeps legacy test mocks', () => {
   const native = launchOf(AGENTS['acp-hermes'], '/opt/tools/hermes', { env: { PATH: '/usr/bin' }, stamp: cli => `${cli}@1` })
   assert.deepEqual(native, { command: '/opt/tools/hermes', args: ['acp'], env: { PATH: ['/opt/tools', '/usr/bin'].join(delimiter) }, ready: true, key: 'native /opt/tools/hermes@1' })
   // No store is read for a native agent.
   launchOf(AGENTS['acp-omp'], '/opt/tools/omp', { store: { binOf: () => assert.fail('no adapter store for a native agent') } })
+  const claude = launchOf(AGENTS['acp-claude'], '/bin/claude', { store: { binOf: () => undefined }, cliEnv: { DISABLE_UPDATES: '1' } })
+  assert.equal(claude.command, '/bin/claude')
+  assert.deepEqual(claude.args, [])
+  assert.equal(claude.driver, 'claude-native')
+  assert.equal(claude.ready, true)
+  assert.equal(claude.key, 'claude-native /bin/claude')
+  assert.equal(claude.env.DISABLE_UPDATES, '1')
+  const codex = launchOf(AGENTS['acp-codex'], '/bin/codex', { store: { binOf: () => undefined } })
+  assert.equal(codex.command, '/bin/codex')
+  assert.deepEqual(codex.args, ['app-server', '--listen', 'stdio://'])
+  assert.equal(codex.driver, 'codex-native')
+  assert.equal(codex.ready, true)
+  assert.equal(codex.key, 'codex-native /bin/codex')
+  assert.equal(codex.env.CODEX_PATH, '/bin/codex')
   const store = { binOf: (pkg, bin) => ({ path: `/adapters/${pkg}/${bin}`, version: '1.2.3' }) }
-  const adapter = launchOf(AGENTS['acp-claude'], '/bin/claude', { store, node: { command: '/bin/node', env: { ELECTRON_RUN_AS_NODE: '1' } }, cliEnv: { DISABLE_UPDATES: '1' } })
+  const defaultClaude = launchOf(AGENTS['acp-claude'], '/bin/claude', { store, node: { command: '/bin/node', env: { ELECTRON_RUN_AS_NODE: '1' } }, cliEnv: { DISABLE_UPDATES: '1' } })
+  assert.equal(defaultClaude.driver, 'claude-native')
+  assert.equal(defaultClaude.command, '/bin/claude')
+  const adapter = launchOf(AGENTS['acp-claude'], '/bin/claude', { store, node: { command: '/bin/node', env: { ELECTRON_RUN_AS_NODE: '1' } }, cliEnv: { DISABLE_UPDATES: '1' }, legacy: true })
   assert.deepEqual(adapter, {
     command: '/bin/node', args: ['/adapters/@agentclientprotocol/claude-agent-acp/dist/index.js'],
     env: { ELECTRON_RUN_AS_NODE: '1', DISABLE_UPDATES: '1', CLAUDE_CODE_EXECUTABLE: '/bin/claude' },
     ready: true, version: '1.2.3', key: '/adapters/@agentclientprotocol/claude-agent-acp/dist/index.js /bin/claude',
   })
-  assert.deepEqual(launchOf(AGENTS['acp-codex'], '/bin/codex', { store: { binOf: () => undefined } }), { ready: false })
 })
 
 test('each native agent has its own live switch, off by default', () => {

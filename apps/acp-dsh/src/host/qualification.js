@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path'
 
 export const QUALIFICATION_FILE = 'acp-continuity.json'
 export const REQUIRED_PHASES = Object.freeze(['session', 'prompt', 'toolApproval', 'reattach', 'continuity'])
+const NATIVE_DRIVERS = new Set(['claude-native', 'codex-native'])
 const VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
 
 export const qualificationPath = home => join(home, QUALIFICATION_FILE)
@@ -62,12 +63,16 @@ export function qualificationOf(receipts, { route, backend, now = () => new Date
   const phases = Object.assign({}, ...mine.map(receipt => receipt.phases))
   const missing = REQUIRED_PHASES.filter(phase => phases[phase] !== 'passed')
   const cli = cliVersionOf(tuple.cli?.version)
-  if (!VERSION.test(tuple.adapter?.version ?? '')) missing.push('adapter version')
+  const rawAdapterVersion = tuple.adapter?.version ?? ''
+  const adapterVersion = NATIVE_DRIVERS.has(tuple.adapter?.name)
+    ? (cliVersionOf(rawAdapterVersion) ?? rawAdapterVersion)
+    : rawAdapterVersion
+  if (!VERSION.test(adapterVersion)) missing.push('adapter version')
   if (cli === undefined) missing.push('cli version')
   if (missing.length > 0) return { refused: missing }
   return {
     entry: {
-      route, adapter: { name: tuple.adapter.name, version: tuple.adapter.version }, cli: { version: cli }, platform: tuple.platform,
+      route, adapter: { name: tuple.adapter.name, version: adapterVersion }, cli: { version: cli }, platform: tuple.platform,
       policy: 'bridged', backend: backend ?? tuple.backend ?? 'unknown', method: 'resume', qualifiedAt: now(), phases,
     },
   }
@@ -92,8 +97,12 @@ export function revokeQualification(file, { route, adapterVersion } = {}) {
  * The continuity a launch gets: `{ methods: ['resume'] }` when the setting is `qualified` and
  * one entry equals this exact tuple, else undefined.
  */
-export function continuityFor(entries, { setting, route, adapterVersion, cliVersion, platform = `${process.platform}-${process.arch}` }) {
+export function continuityFor(entries, { setting, route, adapterName, adapterVersion, cliVersion, platform = `${process.platform}-${process.arch}` }) {
   if (setting !== 'qualified' || adapterVersion === undefined || cliVersion === undefined) return undefined
-  const held = entries.find(entry => entry.route === route && entry.adapter.version === adapterVersion && entry.cli.version === cliVersion && entry.platform === platform)
+  const held = entries.find(entry => entry.route === route
+    && (adapterName === undefined || entry.adapter?.name === adapterName)
+    && entry.adapter.version === adapterVersion
+    && entry.cli.version === cliVersion
+    && entry.platform === platform)
   return held === undefined ? undefined : { methods: ['resume'] }
 }

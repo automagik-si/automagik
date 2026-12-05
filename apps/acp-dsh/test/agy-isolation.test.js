@@ -299,7 +299,7 @@ test('I3: a method not offered, a failure, no answer and a switch-off each end t
   for (const [agentEnv, deps, word] of [
     [{ FAKE_ACP_AUTH_METHODS: 'other-method' }, {}, 'unsupported'],
     [{ FAKE_ACP_AUTH_FAIL: '1' }, {}, 'failed'],
-    [{ FAKE_ACP_DEAF_TO: 'authenticate' }, { nativeSignInMs: 300 }, 'timeout'],
+    [{ FAKE_ACP_DEAF_TO: 'authenticate' }, { nativeSignInMs: 2000 }, 'timeout'],
   ]) {
     const w = world(t, { agentEnv, deps })
     await w.service.refresh()

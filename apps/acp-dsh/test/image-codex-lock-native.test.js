@@ -1,4 +1,4 @@
-// Opt-in, credential-free Codex + codex-acp against a local SSE fixture. No hosted model.
+// Opt-in, credential-free native Codex against a local SSE fixture. No hosted model.
 // The view_image cases prove this profile's enforcement, not that the hosted image tool
 // reads through it. The real-app edit step remains necessary for that separate claim.
 import assert from 'node:assert/strict'
@@ -13,9 +13,8 @@ import { ensureChatProfiles } from '../src/host/codex-chat-profiles.js'
 import { checkProfile, IMAGE_PROFILE_DESCRIPTION, IMAGE_PROFILE_GRANTS, imageOverrides, imageProfileFor, imageSetup, readProfile, toToml } from '../src/host/image.js'
 
 const binary = process.env.AUTOMAGIK_TEST_CODEX
-const acp = process.env.AUTOMAGIK_TEST_CODEX_ACP
-const skip = !['linux', 'darwin'].includes(process.platform) || !binary || !acp
-  ? 'set AUTOMAGIK_TEST_CODEX and AUTOMAGIK_TEST_CODEX_ACP on Linux or macOS' : false
+const skip = !['linux', 'darwin'].includes(process.platform) || !binary
+  ? 'set AUTOMAGIK_TEST_CODEX on Linux or macOS' : false
 if (process.env.AUTOMAGIK_REQUIRE_IMAGE_LOCK_TEST === '1') assert.equal(skip, false, 'the real image lock tests must run')
 const readSkip = skip || (process.platform !== 'linux' || spawnSync('bwrap', ['--version'], { encoding: 'utf8' }).status !== 0 ? 'image lock reads require Linux with bwrap' : false)
 if (process.env.AUTOMAGIK_REQUIRE_IMAGE_LOCK_READS === '1') assert.equal(readSkip, false, 'the real image lock reads must run')
@@ -52,7 +51,7 @@ async function fixture(t, { managed = true } = {}) {
     HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, http_proxy: proxy, https_proxy: proxy, all_proxy: proxy,
     NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1',
   }
-  const launch = { command: process.execPath, args: [acp], env }
+  const launch = { command: binary, args: ['app-server', '--listen', 'stdio://'], driver: 'codex-native', env }
   const peers = new Map()
   let sequence = 0
   server = createServer(async (req, res) => {
@@ -93,7 +92,16 @@ async function fixture(t, { managed = true } = {}) {
     const provider = { model: 'gpt-6.1-sol', model_provider: 'isolated', model_providers: { isolated: {
       name: 'isolated fixed fixture', base_url: `http://127.0.0.1:${server.address().port}/${key}/v1`, wire_api: 'responses', requires_openai_auth: false,
     } }, shell_environment_policy: { inherit: 'none' }, analytics: { enabled: false }, feedback: { enabled: false } }
-    const run = new AgentRun({ ...launch, env: { ...env, CODEX_CONFIG: JSON.stringify({ ...overrides, ...provider }) }, cwd, name: 'Codex', mcpServers: [], startMs: 20000, requestMs: 15000 })
+    const run = new AgentRun({
+      ...launch,
+      env: { ...env, CODEX_CONFIG: JSON.stringify({ ...overrides, ...provider }) },
+      cwd,
+      name: 'Codex',
+      mcpServers: [],
+      startMs: 20000,
+      requestMs: 15000,
+      ...(select ? { profileModes: { 'read-only': profile.mode }, initialMode: profile.mode } : {}),
+    })
     runs.push(run)
     await run.start()
     if (select) {

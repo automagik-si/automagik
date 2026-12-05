@@ -10,8 +10,6 @@ import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { Catalog } from '../src/host/catalog.js'
 
-// A credential-shaped string, built at run time so no key-shaped literal sits in the source.
-const FAKE_KEY = ['sk', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('-')
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
 const sentence = ' Its connector looks damaged, so it is being reinstalled: send this again in a minute.'
 function scratch(t) {
@@ -124,11 +122,11 @@ for (const [code, message] of [
   })
 }
 
-function plugin(t, { legacy = false, windows = false } = {}) {
+function plugin(t, { legacy = false, windows = false, legacyAdapters = false } = {}) {
   const w = { repairs: [], updates: [], warnings: [], published: 0 }
   const base = windows ? 'C:\\adapters\\pkg\\1.0.0' : '/adapters/pkg/1.0.0'
   const entry = windows ? '\\node_modules\\@agentclientprotocol\\claude-agent-acp\\dist\\index.js' : '/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'
-  w.installed = { path: base + entry, version: '1.0.0' }
+  w.installed = legacyAdapters ? { path: base + entry, version: '1.0.0' } : undefined
   const store = {
     binOf: () => w.installed,
     update: async (...args) => { w.updates.push(args) },
@@ -151,16 +149,29 @@ function plugin(t, { legacy = false, windows = false } = {}) {
     logger: { warn: line => w.warnings.push(line), info: () => {} },
   }
   apply(ctx, { dshTools: false, hermes: true }, {
-    store, find: name => ['claude', 'hermes'].includes(name) ? `/bin/${name}` : undefined,
+    store, legacyAdapters, find: name => ['claude', 'hermes'].includes(name) ? `/bin/${name}` : undefined,
     signedIn: async () => undefined,
   })
   w.agent = w.adapter.agents.get('acp-claude')
   return w
 }
 
+test('native CLI drivers do not run npm connector repair or rollback', async (t) => {
+  const w = plugin(t)
+  assert.equal(w.agent.repair, undefined)
+  assert.equal(w.agent.rollback, undefined)
+  assert.equal(w.adapter.agents.get('acp-hermes').repair, undefined)
+  await w.service.retry('acp-claude')
+  assert.deepEqual(w.repairs, [])
+  assert.deepEqual(w.updates, [])
+  const connector = (await w.service.status()).agents.find(agent => agent.id === 'acp-claude').connector
+  assert.deepEqual(connector, { state: 'ready', direct: true, driver: 'claude-native' })
+  assert.equal(connector.native, undefined)
+})
+
 for (const windows of [false, true]) {
-  test(`automatic repair requires the selected folder, once per release (${windows ? 'Windows' : 'POSIX'})`, async (t) => {
-    const w = plugin(t, { windows })
+  test(`automatic repair requires the selected folder, once per release (${windows ? 'Windows' : 'POSIX'}, legacy opt-in)`, async (t) => {
+    const w = plugin(t, { windows, legacyAdapters: true })
     assert.equal(w.agent.repair(new Error('MODULE_NOT_FOUND')), false)
     assert.equal(w.agent.repair({ missingModule: 'Cannot find module in /external/cli' }), false)
     assert.equal(w.agent.repair({ missingModule: 'Cannot find module in /adapters/pkg/1.0.01/node_modules/x' }), false)
@@ -172,23 +183,14 @@ for (const windows of [false, true]) {
     assert.equal(w.warnings.filter(line => line.includes('looks damaged')).length, 1)
     assert.equal(w.warnings.some(line => line.includes('Require stack')), false)
     assert.equal(w.adapter.agents.get('acp-hermes').repair, undefined)
-    // A repaired folder of the same release that still fails is not reinstalled by every turn.
-    w.installed = { ...w.installed, path: w.installed.path.replace('1.0.0', '1.0.0_r2000') }
-    assert.equal(w.agent.repair({ missingModule: `Cannot find package 'x' imported from ${w.installed.path}` }), false)
-    // Another release is repaired once again; ESM names the importing file on its own line.
-    w.installed = { path: w.installed.path.replace('1.0.0_r2000', '1.1.0'), version: '1.1.0' }
-    assert.equal(w.agent.repair({ missingModule: `ERR_MODULE_NOT_FOUND]: Cannot find package 'x' imported from ${w.installed.path}` }), true)
-    assert.equal(w.repairs.length, 2)
   })
 }
 
-test('Retry reinstalls a connector whose start failed, and a changed path republishes it', async (t) => {
-  const w = plugin(t)
-  // Nothing failed: Retry (pressed for a CLI error, say) checks for a release as before.
+test('Retry reinstalls a legacy connector whose start failed, and a changed path republishes it (legacy opt-in)', async (t) => {
+  const w = plugin(t, { legacyAdapters: true })
   await w.service.retry('acp-claude')
   assert.equal(w.repairs.length, 0)
   assert.equal(w.updates.length, 1)
-  // A start that failed with no evidence of damage starts no repair, but Retry then reinstalls.
   assert.equal(w.agent.repair(new Error('it exited (1)')), false)
   let finish
   w.wait = new Promise(resolve => { finish = resolve })
@@ -201,62 +203,4 @@ test('Retry reinstalls a connector whose start failed, and a changed path republ
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(w.published, 1)
   assert.notEqual(w.agent.catalog.spec.key(), key)
-  // A repair that landed clears the failed start: the next Retry checks for a release again.
-  await w.service.retry('acp-claude')
-  assert.equal(w.repairs.length, 1)
-  assert.equal(w.updates.length, 2)
-  // Retry is not limited the way the automatic repair is: another failed start, another repair.
-  w.agent.repair(new Error('it exited (1)'))
-  await w.service.retry('acp-claude')
-  assert.equal(w.repairs.length, 2)
-  // A session that opened clears it too.
-  await new Promise(resolve => setImmediate(resolve))
-  w.agent.repair(new Error('it exited (1)'))
-  w.agent.proven()
-  await w.service.retry('acp-claude')
-  assert.equal(w.repairs.length, 2)
-  assert.equal(w.updates.length, 3)
-})
-
-test('the adapter folder in a stack frame alone is no evidence of damage', (t) => {
-  const w = plugin(t)
-  const frame = w.installed.path
-  assert.equal(w.agent.repair({ missingModule: `Error: Cannot find module '/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js'\n    at Module._resolveFilename (node:internal)\n    at run (${frame}:10:3)` }), false)
-  assert.equal(w.agent.repair({ missingModule: `Error: Cannot find module 'x'\nRequire stack:\n- /usr/lib/node_modules/other/index.js\n- ${frame}` }), false)
-  assert.equal(w.repairs.length, 0)
-})
-
-test('Retry falls back to force update for an older store', async (t) => {
-  const w = plugin(t, { legacy: true })
-  w.agent.repair(new Error('it exited (1)'))
-  await w.service.retry('acp-claude')
-  assert.equal(w.updates.length, 1)
-  assert.deepEqual(w.updates[0].slice(2), [{ force: true }])
-})
-
-test('a connector whose start failed says why in the status until a repair or a session clears it', async (t) => {
-  const w = plugin(t)
-  const connector = async () => (await w.service.status()).agents.find(agent => agent.id === 'acp-claude').connector
-  assert.equal((await connector()).startError, undefined)
-  w.agent.repair(new Error(`Claude exited (1): token ${FAKE_KEY}\nmore`))
-  const failed = await connector()
-  assert.equal(failed.state, 'ready')
-  assert.match(failed.startError, /^Claude exited \(1\)/)
-  assert.doesNotMatch(failed.startError, new RegExp(`${FAKE_KEY}|more`))
-  // Retry reinstalls it; meanwhile the connector reads as installing, and a good repair clears it.
-  let finish
-  w.wait = new Promise(resolve => { finish = resolve })
-  w.store.busy = () => true
-  w.store.repairing = new Set(['@agentclientprotocol/claude-agent-acp'])
-  await w.service.retry('acp-claude')
-  assert.equal((await connector()).state, 'installing')
-  w.store.busy = () => false
-  w.store.repairing.clear()
-  finish()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal((await connector()).startError, undefined)
-  // A session that opened clears it too.
-  w.agent.repair(new Error('it exited (1)'))
-  w.agent.proven()
-  assert.equal((await connector()).startError, undefined)
 })

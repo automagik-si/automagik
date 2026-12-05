@@ -4,8 +4,8 @@
 // in a throwaway home, reads the receipts that run wrote, and records the tuple only when every
 // required phase passed. Nothing is installed, signed in or sent off this machine.
 //
-//   node scripts/acp-qualify.mjs qualify --route acp-claude --adapter <dist/index.js> --cli <claude>
-//   node scripts/acp-qualify.mjs revoke --route acp-claude [--adapter-version 0.113.0]
+//   node scripts/acp-qualify.mjs qualify --route acp-claude --cli <claude>
+//   node scripts/acp-qualify.mjs revoke --route acp-claude [--adapter-version 2.1.332]
 //   node scripts/acp-qualify.mjs list
 //
 // The record is <AUTOMAGIK_HOME>/acp-continuity.json (`--home` names another folder). The app
@@ -20,16 +20,24 @@ import { readReceipts } from './acp-receipts.mjs'
 import { qualificationOf, qualificationPath, readQualification, recordQualification, revokeQualification } from '../src/host/qualification.js'
 
 const PLUGIN = join(import.meta.dirname, '..')
-const ENV = { 'acp-claude': ['AUTOMAGIK_TEST_CLAUDE_ACP', 'AUTOMAGIK_TEST_CLAUDE', 'Claude'], 'acp-codex': ['AUTOMAGIK_TEST_CODEX_ACP', 'AUTOMAGIK_TEST_CODEX', 'Codex'] }
+const ENV = { 'acp-claude': ['AUTOMAGIK_TEST_CLAUDE', 'Claude'], 'acp-codex': ['AUTOMAGIK_TEST_CODEX', 'Codex'] }
 
-export function qualify({ route, adapter, cli, home, run = spawnSync, log = console.log }) {
+export function qualify({ route, cli, home, run = spawnSync, log = console.log }) {
   const names = ENV[route]
   if (names === undefined) throw new Error(`no qualification scenario for ${route}`)
   const receipts = mkdtempSync(join(tmpdir(), 'acp-qualify-'))
   try {
-    const result = run(process.execPath, ['--import', './test/harness-resolve.mjs', '--test', '--test-name-pattern', names[2], 'test/real-backend.test.js'], {
+    const childEnv = {
+      ...process.env,
+      ACP_RECEIPT_DIR: receipts,
+      AUTOMAGIK_TEST_CLAUDE: route === 'acp-claude' ? cli : '',
+      AUTOMAGIK_TEST_CODEX: route === 'acp-codex' ? cli : '',
+    }
+    delete childEnv.AUTOMAGIK_TEST_CLAUDE_ACP
+    delete childEnv.AUTOMAGIK_TEST_CODEX_ACP
+    const result = run(process.execPath, ['--import', './test/harness-resolve.mjs', '--test', '--test-name-pattern', names[1], 'test/real-backend.test.js'], {
       cwd: PLUGIN, encoding: 'utf8', timeout: 300_000,
-      env: { ...process.env, [names[0]]: adapter, [names[1]]: cli, ACP_RECEIPT_DIR: receipts, AUTOMAGIK_TEST_CLAUDE_ACP: route === 'acp-claude' ? adapter : '', AUTOMAGIK_TEST_CODEX_ACP: route === 'acp-codex' ? adapter : '' },
+      env: childEnv,
     })
     const read = readReceipts(receipts).filter(item => item.problems.length === 0).map(item => item.receipt)
     const outcome = result.status === 0 ? qualificationOf(read, { route, backend: 'loopback-stub' }) : { refused: [`the scenario failed (exit ${result.status})`] }
@@ -51,8 +59,8 @@ if (import.meta.main) {
   const home = values.home ?? process.env.AUTOMAGIK_HOME ?? join(homedir(), '.automagik')
   const [command] = positionals
   if (command === 'qualify') {
-    if (!values.route || !values.adapter || !values.cli) throw new Error('qualify needs --route, --adapter and --cli')
-    process.exitCode = qualify({ route: values.route, adapter: values.adapter, cli: values.cli, home }).qualified ? 0 : 1
+    if (!values.route || !values.cli) throw new Error('qualify needs --route and --cli')
+    process.exitCode = qualify({ route: values.route, cli: values.cli, home }).qualified ? 0 : 1
   } else if (command === 'revoke') {
     if (!values.route) throw new Error('revoke needs --route')
     console.log(`${values.route}: ${revokeQualification(qualificationPath(home), { route: values.route, adapterVersion: values['adapter-version'] })} entr(ies) revoked`)

@@ -142,18 +142,18 @@ async function checkAcp(page, problems) {
 
 // The Claude Code and Codex rows in each state, from fixtures the page's acp calls get (the
 // rest of the host is real): Connect AI, then the Settings page. --acp-shots <dir>.
-const row = (id, over) => ({ id, key: id === 'acp-claude' ? 'claude' : 'codex', name: id === 'acp-claude' ? 'Claude Code' : 'Codex', on: true, cli: { found: true, installUrl: id === 'acp-claude' ? 'https://code.claude.com/docs/en/setup' : 'https://developers.openai.com/codex/cli' }, connector: { state: 'ready', version: '0.31.0' }, signedIn: true, listed: true, restartNeeded: false, ...over })
+const row = (id, over) => ({ id, key: id === 'acp-claude' ? 'claude' : 'codex', name: id === 'acp-claude' ? 'Claude Code' : 'Codex', on: true, cli: { found: true, installUrl: id === 'acp-claude' ? 'https://code.claude.com/docs/en/setup' : 'https://developers.openai.com/codex/cli' }, connector: { state: 'ready', direct: true, driver: id === 'acp-claude' ? 'claude-native' : 'codex-native', version: '0.31.0' }, signedIn: true, listed: true, restartNeeded: false, ...over })
 const ACP_STATES = {
-  'not-installed': [row('acp-claude', { cli: { found: false, installUrl: 'https://code.claude.com/docs/en/setup' }, connector: { state: 'no-cli' }, signedIn: undefined, listed: false }), row('acp-codex', { cli: { found: false, installUrl: 'https://developers.openai.com/codex/cli' }, connector: { state: 'no-cli' }, signedIn: undefined, listed: false })],
-  'installing': [row('acp-claude', { connector: { state: 'installing' }, listed: false }), row('acp-codex', { on: false, connector: { state: 'off' }, listed: false })],
-  'failed': [row('acp-claude', { connector: { state: 'failed', error: 'npm answered 503 for @agentclientprotocol/claude-agent-acp' }, listed: false }), row('acp-codex', { connector: { state: 'installing' }, signedIn: false, listed: false })],
+  'not-installed': [row('acp-claude', { cli: { found: false, installUrl: 'https://code.claude.com/docs/en/setup' }, connector: { state: 'no-cli', direct: true, driver: 'claude-native' }, signedIn: undefined, listed: false }), row('acp-codex', { cli: { found: false, installUrl: 'https://developers.openai.com/codex/cli' }, connector: { state: 'no-cli', direct: true, driver: 'codex-native' }, signedIn: undefined, listed: false })],
+  'installing': [row('acp-claude', { connector: { state: 'installing' }, listed: false }), row('acp-codex', { on: false, connector: { state: 'off', direct: true, driver: 'codex-native' }, listed: false })],
+  'failed': [row('acp-claude', { connector: { state: 'failed', error: 'connector check failed' }, listed: false }), row('acp-codex', { connector: { state: 'installing' }, signedIn: false, listed: false })],
   'ready': [row('acp-claude'), row('acp-codex', { signedIn: false })],
   'restart-needed': [row('acp-claude', { listed: false, restartNeeded: true }), row('acp-codex')],
 }
 const SAYS = {
   'not-installed': /The claude CLI is not on this computer[\s\S]*Install Claude Code[\s\S]*The codex CLI is not on this computer/,
   'installing': /Installing its connector in the background[\s\S]*Off\. Turn it on to use Codex/,
-  'failed': /The connector did not install: npm answered 503[\s\S]*Retry[\s\S]*Not signed in\. Run codex login/,
+  'failed': /The connector did not install: connector check failed[\s\S]*Retry[\s\S]*Not signed in to Codex\. Sign in from a Bot's chat\./,
   'ready': /Ready: pick Claude Code in the model picker[\s\S]*Ready: pick Codex in the model picker/,
   'restart-needed': /Restart DSH to see Claude Code in the model picker/,
   'without-acp-dsh': /^(?![\s\S]*coding agents)[\s\S]*turn on your ais/i,
