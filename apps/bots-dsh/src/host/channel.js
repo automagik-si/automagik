@@ -563,7 +563,7 @@ export function install(rt) {
     return bot && [id, bot.permissionRev, bot.shell, bot.filesMirror, bot.denyTools, bot.legacyOmniCovered, rt.omniRolePolicyReady(id)]
   })
   const reconcileLegacyOmniOnce = async () => {
-    if (state.positions !== 1 || rt.chiefRecovery?.() || !rt.holdsLock()
+    if (state.positions !== 1 || rt.chiefRecovery?.() || rt.holdsLock?.() !== true
       || rt.teamAvailable?.() !== true || (rt.stateWriteProof?.() ?? 'steady') !== 'steady'
       || legacyReconcileBlocked()) return false
     const mode = reconcileMode()
