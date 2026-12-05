@@ -423,6 +423,25 @@ export function install(rt) {
   /** @type {Map<string, {text:string, botId?:string, name?:string, reportBack?:boolean, kickoff?:boolean, references?:{labels:string[], text:string}[]}[]>} messages a room's next relay posts */
   const roomInbox = new Map()
   const queueRoomMessage = (roomId, item) => roomInbox.set(roomId, [...(roomInbox.get(roomId) ?? []), item])
+  const isHumanUserSource = source => source?.kind === 'user'
+    && !source.handoff && !source.resumed && !source.resumedByUpdate && !source.forwarded && !source.generated
+  const closeRoomCards = (roomId, outcome = 'replied') => {
+    if (typeof roomId !== 'string' || roomId === '') return
+    let changed = false
+    for (const [sessionId, card] of Object.entries(state.questions ?? {})) {
+      if (card?.roomId !== roomId) continue
+      rt.closeCard?.(sessionId, card, outcome)
+      delete state.questions[sessionId]
+      changed = true
+    }
+    for (const [sessionId, card] of Object.entries(state.views ?? {})) {
+      if (card?.roomId !== roomId) continue
+      rt.closeCard?.(sessionId, card, outcome)
+      delete state.views[sessionId]
+      changed = true
+    }
+    if (changed) void rt.save().catch(() => {})
+  }
   // Member turns of a group round the user stopped: what they end with stays out of the group.
   const stoppedRoomTurns = new Set()
   // Running DSH subagents spawned by each Bot Session: parentSessionId → Map<childId, {childId, label?, since}>.
@@ -1639,7 +1658,9 @@ export function install(rt) {
             } else if (rt.workOf?.(entry.info) !== run.parent) entry.later = [...(entry.later ?? []), { info, text: textOf(event.data.content) }]
           }
         } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+          const human = isHumanUserSource(source)
           if (rt.roomOf(id) && source.kind === 'user') {
+            const room = rt.roomOf(id)
             const content = Array.isArray(event.data.content) ? event.data.content : []
             const images = content.filter(block => block?.type === 'image' && !block.offloaded).map(block => block.attachment)
             const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
@@ -1650,7 +1671,7 @@ export function install(rt) {
                 ? [{ messageId: event.data.id, blockIndex,
                   attachmentId: block.attachment.attachmentId, kind: block.type }] : [])
             const skillRequests = requestedSkills(content)
-            queueRoomMessage(rt.roomOf(id).id, {
+            queueRoomMessage(room.id, {
               humanSecretInput: rt.humanSecretAdmission?.witnessRoom(session, event),
               text: textOf(content),
               ...(skillRequests.length > 0 ? { skillRequests } : {}),
@@ -1660,12 +1681,11 @@ export function install(rt) {
               ...(typeof source.rpcId === 'string' && source.rpcId.startsWith('pocket-') ? { requestId: source.rpcId } : {}),
               ...(viaOf(source) ? { via: viaOf(source) } : {}),
             })
+            if (human) closeRoomCards(room.id, 'replied')
           }
           const own = rt.chatOwners.get(id)
           if (own !== undefined) rt.userWrote(own)
           // A person's request to a Solver opens the review its delivery is marked with (review-mark.js).
-          const human = source.kind === 'user'
-            && !source.handoff && !source.resumed && !source.resumedByUpdate && !source.forwarded && !source.generated
           const question = state.questions[id]
           const closesQuestion = question !== undefined && (human || source.callId === (question.callId ?? question.id))
           const closeQuestion = () => {
@@ -1713,7 +1733,13 @@ export function install(rt) {
       }
       case 'agent/inbox/spliced':
         // A message the user sends to a group while its round runs joins that round.
-        if (rt.roomOf(id)) rt.nudgeRoom?.(rt.roomOf(id).id)
+        if (rt.roomOf(id)) {
+          const roomId = rt.roomOf(id).id
+          rt.nudgeRoom?.(roomId)
+          if ((event.data?.inserted ?? []).some(message => isHumanUserSource(message?.source))) {
+            closeRoomCards(roomId, 'replied')
+          }
+        }
         if (stoppedSubagentParents.has(id) || stoppedToolJobSessions.has(id) || stoppedJobIdsBySession.has(id)) {
           for (const inserted of event.data?.inserted ?? []) {
             const removeSubagent = stoppedSubagentParents.has(id)

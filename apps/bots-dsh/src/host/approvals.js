@@ -434,7 +434,7 @@ export function install(rt) {
     const context = grantContext.get(pendingEntry)
     const { answer, ...entry } = pendingEntry
     const offer = context && grantInternals(rt)?.offerView(context.grantEntry, context.request)
-    return { ...entry, answerable: answer !== undefined, ...offer }
+    return { ...entry, answerable: answer !== undefined, ...(localOnly.has(pendingEntry) ? { localReview: true } : {}), ...offer }
   })
   function groupAskCurrent(id, room) {
     const entry = pending.get(id)

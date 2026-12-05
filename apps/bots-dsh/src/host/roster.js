@@ -2057,14 +2057,38 @@ export function install(rt) {
         await rt.saveCopy(team => {
           check()
           const target = rt.own(team.rooms, id)
+          const dismissTeamCards = (sid) => {
+            const q = team.questions?.[sid]
+            if (q !== undefined) {
+              if (typeof q?.callId === 'string') {
+                const target = typeof q.callSessionId === 'string' ? q.callSessionId : sid
+                team.closedCards ??= {}
+                team.closedCards[target] = { ...rt.own(team.closedCards, target), [q.callId]: 'dismissed' }
+              }
+              delete team.questions[sid]
+            }
+            const v = team.views?.[sid]
+            if (v !== undefined) {
+              if (typeof v?.callId === 'string') {
+                const target = typeof v.callSessionId === 'string' ? v.callSessionId : sid
+                team.closedCards ??= {}
+                team.closedCards[target] = { ...rt.own(team.closedCards, target), [v.callId]: 'dismissed' }
+              }
+              delete team.views[sid]
+            }
+          }
           for (const member of removed) {
             const sessionId = target.sessions?.[member]
             if (target.seen) delete target.seen[member]
             if (target.memberDirs) delete target.memberDirs[member]
             if (sessionId === undefined) continue
             delete target.sessions[member]
-            for (const part of target.segments?.[member] ?? []) delete team.switching[part.sessionId]
+            for (const part of target.segments?.[member] ?? []) {
+              dismissTeamCards(part.sessionId)
+              delete team.switching[part.sessionId]
+            }
             if (target.segments) delete target.segments[member]
+            dismissTeamCards(sessionId)
             delete team.switching[sessionId]
           }
           target.members = members
@@ -2201,6 +2225,19 @@ export function install(rt) {
       }
     }
     for (const botId of Object.keys(room.sessions ?? {})) rt.dropGroupSession(room, botId)
+    const sweepSet = new Set(sweep)
+    for (const [sid, card] of Object.entries(state.questions ?? {})) {
+      if (sweepSet.has(sid) || card?.roomId === id) {
+        rt.closeCard(sid, card, 'dismissed')
+        delete state.questions[sid]
+      }
+    }
+    for (const [sid, card] of Object.entries(state.views ?? {})) {
+      if (sweepSet.has(sid) || card?.roomId === id) {
+        rt.closeCard(sid, card, 'dismissed')
+        delete state.views[sid]
+      }
+    }
     // Its tasks keep the level they run at as a cap, then take their Bot's own or lower.
     rt.capTasks(task => rt.taskOfRoom(task, id))
     for (const segment of room.parts ?? []) delete state.switching[segment.sessionId]

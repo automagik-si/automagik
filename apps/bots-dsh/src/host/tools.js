@@ -13,7 +13,7 @@ import { NAME_MAX } from './requests.js'
 import { headOf, unquote } from './text.js'
 import { mentionSpans } from '../shared/mentions.js'
 import { BUILTIN_ROLES, genieDetached } from '../shared/roles.js'
-import { checkShownView, showViewDescription, showViewParameters } from 'deep-view/core'
+import { checkShownView, showViewDescription, showViewParameters, viewCardText } from 'deep-view/core'
 import { SHOWABLE_PAGES, isShowablePage } from '../shared/settings-pages.js'
 import { PROPOSAL_FIELDS, proposalLine } from '../shared/proposals.js'
 import { ROLE_MAX } from '../shared/bot-profile.js'
@@ -1017,7 +1017,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'ask_user',
-    description: 'Show the user a short multiple-choice question card in the chat (the user can also type their own answer). Calling it ends your turn; the chosen answer arrives later as the user\'s next message.',
+    description: 'Show the user a short multiple-choice question card in the chat (in your own chat, the user can also type their own answer). Group cards accept listed choices only; do not set allowCustom in a group. Calling it ends your turn; the chosen answer arrives later as the user\'s next message.',
     parameters: {
       question: { type: 'string', required: true, description: 'One short question' },
       options: {
@@ -1041,8 +1041,15 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const id = exec.agent?.id
-      if (rt.groupOwners.has(id)) return 'Question cards only work in your own chat. In a group, ask in your message instead.'
-      if (!rt.chatOwners.has(id)) return `Only Bots on the team can use ask_user. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
+      const owner = rt.groupOwners.get(id)
+      const room = owner === undefined ? undefined : rt.roomOf(owner.roomId)
+      const roomSessionId = room === undefined ? undefined : rt.sessionOfRoom(room)
+      const groupCard = owner === undefined
+        ? undefined
+        : rt.extended?.groupCardsFor?.({ kind: 'question', sessionId: id, roomId: owner.roomId, botId: owner.botId, roomSessionId })
+      if (owner !== undefined && (room === undefined || groupCard?.allowed !== true)) return 'Question cards only work in your own chat. In a group, ask in your message instead.'
+      if (owner !== undefined && args.allowCustom === true) return 'Group question cards accept listed choices only. Call ask_user with allowCustom: false, or ask for free text in your message instead.'
+      if (owner === undefined && !rt.chatOwners.has(id)) return `Only Bots on the team can use ask_user. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
       const options = questionOptions(args.options)
       if (options.length === 0) return 'Give at least one option.'
       const card = {
@@ -1053,10 +1060,23 @@ export function install(rt) {
         options,
         multiSelect: args.multiSelect === true,
         ...(args.allowCustom === true ? { allowCustom: true } : {}),
+        ...(owner === undefined ? {} : { roomId: owner.roomId, botId: owner.botId }),
+        ...(groupCard?.origin === undefined ? {} : { channelOrigin: groupCard.origin }),
         askedAt: Date.now(),
       }
       await rt.solverQuestion?.(rt.chatOwners.get(id), card.callId ?? card.id)
       state.questions[id] = card
+      if (owner !== undefined && room !== undefined) {
+        const bot = rt.botOf(owner.botId)
+        if (bot !== undefined) {
+          rt.logRoom?.(room, {
+            who: bot.name,
+            botId: owner.botId,
+            questionId: card.id,
+            text: `Asked: ${card.question}\n${options.map((option, index) => `${index + 1}. ${option.label}`).join('\n')}`,
+          })
+        }
+      }
       await rt.save()
       rt.cardShown?.(id, 'question', state.questions[id].question)
       exec.concludeTurn?.()
@@ -1068,14 +1088,20 @@ export function install(rt) {
   // the sessions ds-bot does not own, while this one shadows it inside them.
   rt.teamTools.push(defineTool({
     name: 'show_view',
-    description: showViewDescription({ where: 'your own chat' }),
+    description: showViewDescription({ where: 'your own chat or a channel-originated group' }),
     parameters: showViewParameters,
     output,
     async execute(args, exec) {
       await rt.load()
       const id = exec.agent?.id
-      if (rt.groupOwners.has(id)) return 'View cards only work in your own chat. In a group, ask in your message instead.'
-      if (!rt.chatOwners.has(id)) return `Only Bots on the team can use show_view. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
+      const owner = rt.groupOwners.get(id)
+      const room = owner === undefined ? undefined : rt.roomOf(owner.roomId)
+      const roomSessionId = room === undefined ? undefined : rt.sessionOfRoom(room)
+      const groupCard = owner === undefined
+        ? undefined
+        : rt.extended?.groupCardsFor?.({ kind: 'view', sessionId: id, roomId: owner.roomId, botId: owner.botId, roomSessionId })
+      if (owner !== undefined && (room === undefined || groupCard?.allowed !== true)) return 'View cards only work in your own chat. In a group, ask in your message instead.'
+      if (owner === undefined && !rt.chatOwners.has(id)) return `Only Bots on the team can use show_view. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
       const checked = checkShownView(args.title, args.view)
       if (checked.error !== undefined) return checked.error
       const title = checked.title
@@ -1083,13 +1109,40 @@ export function install(rt) {
       if (!checked.interactive && args.await_reply === true) return 'This view has nothing to submit; call show_view with await_reply: false.'
       if (checked.interactive && args.await_reply === false) return 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.'
       const awaitReply = args.await_reply ?? checked.interactive
-      if (!awaitReply) return 'The view is on screen.'
-      state.views[id] = {
+      if (!awaitReply) {
+        if (owner !== undefined && room !== undefined) {
+          const bot = rt.botOf(owner.botId)
+          if (bot !== undefined) {
+            rt.logRoom?.(room, {
+              who: bot.name,
+              botId: owner.botId,
+              text: viewCardText({ title, view }) || title,
+            })
+            await rt.save()
+          }
+        }
+        return 'The view is on screen.'
+      }
+      const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         title,
         view,
+        ...(owner === undefined ? {} : { roomId: owner.roomId, botId: owner.botId }),
+        ...(groupCard?.origin === undefined ? {} : { channelOrigin: groupCard.origin }),
         askedAt: Date.now(),
+      }
+      state.views[id] = card
+      if (owner !== undefined && room !== undefined) {
+        const bot = rt.botOf(owner.botId)
+        if (bot !== undefined) {
+          rt.logRoom?.(room, {
+            who: bot.name,
+            botId: owner.botId,
+            viewId: card.id,
+            text: viewCardText({ title, view }) || title,
+          })
+        }
       }
       await rt.save()
       rt.cardShown?.(id, 'view', title)
