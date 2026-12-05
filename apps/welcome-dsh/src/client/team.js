@@ -1283,15 +1283,21 @@ function usePower() {
 // its box as a press would. The other cards stay there to add, then or later. Unfold's card is
 // shown only in Unfold's own instance, which always opens for Unfold (preload 'unfold'), and
 // comes first there.
-export function teamOrder(preload) {
-  if (preload === 'unfold') return ['unfold', 'omni', 'genie']
-  return preload === 'genie' ? ['genie', 'omni'] : ['omni', 'genie']
+const preloadList = (preload, preloads) => (Array.isArray(preloads) && preloads.length > 0 ? preloads : preload ? [preload] : [])
+
+export function teamOrder(preload, preloads) {
+  const list = preloadList(preload, preloads)
+  if (list.includes('unfold')) return ['unfold', 'omni', 'genie']
+  return list[0] === 'genie' ? ['genie', 'omni'] : ['omni', 'genie']
 }
-export const cardsOf = preload => teamOrder(preload)
-export const preselected = preload => ({ omni: preload === 'omni', genie: preload === 'genie', ...(preload === 'unfold' ? { unfold: true } : {}) })
-// Whether Omni powers on by itself now: preloaded, still asleep, and never switched off here.
-export const powersOnByItself = (preload, phase, detail, started, kind = 'omni') =>
-  preselected(preload)[kind] === true && !started && phase === 'asleep' && detail?.removed !== true
+export const cardsOf = (preload, preloads) => teamOrder(preload, preloads)
+export const preselected = (preload, preloads) => {
+  const list = preloadList(preload, preloads)
+  return { omni: list.includes('omni'), genie: list.includes('genie'), ...(list.includes('unfold') ? { unfold: true } : {}) }
+}
+// Whether a Bot card powers on by itself now: preloaded, still asleep, and never switched off here.
+export const powersOnByItself = (preload, phase, detail, started, kind = 'omni', preloads) =>
+  preselected(preload, preloads)[kind] === true && !started && phase === 'asleep' && detail?.removed !== true
 
 // Who joins, in words, for the button.
 export function joinedLabel({ omni, genie, unfold = false }, name) {
@@ -1374,7 +1380,7 @@ export function TeamStep(props) {
   useEffect(() => { if (state) glitch() }, [state, glitch])
   useEffect(() => {
     if (!state) return
-    if (!explicit && powersOnByItself(state.preload, power.phase, power.detail, autoPowered.current)) {
+    if (!explicit && powersOnByItself(state.preload, power.phase, power.detail, autoPowered.current, 'omni', state.preloads)) {
       autoPowered.current = true
       power.toggle()
     } else if (!autoPowered.current) {
@@ -1384,7 +1390,7 @@ export function TeamStep(props) {
   useEffect(() => {
     if (explicit || !state) return
     if (!powersOnByItself(
-      state.preload, geniePower.phase, geniePower.detail, genieAutoPowered.current, 'genie',
+      state.preload, geniePower.phase, geniePower.detail, genieAutoPowered.current, 'genie', state.preloads,
     )) return
     genieAutoPowered.current = true
     setLastPressed('genie')
@@ -1393,7 +1399,7 @@ export function TeamStep(props) {
   useEffect(() => {
     if (explicit || !state) return
     if (!powersOnByItself(
-      state.preload, unfoldPower.phase, unfoldPower.detail, unfoldAutoPowered.current, 'unfold',
+      state.preload, unfoldPower.phase, unfoldPower.detail, unfoldAutoPowered.current, 'unfold', state.preloads,
     )) return
     unfoldAutoPowered.current = true
     setLastPressed('unfold')
@@ -1442,7 +1448,7 @@ export function TeamStep(props) {
   },
   h(TeamLede, { name }),
   h('div', { className: 'oai-select' },
-    ...cardsOf(state.preload).map(id => (id === 'omni'
+    ...cardsOf(state.preload, state.preloads).map(id => (id === 'omni'
       ? h(OmniCard, { key: 'omni', power: omniPower, onPower: () => { setLastPressed('omni'); power.toggle() }, type: omniType, abilities, onToggle: (row, on) => setAbilities(rows => ({ ...rows, [row]: on })), live })
       : id === 'genie'
         ? h(GenieCard, { key: 'genie', host: state.host ?? null, power: { ...geniePower, toggle: () => { setLastPressed('genie'); geniePower.toggle() } } })

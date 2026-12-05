@@ -36,6 +36,7 @@
 import { z } from 'zod'
 import { PI_AI, keyRefOf } from './providers.js'
 import { acpService, agentRunning, agentView, setAgent } from './acp.js'
+import { DEFAULT_GATEWAY_NAME, GATEWAY_KEY_REF, GATEWAY_ROUTE_ID, trustedGatewayEnv } from './gateway.js'
 
 const RECORD_SCOPE = 'llm-pi-ai'
 export const DEEPSEEK_REF = 'DEEPSEEK_API_KEY'
@@ -155,9 +156,29 @@ async function ollamaRunning(fetchImpl) {
   }
 }
 
-export function createAiActions(ctx, { fetch: fetchImpl = globalThis.fetch, saveRoute, unsetRoute } = {}) {
+export function createAiActions(ctx, { fetch: fetchImpl = globalThis.fetch, saveRoute, unsetRoute, env } = {}) {
   const llm = () => service(ctx, 'llm')
   const authorization = () => service(ctx, 'authorization')
+
+  async function workspaceGatewayRow(seen) {
+    if (!Object.hasOwn(seen.routes, GATEWAY_ROUTE_ID)) return null
+    const route = seen.routes[GATEWAY_ROUTE_ID]
+    const ref = typeof route?.apiKeyEnv === 'string' && route.apiKeyEnv !== '' ? route.apiKeyEnv : GATEWAY_KEY_REF
+    const described = await quietly(() => ctx.credentials.describe(ref), {})
+    const trustedEnv = trustedGatewayEnv(ctx, env)
+    const keyed = (described?.configured === true && described?.source !== 'project-env')
+      || (typeof trustedEnv?.[ref] === 'string' && trustedEnv[ref].trim() !== '')
+    const name = typeof route?.displayName === 'string' && route.displayName.trim() !== '' ? route.displayName.trim() : DEFAULT_GATEWAY_NAME
+    return {
+      id: GATEWAY_ROUTE_ID,
+      name,
+      via: 'Workspace AI gateway',
+      kind: 'workspace-gateway',
+      ready: keyed,
+      on: keyed,
+      found: keyed ? 'Connected by workspace' : null,
+    }
+  }
 
   // One row's state, from what DSH and this computer have.
   async function rowFor(vendor, seen) {
@@ -276,6 +297,8 @@ export function createAiActions(ctx, { fetch: fetchImpl = globalThis.fetch, save
   async function rows() {
     const seen = await look()
     const out = []
+    const gateway = await workspaceGatewayRow(seen)
+    if (gateway !== null) out.push(gateway)
     for (const vendor of VENDORS) {
       // A row the app signs in to only in place: listed when acp-dsh offers that sign-in.
       if (vendor.appOnly && seen.agents?.find(agent => agent?.id === vendor.cli)?.appSignIn !== true) continue
@@ -463,6 +486,16 @@ export function createAiActions(ctx, { fetch: fetchImpl = globalThis.fetch, save
     async 'ai-switch'(payload) {
       const parsed = Switch.safeParse(payload)
       if (!parsed.success) throw invalid('Say which AI to turn on or off.')
+      if (parsed.data.id === GATEWAY_ROUTE_ID) {
+        const seen = await look()
+        if (parsed.data.on) {
+          const current = await workspaceGatewayRow(seen)
+          if (!current?.ready) throw refused(`${DEFAULT_GATEWAY_NAME} is not set up yet.`)
+          return current
+        }
+        await unsetRoute(GATEWAY_ROUTE_ID)
+        return { id: GATEWAY_ROUTE_ID, name: DEFAULT_GATEWAY_NAME, via: 'Workspace AI gateway', kind: 'workspace-gateway', ready: false, on: false, found: null }
+      }
       const vendor = vendorOf(parsed.data.id)
       const seen = await look()
       const row = await rowFor(vendor, seen)

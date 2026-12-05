@@ -33,7 +33,7 @@ import { t } from './i18n.js'
 export const VENDOR_TERMS = 'Personal use under the vendor\'s terms'
 // How many "Add another" rows show before "Show N more".
 export const FIRST_OTHERS = 4
-export const LOGOS = { claude: 'C', chatgpt: 'G', antigravity: LOGO_OF['acp-antigravity'], deepseek: 'D', kimi: 'K', copilot: 'P', grok: 'X', openai: 'O', openrouter: 'R', zai: 'Z', moonshot: 'M', opencode: 'OC', cliproxy: '⇄', ollama: 'L' }
+export const LOGOS = { gateway: '⇄', claude: 'C', chatgpt: 'G', antigravity: LOGO_OF['acp-antigravity'], deepseek: 'D', kimi: 'K', copilot: 'P', grok: 'X', openai: 'O', openrouter: 'R', zai: 'Z', moonshot: 'M', opencode: 'OC', cliproxy: '⇄', ollama: 'L' }
 
 // dsh-subscriptions' vendors as rows, when that plugin is here.
 export function subscriptionRows(subscriptions) {
@@ -271,6 +271,7 @@ function Setup({ row, acp, onSaved, onClose }) {
     return h('p', null, t('This DSH offers no {name} sign-in.', { name: row.name }))
   }
   if (row.kind === 'gateway') return h(CliproxyForm, { onSaved })
+  if (row.kind === 'workspace-gateway') return h('p', { className: 'oai-muted' }, t('Managed by your workspace environment. Provide its key there, then restart.'))
   if (row.kind === 'local') return h('p', { className: 'oai-muted' }, t('Ollama is not running on this computer. Start it, then flip this again.'))
   if (row.kind === 'subscription') return h(SubscriptionSignIn, { tile: row.tile, onBack: onClose, onSaved, glitch: () => {} })
   return null

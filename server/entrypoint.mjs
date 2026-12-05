@@ -13,6 +13,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
+  DEFAULT_LLM_GATEWAY_KEY_FILE,
   DEFAULT_MODEL_KEY_FILE,
   ensureDataDirs,
   gateViewDir,
@@ -26,6 +27,7 @@ import {
   PROFILE,
   profileDirOf,
   publicUrlArgs,
+  RUN_SECRETS_LLM_GATEWAY_KEY_FILE,
   RUN_SECRETS_MODEL_KEY_FILE,
   safeDshLine,
   writeMeasurementMarker,
@@ -61,11 +63,9 @@ function versions() {
   }
 }
 
-/** The key from DEEPSEEK_API_KEY, else a 0400/0600 file; never log the value. */
-function modelKey(env) {
-  if (env.DEEPSEEK_API_KEY?.trim()) return { source: 'environment', key: env.DEEPSEEK_API_KEY.trim() }
-  const candidates = [env.DEEPSEEK_API_KEY_FILE, DEFAULT_MODEL_KEY_FILE, RUN_SECRETS_MODEL_KEY_FILE].filter(Boolean)
-  const file = candidates.find((candidate) => existsSync(candidate))
+function readPrivateKey(direct, candidates) {
+  if (direct?.trim()) return { source: 'environment', key: direct.trim() }
+  const file = candidates.filter(Boolean).find((candidate) => existsSync(candidate))
   if (!file) return { source: 'none' }
   const mode = statSync(file).mode & 0o777
   if (!privateMode(mode)) {
@@ -74,6 +74,19 @@ function modelKey(env) {
   const key = readFileSync(file, 'utf8').trim()
   if (!key) throw new Error(`${file} is empty`)
   return { source: file, key }
+}
+
+/** The key from DEEPSEEK_API_KEY, else a 0400/0600 file; never log the value. */
+export function modelKey(env) {
+  return readPrivateKey(env.DEEPSEEK_API_KEY, [env.DEEPSEEK_API_KEY_FILE, DEFAULT_MODEL_KEY_FILE, RUN_SECRETS_MODEL_KEY_FILE])
+}
+
+/** The LLM gateway key from AUTOMAGIK_LLM_GATEWAY_KEY, else a 0400/0600 file; never log the value. */
+export function llmGatewayKey(env) {
+  return readPrivateKey(
+    env.AUTOMAGIK_LLM_GATEWAY_KEY,
+    [env.AUTOMAGIK_LLM_GATEWAY_KEY_FILE, DEFAULT_LLM_GATEWAY_KEY_FILE, RUN_SECRETS_LLM_GATEWAY_KEY_FILE],
+  )
 }
 
 /** Save the owner-only launch URL for operators and the gate. */
@@ -475,16 +488,25 @@ async function main() {
   const launchCore = async () => {
     if (stopping) return
     let key
+    let gatewayKey
     try {
       key = modelKey(env)
+      gatewayKey = llmGatewayKey(env)
     } catch (error) {
       warn(error.message)
       process.exit(1)
     }
-    if (key.source === 'none') warn(`no model key: set DEEPSEEK_API_KEY or a 0400 file at ${DEFAULT_MODEL_KEY_FILE}`)
-    else {
+    if (gatewayKey.source !== 'none') {
+      env.AUTOMAGIK_LLM_GATEWAY_KEY = gatewayKey.key
+      log(`llm gateway key from ${gatewayKey.source}`)
+    } else if (env.AUTOMAGIK_LLM_GATEWAY_URL?.trim()) {
+      warn('AUTOMAGIK_LLM_GATEWAY_URL is set without AUTOMAGIK_LLM_GATEWAY_KEY or a 0400 key file')
+    }
+    if (key.source !== 'none') {
       env.DEEPSEEK_API_KEY = key.key
       log(`model key from ${key.source}`)
+    } else if (gatewayKey.source === 'none') {
+      warn(`no model key: set DEEPSEEK_API_KEY, AUTOMAGIK_LLM_GATEWAY_KEY or a 0400 file at ${DEFAULT_MODEL_KEY_FILE}`)
     }
 
     try {

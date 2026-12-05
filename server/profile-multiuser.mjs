@@ -5,7 +5,16 @@ import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseEnv } from 'node:util'
 import { checkFolderChain, checkProofFolder, checkSocketFile, checkSocketFolder } from '../am/runner/locks.mjs'
-import { DEFAULT_MODEL_KEY_FILE, gateViewDir, GATE_VIEW_MOUNT, PROFILE, RUN_SECRETS_DIR, RUN_SECRETS_MODEL_KEY_FILE } from './lib.mjs'
+import {
+  DEFAULT_LLM_GATEWAY_KEY_FILE,
+  DEFAULT_MODEL_KEY_FILE,
+  gateViewDir,
+  GATE_VIEW_MOUNT,
+  PROFILE,
+  RUN_SECRETS_DIR,
+  RUN_SECRETS_LLM_GATEWAY_KEY_FILE,
+  RUN_SECRETS_MODEL_KEY_FILE,
+} from './lib.mjs'
 import { packPlugin } from './plugin-payload.mjs'
 import { ADAPTER, ADAPTER_SINCE, BOTS_GUARD_SINCE, compareRelease, installedPlugins, ownership, validBuild } from './profile-state.mjs'
 
@@ -231,9 +240,11 @@ function wallValid(config, { fs, env, dshHome, cwd: workspace, imageProfile, wal
     const { checkBotConfig, physical: wallLocation, within: sameTree } = wallPaths ?? loadWallPaths(imageProfile)
     const home = resolve(env.AUTOMAGIK_HOME || '/data')
     const protectedRoots = [dshHome, dirname(DEFAULT_MODEL_KEY_FILE), join(home, 'secrets'), gateViewDir(home),
-      RUN_SECRETS_DIR, DEFAULT_MODEL_KEY_FILE, RUN_SECRETS_MODEL_KEY_FILE]
-    const key = env.DEEPSEEK_API_KEY_FILE
-    if (key) protectedRoots.push(isAbsolute(key) ? key : `${workspace}/${key}`)
+      RUN_SECRETS_DIR, DEFAULT_MODEL_KEY_FILE, DEFAULT_LLM_GATEWAY_KEY_FILE,
+      RUN_SECRETS_MODEL_KEY_FILE, RUN_SECRETS_LLM_GATEWAY_KEY_FILE]
+    for (const key of [env.DEEPSEEK_API_KEY_FILE, env.AUTOMAGIK_LLM_GATEWAY_KEY_FILE]) {
+      if (key) protectedRoots.push(isAbsolute(key) ? key : `${workspace}/${key}`)
+    }
     const protectedLocations = [...new Set(protectedRoots.map(root => wallLocation(root)))]
     // Require a deny covering the whole protected tree even if a member is granted '/'.
     // Physical containment covers a protected path that has not been created yet.
