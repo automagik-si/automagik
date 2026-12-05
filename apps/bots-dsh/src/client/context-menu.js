@@ -47,6 +47,24 @@ const SECTION_COLORS = ['blue', 'orange', 'green', 'violet', 'rose']
 // lose the chat it holds.
 export const SECTIONS_IN_BAR = false
 
+function useContextMenuPlace(ref, { x, y }, confirming) {
+  const [place, setPlace] = useState({ left: x, top: y })
+  const tick = useViewport()
+  useLayoutEffect(() => {
+    const node = ref.current
+    if (!node) return
+    const viewportTop = window.visualViewport?.offsetTop ?? 0
+    const bottom = viewBottom()
+    const visibleHeight = bottom - viewportTop
+    node.style.maxHeight = visibleHeight < window.innerHeight ? `${Math.max(0, visibleHeight - 16)}px` : ''
+    setPlace({
+      left: Math.max(8, Math.min(x, window.innerWidth - node.offsetWidth - 8)),
+      top: Math.max(viewportTop + 8, Math.min(y, bottom - node.offsetHeight - 8)),
+    })
+  }, [x, y, tick, confirming])
+  return place
+}
+
 function sectionMoveItems(entry, roster, actions) {
   if (!SECTIONS_IN_BAR) return []
   const sections = roster.sections ?? []
@@ -77,14 +95,8 @@ export function ContextMenu({ menu, roster, actions, useWork, leaving = false })
     window.addEventListener('keydown', onKey, true)
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true) }
   }, [])
-  const [place, setPlace] = useState({ left: menu.x, top: menu.y })
   const [confirmingDelete, readyToDelete] = useConfirmStep(`${menu.kind ?? ''}:${menu.id ?? ''}`, leaving)
-  const tick = useViewport()
-  useLayoutEffect(() => {
-    const box = ref.current?.getBoundingClientRect()
-    if (!box) return
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
-  }, [menu.x, menu.y, tick])
+  const place = useContextMenuPlace(ref, menu, confirmingDelete)
   if (menu.kind === 'agent' || menu.kind === 'agent-session') return h(AgentMenu, { menu, roster, actions, leaving })
   if (menu.kind === 'section' || menu.kind === 'section-add') return h(SectionMenu, { menu, roster, actions, leaving })
   const bot = roster.byId[menu.id]
@@ -145,7 +157,7 @@ export function ContextMenu({ menu, roster, actions, useWork, leaving = false })
       }, false, false, 'bt-menu-note'] : null,
     ],
   ].map(group => group.filter(Boolean)).filter(group => group.length > 0)
-  return h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': t('{name} actions', { name: bot?.name ?? room.name }), style: place, 'data-leaving': leaving || undefined },
+  return h('div', { ref, className: 'bt-menu bt-context-menu', role: 'menu', 'aria-label': t('{name} actions', { name: bot?.name ?? room.name }), style: place, 'data-leaving': leaving || undefined },
     groups.map((group, index) => h(Fragment, { key: index },
       index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
       // `ask` is the item's own confirmation: it returns false on the click that only asks,
@@ -176,13 +188,7 @@ function SectionMenu({ menu, roster, actions, leaving }) {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
-  const [place, setPlace] = useState({ left: menu.x, top: menu.y })
-  const tick = useViewport()
-  useLayoutEffect(() => {
-    const box = ref.current?.getBoundingClientRect()
-    if (!box) return
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
-  }, [menu.x, menu.y, tick])
+  const place = useContextMenuPlace(ref, menu)
   const sections = roster.sections ?? []
   const index = sections.findIndex(sec => sec.id === menu.id)
   const sec = sections[index]
@@ -192,7 +198,7 @@ function SectionMenu({ menu, roster, actions, leaving }) {
       ...roster.bots.filter(bot => bot.id !== roster.mainBotId && !bot.hidden).map(bot => ({ kind: 'bot', item: bot })),
       ...roster.rooms.filter(room => !room.hidden).map(room => ({ kind: 'room', item: room })),
     ]
-    return h('div', { ref, className: 'bt-menu bt-sec-add-menu', role: 'menu', 'aria-label': t('Add to {name}', { name: sec.name }), style: place, 'data-leaving': leaving || undefined },
+    return h('div', { ref, className: 'bt-menu bt-context-menu bt-sec-add-menu', role: 'menu', 'aria-label': t('Add to {name}', { name: sec.name }), style: place, 'data-leaving': leaving || undefined },
       h('button', {
         type: 'button', role: 'menuitem',
         onClick: () => { actions.closeMenu(); actions.openNewChat('create', sec.id) },
@@ -228,7 +234,7 @@ function SectionMenu({ menu, roster, actions, leaving }) {
     next.splice(target, 0, picked)
     void Promise.resolve(actions.reorderSections(next)).catch(error => actions.reportError(error, 'menu'))
   }
-  return h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': t('{name} actions', { name: sec.name }), style: place, 'data-leaving': leaving || undefined },
+  return h('div', { ref, className: 'bt-menu bt-context-menu', role: 'menu', 'aria-label': t('{name} actions', { name: sec.name }), style: place, 'data-leaving': leaving || undefined },
     h('button', {
       type: 'button', role: 'menuitem',
       onClick: () => { actions.closeMenu(); actions.beginSectionRename(sec.id) },
@@ -268,14 +274,8 @@ function AgentMenu({ menu, roster, actions, leaving }) {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
-  const [place, setPlace] = useState({ left: menu.x, top: menu.y })
   const [confirmingRemove, readyToRemove] = useConfirmStep(`${menu.kind ?? ''}:${menu.id ?? ''}`, leaving)
-  const tick = useViewport()
-  useLayoutEffect(() => {
-    const box = ref.current?.getBoundingClientRect()
-    if (!box) return
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
-  }, [menu.x, menu.y, tick])
+  const place = useContextMenuPlace(ref, menu, confirmingRemove)
   const agent = roster.agentsById[menu.kind === 'agent' ? menu.id : menu.agentId]
   if (agent === undefined) return null
   const groups = menu.kind === 'agent'
@@ -300,7 +300,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
           [t('Archive'), TrashIcon, () => actions.archiveAgentSession(agent.id, menu.id), true],
         ],
       ]
-  return h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': menu.kind === 'agent' ? (agent.kind === 'tasks' ? t('Tasks') : agent.name) : t('Session actions'), style: place, 'data-leaving': leaving || undefined },
+  return h('div', { ref, className: 'bt-menu bt-context-menu', role: 'menu', 'aria-label': menu.kind === 'agent' ? (agent.kind === 'tasks' ? t('Tasks') : agent.name) : t('Session actions'), style: place, 'data-leaving': leaving || undefined },
     groups.map((group, index) => h(Fragment, { key: index },
       index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
       group.map(([label, Icon, run, danger, checked, describedBy, ask], item) => h('button', {

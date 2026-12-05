@@ -673,7 +673,7 @@ function UpdateButton({ useUpdate, actions }) {
       ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
       'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
     }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
-    open && box ? createPortal(h('div', { className: 'bt-update-pop', role: 'dialog', 'aria-label': update?.available || phase !== 'idle' ? t('Omni update') : t('DSH update'), style: box },
+    open && box ? createPortal(h('div', { className: 'bt-update-pop', role: 'dialog', 'aria-label': update?.available || phase !== 'idle' ? t('Omni update') : t('DSH update'), style: { ...box, maxWidth: `min(${box.maxWidth}px, calc(100vw - 24px))` } },
       update?.available || phase !== 'idle' ? h(Fragment, null,
         h('div', { className: 'bt-update-title' }, phase === 'installed' || phase === 'updated' ? t('Update installed') : t('Omni {version}', { version: update.latest })),
         h('div', { className: 'bt-update-text' }, phase === 'installed'
@@ -797,6 +797,7 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings, openO
   }, [seat])
   const [box, setBox] = useState(null)
   const button = useRef(null)
+  const menu = useRef(null)
   useEffect(() => { if (settingsOpen) setOpen(false) }, [settingsOpen])
   // The settings dialog links back to the shell's own settings (models, providers).
   useEffect(() => {
@@ -812,13 +813,13 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings, openO
   useEffect(() => {
     if (!open) return undefined
     const onDown = (event) => {
-      if (event.target instanceof Element && (event.target.closest('.bt-account-menu') || button.current?.contains(event.target))) return
+      if (event.target instanceof Element && (menu.current?.contains(event.target) || button.current?.contains(event.target))) return
       setOpen(false)
     }
     const onKey = (event) => { if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); button.current?.focus() } }
-    window.addEventListener('mousedown', onDown)
+    window.addEventListener('pointerdown', onDown)
     window.addEventListener('keydown', onKey, true)
-    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true) }
+    return () => { window.removeEventListener('pointerdown', onDown); window.removeEventListener('keydown', onKey, true) }
   }, [open])
   // The shell's account plugin lends its sign-out operation; the item shows only
   // when the plugin's entry is there and its account snapshot says signed in. The
@@ -855,12 +856,19 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings, openO
     }
   }
   const tick = useViewport()
-  const anchor = () => {
-    const rect = button.current?.getBoundingClientRect()
-    if (rect) setBox({ left: rect.left, bottom: viewBottom() - rect.top + 5 })
-  }
-  useLayoutEffect(() => { if (open) anchor() }, [open, tick])
-  const toggle = () => { if (!open) anchor(); setOpen(value => !value) }
+  useLayoutEffect(() => {
+    if (!open || !button.current || !menu.current) return
+    const rect = button.current.getBoundingClientRect()
+    const viewportTop = window.visualViewport?.offsetTop ?? 0
+    const bottom = viewBottom()
+    const visibleHeight = bottom - viewportTop
+    menu.current.style.maxHeight = visibleHeight < window.innerHeight ? `${Math.max(0, visibleHeight - 24)}px` : ''
+    const { offsetWidth: menuWidth, offsetHeight: menuHeight } = menu.current
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8))
+    const top = Math.max(viewportTop + 12, Math.min(rect.top - menuHeight - 5, bottom - menuHeight - 12))
+    setBox({ left, top })
+  }, [open, tick, navRows, signedIn, confirm, signOutError])
+  const toggle = () => setOpen(value => !value)
   // Closing the menu drops a half-finished sign-out confirm with it.
   useEffect(() => {
     if (open) return
@@ -888,7 +896,7 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings, openO
       h('span', { className: 'bt-you', 'aria-hidden': true }, h(PersonFace)),
       // The new left bar shows the word beside the face (left-bar-css.js); the rail does not.
       h('span', { className: 'bt-account-name', 'aria-hidden': true }, t('Account'))),
-    open && box ? createPortal(h('div', { className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu', 'aria-label': t('Account'), style: box },
+    open ? createPortal(h('div', { ref: menu, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu', 'aria-label': t('Account'), style: box },
       confirm !== null ? h('div', { className: 'bt-confirm', role: 'alertdialog', 'aria-label': accountT('signOut') },
         h('p', { className: 'bt-confirm-text' }, accountT(confirm === 'running' ? 'signOutRunningDescription' : confirm === 'unknown' ? 'signOutUnknownDescription' : 'signOutDescription')),
         signOutError !== '' ? h('p', { className: 'bt-confirm-error', role: 'alert' }, signOutError) : null,
@@ -1136,7 +1144,7 @@ ${NATIVE_WORKERS_CSS}
 .bt-update[data-phase=installing] .bt-cloud-arrow{animation:bt-cloud-drop 1.1s cubic-bezier(.45,0,.55,1) infinite}
 @keyframes bt-cloud-drop{0%{transform:translateY(-3px);opacity:0}35%{opacity:1}70%{transform:translateY(1px);opacity:1}100%{transform:translateY(2px);opacity:0}}
 .bt-update-dot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:#E5484D;box-shadow:0 0 0 1.5px var(--bt-sidebar)}
-.bt-update-pop{position:fixed;overflow:auto;z-index:60;width:280px;padding:14px 14px 12px;border-radius:14px;background:var(--bt-main);border:.5px solid var(--bt-line-2);box-shadow:0 10px 20px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);color:var(--bt-ink);box-sizing:border-box;transform-origin:top left;font-family:var(--bt-font);animation:bt-update-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-update-pop{position:fixed;overflow:auto;z-index:78;width:280px;max-width:calc(100vw - 24px);padding:14px 14px 12px;border-radius:14px;background:var(--bt-main);border:.5px solid var(--bt-line-2);box-shadow:0 10px 20px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);color:var(--bt-ink);box-sizing:border-box;transform-origin:top left;font-family:var(--bt-font);animation:bt-update-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 @keyframes bt-update-pop{from{opacity:0;transform:scale(.96);filter:blur(4px)}}
 .bt-update-title{font-size:14px;line-height:20px;font-weight:600}
 .bt-update-text{margin-top:2px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2)}

@@ -288,14 +288,15 @@ function BotRows({ row, channels, source, renderRow, folded = NO_FOLDS }) {
  * it). `renderArt(bot, size, state)` and `renderGlyph(channel)` draw a Bot's character and a
  * channel's glyph; a glyph is one colour, so colour only ever means status. `skin` is the
  * name of the token set in use (left-bar-css.js): when it changes, the art is measured again.
- * `onMenu(row, event)` hears a row's context menu. `renderAfter(row)` draws what hangs under a
+ * `onMenu(row, { clientX, clientY })` hears a row's context menu. `touchMenus` adds a separate
+ * menu button to eligible rows. `renderAfter(row)` draws what hangs under a
  * row that the bar does not draw itself (a Bot's running tasks, what other plugins add under a
  * Bot, a DSH bot's Sessions); it is drawn as is, between that row and the next. `renderEnd(row)`
  * draws inside a Bot's row, between its name and its mark (the badges other plugins add).
  * `folded` holds the channels a person folded (channelFolds), and `loads(botId)` says whether
  * that Bot is open (or a channel of it was unfolded), which is when its source reads its chats.
  */
-export function TeamRows({ team, current, onOpen, onMenu, renderAfter, renderEnd, label, skin, renderArt = drawBot, renderGlyph, worded = WORDED, quiet = QUIET, folded = NO_FOLDS, loads }) {
+export function TeamRows({ team, current, onOpen, onMenu, touchMenus, renderAfter, renderEnd, label, skin, renderArt = drawBot, renderGlyph, worded = WORDED, quiet = QUIET, folded = NO_FOLDS, loads }) {
   const ref = useRef(null)
   const rows = teamRows(team)
   const { art, duo } = useArtSizes(ref, skin, rows.length)
@@ -363,7 +364,17 @@ export function TeamRows({ team, current, onOpen, onMenu, renderAfter, renderEnd
   // A row with something hanging under it comes with it, in one keyed fragment.
   const renderRow = (row) => {
     const after = renderAfter ? renderAfter(row) : null
-    return after ? h(Fragment, { key: row.key }, draw(row), after) : draw(row)
+    const entry = draw(row)
+    const hasTouchMenu = touchMenus && onMenu && (row.kind === 'group' || (row.kind === 'bot' && !row.bot.seat && !row.bot.remote))
+    const line = hasTouchMenu ? h('div', { key: row.key, className: 'lb-row-with-menu' }, entry,
+      h('button', {
+        type: 'button', className: 'lb-row-menu', 'aria-label': t('{name} actions', { name: row.name }), 'aria-haspopup': 'menu',
+        onClick: (event) => {
+          const { right, bottom } = event.currentTarget.getBoundingClientRect()
+          onMenu(row, { clientX: right, clientY: bottom })
+        },
+      }, '⋯')) : entry
+    return after ? h(Fragment, { key: row.key }, line, after) : line
   }
   // Only a Bot something can hang under takes the source's component; every other row is drawn
   // as it always was, so the bar keeps drawing plain teams exactly as before.

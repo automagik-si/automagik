@@ -402,6 +402,10 @@ export const IM_CSS = `
 .bt-im-form .bt-set-row{min-height:56px}
 .bt-im-control{flex:0 1 60%;min-width:0;justify-content:flex-end}
 .bt-im-field .bt-im-control>.bt-input,.bt-im-field .bt-im-control>.bt-im-secret{flex:1;min-width:0;max-width:360px}
+@media (max-width:640px){
+  .bt-im-control{flex:none;width:100%}
+  .bt-im-field .bt-im-control>.bt-input,.bt-im-field .bt-im-control>.bt-im-secret{max-width:100%;width:100%}
+}
 .bt-im-secret{margin:0}
 .bt-im-target{max-width:240px}
 .bt-im-target .bt-model-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

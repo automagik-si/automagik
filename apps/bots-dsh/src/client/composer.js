@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChatsIcon, ClockIcon, GoalIcon, MicIcon, PaperclipIcon, PeopleIcon, PlusIcon, ShieldIcon, WaveIcon } from './icons.js'
 import { canSetGoal } from './goal.js'
@@ -220,12 +220,12 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, act
   }, [open, sessionId])
   // Hooks stay above the early return below: the roster may not know the Bot yet, and a
   // render that skips a hook breaks the composer's slot when the roster arrives.
-  // Anchored to the "+" each render: the visible viewport can move (on-screen
-  // keyboard) while the menu is open.
-  const place = useMemo(() => {
-    if (!shown || !button.current) return null
-    const rect = button.current.getBoundingClientRect()
-    return { left: rect.left, bottom: viewBottom() - rect.top + 8 }
+  const [place, setPlace] = useState(null)
+  useLayoutEffect(() => {
+    if (!shown || !button.current || !menu.current) return
+    const { left: anchorLeft, top } = button.current.getBoundingClientRect()
+    const left = Math.max(12, Math.min(anchorLeft, window.innerWidth - menu.current.offsetWidth - 12))
+    setPlace({ left, bottom: window.innerHeight - Math.min(top, viewBottom()) + 8 })
   }, [shown, open, tick])
   const target = roster.byId?.[sessionId]?.id ?? roster.roomsById?.[sessionId]?.id
   if (sessionId === undefined || target === undefined) return null
