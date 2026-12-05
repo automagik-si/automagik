@@ -5,14 +5,15 @@ import { CheckIcon, CopyIcon } from './icons.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
 import { knownFailure } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
-import { withoutOpeningTurn } from './cells.js'
+import { watchRoomOpeningBinding, withoutOpeningTurn } from './cells.js'
+import { routeOf } from '../shared/routes.js'
+import { TURN_FAILURE_RECORD, requestProviderOf } from '../shared/turn-failure.js'
 
 // -------------------------------------------------------------------------
 // A failed turn in a Bot's chat: what went wrong and what the user can do about it,
 // in place of DSH's row. The copy and the fixes go by DSH's stable failure code, never
 // by the provider's message, which shows only under Technical details. The chat node
-// carries no HTTP status or request id; the host keeps them, with the failing route's
-// provider, on the Bot as `blocked` while a credential or balance failure stands.
+// carries no HTTP status or request id, so the row reads them from its terminal event.
 
 const OFFICIAL = 'deepseek-official'
 const ACCOUNT = 'deepseek-account'
@@ -54,10 +55,9 @@ export function failureText(code, { name, provider, status }) {
 }
 
 // The fixes one failure offers, the one to try first leading. Each is offered only
-// where this window can carry it out. A Bot moved onto the account route since a key
-// failure has nothing left to fix there.
-export function fixesFor(code, { canSignIn, canSwitch, official, topUp, onAccount = false }) {
-  if (onAccount && KEY_CODES.has(code)) return []
+// where this window can carry it out.
+export function fixesFor(code, { canSignIn, canSwitch, official, topUp, onAccount = false, keyEligible = !onAccount }) {
+  if (!keyEligible && KEY_CODES.has(code)) return []
   if (SIGNED_OUT.has(code)) return canSignIn ? ['sign-in-again'] : ['model']
   switch (code) {
     case 'ACP_CLAUDE_USAGE_LIMIT':
@@ -123,12 +123,54 @@ const providerName = (roster, provider) => (provider === undefined
   : (roster.models ?? []).find(model => model.provider === provider)?.providerName
     ?? (KNOWN_PROVIDERS[provider] ? t(KNOWN_PROVIDERS[provider]) : provider))
 
+// A legacy header may be reused across turns. A header before the failing step
+// only applies if that step got as far as an assistant attempt.
+function legacyProvider(entries, endIndex, { seq, turn, step }) {
+  let request
+  let attempted = false
+  for (let index = endIndex - 1; index >= 0; index--) {
+    const entry = entries[index]
+    if (entry.type === 'transient') continue
+    const event = entry.event
+    if (entry.type !== 'event' || event?.seq !== --seq) break
+    const sameStep = event.data?.turn === turn && event.data?.step === step
+    if (event.type === 'assistant/message' && sameStep) break
+    if (event.type === 'step/start') {
+      if (sameStep && request !== undefined) return requestProviderOf(request)
+      if (!attempted) break
+    }
+    if ((event.type === 'turn/start' || event.type === 'turn/end') && !attempted) break
+    if (event.type === 'assistant/attempt' && sameStep) attempted = true
+    if (event.type === 'request/header' || event.type === 'request/context') request ??= event
+    if (attempted && request !== undefined) return requestProviderOf(request)
+  }
+}
+
+function failureOf(entries, data, sessionId, block) {
+  const endIndex = entries?.findLastIndex(({ type, event }) => type === 'event' && event.type === 'turn/end'
+    && event.seq === data.seq && event.data?.turn === data.turn) ?? -1
+  const reason = entries?.[endIndex]?.event.data?.reason
+  const error = reason?.kind === 'error' && reason.error?.code === data.code ? reason.error : undefined
+  const record = entries?.findLast(({ type, event }) => type === 'event' && event.type === TURN_FAILURE_RECORD
+    && event.ignorable === true && event.seq > data.seq && event.data?.endSeq === data.seq
+    && event.data?.turn === data.turn && event.data?.code === data.code
+    && typeof event.data?.provider === 'string' && event.data.provider !== '')
+  const recordedProvider = record?.event.data.provider
+  const blocked = Number.isSafeInteger(data.seq) && block?.sessionId === sessionId && block?.endSeq === data.seq && block?.code === data.code
+    && (recordedProvider === undefined || recordedProvider === block.provider) ? block : undefined
+  const provider = recordedProvider ?? blocked?.provider ?? (error && (KEY_CODES.has(data.code) || data.code === 'QUOTA')
+    ? legacyProvider(entries, endIndex, data) : undefined)
+  const status = typeof error?.status === 'number' ? error.status : blocked?.status
+  const requestId = typeof error?.requestId === 'string' && error.requestId.trim() !== '' ? error.requestId : blocked?.requestId
+  return { blocked, provider, status, requestId }
+}
+
 // What Technical details lists, and copies in English for a report.
-export function failureFacts(data, blocked) {
+export function failureFacts(data, { status, requestId } = {}) {
   const facts = []
   if (data.code) facts.push(['Code', t('Code'), data.code])
-  if (blocked?.status !== undefined) facts.push(['HTTP status', t('HTTP status'), String(blocked.status)])
-  if (blocked?.requestId) facts.push(['Request ID', t('Request ID'), blocked.requestId])
+  if (typeof status === 'number') facts.push(['HTTP status', t('HTTP status'), String(status)])
+  if (typeof requestId === 'string' && requestId.trim() !== '') facts.push(['Request ID', t('Request ID'), requestId])
   // DSH already blanks an AUTH message; it never shows here either way.
   if (data.code !== 'AUTH' && data.message) facts.push(['Message', t('Provider message'), data.message])
   return facts
@@ -149,26 +191,34 @@ function TechnicalDetails({ facts }) {
 
 export const FailureCell = withoutOpeningTurn(TurnFailure, ({ node }) => node?.location?.turn?.turn ?? node?.data?.turn)
 
-function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
+function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock, actions }) {
   const roster = useRoster(value => value)
   const data = node?.data ?? {}
   const bot = roster.byId?.[sessionId]
+  const subscribe = useMemo(() => openingSessions === undefined ? NO_SUBSCRIBE
+    : notify => watchRoomOpeningBinding(openingSessions, () => sessionId, notify), [openingSessions, sessionId])
+  const read = () => {
+    const binding = openingSessions?.binding?.(sessionId)
+    return binding?.sessionId === sessionId ? binding?.eventSource?.getSnapshot() ?? null : null
+  }
+  const window = useSyncExternalStore(subscribe, read, read)
+  const failure = useMemo(() => failureOf(window?.entries, data, sessionId, bot?.blocked), [window, data, sessionId, bot?.blocked])
   // A later turn, or a later part of the Bot's chat, has moved past this failure.
   const later = useTurnClock(state => Object.keys(state[sessionId] ?? {}).some(turn => Number(turn) > data.turn))
   const account = useAccountView(actions)
   const signedIn = account?.status === 'credential-stored'
   const topUp = topUpOf(account)
-  const [keying, setKeying] = useState(false)
+  const [keyingProvider, setKeyingProvider] = useState(null)
   const [retry, setRetry] = useState('idle')
   const [error, setError] = useState('')
   const [switching, setSwitching] = useState('idle')
   const switchBusy = useRef(false)
   // A sign-in started here to leave a failing key route, with the model the Bot was on.
   const [joining, setJoining] = useState(null)
-  const blocked = bot?.blocked?.code === data.code ? bot.blocked : undefined
-  const provider = blocked?.provider ?? providerOf(bot, roster)
-  const text = failureText(data.code, { name: bot?.name ?? t('This Bot'), provider: providerName(roster, provider), status: blocked?.status })
-  const facts = failureFacts(data, blocked)
+  const { blocked, provider: failedProvider, status } = failure
+  const currentProvider = providerOf(bot, roster)
+  const text = failureText(data.code, { name: bot?.name ?? t('This Bot'), provider: providerName(roster, failedProvider), status })
+  const facts = failureFacts(data, failure)
   const inCurrentPart = bot !== undefined && currentPart(bot) === sessionId
   const current = inCurrentPart && !later
   const cliProvider = Object.hasOwn(USAGE_LIMIT, data.code) ? USAGE_LIMIT[data.code] : undefined
@@ -212,18 +262,22 @@ function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
     const timer = setTimeout(() => { setJoining(null); actions.showDetails?.(sessionId) }, ACCOUNT_MODELS_WAIT_MS)
     return () => clearTimeout(timer)
   }, [joining, signedIn, listed])
-  const official = provider === OFFICIAL
+  const official = failedProvider === OFFICIAL && currentProvider === OFFICIAL
+  const keyEligible = (failedProvider === undefined || failedProvider === currentProvider) && currentProvider !== ACCOUNT
+    && !['acp', 'hermes-remote', 'claude-code-plugin'].includes(routeOf(currentProvider).connectedBy)
   const canSignIn = current && typeof actions.signIn === 'function' && actions.canSignIn?.() === true
-  const keyHere = typeof actions.setProviderKey === 'function' && provider !== undefined
-  const keyElsewhere = official && actions.openHarnessOnboarding ? () => actions.openHarnessOnboarding(OFFICIAL) : manageModels(actions)
+  const keyHere = typeof actions.setProviderKey === 'function' && currentProvider !== undefined
+  const keying = keyingProvider === currentProvider
+  const toggleKey = () => setKeyingProvider(value => value === currentProvider ? null : currentProvider)
+  const keyElsewhere = currentProvider === OFFICIAL && actions.openHarnessOnboarding ? () => actions.openHarnessOnboarding(OFFICIAL) : manageModels(actions)
   const viaAccount = () => {
     if (signedIn) { moveToAccount(); return }
     setJoining({ from: bot.model })
     actions.signIn()
   }
   const runs = {
-    key: keyHere ? () => setKeying(value => !value) : keyElsewhere,
-    rekey: keyHere ? () => setKeying(value => !value) : keyElsewhere,
+    key: keyHere ? toggleKey : keyElsewhere,
+    rekey: keyHere ? toggleKey : keyElsewhere,
     'sign-in': viaAccount,
     'use-account': viaAccount,
     'sign-in-again': () => actions.signIn(),
@@ -231,12 +285,13 @@ function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
     model: actions.showDetails ? () => actions.showDetails(sessionId) : undefined,
   }
   const fixes = current
-    ? fixesFor(data.code, { canSignIn, canSwitch, official, topUp: topUp !== undefined, onAccount: provider === ACCOUNT }).filter(fix => fix === 'top-up' || runs[fix] !== undefined)
+    ? fixesFor(data.code, { canSignIn, canSwitch, official, topUp: topUp !== undefined, keyEligible }).filter(fix => fix === 'top-up' || runs[fix] !== undefined)
     : settledSwitch ? ['switch-account'] : []
   // A turn another Bot asked for answers that Bot, which was already told it failed.
   // Retry would answer the user's last message instead, so it is not offered.
   const asked = current && isHiddenTurn(roster, sessionId, data.turn)
-  const retrying = current && !asked && typeof actions.resume === 'function' && retryShown(data.code, blocked)
+  const held = KEY_CODES.has(data.code) && !keyEligible ? undefined : blocked
+  const retrying = current && !asked && typeof actions.resume === 'function' && retryShown(data.code, held)
   // Once a credential failure is fixed, going on is the next step.
   const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(data.code))
   const resume = () => {
@@ -266,7 +321,9 @@ function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
       h('button', { key: 'continue', type: 'button', className: current ? 'bt-send bt-fail-go' : 'bt-soft bt-soft-sm', disabled: switching === 'busy', onClick: switchAccount }, t('Continue')),
       h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: switching === 'busy', onClick: () => { setSwitching('idle'); setError('') } }, t('Cancel')),
     ] : row) : null,
-    current && hasActions && keying && keyHere ? h(ModelKeyCard, { model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
+    keying && keyHere && (fixes.includes('key') || fixes.includes('rekey')) ? h(ModelKeyCard, {
+      model: { provider: currentProvider, providerName: providerName(roster, currentProvider) }, actions, onSaved: () => setKeyingProvider(null),
+    }) : null,
     hasActions && error && (current || confirmSwitch) ? h('div', { className: 'bt-fail-error', role: 'alert' }, error) : null,
     h(TechnicalDetails, { facts }))
 }

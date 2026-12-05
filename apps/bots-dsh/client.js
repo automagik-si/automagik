@@ -38098,6 +38098,13 @@ function installOnboardingGate(ctx, { roster, mainView, sessions, adoption, hasP
   });
 }
 
+// src/shared/turn-failure.js
+var TURN_FAILURE_RECORD = "plugin:automagik/turn-failure";
+function requestProviderOf(event) {
+  const provider = event?.type === "request/header" ? event.data?.header?.config?.provider : event?.data?.provider;
+  return typeof provider === "string" && provider !== "" ? provider : void 0;
+}
+
 // src/client/turn-error.js
 var import_react78 = require("react");
 var OFFICIAL = "deepseek-official";
@@ -38140,8 +38147,8 @@ function failureText2(code, { name, provider, status }) {
       return knownFailure(code) ?? t("This turn failed.");
   }
 }
-function fixesFor(code, { canSignIn, canSwitch, official, topUp, onAccount = false }) {
-  if (onAccount && KEY_CODES.has(code)) return [];
+function fixesFor(code, { canSignIn, canSwitch, official, topUp, onAccount = false, keyEligible = !onAccount }) {
+  if (!keyEligible && KEY_CODES.has(code)) return [];
   if (SIGNED_OUT.has(code)) return canSignIn ? ["sign-in-again"] : ["model"];
   switch (code) {
     case "ACP_CLAUDE_USAGE_LIMIT":
@@ -38197,11 +38204,43 @@ var providerOf2 = (bot, roster) => {
 };
 var KNOWN_PROVIDERS = { "deepseek-official": "DeepSeek", "deepseek-account": "DeepSeek account" };
 var providerName2 = (roster, provider) => provider === void 0 ? t("The model service") : (roster.models ?? []).find((model) => model.provider === provider)?.providerName ?? (KNOWN_PROVIDERS[provider] ? t(KNOWN_PROVIDERS[provider]) : provider);
-function failureFacts2(data, blocked) {
+function legacyProvider(entries2, endIndex, { seq, turn, step: step2 }) {
+  let request;
+  let attempted = false;
+  for (let index = endIndex - 1; index >= 0; index--) {
+    const entry = entries2[index];
+    if (entry.type === "transient") continue;
+    const event = entry.event;
+    if (entry.type !== "event" || event?.seq !== --seq) break;
+    const sameStep = event.data?.turn === turn && event.data?.step === step2;
+    if (event.type === "assistant/message" && sameStep) break;
+    if (event.type === "step/start") {
+      if (sameStep && request !== void 0) return requestProviderOf(request);
+      if (!attempted) break;
+    }
+    if ((event.type === "turn/start" || event.type === "turn/end") && !attempted) break;
+    if (event.type === "assistant/attempt" && sameStep) attempted = true;
+    if (event.type === "request/header" || event.type === "request/context") request ??= event;
+    if (attempted && request !== void 0) return requestProviderOf(request);
+  }
+}
+function failureOf(entries2, data, sessionId, block) {
+  const endIndex = entries2?.findLastIndex(({ type, event }) => type === "event" && event.type === "turn/end" && event.seq === data.seq && event.data?.turn === data.turn) ?? -1;
+  const reason = entries2?.[endIndex]?.event.data?.reason;
+  const error = reason?.kind === "error" && reason.error?.code === data.code ? reason.error : void 0;
+  const record = entries2?.findLast(({ type, event }) => type === "event" && event.type === TURN_FAILURE_RECORD && event.ignorable === true && event.seq > data.seq && event.data?.endSeq === data.seq && event.data?.turn === data.turn && event.data?.code === data.code && typeof event.data?.provider === "string" && event.data.provider !== "");
+  const recordedProvider = record?.event.data.provider;
+  const blocked = Number.isSafeInteger(data.seq) && block?.sessionId === sessionId && block?.endSeq === data.seq && block?.code === data.code && (recordedProvider === void 0 || recordedProvider === block.provider) ? block : void 0;
+  const provider = recordedProvider ?? blocked?.provider ?? (error && (KEY_CODES.has(data.code) || data.code === "QUOTA") ? legacyProvider(entries2, endIndex, data) : void 0);
+  const status = typeof error?.status === "number" ? error.status : blocked?.status;
+  const requestId = typeof error?.requestId === "string" && error.requestId.trim() !== "" ? error.requestId : blocked?.requestId;
+  return { blocked, provider, status, requestId };
+}
+function failureFacts2(data, { status, requestId } = {}) {
   const facts = [];
   if (data.code) facts.push(["Code", t("Code"), data.code]);
-  if (blocked?.status !== void 0) facts.push(["HTTP status", t("HTTP status"), String(blocked.status)]);
-  if (blocked?.requestId) facts.push(["Request ID", t("Request ID"), blocked.requestId]);
+  if (typeof status === "number") facts.push(["HTTP status", t("HTTP status"), String(status)]);
+  if (typeof requestId === "string" && requestId.trim() !== "") facts.push(["Request ID", t("Request ID"), requestId]);
   if (data.code !== "AUTH" && data.message) facts.push(["Message", t("Provider message"), data.message]);
   return facts;
 }
@@ -38225,24 +38264,31 @@ function TechnicalDetails({ facts }) {
   );
 }
 var FailureCell = withoutOpeningTurn(TurnFailure, ({ node }) => node?.location?.turn?.turn ?? node?.data?.turn);
-function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
+function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock, actions }) {
   const roster = useRoster((value) => value);
   const data = node?.data ?? {};
   const bot = roster.byId?.[sessionId];
+  const subscribe = (0, import_react78.useMemo)(() => openingSessions === void 0 ? NO_SUBSCRIBE2 : (notify) => watchRoomOpeningBinding(openingSessions, () => sessionId, notify), [openingSessions, sessionId]);
+  const read = () => {
+    const binding = openingSessions?.binding?.(sessionId);
+    return binding?.sessionId === sessionId ? binding?.eventSource?.getSnapshot() ?? null : null;
+  };
+  const window2 = (0, import_react78.useSyncExternalStore)(subscribe, read, read);
+  const failure = (0, import_react78.useMemo)(() => failureOf(window2?.entries, data, sessionId, bot?.blocked), [window2, data, sessionId, bot?.blocked]);
   const later = useTurnClock((state2) => Object.keys(state2[sessionId] ?? {}).some((turn) => Number(turn) > data.turn));
   const account = useAccountView(actions);
   const signedIn = account?.status === "credential-stored";
   const topUp = topUpOf(account);
-  const [keying, setKeying] = (0, import_react78.useState)(false);
+  const [keyingProvider, setKeyingProvider] = (0, import_react78.useState)(null);
   const [retry, setRetry] = (0, import_react78.useState)("idle");
   const [error, setError] = (0, import_react78.useState)("");
   const [switching, setSwitching] = (0, import_react78.useState)("idle");
   const switchBusy = (0, import_react78.useRef)(false);
   const [joining, setJoining] = (0, import_react78.useState)(null);
-  const blocked = bot?.blocked?.code === data.code ? bot.blocked : void 0;
-  const provider = blocked?.provider ?? providerOf2(bot, roster);
-  const text2 = failureText2(data.code, { name: bot?.name ?? t("This Bot"), provider: providerName2(roster, provider), status: blocked?.status });
-  const facts = failureFacts2(data, blocked);
+  const { blocked, provider: failedProvider, status } = failure;
+  const currentProvider = providerOf2(bot, roster);
+  const text2 = failureText2(data.code, { name: bot?.name ?? t("This Bot"), provider: providerName2(roster, failedProvider), status });
+  const facts = failureFacts2(data, failure);
   const inCurrentPart = bot !== void 0 && currentPart(bot) === sessionId;
   const current = inCurrentPart && !later;
   const cliProvider = Object.hasOwn(USAGE_LIMIT, data.code) ? USAGE_LIMIT[data.code] : void 0;
@@ -38258,8 +38304,8 @@ function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
       await actions.refreshModels?.();
       actions.openCliLogin(bot.id, cliProvider, ...typeof switched?.attemptId === "string" ? [void 0, switched.attemptId] : []);
       setSwitching("idle");
-    } catch (failure) {
-      setError(hostText(failure?.message ?? String(failure)));
+    } catch (failure2) {
+      setError(hostText(failure2?.message ?? String(failure2)));
       setSwitching("confirm");
     } finally {
       switchBusy.current = false;
@@ -38273,7 +38319,7 @@ function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
     }
     if (model === bot.model) return;
     setError("");
-    void Promise.resolve(actions.updateBot(bot.id, { model })).catch((failure) => setError(hostText(failure?.message ?? String(failure))));
+    void Promise.resolve(actions.updateBot(bot.id, { model })).catch((failure2) => setError(hostText(failure2?.message ?? String(failure2))));
   };
   const listed = accountModel(roster);
   (0, import_react78.useEffect)(() => {
@@ -38294,10 +38340,13 @@ function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
     }, ACCOUNT_MODELS_WAIT_MS);
     return () => clearTimeout(timer);
   }, [joining, signedIn, listed]);
-  const official = provider === OFFICIAL;
+  const official = failedProvider === OFFICIAL && currentProvider === OFFICIAL;
+  const keyEligible = (failedProvider === void 0 || failedProvider === currentProvider) && currentProvider !== ACCOUNT && !["acp", "hermes-remote", "claude-code-plugin"].includes(routeOf(currentProvider).connectedBy);
   const canSignIn = current && typeof actions.signIn === "function" && actions.canSignIn?.() === true;
-  const keyHere = typeof actions.setProviderKey === "function" && provider !== void 0;
-  const keyElsewhere = official && actions.openHarnessOnboarding ? () => actions.openHarnessOnboarding(OFFICIAL) : manageModels(actions);
+  const keyHere = typeof actions.setProviderKey === "function" && currentProvider !== void 0;
+  const keying = keyingProvider === currentProvider;
+  const toggleKey = () => setKeyingProvider((value) => value === currentProvider ? null : currentProvider);
+  const keyElsewhere = currentProvider === OFFICIAL && actions.openHarnessOnboarding ? () => actions.openHarnessOnboarding(OFFICIAL) : manageModels(actions);
   const viaAccount = () => {
     if (signedIn) {
       moveToAccount();
@@ -38307,8 +38356,8 @@ function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
     actions.signIn();
   };
   const runs = {
-    key: keyHere ? () => setKeying((value) => !value) : keyElsewhere,
-    rekey: keyHere ? () => setKeying((value) => !value) : keyElsewhere,
+    key: keyHere ? toggleKey : keyElsewhere,
+    rekey: keyHere ? toggleKey : keyElsewhere,
     "sign-in": viaAccount,
     "use-account": viaAccount,
     "sign-in-again": () => actions.signIn(),
@@ -38318,16 +38367,17 @@ function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
     },
     model: actions.showDetails ? () => actions.showDetails(sessionId) : void 0
   };
-  const fixes = current ? fixesFor(data.code, { canSignIn, canSwitch, official, topUp: topUp !== void 0, onAccount: provider === ACCOUNT }).filter((fix) => fix === "top-up" || runs[fix] !== void 0) : settledSwitch ? ["switch-account"] : [];
+  const fixes = current ? fixesFor(data.code, { canSignIn, canSwitch, official, topUp: topUp !== void 0, keyEligible }).filter((fix) => fix === "top-up" || runs[fix] !== void 0) : settledSwitch ? ["switch-account"] : [];
   const asked2 = current && isHiddenTurn(roster, sessionId, data.turn);
-  const retrying = current && !asked2 && typeof actions.resume === "function" && retryShown(data.code, blocked);
+  const held = KEY_CODES.has(data.code) && !keyEligible ? void 0 : blocked;
+  const retrying = current && !asked2 && typeof actions.resume === "function" && retryShown(data.code, held);
   const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(data.code));
   const resume = () => {
     setRetry("busy");
     setError("");
-    void Promise.resolve(actions.resume(bot.id)).then(() => setRetry("sent"), (failure) => {
+    void Promise.resolve(actions.resume(bot.id)).then(() => setRetry("sent"), (failure2) => {
       setRetry("idle");
-      setError(hostText(failure?.message ?? String(failure)));
+      setError(hostText(failure2?.message ?? String(failure2)));
     });
   };
   const button2 = (fix, primary) => {
@@ -38354,7 +38404,11 @@ function TurnFailure({ node, sessionId, useRoster, useTurnClock, actions }) {
         setError("");
       } }, t("Cancel"))
     ] : row2) : null,
-    current && hasActions && keying && keyHere ? (0, import_react78.createElement)(ModelKeyCard, { model: { provider, providerName: providerName2(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
+    keying && keyHere && (fixes.includes("key") || fixes.includes("rekey")) ? (0, import_react78.createElement)(ModelKeyCard, {
+      model: { provider: currentProvider, providerName: providerName2(roster, currentProvider) },
+      actions,
+      onSaved: () => setKeyingProvider(null)
+    }) : null,
     hasActions && error && (current || confirmSwitch) ? (0, import_react78.createElement)("div", { className: "bt-fail-error", role: "alert" }, error) : null,
     (0, import_react78.createElement)(TechnicalDetails, { facts })
   );

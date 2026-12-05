@@ -447,6 +447,7 @@ export function createRuntime(ctx, config = {}) {
   if (disposeHold !== undefined) disposers.push(disposeHold)
   const disposeRunner = botRunner.installAhead(rt)
   if (disposeRunner !== undefined) disposers.push(disposeRunner)
+  turns.installAhead(rt)
   // A live Agent can be scoped before the final module adds its tools; complete that scope now.
   rt.syncScopedTools?.()
   // Reloading the plugin while DSH is live must retain turns and child agents already running.

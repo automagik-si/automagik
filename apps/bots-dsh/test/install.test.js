@@ -449,6 +449,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     // The review guard, right after it, so it runs before Auto (review-guard.js installAhead).
     'on approval/request (prepend)',
     'on tools/pre-execute (prepend)',
+    // Capture the failing provider before the rest of the request-error chain runs.
+    'on agent/request-error (prepend)',
     'provide omniTeam',
     'effect omni-ui: stop the team modules',
   ])

@@ -7,6 +7,7 @@ import { requestedSkills } from './skill-library-call.js'
 import { chatPersonParts, personParts } from './skill-message.js'
 import { randomUUID } from 'node:crypto'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { closesPart } from './caller-view.js'
 import { HANDOFF_ACK, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPLY_KIND, SOURCE_KIND, STEER_CUT, cutByUpdate, switchCutBy } from './constants.js'
 import { cleanText } from './diagnostics.js'
@@ -14,6 +15,7 @@ import { absoluteLinks } from './links.js'
 import { rawTextOf, splitRef, textOf } from './text.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { BRIDGE_ACTIVITY_RECORD, bridgeOriginOf, toolEventOf } from '../shared/tool-activity.js'
+import { TURN_FAILURE_RECORD, requestProviderOf } from '../shared/turn-failure.js'
 import { reminderText } from './schedules.js'
 import { modelOf, replyModel } from './solver-progress.js'
 import { actualSolver } from './review-guard.js'
@@ -343,6 +345,24 @@ export const cutOffText = said => (said === '' ? CUT_OFF_EMPTY_NOTE : `${said}\n
 // rest of the reply is not judged.
 const PROMISED_WORK = /(?:^(?:收到|好的|明白|好|行|没问题|了解)[，,、。.!！：\s]*(?:我(?:现在|这就|先|马上|立刻|去|来)?(?:开始|着手|去|来|准备)?(?:排查|检查|调查|查看|看看|搜索|搜一下|分析|处理|执行|运行|跑一下|修改|修复|实现|编写|整理|验证|测试|读一下|翻一下)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|(?:现在|马上|立刻)?(?:开始|着手)(?:执行|处理|排查|检查|调查|干活|开工)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|开工(?:[。！!，,\s]|$))|^(?:开工(?:[。！!，,\s]|$)|我(?:现在|这就|先|马上|立刻)(?:开始|着手|去)(?:排查|检查|调查|查看|搜索|分析|处理|执行|运行|修改|修复|实现|编写|整理|验证|测试)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了))|\b(?:(?:i\s+will|i'll|let\s+me|going\s+to)\s+(?:start|begin|check|look\s+into|investigate|search|run|inspect|read|fix|implement|work\s+on)\b|(?:starting|beginning)\s+(?:the\s+)?(?:investigation|check|search|work|execution|analysis)\b|^on\s+it[,.\s!]+(?:i'll|i\s+will|let\s+me|starting|checking)\b))/i
 export const promisesWork = text => typeof text === 'string' && text.trim().length <= 240 && PROMISED_WORK.test(text.trim())
+
+// Register after the team's other request-error hooks so even a short-circuit is observed.
+export function installAhead(rt) {
+  rt.ctx.on('agent/request-error', async (payload, next) => {
+    const { agent, turn, step, provider } = payload
+    const session = agent?.session
+    const id = session?.id
+    if (id === undefined || (!rt.isBotSession(id) && !rt.roomOf(id)) || typeof provider !== 'string' || provider === '') return next()
+    const entry = rt.liveOf(id)
+    const attempt = entry.requestAttempt ?? { session, turn, step }
+    if (attempt.session !== session || attempt.turn !== turn || attempt.step !== step) return next()
+    entry.requestAttempt = attempt
+    attempt.provider = provider
+    const decision = await next()
+    if (decision?.kind === 'retry') attempt.provider = undefined
+    return decision
+  }, { prepend: true })
+}
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -892,19 +912,19 @@ export function install(rt) {
 
   // The facts of a blocking failure stay on its Bot, from any of its Sessions, until a
   // turn of it completes, a change that can fix it (unblockBots), or its model changes
-  // (roster.js). Never the message: a provider may echo part of the key. The provider
-  // is the failing route's, which is the Session's last request, else the model the
-  // Bot runs on.
-  const blockBot = (id, session, failure) => {
+  // (roster.js). A provider may echo part of the key, so the block omits the message.
+  const blockBot = (id, session, failure, endSeq, attemptedProvider) => {
     const bot = rt.botOf(rt.selfOf(id))
     if (bot === undefined || !BLOCKING_CODES.has(failure.code)) return false
-    const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel)?.provider
+    const provider = attemptedProvider ?? session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel)?.provider
     bot.blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
       ...(provider ? { provider } : {}),
       at: Date.now(),
+      sessionId: id,
+      ...(Number.isSafeInteger(endSeq) ? { endSeq } : {}),
     }
     void rt.save().catch(() => {})
     return true
@@ -1024,7 +1044,7 @@ export function install(rt) {
 
   ctx.on('session/event', (session, event) => {
     const id = session?.id
-    if (id === undefined) return
+    if (id === undefined || event.type === TURN_FAILURE_RECORD) return
     if (!rt.isBotSession(id) && !rt.roomOf(id)) {
       // A deleted Bot's Session can still be ending its turn; nothing of it stays.
       if (live.delete(id)) setActivity(id, undefined)
@@ -1073,6 +1093,22 @@ export function install(rt) {
         rt.endSolverProgressCall?.(session, callId)
         break
       }
+      case 'step/start':
+        entry.requestAttempt = { session, turn: event.data.turn, step: event.data.step, provider: undefined }
+        break
+      case 'request/header':
+      case 'request/context':
+        if (entry.requestAttempt?.session === session) entry.requestAttempt.provider = requestProviderOf(event)
+        break
+      case 'assistant/attempt': {
+        const attempt = entry.requestAttempt
+        if (attempt?.session === session && attempt.turn === event.data.turn && attempt.step === event.data.step && attempt.provider === undefined) {
+          // The request may have reused a header from an earlier step or turn.
+          const provider = session.requestHeader?.()?.config?.provider
+          if (typeof provider === 'string' && provider !== '') attempt.provider = provider
+        }
+        break
+      }
       case 'step/end': {
         let closed = false
         for (const [callId, call] of entry.calls ?? []) {
@@ -1085,6 +1121,7 @@ export function install(rt) {
         break
       }
       case 'turn/start':
+        entry.requestAttempt = undefined
         rt.resetSolverProgressApprovals?.(session)
         setActivity(id, 'thinking')
         setFailed(id, undefined)
@@ -1391,6 +1428,10 @@ export function install(rt) {
         }
         break
       case 'assistant/message': {
+        const attempt = entry.requestAttempt
+        if (attempt?.session === session && attempt.turn === event.data?.turn && attempt.step === event.data?.step) {
+          attempt.provider = undefined
+        }
         const generation = rt.generationForReply?.(session, event)
         const { source, content } = event.data?.message ?? {}
         const raw = rawTextOf(content)
@@ -1413,6 +1454,10 @@ export function install(rt) {
         break
       }
       case 'turn/end': {
+        const { turn } = event.data ?? {}
+        const attempt = entry.requestAttempt
+        const provider = attempt?.session === session && attempt.turn === turn ? attempt.provider : undefined
+        entry.requestAttempt = undefined
         rt.reviewReplyTurnEnd?.(id, { ...event.data, turn: event.data?.turn ?? entry.adoptedTurn ?? entry.turn })
         setActivity(id, undefined)
         // A steer cut leaves the turn's routing state for the fresh turn that
@@ -1528,7 +1573,18 @@ export function install(rt) {
         rt.noteCutOffTurn?.(id, { withoutText: wroteNothing })
         if (cutOff) noteCutOffTurn(id, { session, wroteNothing })
         if (failure !== undefined) {
-          if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
+          const { code } = failure
+          const endSeq = event.seq
+          if ((code === 'AUTH' || code === 'QUOTA') && provider !== undefined && Number.isSafeInteger(turn) && Number.isSafeInteger(endSeq)) {
+            // DSH publishes turn/end synchronously and rejects appends during publication.
+            queueMicrotask(() => {
+              if (rt.readOnly?.() !== undefined) return
+              try { appendPluginRecord(session, TURN_FAILURE_RECORD, { turn, endSeq, code, provider }) } catch (error) {
+                rt.warn('ds-bot: failed to record the turn failure provider: %s', error)
+              }
+            })
+          }
+          if (blockBot(id, session, failure, endSeq, provider) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
         } else if (reason?.kind === 'completed') {
           unblockBot(rt.selfOf(id))
           // A turn the user opened, or the Retry that answers the user.
