@@ -17,13 +17,14 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rm
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fetchPlugins } from './fetch-plugins.mjs'
+import { fetchExternalPlugins } from './fetch-external-plugins.mjs'
 import { fetchAm } from './fetch-am.mjs'
 import { readCheckoutPlugins, validateInput, verifyCheckoutDirectory } from './checkout-input.mjs'
 import { profileDirOf, PROFILE, pinStore } from './lib.mjs'
 import { pruneNodeModules } from '../apps/desktop/scripts/prune-runtime.mjs'
 import { patchRuntime } from '../apps/desktop/scripts/runtime-patches.mjs'
 import { writeShippedProfilePatch } from '../apps/desktop/src/profile-patch.mjs'
-import { ADAPTER, ADAPTER_SINCE, OPTIONAL_PLUGINS, compareRelease } from './profile-state.mjs'
+import { ADAPTER, ADAPTER_SINCE, OPTIONAL_BUNDLE_PLUGINS, OPTIONAL_PLUGINS, compareRelease } from './profile-state.mjs'
 import { buildOfflineStore } from './offline-store.mjs'
 import { HERDR_CORE_SHA256, HERDR_CORE_TARBALL, HERDR_CORE_VERSION } from './toolchain.mjs'
 
@@ -179,7 +180,7 @@ export function applyRuntimePatches(runtimeDir, patchesDir = PATCHES_SOURCE) {
   return results
 }
 
-export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '' }) {
+export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '', fetchExternal = fetchExternalPlugins }) {
   const input = { kind, event, revision, manifest, repository, version }
   const source = validateInput(input)
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`not a release version: ${version}`)
@@ -223,8 +224,21 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
     ? readCheckoutPlugins({ ...input, out: join(installDir, 'vendor') })
     : await fetchPlugins({ version, out: join(installDir, 'vendor'), repository })
   const names = Object.keys(fetched.plugins)
+  const external = typeof fetchExternal === 'function'
+    ? await fetchExternal({ out: join(installDir, 'vendor'), log: say })
+    : { plugins: {} }
+  const externalNames = Object.keys(external?.plugins ?? {}).sort()
   const profile = readJson(join(PROFILE_SOURCE, 'package.json'))
-  for (const name of names) profile.dependencies[name] = `file:vendor/${fetched.plugins[name].file}`
+  for (const name of names) {
+    profile.dependencies[name] = `file:vendor/${fetched.plugins[name].file}`
+    if (OPTIONAL_BUNDLE_PLUGINS.includes(name) && !profile.dsh.profile.bundles.includes(name)) {
+      profile.dsh.profile.bundles.push(name)
+    }
+  }
+  for (const name of Object.keys(external?.plugins ?? {})) {
+    profile.dependencies[name] = `file:vendor/${external.plugins[name].file}`
+    if (!profile.dsh.profile.bundles.includes(name)) profile.dsh.profile.bundles.push(name)
+  }
   writeFileSync(join(installDir, 'package.json'), `${JSON.stringify(profile, null, 2)}\n`)
   cpSync(join(PROFILE_SOURCE, 'pnpm-workspace.yaml'), join(installDir, 'pnpm-workspace.yaml'))
   pinStore(installDir, dshHome)
@@ -236,7 +250,7 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
     env: { ...ENV, DSH_HOME: dshHome, PATH: path },
   })
 
-  const excludeNames = [...names]
+  const excludeNames = [...names, ...externalNames]
   for (const name of names) {
     const installed = readJson(join(installDir, 'node_modules', ...name.split('/'), 'package.json'))
     if (OPTIONAL_PLUGINS.includes(name) && installed.name !== name) {
@@ -244,6 +258,14 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
     }
     if (installed.version !== version) throw new Error(`${name} installed at ${installed.version}, not the release's ${version}`)
     // These installed trees travel in the rebuilt plugin archive and have no separate store index.
+    if (Array.isArray(installed.bundleDependencies)) excludeNames.push(...installed.bundleDependencies)
+  }
+  for (const name of externalNames) {
+    const installed = readJson(join(installDir, 'node_modules', ...name.split('/'), 'package.json'))
+    if (installed.name !== name) throw new Error(`${name} installed with a different package name`)
+    if (installed.version !== external.plugins[name].version) {
+      throw new Error(`${name} installed at ${installed.version}, not the lane's ${external.plugins[name].version}`)
+    }
     if (Array.isArray(installed.bundleDependencies)) excludeNames.push(...installed.bundleDependencies)
   }
   writeShippedProfilePatch(PROFILE_SOURCE, installDir, runtimeDir)
@@ -255,8 +277,9 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
 
   say('pruning what the runtime and the profile nothing read')
   const { pruned: runtimePruned, extras: runtimeExtras } = pruneRuntime(join(runtimeDir, 'node_modules'))
+  const allBundledNames = [...names, ...externalNames]
   const profilePruned = pruneNodeModules(join(installDir, 'node_modules'), {
-    keepDocsOf: (name) => name.startsWith('@deepseek-ai/') || names.includes(name),
+    keepDocsOf: (name) => name.startsWith('@deepseek-ai/') || allBundledNames.includes(name),
     docs: false,
   })
   say(`runtime: left out ${runtimePruned.files} files, ${mib(runtimePruned.bytes)}`)
@@ -283,6 +306,9 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
     herdrCore: { version: HERDR_CORE_VERSION, sha256: HERDR_CORE_SHA256, tarball: HERDR_CORE_TARBALL },
     profile: PROFILE,
     plugins: Object.fromEntries(names.map((name) => [name, fetched.plugins[name].version])),
+    ...(externalNames.length
+      ? { externalPlugins: Object.fromEntries(externalNames.map((name) => [name, external.plugins[name].version])) }
+      : {}),
   }, null, 2)}\n`)
   return { out, version, dsh: installedDsh, runtime: runtimeDir }
 }

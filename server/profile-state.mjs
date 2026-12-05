@@ -12,11 +12,19 @@ export const LEGACY_PLUGINS = ['@automagik/acp-dsh', '@automagik/bots-dsh', '@au
 const VAULT_PACKAGES = ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh']
 const PRE_VAULT_PLUGINS = [...LEGACY_PLUGINS, ADAPTER].sort()
 export const PLUGINS = [...PRE_VAULT_PLUGINS, ...VAULT_PACKAGES].sort()
-export const OPTIONAL_PLUGINS = ['@automagik/vault-onepassword-dsh']
+export const OPTIONAL_PLUGINS = ['@automagik/locale-pt-br-dsh', '@automagik/vault-onepassword-dsh']
+export const OPTIONAL_BUNDLE_PLUGINS = ['@automagik/locale-pt-br-dsh']
+export const EXTERNAL_PLUGINS = [
+  '@automagik/genie-dsh',
+  '@automagik/omni-canvas-dsh',
+  '@automagik/omni-channels-dsh',
+]
 
 const imagePluginNames = plugins => [
   ...PLUGINS, ...OPTIONAL_PLUGINS.filter(name => Object.hasOwn(plugins ?? {}, name)),
 ].sort()
+
+const externalPluginNames = plugins => EXTERNAL_PLUGINS.filter(name => Object.hasOwn(plugins ?? {}, name))
 
 // Release v3.178.5 (bf4337a2426da90f29be9ce6361477213641a284) shipped this exact
 // four-package manifest after the image replaced the template's tarball versions.
@@ -46,11 +54,25 @@ export function installedPlugins(profile, names = PLUGINS) {
 export function validBuild(build) {
   if (!releaseVersion(build?.automagik) || !build.plugins || typeof build.plugins !== 'object' || Array.isArray(build.plugins)) return false
   const names = imagePluginNames(build.plugins)
-  return Object.keys(build.plugins).length === names.length &&
-    names.every(name => Object.hasOwn(build.plugins, name) && build.plugins[name] === build.automagik)
+  if (Object.keys(build.plugins).length !== names.length ||
+      !names.every(name => Object.hasOwn(build.plugins, name) && build.plugins[name] === build.automagik)) {
+    return false
+  }
+  if (build.externalPlugins !== undefined) {
+    if (!build.externalPlugins || typeof build.externalPlugins !== 'object' || Array.isArray(build.externalPlugins)) return false
+    const ext = externalPluginNames(build.externalPlugins)
+    if (Object.keys(build.externalPlugins).length !== ext.length ||
+        !ext.every(name => releaseVersion(build.externalPlugins[name]))) {
+      return false
+    }
+  }
+  return true
 }
 export function pluginsOf(build) {
   return validBuild(build) ? imagePluginNames(build.plugins) : PLUGINS
+}
+export function externalPluginsOf(build) {
+  return validBuild(build) && build.externalPlugins ? externalPluginNames(build.externalPlugins) : []
 }
 export function compareRelease(left, right) {
   if (!releaseVersion(left) || !releaseVersion(right)) throw new Error('Invalid release version')
@@ -100,14 +122,22 @@ export function legacyManifest(manifest) {
 }
 
 function withoutVault(manifest) {
-  return withoutPlugins(manifest, [...VAULT_PACKAGES, ...OPTIONAL_PLUGINS])
+  return withoutPlugins(manifest, [...VAULT_PACKAGES, ...OPTIONAL_PLUGINS, ...EXTERNAL_PLUGINS])
 }
 
 function withoutPlugins(manifest, names) {
   if (!manifest) return undefined
   const baseline = structuredClone(manifest)
-  for (const name of names) delete baseline.dependencies?.[name]
+  const drop = new Set(names)
+  for (const name of drop) delete baseline.dependencies?.[name]
+  if (Array.isArray(baseline.dsh?.profile?.bundles)) {
+    baseline.dsh.profile.bundles = baseline.dsh.profile.bundles.filter(name => !drop.has(name))
+  }
   return baseline
+}
+
+export function withoutExternalPlugins(manifest) {
+  return withoutPlugins(manifest, EXTERNAL_PLUGINS)
 }
 
 function preVaultManifest(expected) {
@@ -154,10 +184,14 @@ export function ownership(profile, source, { updateStore = updateStoreOf(profile
       !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return { managed: false, ownerManaged: false, reason: 'invalid-profile' }
   const raw = readFileSync(path, 'utf8'), pkg = readJson(path)
   if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return { managed: false, ownerManaged: false, reason: 'invalid-profile' }
-  const expected = readJson(join(source, 'package.json'))
-  const imageNames = imagePluginNames(expected?.dependencies)
-  const imageManifests = [[expected, imageNames]]
-  if (imageNames.length > PLUGINS.length) imageManifests.push([withoutPlugins(expected, OPTIONAL_PLUGINS), PLUGINS])
+  const expected = withoutExternalPlugins(readJson(join(source, 'package.json')))
+  const presentOptional = OPTIONAL_PLUGINS.filter(name => Object.hasOwn(expected?.dependencies ?? {}, name))
+  const imageManifests = []
+  for (let mask = 0; mask < (1 << presentOptional.length); mask += 1) {
+    const omitted = presentOptional.filter((_, i) => (mask & (1 << i)) !== 0)
+    const manifest = omitted.length ? withoutPlugins(expected, omitted) : expected
+    imageManifests.push([manifest, imagePluginNames(manifest?.dependencies)])
+  }
   const markerPath = join(profile, SEED_MARKER)
   const text = existsSync(markerPath) ? readFileSync(markerPath, 'utf8') : undefined
   if (text !== undefined && text !== 'unknown\n') {

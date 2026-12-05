@@ -27,7 +27,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { cp } from 'node:fs/promises'
-import { markSeed, readJson, releaseVersion, SEED_MARKER } from './profile-state.mjs'
+import { markSeed, readJson, releaseVersion, SEED_MARKER, withoutExternalPlugins } from './profile-state.mjs'
 
 export const PROFILE = 'automagik-web'
 export const PORT = 3081
@@ -341,7 +341,7 @@ export async function seedProfile({ dshHome, source, release = readVersion(sourc
   const fresh = mkdtempSync(`${target}.installing-`)
   try {
     await cp(source, fresh, { recursive: true, verbatimSymlinks: true })
-    markSeed(fresh, release)
+    markSeed(fresh, release, undefined, withoutExternalPlugins(readJson(join(fresh, 'package.json'))))
     if (existsSync(target)) return { target, seeded: false }
     try { renameSync(fresh, target) }
     catch (error) {

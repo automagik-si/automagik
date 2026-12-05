@@ -43,6 +43,7 @@ COPY apps/desktop/runtime/package.json apps/desktop/runtime/package-lock.json /b
 COPY apps/desktop/runtime/patches /build/apps/desktop/runtime/patches
 COPY apps/desktop/scripts/prune-runtime.mjs apps/desktop/scripts/runtime-patches.mjs /build/apps/desktop/scripts/
 COPY apps/desktop/src/profile-patch.mjs /build/apps/desktop/src/
+COPY apps/welcome-dsh/src/host/publisher-keys.json /build/apps/welcome-dsh/src/host/publisher-keys.json
 COPY server /build/server
 
 RUN node /build/server/assemble.mjs \
@@ -136,6 +137,17 @@ RUN bun install --frozen-lockfile --production --ignore-scripts --linker hoisted
 COPY apps/desktop/scripts/prune-runtime.mjs /gate/prune-runtime.mjs
 RUN bun --eval 'import { pruneNodeModules } from "./prune-runtime.mjs"; pruneNodeModules("./node_modules")'
 
+# Read-only Omni runtime (/opt/omni), verified from Omni's signed release lane against Welcome's
+# pinned version/commit and pruned of caches, state, archives, and optional vendor CLIs.
+FROM oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e AS omni-runtime
+WORKDIR /build
+COPY apps/welcome-dsh/package.json /build/apps/welcome-dsh/package.json
+COPY apps/welcome-dsh/src/host/publisher-keys.json /build/apps/welcome-dsh/src/host/publisher-keys.json
+COPY apps/desktop/scripts/prune-runtime.mjs apps/desktop/scripts/runtime-patches.mjs /build/apps/desktop/scripts/
+COPY apps/desktop/src/profile-patch.mjs /build/apps/desktop/src/
+COPY server /build/server
+RUN bun /build/server/assemble-omni.mjs --out /opt/omni
+
 FROM scratch AS runtime
 
 # The image's content version (the release whose plugin tarballs it installs, which may not be
@@ -189,9 +201,11 @@ COPY --from=builder /build/out/versions.json /opt/automagik/versions.json
 COPY --from=builder /build/out/pnpm-admission.json /opt/automagik/pnpm-admission.json
 COPY --from=builder /build/out/offline-store /opt/automagik/offline-store
 COPY --from=builder /build/out/am /opt/automagik/am
+COPY --from=omni-runtime /opt/omni /opt/omni
 COPY server/entrypoint.mjs server/native-worker-login.mjs server/healthcheck.mjs server/lib.mjs \
      server/gate*.mjs server/profile-*.mjs server/plugin-payload.mjs server/volume-lock.mjs \
-     server/first-boot.mjs server/cli-store.mjs server/in-image-smoke.mjs server/toolchain.mjs server/omni-supervisor.mjs \
+     server/first-boot.mjs server/cli-store.mjs server/in-image-smoke.mjs server/toolchain.mjs \
+     server/omni-supervisor.mjs server/omni-seed.mjs \
      /opt/automagik/
 COPY apps/desktop/src/profile-patch.mjs /opt/apps/desktop/src/
 COPY am/runner/locks.mjs am/runner/proto.mjs /opt/am/runner/

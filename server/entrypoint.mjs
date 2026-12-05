@@ -40,6 +40,7 @@ import { holdVolumeLease, withProfileStateLock } from './volume-lock.mjs'
 import { nativeWorkerEnv, panelCliHomes } from './native-worker-login.mjs'
 import { installVendorClis, runFirstBoot } from './first-boot.mjs'
 import { createOmniSupervisor } from './omni-supervisor.mjs'
+import { seedBundledOmni } from './omni-seed.mjs'
 import { HC_SESSION, XDG_RUNTIME_DIR, herdrCoreSocket, onSharedVolume, toolchainChildEnv } from './toolchain.mjs'
 
 export { pipeRedacted, safeDshLine } from './lib.mjs'
@@ -548,6 +549,11 @@ async function main() {
       runFirstBoot({ home, version: build.am?.version, env, log, warn })
     } catch (error) {
       warn(`first boot: ${error?.message ?? error}; the server starts and am retries on restart`)
+    }
+    try {
+      await seedBundledOmni({ env, omniHome, botsHome, log, warn })
+    } catch (error) {
+      warn(`omni seed: ${error?.message ?? error}; the server starts without pre-seeded Omni`)
     }
   }
 

@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import * as yaml from 'yaml'
 import { hasReadScopeAdapters, mergePatch, replaceProfilePatch } from '../apps/desktop/src/profile-patch.mjs'
 import { pinStore, profileDirOf, PROFILE, seedProfile, workspaceFileStat } from './lib.mjs'
-import { ADAPTER, basePlugins, FOLLOW_STATUS, installedPlugins, isPreVaultImage, LEGACY_PLUGINS, markSeed, ownership, packageHash, pluginsOf, profileState, compareRelease, signedProfileReason, validBuild, vendorRelease, writeJson, readJson } from './profile-state.mjs'
+import { ADAPTER, basePlugins, externalPluginsOf, FOLLOW_STATUS, installedPlugins, isPreVaultImage, LEGACY_PLUGINS, markSeed, ownership, packageHash, pluginsOf, profileState, compareRelease, signedProfileReason, validBuild, vendorRelease, withoutExternalPlugins, writeJson, readJson } from './profile-state.mjs'
 import { updateRecovery, updateStoreOf } from './profile-update.mjs'
 import { materializePlugins, pruneImageArchives } from './plugin-payload.mjs'
 import { mergeImageProfile, readLock } from './profile-lock.mjs'
@@ -185,7 +185,13 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
   if (Object.values(plugins).some(version => version !== null && compareRelease(version, build.automagik) > 0) ||
       compareRelease(own.release, build.automagik) > 0) return done('newer-than-image')
   const oldSpecs = own.imagePackage.dependencies ?? {}
-  const previousFiles = base.filter(name => vendorRelease(name, oldSpecs[name])).map(name => basename(oldSpecs[name]))
+  const currentDeps = readJson(join(target, 'package.json'))?.dependencies ?? {}
+  const externalNames = externalPluginsOf(build)
+  const upgradedExternal = externalNames.filter(name => vendorRelease(name, currentDeps[name]) !== undefined)
+  const previousFiles = [
+    ...base.filter(name => vendorRelease(name, oldSpecs[name])).map(name => basename(oldSpecs[name])),
+    ...upgradedExternal.map(name => basename(currentDeps[name])),
+  ]
   if (!own.signed && base.length === names.length && names.every(name => base.includes(name) && plugins[name] === build.plugins[name])) {
     // Repair seeds made by older images too. These inputs must survive every later
     // `dsh plugin install`, which resolves all direct dependencies again.
@@ -216,7 +222,8 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
   try {
     const listing = profileListing(target)
     const inputs = ['cordis.patch.yml', 'pnpm-lock.yaml'].map(name => [name, inputHash(target, name)])
-    const extras = Object.keys(readJson(join(target, 'package.json')).dependencies).filter(name => !names.includes(name))
+    const extras = Object.keys(readJson(join(target, 'package.json')).dependencies)
+      .filter(name => !names.includes(name) && !upgradedExternal.includes(name))
     const addedVersions = Object.fromEntries(extras.map(name => [name, readJson(join(target, 'node_modules', name, 'package.json'))?.version]))
     if (Object.values(addedVersions).some(version => typeof version !== 'string')) throw new Error('Missing added plugin')
     const stamp = `${now().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
@@ -248,12 +255,15 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
     await install({ dshBin, profile, dshHome: staging })
     const staged = installedPlugins(profile, names)
     if (!names.every(name => staged[name] === build.plugins[name])) throw new Error('Image plugin install did not converge')
+    if (!upgradedExternal.every(name => readJson(join(profile, 'node_modules', ...name.split('/'), 'package.json'))?.version === build.externalPlugins?.[name])) {
+      throw new Error('Bundled external plugin install did not converge')
+    }
     if (readScope && !hasReadScopeAdapters(profile)) throw new Error('Image profile install lost the file-scope adapters')
     if (!extras.every(name => readJson(join(profile, 'node_modules', name, 'package.json'))?.version === addedVersions[name])) throw new Error('Added plugin did not survive image update')
     // Keep the materialized inputs on the data volume for subsequent plugin installs; the
     // previous image's are only in the backup.
     pruneImageArchives(profile, previousFiles)
-    markSeed(profile, build.automagik, undefined, readJson(join(source, 'package.json')))
+    markSeed(profile, build.automagik, undefined, withoutExternalPlugins(readJson(join(source, 'package.json'))))
     if (inputHash(target, 'package.json') !== own.packageSha256) return done('owner-managed')
     if (inputs.some(([name, hash]) => inputHash(target, name) !== hash) || profileListing(target) !== listing) return done('update-rolled-back')
     renameSync(target, previous)

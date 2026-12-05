@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { parse, stringify } from 'yaml'
 import { readLock } from './profile-lock.mjs'
-import { pluginsOf } from './profile-state.mjs'
+import { externalPluginsOf, pluginsOf } from './profile-state.mjs'
 
 export { PLUGINS } from './profile-state.mjs'
 const sha512 = bytes => `sha512-${createHash('sha512').update(bytes).digest('base64')}`
@@ -114,11 +114,18 @@ function replaceInput(path, bytes, stat) {
 
 export function materializePlugins({ source, target, build, previousFiles = [], lock = parse(readFileSync(join(source, 'pnpm-lock.yaml'), 'utf8')) }) {
   const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
+  const targetManifestPath = join(target, 'package.json')
+  const targetManifestStat = lstatSync(targetManifestPath, { throwIfNoEntry: false })
+  const targetManifest = targetManifestStat?.isFile() ? JSON.parse(readFileSync(targetManifestPath, 'utf8')) : manifest
   const vendor = join(target, 'vendor'), lockPath = join(target, 'pnpm-lock.yaml')
   const vendorStat = lstatSync(vendor, { throwIfNoEntry: false }), lockStat = lstatSync(lockPath, { throwIfNoEntry: false })
   if (vendorStat && !vendorStat.isDirectory()) throw new Error('Unsupported image profile vendor directory')
   if (lockStat && !lockStat.isFile()) throw new Error('Unsupported image profile lock file')
-  const archives = pluginsOf(build).map(name => {
+  const bundledExternals = externalPluginsOf(build).filter(name => {
+    const spec = manifest.dependencies?.[name]
+    return typeof spec === 'string' && targetManifest.dependencies?.[name] === spec
+  })
+  const archives = [...pluginsOf(build), ...bundledExternals].map(name => {
     const match = /^file:vendor\/([A-Za-z0-9._-]+\.tgz)$/.exec(manifest.dependencies?.[name] ?? '')
     if (!match) throw new Error('Unsupported image plugin source')
     const file = match[1], path = join(vendor, file)

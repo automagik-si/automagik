@@ -9,7 +9,8 @@ import { createHash } from 'node:crypto'
 import { loadImageSupervisor, prepareImageLaunch, prepareImageVolume } from '../entrypoint.mjs'
 import { followImage, installOffline } from '../profile-follow.mjs'
 import { GATE_VIEW, PROFILE, profileDirOf } from '../lib.mjs'
-import { compareRelease, FOLLOW_STATUS, installedPlugins, markSeed, ownership, packageHash, profileState, readJson, SEED_MARKER } from '../profile-state.mjs'
+import { compareRelease, EXTERNAL_PLUGINS, FOLLOW_STATUS, installedPlugins, markSeed,
+  OPTIONAL_BUNDLE_PLUGINS, ownership, packageHash, profileState, readJson, SEED_MARKER } from '../profile-state.mjs'
 import { materializePlugins, packPlugin, PLUGINS } from '../plugin-payload.mjs'
 import { buildOfflineStore } from '../offline-store.mjs'
 import { healthReport } from '../healthcheck.mjs'
@@ -23,18 +24,22 @@ import { installSignedProfile } from './fixtures/signed-profile.mjs'
 const original = JSON.parse(readFileSync(new URL('../profile/package.json', import.meta.url), 'utf8'))
 const provider = '@automagik/vault-onepassword-dsh'
 const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
-function image(root, release, names = PLUGINS) {
+function image(root, release, names = PLUGINS, externalPlugins = {}) {
   const source = join(root, 'profile'), build = { automagik: release, revision: 'a'.repeat(40), plugins: Object.fromEntries(names.map(name => [name, release])) }
   const pkg = structuredClone(original)
   const lock = { lockfileVersion: '9.0', importers: { '.': { dependencies: {} } }, packages: {}, snapshots: {} }
-  for (const name of names) {
-    const file = `automagik-${name.split('/')[1]}-${release}.tgz`
+  if (Object.keys(externalPlugins).length) build.externalPlugins = externalPlugins
+  for (const [name, version] of Object.entries({ ...build.plugins, ...externalPlugins })) {
+    const file = `automagik-${name.split('/')[1]}-${version}.tgz`
     pkg.dependencies[name] = `file:vendor/${file}`
+    if (OPTIONAL_BUNDLE_PLUGINS.includes(name) || Object.hasOwn(externalPlugins, name)) {
+      pkg.dsh.profile.bundles.push(name)
+    }
     const dir = join(source, 'node_modules', ...name.split('/'))
-    write(join(dir, 'package.json'), JSON.stringify({ name, version: release }))
-    write(join(dir, 'main.js'), `export default ${JSON.stringify(release)}\n`)
+    write(join(dir, 'package.json'), JSON.stringify({ name, version }))
+    write(join(dir, 'main.js'), `export default ${JSON.stringify(version)}\n`)
     lock.importers['.'].dependencies[name] = { specifier: `file:vendor/${file}`, version: `file:vendor/${file}` }
-    lock.packages[`${name}@file:vendor/${file}`] = { resolution: { integrity: 'sha512-AAAA', tarball: `file:vendor/${file}` }, version: release }
+    lock.packages[`${name}@file:vendor/${file}`] = { resolution: { integrity: 'sha512-AAAA', tarball: `file:vendor/${file}` }, version }
     lock.snapshots[`${name}@file:vendor/${file}`] = {}
   }
   write(join(source, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
@@ -242,6 +247,46 @@ function assertInstallInputs(profile, names = PLUGINS) {
     })
   }
 }
+
+test('follow upgrades image archives and locale while preserving a workspace-selected external plugin', async t => {
+  const f = fixture(t)
+  const [genie, canvas, channels] = EXTERNAL_PLUGINS
+  const [locale] = OPTIONAL_BUNDLE_PLUGINS
+  const names = [...PLUGINS, locale].sort()
+  const old = image(join(f.dir, 'bundle-old'), '3.180.2', names, { [genie]: '1.2.0' })
+  const next = image(join(f.dir, 'bundle-next'), '3.181.0', names, {
+    [genie]: '1.3.0', [canvas]: '2.261110.1', [channels]: '2.261110.1',
+  })
+  assert.equal((await prepare(f, old)).result, 'seeded')
+  assertInstallInputs(f.target, [...names, genie])
+  const before = readJson(join(f.target, 'package.json'))
+  const ownerPlugin = addPlugin(f.target, canvas)
+  const ownerManifest = readFileSync(join(f.target, 'node_modules', canvas, 'package.json'))
+  const result = await prepare(f, next, args => {
+    assertInstallInputs(args.profile, [...names, genie])
+    const manifest = readJson(join(args.profile, 'package.json'))
+    assert.equal(manifest.dependencies[canvas], ownerPlugin.spec)
+    assert.equal(Object.hasOwn(manifest.dependencies, channels), false)
+    successful(next.source)(args)
+    write(join(args.profile, 'node_modules', canvas, 'package.json'), ownerManifest)
+    rmSync(join(args.profile, 'node_modules', channels), { recursive: true })
+  })
+  assert.equal(result.result, 'updated')
+  assert.equal(result.followsImage, true)
+  assert.equal(result.plugins[locale], next.build.automagik)
+  const after = readJson(join(f.target, 'package.json'))
+  assert.equal(after.dependencies[canvas], ownerPlugin.spec)
+  assert.equal(after.dsh.profile.bundles.filter(name => name === canvas).length, 1)
+  assert.equal(after.dsh.profile.bundles.filter(name => name === locale).length, 1)
+  assert.equal(after.dsh.profile.bundles.includes(channels), false)
+  for (const name of [genie, locale]) {
+    assert.notEqual(after.dependencies[name], before.dependencies[name])
+    assert.equal(existsSync(join(f.target, before.dependencies[name].slice(5))), false)
+  }
+  const restart = await prepare(f, next, () => assert.fail('matching image reinstalled'))
+  assert.equal(restart.reason, 'matching-image')
+  assert.equal(readJson(join(f.target, 'package.json')).dependencies[canvas], ownerPlugin.spec)
+})
 
 test('a provider image materializes its bundled archive on first seed and keeps it through a staged upgrade', async t => {
   const f = fixture(t), names = [...PLUGINS, provider].sort()
