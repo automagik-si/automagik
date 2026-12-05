@@ -177,7 +177,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   }
   rt.hasCommittedRole = (botId, roleId) => {
     const pins = own(state.bots, botId)?.roles
-    return teamRead && teamCurrent() && rt.holdsLock() && Array.isArray(pins)
+    return teamRead && teamCurrent() && rt.holdsLock?.() === true && Array.isArray(pins)
       && pins.some(pin => pin?.id === roleId) && committedPins.get(botId) === JSON.stringify(pins)
   }
 
@@ -1001,7 +1001,10 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       // memory and the next save() writes it.
       legacySaved = await saveMigration(repaired || retiredSeed)
     }
-    if (legacySaved) await stagePositions()
+    if (legacySaved) {
+      await stagePositions()
+      if (rt.needsLegacyOmniReconcile?.()) await rt.reconcileLegacyOmniCoverage?.()
+    }
     else positionReadiness = 'legacy-write-pending'
     // Not awaited: renaming a session must not hold up the first roster read.
     for (const room of stale) void rt.retitleRoom(room)
@@ -1383,6 +1386,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     if (staging) await staging
     await stagePositions()
     await rt.retryStateActivations()
+    if (rt.needsLegacyOmniReconcile?.()) await rt.reconcileLegacyOmniCoverage?.()
     rt.queueSecretStoreMaintenance?.()
   }
 
@@ -1990,6 +1994,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       await refresh()
       await retryLinkedPositions()
       await rt.retryStateActivations()
+      if (rt.needsLegacyOmniReconcile?.()) await rt.reconcileLegacyOmniCoverage?.()
     }, readOnly,
     teamLoaded: () => teamLoaded() && !chiefNeedsRecovery(state),
     connectorCredentialsUnavailable: credentials.hasUnavailable,

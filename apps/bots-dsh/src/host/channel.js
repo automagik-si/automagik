@@ -445,6 +445,10 @@ export function install(rt) {
     // File checks may change a record's status without a state write.
     roles,
   })
+  const omniFileLinked = () => typeof rt.config?.omni?.url === 'string' || existsSync(join(rt.home, 'omni.json'))
+  const legacyOmniHistory = () => (state.legacyOmniFromRetired !== true
+    && (state.positionsFrom?.omni?.linked === true || (state.positionsFrom?.omni?.operators?.length ?? 0) > 0))
+    || Object.values(state.bots).some(bot => bot?.legacyOmniCovered === true)
   const readOmniLink = () => {
     try {
       const channels = ctx.get?.('omniChannels')
@@ -456,9 +460,7 @@ export function install(rt) {
   }
   rt.positionOmniLink = () => {
     try {
-      if (ctx.get?.('omniChannels') == null
-        && (state.positionsFrom?.omni?.linked === true || typeof rt.config?.omni?.url === 'string'
-          || existsSync(join(rt.home, 'omni.json')))) return undefined
+      if (ctx.get?.('omniChannels') == null && (legacyOmniHistory() || omniFileLinked())) return undefined
       return readOmniLink()
     } catch {
       return undefined
@@ -483,6 +485,10 @@ export function install(rt) {
       ...(typeof provider.version === 'string' ? { version: provider.version } : {}),
       identity: omniPolicyIdentity(provider) ?? null }
   }
+  const omniConfirmedUnlinked = () => rt.positionOmniProvider() !== undefined
+    && readOmniLink() === false
+    && !omniFileLinked()
+  rt.omniConfirmedUnlinked = omniConfirmedUnlinked
   const omniPolicyIdentity = service => {
     try {
       if (!service || !Object.hasOwn(service, 'operatorPolicyIdentity')) return undefined
@@ -519,16 +525,188 @@ export function install(rt) {
     const bot = rt.botOf(id)
     return bot !== undefined && (rt.isMain(id) || bot.kind === 'omni') && !rt.omniRolePolicyReady(id)
   }
-  rt.recordedOmniOperator = id => (state.positionsFrom?.omni?.operators?.includes(id) === true
-    || rt.botOf(id)?.legacyOmniCovered === true) && !rt.omniRolePolicyReady(id)
+  const legacyOmniRecorded = id => (state.legacyOmniFromRetired !== true
+    && state.positionsFrom?.omni?.operators?.includes(id) === true)
+    || rt.botOf(id)?.legacyOmniCovered === true
+  rt.recordedOmniOperator = id => legacyOmniRecorded(id) && !rt.omniRolePolicyReady(id)
   rt.legacyOmniRestrictions = id => rt.recordedOmniOperator(id) || (legacyOperator(id)
-    && (omniLinked() || typeof rt.config?.omni?.url === 'string' || existsSync(join(rt.home, 'omni.json'))))
+    && (omniLinked() || omniFileLinked()))
   rt.omniPolicyUnavailable = id => state.positions === 1
     ? (legacyOperator(id) && rt.positionOmniLink() === undefined && !hasLegacyOmniCoverage(rt.botOf(id)))
       || (rt.legacyOmniRestrictions(id) && !hasLegacyOmniCoverage(rt.botOf(id)))
     : legacyOperator(id) && readOmniLink() === undefined
   rt.omniTaskPolicyHeld = id => state.positions === 1 && id !== undefined && !rt.omniRolePolicyReady(id)
     && (rt.recordedOmniOperator(id) || rt.omniPolicyUnavailable(id) || (legacyOperator(id) && omniLinked()))
+  const certifiedOmniActive = () => state.omniOperator?.botId !== undefined
+    && rt.omniRolePolicyReady(state.omniOperator.botId)
+  const legacyReconcileBlocked = () => handoffInProgress || incompleteHandoff !== undefined || certifiedOmniActive()
+  let overflowMemo = { revision: null, ids: new Set() }
+  let failedReconcileKey = null
+  const overflowedIds = () => {
+    if (overflowMemo.revision !== state.revision) overflowMemo = { revision: state.revision, ids: new Set() }
+    return overflowMemo.ids
+  }
+  const needsLegacyOmniLinkReconcile = () => !legacyReconcileBlocked()
+    && rt.positionOmniProvider() !== undefined
+    && rt.positionOmniLink() === true
+    && Object.keys(state.bots).some(id => legacyOperator(id)
+      && !overflowedIds().has(id)
+      && (!hasLegacyOmniCoverage(state.bots[id]) || !rt.recordedOmniOperator(id)))
+  const needsLegacyOmniUnlinkReconcile = () => !legacyReconcileBlocked()
+    && omniConfirmedUnlinked()
+    && legacyOmniHistory()
+  const reconcileMode = () => needsLegacyOmniLinkReconcile() ? 'link'
+    : needsLegacyOmniUnlinkReconcile() ? 'unlink' : null
+  rt.needsLegacyOmniReconcile = () => state.positions === 1 && reconcileMode() !== null
+  const securityWatchOf = ids => ids.map(id => {
+    const bot = rt.botOf(id)
+    return bot && [id, bot.permissionRev, bot.shell, bot.filesMirror, bot.denyTools, bot.legacyOmniCovered, rt.omniRolePolicyReady(id)]
+  })
+  const reconcileLegacyOmniOnce = async () => {
+    if (state.positions !== 1 || rt.chiefRecovery?.() || rt.holdsLock?.() !== true
+      || rt.teamAvailable?.() !== true || (rt.stateWriteProof?.() ?? 'steady') !== 'steady'
+      || legacyReconcileBlocked()) return false
+    const mode = reconcileMode()
+    if (mode === null) return false
+    const attemptKey = `${state.revision}:${mode}`
+    if (mode === 'link') {
+      const proof = rt.teamGeneration()
+      const candidates = Object.keys(state.bots).filter(id => legacyOperator(id)
+        && !overflowedIds().has(id)
+        && (!hasLegacyOmniCoverage(state.bots[id]) || !rt.recordedOmniOperator(id)))
+      if (candidates.length === 0) return false
+      const baseline = JSON.stringify(securityWatchOf(candidates))
+      const patches = new Map()
+      const check = () => {
+        if (state.positions !== 1 || rt.chiefRecovery?.() || !rt.sameTeam(proof)
+          || (rt.stateWriteProof?.() ?? 'steady') !== 'steady'
+          || legacyReconcileBlocked()
+          || !rt.positionOmniProvider() || rt.positionOmniLink() !== true
+          || JSON.stringify(securityWatchOf(candidates)) !== baseline) {
+          throw refusal('Omni linkage changed while reconciling legacy coverage.')
+        }
+      }
+      const applyFieldPatch = (target, patch) => {
+        if (patch.denyTools !== undefined) target.denyTools = structuredClone(patch.denyTools)
+        if (patch.filesMirror !== undefined) target.filesMirror = structuredClone(patch.filesMirror)
+        if (patch.legacyOmniDenials !== undefined) target.legacyOmniDenials = structuredClone(patch.legacyOmniDenials)
+        if (patch.permissionRev !== undefined) target.permissionRev = patch.permissionRev
+        target.legacyOmniCovered = true
+      }
+      let wrote = false
+      try {
+        await withGrantHold(rt, { all: true }, () => securityWatchOf(candidates), async () => {
+          const planned = new Map()
+          const skipped = []
+          for (const id of candidates) {
+            const bot = rt.botOf(id)
+            if (!bot || !(state.mainBotIds.includes(id) || bot.kind === 'omni') || rt.omniRolePolicyReady(id)) continue
+            if (hasLegacyOmniCoverage(bot)) {
+              if (!rt.recordedOmniOperator(id)) planned.set(id, {})
+              continue
+            }
+            try {
+              const covered = coverLegacyOmni(bot, DENY_MAX)
+              planned.set(id, {
+                denyTools: covered.denyTools,
+                filesMirror: covered.filesMirror,
+                legacyOmniDenials: covered.legacyOmniDenials,
+                permissionRev: (Number.isInteger(bot.permissionRev) ? bot.permissionRev : 0) + 1,
+              })
+            } catch (error) {
+              if (error?.code === 'bot/invalid') {
+                skipped.push([id, error])
+                continue
+              }
+              throw error
+            }
+          }
+          for (const [id, error] of skipped) {
+            overflowedIds().add(id)
+            rt.warn('ds-bot: could not apply legacy Omni coverage to %s: %s', id, error.message)
+          }
+          if (planned.size === 0) return
+          await rt.saveCopy(copy => {
+            check()
+            patches.clear()
+            for (const [id, patch] of planned) {
+              const bot = copy.bots[id]
+              if (!bot) continue
+              applyFieldPatch(bot, patch)
+              patches.set(id, patch)
+            }
+          }, { durable: true, beforeCommit: check, afterWrite: () => {
+            for (const [id, patch] of patches) {
+              if (state.bots[id]) applyFieldPatch(state.bots[id], patch)
+              rt.dropGrantsForBot?.(id)
+            }
+          } })
+          wrote = patches.size > 0
+        })
+      } catch (error) {
+        failedReconcileKey = attemptKey
+        rt.warn('ds-bot: reconciling legacy Omni coverage failed: %s', error)
+        return false
+      }
+      if (!wrote) return false
+      failedReconcileKey = null
+      for (const id of patches.keys()) {
+        const bot = rt.botOf(id)
+        if (bot?.nativeTools === true) rt.endNativeTools?.(bot)
+        if (bot?.permissionAuto) rt.endAuto?.(bot)
+      }
+      await rt.refreshPositionTools()
+      return true
+    }
+    if (mode === 'unlink') {
+      const proof = rt.teamGeneration()
+      const check = () => {
+        if (state.positions !== 1 || rt.chiefRecovery?.() || !rt.sameTeam(proof)
+          || (rt.stateWriteProof?.() ?? 'steady') !== 'steady'
+          || legacyReconcileBlocked()
+          || !omniConfirmedUnlinked()) {
+          throw refusal('Omni linkage changed while clearing legacy coverage.')
+        }
+      }
+      try {
+        await rt.saveCopy(copy => {
+          check()
+          copy.legacyOmniFromRetired = true
+          for (const bot of Object.values(copy.bots)) delete bot.legacyOmniCovered
+        }, { durable: true, beforeCommit: check, afterWrite: () => {
+          state.legacyOmniFromRetired = true
+          for (const bot of Object.values(state.bots)) delete bot.legacyOmniCovered
+        } })
+      } catch (error) {
+        failedReconcileKey = attemptKey
+        rt.warn('ds-bot: clearing legacy Omni coverage after unlink failed: %s', error)
+        return false
+      }
+      failedReconcileKey = null
+      await rt.refreshPositionTools()
+      return true
+    }
+    return false
+  }
+  let reconcilingOmni
+  rt.reconcileLegacyOmniCoverage = async () => {
+    for (let pass = 0; pass < 2; pass++) {
+      if (reconcilingOmni) {
+        await reconcilingOmni
+        if (!rt.needsLegacyOmniReconcile()) return false
+        const key = `${state.revision}:${reconcileMode()}`
+        if (key === failedReconcileKey) return false
+        continue
+      }
+      const run = reconcileLegacyOmniOnce().finally(() => { if (reconcilingOmni === run) reconcilingOmni = undefined })
+      reconcilingOmni = run
+      const changed = await run
+      if (!rt.needsLegacyOmniReconcile()) return changed
+      const nextKey = `${state.revision}:${reconcileMode()}`
+      if (nextKey === failedReconcileKey) return changed
+    }
+    return false
+  }
   const removedRoomScopes = new Set()
   rt.holdRemovedRoomScopes = ids => {
     for (const id of ids) removedRoomScopes.add(id)
@@ -585,10 +763,15 @@ export function install(rt) {
   }
   ctx.on('agent/created', async ({ agent } = {}) => {
     await rt.load()
+    await rt.reconcileLegacyOmniCoverage()
     refreshTaskMask(agent)
   })
   ctx.effect(() => {
-    const update = () => { void rt.refreshPositionTools().catch(error => rt.warn('ds-bot: refreshing position tools failed: %s', error)) }
+    const update = () => {
+      void rt.reconcileLegacyOmniCoverage()
+        .then(() => rt.refreshPositionTools())
+        .catch(error => rt.warn('ds-bot: refreshing position tools failed: %s', error))
+    }
     const offAdopted = rt.onAdopted?.(update)
     const offLock = rt.onLockGained?.(update)
     return () => {
@@ -601,7 +784,10 @@ export function install(rt) {
     if (state.positions !== 1 || bot.kind !== 'omni') return
     const linked = rt.positionOmniLink()
     if (linked === undefined || (linked && !rt.positionOmniProvider())) throw refusal('Omni linkage could not be verified.')
-    if (linked && !hasLegacyOmniCoverage(bot)) Object.assign(bot, coverLegacyOmni(bot, DENY_MAX), { legacyOmniCovered: true })
+    if (linked) {
+      if (!hasLegacyOmniCoverage(bot)) Object.assign(bot, coverLegacyOmni(bot, DENY_MAX))
+      bot.legacyOmniCovered = true
+    }
   }
   const preparedOmni = new Map()
   const prepareOmniOperator = async ({ botId, switches, linkAttempt }) => {
@@ -757,6 +943,10 @@ export function install(rt) {
   let liveSeq = 0
   let liveCache = null
   const liveAnswer = (roles, roleRuntime, vaultInstalled) => {
+    const mode = state.positions === 1 ? reconcileMode() : null
+    if (mode !== null && `${state.revision}:${mode}` !== failedReconcileKey) {
+      void rt.reconcileLegacyOmniCoverage().catch(error => rt.warn('ds-bot: reconciling legacy Omni coverage failed: %s', error))
+    }
     const value = { ...live(roles, roleRuntime, vaultInstalled), ...positionView() }
     const json = JSON.stringify(value)
     if (liveCache?.json === json) return liveCache
